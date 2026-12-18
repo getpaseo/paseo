@@ -55,6 +55,9 @@ describe("checkMarkdownEligibility", () => {
     "inline math": ["Euler: $e^{i\\pi} + 1 = 0$.\n", "embeds"],
     "a mermaid fence": ["```mermaid\ngraph TD\n```\n", "embeds"],
     "a math fence": ["~~~math\nx\n~~~\n", "embeds"],
+    "a mermaid fence in a quote": ["> ```mermaid\n> graph TD\n> ```\n", "embeds"],
+    "a mermaid fence in a list item": ["- Flow:\n\n  ```mermaid\n  graph TD\n  ```\n", "embeds"],
+    "a math fence in a numbered item": ["1. ~~~math\n   x\n   ~~~\n", "embeds"],
     "an admonition": ["> [!NOTE]\n> Read this.\n", "embeds"],
   };
 

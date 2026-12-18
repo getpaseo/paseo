@@ -3,7 +3,6 @@ import type { MarkdownCodec, ParsedMarkdown } from "./codec";
 import { createCountingCodec, createLineCodec } from "./codec.test-support";
 import { checkMarkdownEligibility } from "./eligibility";
 import { mergeBlockSource, reconcileMarkdown } from "./reconcile";
-import type { MarkdownLineSeparator } from "./types";
 
 const codec = createLineCodec();
 
@@ -21,17 +20,15 @@ function canonicalBlocks(parsed: ParsedMarkdown): string[] {
 function write({
   body,
   change,
-  lineSeparator = "\n",
   withCodec = codec,
 }: {
   body: string;
   change(blocks: string[]): string[];
-  lineSeparator?: MarkdownLineSeparator;
   withCodec?: MarkdownCodec;
 }): string {
   const baseline = open(body, withCodec);
   const blocks = change(canonicalBlocks(baseline));
-  return reconcileMarkdown({ codec: withCodec, baseline, blocks, lineSeparator }).text;
+  return reconcileMarkdown({ codec: withCodec, baseline, blocks }).text;
 }
 
 function replaceBlock(index: number, from: string, to: string) {
@@ -62,21 +59,6 @@ describe("reconcileMarkdown", () => {
       expect(write({ body, change: (blocks) => blocks })).toBe(body);
     });
   }
-
-  it("writes an unchanged CRLF document back byte for byte", () => {
-    const body = "# Title\r\n\r\nLine one\r\nline two\r\n";
-    expect(write({ body, change: (blocks) => blocks, lineSeparator: "\r\n" })).toBe(body);
-  });
-
-  it("writes an edit with the file's line separator", () => {
-    const body = "# Title\r\n\r\nOld text\r\n";
-    const text = write({
-      body,
-      change: replaceBlock(1, "Old", "New"),
-      lineSeparator: "\r\n",
-    });
-    expect(text).toBe("# Title\r\n\r\nNew text\r\n");
-  });
 
   it("edits the first block without touching the rest", () => {
     const body = "Intro _one_\n\n* keep\n* this\n\nEnd\n";
@@ -178,7 +160,7 @@ describe("reconcileMarkdown", () => {
     const blocks = canonicalBlocks(baseline).map((block, index) =>
       index === 20 ? `${block}!` : block,
     );
-    reconcileMarkdown({ codec: counting, baseline, blocks, lineSeparator: "\n" });
+    reconcileMarkdown({ codec: counting, baseline, blocks });
     expect(counting.parses).toBeLessThanOrEqual(3);
   });
 
@@ -188,13 +170,11 @@ describe("reconcileMarkdown", () => {
       codec,
       baseline,
       blocks: ["- one!", "- two"],
-      lineSeparator: "\n",
     });
     const second = reconcileMarkdown({
       codec,
       baseline: first.baseline,
       blocks: ["- one!", "- two!"],
-      lineSeparator: "\n",
     });
     expect(second.text).toBe("* one!\n\n* two!\n");
   });

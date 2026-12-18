@@ -1,7 +1,8 @@
 import type { MarkdownCodec, ParsedMarkdown } from "./codec";
-import { checkMarkdownEligibility, toLineFeeds } from "./eligibility";
+import { checkMarkdownEligibility } from "./eligibility";
+import { inLineEndingsOf, toLineFeeds } from "./line-endings";
 import { reconcileMarkdown } from "./reconcile";
-import type { MarkdownEditorProps, MarkdownReadOnlyReason } from "./types";
+import type { MarkdownEditorProps, MarkdownLineSeparator, MarkdownReadOnlyReason } from "./types";
 
 // What one Markdown editor shows and what it has told its caller. It checks every value that
 // arrives from outside, hands the engine view the text to show, and turns the view's edits into
@@ -21,6 +22,12 @@ export type MarkdownEditingProps = Pick<
 
 const CHECKING: MarkdownEditingState = { kind: "checking" };
 
+/** Text the caller holds, in its own line endings, and the blocks it attributes. */
+interface CallerText {
+  text: string;
+  baseline: ParsedMarkdown;
+}
+
 export class MarkdownEditing {
   private readonly codec: MarkdownCodec;
   private props: MarkdownEditingProps | null = null;
@@ -32,6 +39,11 @@ export class MarkdownEditing {
   private baseline: ParsedMarkdown | null = null;
   /** The view reported the same blocks as `baseline`, so edits can be written. */
   private verified = false;
+  /**
+   * The value as the view first showed it. Edits that come back to its blocks, as undo does,
+   * write its text, so the caller holds its bytes again.
+   */
+  private opened: CallerText | null = null;
   private revision = 0;
   /** What the caller was last told through `onReadOnlyChange`; undefined before the first call. */
   private reportedReason: MarkdownReadOnlyReason | null | undefined = undefined;
@@ -58,30 +70,46 @@ export class MarkdownEditing {
   /** The view shows the current revision with these blocks: the third part of the proof. */
   readonly load = (blocks: readonly string[]): void => {
     if (!this.baseline || this.verified) return;
-    const expected = this.baseline.blocks.map((block) => block.canonical);
-    if (!sameBlocks(expected, blocks)) {
+    if (!sameBlocks(canonicalsOf(this.baseline), blocks)) {
       this.becomeReadOnly("unstable");
       return;
     }
     this.verified = true;
+    if (this.text !== null) this.opened = { baseline: this.baseline, text: this.text };
     this.report(null);
   };
 
   /** A user edit in the view. The caller receives the new text before this returns. */
   readonly edit = (blocks: readonly string[]): void => {
-    const props = this.props;
-    if (!props || !this.baseline || !this.verified) return;
-    const write = reconcileMarkdown({
-      codec: this.codec,
-      baseline: this.baseline,
-      blocks,
-      lineSeparator: props.lineSeparator,
-    });
+    const { props, baseline, text: previous } = this;
+    if (!props || !baseline || !this.verified || previous === null) return;
+    const write = this.write({ blocks, baseline, previous, lineSeparator: props.lineSeparator });
     this.baseline = write.baseline;
-    if (write.text === this.text) return;
+    if (write.text === previous) return;
     this.text = write.text;
     props.onChange(write.text);
   };
+
+  /** The caller's text for the view's blocks, in the caller's line endings. */
+  private write({
+    blocks,
+    baseline,
+    previous,
+    lineSeparator,
+  }: {
+    blocks: readonly string[];
+    baseline: ParsedMarkdown;
+    previous: string;
+    lineSeparator: MarkdownLineSeparator;
+  }): CallerText {
+    const opened = this.opened;
+    if (opened && sameBlocks(canonicalsOf(opened.baseline), blocks)) return opened;
+    const write = reconcileMarkdown({ codec: this.codec, baseline, blocks });
+    return {
+      baseline: write.baseline,
+      text: inLineEndingsOf({ previous, text: write.text, lineSeparator }),
+    };
+  }
 
   private show(value: string): void {
     const eligibility = checkMarkdownEligibility({ body: value, codec: this.codec });
@@ -91,6 +119,7 @@ export class MarkdownEditing {
     }
     this.baseline = eligibility.parsed;
     this.verified = false;
+    this.opened = null;
     this.revision += 1;
     this.setState({ kind: "editable", source: toLineFeeds(value), revision: this.revision });
   }
@@ -98,6 +127,7 @@ export class MarkdownEditing {
   private becomeReadOnly(reason: MarkdownReadOnlyReason): void {
     this.baseline = null;
     this.verified = false;
+    this.opened = null;
     this.setState({ kind: "read-only", reason });
     this.report(reason);
   }
@@ -112,6 +142,10 @@ export class MarkdownEditing {
     this.state = state;
     for (const listener of this.listeners) listener();
   }
+}
+
+function canonicalsOf(parsed: ParsedMarkdown): string[] {
+  return parsed.blocks.map((block) => block.canonical);
 }
 
 function sameBlocks(a: readonly string[], b: readonly string[]): boolean {

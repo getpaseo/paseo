@@ -35,7 +35,7 @@ function nodesOf(body: string): readonly JSONContent[] {
 }
 
 function write(baseline: ParsedMarkdown, blocks: readonly string[]): string {
-  return reconcileMarkdown({ codec: markdownCodec, baseline, blocks, lineSeparator: "\n" }).text;
+  return reconcileMarkdown({ codec: markdownCodec, baseline, blocks }).text;
 }
 
 /** The node with its first text that has a word in it changed, as typing would. */
@@ -55,9 +55,14 @@ function withEditedWord(node: JSONContent): JSONContent | null {
   return null;
 }
 
-/** The first paragraph that has a word to edit. */
-function firstWordParagraph(nodes: readonly JSONContent[]): number {
-  return nodes.findIndex((node) => node.type === "paragraph" && withEditedWord(node) !== null);
+/** The first paragraph that has a word to edit, with that word changed. */
+function editFirstParagraph(nodes: readonly JSONContent[]): { index: number; edited: JSONContent } {
+  for (const [index, node] of nodes.entries()) {
+    if (node.type !== "paragraph") continue;
+    const edited = withEditedWord(node);
+    if (edited) return { index, edited };
+  }
+  throw new Error("No paragraph has a word to edit");
 }
 
 /** Whether every line `after` lost from `before` belongs to `block`. */
@@ -82,11 +87,7 @@ describe("the engine codec", () => {
     });
 
     it("rewrites only the lines of an edited block", () => {
-      const nodes = nodesOf(body);
-      const index = firstWordParagraph(nodes);
-      if (index === -1) return;
-      const edited = withEditedWord(nodes[index]);
-      if (!edited) return;
+      const { index, edited } = editFirstParagraph(nodesOf(body));
       const output = write(parsed, canonicals.with(index, writeBlock(edited)));
 
       const block = parsed.blocks[index].source;
@@ -132,15 +133,11 @@ describe("the engine codec", () => {
     ).toBe(body);
   });
 
-  it("writes in the caller's line separator", () => {
-    const parsed = editable("One\r\n\r\nTwo\r\n");
-    const text = reconcileMarkdown({
-      codec: markdownCodec,
-      baseline: parsed,
-      blocks: ["One", "Three"],
-      lineSeparator: "\r\n",
-    }).text;
-    expect(text).toBe("One\r\n\r\nThree\r\n");
+  it("closes a fence left open at the end of the file when a block is added after it", () => {
+    const parsed = editable("```js\ncode");
+    const blocks = [...parsed.blocks.map((block) => block.canonical), "After"];
+    const output = write(parsed, blocks);
+    expect(editable(output).blocks.map((block) => block.canonical)).toEqual(blocks);
   });
 
   it.each([

@@ -1,10 +1,9 @@
 import { diff3Merge } from "node-diff3";
 import type { MarkdownBlock, MarkdownCodec, ParsedMarkdown } from "./codec";
-import type { MarkdownLineSeparator } from "./types";
 
 /** What an edit writes: the new body and the baseline the next edit compares against. */
 export interface MarkdownWrite {
-  /** The body in the caller's line separator. */
+  /** The body in LF. */
   text: string;
   /** The body in LF, attributed block by block. */
   baseline: ParsedMarkdown;
@@ -18,18 +17,18 @@ const BLOCK_SEPARATOR = "\n\n";
  * that provably parses to what the editor holds, and is written in canonical form otherwise.
  * Parses only the changed blocks and their neighbours.
  */
-export function reconcileMarkdown({
-  codec,
-  baseline,
-  blocks,
-  lineSeparator,
-}: {
+export interface ReconcileMarkdownInput {
   codec: MarkdownCodec;
   baseline: ParsedMarkdown;
   /** Canonical Markdown of every top-level block the editor holds. */
   blocks: readonly string[];
-  lineSeparator: MarkdownLineSeparator;
-}): MarkdownWrite {
+}
+
+export function reconcileMarkdown({
+  codec,
+  baseline,
+  blocks,
+}: ReconcileMarkdownInput): MarkdownWrite {
   const ending = baseline.blocks.at(-1)?.separator ?? "";
   const previous = withoutEnding(baseline.blocks);
   const { start, previousEnd, nextEnd } = findChangedRange(previous, blocks);
@@ -41,12 +40,12 @@ export function reconcileMarkdown({
   const output = [...previous.slice(0, start), ...written, ...previous.slice(previousEnd)];
   const placed = placeEnding({ blocks: output, ending });
   for (let index = start; index < start + written.length; index += 1) {
-    placed[index] = validateWithNeighbours({ codec, blocks: placed, index });
+    settleInPlace({ codec, blocks: placed, index });
   }
   const closedGap = written.length === 0 && start > 0 && start < placed.length;
   if (closedGap) setApart(placed, start - 1);
   const next: ParsedMarkdown = { leading: baseline.leading, blocks: placed };
-  return { text: withLineSeparator(joinMarkdown(next), lineSeparator), baseline: next };
+  return { text: joinMarkdown(next), baseline: next };
 }
 
 /** The body exactly as `parsed` attributes it. */
@@ -54,11 +53,6 @@ function joinMarkdown(parsed: ParsedMarkdown): string {
   let text = parsed.leading;
   for (const block of parsed.blocks) text += block.source + block.separator;
   return text;
-}
-
-function withLineSeparator(text: string, lineSeparator: MarkdownLineSeparator): string {
-  if (lineSeparator === "\n") return text;
-  return text.replaceAll("\n", lineSeparator);
 }
 
 interface ChangedRange {
@@ -156,9 +150,11 @@ function parsesToBlock({
 /**
  * A block is only safe in its place if it still parses as itself next to its neighbours: a
  * paragraph can turn the next line into a heading underline, a list can absorb what follows.
- * Otherwise the block is written in canonical form, apart from its neighbours.
+ * Otherwise the block is written in canonical form, apart from its neighbours. A block before it
+ * that never ends, such as a fence left open at the end of the file, would still take it in; that
+ * block is written in canonical form too, which closes it.
  */
-function validateWithNeighbours({
+function settleInPlace({
   codec,
   blocks,
   index,
@@ -166,16 +162,22 @@ function validateWithNeighbours({
   codec: MarkdownCodec;
   blocks: MarkdownBlock[];
   index: number;
-}): MarkdownBlock {
+}): void {
+  if (holdsInPlace({ codec, blocks, index })) return;
+  blocks[index] = inCanonicalForm(blocks, index);
+  if (index === 0) return;
+  setApart(blocks, index - 1);
+  if (holdsInPlace({ codec, blocks, index })) return;
+  blocks[index - 1] = inCanonicalForm(blocks, index - 1);
+}
+
+function inCanonicalForm(blocks: readonly MarkdownBlock[], index: number): MarkdownBlock {
   const block = blocks[index];
-  if (holdsInPlace({ codec, blocks, index, block })) return block;
-  const canonical: MarkdownBlock = {
+  return {
     source: block.canonical,
     separator: separatedBlock(block.separator, index === blocks.length - 1),
     canonical: block.canonical,
   };
-  if (index > 0) setApart(blocks, index - 1);
-  return canonical;
 }
 
 /** Ends the block with a blank line, so the next block cannot continue it. */
@@ -194,16 +196,14 @@ function holdsInPlace({
   codec,
   blocks,
   index,
-  block,
 }: {
   codec: MarkdownCodec;
   blocks: readonly MarkdownBlock[];
   index: number;
-  block: MarkdownBlock;
 }): boolean {
   const neighbourhood: MarkdownBlock[] = [];
   if (index > 0) neighbourhood.push(blocks[index - 1]);
-  neighbourhood.push(block);
+  neighbourhood.push(blocks[index]);
   if (index < blocks.length - 1) neighbourhood.push(blocks[index + 1]);
   const last = neighbourhood.length - 1;
   let text = "";
@@ -237,17 +237,15 @@ const MERGE_LEVELS: readonly Tokenize[] = [
  * Three-way merge of a block: the user's change (base to theirs) applied to the file's own
  * formatting (ours). Where both sides changed the same characters, the user's text wins.
  */
-export function mergeBlockSource({
-  base,
-  ours,
-  theirs,
-  level = 0,
-}: {
+export interface MergeBlockSourceInput {
   base: string;
   ours: string;
   theirs: string;
+  /** Index into the merge levels; the top level is lines. */
   level?: number;
-}): string {
+}
+
+export function mergeBlockSource({ base, ours, theirs, level = 0 }: MergeBlockSourceInput): string {
   const tokenize = MERGE_LEVELS[level];
   const regions = diff3Merge(tokenize(ours), tokenize(base), tokenize(theirs));
   let merged = "";

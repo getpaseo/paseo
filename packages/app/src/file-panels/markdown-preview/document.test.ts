@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseMarkdownPreviewDocument } from "./document";
+import { parseMarkdownPreviewDocument, sourceWithBody } from "./document";
 
 describe("parseMarkdownPreviewDocument", () => {
   it("separates YAML front matter from the Markdown body", () => {
@@ -120,5 +120,28 @@ Body
         body: "# Notes\n",
       });
     });
+  });
+});
+
+describe("sourceWithBody", () => {
+  it("starts a body after front matter that ends the file on a line of its own", () => {
+    const document = parseMarkdownPreviewDocument("---\ntitle: Notes\n---");
+    expect(sourceWithBody({ document, body: "Hello\n", lineSeparator: "\n" })).toBe(
+      "---\ntitle: Notes\n---\nHello\n",
+    );
+    expect(sourceWithBody({ document, body: "", lineSeparator: "\n" })).toBe(
+      "---\ntitle: Notes\n---",
+    );
+  });
+
+  it("keeps the prefix as it is when it already ends its line", () => {
+    const framed = parseMarkdownPreviewDocument("---\r\ntitle: Notes\r\n---\r\nOld\r\n");
+    expect(sourceWithBody({ document: framed, body: "New\r\n", lineSeparator: "\r\n" })).toBe(
+      "---\r\ntitle: Notes\r\n---\r\nNew\r\n",
+    );
+    const marked = parseMarkdownPreviewDocument("\uFEFFOld\n");
+    expect(sourceWithBody({ document: marked, body: "New\n", lineSeparator: "\n" })).toBe(
+      "\uFEFFNew\n",
+    );
   });
 });

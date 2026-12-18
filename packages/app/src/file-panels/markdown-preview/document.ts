@@ -30,6 +30,25 @@ export function parseMarkdownPreviewDocument(source: string): MarkdownPreviewDoc
   }
 }
 
+/**
+ * The source with `body` in place of the document's body. Front matter that ends the file has no
+ * line break after its closing `---`, so a body written after it starts on a line of its own.
+ */
+export function sourceWithBody({
+  document,
+  body,
+  lineSeparator,
+}: {
+  document: MarkdownPreviewDocument;
+  body: string;
+  lineSeparator: string;
+}): string {
+  const { prefix } = document;
+  const bodyStartsItsLine = prefix === "" || prefix === BYTE_ORDER_MARK || /[\r\n]$/.test(prefix);
+  if (body === "" || bodyStartsItsLine) return prefix + body;
+  return prefix + lineSeparator + body;
+}
+
 function withoutFrontMatter(source: string): MarkdownPreviewDocument {
   const prefix = source.startsWith(BYTE_ORDER_MARK) ? BYTE_ORDER_MARK : "";
   return { prefix, frontMatter: [], body: source.slice(prefix.length) };

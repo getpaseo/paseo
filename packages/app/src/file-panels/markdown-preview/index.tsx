@@ -13,7 +13,7 @@ import type { MarkdownLineSeparator, MarkdownReadOnlyReason } from "@/rich-text"
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { parseMarkdownPreviewDocument } from "./document";
+import { parseMarkdownPreviewDocument, sourceWithBody } from "./document";
 
 /** How the preview edits its file. Front matter stays as it is; the body is edited in place. */
 export interface FileMarkdownEdit {
@@ -50,7 +50,10 @@ export function FileMarkdownPreview({
     }),
     [filePath, serverId, workspaceRoot],
   );
-  const applyBody = useStableEvent((body: string) => edit?.apply(document.prefix + body));
+  const applyBody = useStableEvent((body: string) => {
+    if (!edit) return;
+    edit.apply(sourceWithBody({ document, body, lineSeparator: edit.lineSeparator }));
+  });
   const bodyEdit = useMemo<MarkdownEdit | null>(
     () =>
       edit
@@ -107,7 +110,7 @@ export function FileMarkdownPreview({
           relativePathBase={relativePathBase ?? undefined}
         >
           <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
-            {bodyEdit ? (
+            {bodyEdit && (
               <EditableMarkdown
                 text={document.body}
                 edit={bodyEdit}
@@ -117,9 +120,8 @@ export function FileMarkdownPreview({
                 client={client}
                 serverId={serverId}
               />
-            ) : (
-              readOnly
             )}
+            {!bodyEdit && readOnly}
           </MarkdownOccurrenceContext.Provider>
         </AssistantFileLinkResolverProvider>
       </View>

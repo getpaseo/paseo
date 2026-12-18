@@ -1,4 +1,5 @@
 import type { MarkdownCodec, ParsedMarkdown } from "./codec";
+import { toLineFeeds } from "./line-endings";
 import type { MarkdownReadOnlyReason } from "./types";
 
 /** Longest body, in UTF-16 code units, the editor opens. */
@@ -21,6 +22,13 @@ const REFERENCE_DEFINITION = /^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*\S/m;
 const DISPLAY_MATH = /\$\$/;
 const INLINE_MATH = /(?<![\\$\w])\$(?=\S)(?:\\.|[^$\n\\])+?(?<=\S)\$(?![\w$])/;
 const ADMONITION = /^ {0,3}>[ \t]*\[![A-Za-z]+\]/m;
+/**
+ * A diagram or math fence inside a quote or a list item. Fences at the top level are read while
+ * code is stripped; these stay in the text, behind their quote markers and list markers. Read before
+ * code spans are stripped, which would take a quoted fence for one.
+ */
+const NESTED_EMBED_FENCE =
+  /^[ \t>]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*(?:`{3,}|~{3,})[ \t]*(?:mermaid|math)(?![^\s`])/im;
 
 const STATIC_DETECTORS: readonly StaticDetector[] = [
   {
@@ -44,19 +52,22 @@ const EMBED_FENCE_LANGUAGES = new Set(["mermaid", "math"]);
  * arrives from outside the editor, never on the editor's own output. The proof's third part, the
  * mounted editor agreeing with `parsed`, is the editor's to check.
  */
+export interface CheckMarkdownEligibilityInput {
+  body: string;
+  codec: MarkdownCodec;
+}
+
 export function checkMarkdownEligibility({
   body,
   codec,
-}: {
-  body: string;
-  codec: MarkdownCodec;
-}): MarkdownEligibility {
+}: CheckMarkdownEligibilityInput): MarkdownEligibility {
   if (body.length > MAX_EDITABLE_MARKDOWN_LENGTH) return { kind: "read-only", reason: "too-large" };
   const source = toLineFeeds(body);
-  const { prose, fenceLanguages } = stripCode(source);
-  if (fenceLanguages.some((language) => EMBED_FENCE_LANGUAGES.has(language))) {
-    return { kind: "read-only", reason: "embeds" };
-  }
+  const { unfenced, prose, fenceLanguages } = stripCode(source);
+  const hasEmbedFence =
+    fenceLanguages.some((language) => EMBED_FENCE_LANGUAGES.has(language)) ||
+    NESTED_EMBED_FENCE.test(unfenced);
+  if (hasEmbedFence) return { kind: "read-only", reason: "embeds" };
   const detector = STATIC_DETECTORS.find((candidate) => candidate.matches(prose));
   if (detector) return { kind: "read-only", reason: detector.reason };
 
@@ -65,11 +76,6 @@ export function checkMarkdownEligibility({
     return { kind: "read-only", reason: "unstable" };
   }
   return { kind: "editable", parsed };
-}
-
-/** The editor works in LF. Every CRLF and lone CR becomes LF. */
-export function toLineFeeds(text: string): string {
-  return text.replace(/\r\n?/g, "\n");
 }
 
 function tilesSource(parsed: ParsedMarkdown, source: string): boolean {
@@ -92,6 +98,8 @@ function hasStableCanonicals(parsed: ParsedMarkdown, codec: MarkdownCodec): bool
 }
 
 interface StrippedSource {
+  /** The source without top-level fenced code. */
+  unfenced: string;
   /** The source without fenced code and code spans. */
   prose: string;
   /** Info-string languages of the fences, lowercased. */
@@ -118,7 +126,8 @@ function stripCode(source: string): StrippedSource {
     }
     prose.push(line);
   }
-  return { prose: prose.join("\n").replace(CODE_SPAN, ""), fenceLanguages };
+  const unfenced = prose.join("\n");
+  return { unfenced, prose: unfenced.replace(CODE_SPAN, ""), fenceLanguages };
 }
 
 function isClosingFence(line: string, fence: string): boolean {

@@ -89,6 +89,23 @@ describe("MarkdownEditing", () => {
     expect(caller.changes).toEqual(["A\r\n\r\nC\r\n"]);
   });
 
+  it("keeps the file's mixed line endings outside the edit", () => {
+    const caller = openEditor();
+    caller.render("First\r\n\r\nSecond\n", "\r\n");
+    caller.editing.load(["First", "Second"]);
+    caller.editing.edit(["First", "Changed"]);
+    expect(caller.changes).toEqual(["First\r\n\r\nChanged\n"]);
+  });
+
+  it("writes the opened bytes again when edits come back to the opened blocks", () => {
+    const caller = openEditor();
+    caller.render("_word_\n");
+    caller.editing.load(["*word*"]);
+    caller.editing.edit([]);
+    caller.editing.edit(["*word*"]);
+    expect(caller.changes).toEqual(["", "_word_\n"]);
+  });
+
   it("does not show its own edit again when the caller echoes it", () => {
     const caller = openEditor();
     caller.render("A\n");
