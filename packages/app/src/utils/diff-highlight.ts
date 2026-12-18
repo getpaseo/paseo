@@ -24,26 +24,18 @@ export function diffLinePrefix(line: DiffLine): string {
   }
 }
 
+function diffLineCodeStart(line: DiffLine): number {
+  const prefix = diffLinePrefix(line);
+  return prefix !== "" && line.content.startsWith(prefix) ? prefix.length : 0;
+}
+
 function diffLineCode(line: DiffLine): string {
-  const { content, type } = line;
-  if (type === "add" || type === "remove") {
-    return content.startsWith(type === "add" ? "+" : "-") ? content.slice(1) : content;
-  }
-  if (type === "context") {
-    return content.startsWith(" ") ? content.slice(1) : content;
-  }
-  return content;
+  const start = diffLineCodeStart(line);
+  return start === 0 ? line.content : line.content.slice(start);
 }
 
 function diffLineCodeLength(line: DiffLine): number {
-  const { content, type } = line;
-  if (type === "add" || type === "remove") {
-    return content.startsWith(type === "add" ? "+" : "-") ? content.length - 1 : content.length;
-  }
-  if (type === "context") {
-    return content.startsWith(" ") ? content.length - 1 : content.length;
-  }
-  return content.length;
+  return line.content.length - diffLineCodeStart(line);
 }
 
 type DiffSide = "old" | "new";

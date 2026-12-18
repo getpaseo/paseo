@@ -11,8 +11,8 @@ import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 const ThemedFileDiff = withUnistyles(FileDiff);
 const ThemedGitCommitHorizontal = withUnistyles(GitCommitHorizontal);
 
-// Diff panels pull in DiffDocument, ChangesSurface, and @codemirror/state word-boundary helpers,
-// so load their implementation on first render rather than shipping them in the entry bundle.
+// Diff panels pull in DiffDocument, ChangesSurface, and diff review models, so load their
+// implementation on first render rather than shipping them in the entry bundle.
 const ChangesPanel = createLazyPanel(
   async () => (await import("./diff-panel-content")).ChangesPanel,
   <PanelLoading testID="changes-panel-loading" />,
