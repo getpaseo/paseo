@@ -1332,6 +1332,10 @@ export class PiRpcAgentSession implements AgentSession {
 
   private readonly usageSessionKey = randomUUID();
 
+  getResolvedModelId(): string | null {
+    return modelToId(this.state.model);
+  }
+
   usageSession() {
     const env = this.runtimeSession.environment;
     if (this.closed) return null;

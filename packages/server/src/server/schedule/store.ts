@@ -34,7 +34,7 @@ interface ScheduleNameTargetUpsert {
   update: ScheduleUpdater;
 }
 
-function canonicalize(value: unknown): unknown {
+export function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) {
     return value.map(canonicalize);
   }
@@ -73,9 +73,12 @@ function targetIdentity(target: ScheduleTarget): unknown {
     };
   }
 
-  // Archive on finish decides what happens after a run, not what runs, so a
-  // repeated create that only changes it refreshes the existing schedule.
-  const { archiveOnFinish: _archiveOnFinish, ...config } = target.config;
+  // A repeated create refreshes the schedule when only its lifecycle preferences change.
+  const {
+    archiveOnFinish: _archiveOnFinish,
+    sessionPolicy: _sessionPolicy,
+    ...config
+  } = target.config;
   return {
     type: target.type,
     config,

@@ -857,6 +857,8 @@ export interface ProviderUsageEnvironment {
 export interface AgentSession {
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
+  /** Canonical model selected at open or resume, when the provider can report it synchronously. */
+  getResolvedModelId?(): string | null;
   usageSession?(): AgentUsageSession | null;
   readonly provider: AgentProvider;
   readonly id: string | null;

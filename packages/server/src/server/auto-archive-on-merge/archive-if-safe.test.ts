@@ -357,6 +357,13 @@ afterEach(() => {
 });
 
 describe("archiveIfSafe", () => {
+  test("keeps a workspace retained by a schedule active after merge", async () => {
+    const harness = createHarness();
+    harness.options.isWorkspaceRetained = async (id) => id === "ws-auto-archive";
+    await runArchiveIfSafe(harness);
+    expect(harness.deps.archiveByScope).not.toHaveBeenCalled();
+  });
+
   test("denies archive when checkout facts do not establish safety", async () => {
     for (const git of [{ headSha: undefined }, { behindOfOrigin: 1 }, { isDirty: null }]) {
       const harness = createHarness({ snapshot: createSnapshot({ git }) });

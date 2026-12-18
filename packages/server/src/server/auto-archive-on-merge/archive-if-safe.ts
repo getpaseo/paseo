@@ -38,6 +38,7 @@ export interface AutoArchiveArchiveOptions {
   terminalManager: TerminalManager;
   findWorkspaceIdForCwd: (cwd: string) => Promise<string | null>;
   listActiveWorkspaces: () => Promise<ActiveWorkspaceRef[]>;
+  isWorkspaceRetained?: (workspaceId: string) => Promise<boolean>;
   getAutoArchivedChangeRequestUrl: (workspaceId: string) => Promise<string | null>;
   archiveWorkspaceRecord: (
     workspaceId: string,
@@ -107,6 +108,8 @@ export async function archiveIfSafe(input: {
     if (autoArchivedChangeRequestUrl === pullRequest.url) {
       return;
     }
+
+    if (await options.isWorkspaceRetained?.(workspaceId)) return;
 
     const archiveRecordForMerge = (workspaceIdToArchive: string, archivedAt: string) =>
       options.archiveWorkspaceRecord(

@@ -5142,11 +5142,12 @@ export class AgentManager {
     agentId: string,
     prompt: AgentPromptInput,
     options?: AgentPromptSubmissionOptions,
+    promptStart?: ForegroundPromptStart,
   ): Promise<AgentRunResult> {
     try {
-      return await this.runAgentOnce(agentId, prompt, options);
+      return await this.runAgentOnce(agentId, prompt, options, promptStart);
     } catch (error) {
-      if (!isStaleProviderSessionError(error)) {
+      if (promptStart || !isStaleProviderSessionError(error)) {
         throw error;
       }
       this.logger.info(
@@ -5154,7 +5155,7 @@ export class AgentManager {
         "Provider session went stale during runAgent; reopening from persistence",
       );
       await this.reloadAgentSession(agentId);
-      return await this.runAgentOnce(agentId, prompt, options);
+      return await this.runAgentOnce(agentId, prompt, options, promptStart);
     }
   }
 
@@ -5162,8 +5163,9 @@ export class AgentManager {
     agentId: string,
     prompt: AgentPromptInput,
     options?: AgentPromptSubmissionOptions,
+    promptStart?: ForegroundPromptStart,
   ): Promise<AgentRunResult> {
-    const events = this.streamAgent(agentId, prompt, options);
+    const events = this.streamAgent(agentId, prompt, options, promptStart);
     const timeline: AgentTimelineItem[] = [];
     let finalText = "";
     let usage: AgentUsage | undefined;
@@ -5387,6 +5389,32 @@ export class AgentManager {
     return prependHandoffAttachment(prompt, handoff.attachment);
   }
 
+  private startPreparedForegroundTurn(
+    agent: ActiveManagedAgent,
+    pendingRun: PendingForegroundRun,
+    prompt: AgentPromptInput,
+    options?: AgentPromptSubmissionOptions,
+    promptStart?: ForegroundPromptStart,
+  ) {
+    const start = () => {
+      this.trackPendingSubmittedPrompt(options, prompt);
+      return agent.session.startTurn(prompt, toProviderRunOptions(options));
+    };
+    const validate = promptStart?.validateBeforeStart;
+    if (!validate) return start();
+    // A stale settings mutation can wait for this pending run to settle.
+    if (this.lifecycleMutationTails.has(agent.id)) {
+      throw new Error(`Agent ${agent.id} has a settings mutation in progress`);
+    }
+    return this.runLifecycleMutation(agent.id, async () => {
+      if (pendingRun.settled || this.agents.get(agent.id) !== agent) {
+        throw new Error(`Agent ${agent.id} became unavailable before the guarded run started`);
+      }
+      validate();
+      return start();
+    });
+  }
+
   private trackPendingSubmittedPrompt(
     options: AgentRunOptions | undefined,
     effectivePrompt: AgentPromptInput,
@@ -5422,8 +5450,13 @@ export class AgentManager {
       // A rewind still open from an earlier failure must settle before the conversation moves on.
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
-      this.trackPendingSubmittedPrompt(options, effectivePrompt);
-      const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
+      const result = await this.startPreparedForegroundTurn(
+        agent,
+        pendingRun,
+        effectivePrompt,
+        options,
+        promptStart,
+      );
       if (pendingRun.settled) {
         this.clearPendingSubmittedPrompt(options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
@@ -5584,6 +5617,9 @@ export class AgentManager {
     options?: AgentPromptSubmissionOptions,
     promptStart?: ForegroundPromptStart,
   ): AsyncGenerator<AgentStreamEvent> {
+    if (promptStart?.validateBeforeStart) {
+      throw new Error(`Agent ${agentId} became unavailable before the guarded run started`);
+    }
     await this.waitForAgentClose(agentId);
     await ensureAgentLoaded(agentId, {
       agentManager: this,
