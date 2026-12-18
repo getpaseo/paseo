@@ -12445,7 +12445,6 @@ describe("agent queue RPCs and observation", () => {
       }),
     );
   });
-
   test("listArchivedWorkspaces aborts pre-aborted and in-flight requests via AbortSignal", async () => {
     const { client, transport } = await connectQueueClient({ workspaceArchiveList: true });
 
@@ -12485,6 +12484,99 @@ describe("agent queue RPCs and observation", () => {
         payload: { requestId: sentFrame.requestId, workspaces: [], hasMore: false },
       }),
     );
+  });
+
+  test("returns queue readiness metadata and forwards soft-steer send options", async () => {
+    const { client, transport } = await connectQueueClient({
+      ownedSubscriptions: true,
+      agentMessageQueue: true,
+      agentMessageProvenance: true,
+    });
+    const readiness = {
+      isRunning: true,
+      isCompacting: false,
+      canSteer: true,
+      pendingPermissionsCount: 0,
+      nosteerUntil: null,
+      steerBlockedReason: null,
+    };
+
+    const listPromise = client.listAgentQueue("agent-a");
+    const listReq = await vi.waitFor(() => {
+      const sent = parseSentFrame(transport.sent.at(-1));
+      expect(sent).toMatchObject({
+        type: "agent.queue.sync.request",
+        args: { agentId: "agent-a" },
+      });
+      return sent;
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.queue.sync.response",
+        payload: {
+          requestId: listReq.requestId,
+          sync: { mode: "snapshot", epoch: "epoch-1", headSeq: 1, reason: "no_cursor" },
+          snapshot: {
+            items: [
+              {
+                seq: 1,
+                value: {
+                  ...QUEUED_ITEM,
+                  deliveryClass: 1,
+                  maxQueueWaitMs: 120_000,
+                  steerEligibleAt: "2026-11-30T08:02:00.000Z",
+                  originTransport: "local",
+                },
+              },
+            ],
+            meta: { held: false, readiness },
+          },
+          error: null,
+        },
+      }),
+    );
+    await expect(listPromise).resolves.toMatchObject({
+      held: false,
+      readiness,
+      items: [{ id: "msg-1", deliveryClass: 1, maxQueueWaitMs: 120_000 }],
+    });
+
+    const sendPromise = client.sendAgentMessage("agent-a", "BLOCKED", {
+      sourceAgentId: "worker-1",
+      activeTurnBehavior: "queue",
+      deliveryClass: 1,
+      maxQueueWaitMs: 120_000,
+      originTransport: "local",
+    });
+    const sendReq = await vi.waitFor(() => {
+      const sent = parseSentFrame(transport.sent.at(-1));
+      expect(sent).toMatchObject({
+        type: "send_agent_message_request",
+        agentId: "agent-a",
+        deliveryClass: 1,
+        maxQueueWaitMs: 120_000,
+        originTransport: "local",
+      });
+      return sent;
+    });
+    transport.triggerMessage(
+      wrapSessionMessage({
+        type: "send_agent_message_response",
+        payload: {
+          requestId: sendReq.requestId,
+          agentId: "agent-a",
+          accepted: true,
+          deliveryStatus: "queued",
+          messageId: "msg-2",
+          activeTurnBehavior: "queue",
+          error: null,
+        },
+      }),
+    );
+    await expect(sendPromise).resolves.toMatchObject({
+      deliveryStatus: "queued",
+      messageId: "msg-2",
+    });
   });
 });
 

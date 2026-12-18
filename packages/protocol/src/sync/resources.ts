@@ -1,5 +1,6 @@
 // Zero-Zod descriptors for the resources the daemon ships. Only type imports from messages.ts.
 import type {
+  AgentQueueMeta,
   ArchivedAgentHeadItem,
   ArchivedWorkspaceHeadItem,
   ArchiveHeadMeta,
@@ -12,7 +13,7 @@ export const AgentQueueCollection = defineSyncCollection<
   "agent.queue",
   { agentId: string },
   QueuedAgentMessagePayload,
-  { held: boolean }
+  AgentQueueMeta
 >({
   prefix: "agent.queue",
   key: ({ agentId }) => agentId,

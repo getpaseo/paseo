@@ -1761,6 +1761,23 @@ export const FetchAgentRequestMessageSchema = z.object({
   agentId: z.string(),
 });
 
+export const AgentMessageDeliveryClassSchema = z.union([
+  z.literal(0),
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+]);
+export type AgentMessageDeliveryClass = z.infer<typeof AgentMessageDeliveryClassSchema>;
+
+export const AgentMessageOriginTransportSchema = z.enum([
+  "local",
+  "cloud",
+  "nats",
+  "holepunch",
+  "github",
+]);
+export type AgentMessageOriginTransport = z.infer<typeof AgentMessageOriginTransportSchema>;
+
 export const SendAgentMessageRequestSchema = z.object({
   type: z.literal("send_agent_message_request"),
   requestId: z.string(),
@@ -1774,6 +1791,12 @@ export const SendAgentMessageRequestSchema = z.object({
   messageId: z.string().optional(), // Client-provided ID for deduplication
   /** Non-agent senders default to interrupt; agent senders default to queue. */
   activeTurnBehavior: AgentActiveTurnBehaviorSchema.optional(),
+  /** Optional 4-class cooperative tool-boundary soft-steer policy class (0..3). */
+  deliveryClass: AgentMessageDeliveryClassSchema.optional(),
+  /** Optional soft-steer age threshold in ms (null disables soft-steer promotion). */
+  maxQueueWaitMs: z.number().int().nonnegative().nullable().optional(),
+  /** Transport origin for soft-steer eligibility; non-local origins never soft-steer. */
+  originTransport: AgentMessageOriginTransportSchema.optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
 });
@@ -2438,6 +2461,27 @@ export const QueuedMessageSenderSchema = z.discriminatedUnion("kind", [
 
 export type QueuedMessageSender = z.infer<typeof QueuedMessageSenderSchema>;
 
+export const AgentQueueReadinessSchema = z.object({
+  isRunning: z.boolean(),
+  isCompacting: z.boolean(),
+  canSteer: z.boolean(),
+  pendingPermissionsCount: z.number().int().nonnegative(),
+  nosteerUntil: z.string().nullable(),
+  /**
+   * Open string for forward compatibility. Known values:
+   * "idle" | "no_native_steer" | "compacting" | "pending_permission" |
+   * "nosteer_until" | "invalid_nosteer_until" | "external_review" | null.
+   */
+  steerBlockedReason: z.string().nullable(),
+});
+export type AgentQueueReadiness = z.infer<typeof AgentQueueReadinessSchema>;
+
+export const AgentQueueMetaSchema = z.object({
+  held: z.boolean(),
+  readiness: AgentQueueReadinessSchema.optional(),
+});
+export type AgentQueueMeta = z.infer<typeof AgentQueueMetaSchema>;
+
 export const QueuedAgentMessagePayloadSchema = z.object({
   id: z.string(),
   seq: z.number().int().positive(),
@@ -2449,6 +2493,10 @@ export const QueuedAgentMessagePayloadSchema = z.object({
   state: z.enum(["queued", "dispatching"]),
   // The message moves the agent to this provider before it runs.
   providerSwitch: QueuedProviderSwitchSchema.optional(),
+  deliveryClass: AgentMessageDeliveryClassSchema.optional(),
+  maxQueueWaitMs: z.number().int().nonnegative().nullable().optional(),
+  steerEligibleAt: z.string().nullable().optional(),
+  originTransport: AgentMessageOriginTransportSchema.optional(),
 });
 
 export type QueuedAgentMessagePayload = z.infer<typeof QueuedAgentMessagePayloadSchema>;
@@ -2459,7 +2507,7 @@ const AgentQueueSyncSchemas = defineSyncCollectionSchemas({
   resource: AgentQueueCollection,
   args: z.object({ agentId: z.string() }),
   item: QueuedAgentMessagePayloadSchema,
-  meta: z.object({ held: z.boolean() }),
+  meta: AgentQueueMetaSchema,
 });
 
 export const AgentQueueSyncRequestMessageSchema = AgentQueueSyncSchemas.request;

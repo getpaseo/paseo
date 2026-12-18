@@ -2,7 +2,7 @@ import type { ChangeRequestWatches } from "../change-request-watches/index.js";
 import { changeRequestStatusSchema } from "../../../services/change-request-source.js";
 import { registerPluginTools } from "./plugin-tools.js";
 import type { AgentSubscriptions } from "../agent-subscriptions/index.js";
-import type { AgentMessageDelivery } from "../agent-messages/index.js";
+import { isExternalReviewLabels, type AgentMessageDelivery } from "../agent-messages/index.js";
 import type { AgentMessageReceipt } from "../agent-messages/delivery.js";
 import {
   describeSubscribedUpdates,
@@ -30,6 +30,8 @@ import type { AgentMode, AgentProvider, AgentSessionConfig } from "../agent-sdk-
 import type { AgentManager, ManagedAgent } from "../agent-manager.js";
 import {
   AgentActiveTurnBehaviorSchema,
+  AgentMessageDeliveryClassSchema,
+  AgentMessageOriginTransportSchema,
   AgentProfileSchema,
   type DaemonPermission,
 } from "@getpaseo/protocol/messages";
@@ -1002,9 +1004,28 @@ function createToolCatalog(
                 },
               }
             : context;
+        const applyRemoteSoftSteerPolicy = async (
+          rawInput: Record<string, unknown>,
+        ): Promise<Record<string, unknown>> => {
+          if (name !== "send_agent_prompt" || destination === options.serverId || !callerAgentId) {
+            return rawInput;
+          }
+          const liveLabels = agentManager.getAgentLabels?.(callerAgentId);
+          if (liveLabels !== undefined) {
+            return isExternalReviewLabels(liveLabels)
+              ? { ...rawInput, maxQueueWaitMs: null }
+              : rawInput;
+          }
+          const stored = await agentStorage.get(callerAgentId);
+          if (!stored || isExternalReviewLabels(stored.labels)) {
+            return { ...rawInput, maxQueueWaitMs: null };
+          }
+          return rawInput;
+        };
         try {
+          const forwardedInput = await applyRemoteSoftSteerPolicy(input);
           const response = await hostResolver.use(serverId, (host) =>
-            host[operation](input, operationContext),
+            host[operation](forwardedInput, operationContext),
           );
           const remoteCreateMeta = await registerRemoteCreation(name, destination, input, response);
           return {
@@ -1548,6 +1569,21 @@ function createToolCatalog(
     agentId: AGENT_ID_INPUT_SCHEMA,
     prompt: z.string(),
     sessionMode: z.string().optional().describe("Optional mode to set before running the prompt."),
+    deliveryClass: AgentMessageDeliveryClassSchema.optional().describe(
+      "Optional 4-class cooperative tool-boundary soft-steer policy class (0: 0s local-only control/safety, 1: 120s blocking peer / paired cross-host minimum, 2: 240-300s async completion, 3: 600s default/low-priority).",
+    ),
+    maxQueueWaitMs: z
+      .number()
+      .int()
+      .nonnegative()
+      .nullable()
+      .optional()
+      .describe(
+        "Optional soft-steer age threshold in ms (null disables soft-steer promotion; overrides class default for classes 0-3, floored at 120000ms for paired cross-host peers).",
+      ),
+    originTransport: AgentMessageOriginTransportSchema.optional().describe(
+      "Origin transport for soft-steer eligibility; non-local transports (cloud, nats, holepunch, github) never soft-steer.",
+    ),
   };
   const agentToAgentSendAgentPromptInputSchema = {
     ...commonSendAgentPromptInputSchema,
@@ -2480,6 +2516,21 @@ function createToolCatalog(
     }
   }
 
+  function shouldQueuePrompt(input: {
+    activeTurnBehavior: string | undefined;
+    deliveryClass: number | undefined;
+    maxQueueWaitMs: number | null | undefined;
+    originTransport: string | undefined;
+  }): boolean {
+    return (
+      Boolean(callerAgentId) ||
+      input.activeTurnBehavior === "queue" ||
+      input.deliveryClass !== undefined ||
+      input.maxQueueWaitMs !== undefined ||
+      input.originTransport !== undefined
+    );
+  }
+
   registerTool(
     "send_agent_prompt",
     {
@@ -2500,9 +2551,22 @@ function createToolCatalog(
         guidance: z.string().optional(),
       },
     },
-    async ({ agentId: requestedAgentId, prompt, sessionMode, activeTurnBehavior }) => {
+    async ({
+      agentId: requestedAgentId,
+      prompt,
+      sessionMode,
+      deliveryClass,
+      maxQueueWaitMs,
+      originTransport,
+      activeTurnBehavior,
+    }) => {
       const agentId = await resolveToolAgentId(requestedAgentId);
-      const useQueue = Boolean(callerAgentId) || activeTurnBehavior === "queue";
+      const useQueue = shouldQueuePrompt({
+        activeTurnBehavior,
+        deliveryClass,
+        maxQueueWaitMs,
+        originTransport,
+      });
       if (useQueue) await assertQueueRecipientExists(agentId);
       if (sessionMode !== undefined) {
         await callerPolicy.assertSelfWithinCeiling({ agentId, modeId: sessionMode });
@@ -2546,6 +2610,9 @@ function createToolCatalog(
               }
             : undefined,
           sessionMode,
+          deliveryClass,
+          maxQueueWaitMs,
+          originTransport,
           activeTurnBehavior: activeTurnBehavior ?? "steer",
         });
         return formatQueuedResponse(receipt);

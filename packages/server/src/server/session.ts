@@ -582,6 +582,7 @@ export interface SessionOptions {
   mcpServer?: PaseoMcpServer;
   sourceId?: string;
   routed?: boolean;
+  routedProducerServerId?: string | null;
   browserToolsBroker?: BrowserToolsBroker | null;
   clientId: string;
   permissions: readonly DaemonPermission[];
@@ -900,7 +901,9 @@ export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
   private readonly mcpServerSession: McpServerSession | null;
+  private readonly serverId: string | undefined;
   private routed = false;
+  private routedProducerServerId: string | null = null;
   isRouted(): boolean {
     return this.routed;
   }
@@ -912,8 +915,9 @@ export class Session {
     this.hostSourceId = sourceId;
     this.connectedHostSession?.setSource(sourceId);
   }
-  setRouted(routed: boolean): void {
+  setRouted(routed: boolean, producerServerId: string | null = null): void {
     this.routed = routed;
+    this.routedProducerServerId = routed ? producerServerId : null;
   }
   readonly delivery = new SessionDelivery(
     (source, message) => {
@@ -1142,6 +1146,8 @@ export class Session {
     this.appVersion = appVersion ?? null;
     this.clientCapabilities = parseClientCapabilities(clientCapabilities);
     this.sessionId = uuidv4();
+    this.serverId = serverId;
+    this.setRouted(Boolean(options.routed), options.routedProducerServerId);
     this.hostSourceId = hostSource(options);
     this.connectedHostSession = createHostSession(options, this);
     this.tunnelSession = createTunnelSession(options, this);
@@ -1163,7 +1169,6 @@ export class Session {
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
     this.ownsAgentQueue = !options.agentQueue;
-    this.agentQueue = this.resolveAgentQueue(options);
     this.ownsArchiveHeads = !options.archiveHeads;
     this.archiveHeads =
       options.archiveHeads ??
@@ -1212,6 +1217,7 @@ export class Session {
     });
     this.agentManager = agentManager;
     this.agentStorage = agentStorage;
+    this.agentQueue = this.resolveAgentQueue(options);
     this.projectRegistry = projectRegistry;
     this.workspaceRegistry = workspaceRegistry;
     this.directorySync = resolveDirectorySync(directorySync);
@@ -11465,6 +11471,9 @@ export class Session {
         sourceAgentServerId: msg.sourceAgentServerId,
         sessionMode: msg.sessionMode,
         activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
+        ...(msg.deliveryClass !== undefined ? { deliveryClass: msg.deliveryClass } : {}),
+        ...(msg.maxQueueWaitMs !== undefined ? { maxQueueWaitMs: msg.maxQueueWaitMs } : {}),
+        ...(msg.originTransport !== undefined ? { originTransport: msg.originTransport } : {}),
       };
       const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
       let queuedReceipt:
@@ -11472,6 +11481,16 @@ export class Session {
         | undefined;
       const enqueue = async () => {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
+        const normalizedServerId =
+          msg.sourceAgentServerId && (!this.serverId || msg.sourceAgentServerId !== this.serverId)
+            ? msg.sourceAgentServerId
+            : undefined;
+        const effectiveMaxQueueWaitMs =
+          msg.sourceAgentId &&
+          normalizedServerId &&
+          (!this.routed || this.routedProducerServerId !== normalizedServerId)
+            ? null
+            : msg.maxQueueWaitMs;
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
           messageId: msg.messageId,
@@ -11483,14 +11502,19 @@ export class Session {
                 source: {
                   kind: "agent-message" as const,
                   agentId: msg.sourceAgentId,
-                  serverId: msg.sourceAgentServerId,
-                  title: !msg.sourceAgentServerId
+                  serverId: normalizedServerId,
+                  title: !normalizedServerId
                     ? (this.agentManager.getAgent(msg.sourceAgentId)?.config.title ?? undefined)
                     : undefined,
                 },
               }
             : {}),
           activeTurnBehavior: msg.sourceAgentId ? this.agentSenderBehavior(requested) : "queue",
+          ...(msg.deliveryClass !== undefined ? { deliveryClass: msg.deliveryClass } : {}),
+          ...(effectiveMaxQueueWaitMs !== undefined
+            ? { maxQueueWaitMs: effectiveMaxQueueWaitMs }
+            : {}),
+          ...(msg.originTransport !== undefined ? { originTransport: msg.originTransport } : {}),
           sessionMode: msg.sessionMode,
           clearPendingPermissions: false,
         });
@@ -11537,7 +11561,11 @@ export class Session {
           );
         }
       };
-      if (msg.sourceAgentId || requested === "queue") {
+      const hasSoftSteerPolicy =
+        msg.deliveryClass !== undefined ||
+        msg.maxQueueWaitMs !== undefined ||
+        msg.originTransport !== undefined;
+      if (msg.sourceAgentId || requested === "queue" || hasSoftSteerPolicy) {
         // The queue owns the message until it is delivered, so a retry is answered at once.
         if (msg.messageId)
           await this.messageReceipts.accept({

@@ -3078,6 +3078,10 @@ class ClaudeAgentSession implements AgentSession {
     return { turnId };
   }
 
+  isCompacting(): boolean {
+    return this.compactionMarkerOpen;
+  }
+
   async steerActiveTurn(
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,

@@ -1,4 +1,9 @@
-import type { AgentAttachment, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
+import type {
+  AgentAttachment,
+  AgentMessageDeliveryClass,
+  AgentMessageOriginTransport,
+  QueuedProviderSwitch,
+} from "@getpaseo/protocol/messages";
 import type { DaemonDatabase, SchemaModule, WriteSql } from "../../../database/index.js";
 import type { AgentPromptSource } from "../envelope.js";
 import {
@@ -54,10 +59,21 @@ CREATE TABLE agent_message_queue_items (
 );
 `;
 
+const SCHEMA_V2 = `
+ALTER TABLE agent_message_queue_items
+  ADD COLUMN delivery_class INTEGER CHECK (delivery_class IS NULL OR delivery_class IN (0, 1, 2, 3));
+ALTER TABLE agent_message_queue_items
+  ADD COLUMN max_queue_wait_ms INTEGER CHECK (max_queue_wait_ms IS NULL OR max_queue_wait_ms >= -1);
+ALTER TABLE agent_message_queue_items
+  ADD COLUMN origin_transport TEXT CHECK (
+    origin_transport IS NULL OR origin_transport IN ('local', 'cloud', 'nats', 'holepunch', 'github')
+  );
+`;
+
 /** The agent message queue store's schema in the daemon database. */
 export const agentMessageQueueSchema: SchemaModule = {
   name: "agent_message_queues",
-  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }],
+  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }, { up: (sql) => sql.exec(SCHEMA_V2) }],
 };
 
 interface QueueItemRow {
@@ -70,6 +86,9 @@ interface QueueItemRow {
   source_json: string | null;
   session_mode_json: string | null;
   provider_switch_json: string | null;
+  delivery_class: AgentMessageDeliveryClass | null;
+  max_queue_wait_ms: number | null;
+  origin_transport: AgentMessageOriginTransport | null;
   unarchive: number;
   clear_pending_permissions: number;
   urgency: QueuedMessageUrgency | null;
@@ -81,7 +100,8 @@ interface QueueItemRow {
 
 const ITEM_COLUMNS =
   "recipient_id, id_json, seq, enqueued_at, text_json, attachments_json, source_json, " +
-  "session_mode_json, provider_switch_json, unarchive, clear_pending_permissions, urgency, held, " +
+  "session_mode_json, provider_switch_json, delivery_class, max_queue_wait_ms, origin_transport, " +
+  "unarchive, clear_pending_permissions, urgency, held, " +
   "state, dispatch_attempted_at, fingerprint_json";
 
 function encodeText(value: string): string {
@@ -112,6 +132,15 @@ function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
   }
   if (row.provider_switch_json !== null) {
     record.providerSwitch = JSON.parse(row.provider_switch_json) as QueuedProviderSwitch;
+  }
+  if (row.delivery_class !== null) {
+    record.deliveryClass = row.delivery_class;
+  }
+  if (row.max_queue_wait_ms !== null) {
+    record.maxQueueWaitMs = row.max_queue_wait_ms < 0 ? null : row.max_queue_wait_ms;
+  }
+  if (row.origin_transport !== null) {
+    record.originTransport = row.origin_transport;
   }
   if (row.dispatch_attempted_at !== null) {
     record.dispatchAttemptedAt = row.dispatch_attempted_at;
@@ -201,6 +230,15 @@ function buildInsertedRecord(input: {
   if (message.providerSwitch !== undefined) {
     record.providerSwitch = structuredClone(message.providerSwitch);
   }
+  if (message.deliveryClass !== undefined) {
+    record.deliveryClass = message.deliveryClass;
+  }
+  if (message.maxQueueWaitMs !== undefined) {
+    record.maxQueueWaitMs = message.maxQueueWaitMs;
+  }
+  if (message.originTransport !== undefined) {
+    record.originTransport = message.originTransport;
+  }
   if (message.fingerprint !== undefined) {
     record.fingerprint = message.fingerprint;
   }
@@ -211,7 +249,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
   const { sql, record } = input;
   sql.run(
     `INSERT INTO agent_message_queue_items (${ITEM_COLUMNS}) ` +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     record.recipientId,
     encodeText(record.id),
     record.seq,
@@ -221,6 +259,9 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
     record.source === null ? null : JSON.stringify(record.source),
     record.sessionMode === undefined ? null : encodeText(record.sessionMode),
     record.providerSwitch === undefined ? null : JSON.stringify(record.providerSwitch),
+    record.deliveryClass ?? null,
+    record.maxQueueWaitMs === undefined ? null : (record.maxQueueWaitMs ?? -1),
+    record.originTransport ?? null,
     record.unarchive ? 1 : 0,
     record.clearPendingPermissions ? 1 : 0,
     record.urgency,

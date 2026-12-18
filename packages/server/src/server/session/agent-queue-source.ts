@@ -1,15 +1,21 @@
-import type { QueuedAgentMessagePayload, QueuedMessageSender } from "@getpaseo/protocol/messages";
-import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 import type {
-  AgentMessageDelivery,
-  PersistedQueuedMessage,
+  AgentQueueMeta,
+  AgentQueueReadiness,
+  QueuedAgentMessagePayload,
+  QueuedMessageSender,
+} from "@getpaseo/protocol/messages";
+import { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
+import {
+  computeSteerEligibleAt,
+  type AgentMessageDelivery,
+  type PersistedQueuedMessage,
 } from "../agent/agent-messages/index.js";
 import { createMemoryCollectionBackend, type MemoryCollectionBackend } from "../sync/index.js";
 
 export type AgentQueueBackend = MemoryCollectionBackend<
   { agentId: string },
   QueuedAgentMessagePayload,
-  { held: boolean }
+  AgentQueueMeta
 >;
 
 function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): QueuedMessageSender {
@@ -41,6 +47,29 @@ function toQueuedMessageSender(source: PersistedQueuedMessage["source"]): Queued
 export function toQueuedAgentMessagePayload(
   record: PersistedQueuedMessage,
 ): QueuedAgentMessagePayload {
+  const computedSteerEligibleAt =
+    record.urgency !== null
+      ? null
+      : computeSteerEligibleAt({
+          enqueuedAt: record.enqueuedAt,
+          deliveryClass: record.deliveryClass,
+          maxQueueWaitMs: record.maxQueueWaitMs,
+          originTransport: record.originTransport,
+          hasSource: record.source !== null,
+          hasRemoteServerId: Boolean(
+            record.source && "serverId" in record.source && record.source.serverId,
+          ),
+          isChangeRequestUpdate: record.source?.kind === "change-request-update",
+          isHeld: record.held,
+          hasProviderSwitch: Boolean(record.providerSwitch),
+          hasSessionMode: record.sessionMode !== undefined,
+        });
+  const hasExplicitPolicy =
+    record.deliveryClass !== undefined ||
+    record.maxQueueWaitMs !== undefined ||
+    record.originTransport !== undefined;
+  const steerEligibleAt =
+    hasExplicitPolicy || computedSteerEligibleAt !== null ? computedSteerEligibleAt : undefined;
   return {
     id: record.id,
     seq: record.seq,
@@ -48,6 +77,10 @@ export function toQueuedAgentMessagePayload(
     text: record.text,
     ...(record.attachments.length > 0 ? { attachments: record.attachments } : {}),
     ...(record.providerSwitch ? { providerSwitch: record.providerSwitch } : {}),
+    ...(record.deliveryClass !== undefined ? { deliveryClass: record.deliveryClass } : {}),
+    ...(record.maxQueueWaitMs !== undefined ? { maxQueueWaitMs: record.maxQueueWaitMs } : {}),
+    ...(steerEligibleAt !== undefined ? { steerEligibleAt } : {}),
+    ...(record.originTransport !== undefined ? { originTransport: record.originTransport } : {}),
     sender: toQueuedMessageSender(record.source),
     held: record.held,
     state: record.state,
@@ -60,16 +93,31 @@ export function toQueuedAgentMessagePayload(
  */
 export function createAgentQueueBackend(options: {
   agentMessages: Pick<AgentMessageDelivery, "list" | "onChange">;
+  getReadiness?: (
+    agentId: string,
+  ) => AgentQueueReadiness | undefined | Promise<AgentQueueReadiness | undefined>;
+  onReadinessChange?: (notify: (agentId: string) => void) => () => void;
   onError?: (error: unknown, args: { agentId: string }) => void;
 }): AgentQueueBackend {
-  const { agentMessages } = options;
+  const { agentMessages, getReadiness, onReadinessChange } = options;
   return createMemoryCollectionBackend({
     resource: AgentQueueCollection,
     read: async ({ agentId }) => {
       const { held, items } = await agentMessages.list(agentId);
-      return { items: items.map(toQueuedAgentMessagePayload), meta: { held } };
+      const readiness = await getReadiness?.(agentId);
+      return {
+        items: items.map(toQueuedAgentMessagePayload),
+        meta: readiness ? { held, readiness } : { held },
+      };
     },
-    onChange: (notify) => agentMessages.onChange((agentId) => notify({ agentId })),
+    onChange: (notify) => {
+      const unsubscribeQueue = agentMessages.onChange((agentId) => notify({ agentId }));
+      const unsubscribeReadiness = onReadinessChange?.((agentId) => notify({ agentId }));
+      return () => {
+        unsubscribeQueue();
+        unsubscribeReadiness?.();
+      };
+    },
     onError: options.onError,
   });
 }

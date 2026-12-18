@@ -1524,6 +1524,12 @@ export class PiRpcAgentSession implements AgentSession {
     return { turnId };
   }
 
+  private compacting = false;
+
+  isCompacting(): boolean {
+    return this.compacting || this.compactionPromise !== null;
+  }
+
   async steerActiveTurn(
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
@@ -1830,6 +1836,7 @@ export class PiRpcAgentSession implements AgentSession {
       return;
     }
     this.closed = true;
+    this.compacting = false;
     this.closeController.abort();
     this.extensionHost.close();
     this.usagePoller.close();
@@ -2541,6 +2548,7 @@ export class PiRpcAgentSession implements AgentSession {
         return;
       }
       case "compaction_start":
+        this.compacting = true;
         this.emitCompactionTimeline({
           turnId,
           item: {
@@ -2551,6 +2559,7 @@ export class PiRpcAgentSession implements AgentSession {
         });
         return;
       case "compaction_end":
+        this.compacting = false;
         this.emitCompactionTimeline({
           turnId,
           item: {
@@ -2832,6 +2841,7 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   private completeTurn(turnId: string | undefined, messages: PiAgentMessage[]): void {
+    this.compacting = false;
     this.flushActiveAssistantContent(turnId);
     this.activeAssistantMessageId = null;
     const errorMessage = latestPiErrorMessage(messages);

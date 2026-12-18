@@ -30,6 +30,22 @@ export {
   type QueuedMessageUrgency,
   type WithdrawStoreResult,
 } from "./store.js";
+export {
+  EXTERNAL_REVIEW_ROLE,
+  AGENT_ROLE_LABEL,
+  NOSTEER_UNTIL_LABEL,
+  DEFAULT_MAX_QUEUE_WAIT_MS,
+  computeSteerEligibleAt,
+  computeSteerEligibleAtMs,
+  evaluateAgentQueueReadiness,
+  isExternalReviewLabels,
+  parseNosteerUntil,
+  resolveMaxQueueWaitMs,
+  type EvaluateAgentQueueReadinessInput,
+  type EvaluatedAgentQueueReadiness,
+  type ParsedNosteerLease,
+  type SoftSteerPolicyConfig,
+} from "./soft-steer.js";
 export { createMemoryAgentMessageQueueStore } from "./internal/memory-store.js";
 export {
   agentMessageQueueSchema,

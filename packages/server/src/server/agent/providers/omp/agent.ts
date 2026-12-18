@@ -1077,6 +1077,12 @@ export class OmpAgentSession implements AgentSession {
     return { turnId };
   }
 
+  private eventCompacting = false;
+
+  isCompacting(): boolean {
+    return Boolean(this.manualCompactionRunning || this.eventCompacting || this.state.isCompacting);
+  }
+
   async steerActiveTurn(
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
@@ -1445,6 +1451,7 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
     this.closed = true;
+    this.eventCompacting = false;
     this.unsubscribeRuntime?.();
     this.usagePoller.close();
     this.cancelNoTurnPromptCompletion();
@@ -2395,6 +2402,7 @@ export class OmpAgentSession implements AgentSession {
     event: Extract<OmpAgentSessionEvent, { type: "compaction_start" | "compaction_end" }>,
     turnId: string | undefined,
   ): void {
+    this.eventCompacting = event.type === "compaction_start";
     // A manual compact emits its own rows around the request.
     if (this.manualCompactionRunning) {
       return;
@@ -2631,6 +2639,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private completeTurn(turnId: string | undefined, messages: OmpAgentMessage[]): void {
+    this.eventCompacting = false;
     // OMP reports a stopped turn as a terminal response carrying its interrupt
     // text as an error. That is the user's own Stop, not a failed turn.
     if (isOmpAbortedTerminalResponse(messages)) {
