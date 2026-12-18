@@ -2553,6 +2553,7 @@ export const es: TranslationResources = {
       both: "Rebobinar conversaciones y archivos",
     },
     errors: {
+      missingImages: "No se pudieron restaurar algunas imágenes.",
       failed: "No se pudo rebobinar el agente",
     },
   },
@@ -2848,6 +2849,7 @@ export const es: TranslationResources = {
   settings: {
     title: "Ajustes",
     loading: "Cargando configuración...",
+    loadFailed: "No se pueden cargar los ajustes",
     groups: {
       app: "Este dispositivo",
       host: "Host",
@@ -3658,8 +3660,10 @@ export const es: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Connect to this host to manage workspaces",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
         sectionTitle: "Terminal profiles",

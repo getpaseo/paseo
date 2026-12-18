@@ -760,33 +760,44 @@ describe("stream reducer canonical tool calls", () => {
     });
   });
 
-  it("keeps repeated call ids in different turns as distinct timeline rows", () => {
-    const callId = "tool-reused-across-turns";
+  it("updates only the matching turn when two turns reuse a call id", () => {
+    const base = {
+      provider: "claude" as const,
+      callId: "shared",
+      name: "Task",
+    };
     const state = hydrateStreamState([
       {
         event: canonicalToolTimeline({
-          provider: "claude",
-          callId,
-          turnId: "autonomous-turn-1",
-          name: "Task",
+          ...base,
+          turnId: "first",
           status: "running",
         }),
-        timestamp: new Date("2025-01-01T09:00:00Z"),
+        timestamp: new Date(0),
       },
       {
         event: canonicalToolTimeline({
-          provider: "claude",
-          callId,
-          turnId: "autonomous-turn-2",
-          name: "Task",
+          ...base,
+          turnId: "second",
+          status: "running",
+        }),
+        timestamp: new Date(1),
+      },
+      {
+        event: canonicalToolTimeline({
+          ...base,
+          turnId: "second",
           status: "completed",
         }),
-        timestamp: new Date("2025-01-01T09:01:00Z"),
+        timestamp: new Date(2),
       },
     ]);
 
     const tools = state.filter(isAgentToolCallItem);
-    expect(tools.map((tool) => tool.turnId)).toEqual(["autonomous-turn-1", "autonomous-turn-2"]);
+    expect(tools.map((tool) => [tool.turnId, tool.payload.data.status])).toEqual([
+      ["first", "running"],
+      ["second", "completed"],
+    ]);
     expect(new Set(tools.map((tool) => tool.id)).size).toBe(2);
   });
 

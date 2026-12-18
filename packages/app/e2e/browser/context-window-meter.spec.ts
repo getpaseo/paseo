@@ -1,3 +1,4 @@
+import { WEB_SURFACE_PLANE } from "../../src/lib/web-surface-plane";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test as base } from "../support/fixtures";
 import {
@@ -33,6 +34,9 @@ import {
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { claudeAndCodexReports, expectUnpinnableRows } from "../support/helpers/usage-sidebar-item";
 import { installLoginUsage } from "../support/helpers/usage-login";
+import { installUsageReportsFixture } from "../support/helpers/usage-reports";
+import { seedWorkspace } from "../support/helpers/seed-client";
+import { getServerId } from "../support/helpers/server-id";
 
 const test = base.extend<{ agent: MockAgentSession }>({
   agent: async ({ page: _page }, provide) => {
@@ -199,7 +203,7 @@ async function expectCardsToStreamIn(
   const first = gate();
   const second = gate();
   usage.answerNext({
-    stream: [first.promise, onWorkLogin(claude!), second.promise, onWorkLogin(codex!)],
+    stream: [first.promise, onWorkLogin(claude), second.promise, onWorkLogin(codex)],
   });
   const details = await openDetails(page);
   await expect(details.getByText("Loading usage...", { exact: true })).toBeVisible();
@@ -282,7 +286,7 @@ for (const theme of ["light", "dark"] as const) {
 
     await test.step("Refresh keeps the card open and replaces it with the new report", async () => {
       const refreshed = gate();
-      usage.answerNext({ stream: [refreshed.promise, expiredLogin(onWorkLogin(claude!))] });
+      usage.answerNext({ stream: [refreshed.promise, expiredLogin(onWorkLogin(claude))] });
       const card = contextWindowDetails(page);
       await refreshUsageCard(card, "Claude");
       await expect(card.getByRole("button", { name: "Refresh Claude" })).toBeDisabled();
@@ -300,7 +304,7 @@ for (const theme of ["light", "dark"] as const) {
       // Closed while the old login's report is still on its way.
       await leaveContextWindowMeter(page);
       const slowSource = gate();
-      usage.answerNext({ stream: [slowSource.promise, onWorkLogin(claude!)] });
+      usage.answerNext({ stream: [slowSource.promise, onWorkLogin(claude)] });
       const closedEarly = await hoverContextWindowMeter(page);
       await expect(usageCard(closedEarly, "claude:work").getByText(LOGIN_EXPIRED)).toBeVisible();
       await leaveContextWindowMeter(page);
@@ -309,7 +313,7 @@ for (const theme of ["light", "dark"] as const) {
       const resumed = gate();
       const finished = gate();
       usage.answerNext({
-        stream: [resumed.promise, onPersonalLogin(claude!), finished.promise],
+        stream: [resumed.promise, onPersonalLogin(claude), finished.promise],
       });
       const card = await hoverContextWindowMeter(page);
       await expect(card.getByText("Loading usage...", { exact: true })).toBeVisible();
@@ -326,7 +330,7 @@ for (const theme of ["light", "dark"] as const) {
     });
 
     await test.step("a report with a problem shows it on the card", async () => {
-      usage.answerNext([expiredLogin(onWorkLogin(claude!))]);
+      usage.answerNext([expiredLogin(onWorkLogin(claude))]);
       await reloadAgent(page);
       const card = await hoverContextWindowMeter(page);
       await expect(card.getByText(LOGIN_EXPIRED)).toBeVisible();
@@ -366,7 +370,7 @@ for (const theme of ["light", "dark"] as const) {
     });
 
     await test.step("Refresh replaces the card with the source's new report", async () => {
-      usage.answerNext([expiredLogin(onWorkLogin(claude!))]);
+      usage.answerNext([expiredLogin(onWorkLogin(claude))]);
       const sheet = contextWindowDetails(page);
       await refreshUsageCard(sheet, "Claude");
       await expect(sheet.getByText(LOGIN_EXPIRED)).toBeVisible();
@@ -397,14 +401,14 @@ test("an open with loaded usage paints it in its first frame and never moves", a
   const usage = await scriptAgentUsage(page);
   await page.setViewportSize(DESKTOP);
   await openAgent(page, agent);
-  usage.answerNext([onWorkLogin(claude!)]);
+  usage.answerNext([onWorkLogin(claude)]);
   const loaded = await hoverContextWindowMeter(page);
   await expect(usageCard(loaded, "claude:work")).toBeVisible();
   await leaveContextWindowMeter(page);
 
   // The reopen's own request stays unanswered until the card has been on screen a while.
   const refetch = gate();
-  usage.answerNext({ stream: [refetch.promise, onWorkLogin(claude!)] });
+  usage.answerNext({ stream: [refetch.promise, onWorkLogin(claude)] });
   const recording = await recordContextWindowFrames(page);
   const reopened = await hoverContextWindowMeter(page);
   await page.waitForTimeout(300);
@@ -426,7 +430,7 @@ test("usage arriving after the card opens never moves its bottom edge", async ({
   await openAgent(page, agent);
 
   const arrival = gate();
-  usage.answerNext({ stream: [arrival.promise, onWorkLogin(claude!)] });
+  usage.answerNext({ stream: [arrival.promise, onWorkLogin(claude)] });
   const recording = await recordContextWindowFrames(page);
   const card = await hoverContextWindowMeter(page);
   await expect(card.getByText("Loading usage...", { exact: true })).toBeVisible();
@@ -452,7 +456,7 @@ test("context details support keyboard entry and dismiss when the viewport moves
   const stop = page.getByRole("button", { name: /stop|cancel/i }).first();
   await expect(stop).toBeVisible();
   const [claude] = claudeAndCodexReports();
-  usage.answerNext([onPersonalLogin(claude!)]);
+  usage.answerNext([onPersonalLogin(claude)]);
   const meter = page.getByTestId("context-window-meter");
   const trigger = page.getByRole("button", {
     name: (await meter.getAttribute("aria-label"))!,
@@ -470,7 +474,7 @@ test("context details support keyboard entry and dismiss when the viewport moves
   await expect(stop).toBeVisible();
   await expect(trigger).toBeFocused();
   for (const key of ["Enter", " "]) {
-    usage.answerNext([onPersonalLogin(claude!)]);
+    usage.answerNext([onPersonalLogin(claude)]);
     await trigger.press(key);
     await expect(details).toBeVisible();
     await page.keyboard.press("Escape");
@@ -478,7 +482,14 @@ test("context details support keyboard entry and dismiss when the viewport moves
     await expect(stop).toBeVisible();
     await expect(trigger).toBeFocused();
   }
-  usage.answerNext([onPersonalLogin(claude!)]);
+  usage.answerNext([onPersonalLogin(claude)]);
+  await trigger.press("ArrowDown");
+  await expect(details).toBeVisible();
+  await expect(details.getByRole("button", { name: "Refresh Claude", exact: true })).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+b");
+  await expect(details).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  usage.answerNext([onPersonalLogin(claude)]);
   await trigger.press("ArrowDown");
   await expect(details).toBeVisible();
   await page.setViewportSize({ width: 1280, height: 850 });
@@ -516,7 +527,7 @@ test("pointer hovering context details preserves composer focus", async ({ page,
   await page.setViewportSize(DESKTOP);
   await openAgent(page, agent);
   const [claude] = claudeAndCodexReports();
-  usage.answerNext([onPersonalLogin(claude!)]);
+  usage.answerNext([onPersonalLogin(claude)]);
   const input = composerLocator(page);
   await input.focus();
   await hoverContextWindowMeter(page);
@@ -530,7 +541,7 @@ test("Find remains available after dismissing context details", async ({ page, a
   await page.setViewportSize(DESKTOP);
   await openAgent(page, agent);
   const [claude] = claudeAndCodexReports();
-  usage.answerNext([onPersonalLogin(claude!)]);
+  usage.answerNext([onPersonalLogin(claude)]);
   const meter = page.getByTestId("context-window-meter");
   const trigger = page.getByRole("button", {
     name: (await meter.getAttribute("aria-label"))!,
@@ -724,5 +735,152 @@ test("switching agent tabs during the 100 ms close grace period closes the hover
     await expect(contextWindowDetails(page)).toHaveCount(0);
   } finally {
     await first.cleanup();
+  }
+});
+
+/**
+ * Presents desktop browser surfaces the way the Electron app does: a body-level host on the
+ * browser plane, painted above app content, with one surface per presented browser pane.
+ */
+async function presentBrowserSurfaces(
+  page: Page,
+  surfaces: { left: number; right: number }[],
+): Promise<void> {
+  await page.evaluate(
+    ({ bounds, browserPlane }) => {
+      const host = document.createElement("div");
+      host.id = "paseo-browser-resident-webviews";
+      Object.assign(host.style, {
+        position: "fixed",
+        inset: "0",
+        zIndex: String(browserPlane),
+        pointerEvents: "none",
+      });
+      bounds.forEach(({ left, right }, index) => {
+        const surface = document.createElement("div");
+        surface.setAttribute("data-paseo-browser-surface", `fixture-browser-${index}`);
+        surface.setAttribute("aria-hidden", "false");
+        Object.assign(surface.style, {
+          position: "fixed",
+          left: `${left}px`,
+          top: "0",
+          width: `${right - left}px`,
+          height: "100vh",
+          background: "rgb(128, 128, 128)",
+          pointerEvents: "auto",
+        });
+        host.appendChild(surface);
+      });
+      document.body.appendChild(host);
+    },
+    { bounds: surfaces, browserPlane: WEB_SURFACE_PLANE.browser },
+  );
+}
+
+/** Opens the agent with a usage report, so the details card takes its full usage width. */
+async function openAgentWithUsage(page: Page, agent: MockAgentSession) {
+  const [claude] = claudeAndCodexReports();
+  await installUsageReportsFixture(page, {
+    lists: [[onPersonalLogin(claude)]],
+  });
+  await page.setViewportSize(DESKTOP);
+  await openAgent(page, agent);
+}
+
+async function elementBox(element: Locator) {
+  const box = await element.boundingBox();
+  if (!box) throw new Error("Expected an element on screen.");
+  return box;
+}
+
+async function presentBrowsersAroundTrigger(page: Page, trigger: Locator) {
+  await expect(trigger).toBeVisible();
+  const bounds = await elementBox(trigger);
+  // Keep the hover point exposed even for Turn stats, which aligns to the trigger's start.
+  const center = bounds.x + bounds.width / 2;
+  const left = Math.floor(center - 5);
+  const right = Math.ceil(center + 80);
+  await presentBrowserSurfaces(page, [
+    { left: 0, right: left },
+    { left: right, right: DESKTOP.width },
+  ]);
+  return { left, right };
+}
+
+async function expectCardAboveBrowsers(card: Locator, gap: { left: number; right: number }) {
+  await expect
+    .poll(() =>
+      card.evaluate((element, bounds) => {
+        const box = element.getBoundingClientRect();
+        const y = box.top + box.height / 2;
+        return (
+          box.left + 2 < bounds.left &&
+          box.right - 2 > bounds.right &&
+          [box.left + 2, box.right - 2].every((x) =>
+            element.contains(document.elementFromPoint(x, y)),
+          )
+        );
+      }, gap),
+    )
+    .toBe(true);
+  await card.hover();
+  await expect(card).toBeVisible();
+}
+
+test("context details paint above two browser panes", async ({ page, agent }) => {
+  await openAgentWithUsage(page, agent);
+  const gap = await presentBrowsersAroundTrigger(
+    page,
+    page.getByRole("img", { name: /^Context window/ }),
+  );
+  const details = await hoverContextWindowMeter(page);
+  await expectCardAboveBrowsers(details, gap);
+  await details.getByRole("button", { name: "Refresh Claude" }).hover();
+  await expect(details).toBeVisible();
+});
+
+test("turn stats paint above two browser panes", async ({ page }) => {
+  const session = await seedMockAgentWorkspace({
+    repoPrefix: "turn-stats-between-browsers-",
+    title: "Turn stats beside browsers",
+    initialPrompt: "emit 4 tool agent stream updates",
+  });
+  try {
+    await session.client.waitForFinish(session.agentId, 15_000);
+    await page.setViewportSize(DESKTOP);
+    await openAgent(page, session);
+
+    const trigger = page.getByRole("button", { name: "Turn stats" }).last();
+    const gap = await presentBrowsersAroundTrigger(page, trigger);
+    await trigger.hover();
+    const card = page.getByRole("dialog", { name: "Turn stats" });
+    await expect(card).toBeVisible();
+    await expectCardAboveBrowsers(card, gap);
+  } finally {
+    await session.cleanup();
+  }
+});
+
+async function switchWorkspaceBesideBrowser(page: Page, workspaceId: string): Promise<void> {
+  const workspaceKey = `${getServerId()}:${workspaceId}`;
+  const row = page.getByTestId(`sidebar-workspace-row-${workspaceKey}`);
+  const box = await elementBox(row);
+  await presentBrowserSurfaces(page, [{ left: box.x + box.width + 4, right: DESKTOP.width }]);
+  await row.hover();
+  await expect(page.getByRole("menu", { name: "Workspace scripts" })).toBeVisible();
+  await row.click({ timeout: 5000 });
+  await expect(page.getByTestId(`workspace-deck-entry-${workspaceKey}`)).toBeVisible();
+}
+
+test("a workspace row stays clickable beside a desktop browser pane", async ({ page, agent }) => {
+  const target = await seedWorkspace({
+    repoPrefix: "workspace-beside-browser-",
+  });
+  try {
+    await page.setViewportSize(DESKTOP);
+    await openAgent(page, agent);
+    await switchWorkspaceBesideBrowser(page, target.workspaceId);
+  } finally {
+    await target.cleanup();
   }
 });

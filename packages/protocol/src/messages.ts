@@ -1233,6 +1233,13 @@ export const ArchiveAgentRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+// COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
+export const AgentUnarchiveRequestMessageSchema = z.object({
+  type: z.literal("agent.unarchive.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+
 export const CloseItemsRequestMessageSchema = z.object({
   type: z.literal("close_items_request"),
   agentIds: z.array(z.string()).default([]),
@@ -2382,6 +2389,16 @@ export const ProviderSubagentListRequestMessageSchema = z.object({
   type: z.literal("agent.provider_subagents.list.request"),
   parentAgentId: z.string(),
   requestId: z.string(),
+  includeArchived: z.boolean().optional(),
+});
+
+// COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
+export const ProviderSubagentsArchiveRequestMessageSchema = z.object({
+  type: z.literal("agent.provider_subagents.archive.request"),
+  requestId: z.string(),
+  parentAgentId: z.string(),
+  subagentIds: z.array(z.string()).optional(),
+  parentSubagentId: z.string().nullable().optional(),
 });
 
 export const AgentBackgroundWorkListRequestMessageSchema = z.object({
@@ -4229,6 +4246,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   FetchAgentRequestMessageSchema,
   DeleteAgentRequestMessageSchema,
   ArchiveAgentRequestMessageSchema,
+  AgentUnarchiveRequestMessageSchema,
   CloseItemsRequestMessageSchema,
   UpdateAgentRequestMessageSchema,
   ProjectRenameRequestSchema,
@@ -4322,6 +4340,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentTimelineSearchRequestMessageSchema,
   AgentTimelineListPromptsRequestMessageSchema,
   ProviderSubagentListRequestMessageSchema,
+  ProviderSubagentsArchiveRequestMessageSchema,
   AgentBackgroundWorkListRequestMessageSchema,
   AgentBackgroundWorkStopRequestMessageSchema,
   AgentQueueSyncRequestMessageSchema,
@@ -4916,6 +4935,10 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceScriptManagement: z.boolean().optional(),
         // COMPAT(projectCustomIcon): added in v0.2.0, remove after 2027-01-20.
         projectCustomIcon: z.boolean().optional(),
+        // COMPAT(unarchiveAgent): added in v0.23.0, remove gate after 2027-06-16.
+        unarchiveAgent: z.boolean().optional(),
+        // COMPAT(providerSubagentArchive): added in v0.23.0, remove gate after 2027-06-16.
+        providerSubagentArchive: z.boolean().optional(),
         // COMPAT(fsEntryOps): added in v0.3.0, remove gate after 2027-02-08.
         fsEntryOps: z.boolean().optional(),
         // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.
@@ -6025,6 +6048,8 @@ export const ProviderSubagentDescriptorPayloadSchema = z.object({
   // Compact provider-owned context for the shared track. Providers choose what belongs here and
   // format it for display; clients must not parse provider-specific facts out of this string.
   subtitle: z.string().nullable().optional(),
+  // COMPAT(providerSubagentArchive): added in v0.23.0, remove after 2027-06-16; null/absent = active.
+  archivedAt: z.string().nullable().optional(),
 });
 
 export type ProviderSubagentDescriptorPayload = z.infer<
@@ -6037,6 +6062,22 @@ export const ProviderSubagentListResponseMessageSchema = z.object({
     requestId: z.string(),
     parentAgentId: z.string(),
     subagents: z.array(ProviderSubagentDescriptorPayloadSchema),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ProviderSubagentsArchiveResponseMessageSchema = z.object({
+  type: z.literal("agent.provider_subagents.archive.response"),
+  payload: z.object({
+    requestId: z.string(),
+    parentAgentId: z.string(),
+    archived: z.array(
+      z.object({
+        subagentId: z.string(),
+        archivedAt: z.string(),
+      }),
+    ),
+    skippedIds: z.array(z.string()),
     error: z.string().nullable(),
   }),
 });
@@ -6137,6 +6178,8 @@ export const ProviderSubagentTimelineResponseMessageSchema = z.object({
     }),
     hasOlder: z.boolean(),
     hasNewer: z.boolean(),
+    // COMPAT(providerSubagentArchive): added in v0.23.0, remove after 2027-06-16; preserves metadata for open/reopened archived subagents.
+    descriptor: ProviderSubagentDescriptorPayloadSchema.nullable().optional(),
     rows: z.array(
       z.object({
         item: AgentTimelineItemPayloadSchema,
@@ -6650,9 +6693,23 @@ export const AgentArchivedMessageSchema = z.object({
   }),
 });
 
+export const AgentUnarchiveResponseMessageSchema = z.object({
+  type: z.literal("agent.unarchive.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    error: z.string().nullable(),
+  }),
+});
+
 const CloseItemsAgentResultSchema = z.object({
   agentId: z.string(),
   archivedAt: z.string(),
+});
+
+const CloseItemsFailedAgentResultSchema = z.object({
+  agentId: z.string(),
+  error: z.string(),
 });
 
 const CloseItemsTerminalResultSchema = z.object({
@@ -6664,6 +6721,8 @@ export const CloseItemsResponseSchema = z.object({
   type: z.literal("close_items_response"),
   payload: z.object({
     agents: z.array(CloseItemsAgentResultSchema),
+    // COMPAT(closeItemsFailedAgents): added in v0.23.0, remove after 2027-06-16; absent on older daemons or full success.
+    failedAgents: z.array(CloseItemsFailedAgentResultSchema).optional(),
     terminals: z.array(CloseItemsTerminalResultSchema),
     requestId: z.string(),
   }),
@@ -8804,6 +8863,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentTimelineSearchResponseMessageSchema,
   AgentTimelineListPromptsResponseMessageSchema,
   ProviderSubagentListResponseMessageSchema,
+  ProviderSubagentsArchiveResponseMessageSchema,
   ProviderSubagentTimelineResponseMessageSchema,
   ProviderSubagentUpdateMessageSchema,
   AgentBackgroundWorkListResponseMessageSchema,
@@ -8872,6 +8932,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentPermissionResolvedMessageSchema,
   AgentDeletedMessageSchema,
   AgentArchivedMessageSchema,
+  AgentUnarchiveResponseMessageSchema,
   CloseItemsResponseSchema,
   DiffSubscribeResponseSchema,
   CheckoutStatusResponseSchema,
@@ -9496,6 +9557,15 @@ export type TerminalCursor = z.infer<typeof TerminalCursorSchema>;
 export type TerminalState = z.infer<typeof TerminalStateSchema>;
 export type CloseItemsRequest = z.infer<typeof CloseItemsRequestMessageSchema>;
 export type CloseItemsResponse = z.infer<typeof CloseItemsResponseSchema>;
+export type AgentUnarchiveRequest = z.infer<typeof AgentUnarchiveRequestMessageSchema>;
+export type AgentUnarchiveResponse = z.infer<typeof AgentUnarchiveResponseMessageSchema>;
+export type ProviderSubagentsListRequest = z.infer<typeof ProviderSubagentListRequestMessageSchema>;
+export type ProviderSubagentsArchiveRequest = z.infer<
+  typeof ProviderSubagentsArchiveRequestMessageSchema
+>;
+export type ProviderSubagentsArchiveResponse = z.infer<
+  typeof ProviderSubagentsArchiveResponseMessageSchema
+>;
 export type KillTerminalRequest = z.infer<typeof KillTerminalRequestSchema>;
 export type KillTerminalResponse = z.infer<typeof KillTerminalResponseSchema>;
 export type CaptureTerminalRequest = z.infer<typeof CaptureTerminalRequestSchema>;
