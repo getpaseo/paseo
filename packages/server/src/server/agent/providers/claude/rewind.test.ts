@@ -172,6 +172,28 @@ describe("Claude rewind against the Claude SDK", () => {
     ]);
   });
 
+  test("a rejected workspace restore leaves no unused Claude session", async () => {
+    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-rejected-"));
+    const sessionId = randomUUID();
+    const messageId = randomUUID();
+    const transcriptPath = path.join(tempRoot, sessionId + ".jsonl");
+    writeTranscript(transcriptPath, sessionId, [
+      { type: "user", uuid: messageId, parentUuid: null, text: "first" },
+    ]);
+    await expect(
+      revertClaudeConversation({
+        sdk: realClaudeRewindSdk,
+        sessionId,
+        transcriptPath,
+        messageId,
+        setSessionId: () => {
+          throw new Error("Missing checkpoint");
+        },
+      }),
+    ).rejects.toThrow("Missing checkpoint");
+    expect(readdirSync(tempRoot)).toEqual([sessionId + ".jsonl"]);
+  });
+
   test("skips transcript lines that are not entries when forking", async () => {
     tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-config-dir-"));
     delete process.env.CLAUDE_CONFIG_DIR;
@@ -380,10 +402,9 @@ describe("Claude rewind against the Claude SDK", () => {
     expect(switched).toEqual([]);
   });
 
-  test("canceling queued and stalled forks releases callers and admits the next fork", async () => {
+  function stallFirstFork() {
     const started = Promise.withResolvers<void>();
     const seen: string[] = [];
-    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-queue-"));
     const sdk = createClaudeRewindSdk(async ({ sessionId, stagingPath }) => {
       seen.push(sessionId);
       if (sessionId === "stalled") {
@@ -393,17 +414,25 @@ describe("Claude rewind against the Claude SDK", () => {
       writeFileSync(stagingPath, "{}");
       return { sessionId };
     });
+    return { sdk, started: started.promise, seen };
+  }
+
+  test("canceling queued and stalled forks releases callers and admits the next fork", async () => {
+    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-queue-"));
+    const { sdk, started, seen } = stallFirstFork();
     const options = { upToMessageId: "turn", transcriptPath: path.join(tempRoot, "session.jsonl") };
     const stop = new AbortController();
     const stalled = sdk.forkSession("stalled", { ...options, signal: stop.signal });
-    await started.promise;
+    await started;
     const queued = new AbortController();
     const waiting = sdk.forkSession("queued", { ...options, signal: queued.signal });
     queued.abort();
     await expect(waiting).rejects.toMatchObject({ name: "AbortError" });
     stop.abort();
     await expect(stalled).rejects.toMatchObject({ name: "AbortError" });
-    await expect(sdk.forkSession("healthy", options)).resolves.toEqual({ sessionId: "healthy" });
+    await expect(sdk.forkSession("healthy", options)).resolves.toMatchObject({
+      sessionId: "healthy",
+    });
     expect(seen).toEqual(["stalled", "healthy"]);
   }, 2000);
 
@@ -427,7 +456,7 @@ describe("Claude rewind against the Claude SDK", () => {
     const second = sdk.forkSession("second", options);
     await started.promise;
     release.resolve();
-    expect(await Promise.all([first, second])).toEqual([
+    expect(await Promise.all([first, second])).toMatchObject([
       { sessionId: "first" },
       { sessionId: "second" },
     ]);

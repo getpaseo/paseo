@@ -10,11 +10,16 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import type { ClaudeForkReply, ClaudeForkRequest } from "./rewind-worker.js";
 
+interface ClaudeFork {
+  sessionId: string;
+  discard?: () => Promise<void>;
+}
+
 export interface ClaudeRewindSdk {
   forkSession(
     sessionId: string,
     options: { upToMessageId: string; transcriptPath: string; signal?: AbortSignal },
-  ): Promise<{ sessionId: string }>;
+  ): Promise<ClaudeFork>;
 }
 
 const source = import.meta.url.endsWith(".ts");
@@ -56,7 +61,7 @@ async function stageFork(
   request: ClaudeForkRequest,
   signal: AbortSignal,
   writeFork: typeof runForkWorker,
-): Promise<{ sessionId: string }> {
+): Promise<ClaudeFork> {
   const folder = path.dirname(request.transcriptPath);
   const stagingPath = path.join(folder, randomUUID() + ".tmp");
   try {
@@ -68,7 +73,7 @@ async function stageFork(
       await rm(destination, { force: true });
       signal.throwIfAborted();
     }
-    return fork;
+    return { sessionId: fork.sessionId, discard: () => rm(destination, { force: true }) };
   } catch (error) {
     await rm(stagingPath, { force: true });
     throw error;
@@ -172,8 +177,13 @@ export async function revertClaudeConversation(input: {
     transcriptPath: input.transcriptPath,
     signal: input.signal,
   });
-  input.signal?.throwIfAborted();
-  await input.setSessionId(fork.sessionId);
+  try {
+    input.signal?.throwIfAborted();
+    await input.setSessionId(fork.sessionId);
+  } catch (error) {
+    await fork.discard?.();
+    throw error;
+  }
 }
 
 export async function revertClaudeFiles(input: {

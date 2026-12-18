@@ -3744,31 +3744,35 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
-    return this.rewindConversation(input.messageId, false);
+    return this.rewindConversation({ ...input, restoreFiles: false });
   }
 
   async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
-    return this.rewindConversation(input.messageId, true);
+    return this.rewindConversation({ ...input, restoreFiles: true });
   }
 
-  private async rewindConversation(
-    messageId: string,
-    restoreFiles: boolean,
-  ): Promise<ConversationRewindCut> {
+  private async rewindConversation(input: {
+    messageId: string;
+    restoreFiles: boolean;
+  }): Promise<ConversationRewindCut> {
     const rewind = new AbortController();
     this.currentRewind = rewind;
     try {
-      return await this.applyConversationRewind(messageId, rewind.signal, restoreFiles);
+      return await this.applyConversationRewind({ ...input, signal: rewind.signal });
     } finally {
       if (this.currentRewind === rewind) this.currentRewind = null;
     }
   }
 
-  private async applyConversationRewind(
-    targetId: string,
-    signal: AbortSignal,
-    restoreFiles: boolean,
-  ): Promise<ConversationRewindCut> {
+  private async applyConversationRewind({
+    messageId: targetId,
+    signal,
+    restoreFiles,
+  }: {
+    messageId: string;
+    signal: AbortSignal;
+    restoreFiles: boolean;
+  }): Promise<ConversationRewindCut> {
     let target: ClaudeConversationRewindTarget;
     try {
       await this.ensureHistoryReady();
@@ -3798,7 +3802,6 @@ class ClaudeAgentSession implements AgentSession {
     // A fork leaves the original session as it was; the rewind happened once this session
     // continues the fork instead.
     const currentSessionId = this.claudeSessionId;
-    let failure: unknown = null;
     try {
       await revertClaudeConversation({
         sdk: this.rewindSdk,
@@ -3809,19 +3812,29 @@ class ClaudeAgentSession implements AgentSession {
         resolveMessageId: (messageId) => this.resolveClaudeMessageId(messageId),
         setSessionId: async (sessionId) => {
           await restoreWorkspace();
-          await this.rebindConversationSession(sessionId, signal);
+          try {
+            await this.rebindConversationSession(sessionId, signal);
+            if (this.claudeSessionId !== sessionId)
+              throw new Error("Claude did not switch to the rewound session");
+          } catch (error) {
+            if (this.claudeSessionId === sessionId) {
+              this.logger.warn(
+                { err: error },
+                "Claude rewound the conversation but failed afterwards",
+              );
+              return;
+            }
+            if (restoreFiles)
+              throw new RewindNotAppliedError(
+                "Workspace files were restored, but the conversation did not switch.",
+                { cause: error },
+              );
+            throw error;
+          }
         },
       });
     } catch (error) {
-      failure = error;
-    }
-    if (this.claudeSessionId === currentSessionId) {
-      throw RewindNotAppliedError.from(
-        failure ?? new Error("Claude did not switch to the rewound session"),
-      );
-    }
-    if (failure) {
-      this.logger.warn({ err: failure }, "Claude rewound the conversation but failed afterwards");
+      throw RewindNotAppliedError.from(error);
     }
     return target.cut;
   }

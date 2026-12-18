@@ -309,7 +309,7 @@ describe("ClaudeAgentSession persisted history load", () => {
     }
   }, 60_000);
 
-  test.each(["stop", "complete"] as const)(
+  test.each(["stop", "complete", "retire"] as const)(
     "combined rewind during query setup: %s",
     async (action) => {
       const entries = [
@@ -321,10 +321,17 @@ describe("ClaudeAgentSession persisted history load", () => {
       writeFileSync(transcriptPath(), entries.map((entry) => JSON.stringify(entry)).join("\n"));
       const launching = Promise.withResolvers<void>();
       const binary = Promise.withResolvers<string>();
+      const retiring = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
       const changes: string[] = [];
       const session = await resume(
         (input) =>
           Object.assign(replyFactory("live")(input), {
+            async return() {
+              retiring.resolve();
+              await finish.promise;
+              return { done: true, value: undefined };
+            },
             async rewindFiles(id: string) {
               changes.push("restore " + id);
               return { canRewind: true };
@@ -354,6 +361,15 @@ describe("ClaudeAgentSession persisted history load", () => {
         await launching.promise;
         if (action === "stop") await session.interrupt();
         binary.resolve(process.execPath);
+        if (action === "retire") {
+          await retiring.promise;
+          await session.interrupt();
+          finish.resolve();
+          await expect(rewind).rejects.toThrow(/workspace files were restored/i);
+          expect(session.id).toBe(SESSION_ID);
+          return;
+        }
+        finish.resolve();
         if (action === "stop") {
           await expect(rewind).rejects.toThrow(/abort/i);
           expect(changes).toEqual(["fork"]);
@@ -364,6 +380,7 @@ describe("ClaudeAgentSession persisted history load", () => {
           expect(session.id).toBe("combined");
         }
       } finally {
+        finish.resolve();
         binary.resolve(process.execPath);
         await session.close();
       }
