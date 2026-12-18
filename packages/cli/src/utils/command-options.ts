@@ -37,44 +37,73 @@ export function getGlobalCliOptions(): readonly Option[] {
   return cachedGlobalCliOptions;
 }
 
-function takesNextTokenValue(
-  option: Option | undefined,
-  hasInlineValue: boolean,
-  nextToken: string | undefined,
-): boolean {
+interface TokenAdvanceInput {
+  token: string;
+  index: number;
+  argv: readonly string[];
+  optionMap: ReadonlyMap<string, Option>;
+  stopFlags: ReadonlySet<string>;
+}
+
+interface NextTokenCheck {
+  option: Option | undefined;
+  hasInlineValue: boolean;
+  nextToken: string | undefined;
+}
+
+export interface LeadingSubcommandQuery {
+  argv: readonly string[];
+  options: readonly Option[];
+  knownCommands: ReadonlySet<string>;
+  stopFlags: ReadonlySet<string>;
+  allowDoubleDash?: boolean;
+}
+
+function takesNextTokenValue({ option, hasInlineValue, nextToken }: NextTokenCheck): boolean {
   if (!option || hasInlineValue) return false;
   if (option.required) return true;
   return Boolean(option.optional && nextToken !== undefined && !nextToken.startsWith("-"));
 }
 
-function advanceLongOption(
-  token: string,
-  index: number,
-  argv: readonly string[],
-  longOptions: ReadonlyMap<string, Option>,
-  stopFlags: ReadonlySet<string>,
-): number | null {
+function advanceLongOption({
+  token,
+  index,
+  argv,
+  optionMap,
+  stopFlags,
+}: TokenAdvanceInput): number | null {
   const eqIndex = token.indexOf("=");
   const flag = eqIndex === -1 ? token : token.slice(0, eqIndex);
   if (stopFlags.has(flag)) return null;
-  const option = longOptions.get(flag);
-  return takesNextTokenValue(option, eqIndex !== -1, argv[index + 1]) ? index + 1 : index;
+  const option = optionMap.get(flag);
+  return takesNextTokenValue({
+    option,
+    hasInlineValue: eqIndex !== -1,
+    nextToken: argv[index + 1],
+  })
+    ? index + 1
+    : index;
 }
 
-function advanceShortCluster(
-  token: string,
-  index: number,
-  argv: readonly string[],
-  shortOptions: ReadonlyMap<string, Option>,
-  stopFlags: ReadonlySet<string>,
-): number | null {
+function advanceShortCluster({
+  token,
+  index,
+  argv,
+  optionMap,
+  stopFlags,
+}: TokenAdvanceInput): number | null {
   for (let pos = 1; pos < token.length; pos += 1) {
     const flag = `-${token[pos]}`;
     if (stopFlags.has(flag)) return null;
-    const option = shortOptions.get(flag);
+    const option = optionMap.get(flag);
     if (!option?.required && !option?.optional) continue;
-    const hasInlineValue = pos + 1 < token.length;
-    return takesNextTokenValue(option, hasInlineValue, argv[index + 1]) ? index + 1 : index;
+    return takesNextTokenValue({
+      option,
+      hasInlineValue: pos + 1 < token.length,
+      nextToken: argv[index + 1],
+    })
+      ? index + 1
+      : index;
   }
   return index;
 }
@@ -83,13 +112,13 @@ function advanceShortCluster(
  * Resolve the first command operand from argv using Commander's option metadata,
  * skipping long value options and combined short clusters such as `-qo json`.
  */
-export function resolveLeadingSubcommand(
-  argv: readonly string[],
-  options: readonly Option[],
-  knownCommands: ReadonlySet<string>,
-  stopFlags: ReadonlySet<string>,
+export function resolveLeadingSubcommand({
+  argv,
+  options,
+  knownCommands,
+  stopFlags,
   allowDoubleDash = false,
-): ResolvedLeadingCommand | null {
+}: LeadingSubcommandQuery): ResolvedLeadingCommand | null {
   const longOptions = new Map<string, Option>();
   const shortOptions = new Map<string, Option>();
   for (const option of options) {
@@ -114,13 +143,25 @@ export function resolveLeadingSubcommand(
         : null;
     }
     if (token.startsWith("--")) {
-      const nextIndex = advanceLongOption(token, index, argv, longOptions, stopFlags);
+      const nextIndex = advanceLongOption({
+        token,
+        index,
+        argv,
+        optionMap: longOptions,
+        stopFlags,
+      });
       if (nextIndex === null) return null;
       index = nextIndex;
       continue;
     }
     if (token.startsWith("-") && token.length > 1) {
-      const nextIndex = advanceShortCluster(token, index, argv, shortOptions, stopFlags);
+      const nextIndex = advanceShortCluster({
+        token,
+        index,
+        argv,
+        optionMap: shortOptions,
+        stopFlags,
+      });
       if (nextIndex === null) return null;
       index = nextIndex;
       continue;

@@ -375,12 +375,12 @@ function finalizeProgram(program: Command): Command {
 function resolveTargetCommand(
   cliArgv: readonly string[],
 ): { name: string; subArgv: readonly string[] } | null {
-  const resolved = resolveLeadingSubcommand(
-    cliArgv,
-    getGlobalCliOptions(),
-    KNOWN_CLI_COMMANDS,
-    ROOT_STOP_FLAGS,
-  );
+  const resolved = resolveLeadingSubcommand({
+    argv: cliArgv,
+    options: getGlobalCliOptions(),
+    knownCommands: KNOWN_CLI_COMMANDS,
+    stopFlags: ROOT_STOP_FLAGS,
+  });
   return resolved ? { name: resolved.name, subArgv: resolved.restArgv } : null;
 }
 

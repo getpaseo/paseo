@@ -4,6 +4,21 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createCli, createCliForArgv } from "./cli.js";
 
+async function runCliStdout(argv: readonly string[]): Promise<string> {
+  const cli = await createCliForArgv(argv);
+  const chunks: string[] = [];
+  const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(((chunk: unknown) => {
+    chunks.push(String(chunk));
+    return true;
+  }) as typeof process.stdout.write);
+  try {
+    await cli.parseAsync(["node", "paseo", ...argv]);
+  } finally {
+    stdoutSpy.mockRestore();
+  }
+  return chunks.join("").trim();
+}
+
 describe("canonical CLI surface", () => {
   beforeAll(async () => {
     // Warm lazy command imports once so per-test timeouts measure parsing, not first-time Vite transform.
@@ -163,53 +178,43 @@ describe("canonical CLI surface", () => {
     ).toContain("--id <id>");
   });
 
-  it("hydrates and dispatches daemon status across global options, combined short flags, and --", async () => {
+  it("hydrates and dispatches JSON daemon status across global options and --", async () => {
     const tempHome = mkdtempSync(join(tmpdir(), "paseo-cli-dispatch-"));
     try {
       for (const argv of [
         ["daemon", "--home", tempHome, "status", "--json"],
         ["daemon", `--home=${tempHome}`, "status", "--json"],
         ["daemon", "-o", "json", "status", "--home", tempHome],
-        ["daemon", "-qo", "json", "status", "--home", tempHome],
-        ["-qo", "json", "daemon", "status", "--home", tempHome],
         ["daemon", "--home", tempHome, "-o", "json", "--", "status"],
       ]) {
-        const cli = await createCliForArgv(argv);
-        const daemon = cli.commands.find((command) => command.name() === "daemon");
-        const status = daemon?.commands.find((command) => command.name() === "status");
-        expect(status?.options.some((opt) => opt.long === "--json")).toBe(true);
-
-        const stdoutChunks: string[] = [];
-        const stdoutSpy = vi.spyOn(process.stdout, "write").mockImplementation(((
-          chunk: unknown,
-        ) => {
-          stdoutChunks.push(String(chunk));
-          return true;
-        }) as typeof process.stdout.write);
-        let actionInvoked = false;
-        let isJson = false;
-        let isQuiet = false;
-        status?.hook("preAction", (_thisCommand, actionCommand) => {
-          actionInvoked = true;
-          const opts = actionCommand.optsWithGlobals();
-          isJson = opts.json === true || opts.format === "json";
-          isQuiet = opts.quiet === true;
+        const output = await runCliStdout(argv);
+        expect(JSON.parse(output)).toEqual({
+          home: tempHome,
+          pid: null,
+          startedAt: null,
+          listen: null,
+          hostname: null,
+          configuredListen: "127.0.0.1:6767",
+          localDaemon: "stopped",
+          desktopManaged: false,
+          logPath: join(tempHome, "daemon.log"),
+          connectedDaemon: "not_probed",
         });
+      }
+    } finally {
+      rmSync(tempHome, { recursive: true, force: true });
+    }
+  });
 
-        try {
-          await cli.parseAsync(["node", "paseo", ...argv]);
-        } finally {
-          stdoutSpy.mockRestore();
-        }
-
-        expect(actionInvoked).toBe(true);
-        expect(isJson).toBe(true);
-        const output = stdoutChunks.join("").trim();
-        if (isQuiet) {
-          expect(output).toBe("daemon");
-        } else {
-          expect(() => JSON.parse(output)).not.toThrow();
-        }
+  it("dispatches quiet daemon status across combined -qo short options", async () => {
+    const tempHome = mkdtempSync(join(tmpdir(), "paseo-cli-quiet-dispatch-"));
+    try {
+      for (const argv of [
+        ["daemon", "-qo", "json", "status", "--home", tempHome],
+        ["-qo", "json", "daemon", "status", "--home", tempHome],
+      ]) {
+        const output = await runCliStdout(argv);
+        expect(output).toBe("daemon");
       }
     } finally {
       rmSync(tempHome, { recursive: true, force: true });

@@ -85,13 +85,13 @@ const DAEMON_STOP_FLAGS = new Set(["-v", "--version", "-h", "--help"]);
 
 function resolveTargetSubcommand(subArgv: readonly string[]): string | null {
   return (
-    resolveLeadingSubcommand(
-      subArgv,
-      getGlobalCliOptions(),
-      KNOWN_DAEMON_SUBCOMMANDS,
-      DAEMON_STOP_FLAGS,
-      true,
-    )?.name ?? null
+    resolveLeadingSubcommand({
+      argv: subArgv,
+      options: getGlobalCliOptions(),
+      knownCommands: KNOWN_DAEMON_SUBCOMMANDS,
+      stopFlags: DAEMON_STOP_FLAGS,
+      allowDoubleDash: true,
+    })?.name ?? null
   );
 }
 
