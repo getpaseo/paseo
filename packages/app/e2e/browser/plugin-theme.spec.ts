@@ -1,11 +1,16 @@
 import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
+import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test } from "../support/fixtures";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
-import { openSettingsSection } from "../support/helpers/settings";
+import {
+  openClientHostSettings,
+  openSettingsSection,
+  removeCurrentHostFromSettings,
+} from "../support/helpers/settings";
 import { seedMockAgentWorkspace, openAgentRoute } from "../support/helpers/mock-agent";
 import { getServerId } from "../support/helpers/server-id";
 import { contrastRatio } from "../../src/utils/color";
@@ -289,5 +294,168 @@ test("reaches the last theme when a plugin contributes more themes than fit", as
       .catch(() => undefined);
     await client.close().catch(() => undefined);
     await rm(directory, { recursive: true, force: true });
+  }
+});
+
+async function installFirstFrameThemeProbe(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const observed: string[] = [];
+    (window as { __themeHeadingColors?: string[] }).__themeHeadingColors = observed;
+    const record = () => {
+      if (!document.body) return;
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node: Node | null = walker.nextNode();
+      while (node) {
+        if (node.textContent === "Theme" && node.parentElement) {
+          const color = getComputedStyle(node.parentElement).color;
+          if (observed[observed.length - 1] !== color) {
+            observed.push(color);
+          }
+          break;
+        }
+        node = walker.nextNode();
+      }
+    };
+    const observer = new MutationObserver(record);
+    observer.observe(document, { childList: true, subtree: true });
+    const tick = () => {
+      record();
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+async function expectObservedThemeHeadingColors(page: Page, expected: string[]): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as { __themeHeadingColors?: string[] }).__themeHeadingColors ?? [],
+      ),
+    )
+    .toEqual(expected);
+}
+
+async function expectStoredThemeSnapshotCleared(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const raw = localStorage.getItem("@paseo:app-settings");
+        if (!raw) return null;
+        return (JSON.parse(raw) as { pluginThemeSnapshot?: unknown }).pluginThemeSnapshot ?? null;
+      }),
+    )
+    .toBeNull();
+}
+
+async function setupCatppuccinThemePlugin() {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-theme-cold-boot-"));
+  const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+  const previousConfig = await client.getDaemonConfig();
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({ id: PLUGIN_ID, requirements: pluginRequirements }),
+  );
+  await writeFile(path.join(directory, "index.client.ts"), PLUGIN_SOURCE);
+  await client.patchDaemonConfig({ pluginsEnabled: true });
+  await client.installDirectoryPlugin(directory);
+  return {
+    client,
+    async close() {
+      await client.removePlugin(PLUGIN_ID).catch(() => undefined);
+      await client
+        .patchDaemonConfig({ pluginsEnabled: previousConfig.config.pluginsEnabled ?? false })
+        .catch(() => undefined);
+      await client.close().catch(() => undefined);
+      await rm(directory, { recursive: true, force: true });
+    },
+  };
+}
+
+test("paints the cached plugin theme on the first frame of a cold reload and clears it when the plugin disappears", async ({
+  page,
+}) => {
+  const fixture = await setupCatppuccinThemePlugin();
+  try {
+    const gate = await installDaemonWebSocketGate(page);
+    await selectTheme(page, "Catppuccin Mocha", PLUGIN_ID);
+
+    const sectionTitle = page.getByText("Theme", { exact: true }).first();
+    const systemRadio = page.getByRole("radio", { name: "System", exact: true });
+    const mochaRadio = page.getByRole("radio", { name: "Catppuccin Mocha", exact: true });
+
+    await installFirstFrameThemeProbe(page);
+
+    await test.step("holds plugin catalog on cold reload and paints Mocha from the first frame without selecting System", async () => {
+      gate.holdNextClientRequest("plugin.catalog.get.request");
+      await page.reload();
+      await gate.waitForHeldClientRequest();
+
+      await expect(sectionTitle).toHaveCSS("color", MOCHA_MUTED_FOREGROUND);
+      await expect(systemRadio).toBeVisible();
+      await expect(systemRadio).not.toBeChecked();
+      await expectObservedThemeHeadingColors(page, [MOCHA_MUTED_FOREGROUND]);
+    });
+
+    await test.step("releases the catalog and selects Mocha once live", async () => {
+      gate.releaseHeldClientRequest();
+      await expect(mochaRadio).toBeChecked({ timeout: 30_000 });
+      await expect(sectionTitle).toHaveCSS("color", MOCHA_MUTED_FOREGROUND);
+    });
+
+    await test.step("keeps Mocha painted across a cold reload while disconnected", async () => {
+      await gate.drop();
+      await page.reload();
+      await gate.waitForBlockedConnection();
+
+      await expect(sectionTitle).toHaveCSS("color", MOCHA_MUTED_FOREGROUND);
+      await expect(systemRadio).not.toBeChecked();
+      await expectObservedThemeHeadingColors(page, [MOCHA_MUTED_FOREGROUND]);
+    });
+
+    await test.step("falls back to System and clears the snapshot when the host catalog is ready without the plugin", async () => {
+      await fixture.client.removePlugin(PLUGIN_ID);
+      gate.restore();
+
+      await expect(systemRadio).toBeChecked({ timeout: 30_000 });
+      await expect(sectionTitle).not.toHaveCSS("color", MOCHA_MUTED_FOREGROUND);
+      await expectStoredThemeSnapshotCleared(page);
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("falls back to System and clears the cached snapshot when its host is removed", async ({
+  page,
+}) => {
+  const fixture = await setupCatppuccinThemePlugin();
+  try {
+    const gate = await installDaemonWebSocketGate(page);
+    await selectTheme(page, "Catppuccin Mocha", PLUGIN_ID);
+
+    const sectionTitle = page.getByText("Theme", { exact: true }).first();
+    const systemRadio = page.getByRole("radio", { name: "System", exact: true });
+
+    await test.step("keeps Mocha painted while the host is disconnected", async () => {
+      await gate.drop();
+      await page.reload();
+      await gate.waitForBlockedConnection();
+
+      await expect(sectionTitle).toHaveCSS("color", MOCHA_MUTED_FOREGROUND);
+      await expect(systemRadio).not.toBeChecked();
+    });
+
+    await test.step("clears the stale snapshot and falls back to System after removing the host", async () => {
+      await openClientHostSettings(page, getServerId());
+      await removeCurrentHostFromSettings(page);
+      await openSettingsSection(page, "appearance");
+
+      await expect(systemRadio).toBeChecked({ timeout: 30_000 });
+      await expect(sectionTitle).not.toHaveCSS("color", MOCHA_MUTED_FOREGROUND);
+      await expectStoredThemeSnapshotCleared(page);
+    });
+  } finally {
+    await fixture.close();
   }
 });

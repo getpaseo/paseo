@@ -559,7 +559,7 @@ function bundleApp(artifacts, sourceBundle, extra) {
     throw new Error("GPUI bundle must not include WebView modules");
   for (const route of [
     "src/app/_layout.tsx",
-    "src/app/open-project.tsx",
+    "src/app/new.tsx",
     "src/app/h/[serverId]/workspace/[workspaceId]/index.tsx",
   ]) {
     if (!sources.some((source) => source.endsWith(route)))

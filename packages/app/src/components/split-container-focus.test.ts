@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   hasMultipleVisiblePanes,
+  resolveEffectiveMaximizedPaneId,
   resolveSplitContainerRoot,
   splitNodeContainsPane,
 } from "@/components/split-container-focus";
@@ -51,6 +52,25 @@ describe("split focus root", () => {
     ).toEqual({ root, usesFallbackStrip: false });
   });
 
+  it("isolates the focused pane on compact layouts without reserving a focus fallback strip", () => {
+    expect(
+      resolveSplitContainerRoot({
+        root,
+        focusedPaneId: "right",
+        focusModeEnabled: false,
+        compact: true,
+      }),
+    ).toEqual({ root: pane("right"), usesFallbackStrip: false });
+    expect(
+      resolveSplitContainerRoot({
+        root,
+        focusedPaneId: "missing",
+        focusModeEnabled: false,
+        compact: true,
+      }),
+    ).toEqual({ root, usesFallbackStrip: false });
+  });
+
   it("offers pane maximize only when another pane is visible", () => {
     expect(hasMultipleVisiblePanes(root)).toBe(true);
     expect(hasMultipleVisiblePanes(pane("left"))).toBe(false);
@@ -60,5 +80,29 @@ describe("split focus root", () => {
         group: { ...root.group, children: [pane("left"), hiddenPane("right")] },
       }),
     ).toBe(false);
+  });
+
+  it("ignores maximized pane while compact or in focus mode so focused pane stays visible", () => {
+    expect(
+      resolveEffectiveMaximizedPaneId({
+        maximizedPaneId: "left",
+        focusModeEnabled: false,
+        compact: true,
+      }),
+    ).toBeNull();
+    expect(
+      resolveEffectiveMaximizedPaneId({
+        maximizedPaneId: "left",
+        focusModeEnabled: true,
+        compact: false,
+      }),
+    ).toBeNull();
+    expect(
+      resolveEffectiveMaximizedPaneId({
+        maximizedPaneId: "left",
+        focusModeEnabled: false,
+        compact: false,
+      }),
+    ).toBe("left");
   });
 });

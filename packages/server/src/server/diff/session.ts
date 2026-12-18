@@ -9,12 +9,21 @@ import type { SessionDelivery, OwnedSubscription } from "../session/owned-subscr
 import { DiffReadError } from "./git.js";
 import type { DiffSubscriptions, DiffSubscription } from "./index.js";
 
+export interface DiffSessionOptions {
+  retainWorkspaceDemand: (key: string, cwd: string) => () => void;
+}
+
 export class DiffSession {
   private slots = new Set<number>();
+  private readonly retainWorkspaceDemand: (key: string, cwd: string) => () => void;
+
   constructor(
     private subscriptions: DiffSubscriptions,
     private logger: Pick<Logger, "debug" | "error">,
-  ) {}
+    options: DiffSessionOptions,
+  ) {
+    this.retainWorkspaceDemand = options.retainWorkspaceDemand;
+  }
   async subscribe(
     msg: DiffSubscribeRequest,
     ownership: SessionDelivery,
@@ -32,10 +41,15 @@ export class DiffSession {
     }
     this.slots.add(slot);
     let subscription: DiffSubscription | null = null;
+    let releaseDemand: (() => void) | undefined;
     const owner = ownership.begin("diffs", undefined, async () => {
+      releaseDemand?.();
       this.slots.delete(slot);
       await subscription?.release();
     });
+    if (!owner.signal.aborted) {
+      releaseDemand = this.retainWorkspaceDemand(`diff:${owner.id}`, msg.cwd);
+    }
     try {
       subscription = await this.subscriptions.subscribe(msg, async (frame) => {
         if (owner.signal.aborted) return;

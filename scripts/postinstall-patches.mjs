@@ -26,6 +26,8 @@ const patchedPackages = [
   // Registry cleanup: remove after react-native-unistyles ships
   // https://github.com/jpudysz/react-native-unistyles/pull/1203.
   // Adaptive themes: keep until colorScheme reads no longer consume listener-owned media changes.
+  // Adaptive themes: also keep setAdaptiveThemes(true) from leaving a `:root.<theme>` class that
+  // outranks the OS color scheme rules (#12536, jpudysz/react-native-unistyles#1411).
   // withUnistyles: also keep the uniProps filter until upstream consumes its control prop.
   // Android configuration: backport 3.5.3; remove the two NativePlatform hunks at >= 3.5.3.
   // https://github.com/jpudysz/react-native-unistyles/compare/v3.5.2...v3.5.3
@@ -35,6 +37,17 @@ const patchedPackages = [
   // Web stylesheet: backport of https://github.com/jpudysz/react-native-unistyles/pull/1354
   // (3.8.0). Classes are added and removed as CSSOM rules, not by rewriting the style tag, which
   // made the browser restyle the whole document. Remove the web/css hunks at >= 3.8.0.
+  // Breakpoint value unions: distribute ParseNestedObject style-value extraction over unions so
+  // `number | Record<"xs" | "md", number>` (scalar on touch, breakpoint object on pointer)
+  // resolves cleanly to `number` inside StyleSheet.create.
+  // Family pinning: backport of https://github.com/jpudysz/react-native-unistyles/pull/1266 (3.4.0)
+  // with the 3.8/3.9 hardening. Registry entries and pending updates pin their ShadowNodeFamily,
+  // families no shadow tree owns are swept on link and on each dependency change, pins drop after
+  // the traffic lock is released, updates drain after each commit, and nativeProps_DEPRECATED is
+  // written under nativePropsMutex (React Native >= 0.86.1). A node removed under a suspended
+  // <Suspense> only gets suspend(), never unlink, and a theme change then wrote through its freed
+  // family (#12362). Remove the LinkedFamily, PinnedShadowLeafUpdate and mergeNativeProps hunks
+  // at >= 3.9.1.
   {
     nodeModulesPath: "node_modules/react-native-unistyles",
     patchPrefix: "react-native-unistyles+",
@@ -47,6 +60,12 @@ const patchedPackages = [
   {
     nodeModulesPath: "node_modules/@gorhom/portal",
     patchPrefix: "@gorhom+portal+",
+  },
+  // Pressable's nested hover listeners capture pointerenter.relatedTarget, which can
+  // retain an evicted workspace. Remove once useHover releases both listeners on leave.
+  {
+    nodeModulesPath: "node_modules/react-native-web",
+    patchPrefix: "react-native-web+",
   },
   // Backport of React 19.3.0 to the development builds: clear each render timing after reporting
   // it. The browser keeps every performance measure for the life of the page, so a development
@@ -76,6 +95,9 @@ const patchedPackages = [
   // NestableScrollContainer is a one-cell FlatList instead of a ScrollView, so nested lists render
   // only the rows near its viewport. As a ScrollView it made a closed sidebar render every project
   // on launch. No upstream fix.
+  // A nested list measures its position in that container again when a drag begins: content above
+  // it, such as the phone sidebar's nav rows, can change height without laying the list out, and
+  // autoscroll then worked from the old position. No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-draggable-flatlist",
     patchPrefix: "react-native-draggable-flatlist+",
@@ -87,6 +109,10 @@ const patchedPackages = [
   // https://github.com/software-mansion/react-native-gesture-handler/pull/4265 (2.33.0), so a
   // mouse click reaches Tap and LongPress. Remove the RNGestureHandlerRootView, Extensions and
   // LongPressGestureHandler hunks at >= 2.33.0.
+  // Android touch handoff: when the root starts intercepting, cancel the views that received the
+  // touch through Android's own dispatch, also when interception starts on UP or a system CANCEL,
+  // so text never long-presses behind an opened drawer. Covered by InterceptedTouchCancelTest.
+  // No upstream fix.
   {
     nodeModulesPath: "node_modules/react-native-gesture-handler",
     patchPrefix: "react-native-gesture-handler+",
@@ -105,6 +131,8 @@ const patchedPackages = [
   },
   // Android resize: retain until upstream clears descendant geometry when the SVG canvas resizes.
   // The native pixel regression is included in the patch; preserve the separate transform hunks.
+  // Android lengths: retain until upstream ignores invalid lengths such as `-inf` instead of throwing.
+  // Android paths: retain until upstream stops at malformed path data instead of throwing.
   {
     nodeModulesPath: "packages/app/node_modules/react-native-svg",
     patchPrefix: "react-native-svg+",
@@ -138,6 +166,14 @@ const patchedPackages = [
   {
     nodeModulesPath: "node_modules/mermaid",
     patchPrefix: "mermaid+",
+  },
+  // Windows installer: the NSIS check for a running app counted a single matching process as none
+  // in Windows PowerShell 5.1, so a silent update installed over the running app and failed
+  // (getpaseo/paseo#13138). Wraps the process query in @(...).
+  // Remove when the installed electron-builder includes electron-userland/electron-builder#10454.
+  {
+    nodeModulesPath: "node_modules/app-builder-lib",
+    patchPrefix: "app-builder-lib+",
   },
   {
     nodeModulesPath: "packages/server/node_modules/@opencode-ai/sdk",

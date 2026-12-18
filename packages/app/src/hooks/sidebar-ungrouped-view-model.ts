@@ -1,15 +1,16 @@
 import type { UngroupedSort } from "@/components/sidebar/sidebar-sort";
 import { compareNames, compareText } from "@/utils/collation";
 import { workspaceSortTime } from "@/projects/workspace-structure";
-import { compareStatusRows } from "./sidebar-status-view-model";
+import { compareStatusRows, compareWorkspacesByStatus } from "./sidebar-status-view-model";
 import type { SidebarWorkspaceEntry } from "./sidebar-workspaces-view-model";
 
 /**
- * Orders every unpinned workspace as one list, newest first by the chosen time.
+ * Orders every unpinned workspace as one list.
  *
  * Created and Last prompt use the same times, with the same fallback, as the per-project sort in
- * `buildWorkspaceStructureProjects`. With no sort, rows go by name. Status change uses the time status grouping orders rows by
- * inside a group, so the row's right-hand time and the order never disagree.
+ * `buildWorkspaceStructureProjects`. With no sort, rows go by name. Status uses the status
+ * grouping's bucket and within-bucket order (`compareWorkspacesByStatus`), without group headers.
+ * Status change uses `compareStatusRows` directly across all statuses.
  */
 export function sortUngroupedWorkspaces(
   workspaces: readonly SidebarWorkspaceEntry[],
@@ -21,6 +22,9 @@ export function sortUngroupedWorkspaces(
     return rows.sort(
       (a, b) => compareNames(a.name, b.name) || compareText(a.workspaceKey, b.workspaceKey),
     );
+  }
+  if (sort === "status") {
+    return rows.sort((a, b) => compareWorkspacesByStatus(a, b, projectNamesByViewKey));
   }
   if (sort === "statusChange") {
     return rows.sort((a, b) => compareStatusRows(a, b, projectNamesByViewKey));

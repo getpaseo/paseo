@@ -4,7 +4,6 @@ export const COMMAND_CENTER_FILES_SUBLIST_ID = "files";
 export const COMMAND_CENTER_MODELS_SUBLIST_ID = "models";
 export const COMMAND_CENTER_PROFILES_SUBLIST_ID = "profiles";
 export const COMMAND_CENTER_THEMES_SUBLIST_ID = "themes";
-export const COMMAND_CENTER_ARCHIVED_SUBLIST_ID = "archived-workspaces";
 
 export interface CommandCenterActiveSublist {
   id: string;

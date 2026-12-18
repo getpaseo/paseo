@@ -68,11 +68,21 @@ object MarkdownSegmentRenderer {
     onLinkLongPress: ((String) -> Unit)?,
     blockquoteStyle: BlockquoteStyle? = null,
     onLatexError: LatexErrorReporter? = null,
+    measureOnly: Boolean = false,
   ): List<RenderedSegment> =
     segments.map { segment ->
       when (segment) {
         is MarkdownSegment.Text -> {
-          renderTextSegment(segment.nodes, style, context, onLinkPress, onLinkLongPress, blockquoteStyle, onLatexError)
+          renderTextSegment(
+            segment.nodes,
+            style,
+            context,
+            onLinkPress,
+            onLinkLongPress,
+            blockquoteStyle,
+            onLatexError,
+            measureOnly,
+          )
         }
 
         is MarkdownSegment.Table -> {
@@ -111,8 +121,9 @@ object MarkdownSegmentRenderer {
     onLinkLongPress: ((String) -> Unit)?,
     blockquoteStyle: BlockquoteStyle?,
     onLatexError: LatexErrorReporter?,
+    measureOnly: Boolean = false,
   ): RenderedSegment.Text {
-    val renderer = Renderer().apply { configure(style, context, onLatexError) }
+    val renderer = Renderer().apply { configure(style, context, onLatexError, measureOnly = measureOnly) }
     val signature = SegmentSignature.signatureForNodes(nodes) xor SegmentSignature.TEXT_KIND_SALT
 
     val styledText =

@@ -33,6 +33,7 @@ interface SidebarToastCoverage {
 
 /** What a stage needs to paint the region's toasts. */
 interface SidebarToastStageState {
+  active: boolean;
   toast: ToastState | null;
   persistentToast: ToastState | null;
   dismiss: (id: number) => void;
@@ -78,6 +79,14 @@ export function SidebarToastRegion({ active, children }: { active: boolean; chil
       show: (content, options) => visibleHost().show(content, options),
       copied: (label) => visibleHost().copied(label),
       error: (message) => visibleHost().error(message),
+      whenIdle: (callback) => {
+        const host = visibleHost();
+        if (host.whenIdle) {
+          host.whenIdle(callback);
+        } else {
+          callback();
+        }
+      },
     };
   }, [appToast, sidebarToast]);
 
@@ -92,8 +101,8 @@ export function SidebarToastRegion({ active, children }: { active: boolean; chil
     [coverageHeight],
   );
   const stage = useMemo<SidebarToastStageState>(
-    () => ({ toast, persistentToast, dismiss, onCoverageChange: handleCoverageChange }),
-    [dismiss, handleCoverageChange, persistentToast, toast],
+    () => ({ active, toast, persistentToast, dismiss, onCoverageChange: handleCoverageChange }),
+    [active, dismiss, handleCoverageChange, persistentToast, toast],
   );
 
   return (
@@ -114,15 +123,16 @@ export function SidebarToastRegion({ active, children }: { active: boolean; chil
 }
 
 /**
- * Where the region's toasts appear: over the bottom edge of `children`, which fill the space the
- * stage is given. Wrap the sidebar's list in it, and leave out what must never be covered.
+ * Where the region's toasts appear: over the stage's bottom edge. The stage fills the space it is
+ * given, around `children` or, without them, over whatever is under it, since it lets presses
+ * through. End it above what must never be covered.
  */
-export function SidebarToastStage({ children }: { children: ReactNode }) {
+export function SidebarToastStage({ children }: { children?: ReactNode }) {
   const stage = useContext(SidebarToastStageContext);
   return (
-    <View style={styles.stage}>
+    <View style={styles.stage} pointerEvents="box-none">
       {children}
-      {stage ? (
+      {stage && stage.active ? (
         <ToastViewport
           toast={stage.toast}
           persistentToast={stage.persistentToast}

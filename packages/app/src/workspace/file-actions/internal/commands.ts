@@ -35,8 +35,8 @@ export interface WorkspaceFileCommandsHost {
   notifyCopied: (what: "path" | "relativePath") => void;
   notifyFailure: (failure: WorkspaceFileActionFailure, cause?: unknown) => void;
   download: (input: { cwd: string; path: string; fileName: string }) => void;
-  /** Resolves false when the entry is no longer in the workspace tree. */
-  revealInFiles: (relativePath: string) => Promise<boolean>;
+  /** Null when there is no workspace Files tree to reveal into; resolves false if missing. */
+  revealInFiles: ((relativePath: string) => Promise<boolean>) | null;
 }
 
 export interface WorkspaceFileCommands {
@@ -108,6 +108,7 @@ export function createWorkspaceFileCommands(
     },
 
     async revealInFiles(path) {
+      if (!host.revealInFiles) return;
       const relativePath = relativePathOf(path);
       if (!relativePath) {
         host.notifyFailure("outsideWorkspace");
@@ -122,7 +123,11 @@ export function createWorkspaceFileCommands(
       const inWorkspace = relativePathOf(path) !== null;
       const isFile = kind === "file";
       const candidates: [WorkspaceFileActionId, boolean, () => unknown][] = [
-        ["reveal-in-files", inWorkspace, () => commands.revealInFiles(path)],
+        [
+          "reveal-in-files",
+          inWorkspace && host.revealInFiles !== null,
+          () => commands.revealInFiles(path),
+        ],
         [
           "reveal-in-file-manager",
           host.fileManager !== null,

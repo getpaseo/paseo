@@ -127,6 +127,7 @@ export function DiagnosticSheet({
       visible={visible}
       onClose={onClose}
       snapPoints={DIAGNOSTIC_SNAP_POINTS}
+      desktopHeight="auto"
       scrollable={false}
       testID="provider-diagnostic-sheet"
     >
