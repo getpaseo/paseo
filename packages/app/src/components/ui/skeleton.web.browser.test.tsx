@@ -2,6 +2,7 @@ import React, { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
+import { INDICATOR_STEP_MS } from "@/components/indicator-motion/steps";
 import { PrActivitySkeleton } from "@/git/pull-request-panel/activity-skeleton";
 
 let root: Root | null = null;
@@ -23,12 +24,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function waitAnimationFrames(count: number): Promise<void> {
+function waitNextIndicatorStep(): Promise<void> {
+  const initialTime = Number(document.timeline.currentTime ?? 0);
   return new Promise((resolve) => {
-    let remaining = count;
     function step() {
-      remaining -= 1;
-      if (remaining <= 0) {
+      const elapsed = Number(document.timeline.currentTime ?? 0) - initialTime;
+      if (elapsed >= INDICATOR_STEP_MS) {
         resolve();
         return;
       }
@@ -73,8 +74,8 @@ it("drives production skeletons on the compositor with shared phase and zero ext
     expect(animation.startTime).toBe(sharedStartTime);
   }
 
-  // Mount a second production skeleton after several frames so an unshared loop would drift steps.
-  await waitAnimationFrames(3);
+  // Wait at least one full indicator step on document.timeline so an unshared loop would drift steps even on >60Hz displays.
+  await waitNextIndicatorStep();
   act(() => {
     root!.render(
       <Profiler id="production-skeletons" onRender={recordCommit}>
@@ -92,6 +93,6 @@ it("drives production skeletons on the compositor with shared phase and zero ext
   }
 
   const commitsAfterMount = commits;
-  await waitAnimationFrames(6);
+  await waitNextIndicatorStep();
   expect(commits).toBe(commitsAfterMount);
 });
