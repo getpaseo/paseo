@@ -208,6 +208,10 @@ export async function isMainCheckoutRoot(worktreeRoot: string): Promise<boolean>
 
 export async function getPaseoWorktreeMetadataPath(worktreeRoot: string): Promise<string> {
   const gitDir = await getGitDirForWorktreeRoot(worktreeRoot);
+  return worktreeMetadataPathForGitDir(gitDir);
+}
+
+export function worktreeMetadataPathForGitDir(gitDir: string): string {
   return join(gitDir, "paseo", "worktree.json");
 }
 

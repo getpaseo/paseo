@@ -3024,6 +3024,7 @@ export type CheckoutIdentity =
   | { isGit: false }
   | {
       isGit: true;
+      gitCommonDir?: string | null;
       repoRoot: string;
       mainRepoRoot: string | null;
       currentBranch: string | null;
@@ -3088,6 +3089,7 @@ export async function getCheckoutIdentity(
   return {
     isGit: true,
     repoRoot: worktreeRoot,
+    gitCommonDir: inspected.gitCommonDir,
     mainRepoRoot: reportedMainRepoRoot,
     currentBranch,
     remoteUrl,

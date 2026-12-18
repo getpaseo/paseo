@@ -1,3 +1,4 @@
+import { worktreeMetadataPathForGitDir } from "../utils/worktree-metadata.js";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 
@@ -9,7 +10,7 @@ export async function readWorktreeAdminStamp(commonDir: string): Promise<string 
     const metadata = await Promise.all(
       names.map(async (name) => {
         try {
-          return (await stat(join(directory, name, "paseo", "worktree.json"))).mtimeMs;
+          return (await stat(worktreeMetadataPathForGitDir(join(directory, name)))).mtimeMs;
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") return "-";
           throw error;

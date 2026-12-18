@@ -998,9 +998,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     string,
     WorkspaceGitAuxiliaryReadCacheEntry<WorkspaceGitWorktreeInfo[]>
   >({ max: WORKSPACE_GIT_AUXILIARY_CACHE_MAX });
-  private readonly worktreeCommonDirs = new LRUCache<string, string>({
-    max: WORKSPACE_GIT_AUXILIARY_CACHE_MAX,
-  });
   private readonly checkoutIdentityCache = new LRUCache<
     string,
     WorkspaceGitAuxiliaryReadCacheEntry<CheckoutIdentity>
@@ -1402,30 +1399,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     options?: WorkspaceGitReadOptions,
   ): Promise<WorkspaceGitWorktreeInfo[]> {
     this.assertNotDisposed();
-    const repoRoot = await this.resolveRepoRoot(cwdOrRepoRoot, options);
-    let stamp: string | null = null;
-    try {
-      const cwd = resolve(cwdOrRepoRoot);
-      const facts = this.workspaceTargets.get(cwd)?.latestFacts;
-      let commonDir =
-        facts?.isGit && facts.gitCommonDir
-          ? facts.gitCommonDir
-          : this.worktreeCommonDirs.get(repoRoot);
-      if (!commonDir) {
-        const { stdout } = await this.deps.runGitCommand(["rev-parse", "--git-common-dir"], {
-          cwd,
-          envOverlay: READ_ONLY_GIT_ENV,
-        });
-        const parsed = parseGitRevParsePath(stdout);
-        if (parsed) {
-          commonDir = resolve(cwd, parsed);
-          this.worktreeCommonDirs.set(repoRoot, commonDir);
-        }
-      }
-      if (commonDir) stamp = await readWorktreeAdminStamp(commonDir);
-    } catch {
-      // Preserve the existing TTL cache when Git or the filesystem cannot be inspected.
-    }
+    const { repoRoot, gitCommonDir } = await this.readRepository(cwdOrRepoRoot, options);
+    const stamp = gitCommonDir ? await readWorktreeAdminStamp(gitCommonDir) : null;
     const key = worktreeListCacheKey(repoRoot, stamp);
     return this.readAuxiliaryCache(this.worktreeListCache, key, options, () =>
       this.deps.listPaseoWorktrees({
@@ -1453,6 +1428,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           git.isGit
             ? {
                 isGit: true,
+                gitCommonDir: target.latestFacts?.isGit ? target.latestFacts.gitCommonDir : null,
                 repoRoot: git.repoRoot ?? normalizedCwd,
                 mainRepoRoot: git.mainRepoRoot ?? null,
                 currentBranch: git.currentBranch,
@@ -1473,14 +1449,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   async resolveRepoRoot(cwd: string, options?: WorkspaceGitReadOptions): Promise<string> {
+    return (await this.readRepository(cwd, options)).repoRoot;
+  }
+
+  private async readRepository(cwd: string, options?: WorkspaceGitReadOptions) {
     const identity = await this.readCheckoutIdentity(cwd, options);
     if (!identity.isGit) {
       throw new Error("Create worktree requires a git repository");
     }
 
-    return identity.isPaseoOwnedWorktree
+    const repoRoot = identity.isPaseoOwnedWorktree
       ? (identity.mainRepoRoot ?? identity.repoRoot)
       : identity.repoRoot;
+    return { repoRoot, gitCommonDir: identity.gitCommonDir };
   }
 
   invalidateWorktrees(): void {
