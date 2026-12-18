@@ -46,7 +46,7 @@ export interface TerminalEmulatorProps {
   onSwipeRight?: () => void;
   onFindRequest?: () => void;
   onFindResult?: (result: TerminalFindResult) => void;
-  onInput?: (data: string) => Promise<void> | void;
+  onInput?: (data: string, source?: "wheel") => Promise<void> | void;
   onFocus?: () => Promise<void> | void;
   onResize?: (input: {
     rows: number;

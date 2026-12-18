@@ -230,6 +230,7 @@ export function mapTerminalDataToKey(data: string): string | null {
 
 export function resolvePendingModifierDataInput(args: {
   data: string;
+  source?: "wheel";
   pendingModifiers: PendingTerminalModifiers;
 }):
   | {
@@ -241,7 +242,7 @@ export function resolvePendingModifierDataInput(args: {
       mode: "raw";
       clearPendingModifiers: boolean;
     } {
-  if (!hasPendingTerminalModifiers(args.pendingModifiers)) {
+  if (args.source === "wheel" || !hasPendingTerminalModifiers(args.pendingModifiers)) {
     return {
       mode: "raw",
       clearPendingModifiers: false,

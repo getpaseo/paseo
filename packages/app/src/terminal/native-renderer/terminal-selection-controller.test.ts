@@ -15,6 +15,7 @@ describe("selection handle controller", () => {
     const range = { start: { row: 1, col: 2 }, end: { row: 1, col: 5 }, coordinateEpoch: 0 };
     const moves: Array<{ row: number; col: number }> = [];
     const controller = createTerminalSelectionController({
+      getWheelTarget: () => null,
       getGeometry: () => ({
         range,
         viewport: { firstRow: 0, rows: 10, cols: 10 },
@@ -39,6 +40,7 @@ it("selects on hold, preserves a handle tap, and cancels an active drag", () => 
   const actions: string[] = [];
   let timer: (() => void) | null = null;
   const controller = createTerminalSelectionController({
+    getWheelTarget: () => null,
     getGeometry: () => ({
       range: { start: { row: 2, col: 2 }, end: { row: 2, col: 5 }, coordinateEpoch: 0 },
       viewport: { firstRow: 0, rows: 10, cols: 10 },
@@ -78,12 +80,13 @@ it("scrolls selection into history while holding a handle at the edge", () => {
       viewport: { firstRow, rows: 10, cols: 10 },
       metrics: { cellWidth: 10, cellHeight: 10 },
     }),
-    mouse: {
-      getEncoding: () => "SGR",
+    getWheelTarget: () => ({
+      scrollMode: "following",
+      encodeWheel: () => "wheel",
       send: () => {
         throw new Error("Selection sent input");
       },
-    },
+    }),
     onBeginHandle: () => {},
     onMoveHandle: (point) => coordinates.push(point),
     onLongPress: () => {},
@@ -115,6 +118,7 @@ it("scrolls selection into history while holding a handle at the edge", () => {
 it("scrolls outside handles without clearing selection and clears on an outside tap", () => {
   const actions: string[] = [];
   const controller = createTerminalSelectionController({
+    getWheelTarget: () => null,
     getGeometry: () => ({
       range: { start: { row: 2, col: 2 }, end: { row: 2, col: 5 }, coordinateEpoch: 0 },
       viewport: { firstRow: 0, rows: 10, cols: 10 },
@@ -140,6 +144,7 @@ it("extends the selection after a long press and drag", () => {
   let timer: (() => void) | null = null;
   const moves: Array<{ row: number; col: number }> = [];
   const controller = createTerminalSelectionController({
+    getWheelTarget: () => null,
     getGeometry: () => ({
       range: null,
       viewport: { firstRow: 0, rows: 10, cols: 10 },
@@ -202,6 +207,7 @@ it.each([
     const metrics = { cellWidth: 10, cellHeight: 10 };
     const geometry = () => ({ range: model.getSnapshot().range, viewport, metrics });
     const controller = createTerminalSelectionController({
+      getWheelTarget: () => null,
       getGeometry: geometry,
       onBeginHandle: (endpoint, cols) => model.beginEndpointDrag(endpoint, cols),
       onMoveHandle: (coordinate) => {
@@ -277,6 +283,7 @@ it.each([
     const metrics = { cellWidth: 10, cellHeight: 10 };
     const geometry = () => ({ range: model.getSnapshot().range, viewport, metrics });
     const controller = createTerminalSelectionController({
+      getWheelTarget: () => null,
       getGeometry: geometry,
       onBeginHandle: (endpoint, cols) => model.beginEndpointDrag(endpoint, cols),
       onMoveHandle: (coordinate) => {
@@ -316,6 +323,7 @@ it("cancels a drag when buffer coordinates are invalidated", () => {
   const viewport = { firstRow: 0, rows: 10, cols: 10 };
   const metrics = { cellWidth: 10, cellHeight: 10 };
   const controller = createTerminalSelectionController({
+    getWheelTarget: () => null,
     getGeometry: () => ({ range: model.getSnapshot().range, viewport, metrics }),
     onBeginHandle: (endpoint, cols) => model.beginEndpointDrag(endpoint, cols),
     onMoveHandle: (coordinate) => {
@@ -341,6 +349,7 @@ it("preserves a newly selected word through small movement at the viewport edge"
   const bounds = { oldestRow: 0, newestRow: 9, coordinateEpoch: 0 };
   let timer: (() => void) | null = null;
   const controller = createTerminalSelectionController({
+    getWheelTarget: () => null,
     getGeometry: () => ({
       range: model.getSnapshot().range,
       viewport: { firstRow: 0, rows: 10, cols: 20 },
@@ -401,6 +410,7 @@ it("keeps edge grips reachable and preserves the offset from the cell when dragg
   ]);
   const moves: Array<{ row: number; col: number }> = [];
   const controller = createTerminalSelectionController({
+    getWheelTarget: () => null,
     getGeometry: () => ({ range, viewport, metrics }),
     onBeginHandle: () => {},
     onMoveHandle: (coordinate) => moves.push(coordinate),
@@ -418,6 +428,7 @@ it("keeps edge grips reachable and preserves the offset from the cell when dragg
 
 it("routes swipes using the live xterm mouse mode and keeps taps local", async () => {
   const terminal = createNativeHeadlessTerminal({ rows: 10, cols: 10 });
+  let scrollMode: "following" | "scrolled" = "following";
   const actions: string[] = [];
   const controller = createTerminalSelectionController({
     getGeometry: () => ({
@@ -425,10 +436,11 @@ it("routes swipes using the live xterm mouse mode and keeps taps local", async (
       viewport: { firstRow: 80, rows: 10, cols: 10 },
       metrics: { cellWidth: 10, cellHeight: 10 },
     }),
-    mouse: {
-      getEncoding: () => terminal.getInputModeState().wheelEncoding,
+    getWheelTarget: () => ({
+      scrollMode,
+      encodeWheel: terminal.getInputModeState().encodeWheel,
       send: (data) => actions.push(data),
-    },
+    }),
     onBeginHandle: () => {},
     onMoveHandle: () => {},
     onLongPress: () => {},
@@ -447,6 +459,9 @@ it("routes swipes using the live xterm mouse mode and keeps taps local", async (
   drag(60);
   drag(20);
   drag(40);
+  scrollMode = "scrolled";
+  drag(20);
+  scrollMode = "following";
   await terminal.write("\x1b[?1016h");
   drag(60);
   await terminal.write("\x1b[?1016l");
@@ -459,7 +474,8 @@ it("routes swipes using the live xterm mouse mode and keeps taps local", async (
     "\x1b[<64;3;7M".repeat(2),
     "\x1b[<65;3;3M".repeat(2),
     "tap",
-    "\x1b[<64;26;61M".repeat(2),
+    "down:2",
+    "\x1b[<64;25;60M".repeat(2),
     "\x1b[M`#'".repeat(2),
     "down:2",
   ]);

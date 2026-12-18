@@ -37,7 +37,14 @@ export interface NativeHeadlessTerminal {
 export interface NativeHeadlessTerminalInputModeState {
   applicationCursorKeys: boolean;
   bracketedPaste: boolean;
-  wheelEncoding: "SGR" | "SGR_PIXELS" | "DEFAULT" | null;
+  encodeWheel:
+    | ((input: {
+        direction: "up" | "down";
+        point: { x: number; y: number };
+        metrics: { cellWidth: number; cellHeight: number };
+        viewport: { cols: number; rows: number };
+      }) => string)
+    | null;
 }
 
 export interface TerminalBufferWindowInput {
@@ -96,7 +103,16 @@ interface XtermCoreService {
 interface HeadlessTerminalWithCore {
   _core?: {
     coreService?: XtermCoreService;
-    mouseStateService?: { activeEncoding: string };
+    mouseStateService?: {
+      encodeMouseEvent(event: {
+        button: 4;
+        action: 0 | 1;
+        col: number;
+        row: number;
+        x: number;
+        y: number;
+      }): string;
+    };
     _bufferService?: {
       buffer?: {
         lines?: {
@@ -262,14 +278,25 @@ function extractInputModeState(
   const core = (terminal as unknown as HeadlessTerminalWithCore)._core;
   const coreService = core?.coreService;
   const tracking = terminal.modes.mouseTrackingMode;
-  const encoding = core?.mouseStateService?.activeEncoding;
+  const mouse = core?.mouseStateService;
   return {
-    wheelEncoding:
-      tracking !== "none" &&
-      tracking !== "x10" &&
-      (encoding === "SGR" || encoding === "SGR_PIXELS" || encoding === "DEFAULT")
-        ? encoding
-        : null,
+    encodeWheel:
+      tracking === "none" || tracking === "x10" || !mouse
+        ? null
+        : ({ direction, point, metrics, viewport }) => {
+            const x = Math.max(0, Math.min(point.x, viewport.cols * metrics.cellWidth - 1));
+            const y = Math.max(0, Math.min(point.y, viewport.rows * metrics.cellHeight - 1));
+            const report = mouse.encodeMouseEvent({
+              button: 4, // xterm CoreMouseButton.WHEEL
+              action: direction === "up" ? 0 : 1,
+              col: Math.floor(x / metrics.cellWidth) + 1,
+              row: Math.floor(y / metrics.cellHeight) + 1,
+              x: Math.floor(x),
+              y: Math.floor(y),
+            });
+            // Legacy reports containing high bytes would be corrupted by UTF-8 transport.
+            return /[\x80-\uffff]/.test(report) ? "" : report;
+          },
     applicationCursorKeys: coreService?.decPrivateModes?.applicationCursorKeys === true,
     bracketedPaste: coreService?.decPrivateModes?.bracketedPasteMode === true,
   };

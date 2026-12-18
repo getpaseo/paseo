@@ -874,7 +874,7 @@ export function TerminalPane({
   );
 
   const handleTerminalData = useCallback(
-    async (data: string) => {
+    async (data: string, source?: "wheel") => {
       if (data.length === 0) {
         return;
       }
@@ -885,6 +885,7 @@ export function TerminalPane({
 
       if (hasPendingTerminalModifiers(modifiers)) {
         const pendingResolution = resolvePendingModifierDataInput({
+          source,
           data,
           pendingModifiers: modifiers,
         });
