@@ -2338,7 +2338,7 @@ exit 1
       });
     });
 
-    test.each([false, true])("tracks the base PR from a fork (managed: %s)", async (managed) => {
+    function createBasePrCheckout(managed: boolean) {
       const { tempDir, repoDir, paseoHome } = createGitRepo();
       cleanupPaths.push(tempDir);
       // A fork clone: origin is the fork, upstream is the base repository, and both have a
@@ -2427,6 +2427,11 @@ exit 1
           removeWorktree: async () => null,
         };
       }
+      return { repoDir, paseoHome, tempDir, deps, pullRequestHeads };
+    }
+
+    test.each([false, true])("tracks the base PR from a fork (managed: %s)", async (managed) => {
+      const { repoDir, paseoHome, tempDir, deps, pullRequestHeads } = createBasePrCheckout(managed);
       const result = await createCoreWorktree(
         {
           cwd: repoDir,
