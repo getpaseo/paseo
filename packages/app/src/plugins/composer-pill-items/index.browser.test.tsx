@@ -30,6 +30,8 @@ import { seedSessionWorkspaces } from "@/test/seed-session";
 import { connectedPluginHosts } from "../client-state/connected-hosts";
 import { workspace as workspaceFixture } from "../client-state/fixtures";
 import { pluginRegistry } from "../registry";
+import { pluginButtonStore } from "../buttons";
+import { PluginComposerTrackPills } from "../composer-pill-track";
 import type { InstalledPlugin } from "../types";
 import { ComposerPill, PluginComposerPillItems } from "./index";
 
@@ -590,5 +592,133 @@ describe("PluginComposerPillItems & ComposerPill", () => {
     expect(Math.abs(surfaceRect.right - headerRect.right - 1)).toBeLessThanOrEqual(1);
 
     expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight + 1);
+  });
+
+  it("places leading, default, and trailing pills around built-in tracks in ascending order across declarative and imperative pills", () => {
+    const plugin = makePlugin([
+      {
+        id: "trail-late",
+        title: "Trail late",
+        order: 20,
+        Component: () => <ComposerPill icon="Inbox" label="Trail 20" onPress={noop} />,
+      },
+      {
+        id: "lead-zero",
+        title: "Default item",
+        Component: () => <ComposerPill icon="Inbox" label="Default item" onPress={noop} />,
+      },
+      {
+        id: "lead-early",
+        title: "Lead early",
+        order: -10,
+        Component: () => <ComposerPill icon="Inbox" label="Lead -10" onPress={noop} />,
+      },
+      {
+        id: "trail-mid",
+        title: "Trail mid",
+        order: 10,
+        Component: () => <ComposerPill icon="Inbox" label="Trail 10 item" onPress={noop} />,
+      },
+    ]);
+    setInstalledPlugins([plugin]);
+
+    const registrations = [
+      pluginButtonStore.addComposerPill(plugin, {
+        id: "imp-trail-tie",
+        workspaceId: "ws-1",
+        agentId: "agent-1",
+        order: 10,
+        button: {
+          title: "Trail 10 button",
+          label: "Trail 10 button",
+          icon: "Scan",
+          behavior: { kind: "action", onPress: noop },
+        },
+      }),
+      pluginButtonStore.addComposerPill(plugin, {
+        id: "imp-trail-first",
+        workspaceId: "ws-1",
+        agentId: "agent-1",
+        order: 5,
+        button: {
+          title: "Trail 5 button",
+          label: "Trail 5 button",
+          icon: "Scan",
+          behavior: { kind: "action", onPress: noop },
+        },
+      }),
+      pluginButtonStore.addComposerPill(plugin, {
+        id: "imp-lead",
+        workspaceId: "ws-1",
+        agentId: "agent-1",
+        order: -2,
+        button: {
+          title: "Lead -2 button",
+          label: "Lead -2 button",
+          icon: "Scan",
+          behavior: { kind: "action", onPress: noop },
+        },
+      }),
+      pluginButtonStore.addComposerPill(plugin, {
+        id: "imp-default",
+        workspaceId: "ws-1",
+        agentId: "agent-1",
+        button: {
+          title: "Default button",
+          label: "Default button",
+          icon: "Scan",
+          behavior: { kind: "action", onPress: noop },
+        },
+      }),
+    ];
+
+    try {
+      const { toast } = makeToast();
+      const container = mount(
+        <View style={rowStyle} testID="ordered-track">
+          <PluginComposerTrackPills
+            serverId="host-a"
+            workspaceId="ws-1"
+            agentId="agent-1"
+            compact={false}
+            slot="leading"
+          />
+          <Text testID="builtin-tasks">Built-in tasks</Text>
+          <PluginComposerTrackPills
+            serverId="host-a"
+            workspaceId="ws-1"
+            agentId="agent-1"
+            compact={false}
+            slot="default"
+          />
+          <Text testID="builtin-diff">Built-in diff</Text>
+          <PluginComposerTrackPills
+            serverId="host-a"
+            workspaceId="ws-1"
+            agentId="agent-1"
+            compact={false}
+            slot="trailing"
+          />
+        </View>,
+        toast,
+      );
+
+      const track = container.querySelector('[data-testid="ordered-track"]') as HTMLElement;
+      const labels = Array.from(track.children).map((node) => node.textContent?.trim());
+      expect(labels).toEqual([
+        "Lead -10",
+        "Lead -2 button",
+        "Built-in tasks",
+        "Default item",
+        "Default button",
+        "Built-in diff",
+        "Trail 5 button",
+        "Trail 10 item",
+        "Trail 10 button",
+        "Trail 20",
+      ]);
+    } finally {
+      for (const registration of registrations) registration.remove();
+    }
   });
 });

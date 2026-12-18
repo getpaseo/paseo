@@ -2835,7 +2835,9 @@ Composer 上方的轨道与 Tasks、Subagents 并列显示胶囊，无论是否�
 
 ### 声明式 Composer 胶囊 {#declarative-composer-pills}
 
-`client.addComposerPillItem({ id, title, Component })` 会为插件所在主机上每个可见的 Agent 标签页挂载 `Component`，并返回一个清理函数。当胶囊由响应式插件状态或按 Agent 查询驱动时使用此方法，无需预先为每个 Agent 注册。
+`client.addComposerPillItem({ id, title, order?, Component })` 会为插件所在主机上每个可见的 Agent 标签页挂载 `Component`，并返回一个清理函数。当胶囊由响应式插件状态或按 Agent 查询驱动时使用此方法，无需预先为每个 Agent 注册。
+
+可选字段 `order`（有限数字，默认为 `0`）在所有平台上控制胶囊在轨道中的位置：负数显示在 Paseo 内置胶囊之前，`0` 显示在工作区 diff 统计胶囊之前的默认插件槽位，正数显示在工作区 diff 统计胶囊之后。同一槽位内按 `order` 升序排列，相等时保留注册顺序。旧版应用会忽略 `order`。
 
 `Component` 接收 `PluginComposerPillItemProps`：
 
@@ -2900,8 +2902,8 @@ export default function contribute(client: PluginClientContext) {
 
 ### 命令式 Composer 胶囊 {#imperative-composer-pills}
 
-`client.addComposerPill({ id, workspaceId, agentId, button })` 使用[按钮描述符](#button-descriptor)，
-并返回 `{ update, remove }`。它面向某个 Agent 的 Composer 栏，与 Tasks 和 Subagents 并列。Composer 胶囊始终
+`client.addComposerPill({ id, workspaceId, agentId, order?, button })` 使用[按钮描述符](#button-descriptor)，
+并返回 `{ update, remove }`。它面向某个 Agent 的 Composer 栏，与 Tasks 和 Subagents 并列，支持与 `addComposerPillItem` 相同的可选 `order` 排序字段。Composer 胶囊始终
 显示图标和 `label`（省略 `label` 时显示 `title`）。菜单和弹出框在所有布局中都会添加一个向上的箭头，因为它们的浮层在胶囊上方打开；操作不显示箭头。
 
 ```tsx

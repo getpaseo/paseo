@@ -396,7 +396,7 @@ Paseo places each control inline when the composer has room, and in the overflow
 
 ### Add a composer pill
 
-`addComposerPillItem` mounts a component above the composer for each visible agent tab. Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show. The popover that `openPopover` opens receives the pill's `workspaceId` and `agentId` as props (`PluginComposerPillPopoverProps`), so it needs no wrapper component to forward them. Older apps pass neither ID, so raise the app minimum to the release that adds them when the popover reads them (`requirements.app` if the manifest has it, otherwise `requirements.paseo`):
+`addComposerPillItem` mounts a component above the composer for each visible agent tab. Pass optional `order` (finite number, default `0`) to place a pill before built-in pills (`< 0`), in the default slot before the diff stat pill (`0`), or after the diff stat pill (`> 0`) on every platform. Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show. The popover that `openPopover` opens receives the pill's `workspaceId` and `agentId` as props (`PluginComposerPillPopoverProps`), so it needs no wrapper component to forward them. Older apps pass neither ID, so raise the app minimum to the release that adds them when the popover reads them (`requirements.app` if the manifest has it, otherwise `requirements.paseo`):
 
 ```tsx
 // index.client.tsx

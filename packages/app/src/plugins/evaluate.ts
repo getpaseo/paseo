@@ -46,6 +46,7 @@ import type {
 } from "./types";
 import type { ComponentType } from "react";
 import { parsePluginIcon, parseSerializablePluginIcon } from "./icons";
+import { normalizeComposerPillOrder } from "./composer-pill-order";
 import { parsePluginThemeContribution } from "./themes/palette";
 import { evaluatePluginSource } from "./uncaught-errors";
 import { createPluginShortcutRuntime, requireBareId } from "./shortcuts";
@@ -478,10 +479,16 @@ export function runPluginClientBundle(
       if (!isComponentType(contribution.Component)) {
         throw new Error(`Composer pill item ${itemId} is not a component`);
       }
+      const order = normalizeComposerPillOrder(`Composer pill item ${itemId}`, contribution.order);
       composerPillItemIds.add(itemId);
       return register(
         collector.composerPillItems,
-        { id: itemId, title, Component: contribution.Component },
+        {
+          id: itemId,
+          title,
+          ...(order !== undefined ? { order } : {}),
+          Component: contribution.Component,
+        },
         () => composerPillItemIds.delete(itemId),
       );
     },
