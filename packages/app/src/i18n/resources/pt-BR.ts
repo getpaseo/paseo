@@ -2535,6 +2535,7 @@ export const ptBR: TranslationResources = {
       both: "Reverter conversa e arquivos",
     },
     errors: {
+      missingImages: "Não foi possível restaurar algumas imagens.",
       failed: "Falha ao reverter agente",
     },
   },

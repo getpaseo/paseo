@@ -2523,6 +2523,7 @@ export const ko: TranslationResources = {
       both: "대화와 파일 되감기",
     },
     errors: {
+      missingImages: "일부 이미지를 복원할 수 없습니다.",
       failed: "에이전트를 되감지 못했습니다",
     },
   },
