@@ -34,7 +34,15 @@ export type SelectorOpenRefetchDecision = "refetch-stale" | "refetch-always";
 export function selectorOpenRefetchDecision(input: {
   entries: ProviderSnapshotEntry[] | undefined;
   selectedProvider: AgentProvider | null | undefined;
+  checkGooseConfig?: boolean;
 }): SelectorOpenRefetchDecision {
+  // A snapshot read lets the bundled adapter recheck Goose configuration on its host.
+  if (
+    input.checkGooseConfig &&
+    input.entries?.some((entry) => entry.provider === "goose" && entry.enabled)
+  ) {
+    return "refetch-always";
+  }
   if (!input.selectedProvider) {
     return "refetch-stale";
   }
@@ -53,7 +61,10 @@ interface UseProvidersSnapshotResult {
   error: string | null;
   supportsSnapshot: boolean;
   refresh: (providers?: AgentProvider[]) => Promise<void>;
-  refetchIfStale: (selectedProvider?: AgentProvider | null) => void;
+  refetchIfStale: (
+    selectedProvider?: AgentProvider | null,
+    options?: { checkGooseConfig?: boolean },
+  ) => void;
 }
 
 interface UseProvidersSnapshotOptions {
@@ -74,6 +85,9 @@ export function useProvidersSnapshot(
   const cwd = normalizeProvidersSnapshotCwd(options.cwd);
   const supportsSnapshot = useSessionStore(
     (state) => state.sessions[serverId ?? ""]?.serverInfo?.features?.providersSnapshot === true,
+  );
+  const supportsBundledGoose = useSessionStore(
+    (state) => state.sessions[serverId ?? ""]?.serverInfo?.features?.gooseProvider === true,
   );
 
   const queryKey = useMemo(() => providersSnapshotQueryKey(serverId, cwd), [cwd, serverId]);
@@ -115,10 +129,11 @@ export function useProvidersSnapshot(
   );
 
   const refetchIfStale = useCallback(
-    (selectedProvider?: AgentProvider | null) => {
+    (selectedProvider?: AgentProvider | null, refetchOptions?: { checkGooseConfig?: boolean }) => {
       const decision = selectorOpenRefetchDecision({
         entries: snapshotQuery.data?.entries,
         selectedProvider,
+        checkGooseConfig: supportsBundledGoose && refetchOptions?.checkGooseConfig,
       });
       if (decision === "refetch-always") {
         void queryClient.refetchQueries({ queryKey, type: "active" });
@@ -126,7 +141,7 @@ export function useProvidersSnapshot(
       }
       void queryClient.refetchQueries({ queryKey, type: "active", stale: true });
     },
-    [queryClient, queryKey, snapshotQuery.data?.entries],
+    [queryClient, queryKey, snapshotQuery.data?.entries, supportsBundledGoose],
   );
 
   return {
