@@ -2418,12 +2418,11 @@ function normalizeParentTabMap(input: {
     if (childId && parentId && childId !== parentId) links.push([childId, parentId]);
   }
 
-  const missing = links.length > 8 ? findMissingParentEndpoints(input.root, links) : null;
-  const isOpen = (tabId: string) =>
-    missing ? !missing.has(tabId) : findPaneContainingTab(input.root, tabId) !== null;
+  if (links.length === 0) return undefined;
+  const missing = findMissingParentEndpoints(input.root, links);
   const next: Record<string, string> = {};
   for (const [childId, parentId] of links) {
-    if (isOpen(childId) && isOpen(parentId)) next[childId] = parentId;
+    if (!missing.has(childId) && !missing.has(parentId)) next[childId] = parentId;
   }
 
   return Object.keys(next).length > 0 ? next : undefined;
