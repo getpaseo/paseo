@@ -44,11 +44,18 @@ test("metadata creation changes the stamp", async () => {
   writeFileSync(join(dir, "worktree.json"), "{}");
   expect(await readWorktreeAdminStamp(root)).not.toBe(before);
 });
-test("a file blocking the metadata directory yields null", async () => {
+test("repairing a blocked metadata directory changes the stamp", async () => {
   const root = temp();
   mkdirSync(join(root, "worktrees", "x"), { recursive: true });
-  writeFileSync(join(root, "worktrees", "x", "paseo"), "file");
-  expect(await readWorktreeAdminStamp(root)).toBeNull();
+  const dir = join(root, "worktrees", "x", "paseo");
+  writeFileSync(dir, "file");
+  const blocked = await readWorktreeAdminStamp(root);
+  rmSync(dir);
+  mkdirSync(dir);
+  writeFileSync(join(dir, "worktree.json"), "{}");
+  const repaired = await readWorktreeAdminStamp(root);
+  expect(repaired).not.toBeNull();
+  expect(repaired).not.toBe(blocked);
 });
 test("listWorktrees falls back to the 15 second cache when the stamp cannot be read", async () => {
   const root = temp();

@@ -2167,7 +2167,8 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
     mkdirSync(join(a, ".git", "worktrees", "x"), { recursive: true });
     await service.listWorktrees(a);
     await service.listWorktrees(b);
-    expect(reads).toEqual([a, b, a]);
+    const canonical = (path: string) => realpathSync.native(path);
+    expect(reads.map(canonical)).toEqual([a, b, a].map(canonical));
   });
 
   test("listWorktrees rejects a non-git directory instead of degrading", async () => {
