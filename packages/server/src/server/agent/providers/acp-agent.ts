@@ -2704,6 +2704,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     });
   }
 
+  private syncThinkingAfterModelChange(): boolean {
+    if (this.thinkingOptionWriter) return false;
+    const level = deriveCurrentConfigValue(this.configOptions, "thought_level");
+    if (level === this.thinkingOptionId) return false;
+    this.thinkingOptionId = level;
+    return true;
+  }
+
   private createProviderModeWriterContext(
     requestedModeId: string,
     selection: ACPModeSelection,
@@ -2823,12 +2831,20 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       requestedValue: modelId,
       label: "model",
     });
+    const thinkingChanged = this.syncThinkingAfterModelChange();
     this.reportFeatureChanges(before);
     this.pushEvent({
       type: "model_changed",
       provider: this.provider,
       runtimeInfo: this.runtimeInfo(),
     });
+    if (thinkingChanged) {
+      this.pushEvent({
+        type: "thinking_option_changed",
+        provider: this.provider,
+        thinkingOptionId: this.thinkingOptionId,
+      });
+    }
   }
 
   async setThinkingOption(thinkingOptionId: string | null): Promise<void> {
@@ -2860,7 +2876,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
       value: thinkingOptionId,
     });
     if (!option) {
-      throw new Error(`${this.provider} does not expose ACP thought-level selection`);
+      throw new Error(this.thoughtLevelUnavailableMessage());
     }
     const { connection, sessionId } = this;
     const before = this.featureValues();
@@ -3779,7 +3795,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         );
       }
     }
-    await this.applyConfiguredThinkingOption();
+    await this.applyConfiguredThinkingOption(switchedModel);
     const configuredFeatureValues = this.config.providerOptions ?? {};
     for (const featureOption of this.configFeatureOptions) {
       if (!Object.prototype.hasOwnProperty.call(configuredFeatureValues, featureOption.id)) {
@@ -3802,11 +3818,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.openOptionsPatch = this.featureDifferences(configuredFeatureValues);
   }
 
-  private async applyConfiguredThinkingOption(): Promise<void> {
+  private async applyConfiguredThinkingOption(switchedModel: boolean): Promise<void> {
     if (this.initialHandle) {
-      // Restoring the saved model or mode can also change the current thinking level.
+      // Restoring the saved model or mode can also change or remove the current thinking level.
+      const currentLevel = deriveCurrentConfigValue(this.configOptions, "thought_level");
       this.thinkingOptionId =
-        deriveCurrentConfigValue(this.configOptions, "thought_level") ?? this.thinkingOptionId;
+        currentLevel ??
+        (this.configOptions.length > 0 && !this.thinkingOptionWriter
+          ? null
+          : this.thinkingOptionId);
     }
 
     const requested = this.config.thinkingOptionId;
@@ -3817,7 +3837,19 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     try {
       await this.setThinkingOption(requested);
     } catch (error) {
-      if (!this.initialHandle || this.thinkingOptionWriter || !isACPInvalidParams(error)) {
+      if (this.thinkingOptionWriter) {
+        throw error;
+      }
+
+      if (this.isThoughtLevelUnavailableError(error)) {
+        this.logger.warn(
+          { requested, model: this.currentModel },
+          `${this.provider} does not expose ACP thought-level selection; keeping provider default`,
+        );
+        return;
+      }
+
+      if (!isACPInvalidParams(error) || (!this.initialHandle && !switchedModel)) {
         throw error;
       }
 
@@ -3826,13 +3858,15 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         category: "thought_level",
         value: requested,
       });
-      if (!option || findSelectConfigChoice({ option, value: requested })) {
+      if (!switchedModel && (!option || findSelectConfigChoice({ option, value: requested }))) {
         throw error;
       }
 
       this.logger.warn(
         { requested, current: this.thinkingOptionId, model: this.currentModel },
-        "Saved ACP thinking option is unavailable on resume; keeping the provider's current value",
+        this.initialHandle
+          ? "Saved ACP thinking option is unavailable on resume; keeping the provider's current value"
+          : `${this.provider} cannot apply ACP thought-level '${requested}' to the current model; keeping the provider's current value`,
       );
     }
   }
@@ -3866,6 +3900,14 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private isModelSelectionUnavailableError(error: unknown): boolean {
     return error instanceof Error && error.message === this.modelSelectionUnavailableMessage();
+  }
+
+  private thoughtLevelUnavailableMessage(): string {
+    return `${this.provider} does not expose ACP thought-level selection`;
+  }
+
+  private isThoughtLevelUnavailableError(error: unknown): boolean {
+    return error instanceof Error && error.message === this.thoughtLevelUnavailableMessage();
   }
 
   private featureUnavailableMessage(featureId: string): string {
