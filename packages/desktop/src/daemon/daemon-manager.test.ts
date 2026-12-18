@@ -76,7 +76,6 @@ vi.mock("@getpaseo/server/daemon-files", async (importOriginal) => ({
 
 vi.mock("@getpaseo/server/daemon-control", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  resolvePaseoHome: () => mocks.paseoHome,
   spawnProcess: mocks.spawnProcess,
 }));
 

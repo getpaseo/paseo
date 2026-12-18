@@ -91,10 +91,6 @@ export function createElectronBrowserProxyController(): {
 
   const manager = createBrowserProxyManager({
     requestTicket: requestTicketFromRenderer,
-    openTunnelWire: async (input) => {
-      const { openTunnelWireConnection } = await import("./internal/tunnel-transport.js");
-      return openTunnelWireConnection(input);
-    },
     getSessionForPartition: (partition) => electronSession.fromPartition(partition),
     onStatusChange: broadcastStatus,
     log: {

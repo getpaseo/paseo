@@ -27,7 +27,7 @@ function readRequiredTrimmedString(value: unknown, field: string): string {
 
 function readOptionalPositiveInt(value: unknown, field: string): number | undefined {
   if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
     throw new Error(`Invalid editor target ${field}`);
   }
   return value;
@@ -63,7 +63,6 @@ export function registerEditorTargetHandlers(
   } = {},
 ): void {
   const ipc = options.ipc ?? ipcMain;
-  let cachedRuntime: EditorTargetRuntime | undefined = options.runtime;
   let modulesPromise:
     | Promise<{
         registry: typeof import("./registry.js");
@@ -73,14 +72,12 @@ export function registerEditorTargetHandlers(
 
   function loadEditorTargets() {
     if (!modulesPromise) {
-      modulesPromise = (async () => {
-        const registry = await import("./registry.js");
-        if (!cachedRuntime) {
-          const { createEditorTargetRuntime } = await import("./runtime.js");
-          cachedRuntime = createEditorTargetRuntime();
-        }
-        return { registry, runtime: cachedRuntime };
-      })();
+      modulesPromise = Promise.all([
+        import("./registry.js"),
+        options.runtime
+          ? Promise.resolve(options.runtime)
+          : import("./runtime.js").then((mod) => mod.createEditorTargetRuntime()),
+      ]).then(([registry, runtime]) => ({ registry, runtime }));
     }
     return modulesPromise;
   }

@@ -106,15 +106,28 @@ async function runtimeGraph(
     const entryOutKey = Object.keys(result.metafile.outputs).find((key) =>
       key.endsWith("stdin.js"),
     );
-    const entryOut = entryOutKey ? result.metafile.outputs[entryOutKey] : undefined;
-    const inputs = entryOut ? Object.keys(entryOut.inputs) : [];
-    const staticExternals = entryOut
-      ? entryOut.imports
-          .filter((imp) => imp.kind !== "dynamic-import" && imp.external)
-          .map((imp) => imp.path)
-      : [];
-    expect(inputs.length).toBeGreaterThan(1);
-    return { inputs, externals: staticExternals };
+    const inputs = new Set<string>();
+    const staticExternals = new Set<string>();
+    const visited = new Set<string>();
+    const queue = entryOutKey ? [entryOutKey] : [];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      if (visited.has(current)) continue;
+      visited.add(current);
+      const output = result.metafile.outputs[current];
+      if (!output) continue;
+      for (const input of Object.keys(output.inputs)) inputs.add(input);
+      for (const imp of output.imports) {
+        if (imp.kind === "dynamic-import") continue;
+        if (imp.external) {
+          staticExternals.add(imp.path);
+        } else {
+          queue.push(imp.path);
+        }
+      }
+    }
+    expect(inputs.size).toBeGreaterThan(1);
+    return { inputs: [...inputs], externals: [...staticExternals] };
   }
   const inputs = Object.keys(result.metafile.inputs);
   expect(inputs.length).toBeGreaterThan(1);

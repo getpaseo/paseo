@@ -51,12 +51,14 @@ function assertPersistedExternalProtocols(value: unknown): PersistedExternalProt
   if (record.version !== 1 || !Array.isArray(record.allowedProtocols)) {
     throw new Error("Invalid persisted external protocols schema");
   }
+  const allowedProtocols: string[] = [];
   for (const entry of record.allowedProtocols) {
     if (typeof entry !== "string") {
       throw new Error("Persisted external protocol entries must be strings");
     }
+    allowedProtocols.push(entry);
   }
-  return record as unknown as PersistedExternalProtocols;
+  return { version: 1, allowedProtocols };
 }
 
 export function parsePersistedExternalProtocols(rawJson: string): string[] {
