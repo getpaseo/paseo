@@ -1071,6 +1071,36 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(page.getByTestId("attachment-lightbox-image")).toBeVisible();
   });
 
+  test("colors code in the editable preview once the highlighter loads", async ({
+    page,
+    withWorkspace,
+  }) => {
+    // The highlighter loads on first use. Holding it until the editor shows makes the editor color
+    // code that it first drew without the highlighter. The dev server names the highlighter's
+    // bundle by its path; a static export gives it an anonymous chunk, which loads unheld.
+    let releaseHighlighter = () => {};
+    const highlighterReleased = new Promise<void>((resolve) => {
+      releaseHighlighter = resolve;
+    });
+    await page.route(/\/packages\/highlight\/dist\/index\.bundle/, async (route) => {
+      await highlighterReleased;
+      await route.continue();
+    });
+    const workspace = await withWorkspace({ prefix: "file-editing-preview-code-colors-" });
+    await writeFile(
+      path.join(workspace.repoPath, "page.md"),
+      "# Page\n\n```ts\nconst answer = 42;\n```\n",
+      "utf8",
+    );
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "page.md");
+    const code = markdownEditor(page).locator("pre");
+    await expect(code).toHaveText("const answer = 42;");
+
+    releaseHighlighter();
+    await expect(code.locator('span[style*="color"]').first()).toBeVisible();
+  });
+
   test("explains that Preview is read-only when its editor fails to load", async ({
     page,
     withWorkspace,

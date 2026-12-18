@@ -34,7 +34,7 @@ import {
 } from "@/rich-text";
 import { MARKDOWN_BLOCK_GAP } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
-import { tokenizeToLines } from "@/utils/highlight-cache";
+import { tokenizeToLines, useHighlightEngine } from "@/utils/highlight-cache";
 import { writeClipboardContent } from "@/utils/rich-clipboard";
 import { getDefaultMarkdownClipboardEnvironment } from "@/utils/rich-clipboard-default-environment";
 import { BlockCopyButton } from "./block-copy-button";
@@ -54,8 +54,22 @@ const ThemedMarkdownEditor = withUnistyles(MarkdownEditor);
 
 type CodeHighlighter = NonNullable<MarkdownEditorProps["highlightCode"]>;
 
+function noCodeSpans(): MarkdownCodeSpan[] {
+  return [];
+}
+
+interface CreateCodeHighlighterInput {
+  theme: Theme;
+  /** Whether the syntax highlighter has loaded. It loads on first use, after the editor may show. */
+  isHighlighterReady: boolean;
+}
+
 /** Colors code as the read-only code block does, with the theme's syntax colors. */
-function createCodeHighlighter(theme: Theme): CodeHighlighter {
+function createCodeHighlighter({
+  theme,
+  isHighlighterReady,
+}: CreateCodeHighlighterInput): CodeHighlighter {
+  if (!isHighlighterReady) return noCodeSpans;
   return (code, language) => {
     const lines = tokenizeToLines(code, fenceLanguageToExtension(language));
     if (!lines) return [];
@@ -79,15 +93,20 @@ interface ThemedEditorProps {
   highlightCode: CodeHighlighter;
 }
 
-// One highlighter per theme, so the editor colors its code again only when the theme changes.
-const highlighters = new WeakMap<Theme, CodeHighlighter>();
+interface ThemedEditorInput {
+  compactLayout: boolean;
+  isHighlighterReady: boolean;
+}
 
-function themedEditor({ compactLayout }: { compactLayout: boolean }) {
+function themedEditor({ compactLayout, isHighlighterReady }: ThemedEditorInput) {
   const blockGap = compactLayout ? MARKDOWN_BLOCK_GAP.compact : MARKDOWN_BLOCK_GAP.wide;
+  // One highlighter per theme, so the editor colors its code again only when the theme changes or
+  // the highlighter loads.
+  const highlighters = new WeakMap<Theme, CodeHighlighter>();
   return (theme: Theme): ThemedEditorProps => {
     let highlightCode = highlighters.get(theme);
     if (!highlightCode) {
-      highlightCode = createCodeHighlighter(theme);
+      highlightCode = createCodeHighlighter({ theme, isHighlighterReady });
       highlighters.set(theme, highlightCode);
     }
     return {
@@ -96,9 +115,6 @@ function themedEditor({ compactLayout }: { compactLayout: boolean }) {
     };
   };
 }
-
-const compactLayoutEditor = themedEditor({ compactLayout: true });
-const wideLayoutEditor = themedEditor({ compactLayout: false });
 
 interface EditorImages {
   context: MarkdownImageContext;
@@ -263,6 +279,11 @@ function EditableMarkdownBody({
   openLink,
 }: EditableMarkdownProps & { openLink: MarkdownLinks["press"] }): ReactElement {
   const compactLayout = useIsCompactFormFactor();
+  const isHighlighterReady = useHighlightEngine() !== null;
+  const themed = useMemo(
+    () => themedEditor({ compactLayout, isHighlighterReady }),
+    [compactLayout, isHighlighterReady],
+  );
   const openLinkMenu = useOpenLinkMenu();
   const [lightbox, setLightbox] = useState<ImageLightboxSource | null>(null);
   const handleOpenLink = useStableEvent((href: string) => {
@@ -299,7 +320,7 @@ function EditableMarkdownBody({
         onOpenLink={handleOpenLink}
         onLinkContextMenu={handleLinkContextMenu}
         testID="markdown-editor"
-        uniProps={compactLayout ? compactLayoutEditor : wideLayoutEditor}
+        uniProps={themed}
       />
       {lightbox !== null && <AttachmentLightbox source={lightbox} onClose={closeImage} />}
     </ImagesContext>
