@@ -1768,15 +1768,17 @@ export function closeTabInLayout(input: CloseTabInLayoutInput): WorkspaceLayout 
       : null;
 
   const paneKeepsOtherTabs = pane.tabIds.length > 1;
-  const closeSuccessorTabId = resolveTabDepartureSuccessor(
-    paneKeepsOtherTabs ? "close" : "close-last-tab",
-    {
-      pane,
-      departingTabId: input.tabId,
-      openTabIds: { has: (tabId) => findPaneContainingTab(internalLayout.root, tabId) !== null },
-      parentTabIdByTabId: input.layout.parentTabIdByTabId,
-    },
-  );
+  const context = {
+    pane,
+    departingTabId: input.tabId,
+    parentTabIdByTabId: input.layout.parentTabIdByTabId,
+  };
+  const closeSuccessorTabId = paneKeepsOtherTabs
+    ? resolveTabDepartureSuccessor("close", context)
+    : resolveTabDepartureSuccessor("close-last-tab", {
+        ...context,
+        openTabIds: { has: (tabId) => findPaneContainingTab(internalLayout.root, tabId) !== null },
+      });
   const fallbackPaneId = findNearestSiblingPaneId(internalLayout.root, pane.id);
   const nextRoot = detachTabFromTree(internalLayout.root, {
     tabId: input.tabId,
@@ -2157,7 +2159,7 @@ export function splitPaneInLayout(input: SplitPaneInLayoutInput): SplitPaneInLay
   if (!findPaneById(layout.root, input.targetPaneId)) {
     return null;
   }
-  const sourcePane = findPaneContainingTab(layout.root, input.tabId);
+  const sourcePane = findInternalPaneContainingTab(layout.root, input.tabId);
   if (!sourcePane) {
     return null;
   }
@@ -2256,11 +2258,8 @@ export function moveTabToPaneInLayout(input: MoveTabToPaneInLayoutInput): Worksp
     return null;
   }
 
-  const { pane: sourcePane, tab: sourceTab } = source;
-  const isMovingSoleNewTab =
-    sourcePane.id !== input.toPaneId &&
-    sourcePane.tabIds.length === 1 &&
-    sourceTab.target.kind === "new_tab";
+  const { pane: sourcePane } = source;
+  const isMovingSoleNewTab = sourcePane.id !== input.toPaneId && isSoleNewTabPane(sourcePane);
   if (isMovingSoleNewTab && input.toPaneId !== input.explorerSidebarPaneId) {
     return sourcePane.id === input.explorerSidebarPaneId
       ? setPaneHiddenInLayout({ layout, paneId: sourcePane.id, hidden: true })
@@ -2416,8 +2415,8 @@ function findMissingParentEndpoints(
     missing.add(parentId);
   }
   for (const pane of collectAllPanesIncludingHidden(root)) {
-    for (const tab of (pane as SplitPaneInternal).tabs) {
-      if (missing.delete(tab.tabId) && missing.size === 0) return missing;
+    for (const tabId of pane.tabIds) {
+      if (missing.delete(tabId) && missing.size === 0) return missing;
     }
   }
   return missing;
