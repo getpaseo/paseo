@@ -14,6 +14,21 @@ export function isWindowsCommandScript(
   return platform === "win32" && (extension === ".cmd" || extension === ".bat");
 }
 
+// Only unquoted semicolons separate directories. Skip an unterminated quoted
+// tail so that fragments never become independent search directories.
+export function* windowsPathEntries(value: string): Generator<string> {
+  let start = 0;
+  let quoted = false;
+  for (let i = 0; i <= value.length; i++) {
+    if (value[i] === '"') quoted = !quoted;
+    if (quoted || (i < value.length && value[i] !== ";")) continue;
+    const entry = value.slice(start, i);
+    start = i + 1;
+    const directory = entry.startsWith('"') && entry.endsWith('"') ? entry.slice(1, -1) : entry;
+    if (directory && !directory.includes('"')) yield directory;
+  }
+}
+
 /**
  * Find a bare command name the way cmd.exe would on `PATH`, trying each `PATHEXT` extension. The
  * current directory is not searched. Returns undefined for a name with a path or an extension, and
@@ -22,7 +37,7 @@ export function isWindowsCommandScript(
 export function findWindowsCommand(name: string, env: NodeJS.ProcessEnv): string | undefined {
   if (name.includes("/") || name.includes("\\") || extname(name)) return undefined;
   const extensions = (readEnv(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
-  for (const directory of (readEnv(env, "PATH") ?? "").split(";").filter(Boolean)) {
+  for (const directory of windowsPathEntries(readEnv(env, "PATH") ?? "")) {
     for (const extension of extensions) {
       const candidate = join(directory, name + extension);
       if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
