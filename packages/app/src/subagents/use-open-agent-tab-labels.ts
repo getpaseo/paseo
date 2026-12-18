@@ -2,7 +2,6 @@ import { DaemonConnectionError, type DaemonClient } from "@getpaseo/client/inter
 import { getOpenAgentTabLabel } from "@getpaseo/protocol/agent-labels";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
-import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import {
   createDesiredStateReconciler,
@@ -58,9 +57,9 @@ export function useOpenAgentTabLabels(input: {
   tabs: WorkspaceTab[];
   closingTabIds: ReadonlySet<string>;
   enabled: boolean;
+  isConnected: boolean;
   getClientId: () => Promise<string>;
 }): void {
-  const isConnected = useHostRuntimeIsConnected(input.serverId);
   const [label, setLabel] = useState<string | null>(null);
   // The close command clears the label before it removes the tab from the layout.
   const tabs = useMemo(
@@ -81,8 +80,8 @@ export function useOpenAgentTabLabels(input: {
 
   const clientRef = useRef(input.client);
   clientRef.current = input.client;
-  const isConnectedRef = useRef(isConnected);
-  isConnectedRef.current = isConnected;
+  const isConnectedRef = useRef(input.isConnected);
+  isConnectedRef.current = input.isConnected;
   const serverIdRef = useRef(input.serverId);
   serverIdRef.current = input.serverId;
   const trackedSubagentIdsRef = useRef(new Set<string>());
@@ -193,7 +192,7 @@ export function useOpenAgentTabLabels(input: {
       }
     }
 
-    if (input.client && isConnected) {
+    if (input.client && input.isConnected) {
       reconciler.flush();
     }
   }, [
@@ -201,7 +200,7 @@ export function useOpenAgentTabLabels(input: {
     input.enabled,
     input.serverId,
     input.workspaceId,
-    isConnected,
+    input.isConnected,
     label,
     openAgentIds,
     openAgents,

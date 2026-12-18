@@ -1476,6 +1476,7 @@ function WorkspaceScreenContent({
     workspaceId: normalizedWorkspaceId,
     tabs: uiTabs,
     enabled: hasHydratedWorkspaceLayoutStore,
+    isConnected,
     getClientId: getOrCreateClientId,
   });
   useSyncWorkspaceActiveBrowser({
