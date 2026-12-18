@@ -293,6 +293,17 @@ function decodeUtf8(output: Buffer): string {
   return output.toString("utf8");
 }
 
+function redactGitTransportUserinfo(value: string): string {
+  return value.replace(/\b((?:https?|socks4a?|socks5h?):\/\/)[^/\s?#]*@/gi, "$1");
+}
+
+function safeGitProcessError(error: unknown, hasSensitiveArgs: boolean): Error {
+  const original = error instanceof Error ? error : new Error(String(error));
+  const message = redactGitTransportUserinfo(original.message);
+  // Spawn errors can carry their original argv in additional properties.
+  return hasSensitiveArgs || message !== original.message ? new Error(message) : original;
+}
+
 interface GitCommandSubmission {
   provenance?: string;
   priority?: GitProcessPriority;
@@ -314,14 +325,24 @@ function executeGitCommand<Output>(
   submission: GitCommandSubmission,
 ): Promise<GitCommandResult<Output>> {
   const priority = submission.priority ?? gitCommandPriority.getStore() ?? "normal";
+  const diagnosticArgs = args.map(redactGitTransportUserinfo);
+  const hasSensitiveArgs = diagnosticArgs.some((arg, index) => arg !== args[index]);
   // Read at submission: the scheduler may start the process from another async context.
   const repositoryRootGitDir = readRepositoryRootGitDir(options.cwd);
-  const metricsState = submitGitCommandMetric(args, options.cwd, priority, submission.provenance);
-  const commandTrace = submitGitCommandTrace(args, options.cwd, {
+  const metricsState = submitGitCommandMetric(
+    diagnosticArgs,
+    options.cwd,
+    priority,
+    submission.provenance,
+  );
+  const commandTrace = submitGitCommandTrace(diagnosticArgs, options.cwd, {
     active: gitProcessScheduler.activeCount,
     pending: gitProcessScheduler.pendingCount,
   });
-  const runtimeMetric = gitRuntimeMetrics.submit(getGitOperation(args), submission.provenance);
+  const runtimeMetric = gitRuntimeMetrics.submit(
+    getGitOperation(diagnosticArgs),
+    submission.provenance,
+  );
   const submittedMonotonicMs = performance.now();
   const spawnCommand = (launch: GitLaunch) => {
     let releaseProcessSlot!: () => void;
@@ -338,7 +359,7 @@ function executeGitCommand<Output>(
       const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
       const maxStderrBytes = options.maxStderrBytes ?? DEFAULT_STDERR_LIMIT;
       const acceptExitCodes = options.acceptExitCodes ?? [0];
-      const command = formatGitCommand(args);
+      const command = formatGitCommand(diagnosticArgs);
       const envOverlay = mergeEnvOverlays(
         mergeEnvOverlays(options.env, options.envOverlay),
         launch.envOverlay,
@@ -349,7 +370,7 @@ function executeGitCommand<Output>(
       const traceContext = logger
         ? {
             command: "git",
-            args,
+            args: diagnosticArgs,
             cwd: options.cwd,
             timeout,
             maxOutputBytes,
@@ -424,7 +445,7 @@ function executeGitCommand<Output>(
         );
         finishMetricOnce(
           {
-            args,
+            args: diagnosticArgs,
             cwd: options.cwd,
             startedAtMs: startedAt,
             durationMs: Date.now() - startedAt,
@@ -443,7 +464,7 @@ function executeGitCommand<Output>(
       };
 
       const rejectSpawnFailure = (error: unknown) => {
-        processError = error instanceof Error ? error : new Error(String(error));
+        processError = safeGitProcessError(error, hasSensitiveArgs);
         markProcessExited(null, null);
         const suspend = sharedSuspendGapDetector.measureOverlap(
           submittedMonotonicMs,
@@ -551,12 +572,12 @@ function executeGitCommand<Output>(
       });
 
       child.on("error", (error) => {
-        processError = error;
+        processError = safeGitProcessError(error, hasSensitiveArgs);
         if (logger && traceContext) {
           logger.trace(
             {
               ...traceContext,
-              err: error,
+              err: processError,
               durationMs: Date.now() - startedAt,
             },
             "Git command process error",
@@ -638,7 +659,7 @@ function executeGitCommand<Output>(
         });
 
         if (!truncated && !acceptExitCodes.includes(exitCode ?? -1)) {
-          const stderrPreview = result.stderr.trim() || "(no stderr)";
+          const stderrPreview = redactGitTransportUserinfo(result.stderr.trim()) || "(no stderr)";
           const truncationNote = result.truncated ? " (stdout truncated)" : "";
 
           settle(() =>

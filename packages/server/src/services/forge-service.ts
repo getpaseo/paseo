@@ -434,11 +434,20 @@ export type SearchIssuesAndPrsOptions = {
 } & ForgeReadOptions;
 
 export interface CreatePullRequestOptions {
+  approvedTarget?: ApprovedPullRequestTarget;
+  repositoryApiHost?: string;
+  repositoryUrl?: string;
   cwd: string;
   title: string;
   head: string;
   base: string;
   body?: string;
+  draft?: boolean;
+}
+
+export interface ApprovedPullRequestTarget {
+  repository: string;
+  head: string;
 }
 
 export interface CurrentPullRequestLookup {
@@ -489,6 +498,12 @@ export async function resolveForgeRemoteUrlOrLoad(input: {
 }
 
 export interface ForgeService {
+  resolvePullRequestCreateTarget?(input: {
+    cwd: string;
+    repositoryUrl: string;
+    apiHost: string;
+    head: string;
+  }): Promise<ApprovedPullRequestTarget>;
   listPullRequests(options: ListPullRequestsOptions): Promise<PullRequestSummary[]>;
   listIssues(options: ListIssuesOptions): Promise<IssueSummary[]>;
   getPullRequest(options: GetPullRequestOptions): Promise<PullRequestSummary>;

@@ -1398,8 +1398,8 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       : { settled: false, value: null };
   }
 
-  async function selectedRepository(cwd: string, origin: string): Promise<string> {
-    const selected = await run(["repo", "set-default", "--view"], { cwd });
+  async function selectedRepository(cwd: string, origin: string, host?: string): Promise<string> {
+    const selected = await run(["repo", "set-default", "--view"], { cwd }, host);
     return parseGitHubRemoteIdentity(selected)?.repo ?? origin;
   }
 
@@ -1485,7 +1485,10 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     // otherwise default to github.com regardless of the resolved repository,
     // which silently queries the wrong server on GitHub Enterprise. GH_HOST is
     // safe even for auto-routing subcommands because it matches the repo's host.
-    const host = explicitHost ?? (await resolveRepoHostCached(runOptions.cwd));
+    const host =
+      explicitHost ??
+      runOptions.envOverlay?.GH_HOST ??
+      (await resolveRepoHostCached(runOptions.cwd));
     const baseOptions: GitHubCommandRunnerOptions = host
       ? { ...runOptions, envOverlay: { ...runOptions.envOverlay, GH_HOST: host } }
       : runOptions;
@@ -1520,6 +1523,43 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       cwd: runOptions.cwd,
       emptyFallback,
     });
+  }
+
+  async function resolveCreateRepository(cwd: string, origin: string | null, host?: string) {
+    if (!origin) {
+      const repo = await getGitHubRepoView({ cwd, run });
+      return repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
+    }
+    // Honor the CLI default without conflating the API target and push remote.
+    try {
+      return await selectedRepository(cwd, origin, host);
+    } catch (error) {
+      if (!(error instanceof GitHubCommandError)) throw error;
+      return origin;
+    }
+  }
+
+  async function resolveCreateHead(
+    cwd: string,
+    origin: string | null,
+    slug: string,
+    head: string,
+    host?: string,
+  ) {
+    if (!origin || origin.toLowerCase() === slug.toLowerCase() || head.includes(":")) {
+      return head;
+    }
+    // A remote URL can still use the old owner after a repository transfer.
+    const repo = await getGitHubRepoView({
+      cwd,
+      run: (args, runOptions) => run(args, runOptions, host),
+      repo: origin,
+    });
+    const currentOrigin =
+      repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : origin;
+    return currentOrigin.toLowerCase() === slug.toLowerCase()
+      ? head
+      : `${currentOrigin.split("/")[0]}:${head}`;
   }
 
   function getPollTargetKey(target: CurrentPullRequestLookup): string {
@@ -3144,45 +3184,47 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       };
     },
 
+    async resolvePullRequestCreateTarget({ cwd, repositoryUrl, apiHost, head }) {
+      const location = parseGitRemoteLocation(repositoryUrl);
+      const origin = location ? parseGitHubRemoteIdentity(location.path)?.repo : null;
+      if (!origin) throw new Error("Invalid approved GitHub repository URL");
+      const repository = await resolveCreateRepository(cwd, origin, apiHost);
+      if (!repository)
+        throw new Error("Unable to resolve GitHub repository for pull request creation");
+      return { repository, head: await resolveCreateHead(cwd, origin, repository, head, apiHost) };
+    },
+
     async createPullRequest(input) {
-      // Mutation path: always read fresh origin config rather than a cached URL
-      // so a `git remote set-url` without invalidate() never posts to the old repo.
-      const origin = await resolveFreshOriginRepository(input.cwd);
-      let slug = origin;
-      if (origin) {
-        // Only a configured default overrides origin. gh repo view also
-        // selects remotes by name, even when the user has set no default.
-        try {
-          slug = await selectedRepository(input.cwd, origin);
-        } catch (error) {
-          if (!(error instanceof GitHubCommandError)) throw error;
-        }
-      } else {
-        const repo = await getGitHubRepoView({ cwd: input.cwd, run });
-        slug = repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : null;
-      }
+      const approved = input.repositoryUrl ? parseGitRemoteLocation(input.repositoryUrl) : null;
+      if (input.repositoryUrl && !approved)
+        throw new Error("Invalid approved GitHub repository URL");
+      const approvedHost =
+        input.repositoryApiHost ??
+        (input.repositoryUrl ? await resolveGitHubApiHost(input.repositoryUrl) : null);
+      const origin = approved
+        ? (parseGitHubRemoteIdentity(approved.path)?.repo ?? null)
+        : await resolveFreshOriginRepository(input.cwd);
+      const slug =
+        input.approvedTarget?.repository ??
+        (approved ? origin : await resolveCreateRepository(input.cwd, origin));
       if (!slug) {
         throw new Error("Unable to resolve GitHub repository for pull request creation");
       }
       const args = ["api", "-X", "POST", `repos/${slug}/pulls`, "-f", `title=${input.title}`];
-      let head = input.head;
-      if (origin && origin.toLowerCase() !== slug.toLowerCase() && !head.includes(":")) {
-        // A remote URL can still use the old owner after a repository transfer.
-        const repo = await getGitHubRepoView({ cwd: input.cwd, run, repo: origin });
-        const currentOrigin =
-          repo?.owner?.login && repo.name ? `${repo.owner.login}/${repo.name}` : origin;
-        if (currentOrigin.toLowerCase() !== slug.toLowerCase()) {
-          head = `${currentOrigin.split("/")[0]}:${head}`;
-        }
-      }
+      const head =
+        input.approvedTarget?.head ??
+        (await resolveCreateHead(input.cwd, origin, slug, input.head));
       args.push("-f", `head=${head}`);
       args.push("-f", `base=${input.base}`);
+      if (input.draft) {
+        args.push("-F", "draft=true");
+      }
       if (input.body) {
         args.push("-f", `body=${input.body}`);
       }
       const parsed = await runGhJson(
         args,
-        { cwd: input.cwd },
+        { cwd: input.cwd, ...(approvedHost ? { envOverlay: { GH_HOST: approvedHost } } : {}) },
         z.object({
           html_url: z.string(),
           number: z.number(),
@@ -4853,12 +4895,10 @@ function toCurrentPullRequestStatus(
   };
 }
 
-async function resolveGitHubEnterpriseHostFromRemoteUrl(
-  remoteUrl: string,
-): Promise<{ host: string | null; authoritative: boolean }> {
+export async function resolveGitHubApiHost(remoteUrl: string): Promise<string | null> {
   const location = parseGitRemoteLocation(remoteUrl);
   if (!location) {
-    return { host: null, authoritative: false };
+    return null;
   }
   let host = location.host;
   if (!isGitHubHost(host) && (location.transport === "scp" || location.transport === "ssh")) {
@@ -4866,11 +4906,19 @@ async function resolveGitHubEnterpriseHostFromRemoteUrl(
     // before probing/routing, or gh would be pointed at the alias name.
     host = (await resolveSshHostname(host)) ?? host;
   }
-  // github.com (including via ssh alias) needs no GH_HOST — gh defaults there.
-  // Only a self-hosted/Enterprise host must be passed explicitly.
+  // Cloud SSH endpoints and aliases are transport names, not API hosts.
   if (isGitHubHost(host)) {
-    return { host: null, authoritative: true };
+    return "github.com";
   }
+  return host;
+}
+
+async function resolveGitHubEnterpriseHostFromRemoteUrl(
+  remoteUrl: string,
+): Promise<{ host: string | null; authoritative: boolean }> {
+  const host = await resolveGitHubApiHost(remoteUrl);
+  if (!host) return { host: null, authoritative: false };
+  if (host === "github.com") return { host: null, authoritative: true };
   if (await probeGitHubHostAuthentication(host)) {
     return { host, authoritative: true };
   }
