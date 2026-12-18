@@ -28,6 +28,11 @@ import {
   type TerminalWorkerTerminalEntry,
 } from "./terminal-worker-record.js";
 
+import {
+  TerminalCleanupNotConfirmedError,
+  type UnreadableTerminalWorkerRecord,
+} from "./terminal-cleanup-error.js";
+
 // The one kill path for terminal workers outside a connected daemon, and the one the daemon
 // uses for its own kill stop. Every kill intent (stop, quit, --force, a kill restart whose
 // shutdown hung, a dead or stopped worker, a program that ignores HUP) ends here:
@@ -61,56 +66,6 @@ const POLL_INTERVAL_MS = 100;
 
 export interface UnresolvedTerminalProcess extends TerminalCleanupUnresolved {
   recordPath: string;
-}
-
-// What a cleanup could not confirm, as a caller reports it: read here, or from the daemon
-// status of a host the caller cannot read itself.
-export interface UnconfirmedTerminalProcess {
-  pid: number;
-  role: string;
-  reason: string;
-  detail: string;
-}
-
-export interface UnreadableTerminalWorkerRecord {
-  path: string;
-  error: string;
-}
-
-export class TerminalCleanupNotConfirmedError extends Error {
-  readonly code = "TERMINAL_CLEANUP_NOT_CONFIRMED";
-  readonly unresolved: UnconfirmedTerminalProcess[];
-  readonly unreadableRecords: UnreadableTerminalWorkerRecord[];
-
-  constructor(
-    unresolved: UnconfirmedTerminalProcess[],
-    unreadableRecords: UnreadableTerminalWorkerRecord[] = [],
-  ) {
-    super(
-      [
-        "Terminal cleanup was not confirmed.",
-        ...(unresolved.length > 0
-          ? [
-              "These processes may still be running:",
-              ...unresolved.map(
-                (entry) => `  pid ${entry.pid} (${entry.role}): ${entry.reason} (${entry.detail})`,
-              ),
-              "Their record is kept; the next `paseo daemon stop` retries the cleanup.",
-            ]
-          : []),
-        ...(unreadableRecords.length > 0
-          ? [
-              "These records cannot be read, so the processes they name cannot be checked:",
-              ...unreadableRecords.map((entry) => `  ${entry.path}: ${entry.error}`),
-              "Repair or remove each once you have checked its processes are gone.",
-            ]
-          : []),
-      ].join("\n"),
-    );
-    this.name = "TerminalCleanupNotConfirmedError";
-    this.unresolved = unresolved;
-    this.unreadableRecords = unreadableRecords;
-  }
 }
 
 /**

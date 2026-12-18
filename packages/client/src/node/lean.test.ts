@@ -223,10 +223,6 @@ describe("leanProtocolCodec", () => {
                 status: "ready",
                 models: [],
                 modes: [],
-                thinkingOptions: [],
-                supportsRuntimeModeChange: true,
-                supportsRuntimeModelChange: true,
-                supportsRuntimeThinkingChange: true,
               },
             ],
           },
@@ -262,12 +258,11 @@ describe("leanProtocolCodec", () => {
                 status: "done",
                 activityAt: "2026-01-01T00:00:00.000Z",
                 gitRuntime: {
-                  isGit: true,
                   currentBranch: "main",
                   isDirty: false,
                 },
                 githubRuntime: {
-                  pr: null,
+                  pullRequest: null,
                 },
                 project: {
                   projectKey: "repo",
@@ -301,12 +296,11 @@ describe("leanProtocolCodec", () => {
                   },
                 ],
                 gitRuntime: {
-                  isGit: false,
                   currentBranch: null,
                   isDirty: false,
                 },
                 githubRuntime: {
-                  pr: null,
+                  pullRequest: null,
                 },
                 project: {
                   projectKey: "repo-scripts",
@@ -346,7 +340,6 @@ describe("leanProtocolCodec", () => {
                   status: "idle",
                   createdAt: "2026-01-01T00:00:00.000Z",
                   updatedAt: "2026-01-01T00:00:00.000Z",
-                  lastActivityAt: "2026-01-01T00:00:00.000Z",
                   lastUserMessageAt: null,
                   capabilities: {
                     supportsStreaming: true,
