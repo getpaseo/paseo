@@ -1297,25 +1297,18 @@ export function finalizeActiveThoughts(state: StreamItem[], active?: StreamItem)
 
 // Stream items are replaced, never mutated, so an item's identity never changes. Looking an item
 // up scans every earlier row; without the cache each scan rebuilt every row's identity string.
-const streamItemIdentities = new WeakMap<StreamItem, string | null>();
+const streamItemIdentities = new WeakMap<StreamItem, string>();
 
 export function streamTimelineItemIdentity(item: StreamItem): string | null {
+  if (item.kind !== "plugin" && !isAgentToolCallItem(item)) return null;
   const cached = streamItemIdentities.get(item);
   if (cached !== undefined) return cached;
-  const identity = computeStreamTimelineItemIdentity(item);
+  const identity =
+    item.kind === "plugin"
+      ? `${item.pluginId}/${item.pluginItemId}`
+      : agentToolCallIdentity({ callId: item.payload.data.callId, turnId: item.turnId });
   streamItemIdentities.set(item, identity);
   return identity;
-}
-
-function computeStreamTimelineItemIdentity(item: StreamItem): string | null {
-  if (isAgentToolCallItem(item)) {
-    return agentToolCallIdentity({
-      callId: item.payload.data.callId,
-      turnId: item.turnId,
-    });
-  }
-  if (item.kind === "plugin") return `${item.pluginId}/${item.pluginItemId}`;
-  return null;
 }
 
 interface AgentToolCallIdentityInput {
@@ -1329,11 +1322,7 @@ function agentToolCallIdentity(input: AgentToolCallIdentityInput): string {
 }
 
 function findExistingTimelineIdentityIndex(state: StreamItem[], identity: string): number {
-  return state.findIndex(
-    (entry) =>
-      (entry.kind === "tool_call" || entry.kind === "plugin") &&
-      streamTimelineItemIdentity(entry) === identity,
-  );
+  return state.findIndex((entry) => streamTimelineItemIdentity(entry) === identity);
 }
 
 function hasNonEmptyObject(value: unknown): boolean {
