@@ -144,13 +144,11 @@ function applyDiffHighlight({
   }
 
   return diffLines.map((line, index) => {
-    let tokens: HighlightToken[] | undefined;
-    if (newSide && newSide.indices[index] >= 0) {
-      tokens = newSide.tokensByLine[newSide.indices[index]];
-    } else if (oldSide && oldSide.indices[index] >= 0) {
-      tokens = oldSide.tokensByLine[oldSide.indices[index]];
+    const side = line.type === "remove" ? oldSide : newSide;
+    if (!side || side.indices[index] < 0) {
+      return line;
     }
-    return tokens ? { ...line, tokens } : line;
+    return { ...line, tokens: side.tokensByLine[side.indices[index]] };
   });
 }
 
