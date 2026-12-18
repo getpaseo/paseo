@@ -357,6 +357,7 @@ describe("translation resources", () => {
 
   it("uses reservation wording for Korean schedule labels", () => {
     expect(ko.sidebar.sections.schedules).toBe("예약");
+    expect(ko.mcpServer.presets.fullHint).toBe("워크스페이스를 만들고 보관하며 예약도 관리합니다.");
     expect(ko.settings.host.tools.groups.schedules).toEqual({
       title: "예약",
       hint: "예약 및 하트비트 생성과 관리",
