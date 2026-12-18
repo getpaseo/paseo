@@ -338,6 +338,25 @@ describe("MarkdownEditor on the web", () => {
     expect(caller.links).toEqual(["paseo://agent/abc", "file:///repo/notes.md"]);
   });
 
+  it("shows each link's destination as the file names it, but never a script", async () => {
+    const caller = await openEditor(
+      "[a](paseo://agent/abc) [b](file:///repo/notes.md) [c](./docs/guide.md) " +
+        "[d](https://example.com) [e](javascript:alert(1)) [f](java%09script:x) [g](file:notes.md)\n",
+    );
+    const hrefs = Array.from(caller.editor().querySelectorAll("a")).map((link) =>
+      link.getAttribute("href"),
+    );
+    expect(hrefs).toEqual([
+      "paseo://agent/abc",
+      "file:///repo/notes.md",
+      "./docs/guide.md",
+      "https://example.com",
+      "",
+      "java%09script:x",
+      "",
+    ]);
+  });
+
   it("keeps the browser from following a link with no destination", async () => {
     const caller = await openEditor("See [here]() now.\n");
     const link = caller.editor().querySelector("a");

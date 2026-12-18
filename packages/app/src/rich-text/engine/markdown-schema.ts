@@ -165,6 +165,16 @@ const MarkdownTable = Table.extend({
   }),
 });
 
+// The read-only preview's rule: any destination but script and data URLs, and `file:` only as a
+// `file://` URL. A link the mark refuses keeps an empty `href`, so a copied quote would lose it.
+const UNSAFE_LINK_DESTINATION = /^(?:javascript|vbscript|data|file(?!:\/\/)):/i;
+// Browsers ignore whitespace and control characters inside a scheme, as in `java\tscript:`.
+const IGNORED_IN_SCHEME = /[\s\p{Cc}]/gu;
+
+function isSafeLinkDestination(url: string): boolean {
+  return !UNSAFE_LINK_DESTINATION.test(url.replace(IGNORED_IN_SCHEME, ""));
+}
+
 /** Markdown images sit inside text, as in a table cell or a link. */
 export const MarkdownImage = Image.configure({ inline: true });
 
@@ -180,7 +190,12 @@ export function markdownExtensions(image: AnyExtension = MarkdownImage): AnyExte
       underline: false,
       trailingNode: false,
       dropcursor: false,
-      link: { openOnClick: false, autolink: false, linkOnPaste: false },
+      link: {
+        openOnClick: false,
+        autolink: false,
+        linkOnPaste: false,
+        isAllowedUri: isSafeLinkDestination,
+      },
     }),
     MarkdownParagraph,
     MarkdownHeading,

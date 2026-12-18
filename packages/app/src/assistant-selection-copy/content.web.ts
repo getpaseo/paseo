@@ -806,15 +806,36 @@ function restoreMarkdownElements(container: HTMLElement): void {
   restoreMathSources(container);
   restoreLinkTitles(container);
 
+  freeTaskCheckboxes(container);
   const presentational = Array.from(
     container.querySelectorAll(`div, span:not([${MARKDOWN_MATH_SOURCE_ATTRIBUTE}])`),
   );
   for (const element of presentational.toReversed()) {
     element.replaceWith(...element.childNodes);
   }
+  joinTasksToTheirText(container);
   // Turndown escapes line-start Markdown per text node, so text split by an unwrapped
   // element, such as `#` and ` for`, has to be one node to keep `# for` literal.
   container.normalize();
+}
+
+/**
+ * An editor draws a task's checkbox inside a label that names it for screen readers. The label is
+ * not content, and the task rule reads the checkbox only straight inside `li`.
+ */
+function freeTaskCheckboxes(container: HTMLElement): void {
+  for (const label of container.querySelectorAll("label")) {
+    const checkbox = label.querySelector('input[type="checkbox"]');
+    if (checkbox) label.replaceWith(checkbox);
+  }
+}
+
+/** A task reads `[x] text` on one line, so the paragraph after its checkbox loses its wrapper. */
+function joinTasksToTheirText(container: HTMLElement): void {
+  for (const checkbox of container.querySelectorAll('li > input[type="checkbox"]')) {
+    const paragraph = checkbox.nextElementSibling;
+    if (paragraph?.tagName === "P") paragraph.replaceWith(...paragraph.childNodes);
+  }
 }
 
 /**

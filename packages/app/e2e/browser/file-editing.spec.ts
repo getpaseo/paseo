@@ -1065,7 +1065,7 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(page.getByTestId("attachment-lightbox-image")).toBeVisible();
   });
 
-  test("copies a quote from the editable preview with its image paths and code fences", async ({
+  test("copies a quote from the editable preview with its image paths, code fences, tasks and links", async ({
     page,
     context,
     withWorkspace,
@@ -1085,6 +1085,11 @@ test.describe("CodeMirror workspace file editing", () => {
         "> ```ts",
         "> const answer = 42;",
         "> ```",
+        ">",
+        "> - [x] Done",
+        "> - [ ] Later",
+        ">",
+        "> Ask [the agent](paseo://agent/abc).",
         "",
       ].join("\n"),
       "utf8",
@@ -1098,11 +1103,14 @@ test.describe("CodeMirror workspace file editing", () => {
     const quote = markdownEditor(page).locator("blockquote");
     await quote.hover();
     await quote.getByRole("button", { name: "Copy quote", exact: true }).click();
-    // The image keeps its path in the file, not the URL Preview draws it from, and the code keeps
-    // its fence and language.
+    // The image keeps its path in the file, not the URL Preview draws it from, the code keeps its
+    // fence and language, tasks keep their checkboxes, and a link to the app keeps its destination.
     await expect
       .poll(() => readClipboard(page))
-      .toBe("![chart](./chart.png)\n\n```ts\nconst answer = 42;\n```");
+      .toBe(
+        "![chart](./chart.png)\n\n```ts\nconst answer = 42;\n```\n\n- [x] Done\n- [ ] Later\n\n" +
+          "Ask [the agent](paseo://agent/abc).",
+      );
   });
 
   test("previews and refreshes an HTML plan while preserving source access", async ({

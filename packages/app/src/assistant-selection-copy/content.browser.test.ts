@@ -1082,6 +1082,20 @@ describe("quote copy", () => {
     }
   });
 
+  it("copies a task whose checkbox an editor draws inside a named label", () => {
+    const quote = document.body.appendChild(document.createElement("blockquote"));
+    quote.innerHTML =
+      '<ul data-type="taskList">' +
+      '<li data-checked="true"><label><input type="checkbox" checked><span>Task item checkbox for Done</span></label><div><p>Done</p></div></li>' +
+      '<li data-checked="false"><label><input type="checkbox"><span>Task item checkbox for Later</span></label><div><p>Later</p></div></li>' +
+      "</ul>";
+    try {
+      expect(createElementClipboardContent(quote)?.plainText).toBe("- [x] Done\n- [ ] Later");
+    } finally {
+      quote.remove();
+    }
+  });
+
   it("copies what a streaming quote shows at the time of the copy", async () => {
     const first = await renderMarkdown("> First draft", "First draft");
     const quote = fixtureElement(first, "blockquote");
