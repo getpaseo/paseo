@@ -2857,11 +2857,10 @@ async function resolveChangeRequestRemotePlan(
       })
     : undefined;
   const remotePlan: Pick<WorktreeSourcePlan, "pushRemote" | "trackingRemote"> = {};
-  const pushRemoteUrl =
-    source.pushRemoteUrl ||
-    (shouldTrackHead && localBranchName !== source.headRef
-      ? await getWorktreeRemotePushUrl(cwd, remoteName)
-      : undefined);
+  let pushRemoteUrl = source.pushRemoteUrl;
+  if (!pushRemoteUrl && shouldTrackHead && localBranchName !== source.headRef) {
+    pushRemoteUrl = await getWorktreeRemotePushUrl(cwd, remoteName);
+  }
   if (pushRemoteUrl) {
     const track = Boolean(source.pushRemoteUrl);
     // Git remote configuration is shared by every worktree in the repository.
