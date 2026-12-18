@@ -31,6 +31,8 @@ const TEST_NAVIGATION = {
 } as never;
 
 const APPEARANCE_VIEW: SettingsView = { kind: "section", section: "appearance" };
+const INITIAL_HOST_PARAMS = { serverId: "srv-exit" } as const;
+const INITIAL_WORKSPACE_PARAMS = { serverId: "srv-exit", workspaceId: "ws-exit" } as const;
 
 function TestStack({
   initialRouteName,
@@ -77,7 +79,11 @@ function WorkspaceStub({
 function HostRoute() {
   return (
     <HostStack.Navigator>
-      <HostStack.Screen name="workspace/[workspaceId]/index" component={WorkspaceStub} />
+      <HostStack.Screen
+        name="workspace/[workspaceId]/index"
+        component={WorkspaceStub}
+        initialParams={INITIAL_WORKSPACE_PARAMS}
+      />
     </HostStack.Navigator>
   );
 }
@@ -179,7 +185,11 @@ describe("LazySettingsScreen recovery", () => {
               <ViewportProvider>
                 <NavigationContainer ref={navRef}>
                   <RootStack.Navigator>
-                    <RootStack.Screen name="h/[serverId]" component={HostRoute} />
+                    <RootStack.Screen
+                      name="h/[serverId]"
+                      component={HostRoute}
+                      initialParams={INITIAL_HOST_PARAMS}
+                    />
                     <RootStack.Screen name="settings/[section]" component={FailingSettingsRoute} />
                   </RootStack.Navigator>
                 </NavigationContainer>
@@ -193,18 +203,28 @@ describe("LazySettingsScreen recovery", () => {
         expect(navRef.isReady()).toBe(true);
       });
 
+      await expect
+        .element(page.getByTestId("mounted-workspace-screen"))
+        .toHaveTextContent("srv-exit:ws-exit");
+
       act(() => {
-        navigateToWorkspace({ serverId: "srv-exit", workspaceId: "ws-exit" });
+        navigateToWorkspace(INITIAL_WORKSPACE_PARAMS);
         navRef.dispatch(StackActions.push("settings/[section]", { section: "appearance" }));
       });
 
       await expect.element(page.getByTestId("settings-render-error")).toBeVisible();
+      expect(navRef.getRootState()?.routes.map((route) => route.name)).toEqual([
+        "h/[serverId]",
+        "settings/[section]",
+      ]);
 
       await page.getByTestId("settings-render-error-back").click();
 
       await expect
         .element(page.getByTestId("mounted-workspace-screen"))
         .toHaveTextContent("srv-exit:ws-exit");
+      expect(navRef.canGoBack()).toBe(false);
+      expect(navRef.getRootState()?.routes.map((route) => route.name)).toEqual(["h/[serverId]"]);
       expect(host.querySelector('[data-testid="settings-render-error"]')).toBeNull();
     } finally {
       unregisterNav();
