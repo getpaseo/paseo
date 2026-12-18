@@ -168,13 +168,13 @@ async function press(page: Page, title: string) {
   await page.getByRole("button", { name: title, exact: true }).click();
 }
 
-async function openComposerPopoverFromTooltip(page: Page) {
-  const title = "Composer status";
-  const pill = page.getByRole("button", { name: title, exact: true });
+async function openHeaderPopoverFromTooltip(page: Page) {
+  const title = "Header status";
+  const button = page.getByRole("button", { name: title, exact: true });
   const tooltip = page.getByRole("tooltip").filter({ hasText: title });
-  await pill.hover();
+  await button.hover();
   await expect(tooltip).toBeVisible();
-  await pill.click();
+  await button.click();
   await expectDetails(page);
   expect(await tooltip.isVisible()).toBe(false);
 }
@@ -500,8 +500,7 @@ export async function withButtonShowcase(
           await choose(page, "Open deployment logs");
           await expectDetails(page);
           await press(page, "Close deployment details");
-          await press(page, "Header status");
-          await expectDetails(page);
+          await openHeaderPopoverFromTooltip(page);
           await expectSurfaceVisible(
             page,
             page.getByRole("button", { name: "Close deployment details", exact: true }),
@@ -519,7 +518,8 @@ export async function withButtonShowcase(
             page.getByRole("button", { name: "Close deployment details", exact: true }),
           );
           await press(page, "Close deployment details");
-          await openComposerPopoverFromTooltip(page);
+          await press(page, "Composer status");
+          await expectDetails(page);
           await expectSurfaceVisible(
             page,
             page.getByRole("button", { name: "Close deployment details", exact: true }),
