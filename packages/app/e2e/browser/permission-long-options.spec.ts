@@ -45,17 +45,20 @@ test("long permission options wrap inside the card on desktop", async ({ page })
     await expect(label).toContainText("seconds are possible on macOS 14.");
     const button = await choice.boundingBox();
     if (!button) throw new Error("Long option is not visible");
-    const fits = await label.evaluate((element, box) => {
+    const wrapsAndFits = await label.evaluate((element, box) => {
       const range = document.createRange();
       range.selectNodeContents(element);
       const bounds = element.getBoundingClientRect();
+      const fragments = Array.from(range.getClientRects());
+      const lines = new Set(fragments.map((fragment) => Math.round(fragment.top)));
       return (
         bounds.left >= box.x &&
         bounds.right <= box.x + box.width &&
         bounds.top >= box.y &&
         bounds.bottom <= box.y + box.height &&
         element.scrollHeight <= element.clientHeight &&
-        Array.from(range.getClientRects()).every(
+        lines.size > 1 &&
+        fragments.every(
           (rect) =>
             rect.left >= bounds.left - 1 &&
             rect.right <= bounds.right + 1 &&
@@ -64,7 +67,7 @@ test("long permission options wrap inside the card on desktop", async ({ page })
         )
       );
     }, button);
-    expect(fits).toBe(true);
+    expect(wrapsAndFits).toBe(true);
 
     await choosePermissionAction(page, LONG_OPTION);
     await expect(page.getByTestId("permission-request-question")).toHaveCount(0, {
