@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
@@ -14,10 +14,12 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import ts from "typescript";
 
 const require = createRequire(import.meta.url);
 const APP_SCRIPT_URL = "paseo://app/app.js";
 const SHARED_DEADLINE_MS = 60_000;
+const PIPE_DRAIN_AFTER_EXIT_MS = 250;
 
 function makeBundle(versionTag6) {
   const padding = Array.from(
@@ -45,19 +47,57 @@ function listJsCacheEntries(cacheDir) {
   return entries;
 }
 
-async function terminateAndReap(child, closedPromise) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
-    await closedPromise.catch(() => {});
+function signalProcessTree(child, signal) {
+  if (!child.pid) {
     return;
   }
-  child.kill("SIGTERM");
-  const escalated = await Promise.race([
-    closedPromise.then(() => false),
-    new Promise((resolve) => setTimeout(() => resolve(true), 2_000)),
+  if (process.platform === "win32") {
+    if (signal === "SIGKILL") {
+      try {
+        execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+        return;
+      } catch {}
+    }
+    try {
+      child.kill(signal);
+    } catch {}
+    return;
+  }
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {}
+  }
+}
+
+async function terminateAndReap(child, exitedPromise, closedPromise) {
+  if (!child.pid) {
+    return;
+  }
+  if (child.exitCode === null && child.signalCode === null) {
+    signalProcessTree(child, "SIGTERM");
+    const escalated = await Promise.race([
+      exitedPromise.then(() => false),
+      new Promise((resolve) => setTimeout(() => resolve(true), 2_000)),
+    ]);
+    if (escalated && child.exitCode === null && child.signalCode === null) {
+      signalProcessTree(child, "SIGKILL");
+      await Promise.race([
+        exitedPromise.catch(() => {}),
+        new Promise((resolve) => setTimeout(resolve, 1_000)),
+      ]);
+    }
+  }
+  const drained = await Promise.race([
+    closedPromise.then(() => true).catch(() => true),
+    new Promise((resolve) => setTimeout(() => resolve(false), PIPE_DRAIN_AFTER_EXIT_MS)),
   ]);
-  if (escalated && child.exitCode === null && child.signalCode === null) {
-    child.kill("SIGKILL");
-    await closedPromise.catch(() => {});
+  if (!drained) {
+    signalProcessTree(child, "SIGKILL");
+    child.stdout?.destroy();
+    child.stderr?.destroy();
   }
 }
 
@@ -67,14 +107,16 @@ async function runAppSchemeCodeCacheE2E() {
     throw new Error("Expected require('electron') to return the Electron binary path");
   }
 
-  const appSchemeDistPath = fileURLToPath(new URL("../dist/app-scheme.js", import.meta.url));
+  const appSchemeSourcePath = fileURLToPath(new URL("../src/app-scheme.ts", import.meta.url));
   const root = mkdtempSync(path.join(tmpdir(), "paseo-app-scheme-e2e-"));
   const deadlineAt = Date.now() + SHARED_DEADLINE_MS;
-  let activeChild = null;
-  let activeClosed = Promise.resolve();
+  let activeLaunch = null;
 
   const onSignal = () => {
-    void terminateAndReap(activeChild ?? {}, activeClosed).finally(() => {
+    const cleanup = activeLaunch
+      ? terminateAndReap(activeLaunch.child, activeLaunch.exitedPromise, activeLaunch.closedPromise)
+      : Promise.resolve();
+    void cleanup.finally(() => {
       rmSync(root, { recursive: true, force: true });
       process.exit(1);
     });
@@ -86,9 +128,19 @@ async function runAppSchemeCodeCacheE2E() {
     const appDistDir = path.join(root, "app-dist");
     const userDataDir = path.join(root, "user-data");
     const jsCacheDir = path.join(userDataDir, "Code Cache", "js");
+    const appSchemeModulePath = path.join(root, "app-scheme.cjs");
     const mainEntryPath = path.join(root, "main.cjs");
     mkdirSync(appDistDir, { recursive: true });
     mkdirSync(userDataDir, { recursive: true });
+
+    const transpiled = ts.transpileModule(readFileSync(appSchemeSourcePath, "utf8"), {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        esModuleInterop: true,
+      },
+    });
+    writeFileSync(appSchemeModulePath, transpiled.outputText, "utf8");
 
     writeFileSync(
       mainEntryPath,
@@ -96,11 +148,12 @@ async function runAppSchemeCodeCacheE2E() {
 const fs = require("node:fs");
 const path = require("node:path");
 const { app, BrowserWindow, contentTracing, net, protocol } = require("electron");
-const { APP_PRIVILEGED_SCHEME, APP_SCHEME, createAppProtocolHandler } = require(${JSON.stringify(appSchemeDistPath)});
+const { APP_PRIVILEGED_SCHEME, APP_SCHEME, createAppProtocolHandler } = require(${JSON.stringify(appSchemeModulePath)});
 
 const appDistDir = process.env.PASEO_TEST_DIST_DIR;
 const userDataDir = process.env.PASEO_TEST_USER_DATA_DIR;
 const traceOutputPath = process.env.PASEO_TEST_TRACE_PATH;
+const resultOutputPath = process.env.PASEO_TEST_RESULT_PATH;
 const expectCacheWriteAfterMs = process.env.PASEO_TEST_WAIT_CACHE_AFTER_MS
   ? Number(process.env.PASEO_TEST_WAIT_CACHE_AFTER_MS)
   : null;
@@ -143,18 +196,16 @@ app.whenReady().then(async () => {
     fetchFile: (fileUrl) => net.fetch(fileUrl),
   });
 
+  let jsHeaders = null;
   protocol.handle(APP_SCHEME, async (request) => {
     const response = await baseHandler(request);
     if (request.url.endsWith(".js")) {
-      console.log(
-        "JS_HEADERS:" +
-          JSON.stringify({
-            url: request.url,
-            status: response.status,
-            contentType: response.headers.get("content-type"),
-            lastModified: response.headers.get("last-modified"),
-          }),
-      );
+      jsHeaders = {
+        url: request.url,
+        status: response.status,
+        contentType: response.headers.get("content-type"),
+        lastModified: response.headers.get("last-modified"),
+      };
     }
     return response;
   });
@@ -162,13 +213,13 @@ app.whenReady().then(async () => {
   const win = new BrowserWindow({ show: false });
   await win.loadURL(APP_SCHEME + "://app/");
   const bundleVersion = await win.webContents.executeJavaScript("window.__PASEO_TEST_BUNDLE_VERSION");
-  console.log("BUNDLE_VERSION:" + bundleVersion);
 
   if (expectCacheWriteAfterMs !== null) {
     await waitForCacheEntry(50_000, expectCacheWriteAfterMs);
   }
 
   await contentTracing.stopRecording(traceOutputPath);
+  fs.writeFileSync(resultOutputPath, JSON.stringify({ bundleVersion, jsHeaders }), "utf8");
   app.quit();
 });
 `,
@@ -200,11 +251,13 @@ app.whenReady().then(async () => {
       }
 
       const tracePath = path.join(root, `${stepName}.trace.json`);
+      const resultPath = path.join(root, `${stepName}.result.json`);
       const childEnv = {
         ...envBase,
         PASEO_TEST_DIST_DIR: appDistDir,
         PASEO_TEST_USER_DATA_DIR: userDataDir,
         PASEO_TEST_TRACE_PATH: tracePath,
+        PASEO_TEST_RESULT_PATH: resultPath,
       };
       if (waitCacheAfterMs !== null) {
         childEnv.PASEO_TEST_WAIT_CACHE_AFTER_MS = String(waitCacheAfterMs);
@@ -212,42 +265,44 @@ app.whenReady().then(async () => {
 
       const child = spawn(electronBinary, electronArgs, {
         env: childEnv,
+        detached: process.platform !== "win32",
         stdio: ["ignore", "pipe", "pipe"],
+      });
+      const exitedPromise = new Promise((resolve, reject) => {
+        child.once("exit", (code, signal) => resolve([code, signal]));
+        child.once("error", reject);
       });
       const closedPromise = new Promise((resolve, reject) => {
         child.once("close", (code, signal) => resolve([code, signal]));
         child.once("error", reject);
       });
-      activeChild = child;
-      activeClosed = closedPromise;
+      activeLaunch = { child, exitedPromise, closedPromise };
 
-      let stdout = "";
       let stderr = "";
-      child.stdout.on("data", (chunk) => {
-        stdout += chunk.toString();
-      });
       child.stderr.on("data", (chunk) => {
         stderr += chunk.toString();
       });
 
       const timer = setTimeout(() => {
-        void terminateAndReap(child, closedPromise);
+        void terminateAndReap(child, exitedPromise, closedPromise);
       }, remainingMs);
 
       try {
-        const [exitCode, signal] = await closedPromise;
+        const [exitCode, signal] = await exitedPromise;
+        await Promise.race([
+          closedPromise.catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, PIPE_DRAIN_AFTER_EXIT_MS)),
+        ]);
         assert.equal(exitCode, 0, `${stepName} exited with ${exitCode} (${signal}): ${stderr}`);
       } finally {
         clearTimeout(timer);
-        await terminateAndReap(child, closedPromise);
-        if (activeChild === child) {
-          activeChild = null;
-          activeClosed = Promise.resolve();
+        await terminateAndReap(child, exitedPromise, closedPromise);
+        if (activeLaunch?.child === child) {
+          activeLaunch = null;
         }
       }
 
-      const versionMatch = stdout.match(/BUNDLE_VERSION:([^\r\n]+)/);
-      const headersMatch = stdout.match(/JS_HEADERS:([^\r\n]+)/);
+      const result = JSON.parse(readFileSync(resultPath, "utf8"));
       const trace = JSON.parse(readFileSync(tracePath, "utf8"));
       const events = trace.traceEvents ?? [];
       const produceCacheEvent = events.find(
@@ -258,8 +313,8 @@ app.whenReady().then(async () => {
       );
 
       return {
-        version: versionMatch?.[1]?.trim(),
-        headers: headersMatch ? JSON.parse(headersMatch[1]) : null,
+        version: result.bundleVersion,
+        headers: result.jsHeaders,
         producedCacheSize: produceCacheEvent?.args?.data?.producedCacheSize ?? null,
         compileData: compileEvent?.args?.data ?? null,
       };
@@ -366,8 +421,12 @@ app.whenReady().then(async () => {
   } finally {
     process.off("SIGTERM", onSignal);
     process.off("SIGINT", onSignal);
-    if (activeChild) {
-      await terminateAndReap(activeChild, activeClosed);
+    if (activeLaunch) {
+      await terminateAndReap(
+        activeLaunch.child,
+        activeLaunch.exitedPromise,
+        activeLaunch.closedPromise,
+      );
     }
     rmSync(root, { recursive: true, force: true });
   }
