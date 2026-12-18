@@ -32,6 +32,7 @@ test("installs a watched plugin without changing existing OpenCode configuration
       await readFile(path.join(root, "plugins/paseo-managed-bridge/server.js"), "utf8"),
     ).toContain("id: 'paseo'");
   } finally {
-    await rm(root, { recursive: true, force: true });
+    // Windows scanners can briefly keep newly written bridge files delete-pending, causing rmdir ENOTEMPTY.
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
