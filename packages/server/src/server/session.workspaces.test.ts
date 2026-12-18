@@ -26,7 +26,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setImmediate as waitForImmediate } from "node:timers/promises";
-import { afterEach, expect, test, vi } from "vitest";
+import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { z } from "zod";
 
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -5103,7 +5103,7 @@ test.each([
   {
     type: "workspace.recovery.restore.request",
     requestId: "restore",
-    workspaceId: "ws-repo-running",
+    workspaceId: "ws-archived",
   },
 ] as const)("$type queues behind removal of the same checkout", async (message) => {
   const queued = Promise.withResolvers<void>();
@@ -5123,7 +5123,50 @@ test.each([
 
   const operations = new ObservedArchiveOperations();
   const removal = operations.withBacking(normalizePathForIdentity(REPO_CWD), () => release.promise);
-  const session = createSessionForWorkspaceTests({ workspaceArchiveOperations: operations });
+  const emitted: SessionOutboundMessage[] = [];
+  const root = mkdtempSync(path.join(tmpdir(), "checkout-queue-"));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }));
+  const workspaceRegistry = new FileBackedWorkspaceRegistry(
+    path.join(root, "workspaces.json"),
+    pino({ level: "silent" }),
+  );
+  const timestamp = "2026-03-01T12:00:00.000Z";
+  const projectRegistry = new FileBackedProjectRegistry(
+    path.join(root, "projects.json"),
+    pino({ level: "silent" }),
+  );
+  await projectRegistry.initialize();
+  await projectRegistry.upsert(
+    createPersistedProjectRecord({
+      projectId: "prj_checkout",
+      rootPath: REPO_CWD,
+      displayName: "repo",
+      kind: "git",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+    }),
+  );
+  await workspaceRegistry.initialize();
+  await workspaceRegistry.upsert(
+    createPersistedWorkspaceRecord({
+      workspaceId: "ws-archived",
+      projectId: "prj_checkout",
+      cwd: REPO_CWD,
+      worktreeRoot: REPO_CWD,
+      kind: "worktree",
+      displayName: "repo",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      archivedAt: timestamp,
+    }),
+  );
+  const session = createSessionForWorkspaceTests({
+    workspaceArchiveOperations: operations,
+    projectRegistry,
+    workspaceRegistry,
+    onMessage: (response) => emitted.push(response),
+  });
+  onTestFinished(() => session.cleanup());
   const request = session.handleMessage(message);
   try {
     expect(
@@ -5133,9 +5176,17 @@ test.each([
   } finally {
     release.resolve();
     await Promise.all([removal, request]);
-    await session.cleanup();
   }
   expect(entered).toBe(true);
+  if (message.type === "workspace.recovery.restore.request") {
+    expect((await workspaceRegistry.get(message.workspaceId))?.archivedAt).toBeNull();
+    expect(findByType(emitted, "workspace.recovery.restore.response")?.payload).toMatchObject({
+      accepted: true,
+      error: null,
+    });
+  } else {
+    expect(findByType(emitted, "open_project_response")?.payload.error).toBeNull();
+  }
 });
 
 test("open_project_request registers a workspace before any agent exists", async () => {
