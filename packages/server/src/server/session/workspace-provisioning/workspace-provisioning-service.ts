@@ -1,9 +1,10 @@
+import type { createDirectoryCheckout } from "../workspace-checkout/index.js";
 import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-service.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
 import { describeHookWorkspace } from "../../plugins/lifecycle/index.js";
-import { mkdir, rm } from "node:fs/promises";
-import { basename, resolve } from "node:path";
+import { mkdir, rm, realpath } from "node:fs/promises";
+import { basename, resolve, sep } from "node:path";
 import type { ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
 import {
@@ -144,7 +145,7 @@ export function createWorkspaceProvisioningService(deps: {
   isDirectory: (path: string) => Promise<boolean>;
   logger: Logger;
   lifecycle?: PluginLifecycle;
-  withDirectoryCheckout: <T>(cwd: string, operation: () => Promise<T>) => Promise<T>;
+  withDirectoryCheckout: ReturnType<typeof createDirectoryCheckout>;
   withCheckoutLock?: <T>(root: string, operation: () => Promise<T>) => Promise<T>;
 }): WorkspaceProvisioningService {
   const { serverId, workspaceRegistry, projectRegistry, workspaceGitService, logger } = deps;
@@ -171,37 +172,41 @@ export function createWorkspaceProvisioningService(deps: {
       resolveTitle?: (value: T) => Promise<string | null> | string | null;
     },
   ): Promise<ImportWorkspaceResult<T>> {
-    const cwd = resolve(input.cwd);
-    return deps.withDirectoryCheckout(cwd, async () => {
-      const { workspace, createdWorkspace, previousProject } = await registerImport();
-      let value: T;
-      try {
-        value = await operation(workspace);
-      } catch (error) {
-        if (createdWorkspace) {
-          await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
-        }
-        throw error;
-      }
-
-      // The imported agent already references this workspace. A missing title is recoverable.
-      try {
-        return {
-          value,
-          createdWorkspace: await seedCreatedImportWorkspaceTitle(
-            createdWorkspace,
-            value,
-            options?.resolveTitle,
-          ),
-        };
-      } catch (error) {
-        logger.warn(
-          { err: error, workspaceId: workspace.workspaceId },
-          "Failed to set workspace title after provider import",
-        );
-        return { value, createdWorkspace };
-      }
+    // POSIX traverses a symlink before interpreting a following "..".
+    const cwd =
+      sep === "/" && input.cwd.split(sep).includes("..")
+        ? await realpath(input.cwd)
+        : resolve(input.cwd);
+    const registration = await deps.withDirectoryCheckout(cwd, async (checkout) => {
+      const placement = await registerImport();
+      const { workspace, createdWorkspace, previousProject } = placement;
+      const runImport = checkout.reserveImport(
+        workspace.workspaceId,
+        createdWorkspace
+          ? () => rollbackFailedImportWorkspace(createdWorkspace, previousProject)
+          : undefined,
+      );
+      return { workspace, createdWorkspace, runImport };
     });
+    const value = await registration.runImport(() => operation(registration.workspace));
+
+    // The imported agent already references this workspace. A missing title is recoverable.
+    try {
+      return {
+        value,
+        createdWorkspace: await seedCreatedImportWorkspaceTitle(
+          registration.createdWorkspace,
+          value,
+          options?.resolveTitle,
+        ),
+      };
+    } catch (error) {
+      logger.warn(
+        { err: error, workspaceId: registration.workspace.workspaceId },
+        "Failed to set workspace title after provider import",
+      );
+      return { value, createdWorkspace: registration.createdWorkspace };
+    }
 
     async function registerImport() {
       if (input.requestedWorkspaceId) {
@@ -673,9 +678,12 @@ export function createWorkspaceProvisioningService(deps: {
 
   async function findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
-    return deps.withDirectoryCheckout(normalizedCwd, async () => {
+    return deps.withDirectoryCheckout(normalizedCwd, async (checkout) => {
       const existing = await findWorkspaceForDirectory(normalizedCwd);
-      return existing ? reopenDirectory(existing) : registerDirectory({ normalizedCwd });
+      if (!existing) return registerDirectory({ normalizedCwd });
+      const opened = await reopenDirectory(existing);
+      checkout.keepWorkspace(opened.workspaceId);
+      return opened;
     });
   }
 

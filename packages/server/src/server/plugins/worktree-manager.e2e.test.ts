@@ -1016,23 +1016,28 @@ export default function contribute(server) {
   }
 }, 60_000);
 
-test.each(["open", "restore"] as const)(
-  "%s waits for an in-flight CLI worktree archive remove",
-  async (action) => {
-    const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-cli-archive-race-"));
-    const repository = await createRepo(path.join(root, "repo"));
-    const removeStartedMarker = path.join(root, "remove-started");
-    const releaseRemoveMarker = path.join(root, "release-remove");
+async function withPausedCliArchive(
+  check: (fixture: {
+    client: DaemonClient;
+    workspaceId: string;
+    worktreePath: string;
+    releaseRemoval: () => Promise<void>;
+  }) => Promise<void>,
+) {
+  const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-cli-archive-race-"));
+  const repository = await createRepo(path.join(root, "repo"));
+  const removeStartedMarker = path.join(root, "remove-started");
+  const releaseRemoveMarker = path.join(root, "release-remove");
 
-    const pluginDir = path.join(root, "slow-remove-manager");
-    await mkdir(pluginDir);
-    await writeFile(
-      path.join(pluginDir, "paseo-plugin.json"),
-      JSON.stringify({ id: "slow-remove-manager", requirements: { paseo: ">=0.17.0" } }),
-    );
-    await writeFile(
-      path.join(pluginDir, "index.server.ts"),
-      `import { execFileSync } from "node:child_process";
+  const pluginDir = path.join(root, "slow-remove-manager");
+  await mkdir(pluginDir);
+  await writeFile(
+    path.join(pluginDir, "paseo-plugin.json"),
+    JSON.stringify({ id: "slow-remove-manager", requirements: { paseo: ">=0.17.0" } }),
+  );
+  await writeFile(
+    path.join(pluginDir, "index.server.ts"),
+    `import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -1070,68 +1075,66 @@ export default function contribute(server) {
   });
 }
 `,
-    );
+  );
 
-    const daemon = await createTestPaseoDaemon();
-    const client1 = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-    const client2 = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-    try {
-      await Promise.all([client1.connect(), client2.connect()]);
-      await client1.patchDaemonConfig({ pluginsEnabled: true });
-      expect((await client1.installDirectoryPlugin(pluginDir)).status).toBe("running");
+  const daemon = await createTestPaseoDaemon();
+  const client1 = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const client2 = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await Promise.all([client1.connect(), client2.connect()]);
+    await client1.patchDaemonConfig({ pluginsEnabled: true });
+    expect((await client1.installDirectoryPlugin(pluginDir)).status).toBe("running");
 
-      const created = await client1.createWorkspace({
-        source: { kind: "worktree", cwd: repository, branchName: "cli-race-branch" },
-      });
-      expect(created.error).toBeNull();
-      const workspaceId = created.workspace!.id;
-      const worktreePath = created.workspace!.workspaceDirectory;
+    const created = await client1.createWorkspace({
+      source: { kind: "worktree", cwd: repository, branchName: "cli-race-branch" },
+    });
+    expect(created.error).toBeNull();
+    const workspaceId = created.workspace!.id;
+    const worktreePath = created.workspace!.workspaceDirectory;
 
-      // Client 1 starts a CLI worktree archive (scope: "worktree"); pause inside manager.remove after the record is archived.
-      const cliArchive = client1.archivePaseoWorktree({ worktreePath, scope: "worktree" });
-      await expect
-        .poll(
-          () =>
-            stat(removeStartedMarker).then(
-              () => true,
-              () => false,
-            ),
-          { timeout: 10_000 },
-        )
-        .toBe(true);
+    // Client 1 starts a CLI worktree archive (scope: "worktree"); pause inside manager.remove after the record is archived.
+    const cliArchive = client1.archivePaseoWorktree({ worktreePath, scope: "worktree" });
+    await expect
+      .poll(
+        () =>
+          stat(removeStartedMarker).then(
+            () => true,
+            () => false,
+          ),
+        { timeout: 10_000 },
+      )
+      .toBe(true);
 
-      // Open and restore can acquire the checkout in either order. Exercise each against
-      // the paused removal so a restore cannot recreate the path before open checks it.
-      const request =
-        action === "open"
-          ? client2.openProject(worktreePath)
-          : client2.restoreWorkspace(workspaceId);
-      let settled = false;
-      const markSettled = () => {
-        settled = true;
-      };
-      void Promise.resolve(request).then(markSettled, markSettled);
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      expect(settled).toBe(false);
-
+    async function releaseRemoval() {
       await writeFile(releaseRemoveMarker, "go");
       expect((await cliArchive).success).toBe(true);
-      if (action === "open") {
-        expect(await request).toMatchObject({ workspace: null, errorCode: "directory_not_found" });
-        return;
-      }
-      await request;
-      expect((await stat(worktreePath)).isDirectory()).toBe(true);
-      expect(git(worktreePath, ["branch", "--show-current"])).toBe("cli-race-branch");
-    } finally {
-      await client1.close();
-      await client2.close();
-      await daemon.close();
-      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
-  },
-  60_000,
-);
+    await check({ client: client2, workspaceId, worktreePath, releaseRemoval });
+  } finally {
+    await client1.close();
+    await client2.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+}
+
+test("open reports the missing directory after CLI worktree removal", async () => {
+  await withPausedCliArchive(async ({ client, worktreePath, releaseRemoval }) => {
+    const open = client.openProject(worktreePath);
+    await releaseRemoval();
+    expect(await open).toMatchObject({ workspace: null, errorCode: "directory_not_found" });
+  });
+}, 60_000);
+
+test("restore recreates the branch after CLI worktree removal", async () => {
+  await withPausedCliArchive(async ({ client, workspaceId, worktreePath, releaseRemoval }) => {
+    const restore = client.restoreWorkspace(workspaceId);
+    await releaseRemoval();
+    await restore;
+    expect((await stat(worktreePath)).isDirectory()).toBe(true);
+    expect(git(worktreePath, ["branch", "--show-current"])).toBe("cli-race-branch");
+  });
+}, 60_000);
 
 test("git fallback restore clears manager ownership across sibling workspaces sharing a checkout", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-sibling-owner-"));

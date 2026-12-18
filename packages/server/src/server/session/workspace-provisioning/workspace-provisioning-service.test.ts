@@ -1775,6 +1775,7 @@ function registrationFixture(operations = new WorkspaceArchiveOperations()) {
   const creator = buildProvisioningService({
     withDirectoryCheckout: createDirectoryCheckout({
       operations: {
+        importsForCheckout: operations.importsForCheckout.bind(operations),
         withBacking(key, run) {
           const result = operations.withBacking(key, run);
           queued.resolve();
@@ -1950,40 +1951,111 @@ test("registration waiting behind archive cannot publish a deleted directory", a
   expect(await projectRegistry.list()).toEqual([]);
 });
 
-test.each(["implicit", "explicit"])(
-  "a failed import cannot orphan a concurrent %s import",
-  async (mode) => {
-    const fixture = registrationFixture();
-    fixture.release();
-    const cwd = path.join(tmpDir, "two-imports");
-    mkdirSync(cwd);
-    const started = Promise.withResolvers<string>();
-    const finish = Promise.withResolvers<void>();
-    const first = fixture.creator.runInImportWorkspace({ cwd }, async (workspace) => {
-      started.resolve(workspace.workspaceId);
-      await finish.promise;
-      throw new Error("provider failed");
-    });
-    const workspaceId = await started.promise;
-    const waiter = registrationFixture(fixture.operations);
-    waiter.release();
-    const waiting = waiter.creator.runInImportWorkspace(
-      { cwd, requestedWorkspaceId: mode === "explicit" ? workspaceId : undefined },
-      async (workspace) => workspace,
+async function startFailingImport() {
+  const fixture = registrationFixture();
+  fixture.release();
+  const cwd = testDirectory("two-imports");
+  const started = Promise.withResolvers<string>();
+  const finish = Promise.withResolvers<void>();
+  const first = fixture.creator.runInImportWorkspace({ cwd }, async (workspace) => {
+    started.resolve(workspace.workspaceId);
+    await finish.promise;
+    throw new Error("provider failed");
+  });
+  const workspaceId = await started.promise;
+  const waiter = registrationFixture(fixture.operations);
+  waiter.release();
+  return {
+    cwd,
+    workspaceId,
+    service: waiter.creator,
+    async fail() {
+      finish.resolve();
+      await expect(first).rejects.toThrow("provider failed");
+    },
+  };
+}
+
+async function expectImportPlacement(workspaceId: string, cwd: string) {
+  const saved = await workspaceRegistry.get(workspaceId);
+  expect(saved).toMatchObject({ cwd });
+  if (!saved?.projectId) throw new Error("Missing import project");
+  expect(await projectRegistry.get(saved.projectId)).toMatchObject({
+    rootPath: cwd,
+    archivedAt: null,
+  });
+}
+
+test("a second provider can import by path before the first fails", async () => {
+  const { cwd, workspaceId, service, fail } = await startFailingImport();
+  const second = await service.runInImportWorkspace(
+    { cwd },
+    async (workspace) => workspace.workspaceId,
+  );
+  await fail();
+  expect(second.value).toBe(workspaceId);
+  await expectImportPlacement(workspaceId, cwd);
+});
+
+test("an explicit import keeps the adopted workspace after the first fails", async () => {
+  const { cwd, workspaceId, service, fail } = await startFailingImport();
+  const second = await service.runInImportWorkspace(
+    { cwd, requestedWorkspaceId: workspaceId },
+    async (workspace) => workspace.workspaceId,
+  );
+  await fail();
+  expect(second.value).toBe(workspaceId);
+  await expectImportPlacement(workspaceId, cwd);
+});
+
+test("opening a project during import keeps its workspace after rollback", async () => {
+  const { cwd, workspaceId, service, fail } = await startFailingImport();
+  const opened = await service.findOrCreateWorkspaceForDirectory(cwd);
+  await fail();
+  expect(opened.workspaceId).toBe(workspaceId);
+  await expectImportPlacement(workspaceId, cwd);
+});
+
+test.skipIf(process.platform === "win32")(
+  "explicit imports follow symlinks before parent segments",
+  async () => {
+    const cwd = testDirectory("nested/app");
+    testDirectory("app");
+    symlinkSync(testDirectory("nested/target"), path.join(tmpDir, "link"));
+    const workspace = await provisioning.createWorkspaceForDirectory(cwd);
+    const result = await provisioning.runInImportWorkspace(
+      {
+        cwd: tmpDir + "/link/../app",
+        requestedWorkspaceId: workspace.workspaceId,
+      },
+      async (record) => record.cwd,
     );
-    await waiter.queued;
-    finish.resolve();
-    await expect(first).rejects.toThrow("provider failed");
-    if (mode === "explicit") {
-      await expect(waiting).rejects.toThrow(`Workspace not found: ${workspaceId}`);
-      return;
-    }
-    const second = await waiting;
-    expect(await workspaceRegistry.get(second.value.workspaceId)).toMatchObject({ cwd });
-    if (!second.value.projectId) throw new Error("Missing import project");
-    expect(await projectRegistry.get(second.value.projectId)).toMatchObject({
-      rootPath: cwd,
-      archivedAt: null,
-    });
+    expect(result.value).toBe(cwd);
   },
 );
+
+test("two failed providers remove the provisional workspace and project", async () => {
+  const { cwd, service, fail } = await startFailingImport();
+  await expect(
+    service.runInImportWorkspace({ cwd }, async () => {
+      await fail();
+      throw new Error("second failure");
+    }),
+  ).rejects.toThrow("second failure");
+  expect(await workspaceRegistry.listAll()).toEqual([]);
+  expect(await projectRegistry.list()).toEqual([]);
+});
+
+test("open queued behind checkout removal observes the deleted directory", async () => {
+  const cwd = testDirectory("removing");
+  const fixture = registrationFixture();
+  fixture.release();
+  const removal = fixture.operations.withCheckout(cwd, async () => {
+    await fixture.queued;
+    rmSync(cwd, { recursive: true });
+  });
+  const open = fixture.creator.findOrCreateWorkspaceForDirectory(cwd);
+  await expect(open).rejects.toThrow("Directory not found");
+  await removal;
+  expect(await workspaceRegistry.listAll()).toEqual([]);
+});

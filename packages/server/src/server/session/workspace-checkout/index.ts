@@ -20,19 +20,22 @@ export class CheckoutDirectoryMissingError extends Error {
 
 /** Validate after waiting. An archive ahead of this registration may have removed the folder. */
 export function createDirectoryCheckout(input: {
-  operations: Pick<WorkspaceArchiveOperations, "withBacking">;
+  operations: Pick<WorkspaceArchiveOperations, "withBacking" | "importsForCheckout">;
   isDirectory: (cwd: string) => Promise<boolean>;
   resolveCheckoutPath?: (cwd: string) => Promise<string>;
   notFound?: (cwd: string) => Error;
 }) {
-  return async <T>(cwd: string, run: () => Promise<T>): Promise<T> => {
+  return async <T>(
+    cwd: string,
+    run: (checkout: ReturnType<WorkspaceArchiveOperations["importsForCheckout"]>) => Promise<T>,
+  ): Promise<T> => {
     const checkout = input.resolveCheckoutPath ? await input.resolveCheckoutPath(cwd) : cwd;
     const key = await createAsyncPathVariantResolver().normalizeIdentity(checkout);
     return input.operations.withBacking(key, async () => {
       if (!(await input.isDirectory(cwd))) {
         throw input.notFound?.(cwd) ?? new CheckoutDirectoryMissingError(cwd);
       }
-      return run();
+      return run(input.operations.importsForCheckout(key));
     });
   };
 }
