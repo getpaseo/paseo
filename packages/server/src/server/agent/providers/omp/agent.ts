@@ -1644,12 +1644,13 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private publish(event: AgentStreamEvent, delivery?: TimelineDelivery): void {
-    if (this.timelineOwner) {
-      this.timelineOwner(event, delivery);
-    } else if (delivery && this.subscribers.size) {
+    const owner = this.timelineOwner;
+    owner?.(event, delivery);
+    if (delivery && this.subscribers.size) {
+      // Observers see raw notices while the owner decides what reaches its timeline.
       const record = delivery(this.directHistory());
-      if (!record) return;
-      record();
+      if (!owner && !record) return;
+      record?.();
     }
     for (const subscriber of this.subscribers) {
       subscriber(event);

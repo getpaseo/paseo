@@ -315,6 +315,27 @@ describe("OMP xd:// mount notices", () => {
     expect(omp.notifications()).toEqual([BROWSER_AND_LINEAR]);
   });
 
+  test("an observer sees a remount after the timeline owner unsubscribes", async () => {
+    const omp = new FakeOmp();
+    const client = new OmpAgentClient({ logger: createTestLogger(), runtime: omp });
+    const session = await client.createSession({ provider: "omp", cwd: process.cwd() });
+    cleanups.push(() => session.close());
+    const items: AgentTimelineItem[] = [];
+    session.subscribe((event) => {
+      if (event.type === "timeline") items.push(event.item);
+    });
+    const mount = "xd://: mounted browser";
+    const unmount = "xd://: unmounted browser";
+    omp.latestSession().emit(notice(mount));
+    const release = session.subscribe(() => {}, { timelineOwner: true });
+    omp.latestSession().emit(notice(unmount));
+    release();
+    omp.latestSession().emit(notice(mount));
+    omp.latestSession().emit(notice(mount));
+    await waitForImmediate();
+    expect(notifications(items)).toEqual([mount, unmount, mount]);
+  });
+
   test("the timeline owner receives delivery decisions alongside copied notices", async () => {
     const omp = new FakeOmp();
     const client = new OmpAgentClient({ logger: createTestLogger(), runtime: omp });
