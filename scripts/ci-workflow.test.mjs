@@ -703,7 +703,7 @@ test("quality preserves commands and routes each domain independently after fail
   const commands = {
     format: ["npm run format:check"],
     quality: [
-      "npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity",
+      "npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --allowed-urls https://github.com/getpaseo/zod-aot/releases/download/v0.21.9-paseo.1/zod-aot-0.21.9-paseo.1.tgz --validate-https --validate-integrity",
       "npm run lint",
       "node --test scripts/oxlint/paseo-plugin.test.mjs",
     ],

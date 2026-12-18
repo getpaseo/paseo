@@ -2163,6 +2163,33 @@ describe("ACPAgentSession options against an ACP agent", () => {
     return { session, optionEvents };
   }
 
+  test("Copilot keeps the chosen default on the first turn", async () => {
+    const scenario = {
+      options: [selectConfigOption("model", ["sonnet", "luna"])],
+      startupModel: "luna",
+    };
+    const client = new CopilotACPAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: {
+        command: {
+          mode: "replace",
+          argv: [process.execPath, fakeAgentPath, JSON.stringify(scenario)],
+        },
+      },
+    });
+    const session = await client.createSession({
+      provider: "copilot",
+      cwd: process.cwd(),
+      model: "sonnet",
+    });
+    try {
+      await session.run("hello");
+      expect((await session.getRuntimeInfo()).model).toBe("sonnet");
+    } finally {
+      await session.close();
+    }
+  });
+
   test("a select the agent opened differently from the options is the open patch, not an event", async () => {
     const { session, optionEvents } = await openSession({
       providerOptions: { agent: "Probe Agent" },
