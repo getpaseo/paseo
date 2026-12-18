@@ -1,4 +1,4 @@
-import type { Href } from "expo-router";
+import { router } from "expo-router";
 import { NavigationContext } from "expo-router/react-navigation";
 import React, { act, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -8,11 +8,8 @@ import { SafeAreaInsetsContext } from "react-native-safe-area-context";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { i18n } from "@/i18n/i18next";
-import { returnFromSettings, type SettingsView } from "@/navigation/settings-navigation";
-import {
-  createLazySettingsScreen,
-  type LazySettingsScreenDeps,
-} from "@/screens/lazy-settings-screen";
+import type { SettingsView } from "@/navigation/settings-navigation";
+import { createLazySettingsScreen, type LoadSettingsScreen } from "@/screens/lazy-settings-screen";
 import type { SettingsScreenProps } from "@/screens/settings-screen";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 
@@ -41,11 +38,12 @@ describe("LazySettingsScreen recovery", () => {
   afterEach(() => {
     act(() => root.unmount());
     host.remove();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
-  function renderSettings(deps: LazySettingsScreenDeps, view: SettingsView) {
-    const SettingsScreen = createLazySettingsScreen(deps);
+  function renderSettings(loadScreen: LoadSettingsScreen, view: SettingsView) {
+    const SettingsScreen = createLazySettingsScreen(loadScreen);
     act(() =>
       root.render(
         <NavigationContext.Provider value={TEST_NAVIGATION}>
@@ -63,7 +61,7 @@ describe("LazySettingsScreen recovery", () => {
 
   it("shows the fallback when loading the Settings chunk fails and recovers on Retry", async () => {
     let attempts = 0;
-    const loadScreen = async (): Promise<ComponentType<SettingsScreenProps>> => {
+    const loadScreen: LoadSettingsScreen = async () => {
       attempts += 1;
       if (attempts === 1) {
         throw new Error("settings chunk unavailable");
@@ -71,7 +69,7 @@ describe("LazySettingsScreen recovery", () => {
       return FakeSettingsScreen;
     };
 
-    renderSettings({ loadScreen }, { kind: "root" });
+    renderSettings(loadScreen, { kind: "root" });
 
     await expect.element(page.getByTestId("settings-render-error")).toBeVisible();
     await expect.element(page.getByText("settings chunk unavailable")).toBeVisible();
@@ -82,35 +80,46 @@ describe("LazySettingsScreen recovery", () => {
     expect(attempts).toBe(2);
   });
 
-  it("exits Settings to the workspace route when Back is pressed after a load failure", async () => {
-    let dismissed = false;
-    let landedRoute: Href | null = null;
+  it("shows the fallback when the loaded Settings screen throws while rendering and recovers on Retry", async () => {
+    let loadCalls = 0;
+    let throwInRender = true;
+    const FailingRenderScreen: ComponentType<SettingsScreenProps> = ({ view }) => {
+      if (throwInRender) {
+        throw new Error("settings render crashed");
+      }
+      return <Text testID="loaded-settings-screen">{view.kind}</Text>;
+    };
+    const loadScreen: LoadSettingsScreen = async () => {
+      loadCalls += 1;
+      return FailingRenderScreen;
+    };
 
-    const loadScreen = async (): Promise<ComponentType<SettingsScreenProps>> => {
+    renderSettings(loadScreen, { kind: "section", section: "appearance" });
+
+    await expect.element(page.getByTestId("settings-render-error")).toBeVisible();
+    await expect.element(page.getByText("settings render crashed")).toBeVisible();
+
+    throwInRender = false;
+    await page.getByTestId("settings-render-error-retry").click();
+
+    await expect.element(page.getByTestId("loaded-settings-screen")).toHaveTextContent("section");
+    expect(loadCalls).toBe(1);
+  });
+
+  it("exits Settings through the default Back handler when loading Settings fails", async () => {
+    vi.spyOn(router, "canDismiss").mockReturnValue(true);
+    const dismissAll = vi.spyOn(router, "dismissAll").mockImplementation(() => {});
+    const replace = vi.spyOn(router, "replace").mockImplementation(() => {});
+    const loadScreen: LoadSettingsScreen = async () => {
       throw new Error("settings chunk unavailable");
     };
-    const onBackToWorkspace = () =>
-      returnFromSettings(
-        { kind: "root" },
-        {
-          canOpenSidebar: false,
-          navigateToLastWorkspace: () => false,
-          canDismiss: () => true,
-          dismissAll: () => {
-            dismissed = true;
-          },
-          replace: (route) => {
-            landedRoute = route;
-          },
-        },
-      );
 
-    renderSettings({ loadScreen, onBackToWorkspace }, { kind: "section", section: "appearance" });
+    renderSettings(loadScreen, { kind: "section", section: "appearance" });
 
     await expect.element(page.getByTestId("settings-render-error")).toBeVisible();
     await page.getByTestId("settings-render-error-back").click();
 
-    expect(dismissed).toBe(true);
-    expect(landedRoute).toBe("/new");
+    expect(dismissAll).toHaveBeenCalledTimes(1);
+    expect(replace).toHaveBeenCalledWith("/new");
   });
 });

@@ -123,19 +123,14 @@ export function createHighlightEngineLoader(
   };
 
   // Tokenize `code` to per-line tokens, cached. Returns null when the engine is not
-  // loaded yet, the filename is absent, the input exceeds the size cap, or parsing throws.
+  // loaded yet, the filename is absent, or the input exceeds the size cap.
   const tokenizeToLines = (code: string, filename: string | null): HighlightToken[][] | null => {
     if (!engine || !filename) return null;
     if (code.length > MAX_HIGHLIGHT_CHARS) return null;
     const cacheKey = `${filename.length}:${filename}${code}`;
     const cached = tokenizationCache.get(cacheKey);
     if (cached) return cached;
-    let lines: HighlightToken[][];
-    try {
-      lines = engine.highlightCode(code, filename);
-    } catch {
-      return null;
-    }
+    const lines = engine.highlightCode(code, filename);
     tokenizationCache.set(cacheKey, lines);
     return lines;
   };

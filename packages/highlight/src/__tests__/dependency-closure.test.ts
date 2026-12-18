@@ -208,8 +208,8 @@ describe("@getpaseo/highlight/themes boundary", () => {
     expect([...reached.entries()]).toEqual([]);
 
     const mod = await import("@getpaseo/highlight/themes");
-    expect(mod.darkHighlightColors).toBeDefined();
-    expect(mod.lightHighlightColors).toBeDefined();
+    expect(mod.darkHighlightColors.keyword).toBe("#ff7b72");
+    expect(mod.lightHighlightColors.keyword).toBe("#cf222e");
     expect(Object.keys(mod).sort()).toEqual([
       "SYNTAX_THEME_IDS",
       "SYNTAX_THEME_OPTIONS",

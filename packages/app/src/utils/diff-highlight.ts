@@ -164,8 +164,7 @@ export function useHighlightedDiffLines(
   );
   const highlightEngine = useHighlightEngine({ enabled: budget !== null });
   return useMemo(() => {
-    const canHighlight = Boolean(highlightEngine && budget && filePath);
-    if (!canHighlight || !highlightEngine || !budget || !filePath) {
+    if (!highlightEngine || !budget || !filePath) {
       return diffLines;
     }
     return applyDiffHighlight({ diffLines, filePath, budget, engine: highlightEngine });
