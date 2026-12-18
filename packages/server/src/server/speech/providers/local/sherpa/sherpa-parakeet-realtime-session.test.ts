@@ -60,7 +60,10 @@ describe("SherpaParakeetRealtimeTranscriptionSession", () => {
       await final.promise;
       session.appendPcm16(pcm16(24000));
       expect(decodes).toBe(2);
-      vi.setSystemTime(Date.now() + 350);
+      vi.setSystemTime(Date.now() + 349);
+      session.appendPcm16(pcm16(24000));
+      expect(decodes).toBe(2);
+      vi.setSystemTime(Date.now() + 1);
       session.appendPcm16(pcm16(24000));
       expect(decodes).toBe(3);
     } finally {
@@ -87,25 +90,30 @@ describe("SherpaParakeetRealtimeTranscriptionSession", () => {
       engine: createEngine(),
       minDecodeIntervalMs: Number.MAX_SAFE_INTEGER,
     });
-    const transcripts: string[] = [];
-
-    session.on("transcript", (event) => {
-      if (event.isFinal) {
-        transcripts.push(event.transcript);
-      }
-    });
+    const transcripts: Array<{ transcript: string; isFinal: boolean }> = [];
+    const isFinalTranscript = (event: { isFinal: boolean }) => event.isFinal;
+    session.on("transcript", ({ transcript, isFinal }) =>
+      transcripts.push({ transcript, isFinal }),
+    );
 
     await session.connect();
     session.appendPcm16(pcm16(0));
     session.commit();
     session.appendPcm16(pcm16(24000));
 
-    await expect.poll(() => transcripts.length, { timeout: 10_000 }).toBe(1);
+    await expect
+      .poll(() => transcripts.filter(isFinalTranscript).length, { timeout: 10_000 })
+      .toBe(1);
 
     session.commit();
 
-    await expect.poll(() => transcripts.length, { timeout: 10_000 }).toBe(2);
+    await expect
+      .poll(() => transcripts.filter(isFinalTranscript).length, { timeout: 10_000 })
+      .toBe(2);
 
-    expect(transcripts).toEqual(["first", "second"]);
+    expect(transcripts).toEqual([
+      { transcript: "first", isFinal: true },
+      { transcript: "second", isFinal: true },
+    ]);
   });
 });

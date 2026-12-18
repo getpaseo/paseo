@@ -30,9 +30,9 @@ async function startRecording() {
   session.on("error", (error) => errors.push(error));
   const committed: string[] = [];
   session.on("committed", ({ segmentId }) => committed.push(segmentId));
-  const transcripts: Array<[string, string]> = [];
+  const transcripts: Array<[string, string, boolean]> = [];
   session.on("transcript", (event) => {
-    if (event.isFinal) transcripts.push([event.segmentId, event.transcript]);
+    transcripts.push([event.segmentId, event.transcript, event.isFinal]);
   });
   const finish = (index: number, text: string) => {
     responses[index]!.writeHead(200, { "Content-Type": "application/json" });
@@ -59,7 +59,10 @@ async function startRecording() {
     async respond(index: number, text: string) {
       const count = transcripts.length + 1;
       finish(index, text);
-      await expect.poll(() => transcripts.length, { timeout: 10_000 }).toBe(count);
+      await expect
+        .poll(() => transcripts.length >= count || errors.length > 0, { timeout: 10_000 })
+        .toBe(true);
+      expect(errors).toEqual([]);
     },
     verifySegments() {
       expect(errors).toEqual([]);
@@ -72,8 +75,8 @@ async function startRecording() {
       expect(transcripts).toHaveLength(2);
       expect(transcripts).toEqual(
         expect.arrayContaining([
-          [committed[0], "first"],
-          [committed[1], "second"],
+          [committed[0], "first", true],
+          [committed[1], "second", true],
         ]),
       );
     },
