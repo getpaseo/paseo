@@ -14,6 +14,7 @@ import type {
   PaseoConfigRevision,
   ProjectConfigRpcError,
 } from "@getpaseo/protocol/messages";
+import { DaemonRpcError } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { Button } from "@/components/ui/button";
 import {
@@ -542,7 +543,12 @@ function resolveReadFailureCopy(input: {
     };
   }
   if (input.kind === "transport") {
-    const detail = errorToDetail(input.error);
+    const error = input.error;
+    const timedOut =
+      error instanceof DaemonRpcError && error.code === "project_config_read_timeout";
+    const detail = timedOut
+      ? input.t("settings.project.readFailures.readTimeout")
+      : errorToDetail(error);
     return {
       testID: "read-transport-callout",
       title: input.t("settings.project.readFailures.transportTitle"),

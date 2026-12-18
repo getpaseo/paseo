@@ -28,7 +28,7 @@ export const MAX_PASEO_CONFIG_BYTES = 256 * 1024;
 
 export type ReadPaseoConfigForEditResult =
   | { ok: true; config: PaseoConfigRaw | null; revision: PaseoConfigRevision | null }
-  | { ok: false; error: ProjectConfigRpcError };
+  | { ok: false; error: ProjectConfigRpcError | { code: "project_config_read_timeout" } };
 export type ReadPaseoConfigResult =
   | { ok: true; config: PaseoConfig | null }
   | { ok: false; configPath: string; error: unknown };
@@ -206,6 +206,7 @@ const READ_BUDGET_MS = 5_000;
 const MAX_SNAPSHOTS = 1_024;
 const MAX_WATCH_RELOAD_RETRIES = 2;
 const UNAVAILABLE = Symbol("project config unavailable");
+class ProjectConfigReadTimeoutError extends Error {}
 
 /**
  * Daemon-scoped owner of `paseo.json` admission, cached snapshots, ref-counted file observation,
@@ -316,7 +317,10 @@ export class ProjectConfigStore {
   async readForEdit(repoRoot: string): Promise<ReadPaseoConfigForEditResult> {
     try {
       return (await this.readFresh(repoRoot)).edit;
-    } catch {
+    } catch (error) {
+      if (error instanceof ProjectConfigReadTimeoutError) {
+        return { ok: false, error: { code: "project_config_read_timeout" } };
+      }
       return { ok: false, error: { code: "invalid_project_config" } };
     }
   }
@@ -567,7 +571,9 @@ export class ProjectConfigStore {
 
   private async readFresh(repoRoot: string): Promise<Snapshot> {
     const checked = await this.check({ root: resolve(repoRoot), kind: "read" });
-    if (checked === UNAVAILABLE) throw new Error("Project config unavailable");
+    if (checked === UNAVAILABLE) {
+      throw new ProjectConfigReadTimeoutError("Project config unavailable");
+    }
     return checked;
   }
 

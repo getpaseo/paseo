@@ -42,12 +42,19 @@ describe("selectActiveGitWorkspaceProject", () => {
 });
 
 describe("shouldShowWorktreeSetupCallout", () => {
+  it("hides stale setup advice after a failed refresh", () => {
+    expect(shouldShowWorktreeSetupCallout({ ok: true, config: {} }, "error")).toBe(false);
+  });
+
   it("shows only after a successful config read with no setup command", () => {
-    expect(shouldShowWorktreeSetupCallout({ ok: true, config: {} })).toBe(true);
+    expect(shouldShowWorktreeSetupCallout({ ok: true, config: {} }, "success")).toBe(true);
     expect(
-      shouldShowWorktreeSetupCallout({ ok: true, config: { worktree: { setup: "npm i" } } }),
+      shouldShowWorktreeSetupCallout(
+        { ok: true, config: { worktree: { setup: "npm i" } } },
+        "success",
+      ),
     ).toBe(false);
-    expect(shouldShowWorktreeSetupCallout({ ok: false })).toBe(false);
+    expect(shouldShowWorktreeSetupCallout({ ok: false }, "success")).toBe(false);
   });
 });
 

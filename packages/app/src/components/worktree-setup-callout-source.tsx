@@ -45,10 +45,10 @@ export function WorktreeSetupCalloutSource() {
 
   const calloutPolicy = useMemo(
     () =>
-      activeProject && shouldShowWorktreeSetupCallout(readQuery.data)
+      activeProject && shouldShowWorktreeSetupCallout(readQuery.data, readQuery.status)
         ? buildWorktreeSetupCalloutPolicy(activeProject)
         : null,
-    [activeProject, readQuery.data],
+    [activeProject, readQuery.data, readQuery.status],
   );
 
   useEffect(() => {
