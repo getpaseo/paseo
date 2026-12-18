@@ -9274,6 +9274,105 @@ describe("Codex app-server provider", () => {
     ]);
   });
 
+  test("reports turn and session metrics from the turn's token usage", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const session = createSession();
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      const usage = (total: number, input: number, cached: number, output: number) => ({
+        totalTokens: total,
+        inputTokens: input,
+        cachedInputTokens: cached,
+        cacheWriteInputTokens: 0,
+        outputTokens: output,
+        reasoningOutputTokens: 0,
+      });
+
+      vi.setSystemTime(1_000);
+      await asInternals(session).handleNotification("turn/started", {
+        threadId: "test-thread",
+        turn: { id: "turn-1" },
+      });
+      vi.setSystemTime(3_000);
+      await asInternals(session).handleNotification("thread/tokenUsage/updated", {
+        threadId: "test-thread",
+        tokenUsage: {
+          total: usage(17_855, 17_773, 15_126, 82),
+          last: usage(17_855, 17_773, 15_126, 82),
+          modelContextWindow: 258_400,
+        },
+      });
+      vi.setSystemTime(5_500);
+      await asInternals(session).handleNotification("thread/tokenUsage/updated", {
+        threadId: "test-thread",
+        tokenUsage: {
+          total: usage(35_860, 35_705, 32_896, 155),
+          last: usage(18_005, 17_932, 17_770, 73),
+          modelContextWindow: 258_400,
+        },
+      });
+      vi.setSystemTime(6_000);
+      await asInternals(session).handleNotification("turn/completed", {
+        threadId: "test-thread",
+        turn: { status: "completed", error: null },
+      });
+
+      expect(events.findLast((event) => event.type === "session_metrics_updated")).toMatchObject({
+        type: "session_metrics_updated",
+        provider: "codex",
+        metrics: [
+          { label: "Tokens", value: "2.8K ↑ · 155 ↓" },
+          { label: "Cache (last reply)", value: "99%", tone: "ok" },
+        ],
+      });
+      expect(events.at(-1)).toMatchObject({
+        type: "turn_completed",
+        metrics: [
+          { label: "Elapsed", value: "5.0s" },
+          { label: "Steps", value: "2" },
+          { label: "Tokens", value: "2.8K ↑ · 155 ↓" },
+          { label: "Cache", value: "92%", tone: "ok" },
+        ],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("an interrupted Codex turn reports no metrics", async () => {
+    const session = createSession();
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    const usage = {
+      totalTokens: 1_100,
+      inputTokens: 1_000,
+      cachedInputTokens: 800,
+      outputTokens: 100,
+    };
+
+    await asInternals(session).handleNotification("turn/started", {
+      threadId: "test-thread",
+      turn: { id: "turn-1" },
+    });
+    await asInternals(session).handleNotification("thread/tokenUsage/updated", {
+      threadId: "test-thread",
+      tokenUsage: { total: usage, last: usage, modelContextWindow: null },
+    });
+    await asInternals(session).handleNotification("turn/completed", {
+      threadId: "test-thread",
+      turn: { status: "interrupted", error: null },
+    });
+    await asInternals(session).handleNotification("turn/completed", {
+      threadId: "test-thread",
+      turn: { status: "completed", error: null },
+    });
+
+    const completed = events.filter((event) => event.type === "turn_completed");
+    expect(completed.length).toBeGreaterThan(0);
+    expect(completed.every((event) => event.metrics === undefined)).toBe(true);
+  });
+
   test("emits usage_updated on token usage updates and keeps usage on turn completion", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
