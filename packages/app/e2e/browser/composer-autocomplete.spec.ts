@@ -905,7 +905,9 @@ test.describe("Composer autocomplete", () => {
     }
   });
 
-  test("follows the composer when Explorer closes in a wide window", async ({ page }) => {
+  test("follows the composer and its trigger when Explorer closes in a wide window", async ({
+    page,
+  }) => {
     await page.setViewportSize({ width: 1928, height: 1044 });
     await installListCommandsStub(page);
     const agent = await openReadyMockAgent(page);
@@ -914,27 +916,25 @@ test.describe("Composer autocomplete", () => {
       await ensureExplorerSidebar(page);
       const input = composerLocator(page);
       await expect(input).toBeEditable({ timeout: 30_000 });
-      await input.fill("/");
-      const popover = page.getByTestId("composer-autocomplete-popover");
-      await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible({
+      await input.click();
+      await page.keyboard.type("please /rev", { delay: 40 });
+      await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
         timeout: 30_000,
       });
-
-      const composer = page.getByTestId("message-input-root");
-      const composerBefore = await composer.boundingBox();
+      const before = await menuAndComposerLeft(page);
+      expect(before.menu).toBeGreaterThan(before.composer + 20);
 
       await ensureWorkspaceAgentPaneVisible(page);
 
       await expect
-        .poll(async () => (await composer.boundingBox())?.x, { timeout: 10_000 })
-        .not.toBe(composerBefore!.x);
+        .poll(async () => (await menuAndComposerLeft(page)).composer, { timeout: 10_000 })
+        .not.toBe(before.composer);
       // Give the Explorer animation time to settle before comparing positions.
       await expect
         .poll(
           async () => {
-            const composerBox = await composer.boundingBox();
-            const popoverBox = await popover.boundingBox();
-            return Math.abs(popoverBox!.x - composerBox!.x);
+            const after = await menuAndComposerLeft(page);
+            return Math.abs(after.menu - after.composer - (before.menu - before.composer));
           },
           { timeout: 5_000 },
         )

@@ -673,10 +673,9 @@ function ComposerAutocompleteBinding({
   // A recalled message is sent as is; its leading `/command` must not open the picker.
   const isShown = show && !recall.isShowing(userInput);
   const { triggerOffset } = autocomplete;
-  // The trigger stays where it is while the user types after it, so it is measured once per menu.
-  const alignToX = useMemo(() => {
+  const measureTriggerX = useMemo(() => {
     if (!alignToTrigger || triggerOffset === null) return undefined;
-    return inputRef.current?.getOffsetRect(triggerOffset)?.x;
+    return () => inputRef.current?.getOffsetRect(triggerOffset)?.x ?? null;
   }, [alignToTrigger, triggerOffset, inputRef]);
   const handleKeyPress = autocomplete.onKeyPress;
   useImperativeHandle(ref, () => ({ onKeyPress: (event) => isShown && handleKeyPress(event) }), [
@@ -702,7 +701,7 @@ function ComposerAutocompleteBinding({
       selectedIndex={autocomplete.selectedIndex}
       onSelect={onSelect}
       status={autocomplete.status}
-      alignToX={alignToX}
+      measureAlignX={measureTriggerX}
     >
       {children}
     </ComposerAutocomplete>

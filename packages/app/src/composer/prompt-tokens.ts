@@ -17,14 +17,15 @@ const FILE_MENTION = /(?<=^|\s)@"((?:\\.|[^"\\\n])+)"/g;
 // `/name` at the start of the text or after whitespace, followed by whitespace.
 const SLASH_NAME = /(?<=^|\s)\/([^\s/"']+)(?=\s)/g;
 
+const SAME_LINE_SPACE = /^[^\S\r\n]/;
 const ESCAPED_CHARACTER = /\\(.)/g;
 const CHARACTER_TO_ESCAPE = /[\\"]/g;
 const PATH_SEPARATORS = /[/\\]+/;
 
 /**
  * Puts a token the user picked over `range` of `text`, with one space after it so the token is
- * complete. Text that already starts with whitespace after the range keeps it instead. The caret
- * lands after that space.
+ * complete. A space or tab already after the range serves instead. The caret lands after that
+ * space, on the token's line.
  */
 export function insertPickedToken(
   text: string,
@@ -33,7 +34,7 @@ export function insertPickedToken(
 ): PromptSnapshot {
   const before = text.slice(0, range.start);
   const after = text.slice(range.end);
-  const space = /^\s/.test(after) ? "" : " ";
+  const space = SAME_LINE_SPACE.test(after) ? "" : " ";
   const caret = before.length + token.length + 1;
   return { text: `${before}${token}${space}${after}`, selection: { start: caret, end: caret } };
 }

@@ -2420,7 +2420,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
     fontSize: theme.fontSize.content,
     fontWeight: theme.fontWeight.normal,
     // Native leaves the font's own line box, as the editor does.
-    ...(isWeb ? { lineHeight: theme.fontSize.content * 1.4 } : {}),
+    lineHeight: isWeb ? composerLineHeight(theme) : undefined,
   },
   readOnlyTextMonospace: {
     fontFamily: theme.fontFamily.mono,

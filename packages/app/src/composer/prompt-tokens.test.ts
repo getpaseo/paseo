@@ -155,6 +155,13 @@ describe("insertPickedToken", () => {
     });
   });
 
+  it("keeps the caret on the token's line when a line break follows the trigger", () => {
+    expect(insertPickedToken("open @rea\nThen", { start: 5, end: 9 }, '@"README.md"')).toEqual({
+      text: 'open @"README.md" \nThen',
+      selection: { start: 18, end: 18 },
+    });
+  });
+
   it("completes the token so it reads as a pill", () => {
     const { text } = insertPickedToken("/com", { start: 0, end: 4 }, "/compact");
     expect(sources(text)).toEqual(["/compact"]);

@@ -21,7 +21,7 @@ import {
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { KeyboardTranslateView, useKeyboardAnchor, useKeyboardShift } from "@/keyboard/shift";
 import { PopoverFrame } from "./internal/frame";
-import type { AnchorAtRest } from "./internal/placement";
+import { alignWithin, type AnchorAtRest } from "./internal/placement";
 
 interface AutocompletePopoverProps {
   visible: boolean;
@@ -32,10 +32,11 @@ interface AutocompletePopoverProps {
   onSelect: (option: AutocompleteOption) => void;
   status?: AutocompleteStatus | null;
   /**
-   * Window x the rows' content lines up with, such as the character that opened the menu. The menu
-   * then keeps a fixed width inside the anchor. Omit to span the anchor's width.
+   * Reads the window x the rows' content lines up with, such as the character that opened the menu.
+   * The popover reads it each time it measures the anchor, and keeps a fixed width inside the
+   * anchor. Omit, or return null, to span the anchor's width.
    */
-  alignToX?: number;
+  measureAlignX?: () => number | null;
 }
 
 export function AutocompletePopover({
@@ -46,7 +47,7 @@ export function AutocompletePopover({
   selectedIndex,
   onSelect,
   status,
-  alignToX,
+  measureAlignX,
 }: AutocompletePopoverProps): ReactElement | null {
   "use no memo";
   // React Compiler memoizes effect captures by reading SharedValue.value during render.
@@ -87,12 +88,12 @@ export function AutocompletePopover({
         y: anchorRect.y - hostRect.y,
         width: anchorRect.width,
         height: anchorRect.height,
-        hostX: hostRect.x,
         hostHeight: hostRect.height,
+        alignAt: alignWithin(anchorRect.x, measureAlignX?.()),
       });
       return undefined;
     });
-  }, [anchorRef, canMeasure, measureAtRest, portalHostName]);
+  }, [anchorRef, canMeasure, measureAlignX, measureAtRest, portalHostName]);
 
   useEffect(() => {
     measurementGeneration.current += 1;
@@ -136,7 +137,7 @@ export function AutocompletePopover({
             <PopoverFrame
               anchorRef={anchorRef}
               anchorAtRest={anchorAtRest}
-              alignToX={alignToX}
+              measureAlignX={measureAlignX}
               reservedLift={anchor.reservedLift}
             >
               <Autocomplete

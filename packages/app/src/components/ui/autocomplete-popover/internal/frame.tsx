@@ -20,7 +20,6 @@ import { placeAboveAnchor, placeAlongAnchor, type PopoverFrameProps } from "./pl
 export function PopoverFrame({
   anchorRef,
   anchorAtRest,
-  alignToX,
   reservedLift,
   children,
 }: PopoverFrameProps): ReactElement {
@@ -56,8 +55,7 @@ export function PopoverFrame({
       ...placeAlongAnchor({
         anchorX: anchorAtRest.x,
         anchorWidth: anchorAtRest.width,
-        hostX: anchorAtRest.hostX,
-        alignToX,
+        alignAt: anchorAtRest.alignAt,
       }),
       ...placeAboveAnchor({
         anchorTop: anchorBottom - liveHeight,
@@ -66,7 +64,7 @@ export function PopoverFrame({
         topInset,
       }),
     };
-  }, [alignToX, anchorAtRest, anchorHeight, anchorLost, reservedLift, topInset]);
+  }, [anchorAtRest, anchorHeight, anchorLost, reservedLift, topInset]);
 
   return (
     <Animated.View testID="composer-autocomplete-popover" style={style}>

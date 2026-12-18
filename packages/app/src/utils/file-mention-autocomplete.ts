@@ -20,8 +20,9 @@ export function findActiveFileMention(input: FindActiveFileMentionInput): FileMe
     atIndex >= 0;
     atIndex = atIndex === 0 ? -1 : beforeCursor.lastIndexOf("@", atIndex - 1)
   ) {
-    // Skip @ that looks like part of an email address (local-part char immediately before @).
-    if (atIndex > 0 && /[\w+]/.test(beforeCursor[atIndex - 1]!)) {
+    // A mention starts the text or follows whitespace, the same as the file token it completes to.
+    // This also skips the @ inside an email address.
+    if (atIndex > 0 && !/\s/.test(beforeCursor[atIndex - 1]!)) {
       continue;
     }
 

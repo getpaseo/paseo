@@ -17,19 +17,27 @@ export interface AnchorAtRest {
   y: number;
   width: number;
   height: number;
-  /** The host's left edge in the window, to place a window x inside the host. */
-  hostX: number;
   hostHeight: number;
+  /** From the anchor's left edge to where the rows' content lines up. Undefined spans the anchor. */
+  alignAt: number | undefined;
 }
 
 export interface PopoverFrameProps {
   anchorRef: AnimatedRef<View>;
   /** Taken asynchronously; the frame follows the anchor's live size between measurements. */
   anchorAtRest: AnchorAtRest;
-  /** Window x the rows' content lines up with. Undefined spans the anchor's width. */
-  alignToX: number | undefined;
+  /** Reads the window x the rows' content lines up with, each time the anchor is measured. */
+  measureAlignX: (() => number | null) | undefined;
   reservedLift: DerivedValue<number>;
   children: ReactNode;
+}
+
+/** Where `alignX`, a window x, falls from the left edge of an anchor at window x `anchorX`. */
+export function alignWithin(
+  anchorX: number,
+  alignX: number | null | undefined,
+): number | undefined {
+  return alignX === null || alignX === undefined ? undefined : alignX - anchorX;
 }
 
 /**
@@ -39,13 +47,12 @@ export interface PopoverFrameProps {
 export function placeAlongAnchor(input: {
   anchorX: number;
   anchorWidth: number;
-  hostX: number;
-  alignToX: number | undefined;
+  alignAt: number | undefined;
 }): { left: number; width: number } {
   "worklet";
-  if (input.alignToX === undefined) return { left: input.anchorX, width: input.anchorWidth };
+  if (input.alignAt === undefined) return { left: input.anchorX, width: input.anchorWidth };
   const width = Math.min(ALIGNED_WIDTH, input.anchorWidth);
-  const wanted = input.alignToX - input.hostX - ROW_CONTENT_INSET;
+  const wanted = input.anchorX + input.alignAt - ROW_CONTENT_INSET;
   const left = Math.min(Math.max(wanted, input.anchorX), input.anchorX + input.anchorWidth - width);
   return { left, width };
 }

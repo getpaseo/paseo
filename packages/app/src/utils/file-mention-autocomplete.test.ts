@@ -15,8 +15,8 @@ describe("findActiveFileMention", () => {
   });
 
   it("detects mentions in the middle of input using cursor position", () => {
-    const text = 'read "@src/com" before merging';
-    const cursorIndex = text.indexOf('"') + 9;
+    const text = "read @src/com before merging";
+    const cursorIndex = text.indexOf(" before");
     const mention = findActiveFileMention({
       text,
       cursorIndex,
@@ -35,6 +35,12 @@ describe("findActiveFileMention", () => {
       cursorIndex: text.length,
     });
     expect(mention).toBeNull();
+  });
+
+  it("returns null when punctuation comes right before @", () => {
+    for (const text of ["See (@read", 'quote "@read', "list,@read"]) {
+      expect(findActiveFileMention({ text, cursorIndex: text.length })).toBeNull();
+    }
   });
 
   it("returns null when @ at start is followed by a delimiter", () => {

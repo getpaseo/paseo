@@ -88,6 +88,7 @@ function iconStyle(appearance: PillAppearance): CSSProperties {
 }
 
 function TokenPill({ token, selected, appearance }: PillProps): ReactElement {
+  const showsFileIcon = token.kind === "file";
   return (
     <span
       data-testid="composer-token-pill"
@@ -95,11 +96,11 @@ function TokenPill({ token, selected, appearance }: PillProps): ReactElement {
       title={token.title}
       style={pillStyle(appearance, token, selected)}
     >
-      {token.kind === "file" ? (
+      {showsFileIcon && (
         <span aria-hidden style={iconStyle(appearance)}>
           <MaterialFileIcon fileName={token.label} size={appearance.iconSize} />
         </span>
-      ) : null}
+      )}
       <span style={labelStyle(appearance)}>{token.label}</span>
     </span>
   );
