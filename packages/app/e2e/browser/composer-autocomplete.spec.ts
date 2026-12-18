@@ -484,13 +484,11 @@ async function lastSlashLeft(page: Page): Promise<number | null> {
 
 /** The window x where the content of the menu row labelled `name` starts: its icon. */
 async function rowContentLeft(page: Page, name: string): Promise<number | null> {
-  return autocompletePopover(page)
-    .getByText(name, { exact: true })
-    .evaluate((label) => {
-      let row = label.parentElement;
-      while (row && !row.querySelector("svg")) row = row.parentElement;
-      return row?.querySelector("svg")?.getBoundingClientRect().left ?? null;
-    });
+  const row = autocompletePopover(page)
+    .getByTestId("composer-autocomplete-row")
+    .filter({ has: page.getByText(name, { exact: true }) });
+  const icon = await row.getByTestId("composer-autocomplete-row-icon").boundingBox();
+  return icon?.x ?? null;
 }
 
 /**
