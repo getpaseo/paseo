@@ -3,14 +3,21 @@ import {
   createPromptTokenizer,
   formatFileMention,
   insertPickedToken,
+  NO_PROMPT_COMMANDS,
   type PromptCommand,
+  type PromptCommands,
 } from "./prompt-tokens";
 
-const COMMANDS: PromptCommand[] = [
-  { name: "compact", kind: "command" },
-  { name: "review", kind: "skill" },
-  { name: "prompts:ship-it", kind: "command" },
-];
+const REVIEW_SKILL: PromptCommand = { name: "review", kind: "skill" };
+
+const COMMANDS: PromptCommands = {
+  atStart: [
+    { name: "compact", kind: "command" },
+    REVIEW_SKILL,
+    { name: "prompts:ship-it", kind: "command" },
+  ],
+  inline: [REVIEW_SKILL],
+};
 
 const tokenize = createPromptTokenizer(COMMANDS);
 
@@ -93,6 +100,15 @@ describe("createPromptTokenizer: commands and skills", () => {
     expect(tokenize("/compactly ")).toEqual([]);
   });
 
+  it("reads a name as what it names where it is typed", () => {
+    const shared = createPromptTokenizer({
+      atStart: [{ name: "review", kind: "command" }],
+      inline: [REVIEW_SKILL],
+    });
+    expect(shared("/review now")[0]).toMatchObject({ kind: "command", label: "/review" });
+    expect(shared("please /review now")[0]).toMatchObject({ kind: "skill", label: "/review" });
+  });
+
   it("leaves a command anywhere but the start as text", () => {
     expect(tokenize("run /compact now")).toEqual([]);
     expect(tokenize("\n/compact now")).toEqual([]);
@@ -112,7 +128,7 @@ describe("createPromptTokenizer: commands and skills", () => {
   });
 
   it("reads no command or skill without a command list", () => {
-    const filesOnly = createPromptTokenizer([]);
+    const filesOnly = createPromptTokenizer(NO_PROMPT_COMMANDS);
     expect(sources('/compact /review @"a.ts" ', filesOnly)).toEqual(['@"a.ts"']);
   });
 

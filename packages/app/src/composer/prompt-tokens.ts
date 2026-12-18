@@ -10,6 +10,21 @@ export interface PromptCommand {
   kind: "command" | "skill";
 }
 
+/** The commands and skills a `/` names, by where it is typed. */
+export interface PromptCommands {
+  /** Names at the very start of the prompt. */
+  atStart: readonly PromptCommand[];
+  /** Names after whitespace anywhere else. */
+  inline: readonly PromptCommand[];
+}
+
+export const NO_PROMPT_COMMANDS: PromptCommands = { atStart: [], inline: [] };
+
+interface CommandsByName {
+  atStart: ReadonlyMap<string, PromptCommand>;
+  inline: ReadonlyMap<string, PromptCommand>;
+}
+
 // `@"path"` at the start of the text or after whitespace. Inside the quotes a backslash escapes the
 // next character, so a path can hold quotes and backslashes but never a line break.
 const FILE_MENTION = /(?<=^|\s)@"((?:\\.|[^"\\\n])+)"/g;
@@ -71,17 +86,13 @@ function fileMentionTokens(text: string): PromptToken[] {
   });
 }
 
-/**
- * A command counts only at the very start of the prompt. A skill counts there and after any
- * whitespace. A name the agent does not know stays plain text.
- */
-function slashTokens(text: string, commands: ReadonlyMap<string, PromptCommand>): PromptToken[] {
+/** A name the agent does not know at the place it is typed stays plain text. */
+function slashTokens(text: string, commands: CommandsByName): PromptToken[] {
   const tokens: PromptToken[] = [];
   for (const match of text.matchAll(SLASH_NAME)) {
-    const command = commands.get(match[1]);
+    const known = match.index === 0 ? commands.atStart : commands.inline;
+    const command = known.get(match[1]);
     if (!command) continue;
-    const isAtStart = match.index === 0;
-    if (!isAtStart && command.kind !== "skill") continue;
     tokens.push({
       kind: command.kind,
       start: match.index,
@@ -98,8 +109,11 @@ function overlaps(token: PromptToken, others: readonly PromptToken[]): boolean {
 }
 
 /** Reads the prompt's tokens, knowing `commands`. With no commands only files are tokens. */
-export function createPromptTokenizer(commands: readonly PromptCommand[]): PromptTokenizer {
-  const byName = new Map(commands.map((command) => [command.name, command]));
+export function createPromptTokenizer(commands: PromptCommands): PromptTokenizer {
+  const byName: CommandsByName = {
+    atStart: new Map(commands.atStart.map((command) => [command.name, command])),
+    inline: new Map(commands.inline.map((command) => [command.name, command])),
+  };
   return (text) => {
     const files = fileMentionTokens(text);
     // A slash inside a quoted path is part of the path.

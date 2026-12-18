@@ -17,12 +17,15 @@ import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { pluginDisplayName, usePluginList } from "@/plugins/plugin-list";
 import { resolveProviderLabel } from "@/utils/provider-definitions";
-import { CLIENT_SLASH_COMMANDS, type ClientSlashCommand } from "@/client-slash-commands";
+import type { ClientSlashCommand } from "@/client-slash-commands";
 import type { PluginClientSlashCommand } from "@/plugins/client-slash-commands";
-import { mergeSlashCommandSources } from "@/plugins/client-slash-commands/model";
+import {
+  availableCommandsOf,
+  promptCommandsOf,
+  type AvailableCommand,
+} from "@/composer/available-commands";
 import {
   filterAndRankCommandAutocompleteEntries,
-  filterInlineSkillCommandEntries,
   findActiveSlashCommand,
   type SlashCommandRange,
 } from "@/utils/agent-command-autocomplete";
@@ -31,7 +34,8 @@ import {
   createPromptTokenizer,
   formatFileMention,
   insertPickedToken,
-  type PromptCommand,
+  NO_PROMPT_COMMANDS,
+  type PromptCommands,
 } from "@/composer/prompt-tokens";
 import type { PromptSelection, PromptTokenizer } from "@/rich-text";
 
@@ -122,11 +126,6 @@ interface DirectorySuggestionEntry {
   path: string;
   kind: "file" | "directory";
 }
-
-type AvailableCommand =
-  | { source: "client"; command: ClientSlashCommand }
-  | { source: "plugin"; command: PluginClientSlashCommand }
-  | { source: "provider"; command: AgentSlashCommand };
 
 function resolveDraftQueryConfig(draft?: DraftCommandTarget): DraftCommandConfig | undefined {
   if (draft?.status !== "ready") {
@@ -245,29 +244,18 @@ interface BuildAutocompleteOptionsInput {
 
 function buildAutocompleteOptions(input: BuildAutocompleteOptionsInput): AgentAutocompleteOption[] {
   if (input.mode === "command") {
-    const providerCommands = input.commands.map((command) => ({
-      source: "provider" as const,
-      command,
-    }));
-    const rootCommands: AvailableCommand[] = mergeSlashCommandSources({
-      builtIn: CLIENT_SLASH_COMMANDS,
-      plugins: input.pluginCommands,
-      provider: input.commands,
+    const available = availableCommandsOf({
+      commands: input.commands,
+      pluginCommands: input.pluginCommands,
+      isDraftContext: input.isDraftContext,
       onPluginCollision(command, winner) {
         console.warn(
           `[Plugins] Client slash command /${command.name} from ${command.pluginId} ignored; ${winner} command wins`,
         );
       },
-    })
-      .filter((entry) => !input.isDraftContext || entry.source !== "built-in")
-      .map((entry): AvailableCommand => {
-        if (entry.source === "built-in") return { source: "client", command: entry.command };
-        return entry;
-      });
+    });
     const availableCommands: AvailableCommand[] =
-      input.activeSlashCommand?.position === "inline"
-        ? filterInlineSkillCommandEntries(providerCommands)
-        : rootCommands;
+      input.activeSlashCommand?.position === "inline" ? available.inline : available.atStart;
     const matches = filterAndRankCommandAutocompleteEntries(
       availableCommands,
       input.commandFilterQuery,
@@ -817,34 +805,6 @@ export function hasCommandCandidate(text: string): boolean {
   return COMMAND_CANDIDATE.test(text);
 }
 
-const NO_PROMPT_COMMANDS: readonly PromptCommand[] = [];
-
-interface PromptCommandsInput {
-  commands: readonly AgentSlashCommand[];
-  pluginCommands: readonly PluginClientSlashCommand[];
-  isDraftContext: boolean;
-}
-
-/** The names the command menu offers at the start of a prompt, each as a command or a skill. */
-function promptCommandsOf(input: PromptCommandsInput): PromptCommand[] {
-  return mergeSlashCommandSources({
-    builtIn: input.isDraftContext ? [] : CLIENT_SLASH_COMMANDS,
-    plugins: input.pluginCommands,
-    provider: input.commands,
-    // The menu reports collisions; the pills follow whichever command the menu keeps.
-    onPluginCollision: () => {},
-  }).flatMap((entry): PromptCommand[] => {
-    if (entry.source === "built-in") {
-      return [entry.command.name, ...entry.command.aliases].map((name) => ({
-        name,
-        kind: "command",
-      }));
-    }
-    const isSkill = entry.source === "provider" && entry.command.kind === "skill";
-    return [{ name: entry.command.name, kind: isSkill ? "skill" : "command" }];
-  });
-}
-
 export interface UsePromptTokenizerInput {
   serverId: string;
   agentId: string;
@@ -872,13 +832,15 @@ export function usePromptTokenizer(input: UsePromptTokenizerInput): PromptTokeni
     enabled: listCommands && hasCommands,
     draftConfig: queryDraftConfig,
   });
-  let promptCommands: readonly PromptCommand[] = NO_PROMPT_COMMANDS;
+  let promptCommands = NO_PROMPT_COMMANDS;
   if (hasCommands) {
-    promptCommands = promptCommandsOf({
-      commands: commandsQuery.commands,
-      pluginCommands: pluginClientSlashCommands,
-      isDraftContext,
-    });
+    promptCommands = promptCommandsOf(
+      availableCommandsOf({
+        commands: commandsQuery.commands,
+        pluginCommands: pluginClientSlashCommands,
+        isDraftContext,
+      }),
+    );
   }
   return useTokenizerFor(promptCommands);
 }
@@ -887,7 +849,7 @@ export function usePromptTokenizer(input: UsePromptTokenizerInput): PromptTokeni
  * One tokenizer per distinct command list. The list is rebuilt on every render, so it is compared by
  * value: a new tokenizer makes the editor read its pills again.
  */
-function useTokenizerFor(commands: readonly PromptCommand[]): PromptTokenizer {
+function useTokenizerFor(commands: PromptCommands): PromptTokenizer {
   const key = JSON.stringify(commands);
   const [built, setBuilt] = useState(() => ({ key, tokenizer: createPromptTokenizer(commands) }));
   if (built.key === key) return built.tokenizer;

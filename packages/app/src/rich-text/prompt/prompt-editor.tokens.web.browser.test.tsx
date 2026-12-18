@@ -1,7 +1,11 @@
 import { act } from "react";
 import { userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
-import { createPromptTokenizer, formatFileMention } from "@/composer/prompt-tokens";
+import {
+  createPromptTokenizer,
+  formatFileMention,
+  NO_PROMPT_COMMANDS,
+} from "@/composer/prompt-tokens";
 import type { PromptEditorProps } from "@/rich-text";
 import {
   cleanUpMountedEditors,
@@ -22,11 +26,14 @@ const UNDO = "{Control>}z{/Control}";
 const REDO = "{Control>}{Shift>}z{/Shift}{/Control}";
 const SELECT_ALL = "{Control>}a{/Control}";
 
-const TOKENIZE = createPromptTokenizer([
-  { name: "compact", kind: "command" },
-  { name: "review", kind: "skill" },
-]);
-const FILES_ONLY = createPromptTokenizer([]);
+const TOKENIZE = createPromptTokenizer({
+  atStart: [
+    { name: "compact", kind: "command" },
+    { name: "review", kind: "skill" },
+  ],
+  inline: [{ name: "review", kind: "skill" }],
+});
+const FILES_ONLY = createPromptTokenizer(NO_PROMPT_COMMANDS);
 
 const renderToken: NonNullable<PromptEditorProps["renderToken"]> = (token, { selected }) => (
   <span data-pill={token.kind} data-selected={selected ? "" : undefined} title={token.title}>

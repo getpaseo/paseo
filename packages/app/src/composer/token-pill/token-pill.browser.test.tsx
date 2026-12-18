@@ -68,10 +68,13 @@ function mountComposerText(text: string): HTMLElement {
   return editor;
 }
 
-const TOKENIZE = createPromptTokenizer([
-  { name: "compact", kind: "command" },
-  { name: "review", kind: "skill" },
-]);
+const TOKENIZE = createPromptTokenizer({
+  atStart: [
+    { name: "compact", kind: "command" },
+    { name: "review", kind: "skill" },
+  ],
+  inline: [{ name: "review", kind: "skill" }],
+});
 
 /** Each line's height, and the top of each run of text in it, relative to the line. */
 function measureLines(editor: HTMLElement) {
