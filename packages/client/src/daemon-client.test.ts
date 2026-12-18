@@ -981,6 +981,31 @@ test("keeps relay upgrade credentials out of the socket request", async () => {
   await expect(connecting).rejects.toThrow("Daemon client closed");
 });
 
+test("omits rt-* routeId from client transition logs", async () => {
+  const mock = createMockTransport();
+  const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+  const logged: string[] = [];
+  const logger = {
+    debug: (obj: object, msg?: string) => logged.push(JSON.stringify({ obj, msg })),
+    info: (obj: object, msg?: string) => logged.push(JSON.stringify({ obj, msg })),
+    warn: (obj: object, msg?: string) => logged.push(JSON.stringify({ obj, msg })),
+    error: (obj: object, msg?: string) => logged.push(JSON.stringify({ obj, msg })),
+  };
+  const client = new DaemonClient({
+    url: `wss://relay.test:443/ws?role=client&serverId=${routeId}&v=2`,
+    clientId: "clsk_relay_route_log_test",
+    reconnect: { enabled: false },
+    logger: logger as unknown as ConstructorParameters<typeof DaemonClient>[0]["logger"],
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  void connecting.catch(() => {});
+  await client.close();
+  await expect(connecting).rejects.toThrow("Daemon client closed");
+  expect(logged.join("\n")).not.toContain(routeId);
+});
+
 test("keeps relay upgrade credentials out of the socket request without E2EE", async () => {
   const mock = createMockTransport();
   const requests: Array<{ url: string; headers?: Record<string, string>; protocols?: string[] }> =

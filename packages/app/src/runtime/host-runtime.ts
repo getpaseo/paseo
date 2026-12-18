@@ -28,6 +28,7 @@ import {
 import {
   connectionFromListen,
   createRemoteSshHostConnection,
+  findReplacedRelayKey,
   forgetUnreadableHost,
   pinRelayProtectedSecurityInProfiles,
   readHostRegistry,
@@ -732,6 +733,7 @@ function createDefaultDeps(
           endpoint: connection.relayEndpoint,
           useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
           serverId: host.serverId,
+          ...(connection.routeId ? { routeId: connection.routeId } : {}),
         }),
         e2ee: {
           enabled: true,
@@ -2634,10 +2636,27 @@ export class HostRuntimeStore {
     offer: ConnectionOffer,
     password: string | undefined,
   ): Promise<{ profile: HostProfile; serverId: string; hostname: string | null }> {
-    const connection = relayConnectionFromOffer(offer);
+    const baseConnection = relayConnectionFromOffer(offer);
+    const savedHost = this.hosts.find((host) => host.serverId === offer.serverId);
+    const matchingSavedRelay = savedHost?.connections.filter(
+      (existing): existing is Extract<HostConnection, { type: "relay" }> =>
+        existing.type === "relay" &&
+        existing.daemonPublicKeyB64 === baseConnection.daemonPublicKeyB64,
+    );
+    const hasMatchingRelayKey =
+      (matchingSavedRelay?.length ?? 0) > 0 &&
+      savedHost !== undefined &&
+      findReplacedRelayKey(savedHost.connections, baseConnection.daemonPublicKeyB64) === null;
+    const pinnedProtected =
+      matchingSavedRelay?.some((existing) => existing.minimumSecurityMode === "protected") ?? false;
+    const connection =
+      pinnedProtected && baseConnection.minimumSecurityMode !== "protected"
+        ? { ...baseConnection, minimumSecurityMode: "protected" as const }
+        : baseConnection;
+    const probePassword = password ?? (hasMatchingRelayKey ? savedHost?.password : undefined);
     const probeHost: HostProfile = {
       serverId: offer.serverId,
-      ...(password ? { password } : {}),
+      ...(probePassword ? { password: probePassword } : {}),
       label: offer.serverId,
       appearance: defaultHostAppearance(),
       lifecycle: {},
