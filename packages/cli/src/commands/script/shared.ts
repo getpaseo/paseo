@@ -1,6 +1,6 @@
 import type { DaemonTarget } from "../../utils/daemon-target.js";
 import { resolve } from "node:path";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import type { DaemonClientCore } from "@getpaseo/client/internal/daemon-client-core";
 import { connectToDaemon, getDaemonHost } from "../../utils/client.js";
 import type { CommandError, CommandOptions } from "../../output/index.js";
 
@@ -10,7 +10,9 @@ export interface WorkspaceScriptCommandOptions extends CommandOptions {
   workspace?: string;
 }
 
-export async function connectWorkspaceScriptClient(target: DaemonTarget): Promise<DaemonClient> {
+export async function connectWorkspaceScriptClient(
+  target: DaemonTarget,
+): Promise<DaemonClientCore> {
   const daemonHost = getDaemonHost({ target });
   try {
     const client = await connectToDaemon({ target });
@@ -37,7 +39,7 @@ export async function connectWorkspaceScriptClient(target: DaemonTarget): Promis
 }
 
 export async function resolveWorkspaceScriptWorkspaceId(
-  client: DaemonClient,
+  client: DaemonClientCore,
   options: WorkspaceScriptCommandOptions,
 ): Promise<string> {
   if (options.workspace) {

@@ -51,3 +51,12 @@ export function parseBrowserProxyTarget(raw: unknown): HostTransportSpec | null 
     ...(originPassword ? { originPassword } : {}),
   };
 }
+
+/** The ticket and the connected host must refer to the same workspace host. */
+export function isWorkspaceForwardTarget(serverId: string, target: HostTransportSpec): boolean {
+  if (typeof target !== "string") return target.serverId === serverId;
+  const host = parseHostTarget(target);
+  return (
+    host.kind === "ssh" || (!host.socketPath && (!host.offer || host.offer.serverId === serverId))
+  );
+}

@@ -72,6 +72,7 @@ describe("CLI startup import boundary", () => {
     ["thin agent ls command", "src/commands/agent/ls.ts"],
     ["thin host command", "src/commands/host/index.ts"],
     ["thin provider ls command", "src/commands/provider/ls.ts"],
+    ["workspace scripts command group", "src/commands/script/index.ts"],
     ["thin workspace ls command", "src/commands/workspace/ls.ts"],
     ["daemon root command", "src/commands/daemon/index.ts"],
     ["daemon status command", "src/commands/daemon/status.ts"],
