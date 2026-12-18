@@ -97,13 +97,13 @@ function editorAttributes(props: PromptEditorProps): Record<string, string> {
   return attributes;
 }
 
+/** Programmatic work the session holds until the editor can take it. */
 interface HeldWork {
   replacesText: boolean;
+  /** What the caller sees once the work has run, given what it saw before. */
+  leaves(last: PromptSnapshot): PromptSnapshot;
   run(view: EditorView): void;
 }
-
-const REPLACES_TEXT = { replacesText: true };
-const KEEPS_TEXT = { replacesText: false };
 
 type KeyPress = Pick<PromptKeyEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" | "metaKey">;
 
@@ -137,6 +137,8 @@ export class PromptSession {
   private renderedWidth: number | null = null;
   /** Programmatic work waiting for the editor to be attached and free of an IME composition. */
   private held: HeldWork[] = [];
+  /** A detached editor asked to focus takes focus when it attaches, unless blurred first. */
+  private focusOnAttach = false;
   /** The last Enter key press, kept for when the engine replays it after the browser's own edit. */
   private pendingEnter: PendingEnter | null = null;
   private textCache: { doc: Node; text: string } | null = null;
@@ -183,8 +185,18 @@ export class PromptSession {
       },
     };
     this.handle = {
-      focus: () => this.whenReady(KEEPS_TEXT, (view) => view.focus()),
-      blur: () => this.view?.dom.blur(),
+      focus: () => {
+        const view = this.view;
+        if (view) {
+          view.focus();
+          return;
+        }
+        this.focusOnAttach = true;
+      },
+      blur: () => {
+        this.focusOnAttach = false;
+        this.view?.dom.blur();
+      },
       isFocused: () => this.view?.hasFocus() ?? false,
       getText: () => {
         if (!this.view) return this.reported.text;
@@ -194,16 +206,26 @@ export class PromptSession {
         if (!this.view) return this.reported;
         return this.snapshot(this.view.state);
       },
-      replaceText: (text, selection) =>
-        this.whenReady(REPLACES_TEXT, (view) => this.replace(view, text, selection ?? endOf(text))),
+      replaceText: (text, selection = endOf(text)) =>
+        this.whenReady({
+          replacesText: true,
+          leaves: () => ({
+            text: normalizeLineBreaks(text),
+            selection: normalizeSelection(text, selection),
+          }),
+          run: (view) => this.replace(view, text, selection),
+        }),
       setSelection: (selection) =>
-        this.whenReady(KEEPS_TEXT, (view) =>
-          this.dispatchProgrammatic(
-            view,
-            view.state.tr.setSelection(selectionAt(view.state.doc, selection)),
-          ),
-        ),
-      reset: () => this.whenReady(REPLACES_TEXT, (view) => this.load(view, "")),
+        this.whenReady({
+          replacesText: false,
+          leaves: (last) => ({ text: last.text, selection }),
+          run: (view) =>
+            this.dispatchProgrammatic(
+              view,
+              view.state.tr.setSelection(selectionAt(view.state.doc, selection)),
+            ),
+        }),
+      reset: () => this.loadWhenReady(""),
       getOffsetRect: (offset) => {
         const view = this.view;
         if (!view) return null;
@@ -233,12 +255,13 @@ export class PromptSession {
     // bring back the value the editor was created with.
     editor.setEditable(this.props.editable, false);
     const { view } = editor;
+    editor.on("transaction", this.handleTransaction);
+    this.runHeld(view);
     // A screen shown again puts the caret back where the caller last saw it.
     this.dispatchProgrammatic(
       view,
       view.state.tr.setSelection(selectionAt(view.state.doc, this.reported.selection)),
     );
-    editor.on("transaction", this.handleTransaction);
     const resizeObserver = new ResizeObserver(([entry]) => {
       // Height follows the text; only a new width can rewrap it.
       if (entry.contentRect.width === this.renderedWidth) return;
@@ -247,8 +270,8 @@ export class PromptSession {
     });
     resizeObserver.observe(view.dom);
     this.measureLines();
-    if (this.props.autoFocus) view.focus();
-    this.runHeld(view);
+    if (this.props.autoFocus || this.focusOnAttach) view.focus();
+    this.focusOnAttach = false;
     return () => {
       resizeObserver.disconnect();
       editor.off("transaction", this.handleTransaction);
@@ -275,7 +298,7 @@ export class PromptSession {
     }
     if (props.resetKey !== this.appliedResetKey) {
       this.appliedResetKey = props.resetKey;
-      this.whenReady(REPLACES_TEXT, (current) => this.load(current, this.props.initialText));
+      this.loadWhenReady(this.props.initialText);
     }
   }
 
@@ -327,15 +350,26 @@ export class PromptSession {
 
   /**
    * Programmatic work waits for a detached editor to attach, and for an open IME composition to
-   * end so it cannot break it.
+   * end so it cannot break it. A detached editor reports what the work leaves at once, so a caller
+   * that reads before its next change builds on the work it already asked for.
    */
-  private whenReady({ replacesText }: { replacesText: boolean }, run: (view: EditorView) => void) {
+  private whenReady(work: HeldWork): void {
     const view = this.view;
     if (view && !view.composing) {
-      run(view);
+      work.run(view);
       return;
     }
-    this.held.push({ replacesText, run });
+    this.held.push(work);
+    if (!view) this.reported = work.leaves(this.reported);
+  }
+
+  private loadWhenReady(text: string): void {
+    const loaded = normalizeLineBreaks(text);
+    this.whenReady({
+      replacesText: true,
+      leaves: () => ({ text: loaded, selection: endOf(loaded) }),
+      run: (view) => this.load(view, text),
+    });
   }
 
   private dispatchProgrammatic(view: EditorView, transaction: Transaction): void {

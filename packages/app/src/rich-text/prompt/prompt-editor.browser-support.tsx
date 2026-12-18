@@ -328,7 +328,8 @@ export function ignore() {}
 
 /** The text the editor shows, including an IME composition the handle does not report yet. */
 export function shownText(element: HTMLElement): string {
-  return element instanceof HTMLTextAreaElement ? element.value : (element.textContent ?? "");
+  if (element instanceof HTMLTextAreaElement) return element.value;
+  return element.textContent ?? "";
 }
 
 export function heightOf(element: HTMLElement): number {

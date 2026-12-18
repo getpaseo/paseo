@@ -14,6 +14,7 @@ import {
   type MountedEditor,
   mountEditor,
   mountEditorWhileLoading,
+  onCleanup,
   pasteInto,
   shownText,
 } from "./prompt-editor.browser-support";
@@ -41,6 +42,14 @@ function clipboardEvent(element: HTMLElement, type: "copy" | "cut") {
 async function composeAndCommit(text: string) {
   await composeText(text);
   await commitComposition(text);
+}
+
+/** A text field beside the editor that the user can move focus to. */
+function addFieldBeside(): HTMLInputElement {
+  const field = document.body.appendChild(document.createElement("input"));
+  field.setAttribute("aria-label", "Search");
+  onCleanup(() => field.remove());
+  return field;
 }
 
 async function expectText(mounted: MountedEditor, text: string) {
@@ -185,6 +194,22 @@ describe("PromptEditor IME composition on the web", () => {
     await expect.poll(() => mounted.recorded.changes).toEqual(["か"]);
     expect(mounted.handle().getSnapshot().selection).toEqual({ start: 0, end: 0 });
   });
+
+  it("leaves focus where the user moves it during a composition", async () => {
+    const field = addFieldBeside();
+    const mounted = mountEditor();
+    await focusEditor(mounted);
+    await composeText("か");
+    await expect.poll(() => shownText(mounted.editor())).toBe("か");
+
+    mounted.handle().focus();
+    await userEvent.click(field);
+    await expectText(mounted, "か");
+    await waitForFrames(2);
+
+    expect(document.activeElement).toBe(field);
+    expect(mounted.handle().isFocused()).toBe(false);
+  });
 });
 
 describe("PromptEditor on a screen that freezes in the background", () => {
@@ -217,6 +242,35 @@ describe("PromptEditor on a screen that freezes in the background", () => {
     });
     expect(mounted.handle().isFocused()).toBe(true);
     expect(mounted.recorded.changes).toEqual([]);
+  });
+
+  it("builds on text asked for while frozen when the caller reads it back", async () => {
+    const mounted = mountEditor({ initialText: "hello" });
+    const handle = mounted.handle();
+    const background = createGate();
+    await mounted.freezeUntil(background.settled);
+
+    handle.replaceText("hello world");
+    handle.replaceText(`${handle.getText()}!`);
+    await act(async () => background.settle());
+
+    expect(mounted.handle().getSnapshot()).toEqual({
+      text: "hello world!",
+      selection: { start: 12, end: 12 },
+    });
+  });
+
+  it("stays unfocused when blurred after asking for focus while frozen", async () => {
+    const mounted = mountEditor({ initialText: "hello" });
+    const handle = mounted.handle();
+    const background = createGate();
+    await mounted.freezeUntil(background.settled);
+
+    handle.focus();
+    handle.blur();
+    await act(async () => background.settle());
+
+    expect(mounted.handle().isFocused()).toBe(false);
   });
 });
 
