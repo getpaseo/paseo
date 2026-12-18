@@ -1,6 +1,7 @@
-import { expect, test } from "../support/fixtures";
+import { test } from "../support/fixtures";
 import {
   expectCompletedDiagram,
+  expectReadableGanttDates,
   requestDiagram,
   waitForDiagramTurnToComplete,
 } from "../support/helpers/diagram";
@@ -16,17 +17,6 @@ const GANTT = [
   "  Implement :after a1, 20d",
   "```",
 ].join("\n");
-
-function measureGantt(node: Element) {
-  const element = node as SVGSVGElement;
-  const ticks = Array.from(element.querySelectorAll(".tick text"))
-    .filter((tick) => getComputedStyle(tick).visibility !== "hidden")
-    .map((tick) => {
-      const rect = tick.getBoundingClientRect();
-      return { text: tick.textContent, left: rect.left, right: rect.right };
-    });
-  return { width: element.viewBox.baseVal.width, ticks };
-}
 
 test.use({ viewport: { width: 1280, height: 900 } });
 
@@ -45,29 +35,7 @@ test("renders gantt dates across the available diagram width", async ({ page }) 
     await requestDiagram(agent);
     await waitForDiagramTurnToComplete(agent);
     await expectCompletedDiagram(page, ["Design", "Implement"]);
-    const viewport = page.getByTestId("mermaid-viewport").last();
-    const svg = viewport.locator("iframe").contentFrame().locator("#diagram svg");
-    await expect(async () => {
-      const box = await viewport.boundingBox();
-      const svgBox = await svg.boundingBox();
-      const geometry = await svg.evaluate(measureGantt);
-      expect(box).not.toBeNull();
-      expect(svgBox).not.toBeNull();
-      expect(geometry.width, "gantt viewBox uses the diagram width").toBeGreaterThan(
-        box!.width * 0.9,
-      );
-      expect(svgBox!.width, "rendered gantt uses the diagram width").toBeGreaterThan(
-        box!.width * 0.9,
-      );
-      expect(geometry.width).toBeGreaterThan(240);
-      expect(geometry.ticks.length).toBeGreaterThanOrEqual(3);
-      for (let i = 1; i < geometry.ticks.length; i++) {
-        expect(
-          geometry.ticks[i].left,
-          "adjacent date labels do not overlap",
-        ).toBeGreaterThanOrEqual(geometry.ticks[i - 1].right);
-      }
-    }).toPass({ timeout: 15_000 });
+    await expectReadableGanttDates(page);
   } finally {
     await agent.cleanup();
   }
