@@ -434,8 +434,7 @@ export class TerminalSessionController {
 
   private async handleListTerminalsRequest(msg: ListTerminalsRequest): Promise<void> {
     if (!this.terminalManager) {
-      this.emitRpcError(msg, "Terminal manager not available", "list_terminals_failed");
-      return;
+      throw new Error("Terminal manager not available");
     }
 
     try {
@@ -462,14 +461,11 @@ export class TerminalSessionController {
         },
       });
     } catch (error) {
-      this.sessionLogger.error({ err: error, cwd: msg.cwd }, "Failed to list terminals");
       if (error instanceof TerminalWorkerIncompatibleError) {
         this.emitIncompatible(msg, error);
         return;
       }
-      const message =
-        error instanceof Error && error.message ? error.message : "Failed to list terminals";
-      this.emitRpcError(msg, message, "list_terminals_failed");
+      throw error;
     }
   }
 
@@ -479,16 +475,8 @@ export class TerminalSessionController {
     msg: { type: string; requestId?: string },
     error: TerminalWorkerIncompatibleError,
   ): void {
-    this.emitRpcError(msg, error.message, error.code);
-  }
-
-  private emitRpcError(
-    msg: { type: string; requestId?: string },
-    message: string,
-    code: string,
-  ): void {
     if (msg.requestId === undefined) {
-      this.emit({ type: "status", payload: { status: "error", message } });
+      this.emit({ type: "status", payload: { status: "error", message: error.message } });
       return;
     }
     this.emit({
@@ -496,8 +484,8 @@ export class TerminalSessionController {
       payload: {
         requestId: msg.requestId,
         requestType: msg.type,
-        error: message,
-        code,
+        error: error.message,
+        code: error.code,
       },
     });
   }
