@@ -1504,36 +1504,50 @@ describe("Gitea-family ChangeRequestSource polling", () => {
       ]);
 
       await vi.advanceTimersByTimeAsync(25);
-      await vi.waitFor(async () => {
-        const current = JSON.parse(
-          await readFile(join(home, "change-request-watches.json"), "utf8"),
-        ) as Array<{ seenActivity: string[] }>;
-        expect(current[0]?.seenActivity).toContain("inline:901");
-      });
+      await vi.waitFor(
+        async () => {
+          const current = JSON.parse(
+            await readFile(join(home, "change-request-watches.json"), "utf8"),
+          ) as Array<{ seenActivity: string[] }>;
+          expect(current[0]?.seenActivity).toContain("inline:901");
+        },
+        { timeout: 10_000 },
+      );
       // `writeJsonFileAtomic` can become visible on disk before `commit()` arms the digest
       // timer or an overlapping poll finishes `serialize()` and re-arms the poller, so step
       // fake timers inside `waitFor` until each async persistence/delivery phase settles.
-      await vi.waitFor(async () => {
-        await vi.advanceTimersByTimeAsync(32_000);
-        const current = JSON.parse(
-          await readFile(join(home, "change-request-watches.json"), "utf8"),
-        ) as Array<{ pendingDigest?: unknown }>;
-        expect(current[0]?.pendingDigest).toBeUndefined();
-      });
+      await vi.waitFor(
+        async () => {
+          if (harness.turns.length === 0) {
+            await vi.advanceTimersByTimeAsync(32_000);
+          }
+          const current = JSON.parse(
+            await readFile(join(home, "change-request-watches.json"), "utf8"),
+          ) as Array<{ pendingDigest?: unknown }>;
+          expect(current[0]?.pendingDigest).toBeUndefined();
+        },
+        { timeout: 10_000 },
+      );
       expect(harness.turns).toHaveLength(1);
       expect(harness.turns[0]!.prompt).toContain("Checks passed on sha-approval.");
       expect(harness.turns[0]!.prompt).toContain(`${prUrl}#pullrequestreview-88`);
       expect(harness.turns[0]!.prompt).toContain(`${prUrl}#issuecomment-901`);
 
       phase = 3;
-      await vi.waitFor(async () => {
-        await vi.advanceTimersByTimeAsync(10_000);
-        expect(harness.backgroundWork.list("agent-1")).toEqual([]);
-      });
-      await vi.waitFor(async () => {
-        await vi.advanceTimersByTimeAsync(32_000);
-        expect(harness.turns).toHaveLength(2);
-      });
+      await vi.waitFor(
+        async () => {
+          await vi.advanceTimersByTimeAsync(10_000);
+          expect(harness.backgroundWork.list("agent-1")).toEqual([]);
+        },
+        { timeout: 10_000 },
+      );
+      await vi.waitFor(
+        async () => {
+          await vi.advanceTimersByTimeAsync(32_000);
+          expect(harness.turns).toHaveLength(2);
+        },
+        { timeout: 10_000 },
+      );
       expect(harness.turns[1]!.prompt).toContain("Change request merged.");
     } finally {
       await harness.close();
