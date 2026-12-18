@@ -282,6 +282,8 @@ export interface WorkspaceTabReconcileState {
 export interface WorkspaceTabSnapshot {
   agentsHydrated: boolean;
   terminalsHydrated: boolean;
+  /** True once initial terminal lookup has settled (succeeded or errored); defaults to terminalsHydrated. */
+  terminalsSettled?: boolean;
   activeAgentIds: Iterable<string>;
   /** In the order their tabs open: oldest agent first. */
   autoOpenAgentIds: Iterable<string>;
@@ -1746,12 +1748,16 @@ export function closeTabInLayout(input: CloseTabInLayoutInput): WorkspaceLayout 
       ? pane.id
       : null;
 
-  const closeSuccessorTabId = resolveTabDepartureSuccessor("close", {
-    pane,
-    departingTabId: input.tabId,
-    openTabIds: new Set(collectAllTabs(internalLayout.root).map((tab) => tab.tabId)),
-    parentTabIdByTabId: input.layout.parentTabIdByTabId,
-  });
+  const paneKeepsOtherTabs = pane.tabIds.length > 1;
+  const closeSuccessorTabId = resolveTabDepartureSuccessor(
+    paneKeepsOtherTabs ? "close" : "close-last-tab",
+    {
+      pane,
+      departingTabId: input.tabId,
+      openTabIds: new Set(collectAllTabs(internalLayout.root).map((tab) => tab.tabId)),
+      parentTabIdByTabId: input.layout.parentTabIdByTabId,
+    },
+  );
   const fallbackPaneId = findNearestSiblingPaneId(internalLayout.root, pane.id);
   const nextRoot = detachTabFromTree(internalLayout.root, {
     tabId: input.tabId,
@@ -1776,11 +1782,11 @@ export function closeTabInLayout(input: CloseTabInLayoutInput): WorkspaceLayout 
     : nextLayout;
 
   if (closeSuccessorTabId && findPaneContainingTab(nextRoot, closeSuccessorTabId)) {
+    const successorInput = { layout: nextLayoutWithParentMap, tabId: closeSuccessorTabId };
     const focusedLayout =
-      focusTabInLayout({
-        layout: nextLayoutWithParentMap,
-        tabId: closeSuccessorTabId,
-      }) ?? nextLayoutWithParentMap;
+      (paneKeepsOtherTabs
+        ? selectTabInPaneInLayout({ ...successorInput, paneId: pane.id })
+        : focusTabInLayout(successorInput)) ?? nextLayoutWithParentMap;
     return parentTabIdByTabId ? { ...focusedLayout, parentTabIdByTabId } : focusedLayout;
   }
 

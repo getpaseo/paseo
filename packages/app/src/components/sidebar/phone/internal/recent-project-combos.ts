@@ -218,6 +218,8 @@ export function createRecentProjectWorkspacesSelector(
       const workspaces = currentMaps[index];
       if (!serverId || !workspaces) continue;
       for (const workspace of workspaces.values()) {
+        // A workspace with no project has no project pill to bring forward.
+        if (workspace.projectId === null) continue;
         const activityDate = workspace.lastUserMessageAt ?? workspace.createdAt;
         records.push({
           serverId,

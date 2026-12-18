@@ -864,7 +864,7 @@ describe("OmpUsageSource", () => {
       {
         hasAgent: () => false,
         usageSession: () => null,
-        providerEnvironments: () => [
+        providerEnvironments: async () => [
           {
             provider: "omp",
             label: "OMP (Broker)",
@@ -1042,7 +1042,7 @@ describe("OmpUsageSource", () => {
       {
         hasAgent: () => false,
         usageSession: () => null,
-        providerEnvironments: () => [
+        providerEnvironments: async () => [
           {
             provider: "omp",
             label: "OMP (TZ override)",
@@ -1136,7 +1136,7 @@ describe("OmpUsageSource", () => {
       {
         hasAgent: () => false,
         usageSession: () => null,
-        providerEnvironments: () => [
+        providerEnvironments: async () => [
           {
             provider: "omp",
             label: "OMP (Store A)",

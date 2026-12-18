@@ -34,6 +34,21 @@
         "buildType": "apk",
         "gradleCommand": ":app:assembleRelease -x lint -x lintVitalAnalyzeRelease -x lintVitalRelease -x generateReleaseLintModel -x generateReleaseLintVitalModel"
       }
+    },
+    "nightly-ios": {
+      "extends": "production",
+      "environment": "production",
+      "env": {
+        "APP_VARIANT": "production",
+        "PASEO_IOS_NIGHTLY": "1"
+      }
+    },
+    "nightly-apk": {
+      "extends": "production-apk",
+      "environment": "production",
+      "env": {
+        "PASEO_ANDROID_NIGHTLY": "1"
+      }
     }
   },
   "submit": {

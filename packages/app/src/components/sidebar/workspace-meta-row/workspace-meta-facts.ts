@@ -1,5 +1,5 @@
 import { selectPrHintFromStatus, type PrHint } from "@/git/pr-hint";
-import type { WorkspaceDescriptor } from "@/stores/session-store";
+import { resolveWorkspaceBranch, type WorkspaceDescriptor } from "@/stores/session-store";
 import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
 
 /**
@@ -7,8 +7,9 @@ import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
  * that draws the line agrees on what the branch, project and change request are.
  */
 export interface WorkspaceMetaFacts {
-  projectId: string;
-  projectName: string;
+  /** Null when the workspace belongs to no project. */
+  projectId: string | null;
+  projectName: string | null;
   workspaceName: string;
   currentBranch: string | null;
   prHint: PrHint | null;
@@ -16,21 +17,16 @@ export interface WorkspaceMetaFacts {
   diffStat: { additions: number; deletions: number } | null;
 }
 
-export function projectNameForWorkspace(workspace: WorkspaceDescriptor): string {
+/** Null when the workspace belongs to no project: there is no project to name. */
+export function projectNameForWorkspace(workspace: WorkspaceDescriptor): string | null {
+  if (workspace.projectId === null) {
+    return null;
+  }
   return (
     workspace.projectCustomName ??
     workspace.projectDisplayName ??
     projectDisplayNameFromProjectId(workspace.projectId)
   );
-}
-
-/** A detached HEAD has no branch to name. */
-export function normalizeCurrentBranch(currentBranch: string | null | undefined): string | null {
-  if (!currentBranch) {
-    return null;
-  }
-  const trimmed = currentBranch.trim();
-  return trimmed.length === 0 || trimmed === "HEAD" ? null : trimmed;
 }
 
 export function selectWorkspaceMetaFacts(workspace: WorkspaceDescriptor): WorkspaceMetaFacts {
@@ -39,7 +35,7 @@ export function selectWorkspaceMetaFacts(workspace: WorkspaceDescriptor): Worksp
     projectId: workspace.projectId,
     projectName: projectNameForWorkspace(workspace),
     workspaceName: workspace.name,
-    currentBranch: normalizeCurrentBranch(workspace.gitRuntime?.currentBranch),
+    currentBranch: resolveWorkspaceBranch(workspace),
     prHint: selectPrHintFromStatus(workspace.githubRuntime?.pullRequest, workspace.forge),
     diffStat: diffStat && (diffStat.additions > 0 || diffStat.deletions > 0) ? diffStat : null,
   };

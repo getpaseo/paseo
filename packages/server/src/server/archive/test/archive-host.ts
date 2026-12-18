@@ -73,7 +73,10 @@ export interface ArchiveTestClient {
 export interface ArchiveHost {
   /** Archives `count` new workspaces, oldest first: `workspace-001` is the oldest. */
   archived(count: number, kind?: Kind): Promise<void>;
-  archive(name: string, options?: { background?: boolean; agents?: string[] }): Promise<void>;
+  archive(
+    name: string,
+    options?: { background?: boolean; agents?: string[]; projectless?: boolean },
+  ): Promise<void>;
   unarchive(name: string): Promise<void>;
   rename(name: string, to: string): Promise<void>;
   remove(name: string): Promise<void>;
@@ -113,7 +116,11 @@ function currentBackend<TArgs, TSnapshot, TDelta, TLive, TPage>(
 }
 
 export async function archiveHost(
-  options: { features?: Record<string, boolean> } = {},
+  options: {
+    features?: Record<string, boolean>;
+    /** False serves the head for a client that cannot show a workspace without a project. */
+    clientsShowProjectless?: boolean;
+  } = {},
 ): Promise<ArchiveHost> {
   const home = await mkdtemp(path.join(tmpdir(), "archive-host-"));
   const logger = createTestLogger();
@@ -194,7 +201,11 @@ export async function archiveHost(
     routes: [
       syncRoute({
         resource: ArchivedWorkspaceHead,
-        backend: currentBackend(() => state.heads.workspaces),
+        backend: currentBackend(() =>
+          options.clientsShowProjectless === false
+            ? state.heads.workspacesWithProject
+            : state.heads.workspaces,
+        ),
       }),
       syncRoute({
         resource: ArchivedAgentHead,
@@ -228,13 +239,17 @@ export async function archiveHost(
     return record;
   }
 
-  function newWorkspace(name: string, background: boolean): PersistedWorkspaceRecord {
+  function newWorkspace(
+    name: string,
+    background: boolean,
+    projectless = false,
+  ): PersistedWorkspaceRecord {
     const id = `ws-${++nextId}`;
     workspaceIds.set(name, id);
     const created = now();
     return createPersistedWorkspaceRecord({
       workspaceId: id,
-      projectId: PROJECT_ID,
+      projectId: projectless ? null : PROJECT_ID,
       cwd: path.join(home, id),
       kind: "directory",
       displayName: name,
@@ -272,9 +287,11 @@ export async function archiveHost(
 
   async function archive(
     name: string,
-    archiveOptions: { background?: boolean; agents?: string[] } = {},
+    archiveOptions: { background?: boolean; agents?: string[]; projectless?: boolean } = {},
   ): Promise<void> {
-    await state.workspaces.upsert(newWorkspace(name, archiveOptions.background ?? false));
+    await state.workspaces.upsert(
+      newWorkspace(name, archiveOptions.background ?? false, archiveOptions.projectless),
+    );
     for (const title of archiveOptions.agents ?? []) {
       await state.agents.upsert(newAgent(name, title));
     }

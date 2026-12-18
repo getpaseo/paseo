@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import type { z } from "zod";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { WebSocket } from "ws";
 import { SessionInboundMessageSchema, WSOutboundMessageSchema } from "@getpaseo/protocol/messages";
@@ -11,7 +12,7 @@ import { expect, test, vi } from "vitest";
 import pino from "pino";
 import photon from "@silvia-odwyer/photon-node";
 import type { CreationSnapshot, SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import type { AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-types.js";
+import type { AgentClient, AgentPromptInput, AgentTimelineItem } from "../agent/agent-sdk-types.js";
 import { MockLoadTestAgentClient } from "../agent/providers/mock-load-test-agent.js";
 import { readImageDimensions } from "../agent/image-dimensions.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
@@ -488,9 +489,15 @@ test.each(["create_agent_request", "agent.create.request"] as const)(
   },
 );
 
-test.each(["workspace.create", "agent.create"] as const)(
-  "%s names a workspace from an inline screenshot",
-  async (route) => {
+test.each([
+  ["workspace.create", "directory", "manual"],
+  ["workspace.create", "directory", "automatic"],
+  ["workspace.create", "managed_directory", "automatic"],
+  ["agent.create", "directory", "manual"],
+  ["agent.create", "directory", "automatic"],
+] as const)(
+  "%s (%s) names a workspace from an inline screenshot with %s metadata generation",
+  async (route, sourceKind, mode) => {
     const root = await mkdtemp(join(tmpdir(), "creation-image-title-"));
     const cwd = join(root, "project");
     await mkdir(cwd);
@@ -502,15 +509,22 @@ test.each(["workspace.create", "agent.create"] as const)(
         isDev: true,
         agentClients: { mock: new MockLoadTestAgentClient() },
       });
-      const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+      const client = new DaemonClient({
+        url: `ws://127.0.0.1:${daemon.port}/ws`,
+        ...(sourceKind === "managed_directory"
+          ? { capabilities: { [CLIENT_CAPS.projectlessWorkspaces]: true } }
+          : {}),
+      });
       try {
         await client.connect();
-        await client.patchDaemonConfig({
-          metadataGeneration: { providers: [{ provider: "mock", model: "ten-second-stream" }] },
-        });
+        if (mode === "manual") {
+          await client.patchDaemonConfig({
+            metadataGeneration: { providers: [{ provider: "mock", model: "ten-second-stream" }] },
+          });
+        }
         const agent = {
           provider: "mock",
-          cwd,
+          cwd: sourceKind === "managed_directory" ? "" : cwd,
           model: "ten-second-stream",
           initialPrompt: "",
           images: [
@@ -522,8 +536,15 @@ test.each(["workspace.create", "agent.create"] as const)(
         };
         const workspaceId =
           route === "workspace.create"
-            ? (await client.createWorkspace({ source: { kind: "directory", path: cwd }, agent }))
-                .workspace?.id
+            ? (
+                await client.createWorkspace({
+                  source:
+                    sourceKind === "managed_directory"
+                      ? { kind: "managed_directory" }
+                      : { kind: "directory", path: cwd },
+                  agent,
+                })
+              ).workspace?.id
             : (await client.createAgent(agent)).workspaceId;
         expect(workspaceId).toBeTruthy();
         await expect
@@ -535,6 +556,82 @@ test.each(["workspace.create", "agent.create"] as const)(
             { timeout: 5000 },
           )
           .toBe("1 image attachment");
+      } finally {
+        await client.close();
+        await daemon.close();
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  },
+  20_000,
+);
+
+test.each([
+  ["workspace.create", "directory"],
+  ["workspace.create", "worktree"],
+  ["agent.create", "worktree"],
+] as const)(
+  "automatic workspace naming uses the draft model before any agent has focus (%s, %s)",
+  async (route, kind) => {
+    const root = await mkdtemp(join(tmpdir(), "creation-auto-name-draft-"));
+    const cwd = join(root, "project");
+    await mkdir(cwd);
+    if (kind === "worktree") await initializeSetupRepository(cwd);
+    const internalModels: Array<string | undefined> = [];
+    class RecordingMockClient extends MockLoadTestAgentClient {
+      override async createSession(
+        config: Parameters<MockLoadTestAgentClient["createSession"]>[0],
+        context?: Parameters<MockLoadTestAgentClient["createSession"]>[1],
+      ) {
+        if (config.internal) {
+          internalModels.push(config.model);
+        }
+        return super.createSession(config, context);
+      }
+    }
+    try {
+      const daemon = await createCreationDaemon({
+        paseoHomeRoot: root,
+        workDir: cwd,
+        cleanup: false,
+        isDev: true,
+        agentClients: { mock: new RecordingMockClient() },
+      });
+      const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+      try {
+        await client.connect();
+        const draft = {
+          provider: "mock",
+          cwd,
+          model: "ten-second-stream",
+          initialPrompt: '"Plan a library visit"',
+        };
+        const workspaceId =
+          route === "agent.create"
+            ? (
+                await client.createAgent({
+                  ...draft,
+                  worktree: { mode: "branch-off", newBranch: "auto-name-draft" },
+                })
+              ).workspaceId
+            : (
+                await client.createWorkspace({
+                  source: kind === "worktree" ? { kind, cwd } : { kind, path: cwd },
+                  agent: draft,
+                })
+              ).workspace?.id;
+        expect(workspaceId).toBeTruthy();
+        await expect
+          .poll(
+            async () => {
+              const { entries } = await client.fetchWorkspaces();
+              return entries.find((workspace) => workspace.id === workspaceId)?.title;
+            },
+            { timeout: 5000 },
+          )
+          .toBe("Plan a library visit");
+        expect(internalModels).toEqual(["ten-second-stream"]);
       } finally {
         await client.close();
         await daemon.close();
@@ -878,3 +975,75 @@ test.each(
   },
   60000,
 );
+
+test("a keyed creation without a prompt that a shutdown interrupts after the agent is saved completes when retried", async () => {
+  const root = await mkdtemp(join(tmpdir(), "creation-shutdown-"));
+  const cwd = join(root, "project");
+  await mkdir(cwd);
+  const key = "hub-conversation-issue-1";
+  const reachedPersistedAgent = deferred<void>();
+  const releaseSession = deferred<void>();
+  const base = createTestAgentClient("codex");
+  // Hold the session after the manager saved the agent and before registration finishes.
+  const heldClient: AgentClient = {
+    provider: base.provider,
+    capabilities: base.capabilities,
+    createSession: async (config, launchContext) => {
+      const session = await base.createSession(config, launchContext);
+      if (config.internal) return session;
+      const getAvailableModes = session.getAvailableModes.bind(session);
+      session.getAvailableModes = async () => {
+        reachedPersistedAgent.resolve(undefined);
+        await releaseSession.promise;
+        return getAvailableModes();
+      };
+      return session;
+    },
+    resumeSession: (handle, overrides, launchContext) =>
+      base.resumeSession(handle, overrides, launchContext),
+    fetchCatalog: (options) => base.fetchCatalog(options),
+    isAvailable: () => base.isAvailable(),
+  };
+  const createRequest = (requestId: string) => ({
+    type: "create_agent_request" as const,
+    requestId,
+    idempotencyKey: key,
+    config: { provider: "codex", cwd },
+  });
+  const first = await createCreationDaemon({
+    paseoHomeRoot: root,
+    workDir: cwd,
+    cleanup: false,
+    agentClients: { codex: heldClient },
+  });
+  let second: Awaited<ReturnType<typeof createCreationDaemon>> | undefined;
+  try {
+    const peer = await connectCreationPeer(first.port);
+    const interrupted = peer.request(createRequest("before-stop"));
+    await reachedPersistedAgent.promise;
+    first.daemon.agentManager.prepareForShutdown();
+    releaseSession.resolve(undefined);
+    const interruptedResult = await interrupted;
+    expect(interruptedResult).toMatchObject({
+      type: "status",
+      payload: { status: "agent_create_failed", error: "Agent manager is shutting down" },
+    });
+    peer.close();
+    await first.close();
+
+    second = await createCreationDaemon({
+      paseoHomeRoot: root,
+      workDir: cwd,
+      cleanup: false,
+      agentClients: { codex: createTestAgentClient("codex") },
+    });
+    const retryPeer = await connectCreationPeer(second.port);
+    const retried = await retryPeer.request(createRequest("after-restart"));
+    retryPeer.close();
+    expect(retried).toMatchObject({ type: "status", payload: { status: "agent_created" } });
+  } finally {
+    await second?.close();
+    await first.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+}, 60000);
