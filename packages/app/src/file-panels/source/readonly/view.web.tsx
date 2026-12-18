@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { FileFind, FileFindModel } from "../find/index.web";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { getLanguageForFile } from "@getpaseo/highlight";
+import { getHighlightEngine, useHighlightEngineReady } from "@/utils/highlight-cache";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
 import type { EditorVisualTheme } from "../editor/extensions.web";
 import { editorTheme } from "../editor/extensions.web";
@@ -34,6 +34,7 @@ export function FileSourceView({
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [ready, setReady] = useState(false);
+  const highlightReady = useHighlightEngineReady(presentation === "highlighted");
   const initial = useRef({ content, filename, presentation, theme });
 
   useEffect(() => {
@@ -73,13 +74,14 @@ export function FileSourceView({
   }, [content]);
 
   useEffect(() => {
+    if (presentation === "highlighted" && !highlightReady) return;
     viewRef.current?.dispatch({
       effects: [
         languageCompartment.reconfigure(languageFor({ filename, presentation })),
         themeCompartment.reconfigure(editorTheme(theme)),
       ],
     });
-  }, [filename, presentation, theme]);
+  }, [filename, presentation, theme, highlightReady]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -103,7 +105,7 @@ function languageFor(input: {
   presentation: Exclude<SourcePresentation, "unsupported">;
 }) {
   return input.presentation === "highlighted"
-    ? (getLanguageForFile(input.filename)?.extension ?? [])
+    ? (getHighlightEngine()?.getLanguageForFile?.(input.filename)?.extension ?? [])
     : [];
 }
 

@@ -2,7 +2,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { View, Text, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
-import type { HighlightToken } from "@getpaseo/highlight";
+import type { HighlightToken } from "@getpaseo/highlight/themes";
 import {
   BlockCopyButton,
   blockCopyGlyphInset,
@@ -14,7 +14,11 @@ import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { SPACING } from "@/styles/theme";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import { highlightToKeyedLines, type KeyedLine } from "@/utils/highlight-cache";
+import {
+  highlightToKeyedLines,
+  useHighlightEngineReady,
+  type KeyedLine,
+} from "@/utils/highlight-cache";
 import {
   markdownCopyCodeBlockDataSet,
   markdownCopyDataSet,
@@ -88,9 +92,11 @@ export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
     [language],
   );
 
+  const extension = fenceLanguageToExtension(language);
+  const highlightReady = useHighlightEngineReady(extension !== null);
   const keyedLines = useMemo<KeyedLine[] | null>(
-    () => highlightToKeyedLines(renderedCode, fenceLanguageToExtension(language)),
-    [renderedCode, language],
+    () => (highlightReady ? highlightToKeyedLines(renderedCode, extension) : null),
+    [renderedCode, extension, highlightReady],
   );
 
   const { t } = useTranslation();

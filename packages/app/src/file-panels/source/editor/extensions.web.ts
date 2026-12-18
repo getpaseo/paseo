@@ -12,7 +12,8 @@ import {
   keymap,
   lineNumbers,
 } from "@codemirror/view";
-import { createCodeMirrorHighlightStyle, type HighlightStyle } from "@getpaseo/highlight";
+import type { HighlightStyle } from "@getpaseo/highlight/themes";
+import { getHighlightEngine } from "@/utils/highlight-cache";
 
 export interface EditorVisualTheme {
   colorScheme: "light" | "dark";
@@ -87,6 +88,8 @@ export function editorTheme(theme: EditorVisualTheme) {
       },
       { dark: theme.colorScheme === "dark" },
     ),
-    syntaxHighlighting(createCodeMirrorHighlightStyle(theme.syntax)),
+    syntaxHighlighting(
+      getHighlightEngine()?.createCodeMirrorHighlightStyle?.(theme.syntax) ?? defaultHighlightStyle,
+    ),
   ];
 }

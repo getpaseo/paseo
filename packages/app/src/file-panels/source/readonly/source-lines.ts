@@ -1,4 +1,5 @@
-import { highlightCodeInSteps, type HighlightToken } from "@getpaseo/highlight";
+import type { HighlightToken } from "@getpaseo/highlight/themes";
+import { ensureHighlightEngineLoaded, getHighlightEngine } from "@/utils/highlight-cache";
 
 /** JavaScript time per slice; the rest of the frame stays free for input and rendering. */
 const SLICE_BUDGET_MS = 12;
@@ -18,24 +19,58 @@ export function buildSourceLines(
   },
   onLines: (lines: HighlightToken[][]) => void,
 ): () => void {
-  const steps =
-    input.presentation === "highlighted"
-      ? highlightCodeInSteps(input.content, input.filename, { firstLines: input.firstLines })
-      : plainLinesInSteps(input.content);
-  let cancelSlice = scheduleSlice(runSlice);
-  function runSlice() {
-    const deadline = performance.now() + SLICE_BUDGET_MS;
-    do {
-      const step = steps.next();
-      if (step.done) {
-        onLines(step.value);
-        return;
-      }
-      if (step.value) onLines(step.value);
-    } while (performance.now() < deadline);
+  let cancelled = false;
+  let cancelSlice: (() => void) | null = null;
+
+  function startSteps(steps: Generator<HighlightToken[][] | undefined, HighlightToken[][], void>) {
+    if (cancelled) return;
     cancelSlice = scheduleSlice(runSlice);
+    function runSlice() {
+      if (cancelled) return;
+      const deadline = performance.now() + SLICE_BUDGET_MS;
+      do {
+        const step = steps.next();
+        if (step.done) {
+          onLines(step.value);
+          return;
+        }
+        if (step.value) onLines(step.value);
+      } while (performance.now() < deadline);
+      cancelSlice = scheduleSlice(runSlice);
+    }
   }
-  return () => cancelSlice();
+
+  if (input.presentation === "plain") {
+    startSteps(plainLinesInSteps(input.content));
+  } else {
+    const engine = getHighlightEngine();
+    if (engine?.highlightCodeInSteps) {
+      startSteps(
+        engine.highlightCodeInSteps(input.content, input.filename, {
+          firstLines: input.firstLines,
+        }),
+      );
+    } else {
+      void ensureHighlightEngineLoaded().then((loaded) => {
+        if (cancelled) return undefined;
+        if (loaded?.highlightCodeInSteps) {
+          startSteps(
+            loaded.highlightCodeInSteps(input.content, input.filename, {
+              firstLines: input.firstLines,
+            }),
+          );
+        } else {
+          startSteps(plainLinesInSteps(input.content));
+        }
+        return undefined;
+      });
+    }
+  }
+
+  return () => {
+    cancelled = true;
+    cancelSlice?.();
+  };
 }
 
 /**

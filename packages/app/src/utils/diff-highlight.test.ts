@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
+import { ensureHighlightEngineLoaded } from "@/utils/highlight-cache";
 import { highlightDiffLines } from "./diff-highlight";
 import { buildLineDiff, parseUnifiedDiff, type DiffLine } from "./tool-call-parsers";
 
@@ -7,6 +8,9 @@ function joinTokens(line: DiffLine): string {
 }
 
 describe("highlightDiffLines", () => {
+  beforeAll(async () => {
+    await ensureHighlightEngineLoaded();
+  });
   it("attaches tokens to add/remove/context lines for a supported language", () => {
     const diff = buildLineDiff("const a = 1;\nconst b = 2;", "const a = 1;\nconst b = 3;");
     const result = highlightDiffLines(diff, "/repo/src/index.ts");

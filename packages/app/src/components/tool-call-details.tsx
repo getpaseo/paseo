@@ -21,7 +21,7 @@ import { highlightDiffLines } from "@/utils/diff-highlight";
 import { hasMeaningfulToolCallDetail } from "@/utils/tool-call-detail-state";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import { highlightToKeyedLines } from "@/utils/highlight-cache";
+import { highlightToKeyedLines, useHighlightEngineReady } from "@/utils/highlight-cache";
 import { HighlightedLines } from "./highlighted-content";
 import { DiffViewer } from "./diff-viewer";
 import { getCodeInsets } from "./code-insets";
@@ -150,14 +150,19 @@ function useDetailStyles(
   };
 }
 
-function useDiffLines(detail: ToolCallDetail | undefined): DiffLine[] | undefined {
-  return useMemo(() => {
-    if (!detail || detail.type !== "edit") return undefined;
-    const diffLines = detail.unifiedDiff
-      ? parseUnifiedDiff(detail.unifiedDiff)
-      : buildLineDiff(detail.oldString ?? "", detail.newString ?? "");
-    return highlightDiffLines(diffLines, detail.filePath);
-  }, [detail]);
+function useEditDiffLines(detail: Extract<ToolCallDetail, { type: "edit" }>): DiffLine[] {
+  const highlightReady = useHighlightEngineReady(Boolean(detail.filePath));
+  const baseDiffLines = useMemo(
+    () =>
+      detail.unifiedDiff
+        ? parseUnifiedDiff(detail.unifiedDiff)
+        : buildLineDiff(detail.oldString ?? "", detail.newString ?? ""),
+    [detail],
+  );
+  return useMemo(
+    () => (highlightReady ? highlightDiffLines(baseDiffLines, detail.filePath) : baseDiffLines),
+    [baseDiffLines, detail.filePath, highlightReady],
+  );
 }
 
 interface ShellDetailProps {
@@ -201,18 +206,17 @@ function ShellDetailSection({ command, output, ds }: ShellDetailProps) {
 }
 
 interface EditDetailProps {
-  diffLines: DiffLine[] | undefined;
+  detail: Extract<ToolCallDetail, { type: "edit" }>;
   ds: DetailStyles;
 }
 
-function EditDetailSection({ diffLines, ds }: EditDetailProps) {
+function EditDetailSection({ detail, ds }: EditDetailProps) {
+  const diffLines = useEditDiffLines(detail);
   return (
     <View style={ds.sectionFillStyle}>
-      {diffLines ? (
-        <View style={ds.codeBlockFillStyle}>
-          <DiffViewer diffLines={diffLines} fillAvailableHeight={ds.shouldFill} />
-        </View>
-      ) : null}
+      <View style={ds.codeBlockFillStyle}>
+        <DiffViewer diffLines={diffLines} fillAvailableHeight={ds.shouldFill} />
+      </View>
     </View>
   );
 }
@@ -233,9 +237,10 @@ function ScrollableTextSection({
   filePath,
   startLine,
 }: ScrollableContentProps) {
+  const highlightReady = useHighlightEngineReady(Boolean(filePath));
   const keyedLines = useMemo(
-    () => highlightToKeyedLines(content, filePath ?? null),
-    [content, filePath],
+    () => (highlightReady ? highlightToKeyedLines(content, filePath ?? null) : null),
+    [content, filePath, highlightReady],
   );
   const body = (
     <DetailSectionBody
@@ -467,7 +472,6 @@ function buildDetailSections(
   toolName: string | undefined,
   mcp: McpToolIdentity | undefined,
   detail: ToolCallDetail | undefined,
-  diffLines: DiffLine[] | undefined,
   ds: DetailStyles,
   t: TFunction,
 ): ReactNode[] {
@@ -479,7 +483,7 @@ function buildDetailSections(
   }
   if (detail.type === "worktree_setup" || detail.type === "sub_agent") return [];
   if (detail.type === "edit") {
-    return [<EditDetailSection key="edit" diffLines={diffLines} ds={ds} />];
+    return [<EditDetailSection key="edit" detail={detail} ds={ds} />];
   }
   if (detail.type === "write") {
     return [
@@ -570,9 +574,8 @@ export function ToolCallDetailsContent({
   const resolvedMaxHeight = fillAvailableHeight ? undefined : (maxHeight ?? 300);
   // The allowance belongs to the whole disclosure, rather than each section.
   const ds = useDetailStyles(detail, fillAvailableHeight);
-  const diffLines = useDiffLines(detail);
 
-  const sections: ReactNode[] = buildDetailSections(toolName, mcp, detail, diffLines, ds, t);
+  const sections: ReactNode[] = buildDetailSections(toolName, mcp, detail, ds, t);
 
   if (errorText) {
     sections.push(<ErrorSection key="error" errorText={errorText} ds={ds} />);

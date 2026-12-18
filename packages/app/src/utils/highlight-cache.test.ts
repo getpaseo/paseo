@@ -1,7 +1,94 @@
-import { describe, expect, it } from "vitest";
-import { highlightToKeyedLines, MAX_HIGHLIGHT_CHARS, tokenizeToLines } from "./highlight-cache";
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+  createHighlightEngineLoader,
+  ensureHighlightEngineLoaded,
+  highlightToKeyedLines,
+  MAX_HIGHLIGHT_CHARS,
+  tokenizeToLines,
+  type HighlightEngine,
+} from "./highlight-cache";
+
+function createFakeEngine(): HighlightEngine {
+  return {
+    highlightCode: (code, filename) =>
+      code.split("\n").map((line) => [{ text: `${filename}:${line}`, style: "keyword" }]),
+    isLanguageSupported: (filename) => filename.endsWith("ts") || filename === "ts",
+  };
+}
+
+describe("createHighlightEngineLoader", () => {
+  it("returns null before ready, deduplicates concurrent loads, notifies once, and stays synchronous", async () => {
+    let calls = 0;
+    let resolveEngine: ((engine: HighlightEngine) => void) | undefined;
+    const loader = createHighlightEngineLoader(() => {
+      calls += 1;
+      return new Promise<HighlightEngine>((resolve) => {
+        resolveEngine = resolve;
+      });
+    });
+
+    expect(loader.isReady()).toBe(false);
+    expect(loader.tokenizeToLines("const a = 1;", "ts")).toBeNull();
+    expect(loader.highlightToKeyedLines("const a = 1;", "ts")).toBeNull();
+
+    let notifications = 0;
+    const unsubscribe = loader.subscribe(() => {
+      notifications += 1;
+    });
+
+    const p1 = loader.ensureLoaded();
+    const p2 = loader.ensureLoaded();
+    expect(calls).toBe(1);
+    expect(p1).toBe(p2);
+    expect(notifications).toBe(0);
+
+    resolveEngine?.(createFakeEngine());
+    await p1;
+
+    expect(loader.isReady()).toBe(true);
+    expect(notifications).toBe(1);
+    expect(loader.tokenizeToLines("const a = 1;", "ts")).toEqual([
+      [{ text: "ts:const a = 1;", style: "keyword" }],
+    ]);
+
+    // Subsequent ensureLoaded does not re-import or notify again.
+    await loader.ensureLoaded();
+    expect(calls).toBe(1);
+    expect(notifications).toBe(1);
+
+    unsubscribe();
+  });
+
+  it("allows retrying after a failed load without notifying subscribers", async () => {
+    let attempts = 0;
+    const loader = createHighlightEngineLoader(async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("chunk load failed");
+      }
+      return createFakeEngine();
+    });
+
+    let notifications = 0;
+    loader.subscribe(() => {
+      notifications += 1;
+    });
+
+    expect(await loader.ensureLoaded()).toBeNull();
+    expect(loader.isReady()).toBe(false);
+    expect(notifications).toBe(0);
+
+    expect(await loader.ensureLoaded()).not.toBeNull();
+    expect(loader.isReady()).toBe(true);
+    expect(notifications).toBe(1);
+  });
+});
 
 describe("tokenizeToLines", () => {
+  beforeAll(async () => {
+    await ensureHighlightEngineLoaded();
+  });
+
   it("returns one token array per line for a supported language", () => {
     const lines = tokenizeToLines("const a = 1;\nconst b = 2;", "ts");
     expect(lines).not.toBeNull();
@@ -43,6 +130,10 @@ describe("tokenizeToLines", () => {
 });
 
 describe("highlightToKeyedLines", () => {
+  beforeAll(async () => {
+    await ensureHighlightEngineLoaded();
+  });
+
   it("produces stable keys for lines and tokens", () => {
     const keyed = highlightToKeyedLines("const a = 1;", "ts");
     expect(keyed?.[0].key).toBe("line-0");
