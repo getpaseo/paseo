@@ -1,3 +1,4 @@
+import { resolveAgentTitle } from "./agent-projections.js";
 import {
   prepareAgentMessage,
   type AgentMessageDelivery,
@@ -470,8 +471,9 @@ async function resolvePromptSource(
   storage: AgentStorage,
 ): Promise<AgentPromptSource | undefined> {
   if (!source || source.kind === "change-request-update" || source.title) return source;
-  const title = (
-    (await storage.get(source.agentId))?.title ?? manager.getAgent(source.agentId)?.config.title
+  const title = resolveAgentTitle(
+    await storage.get(source.agentId),
+    manager.getAgent(source.agentId),
   )?.trim();
   return title ? { ...source, title } : source;
 }

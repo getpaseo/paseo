@@ -174,26 +174,24 @@ async function readSessionFileStart(filePath: string, maxBytes: number): Promise
 
 export async function readPiImportSessionConfig(filePath: string): Promise<PiImportSessionConfig> {
   const descriptor = await readPiSessionDescriptor({ filePath });
-  if (!descriptor) return {};
   const title = await readExplicitSessionName(filePath);
   return {
     ...(title ? { title } : {}),
-    ...(descriptor.model ? { model: descriptor.model } : {}),
-    ...(descriptor.thinkingOptionId ? { thinkingOptionId: descriptor.thinkingOptionId } : {}),
+    ...(descriptor?.model ? { model: descriptor.model } : {}),
+    ...(descriptor?.thinkingOptionId ? { thinkingOptionId: descriptor.thinkingOptionId } : {}),
   };
 }
 
 // The preview only samples the head and tail, and Pi's RPC omits autoTitle.
 async function readExplicitSessionName(filePath: string): Promise<string | null> {
-  const file = await open(filePath, "r");
+  const file = await open(filePath, "r").catch(() => null);
+  if (!file) return null;
   let title: string | null = null;
   try {
     for await (const line of file.readLines()) {
       if (!line.includes("session_info")) continue;
       const entry = parseJsonRecord(line);
-      if (entry?.type === "session_info" && entry.autoTitle !== true) {
-        title = readNonEmptyString(entry.name) ?? title;
-      }
+      title = explicitSessionName(entry) ?? title;
     }
     return title;
   } finally {
@@ -391,9 +389,7 @@ function parseSessionHeadFromChunk(chunk: string): PiSessionHead {
     const entry = parseJsonRecord(rawLine.trim());
     if (!entry) continue;
 
-    if (entry.type === "session_info") {
-      title = readNonEmptyString(entry.name) ?? title;
-    }
+    title = explicitSessionName(entry) ?? title;
     model = extractModel(entry) ?? model;
     thinkingOptionId = extractThinkingOptionId(entry) ?? thinkingOptionId;
 
@@ -459,9 +455,7 @@ function parseSessionTail(tail: string): PiSessionTail {
     const entry = parseJsonRecord(lines[index].trim());
     if (!entry) continue;
 
-    if (!title && entry.type === "session_info") {
-      title = readNonEmptyString(entry.name);
-    }
+    title ??= explicitSessionName(entry);
     if (!model) {
       model = extractModel(entry);
     }
@@ -532,6 +526,12 @@ function parseJsonRecord(line: string): Record<string, unknown> | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function explicitSessionName(entry: Record<string, unknown> | null): string | null {
+  return entry?.type === "session_info" && entry.autoTitle !== true
+    ? readNonEmptyString(entry.name)
+    : null;
 }
 
 function readNonEmptyString(value: unknown): string | null {

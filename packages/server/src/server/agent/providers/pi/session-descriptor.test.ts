@@ -489,3 +489,42 @@ test.each(["Project plan", null])(
     ]);
   },
 );
+
+test.each(["blank line", "large header"])(
+  "direct Pi import reads names beyond a %s",
+  async (format) => {
+    const root = await mkdtemp(path.join(tmpdir(), "pi-direct-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const header = {
+      type: "session",
+      id: "direct",
+      cwd: root,
+      padding: format === "large header" ? "x".repeat(70000) : "",
+    };
+    const file = path.join(root, "direct.jsonl");
+    await writeFile(
+      file,
+      (format === "blank line" ? "\n" : "") +
+        JSON.stringify(header) +
+        '\n{"type":"session_info","name":"Saved"}\n',
+    );
+    expect(await readPiImportSessionConfig(file)).toEqual({ title: "Saved" });
+  },
+);
+
+test.each([0, 300000])(
+  "Pi picker ignores generated names with %i trailing bytes",
+  async (padding) => {
+    const root = await mkdtemp(path.join(tmpdir(), "pi-picker-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    await writeSession(root, [
+      { type: "session", id: "generated", cwd: root },
+      { type: "message", message: { role: "user", content: "Prompt" } },
+      { type: "session_info", name: "Generated", autoTitle: true },
+      { type: "custom", data: "x".repeat(padding) },
+    ]);
+    expect(
+      await listPiImportableSessions({ sessionDir: path.join(root, "sessions"), cwd: root }),
+    ).toMatchObject([{ title: "Prompt" }]);
+  },
+);
