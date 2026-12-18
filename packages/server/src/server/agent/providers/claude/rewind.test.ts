@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import {
   mkdirSync,
   mkdtempSync,
@@ -11,12 +10,12 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, test } from "vitest";
 import { forkSession, type Query } from "@anthropic-ai/claude-agent-sdk";
 
 import { measureMainThreadWork } from "../../../../test-utils/main-thread-work.js";
 import {
+  createClaudeRewindSdk,
   findSteeredMessageParent,
   revertClaudeConversation,
   revertClaudeConversationAndFiles,
@@ -364,40 +363,30 @@ describe("Claude rewind against the Claude SDK", () => {
   });
 
   test("forks one conversation at a time", async () => {
-    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-queue-"));
-    const projectDir = path.join(tempRoot, "projects", "-repo");
-    mkdirSync(projectDir, { recursive: true });
-    const forks = [randomUUID(), randomUUID()].map((sessionId) => {
-      const user = randomUUID();
-      const transcriptPath = path.join(projectDir, `${sessionId}.jsonl`);
-      writeTranscript(transcriptPath, sessionId, [
-        { type: "user", uuid: user, parentUuid: null, text: "first" },
-        { type: "assistant", uuid: randomUUID(), parentUuid: user, text: "first reply" },
-      ]);
-      return { sessionId, upToMessageId: user, transcriptPath };
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let active = 0;
+    let peak = 0;
+    const sdk = createClaudeRewindSdk(async ({ sessionId }) => {
+      active++;
+      peak = Math.max(peak, active);
+      if (sessionId === "first") {
+        started.resolve();
+        await release.promise;
+      }
+      active--;
+      return { sessionId };
     });
-    const events: string[] = [];
-    let started = 0;
-    function recordWorker(message: unknown): void {
-      if (typeof message !== "object" || message === null || !("worker" in message)) return;
-      if (!(message.worker instanceof Worker)) return;
-      const fork = ++started;
-      events.push(`start ${fork}`);
-      message.worker.once("message", () => events.push(`reply ${fork}`));
-    }
-
-    subscribe("worker_threads", recordWorker);
-    try {
-      await Promise.all(
-        forks.map(({ sessionId, upToMessageId, transcriptPath }) =>
-          realClaudeRewindSdk.forkSession(sessionId, { upToMessageId, transcriptPath }),
-        ),
-      );
-    } finally {
-      unsubscribe("worker_threads", recordWorker);
-    }
-
-    expect(events).toEqual(["start 1", "reply 1", "start 2", "reply 2"]);
+    const options = { upToMessageId: "turn", transcriptPath: "session.jsonl" };
+    const first = sdk.forkSession("first", options);
+    const second = sdk.forkSession("second", options);
+    await started.promise;
+    release.resolve();
+    expect(await Promise.all([first, second])).toEqual([
+      { sessionId: "first" },
+      { sessionId: "second" },
+    ]);
+    expect(peak).toBe(1);
   });
 
   test("forks a long transcript without blocking the daemon's event loop", async () => {

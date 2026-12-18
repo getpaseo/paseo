@@ -21,18 +21,14 @@ function rewindEntrypoint(): string | URL {
   const tsxUrl = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api")).href;
   return `import(${JSON.stringify(tsxUrl)}).then(({ register }) => { register(); return import(${JSON.stringify(workerUrl.href)}); });`;
 }
-const forks = pLimit(1);
+export function createClaudeRewindSdk(fork: typeof forkInWorker): ClaudeRewindSdk {
+  const forks = pLimit(1);
+  return {
+    forkSession: (sessionId, options) => forks(() => fork({ ...options, sessionId })),
+  };
+}
 
-export const realClaudeRewindSdk: ClaudeRewindSdk = {
-  forkSession: (sessionId, options) =>
-    forks(() =>
-      forkInWorker({
-        sessionId,
-        upToMessageId: options.upToMessageId,
-        transcriptPath: options.transcriptPath,
-      }),
-    ),
-};
+export const realClaudeRewindSdk = createClaudeRewindSdk(forkInWorker);
 
 function forkInWorker(request: ClaudeForkRequest): Promise<{ sessionId: string }> {
   return new Promise((resolve, reject) => {
