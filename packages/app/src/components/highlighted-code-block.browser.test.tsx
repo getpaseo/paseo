@@ -4,29 +4,13 @@ import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/contexts/toast-context";
 import { i18n as testI18n } from "@/i18n/i18next";
+import { findLeafTokenElements, toCssColor } from "@/test/highlight-dom";
 import { HighlightedCodeBlock } from "./highlighted-code-block";
 
 void testI18n;
 
 let root: Root;
 let host: HTMLDivElement;
-
-function toCssColor(color: string): string {
-  const probe = document.createElement("span");
-  probe.style.color = color;
-  host.appendChild(probe);
-  const resolved = getComputedStyle(probe).color;
-  probe.remove();
-  return resolved;
-}
-
-function findLeafToken(container: Element | null | undefined, text: string): Element | null {
-  if (!container) return null;
-  for (const el of container.querySelectorAll("*")) {
-    if (el.childElementCount === 0 && el.textContent === text) return el;
-  }
-  return null;
-}
 
 beforeEach(() => {
   vi.stubGlobal("React", React);
@@ -129,8 +113,8 @@ describe("HighlightedCodeBlock lazy engine", () => {
       ),
     );
 
-    const plainColor = toCssColor(INHERITED_STYLE.color);
-    const keywordColor = toCssColor(UnistylesRuntime.getTheme().colors.syntax.keyword);
+    const plainColor = toCssColor(host, INHERITED_STYLE.color);
+    const keywordColor = toCssColor(host, UnistylesRuntime.getTheme().colors.syntax.keyword);
     expect(keywordColor).not.toBe(plainColor);
 
     const firstCodeEl = () =>
@@ -151,7 +135,7 @@ describe("HighlightedCodeBlock lazy engine", () => {
     // pending test updates before asserting post-load render counts.
     await vi.waitFor(
       () => {
-        const token = findLeafToken(firstCodeEl(), "const");
+        const token = findLeafTokenElements(firstCodeEl(), "const")[0] ?? null;
         expect(token).not.toBeNull();
         expect(getComputedStyle(token as Element).color).toBe(keywordColor);
       },
@@ -182,7 +166,7 @@ describe("HighlightedCodeBlock lazy engine", () => {
     const secondCodeEl = host.querySelector(
       '[data-testid="second-block"] [data-paseo-markdown-tag="code"]',
     );
-    const secondKeywordToken = findLeafToken(secondCodeEl, "const");
+    const secondKeywordToken = findLeafTokenElements(secondCodeEl, "const")[0] ?? null;
     expect(secondKeywordToken).not.toBeNull();
     expect(getComputedStyle(secondKeywordToken as Element).color).toBe(keywordColor);
     expect(secondCodeEl?.textContent).toBe("const second = 2;");

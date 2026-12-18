@@ -4,6 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
+import { darkHighlightColors, lightHighlightColors } from "../colors.js";
 
 // electron-builder packs node_modules by walking declared production
 // `dependencies` only. A package that imports something it lists as a peer
@@ -208,8 +209,8 @@ describe("@getpaseo/highlight/themes boundary", () => {
     expect([...reached.entries()]).toEqual([]);
 
     const mod = await import("@getpaseo/highlight/themes");
-    expect(mod.darkHighlightColors.keyword).toBe("#ff7b72");
-    expect(mod.lightHighlightColors.keyword).toBe("#cf222e");
+    expect(mod.darkHighlightColors).toEqual(darkHighlightColors);
+    expect(mod.lightHighlightColors).toEqual(lightHighlightColors);
     expect(Object.keys(mod).sort()).toEqual([
       "SYNTAX_THEME_IDS",
       "SYNTAX_THEME_OPTIONS",

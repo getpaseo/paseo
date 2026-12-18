@@ -4,6 +4,7 @@ import { UnistylesRuntime } from "react-native-unistyles";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
 import { i18n as testI18n } from "@/i18n/i18next";
+import { findLeafTokenElements, toCssColor } from "@/test/highlight-dom";
 import { MAX_HIGHLIGHT_CHARS } from "@/utils/highlight-cache";
 import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
 
@@ -30,27 +31,8 @@ function renderEditDetail(detail: Extract<ToolCallDetail, { type: "edit" }>) {
   act(() => root.render(<ToolCallDetailsContent detail={detail} />));
 }
 
-function toCssColor(color: string): string {
-  const probe = document.createElement("span");
-  probe.style.color = color;
-  host.appendChild(probe);
-  const resolved = getComputedStyle(probe).color;
-  probe.remove();
-  return resolved;
-}
-
-function findLeafTokenElements(text: string): Element[] {
-  const matches: Element[] = [];
-  for (const el of host.querySelectorAll("*")) {
-    if (el.childElementCount === 0 && el.textContent === text) {
-      matches.push(el);
-    }
-  }
-  return matches;
-}
-
 function expectKeywordTokens(text: string, minCount: number, keywordColor: string) {
-  const tokens = findLeafTokenElements(text);
+  const tokens = findLeafTokenElements(host, text);
   expect(tokens.length).toBeGreaterThanOrEqual(minCount);
   for (const token of tokens) {
     expect(getComputedStyle(token).color).toBe(keywordColor);
@@ -72,12 +54,12 @@ describe("ToolCallDetailsContent diff highlighting", () => {
       newString: "const a = 1;\nconst b = 3;",
     });
 
-    expect(findLeafTokenElements("const")).toHaveLength(0);
+    expect(findLeafTokenElements(host, "const")).toHaveLength(0);
     expect(host.textContent).toContain(" const a = 1;");
     expect(host.textContent).toContain("-const b = 2;");
     expect(host.textContent).toContain("+const b = 3;");
 
-    const keywordColor = toCssColor(UnistylesRuntime.getTheme().colors.syntax.keyword);
+    const keywordColor = toCssColor(host, UnistylesRuntime.getTheme().colors.syntax.keyword);
 
     await vi.waitFor(
       () => {
@@ -107,7 +89,7 @@ describe("ToolCallDetailsContent diff highlighting", () => {
       unifiedDiff: ["@@", "-const x = 1;", "+const x = 2;", " const y = 3;"].join("\n"),
     });
     expectKeywordTokens("const", 3, keywordColor);
-    expect(findLeafTokenElements("@@")).toHaveLength(1);
+    expect(findLeafTokenElements(host, "@@")).toHaveLength(1);
     expect(host.textContent).toContain("-const x = 1;");
     expect(host.textContent).toContain("+const x = 2;");
     expect(host.textContent).toContain(" const y = 3;");
@@ -119,12 +101,12 @@ describe("ToolCallDetailsContent diff highlighting", () => {
       oldString: "const keep = 1;\nconst foo = 2;",
       newString: "const keep = 1;\nconst bar = 3;",
     });
-    expect(findLeafTokenElements("const")).toHaveLength(0);
+    expect(findLeafTokenElements(host, "const")).toHaveLength(0);
     expect(host.textContent).toContain(" const keep = 1;");
     expect(host.textContent).toContain("-const foo = 2;");
     expect(host.textContent).toContain("+const bar = 3;");
-    const removedWord = findLeafTokenElements("foo");
-    const addedWord = findLeafTokenElements("bar");
+    const removedWord = findLeafTokenElements(host, "foo");
+    const addedWord = findLeafTokenElements(host, "bar");
     expect(removedWord).toHaveLength(1);
     expect(addedWord).toHaveLength(1);
     expect(hasOpaqueBackground(removedWord[0])).toBe(true);
@@ -137,7 +119,7 @@ describe("ToolCallDetailsContent diff highlighting", () => {
       oldString: "const keep = 1;\nconst foo = 2;",
       newString: "const keep = 1;\nconst bar = 3;",
     });
-    expect(findLeafTokenElements("const")).toHaveLength(0);
+    expect(findLeafTokenElements(host, "const")).toHaveLength(0);
     expect(host.textContent).toContain("-const foo = 2;");
     expect(host.textContent).toContain("+const bar = 3;");
 
@@ -149,7 +131,7 @@ describe("ToolCallDetailsContent diff highlighting", () => {
       oldString: `const shared = 1;\n${hugeLine}`,
       newString: `const shared = 1;\n${hugeLine}y`,
     });
-    expect(findLeafTokenElements("const")).toHaveLength(0);
+    expect(findLeafTokenElements(host, "const")).toHaveLength(0);
     expect(host.textContent).toContain(" const shared = 1;");
     expect(host.textContent).toContain(`-${hugeLine}`);
     expect(host.textContent).toContain(`+${hugeLine}y`);
@@ -163,8 +145,8 @@ describe("ToolCallDetailsContent diff highlighting", () => {
     });
     expect(host.textContent).toContain("-const removed = 1;");
     expect(host.textContent).toContain("+const ok = true;");
-    expect(findLeafTokenElements("const")).toHaveLength(1);
+    expect(findLeafTokenElements(host, "const")).toHaveLength(1);
     expectKeywordTokens("const", 1, keywordColor);
-    expect(findLeafTokenElements("true")).toHaveLength(1);
+    expect(findLeafTokenElements(host, "true")).toHaveLength(1);
   });
 });
