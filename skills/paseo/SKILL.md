@@ -108,7 +108,7 @@ Agent-scoped `create_agent` defaults `subscribe` to `true` when attached (`detac
 
 ## Sending prompts to agents
 
-**`send_agent_prompt`** — `{ agentId, prompt, activeTurnBehavior? }`. Sends a follow-up to an existing agent and returns at once.
+**`send_agent_prompt`** — `{ agentId, prompt, activeTurnBehavior?, batchable? }`. Sends a follow-up to an existing agent and returns at once.
 
 Leave `activeTurnBehavior` out unless you want non-default handling when the agent is mid-turn:
 
@@ -116,9 +116,11 @@ Leave `activeTurnBehavior` out unless you want non-default handling when the age
 - `queue`: wait until the running turn ends.
 - `interrupt`: stop the running turn and start a new turn with the message.
 
-Read `guidance` in the response. If your message is waiting for turn end and cannot wait, send a short `interrupt` follow-up instead of resending (agent follow-ups carry earlier agent-queued messages ahead of them).
+Queued agent messages next to each other can share the next turn; set `batchable: false` when your message needs a turn of its own. A steer or interrupt goes alone and leaves earlier queued messages waiting; set `batchable: true` on it to carry the batchable messages at the head of the queue along.
 
-A steer the agent has not read is lost if its turn stops or is interrupted, along with the messages it carried. For a message that must arrive, use `queue` or `interrupt`.
+Read `guidance` in the response. If your message is waiting for turn end and something cannot wait, send it as a separate `steer` or `interrupt`. The queued message stays in the queue, so do not resend it.
+
+A steer the agent has not read is lost if its turn stops or is interrupted. For a message that must arrive, use `queue` or `interrupt`.
 
 ## Agent profiles and provider discovery
 

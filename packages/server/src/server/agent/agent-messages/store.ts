@@ -15,6 +15,11 @@ export interface PersistedQueuedMessage {
   text: string;
   attachments: AgentAttachment[];
   source: AgentPromptSource | null;
+  /**
+   * It may share a turn with the batchable messages next to it. Off for a message a person
+   * queued on purpose.
+   */
+  batchable: boolean;
   sessionMode?: string;
   /** The recipient moves to this provider before the message runs there, alone. */
   providerSwitch?: QueuedProviderSwitch;

@@ -48,6 +48,35 @@ const AGENT_ITEM = {
 };
 
 describe("agent message queue protocol", () => {
+  test("carries explicit batchability and advertises support without requiring either", () => {
+    const request = {
+      type: "send_agent_message_request",
+      requestId: "r1",
+      agentId: "agent-1",
+      text: "message",
+      activeTurnBehavior: "queue",
+    };
+    expect(SessionInboundMessageSchema.parse(request)).not.toHaveProperty("batchable");
+    for (const batchable of [true, false]) {
+      expect(SessionInboundMessageSchema.parse({ ...request, batchable })).toHaveProperty(
+        "batchable",
+        batchable,
+      );
+    }
+    const serverInfo = {
+      status: "server_info",
+      serverId: "server-1",
+      hostname: "machine",
+      version: "0.18.2",
+    };
+    expect(
+      ServerInfoStatusPayloadSchema.parse({
+        ...serverInfo,
+        features: { agentQueueBatchable: true },
+      }),
+    ).toHaveProperty("features.agentQueueBatchable", true);
+  });
+
   test("parses all queued message sender variants and payloads", () => {
     for (const sender of [
       { kind: "user" },
