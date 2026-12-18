@@ -2186,11 +2186,9 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
       mkdirSync(join(a, ".git", "worktrees", "x"), { recursive: true });
       await service.listWorktrees(a);
       await service.listWorktrees(b);
-      expect(
-        listPaseoWorktrees.mock.calls.filter(
-          ([options]) => options.cwd === realpathSync.native(b).replace(/\\/g, "/"),
-        ),
-      ).toHaveLength(1);
+      expect(listPaseoWorktrees.mock.calls.filter(([options]) => options.cwd === b)).toHaveLength(
+        1,
+      );
     } finally {
       await service.dispose();
       rmSync(root, { recursive: true, force: true });

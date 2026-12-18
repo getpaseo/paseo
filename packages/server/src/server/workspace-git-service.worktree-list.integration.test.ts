@@ -36,7 +36,7 @@ const normalize = (p: string) => realpathSync.native(p).replace(/\\/g, "/");
 test("worktree list reflects a git worktree add and remove made outside Paseo", async () => {
   const { root, repo, home, git, service } = await fixture();
   try {
-    const worktreesRoot = await getPaseoWorktreesRoot(repo, home);
+    const worktreesRoot = await getPaseoWorktreesRoot(await service.resolveRepoRoot(repo), home);
     mkdirSync(worktreesRoot, { recursive: true });
     const path = join(worktreesRoot, "topic");
     expect(await service.listWorktrees(repo)).toEqual([]);
