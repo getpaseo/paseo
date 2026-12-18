@@ -19,15 +19,19 @@ import {
 import { withOutput, toCommandError, type CommandOptions } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { describeDaemonTarget, type DaemonTarget } from "../../utils/daemon-target.js";
+import { parseTimeoutMs } from "./local-daemon.js";
 
 export function daemonStatusCommand(): Command {
   return addJsonAndDaemonHostOptions(
     new Command("status").description("Observe the selected daemon and its published endpoint"),
-  ).action(withOutput(runStatusCommand));
+  )
+    .option("--timeout <seconds>", "Probe deadline in seconds (overrides the adaptive default)")
+    .action(withOutput(runStatusCommand));
 }
 
 export async function runStatusCommand(options: CommandOptions, _command: Command) {
   const target = options.daemonTarget;
+  const timeoutMs = options.timeout === undefined ? undefined : parseTimeoutMs(options.timeout);
   const instance = target.kind === "instance" ? await readDaemonInstance(target.home) : null;
   const local =
     target.kind === "instance"
@@ -35,7 +39,7 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
       : { host: describeDaemonTarget(target) };
   const observed =
     target.kind === "endpoint" || instance?.listen
-      ? await probeDaemonStatus(target, instance, local)
+      ? await probeDaemonStatus({ target, instance, local, timeoutMs })
       : { connectedDaemon: "not_probed" };
   const data: Record<string, unknown> = { ...local, ...observed };
   return {
@@ -56,31 +60,54 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
   };
 }
 
-async function probeDaemonStatus(
-  target: DaemonTarget,
-  instance: Awaited<ReturnType<typeof readDaemonInstance>>,
-  local: Record<string, unknown>,
-) {
-  const timeout = defaultConnectTimeout(target, 1_500);
-  let connectedDaemon = "unreachable";
-  let note: string | undefined;
-  let live: Record<string, unknown> = {};
-  let client: Awaited<ReturnType<typeof connectToDaemon>> | undefined;
+async function tryConnectDaemon({
+  target,
+  instance,
+  timeoutMs,
+}: {
+  target: DaemonTarget;
+  instance: Awaited<ReturnType<typeof readDaemonInstance>>;
+  timeoutMs: number;
+}) {
   try {
-    client = await connectToDaemon({
+    const client = await connectToDaemon({
       target,
       instance: instance ?? undefined,
-      timeout,
+      timeout: timeoutMs,
     });
+    return { client, connectedDaemon: "unreachable", note: undefined };
   } catch (error) {
     const failure = buildDaemonConnectionCommandError({ target, error });
     if (target.kind === "endpoint") throw failure;
-    connectedDaemon = "unreachable";
-    if (failure.code === "AUTH_REQUIRED") connectedDaemon = "auth_required";
-    if (failure.code === "AUTH_FAILED") connectedDaemon = "auth_failed";
-    note = failure.message;
+    let connectedDaemon = "unreachable";
+    if (failure.code === "AUTH_REQUIRED") {
+      connectedDaemon = "auth_required";
+    } else if (failure.code === "AUTH_FAILED") {
+      connectedDaemon = "auth_failed";
+    }
+    return { client: undefined, connectedDaemon, note: failure.message };
   }
-  if (!client) return { connectedDaemon, note };
+}
+
+async function probeDaemonStatus({
+  target,
+  instance,
+  local,
+  timeoutMs,
+}: {
+  target: DaemonTarget;
+  instance: Awaited<ReturnType<typeof readDaemonInstance>>;
+  local: Record<string, unknown>;
+  timeoutMs?: number;
+}) {
+  const timeout = timeoutMs ?? defaultConnectTimeout(target, 1_500);
+  const connection = await tryConnectDaemon({ target, instance, timeoutMs: timeout });
+  if (!connection.client)
+    return { connectedDaemon: connection.connectedDaemon, note: connection.note };
+  const client = connection.client;
+  let connectedDaemon = connection.connectedDaemon;
+  let note: string | undefined = connection.note;
+  let live: Record<string, unknown> = {};
   try {
     let requestError: unknown;
     const status = await client.getDaemonStatus({ timeout }).catch((error: unknown) => {
