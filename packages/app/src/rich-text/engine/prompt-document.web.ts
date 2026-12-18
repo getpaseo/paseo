@@ -53,11 +53,15 @@ export function tokenAttributes(text: string, token: PromptToken): TokenAttribut
 }
 
 /** One line's content: its text, with each token in it as a token node. */
-function lineJSON(input: {
+interface LineJSONInput {
   line: string;
+  /** The line's first offset in the prompt string. */
   lineStart: number;
+  /** The line's tokens, with offsets into the prompt string. */
   tokens: readonly PromptToken[];
-}): JSONContent[] {
+}
+
+function lineJSON(input: LineJSONInput): JSONContent[] {
   const { line, lineStart, tokens } = input;
   const content: JSONContent[] = [];
   let offset = 0;
@@ -200,15 +204,18 @@ export interface DocumentChange {
   insert: string;
 }
 
+interface DocumentChangeInput {
+  doc: Node;
+  /** The prompt string `doc` holds. */
+  text: string;
+  change: TextChange;
+}
+
 /**
  * Where a change to the prompt string lands in the document. A change that starts or ends inside a
  * token takes in the whole token, so the token is rewritten as text and read again.
  */
-export function documentChange(input: {
-  doc: Node;
-  text: string;
-  change: TextChange;
-}): DocumentChange {
+export function documentChange(input: DocumentChangeInput): DocumentChange {
   const { doc, text, change } = input;
   const from = positionAt(doc, { offset: change.start, edge: "before" });
   const to = positionAt(doc, { offset: change.end, edge: "after" });

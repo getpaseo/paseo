@@ -469,6 +469,22 @@ async function menuAndComposerLeft(page: Page): Promise<{ menu: number; composer
   return { menu: menu.x, composer: composer.x };
 }
 
+/**
+ * How far the open menu's left edge sits from the composer's, or null while either has no box, so a
+ * poll retries through a layout change.
+ */
+async function menuOffsetFromComposer(page: Page): Promise<number | null> {
+  const menu = await autocompletePopover(page).boundingBox();
+  const composer = await composerLocator(page).boundingBox();
+  if (!menu || !composer) return null;
+  return menu.x - composer.x;
+}
+
+async function composerLeft(page: Page): Promise<number | null> {
+  const composer = await composerLocator(page).boundingBox();
+  return composer?.x ?? null;
+}
+
 test.describe("Composer autocomplete", () => {
   test("leaves a pill for a picked file and skill and sends their source text", async ({
     page,
@@ -923,24 +939,17 @@ test.describe("Composer autocomplete", () => {
       await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
         timeout: 30_000,
       });
-      const before = await menuAndComposerLeft(page);
-      expect(before.menu).toBeGreaterThan(before.composer + 20);
+      const offsetBefore = await menuOffsetFromComposer(page);
+      const composerBefore = await composerLeft(page);
+      expect(offsetBefore).toBeGreaterThan(20);
 
       await ensureWorkspaceAgentPaneVisible(page);
 
+      await expect.poll(() => composerLeft(page), { timeout: 10_000 }).not.toBe(composerBefore);
+      // Give the Explorer animation time to settle. A precision of -1 allows under 5 px of drift.
       await expect
-        .poll(async () => (await menuAndComposerLeft(page)).composer, { timeout: 10_000 })
-        .not.toBe(before.composer);
-      // Give the Explorer animation time to settle before comparing positions.
-      await expect
-        .poll(
-          async () => {
-            const after = await menuAndComposerLeft(page);
-            return Math.abs(after.menu - after.composer - (before.menu - before.composer));
-          },
-          { timeout: 5_000 },
-        )
-        .toBeLessThanOrEqual(4);
+        .poll(() => menuOffsetFromComposer(page), { timeout: 5_000 })
+        .toBeCloseTo(offsetBefore!, -1);
     } finally {
       await agent.cleanup();
     }

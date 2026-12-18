@@ -71,15 +71,18 @@ function placedTokenKey(placed: PlacedToken): string {
   return tokenKey({ ...placed.attributes, start: placed.start, end: placed.end });
 }
 
+/** The prompt string and the tokens its tokenizer read in it. */
+interface TokenRead {
+  text: string;
+  tokens: readonly PromptToken[];
+}
+
 /**
  * A transaction that makes exactly `tokens` token nodes, or null when they already are. Every step
  * keeps the prompt string as it is: a token node that is no longer a token goes back to its source
  * text, and the text of a new token becomes a token node.
  */
-export function tokenizeTransaction(
-  state: EditorState,
-  read: { text: string; tokens: readonly PromptToken[] },
-): Transaction | null {
+export function tokenizeTransaction(state: EditorState, read: TokenRead): Transaction | null {
   const { text, tokens } = read;
   const wanted = new Set(tokens.map(tokenKey));
   const kept = new Set<string>();
