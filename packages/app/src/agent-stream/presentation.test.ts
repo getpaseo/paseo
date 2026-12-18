@@ -609,6 +609,8 @@ it.each([
   { ids: "absent", trigger: "user_message", cards: 2 },
   { ids: "distinct", trigger: "user_message", cards: 2 },
   { ids: "shared", trigger: "user_message", cards: 2 },
+  { ids: "shared", trigger: "tool_call", cards: 1 },
+  { ids: "shared", trigger: "tool_call", cards: 2 },
 ] as const)(
   "keeps replies visible and folds work with a replaced $trigger prompt (turn IDs: $ids, cards: $cards)",
   ({ ids, trigger, cards }) => {
@@ -673,21 +675,20 @@ it.each([
         ),
       ),
     });
-    const promptCards = Array.from({ length: cards }, (_, index) =>
-      JSON.stringify(["probe-plugin", secondPrompt.id, `${secondPrompt.id}/${index}`]),
-    );
-    expect(transformed.tail.map((item) => item.id)).toEqual([
-      "first-prompt",
-      "turn-summary:first-prompt",
-      "first-reply",
-      ...promptCards,
-      `turn-summary:${promptCards.at(-1)}`,
-      "second-reply",
+    const promptCards = transformed.tail.filter((item) => item.kind === "plugin");
+    expect(promptCards).toHaveLength(cards);
+    expect(transformed.tail).toMatchObject([
+      { id: "first-prompt" },
+      { kind: "turn_summary", hostId: "first-prompt" },
+      { id: "first-reply" },
+      ...promptCards.map(() => ({ kind: "plugin", source: { id: secondPrompt.id } })),
+      { kind: "turn_summary", hostId: promptCards.at(-1)!.id },
+      { id: "second-reply" },
     ]);
-    if (cards === 2) {
-      const [first, second] = transformed.tail.filter((item) => item.kind === "plugin");
-      expect(continuesTurn(first!, second!)).toBe(true);
-    }
+    const starts = promptCards.filter(
+      (card, index) => !continuesTurn(promptCards[index - 1] ?? transformed.tail[2]!, card),
+    );
+    expect(starts).toEqual([promptCards[0]]);
   },
 );
 
