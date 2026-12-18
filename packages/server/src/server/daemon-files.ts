@@ -83,7 +83,7 @@ export async function daemonLogPath(home: string): Promise<string> {
   return getDefaultDaemonLogPath(home);
 }
 
-// Keep legacy export name available on @getpaseo/server/daemon-files.
+// COMPAT(readDaemonLogPath): added in v0.21.6, remove after 2027-06-18.
 export { daemonLogPath as readDaemonLogPath };
 
 export async function createDaemonNotReadyError(

@@ -1,12 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createCli, createCliForArgv } from "./cli.js";
-import { runLocalPaseo } from "../tests/helpers/local-cli.js";
-
-const cliDistEntry = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "index.js");
 
 describe("canonical CLI surface", () => {
   beforeAll(async () => {
@@ -167,54 +163,47 @@ describe("canonical CLI surface", () => {
     ).toContain("--id <id>");
   });
 
-  it.skipIf(!existsSync(cliDistEntry))(
-    "hydrates and dispatches JSON and quiet daemon status across options, -qo, and --",
-    async () => {
-      const tempParent = mkdtempSync(join(tmpdir(), "paseo-cli-dispatch-"));
-      const tempHome = join(tempParent, "home");
-      const dashHome = join(tempParent, "--");
-      const helpNameHome = join(tempParent, "--help");
-      mkdirSync(tempHome);
-      mkdirSync(dashHome);
-      try {
-        for (const [argv, expectedHome] of [
-          [["daemon", "--home", tempHome, "status", "--json"], tempHome],
-          [["daemon", `--home=${tempHome}`, "status", "--json"], tempHome],
-          [["daemon", "-o", "json", "status", "--home", tempHome], tempHome],
-          [["daemon", "--home", tempHome, "-o", "json", "--", "status"], tempHome],
-          [["--home", "--", "daemon", "status", "--json"], dashHome],
-          [["daemon", "--home", "--help", "status", "--json"], helpNameHome],
-        ] as const) {
-          const result = await runLocalPaseo([...argv], {}, tempParent);
-          expect(result.exitCode, result.stderr).toBe(0);
-          expect(JSON.parse(result.stdout.trim())).toEqual({
-            home: expectedHome,
-            pid: null,
-            startedAt: null,
-            listen: null,
-            hostname: null,
-            configuredListen: "127.0.0.1:6767",
-            localDaemon: "stopped",
-            desktopManaged: false,
-            logPath: join(expectedHome, "daemon.log"),
-            connectedDaemon: "not_probed",
-          });
-        }
+  it("hydrates and dispatches JSON and quiet daemon status across options, -qo, and --", async () => {
+    const parseStatusOpts = async (argv: readonly string[]) => {
+      const cli = await createCliForArgv(argv);
+      const daemon = cli.commands.find((command) => command.name() === "daemon");
+      const status = daemon?.commands.find((command) => command.name() === "status");
+      expect(status?.options.some((opt) => opt.long === "--json")).toBe(true);
+      let dispatchedOpts: Record<string, unknown> | undefined;
+      status?.action((...args: unknown[]) => {
+        const command = args.at(-1) as { optsWithGlobals(): Record<string, unknown> };
+        dispatchedOpts = command.optsWithGlobals();
+      });
+      await cli.parseAsync(["node", "paseo", ...argv]);
+      return dispatchedOpts;
+    };
 
-        for (const argv of [
-          ["daemon", "-qo", "json", "status", "--home", tempHome],
-          ["-qo", "json", "daemon", "status", "--home", tempHome],
-        ]) {
-          const result = await runLocalPaseo(argv, {}, tempParent);
-          expect(result.exitCode, result.stderr).toBe(0);
-          expect(result.stdout.trim()).toBe("daemon");
-        }
-      } finally {
-        rmSync(tempParent, { recursive: true, force: true });
-      }
-    },
-    30_000,
-  );
+    expect(
+      await parseStatusOpts(["daemon", "--home", "/tmp/paseo-a", "status", "--json"]),
+    ).toMatchObject({ home: "/tmp/paseo-a", json: true });
+    expect(
+      await parseStatusOpts(["daemon", "--home=/tmp/paseo-b", "status", "--json"]),
+    ).toMatchObject({ home: "/tmp/paseo-b", json: true });
+    expect(
+      await parseStatusOpts(["daemon", "-o", "json", "status", "--home", "/tmp/paseo-c"]),
+    ).toMatchObject({ home: "/tmp/paseo-c", format: "json" });
+    expect(
+      await parseStatusOpts(["daemon", "--home", "/tmp/paseo-d", "-o", "json", "--", "status"]),
+    ).toMatchObject({ home: "/tmp/paseo-d", format: "json" });
+    expect(await parseStatusOpts(["--home", "--", "daemon", "status", "--json"])).toMatchObject({
+      home: "--",
+      json: true,
+    });
+    expect(await parseStatusOpts(["daemon", "--home", "--help", "status", "--json"])).toMatchObject(
+      { home: "--help", json: true },
+    );
+    expect(
+      await parseStatusOpts(["daemon", "-qo", "json", "status", "--home", "/tmp/paseo-e"]),
+    ).toMatchObject({ home: "/tmp/paseo-e", quiet: true, format: "json" });
+    expect(
+      await parseStatusOpts(["-qo", "json", "daemon", "status", "--home", "/tmp/paseo-f"]),
+    ).toMatchObject({ home: "/tmp/paseo-f", quiet: true, format: "json" });
+  });
 
   it("renders identical help for daemon help options, trailing --help, and daemon -- help subcommands", async () => {
     const captureHelp = async (cli: Awaited<ReturnType<typeof createCli>>, argv: string[]) => {
@@ -295,6 +284,8 @@ describe("canonical CLI surface", () => {
       }
 
       for (const argv of [
+        ["restart", "--", "--home", selectedHome],
+        ["daemon", "restart", "--", "--home", selectedHome],
         ["daemon", "--", "stop", "--home", selectedHome, "--keep-terminals"],
         [
           "daemon",

@@ -1,60 +1,10 @@
 import { ipcMain } from "electron";
 
-import type { EditorTarget, EditorTargetLaunchInput, EditorTargetRuntime } from "./target.js";
+import type { EditorTargetHandlers } from "./handlers.js";
+import type { EditorTarget, EditorTargetRuntime } from "./target.js";
 
 interface IpcHandlerRegistry {
   handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function readRequiredTrimmedString(value: unknown, field: string): string {
-  if (typeof value !== "string" || value.trim().length === 0) {
-    throw new Error(`Invalid editor target ${field}`);
-  }
-  return value.trim();
-}
-
-function readOptionalTrimmedString(value: unknown, field: string): string | undefined {
-  if (value === undefined) return undefined;
-  return readRequiredTrimmedString(value, field);
-}
-
-function readOptionalPositiveInt(value: unknown, field: string): number | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
-    throw new Error(`Invalid editor target ${field}`);
-  }
-  return value;
-}
-
-function parseListInput(payload: unknown): { workspacePath?: string } {
-  const input = payload ?? {};
-  if (!isRecord(input)) throw new Error("Invalid editor target list payload");
-  return { workspacePath: readOptionalTrimmedString(input.workspacePath, "workspacePath") };
-}
-
-function parseLaunchInput(payload: unknown): EditorTargetLaunchInput & { editorId: string } {
-  if (!isRecord(payload)) throw new Error("Invalid editor target launch payload");
-  return {
-    editorId: readRequiredTrimmedString(payload.editorId, "editorId"),
-    workspacePath: readRequiredTrimmedString(payload.workspacePath, "workspacePath"),
-    filePath: readOptionalTrimmedString(payload.filePath, "filePath"),
-    line: readOptionalPositiveInt(payload.line, "line"),
-    column: readOptionalPositiveInt(payload.column, "column"),
-  };
-}
-
-function parseDefaultAppInput(payload: unknown): { path: string } {
-  if (!isRecord(payload)) throw new Error("Invalid default app payload");
-  return { path: readRequiredTrimmedString(payload.path, "path") };
-}
-
-interface EditorTargetModules {
-  registry: typeof import("./registry.js");
-  runtime: EditorTargetRuntime;
 }
 
 export function registerEditorTargetHandlers(
@@ -65,33 +15,24 @@ export function registerEditorTargetHandlers(
   } = {},
 ): void {
   const ipc = options.ipc ?? ipcMain;
-  let modulesPromise: Promise<EditorTargetModules> | undefined;
+  let handlersPromise: Promise<EditorTargetHandlers> | undefined;
 
-  function loadEditorTargets() {
-    if (!modulesPromise) {
-      modulesPromise = Promise.all([
-        import("./registry.js"),
-        options.runtime
-          ? Promise.resolve(options.runtime)
-          : import("./runtime.js").then((mod) => mod.createEditorTargetRuntime()),
-      ]).then(([registry, runtime]) => ({ registry, runtime }));
+  function loadHandlers(): Promise<EditorTargetHandlers> {
+    if (!handlersPromise) {
+      handlersPromise = import("./handlers.js").then(({ createEditorTargetHandlers }) =>
+        createEditorTargetHandlers({ runtime: options.runtime, targets: options.targets }),
+      );
     }
-    return modulesPromise;
+    return handlersPromise;
   }
 
   ipc.handle("paseo:editor:listTargets", async (_event, payload: unknown) => {
-    const { workspacePath } = parseListInput(payload);
-    const { registry, runtime } = await loadEditorTargets();
-    return registry.listAvailableEditorTargets(runtime, options.targets, { workspacePath });
+    return (await loadHandlers()).listTargets(payload);
   });
   ipc.handle("paseo:editor:openTarget", async (_event, payload: unknown) => {
-    const input = parseLaunchInput(payload);
-    const { registry, runtime } = await loadEditorTargets();
-    await registry.openEditorTarget(input, runtime, options.targets);
+    await (await loadHandlers()).openTarget(payload);
   });
   ipc.handle("paseo:editor:openDefaultApp", async (_event, payload: unknown) => {
-    const { path } = parseDefaultAppInput(payload);
-    const { registry, runtime } = await loadEditorTargets();
-    await registry.openInDefaultApp(path, runtime);
+    await (await loadHandlers()).openDefaultApp(payload);
   });
 }

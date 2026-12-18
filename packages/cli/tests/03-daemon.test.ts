@@ -183,6 +183,28 @@ try {
     assert.match(result.stderr, /127.0.0.1:1/);
   }
 
+  // Combined short flags (-qo json), --home --, and daemon -- status resolve against built CLI
+  {
+    const quietCombined = await runLocalPaseo(["daemon", "-qo", "json", "status"], {
+      PASEO_HOME: paseoHome,
+    });
+    assert.strictEqual(quietCombined.exitCode, 0, quietCombined.stderr);
+    assert.strictEqual(quietCombined.stdout.trim(), "daemon");
+
+    const dashHomeParent = await mkdtemp(join(tmpdir(), "paseo-dash-home-"));
+    try {
+      const dashHomeStatus = await runLocalPaseo(
+        ["--home", "--", "daemon", "status", "--json"],
+        {},
+        dashHomeParent,
+      );
+      assert.strictEqual(dashHomeStatus.exitCode, 0, dashHomeStatus.stderr);
+      assert.strictEqual(JSON.parse(dashHomeStatus.stdout).home, join(dashHomeParent, "--"));
+    } finally {
+      await rm(dashHomeParent, { recursive: true, force: true });
+    }
+  }
+
   // Test 6: daemon stop handles daemon not running gracefully
   {
     console.log("Test 6: daemon stop handles daemon not running");
