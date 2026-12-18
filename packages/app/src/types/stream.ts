@@ -2162,10 +2162,9 @@ function shouldFlushHead(input: {
 
   // A permission decision ends reasoning without writing a timeline row.
   if (incomingKind === null) {
-    return (
-      head.at(-1)?.kind === "thought" &&
-      (event.type === "permission_requested" || event.type === "permission_resolved")
-    );
+    const endsOnPermission =
+      event.type === "permission_requested" || event.type === "permission_resolved";
+    return endsOnPermission && head.at(-1)?.kind === "thought";
   }
 
   // If incoming is not streamable, flush current head

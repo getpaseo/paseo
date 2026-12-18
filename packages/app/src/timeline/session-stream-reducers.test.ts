@@ -2133,11 +2133,12 @@ describe("processTimelineResponse", () => {
   }
 
   it.each([
-    { direction: "after", mergeWindow: false, start: 3 },
-    { direction: "before", mergeWindow: true, start: 1 },
+    { direction: "after", mergeWindow: false, start: 3, end: 3, text: "Thinking." },
+    { direction: "before", mergeWindow: true, start: 1, end: 3, text: "Thinking." },
+    { direction: "before", mergeWindow: true, start: 1, end: 2, text: "Thinking" },
   ] as const)(
-    "reconciles a thought above an unacknowledged prompt ($direction)",
-    ({ direction, mergeWindow, start }) => {
+    "reconciles a thought above an unacknowledged prompt ($direction to $end)",
+    ({ direction, mergeWindow, start, end, text }) => {
       const live = splitPendingThought();
       const result = processTimelineResponse({
         ...baseTimelineInput,
@@ -2151,12 +2152,12 @@ describe("processTimelineResponse", () => {
           direction,
           mergeWindow,
           startCursor: { seq: start },
-          endCursor: { seq: 3 },
-          entries: [makeTimelineEntry(1, "Thinking.", "reasoning", 3)],
+          endCursor: { seq: end },
+          entries: [makeTimelineEntry(1, text, "reasoning", end)],
         },
       });
       expect([...result.tail, ...result.head]).toMatchObject([
-        { kind: "thought", text: "Thinking.", timelineCursor: { anchorSeq: 1, seq: 3 } },
+        { kind: "thought", text, timelineCursor: { anchorSeq: 1, seq: end } },
         { kind: "user_message", text: "next" },
       ]);
     },
@@ -2232,6 +2233,85 @@ describe("processTimelineResponse", () => {
     expect(result.head).toEqual(previous.head);
   });
 
+  it("orders a recovered thought before a later tool in a prompt jump", () => {
+    const previous = recoverThought("active", "active");
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      openTurnId: "active",
+      currentTail: previous.tail,
+      currentHead: previous.head,
+      currentCursor: previous.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        mergeWindow: true,
+        window: { minSeq: 1, maxSeq: 3, nextSeq: 4 },
+        startCursor: { seq: 1 },
+        endCursor: { seq: 3 },
+        entries: [
+          { ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId: "active" },
+          makeToolCallTimelineEntry(
+            3,
+            "read",
+            "running",
+            { type: "read", filePath: "a" },
+            "active",
+          ),
+        ],
+      },
+    });
+    expect(result.tail).toMatchObject([
+      { kind: "thought", status: "ready" },
+      { kind: "tool_call" },
+    ]);
+    expect(result.head).toEqual([]);
+  });
+
+  function replayThought(
+    previous: ReturnType<typeof processAgentStreamEvents>,
+    direction: "after" | "before",
+  ) {
+    return processTimelineResponse({
+      ...baseTimelineInput,
+      openTurnId: "active",
+      currentTail: previous.tail,
+      currentHead: previous.head,
+      currentCursor: previous.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction,
+        mergeWindow: direction === "before",
+        window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+        startCursor: { seq: 1 },
+        endCursor: { seq: 2 },
+        entries: [{ ...makeTimelineEntry(1, "Thinking", "reasoning", 2), turnId: "active" }],
+      },
+    });
+  }
+
+  it("ignores a late reasoning page after a hidden todo", () => {
+    const recovered = recoverThought("active", "active");
+    const previous = processAgentStreamEvents({
+      events: [
+        makeStreamReducerEvent(
+          {
+            type: "timeline",
+            provider: "claude",
+            turnId: "active",
+            item: { type: "todo", items: [] },
+          },
+          3,
+        ),
+      ],
+      currentTail: recovered.tail,
+      currentHead: recovered.head,
+      currentCursor: recovered.cursor ?? undefined,
+    });
+    const result = replayThought(previous, "after");
+    expect(result.head).toEqual([]);
+    expect(result.tail).toMatchObject([{ kind: "thought", status: "ready" }]);
+  });
+
   it("resumes untagged reasoning only for a confirmed open legacy turn", () => {
     expect(recoverThought(undefined, null).head).toMatchObject([
       { kind: "thought", status: "loading" },
@@ -2260,6 +2340,7 @@ describe("processTimelineResponse", () => {
       currentCursor: recovered.cursor ?? undefined,
     });
     expect(result.head).toEqual([]);
+    expect(replayThought(result, "before").head).toEqual([]);
     expect(result.tail).toMatchObject([{ kind: "thought", status: "ready" }]);
   });
 

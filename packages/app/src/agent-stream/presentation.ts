@@ -83,6 +83,21 @@ function isLatestTurnOpenInStream(
   return isTurnActive && (last?.turnId === undefined || activeTurnId === last.turnId);
 }
 
+function resolveThoughtActivity(input: PresentationInput) {
+  const latest = input.head.at(-1) ?? input.tail.at(-1);
+  const thoughtTurn = latest?.kind === "thought" ? latest.turnId : undefined;
+  const identified = thoughtTurn !== undefined && input.activeTurnId !== undefined;
+  const replaced = identified && thoughtTurn !== input.activeTurnId;
+  const active = input.isTurnActive && !replaced;
+  const streaming = active && !input.hasPendingPermission;
+  // Cache restore puts the former live head in history. A directory-only
+  // completion still has to reach plugins before they project those rows.
+  const retained = input.tail.at(-1);
+  const cachedThinking = retained?.kind === "thought" && retained.status === "loading";
+  const settleHistory = cachedThinking && !streaming;
+  return { active, streaming, settleHistory };
+}
+
 /** Source messages reach plugins before display projection. */
 export function createStreamPresentation() {
   const userMessageCache = new WeakMap<UserMessageItem, UserMessageItem>();
@@ -117,6 +132,7 @@ export function createStreamPresentation() {
   }
 
   let historySource: StreamItem[] | undefined;
+  let historySettled = false;
   let historyTransform: TimelineItemTransform | undefined;
   let historyRows: StreamItem[] = [];
   let preparedTail: StreamItem[] | undefined;
@@ -205,22 +221,22 @@ export function createStreamPresentation() {
 
   return (input: PresentationInput): StreamPresentation => {
     const level: ToolCallDetailLevel = input.display === "full" ? "detailed" : "overview";
-    // Retained history is not reprojected or regrouped on each live text update.
-    if (historySource !== input.tail || historyTransform !== input.transform) {
-      historyRows = projectPluginTimelineItems(input.tail, input.transform).flatMap<StreamItem>(
+    const head: StreamItem[] = [];
+    const { active, streaming, settleHistory } = resolveThoughtActivity(input);
+    if (
+      historySource !== input.tail ||
+      historyTransform !== input.transform ||
+      historySettled !== settleHistory
+    ) {
+      const history = settleHistory ? finalizeActiveThoughts(input.tail) : input.tail;
+      historyRows = projectPluginTimelineItems(history, input.transform).flatMap<StreamItem>(
         (item) => presentRows(item),
       );
       historySource = input.tail;
       historyTransform = input.transform;
+      historySettled = settleHistory;
     }
-    const head: StreamItem[] = [];
-    const latest = input.head.at(-1);
-    const thoughtTurn = latest?.kind === "thought" ? latest.turnId : undefined;
-    const identified = thoughtTurn !== undefined && input.activeTurnId !== undefined;
-    const replaced = identified && thoughtTurn !== input.activeTurnId;
-    const active = input.isTurnActive && !replaced;
-    const live =
-      active && !input.hasPendingPermission ? input.head : finalizeActiveThoughts(input.head);
+    const live = streaming ? input.head : finalizeActiveThoughts(input.head);
     for (const item of projectPluginTimelineItems(live, input.transform, "streaming")) {
       const blocks = presentRows(item);
       head.push(...blocks);

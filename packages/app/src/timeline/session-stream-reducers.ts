@@ -494,13 +494,18 @@ function mergeTimelineWindow(args: {
   });
   // Reconciled rows already contain the page snapshot and skip hydration below.
   const reconciledEnds = new Set(Array.from(projected.reconciledUnits, (unit) => unit.seqEnd));
-  const retainedTail = projected.tail.filter((item) => {
+  // Later work on the page seals a live thought before history is ordered.
+  const liveThought = projected.head.at(-1);
+  const position = liveThought?.kind === "thought" ? liveThought.timelineCursor : undefined;
+  const seal = position?.epoch === payload.epoch && position.seq < endSeq;
+  const retainedHead = seal ? [] : projected.head;
+  const history = seal ? flushHeadToTail(projected.tail, projected.head) : projected.tail;
+  const retainedTail = history.filter((item) => {
     const cursor = item.timelineCursor;
     if (cursor?.epoch !== payload.epoch) return true;
     const outsideWindow = cursor.seq < startSeq || cursor.seq > endSeq;
     return outsideWindow || reconciledEnds.has(cursor.seq);
   });
-  const retainedHead = projected.head;
   const reservedItemIds = new Set([...retainedTail, ...retainedHead].map((item) => item.id));
   const missing = timelineUnits.filter((unit) => {
     if (projected.reconciledUnits.has(unit)) return false;
@@ -982,7 +987,7 @@ function reconcileOverlappingProjectedReasoning(params: {
     unit.event.type !== "timeline" ||
     unit.event.item.type !== "reasoning" ||
     !unit.sourceSeqRanges.some(
-      (range) => range.startSeq <= params.currentEndSeq && range.endSeq > params.currentEndSeq,
+      (range) => range.startSeq <= params.currentEndSeq && range.endSeq >= params.currentEndSeq,
     )
   ) {
     return { tail: params.tail, head: params.head, reconciled: false };
@@ -1417,6 +1422,9 @@ function resumeOpenThought(
   const cursor = last.timelineCursor;
   const { payload } = input;
   if (cursor?.epoch !== payload.epoch || cursor.seq !== payload.window.maxSeq) return result;
+  const previous = input.currentCursor;
+  if (previous?.epoch === cursor.epoch && previous.endSeq >= cursor.seq) return result;
+  if (result.cursor?.endSeq !== cursor.seq) return result;
   if (!payload.entries.some((entry) => entry.seqEnd === cursor.seq)) return result;
   return { ...result, tail: result.tail.slice(0, -1), head: [{ ...last, status: "loading" }] };
 }
