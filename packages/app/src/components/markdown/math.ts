@@ -750,7 +750,8 @@ function failsLeadingNumberCurrencyGuardRange(
   if (firstCode < 48 || firstCode > 57) return false;
 
   const k = skipNumberAndSeparators(source, start, end);
-  if (k === end) return !isPartial;
+  // A closed `$<number>$` is never currency notation; `$3$4` is caught by the alnum-after-close check.
+  if (k === end) return false;
   const c = source.charCodeAt(k);
   if (c === 32 || c === 9) {
     let afterSpace = k;

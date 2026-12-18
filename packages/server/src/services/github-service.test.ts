@@ -11,6 +11,7 @@ import {
   computeGithubNextInterval,
   createGitHubService,
   parseStatusCheckRollup,
+  probeGitHubHost,
   type GitHubCommandRunner,
   type GitHubCommandRunnerOptions,
   type CurrentPullRequestStatus,
@@ -118,6 +119,7 @@ function createFakeGitHubCliFixture(input: {
   remoteUrl: string;
   authStatusSucceeds?: boolean;
   authStatusMode?: "success" | "unauthenticated" | "transient-once";
+  hostLogin?: "yes" | "no" | "unsupported";
 }): FakeGitHubCliFixture {
   const previousPath = process.env.PATH;
   const previousLog = process.env.GH_TEST_LOG;
@@ -139,10 +141,25 @@ function createFakeGitHubCliFixture(input: {
     `#!/bin/sh
 AUTH_STATUS_MODE=${JSON.stringify(authStatusMode)}
 AUTH_STATUS_STATE=${JSON.stringify(authStatusStatePath)}
+HOST_LOGIN=${JSON.stringify(input.hostLogin ?? "yes")}
 printf '%s|%s\\n' "$*" "\${GH_HOST:-}" >> "$GH_TEST_LOG"
 if [ "$1" = "--version" ]; then
   echo "gh version test"
   exit 0
+fi
+if [ "$1" = "auth" ] && [ "$2" = "token" ]; then
+  case "$HOST_LOGIN" in
+    yes)
+      echo "gho_test"
+      exit 0
+      ;;
+    unsupported)
+      echo "unknown flag: --hostname" >&2
+      exit 1
+      ;;
+  esac
+  echo "no oauth token found for $4" >&2
+  exit 1
 fi
 if [ "$1" = "api" ] && [ "$2" = "--hostname" ] && [ "$5" = "user" ]; then
   case "$AUTH_STATUS_MODE" in
@@ -5183,8 +5200,46 @@ describe("ForgeService", () => {
         const log = readFakeGitHubCliLog(fixture.logPath);
         // Only the host probe ran. No repository command reached GitHub.
         expect(log.filter((line) => !line.startsWith("--version|"))).toEqual([
+          "auth token --hostname github.acme.internal|",
           "api --hostname github.acme.internal --silent user|",
         ]);
+      } finally {
+        fixture.dispose();
+      }
+    },
+  );
+
+  it.skipIf(isPlatform("win32"))(
+    "does not treat a host without a gh login as GitHub Enterprise",
+    async () => {
+      vi.useRealTimers();
+      // Some self-hosted servers answer 200 to any path, including an anonymous /api/v3/user.
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://git.example.test/team/demo.git",
+        authStatusSucceeds: true,
+        hostLogin: "no",
+      });
+      try {
+        await expect(probeGitHubHost("git.example.test")).resolves.toBe(false);
+        const log = readFakeGitHubCliLog(fixture.logPath);
+        expect(log.some((line) => line.startsWith("api --hostname "))).toBe(false);
+      } finally {
+        fixture.dispose();
+      }
+    },
+  );
+
+  it.skipIf(isPlatform("win32"))(
+    "keeps probing GitHub Enterprise with a gh that has no auth token command",
+    async () => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://github.acme.internal/acme/repo.git",
+        authStatusSucceeds: true,
+        hostLogin: "unsupported",
+      });
+      try {
+        await expect(probeGitHubHost("github.acme.internal")).resolves.toBe(true);
       } finally {
         fixture.dispose();
       }
@@ -5326,6 +5381,7 @@ describe("exact GitHub pull request observations", () => {
       comments: empty,
       reviews: empty,
       reviewThreads: empty,
+      timelineItems: { nodes: [] },
     };
     const paged = {
       pullRequest: {
@@ -5386,6 +5442,141 @@ describe("exact GitHub pull request observations", () => {
       vi.useRealTimers();
     }
   });
+
+  async function observePullRequest(fields: Record<string, unknown>) {
+    vi.useFakeTimers();
+    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    const runner = createRunner([
+      JSON.stringify({
+        data: {
+          rateLimit: {
+            limit: 5000,
+            remaining: 4900,
+            resetAt: new Date(Date.now() + 100_000).toISOString(),
+          },
+          request0: {
+            pullRequest: {
+              state: "OPEN",
+              headRefOid: "abc",
+              reviewDecision: null,
+              statusCheckRollup: null,
+              comments: empty,
+              reviews: empty,
+              reviewThreads: empty,
+              timelineItems: { nodes: [] },
+              ...fields,
+            },
+          },
+        },
+      }),
+    ]);
+    const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
+    const snapshots: unknown[] = [];
+    try {
+      service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
+        async snapshot(value) {
+          snapshots.push(value);
+        },
+        error(error) {
+          throw error;
+        },
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      return snapshots;
+    } finally {
+      service.dispose?.();
+      vi.useRealTimers();
+    }
+  }
+
+  function observeChecks(rollup: { state: string; contexts: unknown[] }) {
+    return observePullRequest({
+      statusCheckRollup: {
+        state: rollup.state,
+        contexts: {
+          nodes: rollup.contexts,
+          pageInfo: { hasNextPage: false, endCursor: null },
+        },
+      },
+    });
+  }
+
+  function checkRun(input: { id: string; name: string; conclusion: string; workflowRun: number }) {
+    return {
+      __typename: "CheckRun",
+      id: input.id,
+      name: input.name,
+      status: "COMPLETED",
+      conclusion: input.conclusion,
+      checkSuite: { workflowRun: { databaseId: input.workflowRun } },
+    };
+  }
+
+  it("counts only the latest run of each check, so a superseded cancelled run does not block passing", async () => {
+    const snapshots = await observeChecks({
+      // GitHub's rollup state still counts the superseded cancelled run.
+      state: "FAILURE",
+      contexts: [
+        checkRun({ id: "plan-1", name: "plan", conclusion: "CANCELLED", workflowRun: 1 }),
+        checkRun({ id: "plan-2", name: "plan", conclusion: "SUCCESS", workflowRun: 2 }),
+        checkRun({ id: "build", name: "build", conclusion: "SUCCESS", workflowRun: 1 }),
+      ],
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        checksState: "passed",
+        checks: [
+          expect.objectContaining({ id: "plan-2", state: "passed" }),
+          expect.objectContaining({ id: "build", state: "passed" }),
+        ],
+      }),
+    ]);
+  });
+
+  it("reports a cancelled run that no newer run replaced as failed", async () => {
+    const snapshots = await observeChecks({
+      state: "FAILURE",
+      contexts: [
+        checkRun({ id: "lint", name: "lint", conclusion: "CANCELLED", workflowRun: 1 }),
+        checkRun({ id: "build", name: "build", conclusion: "SUCCESS", workflowRun: 1 }),
+      ],
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        checksState: "failed",
+        checks: [
+          expect.objectContaining({ id: "lint", state: "failed" }),
+          expect.objectContaining({ id: "build", state: "passed" }),
+        ],
+      }),
+    ]);
+  });
+
+  it("reports a removal from the merge queue as new activity, except the one for a merge", async () => {
+    const snapshots = await observePullRequest({
+      timelineItems: {
+        nodes: [
+          { id: "RFMQE_1", reason: "failed_checks" },
+          { id: "RFMQE_2", reason: "merged" },
+        ],
+      },
+    });
+
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        activity: [
+          {
+            id: "RFMQE_1",
+            kind: "merge queue removal",
+            url: "https://github.com/acme/widgets/pull/41",
+            message: "Removed from the merge queue (failed_checks).",
+          },
+        ],
+      }),
+    ]);
+  });
 });
 
 it("batches co-due workspace discovery and exact PR reads with one check rollup", async () => {
@@ -5435,6 +5626,7 @@ it("batches co-due workspace discovery and exact PR reads with one check rollup"
           comments: { nodes: [], pageInfo },
           reviews: { nodes: [], pageInfo },
           reviewThreads: { nodes: [], pageInfo },
+          timelineItems: { nodes: [] },
         },
       },
     }),
@@ -5524,6 +5716,7 @@ it("skips pagination after the last exact observer releases its PR", async () =>
             comments: { nodes: [], pageInfo: { hasNextPage: true, endCursor: "more-comments" } },
             reviews: empty,
             reviewThreads: empty,
+            timelineItems: { nodes: [] },
           },
         },
       }),
@@ -5943,5 +6136,45 @@ describe("cold-start host auth, repo-view dedup, and active-wave batch coalescin
     await service.getReferenceRepository?.({ cwd: "/repo-1" });
     expect(repoViewCalls).toBe(CWD_CAP + 5);
     expect(slugCalls).toBe(0);
+  });
+
+  it("drops cached responses when remoteUrl changes on the same cwd", async () => {
+    const parentsByRepo: Record<string, { owner: { login: string }; name: string } | null> = {
+      "fork-a/widgets": { owner: { login: "upstream-a" }, name: "widgets" },
+      "fork-b/widgets": { owner: { login: "upstream-b" }, name: "widgets" },
+    };
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      runner: async (args) => {
+        if (args[0] === "repo" && args[1] === "view") {
+          const repo = args[2] ?? "";
+          const [owner = "", name = ""] = repo.split("/");
+          return {
+            stdout: JSON.stringify({
+              owner: { login: owner },
+              name,
+              parent: parentsByRepo[repo] ?? null,
+              defaultBranchRef: { name: "main" },
+            }),
+            stderr: "",
+          };
+        }
+        throw new Error(`unexpected gh call: ${args.join(" ")}`);
+      },
+    });
+
+    await expect(
+      service.getReferenceRepository?.({
+        cwd: "/repo",
+        remoteUrl: "https://github.com/fork-a/widgets.git",
+      }),
+    ).resolves.toBe("upstream-a/widgets");
+
+    await expect(
+      service.getReferenceRepository?.({
+        cwd: "/repo",
+        remoteUrl: "https://github.com/fork-b/widgets.git",
+      }),
+    ).resolves.toBe("upstream-b/widgets");
   });
 });

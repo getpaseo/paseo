@@ -162,12 +162,15 @@ export function getRealpathAwareRelativePath(root: string, candidate: string): s
 export async function getRealpathAwareRelativePathAsync({
   root,
   candidate,
+  resolvedRoot: preResolvedRoot,
 }: {
   root: string;
   candidate: string;
+  /** Optional already-resolved `realpath(root)` to avoid repeating the root syscall on hot paths. */
+  resolvedRoot?: string | null;
 }): Promise<string | null> {
   const [resolvedRoot, resolvedCandidate] = await Promise.all([
-    resolveAsyncRealpath(root),
+    preResolvedRoot !== undefined ? preResolvedRoot : resolveAsyncRealpath(root),
     resolveAsyncRealpath(candidate),
   ]);
   if (resolvedRoot !== null && resolvedCandidate !== null) {
@@ -198,6 +201,10 @@ function matchRelativePathVariants({
 
 export function isRealpathInsideRoot(root: string, candidate: string): boolean {
   return getRealpathAwareRelativePath(root, candidate) !== null;
+}
+
+export async function isRealpathInsideRootAsync(root: string, candidate: string): Promise<boolean> {
+  return (await getRealpathAwareRelativePathAsync({ root, candidate })) !== null;
 }
 
 export function getRelativePathInsideRoot(root: string, candidate: string): string | null {

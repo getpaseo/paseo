@@ -44,9 +44,14 @@ function UrlLinkMenu({ link }: { link: Extract<OpenedLink, { kind: "link" }> }):
   const toast = useToast();
   const { linkKind, url, workspace } = link;
   const openInWorkspaceBrowser = useMemo(() => {
-    const workspaceId = workspace?.workspaceId;
-    if (linkKind !== "web" || !getIsElectron() || !workspace || !workspaceId) return null;
-    return () => openUrlInWorkspaceBrowser({ serverId: workspace.serverId, workspaceId, url });
+    const targetWorkspace = workspace?.workspace;
+    if (linkKind !== "web" || !getIsElectron() || !targetWorkspace) return null;
+    return () =>
+      openUrlInWorkspaceBrowser({
+        serverId: targetWorkspace.serverId,
+        workspaceId: targetWorkspace.workspaceId,
+        url,
+      });
   }, [linkKind, url, workspace]);
   const openLink = useCallback(() => {
     void openExternalUrl(url).catch((error) => {
