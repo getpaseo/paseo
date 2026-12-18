@@ -143,7 +143,10 @@ function hatchStrokes(
 /** The lit half gets short strokes hugging the midrib plus occasional margin ticks. */
 function hatchSpan(shaded: boolean, k: number, random: Random): [number, number] {
   if (shaded) {
-    return [0.04, random() < 0.12 ? random.range(0.7, 0.9) : 1];
+    if (random() < 0.12) {
+      return [0.04, random.range(0.7, 0.9)];
+    }
+    return [0.04, 1];
   }
   if (k % 3 === 2) {
     return [random.range(0.74, 0.84), 1];
@@ -226,10 +229,14 @@ export function spray(origin: Vec, o: SprayOptions, random: Random, depth = 0): 
     const rise = clamp((t - start * 0.4) / (1 - start * 0.4), 0, 1);
     const taper = Math.sin(Math.PI * Math.pow(rise, 0.72) * 0.86 + 0.25);
     const length = o.leafLength * lerp(0.62, 1.06, taper) * random.range(0.9, 1.08);
-    const angle = terminal
-      ? stemAngle + radians(random.range(-8, 8))
-      : stemAngle +
-        side * radians(lerp(SPREAD_DEGREES, SPREAD_DEGREES * 0.6, t) + random.range(-7, 7));
+    // The tip leaf carries on along the stem; the others spread to their side, less toward the tip.
+    let angle: number;
+    if (terminal) {
+      angle = stemAngle + radians(random.range(-8, 8));
+    } else {
+      const spread = lerp(SPREAD_DEGREES, SPREAD_DEGREES * 0.6, t) + random.range(-7, 7);
+      angle = stemAngle + side * radians(spread);
+    }
     const petiole = terminal ? 0 : length * 0.07;
     const base = add(s.p, polar(angle, petiole));
     const grown = leaf(

@@ -13,7 +13,13 @@ import { type Zone, zoneDistance } from "./zone";
 
 const ZONE: Zone = { x0: 16, x1: 300, y0: 108, y1: 604 };
 const FRAME = 1 / 60;
-const LEAVES: { perch: Perch; at: Vec }[] = [
+/** A test leaf tip and where it is on the page. */
+interface Leaf {
+  perch: Perch;
+  at: Vec;
+}
+
+const LEAVES: Leaf[] = [
   { perch: { id: "a", heading: 20 }, at: vec(150, 200) },
   { perch: { id: "b", heading: -30 }, at: vec(120, 420) },
   { perch: { id: "c", heading: 60 }, at: vec(230, 520) },

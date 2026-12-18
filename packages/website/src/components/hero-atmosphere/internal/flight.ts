@@ -292,7 +292,11 @@ function flee(b: Butterfly, world: Surroundings): number {
   const e = escapeDirection(b, world.cursor ?? vec(-9999, -9999), world);
   const near = steerOffEdges(b, world.zone, e);
   let speed = Math.hypot(b.velocity.x, b.velocity.y);
-  let phi = speed > 8 ? Math.atan2(b.velocity.y, b.velocity.x) : Math.atan2(e.y, e.x);
+  // Once it is moving, it turns from where it is going; from a standstill, it sets off straight away.
+  let phi = Math.atan2(e.y, e.x);
+  if (speed > 8) {
+    phi = Math.atan2(b.velocity.y, b.velocity.x);
+  }
   const dphi = turnTo(phi * DEGREES, Math.atan2(e.y, e.x) * DEGREES) / DEGREES;
   const maxSwerve = 4.5 + 2.5 * e.urgency + 3 * Math.min(1, near);
   b.swerve += (clamp(dphi * 7, -maxSwerve, maxSwerve) - b.swerve) * Math.min(1, world.dt * 9);
@@ -459,10 +463,17 @@ function fly(b: Butterfly, world: Surroundings): Steering {
   return steering;
 }
 
+function steer(b: Butterfly, world: Surroundings): Steering {
+  if (b.mode === "perch") {
+    return sit(b, world);
+  }
+  return fly(b, world);
+}
+
 /** Advances the butterfly by `world.dt` and returns how to draw it. */
 export function stepButterfly(b: Butterfly, world: Surroundings): Pose {
   const { dt, time: t } = world;
-  const steering = b.mode === "perch" ? sit(b, world) : fly(b, world);
+  const steering = steer(b, world);
 
   const rate = steering.headingRate;
   const pull = steering.heading !== null ? rate * rate * turnTo(b.heading, steering.heading) : 0;

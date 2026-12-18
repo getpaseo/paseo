@@ -13,10 +13,11 @@ import {
   stepButterfly,
 } from "./flight";
 import { type Vec, clamp, vec } from "./geometry";
-import { BUTTERFLY_RANGE, type Scene, type SceneButterfly, type Side } from "./scene";
+import { layoutRect } from "~/layout-rect";
+import type { Scene, SceneButterfly, Side } from "./scene";
 import { type SwayingSpray, brushSprays, createSwayingSpray, settleSprays } from "./sway";
 import { BUTTERFLY_VIEWBOX, type WingSide, projectWing } from "./wings";
-import type { Zone } from "./zone";
+import { type MockupBox, type Span, type Zone, sideZones } from "./zone";
 
 /** Data attributes the scene view puts on its elements so the runtime can find them. */
 export const UNDERSTORY_ATTR = {
@@ -131,18 +132,12 @@ function animate(host: HTMLElement, stage: Stage): () => void {
   };
 }
 
-/**
- * Space kept clear around the content, in px. The mockup sits in front of the scene, so the zones end
- * a wingspan above it and a butterfly never flies out of sight behind it.
- */
+/** Where the cursor counts as away, in px: over the header, or near the headline or the mockup. */
 const CALM = {
   header: 88,
   headlineGap: 28,
-  zoneGap: 44,
   mockupGap: 12,
-  aboveMockup: 28,
 } as const;
-const MIN_ZONE = 90;
 
 interface PerchElement extends Perch {
   side: Side;
@@ -168,7 +163,7 @@ interface Flyer {
 /** The scene's elements and the page layout around them, in coordinates relative to the host. */
 class Stage {
   private hostRect: DOMRect;
-  private headline = { left: 0, right: 0 };
+  private headline: Span = { left: 0, right: 0 };
   private zones: Record<Side, Zone | null> = { left: null, right: null };
   private readonly perches: Record<Side, Perches>;
   private readonly sprays: SprayElement[];
@@ -193,7 +188,7 @@ class Stage {
   /** Measures the page again and puts each butterfly back on a leaf it may sit on. */
   relayout(): void {
     this.hostRect = this.host.getBoundingClientRect();
-    this.measureHeadline();
+    this.measureContent();
     for (const spray of this.sprays) {
       spray.model.origin = this.relative(spray.element);
     }
@@ -262,7 +257,7 @@ class Stage {
   }
 
   /** The headline's text extent and each side's zone, which ends short of the headline and the mockup. */
-  private measureHeadline(): void {
+  private measureContent(): void {
     const range = document.createRange();
     range.selectNodeContents(this.keepClear.headline);
     const lines = Array.from(range.getClientRects()).filter((r) => r.width > 1);
@@ -273,24 +268,20 @@ class Stage {
           right: Math.max(...lines.map((r) => r.right)) - this.hostRect.left,
         }
       : { left: width / 2, right: width / 2 };
-    const { edgeMin, edgeMax, top } = BUTTERFLY_RANGE;
-    const mockup = this.keepClear.mockup?.getBoundingClientRect();
-    const bottom = mockup
-      ? Math.min(BUTTERFLY_RANGE.bottom, mockup.top - this.hostRect.top - CALM.aboveMockup)
-      : BUTTERFLY_RANGE.bottom;
-    const left = {
-      x0: edgeMin,
-      x1: Math.min(edgeMax, this.headline.left - CALM.zoneGap),
-      y0: top,
-      y1: bottom,
+    this.zones = sideZones({ width, headline: this.headline, mockup: this.settledMockup() });
+  }
+
+  /** The mockup slides up as the page loads, and the scene can measure before it stops. */
+  private settledMockup(): MockupBox | null {
+    if (!this.keepClear.mockup) {
+      return null;
+    }
+    const box = layoutRect(this.keepClear.mockup);
+    return {
+      left: box.left - this.hostRect.left,
+      right: box.right - this.hostRect.left,
+      top: box.top - this.hostRect.top,
     };
-    const right = {
-      x0: Math.max(width - edgeMax, this.headline.right + CALM.zoneGap),
-      x1: width - edgeMin,
-      y0: top,
-      y1: bottom,
-    };
-    this.zones = { left: roomy(left), right: roomy(right) };
   }
 
   private reseat(flyer: Flyer): void {
@@ -388,10 +379,6 @@ class Stage {
       return [flyer];
     });
   }
-}
-
-function roomy(zone: Zone): Zone | null {
-  return zone.x1 - zone.x0 > MIN_ZONE && zone.y1 - zone.y0 > MIN_ZONE ? zone : null;
 }
 
 /**

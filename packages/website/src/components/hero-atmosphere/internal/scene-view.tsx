@@ -58,10 +58,15 @@ function sprayStyle(spray: SceneSpray): CSSProperties {
   } as CSSProperties;
 }
 
-const WING_STROKE: Record<
-  WingPaint,
-  { fill: string; stroke?: string; width?: string; opacity?: number }
-> = {
+/** How one layer of the wing is painted. */
+interface WingStroke {
+  fill: string;
+  stroke?: string;
+  width?: string;
+  opacity?: number;
+}
+
+const WING_STROKE: Record<WingPaint, WingStroke> = {
   "hind-fill": { fill: "currentColor", opacity: 0.07 },
   "fore-fill": { fill: "currentColor", opacity: 0.11 },
   "hind-line": { fill: "none", stroke: "currentColor", width: "1px", opacity: 0.8 },
