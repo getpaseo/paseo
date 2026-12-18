@@ -1,9 +1,7 @@
 export function scheduleKeywords(language: string) {
-  return [
-    "schedules",
-    "scheduled",
-    "automation",
-    "recurring",
-    ...(language === "ko" ? ["일정"] : []),
-  ];
+  const keywords = ["schedules", "scheduled", "automation", "recurring"];
+  if (language === "ko") {
+    keywords.push("일정");
+  }
+  return keywords;
 }
