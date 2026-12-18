@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import {
   mkdirSync,
   mkdtempSync,
@@ -46,19 +45,19 @@ function listJsCacheEntries(cacheDir) {
   return entries;
 }
 
-async function terminateAndReap(child) {
-  if (child.exitCode !== null || child.signalCode !== null) {
+async function terminateAndReap(child, closedPromise) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
+    await closedPromise.catch(() => {});
     return;
   }
   child.kill("SIGTERM");
-  const exited = once(child, "exit").catch(() => {});
   const escalated = await Promise.race([
-    exited.then(() => false),
+    closedPromise.then(() => false),
     new Promise((resolve) => setTimeout(() => resolve(true), 2_000)),
   ]);
   if (escalated && child.exitCode === null && child.signalCode === null) {
     child.kill("SIGKILL");
-    await exited;
+    await closedPromise.catch(() => {});
   }
 }
 
@@ -72,6 +71,16 @@ async function runAppSchemeCodeCacheE2E() {
   const root = mkdtempSync(path.join(tmpdir(), "paseo-app-scheme-e2e-"));
   const deadlineAt = Date.now() + SHARED_DEADLINE_MS;
   let activeChild = null;
+  let activeClosed = Promise.resolve();
+
+  const onSignal = () => {
+    void terminateAndReap(activeChild ?? {}, activeClosed).finally(() => {
+      rmSync(root, { recursive: true, force: true });
+      process.exit(1);
+    });
+  };
+  process.once("SIGTERM", onSignal);
+  process.once("SIGINT", onSignal);
 
   try {
     const appDistDir = path.join(root, "app-dist");
@@ -205,7 +214,12 @@ app.whenReady().then(async () => {
         env: childEnv,
         stdio: ["ignore", "pipe", "pipe"],
       });
+      const closedPromise = new Promise((resolve, reject) => {
+        child.once("close", (code, signal) => resolve([code, signal]));
+        child.once("error", reject);
+      });
       activeChild = child;
+      activeClosed = closedPromise;
 
       let stdout = "";
       let stderr = "";
@@ -217,17 +231,18 @@ app.whenReady().then(async () => {
       });
 
       const timer = setTimeout(() => {
-        void terminateAndReap(child);
+        void terminateAndReap(child, closedPromise);
       }, remainingMs);
 
       try {
-        const [exitCode, signal] = await once(child, "exit");
+        const [exitCode, signal] = await closedPromise;
         assert.equal(exitCode, 0, `${stepName} exited with ${exitCode} (${signal}): ${stderr}`);
       } finally {
         clearTimeout(timer);
-        await terminateAndReap(child);
+        await terminateAndReap(child, closedPromise);
         if (activeChild === child) {
           activeChild = null;
+          activeClosed = Promise.resolve();
         }
       }
 
@@ -349,8 +364,10 @@ app.whenReady().then(async () => {
     const hashedUpgrade = await runLaunch("launch-8-hashed-upgrade");
     assert.equal(hashedUpgrade.version, "ver004");
   } finally {
+    process.off("SIGTERM", onSignal);
+    process.off("SIGINT", onSignal);
     if (activeChild) {
-      await terminateAndReap(activeChild);
+      await terminateAndReap(activeChild, activeClosed);
     }
     rmSync(root, { recursive: true, force: true });
   }
