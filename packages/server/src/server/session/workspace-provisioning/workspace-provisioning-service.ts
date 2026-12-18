@@ -1,4 +1,3 @@
-import { WorkspaceArchiveOperations } from "../../workspace-archive-operations.js";
 import type { WorkspaceArchiveRestoreRequest } from "../../workspace-archive-service.js";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginLifecycle } from "../../plugins/lifecycle/index.js";
@@ -149,10 +148,9 @@ export function createWorkspaceProvisioningService(deps: {
   isDirectory: (path: string) => Promise<boolean>;
   logger: Logger;
   lifecycle?: PluginLifecycle;
-  workspaceArchiveOperations?: WorkspaceArchiveOperations;
+  withDirectoryCheckout: <T>(cwd: string, operation: () => Promise<T>) => Promise<T>;
   withCheckoutLock?: <T>(root: string, operation: () => Promise<T>) => Promise<T>;
 }): WorkspaceProvisioningService {
-  const archiveOperations = deps.workspaceArchiveOperations ?? new WorkspaceArchiveOperations();
   const { serverId, workspaceRegistry, projectRegistry, workspaceGitService, logger } = deps;
 
   /**
@@ -380,20 +378,15 @@ export function createWorkspaceProvisioningService(deps: {
 
   async function buildDirectoryWorkspaceRecord(input: {
     normalizedCwd: string;
-    checkout: ProjectCheckoutLitePayload;
+    defaults: Awaited<ReturnType<typeof resolveDirectoryWorkspaceDefaults>>;
     project: PersistedProjectRecord | null;
     managedScope: ReturnType<typeof resolveManagedWorkspaceScope>;
     title?: string | null;
     context?: CreateDirectoryWorkspaceContext;
   }): Promise<PersistedWorkspaceRecord> {
-    const { normalizedCwd, checkout, project, managedScope, title, context } = input;
+    const { normalizedCwd, defaults, project, managedScope, title, context } = input;
     const isManagedProjectless = project === null && managedScope !== null;
     const isExactManagedRoot = isManagedProjectless && managedScope.isExactManagedRoot;
-    const defaults = await resolveDirectoryWorkspaceDefaults({
-      normalizedCwd,
-      checkout,
-      isManagedProjectless,
-    });
     const placement = initialWorkspacePlacement({
       source: "checkout",
       cwd: normalizedCwd,
@@ -428,36 +421,50 @@ export function createWorkspaceProvisioningService(deps: {
     projectId?: string,
     context?: CreateDirectoryWorkspaceContext,
   ): Promise<PersistedWorkspaceRecord> {
+    return deps.withDirectoryCheckout(cwd, () => registerDirectory(cwd, title, projectId, context));
+  }
+
+  async function registerDirectory(
+    cwd: string,
+    title?: string | null,
+    projectId?: string,
+    context?: CreateDirectoryWorkspaceContext,
+  ): Promise<PersistedWorkspaceRecord> {
     const normalizedCwd = resolve(cwd);
     const managedScope = resolveManagedWorkspaceScope(normalizedCwd, deps.paseoHome);
     const checkout = await workspaceGitService.getCheckout(normalizedCwd);
-    let project: PersistedProjectRecord | null = null;
-    if (projectId) {
-      project = await refreshProjectKind(
-        await requireActiveProject(projectId),
+    const isManagedProjectless = !projectId && managedScope !== null;
+    const create = async () => {
+      const defaults = await resolveDirectoryWorkspaceDefaults({
         normalizedCwd,
         checkout,
-      );
-    } else if (managedScope) {
-      project = null;
-    } else if (
-      context?.inheritWorktreeProject &&
-      checkout.isPaseoOwnedWorktree &&
-      checkout.mainRepoRoot
-    ) {
-      project = await resolveSourceProjectForWorktree({
-        sourceCwd: normalizedCwd,
-        repoRoot: checkout.mainRepoRoot,
+        isManagedProjectless,
       });
-    } else {
-      // COMPAT(workspaceCreateMissingProjectId): added in v0.1.107, remove after 2027-01-15.
-      project = await findOrCreateProjectForDirectory(normalizedCwd);
-    }
-    const isManagedProjectless = project === null && managedScope !== null;
-    const create = async () => {
+      let project: PersistedProjectRecord | null = null;
+      if (projectId) {
+        project = await refreshProjectKind(
+          await requireActiveProject(projectId),
+          normalizedCwd,
+          checkout,
+        );
+      } else if (managedScope) {
+        project = null;
+      } else if (
+        context?.inheritWorktreeProject &&
+        checkout.isPaseoOwnedWorktree &&
+        checkout.mainRepoRoot
+      ) {
+        project = await resolveSourceProjectForWorktree({
+          sourceCwd: normalizedCwd,
+          repoRoot: checkout.mainRepoRoot,
+        });
+      } else {
+        // COMPAT(workspaceCreateMissingProjectId): added in v0.1.107, remove after 2027-01-15.
+        project = await findOrCreateProjectForDirectory(normalizedCwd);
+      }
       const workspace = await buildDirectoryWorkspaceRecord({
         normalizedCwd,
-        checkout,
+        defaults,
         project,
         managedScope,
         title,
@@ -649,13 +656,15 @@ export function createWorkspaceProvisioningService(deps: {
   }
 
   async function findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
-    const normalizedCwd = resolve(cwd);
-    const existing = await findWorkspaceForDirectory(normalizedCwd);
-    if (!existing) return createWorkspaceForDirectory(normalizedCwd);
-    // Opening a directory explicitly recovers an archived workspace at that path.
-    return existing.archivedAt
-      ? ensureWorkspaceRecordUnarchived(existing)
-      : refreshWorkspaceRecord(existing);
+    return deps.withDirectoryCheckout(cwd, async () => {
+      const normalizedCwd = resolve(cwd);
+      const existing = await findWorkspaceForDirectory(normalizedCwd);
+      if (!existing) return registerDirectory(normalizedCwd);
+      // Opening a directory explicitly recovers an archived workspace at that path.
+      return existing.archivedAt
+        ? ensureWorkspaceRecordUnarchived(existing)
+        : refreshWorkspaceRecord(existing);
+    });
   }
 
   /** A fresh workspace at `cwd`, in the project of the workspace already there when one exists. */
@@ -672,19 +681,12 @@ export function createWorkspaceProvisioningService(deps: {
   ): Promise<string> {
     if (input.createdWorktree) return input.createdWorktree.workspace.workspaceId;
     if (input.requestedWorkspaceId) return input.requestedWorkspaceId;
-    return archiveOperations.withCheckout(input.cwd, async () => {
-      const workspace = await createWorkspaceForDirectory(
-        input.cwd,
-        input.initialTitle,
-        undefined,
-        {
-          expectsInitialAgent: true,
-          background: input.background,
-          callerWorkspaceId: input.callerWorkspaceId,
-        },
-      );
-      return workspace.workspaceId;
+    const workspace = await createWorkspaceForDirectory(input.cwd, input.initialTitle, undefined, {
+      expectsInitialAgent: true,
+      background: input.background,
+      callerWorkspaceId: input.callerWorkspaceId,
     });
+    return workspace.workspaceId;
   }
 
   async function resolveCheckoutUntrustedSource(

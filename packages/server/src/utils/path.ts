@@ -80,6 +80,7 @@ export interface AsyncPathVariantResolver {
  * so multi-workspace scans never block the event loop with synchronous realpath calls.
  */
 export function createAsyncPathVariantResolver(options?: {
+  onLookupError?: "lexical" | "throw";
   resolveRealpath?: (value: string) => Promise<string>;
 }): AsyncPathVariantResolver {
   const limit = pLimit(8);
@@ -106,6 +107,7 @@ export function createAsyncPathVariantResolver(options?: {
           return await resolvePath(value);
         } catch (error) {
           const code = (error as NodeJS.ErrnoException | undefined)?.code;
+          if (options?.onLookupError === "lexical") return null;
           if (code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP") return null;
           throw error;
         }

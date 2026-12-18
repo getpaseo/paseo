@@ -1,6 +1,6 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createAsyncPathVariantResolver } from "../../../utils/path.js";
+
 import { expect, test } from "vitest";
 
 import { findCheckoutMatchingWorkspace, syncCheckoutWorktreeManager } from "./index.js";
@@ -25,19 +25,36 @@ function workspace(id: string) {
 }
 
 const first = workspace("first");
+test.skipIf(process.platform === "win32")(
+  "an inaccessible archived path does not hide a later checkout or prevent manager sync",
+  async () => {
+    const inaccessible = workspace("x".repeat(5000));
+    const records = [inaccessible, first];
+    expect(
+      await findCheckoutMatchingWorkspace({ workspaces: records, normalizedCwd: first.cwd }),
+    ).toBe(first);
+    let current = first;
+    await syncCheckoutWorktreeManager(
+      {
+        listAll: async () => records,
+        update: async (_, apply) => (current = apply(current)),
+      },
+      { worktreeRoot: first.cwd, worktreeManagerPluginId: null, excludeWorkspaceId: "restored" },
+    );
+    expect(current.worktreeManagerPluginId).toBeUndefined();
+  },
+);
+
 test("an exact checkout skips later archived paths", async () => {
   const reads: string[] = [];
-  const resolver = createAsyncPathVariantResolver({
+  const found = await findCheckoutMatchingWorkspace({
+    workspaces: [first, workspace("other")],
+    normalizedCwd: first.cwd,
     resolveRealpath: async (path) => {
       reads.push(path);
       return path;
     },
   });
-  const found = await findCheckoutMatchingWorkspace(
-    [first, workspace("other")],
-    first.cwd,
-    resolver,
-  );
   expect(found).toBe(first);
   expect(reads).toEqual([]);
 });

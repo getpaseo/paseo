@@ -849,6 +849,7 @@ function createPaseoWorktreeForMcpTest(options: {
     },
   };
   const workspaceProvisioning = createWorkspaceProvisioningService({
+    withDirectoryCheckout: (_cwd, run) => run(),
     unarchiveWorkspaceAgents: async () => {},
     projectRegistry,
     workspaceRegistry,
@@ -3478,6 +3479,7 @@ describe("create_agent MCP tool", () => {
       const { agentManager, agentStorage } = createTestDeps();
       const { projects, projectRegistry, workspaceRegistry } = createTestRegistries();
       const provisioning = createWorkspaceProvisioningService({
+        withDirectoryCheckout: (_cwd, run) => run(),
         paseoHome: tempHome,
         unarchiveWorkspaceAgents: async () => {},
         workspaceRegistry,

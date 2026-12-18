@@ -309,6 +309,7 @@ import {
   type AgentUpdatesService,
 } from "./session/agent-updates/agent-updates-service.js";
 import {
+  createDirectoryCheckout,
   findCheckoutMatchingWorkspace,
   syncCheckoutWorktreeManager,
 } from "./session/workspace-checkout/index.js";
@@ -1238,7 +1239,13 @@ export class Session {
     this.workspaceAutoName = workspaceAutoName;
     this.workspaceArchiveOperations = resolveWorkspaceArchiveOperations(workspaceArchiveOperations);
     this.workspaceProvisioning = createWorkspaceProvisioningService({
-      workspaceArchiveOperations: this.workspaceArchiveOperations,
+      withDirectoryCheckout: createDirectoryCheckout({
+        operations: this.workspaceArchiveOperations,
+        isDirectory: (cwd) => this.filesystem.isDirectory(cwd),
+        resolveCheckoutPath: (cwd) => this.checkoutPathForDirectory(cwd),
+        notFound: (cwd) =>
+          new SessionRequestError("directory_not_found", `Directory not found: ${cwd}`),
+      }),
       paseoHome: this.paseoHome,
       unarchiveWorkspaceAgents: (request) =>
         unarchiveWorkspaceAgents({
@@ -1269,7 +1276,7 @@ export class Session {
       waitForDeferredPublication: (workspaceId) =>
         this.workspaceRegistry.waitForDeferredPublication?.(workspaceId) ?? Promise.resolve(false),
       isCheckoutUntrusted: (checkoutPath) =>
-        isCheckoutUntrusted(this.workspaceRegistry, checkoutPath),
+        isCheckoutUntrusted({ registry: this.workspaceRegistry, checkoutPath }),
       syncCheckoutWorktreeManager: (input) =>
         syncCheckoutWorktreeManager(this.workspaceRegistry, input),
     });
@@ -7814,10 +7821,10 @@ export class Session {
     return this.workspaceArchiveOperations.withCheckout(checkoutPath, () => run(checkoutPath));
   }
 
-  private async withCheckoutForDirectory<T>(cwd: string, run: () => Promise<T>): Promise<T> {
+  private async checkoutPathForDirectory(cwd: string): Promise<string> {
     const normalizedCwd = resolve(cwd);
     const workspaces = await this.workspaceRegistry.listAll();
-    const matchingWorkspace = await findCheckoutMatchingWorkspace(workspaces, normalizedCwd);
+    const matchingWorkspace = await findCheckoutMatchingWorkspace({ workspaces, normalizedCwd });
     let checkoutPath = normalizedCwd;
     if (matchingWorkspace) {
       checkoutPath = await resolveWorkspaceBackingPath(matchingWorkspace, {
@@ -7830,7 +7837,7 @@ export class Session {
         checkoutPath = resolve(checkout.worktreeRoot);
       }
     }
-    return this.workspaceArchiveOperations.withCheckout(checkoutPath, run);
+    return checkoutPath;
   }
 
   private async restoreWorkspaceAndEmit(workspaceId: string): Promise<void> {
@@ -9015,23 +9022,17 @@ export class Session {
       request.background,
       request.callerAgentId,
     );
-    const workspace = await this.withCheckoutForDirectory(cwd, async () => {
-      const directoryExists = await this.filesystem.isDirectory(cwd).catch(() => false);
-      if (!directoryExists) {
-        throw new SessionRequestError("directory_not_found", `Directory not found: ${cwd}`);
-      }
-      return this.workspaceProvisioning.createWorkspaceForDirectory(
-        cwd,
-        explicitTitle ?? promptTitle,
-        source.projectId,
-        {
-          expectsInitialAgent: Boolean(request.firstAgentContext),
-          workspaceId,
-          metadata: request.metadata,
-          ...backgroundIntent,
-        },
-      );
-    });
+    const workspace = await this.workspaceProvisioning.createWorkspaceForDirectory(
+      cwd,
+      explicitTitle ?? promptTitle,
+      source.projectId,
+      {
+        expectsInitialAgent: Boolean(request.firstAgentContext),
+        workspaceId,
+        metadata: request.metadata,
+        ...backgroundIntent,
+      },
+    );
     if (!workspace.background) {
       this.workspaceObservation.touchWorkspace(workspace.workspaceId);
     }
@@ -9135,39 +9136,15 @@ export class Session {
     }
 
     try {
-      const opened = await this.withCheckoutForDirectory(cwd, async () => {
-        const directoryExists = await this.filesystem.isDirectory(cwd).catch(() => false);
-        if (!directoryExists) {
-          return null;
-        }
-        const projectsBefore = new Map<string, PersistedProjectRecord>();
-        for (const project of await this.projectRegistry.list()) {
-          projectsBefore.set(project.projectId, project);
-        }
-        const workspacesBefore = new Map<string, PersistedWorkspaceRecord>();
-        for (const workspaceRecord of await this.workspaceRegistry.listActive()) {
-          workspacesBefore.set(workspaceRecord.workspaceId, workspaceRecord);
-        }
-        const workspace = await this.workspaceProvisioning.findOrCreateWorkspaceForDirectory(cwd);
-        return { workspace, projectsBefore, workspacesBefore };
-      });
-      if (!opened) {
-        this.sessionLogger.info(
-          { requestedCwd, resolvedCwd: cwd, reason: "directory_not_found" },
-          "Open project rejected",
-        );
-        this.emit({
-          type: "open_project_response",
-          payload: {
-            requestId: request.requestId,
-            workspace: null,
-            error: `Directory not found: ${cwd}`,
-            errorCode: "directory_not_found",
-          },
-        });
-        return;
+      const projectsBefore = new Map<string, PersistedProjectRecord>();
+      for (const project of await this.projectRegistry.list()) {
+        projectsBefore.set(project.projectId, project);
       }
-      const { workspace, projectsBefore, workspacesBefore } = opened;
+      const workspacesBefore = new Map<string, PersistedWorkspaceRecord>();
+      for (const workspaceRecord of await this.workspaceRegistry.listActive()) {
+        workspacesBefore.set(workspaceRecord.workspaceId, workspaceRecord);
+      }
+      const workspace = await this.workspaceProvisioning.findOrCreateWorkspaceForDirectory(cwd);
       const project = workspace.projectId
         ? await this.projectRegistry.get(workspace.projectId)
         : null;
@@ -9221,6 +9198,9 @@ export class Session {
         payload: {
           requestId: request.requestId,
           workspace: null,
+          ...(error instanceof SessionRequestError && error.code === "directory_not_found"
+            ? { errorCode: error.code }
+            : {}),
           error: message,
         },
       });
@@ -9809,7 +9789,7 @@ export class Session {
       assertWorkspaceAutomationAllowed: (workspaceId) =>
         assertWorkspaceAutomationAllowedForWorkspace(this.workspaceRegistry, workspaceId),
       isCheckoutUntrusted: (checkoutPath) =>
-        isCheckoutUntrusted(this.workspaceRegistry, checkoutPath),
+        isCheckoutUntrusted({ registry: this.workspaceRegistry, checkoutPath }),
       killTerminalsForWorkspace: (workspaceId) =>
         this.terminalController.killTerminalsForWorkspace(workspaceId),
       stopWorkspaceSetup: (workspaceId) => this.workspaceSetupRuntime.stop(workspaceId),

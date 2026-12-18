@@ -242,6 +242,7 @@ async function createRegistryBackedScheduleWorkspaceDeps(rootDir: string): Promi
   await projectRegistry.initialize();
   const workspaceGitService = createNoopWorkspaceGitService();
   const workspaceProvisioning = createWorkspaceProvisioningService({
+    withDirectoryCheckout: (_cwd, run) => run(),
     unarchiveWorkspaceAgents: async () => {},
     projectRegistry,
     workspaceRegistry,

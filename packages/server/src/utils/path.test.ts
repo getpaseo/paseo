@@ -296,7 +296,7 @@ test.skipIf(process.platform !== "linux")(
         direct = join(direct, "dir");
         alias = join(alias, "link");
       }
-      expect(normalizePathForIdentity(alias)).toBe(direct);
+      expect(normalizePathForIdentity(alias)).toBe(normalizePathForIdentity(direct));
       expect(await createAsyncPathVariantResolver().matches(alias, direct)).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });

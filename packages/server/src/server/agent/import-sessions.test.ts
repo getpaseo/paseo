@@ -1781,6 +1781,7 @@ async function createRealWorkspaceImportEnv(
   await workspaceRegistry.initialize();
   await projectRegistry.initialize();
   const workspaceProvisioning = createWorkspaceProvisioningService({
+    withDirectoryCheckout: (_cwd, run) => run(),
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry,
     projectRegistry,

@@ -111,6 +111,7 @@ import { createForgeService } from "../services/forge-registry.js";
 import { createForgeResolver } from "../services/forge-resolver.js";
 import { createGitHubService } from "../services/github-service.js";
 import { createPaseoWorktree as createRegisteredPaseoWorktree } from "./paseo-worktree-service.js";
+import { createDirectoryCheckout } from "./session/workspace-checkout/index.js";
 import { createWorkspaceProvisioningService } from "./session/workspace-provisioning/workspace-provisioning-service.js";
 import { createPaseoWorktreeWorkflow } from "./worktree-session.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
@@ -1116,7 +1117,13 @@ async function assemblePaseoDaemon({
       });
     }
   });
+  const isWorkspaceDirectory = async (target: string) =>
+    (await stat(target).catch(() => null))?.isDirectory() ?? false;
   const workspaceProvisioning = createWorkspaceProvisioningService({
+    withDirectoryCheckout: createDirectoryCheckout({
+      operations: workspaceArchiveOperations,
+      isDirectory: isWorkspaceDirectory,
+    }),
     paseoHome: config.paseoHome,
     unarchiveWorkspaceAgents: (request) =>
       unarchiveWorkspaceAgents({
@@ -1130,7 +1137,7 @@ async function assemblePaseoDaemon({
     projectRegistry,
     workspaceRegistry,
     workspaceGitService,
-    isDirectory: async (target) => (await stat(target).catch(() => null))?.isDirectory() ?? false,
+    isDirectory: isWorkspaceDirectory,
     logger,
   });
   const agentProviderRuntime = await createAgentProviderRuntime({
@@ -1321,13 +1328,11 @@ async function assemblePaseoDaemon({
     firstAgentContext?: FirstAgentContext,
     context?: { background?: boolean; callerWorkspaceId?: string },
   ): Promise<string> => {
-    const workspace = await workspaceArchiveOperations.withCheckout(cwd, () =>
-      workspaceProvisioning.createWorkspaceForDirectory(
-        cwd,
-        resolveFirstAgentPromptTitle(firstAgentContext),
-        undefined,
-        context,
-      ),
+    const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
+      cwd,
+      resolveFirstAgentPromptTitle(firstAgentContext),
+      undefined,
+      context,
     );
     if (firstAgentContext) {
       workspaceAutoName.scheduleForDirectory({
@@ -1432,7 +1437,8 @@ async function assemblePaseoDaemon({
     stopWorkspaceSetup: (workspaceIdToStop) => workspaceSetupRuntime.stop(workspaceIdToStop),
     assertWorkspaceAutomationAllowed: (guardedWorkspaceId) =>
       assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, guardedWorkspaceId),
-    isCheckoutUntrusted: (checkoutPath) => isCheckoutUntrusted(workspaceRegistry, checkoutPath),
+    isCheckoutUntrusted: (checkoutPath) =>
+      isCheckoutUntrusted({ registry: workspaceRegistry, checkoutPath }),
     sessionLogger: logger,
     ...overrides,
   });
@@ -1459,7 +1465,8 @@ async function assemblePaseoDaemon({
     getWorkspace: (workspaceId) => workspaceRegistry.get(workspaceId),
     assertWorkspaceAutomationAllowed: (guardedWorkspaceId) =>
       assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, guardedWorkspaceId),
-    isCheckoutUntrusted: (checkoutPath) => isCheckoutUntrusted(workspaceRegistry, checkoutPath),
+    isCheckoutUntrusted: (checkoutPath) =>
+      isCheckoutUntrusted({ registry: workspaceRegistry, checkoutPath }),
     listActiveWorkspaces: listActiveWorkspacesExternal,
     getAutoArchivedChangeRequestUrl: async (workspaceId) =>
       (await workspaceRegistry.get(workspaceId))?.autoArchivedChangeRequestUrl ?? null,
@@ -1871,7 +1878,8 @@ async function assemblePaseoDaemon({
     createWorkspaceArchive: createDaemonWorkspaceArchive,
     assertWorkspaceAutomationAllowed: (guardedWorkspaceId) =>
       assertWorkspaceAutomationAllowedForWorkspace(workspaceRegistry, guardedWorkspaceId),
-    isCheckoutUntrusted: (checkoutPath) => isCheckoutUntrusted(workspaceRegistry, checkoutPath),
+    isCheckoutUntrusted: (checkoutPath) =>
+      isCheckoutUntrusted({ registry: workspaceRegistry, checkoutPath }),
     findWorkspaceIdForCwd: findWorkspaceIdForCwdExternal,
     listActiveWorkspaces: listActiveWorkspacesExternal,
     archiveWorkspaceRecord: (workspaceId, archivedAt) =>

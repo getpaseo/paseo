@@ -1,4 +1,8 @@
-import { createAsyncPathVariantResolver, createPathEquivalenceMatcher } from "../utils/path.js";
+import {
+  type AsyncPathVariantResolver,
+  createAsyncPathVariantResolver,
+  createPathEquivalenceMatcher,
+} from "../utils/path.js";
 import { setPaseoWorktreeUntrustedSource } from "../utils/worktree-metadata.js";
 import type { WorkspaceRegistry } from "./workspace-registry.js";
 
@@ -36,11 +40,15 @@ export async function assertWorkspaceAutomationAllowedForWorkspace(
   assertWorkspaceAutomationAllowed(workspace.untrustedSource);
 }
 
-export async function isCheckoutUntrusted(
-  registry: Pick<WorkspaceRegistry, "listAll">,
-  checkoutPath: string,
+export async function isCheckoutUntrusted({
+  registry,
+  checkoutPath,
   resolver = createAsyncPathVariantResolver(),
-): Promise<boolean> {
+}: {
+  registry: Pick<WorkspaceRegistry, "listAll">;
+  checkoutPath: string;
+  resolver?: AsyncPathVariantResolver;
+}): Promise<boolean> {
   const paths = new Set<string>();
   const matches = createPathEquivalenceMatcher(checkoutPath);
   for (const workspace of await registry.listAll()) {
@@ -64,19 +72,15 @@ export async function clearWorkspaceAutomationBlock(
   const target = allWorkspaces.find((record) => record.workspaceId === workspaceId);
   if (!target) throw new Error(`Workspace not found: ${workspaceId}`);
   const checkoutPath = options?.checkoutPath ?? target.worktreeRoot ?? target.cwd;
-  // Clear checkout metadata before mutating workspace records so a failed metadata
-  // write surfaces an error and leaves workspace records intact to retry approval.
+  const resolver = createAsyncPathVariantResolver();
+  const blocked = allWorkspaces.filter((record) => record.untrustedSource);
+  const affected = await resolver.filterMatching(blocked, checkoutPath, (record) =>
+    record.workspaceId === workspaceId ? checkoutPath : (record.worktreeRoot ?? record.cwd),
+  );
+  // Finish all reads before clearing either source of approval state.
   let cleared = await setPaseoWorktreeUntrustedSource(checkoutPath, null);
   const timestamp = new Date().toISOString();
-  const resolver = createAsyncPathVariantResolver();
-  for (const candidate of allWorkspaces) {
-    if (!candidate.untrustedSource) continue;
-    if (
-      candidate.workspaceId !== workspaceId &&
-      !(await resolver.matches(checkoutPath, candidate.worktreeRoot ?? candidate.cwd))
-    ) {
-      continue;
-    }
+  for (const candidate of affected) {
     await registry.update(candidate.workspaceId, (record) => {
       if (!record.untrustedSource) return record;
       cleared = true;

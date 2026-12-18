@@ -1,11 +1,35 @@
 import { createAsyncPathVariantResolver } from "../../../utils/path.js";
+import type { WorkspaceArchiveOperations } from "../../workspace-archive-operations.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "../../workspace-registry.js";
 
-export async function findCheckoutMatchingWorkspace(
-  workspaces: readonly PersistedWorkspaceRecord[],
-  normalizedCwd: string,
-  resolver = createAsyncPathVariantResolver(),
-): Promise<PersistedWorkspaceRecord | undefined> {
+/** Validate after waiting. An archive ahead of this registration may have removed the folder. */
+export function createDirectoryCheckout(input: {
+  operations: Pick<WorkspaceArchiveOperations, "withCheckout">;
+  isDirectory: (cwd: string) => Promise<boolean>;
+  resolveCheckoutPath?: (cwd: string) => Promise<string>;
+  notFound?: (cwd: string) => Error;
+}) {
+  return async <T>(cwd: string, run: () => Promise<T>): Promise<T> => {
+    const checkout = input.resolveCheckoutPath ? await input.resolveCheckoutPath(cwd) : cwd;
+    return input.operations.withCheckout(checkout, async () => {
+      if (!(await input.isDirectory(cwd).catch(() => false))) {
+        throw input.notFound?.(cwd) ?? new Error(`Directory not found: ${cwd}`);
+      }
+      return run();
+    });
+  };
+}
+
+export async function findCheckoutMatchingWorkspace({
+  workspaces,
+  normalizedCwd,
+  resolveRealpath,
+}: {
+  workspaces: readonly PersistedWorkspaceRecord[];
+  normalizedCwd: string;
+  resolveRealpath?: (path: string) => Promise<string>;
+}): Promise<PersistedWorkspaceRecord | undefined> {
+  const resolver = createAsyncPathVariantResolver({ onLookupError: "lexical", resolveRealpath });
   // An earlier alias wins over a later literal match. Stop before probing unrelated mounts.
   const seen = new Set<string>();
   const byRoot = new Map<string, PersistedWorkspaceRecord>();
@@ -49,7 +73,7 @@ export async function syncCheckoutWorktreeManager(
     excludeWorkspaceId: string;
   },
 ): Promise<void> {
-  const resolver = createAsyncPathVariantResolver();
+  const resolver = createAsyncPathVariantResolver({ onLookupError: "lexical" });
   const workspaces = await registry.listAll();
 
   for (const candidate of workspaces) {

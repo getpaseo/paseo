@@ -2,7 +2,7 @@ import { resolve } from "node:path";
 
 import type { WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 
-import { createAsyncPathVariantResolver } from "../../utils/path.js";
+import { type AsyncPathVariantResolver, createAsyncPathVariantResolver } from "../../utils/path.js";
 import { runWithGitCommandPriority } from "../../utils/run-git-command.js";
 import {
   archiveWorkspaceContents,
@@ -344,8 +344,9 @@ export function createWorkspaceArchive(
         checkpoint();
 
         if (target.backing !== null) {
+          const backing = target.backing;
           const removal = await disposeBackingAfterRecordArchive({
-            backing: target.backing,
+            backing,
             dependencies,
             teardownTargets: target.teardownTargets,
             checkoutWorkspaceIds: target.checkoutWorkspaceIds,
@@ -354,6 +355,20 @@ export function createWorkspaceArchive(
             force: request.force ?? false,
             signal,
             checkpoint,
+          }).catch((error: unknown) => {
+            if (error instanceof WorkspaceArchiveCanceledError) throw error;
+            checkpoint();
+            dependencies.sessionLogger?.warn(
+              { err: error, requestId: request.requestId },
+              "Could not finish checkout disposal after archive",
+            );
+            return {
+              removedDirectory: false,
+              directoryLeftBehind: {
+                path: backing.path,
+                reason: "Could not verify or remove the checkout after archiving.",
+              },
+            };
           });
           removedDirectory = removal.removedDirectory;
           directoryLeftBehind = removal.directoryLeftBehind;
@@ -572,12 +587,17 @@ async function resolveScopeBackingKey(
   return backingKeyForPath(descriptor.path);
 }
 
-async function listActiveWorkspacesOnBacking(
-  activeWorkspaces: readonly ActiveWorkspaceRef[],
-  backingPath: string,
-  dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">,
+async function listActiveWorkspacesOnBacking({
+  activeWorkspaces,
+  backingPath,
+  dependencies,
   resolver = createAsyncPathVariantResolver(),
-): Promise<ActiveWorkspaceRef[]> {
+}: {
+  activeWorkspaces: readonly ActiveWorkspaceRef[];
+  backingPath: string;
+  dependencies: Pick<ArchiveDependencies, "paseoHome" | "paseoWorktreesBaseRoot">;
+  resolver?: AsyncPathVariantResolver;
+}): Promise<ActiveWorkspaceRef[]> {
   return resolver.filterMatching(activeWorkspaces, backingPath, async (workspace) => {
     const descriptor = await resolveWorkspaceBackingDescriptor(workspace, dependencies);
     return descriptor.path;
@@ -622,11 +642,11 @@ async function resolveArchiveTarget(
     }
     const isArchived = "archivedAt" in record && Boolean(record.archivedAt);
     const descriptor = await resolveWorkspaceBackingDescriptor(record, dependencies);
-    const activeOnCheckout = await listActiveWorkspacesOnBacking(
+    const activeOnCheckout = await listActiveWorkspacesOnBacking({
       activeWorkspaces,
-      descriptor.path,
+      backingPath: descriptor.path,
       dependencies,
-    );
+    });
     const checkoutWorkspaceIds = Array.from(
       new Set([
         ...(isArchived ? [] : [workspaceId]),
@@ -655,12 +675,12 @@ async function resolveArchiveTarget(
 
   const descriptor = await resolveBackingDescriptorByPath(scope.targetPath, dependencies);
   const resolver = createAsyncPathVariantResolver();
-  const targetWorkspaces = await listActiveWorkspacesOnBacking(
+  const targetWorkspaces = await listActiveWorkspacesOnBacking({
     activeWorkspaces,
-    descriptor.path,
+    backingPath: descriptor.path,
     dependencies,
     resolver,
-  );
+  });
   const recordedId = await dependencies.findWorkspaceIdForCwd(descriptor.path);
   const recorded = recordedId ? await dependencies.getWorkspace?.(recordedId) : null;
   const record =

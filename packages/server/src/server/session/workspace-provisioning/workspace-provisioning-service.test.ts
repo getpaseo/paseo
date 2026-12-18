@@ -1,3 +1,4 @@
+import { createDirectoryCheckout } from "../workspace-checkout/index.js";
 import { WorkspaceArchiveOperations } from "../../workspace-archive-operations.js";
 import { clearWorkspaceAutomationBlock } from "../../workspace-automation-gate.js";
 import { execFileSync } from "node:child_process";
@@ -30,7 +31,7 @@ import {
 import { checkoutLiteFromGitSnapshot } from "../../workspace-registry-model.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import {
-  createWorkspaceProvisioningService,
+  createWorkspaceProvisioningService as buildProvisioningService,
   WorkspaceProvisioningError,
   type WorkspaceProvisioningService,
 } from "./workspace-provisioning-service.js";
@@ -38,6 +39,14 @@ import {
 // Real file-backed registries + a fake git-service port (the only dependency that
 // shells out to git in production). No module mocks — the service is exercised
 // through the same interface its callers in session.ts use.
+
+type ProvisioningOptions = Parameters<typeof buildProvisioningService>[0];
+
+function createWorkspaceProvisioningService(
+  options: Omit<ProvisioningOptions, "withDirectoryCheckout">,
+) {
+  return buildProvisioningService({ withDirectoryCheckout: (_cwd, run) => run(), ...options });
+}
 
 const logger = createTestLogger();
 const ARCHIVED_AT = "2026-01-01T00:00:00.000Z";
@@ -1806,42 +1815,98 @@ describe("checkout approval state on open and unarchive", () => {
   });
 });
 
-test("archive and setup approval see the newly registered agent workspace", async () => {
-  const cwd = path.join(tmpDir, "checkout");
+test.each(["agent", "schedule"])(
+  "archive and setup approval see the newly registered %s workspace",
+  async (kind) => {
+    const cwd = path.join(tmpDir, "checkout");
+    mkdirSync(cwd);
+    const sibling = await provisioning.createWorkspaceForDirectory(cwd);
+    await workspaceRegistry.upsert({
+      ...sibling,
+      untrustedSource: {
+        kind: "change_request",
+        forge: "github",
+        number: 42,
+        headRepository: "fork/repo",
+      },
+    });
+    const operations = new WorkspaceArchiveOperations();
+    const creator = buildProvisioningService({
+      withDirectoryCheckout: createDirectoryCheckout({ operations, isDirectory }),
+      unarchiveWorkspaceAgents: async () => {},
+      workspaceRegistry,
+      projectRegistry,
+      workspaceGitService: gitService(),
+      isDirectory,
+      logger,
+    });
+    const creating =
+      kind === "schedule"
+        ? creator
+            .createWorkspaceForDirectory(cwd, null, undefined, { inheritWorktreeProject: true })
+            .then((record) => record.workspaceId)
+        : creator.resolveOrCreateWorkspaceIdForCreateAgent({
+            createdWorktree: null,
+            cwd,
+            initialTitle: null,
+          });
+    const active = await operations.withCheckout(cwd, async () => {
+      const snapshot = await workspaceRegistry.listActive();
+      await clearWorkspaceAutomationBlock(workspaceRegistry, sibling.workspaceId);
+      return snapshot;
+    });
+    const id = await creating;
+    expect(active.find((record) => record.workspaceId === id)?.untrustedSource).toEqual(
+      expect.objectContaining({ number: 42 }),
+    );
+    expect((await workspaceRegistry.get(id))?.untrustedSource).toBeUndefined();
+  },
+);
+
+test.skipIf(process.platform === "win32")("a failed trust scan leaves no new project", async () => {
+  const cwd = path.join(tmpDir, "new-project");
   mkdirSync(cwd);
-  const sibling = await provisioning.createWorkspaceForDirectory(cwd);
-  await workspaceRegistry.upsert({
-    ...sibling,
-    untrustedSource: {
-      kind: "change_request",
-      forge: "github",
-      number: 42,
-      headRepository: "fork/repo",
-    },
+  await workspaceRegistry.upsert(
+    createPersistedWorkspaceRecord({
+      workspaceId: "other",
+      projectId: null,
+      cwd: path.join(tmpDir, "x".repeat(5000)),
+      kind: "directory",
+      displayName: "other",
+      createdAt: ARCHIVED_AT,
+      updatedAt: ARCHIVED_AT,
+    }),
+  );
+  await expect(provisioning.createWorkspaceForDirectory(cwd)).rejects.toMatchObject({
+    code: "ENAMETOOLONG",
   });
+  expect(await projectRegistry.list()).toEqual([]);
+});
+
+test("registration waiting behind archive cannot publish a deleted directory", async () => {
+  const cwd = path.join(tmpDir, "removed");
+  mkdirSync(cwd);
   const operations = new WorkspaceArchiveOperations();
-  const creator = createWorkspaceProvisioningService({
+  const creator = buildProvisioningService({
+    withDirectoryCheckout: createDirectoryCheckout({ operations, isDirectory }),
     unarchiveWorkspaceAgents: async () => {},
     workspaceRegistry,
     projectRegistry,
     workspaceGitService: gitService(),
     isDirectory,
     logger,
-    workspaceArchiveOperations: operations,
+  });
+  const removing = operations.withCheckout(cwd, async () => {
+    await Promise.resolve();
+    rmSync(cwd, { recursive: true });
   });
   const creating = creator.resolveOrCreateWorkspaceIdForCreateAgent({
     createdWorktree: null,
     cwd,
     initialTitle: null,
   });
-  const active = await operations.withCheckout(cwd, async () => {
-    const snapshot = await workspaceRegistry.listActive();
-    await clearWorkspaceAutomationBlock(workspaceRegistry, sibling.workspaceId);
-    return snapshot;
-  });
-  const id = await creating;
-  expect(active.find((record) => record.workspaceId === id)?.untrustedSource).toEqual(
-    expect.objectContaining({ number: 42 }),
-  );
-  expect((await workspaceRegistry.get(id))?.untrustedSource).toBeUndefined();
+  await removing;
+  await expect(creating).rejects.toThrow("Directory not found");
+  expect(await workspaceRegistry.listAll()).toEqual([]);
+  expect(await projectRegistry.list()).toEqual([]);
 });

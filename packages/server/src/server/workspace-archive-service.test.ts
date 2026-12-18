@@ -581,6 +581,26 @@ describe("archiveByScope", () => {
       };
     }
 
+    test("a failed trust scan retains the checkout and reports the committed archive", async () => {
+      const fixture = await createTeardownWorktree("trust-error");
+      const workspaceId = "trust-error";
+      const deps = createArchiveDeps({
+        paseoHome: fixture.paseoHome,
+        activeWorkspaces: [makeWorktreeWorkspace(workspaceId, fixture)],
+      });
+      deps.isCheckoutUntrusted = async () => {
+        throw Object.assign(new Error("Cannot read trust"), { code: "EIO" });
+      };
+      const result = await archiveByScope(deps, {
+        scope: { kind: "workspace", workspaceId },
+        requestId: "trust-error",
+      });
+      expect(result.archivedWorkspaceIds).toEqual([workspaceId]);
+      expect(result.directoryLeftBehind?.path).toBe(fixture.worktreePath);
+      expect(existsSync(fixture.worktreePath)).toBe(true);
+      expect(existsSync(fixture.marker)).toBe(false);
+    });
+
     test("workspace scope skips teardown when the workspace record carries untrustedSource", async () => {
       const fixture = await createTeardownWorktree("untrusted-record");
       const workspaceId = "ws-untrusted-record";
@@ -772,7 +792,8 @@ describe("archiveByScope", () => {
         };
         deps.assertWorkspaceAutomationAllowed = (id) =>
           assertWorkspaceAutomationAllowedForWorkspace(registry, id);
-        deps.isCheckoutUntrusted = (checkoutPath) => isCheckoutUntrusted(registry, checkoutPath);
+        deps.isCheckoutUntrusted = (checkoutPath) =>
+          isCheckoutUntrusted({ registry, checkoutPath });
 
         async function clearInsideCheckoutLock() {
           return clearWorkspaceAutomationBlock(registry, ws2.workspaceId, {
@@ -1711,6 +1732,25 @@ describe("resolveWorkspaceIdAtPath", () => {
     expect(result).toBeNull();
     expect(yielded).toBe(true);
   });
+
+  test.skipIf(process.platform === "win32")(
+    "stops at the first matching worktree before an inaccessible path",
+    async () => {
+      const target = tmpdir();
+      expect(
+        await resolveWorkspaceIdAtPath(
+          {
+            listActiveWorkspaces: async () => [
+              { workspaceId: "first", cwd: target, kind: "worktree" },
+              { workspaceId: "other", cwd: path.join(target, "x".repeat(5000)), kind: "worktree" },
+            ],
+            findWorkspaceIdForCwd: async () => null,
+          },
+          target,
+        ),
+      ).toBe("first");
+    },
+  );
 
   test("prefers the worktree-kind record on an exact cwd tie", async () => {
     const targetPath = "/worktrees/repo/feature";

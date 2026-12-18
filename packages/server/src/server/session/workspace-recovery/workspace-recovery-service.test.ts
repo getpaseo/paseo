@@ -387,6 +387,7 @@ describe("recreating an archived projectless managed workspace", () => {
       pino({ level: "silent" }),
     );
     const provisioning = createWorkspaceProvisioningService({
+      withDirectoryCheckout: (_cwd, run) => run(),
       paseoHome,
       unarchiveWorkspaceAgents: async () => {},
       workspaceRegistry,
@@ -938,6 +939,7 @@ describe("recovery approval ownership for shared archived history", () => {
       pino({ level: "silent" }),
     );
     const provisioning = createWorkspaceProvisioningService({
+      withDirectoryCheckout: (_cwd, run) => run(),
       unarchiveWorkspaceAgents: async () => {},
       workspaceRegistry,
       projectRegistry,

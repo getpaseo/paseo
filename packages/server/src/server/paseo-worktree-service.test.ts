@@ -1255,6 +1255,7 @@ function createDeps(options?: {
   };
   const workspaceGitService = createWorkspaceGitServiceStub();
   const workspaceProvisioning = createWorkspaceProvisioningService({
+    withDirectoryCheckout: (_cwd, run) => run(),
     unarchiveWorkspaceAgents: async () => {},
     projectRegistry,
     workspaceRegistry,

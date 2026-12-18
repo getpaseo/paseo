@@ -52,6 +52,7 @@ import { createTestProjectConfigStore } from "../test-utils/project-config-store
 import { deletePaseoWorktree } from "../utils/worktree.js";
 import {
   assertWorkspaceAutomationAllowedForWorkspace,
+  clearWorkspaceAutomationBlock,
   WorkspaceAutomationBlockedError,
 } from "./workspace-automation-gate.js";
 
@@ -359,6 +360,7 @@ function createPaseoWorktreeForTest(options: {
     },
   };
   const workspaceProvisioning = createWorkspaceProvisioningService({
+    withDirectoryCheckout: (_cwd, run) => run(),
     unarchiveWorkspaceAgents: async () => {},
     projectRegistry,
     workspaceRegistry,
@@ -603,6 +605,7 @@ describe("create-agent worktree setup boundary", () => {
       remove: async () => {},
     };
     const workspaceProvisioning = createWorkspaceProvisioningService({
+      withDirectoryCheckout: (_cwd, run) => run(),
       unarchiveWorkspaceAgents: async () => {},
       projectRegistry,
       workspaceRegistry,
@@ -1575,9 +1578,15 @@ describe("runWorktreeSetupInBackground", () => {
       }),
     );
     const emitted: SessionOutboundMessage[] = [];
-    let blocked = true;
+
     const operations: Array<(signal: AbortSignal) => Promise<void>> = [];
-    const workspace = {
+    let workspace = {
+      untrustedSource: {
+        kind: "change_request",
+        forge: "github",
+        number: 42,
+        headRepository: "fork/repo",
+      },
       workspaceId: "ws-fork",
       cwd: tempDir,
       worktreeRoot: tempDir,
@@ -1585,14 +1594,26 @@ describe("runWorktreeSetupInBackground", () => {
       mainRepoRoot: tempDir,
       archivedAt: null,
     } as PersistedWorkspaceRecord;
+    const badPath = path.join(tempDir, "x".repeat(5000));
+    const inaccessible = {
+      ...workspace,
+      workspaceId: "other",
+      cwd: badPath,
+      worktreeRoot: badPath,
+    };
+    let includeInaccessible = process.platform !== "win32";
+    const registry: Pick<WorkspaceRegistry, "listAll" | "update"> = {
+      listAll: async () => (includeInaccessible ? [workspace, inaccessible] : [workspace]),
+      update: async (id, apply) => {
+        if (id !== workspace.workspaceId) return null;
+        workspace = apply(workspace);
+        return workspace;
+      },
+    };
     const terminalManager = createTerminalManagerStub();
     const dependencies = {
       getWorkspace: async () => workspace,
-      clearAutomationBlock: async () => {
-        if (!blocked) return false;
-        blocked = false;
-        return true;
-      },
+      clearAutomationBlock: (id: string) => clearWorkspaceAutomationBlock(registry, id),
       startWorkspaceSetup: (
         _workspaceId: string,
         operation: (signal: AbortSignal) => Promise<void>,
@@ -1609,6 +1630,19 @@ describe("runWorktreeSetupInBackground", () => {
       onScriptsChanged: null,
     };
 
+    if (includeInaccessible) {
+      await handleWorkspaceSetupRunRequest(dependencies, {
+        type: "workspace.setup.run.request",
+        workspaceId: "ws-fork",
+        requestId: "req-failed-scan",
+      });
+      expect(emitted.pop()).toMatchObject({
+        type: "workspace.setup.run.response",
+        payload: { started: false, error: expect.stringContaining("ENAMETOOLONG") },
+      });
+      expect(operations).toHaveLength(0);
+      includeInaccessible = false;
+    }
     await handleWorkspaceSetupRunRequest(dependencies, {
       type: "workspace.setup.run.request",
       workspaceId: "ws-fork",

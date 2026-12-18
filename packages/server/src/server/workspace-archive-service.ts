@@ -109,14 +109,10 @@ export async function resolveWorkspaceIdAtPath(
 ): Promise<string | null> {
   const resolver = createAsyncPathVariantResolver();
   const activeWorkspaces = await dependencies.listActiveWorkspaces();
-  const exactMatches = await resolver.filterMatching(
-    activeWorkspaces,
-    targetPath,
-    (workspace) => workspace.cwd,
-  );
-  const worktreeMatch = exactMatches.find((workspace) => workspace.kind === "worktree");
-  if (worktreeMatch) {
-    return worktreeMatch.workspaceId;
+  for (const workspace of activeWorkspaces) {
+    if (workspace.kind === "worktree" && (await resolver.matches(targetPath, workspace.cwd))) {
+      return workspace.workspaceId;
+    }
   }
   return dependencies.findWorkspaceIdForCwd(targetPath);
 }
