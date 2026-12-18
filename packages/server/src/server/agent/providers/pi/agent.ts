@@ -3443,7 +3443,7 @@ export class PiRpcAgentClient implements AgentClient {
 
   private async resolvePiLaunch(): Promise<ResolvedProviderLaunch> {
     return resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
+      runtimeSettings: this.runtimeSettings,
       defaultBinary: PI_BINARY_COMMAND,
     });
   }

@@ -1616,7 +1616,7 @@ export class ACPAgentClient implements AgentClient {
     let args: string[];
     try {
       const prefix = await resolveProviderLaunch({
-        commandConfig: this.runtimeSettings?.command,
+        runtimeSettings: this.runtimeSettings,
         defaultBinary: this.defaultCommand[0],
       });
       const resolvedArgs =
@@ -1648,7 +1648,7 @@ export class ACPAgentClient implements AgentClient {
     try {
       const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
       const prefix = await resolveProviderLaunch({
-        commandConfig: this.runtimeSettings?.command,
+        runtimeSettings: this.runtimeSettings,
         defaultBinary: this.defaultCommand[0],
       });
       const availability = await checkProviderLaunchAvailable(
@@ -2039,7 +2039,7 @@ export class ACPAgentClient implements AgentClient {
 
   protected async resolveLaunchCommand(): Promise<{ command: string; args: string[] }> {
     const prefix = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
+      runtimeSettings: this.runtimeSettings,
       defaultBinary: this.defaultCommand[0],
     });
     const availability = await checkProviderLaunchAvailable(prefix);
@@ -2058,7 +2058,7 @@ export class ACPAgentClient implements AgentClient {
 
   async resolveUsageLaunch(): Promise<ProviderLaunch | undefined> {
     const prefix = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
+      runtimeSettings: this.runtimeSettings,
       defaultBinary: this.defaultCommand[0],
     });
     const args =
@@ -3587,7 +3587,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private async spawnProcess(): Promise<SpawnedACPProcess> {
     const prefix = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
+      runtimeSettings: this.runtimeSettings,
       defaultBinary: this.defaultCommand[0],
     });
     const availability = await checkProviderLaunchAvailable(prefix);

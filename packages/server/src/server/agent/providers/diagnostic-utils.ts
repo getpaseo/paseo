@@ -424,6 +424,7 @@ export async function buildBinaryDiagnosticRows(
     version = await resolveCommandVersion({
       command: availability.resolvedPath ?? launch.command,
       args: [...launch.args, "--version"],
+      env: launch.env,
     });
   }
   return [

@@ -77,7 +77,6 @@ import { RewindAppliedError, RewindNotAppliedError } from "./agent-sdk-types.js"
 import {
   resolveProviderLaunch,
   checkProviderLaunchAvailable,
-  createProviderEnv,
   sanitizeProviderEnvOverlay,
   type ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
@@ -228,12 +227,11 @@ class ProviderRuntime {
     const command = this.registration.command;
     if (!command) return undefined;
     const launch = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
+      runtimeSettings: this.runtimeSettings,
       defaultBinary: command[0],
     });
     if (launch.source !== "override") launch.args.unshift(...command.slice(1));
-    const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
-    launch.env = env;
+    const { env } = launch;
     return {
       launch,
       env,

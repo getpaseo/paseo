@@ -114,11 +114,12 @@ describe("resolveProviderLaunch", () => {
     const shim = createExecutable(binDir, "custom-provider");
 
     const launch = await resolveProviderLaunch({
-      commandConfig: { mode: "replace", argv: [shim.command, "--wrapped"] },
+      runtimeSettings: { command: { mode: "replace", argv: [shim.command, "--wrapped"] } },
       defaultBinary: "provider",
     });
 
     expect(launch).toEqual({
+      env: createProviderEnv(),
       command: shim.command,
       args: ["--wrapped"],
       source: "override",
@@ -130,11 +131,12 @@ describe("resolveProviderLaunch", () => {
     const shim = createExecutable(binDir, "custom-provider", "exit 42\n");
 
     const launch = await resolveProviderLaunch({
-      commandConfig: { mode: "replace", argv: [shim.path, "--wrapped"] },
+      runtimeSettings: { command: { mode: "replace", argv: [shim.path, "--wrapped"] } },
       defaultBinary: "provider",
     });
 
     expect(launch).toEqual({
+      env: createProviderEnv(),
       command: shim.path,
       args: ["--wrapped"],
       source: "override",
@@ -147,11 +149,12 @@ describe("resolveProviderLaunch", () => {
     process.env.PATH = `${binDir}${path.delimiter}${originalPath ?? ""}`;
 
     const launch = await resolveProviderLaunch({
-      commandConfig: { mode: "append", args: ["--profile", "work"] },
+      runtimeSettings: { command: { mode: "append", args: ["--profile", "work"] } },
       defaultBinary: binary.command,
     });
 
     expect(launch).toEqual({
+      env: createProviderEnv(),
       command: binary.command,
       args: ["--profile", "work"],
       source: "append",
@@ -168,6 +171,7 @@ describe("resolveProviderLaunch", () => {
     });
 
     expect(launch).toEqual({
+      env: createProviderEnv(),
       command: binary.command,
       args: [],
       source: "default",
@@ -182,6 +186,7 @@ describe("resolveProviderLaunch", () => {
     });
 
     expect(launch).toEqual({
+      env: createProviderEnv(),
       command: "paseo-provider-missing",
       args: [],
       source: "default",
@@ -234,10 +239,12 @@ describe("checkProviderLaunchAvailable", () => {
       });
       env.PATH = `${dir}${path.delimiter}${env.PATH ?? ""}`;
       const launch = await resolveProviderLaunch({
-        commandConfig:
-          lookup === "default"
-            ? undefined
-            : { mode: "replace", argv: [lookup === "absolute" ? executable : command] },
+        runtimeSettings: {
+          command:
+            lookup === "default"
+              ? undefined
+              : { mode: "replace", argv: [lookup === "absolute" ? executable : command] },
+        },
         defaultBinary: command,
       });
 
@@ -252,12 +259,12 @@ describe("checkProviderLaunchAvailable", () => {
         parent: null,
         ordinary: "session",
       });
-      if (configured) {
-        const changed = { ...env };
-        delete changed.ELECTRON_RUN_AS_NODE;
-        await checkProviderLaunchAvailable({ ...launch, env: changed }, { command });
-        expect(JSON.parse(readFileSync(observed, "utf8")).mode).toBeNull();
-      }
+      const changed = createProviderEnv({
+        baseEnv: env,
+        runtimeSettings: { env: configured ? {} : { ELECTRON_RUN_AS_NODE: "1" } },
+      });
+      await checkProviderLaunchAvailable({ ...launch, env: changed }, { command });
+      expect(JSON.parse(readFileSync(observed, "utf8")).mode).toBe(configured ? null : "1");
     },
   );
 
@@ -279,7 +286,7 @@ describe("checkProviderLaunchAvailable", () => {
   test("reports missing override commands as unavailable", async () => {
     process.env.PATH = makeTempDir();
     const launch = await resolveProviderLaunch({
-      commandConfig: { mode: "replace", argv: ["paseo-provider-missing"] },
+      runtimeSettings: { command: { mode: "replace", argv: ["paseo-provider-missing"] } },
       defaultBinary: "provider",
     });
 

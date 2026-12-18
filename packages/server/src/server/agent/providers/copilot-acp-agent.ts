@@ -139,7 +139,7 @@ export class CopilotACPAgentClient extends ACPAgentClient {
   async getDiagnostic(): Promise<{ diagnostic: string }> {
     try {
       const launch = await resolveProviderLaunch({
-        commandConfig: this.runtimeSettings?.command,
+        runtimeSettings: this.runtimeSettings,
         defaultBinary: "copilot",
       });
       const availability = await checkProviderLaunchAvailable(launch);

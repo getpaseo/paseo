@@ -642,7 +642,10 @@ export function codexMicrosoftStoreBinaryCandidates(
     .sort();
 }
 
-export async function findCodexMicrosoftStoreBinary(probe = true): Promise<string | null> {
+export async function findCodexMicrosoftStoreBinary(
+  probe = true,
+  env?: Record<string, string>,
+): Promise<string | null> {
   if (process.platform !== "win32") {
     return null;
   }
@@ -660,7 +663,11 @@ export async function findCodexMicrosoftStoreBinary(probe = true): Promise<strin
   }
 
   for (const candidate of codexMicrosoftStoreBinaryCandidates(packageRoot, entries)) {
-    if (probe ? await probeExecutable(candidate) : await findExecutable(candidate, { probe })) {
+    if (
+      probe
+        ? await probeExecutable(candidate, { env, envMode: env ? "internal" : "external" })
+        : await findExecutable(candidate, { probe })
+    ) {
       return candidate;
     }
   }
@@ -668,10 +675,10 @@ export async function findCodexMicrosoftStoreBinary(probe = true): Promise<strin
   return null;
 }
 
-export async function findDefaultCodexBinary(): Promise<string | null> {
-  const pathBinary = await findExecutable("codex");
+export async function findDefaultCodexBinary(env?: Record<string, string>): Promise<string | null> {
+  const pathBinary = await findExecutable("codex", { env, envMode: env ? "internal" : "external" });
   if (pathBinary) return pathBinary;
-  return await findCodexMicrosoftStoreBinary();
+  return await findCodexMicrosoftStoreBinary(true, env);
 }
 
 async function resolveCodexLaunchPrefix(
@@ -705,7 +712,7 @@ async function resolveCodexLaunch(
   runtimeSettings?: ProviderRuntimeSettings,
 ): Promise<ResolvedProviderLaunch> {
   return resolveProviderLaunch({
-    commandConfig: runtimeSettings?.command,
+    runtimeSettings,
     defaultBinary: {
       command: "codex",
       resolvePath: findDefaultCodexBinary,

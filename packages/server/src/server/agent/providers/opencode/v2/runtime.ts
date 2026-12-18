@@ -228,7 +228,7 @@ export class V2Runtime {
 
     const { settings, managedProcesses, logger } = this.options;
     const launch = await resolveProviderLaunch({
-      commandConfig: settings?.command,
+      runtimeSettings: settings,
       defaultBinary: "opencode",
     });
     const cwd = resolveOpenCodeHomeDir();

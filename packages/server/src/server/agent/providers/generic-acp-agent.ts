@@ -122,7 +122,10 @@ export class GenericACPAgentClient extends ACPAgentClient {
 
   private async resolveConfiguredLaunch() {
     return resolveProviderLaunch({
-      commandConfig: { mode: "replace", argv: this.command },
+      runtimeSettings: {
+        ...this.runtimeSettings,
+        command: { mode: "replace", argv: this.command },
+      },
       defaultBinary: this.command[0],
     });
   }

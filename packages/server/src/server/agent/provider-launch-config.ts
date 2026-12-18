@@ -46,7 +46,7 @@ export interface ResolvedProviderLaunch {
   args: string[];
   source: ProviderLaunchSource;
   /** Finalized provider environment from createProviderEnv(), ready for child execution. */
-  env?: ExternalProcessEnv;
+  env: ExternalProcessEnv;
 }
 
 export interface ProviderLaunchAvailability {
@@ -75,7 +75,7 @@ export async function defaultProviderExecutableError(
 
 export interface ProviderLaunchDefault {
   command: string;
-  resolvePath?: () => Promise<string | null>;
+  resolvePath?: (env: ExternalProcessEnv) => Promise<string | null>;
 }
 
 function normalizeLaunchDefault(
@@ -89,12 +89,12 @@ function normalizeLaunchDefault(
 
 async function resolveLaunchPath(
   command: string,
-  env?: ProcessEnvRecord,
+  env: ExternalProcessEnv,
   options?: { probe?: boolean },
 ): Promise<string | null> {
   const found = await findExecutable(command, {
     env,
-    envMode: env ? "internal" : "external",
+    envMode: "internal",
     probe: options?.probe,
   });
   if (found) {
@@ -108,28 +108,31 @@ async function resolveLaunchPath(
 
 async function resolveDefaultLaunchPath(
   defaultBinary: ProviderLaunchDefault,
-  env?: ProcessEnvRecord,
+  env: ExternalProcessEnv,
   options?: { probe?: boolean },
 ): Promise<string | null> {
   return defaultBinary.resolvePath
-    ? await defaultBinary.resolvePath()
+    ? await defaultBinary.resolvePath(env)
     : await resolveLaunchPath(defaultBinary.command, env, options);
 }
 
 export interface ResolveProviderLaunchOptions {
-  commandConfig?: ProviderCommand;
+  runtimeSettings?: ProviderRuntimeSettings;
   defaultBinary?: string | ProviderLaunchDefault;
 }
 
 export async function resolveProviderLaunch({
-  commandConfig,
+  runtimeSettings,
   defaultBinary,
 }: ResolveProviderLaunchOptions): Promise<ResolvedProviderLaunch> {
+  const commandConfig = runtimeSettings?.command;
+  const env = createProviderEnv({ runtimeSettings });
   if (commandConfig?.mode === "replace") {
     const command = commandConfig.argv[0];
     return {
       command,
       args: commandConfig.argv.slice(1),
+      env,
       source: "override",
     };
   }
@@ -142,6 +145,7 @@ export async function resolveProviderLaunch({
   return {
     command: normalizedDefault.command,
     args,
+    env,
     source: commandConfig?.mode === "append" ? "append" : "default",
   };
 }
@@ -167,7 +171,7 @@ export async function resolveProviderCommandPrefix(
 ): Promise<ProviderCommandPrefix> {
   if (commandConfig?.mode === "replace") {
     const launch = await resolveProviderLaunch({
-      commandConfig,
+      runtimeSettings: { command: commandConfig },
     });
     return {
       command: launch.command,
@@ -177,7 +181,7 @@ export async function resolveProviderCommandPrefix(
 
   const defaultCommand = await resolveDefaultCommand();
   const launch = await resolveProviderLaunch({
-    commandConfig,
+    runtimeSettings: { command: commandConfig },
     defaultBinary: {
       command: defaultCommand,
       resolvePath: async () => defaultCommand,
@@ -417,7 +421,7 @@ export async function isProviderCommandAvailable(
   try {
     if (commandConfig?.mode === "replace") {
       const launch = await resolveProviderLaunch({
-        commandConfig,
+        runtimeSettings: { command: commandConfig },
       });
       const availability = await checkProviderLaunchAvailable(launch);
       return availability.available;
@@ -428,7 +432,10 @@ export async function isProviderCommandAvailable(
       command: defaultCommand,
       resolvePath: async () => defaultCommand,
     };
-    const launch = await resolveProviderLaunch({ commandConfig, defaultBinary });
+    const launch = await resolveProviderLaunch({
+      runtimeSettings: { command: commandConfig },
+      defaultBinary,
+    });
     const availability = await checkProviderLaunchAvailable(launch, defaultBinary);
     return availability.available;
   } catch {

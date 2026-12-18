@@ -3351,7 +3351,7 @@ export class OmpAgentClient implements AgentClient {
 
   private async resolveOmpLaunch(): Promise<ResolvedProviderLaunch> {
     return resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
+      runtimeSettings: this.runtimeSettings,
       defaultBinary: "omp",
     });
   }

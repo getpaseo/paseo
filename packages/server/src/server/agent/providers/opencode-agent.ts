@@ -1860,7 +1860,7 @@ export class OpenCodeAgentClient implements AgentClient {
 
   async isAvailable(): Promise<boolean> {
     const launch = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
+      runtimeSettings: this.runtimeSettings,
       defaultBinary: "opencode",
     });
     const availability = await checkProviderLaunchAvailable(launch);
@@ -1874,7 +1874,7 @@ export class OpenCodeAgentClient implements AgentClient {
   async getDiagnostic(): Promise<{ diagnostic: string }> {
     try {
       const launch = await resolveProviderLaunch({
-        commandConfig: this.runtimeSettings?.command,
+        runtimeSettings: this.runtimeSettings,
         defaultBinary: "opencode",
       });
       const availability = await checkProviderLaunchAvailable(launch);
