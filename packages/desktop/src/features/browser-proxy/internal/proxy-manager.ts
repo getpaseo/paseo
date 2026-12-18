@@ -88,6 +88,8 @@ interface HostProxyEntry {
   boundPartitions: Map<string, { partition: string; session: BrowserProxySessionLike }>;
   bindPromises: Map<string, Promise<boolean>>;
   mux: TunnelMuxClient | null;
+  /** Incremented on every target change so an in-flight dial can detect it went stale. */
+  targetGeneration: number;
   connectPromise: Promise<TunnelMuxClient> | null;
   routePromise: Promise<number> | null;
   activeSockets: Set<Socket>;
@@ -300,34 +302,47 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     setEntryStatus(entry, nextStatus, null);
 
     const connectTask = (async () => {
-      const ticket = await deps.requestTicket(entry.serverId);
-      if (entry.disposed) {
-        throw new Error("Host browser proxy was disposed");
-      }
-      const wire = await openTunnelWire({
-        target: entry.target,
-        ticket,
-      });
-      if (entry.disposed) {
-        wire.close();
-        throw new Error("Host browser proxy was disposed");
-      }
-
-      const mux = new TunnelMuxClient(wire);
-      entry.mux = mux;
-      mux.onClose(() => {
-        if (entry.mux === mux) {
-          entry.mux = null;
-          if (!entry.disposed && hasBoundSession(entry)) {
-            setEntryStatus(entry, "reconnecting", null);
-          }
+      for (;;) {
+        const generation = entry.targetGeneration;
+        const dialTarget = entry.target;
+        const ticket = await deps.requestTicket(entry.serverId);
+        if (entry.disposed) {
+          throw new Error("Host browser proxy was disposed");
         }
-      });
+        if (entry.targetGeneration !== generation) {
+          continue;
+        }
+        const wire = await openTunnelWire({
+          target: dialTarget,
+          ticket,
+        });
+        if (entry.disposed) {
+          wire.close();
+          throw new Error("Host browser proxy was disposed");
+        }
+        if (entry.targetGeneration !== generation || !targetsEqual(entry.target, dialTarget)) {
+          // The target changed while dialing: this tunnel points at the old
+          // host, so close it and redial toward the current target.
+          wire.close();
+          continue;
+        }
 
-      if (hasBoundSession(entry)) {
-        setEntryStatus(entry, "ready", null);
+        const mux = new TunnelMuxClient(wire);
+        entry.mux = mux;
+        mux.onClose(() => {
+          if (entry.mux === mux) {
+            entry.mux = null;
+            if (!entry.disposed && hasBoundSession(entry)) {
+              setEntryStatus(entry, "reconnecting", null);
+            }
+          }
+        });
+
+        if (hasBoundSession(entry)) {
+          setEntryStatus(entry, "ready", null);
+        }
+        return mux;
       }
-      return mux;
     })();
 
     entry.connectPromise = connectTask;
@@ -430,6 +445,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     if (existing && !existing.disposed) {
       if (!targetsEqual(existing.target, target)) {
         existing.target = target;
+        existing.targetGeneration += 1;
         // Close existing tunnel so the next connect uses the updated target
         // while keeping the fixed local SOCKS5 port intact!
         existing.mux?.close();
@@ -448,6 +464,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
       boundPartitions: new Map(),
       bindPromises: new Map(),
       mux: null,
+      targetGeneration: 0,
       connectPromise: null,
       routePromise: null,
       activeSockets: new Set(),
@@ -468,6 +485,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
 
     const entry = getOrCreateEntry(serverId, input.target);
     if (input.forceReconnect && entry.mux) {
+      entry.targetGeneration += 1;
       entry.mux.close();
       entry.mux = null;
     }
@@ -497,6 +515,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
     if (!entry || entry.disposed) return;
     if (!targetsEqual(entry.target, input.target)) {
       entry.target = input.target;
+      entry.targetGeneration += 1;
       entry.mux?.close();
       entry.mux = null;
       if (hasBoundSession(entry)) {
@@ -553,6 +572,7 @@ export function createBrowserProxyManager(deps: BrowserProxyManagerDeps): Browse
   async function disposeEntry(entry: HostProxyEntry): Promise<void> {
     if (entry.disposed) return;
     entry.disposed = true;
+    entry.targetGeneration += 1;
     entriesByServerId.delete(entry.serverId);
     for (const { partition, session } of entry.boundPartitions.values()) {
       allowedPartitions.delete(partition);

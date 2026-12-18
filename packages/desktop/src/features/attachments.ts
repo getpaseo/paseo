@@ -146,8 +146,27 @@ function parseReferencedIds(value: unknown): Set<string> {
 export function createDesktopAttachmentManager(): DesktopAttachmentManager {
   const windows = new Map<number, WindowAttachmentState>();
   const inFlightWriteCounts = new Map<string, number>();
-  const pendingDeletes = new Map<string, Promise<void>>();
+  // Per-attachment lock tails: writes and deletes for the same ID run serially,
+  // so a delete can never land on a file a concurrent write just produced.
+  const attachmentLockTails = new Map<string, Promise<void>>();
   let gcTail: Promise<void> = Promise.resolve();
+
+  function withAttachmentLock<T>(attachmentId: string, operation: () => Promise<T>): Promise<T> {
+    const previous = attachmentLockTails.get(attachmentId) ?? Promise.resolve();
+    const result = previous.then(operation, operation);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    attachmentLockTails.set(attachmentId, tail);
+    void tail.then(() => {
+      if (attachmentLockTails.get(attachmentId) === tail) {
+        attachmentLockTails.delete(attachmentId);
+      }
+      return true;
+    });
+    return result;
+  }
 
   function getOrCreateWindow(windowId: number): WindowAttachmentState {
     let state = windows.get(windowId);
@@ -172,11 +191,7 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
     touchWindowAttachment(windowId, attachmentId);
     inFlightWriteCounts.set(attachmentId, (inFlightWriteCounts.get(attachmentId) ?? 0) + 1);
     try {
-      const deleting = pendingDeletes.get(attachmentId);
-      if (deleting) {
-        await deleting.catch(() => undefined);
-      }
-      return await write();
+      return await withAttachmentLock(attachmentId, write);
     } finally {
       const nextCount = (inFlightWriteCounts.get(attachmentId) ?? 1) - 1;
       if (nextCount <= 0) {
@@ -332,12 +347,19 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
     async deleteManagedAttachmentFile(input, windowId = DEFAULT_WINDOW_ID) {
       const filePath = resolveManagedAttachmentPath(input.path);
       const attachmentId = parseAttachmentIdFromPath(filePath);
-      const windowState = windows.get(windowId);
-      if (attachmentId && windowState) {
-        windowState.touchedAt.delete(attachmentId);
-        windowState.reportedIds?.delete(attachmentId);
+      const remove = async () => {
+        const windowState = windows.get(windowId);
+        if (attachmentId && windowState) {
+          windowState.touchedAt.delete(attachmentId);
+          windowState.reportedIds?.delete(attachmentId);
+        }
+        await rm(filePath, { force: true });
+      };
+      if (attachmentId) {
+        await withAttachmentLock(attachmentId, remove);
+      } else {
+        await remove();
       }
-      await rm(filePath, { force: true });
       return true;
     },
 
@@ -375,19 +397,23 @@ export function createDesktopAttachmentManager(): DesktopAttachmentManager {
           (entry) => entry.isFile() && !protectedIds.has(path.parse(entry.name).name),
         );
 
-        await Promise.all(
+        const results = await Promise.all(
           toDelete.map((entry) => {
             const id = path.parse(entry.name).name;
-            const deletion = rm(path.join(dirPath, entry.name), { force: true }).finally(() => {
-              if (pendingDeletes.get(id) === deletion) {
-                pendingDeletes.delete(id);
+            return withAttachmentLock(id, async () => {
+              // Re-check protection inside the per-ID lock: a write that started
+              // after the snapshot (or while this delete waited on the lock) must
+              // never have its freshly written file removed. Writes enqueued
+              // after this delete run afterwards and recreate the file.
+              if (collectProtectedIds().has(id)) {
+                return false;
               }
+              await rm(path.join(dirPath, entry.name), { force: true });
+              return true;
             });
-            pendingDeletes.set(id, deletion);
-            return deletion;
           }),
         );
-        deletedCount = toDelete.length;
+        deletedCount = results.filter(Boolean).length;
       })();
 
       gcTail = current.catch(() => undefined);
