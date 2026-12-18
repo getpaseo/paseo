@@ -327,13 +327,25 @@ describe("OMP xd:// mount notices", () => {
     const mount = "xd://: mounted browser";
     const unmount = "xd://: unmounted browser";
     omp.latestSession().emit(notice(mount));
-    const release = session.subscribe(() => {}, { timelineOwner: true });
+    await expect.poll(() => notifications(items), { timeout: 10_000 }).toEqual([mount]);
+    const owned: AgentTimelineItem[] = [];
+    const release = session.subscribe(
+      (event) => {
+        if (event.type === "timeline") owned.push(event.item);
+      },
+      { timelineOwner: true },
+    );
     omp.latestSession().emit(notice(unmount));
+    await expect.poll(() => notifications(owned), { timeout: 10_000 }).toEqual([unmount]);
+    expect(notifications(items)).toEqual([mount, unmount]);
     release();
     omp.latestSession().emit(notice(mount));
     omp.latestSession().emit(notice(mount));
-    await waitForImmediate();
-    expect(notifications(items)).toEqual([mount, unmount, mount]);
+    omp.latestSession().emit(notice("Session saved", { source: null }));
+    await expect
+      .poll(() => notifications(items), { timeout: 10_000 })
+      .toEqual([mount, unmount, mount, "Session saved"]);
+    expect(notifications(owned)).toEqual([unmount]);
   });
 
   test("the timeline owner receives delivery decisions alongside copied notices", async () => {
