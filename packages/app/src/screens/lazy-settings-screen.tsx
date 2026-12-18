@@ -1,4 +1,3 @@
-import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -26,12 +25,13 @@ function renderSettingsError(error: string, retry: () => void) {
   return <SettingsRenderError error={error} onRetry={retry} />;
 }
 
+function handleSettingsRenderErrorBack(): void {
+  // Exit Settings rather than navigating to a Settings parent or drawer that reveals the same failure.
+  returnFromSettings({ kind: "root" });
+}
+
 function SettingsRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
   const { t } = useTranslation();
-  const handleBack = useCallback(() => {
-    // Exit Settings rather than navigating to a Settings parent or drawer that reveals the same failure.
-    returnFromSettings({ kind: "root" });
-  }, []);
   return (
     <RenderErrorFallback
       title={t("settings.loadFailed")}
@@ -41,7 +41,12 @@ function SettingsRenderError({ error, onRetry }: { error: string; onRetry: () =>
       testID="settings-render-error"
       retryTestID="settings-render-error-retry"
     >
-      <Button variant="ghost" size="sm" onPress={handleBack} testID="settings-render-error-back">
+      <Button
+        variant="ghost"
+        size="sm"
+        onPress={handleSettingsRenderErrorBack}
+        testID="settings-render-error-back"
+      >
         {t("settings.backToWorkspace")}
       </Button>
     </RenderErrorFallback>
