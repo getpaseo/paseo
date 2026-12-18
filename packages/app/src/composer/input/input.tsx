@@ -1715,7 +1715,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isDictationProcessing,
       dictationStatus,
     );
-    // Restore prior editing focus after navigation or dictation only for fine pointers.
+    // Restore prior editing focus after navigation only for fine pointers.
     // Restoring touch focus would reopen the software keyboard.
     // Read pointer capability when restoring, without making a pointer change itself
     // a focus trigger.
@@ -1725,10 +1725,21 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         // Hiding a retained tab only blurs its editor after the browser renders.
         // A quick return before that frame would otherwise keep touch focus.
         textInputRef.current?.blur();
-      } else if (isPaneFocused && !showDictationOverlay && focusIntentRef.current && finePointer) {
+      } else if (isPaneFocused && focusIntentRef.current && finePointer) {
         textInputRef.current?.focus();
       }
-    }, [isPaneFocused, showDictationOverlay]);
+    }, [isPaneFocused]);
+
+    useLayoutEffect(() => {
+      if (showDictationOverlay || !paneFocusedRef.current || !focusIntentRef.current) return;
+      if (!isWeb || !hasFinePointer()) return;
+      // Hiding the editor can leave focus on the document. Respect any new focus target.
+      if (document.activeElement === document.body) {
+        textInputRef.current?.focus();
+      } else if (!isInputFocusedRef.current) {
+        focusIntentRef.current = false;
+      }
+    }, [showDictationOverlay]);
     const showRealtimeOverlay = isRealtimeVoiceForCurrentAgent;
     const showOverlay = showDictationOverlay || showRealtimeOverlay;
     const surfacePresentation = resolveComposerSurfacePresentation(showOverlay);

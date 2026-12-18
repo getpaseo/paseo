@@ -66,7 +66,7 @@ function enableDictationCapability(message: WebSocketMessage): WebSocketMessage 
   return JSON.stringify(envelope);
 }
 
-async function installDictationFailureHarness(page: Page) {
+async function installDictationFailureHarness(page: Page, beforeFinal?: () => Promise<void>) {
   let resolveAudioChunk!: () => void;
   let resolveCreateRequest!: () => void;
   const audioChunk = new Promise<void>((resolve) => {
@@ -80,7 +80,7 @@ async function installDictationFailureHarness(page: Page) {
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
 
-    ws.onMessage((message) => {
+    ws.onMessage(async (message) => {
       const request = sessionMessage(message);
       const type = request?.type;
       const dictationId = typeof request?.dictationId === "string" ? request.dictationId : null;
@@ -106,6 +106,7 @@ async function installDictationFailureHarness(page: Page) {
           type: "dictation_stream_finish_accepted",
           payload: { dictationId, timeoutMs: 5_000 },
         });
+        await beforeFinal?.();
         sendSessionMessage(ws, {
           type: "dictation_stream_final",
           payload: { dictationId, text: TRANSCRIPT },
@@ -313,5 +314,29 @@ test("shows dictation failure when the terminal prompt starts it by shortcut", a
   } finally {
     await profiles.restore();
     await workspace.cleanup();
+  }
+});
+
+test("keeps Find focused when dictation finishes", async ({ page }) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "dictation-find-",
+    title: "Dictation Find",
+  });
+  const find = page.getByRole("textbox", { name: "Find in pane", exact: true });
+  await installSyntheticMicrophone(page);
+  const harness = await installDictationFailureHarness(page, async () => {
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(find).toBeFocused();
+  });
+  try {
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+    await composerLocator(page).press("ControlOrMeta+d");
+    await harness.waitForAudio();
+    await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
+    await expect(composerLocator(page)).toHaveValue(TRANSCRIPT);
+    await expect(find).toBeFocused();
+  } finally {
+    await agent.cleanup();
   }
 });

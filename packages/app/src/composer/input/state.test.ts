@@ -24,10 +24,10 @@ const disconnected = { isConnected: false } as never;
 
 function createDictationKeyboard({
   startsRecording,
-  pending = false,
+  emptyResult = false,
 }: {
   startsRecording: boolean;
-  pending?: boolean;
+  emptyResult?: boolean;
 }) {
   let isRecording = false;
   const actions: string[] = [];
@@ -36,7 +36,7 @@ function createDictationKeyboard({
     actions,
     press: (action: MessageInputKeyboardActionKind) =>
       runMessageInputKeyboardAction(action, {
-        discardEmptyResult: pending
+        discardEmptyResult: emptyResult
           ? () => {
               actions.push("discard");
             }
@@ -167,8 +167,8 @@ describe("computeCanStartDictation", () => {
 });
 
 describe("dictation keyboard behavior", () => {
-  it("keeps voice and recording shortcuts from replacing a pending result", () => {
-    const keyboard = createDictationKeyboard({ startsRecording: true, pending: true });
+  it("keeps voice and recording shortcuts from replacing an empty result", () => {
+    const keyboard = createDictationKeyboard({ startsRecording: true, emptyResult: true });
     expect(keyboard.press("voice-toggle")).toBe(true);
     expect(keyboard.press("dictation-toggle")).toBe(true);
     expect(keyboard.press("dictation-confirm")).toBe(false);
