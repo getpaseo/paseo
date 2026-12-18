@@ -1663,6 +1663,8 @@ export const ptBR: TranslationResources = {
         archivedCount: "{{count}} workspaces arquivados",
         undoArchive: "Desfazer",
         undoArchiveFailed: "Não foi possível desfazer o arquivamento",
+        markAsReadFailed: "Não foi possível marcar o workspace como lido",
+        markAsUnreadFailed: "Não foi possível marcar o workspace como não lido",
         archivedDirectoryLeftBehind:
           "Workspace arquivado. A pasta dele continua no disco: {{path}}",
       },

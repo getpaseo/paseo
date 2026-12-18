@@ -1647,6 +1647,8 @@ export const en = {
         archivedCount: "{{count}} workspaces archived",
         undoArchive: "Undo",
         undoArchiveFailed: "Couldn't undo the archive",
+        markAsReadFailed: "Failed to mark workspace as read",
+        markAsUnreadFailed: "Failed to mark workspace as unread",
         archivedDirectoryLeftBehind: "Workspace archived. Its folder is still on disk: {{path}}",
       },
     },

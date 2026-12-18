@@ -21,6 +21,7 @@ import { KeyboardRoot } from "@/keyboard";
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
 import { getHostRuntimeStore, type HostRuntimeController } from "@/runtime/host-runtime";
 import type { UseWorkspaceScriptsMenuPagesInput } from "@/screens/workspace/scripts";
+import { useWorkspaceHeaderManagement } from "@/screens/workspace/workspace-header-management";
 import { WorkspaceHeaderMenuMobile } from "@/screens/workspace/workspace-header-menu";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
@@ -528,29 +529,40 @@ describe("useWorkspaceArchive running-agent confirmations", () => {
     const root = createRoot(container);
     mounted.push({ root, container });
 
+    function TargetWorkspaceHeader() {
+      const management = useWorkspaceHeaderManagement({
+        workspace: TARGET_WORKSPACE_REF,
+        descriptor: target,
+      });
+      return (
+        <WorkspaceHeaderMenuMobile
+          workspace={TARGET_WORKSPACE_REF}
+          management={management}
+          scripts={NOOP_SCRIPTS}
+          showCreateBrowserTab={false}
+          createTerminalDisabled={false}
+          canReopenClosedTab={false}
+          onReopenClosedTab={NOOP}
+          onCreateTerminalWithProfile={NOOP}
+          onCreateBrowser={NOOP}
+          currentBranchName={null}
+          showWorkspaceSetup={false}
+          importAgentDisabled={false}
+          copyPathDisabled={false}
+          onOpenImportSheet={NOOP}
+          onCopyWorkspacePath={NOOP}
+          onCopyBranchName={NOOP}
+          onOpenSetupTab={NOOP}
+        />
+      );
+    }
+
     try {
       act(() => {
         root.render(
           <MenuTestProviders queryClient={queryClient}>
             <OverlayTestProviders>
-              <WorkspaceHeaderMenuMobile
-                workspace={TARGET_WORKSPACE_REF}
-                scripts={NOOP_SCRIPTS}
-                showCreateBrowserTab={false}
-                createTerminalDisabled={false}
-                canReopenClosedTab={false}
-                onReopenClosedTab={NOOP}
-                onCreateTerminalWithProfile={NOOP}
-                onCreateBrowser={NOOP}
-                currentBranchName={null}
-                showWorkspaceSetup={false}
-                importAgentDisabled={false}
-                copyPathDisabled={false}
-                onOpenImportSheet={NOOP}
-                onCopyWorkspacePath={NOOP}
-                onCopyBranchName={NOOP}
-                onOpenSetupTab={NOOP}
-              />
+              <TargetWorkspaceHeader />
             </OverlayTestProviders>
           </MenuTestProviders>,
         );

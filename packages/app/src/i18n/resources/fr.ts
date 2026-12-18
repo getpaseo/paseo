@@ -1667,6 +1667,8 @@ export const fr: TranslationResources = {
         archivedCount: "{{count}} espaces de travail archivés",
         undoArchive: "Annuler",
         undoArchiveFailed: "Impossible d’annuler l’archivage",
+        markAsReadFailed: "Impossible de marquer l’espace de travail comme lu",
+        markAsUnreadFailed: "Impossible de marquer l’espace de travail comme non lu",
         archivedDirectoryLeftBehind:
           "Espace de travail archivé. Son dossier est toujours sur le disque : {{path}}",
       },

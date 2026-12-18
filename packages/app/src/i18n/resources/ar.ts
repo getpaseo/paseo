@@ -1664,6 +1664,8 @@ export const ar: TranslationResources = {
         archivedCount: "تمت أرشفة {{count}} مساحات عمل",
         undoArchive: "تراجع",
         undoArchiveFailed: "تعذّر التراجع عن الأرشفة",
+        markAsReadFailed: "تعذّر وضع علامة مقروء على مساحة العمل",
+        markAsUnreadFailed: "تعذّر وضع علامة غير مقروء على مساحة العمل",
         archivedDirectoryLeftBehind: "تمت أرشفة مساحة العمل. لا يزال مجلدها على القرص: {{path}}",
       },
     },
