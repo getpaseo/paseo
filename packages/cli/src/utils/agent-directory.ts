@@ -1,5 +1,5 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import { resolveAgentId, type connectToDaemon } from "./client.js";
+import { matchAgents, type connectToDaemon } from "./client.js";
 
 type DaemonClient = Awaited<ReturnType<typeof connectToDaemon>>;
 type FetchAgentsOptions = NonNullable<Parameters<DaemonClient["fetchAgents"]>[0]>;
@@ -71,6 +71,14 @@ export async function resolveAgentEntry(
     return fetchResult?.agent.id.toLowerCase() === agentId ? fetchResult.agent : null;
   }
 
+  // The daemon matches prefixes case-sensitively and can also return an exact title.
+  // Check all stored IDs before letting a mixed-case title win.
+  const prefix = trimmed.toLowerCase();
+  if (prefix !== trimmed && /^[a-f0-9-]+$/.test(prefix)) {
+    const result = await client.fetchAgent({ agentId: prefix });
+    if (result?.agent.id.toLowerCase().startsWith(prefix)) return result.agent;
+  }
+
   const fetchResult = await client.fetchAgent({ agentId: trimmed });
   if (fetchResult) {
     return fetchResult.agent;
@@ -79,25 +87,11 @@ export async function resolveAgentEntry(
   const agents = await fetchAllAgents(client, {
     filter: { includeArchived: true, includeBackground: true },
   });
-  const query = trimmed.toLowerCase();
-  const prefixMatches = agents.filter((entry) => entry.id.toLowerCase().startsWith(query));
-  if (prefixMatches.length > 1) {
+  const matches = matchAgents(trimmed, agents);
+  if (matches.length > 1) {
     throw new Error(
-      `Agent identifier "${trimmed}" is ambiguous (${formatAmbiguousAgentIds(prefixMatches)})`,
+      `Agent identifier "${trimmed}" is ambiguous (${formatAmbiguousAgentIds(matches)})`,
     );
   }
-  if (prefixMatches.length === 0) {
-    const titleMatches = agents.filter((entry) => entry.title?.toLowerCase() === query);
-    if (titleMatches.length > 1) {
-      throw new Error(
-        `Agent title "${trimmed}" is ambiguous (${formatAmbiguousAgentIds(titleMatches)})`,
-      );
-    }
-  }
-
-  const listedId = resolveAgentId(trimmed, agents);
-  if (!listedId) {
-    return null;
-  }
-  return agents.find((entry) => entry.id === listedId) ?? null;
+  return matches[0] ?? null;
 }
