@@ -278,7 +278,7 @@ function EditableMarkdownBody({
         testID="markdown-editor"
         uniProps={compactLayout ? compactLayoutEditor : wideLayoutEditor}
       />
-      {lightbox ? <AttachmentLightbox source={lightbox} onClose={closeImage} /> : null}
+      {lightbox !== null && <AttachmentLightbox source={lightbox} onClose={closeImage} />}
     </ImagesContext>
   );
 }

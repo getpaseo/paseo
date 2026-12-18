@@ -16,7 +16,13 @@ const PLACEMENT_KEY = new PluginKey<DecorationSet>("paseoMarkdownImagePlacement"
 /** Marks an image the read-only preview draws as a block. */
 const STANDALONE = { standalone: true };
 
-function imageOf(attributes: Record<string, unknown>, inline: boolean): MarkdownImageAttributes {
+interface ImageOfInput {
+  attributes: Record<string, unknown>;
+  /** Drawn inside its line of text, not as a block alone on its line. */
+  inline: boolean;
+}
+
+function imageOf({ attributes, inline }: ImageOfInput): MarkdownImageAttributes {
   return {
     src: typeof attributes.src === "string" ? attributes.src : "",
     alt: typeof attributes.alt === "string" ? attributes.alt : "",
@@ -92,7 +98,7 @@ export const markdownImagePlacement = Extension.create({
 
 export function markdownImageView(host: MarkdownViewHost): AnyExtension {
   function ImageView({ node, decorations }: ReactNodeViewProps): ReactElement {
-    const image = imageOf(node.attrs, !isStandalone(decorations));
+    const image = imageOf({ attributes: node.attrs, inline: !isStandalone(decorations) });
     return <NodeViewWrapper as="span">{host.props().renderImage(image)}</NodeViewWrapper>;
   }
 

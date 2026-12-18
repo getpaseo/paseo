@@ -89,7 +89,7 @@ export function useMarkdownLinks({
 
   const describe = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
     const link = read(pressed);
-    const linkWorkspace = resolveLinkMenuWorkspace(environment, httpsOnly);
+    const linkWorkspace = resolveLinkMenuWorkspace({ environment, httpsOnly });
     const describeUrl = (url: string): LinkMenuSubject | null => {
       const classified = classifyLink(url);
       if (classified.kind === "block") return null;
@@ -111,10 +111,16 @@ export function useMarkdownLinks({
   return { press, describe };
 }
 
-function resolveLinkMenuWorkspace(
-  environment: ReturnType<typeof useAssistantFileLinkEnvironment>,
-  httpsOnly: boolean,
-): LinkMenuWorkspace | null {
+interface LinkMenuWorkspaceInput {
+  environment: ReturnType<typeof useAssistantFileLinkEnvironment>;
+  /** Only absolute `https://` links open, so no link has a workspace. */
+  httpsOnly: boolean;
+}
+
+function resolveLinkMenuWorkspace({
+  environment,
+  httpsOnly,
+}: LinkMenuWorkspaceInput): LinkMenuWorkspace | null {
   if (httpsOnly || !environment.workspaceRoot) return null;
   if (environment.workspace) {
     return { workspace: environment.workspace, workspaceRoot: environment.workspaceRoot };

@@ -99,13 +99,13 @@ function withoutEnding(blocks: readonly MarkdownBlock[]): readonly MarkdownBlock
 }
 
 /** Puts the document's ending after the last block and sets every other block apart. */
-function placeEnding({
-  blocks,
-  ending,
-}: {
+interface PlaceEndingInput {
   blocks: readonly MarkdownBlock[];
+  /** What follows the last block, such as the final line feed. */
   ending: string;
-}): MarkdownBlock[] {
+}
+
+function placeEnding({ blocks, ending }: PlaceEndingInput): MarkdownBlock[] {
   return blocks.map((block, index) => {
     if (index === blocks.length - 1) return { ...block, separator: ending };
     if (block.separator !== "") return block;
@@ -113,15 +113,14 @@ function placeEnding({
   });
 }
 
-function rewriteBlock({
-  codec,
-  original,
-  canonical,
-}: {
+interface RewriteBlockInput {
   codec: MarkdownCodec;
+  /** The block as the file had it, or null for a new block. */
   original: MarkdownBlock | null;
   canonical: string;
-}): MarkdownBlock {
+}
+
+function rewriteBlock({ codec, original, canonical }: RewriteBlockInput): MarkdownBlock {
   if (!original) return { source: canonical, separator: BLOCK_SEPARATOR, canonical };
   const merged = mergeBlockSource({
     base: original.canonical,
@@ -132,15 +131,13 @@ function rewriteBlock({
   return { source, separator: original.separator, canonical };
 }
 
-function parsesToBlock({
-  codec,
-  source,
-  canonical,
-}: {
+interface ParsesToBlockInput {
   codec: MarkdownCodec;
   source: string;
   canonical: string;
-}): boolean {
+}
+
+function parsesToBlock({ codec, source, canonical }: ParsesToBlockInput): boolean {
   const parsed = codec.parse(source);
   if (!parsed || parsed.leading !== "" || parsed.blocks.length !== 1) return false;
   const [block] = parsed.blocks;
@@ -154,15 +151,12 @@ function parsesToBlock({
  * that never ends, such as a fence left open at the end of the file, would still take it in; that
  * block is written in canonical form too, which closes it.
  */
-function settleInPlace({
-  codec,
-  blocks,
-  index,
-}: {
-  codec: MarkdownCodec;
+interface SettleInPlaceInput extends HoldsInPlaceInput {
+  /** Rewritten in place. */
   blocks: MarkdownBlock[];
-  index: number;
-}): void {
+}
+
+function settleInPlace({ codec, blocks, index }: SettleInPlaceInput): void {
   if (holdsInPlace({ codec, blocks, index })) return;
   blocks[index] = inCanonicalForm(blocks, index);
   if (index === 0) return;
@@ -192,15 +186,13 @@ function separatedBlock(separator: string, isLast: boolean): string {
   return BLOCK_SEPARATOR;
 }
 
-function holdsInPlace({
-  codec,
-  blocks,
-  index,
-}: {
+interface HoldsInPlaceInput {
   codec: MarkdownCodec;
   blocks: readonly MarkdownBlock[];
   index: number;
-}): boolean {
+}
+
+function holdsInPlace({ codec, blocks, index }: HoldsInPlaceInput): boolean {
   const neighbourhood: MarkdownBlock[] = [];
   if (index > 0) neighbourhood.push(blocks[index - 1]);
   neighbourhood.push(blocks[index]);
