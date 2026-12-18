@@ -2963,6 +2963,9 @@ export const fr: TranslationResources = {
     },
     files: {
       title: "Fichiers",
+      mixed: "Mixte",
+      applyToAll: "Appliquer à tous",
+      askAgainAll: "Redemander pour tous",
       askEveryTime: "Toujours demander",
       askAgain: "Redemander",
       askAgainFor: "Redemander pour {{label}}",

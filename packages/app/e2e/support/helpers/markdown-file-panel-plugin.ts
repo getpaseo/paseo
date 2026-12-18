@@ -12,19 +12,23 @@ export const MARKDOWN_PANEL_ID = `plugin:${MARKDOWN_PANEL_PLUGIN_ID}/rich-markdo
 export const BUILTIN_MARKDOWN_OPTION = "Markdown — Paseo";
 export const PLUGIN_MARKDOWN_OPTION = `Rich Markdown — ${MARKDOWN_PANEL_PLUGIN_ID}`;
 
-const SOURCE = `import React from "react";
+function source(extensions: readonly string[]) {
+  return `import React from "react";
 import { Text, View } from "react-native";
 function RichMarkdown({ file }) {
   return <View><Text>Rich Markdown plugin: {file.name}</Text></View>;
 }
 export default function contribute(client) {
   client.addFilePanel({ id: "rich-markdown", title: "Rich Markdown", icon: "FileType",
-    files: { extensions: ["md"] }, Component: RichMarkdown });
+    files: { extensions: ${JSON.stringify(extensions)} }, Component: RichMarkdown });
   return () => {};
 }`;
+}
 
 /** Enables plugins on the test daemon and installs the plugin; `uninstall` restores both. */
-export async function installMarkdownPanelPlugin(): Promise<{ uninstall(): Promise<void> }> {
+export async function installMarkdownPanelPlugin(
+  extensions: readonly string[] = ["md"],
+): Promise<{ uninstall(): Promise<void> }> {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-markdown-file-panel-"));
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
   const previousConfig = await client.getDaemonConfig();
@@ -41,7 +45,7 @@ export async function installMarkdownPanelPlugin(): Promise<{ uninstall(): Promi
       path.join(directory, "paseo-plugin.json"),
       JSON.stringify({ id: MARKDOWN_PANEL_PLUGIN_ID, requirements: pluginRequirements }),
     );
-    await writeFile(path.join(directory, "index.client.tsx"), SOURCE);
+    await writeFile(path.join(directory, "index.client.tsx"), source(extensions));
     await client.patchDaemonConfig({ pluginsEnabled: true });
     await client.installDirectoryPlugin(directory);
   } catch (error) {

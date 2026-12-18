@@ -150,3 +150,63 @@ test("Settings > Chat & panes offers Source in place of a panel no host has, and
   await row.getByRole("button", { name: "Ask again for .pdf", exact: true }).click();
   await expect(page.getByTestId("file-panel-settings")).toHaveCount(0);
 });
+
+test("Settings > Files groups matching choices and preserves individual overrides", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const workspace = await seedWorkspace({
+    repoPrefix: "file-panel-settings-",
+    repo: { files: [{ path: "notes.md", content: "# notes heading\n" }] },
+  });
+  const plugin = await installMarkdownPanelPlugin(["md", "markdown"]);
+  try {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await gotoWorkspace(page, workspace.workspaceId);
+    await approveClientPluginsInUi(page, [MARKDOWN_PANEL_PLUGIN_ID]);
+    await openFilesSettings(page);
+    const toggle = page.getByTestId("file-panel-group-ext:markdown-toggle");
+    await expect(toggle).toBeVisible();
+    await expect(markdownRow(page)).toBeHidden();
+    await toggle.scrollIntoViewIfNeeded();
+    await capture(page, testInfo, "group-collapsed");
+    await toggle.click();
+    const apply = page.getByRole("button", { name: /^Apply to all:/ });
+    await apply.click();
+    await page.getByRole("menuitem", { name: PLUGIN_MARKDOWN_OPTION }).click();
+    await expect
+      .poll(() => storedFilePanelAssociations(page))
+      .toEqual({
+        "ext:md": MARKDOWN_PANEL_ID,
+        "ext:markdown": MARKDOWN_PANEL_ID,
+      });
+    await askAgain(page).click();
+    await expect
+      .poll(() => storedFilePanelAssociations(page))
+      .toEqual({
+        "ext:markdown": MARKDOWN_PANEL_ID,
+      });
+    await expect(toggle).toContainText("Mixed");
+    await page.getByTestId("file-panel-settings").scrollIntoViewIfNeeded();
+    await capture(page, testInfo, "group-mixed");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/settings/files");
+    await expect(toggle).toContainText("Mixed", { timeout: 30_000 });
+    await toggle.click();
+    await expect(markdownDropdown(page, ASK_EVERY_TIME)).toBeVisible();
+    const reset = page.getByRole("button", { name: "Ask again for all", exact: true });
+    await page.getByTestId("file-panel-settings").scrollIntoViewIfNeeded();
+    await expect(reset).toBeInViewport({ ratio: 1 });
+    await capture(page, testInfo, "group-compact");
+    await apply.click();
+    await page.getByRole("menuitem", { name: BUILTIN_MARKDOWN_OPTION }).click();
+    await expect(markdownDropdown(page, BUILTIN_MARKDOWN_OPTION)).toBeVisible();
+    await expect(toggle).toContainText(BUILTIN_MARKDOWN_OPTION);
+    await reset.click();
+    await expect.poll(() => storedFilePanelAssociations(page)).toEqual({});
+    await expect(reset).toBeDisabled();
+  } finally {
+    await plugin.uninstall();
+    await workspace.cleanup();
+  }
+});

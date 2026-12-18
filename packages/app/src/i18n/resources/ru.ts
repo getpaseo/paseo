@@ -2934,6 +2934,9 @@ export const ru: TranslationResources = {
     },
     files: {
       title: "Файлы",
+      mixed: "Разные",
+      applyToAll: "Применить ко всем",
+      askAgainAll: "Снова спрашивать для всех",
       askEveryTime: "Спрашивать каждый раз",
       askAgain: "Спросить снова",
       askAgainFor: "Спросить снова для {{label}}",

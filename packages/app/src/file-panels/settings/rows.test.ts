@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { filePanelCatalog, sourceFilePanel } from "../catalog";
 import type { FilePanelCandidate } from "../resolve";
-import { buildFilePanelSettingsRows } from "./rows";
+import { buildFilePanelSettingsRows, groupFilePanelSettingsRows } from "./rows";
 
 type HostedCandidate = FilePanelCandidate & { serverId?: string };
 
@@ -124,5 +124,32 @@ describe("buildFilePanelSettingsRows", () => {
       (row) => row.selectorKey,
     );
     expect(keys).toEqual(["ext:html", "ext:md", "name:Dockerfile"]);
+  });
+});
+
+describe("groupFilePanelSettingsRows", () => {
+  it("groups identical options across hosts without discarding individual choices", () => {
+    const plugin = { ...richMarkdown("host-a"), files: { extensions: ["md", "markdown", "txt"] } };
+    const groups = groupFilePanelSettingsRows(
+      rows(catalog(plugin, richMarkdown("host-b")), {
+        "ext:md": plugin.id,
+        "ext:csv": "missing",
+        "ext:tsv": "missing",
+      }),
+    );
+    const selector = (row: { selectorKey: string }) => row.selectorKey;
+    expect(groups.map((group) => group.map(selector))).toEqual([
+      ["ext:csv"],
+      ["ext:markdown", "ext:md"],
+      ["ext:tsv"],
+      ["ext:txt"],
+    ]);
+    expect(groups[1].map((row) => row.associatedPanelId)).toEqual([null, plugin.id]);
+  });
+
+  it("keeps overlapping plugin claims separate", () => {
+    const plugin = { ...richMarkdown("host-a"), files: { extensions: ["md", "markdown"] } };
+    const other = { ...richMarkdown("host-b"), id: "plugin:other/markdown" };
+    expect(groupFilePanelSettingsRows(rows(catalog(plugin, other)))).toHaveLength(2);
   });
 });
