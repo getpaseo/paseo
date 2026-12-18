@@ -704,11 +704,9 @@ source code, prompts, and tool output; encrypted-at-rest storage is a separate s
 
 **Key:** `@paseo:daemon-registry` in `credentialStorage` (`packages/app/src/storage/credential-storage`), an array of host profiles.
 
-A saved host holds what a client needs to reach and sign in to a daemon: its address, server ID,
-daemon public key, and password. So the registry lives in the platform secret store: the Keychain on
-iOS, Keystore-encrypted storage on Android. Web and Electron have none and use localStorage under the
-same key. Callers see one key-value store either way; [SECURITY.md](../SECURITY.md#saved-hosts-in-the-app)
-covers what each platform protects.
+A saved host holds what a client needs to reach and sign in to a daemon, so the registry lives in
+the platform secret store where one exists. Callers see one key-value store on every platform.
+[SECURITY.md](../SECURITY.md#saved-hosts-in-the-app) lists where each platform keeps it.
 
 Every app build on a device that reads this key shares it, including an older build after a
 downgrade and a newer one that saves a connection kind this build doesn't know. The key holds every
@@ -716,11 +714,14 @@ saved host and its password, so never remove it. Read each host and connection o
 ones this build can't read, and write them back on every save. A value that isn't a JSON array is
 copied to `@paseo:daemon-registry:unreadable` before the next save overwrites it.
 
-Builds before v0.21.7 kept the registry in AsyncStorage on iOS and Android. The first read moves it
-into the secret store, then deletes the AsyncStorage copy. When both exist, the secret store wins:
-every write goes there first, so an AsyncStorage copy is either the same value or an older one. An
-older build installed over a newer one, which TestFlight allows, finds no saved hosts, and the hosts
-it saves are dropped when the newer build starts again.
+Builds before v0.21.7 kept the registry in AsyncStorage on iOS and Android. When both copies exist,
+the secret store wins: every write goes there first, so an AsyncStorage copy is either the same
+value or an older one. An older build installed over a newer one, which TestFlight allows, finds no
+saved hosts, and the hosts it saves are dropped when the newer build starts again.
+
+If the secret store can't be read at startup, the host list loads empty but the stored registry
+stays unread. The next save reads it first and keeps the hosts it holds, or fails while the store
+stays unreadable, so a save never replaces hosts the app did not load.
 
 ### Draft Store
 
