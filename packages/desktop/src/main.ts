@@ -449,10 +449,12 @@ ipcMain.handle("paseo:agent-navigation:ready", (event) => {
 });
 
 const profileCatalog = createBrowserProfileCatalog(app.getPath("userData"));
+let startupProfilePrune: Promise<void> = Promise.resolve();
 ipcMain.handle("paseo:browser:list-profiles", () => profileCatalog.list());
-ipcMain.handle("paseo:browser:create-profile", (_event, input: unknown) =>
-  profileCatalog.create(input),
-);
+ipcMain.handle("paseo:browser:create-profile", async (_event, input: unknown) => {
+  await startupProfilePrune;
+  return profileCatalog.create(input);
+});
 ipcMain.handle("paseo:browser:rename-profile", (_event, input: unknown) =>
   profileCatalog.rename(input),
 );
@@ -1251,7 +1253,7 @@ async function bootstrap(): Promise<void> {
   void import("./features/auto-updater.js")
     .then(({ startAppUpdatePacing }) => startAppUpdatePacing())
     .catch((error) => log.warn("[auto-updater] failed to start update pacing", error));
-  void profileCatalog
+  startupProfilePrune = profileCatalog
     .list()
     .then((profiles) =>
       pruneOrphanedBrowserProfilePartitions(
@@ -1259,9 +1261,12 @@ async function bootstrap(): Promise<void> {
         new Set(profiles.map((entry) => entry.slug)),
       ),
     )
-    .catch((error) => {
-      log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
-    });
+    .then(
+      () => undefined,
+      (error) => {
+        log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
+      },
+    );
 
   if (pendingInternalNavigation) {
     const target = pendingInternalNavigation;

@@ -159,6 +159,19 @@ describe("canonical CLI surface", () => {
       plugin?.commands.find((command) => command.name() === "install")?.helpInformation(),
     ).toContain("--id <id>");
   });
+
+  it("hydrates daemon status when global value options or -- appear before the subcommand", async () => {
+    for (const argv of [
+      ["daemon", "--home", "/tmp/paseo", "status", "--json"],
+      ["daemon", "-o", "json", "status"],
+      ["daemon", "--", "status"],
+    ]) {
+      const cli = await createCliForArgv(argv);
+      const daemon = cli.commands.find((command) => command.name() === "daemon");
+      const status = daemon?.commands.find((command) => command.name() === "status");
+      expect(status?.options.some((opt) => opt.long === "--json")).toBe(true);
+    }
+  });
 });
 
 it("preserves omitted and explicit false workspace background intent", async () => {

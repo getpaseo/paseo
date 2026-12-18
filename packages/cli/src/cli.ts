@@ -3,6 +3,7 @@ import { withOutput } from "./output/with-output.js";
 import {
   addDaemonHostOption,
   addJsonAndDaemonHostOptions,
+  CLI_VALUE_OPTIONS,
   withGlobalOptions,
 } from "./utils/command-options.js";
 import { resolveCliVersion } from "./version.js";
@@ -17,7 +18,6 @@ interface CommandManifestEntry {
   readonly load: (subArgv?: readonly string[]) => Promise<Command>;
 }
 
-const ROOT_VALUE_OPTIONS = new Set(["-o", "--format", "--host", "--home"]);
 const ROOT_STOP_FLAGS = new Set(["-v", "--version", "-h", "--help"]);
 
 const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
@@ -382,9 +382,15 @@ function resolveTargetCommand(
 ): { name: string; subArgv: readonly string[] } | null {
   for (let index = 0; index < cliArgv.length; index += 1) {
     const token = cliArgv[index];
-    if (token === undefined || token === "--") return null;
+    if (token === undefined) return null;
+    if (token === "--") {
+      const next = cliArgv[index + 1];
+      return next && KNOWN_CLI_COMMANDS.has(next)
+        ? { name: next, subArgv: cliArgv.slice(index + 2) }
+        : null;
+    }
     if (ROOT_STOP_FLAGS.has(token)) return null;
-    if (ROOT_VALUE_OPTIONS.has(token)) {
+    if (CLI_VALUE_OPTIONS.has(token)) {
       index += 1;
       continue;
     }

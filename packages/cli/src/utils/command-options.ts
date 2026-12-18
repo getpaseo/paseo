@@ -13,6 +13,8 @@ export function addLocalDaemonOptions<T extends Command>(command: T): T {
   return command;
 }
 
+export const CLI_VALUE_OPTIONS = new Set(["-o", "--format", "--host", "--home"]);
+
 export function collectMultiple(value: string, previous: string[]): string[] {
   return previous.concat([value]);
 }

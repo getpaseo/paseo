@@ -32,32 +32,63 @@ export async function readDaemonInstance(home: string): Promise<PidLockInfo | nu
   return lock && isPidLockOwnerRunning(lock) ? lock : null;
 }
 
+/** Default local daemon listen address when config.json omits `daemon.listen`. */
+export const DEFAULT_DAEMON_LISTEN = "127.0.0.1:6767";
+
+/** Editors such as Windows Notepad save UTF-8 with a byte order mark, which JSON.parse rejects. */
+export function parseConfigText(raw: string): unknown {
+  return JSON.parse(raw.replace(/^\uFEFF/, ""));
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
 function resolveLogPathFromConfigText(home: string, text: string): string {
-  const raw = JSON.parse(text) as {
-    log?: { file?: { path?: unknown } };
-  };
-  const configured = raw?.log?.file?.path;
+  const raw = parseConfigText(text);
+  if (!isRecord(raw) || (raw.version !== undefined && raw.version !== 1)) {
+    return path.join(home, "daemon.log");
+  }
+  const log = isRecord(raw.log) ? raw.log : undefined;
+  const file = log && isRecord(log.file) ? log.file : undefined;
+  const configured = file?.path;
   if (typeof configured === "string" && configured.length > 0) {
     return path.resolve(home, configured);
   }
   return path.join(home, "daemon.log");
 }
 
-const DEFAULT_CONFIGURED_LISTEN = "127.0.0.1:6767";
-
 export async function readDaemonConfiguredListen(home: string): Promise<string> {
+  const configPath = path.join(home, "config.json");
+  let rawText: string;
   try {
-    const raw = JSON.parse(await readFile(path.join(home, "config.json"), "utf8")) as {
-      daemon?: { listen?: unknown };
-    };
-    const configured = raw?.daemon?.listen;
-    if (typeof configured === "string" && configured.trim().length > 0) {
-      return getMainListenAddress(configured);
+    rawText = await readFile(configPath, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return DEFAULT_DAEMON_LISTEN;
     }
-  } catch {
-    // Missing or unreadable config falls back to the default local listen address.
+    throw error;
   }
-  return DEFAULT_CONFIGURED_LISTEN;
+
+  let raw: unknown;
+  try {
+    raw = parseConfigText(rawText);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`[Config] Invalid JSON in ${configPath}: ${message}`, { cause: error });
+  }
+
+  if (!isRecord(raw) || (raw.version !== undefined && raw.version !== 1)) {
+    throw new Error(`[Config] Invalid config in ${configPath}: expected a v1 config object`);
+  }
+  if (raw.daemon !== undefined && !isRecord(raw.daemon)) {
+    throw new Error(`[Config] Invalid config in ${configPath}: daemon must be an object`);
+  }
+  const listen = isRecord(raw.daemon) ? raw.daemon.listen : undefined;
+  if (listen !== undefined && typeof listen !== "string") {
+    throw new Error(`[Config] Invalid config in ${configPath}: daemon.listen must be a string`);
+  }
+  return typeof listen === "string" ? getMainListenAddress(listen) : DEFAULT_DAEMON_LISTEN;
 }
 
 export async function readDaemonLogPath(home: string): Promise<string> {

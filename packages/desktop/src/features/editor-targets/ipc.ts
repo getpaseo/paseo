@@ -73,13 +73,14 @@ export function registerEditorTargetHandlers(
 
   function loadEditorTargets() {
     if (!modulesPromise) {
-      modulesPromise = Promise.all([
-        import("./registry.js"),
-        cachedRuntime ? Promise.resolve(null) : import("./runtime.js"),
-      ]).then(([registry, runtimeMod]) => {
-        cachedRuntime ??= runtimeMod!.createEditorTargetRuntime();
+      modulesPromise = (async () => {
+        const registry = await import("./registry.js");
+        if (!cachedRuntime) {
+          const { createEditorTargetRuntime } = await import("./runtime.js");
+          cachedRuntime = createEditorTargetRuntime();
+        }
         return { registry, runtime: cachedRuntime };
-      });
+      })();
     }
     return modulesPromise;
   }

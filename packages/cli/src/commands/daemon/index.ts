@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import { CLI_VALUE_OPTIONS } from "../../utils/command-options.js";
 
 interface DaemonSubcommandManifestEntry {
   readonly name: string;
@@ -83,8 +84,16 @@ const KNOWN_DAEMON_SUBCOMMANDS = new Set(DAEMON_SUBCOMMAND_MANIFEST.map((entry) 
 function resolveTargetSubcommand(subArgv: readonly string[]): string | null {
   for (let index = 0; index < subArgv.length; index += 1) {
     const token = subArgv[index];
-    if (token === undefined || token === "--" || token === "-h" || token === "--help") {
+    if (token === undefined || token === "-h" || token === "--help") {
       return null;
+    }
+    if (token === "--") {
+      const next = subArgv[index + 1];
+      return next && KNOWN_DAEMON_SUBCOMMANDS.has(next) ? next : null;
+    }
+    if (CLI_VALUE_OPTIONS.has(token)) {
+      index += 1;
+      continue;
     }
     if (token.startsWith("-")) continue;
     if (token === "help") {

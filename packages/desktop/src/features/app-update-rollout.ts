@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import type { AppReleaseChannel, AppUpdateCheckIntent } from "./app-update-types.js";
 
-export type AppReleaseChannel = "stable" | "nightly";
-export type AppUpdateCheckIntent = "automatic" | "manual";
+export type { AppReleaseChannel, AppUpdateCheckIntent };
 
 const HOUR_MS = 3_600_000;
 const CANARY_PERCENT = 5;

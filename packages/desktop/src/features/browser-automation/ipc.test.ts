@@ -1,10 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { executeAutomationCommand, type BrowserRegistry, type TabImage } from "./service.js";
-import {
-  adaptWebContents,
-  HostSnapshotEngineRegistry,
-  registerBrowserAutomationIpc,
-} from "./ipc.js";
+import { adaptWebContents, HostSnapshotEngineRegistry } from "./ipc.js";
+import { registerBrowserAutomationIpc } from "./register.js";
 import type { IsolatedKeyboardInputEvent } from "./trusted-input.js";
 
 class FakeImage implements TabImage {

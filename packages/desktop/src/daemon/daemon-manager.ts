@@ -12,6 +12,7 @@ import {
   createDesktopAttachmentManager,
   type DesktopAttachmentManager,
 } from "../features/attachments.js";
+import type { stopDaemonInstance } from "@getpaseo/server/daemon-control";
 import type { AppUpdateCheckIntent, AppReleaseChannel } from "../features/app-update-types.js";
 
 function loadDaemonControl() {
@@ -383,10 +384,7 @@ export interface StopCapturedDaemonInput {
   instance: DaemonInstance;
   reason: DesktopDaemonStopReason;
   keepTerminals: boolean;
-  stopInstance?: (
-    home: string,
-    options?: Parameters<typeof import("@getpaseo/server/daemon-control").stopDaemonInstance>[1],
-  ) => ReturnType<typeof import("@getpaseo/server/daemon-control").stopDaemonInstance>;
+  stopInstance?: typeof stopDaemonInstance;
   runCliJson?: typeof runExternalCliJsonCommand;
   log?: typeof logDesktopDaemonLifecycle;
 }

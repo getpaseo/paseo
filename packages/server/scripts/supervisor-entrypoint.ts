@@ -119,7 +119,7 @@ async function main(): Promise<void> {
     });
   } catch (error) {
     if (error instanceof PidLockError) {
-      failStartup(error.message, error.message);
+      return await failStartup(error.message, error.message);
     }
     throw error;
   }

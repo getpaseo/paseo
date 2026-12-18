@@ -1,4 +1,4 @@
-import { ipcMain, nativeImage } from "electron";
+import { nativeImage } from "electron";
 import { BrowserAutomationExecuteRequestSchema } from "@getpaseo/protocol/browser-automation/rpc-schemas";
 import type {
   BrowserAutomationConsoleLogEntry,
@@ -40,10 +40,6 @@ const consoleMessagesByContentsId = new Map<number, BrowserAutomationConsoleLogE
 const cdpQueuesByContentsId = new Map<number, CdpSessionQueue>();
 const dialogMonitorsByContentsId = new Map<number, DialogMonitor>();
 const observedContentsIds = new Set<number>();
-
-interface IpcHandlerRegistry {
-  handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
-}
 
 interface SnapshotHostWebContents {
   readonly id: number;
@@ -540,12 +536,6 @@ export async function handleBrowserAutomationCommand(
   return executeAutomationCommand(parsed.data, registry, parsedContext, {
     snapshotEngine: hostSnapshotEngines.get(hostContents),
   });
-}
-
-export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistry }): void {
-  const ipc = options?.ipc ?? ipcMain;
-
-  ipc.handle("paseo:browser:execute-automation-command", handleBrowserAutomationCommand);
 }
 
 function readRequestId(rawRequest: unknown): string {
