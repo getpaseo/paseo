@@ -44,6 +44,21 @@ export function markdownCopyCodeBlockDataSet(language: string | null | undefined
   } as const;
 }
 
+export interface MarkdownCopyImage {
+  /** The destination the Markdown names. */
+  source: string;
+  alt: string;
+}
+
+/** Attributes that copy an image as `![alt](source)`, whatever URL it is drawn from. */
+export function markdownCopyImageAttributes({ source, alt }: MarkdownCopyImage) {
+  return {
+    [MARKDOWN_COPY_TAG_ATTRIBUTE]: "img",
+    [MARKDOWN_COPY_SRC_ATTRIBUTE]: source,
+    [MARKDOWN_COPY_ALT_ATTRIBUTE]: alt,
+  };
+}
+
 export const MARKDOWN_COPY_IMAGE_SOURCES_ATTRIBUTE = "data-paseo-markdown-image-sources";
 export function markdownCopyImageSourcesDataSet(sources: Record<string, string>) {
   return { paseoMarkdownImageSources: JSON.stringify(sources) };

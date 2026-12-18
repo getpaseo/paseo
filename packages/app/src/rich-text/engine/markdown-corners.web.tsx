@@ -36,16 +36,10 @@ class CornerView implements NodeView {
   constructor({ node, editor, host }: { node: Node; editor: Editor; host: MarkdownViewHost }) {
     this.type = node.type;
     const kind = node.type.name === "codeBlock" ? "code" : "quote";
-    const rendered = node.type.spec.toDOM?.(node);
     this.dom = document.createElement(kind === "code" ? "pre" : "blockquote");
-    // The block keeps the attributes the schema draws it with, such as the code surface marker.
-    if (Array.isArray(rendered) && isAttributes(rendered[1])) {
-      for (const [name, value] of Object.entries(rendered[1])) {
-        if (typeof value === "string") this.dom.setAttribute(name, value);
-      }
-    }
     this.contentDOM = document.createElement(kind === "code" ? "code" : "div");
     if (kind === "quote") this.contentDOM.className = MARKDOWN_QUOTE_BODY_CLASS;
+    this.drawAsSchema(node);
     this.corner = document.createElement("div");
     this.corner.className = MARKDOWN_CORNER_CLASS;
     this.corner.contentEditable = "false";
@@ -55,13 +49,17 @@ class CornerView implements NodeView {
       props: { host, corner: { kind, hovered: false, content: () => contentDOM } },
     });
     this.corner.append(this.renderer.element);
-    this.dom.append(this.corner, this.contentDOM);
+    // The text comes first, as the schema draws it: a copy of a quote reads a code block's fence and
+    // language from a `<pre>` that starts with its `<code>`.
+    this.dom.append(this.contentDOM, this.corner);
     this.dom.addEventListener("pointerenter", () => this.setHovered(true));
     this.dom.addEventListener("pointerleave", () => this.setHovered(false));
   }
 
   update(node: Node): boolean {
-    return node.type === this.type;
+    if (node.type !== this.type) return false;
+    this.drawAsSchema(node);
+    return true;
   }
 
   stopEvent(event: Event): boolean {
@@ -77,6 +75,18 @@ class CornerView implements NodeView {
     this.renderer.destroy();
   }
 
+  /**
+   * Gives the block and its code the attributes the schema draws them with, such as the code surface
+   * marker and the `language-` class of a fence.
+   */
+  private drawAsSchema(node: Node): void {
+    const rendered = node.type.spec.toDOM?.(node);
+    if (!Array.isArray(rendered)) return;
+    setAttributes(this.dom, rendered[1]);
+    const content = rendered[2];
+    if (Array.isArray(content) && content[0] === "code") setAttributes(this.contentDOM, content[1]);
+  }
+
   private setHovered(hovered: boolean): void {
     const { corner } = this.renderer.props;
     if (corner.hovered === hovered) return;
@@ -86,6 +96,14 @@ class CornerView implements NodeView {
 
 function isAttributes(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function setAttributes(element: HTMLElement, attributes: unknown): void {
+  if (!isAttributes(attributes)) return;
+  for (const [name, value] of Object.entries(attributes)) {
+    if (typeof value === "string") element.setAttribute(name, value);
+    else element.removeAttribute(name);
+  }
 }
 
 export function markdownCorners(host: MarkdownViewHost): Extension {

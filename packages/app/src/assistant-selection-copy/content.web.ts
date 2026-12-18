@@ -62,6 +62,29 @@ function copySemanticAttributes(original: Element, copy: Element): void {
     const align = (original as HTMLElement).style.textAlign;
     if (align) copy.setAttribute(MARKDOWN_COPY_ALIGN_ATTRIBUTE, align);
   }
+  if (tag === "pre") copyCodeLanguage(original, copy);
+  // A browser draws no line for a break that ends its block, as an editor leaves after an image.
+  if (tag === "br" && endsItsBlock(original)) copy.setAttribute(MARKDOWN_COPY_IGNORE_ATTRIBUTE, "");
+}
+
+/** The language of `<pre><code class="language-ts">`, as HTML code blocks carry it. */
+function copyCodeLanguage(original: Element, copy: Element): void {
+  const className = original.querySelector(":scope > code")?.className ?? "";
+  const language = /(?:^|\s)language-(\S+)/.exec(className)?.[1];
+  if (language) copy.setAttribute(MARKDOWN_COPY_LANGUAGE_ATTRIBUTE, language);
+}
+
+function endsItsBlock(element: Element): boolean {
+  let node: Element = element;
+  for (;;) {
+    for (let next = node.nextSibling; next; next = next.nextSibling) {
+      if (next.nodeType !== Node.TEXT_NODE || next.textContent) return false;
+    }
+    const parent = node.parentElement;
+    if (!parent) return true;
+    if (getComputedStyle(parent).display !== "inline") return true;
+    node = parent;
+  }
 }
 
 function createTurndown(flavor: "markdown" | "plain"): TurndownService {

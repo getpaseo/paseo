@@ -155,6 +155,10 @@ async function seedAgentWithFileLink(input: LinkedFile) {
   return session;
 }
 
+function readClipboard(page: Page): Promise<string> {
+  return page.evaluate(() => navigator.clipboard.readText());
+}
+
 test.describe("CodeMirror workspace file editing", () => {
   test("toggles comments using each file language's tokens", async ({ page, withWorkspace }) => {
     const workspace = await withWorkspace({ prefix: "file-comment-shortcut-" });
@@ -983,9 +987,13 @@ test.describe("CodeMirror workspace file editing", () => {
     withWorkspace,
   }) => {
     // The editor's code loads as its own chunk on first use; a failed request keeps it unloaded.
+    // The dev server names the chunk by its path, and the static export as `markdown-<hash>.js`.
     let engineRequests = 0;
     await page.route(
-      (url) => /rich-text(\/|%2F)engine|markdown\.web/.test(url.toString()),
+      (url) =>
+        /rich-text(\/|%2F)engine|markdown\.web|\/_expo\/static\/js\/web\/markdown-[a-f0-9]+\.js/.test(
+          url.toString(),
+        ),
       (route) => {
         engineRequests += 1;
         return route.abort();
@@ -1049,6 +1057,46 @@ test.describe("CodeMirror workspace file editing", () => {
       .getByRole("img", { name: "hero", exact: true })
       .click({ modifiers: ["ControlOrMeta"] });
     await expect(page.getByTestId("attachment-lightbox-image")).toBeVisible();
+  });
+
+  test("copies a quote from the editable preview with its image paths and code fences", async ({
+    page,
+    context,
+    withWorkspace,
+  }) => {
+    test.setTimeout(90_000);
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const workspace = await withWorkspace({ prefix: "file-md-quote-copy-" });
+    await mkdir(path.join(workspace.repoPath, "docs"), { recursive: true });
+    await writeFile(path.join(workspace.repoPath, "docs", "chart.png"), RED_PIXEL);
+    await writeFile(
+      path.join(workspace.repoPath, "docs", "guide.md"),
+      [
+        "# Guide",
+        "",
+        "> ![chart](./chart.png)",
+        ">",
+        "> ```ts",
+        "> const answer = 42;",
+        "> ```",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    await workspace.navigateTo();
+    await openFileExplorer(page);
+    await expandFolder(page, "docs");
+    await openFileFromExplorer(page, "guide.md");
+    await expectMarkdownImageLoaded(page, "chart");
+
+    const quote = markdownEditor(page).locator("blockquote");
+    await quote.hover();
+    await quote.getByRole("button", { name: "Copy quote", exact: true }).click();
+    // The image keeps its path in the file, not the URL Preview draws it from, and the code keeps
+    // its fence and language.
+    await expect
+      .poll(() => readClipboard(page))
+      .toBe("![chart](./chart.png)\n\n```ts\nconst answer = 42;\n```");
   });
 
   test("previews and refreshes an HTML plan while preserving source access", async ({

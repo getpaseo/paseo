@@ -1067,6 +1067,21 @@ describe("quote copy", () => {
     expect(createElementClipboardContent(quote)?.plainText).toBe("Run:\n\n```sh\nnpm test\n```");
   });
 
+  it("copies plain HTML code by its language and drops a break that ends its block", () => {
+    const quote = document.body.appendChild(document.createElement("blockquote"));
+    quote.innerHTML =
+      '<p><img src="blob:chart" data-paseo-markdown-tag="img" data-paseo-markdown-src="./chart.png" data-paseo-markdown-alt="chart"><br></p>' +
+      "<p>See <strong>this<br></strong></p>" +
+      '<pre><code class="language-ts">const answer = 42;</code></pre>';
+    try {
+      expect(createElementClipboardContent(quote)?.plainText).toBe(
+        "![chart](./chart.png)\n\nSee **this**\n\n```ts\nconst answer = 42;\n```",
+      );
+    } finally {
+      quote.remove();
+    }
+  });
+
   it("copies what a streaming quote shows at the time of the copy", async () => {
     const first = await renderMarkdown("> First draft", "First draft");
     const quote = fixtureElement(first, "blockquote");

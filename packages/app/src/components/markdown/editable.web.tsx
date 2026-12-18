@@ -13,7 +13,10 @@ import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { useAgentCommandHints } from "@/agent-commands";
 import { createElementClipboardContent } from "@/assistant-selection-copy/content.web";
-import { TRAILING_CODE_LINE_BREAKS } from "@/assistant-selection-copy/markup";
+import {
+  markdownCopyImageAttributes,
+  TRAILING_CODE_LINE_BREAKS,
+} from "@/assistant-selection-copy/markup";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import { fenceLanguageToExtension } from "@/components/highlighted-code-block";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -145,8 +148,13 @@ function EditorImage({ image }: { image: MarkdownImage }): ReactElement {
     event.preventDefault();
     images.open(load.uri);
   });
+  // A copied quote names the image by its path in the file, not the URL it is drawn from.
+  const copied = useMemo(
+    () => markdownCopyImageAttributes({ source: image.src, alt: image.alt }),
+    [image.alt, image.src],
+  );
   if (load?.status === "pending") {
-    return <img src={PENDING_MARKDOWN_IMAGE} alt={image.alt} style={style} />;
+    return <img src={PENDING_MARKDOWN_IMAGE} alt={image.alt} style={style} {...copied} />;
   }
   if (load?.status !== "ready" || !load.uri) return <span>{image.alt}</span>;
   return (
@@ -156,6 +164,7 @@ function EditorImage({ image }: { image: MarkdownImage }): ReactElement {
       title={image.title ?? undefined}
       style={style}
       onClick={open}
+      {...copied}
     />
   );
 }
