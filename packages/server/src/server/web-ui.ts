@@ -122,6 +122,9 @@ function resolveContentEncoding(
   const header = req.headers["accept-encoding"];
   if (isIndexHtml || !header) return identity;
 
+  // Express recognizes only lowercase q, but HTTP weight names are case-insensitive.
+  req.headers["accept-encoding"] = header.replace(/;\s*Q=/g, ";q=");
+
   // Browsers list gzip before br. Keep Brotli first unless the client supplies weights.
   const offered = header.includes(";")
     ? null

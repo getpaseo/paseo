@@ -242,6 +242,7 @@ describe("daemon web UI route module", () => {
 
   test.each([
     ["br;q=0, gzip", "gzip"],
+    ["br;Q=0, gzip", "gzip"],
     ["br;q=0.2, gzip;q=0.8", "gzip"],
     ["gzip, deflate, br", "br"],
     ["br;q=0, *;q=0.5", "gzip"],
