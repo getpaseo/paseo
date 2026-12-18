@@ -107,9 +107,9 @@ export function SiteFooter({ width = "default", sponsors = "footer" }: SiteFoote
 
   if (width === "default") {
     return (
-      <footer className="border-t border-white/[0.07]">
+      <footer className="border-t border-hairline">
         {sponsors ? (
-          <div className="border-b border-white/[0.07]">
+          <div className="border-b border-hairline">
             <div className={`${PAGE_RAIL_CLASS} ${PAGE_INSET_CLASS}`}>
               <SponsorsSection surface={sponsors} />
             </div>
@@ -123,7 +123,7 @@ export function SiteFooter({ width = "default", sponsors = "footer" }: SiteFoote
   return (
     <footer className={`${NON_DEFAULT_WIDTH_CLASSES[width]} mx-auto mt-12 md:mt-16`}>
       {sponsors ? <SponsorsSection surface={sponsors} /> : null}
-      <div className="border-t border-white/10 pt-8 pb-4">{columns}</div>
+      <div className="border-t border-hairline pt-8 pb-4">{columns}</div>
     </footer>
   );
 }

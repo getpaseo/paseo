@@ -1037,6 +1037,43 @@ describe("Gitea-family ChangeRequestSource polling", () => {
     }
   });
 
+  it("names the unreadable field when tea returns a pull request that does not match the expected shape", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    const prUrl = "https://gitea.com/Org/Repo/pulls/5";
+    const { runner } = createFakeTeaRunner((args) => {
+      if (args[0] === "login") {
+        return {
+          stdout: JSON.stringify([{ name: "gitea-main", url: "https://gitea.com" }]),
+          stderr: "",
+        };
+      }
+      return teaHttp({ number: 5, state: "open", merged: false, html_url: prUrl, head: "oops" });
+    });
+    const service = createGiteaService({
+      runner,
+      resolveTeaPath: async () => "tea",
+      watchPollMs: 10_000,
+    });
+    const errors: unknown[] = [];
+    try {
+      service.changeRequests!.observe(prUrl, {
+        async snapshot() {},
+        error(err) {
+          errors.push(err);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatchObject({
+        name: "TeaCommandError",
+        message: expect.stringMatching(/^Could not read tea response: unexpected value at /),
+      });
+    } finally {
+      service.dispose?.();
+    }
+  });
+
   it("inspects HTTP status codes directly instead of trusting exit code 0 (500, 401, 429, missing status)", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_700_000_000_000);
@@ -1473,8 +1510,11 @@ describe("Gitea-family ChangeRequestSource polling", () => {
         ) as Array<{ seenActivity: string[] }>;
         expect(current[0]?.seenActivity).toContain("inline:901");
       });
-      await vi.advanceTimersByTimeAsync(32_000);
+      // `writeJsonFileAtomic` can become visible on disk before `commit()` arms the digest
+      // timer or an overlapping poll finishes `serialize()` and re-arms the poller, so step
+      // fake timers inside `waitFor` until each async persistence/delivery phase settles.
       await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(32_000);
         const current = JSON.parse(
           await readFile(join(home, "change-request-watches.json"), "utf8"),
         ) as Array<{ pendingDigest?: unknown }>;
@@ -1486,10 +1526,14 @@ describe("Gitea-family ChangeRequestSource polling", () => {
       expect(harness.turns[0]!.prompt).toContain(`${prUrl}#issuecomment-901`);
 
       phase = 3;
-      await vi.advanceTimersByTimeAsync(10_000);
-      await vi.waitFor(() => expect(harness.backgroundWork.list("agent-1")).toEqual([]));
-      await vi.advanceTimersByTimeAsync(32_000);
-      expect(harness.turns).toHaveLength(2);
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(harness.backgroundWork.list("agent-1")).toEqual([]);
+      });
+      await vi.waitFor(async () => {
+        await vi.advanceTimersByTimeAsync(32_000);
+        expect(harness.turns).toHaveLength(2);
+      });
       expect(harness.turns[1]!.prompt).toContain("Change request merged.");
     } finally {
       await harness.close();

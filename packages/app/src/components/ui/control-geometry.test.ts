@@ -9,7 +9,9 @@ import {
   HEADER_CONTROL_HEIGHT,
   ICON_BUTTON_SIZES,
   iconSizeFor,
+  mapLayout,
   resolveControlSizing,
+  resolveLayoutValue,
   switchGeometryForLayout,
   getControlInteractionPhase,
   TOOLBAR_CONTROL_GAP,
@@ -78,14 +80,27 @@ describe("control sizing gate", () => {
     );
   });
 
-  it("gives a touch primary pointer its touch sizes at every width", () => {
+  it("returns a scalar number on touch-primary devices so Unistyles registers no breakpoint dependency", () => {
     const sizes = { touch: 44, pointer: 32 };
 
-    // An iPad: touch-sized in the docked desktop layout too.
-    expect(bySizing(sizes, true)).toEqual({ xs: 44, md: 44 });
+    // An iPad or phone: touch-sized at every width, emitted as a plain scalar number rather than
+    // `{ xs: 44, md: 44 }` so native stylesheets stay off Unistyles' breakpoint graph.
+    expect(bySizing(sizes, true)).toBe(44);
+    // Equal touch and pointer sizes also collapse to a scalar on every device.
+    expect(bySizing({ touch: 32, pointer: 32 }, false)).toBe(32);
     // A mouse- or trackpad-driven window, touch screen or not: touch-sized only once it narrows
     // into the compact layout.
     expect(bySizing(sizes, false)).toEqual({ xs: 44, md: 32 });
+  });
+
+  it("maps and resolves both scalar and breakpoint layout values", () => {
+    expect(mapLayout(44, (value) => value + 8)).toBe(52);
+    expect(mapLayout({ xs: 44, md: 32 }, (value) => value + 8)).toEqual({ xs: 52, md: 40 });
+    expect(mapLayout({ xs: 44, md: 32 }, () => 10)).toBe(10);
+    expect(resolveLayoutValue(44, { compactLayout: true })).toBe(44);
+    expect(resolveLayoutValue(44, { compactLayout: false })).toBe(44);
+    expect(resolveLayoutValue({ xs: 44, md: 32 }, { compactLayout: true })).toBe(44);
+    expect(resolveLayoutValue({ xs: 44, md: 32 }, { compactLayout: false })).toBe(32);
   });
 
   it("keeps a device without a touch primary pointer on pointer sizes from md up", () => {
@@ -129,11 +144,11 @@ describe("toolbar glyphs and spacing", () => {
     expect(toolbarSlot()).toEqual({ width: TOOLBAR_DISC_SIZE, height: TOOLBAR_DISC_SIZE });
   });
 
-  it("paints touch toolbar glyphs at the header icons' 20pt and 1.5px stroke and leaves pointer unchanged", () => {
+  it("paints touch toolbar glyphs at the header icons' 20pt and touch stroke and leaves pointer unchanged", () => {
     const pointerGlyph = { size: 16, strokeWidth: 1.5, tone: "muted" };
     expect(toolbarGlyphsFor("touch").icon).toEqual({
       size: 20,
-      strokeWidth: 1.5,
+      strokeWidth: 1.75,
       tone: "foreground",
     });
     expect(toolbarGlyphsFor("pointer")).toEqual({ icon: pointerGlyph, label: pointerGlyph });
@@ -147,7 +162,7 @@ describe("toolbar glyphs and spacing", () => {
   it("keeps a touch glyph beside a label at the label's 20pt scale", () => {
     expect(toolbarGlyphsFor("touch").label).toEqual({
       size: 20,
-      strokeWidth: 1.5,
+      strokeWidth: 1.75,
       tone: "muted",
     });
     expect(TOOLBAR_GLYPH_SIZES.label).toEqual({ xs: 20, md: 16 });
@@ -238,17 +253,19 @@ describe("control geometry", () => {
     // breakpoint up.
     expect(geometry.fieldControlMd.minHeight).toEqual({ xs: 44, md: 32 });
     expect(geometry.fieldControlMd.paddingVertical).toEqual({ xs: 11, md: 5 });
-    for (const layout of ["xs", "md"] as const) {
+    for (const compact of [true, false]) {
       expect(
         geometry.fieldTextSm.lineHeight +
-          geometry.fieldControlSm.paddingVertical[layout] * 2 +
+          resolveLayoutValue(geometry.fieldControlSm.paddingVertical, { compactLayout: compact }) *
+            2 +
           borderWidth * 2,
-      ).toBe(geometry.fieldControlSm.minHeight[layout]);
+      ).toBe(resolveLayoutValue(geometry.fieldControlSm.minHeight, { compactLayout: compact }));
       expect(
         geometry.fieldTextMd.lineHeight +
-          geometry.fieldControlMd.paddingVertical[layout] * 2 +
+          resolveLayoutValue(geometry.fieldControlMd.paddingVertical, { compactLayout: compact }) *
+            2 +
           borderWidth * 2,
-      ).toBe(geometry.fieldControlMd.minHeight[layout]);
+      ).toBe(resolveLayoutValue(geometry.fieldControlMd.minHeight, { compactLayout: compact }));
     }
 
     // Inline actions (clear, password reveal) take the full touch target on touch without
@@ -256,12 +273,16 @@ describe("control geometry", () => {
     expect(geometry.fieldInlineActionMd.width).toEqual({ xs: TOUCH_TARGET, md: 24 });
     expect(geometry.fieldInlineActionMd.height).toEqual({ xs: TOUCH_TARGET, md: 24 });
     expect(
-      geometry.fieldInlineActionMd.height.xs + geometry.fieldInlineActionMd.marginVertical.xs * 2,
+      resolveLayoutValue(geometry.fieldInlineActionMd.height, { compactLayout: true }) +
+        resolveLayoutValue(geometry.fieldInlineActionMd.marginVertical, { compactLayout: true }) *
+          2,
     ).toBe(geometry.fieldTextMd.lineHeight);
     expect(geometry.fieldInlineActionSm.width).toEqual({ xs: 32, md: 20 });
     expect(geometry.fieldInlineActionSm.height).toEqual({ xs: 32, md: 20 });
     expect(
-      geometry.fieldInlineActionSm.height.xs + geometry.fieldInlineActionSm.marginVertical.xs * 2,
+      resolveLayoutValue(geometry.fieldInlineActionSm.height, { compactLayout: true }) +
+        resolveLayoutValue(geometry.fieldInlineActionSm.marginVertical, { compactLayout: true }) *
+          2,
     ).toBe(geometry.fieldTextSm.lineHeight);
   });
 
@@ -311,9 +332,9 @@ describe("control geometry", () => {
     expect(geometry.segmentedSegmentSm.paddingHorizontal).toBeLessThan(
       geometry.buttonSm.paddingHorizontal,
     );
-    for (const layout of ["xs", "md"] as const) {
+    for (const compact of [true, false]) {
       expect(geometry.segmentedSegmentMd.paddingHorizontal).toBeLessThan(
-        geometry.buttonMd.paddingHorizontal[layout],
+        resolveLayoutValue(geometry.buttonMd.paddingHorizontal, { compactLayout: compact }),
       );
     }
   });

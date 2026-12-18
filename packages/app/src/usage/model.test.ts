@@ -10,12 +10,13 @@ import {
   resolveAgentUsageView,
   replaceReport,
   resolveUsageRefresh,
+  isUsageHostPending,
   resolveUsageHostId,
   resolveUsageModalHostId,
   resolveUsageView,
   settleReports,
   upsertReport,
-  usageWindowRowLabel,
+  usagePinRowLabel,
   type UsageHost,
   type UsageQueryState,
 } from "./model";
@@ -114,11 +115,50 @@ afterEach(async () => {
 });
 
 const hosts: UsageHost[] = [
-  { serverId: "offline", label: "Offline", isConnected: false, supportsUsage: true },
-  { serverId: "old", label: "Old", isConnected: true, supportsUsage: false },
-  { serverId: "a", label: "Alpha", isConnected: true, supportsUsage: true },
-  { serverId: "b", label: "Beta", isConnected: true, supportsUsage: true },
+  {
+    serverId: "offline",
+    label: "Offline",
+    isConnected: false,
+    isConnecting: false,
+    supportsUsage: true,
+  },
+  { serverId: "old", label: "Old", isConnected: true, isConnecting: false, supportsUsage: false },
+  { serverId: "a", label: "Alpha", isConnected: true, isConnecting: false, supportsUsage: true },
+  { serverId: "b", label: "Beta", isConnected: true, isConnecting: false, supportsUsage: true },
 ];
+
+describe("isUsageHostPending", () => {
+  const connecting: UsageHost = {
+    serverId: "connecting",
+    label: "Connecting",
+    isConnected: false,
+    isConnecting: true,
+    supportsUsage: false,
+  };
+
+  it("waits while no host reports usage yet and one is still connecting", () => {
+    expect(
+      isUsageHostPending({
+        pickedServerId: null,
+        activeServerId: null,
+        hosts: [hosts[0]!, connecting],
+      }),
+    ).toBe(true);
+  });
+
+  it("stops waiting once a host reports usage, or once no host is left connecting", () => {
+    expect(
+      isUsageHostPending({
+        pickedServerId: null,
+        activeServerId: null,
+        hosts: [...hosts, connecting],
+      }),
+    ).toBe(false);
+    expect(
+      isUsageHostPending({ pickedServerId: null, activeServerId: null, hosts: hosts.slice(0, 2) }),
+    ).toBe(false);
+  });
+});
 
 describe("resolveUsageHostId", () => {
   const choose = (pickedServerId: string | null, activeServerId: string | null) =>
@@ -184,16 +224,16 @@ describe("resolveUsageModalHostId", () => {
   });
 });
 
-describe("usageWindowRowLabel", () => {
+describe("usagePinRowLabel", () => {
   it("names the window, its percent and its reset after what pinning it pins", () => {
     expect(
-      usageWindowRowLabel({
+      usagePinRowLabel({
         pinLabel: "Pin Claude Session",
         value: "31%",
         trailing: "resets in 2h",
       }),
     ).toBe("Pin Claude Session, 31% · resets in 2h");
-    expect(usageWindowRowLabel({ pinLabel: "Pin Codex Weekly", value: "—", trailing: null })).toBe(
+    expect(usagePinRowLabel({ pinLabel: "Pin Codex Weekly", value: "—", trailing: null })).toBe(
       "Pin Codex Weekly, —",
     );
   });

@@ -9,10 +9,9 @@ import {
 } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import {
-  expectSessionRowArchived,
   expectWorkspaceTabHidden,
   expectWorkspaceTabVisible,
-  openSessions,
+  openArchivedAgent,
 } from "../support/helpers/archive-tab";
 
 interface SlashCommandScenario {
@@ -95,9 +94,8 @@ async function expectOpenAgentWithInput(page: Page, agentId: string, text: strin
   await expectWorkspaceTabVisible(page, agentId);
 }
 
-async function expectAgentArchivedInSessions(page: Page, title: string): Promise<void> {
-  await openSessions(page);
-  await expectSessionRowArchived(page, title);
+async function expectAgentArchived(page: Page, agentId: string): Promise<void> {
+  await openArchivedAgent(page, { agentId });
 }
 
 async function expectReplacementDraftMatchesPreviousSetup(page: Page): Promise<void> {
@@ -190,10 +188,10 @@ test.describe("Client slash commands", () => {
   });
 
   test("slash quit archives the active agent and removes its tab", async ({ page }) => {
-    await withOpenReadyMockAgent(page, { title: "Slash quit e2e" }, async ({ agentId, title }) => {
+    await withOpenReadyMockAgent(page, { title: "Slash quit e2e" }, async ({ agentId }) => {
       await runClientSlashCommand(page, "/quit");
       await expectWorkspaceTabHidden(page, agentId);
-      await expectAgentArchivedInSessions(page, title);
+      await expectAgentArchived(page, agentId);
     });
   });
 
@@ -201,10 +199,10 @@ test.describe("Client slash commands", () => {
     await withOpenReadyMockAgent(
       page,
       { title: "Slash quit autocomplete e2e" },
-      async ({ agentId, title }) => {
+      async ({ agentId }) => {
         await selectClientSlashCommand(page, "/qu", "/exit");
         await expectWorkspaceTabHidden(page, agentId);
-        await expectAgentArchivedInSessions(page, title);
+        await expectAgentArchived(page, agentId);
       },
     );
   });
@@ -223,13 +221,13 @@ test.describe("Client slash commands", () => {
     await withOpenReadyMockAgent(
       page,
       { title: "Slash clear e2e", model: "ten-second-stream", modeId: "load-test" },
-      async ({ agentId, title }) => {
+      async ({ agentId }) => {
         await runClientSlashCommand(page, "/clear");
         await expectWorkspaceTabHidden(page, agentId);
         await expectReplacementDraftMatchesPreviousSetup(page);
         await createAgentFromReplacementDraft(page);
         await waitForReplacementAgentId(page, agentId);
-        await expectAgentArchivedInSessions(page, title);
+        await expectAgentArchived(page, agentId);
       },
     );
   });

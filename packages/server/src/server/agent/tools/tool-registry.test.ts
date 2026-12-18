@@ -7,6 +7,7 @@ import type { AgentStorage } from "../agent-storage.js";
 import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import type { BrowserToolsBroker } from "../../browser-tools/broker.js";
 import type { ChangeRequestWatches } from "../change-request-watches/index.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createPaseoToolCatalog, type PaseoToolHostDependencies } from "./paseo-tools.js";
 
 function createMinimalDeps(
@@ -60,6 +61,7 @@ function createMinimalDeps(
     agentManager,
     agentStorage,
     providerSnapshotManager,
+    projectConfigStore: createTestProjectConfigStore(),
     browserToolsBroker,
     changeRequestWatches,
     logger: pino({ level: "silent" }),
@@ -106,6 +108,11 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
       permission: "workspace.write",
     });
     expect(catalog.getTool("list_agents")).toMatchObject({
+      group: "orchestration",
+      scope: "both",
+      permission: "workspace.read",
+    });
+    expect(catalog.getTool("inspect_workspace")).toMatchObject({
       group: "orchestration",
       scope: "both",
       permission: "workspace.read",
