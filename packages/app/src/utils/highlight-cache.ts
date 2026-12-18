@@ -192,11 +192,10 @@ export function useKeyedHighlightedLines(
 ): KeyedLine[] | null {
   const eligible = canHighlightText(code, filename);
   const engine = useHighlightEngine({ enabled: eligible });
-  return useMemo(
-    () =>
-      engine && eligible ? defaultHighlightLoader.highlightToKeyedLines(code, filename) : null,
-    [code, eligible, engine, filename],
-  );
+  return useMemo(() => {
+    if (!engine || !eligible) return null;
+    return defaultHighlightLoader.highlightToKeyedLines(code, filename);
+  }, [code, eligible, engine, filename]);
 }
 
 export const getHighlightEngine = defaultHighlightLoader.getEngine;

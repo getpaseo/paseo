@@ -238,7 +238,8 @@ function ScrollableTextSection({
     if (highlighted) return highlighted;
     // Preserve line-number gutters on file-backed Read blocks while syntax highlighting loads or
     // when it is unavailable, keeping the MAX_HIGHLIGHT_CHARS cap enforced inside plainToKeyedLines.
-    return filePath && startLine !== undefined ? plainToKeyedLines(content) : null;
+    if (!filePath || startLine === undefined) return null;
+    return plainToKeyedLines(content);
   }, [content, filePath, highlighted, startLine]);
   const body = (
     <DetailSectionBody

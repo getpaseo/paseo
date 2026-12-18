@@ -103,17 +103,21 @@ function makeRow(
   return { key, type, marker, tokens, fallbackText: text.length > 0 ? text : ZERO_WIDTH };
 }
 
+function tokenizePreviewLines(
+  lines: readonly string[],
+  highlightLoaded: boolean,
+): ReturnType<typeof tokenizeToLines> {
+  if (!highlightLoaded) return null;
+  return tokenizeToLines(lines.join("\n"), PREVIEW_EXTENSION);
+}
+
 // Interleave the before/after snippet into a single unified diff: unchanged lines
 // appear once as context; a changed line emits a "-" removed row (from BEFORE)
 // followed by a "+" added row (from AFTER). Tokens are precomputed with stable
 // keys so the renderer never keys off an array index.
 function buildUnifiedRows({ highlightLoaded }: { highlightLoaded: boolean }): UnifiedRow[] {
-  const beforeLines = highlightLoaded
-    ? tokenizeToLines(PREVIEW_BEFORE.join("\n"), PREVIEW_EXTENSION)
-    : null;
-  const afterLines = highlightLoaded
-    ? tokenizeToLines(PREVIEW_AFTER.join("\n"), PREVIEW_EXTENSION)
-    : null;
+  const beforeLines = tokenizePreviewLines(PREVIEW_BEFORE, highlightLoaded);
+  const afterLines = tokenizePreviewLines(PREVIEW_AFTER, highlightLoaded);
   const rows: UnifiedRow[] = [];
   for (let index = 0; index < PREVIEW_BEFORE.length; index += 1) {
     if (CHANGED_LINE_INDICES.has(index)) {
