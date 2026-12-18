@@ -6669,7 +6669,7 @@ export class AgentManager {
       ? null
       : this.runs.createPendingRun(agentId, { holdsRewind: true });
     const scope: TimelineScope = { agentId };
-    let providerMessageId: string;
+    let providerMessageId: string | null;
     // Opening the rewind checks its target is active, before a running turn is canceled for it.
     let intent: TimelineRewindIntent | null = null;
     try {
@@ -6677,7 +6677,7 @@ export class AgentManager {
       agent = this.requireSessionAgent(agentId);
       if (mode !== "files") await this.settleOpenRewind(agent, { judge: false });
       else await this.timeline.assertRewindTargetInActiveSegment(scope, messageId);
-      providerMessageId = await this.resolveRewindTarget(agentId, messageId);
+      providerMessageId = await this.resolveRewindTarget(agent, messageId, heldFromCall !== null);
       if (mode !== "files") intent = await this.timeline.beginRewind(scope, messageId);
       if (!heldFromCall) await this.cancelAgentRunBefore(agentId, "rewind");
     } catch (error) {
@@ -6694,7 +6694,9 @@ export class AgentManager {
       );
       let outcome: "retired" | "unreported" = "retired";
       try {
-        if (intent) {
+        if (providerMessageId === null) {
+          await this.rewindUnreceivedPrompt(agent, intent);
+        } else if (intent) {
           outcome = await this.rewindConversation(agent, intent, { providerMessageId, mode });
         } else {
           await invokeRewindCapability(agent.session, { messageId: providerMessageId, mode });
@@ -6869,16 +6871,47 @@ export class AgentManager {
     return ids;
   }
 
-  /** The provider's id for the rewound prompt. Paseo-submitted prompts need its acknowledgement. */
-  private async resolveRewindTarget(agentId: string, messageId: string): Promise<string> {
-    const submittedRow = await this.timeline.findSubmittedPrompt({ agentId }, messageId);
+  /**
+   * The provider's id for the rewound prompt. Paseo-submitted prompts need its acknowledgement.
+   * Null for a prompt the provider never received (`isUnreceivedPrompt`), checked only between
+   * turns, when no running turn can still deliver it.
+   */
+  private async resolveRewindTarget(
+    agent: ActiveManagedAgent,
+    messageId: string,
+    betweenTurns: boolean,
+  ): Promise<string | null> {
+    const scope: TimelineScope = { agentId: agent.id };
+    const submittedRow = await this.timeline.findSubmittedPrompt(scope, messageId);
     if (submittedRow?.item.type !== "user_message" || submittedRow.item.messageId !== messageId) {
       return messageId;
     }
-    if (!submittedRow.providerMessageId) {
-      throw new Error("Cannot rewind before the provider acknowledges the submitted prompt");
+    if (submittedRow.providerMessageId) return submittedRow.providerMessageId;
+    if (
+      betweenTurns &&
+      (await this.timeline.isUnreceivedPrompt(
+        scope,
+        messageId,
+        await this.readProviderPromptIds(agent.session),
+      ))
+    ) {
+      return null;
     }
-    return submittedRow.providerMessageId;
+    throw new Error("Cannot rewind before the provider acknowledges the submitted prompt");
+  }
+
+  /**
+   * A rewind to a prompt the provider never received. The provider's conversation already ends
+   * before it, so the rewind is Paseo's: the target and what followed it leave the timeline, and
+   * nothing the provider ran changed files after it.
+   */
+  private async rewindUnreceivedPrompt(
+    agent: ActiveManagedAgent,
+    intent: TimelineRewindIntent | null,
+  ): Promise<void> {
+    if (!intent) return;
+    await this.timeline.recordRewindCut({ agentId: agent.id }, intent.id, { kind: "at_target" });
+    await this.completeRewind(agent, intent.id);
   }
 
   async deleteAgentState(agentId: string): Promise<void> {
