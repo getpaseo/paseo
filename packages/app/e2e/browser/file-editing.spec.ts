@@ -1143,6 +1143,7 @@ test.describe("CodeMirror workspace file editing", () => {
     const quote = markdownEditor(page).locator("blockquote");
     await quote.hover();
     await quote.getByRole("button", { name: "Copy quote", exact: true }).click();
+    await expect(quote.getByRole("button", { name: "Copied", exact: true })).toBeVisible();
     await markdownEditor(page).getByText("Target", { exact: true }).click();
     await page.keyboard.press("End");
     await page.keyboard.press("ControlOrMeta+v");

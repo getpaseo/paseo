@@ -1115,6 +1115,35 @@ describe("quote copy", () => {
     }
   });
 
+  it("copies each of an editor's links with its own destination after a literal bang", () => {
+    const quote = document.body.appendChild(document.createElement("blockquote"));
+    quote.innerHTML =
+      '<p>Wow!<a data-markdown-link-destination="paseo://agent/one">One</a> ' +
+      '<a href="https://two.example" data-markdown-link-destination="https://two.example">Two</a></p>';
+    try {
+      const content = createElementClipboardContent(quote);
+      expect(content?.html).toBe(
+        '<meta charset="utf-8"><p>Wow!<a data-markdown-link-destination="paseo://agent/one">One</a> ' +
+          '<a href="https://two.example" data-markdown-link-destination="https://two.example">Two</a></p>\n',
+      );
+    } finally {
+      quote.remove();
+    }
+  });
+
+  it("copies a link the text names at any fragment as it is", () => {
+    const quote = document.body.appendChild(document.createElement("blockquote"));
+    quote.innerHTML = '<p>See <a href="#paseo-editor-link">jump</a>.</p>';
+    try {
+      const content = createElementClipboardContent(quote);
+      expect(content?.html).toBe(
+        '<meta charset="utf-8"><p>See <a href="#paseo-editor-link">jump</a>.</p>\n',
+      );
+    } finally {
+      quote.remove();
+    }
+  });
+
   it("copies a rendered task with its second paragraph apart", async () => {
     const rendered = await renderMarkdown(
       "> - [x] First paragraph\n>\n>   Second paragraph\n",

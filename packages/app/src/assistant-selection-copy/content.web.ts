@@ -89,10 +89,10 @@ function endsItsBlock(element: Element): boolean {
 }
 
 /**
- * Where text/html Markdown names an editor's link. Turndown escapes a `[` the text holds, so only
- * an editor's link renders an anchor here.
+ * Holds the fragment text/html Markdown names an editor's link at. The fragment is unique to one
+ * copy, so a link the text names cannot take an editor link's place.
  */
-const EDITOR_LINK_PLACEHOLDER = "#paseo-editor-link";
+const EDITOR_LINK_PLACEHOLDER_ATTRIBUTE = "data-paseo-editor-link-placeholder";
 
 /** A link as an editor drew it: the `href` the browser may follow, if any, and its destination. */
 interface DrawnLink {
@@ -131,12 +131,14 @@ function createTurndown(flavor: "markdown" | "plain"): TurndownService {
     // Turndown leaves `<` unescaped, so displayed text such as `<http://localhost>`
     // would render back into text/html as an autolink.
     const escapeMarkdown = turndown.escape.bind(turndown);
-    turndown.escape = (text) => escapeMarkdown(text).replace(/</g, "\\<");
-    // An editor's link renders into text/html at a placeholder, which takes the link as drawn.
+    // A `!` before a link would render it as an image.
+    turndown.escape = (text) => escapeMarkdown(text).replace(/</g, "\\<").replace(/!/g, "\\!");
+    // An editor's link renders into text/html at its placeholder, which takes the link as drawn.
     turndown.addRule("editorLink", {
       filter: (node) =>
-        node.nodeName === "A" && node.hasAttribute(MARKDOWN_LINK_DESTINATION_ATTRIBUTE),
-      replacement: (content) => `[${content}](${EDITOR_LINK_PLACEHOLDER})`,
+        node.nodeName === "A" && node.hasAttribute(EDITOR_LINK_PLACEHOLDER_ATTRIBUTE),
+      replacement: (content, node) =>
+        `[${content}](${node.getAttribute(EDITOR_LINK_PLACEHOLDER_ATTRIBUTE)})`,
     });
   } else {
     turndown.escape = (text) => text;
@@ -228,6 +230,7 @@ export function createElementClipboardContent(element: Element): MarkdownClipboa
 
 /** Takes a container the caller built to copy: its links name their destination once it returns. */
 function clipboardContentFromMarkup(container: HTMLElement): MarkdownClipboardContent | null {
+  const drawnLinks = placeEditorLinks(container);
   const markdown = markdownTurndown.turndown(container).trim();
   if (!markdown) {
     return null;
@@ -236,14 +239,13 @@ function clipboardContentFromMarkup(container: HTMLElement): MarkdownClipboardCo
   // text/html is rendered from escaped Markdown, so literal Markdown characters stay
   // literal in a rich target. Only text/plain names a link's destination as the file does: a
   // rich target gets the link the browser may follow, or its label.
-  const drawnLinks = drawnLinksIn(container);
   restoreLinkDestinations(container);
   const plainText = plainTurndown.turndown(container).trim();
   const content = createSelectionClipboardContent(markdown, plainText);
   return { ...content, html: richClipboardMarkup(content.html, drawnLinks) };
 }
 
-function richClipboardMarkup(html: string, drawnLinks: readonly DrawnLink[]): string {
+function richClipboardMarkup(html: string, drawnLinks: ReadonlyMap<string, DrawnLink>): string {
   const container = document.createElement("div");
   container.innerHTML = html;
   drawLinks(container, drawnLinks);
@@ -251,28 +253,33 @@ function richClipboardMarkup(html: string, drawnLinks: readonly DrawnLink[]): st
   return container.innerHTML;
 }
 
-function drawnLinksIn(container: HTMLElement): DrawnLink[] {
-  return Array.from(
-    container.querySelectorAll(`a[${MARKDOWN_LINK_DESTINATION_ATTRIBUTE}]`),
-    (link) => ({
+/** Gives each editor link a placeholder of its own, and returns each as drawn by placeholder. */
+function placeEditorLinks(container: HTMLElement): Map<string, DrawnLink> {
+  const copy = Math.random().toString(36).slice(2);
+  const drawnLinks = new Map<string, DrawnLink>();
+  container.querySelectorAll(`a[${MARKDOWN_LINK_DESTINATION_ATTRIBUTE}]`).forEach((link, index) => {
+    const placeholder = `#paseo-editor-link-${copy}-${index}`;
+    link.setAttribute(EDITOR_LINK_PLACEHOLDER_ATTRIBUTE, placeholder);
+    drawnLinks.set(placeholder, {
       href: link.getAttribute("href"),
       destination: link.getAttribute(MARKDOWN_LINK_DESTINATION_ATTRIBUTE) ?? "",
-    }),
-  );
+    });
+  });
+  return drawnLinks;
 }
 
 /**
  * Rich paste gets an editor's links as drawn, so other apps follow only what the editor lets the
  * browser follow, and an editor reads the destination back.
  */
-function drawLinks(container: HTMLElement, drawnLinks: readonly DrawnLink[]): void {
-  const placeholders = container.querySelectorAll(`a[href="${EDITOR_LINK_PLACEHOLDER}"]`);
-  placeholders.forEach((link, index) => {
-    const drawn = drawnLinks[index];
+function drawLinks(container: HTMLElement, drawnLinks: ReadonlyMap<string, DrawnLink>): void {
+  for (const link of container.querySelectorAll("a[href]")) {
+    const drawn = drawnLinks.get(link.getAttribute("href") ?? "");
+    if (!drawn) continue;
     link.removeAttribute("href");
     if (drawn.href !== null) link.setAttribute("href", drawn.href);
     link.setAttribute(MARKDOWN_LINK_DESTINATION_ATTRIBUTE, drawn.destination);
-  });
+  }
 }
 
 export function createAssistantSelectionClipboardContent(
