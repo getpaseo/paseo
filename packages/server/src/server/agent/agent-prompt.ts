@@ -4,6 +4,7 @@ import {
   type AgentPromptSource,
 } from "./agent-messages/index.js";
 import type { DirectSendResult } from "./agent-messages/delivery.js";
+import { randomUUID } from "node:crypto";
 import type { Logger } from "pino";
 
 import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
@@ -626,16 +627,19 @@ export async function startCreatedAgentInitialPrompt(
     await resolvePromptSource(params.source, params.agentManager, params.agentStorage),
     params.runOptions?.clientMessageId,
   );
+  // A plain-text create_agent carries no message id, yet a person's prompt is still recorded
+  // with the person who sent it, and only a prompt with an id is recorded as a message.
+  const messageId = delivery.messageId ?? (params.author ? randomUUID() : undefined);
   const dispatchResult = await startAgentRun(
     params.agentManager,
     params.agentId,
     delivery.prompt,
     params.logger,
     {
-      runOptions: { ...params.runOptions, clientMessageId: delivery.messageId },
+      runOptions: { ...params.runOptions, clientMessageId: messageId },
       uploadedImages: params.uploadedImages,
-      ...(params.author && delivery.messageId
-        ? { authorsByMessageId: new Map([[delivery.messageId, params.author]]) }
+      ...(params.author && messageId
+        ? { authorsByMessageId: new Map([[messageId, params.author]]) }
         : {}),
     },
   );

@@ -62,13 +62,19 @@ export async function openOfflineAccess(input: { paseoHome: string }): Promise<O
     modules: [accessSchema],
     logger,
   });
-  const service = new AccessService({
-    database,
-    paseoHome: input.paseoHome,
-    serverId: "",
-    daemonPublicKeyB64: "",
-    logger,
-  });
+  let service: AccessService;
+  try {
+    service = new AccessService({
+      database,
+      paseoHome: input.paseoHome,
+      serverId: "",
+      daemonPublicKeyB64: "",
+      logger,
+    });
+  } catch (error) {
+    database.close();
+    throw error;
+  }
   const owner: AccessCallerContext = {
     accountId: "owner",
     permissions: OWNER_PERMISSIONS,

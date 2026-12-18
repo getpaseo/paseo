@@ -499,36 +499,65 @@ function createTunnelHandle(params: {
   };
 }
 
+const realSetTimeout = globalThis.setTimeout;
+const pause = (ms: number) => new Promise<void>((resolve) => realSetTimeout(resolve, ms));
+
+/**
+ * Ends the control session `sessionId` the way a lost client does: its socket drops and the
+ * daemon's reconnect grace runs out. Only the daemon timers started inside this call are faked,
+ * and `observer` shows when the daemon has seen the disconnect and when the session is gone.
+ */
+async function expireDisconnectedSession(params: {
+  socket: WebSocket;
+  observer: DaemonClient;
+  sessionId: string;
+}): Promise<void> {
+  const sessionOf = async () =>
+    (await params.observer.listConnectedClients({ includeInternal: true })).sessions.find(
+      (session) => session.sessionId === params.sessionId,
+    );
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    params.socket.terminate();
+    await expect.poll(async () => (await sessionOf())?.socketCount, { timeout: 10_000 }).toBe(0);
+    await vi.advanceTimersByTimeAsync(90_001);
+    await expect.poll(sessionOf, { timeout: 10_000 }).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+async function currentSessionId(client: DaemonClient): Promise<string> {
+  const { sessions } = await client.listConnectedClients({ includeInternal: true });
+  return sessions.find((session) => session.isCurrentSession)!.sessionId;
+}
+
 describe("WebSocketServer network tunnel E2E", () => {
   test(
     "turning protection on closes the tunnels opened without credentials after their control session is gone",
     async () => {
       daemon = await createTestPaseoDaemon();
-      const opener = await connectDirectDaemonClient(daemon.port, "tunnel-open-mode-opener", {
-        reconnect: { enabled: false },
-      });
-      const openerSocket = openWebSockets[openWebSockets.length - 1]!;
-      const { ticket } = await opener.createNetworkTunnelTicket();
-      const tunnel = await openDirectTunnelSocket(daemon.port, ticket);
-
-      const realSetTimeout = globalThis.setTimeout;
-      const pause = (ms: number) => new Promise<void>((resolve) => realSetTimeout(resolve, ms));
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        openerSocket.terminate();
-        await pause(200);
-        await vi.advanceTimersByTimeAsync(90_001);
-      } finally {
-        vi.useRealTimers();
-      }
-      expect(await Promise.race([tunnel.closed, pause(300).then(() => "open" as const)])).toBe(
-        "open",
-      );
-
       const admin = await connectDirectDaemonClient(daemon.port, "tunnel-open-mode-admin", {
         deviceKeyStore: createMemoryDeviceKeyStore(),
         reconnect: { enabled: false },
       });
+      const opener = await connectDirectDaemonClient(daemon.port, "tunnel-open-mode-opener", {
+        reconnect: { enabled: false },
+      });
+      const openerSocket = openWebSockets[openWebSockets.length - 1]!;
+      const openerSessionId = await currentSessionId(opener);
+      const { ticket } = await opener.createNetworkTunnelTicket();
+      const tunnel = await openDirectTunnelSocket(daemon.port, ticket);
+
+      await expireDisconnectedSession({
+        socket: openerSocket,
+        observer: admin,
+        sessionId: openerSessionId,
+      });
+      expect(await Promise.race([tunnel.closed, pause(300).then(() => "open" as const)])).toBe(
+        "open",
+      );
+
       await admin.setAccessPolicy({ mode: "protected" });
 
       expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
@@ -563,17 +592,12 @@ describe("WebSocketServer network tunnel E2E", () => {
 
       const tunnel = await openDirectTunnelSocket(daemon.port, ticket);
 
-      const realSetTimeout = globalThis.setTimeout;
-      const pause = (ms: number) => new Promise<void>((resolve) => realSetTimeout(resolve, ms));
-      // Only the daemon's timers started from here on, such as the reconnect grace, are faked.
-      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-      try {
-        pairedSocket.terminate();
-        await pause(200);
-        await vi.advanceTimersByTimeAsync(90_001);
-      } finally {
-        vi.useRealTimers();
-      }
+      const pairedSessionId = await currentSessionId(pairedDevice);
+      await expireDisconnectedSession({
+        socket: pairedSocket,
+        observer: owner,
+        sessionId: pairedSessionId,
+      });
       // The session that issued the ticket is gone and the tunnel is still open.
       expect(await Promise.race([tunnel.closed, pause(300).then(() => "open" as const)])).toBe(
         "open",
@@ -590,6 +614,84 @@ describe("WebSocketServer network tunnel E2E", () => {
       expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
         4401,
       );
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "revoking the credential a device enrolled when protection came on closes the tunnel it opened before",
+    async () => {
+      daemon = await createTestPaseoDaemon();
+      const device = await connectDirectDaemonClient(daemon.port, "tunnel-enrolling-device", {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        deviceLabel: "Enrolling device",
+        reconnect: { enabled: false },
+      });
+      const deviceSocket = openWebSockets[openWebSockets.length - 1]!;
+      const deviceSessionId = await currentSessionId(device);
+      // Opened under the open policy, so the tunnel is admitted without a credential.
+      const { ticket } = await device.createNetworkTunnelTicket();
+      const tunnel = await openDirectTunnelSocket(daemon.port, ticket);
+
+      await device.setAccessPolicy({ mode: "protected" });
+      const invitation = await device.createAccessInvitation({
+        targetKind: "existing_account",
+        targetAccountId: "owner",
+      });
+      const admin = await connectDirectDaemonClient(daemon.port, "tunnel-enrolled-admin", {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        invite: invitation.token,
+        serverId: daemon.daemon.getServerId(),
+        reconnect: { enabled: false },
+      });
+
+      await expireDisconnectedSession({
+        socket: deviceSocket,
+        observer: admin,
+        sessionId: deviceSessionId,
+      });
+      expect(await Promise.race([tunnel.closed, pause(300).then(() => "open" as const)])).toBe(
+        "open",
+      );
+
+      const directory = await admin.listAccessAccounts();
+      const enrolledCredential = directory.accounts
+        .find((account) => account.id === "owner")
+        ?.credentials?.find((credential) => credential.label === "Enrolling device");
+      expect(enrolledCredential).toBeDefined();
+      await admin.revokeAccessCredential(enrolledCredential!.id);
+
+      expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
+        4401,
+      );
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "a tunnel ticket issued without authentication is refused over the relay once the relay requires it",
+    async () => {
+      const relay = await startLocalRelayBridge();
+      daemon = await createTestPaseoDaemon({
+        relayEnabled: true,
+        relayEndpoint: `127.0.0.1:${relay.port}`,
+        relayUseTls: false,
+        relayRequireProtectedSecurity: true,
+      });
+      await relay.waitForServerControl();
+      const keyPair = await loadOrCreateDaemonKeyPair(daemon.paseoHome);
+      const direct = await connectDirectDaemonClient(daemon.port, "relay-auth-direct-issuer");
+      await direct.setAccessPolicy({ relayRequiresAuth: true });
+      const { ticket } = await direct.createNetworkTunnelTicket();
+
+      await expect(
+        openRelayE2eeTunnel({
+          relayPort: relay.port,
+          serverId: daemon.daemon.getServerId(),
+          daemonPublicKeyB64: keyPair.publicKeyB64,
+          ticket,
+        }),
+      ).rejects.toThrow("tunnel_error: unauthorized");
     },
     TEST_TIMEOUT_MS,
   );

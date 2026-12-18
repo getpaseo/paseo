@@ -53,7 +53,12 @@ import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
 } from "./agent-messages/index.js";
-import { AgentTurnBusyError, sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
+import {
+  AgentTurnBusyError,
+  sendPreparedPromptToAgent,
+  startAgentRun,
+  startCreatedAgentInitialPrompt,
+} from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import {
   ensureAgentLoaded,
@@ -16829,6 +16834,71 @@ test.each([false, true])(
     expect(await second.manager.getTimeline(agent.id)).toEqual([expected]);
   },
 );
+
+test("an initial prompt created without a message id keeps the author who sent it, live and after a restart", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-initial-author-"));
+  const storagePath = join(workdir, "agents");
+  const database = openTestTimelineDatabase();
+  const codex = fakeCodexEmitting({ turnItems: [] });
+  function startDaemon(): { manager: AgentManager; storage: AgentStorage } {
+    const storage = new AgentStorage(storagePath, logger);
+    return {
+      storage,
+      manager: new AgentManager({
+        clients: { codex },
+        registry: storage,
+        timeline: createStoredAgentTimeline(database),
+        logger,
+      }),
+    };
+  }
+  const first = startDaemon();
+  const live: AgentTimelineItem[] = [];
+  first.manager.subscribe(
+    (event) => {
+      if (event.type === "agent_stream" && event.event.type === "timeline") {
+        live.push(event.event.item);
+      }
+    },
+    { replayState: false },
+  );
+  const agent = await first.manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+
+  // The client sent no message id, as a plain-text create_agent request does not.
+  await startCreatedAgentInitialPrompt({
+    agentStorage: first.storage,
+    agentManager: first.manager,
+    agentId: agent.id,
+    snapshot: agent,
+    prompt: "Ship it",
+    source: undefined,
+    author: ALEX_AUTHOR,
+    logger,
+  });
+  await first.manager.flush();
+
+  const liveMessage = live.find((item) => item.type === "user_message");
+  expect(liveMessage).toMatchObject({ text: "Ship it", author: ALEX_AUTHOR });
+  const recorded = await first.manager.getTimeline(agent.id);
+  expect(recorded).toEqual([liveMessage]);
+  await first.manager.closeAgent(agent.id);
+  await first.manager.flush();
+
+  const second = startDaemon();
+  onTestFinished(async () => {
+    await second.manager.closeAgent(agent.id);
+    await second.manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  });
+  await ensureAgentLoaded(agent.id, {
+    agentManager: second.manager,
+    agentStorage: second.storage,
+    logger,
+  });
+  expect(await second.manager.getTimeline(agent.id)).toEqual(recorded);
+});
 
 test("each person's prompt in a queued batch keeps its own author, and agents' and schedules' messages get none", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-batch-authors-"));

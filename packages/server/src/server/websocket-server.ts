@@ -2164,6 +2164,10 @@ export class VoiceAssistantWebSocketServer {
         }
         if (event.enrolledCredential) {
           connection.credentialId = event.enrolledCredential.id;
+          this.networkTunnel.bindSessionToCredential(
+            connection.session.getSessionId(),
+            event.enrolledCredential.id,
+          );
           if (connection.authMethod === "unprotected") {
             connection.authMethod = "device_key";
           }
@@ -2233,6 +2237,7 @@ export class VoiceAssistantWebSocketServer {
         clientId,
         admission.authMethod ?? "unprotected",
         admission.credentialId,
+        admission.provenDevice,
       ),
       clientId,
       clientType,
@@ -2567,6 +2572,7 @@ export class VoiceAssistantWebSocketServer {
       clientId,
       admitted.authMethod ?? "unprotected",
       admitted.credentialId,
+      admitted.provenDevice,
     );
     const existing = pluginId ? undefined : this.externalSessionsByKey.get(sessionKey);
     if (existing) {
@@ -2925,11 +2931,10 @@ export class VoiceAssistantWebSocketServer {
     const admission = pending.admission!;
     existing.permissionCeiling = message.sessionPermissions;
     existing.authMethod = admission.authMethod ?? existing.authMethod;
-    // The credential is part of the session key, so a resume always carries the credential the
-    // session was created with. The account and the device proof can still change.
+    // The credential and the proven device key are part of the session key, so a resume always
+    // carries the credential and the proof the session was created with. The account can change.
     existing.accountId = admission.accountId;
     existing.accountLabel = admission.accountLabel;
-    existing.provenDevice = admission.provenDevice;
     existing.clientType = message.clientType;
     if (message.clientInfo) existing.clientInfo = message.clientInfo;
     if (message.hostLink) existing.servesHostLink = true;
@@ -2954,6 +2959,7 @@ export class VoiceAssistantWebSocketServer {
       connection.clientId,
       connection.authMethod,
       connection.credentialId,
+      connection.provenDevice,
     );
     if (!this.externalSessionsByKey.has(connection.sessionKey)) {
       this.externalSessionsByKey.set(connection.sessionKey, connection);
@@ -4071,6 +4077,26 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
+    // The relay is where an unauthenticated peer is turned away, so a ticket that an open-mode
+    // session issued unauthenticated cannot be redeemed there once the relay requires auth.
+    const viaRelay = pending.identity.transport === "relay";
+    if (
+      viaRelay &&
+      redeemed.admission?.unprotected === true &&
+      this.accessService?.getPolicy().relayRequiresAuth === true
+    ) {
+      pending.connectionLogger.warn(
+        { principalId: redeemed.principalId },
+        "Rejected relay tunnel_hello from an unauthenticated session",
+      );
+      this.rejectTunnelHello(
+        ws,
+        "unauthorized",
+        "The relay requires authentication to open network tunnels",
+      );
+      return;
+    }
+
     // A socket admitted before its first frame (a routed host channel or a Hub
     // socket) also carries the authority ceiling it was admitted with.
     const admittedCeiling = pending.admission?.permissions ?? null;
@@ -4098,7 +4124,10 @@ export class VoiceAssistantWebSocketServer {
     this.networkTunnel.attachTunnelSocket(ws, {
       principalId: redeemed.principalId,
       sessionId: redeemed.sessionId,
-      admission: redeemed.admission,
+      // The tunnel came through the relay whatever transport its issuer used.
+      admission: redeemed.admission
+        ? { ...redeemed.admission, viaRelay: redeemed.admission.viaRelay || viaRelay }
+        : undefined,
       logger: pending.connectionLogger,
     });
   }
@@ -4883,16 +4912,25 @@ function applySessionPermissionCeiling(
 
 // A client id is chosen by the client, so two devices of one account can send the same one. The
 // device credential keeps them in separate sessions, and a revocation then reaches exactly the
-// sockets that connected with it.
+// sockets that connected with it. Under an open policy a device can prove its key before it holds
+// a credential, so the proven key separates it from a socket that proved nothing: whatever the
+// session later becomes, such as the enrolled device, only sockets that proved the key share it.
 function sessionConnectionKey(
   principalId: string,
   clientId: string,
   authMethod: SessionAuthMethod,
   credentialId: string | null | undefined,
+  provenDevice: ProvenDeviceIdentity | undefined,
 ): string {
   const trustScope =
     authMethod === "local_credential" || authMethod === "hub" ? authMethod : "remote";
-  return JSON.stringify([principalId, trustScope, clientId, credentialId ?? null]);
+  return JSON.stringify([
+    principalId,
+    trustScope,
+    clientId,
+    credentialId ?? null,
+    provenDevice?.publicKeyB64 ?? null,
+  ]);
 }
 
 function toConnectionLogFields(identity: WebSocketConnectionIdentity): Record<string, string> {

@@ -15,6 +15,17 @@ export interface TunnelAdmission {
   viaRelay: boolean;
 }
 
+/**
+ * What a session's open-mode admission becomes once the session holds a device credential: the
+ * credential now answers for it, so revoking the credential reaches it.
+ */
+export function admissionBoundToCredential(
+  admission: TunnelAdmission,
+  credentialId: string,
+): TunnelAdmission {
+  return { ...admission, credentialId, unprotected: false };
+}
+
 export interface TunnelTicketIdentity {
   principalId: string;
   permissions: readonly DaemonPermission[];
@@ -110,6 +121,14 @@ export class NetworkTunnelTicketStore {
     for (const [ticket, stored] of this.tickets) {
       if (stored.sessionId === sessionId) {
         this.tickets.delete(ticket);
+      }
+    }
+  }
+
+  bindSessionToCredential(sessionId: string, credentialId: string): void {
+    for (const stored of this.tickets.values()) {
+      if (stored.sessionId === sessionId && stored.admission?.unprotected) {
+        stored.admission = admissionBoundToCredential(stored.admission, credentialId);
       }
     }
   }

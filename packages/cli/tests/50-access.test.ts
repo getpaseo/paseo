@@ -187,26 +187,26 @@ try {
         if (state.status === "disconnected" || state.status === "disposed") resolve();
       });
     });
-    let giveUp: NodeJS.Timeout | undefined;
-    const disconnectedInTime = Promise.race([
-      disconnected,
-      new Promise<never>((_, reject) => {
+    try {
+      const revoked = parseJson<RevokeView>(await owner("revoke", alexAccountId, "--json"));
+      assert.deepStrictEqual(
+        { kind: revoked.kind, revoked: revoked.revoked },
+        { kind: "account", revoked: true },
+      );
+      // The wait for the disconnect starts only once the revoke has been issued.
+      let giveUp: NodeJS.Timeout | undefined;
+      const gaveUp = new Promise<never>((_, reject) => {
         giveUp = setTimeout(
           () => reject(new Error("Alex stayed connected after revocation")),
           10_000,
         );
-      }),
-    ]);
-
-    const revoked = parseJson<RevokeView>(await owner("revoke", alexAccountId, "--json"));
-    assert.deepStrictEqual(
-      { kind: revoked.kind, revoked: revoked.revoked },
-      { kind: "account", revoked: true },
-    );
-    try {
-      await disconnectedInTime;
+      });
+      try {
+        await Promise.race([disconnected, gaveUp]);
+      } finally {
+        clearTimeout(giveUp);
+      }
     } finally {
-      clearTimeout(giveUp);
       await alex.close();
     }
 

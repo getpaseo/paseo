@@ -912,6 +912,105 @@ describe("daemon accounts & admission integration", () => {
     ownerIpc.ws.close();
   });
 
+  describe("open-mode sockets that share a clientId", () => {
+    const capabilities = {
+      [CLIENT_CAPS.deviceAuth]: true,
+      [CLIENT_CAPS.evolvableHelloRejection]: true,
+    };
+    const sharedClientId = "cid_shared_in_open_mode";
+
+    async function connectOpenModeSocket(
+      daemon: TestPaseoDaemon,
+      device?: ReturnType<typeof makeDeviceKeyPair>,
+    ) {
+      return openRawWsSession({
+        url: `ws://127.0.0.1:${daemon.port}/ws`,
+        hello: {
+          type: "hello",
+          protocolVersion: DAEMON_PROTOCOL_VERSION,
+          clientId: sharedClientId,
+          clientType: "browser",
+          capabilities,
+          ...(device
+            ? {
+                device: {
+                  alg: "ed25519",
+                  publicKeyB64: device.publicKeyB64,
+                  label: "Open Mode Laptop",
+                },
+              }
+            : {}),
+        },
+        ...(device
+          ? { secretKey: device.secretKey, expectedServerId: daemon.daemon.getServerId() }
+          : {}),
+      });
+    }
+
+    test("enabling protection keeps the socket that proved the key and closes the one that did not", async () => {
+      const daemon = await bootDaemon();
+      const device = makeDeviceKeyPair();
+      const unproven = await connectOpenModeSocket(daemon);
+      const unprovenClosed = unproven.waitForClose();
+      const proven = await connectOpenModeSocket(daemon, device);
+
+      const policy = await proven.rpc({ type: "access.policy.set.request", mode: "protected" });
+
+      expect(policy.payload.enrolledCredentialId).toMatch(/^cred_/);
+      expect(policy.payload.disconnectedSessionCount).toBe(1);
+      expect((await unprovenClosed).code).toBe(4401);
+      expect((await proven.rpc({ type: "access.status.get.request" })).type).toBe(
+        "access.status.get.response",
+      );
+      proven.ws.close();
+    });
+
+    test("a socket that did not prove the key cannot take the key away from the one that did", async () => {
+      const daemon = await bootDaemon();
+      const device = makeDeviceKeyPair();
+      const proven = await connectOpenModeSocket(daemon, device);
+      const unproven = await connectOpenModeSocket(daemon);
+      const unprovenClosed = unproven.waitForClose();
+
+      const policy = await proven.rpc({ type: "access.policy.set.request", mode: "protected" });
+
+      expect(policy.type).toBe("access.policy.set.response");
+      expect(policy.payload.enrolledCredentialId).toMatch(/^cred_/);
+      expect((await unprovenClosed).code).toBe(4401);
+      proven.ws.close();
+    });
+
+    test("revoking the enrolled credential closes every socket that proved the key, including a reconnect", async () => {
+      const daemon = await bootDaemon();
+      const device = makeDeviceKeyPair();
+      const first = await connectOpenModeSocket(daemon, device);
+      const policy = await first.rpc({ type: "access.policy.set.request", mode: "protected" });
+      const enrolledCredentialId = policy.payload.enrolledCredentialId as string;
+      const second = await connectOpenModeSocket(daemon, device);
+      const firstClosed = first.waitForClose();
+      const secondClosed = second.waitForClose();
+
+      const ownerIpc = await openRawWsSession({
+        url: "ws://localhost/ws",
+        createConnection: () => connect(daemon.ownerEndpoint!),
+        hello: {
+          type: "hello",
+          protocolVersion: DAEMON_PROTOCOL_VERSION,
+          clientId: "cid_open_mode_revoker",
+          clientType: "browser",
+        },
+      });
+      await ownerIpc.rpc({
+        type: "access.credential.revoke.request",
+        credentialId: enrolledCredentialId,
+      });
+
+      expect((await firstClosed).code).toBe(4401);
+      expect((await secondClosed).code).toBe(4401);
+      ownerIpc.ws.close();
+    });
+  });
+
   test("a hello with a blank clientId is refused before it can use up an invitation", async () => {
     const daemon = await bootDaemon();
     const serverId = daemon.daemon.getServerId();

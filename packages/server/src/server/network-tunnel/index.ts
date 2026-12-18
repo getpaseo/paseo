@@ -103,6 +103,19 @@ export class NetworkTunnelService {
     }
   }
 
+  /**
+   * A session that enrolled its device under an open policy now holds that credential, so the
+   * tickets and tunnels it opened before are revoked along with the credential.
+   */
+  bindSessionToCredential(sessionId: string, credentialId: string): void {
+    this.tickets.bindSessionToCredential(sessionId, credentialId);
+    for (const session of this.activeSessions) {
+      if (session.sessionId === sessionId) {
+        session.bindToCredential(credentialId);
+      }
+    }
+  }
+
   /** Revokes the tickets and tunnels admitted with this device credential, whatever became of the issuing session. */
   revokeCredential(credentialId: string): void {
     this.revokeWhere((holder) => holder.admission?.credentialId === credentialId);
