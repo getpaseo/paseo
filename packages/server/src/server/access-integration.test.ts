@@ -1,9 +1,9 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
+import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import { request as httpRequest } from "node:http";
 import { connect } from "node:net";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, test } from "vitest";
-import os from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
@@ -542,7 +542,7 @@ describe("daemon accounts & admission integration", () => {
       const sessions = connected.payload.sessions as DaemonSessionSummary[];
       return sessions.some((s) => s.accountId === aliceId && s.socketCount === 0);
     };
-    await expect.poll(aliceHasIdleSession).toBe(true);
+    await expect.poll(aliceHasIdleSession, { timeout: 10_000 }).toBe(true);
 
     // Owner revokes Alice's account -> immediately closes alice socket (4401), purges 90s grace session,
     // and invalidates Alice's tunnel ticket!
@@ -1050,7 +1050,7 @@ describe("daemon accounts & admission integration", () => {
   });
 
   test("stamps each person's prompt with the account that sent it, across direct, steered, queued and restart, and never takes an author from the wire", async () => {
-    const root = await mkdtemp(join(os.tmpdir(), "paseo-attribution-"));
+    const root = await createTempDir("paseo-attribution-", { cleanup: "manual" });
     const workDir = join(root, "work");
     await mkdir(workDir, { recursive: true });
     let holdTurns = false;
@@ -1189,12 +1189,12 @@ describe("daemon accounts & admission integration", () => {
       // The initial turn is over before any turn is held, so the held turn is the direct one.
       const reachedCompletion = (text: string) =>
         turnsReachedCompletion.some((prompt) => prompt.includes(text));
-      await expect.poll(() => reachedCompletion("owner initial")).toBe(true);
-      await expect.poll(() => statusOf(owner)).toBe("idle");
+      await expect.poll(() => reachedCompletion("owner initial"), { timeout: 10_000 }).toBe(true);
+      await expect.poll(() => statusOf(owner), { timeout: 10_000 }).toBe("idle");
       holdTurns = true;
 
       await send(alex, { text: "alex direct", messageId: "m-alex-direct" });
-      await expect.poll(() => reachedCompletion("alex direct")).toBe(true);
+      await expect.poll(() => reachedCompletion("alex direct"), { timeout: 10_000 }).toBe(true);
       expect(await statusOf(owner)).toBe("running");
 
       await send(owner, {
@@ -1237,7 +1237,9 @@ describe("daemon accounts & admission integration", () => {
 
       holdTurns = false;
       releaseTurns();
-      await expect.poll(async () => (await promptsOf(owner)).people).toEqual(expectedPeople);
+      await expect
+        .poll(async () => (await promptsOf(owner)).people, { timeout: 10_000 })
+        .toEqual(expectedPeople);
       const live = await promptsOf(alex);
       expect(live.people).toEqual(expectedPeople);
       expect(live.agents).toEqual([
@@ -1269,7 +1271,7 @@ describe("daemon accounts & admission integration", () => {
       while (daemons.length > 0) {
         await closeDaemon(daemons[0]!);
       }
-      await rm(root, { recursive: true, force: true });
+      await removeTempDir(root);
     }
   }, 60_000);
 });

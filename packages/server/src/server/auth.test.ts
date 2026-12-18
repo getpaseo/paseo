@@ -1,5 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import os from "node:os";
+import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import path from "node:path";
 import pino from "pino";
 import { describe, expect, test } from "vitest";
@@ -261,7 +260,7 @@ describe("hello admission", () => {
 
 describe("unified HTTP & MCP admission with AccessService", () => {
   test("fails closed on protected passwordless HTTP & MCP routes while permitting password or local IPC", async () => {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-auth-access-"));
+    const dir = await createTempDir("paseo-auth-access-", { cleanup: "manual" });
     const database = openDaemonDatabase({
       path: path.join(dir, "paseo.db"),
       modules: [accessSchema],
@@ -336,7 +335,7 @@ describe("unified HTTP & MCP admission with AccessService", () => {
       ).toEqual({ kind: "owner", callerAgentId: undefined });
     } finally {
       database.close();
-      await rm(dir, { recursive: true, force: true });
+      await removeTempDir(dir);
     }
   });
 });

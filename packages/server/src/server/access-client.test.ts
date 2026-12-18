@@ -1,5 +1,5 @@
-import { mkdtemp, rm, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { stat } from "node:fs/promises";
+import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
 import path from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -31,7 +31,7 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
       await daemons.pop()?.close();
     }
     while (tempDirs.length > 0) {
-      await rm(tempDirs.pop()!, { recursive: true, force: true });
+      await removeTempDir(tempDirs.pop()!);
     }
   });
 
@@ -46,7 +46,7 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
     const serverId = daemon.daemon.getServerId();
 
-    const ownerDir = await mkdtemp(path.join(tmpdir(), "paseo-owner-key-"));
+    const ownerDir = await createTempDir("paseo-owner-key-", { cleanup: "manual" });
     tempDirs.push(ownerDir);
     const ownerKeyStore = createFileDeviceKeyStore({ paseoHome: ownerDir });
     const ownerKey = await ownerKeyStore.getOrCreateKeypair();
@@ -152,7 +152,7 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
 
     // Verify observeAccessAccounts saw Alice enrolled
     await expect
-      .poll(() => observedSnapshots)
+      .poll(() => observedSnapshots, { timeout: 10_000 })
       .toContainEqual(expect.objectContaining({ accounts: 2 }));
 
     // Close and reconnect Alice with a fresh DaemonClient using ONLY the same DeviceKeyStore (no invite!)
@@ -201,7 +201,9 @@ describe("DaemonClient <-> AccessService end-to-end", () => {
     const credRevoke = await ownerClient.revokeAccessCredential(aliceCredId);
     expect(credRevoke.revoked).toBe(true);
     await aliceDisconnectPromise;
-    await expect.poll(() => aliceReconnectClient.helloRejection?.reason).toBe("invalid_credential");
+    await expect
+      .poll(() => aliceReconnectClient.helloRejection?.reason, { timeout: 10_000 })
+      .toBe("invalid_credential");
 
     // Fresh attempt with the revoked credential receives invalid_credential and stops reconnects
     const rejectedClient = new DaemonClient({

@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readdirSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import path from "node:path";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import pino from "pino";
@@ -84,7 +84,7 @@ describe("AccessService", () => {
     password?: string;
     now?: () => Date;
   }) {
-    const dir = await mkdtemp(path.join(os.tmpdir(), "paseo-access-test-"));
+    const dir = await createTempDir("paseo-access-test-", { cleanup: "manual" });
     const realDatabase: DaemonDatabase = openDaemonDatabase({
       path: path.join(dir, "paseo.db"),
       modules: [accessSchema],
@@ -117,7 +117,7 @@ describe("AccessService", () => {
     });
     cleanups.push(async () => {
       realDatabase.close();
-      await rm(dir, { recursive: true, force: true });
+      await removeTempDir(dir);
     });
     return { dir, database, writes, passwordStore, serverId, daemonPublicKeyB64, service };
   }
