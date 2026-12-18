@@ -42,11 +42,15 @@ describe("ClaudeAgentSession persisted history load", () => {
   let configDir: string;
   let records: LogRecord[];
 
-  async function resume(
-    queryFactory?: ClaudeQueryFactory,
-    rewindSdk?: ClaudeRewindSdk,
+  async function resume({
+    queryFactory,
+    rewindSdk,
     resolveBinary = async () => process.execPath,
-  ): Promise<AgentSession> {
+  }: {
+    queryFactory?: ClaudeQueryFactory;
+    rewindSdk?: ClaudeRewindSdk;
+    resolveBinary?: () => Promise<string>;
+  } = {}): Promise<AgentSession> {
     const client = new ClaudeAgentClient({
       logger: pino({ level: "info" }, { write: (line: string) => records.push(JSON.parse(line)) }),
       queryFactory:
@@ -268,7 +272,7 @@ describe("ClaudeAgentSession persisted history load", () => {
         result: { resumed: loadedSession, historyCount },
         blockingMs,
       } = await measureMainThreadWork("Claude history main-thread work", async () => {
-        const resumed = await resume(replyFactory("live after large resume"));
+        const resumed = await resume({ queryFactory: replyFactory("live after large resume") });
         session = resumed;
         let index = 0;
         for await (const event of resumed.streamHistory()) {
@@ -327,8 +331,8 @@ describe("ClaudeAgentSession persisted history load", () => {
     const retiring = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     const changes: string[] = [];
-    const session = await resume(
-      (input) =>
+    const session = await resume({
+      queryFactory: (input) =>
         Object.assign(replyFactory("live")(input), {
           async return() {
             retiring.resolve();
@@ -340,16 +344,16 @@ describe("ClaudeAgentSession persisted history load", () => {
             return { canRewind: true };
           },
         }),
-      createClaudeRewindSdk(async ({ stagingPath }) => {
+      rewindSdk: createClaudeRewindSdk(async ({ stagingPath }) => {
         changes.push("fork");
         writeFileSync(stagingPath, forkContent);
         return { sessionId: "combined" };
       }),
-      async () => {
+      resolveBinary: async () => {
         launching.resolve();
         return binary.promise;
       },
-    );
+    });
     await Array.fromAsync(session.streamHistory());
     const rewind = session.revertBoth!({ messageId: "u2" });
     await launching.promise;
@@ -441,10 +445,13 @@ describe("ClaudeAgentSession persisted history load", () => {
             return { canRewind: true };
           },
         });
-      const session = await resume(queryFactory, {
-        async forkSession() {
-          started.resolve();
-          return finish.promise;
+      const session = await resume({
+        queryFactory,
+        rewindSdk: {
+          async forkSession() {
+            started.resolve();
+            return finish.promise;
+          },
         },
       });
       try {
@@ -530,18 +537,21 @@ describe("ClaudeAgentSession persisted history load", () => {
         },
       };
     }) as ClaudeQueryFactory;
-    const session = await resume(queryFactory, {
-      async forkSession(sessionId, options) {
-        forks.push({
-          sessionId,
-          transcriptPath: options.transcriptPath,
-          upToMessageId: options.upToMessageId,
-        });
-        return {
-          sessionId: forkId,
-          async publish() {},
-          discard: () => fs.promises.unlink(forkFile),
-        };
+    const session = await resume({
+      queryFactory,
+      rewindSdk: {
+        async forkSession(sessionId, options) {
+          forks.push({
+            sessionId,
+            transcriptPath: options.transcriptPath,
+            upToMessageId: options.upToMessageId,
+          });
+          return {
+            sessionId: forkId,
+            async publish() {},
+            discard: () => fs.promises.unlink(forkFile),
+          };
+        },
       },
     });
     try {
@@ -644,9 +654,12 @@ describe("ClaudeAgentSession persisted history load", () => {
         },
       };
     }) as ClaudeQueryFactory;
-    const session = await resume(queryFactory, {
-      async forkSession() {
-        return { sessionId: "failed-rebind", async publish() {}, async discard() {} };
+    const session = await resume({
+      queryFactory,
+      rewindSdk: {
+        async forkSession() {
+          return { sessionId: "failed-rebind", async publish() {}, async discard() {} };
+        },
       },
     });
     try {
@@ -729,7 +742,7 @@ describe("ClaudeAgentSession persisted history load", () => {
           return this;
         },
       });
-      const session = await resume(queryFactory);
+      const session = await resume({ queryFactory });
       try {
         const history: AgentStreamEvent[] = [];
         for await (const event of session.streamHistory()) history.push(event);
@@ -1121,13 +1134,16 @@ describe("ClaudeAgentSession persisted history load", () => {
       };
     }) as ClaudeQueryFactory;
 
-    const session = await resume(queryFactory, {
-      async forkSession() {
-        return {
-          sessionId: forkId,
-          async publish() {},
-          discard: () => removeTempDir(forkFile),
-        };
+    const session = await resume({
+      queryFactory,
+      rewindSdk: {
+        async forkSession() {
+          return {
+            sessionId: forkId,
+            async publish() {},
+            discard: () => removeTempDir(forkFile),
+          };
+        },
       },
     });
     try {

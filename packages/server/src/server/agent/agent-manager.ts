@@ -6160,6 +6160,8 @@ export class AgentManager {
             iterator: this.streamAgent(agent.id, prompt, options, promptStart),
           };
         }
+        // A rewind owns the run until it settles. A replacement cannot claim it.
+        if (starting?.holdsRewind) throw new AgentRunCancellationError(agent.id, "replace");
         agent.pendingTurnClaim = "replacement";
         agent.lifecycle = "running";
         this.touchUpdatedAt(agent);
