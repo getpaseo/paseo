@@ -107,7 +107,12 @@ export function smoothPath(points: Vec[], closed = false, tension = 0.5): string
   if (n < 2) {
     return "";
   }
-  const at = (i: number) => (closed ? points[(i + n) % n] : points[clamp(i, 0, n - 1)]);
+  const at = (i: number) => {
+    if (closed) {
+      return points[(i + n) % n];
+    }
+    return points[clamp(i, 0, n - 1)];
+  };
   let d = `M${point(points[0])}`;
   const last = closed ? n : n - 1;
   for (let i = 0; i < last; i++) {

@@ -180,6 +180,14 @@ function nearestPerch(perches: Perches, zone: Zone, at: Vec): Perch | null {
   return best;
 }
 
+/** How far the cursor is from the butterfly: out of reach when it is away. */
+function cursorDistance(b: Butterfly, cursor: Vec | null): number {
+  if (!cursor) {
+    return Infinity;
+  }
+  return Math.hypot(cursor.x - b.position.x, cursor.y - b.position.y);
+}
+
 /**
  * How much worse a leaf is for being near the cursor: a leaf close to it, or one whose way in passes
  * close to it, is strongly avoided; otherwise, the further from the cursor the better.
@@ -348,7 +356,7 @@ function approach(b: Butterfly, world: Surroundings): Approach {
   const distance = Math.hypot(q.x - b.position.x, q.y - b.position.y) || 0.001;
   let dx = (q.x - b.position.x) / distance;
   let dy = (q.y - b.position.y) / distance;
-  const d = cursor ? Math.hypot(cursor.x - b.position.x, cursor.y - b.position.y) : Infinity;
+  const d = cursorDistance(b, cursor);
   if (cursor && d < 160) {
     const k = clamp((160 - d) / 60, 0, 1.1) * clamp(distance / 60, 0, 1);
     dx += ((b.position.x - cursor.x) / d) * k;
@@ -428,7 +436,7 @@ function sit(b: Butterfly, world: Surroundings): Steering {
     headingRate: 5,
   };
   const { cursor } = world;
-  const d = cursor ? Math.hypot(cursor.x - b.position.x, cursor.y - b.position.y) : Infinity;
+  const d = cursorDistance(b, cursor);
   if (cursor && d < WAKE) {
     const away = vec(
       (b.position.x - cursor.x) / Math.max(d, 1),
@@ -444,7 +452,7 @@ function sit(b: Butterfly, world: Surroundings): Steering {
 
 function updateMode(b: Butterfly, world: Surroundings): void {
   const { cursor } = world;
-  const d = cursor ? Math.hypot(cursor.x - b.position.x, cursor.y - b.position.y) : Infinity;
+  const d = cursorDistance(b, cursor);
   if (b.mode === "flee") {
     b.calm = d > SAFE ? b.calm + world.dt : 0;
     if (b.calm > 0.42) {

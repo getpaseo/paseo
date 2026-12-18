@@ -56,7 +56,10 @@ export function startUnderstory(
   // Webfonts change the headline's width once they arrive.
   const onFontsLoaded = () => stage.relayout();
   document.fonts.addEventListener("loadingdone", onFontsLoaded);
-  const stopAnimation = options.animate ? animate(host, stage) : () => {};
+  let stopAnimation = () => {};
+  if (options.animate) {
+    stopAnimation = animate(host, stage);
+  }
   return () => {
     document.fonts.removeEventListener("loadingdone", onFontsLoaded);
     resizeObserver.disconnect();

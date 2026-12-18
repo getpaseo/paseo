@@ -7,9 +7,9 @@ function Artwork() {
 }
 
 describe("downloading the scene", () => {
-  it("draws the scene once it has downloaded", async () => {
-    const { default: Scene } = await sceneOrNothing(async () => ({ default: Artwork }));
-    expect(renderToStaticMarkup(<Scene />)).toBe("<svg></svg>");
+  it("hands over the scene once it has downloaded", async () => {
+    const scene = await sceneOrNothing(async () => ({ default: Artwork }));
+    expect(scene.default).toBe(Artwork);
   });
 
   it("draws nothing, rather than failing, when the download fails", async () => {
