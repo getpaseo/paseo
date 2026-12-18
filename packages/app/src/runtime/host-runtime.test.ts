@@ -8222,22 +8222,13 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       ]),
       "@paseo:e2e": "1",
     });
+    type ConnectResult = Awaited<ReturnType<HostRuntimeControllerDeps["connectToDaemon"]>>;
     const attemptsByRoute = new Map<string, number>();
     const probeDeferreds = new Map<
       string,
-      Array<{
-        resolve: (value: {
-          client: DaemonClient;
-          serverId: string;
-          hostname: string | null;
-        }) => void;
-        reject: (error: Error) => void;
-      }>
+      Array<ReturnType<typeof createDeferred<ConnectResult>>>
     >();
-    let resolveBothProbesStarted!: () => void;
-    const bothProbesStarted = new Promise<void>((resolve) => {
-      resolveBothProbesStarted = resolve;
-    });
+    const bothProbesStarted = createDeferred<void>();
     let paired = false;
     const store = new HostRuntimeStore({
       storage,
@@ -8257,13 +8248,13 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
           }
           attemptsByRoute.set(connection.id, (attemptsByRoute.get(connection.id) ?? 0) + 1);
           if (attemptsByRoute.has(savedDirect.id) && attemptsByRoute.has(newRelay.id)) {
-            resolveBothProbesStarted();
+            bothProbesStarted.resolve();
           }
-          return new Promise((resolve, reject) => {
-            const queue = probeDeferreds.get(connection.id) ?? [];
-            queue.push({ resolve, reject });
-            probeDeferreds.set(connection.id, queue);
-          });
+          const deferred = createDeferred<ConnectResult>();
+          const queue = probeDeferreds.get(connection.id) ?? [];
+          queue.push(deferred);
+          probeDeferreds.set(connection.id, queue);
+          return deferred.promise;
         },
         getClientId: async () => "cid_saved_host_new_relay",
       },
@@ -8276,7 +8267,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         invite: "inv_first_relay",
       });
       await store.beginLinkPairing().submit(invitedUrl);
-      await bothProbesStarted;
+      await bothProbesStarted.promise;
 
       for (const deferred of probeDeferreds.get(savedDirect.id) ?? []) {
         deferred.reject(new Error("LAN unreachable"));
@@ -8426,6 +8417,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
   });
 
   it("ignores a late auth_required refusal from an in-flight pre-enrollment probe after invite pairing", async () => {
+    useHostRuntimeClock();
     const savedRelay: HostConnection = {
       id: "relay:relay.paseo.sh:443",
       type: "relay",
@@ -8445,34 +8437,16 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       "@paseo:e2e": "1",
     });
 
-    let resolvePreEnrollmentStarted!: () => void;
-    const preEnrollmentStarted = new Promise<void>((resolve) => {
-      resolvePreEnrollmentStarted = resolve;
-    });
-    let rejectPreEnrollmentProbe!: (error: Error) => void;
-    const preEnrollmentProbe = new Promise<never>((_resolve, reject) => {
-      rejectPreEnrollmentProbe = reject;
-    });
-
-    let resolvePostEnrollmentStarted!: () => void;
-    const postEnrollmentStarted = new Promise<void>((resolve) => {
-      resolvePostEnrollmentStarted = resolve;
-    });
-    let resolvePostEnrollmentProbe!: (value: {
-      client: DaemonClient;
-      serverId: string;
-      hostname: string | null;
-    }) => void;
-    const postEnrollmentProbe = new Promise<{
-      client: DaemonClient;
-      serverId: string;
-      hostname: string | null;
-    }>((resolve) => {
-      resolvePostEnrollmentProbe = resolve;
-    });
+    type ConnectResult = Awaited<ReturnType<HostRuntimeControllerDeps["connectToDaemon"]>>;
+    const preEnrollmentStarted = createDeferred<void>();
+    const preEnrollmentProbe = createDeferred<ConnectResult>();
+    const postEnrollmentStarted = createDeferred<void>();
+    const postEnrollmentProbe = createDeferred<ConnectResult>();
+    const retryProbeStarted = createDeferred<void>();
+    const retryProbe = createDeferred<ConnectResult>();
 
     let enrolled = false;
-    let preEnrollmentAttempted = false;
+    let postEnrollmentAttempts = 0;
     const store = new HostRuntimeStore({
       storage,
       deps: {
@@ -8486,20 +8460,24 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
               hostname: "Saved Host",
             };
           }
-          if (!enrolled && !preEnrollmentAttempted) {
-            preEnrollmentAttempted = true;
-            resolvePreEnrollmentStarted();
-            return preEnrollmentProbe;
+          if (!enrolled) {
+            preEnrollmentStarted.resolve();
+            return preEnrollmentProbe.promise;
           }
-          resolvePostEnrollmentStarted();
-          return postEnrollmentProbe;
+          postEnrollmentAttempts += 1;
+          if (postEnrollmentAttempts === 1) {
+            postEnrollmentStarted.resolve();
+            return postEnrollmentProbe.promise;
+          }
+          retryProbeStarted.resolve();
+          return retryProbe.promise;
         },
         getClientId: async () => "cid_late_refusal_race",
       },
     });
     try {
       store.boot();
-      await preEnrollmentStarted;
+      await preEnrollmentStarted.promise;
 
       const invitedUrl = encodeOfferUrl({
         ...makeOffer({ serverId: "srv_offer", daemonPublicKeyB64: "pk_test_offer" }),
@@ -8510,24 +8488,32 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         serverId: "srv_offer",
       });
 
-      await postEnrollmentStarted;
+      await postEnrollmentStarted.promise;
 
-      rejectPreEnrollmentProbe(
+      preEnrollmentProbe.reject(
         new DaemonHelloRejectedError({
           reason: "auth_required",
           accepts: ["invite"],
           message: "Daemon requires authentication",
         }),
       );
-      await preEnrollmentProbe.catch(() => undefined);
+      await preEnrollmentProbe.promise.catch(() => undefined);
 
-      resolvePostEnrollmentProbe({
+      // A transient failure on the first post-enrollment probe keeps activeClient null, so the
+      // next automatic probe tick only retries the route if the stale refusal was ignored.
+      postEnrollmentProbe.reject(new Error("transient network error"));
+      await postEnrollmentProbe.promise.catch(() => undefined);
+      await store.runProbeCycleNow("srv_offer");
+      expect(store.getSnapshot("srv_offer")?.helloRejection).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      await retryProbeStarted.promise;
+      retryProbe.resolve({
         client: makeConnectedProbeClient(0) as unknown as DaemonClient,
         serverId: "srv_offer",
         hostname: "Saved Host",
       });
       await waitForHostOnline(store, "srv_offer");
-      await store.runProbeCycleNow("srv_offer");
       expect(store.getSnapshot("srv_offer")?.connectionStatus).toBe("online");
       expect(store.getSnapshot("srv_offer")?.helloRejection).toBeNull();
     } finally {
