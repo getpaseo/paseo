@@ -267,6 +267,7 @@ function findPackageManifests(dir, results = []) {
 
 function isAllowedDependencySpec({
   relativePath,
+  section,
   manifest,
   name,
   version,
@@ -293,8 +294,15 @@ function isAllowedDependencySpec({
     }
   }
 
-  // packages/app/gpui consumes exact immutable release tarballs for react-native-gpui/reanimated forks.
-  if (relativePath === "packages/app/gpui/package.json" && pinnedReleaseTarballUrl.test(version)) {
+  // packages/app/gpui consumes exact immutable release tarballs for react-native-gpui/reanimated forks,
+  // and packages/protocol consumes a pinned zod-aot fork devDependency until upstream PRs #330-#332 ship.
+  if (
+    pinnedReleaseTarballUrl.test(version) &&
+    (relativePath === "packages/app/gpui/package.json" ||
+      (relativePath === "packages/protocol/package.json" &&
+        section === "devDependencies" &&
+        name === "zod-aot"))
+  ) {
     return true;
   }
 
@@ -357,6 +365,7 @@ test("all root, workspace, and package dependencies use exact pinned versions", 
         if (
           !isAllowedDependencySpec({
             relativePath,
+            section,
             manifest,
             name,
             version,

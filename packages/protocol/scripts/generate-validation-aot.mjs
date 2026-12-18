@@ -88,13 +88,16 @@ if (schemas.length !== sessionTags.length + 1) {
   );
 }
 
-const compiled = compileSchemas(schemas, { mode: "inline" });
+// Temporary fork (getpaseo/zod-aot v0.21.9-paseo.1) enables dedupe + lazy codegen; switch back to npm
+// zod-aot once upstream PRs wakita181009/zod-aot#330, #331, and #332 are merged and released.
+const compiled = compileSchemas(schemas, { mode: "inline", dedupe: true });
 const runtimeImportPath = relative(dirname(output), runtimeSchemaMetadata)
   .replace(/\.[cm]?[jt]sx?$/, ".js")
   .split(sep)
   .join("/");
 const content = generateCompiledFileContent(compiled, runtimeImportPath, {
   zodCompat: false,
+  lazy: true,
 });
 const sessionMessageValidators = [
   "export const SessionOutboundMessageValidators = {",

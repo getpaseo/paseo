@@ -49,9 +49,10 @@ async function compileInlineSchema(sourceSchema: string): Promise<GeneratedSchem
       ]);
 
     const schemas = await discoverSchemas(sourcePath, { cacheBust: true });
-    const compiled = compileSchemas(schemas, { mode: "inline" });
+    const compiled = compileSchemas(schemas, { mode: "inline", dedupe: true });
     const content = generateCompiledFileContent(compiled, "./schema.source.js", {
       zodCompat: false,
+      lazy: true,
     });
     await writeFile(outputPath, content);
 
@@ -134,6 +135,7 @@ const SourceSchema = z.object({
   });
 
   it("accepts a minimal valid envelope and rejects a corrupted envelope", () => {
+    expect(validateWSOutboundMessage({ type: "pong" }).success).toBe(true);
     expect(validateWSOutboundMessage({ type: "pong" }).success).toBe(true);
     expect(validateWSOutboundMessage({ type: "not_a_message" }).success).toBe(false);
   });
