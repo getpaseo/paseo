@@ -9,6 +9,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import { useMemo } from "react";
 import { Text, View } from "react-native";
+import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
@@ -257,7 +258,19 @@ function usePluginPanelDescriptor(
   target: Extract<import("@/workspace-tabs/model").WorkspaceTabTarget, { kind: "plugin" }>,
   context: { serverId: string },
 ): PanelDescriptor {
+  const { t } = useTranslation();
   const plugin = useInstalledPlugin(context.serverId, target.pluginId);
+  const decision = usePluginExecutionDecision(context.serverId, target.pluginId);
+  if (decision === "declined") {
+    return {
+      label: t("settings.plugins.clientExecution.blockedTitle"),
+      subtitle: target.pluginId,
+      tooltip: t("settings.plugins.clientExecution.surfaceBlocked"),
+      titleState: "ready",
+      icon: CircleAlert,
+      statusBucket: null,
+    };
+  }
   const panel = plugin?.workspacePanels.find(
     (contribution) => contribution.id === target.panelId && contribution.context === target.context,
   );

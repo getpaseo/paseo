@@ -14,6 +14,7 @@ import {
   resolveAgentLabel,
   terminalTabLabel,
 } from "@/panels/tab-labels";
+import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
 import { resolvePluginWorkspacePanel } from "@/plugins/workspace-panels/resolution";
 import { buildTerminalsQueryKey } from "@/screens/workspace/terminals/state";
@@ -85,6 +86,7 @@ export function subscribeTabTitles(listener: () => void): () => void {
     useBrowserStore.subscribe(listener),
     queryClient.getQueryCache().subscribe(listener),
     pluginRegistry.subscribe(listener),
+    pluginExecutionApprovals.subscribe(listener),
     () => {
       i18n.off("languageChanged", listener);
     },
@@ -130,6 +132,9 @@ function readPullRequestTitle(serverId: string, workspaceId: string): string {
 }
 
 function readPluginPanelTitle(serverId: string, target: PluginWorkspaceTabTarget): string {
+  if (pluginExecutionApprovals.getEffectiveDecision(serverId, target.pluginId) === "declined") {
+    return i18n.t("settings.plugins.clientExecution.blockedTitle");
+  }
   const plugin =
     pluginRegistry
       .getSnapshot()

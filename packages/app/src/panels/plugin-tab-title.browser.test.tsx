@@ -15,6 +15,7 @@ import { registerPanel } from "@/panels/panel-registry";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
 import { pluginPanelRegistration } from "@/plugins/workspace-panels/panel";
+import { readTabTitle } from "@/panels/tab-title";
 import {
   getHostRuntimeStore,
   type HostRuntimeController,
@@ -481,6 +482,41 @@ describe("PluginTab.setTitle browser integration", () => {
     await expect
       .element(page.getByTestId("probe-tooltip"))
       .toHaveTextContent("This plugin panel is unavailable");
+  });
+
+  it("labels a declined plugin panel as blocked in its tab and plugin layout state", async () => {
+    const PluginPanel = pluginPanelRegistration.component;
+    const paneContext = makePaneContext(WORKSPACE_TAB);
+    root.render(
+      <PortalProvider>
+        <PresentationProbe tab={WORKSPACE_TAB} />
+        <CoreRegistriesProvider>
+          <PaneProvider value={paneContext}>
+            <PaneFocusProvider value={FOCUS_VALUE}>
+              <PluginPanel />
+            </PaneFocusProvider>
+          </PaneProvider>
+        </CoreRegistriesProvider>
+      </PortalProvider>,
+    );
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Overview");
+
+    pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "declined");
+    pluginRegistry.pruneDisallowed(SERVER_ID);
+
+    await expect
+      .element(page.getByTestId("probe-label"))
+      .toHaveTextContent("Blocked on this device");
+    await expect
+      .element(page.getByTestId("probe-tooltip"))
+      .toHaveTextContent("App code for this plugin is blocked on this device.");
+    expect(
+      readTabTitle({
+        serverId: SERVER_ID,
+        workspaceId: WORKSPACE_ID,
+        target: WORKSPACE_TAB.target,
+      }),
+    ).toBe("Blocked on this device");
   });
 
   it("updates, resets, and clears agent panel title when agent disappears or panel unmounts", async () => {
