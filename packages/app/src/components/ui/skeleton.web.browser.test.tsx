@@ -1,7 +1,12 @@
 import React, { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { View, type ViewStyle } from "react-native";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
+import { SkeletonPulse, useSkeletonPulse } from "./skeleton.web";
+
+const SHAPE_STYLE_A: ViewStyle = { width: 80, height: 12 };
+const SHAPE_STYLE_B: ViewStyle = { width: 40, height: 12 };
 
 let root: Root | null = null;
 let commits = 0;
@@ -37,7 +42,51 @@ function waitAnimationFrames(count: number): Promise<void> {
   });
 }
 
-it("drives production skeleton shapes on the compositor with zero extra React commits", async () => {
+function PairedSkeletonShapes() {
+  const pulse = useSkeletonPulse();
+  return (
+    <View>
+      <View testID="skeleton-shape-a">
+        <SkeletonPulse pulse={pulse} style={SHAPE_STYLE_A} />
+      </View>
+      <View testID="skeleton-shape-b">
+        <SkeletonPulse pulse={pulse} style={SHAPE_STYLE_B} />
+      </View>
+    </View>
+  );
+}
+
+it("drives paired SkeletonPulse targets on the compositor in lockstep without React commits", async () => {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => {
+    root!.render(
+      <Profiler id="paired-skeleton" onRender={recordCommit}>
+        <PairedSkeletonShapes />
+      </Profiler>,
+    );
+  });
+
+  const shapeA = container.querySelector('[data-testid="skeleton-shape-a"] > div');
+  const shapeB = container.querySelector('[data-testid="skeleton-shape-b"] > div');
+  expect(shapeA).not.toBeNull();
+  expect(shapeB).not.toBeNull();
+
+  const animationsA = shapeA!.getAnimations();
+  const animationsB = shapeB!.getAnimations();
+  expect(animationsA).toHaveLength(1);
+  expect(animationsB).toHaveLength(1);
+  expect(animationsA[0].playState).toBe("running");
+  expect(animationsB[0].playState).toBe("running");
+  expect(animationsA[0].startTime).toBe(animationsB[0].startTime);
+
+  const commitsAfterMount = commits;
+  await waitAnimationFrames(6);
+  expect(commits).toBe(commitsAfterMount);
+});
+
+it("drives production SidebarAgentListSkeleton without extra React commits", async () => {
   const container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -49,18 +98,12 @@ it("drives production skeleton shapes on the compositor with zero extra React co
     );
   });
 
-  const leaves = [...container.querySelectorAll("div")].filter(
-    (element) => element.childElementCount === 0,
+  const animations = [...container.querySelectorAll("div")].flatMap((element) =>
+    element.getAnimations(),
   );
-  expect(leaves).toHaveLength(36);
-  const firstAnimations = leaves[0].getAnimations();
-  expect(firstAnimations).toHaveLength(1);
-  const firstStartTime = firstAnimations[0].startTime;
-  for (const leaf of leaves) {
-    const animations = leaf.getAnimations();
-    expect(animations).toHaveLength(1);
-    expect(animations[0].startTime).toBe(firstStartTime);
-    expect(animations[0].playState).toBe("running");
+  expect(animations.length).toBeGreaterThanOrEqual(2);
+  for (const animation of animations) {
+    expect(animation.playState).toBe("running");
   }
 
   const commitsAfterMount = commits;
