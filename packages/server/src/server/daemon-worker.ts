@@ -196,8 +196,15 @@ async function main() {
             clearTimeout(forceExit);
             return 1;
           }
-          await withdrawOwnerEndpoint?.();
-          await daemon.stop({ keepTerminals });
+          try {
+            await daemon.stop({ keepTerminals });
+          } finally {
+            // Withdrawn only once the owner listener is closed, as paseo.pid keeps
+            // ownerEndpoint until the worker exits under a supervisor that publishes it.
+            await withdrawOwnerEndpoint?.().catch((err: unknown) => {
+              logger.warn({ err }, "Failed to withdraw the worker owner endpoint");
+            });
+          }
           clearTimeout(forceExit);
           logger.info("Server closed");
           return options?.successExitCode ?? 0;

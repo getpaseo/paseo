@@ -43,8 +43,15 @@ function parseRecord(raw: unknown): WorkerOwnerEndpointRecord | null {
 }
 
 async function readRecord(paseoHome: string): Promise<WorkerOwnerEndpointRecord | null> {
+  let content: string;
   try {
-    return parseRecord(JSON.parse(await readFile(recordPath(paseoHome), "utf8")));
+    content = await readFile(recordPath(paseoHome), "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    return parseRecord(JSON.parse(content));
   } catch {
     return null;
   }
@@ -71,7 +78,9 @@ export async function publishWorkerOwnerEndpoint(
   return async () => {
     const current = await readRecord(paseoHome);
     if (current?.pid !== record.pid || current.startedAt !== record.startedAt) return;
-    await unlink(recordPath(paseoHome)).catch(() => undefined);
+    await unlink(recordPath(paseoHome)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
   };
 }
 

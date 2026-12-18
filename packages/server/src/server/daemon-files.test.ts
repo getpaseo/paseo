@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -171,6 +171,18 @@ describe("readDaemonInstance under a supervisor that does not publish ownerEndpo
       expect((await readDaemonInstance(home))?.ownerEndpoint).toBeUndefined();
     }
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "reports an unreadable record instead of treating it as absent",
+    async () => {
+      const home = createTempHome();
+      writeSupervisorLock(home);
+      writeWorkerRecord(home, {});
+      chmodSync(path.join(home, "worker-owner-endpoint.json"), 0o000);
+
+      await expect(readDaemonInstance(home)).rejects.toMatchObject({ code: "EACCES" });
+    },
+  );
 
   it("keeps the supervisor's own owner endpoint and ignores the worker record", async () => {
     const home = createTempHome();

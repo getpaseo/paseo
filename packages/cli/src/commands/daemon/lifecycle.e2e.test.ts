@@ -137,6 +137,10 @@ async function fixture() {
       await ok(["daemon", "config", "set", field!, value!, "--home", home]);
     }
   }
+  // A supervisor launched outside the CLI is owned from the moment it takes the lock.
+  function adopt(home: string, lock: { pid: number; startedAt: string }) {
+    owned.set(home, lock);
+  }
   async function close() {
     for (const [home, captured] of owned) {
       try {
@@ -150,7 +154,7 @@ async function fixture() {
     }
     await rm(root, { recursive: true, force: true });
   }
-  return { root, homes, env, run, ok, liveStatus, configure, close };
+  return { root, homes, env, run, ok, liveStatus, configure, adopt, close };
 }
 
 describe.concurrent("daemon lifecycle", () => {
@@ -353,6 +357,7 @@ describe.concurrent("daemon lifecycle", () => {
         env: { ...f.env, PASEO_LISTEN: `127.0.0.1:${launchPort}` },
         mode: "deployment",
         timeoutMs: 30_000,
+        onAcquired: (lock) => f.adopt(home, lock),
       });
       const before = await f.liveStatus(home);
       expect(before.listen).toBe(`127.0.0.1:${launchPort}`);
@@ -409,6 +414,7 @@ runSupervisor({
         env: f.env,
         mode: "deployment",
         timeoutMs: 30_000,
+        onAcquired: (lock) => f.adopt(home, lock),
       });
       const lock = JSON.parse(await readFile(path.join(home, "paseo.pid"), "utf8"));
       expect(lock.listen).toEqual(expect.any(String));

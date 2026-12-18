@@ -16,6 +16,7 @@ import {
 } from "./daemon-files.js";
 import { daemonLaunchEnvironment } from "./config-environment.js";
 import { ensurePrivateDirectory } from "./private-files.js";
+import { withWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
 
 async function killTree(pid: number, signal: string): Promise<void> {
   const { default: treeKill } = await import("tree-kill");
@@ -156,7 +157,11 @@ export async function stopDaemonInstance(
   }
   if (instance.pid <= 1 || instance.pid === process.pid)
     throw new Error("Refusing to stop invalid supervisor PID");
-  let { forced, usedLifecycleRpc } = await requestInstanceStop(home, instance, options);
+  let { forced, usedLifecycleRpc } = await requestInstanceStop(
+    home,
+    await withWorkerOwnerEndpoint(home, instance),
+    options,
+  );
   const waitForExit = async (waitMs: number) => {
     const exitDeadline = Date.now() + waitMs;
     while (isPidLockOwnerRunning(instance)) {

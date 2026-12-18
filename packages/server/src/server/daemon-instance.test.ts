@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { readDaemonInstance, startDaemonInstance, stopDaemonInstance } from "./daemon-instance.js";
 import { acquirePidLock, getPidLockInfo, isLocked, type PidLockInfo } from "./pid-lock.js";
+import { publishWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
 
 // A process cannot have started before the machine booted, so a lock stamped
 // before this boot names a PID that some unrelated process now holds.
@@ -98,6 +99,47 @@ describe("daemon instance identity across a reboot", () => {
 // Linux keeps a boot's id while a VM is paused for a host sleep, though the VM's wall clock
 // runs ahead of its uptime once it resumes. A sleep longer than the time between boot and
 // the supervisor's start puts the wall-clock boot instant after the lock's startedAt.
+// COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
+describe("stopping a worker whose supervisor does not publish ownerEndpoint", () => {
+  let paseoHome: string;
+  let supervisor: ChildProcess | undefined;
+
+  beforeEach(async () => {
+    paseoHome = await mkdtemp(join(tmpdir(), "paseo-daemon-instance-"));
+  });
+
+  afterEach(async () => {
+    supervisor?.kill("SIGKILL");
+    supervisor = undefined;
+    await rm(paseoHome, { recursive: true, force: true });
+  });
+
+  test("asks for shutdown over the owner endpoint the worker published", async () => {
+    supervisor = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120_000)"], {
+      stdio: "ignore",
+    });
+    const supervisorPid = supervisor.pid!;
+    await writeLock(paseoHome, { ...lockFor(supervisorPid, new Date()), serverId: "srv_a" });
+    const ownerEndpoint = "/run/user/1000/paseo/owner-0123456789abcdef.sock";
+    await publishWorkerOwnerEndpoint(paseoHome, {
+      ownerEndpoint,
+      serverId: "srv_a",
+      supervisorPid,
+    });
+
+    let requested: string | undefined;
+    await stopDaemonInstance(paseoHome, {
+      keepTerminals: true,
+      requestShutdown: async (instance) => {
+        requested = instance.ownerEndpoint ?? instance.listen;
+        supervisor?.kill("SIGKILL");
+      },
+    });
+
+    expect(requested).toBe(ownerEndpoint);
+  });
+});
+
 describe.runIf(process.platform === "linux")("daemon instance identity on Linux", () => {
   let paseoHome: string;
 
