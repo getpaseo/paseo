@@ -1523,6 +1523,7 @@ function appendPluginTimelineItem(
   item: Extract<AgentTimelineItem, { type: "plugin" }>,
   timestamp: Date,
   timelineCursor?: TimelinePosition,
+  turnId?: string,
 ): StreamItem[] {
   const identity = timelineItemIdentity(item);
   if (identity === null) return state;
@@ -1544,7 +1545,9 @@ function appendPluginTimelineItem(
   const next = [...state];
   next[existingIndex] = {
     ...nextItem,
-    ...(existing.turnMetrics ? { turnMetrics: existing.turnMetrics } : {}),
+    ...(existing.turnId === turnId && existing.turnMetrics
+      ? { turnMetrics: existing.turnMetrics }
+      : {}),
     id: existing.id,
     ...advanceTimelinePosition(existing.timelineCursor, timelineCursor),
   };
@@ -1926,7 +1929,7 @@ function reduceTimelineEvent(
     case "provider_switch":
       return reduceTimelineProviderSwitch(state, item, timestamp, timelineCursor);
     case "plugin":
-      return appendPluginTimelineItem(state, item, timestamp, timelineCursor);
+      return appendPluginTimelineItem(state, item, timestamp, timelineCursor, event.turnId);
     default:
       return state;
   }

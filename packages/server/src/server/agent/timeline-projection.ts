@@ -1,6 +1,7 @@
 import {
   continuesTimelineTurn,
   findTimelineTurnFooter,
+  continuesMetricTurn,
   isTimelineTurnTrigger,
 } from "@getpaseo/protocol/timeline-turn";
 import type {
@@ -192,7 +193,9 @@ function mergeIdentityEntries(existing: WorkingEntry, entry: WorkingEntry): Work
     case "plugin":
       if (existing.item.type !== "plugin") return null;
       return {
-        ...(existing.turnMetrics ? { turnMetrics: existing.turnMetrics } : {}),
+        ...(existing.turnId === entry.turnId && existing.turnMetrics
+          ? { turnMetrics: existing.turnMetrics }
+          : {}),
         ...entry,
         seqStart: existing.seqStart,
         ...mergeIdentityMetadata(existing, entry, "identity"),
@@ -861,11 +864,12 @@ export class TimelineProjection {
   stampTurnMetrics(metrics: AgentMetric[], turnId?: string): ProjectedTimelineRow | null {
     let last = this.lastRowIndexOfTurn(turnId);
     if (last === null) return null;
-    while (
-      last + 1 < this.rows.length &&
-      continuesProjectedTurn(this.rows[last], this.rows[last + 1])
-    )
+    const origin = this.rows[last];
+    while (last + 1 < this.rows.length) {
+      const row = this.rows[last + 1];
+      if (!continuesMetricTurn(origin.turnId, row.turnId, isTimelineTurnTrigger(row.item))) break;
       last++;
+    }
     const index = findTimelineTurnFooter(this.rowsEndingAt(last));
     if (index === null) return null;
     this.rows[index] = { ...this.rows[index], turnMetrics: metrics };

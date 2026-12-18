@@ -422,6 +422,7 @@ describe("tool call detail-level projection", () => {
 
   it("closes a retained group at the last thought before an optimistic prompt", () => {
     const call = toolCall("1", { type: "shell", command: "one" });
+    call.timelineCursor = { epoch: "e", anchorSeq: 1, seq: 1 };
     const thought: StreamItem = {
       kind: "thought",
       id: "after",
@@ -442,7 +443,9 @@ describe("tool call detail-level projection", () => {
       head: [thought, prompt],
       isTurnActive: true,
     });
-    expect(result.tail).toEqual([{ ...thought, id: call.id }]);
+    expect(result.tail).toEqual([
+      { ...thought, id: call.id, timelineCursor: { epoch: "e", anchorSeq: 1, seq: 3 } },
+    ]);
     expect(result.head).toEqual([prompt]);
   });
 

@@ -1,6 +1,11 @@
 import { isTurnTrigger, isTurnBoundary } from "@/agent-stream/turn-membership";
 import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
-import type { StreamItem, ToolCallItem, ThoughtItem } from "@/types/stream";
+import {
+  advanceTimelinePosition,
+  type StreamItem,
+  type ToolCallItem,
+  type ThoughtItem,
+} from "@/types/stream";
 
 export interface ToolCallDescriptor {
   detail: ToolCallDetail;
@@ -92,7 +97,13 @@ function createHost(run: ToolCallRun): GroupableItem {
   if (run.calls.length === 1) {
     return run.latest;
   }
-  return { ...run.latest, id: run.id };
+  // The group starts at the first row but Fork needs the last row's sequence.
+  const cursor = run.latest.timelineCursor;
+  return {
+    ...run.latest,
+    id: run.id,
+    ...(cursor ? advanceTimelinePosition(run.calls[0].timelineCursor, cursor) : {}),
+  };
 }
 
 function isRunning(call: GroupableItem): boolean {

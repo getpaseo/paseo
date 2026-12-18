@@ -220,8 +220,8 @@ it("forks at the closing thought and offers no Copy action without a reply", asy
   );
   expect(host.textContent).toContain("Worked for 26s");
   expect(host.querySelector('[aria-label="Copy turn"]')).toBeNull();
-  await page.getByTestId("assistant-fork-menu-trigger").click();
-  await page.getByTestId("assistant-fork-menu-new-tab").click();
+  await page.getByRole("button", { name: "Fork chat from here" }).click();
+  await page.getByRole("menuitem", { name: "Fork in a new tab" }).click();
   expect(await fork.promise).toEqual({
     target: "tab",
     boundary: { boundaryCursor: { epoch: "e", seq: 4 } },

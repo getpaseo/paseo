@@ -32,6 +32,16 @@ export function isTimelineTurnTrigger(item: { type: string; name?: string }): bo
   );
 }
 
+/** Extend a known metrics position through untagged appends, never into another tagged run. */
+export function continuesMetricTurn(
+  originTurnId: string | undefined,
+  nextTurnId: string | undefined,
+  nextIsTrigger: boolean,
+): boolean {
+  if (nextTurnId !== undefined) return nextTurnId === originTurnId;
+  return !nextIsTrigger;
+}
+
 interface TimelineTurnRow {
   position: number;
   turnId: string | undefined;
@@ -45,9 +55,12 @@ interface TimelineTurnRow {
  */
 export function findTimelineTurnFooter(rows: Iterable<TimelineTurnRow>): number | null {
   let next: TimelineTurnRow | undefined;
+  let runtimeId: string | undefined;
   let fallback: number | null = null;
   for (const row of rows) {
     if (next && !continuesTimelineTurn(row.turnId, next.turnId, next.isTrigger)) break;
+    if (runtimeId !== undefined && row.turnId !== undefined && row.turnId !== runtimeId) break;
+    runtimeId ??= row.turnId;
     if (row.type === "assistant_message") return row.position;
     if (!row.isTrigger) fallback ??= row.position;
     next = row;

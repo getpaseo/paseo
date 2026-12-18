@@ -1,6 +1,6 @@
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
-import { findTimelineTurnFooter } from "@getpaseo/protocol/timeline-turn";
-import { continuesRuntimeTurn, isTurnTrigger } from "@/agent-stream/turn-membership";
+import { continuesMetricTurn, findTimelineTurnFooter } from "@getpaseo/protocol/timeline-turn";
+import { isTurnTrigger } from "@/agent-stream/turn-membership";
 import type { StreamItem, TimelinePosition } from "@/types/stream";
 
 /** Runtime metrics prefer the last reply, then the last non-trigger row. */
@@ -19,20 +19,28 @@ export function stampCompletedTurnMetrics(
 export function stampTimelineTurnMetrics(
   items: StreamItem[],
   epoch: string,
-  entries: ReadonlyArray<{ seqEnd: number; turnMetrics?: AgentMetric[] }>,
+  entries: ReadonlyArray<{ seqStart: number; seqEnd: number; turnMetrics?: AgentMetric[] }>,
 ): StreamItem[] {
-  const metricsBySeq = new Map<number, AgentMetric[]>();
+  const metricsBySeq = new Map<number, { seqStart: number; metrics: AgentMetric[] }>();
   for (const entry of entries) {
     if (entry.turnMetrics && entry.turnMetrics.length > 0) {
-      metricsBySeq.set(entry.seqEnd, entry.turnMetrics);
+      metricsBySeq.set(entry.seqEnd, { seqStart: entry.seqStart, metrics: entry.turnMetrics });
     }
   }
   if (metricsBySeq.size === 0) return items;
 
   let next = items;
   items.forEach((item, index) => {
-    const metrics = metricsBySeq.get(cursorSeqIn(item.timelineCursor, epoch) ?? -1);
-    if (metrics) next = stampRuntimeFooter(next, index, metrics);
+    const stamp = metricsBySeq.get(cursorSeqIn(item.timelineCursor, epoch) ?? -1);
+    if (!stamp) return;
+    // A snapshot can update a row above its own prompt. Locate the event in
+    // canonical order before resolving the visible footer of that run.
+    while (index + 1 < items.length) {
+      const cursor = items[index + 1].timelineCursor;
+      if (!cursor || cursor.epoch !== epoch || cursor.anchorSeq > stamp.seqStart) break;
+      index++;
+    }
+    next = stampRuntimeFooter(next, index, stamp.metrics);
   });
   return next;
 }
@@ -45,7 +53,11 @@ function stampRuntimeFooter(
   metrics: AgentMetric[],
 ): StreamItem[] {
   let last = index;
-  while (last + 1 < items.length && continuesRuntimeTurn(items[last], items[last + 1])) last++;
+  while (last + 1 < items.length) {
+    const next = items[last + 1];
+    if (!continuesMetricTurn(items[index].turnId, next.turnId, isTurnTrigger(next))) break;
+    last++;
+  }
   const footer = findTimelineTurnFooter(rowsEndingAt(items, last));
   if (footer === null) return items;
   return replaceAt(items, footer, metrics);

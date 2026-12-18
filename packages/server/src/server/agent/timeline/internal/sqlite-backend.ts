@@ -3,6 +3,7 @@ import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 import {
   continuesTimelineTurn,
   findTimelineTurnFooter,
+  continuesMetricTurn,
   isTimelineTurnTrigger,
 } from "@getpaseo/protocol/timeline-turn";
 import type { AgentMetric, AgentTimelineItem } from "../../agent-sdk-types.js";
@@ -1068,12 +1069,13 @@ function turnFooterSeq(
   if (!last) return null;
   // A plugin append has no turn ID. Follow the same run to its actual end.
   if (last.seq_start < tail.seq_start) {
+    const origin = last.turn_id ?? undefined;
     for (const row of sql.iterate<RowShape>(
       `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start > ? ORDER BY seq_start`,
       scopeId,
       last.seq_start,
     )) {
-      if (!continuesShape(last, row)) break;
+      if (!continuesMetricTurn(origin, row.turn_id ?? undefined, row.turn_trigger === 1)) break;
       last = row;
     }
   }

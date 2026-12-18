@@ -176,10 +176,11 @@ describe("layoutStream", () => {
         item.timelineCursor = { epoch: "e", seq: index + 1, anchorSeq: index + 1 };
       }
       const next = { ...userMessage("two", 9), turnId: "second" };
+      const stampedSeq = mode === "plugin" ? 3 : 4;
       for (const work of [
         stampCompletedTurnMetrics(rows, metrics, "first"),
         stampTimelineTurnMetrics(rows, "e", [
-          { seqEnd: mode === "plugin" ? 3 : 4, turnMetrics: metrics },
+          { seqStart: stampedSeq, seqEnd: stampedSeq, turnMetrics: metrics },
         ]),
       ]) {
         const tail =
