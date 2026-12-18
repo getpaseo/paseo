@@ -67,8 +67,11 @@ export interface TextFilePreviewEdit {
   save(): void;
   /** The file's line ending, for the text the Preview writes. */
   lineSeparator: FileLineSeparator;
-  /** Why the Preview shows the file read-only, as the toolbar tells the user; null once it edits. */
-  onReadOnlyChange(reason: string | null): void;
+  /**
+   * Why the Preview shows the file read-only, as the translation key of what the toolbar tells the
+   * user; null once it edits.
+   */
+  onReadOnlyChange(reasonKey: string | null): void;
 }
 
 type TextFilePanelProps = BuiltinFilePanelProps & {
@@ -192,13 +195,13 @@ function EditableTextFile({
   const [cursor, setCursor] = useState({ line: 1, column: 1 });
   const [vimMode, setVimMode] = useState<string | null>(settings.vimKeybindings ? "NORMAL" : null);
   const snapshot = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
-  const [previewReadOnlyReason, setPreviewReadOnlyReason] = useState<string | null>(null);
+  const [previewReadOnlyReasonKey, setPreviewReadOnlyReasonKey] = useState<string | null>(null);
   const previewEdit = useMemo<TextFilePreviewEdit>(
     () => ({
       apply: (text) => model.edit(text),
       save: () => void model.save(),
       lineSeparator: snapshot.lineSeparator,
-      onReadOnlyChange: setPreviewReadOnlyReason,
+      onReadOnlyChange: setPreviewReadOnlyReasonKey,
     }),
     [model, snapshot.lineSeparator],
   );
@@ -267,7 +270,7 @@ function EditableTextFile({
         editorStatus={snapshot.status}
         cursor={showPreview ? undefined : cursor}
         vimMode={showPreview ? null : vimMode}
-        readOnlyReason={showPreview ? previewReadOnlyReason : null}
+        readOnlyReasonKey={showPreview ? previewReadOnlyReasonKey : null}
         conflict={conflict}
       />
       {Preview ? (

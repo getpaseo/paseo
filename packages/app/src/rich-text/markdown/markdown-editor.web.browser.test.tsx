@@ -1,9 +1,10 @@
-import { act, useState, type ReactElement } from "react";
+import { act, useCallback, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { cdp, userEvent } from "vitest/browser";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   MarkdownEditor,
+  type MarkdownBlockCorner,
   type MarkdownCodeSpan,
   type MarkdownEditorAppearance,
   type MarkdownImage,
@@ -81,12 +82,39 @@ const PLACEHOLDER = <div data-placeholder="" />;
 const FALLBACK = <div data-fallback="" />;
 
 function renderImage(image: MarkdownImage): ReactElement {
-  return <img data-image={image.src} alt={image.alt} />;
+  return <img data-image={image.src} data-inline={String(image.inline)} alt={image.alt} />;
 }
 
 /** Colors the first five characters of every code block. */
 function highlightCode(code: string): MarkdownCodeSpan[] {
   return [{ from: 0, to: Math.min(code.length, 5), color: CODE_COLOR }];
+}
+
+// Placed as the app places its control: against the block, over its corner.
+const CORNER_STYLE = { position: "absolute", top: 0, right: 0 } as const;
+
+/** Records what the block shows when pressed, as a copy control reads it. */
+function CornerControl({
+  corner,
+  copies,
+}: {
+  corner: MarkdownBlockCorner;
+  copies: string[];
+}): ReactElement {
+  const copy = useCallback(() => {
+    copies.push(corner.content()?.textContent ?? "");
+  }, [copies, corner]);
+  return (
+    <button
+      type="button"
+      style={CORNER_STYLE}
+      data-corner={corner.kind}
+      data-hovered={String(corner.hovered)}
+      onClick={copy}
+    >
+      Copy
+    </button>
+  );
 }
 
 interface Caller {
@@ -96,6 +124,10 @@ interface Caller {
   saves: number;
   reasons: (MarkdownReadOnlyReason | null)[];
   links: string[];
+  /** Links whose menu the caller was asked for. */
+  menus: string[];
+  /** What the caller's corner controls read from their blocks. */
+  copies: string[];
   /** The caller's text changes from outside the editor, as a reload from disk does. */
   replace(value: string): void;
   editor(): HTMLElement;
@@ -119,6 +151,8 @@ async function openEditor(
     saves: 0,
     reasons: [],
     links: [],
+    menus: [],
+    copies: [],
     replace: (value) => act(() => setValue(value)),
     editor: () => {
       const editor = container.querySelector<HTMLElement>('[data-testid="markdown"]');
@@ -129,7 +163,12 @@ async function openEditor(
 
   const callbacks: Pick<
     MarkdownEditorProps,
-    "onChange" | "onSave" | "onReadOnlyChange" | "onOpenLink"
+    | "onChange"
+    | "onSave"
+    | "onReadOnlyChange"
+    | "onOpenLink"
+    | "onLinkContextMenu"
+    | "renderBlockCorner"
   > = {
     onChange: (next) => {
       caller.changes.push(next);
@@ -140,6 +179,12 @@ async function openEditor(
     },
     onReadOnlyChange: (reason) => caller.reasons.push(reason),
     onOpenLink: (href) => caller.links.push(href),
+    // The caller has a menu for file links only.
+    onLinkContextMenu: (href) => {
+      caller.menus.push(href);
+      return href.startsWith("file:");
+    },
+    renderBlockCorner: (corner) => <CornerControl corner={corner} copies={caller.copies} />,
   };
 
   function Panel(): ReactElement {
@@ -249,7 +294,7 @@ describe("MarkdownEditor on the web", () => {
     await caretAtEndOf(caller, "Before");
     await userEvent.keyboard("!");
     caller.replace("Reloaded\n");
-    expect(blockWithText(caller, "Reloaded")).toBeTruthy();
+    expect(caller.editor().textContent).toBe("Reloaded");
 
     await caretAtEndOf(caller, "Reloaded");
     await userEvent.keyboard("{Control>}z{/Control}");
@@ -283,6 +328,48 @@ describe("MarkdownEditor on the web", () => {
     expect(caller.links).toEqual(["https://example.com/docs"]);
   });
 
+  it("opens links to the app's own schemes on Ctrl+click", async () => {
+    const caller = await openEditor(
+      "[Agent](paseo://agent/abc) and [notes](file:///repo/notes.md).\n",
+    );
+    for (const link of Array.from(caller.editor().querySelectorAll("a"))) {
+      await userEvent.click(link, { modifiers: ["Control"] });
+    }
+    expect(caller.links).toEqual(["paseo://agent/abc", "file:///repo/notes.md"]);
+  });
+
+  it("asks the caller for a link's menu on a right-click", async () => {
+    const caller = await openEditor(
+      "[notes](file:///repo/notes.md) and [web](https://example.com).\n",
+    );
+    const [file, web] = Array.from(caller.editor().querySelectorAll("a"));
+    const prevented: boolean[] = [];
+    caller
+      .editor()
+      .addEventListener("contextmenu", (event) => prevented.push(event.defaultPrevented));
+    await userEvent.click(file, { button: "right" });
+    await userEvent.click(web, { button: "right" });
+    expect(caller.menus).toEqual(["file:///repo/notes.md", "https://example.com"]);
+    // Where the caller has no menu, the browser's own menu stays.
+    expect(prevented).toEqual([true, false]);
+  });
+
+  it("puts the caller's corner on code blocks and quotes, outside the text", async () => {
+    const caller = await openEditor("```\nconst a = 1;\n```\n\n> Quoted\n");
+    const corners = Array.from(caller.editor().querySelectorAll<HTMLElement>("[data-corner]"));
+    expect(corners.map((corner) => corner.dataset.corner)).toEqual(["code", "quote"]);
+
+    await userEvent.hover(caller.editor().querySelector("pre") ?? caller.editor());
+    expect(corners.map((corner) => corner.dataset.hovered)).toEqual(["true", "false"]);
+
+    for (const corner of corners) await userEvent.click(corner);
+    expect(caller.copies).toEqual(["const a = 1;", "Quoted"]);
+
+    await caretAtEndOf(caller, "Quoted");
+    await userEvent.keyboard("!");
+    expect(caller.text()).toBe("```\nconst a = 1;\n```\n\n> Quoted!\n");
+  });
+
   it("colors code with the caller's highlighter", async () => {
     const caller = await openEditor("```ts\nconst value = 1;\n```\n");
     const colored = Array.from(caller.editor().querySelectorAll<HTMLElement>("pre span[style]"));
@@ -291,11 +378,18 @@ describe("MarkdownEditor on the web", () => {
     ]);
   });
 
-  it("draws images through the caller", async () => {
-    const caller = await openEditor("Look: ![Logo](./logo.png) here.\n");
-    expect(caller.editor().querySelector("[data-image]")?.getAttribute("data-image")).toBe(
-      "./logo.png",
+  it("draws images through the caller, inline in text and as a block alone on a line", async () => {
+    const caller = await openEditor(
+      "Look: ![Logo](./logo.png) here.\n\n![Wide](./wide.png)\n\nIntro\n![Below](./below.png)\n",
     );
+    const images = Array.from(caller.editor().querySelectorAll<HTMLElement>("[data-image]"));
+    expect(
+      images.map((image) => [image.dataset.image, image.dataset.inline, !!image.closest("p")]),
+    ).toEqual([
+      ["./logo.png", "true", true],
+      ["./wide.png", "false", true],
+      ["./below.png", "false", true],
+    ]);
   });
 
   it("writes a checked task", async () => {

@@ -25,9 +25,9 @@ interface MarkdownImageLoadState {
   decoded: boolean;
 }
 
-export function getMarkdownImageStatus(
-  state: MarkdownImageLoadState,
-): "pending" | "ready" | "unavailable" {
+export type MarkdownImageStatus = "pending" | "ready" | "unavailable";
+
+export function getMarkdownImageStatus(state: MarkdownImageLoadState): MarkdownImageStatus {
   const cannotResolve = !state.canAcquire && state.url === undefined;
   if (cannotResolve || state.acquisitionFailed || state.decodeFailed) return "unavailable";
   return state.decoded ? "ready" : "pending";

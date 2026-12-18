@@ -2683,6 +2683,8 @@ export const fr: TranslationResources = {
             "Ce fichier contient des formules, des diagrammes ou des encadrés, que l'aperçu ne peut pas modifier. Modifiez-le dans la source.",
           unstable:
             "L'aperçu ne peut pas modifier ce fichier sans changer sa mise en forme. Modifiez-le dans la source.",
+          unavailable:
+            "L'éditeur de l'aperçu ne s'est pas chargé. Rouvrez le fichier pour réessayer, ou modifiez-le dans la source.",
         },
       },
     },

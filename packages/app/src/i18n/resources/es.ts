@@ -2668,6 +2668,8 @@ export const es: TranslationResources = {
             "Este archivo contiene fórmulas, diagramas o avisos, que la vista previa no puede editar. Edítalo en el código fuente.",
           unstable:
             "La vista previa no puede editar este archivo sin cambiar su formato. Edítalo en el código fuente.",
+          unavailable:
+            "El editor de la vista previa no se cargó. Vuelve a abrir el archivo para intentarlo de nuevo o edítalo en el código fuente.",
         },
       },
     },

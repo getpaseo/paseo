@@ -2650,6 +2650,8 @@ export const ptBR: TranslationResources = {
             "Este arquivo contém fórmulas, diagramas ou avisos, que a visualização não consegue editar. Edite no código-fonte.",
           unstable:
             "A visualização não consegue editar este arquivo sem mudar a formatação. Edite no código-fonte.",
+          unavailable:
+            "O editor da visualização não carregou. Reabra o arquivo para tentar de novo ou edite no código-fonte.",
         },
       },
     },

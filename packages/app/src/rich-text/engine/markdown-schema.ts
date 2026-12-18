@@ -38,6 +38,15 @@ export function escapeLineStarts(markdown: string): string {
 }
 
 const MarkdownParagraph = Paragraph.extend({
+  parseMarkdown(token, helpers) {
+    const tokens = token.tokens ?? [];
+    // Upstream lifts an image alone in its paragraph out of it, but images are inline here: the
+    // paragraph stays, and the image is drawn as a block from its place on the line.
+    if (tokens.length === 1 && tokens[0].type === "image") {
+      return helpers.createNode("paragraph", undefined, helpers.parseInline(tokens));
+    }
+    return this.parent?.(token, helpers) ?? [];
+  },
   renderMarkdown(node, helpers, context) {
     const rendered = this.parent?.(node, helpers, context) ?? "";
     return escapeLineStarts(rendered);

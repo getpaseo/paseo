@@ -14,29 +14,53 @@ import type { MarkdownEditorProps } from "./types";
 
 type MarkdownEngine = typeof import("../engine/markdown.web");
 
-let engineLoad: Promise<MarkdownEngine | null> | null = null;
+let sharedEngineLoad: Promise<MarkdownEngine | null> | null = null;
 
-/** The engine, or null when it failed to load; the next editor to mount tries again. */
+/** The engine, or null when it failed to load; the next load tries again. */
 function loadMarkdownEngine(): Promise<MarkdownEngine | null> {
-  engineLoad ??= import("../engine/markdown.web").catch(() => {
-    engineLoad = null;
+  sharedEngineLoad ??= import("../engine/markdown.web").catch(() => {
+    sharedEngineLoad = null;
     return null;
   });
-  return engineLoad;
+  return sharedEngineLoad;
 }
 
 export function MarkdownEditor(props: MarkdownEditorProps): ReactElement {
+  // One load per editor, held above the boundary that suspends on it: a failure stands until the
+  // editor mounts again, instead of every render loading the engine again.
+  const [engineLoad] = useState(loadMarkdownEngine);
   return (
     <Suspense fallback={props.placeholder}>
-      <LoadedMarkdownEditor {...props} />
+      <LoadedMarkdownEditor engineLoad={engineLoad} {...props} />
     </Suspense>
   );
 }
 
-function LoadedMarkdownEditor(props: MarkdownEditorProps): ReactElement {
-  const engine = use(loadMarkdownEngine());
-  if (!engine) return props.fallback;
+function LoadedMarkdownEditor({
+  engineLoad,
+  ...props
+}: MarkdownEditorProps & { engineLoad: Promise<MarkdownEngine | null> }): ReactElement {
+  const engine = use(engineLoad);
+  if (!engine) {
+    return (
+      <UnavailableMarkdownEditor
+        fallback={props.fallback}
+        onReadOnlyChange={props.onReadOnlyChange}
+      />
+    );
+  }
   return <CheckedMarkdownEditor engine={engine} {...props} />;
+}
+
+/** The engine failed to load: the fallback shows, and the caller learns why. */
+function UnavailableMarkdownEditor({
+  fallback,
+  onReadOnlyChange,
+}: Pick<MarkdownEditorProps, "fallback" | "onReadOnlyChange">): ReactElement {
+  useLayoutEffect(() => {
+    onReadOnlyChange("unavailable");
+  }, [onReadOnlyChange]);
+  return fallback;
 }
 
 function CheckedMarkdownEditor({
@@ -60,8 +84,10 @@ function CheckedMarkdownEditor({
       onBlocksChange={editing.edit}
       onSave={props.onSave}
       renderImage={props.renderImage}
+      renderBlockCorner={props.renderBlockCorner}
       highlightCode={props.highlightCode}
       onOpenLink={props.onOpenLink}
+      onLinkContextMenu={props.onLinkContextMenu}
       appearance={props.appearance}
       testID={props.testID}
     />

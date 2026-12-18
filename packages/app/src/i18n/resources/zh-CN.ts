@@ -2574,6 +2574,7 @@ export const zhCN: TranslationResources = {
           referenceLinks: "此文件使用了预览无法编辑的引用链接。请在源代码中编辑。",
           embeds: "此文件包含预览无法编辑的公式、图表或提示块。请在源代码中编辑。",
           unstable: "预览无法在不改变格式的情况下编辑此文件。请在源代码中编辑。",
+          unavailable: "预览编辑器未能加载。请重新打开文件重试，或在源代码中编辑。",
         },
       },
     },

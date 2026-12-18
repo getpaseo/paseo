@@ -25,7 +25,14 @@ export interface MarkdownCodec {
 
 export interface MarkdownEngineViewProps extends Pick<
   MarkdownEditorProps,
-  "onSave" | "renderImage" | "highlightCode" | "onOpenLink" | "appearance" | "testID"
+  | "onSave"
+  | "renderImage"
+  | "renderBlockCorner"
+  | "highlightCode"
+  | "onOpenLink"
+  | "onLinkContextMenu"
+  | "appearance"
+  | "testID"
 > {
   /** LF Markdown to show. A new revision replaces the document and clears undo history. */
   source: string;

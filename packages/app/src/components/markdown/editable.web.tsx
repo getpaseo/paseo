@@ -1,11 +1,27 @@
-import { createContext, use, useMemo, type ReactElement } from "react";
+import {
+  createContext,
+  use,
+  useCallback,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+  type ReactElement,
+} from "react";
+import * as Clipboard from "expo-clipboard";
+import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
-import { useAssistantFileLinkActions } from "@/assistant-file-links";
+import { useAgentCommandHints } from "@/agent-commands";
+import { createElementClipboardContent } from "@/assistant-selection-copy/content.web";
+import { TRAILING_CODE_LINE_BREAKS } from "@/assistant-selection-copy/markup";
+import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import { fenceLanguageToExtension } from "@/components/highlighted-code-block";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { useRevealsWithoutHover } from "@/hooks/hover-reveal";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import {
   MarkdownEditor,
+  type MarkdownBlockCorner,
   type MarkdownCodeSpan,
   type MarkdownEditorProps,
   type MarkdownImage,
@@ -13,13 +29,20 @@ import {
 import { MARKDOWN_BLOCK_GAP } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import { tokenizeToLines } from "@/utils/highlight-cache";
+import { writeClipboardContent } from "@/utils/rich-clipboard";
+import { getDefaultMarkdownClipboardEnvironment } from "@/utils/rich-clipboard-default-environment";
+import { BlockCopyButton } from "./block-copy-button";
 import type { EditableMarkdownProps } from "./editable";
-import { useMarkdownSource, type MarkdownImageContext } from "./images";
-import { markdownLinkSource } from "./source";
+import { useMarkdownImages, type MarkdownImageContext } from "./images";
+import { LinkMenu, useOpenLinkMenu } from "./link-menu";
+import { useMarkdownLinks, type MarkdownLinks } from "./links";
+import { markdownLinkSource, PENDING_MARKDOWN_IMAGE } from "./source";
+import { useMarkdownOccurrenceContext } from "./occurrence-context";
 import { createMarkdownEditorAppearance } from "./styles";
 
 // A file's Markdown, editable where the editor can keep every byte it does not touch. It draws
-// like the read-only renderer: the same appearance, images, link targets and code colors.
+// and behaves like the read-only renderer: the same appearance, images, links, link menu, copy
+// controls and code colors.
 
 const ThemedMarkdownEditor = withUnistyles(MarkdownEditor);
 
@@ -53,7 +76,7 @@ interface ThemedEditorProps {
 // One highlighter per theme, so the editor colors its code again only when the theme changes.
 const highlighters = new WeakMap<Theme, CodeHighlighter>();
 
-function themedEditor(compactLayout: boolean) {
+function themedEditor({ compactLayout }: { compactLayout: boolean }) {
   const blockGap = compactLayout ? MARKDOWN_BLOCK_GAP.compact : MARKDOWN_BLOCK_GAP.wide;
   return (theme: Theme): ThemedEditorProps => {
     let highlightCode = highlighters.get(theme);
@@ -68,34 +91,137 @@ function themedEditor(compactLayout: boolean) {
   };
 }
 
-const compactLayoutEditor = themedEditor(true);
-const wideLayoutEditor = themedEditor(false);
+const compactLayoutEditor = themedEditor({ compactLayout: true });
+const wideLayoutEditor = themedEditor({ compactLayout: false });
 
-const ImageContext = createContext<MarkdownImageContext>({});
-
-/** One image of the document, read from the host the way the renderer reads a document's images. */
-function EditorImage({ image }: { image: MarkdownImage }): ReactElement {
-  const context = use(ImageContext);
-  const { imageSources } = useMarkdownSource(`![](<${image.src}>)`, context);
-  const uri =
-    Object.keys(imageSources)[0] ?? (/^(https?:|data:|blob:)/i.test(image.src) ? image.src : null);
-  if (!uri) return <span>{image.alt}</span>;
-  return <img src={uri} alt={image.alt} title={image.title ?? undefined} style={IMAGE_STYLE} />;
+interface EditorImages {
+  context: MarkdownImageContext;
+  /**
+   * The editor's images are an occurrence of their own. The read-only preview it replaces releases
+   * its images as it unmounts, and their URLs end with it.
+   */
+  occurrence: string | undefined;
+  /** Shows an image full size, as pressing an image in the read-only preview does. */
+  open(uri: string): void;
 }
 
-const IMAGE_STYLE = {
+const ImagesContext = createContext<EditorImages>({
+  context: {},
+  occurrence: undefined,
+  open: () => {},
+});
+
+// The read-only preview's image sizes: a block image fits a 320px box, an inline image is as
+// tall as its line.
+const BLOCK_IMAGE: CSSProperties = {
+  display: "block",
+  width: "100%",
   maxWidth: "100%",
-  maxHeight: 320,
-  borderRadius: 8,
+  height: 320,
   objectFit: "contain",
-  verticalAlign: "bottom",
-} as const;
+  borderRadius: 8,
+};
+const INLINE_IMAGE: CSSProperties = {
+  display: "inline",
+  width: "auto",
+  maxWidth: "100%",
+  height: "1lh",
+  verticalAlign: "middle",
+};
+
+/** One image of the document, read from the host the way the read-only preview reads it. */
+function EditorImage({ image }: { image: MarkdownImage }): ReactElement {
+  const images = use(ImagesContext);
+  const load = useMarkdownImages({
+    sources: [image.src],
+    context: images.context,
+    occurrence: images.occurrence,
+  }).get(image.src);
+  const style = image.inline ? INLINE_IMAGE : BLOCK_IMAGE;
+  // A plain click places the caret, as on a link; Ctrl or Cmd and a click opens the image.
+  const open = useStableEvent((event: MouseEvent<HTMLImageElement>) => {
+    if (!event.metaKey && !event.ctrlKey) return;
+    if (!load?.uri || event.currentTarget.closest("a")) return;
+    event.preventDefault();
+    images.open(load.uri);
+  });
+  if (load?.status === "pending") {
+    return <img src={PENDING_MARKDOWN_IMAGE} alt={image.alt} style={style} />;
+  }
+  if (load?.status !== "ready" || !load.uri) return <span>{image.alt}</span>;
+  return (
+    <img
+      src={load.uri}
+      alt={image.alt}
+      title={image.title ?? undefined}
+      style={style}
+      onClick={open}
+    />
+  );
+}
 
 function renderImage(image: MarkdownImage): ReactElement {
   return <EditorImage image={image} />;
 }
 
-export function EditableMarkdown({
+/** The copy control of a code block or a quote, as the read-only preview shows it. */
+function BlockCorner({ corner }: { corner: MarkdownBlockCorner }): ReactElement {
+  const { t } = useTranslation();
+  const revealsWithoutHover = useRevealsWithoutHover();
+  const compact = useIsCompactFormFactor();
+  const { kind, content } = corner;
+  const copy = useCallback(async () => {
+    const body = content();
+    if (!body) return false;
+    if (kind === "code") {
+      // A fence body ends in line breaks; pasting them into a terminal runs the last line.
+      const code = (body.textContent ?? "").replace(TRAILING_CODE_LINE_BREAKS, "");
+      if (!code) return false;
+      return Clipboard.setStringAsync(code);
+    }
+    const quote = createElementClipboardContent(body);
+    if (!quote) return false;
+    return writeClipboardContent(quote, getDefaultMarkdownClipboardEnvironment());
+  }, [content, kind]);
+  if (kind === "code") {
+    return (
+      <BlockCopyButton
+        onCopy={copy}
+        visible={corner.hovered || revealsWithoutHover}
+        label={t("message.actions.copyCode")}
+      />
+    );
+  }
+  return (
+    <BlockCopyButton
+      onCopy={copy}
+      visible={corner.hovered || compact}
+      label={t("message.actions.copyQuote")}
+    />
+  );
+}
+
+function renderBlockCorner(corner: MarkdownBlockCorner): ReactElement {
+  return <BlockCorner corner={corner} />;
+}
+
+export function EditableMarkdown(props: EditableMarkdownProps): ReactElement {
+  const commandHints = useAgentCommandHints();
+  const links = useMarkdownLinks({
+    httpsOnly: false,
+    streaming: false,
+    forgeShorthand: true,
+    commandHints,
+    linkSource: markdownLinkSource,
+  });
+  return (
+    <LinkMenu describeLink={links.describe}>
+      <EditableMarkdownBody {...props} openLink={links.press} />
+    </LinkMenu>
+  );
+}
+
+function EditableMarkdownBody({
   text,
   edit,
   readOnly,
@@ -103,18 +229,31 @@ export function EditableMarkdown({
   workspaceRoot,
   client,
   serverId,
-}: EditableMarkdownProps): ReactElement {
+  openLink,
+}: EditableMarkdownProps & { openLink: MarkdownLinks["press"] }): ReactElement {
   const compactLayout = useIsCompactFormFactor();
-  const actions = useAssistantFileLinkActions();
-  const openLink = useStableEvent((href: string) => {
-    actions.open(markdownLinkSource(href), "preferred");
+  const openLinkMenu = useOpenLinkMenu();
+  const [lightbox, setLightbox] = useState<ImageLightboxSource | null>(null);
+  const handleOpenLink = useStableEvent((href: string) => {
+    openLink({ url: href, sourceType: "markdown" });
   });
-  const images = useMemo<MarkdownImageContext>(
-    () => ({ filePath, workspaceRoot, client: client ?? undefined, serverId }),
-    [client, filePath, serverId, workspaceRoot],
+  const handleLinkContextMenu = useStableEvent(
+    (href: string, point: { x: number; y: number }) =>
+      openLinkMenu?.({ url: href, sourceType: "markdown" }, point) ?? false,
+  );
+  const { occurrenceKey } = useMarkdownOccurrenceContext();
+  const openImage = useStableEvent((uri: string) => setLightbox({ type: "uri", uri }));
+  const closeImage = useStableEvent(() => setLightbox(null));
+  const images = useMemo<EditorImages>(
+    () => ({
+      context: { filePath, workspaceRoot, client: client ?? undefined, serverId },
+      occurrence: occurrenceKey === undefined ? undefined : `${occurrenceKey}:editor`,
+      open: openImage,
+    }),
+    [client, filePath, occurrenceKey, openImage, serverId, workspaceRoot],
   );
   return (
-    <ImageContext value={images}>
+    <ImagesContext value={images}>
       <ThemedMarkdownEditor
         value={text}
         lineSeparator={edit.lineSeparator}
@@ -124,10 +263,13 @@ export function EditableMarkdown({
         placeholder={readOnly}
         fallback={readOnly}
         renderImage={renderImage}
-        onOpenLink={openLink}
+        renderBlockCorner={renderBlockCorner}
+        onOpenLink={handleOpenLink}
+        onLinkContextMenu={handleLinkContextMenu}
         testID="markdown-editor"
         uniProps={compactLayout ? compactLayoutEditor : wideLayoutEditor}
       />
-    </ImageContext>
+      {lightbox ? <AttachmentLightbox source={lightbox} onClose={closeImage} /> : null}
+    </ImagesContext>
   );
 }

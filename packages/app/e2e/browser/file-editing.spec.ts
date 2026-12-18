@@ -11,6 +11,7 @@ import {
 } from "../support/helpers/file-explorer";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { gotoAppShell } from "../support/helpers/app";
+import { holdPageTimers } from "../support/helpers/page-timers";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -120,8 +121,9 @@ function fileReadCount(
     .filter((request) => request.mode === "file" && String(request.path).endsWith(fileName)).length;
 }
 
+/** An image of the editable Preview, drawn from the host's file. */
 async function expectMarkdownImageLoaded(page: Page, name: string): Promise<void> {
-  const image = page.getByRole("button", { name, exact: true });
+  const image = markdownEditor(page).getByRole("img", { name, exact: true });
   await expect(image).toBeVisible();
   await expect
     .poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth))
@@ -912,12 +914,14 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(modified).not.toBeVisible({ timeout: 5_000 });
     expect(await readFile(markdownPath, "utf8")).toBe(`${frontMatter}${untouched}Edit me now\n`);
 
-    // Saves immediately on Ctrl/Cmd+S.
+    // Saves on Ctrl/Cmd+S while autosave is held.
+    const releaseTimers = await holdPageTimers(page);
     await typeAtEndOfPreviewBlock(page, "Edit me now", "!");
     await page.keyboard.press("ControlOrMeta+s");
     await expect
       .poll(() => readFile(markdownPath, "utf8"))
       .toBe(`${frontMatter}${untouched}Edit me now!\n`);
+    await releaseTimers();
 
     // Shows a change on disk while clean.
     await writeFile(markdownPath, `${frontMatter}${untouched}From disk\n`, "utf8");
@@ -974,6 +978,38 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(toolbar.getByTestId("file-read-only")).toHaveCount(0);
   });
 
+  test("explains that Preview is read-only when its editor fails to load", async ({
+    page,
+    withWorkspace,
+  }) => {
+    // The editor's code loads as its own chunk on first use; a failed request keeps it unloaded.
+    let engineRequests = 0;
+    await page.route(
+      (url) => /rich-text(\/|%2F)engine|markdown\.web/.test(url.toString()),
+      (route) => {
+        engineRequests += 1;
+        return route.abort();
+      },
+    );
+    const workspace = await withWorkspace({ prefix: "file-editing-preview-unavailable-" });
+    await writeFile(path.join(workspace.repoPath, "notes.md"), "# Notes\n\nText\n", "utf8");
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "notes.md");
+    const label = page
+      .getByTestId("file-panel-bar")
+      .filter({ visible: true })
+      .getByTestId("file-read-only");
+    await expect(label).toHaveText("Read-only");
+    await expect(markdownEditor(page)).toHaveCount(0);
+
+    await label.hover();
+    await expect(page.getByTestId("file-read-only-reason")).toHaveText(
+      "Preview's editor didn't load. Reopen the file to try again, or edit in Source.",
+    );
+    // The failure stands while the file is open: the editor does not load its code again.
+    expect(engineRequests).toBe(1);
+  });
+
   test("renders local relative images inside Markdown preview", async ({ page, withWorkspace }) => {
     test.setTimeout(90_000);
     const workspace = await withWorkspace({ prefix: "file-md-relative-image-" });
@@ -1003,9 +1039,16 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(visibleFilePane.getByText("Guide", { exact: true })).toBeVisible();
     await expectMarkdownImageLoaded(page, "sibling");
     await expectMarkdownImageLoaded(page, "hero");
+
     await visibleFilePane.screenshot({
       path: test.info().outputPath("markdown-relative-images.png"),
     });
+
+    // A click edits around the image; Ctrl/Cmd+click shows it full size.
+    await markdownEditor(page)
+      .getByRole("img", { name: "hero", exact: true })
+      .click({ modifiers: ["ControlOrMeta"] });
+    await expect(page.getByTestId("attachment-lightbox-image")).toBeVisible();
   });
 
   test("previews and refreshes an HTML plan while preserving source access", async ({

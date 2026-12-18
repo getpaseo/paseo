@@ -1,4 +1,5 @@
 import type { MarkdownEditorAppearance, MarkdownTextAppearance } from "../markdown/types";
+import { MARKDOWN_CORNER_CLASS, MARKDOWN_QUOTE_BODY_CLASS } from "./markdown-corners.web";
 
 // The Markdown editor's stylesheet. It lays blocks out the way the read-only preview does: a
 // column whose blocks are followed by one gap, the last one by none. Every color and size arrives
@@ -8,6 +9,8 @@ export const MARKDOWN_EDITOR_CLASS = "paseo-markdown-editor";
 
 const STYLE_ID = "paseo-markdown-editor-styles";
 const ROOT = `.${MARKDOWN_EDITOR_CLASS}`;
+const QUOTE_BODY = `.${MARKDOWN_QUOTE_BODY_CLASS}`;
+const CORNER = `.${MARKDOWN_CORNER_CLASS}`;
 
 const STYLESHEET = `
 ${ROOT} {
@@ -33,7 +36,7 @@ ${ROOT} > * {
 }
 
 ${ROOT} > :last-child,
-${ROOT} blockquote > :last-child,
+${ROOT} ${QUOTE_BODY} > :last-child,
 ${ROOT} li > :last-child,
 ${ROOT} td > :last-child,
 ${ROOT} th > :last-child {
@@ -108,6 +111,7 @@ ${ROOT} pre code {
 }
 
 ${ROOT} blockquote {
+  position: relative;
   margin-inline: 0;
   margin-top: 0;
   padding: var(--md-quote-padding);
@@ -121,8 +125,16 @@ ${ROOT} blockquote {
   color: var(--md-quote-color);
 }
 
-${ROOT} blockquote > * {
+${ROOT} ${QUOTE_BODY} > * {
   margin: 0 0 var(--md-gap) 0;
+}
+
+/* The caller's corner control positions itself against the block; the corner takes no room. */
+${ROOT} ${CORNER} {
+  height: 0;
+  white-space: normal;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 ${ROOT} ul, ${ROOT} ol {

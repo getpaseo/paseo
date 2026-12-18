@@ -21,8 +21,10 @@ const TABLE = {
 const TASK_CHECKBOX = { scale: 0.9, borderRadius: 3 } as const;
 const STRIKETHROUGH_COLOR = "#9CA3AF";
 
-function bodyFontSize(theme: Theme, compact: boolean): number {
-  return compact ? theme.fontSize.base : theme.fontSize.content;
+/** `compact` is the dense text of chat surfaces, not the compact layout. */
+function bodyFontSize({ theme, compact }: { theme: Theme; compact: boolean }): number {
+  if (compact) return theme.fontSize.base;
+  return theme.fontSize.content;
 }
 
 function codeLineHeight(theme: Theme): number {
@@ -37,7 +39,7 @@ export function createMarkdownStyles(
     blockGap,
   }: { compact?: boolean; muted?: boolean; blockGap: number },
 ): { markdownStyle: MarkdownStyle; selectionColor: string; containerStyle?: typeof WEB_CONTAINER } {
-  const fontSize = bodyFontSize(theme, compact);
+  const fontSize = bodyFontSize({ theme, compact });
   // Every block is followed by the same gap; the library drops it after the last block.
   const block = { marginTop: 0, marginBottom: blockGap };
   const paragraph = {
@@ -150,7 +152,8 @@ export function createMarkdownEditorAppearance(
   theme: Theme,
   { blockGap, compactLayout }: { blockGap: number; compactLayout: boolean },
 ): MarkdownEditorAppearance {
-  const fontSize = bodyFontSize(theme, false);
+  // A file's Markdown reads at the regular size on every layout, as the read-only preview draws it.
+  const fontSize = bodyFontSize({ theme, compact: false });
   const body = {
     fontSize,
     lineHeight: Math.round(fontSize * 1.4),

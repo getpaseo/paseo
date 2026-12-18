@@ -9,7 +9,8 @@ import {
   MARKDOWN_EDITOR_CLASS,
   markdownEditorStyle,
 } from "./markdown-editor-styles.web";
-import { markdownImageView } from "./markdown-image.web";
+import { markdownCorners } from "./markdown-corners.web";
+import { markdownImagePlacement, markdownImageView } from "./markdown-image.web";
 import { markdownExtensions } from "./markdown-schema";
 
 // One mounted Markdown editor: the engine instance, the revision of the source it shows, and a
@@ -108,6 +109,8 @@ function saveShortcut(host: MarkdownViewHost): Extension {
 function editorExtensions(host: MarkdownViewHost): AnyExtension[] {
   return [
     ...markdownExtensions(markdownImageView(host)),
+    markdownImagePlacement,
+    markdownCorners(host),
     codeHighlighting(host),
     saveShortcut(host),
   ];
@@ -138,18 +141,28 @@ function blocksOf(doc: Node): string[] {
   return blocks;
 }
 
+/** An empty paragraph to type into. */
+const EMPTY_CONTENT = [{ type: "paragraph" }];
+
 /** The editor's document for LF Markdown, or an empty paragraph to type into. */
 function documentFor(view: EditorView, source: string): Node {
   const nodes = readMarkdown(source)?.nodes ?? [];
-  const content = nodes.length > 0 ? nodes : [{ type: "paragraph" }];
+  const content = nodes.length > 0 ? nodes : EMPTY_CONTENT;
   return view.state.schema.nodeFromJSON({ type: "doc", content });
 }
 
+/**
+ * The destination of the link under a click, as the document holds it. The drawn `<a>` loses the
+ * href of a scheme the engine does not allow, such as `paseo:` or `file:`, so it is not read.
+ */
 function linkTarget(view: EditorView, event: MouseEvent): string | null {
   if (!(event.target instanceof Element)) return null;
-  const link = event.target.closest("a[href]");
-  if (!link || !view.dom.contains(link)) return null;
-  return link.getAttribute("href");
+  const anchor = event.target.closest("a");
+  if (!anchor || !view.dom.contains(anchor)) return null;
+  const text = view.state.doc.nodeAt(view.posAtDOM(anchor, 0));
+  const link = text?.marks.find((mark) => mark.type.name === "link");
+  const href: unknown = link?.attrs.href;
+  return typeof href === "string" && href !== "" ? href : null;
 }
 
 export class MarkdownViewSession implements MarkdownViewHost {
@@ -173,6 +186,7 @@ export class MarkdownViewSession implements MarkdownViewHost {
         attributes: () => this.attributes(),
         handleDOMEvents: {
           click: (view, event) => this.handleClick(view, event),
+          contextmenu: (view, event) => this.handleContextMenu(view, event),
           compositionend: () => {
             // The engine applies the committed text after this event; replace after it has.
             setTimeout(this.showLatest, 0);
@@ -253,6 +267,16 @@ export class MarkdownViewSession implements MarkdownViewHost {
   private readonly handleUpdate = ({ editor }: { editor: Editor }): void => {
     this.current.onBlocksChange(blocksOf(editor.state.doc));
   };
+
+  /** A right click on a link opens the caller's menu for it, when it has one. */
+  private handleContextMenu(view: EditorView, event: MouseEvent): boolean {
+    const href = linkTarget(view, event);
+    if (href === null) return false;
+    const point = { x: event.pageX, y: event.pageY };
+    if (!this.current.onLinkContextMenu(href, point)) return false;
+    event.preventDefault();
+    return true;
+  }
 
   /** A click places the caret in a link; Cmd/Ctrl+click opens it. */
   private handleClick(view: EditorView, event: MouseEvent): boolean {

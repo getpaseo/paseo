@@ -15,7 +15,11 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { resolveMarkdownPreviewImageSource } from "./image-source";
 import { prepareMarkdownSource, type MarkdownDestinations } from "./source";
-import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
+import {
+  decodeMarkdownImage,
+  getMarkdownImageStatus,
+  type MarkdownImageStatus,
+} from "./image-decoding";
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
 
 interface AcquiredMarkdownImage {
@@ -55,25 +59,39 @@ export interface MarkdownImageContext {
   itemTimestampMs?: number;
 }
 
-export function useMarkdownSource(
-  text: string,
-  context: MarkdownImageContext,
-  links: {
-    commandNames?: ReadonlySet<string>;
-    forgeReferencePattern?: string;
-    destinations?: MarkdownDestinations;
-  } = {},
+/** Where one image of a piece of Markdown stands. */
+export interface MarkdownImageLoad {
+  status: MarkdownImageStatus;
+  /** The URL to draw it from once it is ready. */
+  uri: string | undefined;
+  /** The URL the host's file was read into, for an image the Markdown names by path. */
+  acquiredUri: string | undefined;
+}
+
+export interface UseMarkdownImagesInput {
+  /** Image destinations as the Markdown names them, decoded. */
+  sources: readonly string[];
+  context: MarkdownImageContext;
+  /** Only absolute `https://` images are drawn; nothing reads the host. */
+  httpsOnly?: boolean;
   /** Identity of this occurrence's image acquisitions. Defaults to context or one per call site. */
-  occurrence?: string,
-  options?: { ephemeral?: boolean },
-) {
+  occurrence?: string;
+  ephemeral?: boolean;
+}
+
+/** Reads and decodes the images of a piece of Markdown, by source. */
+export function useMarkdownImages({
+  sources,
+  context,
+  httpsOnly = false,
+  occurrence,
+  ephemeral = false,
+}: UseMarkdownImagesInput): ReadonlyMap<string, MarkdownImageLoad> {
   const ownOccurrence = useId();
   const occurrenceContext = useMarkdownOccurrenceContext();
   const explicitOccurrence = occurrence ?? occurrenceContext.occurrenceKey;
   const isEphemeral =
-    options?.ephemeral === true ||
-    explicitOccurrence === undefined ||
-    occurrenceContext.ephemeral === true;
+    ephemeral || explicitOccurrence === undefined || occurrenceContext.ephemeral === true;
   const occurrenceKey = explicitOccurrence ?? ownOccurrence;
   const targetCache = isEphemeral ? ephemeralUrls : urls;
   useEffect(
@@ -81,20 +99,6 @@ export function useMarkdownSource(
     [isEphemeral, occurrenceKey],
   );
   const itemTimestampMs = context.itemTimestampMs ?? occurrenceContext.itemTimestampMs;
-  const { commandNames, forgeReferencePattern, destinations = "host" } = links;
-  const httpsOnly = destinations === "https";
-  const workspaceRoot = httpsOnly ? undefined : context.workspaceRoot;
-  const prepared = useMemo(
-    () =>
-      prepareMarkdownSource(text, workspaceRoot, {
-        supportsSvg: isWeb,
-        commandNames,
-        forgeReferencePattern,
-        destinations,
-      }),
-    [text, workspaceRoot, commandNames, forgeReferencePattern, destinations],
-  );
-  const sources = [...new Set(prepared.images.map((image) => image.source))];
   const acquisitions = sources.map((source) => {
     if (httpsOnly) return null;
     const resolved = resolveMarkdownPreviewImageSource({
@@ -206,10 +210,58 @@ export function useMarkdownSource(
       decoded: preDecodedFlags[index] || decoded[index].data === true,
     }),
   );
-  const unavailableImages = new Set(
-    sources.filter((_source, index) => statuses[index] === "unavailable"),
+  const loads = new Map<string, MarkdownImageLoad>();
+  sources.forEach((source, index) => {
+    loads.set(source, {
+      status: statuses[index],
+      uri: displayUrls[index],
+      acquiredUri: resolved.get(source),
+    });
+  });
+  return loads;
+}
+
+export function useMarkdownSource(
+  text: string,
+  context: MarkdownImageContext,
+  links: {
+    commandNames?: ReadonlySet<string>;
+    forgeReferencePattern?: string;
+    destinations?: MarkdownDestinations;
+  } = {},
+  /** Identity of this occurrence's image acquisitions. Defaults to context or one per call site. */
+  occurrence?: string,
+  options?: { ephemeral?: boolean },
+) {
+  const { commandNames, forgeReferencePattern, destinations = "host" } = links;
+  const httpsOnly = destinations === "https";
+  const workspaceRoot = httpsOnly ? undefined : context.workspaceRoot;
+  const prepared = useMemo(
+    () =>
+      prepareMarkdownSource(text, workspaceRoot, {
+        supportsSvg: isWeb,
+        commandNames,
+        forgeReferencePattern,
+        destinations,
+      }),
+    [text, workspaceRoot, commandNames, forgeReferencePattern, destinations],
   );
-  const pendingImages = new Set(sources.filter((_source, index) => statuses[index] === "pending"));
+  const sources = [...new Set(prepared.images.map((image) => image.source))];
+  const loads = useMarkdownImages({
+    sources,
+    context,
+    httpsOnly,
+    occurrence,
+    ephemeral: options?.ephemeral === true,
+  });
+  const resolved = new Map<string, string>();
+  const unavailableImages = new Set<string>();
+  const pendingImages = new Set<string>();
+  for (const [source, load] of loads) {
+    if (load.acquiredUri) resolved.set(source, load.acquiredUri);
+    if (load.status === "unavailable") unavailableImages.add(source);
+    if (load.status === "pending") pendingImages.add(source);
+  }
   return {
     markdown: prepared.render(resolved, unavailableImages, pendingImages),
     linkRecognition: prepared.linkRecognition,

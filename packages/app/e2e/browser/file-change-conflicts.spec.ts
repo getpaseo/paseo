@@ -8,6 +8,7 @@ import {
 } from "../support/helpers/file-explorer";
 import type { WithWorkspace } from "../support/helpers/with-workspace";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { holdPageTimers } from "../support/helpers/page-timers";
 import {
   expectFileCalloutWasRendered,
   expectNoFileCalloutWasRendered,
@@ -95,7 +96,10 @@ async function restoreFileAfterWatcherObservedTemporaryAbsence(input: {
   input.gate.releaseHeldFileRead();
 }
 
-/** Opens a Markdown file, types in Preview, and changes the file on disk before it saves. */
+/**
+ * Opens a Markdown file, types in Preview, and changes the file on disk. Autosave is held until the
+ * conflict shows, so the edit is still unsaved when the change arrives.
+ */
 async function editInPreviewThenChangeOnDisk(
   page: Page,
   withWorkspace: WithWorkspace,
@@ -106,11 +110,14 @@ async function editInPreviewThenChangeOnDisk(
     content: "# Notes\n\nBefore\n",
   });
   const preview = page.getByTestId("markdown-editor").filter({ visible: true });
+  await expect(preview.getByText("Before", { exact: true })).toBeVisible();
+  const releaseTimers = await holdPageTimers(page);
   await preview.getByText("Before", { exact: true }).click();
   await page.keyboard.press("End");
   await page.keyboard.type(" local");
   await writeFile(filePath, "# Notes\n\nExternal\n", "utf8");
   await expectOnlyFileCallout(page, "Changed on disk");
+  await releaseTimers();
   return filePath;
 }
 

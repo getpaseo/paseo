@@ -2636,6 +2636,8 @@ export const en = {
           embeds:
             "This file contains math, diagrams or callouts, which Preview can't edit. Edit in Source.",
           unstable: "Preview can't edit this file without changing its formatting. Edit in Source.",
+          unavailable:
+            "Preview's editor didn't load. Reopen the file to try again, or edit in Source.",
         },
       },
     },

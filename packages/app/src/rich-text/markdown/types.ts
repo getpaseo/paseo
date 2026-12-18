@@ -10,7 +10,9 @@ export type MarkdownReadOnlyReason =
   /** Math, diagrams and admonitions. */
   | "embeds"
   /** The round-trip proof failed. */
-  | "unstable";
+  | "unstable"
+  /** The editor's code failed to load. */
+  | "unavailable";
 
 export type MarkdownLineSeparator = "\n" | "\r\n" | "\r";
 
@@ -18,6 +20,20 @@ export interface MarkdownImage {
   src: string;
   alt: string;
   title: string | null;
+  /**
+   * Inside a line of text. An image alone on its line is drawn as a block, as the read-only
+   * preview draws it.
+   */
+  inline: boolean;
+}
+
+/** The top trailing corner of a code block or a quote, outside the editable text. */
+export interface MarkdownBlockCorner {
+  kind: "code" | "quote";
+  /** The pointer is over the block. */
+  hovered: boolean;
+  /** The block's body as shown: the code of a code block, the rendered text of a quote. */
+  content(): HTMLElement | null;
 }
 
 /** A colored range of a code block's text, in UTF-16 offsets. */
@@ -116,9 +132,16 @@ export interface MarkdownEditorProps {
   /** Why the editor shows `fallback`, or null once it shows `value` editable. */
   onReadOnlyChange(reason: MarkdownReadOnlyReason | null): void;
   renderImage(image: MarkdownImage): ReactElement;
+  /** Drawn in the corner of every code block and quote, such as a control that copies it. */
+  renderBlockCorner(corner: MarkdownBlockCorner): ReactElement;
   highlightCode?(code: string, language: string | null): readonly MarkdownCodeSpan[];
   /** Cmd/Ctrl+click on a link. */
   onOpenLink(href: string): void;
+  /**
+   * Right click on a link, at a point in page coordinates. True when the caller shows its own
+   * menu, so the browser's stays closed.
+   */
+  onLinkContextMenu(href: string, point: { x: number; y: number }): boolean;
   appearance: MarkdownEditorAppearance;
   testID?: string;
 }

@@ -1,39 +1,22 @@
 import { useEffect, memo, useId, useMemo, useRef, useState, type ComponentProps } from "react";
-import { useTranslation } from "react-i18next";
-import { EnrichedMarkdownText, type LinkPressEvent } from "react-native-enriched-markdown";
+import { EnrichedMarkdownText } from "react-native-enriched-markdown";
 import { withUnistyles } from "react-native-unistyles";
-import {
-  useAssistantFileLinkActions,
-  useAssistantFileLinkEnvironment,
-  type AssistantFileLinkSource,
-} from "@/assistant-file-links";
+import { useAssistantFileLinkEnvironment } from "@/assistant-file-links";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
+import { useAgentCommandHints, type CommandHints } from "@/agent-commands";
 import { useForgeShorthand } from "@/git/forge-shorthand";
-import { classifyLink } from "@getpaseo/protocol/link-classification";
-import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
-import { openExternalUrl } from "@/utils/open-external-url";
-import { useOptionalToast } from "@/contexts/toast-context";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { Theme } from "@/styles/theme";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import { MARKDOWN_BLOCK_GAP } from "@/styles/density";
 import { MarkdownBlockStack } from "./block-stack";
-import {
-  LinkMenu,
-  useLinkMenuLongPress,
-  type LinkMenuSubject,
-  type LinkMenuWorkspace,
-} from "./link-menu";
+import { LinkMenu, useLinkMenuLongPress } from "./link-menu";
+import { useMarkdownLinks } from "./links";
 import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
 import { PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
-import {
-  createStreamingMarkdownSplitter,
-  createStreamingMarkdownStabilizer,
-  PENDING_MARKDOWN_LINK,
-} from "./streaming";
+import { createStreamingMarkdownSplitter, createStreamingMarkdownStabilizer } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
 import {
   retainEphemeralMarkdownOccurrence,
@@ -199,12 +182,6 @@ const CommandMarkdownPart = memo(function CommandMarkdownPart(props: MarkdownPar
   return <MarkdownPart {...props} commandHints={commandHints} />;
 });
 
-type ReadMarkdownLink =
-  | { kind: "web"; url: string }
-  | { kind: "command"; command: string }
-  | { kind: "source"; source: AssistantFileLinkSource }
-  | { kind: "inert" };
-
 /** The text view, with the long press its menu needs on native. */
 function MarkdownText(props: ComponentProps<typeof ThemedMarkdown> & { markdown: string }) {
   const longPress = useLinkMenuLongPress(props.markdown);
@@ -234,22 +211,6 @@ function resolveHostImageContext(
   };
 }
 
-function resolveLinkMenuWorkspace(
-  environment: ReturnType<typeof useAssistantFileLinkEnvironment>,
-  httpsOnly: boolean,
-): LinkMenuWorkspace | null {
-  if (httpsOnly || !environment.workspaceRoot) return null;
-  if (environment.workspace) {
-    return { workspace: environment.workspace, workspaceRoot: environment.workspaceRoot };
-  }
-  if (!environment.serverId) return null;
-  return {
-    workspace: null,
-    serverId: environment.serverId,
-    workspaceRoot: environment.workspaceRoot,
-  };
-}
-
 const MarkdownPart = memo(function MarkdownPart({
   text,
   compact = false,
@@ -269,7 +230,6 @@ const MarkdownPart = memo(function MarkdownPart({
 }: MarkdownPartProps & { commandHints?: CommandHints | null }) {
   const httpsOnly = destinations === "https";
   const environment = useAssistantFileLinkEnvironment();
-  const actions = useAssistantFileLinkActions();
   const workspaceForgeShorthand = useForgeShorthand();
   const activeForgeShorthand = forgeShorthand ? workspaceForgeShorthand : null;
   const stabilizerRef = useRef<ReturnType<typeof createStreamingMarkdownStabilizer> | null>(null);
@@ -288,56 +248,14 @@ const MarkdownPart = memo(function MarkdownPart({
     imageOccurrence,
     ephemeralOccurrence ? { ephemeral: true } : undefined,
   );
-  const { t } = useTranslation();
-  const toast = useOptionalToast();
+  const links = useMarkdownLinks({
+    httpsOnly,
+    streaming,
+    forgeShorthand,
+    commandHints,
+    linkSource,
+  });
   const [image, setImage] = useState<ImageLightboxSource | null>(null);
-  // What a link is, for pressing it and for its menu alike.
-  const readLink = useStableEvent(({ url, sourceType }: LinkPressEvent): ReadMarkdownLink => {
-    if (streaming && url === PENDING_MARKDOWN_LINK) return { kind: "inert" };
-    const command = commandHints && matchCommandLink(url, sourceType, commandHints.names);
-    if (command) return { kind: "command", command };
-    const forgeUrl = sourceType === "text" ? activeForgeShorthand?.resolve(url) : null;
-    if (forgeUrl) return { kind: "web", url: forgeUrl };
-    if (httpsOnly) {
-      // The parser still autolinks bare http, www and email text; only https links open.
-      const safe = pluginOverviewUrl(url);
-      return safe ? { kind: "web", url: safe } : { kind: "inert" };
-    }
-    return { kind: "source", source: linkSource(url, sourceType) };
-  });
-  const pressLink = useStableEvent((event: LinkPressEvent) => {
-    const link = readLink(event);
-    if (link.kind === "web") {
-      void openExternalUrl(link.url).catch((error) => {
-        console.warn("[MarkdownRenderer] Failed to open external URL", error);
-        toast?.error(t("workspace.linkActions.openFailed"));
-      });
-    } else if (link.kind === "command") {
-      commandHints?.insert(link.command);
-    } else if (link.kind === "source") {
-      actions.open(link.source, "preferred");
-    }
-  });
-  const describeLink = useStableEvent((pressed: LinkPressEvent): LinkMenuSubject | null => {
-    const link = readLink(pressed);
-    const linkWorkspace = resolveLinkMenuWorkspace(environment, httpsOnly);
-    const describeUrl = (url: string): LinkMenuSubject | null => {
-      const classified = classifyLink(url);
-      if (classified.kind === "block") return null;
-      return {
-        kind: "link",
-        linkKind: classified.kind,
-        url: classified.url,
-        workspace: linkWorkspace,
-      };
-    };
-    if (link.kind === "web") return describeUrl(link.url);
-    if (link.kind !== "source") return null;
-    const inspection = actions.inspect(link.source);
-    if (inspection?.kind === "url") return describeUrl(inspection.url);
-    if (!inspection || !linkWorkspace) return null;
-    return { kind: "path", source: link.source, inspection, workspace: linkWorkspace };
-  });
   const pressImage = useStableEvent(({ url }: { url: string }) => {
     if (url !== PENDING_MARKDOWN_IMAGE) setImage({ type: "uri", uri: url });
   });
@@ -350,7 +268,7 @@ const MarkdownPart = memo(function MarkdownPart({
   );
   return (
     <MarkdownStreamingContext.Provider value={streaming}>
-      <LinkMenu describeLink={describeLink}>
+      <LinkMenu describeLink={links.describe}>
         <MarkdownBlockStack imageSources={imageSources}>
           {segments.map((segment) =>
             segment.kind === "mermaid" ? (
@@ -369,7 +287,7 @@ const MarkdownPart = memo(function MarkdownPart({
                 enableBlockContextMenu={false}
                 // JS reveal owns pacing; native fade animation is a separate experiment.
                 streamingAnimation={false}
-                onLinkPress={pressLink}
+                onLinkPress={links.press}
                 onImagePress={pressImage}
                 renderers={isWeb ? WEB_RENDERERS : undefined}
               />

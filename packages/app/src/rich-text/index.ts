@@ -19,6 +19,7 @@ export type {
   PromptTokenKind,
 } from "./prompt/types";
 export type {
+  MarkdownBlockCorner,
   MarkdownCodeSpan,
   MarkdownEditorAppearance,
   MarkdownEditorProps,

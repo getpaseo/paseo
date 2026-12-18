@@ -27,7 +27,7 @@ export function TextFileToolbar({
   editorStatus,
   cursor,
   vimMode,
-  readOnlyReason,
+  readOnlyReasonKey,
   conflict,
 }: {
   size: number;
@@ -37,8 +37,8 @@ export function TextFileToolbar({
   editorStatus?: FileEditorStatus;
   cursor?: { line: number; column: number };
   vimMode?: string | null;
-  /** Why the shown view cannot edit the file; the toolbar labels it read-only. */
-  readOnlyReason?: string | null;
+  /** Translation key of why the shown view cannot edit the file; the toolbar labels it read-only. */
+  readOnlyReasonKey?: string | null;
   conflict?: FileConflictAlertState | null;
 }) {
   const { t } = useTranslation();
@@ -93,7 +93,7 @@ export function TextFileToolbar({
             {editorStatus === "error" ? (
               <Text style={styles.error}>{t("panels.file.editor.saveFailed")}</Text>
             ) : null}
-            {readOnlyReason ? <ReadOnlyLabel reason={readOnlyReason} /> : null}
+            {!!readOnlyReasonKey && <ReadOnlyLabel reasonKey={readOnlyReasonKey} />}
             {vimMode ? (
               <Text
                 style={styles.vim}
@@ -127,8 +127,10 @@ export function TextFileToolbar({
   );
 }
 
-function ReadOnlyLabel({ reason }: { reason: string }) {
+function ReadOnlyLabel({ reasonKey }: { reasonKey: string }) {
   const { t } = useTranslation();
+  // Translated as it renders, so the reason follows the app's language.
+  const reason = t(reasonKey);
   return (
     <Tooltip delayDuration={0}>
       <TooltipTrigger asChild>

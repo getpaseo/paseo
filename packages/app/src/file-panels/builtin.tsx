@@ -1,7 +1,6 @@
 import { useWorkspace, useFileUrl } from "@getpaseo/plugin/client";
 import type { BuiltinFilePanelProps } from "./panels";
 import { useCallback, useMemo, useState } from "react";
-import { useTranslation } from "react-i18next";
 import type { MarkdownReadOnlyReason } from "@/rich-text";
 import { ScrollView, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -35,14 +34,19 @@ const READ_ONLY_REASON_KEYS = {
   "reference-links": "panels.file.editor.readOnlyReason.referenceLinks",
   embeds: "panels.file.editor.readOnlyReason.embeds",
   unstable: "panels.file.editor.readOnlyReason.unstable",
+  unavailable: "panels.file.editor.readOnlyReason.unavailable",
 } as const satisfies Record<MarkdownReadOnlyReason, string>;
+
+function readOnlyReasonKey(reason: MarkdownReadOnlyReason | null): string | null {
+  if (!reason) return null;
+  return READ_ONLY_REASON_KEYS[reason];
+}
 
 /**
  * Shows Loading until the rendered Markdown has laid out once; later edits keep the content. While
  * the file can be edited, the rendered Markdown edits it in place.
  */
 function MarkdownPreview({ text, params, workspaceId, host, edit }: TextFilePreviewProps) {
-  const { t } = useTranslation();
   const client = useSessionStore((state) => state.sessions[host.id]?.client ?? null);
   const workspaceRoot = useWorkspace(workspaceId, (workspace) => workspace.directory);
   const markdownEdit = useMemo<FileMarkdownEdit | undefined>(
@@ -51,10 +55,9 @@ function MarkdownPreview({ text, params, workspaceId, host, edit }: TextFilePrev
         lineSeparator: edit.lineSeparator,
         apply: edit.apply,
         save: edit.save,
-        onReadOnlyChange: (reason) =>
-          edit.onReadOnlyChange(reason ? t(READ_ONLY_REASON_KEYS[reason]) : null),
+        onReadOnlyChange: (reason) => edit.onReadOnlyChange(readOnlyReasonKey(reason)),
       },
-    [edit, t],
+    [edit],
   );
   const [rendered, setRendered] = useState(false);
   const handleLayout = useCallback(() => setRendered(true), []);
