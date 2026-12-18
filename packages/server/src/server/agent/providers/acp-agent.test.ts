@@ -7395,9 +7395,11 @@ describe("ACPAgentSession model-dependent thought_level overrides", () => {
     const scriptPath = path.join(dir, "fake-model-thinking-acp.mjs");
     const script = `import { createInterface } from "node:readline";
 
+import { watch } from "node:fs";
 const notification = ${JSON.stringify(notify)};
 const MODELS = {
   "reasoning-default": { levels: ["low", "medium", "high", "max"], defaultLevel: "max" },
+  "plain": { levels: [], defaultLevel: null },
   "non-reasoning": { levels: [], defaultLevel: null },
   "narrow-reasoning": { levels: ["low", "high"], defaultLevel: "high" },
 };
@@ -7442,7 +7444,7 @@ rl.on("line", (line) => {
     return;
   }
   if (msg.method === "session/new") {
-    currentModel = "reasoning-default";
+    currentModel = notification === "stale" ? "plain" : "reasoning-default";
     currentLevel = MODELS[currentModel].defaultLevel;
     send({
       jsonrpc: "2.0",
@@ -7456,8 +7458,14 @@ rl.on("line", (line) => {
     currentLevel = MODELS[currentModel].defaultLevel;
     const publish = () => send({jsonrpc:"2.0",method:"session/update",params:{sessionId:"session-thinking-1",update:{sessionUpdate:"config_option_update",configOptions:buildConfigOptions()}}});
     if (notification !== "after") publish();
+    if (notification === "after") {
+      const watcher = watch(new URL(".", import.meta.url), (_, name) => {
+        if (name !== "release") return;
+        watcher.close();
+        publish();
+      });
+    }
     send({jsonrpc:"2.0",id:msg.id,result:{}});
-    if (notification === "after") setTimeout(publish, 10);
     return;
   }
   if (msg.method === "session/set_config_option") {
@@ -7613,7 +7621,7 @@ rl.on("line", (line) => {
     },
   );
 
-  test.each(["before", "after", "with-selector", "config"])(
+  test.each(["before", "after", "with-selector", "config", "stale"])(
     "notification=%s clears thinkingOptionId on mid-session model switch to a non-reasoning model and still rejects direct setThinkingOption",
     async (notify) => {
       const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-switch-"));
@@ -7624,15 +7632,20 @@ rl.on("line", (line) => {
         session = await client.createSession({
           provider: "acp",
           cwd: dir,
+          thinkingOptionId: "max",
         });
         await expect(session.getRuntimeInfo()).resolves.toMatchObject({
-          model: "reasoning-default",
+          model: notify === "stale" ? "plain" : "reasoning-default",
           thinkingOptionId: "max",
         });
 
         const events: AgentStreamEvent[] = [];
         const unsubscribe = session.subscribe((event) => events.push(event));
         await session.setModel?.("non-reasoning");
+        if (notify === "after") {
+          expect(events.some((event) => event.type === "thinking_option_changed")).toBe(false);
+          await writeFile(path.join(dir, "release"), "");
+        }
         await vi.waitFor(() =>
           expect(events).toContainEqual({
             type: "thinking_option_changed",

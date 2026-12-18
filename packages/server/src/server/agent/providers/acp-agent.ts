@@ -3831,11 +3831,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     if (this.initialHandle) {
       // Restoring the saved model or mode can also change or remove the current thinking level.
       const currentLevel = deriveCurrentConfigValue(this.configOptions, "thought_level");
-      this.thinkingOptionId =
-        currentLevel ??
-        (this.configOptions.length > 0 && !this.thinkingOptionWriter
-          ? null
-          : this.thinkingOptionId);
+      const useSnapshot = this.configOptions.length > 0 && !this.thinkingOptionWriter;
+      this.thinkingOptionId = currentLevel ?? (useSnapshot ? null : this.thinkingOptionId);
     }
 
     const requested = this.config.thinkingOptionId;
@@ -4140,6 +4137,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
 
   private handleConfigOptionUpdate(update: ConfigOptionUpdate): AgentStreamEvent[] {
     const before = this.featureValues();
+    const previousModel =
+      deriveCurrentConfigValue(this.configOptions, "model") ?? this.currentModel;
     const hadThinkingControl =
       deriveCurrentConfigValue(this.configOptions, "thought_level") !== null;
     this.configOptions = this.transformConfigOptions(update.configOptions);
@@ -4151,11 +4150,10 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.availableModes = modeInfo.modes;
     this.currentMode = nextMode ?? this.currentMode;
     this.currentModel = nextModel ?? this.currentModel;
+    const modelChanged = nextModel !== null && nextModel !== previousModel;
+    const lostLevel = nextThinkingOptionId === null && this.thinkingOptionId !== null;
     const clearThinking =
-      hadThinkingControl &&
-      !this.thinkingOptionWriter &&
-      nextThinkingOptionId === null &&
-      this.thinkingOptionId !== null;
+      !this.thinkingOptionWriter && lostLevel && (modelChanged || hadThinkingControl);
     const reportThinking = nextThinkingOptionId !== null || clearThinking;
     if (reportThinking) {
       this.thinkingOptionId = nextThinkingOptionId;
