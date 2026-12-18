@@ -121,7 +121,7 @@ export interface WorkspaceDirectoryDeps {
   logger: pino.Logger;
   projectRegistry: {
     list(): Promise<PersistedProjectRecord[]>;
-    get?(id: string): Promise<PersistedProjectRecord | null>;
+    get(id: string): Promise<PersistedProjectRecord | null>;
   };
   workspaceRegistry: {
     listActive(): Promise<PersistedWorkspaceRecord[]>;
@@ -531,16 +531,13 @@ export class WorkspaceDirectory {
     const workspaces = (
       await Promise.all(Array.from(ids, (id) => workspaceRegistry.get(id)))
     ).filter((record): record is PersistedWorkspaceRecord => record !== null);
-    const getProject = projectRegistry.get?.bind(projectRegistry);
-    if (!getProject) return [workspaces, await projectRegistry.list()] as const;
-    const projects = await Promise.all(
-      Array.from(
-        new Set(
-          workspaces.flatMap((record) => (record.projectId === null ? [] : [record.projectId])),
-        ),
-        getProject,
-      ),
-    );
+    const projectIds = new Set<string>();
+    for (const workspace of workspaces) {
+      if (workspace.projectId !== null) {
+        projectIds.add(workspace.projectId);
+      }
+    }
+    const projects = await Promise.all(Array.from(projectIds, (id) => projectRegistry.get(id)));
     return [
       workspaces,
       projects.filter((record): record is PersistedProjectRecord => record !== null),
