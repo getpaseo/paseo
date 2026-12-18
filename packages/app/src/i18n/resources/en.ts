@@ -2536,6 +2536,7 @@ export const en = {
       both: "Rewind conversation and files",
     },
     errors: {
+      missingImages: "Some images could not be restored.",
       failed: "Failed to rewind agent",
     },
   },
@@ -2831,6 +2832,7 @@ export const en = {
   settings: {
     title: "Settings",
     loading: "Loading settings...",
+    loadFailed: "Unable to load settings",
     groups: {
       app: "This device",
       host: "Host",
@@ -3760,7 +3762,20 @@ export const en = {
         },
       },
       workspaces: {
+        archiveAfterMerge: {
+          label: "Archive merged PR workspaces",
+          description:
+            "Automatically archive clean Paseo workspaces after their pull request is merged",
+        },
         unavailable: "Connect to this host to manage workspaces",
+      },
+      terminalAgents: {
+        title: "Terminal agents",
+        hooks: {
+          label: "Enable terminal agent hooks",
+          description:
+            "Get notifications and status from terminal agents. This installs hooks in your agent config files.",
+        },
       },
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
@@ -4170,6 +4185,8 @@ type ComposerQueuePluralKey = `attachmentCount_${PluralCategory}`;
 type ComposerAttachmentsPluralKey = `kindImage_${PluralCategory}`;
 type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
+type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
+type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
@@ -4193,4 +4210,18 @@ export type TranslationResources = TranslationResourcesBase & {
           Partial<Record<ProjectConfirmationPluralKey, string>>;
       };
     };
+  workspaceLabels: TranslationResourcesBase["workspaceLabels"] & {
+    manage: TranslationResourcesBase["workspaceLabels"]["manage"] &
+      Partial<Record<LabelDeletePluralKey, string>>;
+  };
+  onboarding: TranslationResourcesBase["onboarding"] & {
+    setup: TranslationResourcesBase["onboarding"]["setup"] & {
+      steps: TranslationResourcesBase["onboarding"]["setup"]["steps"] & {
+        projects: TranslationResourcesBase["onboarding"]["setup"]["steps"]["projects"] & {
+          suggestions: TranslationResourcesBase["onboarding"]["setup"]["steps"]["projects"]["suggestions"] &
+            Partial<Record<ProjectSuggestionsPluralKey, string>>;
+        };
+      };
+    };
+  };
 };

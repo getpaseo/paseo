@@ -171,31 +171,35 @@ test("a constrained caller creates Antigravity agents in any mode the harness al
     );
 
     // agy's plan mode can still edit and run commands once approved, so it ranks with default.
-    const { agentId } = created as { agentId: string };
-    const availableModes = (await ctx.client.fetchAgent(agentId))?.agent.availableModes;
-    expect(availableModes).toEqual([
-      expect.objectContaining({ id: "default", permissionTier: "safe", icon: "Shield" }),
-      expect.objectContaining({
-        id: "accept-edits",
-        permissionTier: "moderate",
-        icon: "ShieldPlus",
-      }),
-      expect.objectContaining({
-        id: "auto",
-        permissionTier: "dangerous",
-        isUnattended: false,
-        icon: "ShieldAlert",
-      }),
-      expect.objectContaining({ id: "plan", permissionTier: "safe", icon: "ShieldEllipsis" }),
-      expect.objectContaining({
+    // `permissionTier` stays daemon/MCP-internal (ProviderModeSchema), while wire AgentModeSchema
+    // strips it and preserves UI/unattended fields (`id`, `icon`, `colorTier`, `isUnattended`).
+    const { agentId, availableModes: createdModes } = created as {
+      agentId: string;
+      availableModes: unknown[];
+    };
+    const expectedModes = [
+      { id: "default", permissionTier: "safe", icon: "Shield" },
+      { id: "accept-edits", permissionTier: "moderate", icon: "ShieldPlus" },
+      { id: "auto", permissionTier: "dangerous", isUnattended: false, icon: "ShieldAlert" },
+      { id: "plan", permissionTier: "safe", icon: "ShieldEllipsis" },
+      {
         id: "full-access",
         permissionTier: "dangerous",
         colorTier: "dangerous",
         isUnattended: true,
         icon: "ShieldOff",
-      }),
-    ]);
+      },
+    ];
+    expect(createdModes).toEqual(expectedModes.map((mode) => expect.objectContaining(mode)));
+
+    const availableModes = (await ctx.client.fetchAgent(agentId))?.agent.availableModes;
+    expect(availableModes).toEqual(
+      expectedModes.map(({ permissionTier: _permissionTier, ...wireMode }) =>
+        expect.objectContaining(wireMode),
+      ),
+    );
     expect(availableModes?.find((mode) => mode.id === "auto")?.colorTier).toBeUndefined();
+    expect(availableModes?.some((mode) => "permissionTier" in mode)).toBe(false);
   } finally {
     await mcp?.close();
     await ctx.cleanup();

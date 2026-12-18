@@ -2520,6 +2520,7 @@ export const ja: TranslationResources = {
       both: "会話とファイルを巻き戻す",
     },
     errors: {
+      missingImages: "一部の画像を復元できませんでした。",
       failed: "エージェントの巻き戻しに失敗しました",
     },
   },
@@ -2817,6 +2818,7 @@ export const ja: TranslationResources = {
   settings: {
     title: "設定",
     loading: "設定を読み込み中...",
+    loadFailed: "設定を読み込めませんでした",
     groups: {
       app: "このデバイス",
       host: "ホスト",
@@ -3620,8 +3622,10 @@ export const ja: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "ワークスペースを管理するにはこのホストに接続してください",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "ターミナルプロファイルを管理するにはこのホストに接続してください",
         sectionTitle: "ターミナルプロファイル",

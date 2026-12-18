@@ -8348,7 +8348,7 @@ describe("respectful ACP probing defaults and hygiene", () => {
     });
     const keyWorkspace = await registration.getCatalogCacheKey!({
       scope: "workspace",
-      cwd: "/tmp/ws-1",
+      cwd: process.cwd(),
       launch: launchAReorderedEnv,
     });
     const keyDifferentArgs = await registration.getCatalogCacheKey!({

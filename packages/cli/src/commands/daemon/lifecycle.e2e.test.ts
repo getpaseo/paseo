@@ -137,6 +137,10 @@ async function fixture() {
       await ok(["daemon", "config", "set", field!, value!, "--home", home]);
     }
   }
+  // A supervisor launched outside the CLI is owned from the moment it takes the lock.
+  function adopt(home: string, lock: { pid: number; startedAt: string }) {
+    owned.set(home, lock);
+  }
   async function close() {
     for (const [home, captured] of owned) {
       try {
@@ -150,7 +154,7 @@ async function fixture() {
     }
     await rm(root, { recursive: true, force: true });
   }
-  return { root, homes, env, run, ok, liveStatus, configure, close };
+  return { root, homes, env, run, ok, liveStatus, configure, adopt, close };
 }
 
 describe.concurrent("daemon lifecycle", () => {
@@ -263,6 +267,10 @@ describe.concurrent("daemon lifecycle", () => {
         connectedDaemon: "reachable",
         serverId: authenticated.serverId,
       });
+      const lock = JSON.parse(await readFile(path.join(home, "paseo.pid"), "utf8"));
+      expect(lock.ownerEndpoint).toEqual(expect.any(String));
+      await f.ok(["daemon", "stop", "--home", home, "--timeout", "15"]);
+      expect(existsSync(path.join(home, "worker-owner-endpoint.json"))).toBe(false);
     } finally {
       await f.close();
     }
@@ -349,6 +357,7 @@ describe.concurrent("daemon lifecycle", () => {
         env: { ...f.env, PASEO_LISTEN: `127.0.0.1:${launchPort}` },
         mode: "deployment",
         timeoutMs: 30_000,
+        onAcquired: (lock) => f.adopt(home, lock),
       });
       const before = await f.liveStatus(home);
       expect(before.listen).toBe(`127.0.0.1:${launchPort}`);
@@ -362,6 +371,81 @@ describe.concurrent("daemon lifecycle", () => {
       await f.close();
     }
   }, 60_000);
+
+  test("a password-protected worker under a supervisor that drops ownerEndpoint still serves local commands over IPC", async () => {
+    const f = await fixture();
+    const home = f.homes[0]!;
+    const serverDist = path.join(repo, "packages/server/dist");
+    // Supervisors up to v0.21.6 stay running across an in-place upgrade and publish only the
+    // listen address and server ID that the new worker reports.
+    const legacySupervisor = path.join(f.root, "legacy-supervisor.mjs");
+    await writeFile(
+      legacySupervisor,
+      `
+import { acquirePidLock, releasePidLock, updatePidLock } from ${JSON.stringify(pathToFileURL(path.join(serverDist, "server/server/pid-lock.js")).href)};
+import { runSupervisor } from ${JSON.stringify(pathToFileURL(path.join(serverDist, "scripts/supervisor.js")).href)};
+const home = process.env.PASEO_HOME;
+const ownerPid = process.pid;
+await acquirePidLock(home, null, { ownerPid });
+runSupervisor({
+  name: "LegacySupervisor",
+  startupMessage: "Starting daemon worker",
+  resolveWorkerEntry: () => ${JSON.stringify(path.join(serverDist, "server/server/daemon-worker.js"))},
+  workerArgs: process.argv.slice(2),
+  workerEnv: { ...process.env },
+  workerExecArgv: [],
+  restartOnCrash: true,
+  onWorkerReady: ({ listen, serverId }) => updatePidLock(home, { listen, serverId }, { ownerPid }),
+  onWorkerExit: () => updatePidLock(home, { listen: null, serverId: null }, { ownerPid }),
+  onSupervisorExit: () => releasePidLock(home, { ownerPid }),
+});
+`,
+    );
+    try {
+      await f.configure(home, ownPort);
+      const configPath = path.join(home, "config.json");
+      const config = JSON.parse(await readFile(configPath, "utf8"));
+      config.daemon.auth = { password: await hashDaemonPassword("secret") };
+      await writeFile(configPath, JSON.stringify(config));
+      const launch = await startDaemonInstance({
+        home,
+        command: process.execPath,
+        args: [legacySupervisor, "--no-relay", "--no-web-ui"],
+        env: f.env,
+        mode: "deployment",
+        timeoutMs: 30_000,
+        onAcquired: (lock) => f.adopt(home, lock),
+      });
+      const lock = JSON.parse(await readFile(path.join(home, "paseo.pid"), "utf8"));
+      expect(lock.listen).toEqual(expect.any(String));
+      expect(lock.ownerEndpoint).toBeUndefined();
+
+      const before = await f.liveStatus(home);
+      expect(before.pid).toBe(launch.instance.pid);
+      expect(await f.ok(["ls", "--home", home])).toEqual([]);
+
+      const denied = await f.run(["--json", "daemon", "status", "--host", before.listen], {
+        PASEO_HOME: home,
+      });
+      expect(denied.code).toBe(1);
+      expect(denied.stderr).toContain("AUTH_REQUIRED");
+
+      const restarted = await f.ok(["restart", "--home", home, "--timeout", "30"]);
+      expect(restarted.supervisorPid).toBe(launch.instance.pid);
+      expect(restarted.workerPid).not.toBe(before.workerPid);
+      expect((await f.liveStatus(home)).workerPid).toBe(restarted.workerPid);
+      const record = JSON.parse(
+        await readFile(path.join(home, "worker-owner-endpoint.json"), "utf8"),
+      );
+      expect(record.pid).toBe(restarted.workerPid);
+      expect(await f.ok(["ls", "--home", home])).toEqual([]);
+
+      await f.ok(["daemon", "stop", "--home", home, "--timeout", "15"]);
+      expect(existsSync(path.join(home, "worker-owner-endpoint.json"))).toBe(false);
+    } finally {
+      await f.close();
+    }
+  }, 90_000);
 
   test.skipIf(process.platform === "win32")(
     "POSIX stop ignores a wrong endpoint even with copied identities; supported live identity overrides still restart",
