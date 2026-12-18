@@ -5,6 +5,10 @@ import {
   resolveSidebarGroupVisibility,
   type SidebarGroupVisibilityPolicy,
 } from "@/components/sidebar/sidebar-group-visibility";
+import {
+  orderFilteredProjectsByRank,
+  orderFilteredWorkspacesByRank,
+} from "@/components/sidebar/sidebar-agent-filter";
 import { resolveUngroupedSortForHosts } from "@/components/sidebar/sidebar-sort";
 import { buildStatusGroups, type StatusGroup } from "@/hooks/sidebar-status-view-model";
 import { sortUngroupedWorkspaces } from "@/hooks/sidebar-ungrouped-view-model";
@@ -63,6 +67,7 @@ const STATUS_GROUP_VISIBILITY_POLICY: SidebarGroupVisibilityPolicy<SidebarWorksp
 const EMPTY_BLOCKS: readonly Block[] = [];
 const EMPTY_SECTIONS: readonly SidebarSection[] = [];
 const EMPTY_ROWS: readonly SidebarRowPlacement[] = [];
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
 
 interface ProjectionReuseIndex {
   sections: Map<string, SidebarSection>;
@@ -358,6 +363,15 @@ function reuseSection(reuse: ProjectionReuseIndex, next: SidebarSection): Sideba
   };
 }
 
+function areMatchedAgentsEqual(
+  a: SidebarRowPlacement["matchedAgent"],
+  b: SidebarRowPlacement["matchedAgent"],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id && a.title === b.title && a.provider === b.provider;
+}
+
 function reuseRow(reuse: ProjectionReuseIndex, sectionKey: string, next: SidebarRowPlacement) {
   const prev = reuse.rows.get(`${sectionKey}\u0000${next.key}`);
   if (!prev) return next;
@@ -371,7 +385,8 @@ function reuseRow(reuse: ProjectionReuseIndex, sectionKey: string, next: Sidebar
     prev.key === next.key &&
     projectSame &&
     areHostBadgesEqual(prev.hostBadge, next.hostBadge) &&
-    prev.canPin === next.canPin
+    prev.canPin === next.canPin &&
+    areMatchedAgentsEqual(prev.matchedAgent, next.matchedAgent)
   ) {
     return prev;
   }
@@ -420,6 +435,49 @@ export function resolveNoProjectCreateServerId(
   return target.fallbackServerId;
 }
 
+/**
+ * While a search is active the saved collapse state is read but not applied: every group opens so a
+ * match is never hidden behind a fold, and clearing the query brings the saved folds back untouched.
+ */
+function resolveSearchView<T extends SidebarProjectionInput>(input: T): T {
+  if (!input.searchActive) return input;
+  return {
+    ...input,
+    pinnedCollapsed: false,
+    workspacesCollapsed: false,
+    collapsedProjectKeys: EMPTY_STRING_SET,
+    collapsedWorkspaceGroupKeys: EMPTY_STRING_SET,
+  };
+}
+
+function hasSearchRanks(input: SidebarProjectionInput): boolean {
+  return input.searchActive === true && (input.rankByWorkspaceKey?.size ?? 0) > 0;
+}
+
+/**
+ * Pinned and project-less rows, best search match first when a search ranks them. Projects rank
+ * here, after pinned workspaces leave them, so a pinned match cannot lift its project above others.
+ */
+function resolvePinnedGroups(input: SidebarProjectionInput): PinnedSidebarGroups {
+  const groups = splitPinnedSidebarGroups({
+    projects: input.projects,
+    unownedWorkspaces: input.unownedWorkspaces,
+    keys: input.pinnedKeys,
+    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
+  });
+  const ranks = input.rankByWorkspaceKey;
+  if (!ranks || !hasSearchRanks(input)) return groups;
+  return {
+    ...groups,
+    unpinnedProjects: orderFilteredProjectsByRank(groups.unpinnedProjects, ranks),
+    pinnedChats: orderFilteredWorkspacesByRank(groups.pinnedChats, ranks),
+    unpinnedUnownedWorkspaces: orderFilteredWorkspacesByRank(
+      groups.unpinnedUnownedWorkspaces,
+      ranks,
+    ),
+  };
+}
+
 interface DynamicGroupingResult {
   statusGroups: StatusGroup[];
   ungroupedRows: SidebarWorkspaceEntry[];
@@ -433,20 +491,34 @@ function buildDynamicGrouping(input: SidebarProjectionInput): DynamicGroupingRes
   const unpinnedWorkspaces = Array.from(input.workspaceEntriesByKey.values()).filter(
     (workspace) => !pinnedWorkspaceKeys.has(workspace.workspaceKey),
   );
+  const ranks = hasSearchRanks(input) ? input.rankByWorkspaceKey : undefined;
   switch (input.groupMode) {
-    case "status":
+    case "status": {
+      const statusGroups = buildStatusGroups(
+        unpinnedWorkspaces,
+        input.projectNamesByViewKey,
+        input.t,
+      );
       return {
-        statusGroups: buildStatusGroups(unpinnedWorkspaces, input.projectNamesByViewKey, input.t),
+        statusGroups: ranks
+          ? statusGroups.map((group) => ({
+              ...group,
+              rows: orderFilteredWorkspacesByRank(group.rows, ranks),
+            }))
+          : statusGroups,
         ungroupedRows: [],
       };
+    }
     case "none":
       return {
         statusGroups: [],
-        ungroupedRows: sortUngroupedWorkspaces(
-          unpinnedWorkspaces,
-          resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported),
-          input.projectNamesByViewKey,
-        ),
+        ungroupedRows: ranks
+          ? orderFilteredWorkspacesByRank(unpinnedWorkspaces, ranks)
+          : sortUngroupedWorkspaces(
+              unpinnedWorkspaces,
+              resolveUngroupedSortForHosts(input.workspaceSort, input.workspaceSortSupported),
+              input.projectNamesByViewKey,
+            ),
       };
   }
 }
@@ -504,17 +576,13 @@ function computeShortcutModel(
  * or badges.
  */
 export function buildSidebarShortcutsProjection(
-  input: SidebarProjectionInput,
+  rawInput: SidebarProjectionInput,
   previousShortcuts?: SidebarShortcutModel,
 ): {
   shortcuts: SidebarShortcutModel;
 } {
-  const pinnedGroups = splitPinnedSidebarGroups({
-    projects: input.projects,
-    unownedWorkspaces: input.unownedWorkspaces,
-    keys: input.pinnedKeys,
-    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
-  });
+  const input = resolveSearchView(rawInput);
+  const pinnedGroups = resolvePinnedGroups(input);
   const dynamic = buildDynamicGrouping(input);
   const shortcuts = reuseShortcuts(
     previousShortcuts,
@@ -563,14 +631,22 @@ export function collectVisibleKeys(
   sections: readonly SidebarSection[],
   activeSelectionKey: string | null,
 ): string[] {
-  const keys: string[] = [];
+  return collectVisibleRows(sections, activeSelectionKey).map((row) => row.key);
+}
+
+/** The visible rows in render order, pinned first. The first one is what Enter opens in a search. */
+export function collectVisibleRows(
+  sections: readonly SidebarSection[],
+  activeSelectionKey: string | null,
+): SidebarRowPlacement[] {
+  const rows: SidebarRowPlacement[] = [];
   const visit = (section: SidebarSection) => {
     const resolved = resolveSidebarGroupVisibility(section.rows, activeSelectionKey);
     if (resolved.leading) {
-      keys.push(resolved.leading.key);
+      rows.push(resolved.leading);
     }
     for (const row of resolved.items) {
-      keys.push(row.key);
+      rows.push(row);
     }
     for (const block of section.body) {
       if (block.kind === "sections") {
@@ -583,7 +659,7 @@ export function collectVisibleKeys(
   for (const section of sections) {
     visit(section);
   }
-  return keys;
+  return rows;
 }
 
 interface RowBuilders {
@@ -618,6 +694,9 @@ function createRowBuilders(args: {
       project,
       hostBadge: input.badges.get(entry.serverId) ?? null,
       canPin: input.pinning.has(entry.serverId),
+      matchedAgent: input.searchActive
+        ? (input.matchedAgentByWorkspaceKey?.get(entry.workspaceKey) ?? null)
+        : null,
     });
 
   return {
@@ -659,9 +738,10 @@ function buildPinnedSection(args: {
     expanded: pinnedExpanded,
     policy: PINNED_VISIBILITY_POLICY,
     toRow: (item) => rows.fromPlacement(sectionKey, item, pinnedProjectSource),
-    order: { kind: "pins" },
+    order: input.searchActive ? null : { kind: "pins" },
     listTestID: "sidebar-pinned-list",
     moreTestID: "sidebar-pinned-show-more",
+    unlimited: input.searchActive,
   });
 
   return reuseSection(reuse, {
@@ -697,16 +777,13 @@ function buildPinnedSection(args: {
  * free of live row entries, active selection, and shortcut badge display state.
  */
 export function buildSidebarProjection(
-  input: ProjectionInput,
+  rawInput: ProjectionInput,
   previous?: SidebarProjection,
 ): SidebarProjection {
+  const input = resolveSearchView(rawInput);
+  const searchActive = input.searchActive === true;
   const reuse = buildReuseIndex(previous);
-  const pinnedGroups = splitPinnedSidebarGroups({
-    projects: input.projects,
-    unownedWorkspaces: input.unownedWorkspaces,
-    keys: input.pinnedKeys,
-    pinnedWorkspaceOrder: input.pinnedWorkspaceOrder,
-  });
+  const pinnedGroups = resolvePinnedGroups(input);
   const dynamic = buildDynamicGrouping(input);
   const shortcuts = reuseShortcuts(
     previous?.shortcuts,
@@ -744,6 +821,7 @@ export function buildSidebarProjection(
 
   if (
     previous &&
+    previous.searchActive === searchActive &&
     previous.sections === finalSections &&
     previous.shortcuts === shortcuts &&
     previous.scrollTestID === scrollTestID
@@ -752,6 +830,7 @@ export function buildSidebarProjection(
   }
 
   return {
+    searchActive,
     sections: finalSections,
     shortcuts,
     scrollTestID,
@@ -1032,6 +1111,7 @@ function buildProjectModeBody(args: {
       listTestID: "sidebar-workspace-list-no-project",
       moreTestID: "sidebar-no-project-show-more",
       leadingListTestID: "sidebar-workspace-list-no-project",
+      unlimited: input.searchActive,
     });
 
     const groupServerIds = [...new Set(unpinnedUnownedWorkspaces.map((w) => w.serverId))];
@@ -1127,9 +1207,13 @@ function buildProjectModeBody(args: {
         expanded: projectExpanded,
         policy: workspacePolicy,
         toRow: (item) => makeRowFromPlacement(projectKey, item, "none"),
-        order: manualSort ? { kind: "workspaces", viewKey: project.viewKey } : null,
+        order:
+          manualSort && !input.searchActive
+            ? { kind: "workspaces", viewKey: project.viewKey }
+            : null,
         listTestID: `sidebar-workspace-list-${project.viewKey}`,
         moreTestID: `sidebar-project-show-more-${project.viewKey}`,
+        unlimited: input.searchActive,
       });
     } else if (createTarget) {
       body = [{ kind: "create", target: createTarget }];
@@ -1176,7 +1260,7 @@ function buildProjectModeBody(args: {
   blocks.push({
     kind: "sections",
     items: projectSections.length > 0 ? projectSections : EMPTY_SECTIONS,
-    order: { kind: "projects" },
+    order: input.searchActive ? null : { kind: "projects" },
     testID: "sidebar-project-list",
   });
 
@@ -1203,6 +1287,7 @@ function buildStatusGroupSection(args: {
     listTestID: `sidebar-status-group-rows-${group.bucket}`,
     moreTestID: `sidebar-status-group-show-more-${group.bucket}`,
     leadingListTestID: `sidebar-status-group-rows-${group.bucket}`,
+    unlimited: input.searchActive,
   });
 
   return reuseSection(reuse, {
@@ -1247,6 +1332,7 @@ function buildFlatUngroupedSection(args: {
     order: null,
     listTestID: `sidebar-status-group-rows-${UNGROUPED_GROUP_KEY}`,
     moreTestID: `sidebar-status-group-show-more-${UNGROUPED_GROUP_KEY}`,
+    unlimited: input.searchActive,
   });
 
   return reuseSection(reuse, {

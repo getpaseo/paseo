@@ -1503,6 +1503,11 @@ export const es: TranslationResources = {
         all: "Todos los proyectos",
       },
     },
+    search: {
+      placeholder: "Filtrar espacios de trabajo...",
+      accessibilityLabel: "Filtrar espacios de trabajo y agentes",
+      clear: "Borrar filtro",
+    },
     filterEmpty: {
       title: "Ningún espacio de trabajo coincide",
       clear: "Borrar filtros",

@@ -52,6 +52,7 @@ afterEach(async () => {
   }
   useSidebarViewStore.getState().clearLabelFilter();
   useSidebarViewStore.getState().clearProjectFilters();
+  useSidebarViewStore.getState().clearSearchQuery();
   if (testI18n.hasResourceBundle("de", "translation")) {
     testI18n.removeResourceBundle("de", "translation");
   }
@@ -240,11 +241,13 @@ describe("SidebarFilterEmptyState", () => {
     expect(lead).toBeCloseTo(21, 0);
   });
 
-  it("clears both label and project filters when clicked", async () => {
+  it("clears label, project, and search filters when clicked", async () => {
     useSidebarViewStore.getState().toggleLabelFilter("bug");
     useSidebarViewStore.getState().toggleProjectFilter("project-1");
+    useSidebarViewStore.getState().setSearchQuery("receipt");
     expect(useSidebarViewStore.getState().labelFilter.labels).toEqual(["bug"]);
     expect(useSidebarViewStore.getState().projectFilters).toEqual(["project-1"]);
+    expect(useSidebarViewStore.getState().searchQuery).toBe("receipt");
 
     const { rootEl } = await mountInSidebar(
       "en",
@@ -259,5 +262,6 @@ describe("SidebarFilterEmptyState", () => {
 
     expect(useSidebarViewStore.getState().labelFilter.labels).toEqual([]);
     expect(useSidebarViewStore.getState().projectFilters).toEqual([]);
+    expect(useSidebarViewStore.getState().searchQuery).toBe("");
   });
 });

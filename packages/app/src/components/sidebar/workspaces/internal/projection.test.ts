@@ -15,6 +15,7 @@ import {
   buildSidebarProjection,
   buildSidebarShortcutsProjection,
   collectVisibleKeys,
+  collectVisibleRows,
   NO_PROJECT_GROUP_KEY,
   PINNED_EXPAND_KEY,
   resolveEffectiveSidebarSelection,
@@ -1025,5 +1026,296 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
       expect(secondProjection).toBe(firstProjection);
       expect(secondProjection.sections).toBe(firstProjection.sections);
     });
+  });
+});
+
+const itemKey = (section: SidebarSection) => section.key;
+
+describe("buildSidebarProjection search view", () => {
+  function searchInput(overrides: Partial<ProjectionInput> = {}): ProjectionInput {
+    return baseInput({ searchActive: true, hasActiveFilter: true, ...overrides });
+  }
+
+  const matchedAgent = { id: "agent-1", title: "Add receipts", provider: "codex" };
+
+  it("is off by default and rows carry no matched agent", () => {
+    const projection = buildSidebarProjection(
+      baseInput({ matchedAgentByWorkspaceKey: new Map([["srv:unpinned", matchedAgent]]) }),
+    );
+
+    expect(projection.searchActive).toBe(false);
+    expect(collectAllRows(projection.sections).every((row) => row.matchedAgent === null)).toBe(
+      true,
+    );
+  });
+
+  it("opens every saved fold without touching the saved fold input", () => {
+    const collapsedProjectKeys = new Set(["project"]);
+    const collapsedWorkspaceGroupKeys = new Set([NO_PROJECT_GROUP_KEY]);
+    const projection = buildSidebarProjection(
+      searchInput({
+        pinnedCollapsed: true,
+        workspacesCollapsed: true,
+        collapsedProjectKeys,
+        collapsedWorkspaceGroupKeys,
+      }),
+    );
+
+    expect(projection.searchActive).toBe(true);
+    const pinned = findSection(projection.sections, "section:pinned");
+    const workspaces = findSection(projection.sections, "section:workspaces");
+    const project = findSection(projection.sections, "project:project");
+    expect(pinned?.header?.collapsed).toBe(false);
+    expect(workspaces?.header?.collapsed).toBe(false);
+    expect(project?.header?.collapsed).toBe(false);
+    expect(sectionRowIds(pinned)).toEqual(["pinned"]);
+    expect(sectionRowIds(project)).toEqual(["unpinned"]);
+    // The inputs that hold the saved preference are read, never rewritten.
+    expect([...collapsedProjectKeys]).toEqual(["project"]);
+    expect([...collapsedWorkspaceGroupKeys]).toEqual([NO_PROJECT_GROUP_KEY]);
+
+    const restored = buildSidebarProjection(
+      baseInput({
+        pinnedCollapsed: true,
+        workspacesCollapsed: true,
+        collapsedProjectKeys,
+        collapsedWorkspaceGroupKeys,
+      }),
+      projection,
+    );
+    expect(restored.searchActive).toBe(false);
+    expect(findSection(restored.sections, "section:workspaces")?.header?.collapsed).toBe(true);
+    expect(findSection(restored.sections, "section:pinned")?.header?.collapsed).toBe(true);
+  });
+
+  it("shows every match with no Show more cut, in any group mode", () => {
+    const many = Array.from({ length: 12 }, (_, index) => makeWorkspace(`ws-${index}`, "done"));
+    const entries = new Map(many.map(({ entry }) => [entry.workspaceKey, entry]));
+    const placements = many.map(({ placement }) => placement);
+
+    const quiet = buildSidebarProjection(
+      baseInput({
+        projects: [makeProject(placements)],
+        pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+        workspaceEntriesByKey: entries,
+      }),
+    );
+    expect(findSection(quiet.sections, "project:project")?.rows?.kind).toBe("truncated");
+
+    for (const groupMode of ["project", "status", "none"] as const) {
+      const projection = buildSidebarProjection(
+        searchInput({
+          groupMode,
+          projects: [makeProject(placements)],
+          pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+          workspaceEntriesByKey: entries,
+        }),
+      );
+      const rows = collectAllRows(projection.sections);
+      expect(rows, groupMode).toHaveLength(12);
+      const truncated: string[] = [];
+      const visit = (section: SidebarSection) => {
+        if (section.rows?.kind === "truncated") truncated.push(section.key);
+        for (const block of section.body) {
+          if (block.kind === "sections") block.items.forEach(visit);
+        }
+      };
+      projection.sections.forEach(visit);
+      expect(truncated, groupMode).toEqual([]);
+    }
+  });
+
+  it("disables row and project reordering while searching", () => {
+    const first = makeWorkspace("first", "done", [], "alpha");
+    const second = makeWorkspace("second", "done", [], "beta");
+    const input = {
+      projects: [
+        makeProject([first.placement], "alpha", { projectName: "Alpha" }),
+        makeProject([second.placement], "beta", { projectName: "Beta" }),
+      ],
+      pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+      workspaceEntriesByKey: new Map([
+        [first.entry.workspaceKey, first.entry],
+        [second.entry.workspaceKey, second.entry],
+      ]),
+      workspaceSort: "manual" as SidebarSort,
+    };
+
+    const idle = buildSidebarProjection(baseInput(input));
+    const idleWorkspaces = findSection(idle.sections, "section:workspaces");
+    const idleBlock = idleWorkspaces?.body.find((block) => block.kind === "sections");
+    expect(idleBlock?.kind === "sections" && idleBlock.order).toEqual({ kind: "projects" });
+    expect(findSection(idle.sections, "project:alpha")?.rows).toMatchObject({
+      kind: "all",
+      order: { kind: "workspaces", viewKey: "alpha" },
+    });
+
+    const searching = buildSidebarProjection(searchInput(input));
+    const searchWorkspaces = findSection(searching.sections, "section:workspaces");
+    const searchBlock = searchWorkspaces?.body.find((block) => block.kind === "sections");
+    expect(searchBlock?.kind === "sections" && searchBlock.order).toBeNull();
+    expect(findSection(searching.sections, "project:alpha")?.rows).toMatchObject({
+      kind: "all",
+      order: null,
+    });
+    const pinnedSearch = buildSidebarProjection(searchInput());
+    expect(findSection(pinnedSearch.sections, "section:pinned")?.rows).toMatchObject({
+      order: null,
+    });
+  });
+
+  it("orders pinned, status and flat rows by search rank, and keeps shortcuts in step", () => {
+    const rows = ["a", "b", "c"].map((id) => makeWorkspace(id, "done"));
+    const entries = new Map(rows.map(({ entry }) => [entry.workspaceKey, entry]));
+    const placements = rows.map(({ placement }) => placement);
+    const rankByWorkspaceKey = new Map([
+      ["srv:c", 0],
+      ["srv:a", 1],
+      ["srv:b", 2],
+    ]);
+    const shared = {
+      projects: [makeProject(placements)],
+      pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+      workspaceEntriesByKey: entries,
+      rankByWorkspaceKey,
+    };
+
+    const flat = buildSidebarProjection(searchInput({ ...shared, groupMode: "none" }));
+    expect(sectionRowIds(findSection(flat.sections, "flat:all"))).toEqual(["c", "a", "b"]);
+    expect(flat.shortcuts.shortcutTargets.map((target) => target.workspaceId)).toEqual([
+      "c",
+      "a",
+      "b",
+    ]);
+
+    const status = buildSidebarProjection(searchInput({ ...shared, groupMode: "status" }));
+    expect(sectionRowIds(findSection(status.sections, "status:done"))).toEqual(["c", "a", "b"]);
+
+    const pinnedKeys = {
+      pinnedWorkspaceKeys: ["srv:a", "srv:b", "srv:c"],
+      pinnedAtByKey: {
+        "srv:a": "2026-07-12T12:00:00.000Z",
+        "srv:b": "2026-07-12T12:00:00.000Z",
+        "srv:c": "2026-07-12T12:00:00.000Z",
+      },
+    };
+    const pinned = buildSidebarProjection(searchInput({ ...shared, pinnedKeys }));
+    expect(sectionRowIds(findSection(pinned.sections, "section:pinned"))).toEqual(["c", "a", "b"]);
+
+    const hidden = buildSidebarShortcutsProjection(
+      searchInput({ ...shared, groupMode: "none" }),
+    ).shortcuts;
+    expect(hidden.shortcutTargets.map((target) => target.workspaceId)).toEqual(["c", "a", "b"]);
+  });
+
+  it("ranks projects by their unpinned matches, not by a workspace that is pinned away", () => {
+    const pinnedMatch = makeWorkspace("a-pinned", "done", [], "alpha", { projectName: "Alpha" });
+    const alphaLate = makeWorkspace("a-late", "done", [], "alpha", { projectName: "Alpha" });
+    const betaMid = makeWorkspace("b-mid", "done", [], "beta", { projectName: "Beta" });
+    const all = [pinnedMatch, alphaLate, betaMid];
+    const projection = buildSidebarProjection(
+      searchInput({
+        projects: [
+          makeProject([pinnedMatch.placement, alphaLate.placement], "alpha", {
+            projectName: "Alpha",
+          }),
+          makeProject([betaMid.placement], "beta", { projectName: "Beta" }),
+        ],
+        projectNamesByViewKey: new Map([
+          ["alpha", "Alpha"],
+          ["beta", "Beta"],
+        ]),
+        pinnedKeys: {
+          pinnedWorkspaceKeys: ["srv:a-pinned"],
+          pinnedAtByKey: { "srv:a-pinned": "2026-07-12T12:00:00.000Z" },
+        },
+        workspaceEntriesByKey: new Map(all.map(({ entry }) => [entry.workspaceKey, entry])),
+        rankByWorkspaceKey: new Map([
+          ["srv:a-pinned", 0],
+          ["srv:b-mid", 2],
+          ["srv:a-late", 5],
+        ]),
+      }),
+    );
+
+    expect(sectionRowIds(findSection(projection.sections, "section:pinned"))).toEqual(["a-pinned"]);
+    const workspaces = findSection(projection.sections, "section:workspaces");
+    const projectBlock = workspaces?.body.find((block) => block.kind === "sections");
+    const projectKeys = projectBlock?.kind === "sections" ? projectBlock.items.map(itemKey) : [];
+    // Beta's rank-2 row beats Alpha's remaining rank-5 row; Alpha's rank-0 match is pinned away.
+    expect(projectKeys).toEqual(["project:beta", "project:alpha"]);
+  });
+
+  it("ranks project-less rows too", () => {
+    const first = makeUnownedWorkspace("first");
+    const second = makeUnownedWorkspace("second");
+    const projection = buildSidebarProjection(
+      searchInput({
+        projects: [],
+        unownedWorkspaces: [first.placement, second.placement],
+        pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+        workspaceEntriesByKey: new Map([
+          [first.entry.workspaceKey, first.entry],
+          [second.entry.workspaceKey, second.entry],
+        ]),
+        rankByWorkspaceKey: new Map([
+          ["srv:second", 0],
+          ["srv:first", 1],
+        ]),
+      }),
+    );
+
+    expect(
+      sectionRowIds(findSection(projection.sections, `group:${NO_PROJECT_GROUP_KEY}`)),
+    ).toEqual(["second", "first"]);
+  });
+
+  it("puts the matched agent on its row and reuses the row while the match is unchanged", () => {
+    const matches = new Map([["srv:unpinned", matchedAgent]]);
+    const first = buildSidebarProjection(searchInput({ matchedAgentByWorkspaceKey: matches }));
+    const row = collectAllRows(first.sections).find(
+      (candidate) => candidate.key === "srv:unpinned",
+    );
+    expect(row?.matchedAgent).toEqual(matchedAgent);
+    expect(
+      collectAllRows(first.sections).find((candidate) => candidate.key === "srv:pinned")
+        ?.matchedAgent,
+    ).toBeNull();
+
+    const same = buildSidebarProjection(
+      searchInput({ matchedAgentByWorkspaceKey: new Map([["srv:unpinned", { ...matchedAgent }]]) }),
+      first,
+    );
+    expect(same).toBe(first);
+
+    const changed = buildSidebarProjection(
+      searchInput({
+        matchedAgentByWorkspaceKey: new Map([
+          ["srv:unpinned", { ...matchedAgent, title: "Add invoices" }],
+        ]),
+      }),
+      first,
+    );
+    expect(changed).not.toBe(first);
+    expect(
+      collectAllRows(changed.sections).find((candidate) => candidate.key === "srv:unpinned")
+        ?.matchedAgent?.title,
+    ).toBe("Add invoices");
+    // The pinned row, whose match did not change, keeps its identity.
+    expect(collectAllRows(changed.sections).find((c) => c.key === "srv:pinned")).toBe(
+      collectAllRows(first.sections).find((c) => c.key === "srv:pinned"),
+    );
+  });
+
+  it("collects visible rows in render order, pinned first", () => {
+    const projection = buildSidebarProjection(
+      searchInput({ matchedAgentByWorkspaceKey: new Map([["srv:unpinned", matchedAgent]]) }),
+    );
+
+    expect(collectVisibleRows(projection.sections, null).map((row) => row.key)).toEqual([
+      "srv:pinned",
+      "srv:unpinned",
+    ]);
+    expect(collectVisibleKeys(projection.sections, null)).toEqual(["srv:pinned", "srv:unpinned"]);
   });
 });

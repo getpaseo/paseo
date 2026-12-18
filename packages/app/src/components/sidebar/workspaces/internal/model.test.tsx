@@ -11,7 +11,8 @@ import { resolveSidebarGroupVisibility } from "@/components/sidebar/sidebar-grou
 import { defaultHostAppearance } from "@/hosts/appearance";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
+import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { seedSessionWorkspaces } from "@/test/seed-session";
@@ -26,7 +27,7 @@ import {
   useSidebarVisualSnapshot,
   useSidebarWorkspaceEntry,
 } from "./model-provider";
-import { collectVisibleKeys } from "./projection";
+import { collectVisibleKeys, collectVisibleRows } from "./projection";
 
 const SERVER_ID = "srv-model-test";
 const SERVER_ID_B = "srv-model-test-b";
@@ -67,6 +68,40 @@ function setHostProfiles(hosts: HostProfile[], options?: { loaded?: boolean }): 
   }
 }
 
+function makeAgent(overrides: Partial<Agent> = {}): Agent {
+  const now = new Date("2026-12-10T12:00:00.000Z");
+  return {
+    serverId: SERVER_ID,
+    id: "ag-1",
+    provider: "claude",
+    status: "idle",
+    turn: { phase: "idle", cancellationRequestId: null },
+    createdAt: now,
+    updatedAt: now,
+    lastUserMessageAt: null,
+    lastActivityAt: now,
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: null,
+    cwd: "/repo/prj-1/ws-1",
+    workspaceId: "ws-1",
+    model: null,
+    parentAgentId: null,
+    labels: {},
+    ...overrides,
+  };
+}
+
 function seedTwoProjects() {
   const now = "2026-12-10T00:00:00.000Z";
   setHostProfiles([
@@ -93,20 +128,32 @@ function seedTwoProjects() {
   useSessionStore.getState().setHasWorkspaceDirectorySnapshot(SERVER_ID, true);
 }
 
+function resetSidebarModelTestState() {
+  cleanup();
+  vi.mocked(usePathname).mockReturnValue("/");
+  vi.mocked(useLocalSearchParams).mockReturnValue({});
+  act(() => {
+    useKeyboardShortcutsStore.setState({ showShortcutBadges: false });
+    useSidebarViewStore.getState().setGroupMode("project");
+    useSidebarViewStore.getState().clearHostFilters();
+    useSidebarViewStore.getState().clearSearchQuery();
+    useSidebarViewStore.getState().clearLabelFilter();
+    useSidebarCollapsedSectionsStore.setState({
+      collapsedProjectKeys: new Set(),
+      collapsedWorkspaceGroupKeys: new Set(),
+      collapsedPinned: false,
+      collapsedWorkspaces: false,
+    });
+    useSidebarOrderStore.setState({ projectOrder: [], workspaceOrderByProject: {} });
+    setHostProfiles([]);
+    useSessionStore.getState().clearSession(SERVER_ID);
+    useSessionStore.getState().clearSession(SERVER_ID_B);
+  });
+}
+
 describe("sidebar model provider (Phase 2 demand and isolation)", () => {
   afterEach(() => {
-    cleanup();
-    vi.mocked(usePathname).mockReturnValue("/");
-    vi.mocked(useLocalSearchParams).mockReturnValue({});
-    act(() => {
-      useKeyboardShortcutsStore.setState({ showShortcutBadges: false });
-      useSidebarViewStore.getState().setGroupMode("project");
-      useSidebarViewStore.getState().clearHostFilters();
-      useSidebarOrderStore.setState({ projectOrder: [], workspaceOrderByProject: {} });
-      setHostProfiles([]);
-      useSessionStore.getState().clearSession(SERVER_ID);
-      useSessionStore.getState().clearSession(SERVER_ID_B);
-    });
+    resetSidebarModelTestState();
   });
 
   it("keeps the shortcut model stable while a render changes none of its inputs", () => {
@@ -1492,5 +1539,214 @@ describe("sidebar model provider (Phase 2 demand and isolation)", () => {
     expect(badges).toEqual({ first: null, ninth: null, tenth: null });
     expect(visualRenders).toBe(0);
     expect(renders).toEqual({ first: 1, ninth: 1, tenth: 0 });
+  });
+});
+
+describe("sidebar search", () => {
+  afterEach(() => {
+    resetSidebarModelTestState();
+  });
+
+  function seedSearchableProjects() {
+    seedTwoProjects();
+    seedSessionWorkspaces(
+      SERVER_ID,
+      new Map([
+        [
+          "ws-1",
+          makeWorkspace({
+            id: "ws-1",
+            projectId: "prj-1",
+            projectDisplayName: "Billing",
+            name: "Payments refactor",
+            labels: ["backend"],
+          }),
+        ],
+        [
+          "ws-2",
+          makeWorkspace({
+            id: "ws-2",
+            projectId: "prj-2",
+            projectDisplayName: "Growth",
+            name: "Onboarding flow",
+            labels: ["frontend"],
+          }),
+        ],
+      ]),
+    );
+    useSessionStore.getState().setAgents(
+      SERVER_ID,
+      new Map([
+        [
+          "ag-receipts",
+          makeAgent({
+            id: "ag-receipts",
+            workspaceId: "ws-2",
+            title: "Add receipt emails",
+            provider: "codex",
+          }),
+        ],
+      ]),
+    );
+  }
+
+  function renderVisual(options?: { active?: boolean; keyboardNavigationActive?: boolean }) {
+    return renderHook(
+      () => ({
+        visual: useSidebarVisualSnapshot(),
+        shortcuts: useSidebarModel(),
+        display: useSidebarDisplayModel(),
+      }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <SidebarModelProvider
+            active={options?.active ?? true}
+            keyboardNavigationActive={options?.keyboardNavigationActive}
+          >
+            {children}
+          </SidebarModelProvider>
+        ),
+      },
+    );
+  }
+
+  function visibleRows(snapshot: ReturnType<typeof useSidebarVisualSnapshot>) {
+    return collectVisibleRows(snapshot.projection.sections, null);
+  }
+
+  it("narrows the projection by workspace text and by agent title, and composes with label filters", () => {
+    act(() => {
+      seedSearchableProjects();
+    });
+    const { result } = renderVisual();
+    expect(visibleRows(result.current.visual)).toHaveLength(2);
+    expect(result.current.visual.projection.searchActive).toBe(false);
+
+    act(() => {
+      useSidebarViewStore.getState().setSearchQuery("payments");
+    });
+    expect(result.current.visual.projection.searchActive).toBe(true);
+    expect(visibleRows(result.current.visual).map((row) => row.key)).toEqual([`${SERVER_ID}:ws-1`]);
+    expect(visibleRows(result.current.visual)[0]?.matchedAgent).toBeNull();
+
+    // An agent title finds its workspace and the row names that agent.
+    act(() => {
+      useSidebarViewStore.getState().setSearchQuery("receipt");
+    });
+    const matched = visibleRows(result.current.visual);
+    expect(matched.map((row) => row.key)).toEqual([`${SERVER_ID}:ws-2`]);
+    expect(matched[0]?.matchedAgent).toEqual({
+      id: "ag-receipts",
+      title: "Add receipt emails",
+      provider: "codex",
+    });
+    // The display model keeps every project, so a filter picker never loses its own rows.
+    expect(result.current.display.allProjects).toHaveLength(2);
+
+    // A label filter that excludes the match leaves the search with nothing to show.
+    act(() => {
+      useSidebarViewStore.getState().toggleLabelFilter("backend");
+    });
+    expect(visibleRows(result.current.visual)).toEqual([]);
+    const blocks = result.current.visual.projection.sections.flatMap((section) => section.body);
+    const emptyBody = blocks.map((block) => (block.kind === "empty" ? block.view : block.kind));
+    expect(emptyBody).toContain("clearFilters");
+
+    act(() => {
+      useSidebarViewStore.getState().clearSearchQuery();
+      useSidebarViewStore.getState().clearLabelFilter();
+    });
+    expect(result.current.visual.projection.searchActive).toBe(false);
+    expect(visibleRows(result.current.visual)).toHaveLength(2);
+    expect(visibleRows(result.current.visual).every((row) => row.matchedAgent === null)).toBe(true);
+  });
+
+  it("treats a whitespace-only query as no search", () => {
+    act(() => {
+      seedSearchableProjects();
+    });
+    const { result } = renderVisual();
+    const before = result.current.visual;
+
+    act(() => {
+      useSidebarViewStore.getState().setSearchQuery("   ");
+    });
+
+    expect(result.current.visual.projection.searchActive).toBe(false);
+    expect(result.current.visual.projection).toBe(before.projection);
+  });
+
+  it("shows a match under a folded project without rewriting the saved folds", () => {
+    act(() => {
+      seedSearchableProjects();
+      useSidebarCollapsedSectionsStore.setState({
+        collapsedProjectKeys: new Set(["prj-1"]),
+        collapsedWorkspaces: false,
+      });
+    });
+    const { result } = renderVisual({ active: false, keyboardNavigationActive: true });
+    // Hidden with the keyboard active: only the shortcut producer runs, and it skips a fold.
+    expect(
+      result.current.shortcuts.shortcutModel.shortcutIndexByWorkspaceKey.has(`${SERVER_ID}:ws-1`),
+    ).toBe(false);
+
+    act(() => {
+      useSidebarViewStore.getState().setSearchQuery("payments");
+    });
+    expect(
+      result.current.shortcuts.shortcutModel.shortcutIndexByWorkspaceKey.has(`${SERVER_ID}:ws-1`),
+    ).toBe(true);
+    expect(useSidebarCollapsedSectionsStore.getState().collapsedProjectKeys.has("prj-1")).toBe(
+      true,
+    );
+
+    act(() => {
+      useSidebarViewStore.getState().clearSearchQuery();
+    });
+    expect(
+      result.current.shortcuts.shortcutModel.shortcutIndexByWorkspaceKey.has(`${SERVER_ID}:ws-1`),
+    ).toBe(false);
+  });
+
+  it("opens a folded Workspaces section for a search and folds it again when cleared", () => {
+    act(() => {
+      seedSearchableProjects();
+      useSidebarCollapsedSectionsStore.setState({ collapsedWorkspaces: true });
+    });
+    const { result } = renderVisual();
+    expect(visibleRows(result.current.visual)).toEqual([]);
+
+    act(() => {
+      useSidebarViewStore.getState().setSearchQuery("payments");
+    });
+    expect(visibleRows(result.current.visual).map((row) => row.key)).toEqual([`${SERVER_ID}:ws-1`]);
+    expect(useSidebarCollapsedSectionsStore.getState().collapsedWorkspaces).toBe(true);
+
+    act(() => {
+      useSidebarViewStore.getState().clearSearchQuery();
+    });
+    expect(visibleRows(result.current.visual)).toEqual([]);
+  });
+
+  it("subscribes to the host runtime for agents once a query is active", () => {
+    act(() => {
+      seedSearchableProjects();
+    });
+
+    const subscribeAllSpy = vi.spyOn(getHostRuntimeStore(), "subscribeAll");
+    try {
+      const active = renderVisual({ active: true });
+      const callsWithoutQuery = subscribeAllSpy.mock.calls.length;
+
+      act(() => {
+        useSidebarViewStore.getState().setSearchQuery("payments");
+      });
+      // The agent directory is read for a query. `use-aggregated-agents.test.tsx` pins that a
+      // caller with no demand never subscribes.
+      expect(subscribeAllSpy.mock.calls.length).toBeGreaterThan(callsWithoutQuery);
+      active.unmount();
+    } finally {
+      subscribeAllSpy.mockRestore();
+    }
   });
 });

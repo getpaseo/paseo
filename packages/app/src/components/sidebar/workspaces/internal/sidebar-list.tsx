@@ -7,11 +7,13 @@ import {
   useSidebarListBottomInsets,
 } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
+import { useIsCompactFormFactor } from "@/constants/layout";
 import { useSidebarWorkspacePinController } from "@/hooks/use-sidebar-workspace-pin";
 import { registerSidebarVisibleWorkspaceKeysReader } from "@/sidebar-selection";
 import { persistRowReorder, persistSectionReorder, toggleSidebarFold } from "./actions";
 import { useSidebarModelStores, useSidebarVisualSnapshot } from "./model-provider";
 import { collectVisibleKeys } from "./projection";
+import { SidebarFilterBar } from "./sidebar-filter-bar";
 import { SidebarSectionView, type SidebarSectionCallbacks } from "./sidebar-section";
 import { SidebarWorkspaceSwitchProvider } from "./sidebar-workspace-switch-context";
 import type { Fold, RowOrder, SectionOrder } from "./types";
@@ -41,6 +43,7 @@ export function SidebarWorkspaceList({
   leading,
 }: SidebarWorkspaceListProps) {
   const stores = useSidebarModelStores();
+  const isCompact = useIsCompactFormFactor();
   const { projection, scrollResetVersion } = useSidebarVisualSnapshot();
   const { toasts: toastsEnd } = useSidebarListBottomInsets();
   const toastAreaStyle = useMemo(() => [styles.toastArea, { bottom: toastsEnd }], [toastsEnd]);
@@ -56,9 +59,16 @@ export function SidebarWorkspaceList({
     );
   }, [stores]);
 
-  const onToggleFold = useCallback((fold: Fold) => {
-    toggleSidebarFold(fold);
-  }, []);
+  // A search shows every group open, so a fold toggled meanwhile would change a saved preference
+  // the screen does not reflect. The read happens at press time, not render time, so toggling the
+  // search never re-renders the sections' callbacks.
+  const onToggleFold = useCallback(
+    (fold: Fold) => {
+      if (stores.visualStore.getSnapshot().projection.searchActive) return;
+      toggleSidebarFold(fold);
+    },
+    [stores],
+  );
 
   const onToggleMore = useCallback(
     (expandKey: string) => {
@@ -102,12 +112,24 @@ export function SidebarWorkspaceList({
     ],
   );
 
+  // Desktop pins the filter above the scrolling list. A compact layout scrolls it with the list,
+  // under whatever leads, so the phone chrome above keeps its place.
+  const scrollLeading = isCompact ? (
+    <>
+      {leading}
+      <SidebarFilterBar compact />
+    </>
+  ) : (
+    leading
+  );
+
   return (
     <SidebarWorkspaceSwitchProvider>
       <View style={styles.container}>
+        {isCompact ? null : <SidebarFilterBar />}
         <View style={styles.listArea}>
           <SidebarListScroll
-            leading={leading}
+            leading={scrollLeading}
             testID={projection.scrollTestID}
             scrollResetKey={scrollResetVersion}
           >

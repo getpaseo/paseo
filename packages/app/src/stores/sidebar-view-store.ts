@@ -65,6 +65,8 @@ interface SidebarViewStoreState {
    */
   projectFilters: string[];
   labelFilter: SidebarLabelFilter;
+  /** Ephemeral in-memory sidebar search filter (intentionally omitted from persistence). */
+  searchQuery: string;
   toggleBackground: () => void;
   setGroupMode: (mode: SidebarGroupMode) => void;
   setWorkspaceSort: (sort: SidebarSort) => void;
@@ -75,6 +77,8 @@ interface SidebarViewStoreState {
   clearProjectFilters: () => void;
   toggleLabelFilter: (name: string) => void;
   clearLabelFilter: () => void;
+  setSearchQuery: (query: string) => void;
+  clearSearchQuery: () => void;
   reconcileLabelFilter: (labels: readonly string[]) => void;
   reconcileHostFilters: (serverIds: readonly string[]) => void;
 }
@@ -208,6 +212,7 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       hostFilters: [],
       projectFilters: [],
       labelFilter: emptyLabelFilter(),
+      searchQuery: "",
       toggleBackground: () => set((state) => ({ showBackground: !state.showBackground })),
       setGroupMode: (mode) => set({ groupMode: mode }),
       setWorkspaceSort: (workspaceSort) => set({ workspaceSort }),
@@ -216,7 +221,12 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
       clearHostFilters: () => set({ hostFilters: [] }),
       // An explicit navigation target must not be hidden by another host's facets.
       focusHost: (serverId) =>
-        set({ hostFilters: [serverId], projectFilters: [], labelFilter: emptyLabelFilter() }),
+        set({
+          hostFilters: [serverId],
+          projectFilters: [],
+          labelFilter: emptyLabelFilter(),
+          searchQuery: "",
+        }),
       toggleProjectFilter: (viewKey) =>
         set((state) => ({ projectFilters: toggleFilterEntry(state.projectFilters, viewKey) })),
       clearProjectFilters: () => set({ projectFilters: [] }),
@@ -229,6 +239,8 @@ export const useSidebarViewStore = create<SidebarViewStoreState>()(
           return { labelFilter: { ...state.labelFilter, labels } };
         }),
       clearLabelFilter: () => set({ labelFilter: emptyLabelFilter() }),
+      setSearchQuery: (searchQuery) => set({ searchQuery }),
+      clearSearchQuery: () => set({ searchQuery: "" }),
       reconcileLabelFilter: (labels) =>
         set((state) => {
           const available = new Set(labels.map(workspaceLabelKey));

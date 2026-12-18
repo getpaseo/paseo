@@ -13,7 +13,12 @@ import React, {
 import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import { usePathname } from "expo-router";
 import { useTranslation } from "react-i18next";
+import type { CommandCenterWorkspaceAgent } from "@/command-center/results";
 import { useSidebarRowItems } from "@/components/sidebar/display-preferences/model";
+import {
+  filterWorkspacesByQuery,
+  hasActiveSidebarSearchQuery,
+} from "@/components/sidebar/sidebar-agent-filter";
 import { filterWorkspacesByLabels } from "@/components/sidebar/sidebar-labels";
 import {
   filterWorkspacesByProjects,
@@ -23,6 +28,7 @@ import {
   useSidebarSelectedWorkspace,
   useSidebarWorkspaceHighlightEnabled,
 } from "@/components/sidebar/sidebar-selected-workspace";
+import { useAggregatedAgents } from "@/hooks/use-aggregated-agents";
 import { usePinnedSidebarKeys } from "@/hooks/use-sidebar-pins";
 import { useSidebarWorkspaceEntries } from "@/hooks/use-sidebar-workspace-entries";
 import {
@@ -68,6 +74,8 @@ const EMPTY_PLACEMENTS: SidebarWorkspacePlacement[] = [];
 const EMPTY_PROJECTS: SidebarProjectEntry[] = [];
 const EMPTY_STRINGS: readonly string[] = [];
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();
+const EMPTY_MATCHED_AGENTS: ReadonlyMap<string, CommandCenterWorkspaceAgent> = new Map();
+const EMPTY_RANKS: ReadonlyMap<string, number> = new Map();
 const EMPTY_ICONS: ReadonlyMap<string, string | null> = new Map();
 const EMPTY_BADGES: ReadonlyMap<string, HostBadgeModel> = new Map();
 const NOOP = () => {};
@@ -79,6 +87,7 @@ const EMPTY_SHORTCUT_MODEL: SidebarShortcutModel = {
 };
 
 const EMPTY_PROJECTION: SidebarProjection = {
+  searchActive: false,
   sections: [],
   shortcuts: EMPTY_SHORTCUT_MODEL,
   scrollTestID: "sidebar-project-workspace-list-scroll",
@@ -442,8 +451,23 @@ function useSidebarFilteredData(options: {
   const labelFilter = useSidebarViewStore((state) => state.labelFilter);
   const projectFilters = useSidebarViewStore((state) => state.projectFilters);
   const hostFilters = useSidebarViewStore((state) => state.hostFilters);
+  const searchQuery = useSidebarViewStore((state) => state.searchQuery);
   const reconcileLabelFilter = useSidebarViewStore((state) => state.reconcileLabelFilter);
   const { hosts: labelHosts } = useWorkspaceLabelProjection();
+  const hasActiveSearchQuery = hasActiveSidebarSearchQuery(searchQuery);
+  // The agent directory is only read while a query needs it: with no query this hook neither
+  // subscribes to the host runtime nor rebuilds anything when an agent changes.
+  const { agents: aggregatedAgents } = useAggregatedAgents({
+    demand: options.demandEnabled && hasActiveSearchQuery,
+  });
+  const hosts = useHosts();
+  const hostLabelsByServerId = useMemo(
+    () =>
+      hasActiveSearchQuery && hosts.length > 1
+        ? new Map(hosts.map((host) => [host.serverId, host.label] as const))
+        : undefined,
+    [hasActiveSearchQuery, hosts],
+  );
 
   const collapsedProjectKeys = useSidebarCollapsedSectionsStore(
     (state) => state.collapsedProjectKeys,
@@ -480,36 +504,81 @@ function useSidebarFilteredData(options: {
   const hasActiveProjectFilter = resolvedProjectFilters.length > 0;
 
   const needsEntries =
-    options.entriesEnabled || groupMode !== "project" || hasActiveLabelFilter || !showBackground;
+    options.entriesEnabled ||
+    groupMode !== "project" ||
+    hasActiveLabelFilter ||
+    hasActiveSearchQuery ||
+    !showBackground;
   const workspaceEntriesByKey = useSidebarWorkspaceEntries(
     list.workspacePlacements,
     needsEntries,
     options.initialPreviousEntries,
   );
 
-  const filteredWorkspaceEntriesByKey = useMemo(() => {
-    if (!needsEntries) return EMPTY_WORKSPACE_ENTRIES;
-    if (showBackground && !hasActiveProjectFilter && !hasActiveLabelFilter) {
-      return workspaceEntriesByKey;
-    }
-    const byProject = filterWorkspacesByProjects({
-      workspaces: [...workspaceEntriesByKey.values()],
-      projectFilters: resolvedProjectFilters,
-    });
-    const filtered = filterWorkspacesByLabels({
-      workspaces: byProject.filter((workspace) => showBackground || !workspace.background),
-      ...labelFilter,
-    });
-    return new Map(filtered.map((workspace) => [workspace.workspaceKey, workspace]));
-  }, [
-    hasActiveLabelFilter,
-    hasActiveProjectFilter,
-    labelFilter,
-    needsEntries,
-    resolvedProjectFilters,
-    showBackground,
-    workspaceEntriesByKey,
-  ]);
+  const { filteredWorkspaceEntriesByKey, matchedAgentByWorkspaceKey, rankByWorkspaceKey } =
+    useMemo(() => {
+      if (!needsEntries) {
+        return {
+          filteredWorkspaceEntriesByKey: EMPTY_WORKSPACE_ENTRIES,
+          matchedAgentByWorkspaceKey: EMPTY_MATCHED_AGENTS,
+          rankByWorkspaceKey: EMPTY_RANKS,
+        };
+      }
+      if (
+        showBackground &&
+        !hasActiveProjectFilter &&
+        !hasActiveLabelFilter &&
+        !hasActiveSearchQuery
+      ) {
+        return {
+          filteredWorkspaceEntriesByKey: workspaceEntriesByKey,
+          matchedAgentByWorkspaceKey: EMPTY_MATCHED_AGENTS,
+          rankByWorkspaceKey: EMPTY_RANKS,
+        };
+      }
+      const byProject = filterWorkspacesByProjects({
+        workspaces: [...workspaceEntriesByKey.values()],
+        projectFilters: resolvedProjectFilters,
+      });
+      const byLabels = filterWorkspacesByLabels({
+        workspaces: byProject.filter((workspace) => showBackground || !workspace.background),
+        ...labelFilter,
+      });
+      if (!hasActiveSearchQuery) {
+        return {
+          filteredWorkspaceEntriesByKey: new Map(
+            byLabels.map((workspace) => [workspace.workspaceKey, workspace]),
+          ),
+          matchedAgentByWorkspaceKey: EMPTY_MATCHED_AGENTS,
+          rankByWorkspaceKey: EMPTY_RANKS,
+        };
+      }
+      const queryResult = filterWorkspacesByQuery({
+        workspaces: byLabels,
+        agents: aggregatedAgents,
+        hostLabelsByServerId,
+        query: searchQuery,
+      });
+      return {
+        filteredWorkspaceEntriesByKey: new Map(
+          queryResult.workspaces.map((workspace) => [workspace.workspaceKey, workspace]),
+        ),
+        matchedAgentByWorkspaceKey: queryResult.matchedAgentByWorkspaceKey,
+        rankByWorkspaceKey: queryResult.rankByWorkspaceKey,
+      };
+    }, [
+      aggregatedAgents,
+      hasActiveLabelFilter,
+      hasActiveProjectFilter,
+      hasActiveSearchQuery,
+      hostLabelsByServerId,
+      labelFilter,
+      needsEntries,
+      resolvedProjectFilters,
+      searchQuery,
+      showBackground,
+      workspaceEntriesByKey,
+    ]);
 
   const visibleWorkspaceKeysRef = useRef<Set<string>>(new Set());
   const visibleWorkspaceKeys = useMemo(() => {
@@ -521,19 +590,20 @@ function useSidebarFilteredData(options: {
     return next;
   }, [filteredWorkspaceEntriesByKey]);
 
-  // Project filter keeps named empty projects; label filter prunes emptied projects.
+  // Project filter keeps named empty projects; label and search filters prune emptied projects.
   const filteredProjects = useMemo(() => {
     let projects = list.projects;
     if (hasActiveProjectFilter) {
       const included = new Set(resolvedProjectFilters);
       projects = projects.filter((project) => included.has(project.viewKey));
     }
-    if (hasActiveLabelFilter || !showBackground) {
+    const prunesEmptyProjects = hasActiveLabelFilter || hasActiveSearchQuery;
+    if (prunesEmptyProjects || !showBackground) {
       projects = projects.flatMap((project) => {
         const workspaces = project.workspaces.filter((workspace) =>
           visibleWorkspaceKeys.has(workspace.workspaceKey),
         );
-        return workspaces.length > 0 || (!hasActiveLabelFilter && project.workspaces.length === 0)
+        return workspaces.length > 0 || (!prunesEmptyProjects && project.workspaces.length === 0)
           ? [workspaces.length === project.workspaces.length ? project : { ...project, workspaces }]
           : [];
       });
@@ -543,6 +613,7 @@ function useSidebarFilteredData(options: {
     showBackground,
     hasActiveLabelFilter,
     hasActiveProjectFilter,
+    hasActiveSearchQuery,
     resolvedProjectFilters,
     list.projects,
     visibleWorkspaceKeys,
@@ -552,7 +623,7 @@ function useSidebarFilteredData(options: {
     if (hasActiveProjectFilter) {
       return EMPTY_PLACEMENTS;
     }
-    if (!hasActiveLabelFilter && showBackground) {
+    if (!hasActiveLabelFilter && !hasActiveSearchQuery && showBackground) {
       return list.unownedWorkspaces;
     }
     const workspaces = list.unownedWorkspaces.filter((workspace) =>
@@ -564,6 +635,7 @@ function useSidebarFilteredData(options: {
   }, [
     hasActiveLabelFilter,
     hasActiveProjectFilter,
+    hasActiveSearchQuery,
     list.unownedWorkspaces,
     showBackground,
     visibleWorkspaceKeys,
@@ -582,6 +654,9 @@ function useSidebarFilteredData(options: {
     hasActiveHostFilter,
     hasActiveProjectFilter,
     hasActiveLabelFilter,
+    hasActiveSearchQuery,
+    matchedAgentByWorkspaceKey,
+    rankByWorkspaceKey,
     resolvedProjectFilters,
     collapsedProjectKeys,
     collapsedWorkspaceGroupKeys,
@@ -777,7 +852,10 @@ function SidebarVisualProducerCore({
     data.filteredProjects.length === 0 &&
     data.filteredUnownedWorkspaces.length === 0;
   const hasActiveFilter =
-    data.hasActiveHostFilter || data.hasActiveProjectFilter || data.hasActiveLabelFilter;
+    data.hasActiveHostFilter ||
+    data.hasActiveProjectFilter ||
+    data.hasActiveLabelFilter ||
+    data.hasActiveSearchQuery;
 
   const projection = useMemo(
     () =>
@@ -796,6 +874,9 @@ function SidebarVisualProducerCore({
           workspacesCollapsed: data.workspacesCollapsed,
           collapsedProjectKeys: data.collapsedProjectKeys,
           collapsedWorkspaceGroupKeys: data.collapsedWorkspaceGroupKeys,
+          searchActive: data.hasActiveSearchQuery,
+          rankByWorkspaceKey: data.rankByWorkspaceKey,
+          matchedAgentByWorkspaceKey: data.matchedAgentByWorkspaceKey,
           t,
           expanded: effectiveExpanded,
           badges,
@@ -821,12 +902,15 @@ function SidebarVisualProducerCore({
       data.filteredUnownedWorkspaces,
       data.filteredWorkspaceEntriesByKey,
       data.groupMode,
+      data.hasActiveSearchQuery,
       data.list.isInitialLoad,
       data.list.projectNamesByViewKey,
       data.list.workspaceSortSupported,
+      data.matchedAgentByWorkspaceKey,
       data.pinnedCollapsed,
       data.pinnedKeys,
       data.pinnedWorkspaceOrder,
+      data.rankByWorkspaceKey,
       data.workspaceSort,
       data.workspacesCollapsed,
       effectiveExpanded,
@@ -914,6 +998,8 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
           workspacesCollapsed: data.workspacesCollapsed,
           collapsedProjectKeys: data.collapsedProjectKeys,
           collapsedWorkspaceGroupKeys: data.collapsedWorkspaceGroupKeys,
+          searchActive: data.hasActiveSearchQuery,
+          rankByWorkspaceKey: data.rankByWorkspaceKey,
           t,
         },
         stores.shortcutStore.getSnapshot().shortcutModel,
@@ -925,11 +1011,13 @@ function SidebarShortcutProducer({ stores }: { stores: SidebarModelStores }): nu
       data.filteredUnownedWorkspaces,
       data.filteredWorkspaceEntriesByKey,
       data.groupMode,
+      data.hasActiveSearchQuery,
       data.list.projectNamesByViewKey,
       data.list.workspaceSortSupported,
       data.pinnedCollapsed,
       data.pinnedKeys,
       data.pinnedWorkspaceOrder,
+      data.rankByWorkspaceKey,
       data.workspaceSort,
       data.workspacesCollapsed,
       stores.shortcutStore,

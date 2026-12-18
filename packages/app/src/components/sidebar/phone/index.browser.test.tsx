@@ -1145,9 +1145,25 @@ describe("Phone sidebar usage strip", () => {
     const workspacesHeader = container.querySelector<HTMLElement>(
       '[data-testid="sidebar-workspaces-section-header"]',
     )!;
-    expect(workspacesHeader.getBoundingClientRect().top).toBeCloseTo(
+    // The compact filter bar sits between the phone chrome and the Workspaces header: the chrome
+    // ends where the filter bar begins, and the header follows the filter bar with no gap left by
+    // the omitted Usage strip.
+    const filterBar = container.querySelector<HTMLElement>('[data-testid="sidebar-agent-filter"]')!;
+    expect(filterBar.getBoundingClientRect().top).toBeCloseTo(
       leadingLine.getBoundingClientRect().bottom +
         parseFloat(getComputedStyle(leadingLine).marginBottom),
+      0.5,
+    );
+    // The field is inset from the screen edges by the same rail as the rows below it.
+    const field = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-agent-filter-input"]',
+    )!;
+    expect(field.getBoundingClientRect().left).toBeGreaterThan(
+      filterBar.getBoundingClientRect().left,
+    );
+    expect(workspacesHeader.getBoundingClientRect().top).toBeCloseTo(
+      filterBar.getBoundingClientRect().bottom +
+        parseFloat(getComputedStyle(filterBar).marginBottom),
       0.5,
     );
   });

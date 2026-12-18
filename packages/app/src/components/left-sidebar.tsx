@@ -31,6 +31,7 @@ import { resolveDesktopSidebarWidth } from "@/components/desktop-sidebar-layout"
 import { useLeadingRegionLayout, useSetLeadingResizeActive } from "@/shell-layout/provider";
 import { ResizableDockFrame } from "@/shell-layout/resizable-dock-frame";
 import { useViewportSnapshot } from "@/shell-layout/viewport-context";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import {
   SIDEBAR_RESIZE_ACTIVATION_OFFSET,
   SIDEBAR_RESIZE_FAIL_OFFSET,
@@ -41,6 +42,7 @@ import {
   trailingRailMargin,
 } from "@/components/sidebar/sidebar-metrics";
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
+import { resolveSidebarNavMaxHeight } from "@/components/sidebar/sidebar-nav-height";
 import { SidebarListTopScrimProvider } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
 import { SidebarSelectionHost, useIsSidebarSelectionMode } from "@/sidebar-selection";
@@ -946,13 +948,24 @@ function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void
 // The capped, scrolling nav block above the wide list, with the divider below it. The divider is
 // a sibling because Unistyles does not patch the gesture-handler ScrollView.
 function SidebarNavScroll({ children }: { children: ReactNode }) {
+  // On a short window the usual half-height cap would leave the workspace list under its filter
+  // bar too little room for even its first row, so the cap tightens with the height.
+  const { height: viewportHeight } = useViewportSnapshot();
+  const navMaxHeight = resolveSidebarNavMaxHeight(viewportHeight);
+  const navScrollStyle = useMemo(
+    () =>
+      navMaxHeight === null
+        ? styles.navScroll
+        : [styles.navScroll, inlineUnistylesStyle({ maxHeight: navMaxHeight })],
+    [navMaxHeight],
+  );
   return (
     <>
       {platformIsNative ? (
         <GHScrollView
           // Keep vertical scroll and the sidebar close pan mutually exclusive: whichever activates
           // first cancels the other so slow vertical drift during a close drag never scrolls nav rows.
-          style={styles.navScroll}
+          style={navScrollStyle}
           showsVerticalScrollIndicator={false}
           alwaysBounceVertical={false}
           testID="sidebar-nav-scroll"
@@ -961,7 +974,7 @@ function SidebarNavScroll({ children }: { children: ReactNode }) {
         </GHScrollView>
       ) : (
         <ScrollView
-          style={styles.navScroll}
+          style={navScrollStyle}
           showsVerticalScrollIndicator={false}
           alwaysBounceVertical={false}
           testID="sidebar-nav-scroll"

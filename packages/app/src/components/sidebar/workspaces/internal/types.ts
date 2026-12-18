@@ -1,4 +1,5 @@
 import type { TFunction } from "i18next";
+import type { CommandCenterWorkspaceAgent } from "@/command-center/results";
 import type {
   ResolvedSidebarRowVisibility,
   SidebarRowVisibility,
@@ -80,6 +81,8 @@ export interface SidebarRowPlacement {
   project: { name: string; icon: string | null } | null;
   hostBadge: HostBadgeModel | null;
   canPin: boolean;
+  /** The agent a sidebar search matched better than the workspace's own text; null otherwise. */
+  matchedAgent: CommandCenterWorkspaceAgent | null;
 }
 
 export type SectionRowVisibility = SidebarRowVisibility<SidebarRowPlacement, RowOrder>;
@@ -119,6 +122,11 @@ export interface SidebarSection {
 }
 
 export interface SidebarProjection {
+  /**
+   * A search query is shaping this projection: every group is open and untruncated, nothing can be
+   * reordered, and folds are not toggled. The saved fold and order preferences are not touched.
+   */
+  searchActive: boolean;
   sections: readonly SidebarSection[];
   shortcuts: SidebarShortcutModel;
   scrollTestID: string;
@@ -145,6 +153,13 @@ export interface SidebarProjectionInput {
   workspacesCollapsed: boolean;
   collapsedProjectKeys: ReadonlySet<string>;
   collapsedWorkspaceGroupKeys: ReadonlySet<string>;
+  /**
+   * A sidebar search query is active. The projection then shows every group open and in full,
+   * disables reordering, and reads the saved collapse state without applying it.
+   */
+  searchActive?: boolean;
+  /** Search rank per workspace key (0 is the best match). Orders rows inside each group. */
+  rankByWorkspaceKey?: ReadonlyMap<string, number>;
   t: TFunction;
 }
 
@@ -159,4 +174,6 @@ export type ProjectionInput = SidebarProjectionInput & {
   hasActiveFilter: boolean;
   sidebarFilterEmpty: boolean;
   isInitialLoad: boolean;
+  /** The agent each workspace matched through while a search is active. */
+  matchedAgentByWorkspaceKey?: ReadonlyMap<string, CommandCenterWorkspaceAgent>;
 };

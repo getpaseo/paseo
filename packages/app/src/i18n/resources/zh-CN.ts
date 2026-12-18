@@ -1456,6 +1456,11 @@ export const zhCN: TranslationResources = {
         all: "所有项目",
       },
     },
+    search: {
+      placeholder: "筛选工作区...",
+      accessibilityLabel: "筛选工作区和智能体",
+      clear: "清除筛选",
+    },
     filterEmpty: {
       title: "没有匹配的工作区",
       clear: "清除筛选",
