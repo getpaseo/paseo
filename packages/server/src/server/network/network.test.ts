@@ -1,4 +1,5 @@
-import { fork } from "node:child_process";
+import { createServer as createHttpsServer } from "node:https";
+import { execFileSync, fork } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -339,3 +340,48 @@ test.each(["user:@", ":secret@", "user:secret@"])(
     expect(authorizations).toEqual([expected, expected]);
   },
 );
+
+test("proxied secure WebSockets verify the destination IP", async () => {
+  const pem = execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-keyout",
+      "-",
+      "-subj",
+      "/CN=relay",
+      "-addext",
+      "subjectAltName=IP:192.0.2.1",
+    ],
+    { stdio: ["ignore", "pipe", "ignore"] },
+  );
+  const relay = createHttpsServer({ key: pem, cert: pem });
+  const sockets = new WebSocketServer({ server: relay });
+  const address = new URL(`https://${await listen(relay)}`);
+  const server = createServer();
+  server.on("connect", (_, socket) => {
+    const upstream = connect(Number(address.port), "127.0.0.1", () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      socket.pipe(upstream).pipe(socket);
+    });
+    socket.on("close", () => upstream.destroy());
+    upstream.on("close", () => socket.destroy());
+    upstream.on("error", () => socket.destroy());
+  });
+  initializeEnvironmentProxy({ HTTPS_PROXY: `http://${await listen(server)}` });
+  function dial(ip: string) {
+    const url = `wss://${ip}`;
+    return new WebSocket(url, { agent: webSocketProxyAgent(url), ca: pem });
+  }
+  const socket = dial("192.0.2.1");
+  await once(socket, "open");
+  socket.terminate();
+  await once(socket, "close");
+  const [error] = await once(dial("192.0.2.2"), "error");
+  expect(error).toMatchObject({ code: "ERR_TLS_CERT_ALTNAME_INVALID", host: "192.0.2.2" });
+  sockets.close();
+});
