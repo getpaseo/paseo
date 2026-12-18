@@ -119,8 +119,7 @@ function TerminalPanel() {
   }, [pathOpener, isWorkspaceFocused]);
   const handleOpenPath = useCallback(
     (linkTarget: TerminalLocalFileLinkTarget, disposition: OpenFileDisposition) => {
-      if (isWorkspaceFocused)
-        void pathOpener.open({ ...linkTarget, raw: linkTarget.path }, disposition);
+      if (isWorkspaceFocused) void pathOpener.open(linkTarget, disposition);
     },
     [isWorkspaceFocused, pathOpener],
   );
