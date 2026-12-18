@@ -211,7 +211,6 @@ export interface DispatchComposerAgentMessageInput {
   uploadImages?: (images: AttachmentMetadata[]) => Promise<UploadedFileAttachment[] | undefined>;
   submission: MessageSubmissionWriter;
   activeTurnBehavior?: ActiveTurnBehavior;
-  activeTurnId?: string;
   currentProvider?: AgentProvider | null;
   currentModel?: string | null;
   stagedProviderSwitch?: StagedProviderSwitch | null;
@@ -266,9 +265,6 @@ export async function dispatchComposerAgentMessage(
     timestamp,
     images: [...wirePayload.images, ...sent.images],
     attachments: sent.attachments,
-    ...(input.activeTurnBehavior === "steer" && input.activeTurnId && !input.stagedProviderSwitch
-      ? { turnId: input.activeTurnId }
-      : {}),
   });
   const pendingProviderSwitch = buildPendingProviderSwitch(input, clientMessageId, timestamp);
   input.submission.begin(
@@ -403,7 +399,7 @@ function buildOptimisticQueueItem(input: {
 export async function enqueueComposerAgentMessage(
   input: Omit<
     DispatchComposerAgentMessageInput,
-    "submission" | "activeTurnBehavior" | "activeTurnId" | "onProviderSwitchCommitted"
+    "submission" | "activeTurnBehavior" | "onProviderSwitchCommitted"
   > & { onProviderSwitchQueued?: () => void },
 ): Promise<void> {
   const text = input.text.trim();

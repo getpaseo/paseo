@@ -2,15 +2,11 @@ import { parseHostTarget } from "@getpaseo/protocol/host-target";
 import { test, expect } from "vitest";
 import { selectDaemonTarget, describeDaemonTarget } from "./daemon-target.js";
 import {
-  resolveDaemonCredential,
+  resolveDaemonPassword,
   defaultConnectTimeout,
   resolveClientPaseoHome,
   buildDaemonConnectionCommandError,
 } from "./client.js";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
-
 test("explicit selectors win over both environment selectors", () => {
   const env = { PASEO_HOME: "/tmp/a", PASEO_HOST: "unused:12345" };
   expect(selectDaemonTarget({ home: "/tmp/b" }, env)).toEqual({ kind: "instance", home: "/tmp/b" });
@@ -92,43 +88,9 @@ test("TLS guidance keeps port 80 from the bare endpoint", () => {
   expect(result.details).toContain("wss://example.test:80/ws");
 });
 
-test("CLI selects an explicit password before a matching local credential and never sends the latter remotely", async () => {
-  const home = await mkdtemp(join(tmpdir(), "paseo-cli-credential-"));
-  const previousPassword = process.env.PASEO_PASSWORD;
-  delete process.env.PASEO_PASSWORD;
-  try {
-    const token = "a".repeat(43);
-    await writeFile(join(home, "paseo.pid"), JSON.stringify({ listen: "127.0.0.1:6767" }));
-    await writeFile(join(home, "local-credential"), token);
-    expect(resolveDaemonCredential("tcp://localhost:6767", home)).toEqual({
-      kind: "localCredential",
-      token,
-    });
-    expect(resolveDaemonCredential("tcp://remote.example:6767", home)).toBeNull();
-    expect(resolveDaemonCredential("tcp://localhost:6767?password=explicit", home)).toEqual({
-      kind: "password",
-      password: "explicit",
-    });
-    process.env.PASEO_PASSWORD = "from-env";
-    expect(
-      resolveDaemonCredential("tcp://localhost:6767", home, { preferLocalCredential: true }),
-    ).toEqual({
-      kind: "localCredential",
-      token,
-    });
-    expect(
-      resolveDaemonCredential("tcp://remote.example:6767", home, { preferLocalCredential: true }),
-    ).toEqual({
-      kind: "password",
-      password: "from-env",
-    });
-  } finally {
-    if (previousPassword === undefined) delete process.env.PASEO_PASSWORD;
-    else process.env.PASEO_PASSWORD = previousPassword;
-    await rm(home, { recursive: true, force: true });
-  }
+test("explicit network targets use the supplied password", () => {
+  expect(resolveDaemonPassword("tcp://localhost:6767?password=explicit")).toBe("explicit");
 });
-
 test.each(["/tmp/paseo.sock", "\\\\.\\pipe\\paseo", "localhost:6767", "[::1]:6767", "6767"])(
   "validated bare target %s keeps its spelling in command hints",
   (host) => {

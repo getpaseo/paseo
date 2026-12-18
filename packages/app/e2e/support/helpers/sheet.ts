@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
+import { sheetSettlePollIntervals, waitForSettledPosition } from "./sheet-layout";
 
 /** A sheet tab's body, named after the tab it shows. */
 export function sheet(page: Page, label: string): Locator {
@@ -25,16 +26,20 @@ export async function expectSheetAtSnap(page: Page, label: string): Promise<void
   const header = sheetHeader(page, label);
   const body = sheet(page, label);
   await expect
-    .poll(async () => {
-      const [headerBox, bodyBox] = await Promise.all([header.boundingBox(), body.boundingBox()]);
-      if (!headerBox || !bodyBox) return null;
-      const top = Math.round(headerBox.y);
-      return {
-        dockedToBottom: Math.round(bodyBox.y + bodyBox.height) === viewportHeight,
-        topAtSnap: top >= snapTop && top <= snapTop + SHEET_INDICATOR_MAX_HEIGHT,
-      };
-    })
+    .poll(
+      async () => {
+        const [headerBox, bodyBox] = await Promise.all([header.boundingBox(), body.boundingBox()]);
+        if (!headerBox || !bodyBox) return null;
+        const top = Math.round(headerBox.y);
+        return {
+          dockedToBottom: Math.round(bodyBox.y + bodyBox.height) === viewportHeight,
+          topAtSnap: top >= snapTop && top <= snapTop + SHEET_INDICATOR_MAX_HEIGHT,
+        };
+      },
+      { intervals: sheetSettlePollIntervals() },
+    )
     .toEqual({ dockedToBottom: true, topAtSnap: true });
+  await waitForSettledPosition(header);
 }
 
 export async function expectOpenTabCount(page: Page, count: number): Promise<void> {
@@ -64,6 +69,10 @@ export async function replaceSheetFileText(
   label: string,
   content: string,
 ): Promise<void> {
+  // Wait for the sheet to settle at its snap point before clicking the editor; clicking while it is
+  // still sliding up makes Playwright scroll the overflow-hidden sheet host and shift the handle
+  // over the backdrop.
+  await expectSheetAtSnap(page, label);
   const editor = sheet(page, label).getByTestId("file-source-editor").locator(".cm-content");
   await editor.click();
   await editor.press("ControlOrMeta+A");

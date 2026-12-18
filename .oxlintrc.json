@@ -96,8 +96,6 @@
             "allow": {
               // TODO: literal executableExists is a synchronous public capability; move its callers and Windows existence predicates to async together.
               "executable-resolution/executable-resolution.ts": ["existsSync"],
-              // TODO: winget enumeration shares synchronous existence predicates with literal lookup; convert the executable-resolution boundary together.
-              "executable-resolution/windows.ts": ["readdirSync"],
               // TODO: live file-change classification is a synchronous event mapper; move the probe to async event ingestion.
               "server/agent/providers/claude/agent.ts": ["existsSync"],
               // TODO: new-session construction still resolves its project directory synchronously; move preparation before construction.
@@ -126,8 +124,6 @@
               ],
               // Provider child process: Pi loads this extension outside the daemon; it reads child-agent status there.
               "server/agent/providers/pi/extensions/pi-subagents/index.ts": ["readFileSync"],
-              // Startup/shutdown only: remove stale Unix listening sockets before bind and during disposal.
-              "server/bootstrap.ts": ["existsSync", "unlinkSync"],
               // Startup configuration resolution: detect the bundled app distribution before the daemon listens.
               "server/config.ts": ["existsSync"],
               // Startup identity: load or create the daemon keypair before accepting connections.
@@ -143,8 +139,6 @@
                 "renameSync",
                 "rmSync"
               ],
-              // Local client bootstrap: reads the local credential and pid lock to select/authenticate a daemon connection.
-              "server/local-credential.ts": ["readFileSync"],
               // Startup logger construction: create the log directory before opening the logging destination.
               "server/logger.ts": ["mkdirSync"],
               // TODO: runtime skill commands resolve their bundled source through a synchronous targets capability; migrate the capability and controller together.
@@ -447,7 +441,6 @@
         "packages/app/src/components/headers/back-header.tsx",
         "packages/app/src/components/headers/screen-header.tsx",
         "packages/app/src/components/host-status-dot.tsx",
-        "packages/app/src/components/icons/paseo-logo.tsx",
         "packages/app/src/components/left-sidebar.tsx",
         "packages/app/src/components/plan-card.tsx",
         "packages/app/src/components/provider-diagnostic-sheet.tsx",
@@ -482,7 +475,6 @@
         "packages/app/src/git/actions-split-button.tsx",
         "packages/app/src/hooks/use-web-scrollbar-style.web.ts",
         "packages/app/src/screens/open-project-screen.tsx",
-        "packages/app/src/screens/projects-screen.tsx",
         "packages/app/src/screens/sessions-screen.tsx",
         "packages/app/src/screens/settings-screen.tsx",
         "packages/app/src/screens/settings/host-page.tsx",
@@ -590,6 +582,7 @@
       "files": ["packages/app/src/**/*.{ts,tsx}"],
       "rules": {
         "paseo/no-raw-pressable": "error",
+        "paseo/no-raw-settings-row": "error",
         "paseo/no-raw-text-input": "error"
       }
     },
@@ -687,7 +680,6 @@
         "packages/app/src/review/surface.tsx",
         "packages/app/src/screens/open-project-screen.tsx",
         "packages/app/src/screens/project-settings-screen.tsx",
-        "packages/app/src/screens/projects-screen.tsx",
         "packages/app/src/screens/settings-screen.tsx",
         "packages/app/src/screens/settings/host-appearance-section.tsx",
         "packages/app/src/screens/settings/host-page.tsx",

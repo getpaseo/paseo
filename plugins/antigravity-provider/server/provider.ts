@@ -9,7 +9,8 @@ import type {
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
-import { mapToolCall } from "./tool-calls.js";
+import { mapToolCall, mapToolCallTimeline } from "./tool-calls.js";
+import { createAntigravitySubagentObserver } from "./subagents.js";
 
 const legacySession = z.object({
   version: z.literal(1),
@@ -77,6 +78,7 @@ function decorateModes(modes: readonly ProviderMode[]): ProviderMode[] {
 }
 
 const antigravity: AcpTransformer = {
+  createSessionObserver: createAntigravitySubagentObserver,
   discover(catalog) {
     return { ...catalog, modes: decorateModes(catalog.modes) };
   },
@@ -87,6 +89,7 @@ const antigravity: AcpTransformer = {
     return { ...command, kind: builtInCommands.has(command.name) ? "command" : "skill" };
   },
   toolCall: mapToolCall,
+  toolCallTimeline: mapToolCallTimeline,
   turnEnd({ stopReason, lastAssistantMessage }) {
     if (stopReason !== "end_turn" || !lastAssistantMessage) return null;
     const match =
@@ -132,7 +135,7 @@ const MIN_AGY_VERSION = [1, 5, 1] as const;
 const MIN_AGY_VERSION_LABEL = "1.5.1";
 const VERSION_CACHE_LIMIT = 32;
 
-const agyVersionCache = new Map<string, string | undefined>();
+const agyVersionCache = new Map<string, string>();
 const agyVersionInFlight = new Map<string, Promise<string | undefined>>();
 
 function parseSemverTriplet(version: string): readonly [number, number, number] | null {
@@ -182,9 +185,8 @@ async function readAgyVersion(
   const prefix = acp === -1 ? launch.args : launch.args.slice(0, acp);
   const cacheKey = await agyVersionCacheKey(launch, prefix);
   if (cacheKey !== null) {
-    if (agyVersionCache.has(cacheKey)) {
-      return agyVersionCache.get(cacheKey);
-    }
+    const cached = agyVersionCache.get(cacheKey);
+    if (cached !== undefined) return cached;
     const existing = agyVersionInFlight.get(cacheKey);
     if (existing) return existing;
   }
@@ -196,7 +198,8 @@ async function readAgyVersion(
   }).then(({ stdout }) => {
     const firstLine = stdout.trim().split("\n")[0]?.trim();
     const version = /\b\d+\.\d+\.\d+\S*/.exec(stdout)?.[0] ?? (firstLine || undefined);
-    if (cacheKey !== null) {
+    // An empty answer is a failed probe, not a property of the binary, so the next check asks again.
+    if (cacheKey !== null && version !== undefined) {
       if (agyVersionCache.size >= VERSION_CACHE_LIMIT) agyVersionCache.clear();
       agyVersionCache.set(cacheKey, version);
     }
@@ -234,6 +237,17 @@ function describeSignIn(env: Readonly<Record<string, string>>): string {
 const relayedSubagentToolCallId =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:.+$/i;
 
+export function antigravityLoadReplayEndsAtResponse(
+  agentInfo: { name: string; version: string } | null | undefined,
+): boolean {
+  if (agentInfo?.name !== "Antigravity ACP Server") return false;
+  // Accept optional semver prerelease/build suffix (e.g. 1.5.30-beta.1) as well as bare x.y.z.
+  const version = /^(\d+)\.(\d+)\.(\d+)(?:[-+].+)?$/.exec(agentInfo.version);
+  if (!version) return false;
+  const [, major, minor, patch] = version.map(Number);
+  return major > 1 || (major === 1 && (minor > 5 || (minor === 5 && patch >= 15)));
+}
+
 export function createAntigravityProvider(): ProviderRegistration {
   const provider = runAcpProvider({
     id: "antigravity",
@@ -245,7 +259,9 @@ export function createAntigravityProvider(): ProviderRegistration {
       // agy 1.5.14 lists thinking options for the selected model only, and none for Orchestrator.
       perModelThinkingOptions: true,
       waitForInitialCommands: true,
+      // COMPAT(antigravityLateLoadReplay): added in v0.18.0, remove once agy >=1.5.15 is required.
       loadReplayQuietPeriodMs: 200,
+      loadReplayEndsAtResponse: antigravityLoadReplayEndsAtResponse,
       includeToolCall: (toolCall) => !relayedSubagentToolCallId.test(toolCall.id),
       // COMPAT(antigravityAcpV1DeferredTurn): added in v0.18.0, remove once Antigravity CLI supports ACP v2 state_update.
       deferTurnOnRunningTools: {

@@ -19,6 +19,7 @@ interface ScreenHeaderProps {
   leftStyle?: StyleProp<ViewStyle>;
   rightStyle?: StyleProp<ViewStyle>;
   borderless?: boolean;
+  testID?: string;
   onRowLayout?: (event: LayoutChangeEvent) => void;
 }
 
@@ -32,6 +33,7 @@ export function ScreenHeader({
   leftStyle,
   rightStyle,
   borderless,
+  testID = "composer-dock-header",
   onRowLayout,
 }: ScreenHeaderProps) {
   const { theme } = useUnistyles();
@@ -57,7 +59,7 @@ export function ScreenHeader({
   const rightCombinedStyle = useMemo(() => [styles.right, rightStyle], [rightStyle]);
 
   return (
-    <ComposerDockBackground style={styles.header} testID="composer-dock-header">
+    <ComposerDockBackground style={styles.header} testID={testID}>
       <View style={innerStyle}>
         <TitlebarDragSurface style={styles.dragSurface}>
           <WindowChromeSafeArea

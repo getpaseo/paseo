@@ -4,8 +4,6 @@ import {
   moveSidebarNavItem,
   resolveSidebarNavItems,
   setSidebarNavItemVisible,
-  type BuiltinSidebarItemId,
-  type BuiltinSidebarNavItem,
   type PluginSidebarNavItem,
   type SidebarNavItem,
   type SidebarNavPreference,
@@ -25,22 +23,6 @@ interface Holding<Held extends SidebarNavItem> {
   holds: (item: SidebarNavItem) => item is Held;
   /** The user orders these items among themselves. */
   ordered: boolean;
-}
-
-type BuiltinItem<
-  Section extends SidebarSection,
-  Id extends BuiltinSidebarItemId<Section>,
-> = BuiltinSidebarNavItem<Section> & { key: Id; id: Id };
-
-function builtinItem<Section extends SidebarSection, Id extends BuiltinSidebarItemId<Section>>(
-  section: Section,
-  id: Id,
-): Holding<BuiltinItem<Section, Id>> {
-  return {
-    section,
-    holds: (item): item is BuiltinItem<Section, Id> => item.kind === "builtin" && item.id === id,
-    ordered: false,
-  };
 }
 
 function pluginItems(section: SidebarSection): Holding<PluginSidebarNavItem> {
@@ -77,11 +59,6 @@ interface PlaceDefinition {
  */
 const ARRANGEMENTS = {
   compact: {
-    listTop: {
-      title: "settings.appearance.sidebar.listTop.title",
-      info: "settings.appearance.sidebar.listTop.description",
-      holdings: [builtinItem("footer", "usage")],
-    },
     plugins: {
       title: "settings.appearance.sidebar.plugins.title",
       holdings: [pluginItems("header")],
@@ -95,7 +72,7 @@ const ARRANGEMENTS = {
     header: {
       title: "settings.appearance.sidebar.header.title",
       info: "settings.appearance.sidebar.header.description",
-      holdings: [everyItem("header")],
+      holdings: [pluginItems("header")],
     },
     footer: {
       title: "settings.appearance.sidebar.footer.title",
