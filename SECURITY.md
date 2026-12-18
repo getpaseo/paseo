@@ -94,7 +94,10 @@ The app saves each host that you pair: its address, server ID, daemon public key
 
 - On iOS, in the Keychain. The entries stay on this device, and the app can read them only after the first unlock since the device started. iOS can keep Keychain entries after you uninstall the app, so remove a host in the app to delete its entry.
 - On Android, in storage encrypted with an Android Keystore key that does not leave the device. The app also turns off Android Auto Backup, so app data is not copied to Google Drive.
-- On web and desktop, in the localStorage of the browser, which is not encrypted. A browser has no secret store. On desktop, any process that runs as your OS user can read this data, as it can read `$PASEO_HOME`.
+- On web and the Electron desktop app, in the localStorage of the browser, which is not encrypted. A browser has no secret store.
+- On the GPUI desktop app, in files in its app data folder, which are not encrypted.
+
+On desktop, any process that runs as your OS user can read this data, as it can read `$PASEO_HOME`.
 
 If an older version of the app saved hosts in AsyncStorage, the app moves them to the secret store the first time that it starts, and then deletes the old copy.
 
