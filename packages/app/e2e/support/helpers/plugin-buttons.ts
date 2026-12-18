@@ -175,8 +175,9 @@ async function openHeaderPopoverFromTooltip(page: Page) {
   await button.hover();
   await expect(tooltip).toBeVisible();
   await button.click();
-  await expectDetails(page);
+  await expect(page.getByText("Deployment status", { exact: true })).toBeVisible();
   expect(await tooltip.isVisible()).toBe(false);
+  await expectDetails(page);
 }
 
 async function openHeaderOverflow(page: Page) {
