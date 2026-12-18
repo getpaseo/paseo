@@ -560,6 +560,7 @@ export async function refreshAllUsage(page: Page): Promise<void> {
 /** Opens the compact sidebar drawer. */
 export async function openCompactSidebar(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
+  await expect(page.getByTestId("agent-list-panel")).toBeInViewport({ ratio: 1 });
 }
 
 export async function expectCompactSidebarOpen(page: Page): Promise<void> {
