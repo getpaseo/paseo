@@ -3,9 +3,11 @@ import {
   use,
   useCallback,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
   type MouseEvent,
+  type PointerEvent,
   type ReactElement,
 } from "react";
 import * as Clipboard from "expo-clipboard";
@@ -141,12 +143,17 @@ function EditorImage({ image }: { image: MarkdownImage }): ReactElement {
     context: images.context,
     occurrence: images.occurrence,
   }).get(image.src);
-  const revealsWithoutHover = useRevealsWithoutHover();
   const style = image.inline ? INLINE_IMAGE : BLOCK_IMAGE;
-  // A plain click places the caret, as on a link; Ctrl or Cmd and a click opens the image. A touch
-  // screen has neither key, so a tap opens it, as in the read-only preview.
+  // A mouse click places the caret, as on a link; Ctrl or Cmd and a click opens the image. A finger
+  // or pen has neither key, so a tap opens it, as in the read-only preview. The pointer that pressed
+  // decides, since one screen can take both.
+  const pressedWith = useRef<string>("mouse");
+  const notePointer = useStableEvent((event: PointerEvent<HTMLImageElement>) => {
+    pressedWith.current = event.pointerType;
+  });
   const open = useStableEvent((event: MouseEvent<HTMLImageElement>) => {
-    if (!revealsWithoutHover && !event.metaKey && !event.ctrlKey) return;
+    const isMouse = pressedWith.current === "mouse";
+    if (isMouse && !event.metaKey && !event.ctrlKey) return;
     if (!load?.uri || event.currentTarget.closest("a")) return;
     event.preventDefault();
     images.open(load.uri);
@@ -163,6 +170,7 @@ function EditorImage({ image }: { image: MarkdownImage }): ReactElement {
       alt={image.alt}
       title={image.title ?? undefined}
       style={style}
+      onPointerDown={notePointer}
       onClick={open}
       {...copied}
     />

@@ -1043,6 +1043,33 @@ test.describe("CodeMirror workspace file editing", () => {
     });
   });
 
+  test("edits around an image clicked with a mouse in a narrow window", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "file-editing-preview-image-narrow-" });
+    await writeFile(path.join(workspace.repoPath, "hero.png"), RED_PIXEL);
+    await writeFile(
+      path.join(workspace.repoPath, "page.md"),
+      "# Page\n\n![hero](./hero.png)\n",
+      "utf8",
+    );
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "page.md");
+    // A narrow window takes the compact layout, which a mouse still drives.
+    await page.setViewportSize({ width: 500, height: 900 });
+    await expectMarkdownImageLoaded(page, "hero");
+
+    await markdownEditor(page).getByRole("img", { name: "hero", exact: true }).click();
+    await expect(markdownEditor(page)).toBeFocused();
+    await expect(page.getByTestId("attachment-lightbox-image")).toHaveCount(0);
+
+    await markdownEditor(page)
+      .getByRole("img", { name: "hero", exact: true })
+      .click({ modifiers: ["ControlOrMeta"] });
+    await expect(page.getByTestId("attachment-lightbox-image")).toBeVisible();
+  });
+
   test("explains that Preview is read-only when its editor fails to load", async ({
     page,
     withWorkspace,
