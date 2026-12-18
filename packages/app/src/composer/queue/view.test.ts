@@ -90,6 +90,18 @@ describe("presentQueue", () => {
     expect(rows.map((row) => row.label)).toEqual(["Sent by Recorded", "Sent by two"]);
   });
 
+  it("names the host that sent an instruction and keeps its text read-only", () => {
+    const [row] = present([
+      item("a", { sender: { kind: "host_instruction", serverId: "build-host" } }),
+    ]).rows;
+
+    expect(row).toMatchObject({
+      label: "Sent by build-host",
+      preview: "message a",
+      canEdit: false,
+    });
+  });
+
   it("labels each agent notification with what happened", () => {
     const events = ["finished", "errored", "permission-required", "closed"] as const;
     const rows = present(

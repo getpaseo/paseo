@@ -62,6 +62,11 @@ describe("trailing marker", () => {
         text: "Result <ready>\n\n",
       },
       {
+        id: "instruction",
+        source: { kind: "host-instruction" as const, serverId: 'remote<&"' },
+        text: "Continue on this host",
+      },
+      {
         id: "finished",
         source: {
           kind: "agent-notification" as const,
@@ -183,6 +188,29 @@ describe("trailing marker", () => {
 });
 
 describe("projection", () => {
+  test("keeps host instruction identity in new markers and legacy provider history", () => {
+    const message = {
+      id: "delivery",
+      source: { kind: "host-instruction" as const, serverId: "remote" },
+      text: "Check A & B",
+    };
+    const legacy =
+      '<paseo-system version="1" kind="host-instruction" source-server-id="remote" message-id="delivery">\nCheck A &amp; B\n</paseo-system>';
+    for (const text of [formatAgentMessage(message), legacy]) {
+      expect(parseAgentMessage(text)).toEqual(message);
+      expect(project(text)).toEqual([
+        {
+          type: "tool_call",
+          callId: "paseo-host-instruction:delivery",
+          name: "host_instruction",
+          status: "completed",
+          error: null,
+          detail: { type: "plain_text", text: message.text, icon: "bot" },
+        },
+      ]);
+    }
+  });
+
   test.each([
     ["finished", "agent_finished", "Agent finished"],
     ["errored", "agent_errored", "Agent errored"],

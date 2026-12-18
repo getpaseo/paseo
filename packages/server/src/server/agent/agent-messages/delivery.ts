@@ -1,3 +1,4 @@
+import { isCommandPrompt } from "./envelope.js";
 import {
   AgentModeUnavailableError,
   AgentTurnBusyError,
@@ -338,17 +339,6 @@ const isOfferable = (message: Admitted): boolean =>
   message.providerSwitch === undefined;
 const offerable = ({ message }: Ready): boolean => isOfferable(message);
 
-/**
- * Providers read a command from the raw start of the prompt: a slash and a name with no
- * second slash in it. A path such as `/tmp/build.log` is plain text.
- */
-function isCommand(prompt: AgentPromptInput): boolean {
-  const first = typeof prompt === "string" ? prompt : prompt[0];
-  if (typeof first !== "string" && first?.type !== "text") return false;
-  const text = typeof first === "string" ? first : first.text;
-  return /^\/[^\s/]+(\s|$)/.test(text.trim());
-}
-
 function combine(prompts: AgentPromptInput[]): AgentPromptInput {
   return prompts.every((entry) => typeof entry === "string")
     ? prompts.join("\n\n")
@@ -392,7 +382,7 @@ interface DispatchBoundary {
 }
 
 function travelsAlone(entry: DispatchBoundary): boolean {
-  return Boolean(entry.providerSwitch) || (!entry.source && isCommand(entry.prompt));
+  return Boolean(entry.providerSwitch) || (!entry.source && isCommandPrompt(entry.prompt));
 }
 
 function hasConflictingSessionMode(input: {
@@ -1569,7 +1559,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
             return;
           }
           resolve(result);
-          const mayReopenHeld = !direct.resumesTurn && !isCommand(direct.prompt);
+          const mayReopenHeld = !direct.resumesTurn && !isCommandPrompt(direct.prompt);
           if (mayReopenHeld && hasHeldMessages() && result.disposition === "turn_started") {
             try {
               await (dependencies.awaitStart?.(recipientId, result.started) ?? result.started);

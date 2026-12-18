@@ -1,11 +1,19 @@
+import { createPaseoApi } from "@getpaseo/client";
+import { createHostClient } from "@getpaseo/client/node";
+import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import pino from "pino";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { withTimeout } from "../utils/promise-timeout.js";
 import { ensureAgentLoaded } from "./agent/agent-loading.js";
 import type { PaseoDaemonConfig } from "./bootstrap.js";
+import { HostInstructionInbox } from "./host-instructions/inbox.js";
+import { BuiltinPluginLoader } from "./plugins/builtin/index.js";
+import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
+import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 
 const originalEnv = {
   PATH: process.env.PATH,
@@ -25,9 +33,94 @@ describe("bootstrap provider availability", () => {
     );
   });
 
+  test("starts instruction scheduling after plugin providers are ready", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "paseo-bootstrap-instructions-"));
+    tempRoots.push(root);
+    const staticDir = path.join(root, "workspace");
+    await mkdir(staticDir);
+    const options = { paseoHomeRoot: root, staticDir, cleanup: false };
+    const initial = await createTestPaseoDaemon(options);
+    const client = createHostClient(`127.0.0.1:${initial.port}`, { clientId: randomUUID() });
+    const paseo = createPaseoApi(client);
+    const prompt = "Check the restored workspace";
+    try {
+      await client.connect();
+      const workspace = await paseo.workspaces.create({
+        source: { kind: "directory", path: staticDir },
+      });
+      const agent = await workspace.agents.create({ config: { provider: "claude/claude-test" } });
+      const inbox = await HostInstructionInbox.open(initial.paseoHome);
+      const grant = await inbox.createGrant({
+        sourceId: "sender",
+        policy: "unattended",
+        start: {},
+        promptWorkspaces: [workspace.id],
+        promptConversations: [],
+        excludedConversations: [],
+      });
+      const id = randomUUID();
+      await inbox.submit({
+        principal: grant,
+        input: {
+          id,
+          prompt,
+          expiresAt: Date.now() + 60_000,
+          target: { kind: "conversation", workspaceId: workspace.id, agentId: agent.id },
+        },
+      });
+    } finally {
+      paseo.dispose();
+      await client.close();
+      await initial.close();
+    }
+
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const startingPlugins = Promise.withResolvers<void>();
+    const releasePlugins = Promise.withResolvers<void>();
+    class GatedPluginLoader extends BuiltinPluginLoader {
+      override async load() {
+        startingPlugins.resolve();
+        await releasePlugins.promise;
+      }
+    }
+    const received = Promise.withResolvers<unknown>();
+    const turns: unknown[] = [];
+    const startup = createTestPaseoDaemon({
+      ...options,
+      builtinPlugins: new GatedPluginLoader(undefined, []),
+      agentClients: createTestAgentClients({
+        onStartTurn: (input) => {
+          turns.push(input);
+          received.resolve(input);
+        },
+      }),
+    });
+    try {
+      await withTimeout(
+        Promise.race([startingPlugins.promise, startup]),
+        5000,
+        "Expected the daemon to begin plugin startup",
+      );
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(turns).toHaveLength(0);
+
+      releasePlugins.resolve();
+      await startup;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(await withTimeout(received.promise, 5000, "Expected instruction execution")).toEqual(
+        expect.stringContaining(prompt),
+      );
+      expect(turns).toHaveLength(1);
+    } finally {
+      releasePlugins.resolve();
+      const daemon = await startup.catch(() => null);
+      await daemon?.close();
+      vi.useRealTimers();
+    }
+  });
+
   test("loads a persisted Codex record without spawning a missing Codex binary", async () => {
     const { createPaseoDaemon } = await import("./bootstrap.js");
-    const { BuiltinPluginLoader } = await import("./plugins/builtin/index.js");
     const root = await mkdtemp(path.join(os.tmpdir(), "paseo-bootstrap-provider-"));
     tempRoots.push(root);
     const gitPath = execFileSync(process.platform === "win32" ? "where" : "which", ["git"], {

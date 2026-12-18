@@ -34,7 +34,15 @@ export function createRestartRecovery(deps: Dependencies) {
         // Each upsert is an fsync'd atomic write and the daemon does not listen until this loop
         // ends, so skip records that would not change. Large histories are mostly archived agents.
         if (Boolean(record.resumeOnStartup) !== pending || record.lastStatus !== lastStatus) {
-          await deps.storage.upsert({ ...record, resumeOnStartup: pending, lastStatus });
+          await deps.storage.upsert({
+            ...record,
+            resumeOnStartup: pending,
+            lastStatus,
+            updatedAt:
+              lastStatus === record.lastStatus
+                ? record.updatedAt
+                : new Date(Math.max(Date.now(), Date.parse(record.updatedAt) + 1)).toISOString(),
+          });
         }
         if (pending) {
           let resolve!: () => void;

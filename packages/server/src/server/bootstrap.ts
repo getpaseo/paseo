@@ -1,3 +1,4 @@
+import { HostInstructionsRuntime } from "./host-instructions/runtime.js";
 import { createRealpathAwarePathMatcher } from "../utils/path.js";
 import { unarchiveWorkspaceAgents } from "./workspace-archive-service.js";
 import { createRestartRecovery } from "./agent/restart-recovery/index.js";
@@ -551,6 +552,18 @@ function mountWebUi(app: express.Application, config: PaseoDaemonConfig, logger:
 
 function resolveExpressTrustProxySetting(config: PaseoDaemonConfig): true | string[] {
   return config.trustedProxies ?? ["loopback"];
+}
+
+function resolveRelayRuntimeConfig(config: PaseoDaemonConfig) {
+  const endpoint = config.relayEndpoint ?? "relay.paseo.sh:443";
+  const useTls = config.relayUseTls ?? endpoint === "relay.paseo.sh:443";
+  return {
+    enabled: config.relayEnabled ?? true,
+    endpoint,
+    publicEndpoint: config.relayPublicEndpoint ?? endpoint,
+    useTls,
+    publicUseTls: config.relayPublicUseTls ?? useTls,
+  };
 }
 
 function createInitialRelayConfig(config: ResolvedDaemonSettings): MutableDaemonConfig["relay"] {
@@ -1831,6 +1844,20 @@ async function assemblePaseoDaemon({
     idleRuntimeCleanup,
   );
 
+  const relayConfig = resolveRelayRuntimeConfig(config);
+  const hostInstructions = await HostInstructionsRuntime.open({
+    paseoHome: config.paseoHome,
+    serverId,
+    logger,
+    agentManager,
+    agentStorage,
+    workspaceRegistry,
+    relay: () => ({
+      ...relayConfig,
+      enabled: daemonConfigStore.get().relay?.enabled ?? relayConfig.enabled,
+    }),
+  });
+
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,
   ): PaseoToolHostDependencies => ({
@@ -1841,6 +1868,7 @@ async function assemblePaseoDaemon({
       return wsServer.agentMessages;
     },
     serverId,
+    hostInstructions,
     hosts: () => {
       if (!wsServer) throw new Error("Daemon is not accepting host operations");
       return wsServer.toolHosts(OWNER_PERMISSIONS);
@@ -2225,11 +2253,6 @@ async function assemblePaseoDaemon({
             daemonConfigStore.onFieldChange("appendSystemPrompt", (value) => {
               agentManager.setAppendSystemPrompt(typeof value === "string" ? value : "");
             });
-            const relayEnabled = config.relayEnabled ?? true;
-            const relayEndpoint = config.relayEndpoint ?? "relay.paseo.sh:443";
-            const relayPublicEndpoint = config.relayPublicEndpoint ?? relayEndpoint;
-            const relayUseTls = config.relayUseTls ?? relayEndpoint === "relay.paseo.sh:443";
-            const relayPublicUseTls = config.relayPublicUseTls ?? relayUseTls;
             if (boundListenTarget.type === "tcp") {
               logger.info(
                 {
@@ -2270,6 +2293,7 @@ async function assemblePaseoDaemon({
                 daemonStatusRpc: dependencies.serverFeatureOverrides?.daemonStatusRpc,
                 relayConfig: dependencies.serverFeatureOverrides?.relayConfig,
                 startPaused: true,
+                hostInstructions,
                 workspaceFileObserver,
                 projectConfigStore,
               },
@@ -2316,11 +2340,8 @@ async function assemblePaseoDaemon({
                 desktopManaged: config.desktopManaged === true,
                 getRelayConfig: () => ({
                   ...(relayRuntime?.getConfig() ?? {
-                    enabled: daemonConfigStore.get().relay?.enabled ?? relayEnabled,
-                    endpoint: relayEndpoint,
-                    publicEndpoint: relayPublicEndpoint,
-                    useTls: relayUseTls,
-                    publicUseTls: relayPublicUseTls,
+                    ...relayConfig,
+                    enabled: daemonConfigStore.get().relay?.enabled ?? relayConfig.enabled,
                   }),
                   requireProtectedSecurity:
                     daemonConfigStore.get().relay?.requireProtectedSecurity !== false,
@@ -2364,13 +2385,7 @@ async function assemblePaseoDaemon({
             wsServer.beginAcceptingConnections();
             const relaySecurityLogger = logger.child({ module: "relay-security" });
             relayRuntime = createRelayRuntime({
-              config: {
-                enabled: relayEnabled,
-                endpoint: relayEndpoint,
-                publicEndpoint: relayPublicEndpoint,
-                useTls: relayUseTls,
-                publicUseTls: relayPublicUseTls,
-              },
+              config: relayConfig,
               logger,
               attachSocket: (ws, metadata) =>
                 admitSecuredRelaySocket(
@@ -2396,6 +2411,7 @@ async function assemblePaseoDaemon({
               relayRuntime?.setEnabled(value === true);
             });
             await hubRelationships.start();
+            hostInstructions.start(wsServer.agentMessages);
           };
 
           logAndResolve().then(resolve, reject);
@@ -2423,6 +2439,7 @@ async function assemblePaseoDaemon({
       agentMcpTokens.clear();
       await ownerListener?.close().catch(() => undefined);
       ownerListener = null;
+      await hostInstructions.close().catch(() => undefined);
       unsubscribePluginProviders();
       unsubscribeServiceTunnelStatus();
       await mcpServer.stop().catch(() => undefined);
@@ -2454,6 +2471,13 @@ async function assemblePaseoDaemon({
   const stop = async (options?: { keepTerminals?: boolean }) => {
     try {
       const keepTerminals = options?.keepTerminals === true;
+      // Quiesce both ingress paths before freezing or closing agent sessions.
+      wsServer?.prepareForShutdown();
+      const instructionShutdown = hostInstructions
+        .close()
+        .catch((error: unknown) =>
+          logger.warn({ err: error }, "Failed to shut down host instructions"),
+        );
       let terminalShutdownError: unknown = null;
       agentMcpTokens.clear();
       // Stop tracking plugin provider registrations before anything tears plugins
@@ -2474,8 +2498,7 @@ async function assemblePaseoDaemon({
       scriptHealthMonitor.stop();
       unsubscribeIdleRuntimeCleanup();
       await idleRuntimeCleanup.close();
-      // Freeze both ingress and registration before taking the agent closure snapshot.
-      wsServer?.prepareForShutdown();
+      await instructionShutdown;
       await changeRequestWatches.close();
       await agentSubscriptions.close();
       // Queued messages stay saved. Only a dispatch already in flight is given time to commit.
