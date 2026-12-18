@@ -4600,6 +4600,7 @@ const x = 1;
   });
 
   it("restores the branch and working tree after a squash merge conflict", async () => {
+    execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: repoDir });
     const conflictFile = join(repoDir, "conflict.txt");
     writeFileSync(conflictFile, "base\n");
     execFileSync("git", ["add", "conflict.txt"], { cwd: repoDir });
@@ -4649,6 +4650,7 @@ const x = 1;
   });
 
   it("cleans up the base worktree after a linked-worktree squash merge conflict", async () => {
+    execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: repoDir });
     const conflictFile = join(repoDir, "conflict.txt");
     writeFileSync(conflictFile, "base\n");
     execFileSync("git", ["add", "conflict.txt"], { cwd: repoDir });
