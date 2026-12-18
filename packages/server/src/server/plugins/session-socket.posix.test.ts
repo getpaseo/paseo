@@ -1,21 +1,11 @@
-import { type ChildProcess, execFileSync, fork } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { type ChildProcess, execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { PluginSessionSocket } from "./session-socket.js";
-
-function forkEchoChild(): ChildProcess {
-  return fork(
-    fileURLToPath(new URL("./test-fixtures/plugin-session-echo.cjs", import.meta.url)),
-    [],
-    { serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"] },
-  );
-}
-
-async function waitForSpawn(child: ChildProcess): Promise<number> {
-  await new Promise<void>((resolve) => child.once("spawn", () => resolve()));
-  if (child.pid === undefined) throw new Error("Child process has no pid");
-  return child.pid;
-}
+import {
+  forkEchoChild,
+  settle,
+  waitForSpawn,
+} from "./test-fixtures/plugin-session-socket-harness.js";
 
 /**
  * Blocks the event loop until the child is dead, so the parent has not yet read the
@@ -30,11 +20,6 @@ function killAndWaitUnnoticed(child: ChildProcess, pid: number): void {
     "sh",
     String(pid),
   ]);
-}
-
-async function settle(): Promise<void> {
-  await new Promise((resolve) => setImmediate(resolve));
-  await new Promise((resolve) => setImmediate(resolve));
 }
 
 describe.skipIf(process.platform === "win32")(

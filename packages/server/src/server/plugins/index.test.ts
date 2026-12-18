@@ -16,8 +16,12 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import pino from "pino";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { DaemonConfigStore } from "../daemon-config-store.js";
 import { PluginService } from "./index.js";
+import {
+  bindTestSessionHost,
+  createPluginTestService as createService,
+  createPluginTestStore as createStore,
+} from "./test-fixtures/plugin-service-harness.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
 import { BuiltinPluginLoader } from "./builtin/index.js";
 import { ManagedPluginSources } from "./managed-source.js";
@@ -49,64 +53,6 @@ async function createPlugin(id: string, source: string): Promise<string> {
   await writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify({ id }));
   await writeFile(path.join(directory, "index.server.ts"), source);
   return directory;
-}
-
-function createStore(
-  home: string,
-  plugins: Record<string, { source: "directory"; path: string; enabled?: boolean }> = {},
-): DaemonConfigStore {
-  return new DaemonConfigStore(home, {
-    mcp: { injectIntoAgents: true },
-    browserTools: { enabled: false },
-    providers: {},
-    metadataGeneration: { providers: [] },
-    autoArchiveAfterMerge: false,
-    enableTerminalAgentHooks: false,
-    appendSystemPrompt: "",
-    pluginsEnabled: true,
-    plugins,
-  });
-}
-
-function createService(
-  home: string,
-  plugins: Record<string, { source: "directory"; path: string; enabled?: boolean }> = {},
-  dependencies: ConstructorParameters<typeof PluginService>[3] = {},
-): PluginService {
-  return bindTestSessionHost(
-    new PluginService(pino({ level: "silent" }), createStore(home, plugins), "0.4.0", dependencies),
-  );
-}
-
-function bindTestSessionHost(service: PluginService): PluginService {
-  service.bindPaseoSessionHost({
-    sendPluginNotification: () => ({ status: "delivered" }),
-    async attachPluginSocket(_pluginId, socket) {
-      const closed = new Promise<void>((resolve) => socket.once("close", resolve));
-      socket.on("message", (data) => {
-        if (typeof data !== "string") return;
-        const message = JSON.parse(data);
-        if (message.type !== "hello") return;
-        socket.send(
-          JSON.stringify({
-            type: "session",
-            message: {
-              type: "status",
-              payload: {
-                status: "server_info",
-                serverId: "plugin-service-test",
-                hostname: "plugin-service-test",
-                version: "0.4.0",
-                features: {},
-              },
-            },
-          }),
-        );
-      });
-      return { closed };
-    },
-  });
-  return service;
 }
 
 function catalogIds(service: PluginService): string[] {

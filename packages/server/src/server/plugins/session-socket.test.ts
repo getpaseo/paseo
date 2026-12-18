@@ -1,27 +1,11 @@
-import { type ChildProcess, fork } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { PluginProcessMessage, PluginProcessRequest } from "./plugin-process-protocol.js";
 import { PluginSessionSocket } from "./session-socket.js";
-
-function forkEchoChild(): ChildProcess {
-  return fork(
-    fileURLToPath(new URL("./test-fixtures/plugin-session-echo.cjs", import.meta.url)),
-    [],
-    { serialization: "advanced", stdio: ["ignore", "ignore", "ignore", "ipc"] },
-  );
-}
-
-async function waitForSpawn(child: ChildProcess): Promise<number> {
-  await new Promise<void>((resolve) => child.once("spawn", () => resolve()));
-  if (child.pid === undefined) throw new Error("Child process has no pid");
-  return child.pid;
-}
-
-async function settle(): Promise<void> {
-  await new Promise((resolve) => setImmediate(resolve));
-  await new Promise((resolve) => setImmediate(resolve));
-}
+import {
+  forkEchoChild,
+  settle,
+  waitForSpawn,
+} from "./test-fixtures/plugin-session-socket-harness.js";
 
 describe("PluginSessionSocket", () => {
   it("preserves text and binary frame order across IPC", () => {

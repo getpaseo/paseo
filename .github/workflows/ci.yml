@@ -182,11 +182,17 @@ jobs:
           try {
             if ($paths -and $paths.Count -gt 0) {
               Add-MpPreference -ExclusionPath $paths
+              Write-Host "Add-MpPreference -ExclusionPath succeeded."
             }
-            Add-MpPreference -ExclusionProcess $processes
-            Write-Host "Add-MpPreference succeeded."
           } catch {
-            Write-Warning "Add-MpPreference failed: $($_.Exception.Message)"
+            Write-Warning "Add-MpPreference -ExclusionPath failed: $($_.Exception.Message)"
+          }
+
+          try {
+            Add-MpPreference -ExclusionProcess $processes
+            Write-Host "Add-MpPreference -ExclusionProcess succeeded."
+          } catch {
+            Write-Warning "Add-MpPreference -ExclusionProcess failed: $($_.Exception.Message)"
           }
 
           try {
@@ -447,10 +453,12 @@ jobs:
             src/utils/watch-directory.test.ts \
             src/server/workspace-git-service.observation.test.ts \
             src/server/workspace-git-service.observation.integration.test.ts \
+            src/utils/run-git-command.isolation.test.ts \
             src/utils/run-git-command.posix.test.ts \
             src/utils/run-git-command.windows-shell.test.ts \
             src/server/agent/agent-storage.test.ts \
             src/utils/directory-suggestions.test.ts \
+            src/server/plugins/session-socket.test.ts \
             src/server/plugins/session-socket.posix.test.ts \
             --bail=1
 

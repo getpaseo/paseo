@@ -780,7 +780,6 @@
               "server/plugins/closed-provider-session.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/compiler.test.ts": ["mkdtemp", "rm"],
               "server/plugins/connection-demand.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/plugins/index.posix.test.ts": ["mkdtemp", "rm"],
               "server/plugins/index.test.ts": ["mkdtemp", "rm"],
               "server/plugins/internal-seam.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/lifecycle-archive-before.e2e.test.ts": ["mkdtempSync", "rmSync"],
