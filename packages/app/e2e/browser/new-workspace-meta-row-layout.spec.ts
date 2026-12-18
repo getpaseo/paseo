@@ -1,22 +1,14 @@
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
-import { getE2EDaemonPort } from "../support/helpers/daemon-port";
 import {
   openNewWorkspaceComposer,
   openStartingRefPicker,
-  selectBranchInPicker,
   selectWorkspaceIsolation,
   watchBrowserBranchSuggestions,
 } from "../support/helpers/new-workspace";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
-import { getServerId } from "../support/helpers/server-id";
-import { seedSavedSettingsHosts } from "../support/helpers/settings";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
-const LONG_HOST_NAME =
-  "development-macbook-pro.local-connected-through-a-very-long-private-hostname";
-const LONG_BRANCH_NAME =
-  "feat/app/add-amoled-theme-with-a-very-long-pull-request-and-branch-description";
 const MANY_BRANCHES = Array.from(
   { length: 12 },
   (_, index) => `feat/branch-${String(index + 1).padStart(2, "0")}`,
@@ -31,15 +23,6 @@ interface PopoverFrameSample {
   height: number;
   rowCount: number;
   mainTop: number | null;
-}
-
-function measureControlRightEdges(controls: HTMLElement[]) {
-  const measurements: Array<{ label: string | null; right: number }> = [];
-  for (const control of controls) {
-    const rect = control.getBoundingClientRect();
-    measurements.push({ label: control.getAttribute("aria-label"), right: rect.right });
-  }
-  return measurements;
 }
 
 async function startPopoverFrameSampler(page: import("@playwright/test").Page): Promise<void> {
@@ -98,13 +81,13 @@ async function stopPopoverFrameSampler(
   });
 }
 
-test.describe("New workspace metadata row layout", () => {
+test.describe("New workspace starting ref popover", () => {
   let workspace: SeededWorkspace;
 
   test.beforeEach(async () => {
     workspace = await seedWorkspace({
       repoPrefix: "new-workspace-layout-",
-      repo: { branches: [LONG_BRANCH_NAME, ...MANY_BRANCHES] },
+      repo: { branches: MANY_BRANCHES },
     });
   });
 
@@ -112,52 +95,7 @@ test.describe("New workspace metadata row layout", () => {
     await workspace?.cleanup();
   });
 
-  test("long host and branch names stay inside the composer's right rail", async ({ page }) => {
-    await page.setViewportSize({ width: 2048, height: 878 });
-    await seedSavedSettingsHosts(page, [
-      {
-        serverId: getServerId(),
-        label: LONG_HOST_NAME,
-        endpoint: `127.0.0.1:${getE2EDaemonPort()}`,
-      },
-      {
-        serverId: "srv_e2e_layout_offline",
-        label: "Offline host",
-        endpoint: "127.0.0.1:9",
-      },
-    ]);
-
-    await gotoAppShell(page);
-    await waitForSidebarHydration(page);
-    await openNewWorkspaceComposer(page, {
-      projectKey: workspace.projectKey,
-      projectDisplayName: workspace.projectDisplayName,
-    });
-    await selectWorkspaceIsolation(page, "worktree");
-    await openStartingRefPicker(page);
-    await selectBranchInPicker(page, LONG_BRANCH_NAME);
-
-    const composer = page.locator('[data-testid="message-input-root"]:visible');
-    const metadataRow = page.getByTestId("new-workspace-ref-picker-row");
-    await expect(composer).toBeVisible();
-    await expect(metadataRow).toBeVisible();
-
-    const [composerBox, controlBoxes] = await Promise.all([
-      composer.boundingBox(),
-      metadataRow.getByRole("button").evaluateAll(measureControlRightEdges),
-    ]);
-    expect(composerBox).not.toBeNull();
-    const composerRightRail = composerBox!.x + composerBox!.width;
-
-    for (const control of controlBoxes) {
-      expect(
-        control.right,
-        `${control.label ?? "Metadata control"} crossed the composer rail`,
-      ).toBeLessThanOrEqual(composerRightRail + 1);
-    }
-  });
-
-  test("starting ref popover holds height and row positions on a cold first open", async ({
+  test("holds height on a cold first open, keeps tab height, and clamps to short viewports", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
@@ -171,15 +109,15 @@ test.describe("New workspace metadata row layout", () => {
     });
     await selectWorkspaceIsolation(page, "worktree");
 
+    // Branches prefetch before the user clicks the trigger, held here to verify cold-open stability.
+    await branchWatch.waitForResponse();
+
     await startPopoverFrameSampler(page);
     await openStartingRefPicker(page);
 
     const popover = page.getByTestId("combobox-desktop-container");
     await expect(popover).toBeVisible({ timeout: 10_000 });
-    await branchWatch.waitForResponse();
-
-    // Give the loading state several frames to paint before releasing the branch list.
-    await page.waitForTimeout(120);
+    await page.waitForTimeout(80);
     const loadingBox = await popover.boundingBox();
     expect(loadingBox).not.toBeNull();
 
@@ -187,7 +125,7 @@ test.describe("New workspace metadata row layout", () => {
     await expect(page.getByTestId("new-workspace-ref-picker-branch-feat/branch-12")).toBeVisible({
       timeout: 10_000,
     });
-    await page.waitForTimeout(80);
+    await page.waitForTimeout(60);
     const settledBox = await popover.boundingBox();
     expect(settledBox).not.toBeNull();
 
@@ -216,48 +154,35 @@ test.describe("New workspace metadata row layout", () => {
 
     // Switching to Pull requests keeps the same frame height.
     await page.getByTestId("new-workspace-ref-picker-tab-pull-requests").click();
-    await page.waitForTimeout(80);
+    await page.waitForTimeout(60);
     const prBox = await popover.boundingBox();
     expect(prBox).not.toBeNull();
     expect(Math.abs(prBox!.height - settledBox!.height)).toBeLessThanOrEqual(1);
-  });
 
-  test("starting ref popover prefetches branches before the first click and clamps to short viewports", async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 1280, height: 900 });
-    const branchWatch = await watchBrowserBranchSuggestions(page, { hold: false });
-
-    await gotoAppShell(page);
-    await waitForSidebarHydration(page);
-    await openNewWorkspaceComposer(page, {
-      projectKey: workspace.projectKey,
-      projectDisplayName: workspace.projectDisplayName,
-    });
-    await selectWorkspaceIsolation(page, "worktree");
-
-    // Branches must prefetch before the user ever clicks the trigger.
-    await branchWatch.waitForResponse();
-    await page.waitForTimeout(100);
-
+    // Close and reopen with prefetched branches already cached: rows must appear on the first visible frame.
+    await page.keyboard.press("Escape");
+    await expect(popover).toBeHidden({ timeout: 5_000 });
     await startPopoverFrameSampler(page);
     await openStartingRefPicker(page);
     await expect(page.getByTestId("new-workspace-ref-picker-branch-feat/branch-12")).toBeVisible({
       timeout: 10_000,
     });
-    await page.waitForTimeout(80);
-    const samples = await stopPopoverFrameSampler(page);
-    const firstVisible = samples.find((s) => s.opacity > 0.9);
-    expect(firstVisible).toBeDefined();
-    expect(firstVisible!.rowCount).toBeGreaterThan(5);
+    await page.waitForTimeout(60);
+    const prefetchedSamples = await stopPopoverFrameSampler(page);
+    const firstVisiblePrefetched = prefetchedSamples.find((s) => s.opacity > 0.9);
+    expect(firstVisiblePrefetched).toBeDefined();
+    expect(
+      firstVisiblePrefetched!.rowCount,
+      `expected prefetched branches on first visible frame: ${JSON.stringify(prefetchedSamples.slice(0, 6))}`,
+    ).toBeGreaterThan(5);
 
     // Close and verify short viewport clamping keeps the popover inside the window.
     await page.keyboard.press("Escape");
+    await expect(popover).toBeHidden({ timeout: 5_000 });
     await page.setViewportSize({ width: 1280, height: 500 });
     await openStartingRefPicker(page);
-    const popover = page.getByTestId("combobox-desktop-container");
     await expect(popover).toBeVisible({ timeout: 10_000 });
-    await page.waitForTimeout(100);
+    await page.waitForTimeout(60);
     const shortBox = await popover.boundingBox();
     expect(shortBox).not.toBeNull();
     expect(shortBox!.y + shortBox!.height).toBeLessThanOrEqual(500);

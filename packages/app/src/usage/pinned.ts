@@ -48,6 +48,45 @@ export interface PinnedUsageSource {
 }
 
 /**
+ * What the sidebar Usage item shows: a placeholder until its host and first report list settle,
+ * then the pinned values, or a plain Usage entry when none has data.
+ */
+export type UsageSidebarItemState =
+  | { kind: "loading" }
+  /** `complete` once the report list has loaded; before that, more sources may still arrive. */
+  | { kind: "summary"; sources: readonly PinnedUsageSource[]; complete: boolean }
+  | { kind: "entry" };
+
+export function resolveUsageSidebarItem(input: {
+  /** No host reports usage yet, and one is still connecting. */
+  hostPending: boolean;
+  /** The host's report list has loaded once, or there is nothing to load. */
+  reportsSettled: boolean;
+  sources: readonly PinnedUsageSource[];
+}): UsageSidebarItemState {
+  if (input.sources.length > 0) {
+    return { kind: "summary", sources: input.sources, complete: input.reportsSettled };
+  }
+  if (input.hostPending || !input.reportsSettled) return { kind: "loading" };
+  return { kind: "entry" };
+}
+
+/** Changes whenever the summary's text could take a different width. */
+export function pinnedUsageMeasureKey(sources: readonly PinnedUsageSource[]): string {
+  return sources
+    .map((source) =>
+      [
+        source.key,
+        source.hasError ? "error" : "",
+        ...source.values.map((value) =>
+          [value.valueText, value.shortLabel, value.compactLabel].join(" "),
+        ),
+      ].join("\u0000"),
+    )
+    .join("\u0001");
+}
+
+/**
  * How much of each value the summary has room for. The first four are one line, richest first;
  * `wrapped` is the values alone on up to two lines, once even they do not fit on one.
  */

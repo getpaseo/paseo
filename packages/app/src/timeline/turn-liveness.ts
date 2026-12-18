@@ -5,6 +5,7 @@ export interface ActiveTurnIdentity {
 
 export type TurnLiveness =
   | { phase: "idle"; cancellationRequestId: number | null; closedTurnId?: string }
+  | { phase: "pending_next"; cancellationRequestId: number | null; closedTurnId?: string }
   | {
       phase: "open";
       turnId: string | null;
@@ -13,9 +14,9 @@ export type TurnLiveness =
     };
 
 export type TurnLivenessTransition =
-  | { type: "snapshot"; activeTurn: ActiveTurnIdentity | null }
-  | { type: "stream_open"; turn: ActiveTurnIdentity }
-  | { type: "stream_close"; turnId: string | null }
+  | { type: "snapshot"; activeTurn: ActiveTurnIdentity | null; nextTurnPending?: boolean }
+  | { type: "stream_open"; turn: ActiveTurnIdentity; fromPrompt?: boolean }
+  | { type: "stream_close"; turnId: string | null; nextTurnPending?: boolean }
   | { type: "cancellation_started"; requestId: number }
   | { type: "cancellation_settled"; requestId: number }
   | { type: "destructive_close" };
@@ -83,6 +84,14 @@ export function resolveTurnPresentation(
       turnId: liveness.turnId,
     };
   }
+  if (liveness.phase === "pending_next") {
+    return {
+      isActive: true,
+      isCancelling: liveness.cancellationRequestId !== null,
+      startedAt: null,
+      turnId: null,
+    };
+  }
   return {
     isActive: hasActiveSubmission,
     isCancelling: liveness.cancellationRequestId !== null,
@@ -109,7 +118,11 @@ export function resolveTimelineTurnPresentation(
   };
 }
 
-function closeTurn(current: TurnLiveness, turnId: string | null): TurnLiveness {
+function closeTurn(
+  current: TurnLiveness,
+  turnId: string | null,
+  nextTurnPending?: boolean,
+): TurnLiveness {
   // COMPAT(agentTurnIdentity): added in v0.2.6, remove after 2027-01-31 once daemon floor >= v0.2.6.
   const targetsDifferentIdentifiedTurn =
     current.phase === "open" &&
@@ -121,6 +134,11 @@ function closeTurn(current: TurnLiveness, turnId: string | null): TurnLiveness {
   // so a lagging running snapshot (even after an empty directory catch-up) cannot re-open a turn
   // the stream already ended.
   const closedTurnId = turnId ?? (current.phase === "open" ? current.turnId : current.closedTurnId);
+  if (nextTurnPending) {
+    return closedTurnId
+      ? { phase: "pending_next", cancellationRequestId: null, closedTurnId }
+      : { phase: "pending_next", cancellationRequestId: null };
+  }
   return closedTurnId
     ? { phase: "idle", cancellationRequestId: null, closedTurnId }
     : TURN_LIVENESS_IDLE;
@@ -137,8 +155,45 @@ function openTurn(current: TurnLiveness, activeTurn: ActiveTurnIdentity): TurnLi
     turnId: activeTurn.turnId,
     startedAt: sameTurn ? (current.startedAt ?? activeTurn.startedAt) : activeTurn.startedAt,
     cancellationRequestId:
-      sameTurn || current.phase === "idle" ? current.cancellationRequestId : null,
+      sameTurn || current.phase !== "open" ? current.cancellationRequestId : null,
   };
+}
+
+function isClosedTurnId(current: TurnLiveness, turnId: string | null): boolean {
+  return (
+    current.phase !== "open" &&
+    current.closedTurnId !== undefined &&
+    turnId !== null &&
+    turnId === current.closedTurnId
+  );
+}
+
+function reduceSnapshotTurnLiveness(
+  current: TurnLiveness,
+  transition: Extract<TurnLivenessTransition, { type: "snapshot" }>,
+): TurnLiveness {
+  if (!transition.activeTurn) {
+    if (transition.nextTurnPending) {
+      if (current.phase === "pending_next") return current;
+      return current.phase === "idle" && current.closedTurnId !== undefined
+        ? {
+            phase: "pending_next",
+            cancellationRequestId: current.cancellationRequestId,
+            closedTurnId: current.closedTurnId,
+          }
+        : { phase: "pending_next", cancellationRequestId: current.cancellationRequestId };
+    }
+    if (current.phase === "idle") {
+      return current.cancellationRequestId === null
+        ? current
+        : { ...current, cancellationRequestId: null };
+    }
+    return TURN_LIVENESS_IDLE;
+  }
+  if (isClosedTurnId(current, transition.activeTurn.turnId)) {
+    return current;
+  }
+  return openTurn(current, transition.activeTurn);
 }
 
 export function reduceTurnLiveness(
@@ -158,27 +213,24 @@ export function reduceTurnLiveness(
   }
 
   if (transition.type === "stream_close") {
-    return closeTurn(current, transition.turnId);
+    return closeTurn(current, transition.turnId, transition.nextTurnPending);
   }
 
   if (transition.type === "snapshot") {
-    if (!transition.activeTurn) {
-      if (current.phase === "idle") {
-        return current.cancellationRequestId === null
-          ? current
-          : { ...current, cancellationRequestId: null };
-      }
-      return TURN_LIVENESS_IDLE;
-    }
-    if (
-      current.phase === "idle" &&
-      current.closedTurnId !== undefined &&
-      transition.activeTurn.turnId === current.closedTurnId
-    ) {
-      return current;
-    }
-    return openTurn(current, transition.activeTurn);
+    return reduceSnapshotTurnLiveness(current, transition);
   }
 
+  if (
+    transition.fromPrompt &&
+    current.phase === "open" &&
+    current.turnId !== null &&
+    transition.turn.turnId !== null &&
+    current.turnId !== transition.turn.turnId
+  ) {
+    return current;
+  }
+  if (isClosedTurnId(current, transition.turn.turnId)) {
+    return current;
+  }
   return openTurn(current, transition.turn);
 }

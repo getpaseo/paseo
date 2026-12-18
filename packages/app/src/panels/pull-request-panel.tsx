@@ -20,7 +20,8 @@ const CENTERED_PADDED_STYLE = {
 
 function PullRequestPanel() {
   const { t } = useTranslation();
-  const { serverId, workspaceId, target } = usePaneContext();
+  const { workspace, target } = usePaneContext();
+  const { serverId, workspaceId } = workspace;
   const cwd = useWorkspaceDirectory(serverId, workspaceId) ?? "";
   invariant(target.kind === "pull_request", "PullRequestPanel requires pull_request target");
   const prPane = useRetainedPullRequestData({ serverId, cwd }, "content");

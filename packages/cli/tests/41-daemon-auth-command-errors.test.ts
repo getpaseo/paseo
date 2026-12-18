@@ -10,10 +10,10 @@ const daemon = await startTestDaemon({
   env: { PASEO_PASSWORD: "shared-secret" },
 });
 
-async function lsError(password: string, remoteClient = false) {
+async function lsError(password: string) {
   const result = await runLocalPaseo(["ls", "--json"], {
-    PASEO_HOME: remoteClient ? "" : daemon.paseoHome,
-    PASEO_HOST: remoteClient ? `127.0.0.1:${daemon.port}` : "",
+    PASEO_HOME: "",
+    PASEO_HOST: `127.0.0.1:${daemon.port}`,
     PASEO_PASSWORD: password,
   });
   assert.notStrictEqual(result.exitCode, 0, "ls should fail without a valid password");
@@ -27,12 +27,12 @@ async function lsError(password: string, remoteClient = false) {
 try {
   {
     console.log("Test 1: a client outside the daemon home needs PASEO_PASSWORD");
-    const error = await lsError("", true);
+    const error = await lsError("");
     assert.strictEqual(error.code, "AUTH_REQUIRED");
     assert.match(error.message, /Password required/);
     assert.match(error.details, /PASEO_PASSWORD/);
     assert.doesNotMatch(error.details, /daemon start/);
-    console.log("✓ client without the local credential is asked for PASEO_PASSWORD\n");
+    console.log("✓ network client is asked for PASEO_PASSWORD\n");
   }
 
   {

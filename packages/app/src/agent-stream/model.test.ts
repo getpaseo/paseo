@@ -129,7 +129,9 @@ describe("buildAgentStreamRenderModel", () => {
   it("virtualizes a desktop web turn that runs past the mounted cap", () => {
     const length = MAX_MOUNTED_WEB_WINDOW_ITEMS + 80;
     const tail = Array.from({ length }, (_, index) => ({
-      ...userMessage(`row-${index}`, index % 60),
+      ...(index === 0
+        ? userMessage(`row-${index}`, index % 60)
+        : assistantMessage(`row-${index}`, index % 60)),
       turnId: "long-run",
     }));
 
