@@ -272,6 +272,7 @@ describe("process-probe", () => {
         TERMINAL_WORKER_MARKER_ARG,
         recordId,
       ]);
+      const realInspection = await createTerminalWorkerProcessInspector().inspect(stranded.pid!);
       const record: TerminalWorkerIdentityTarget = {
         pid: stranded.pid!,
         socketPath: closedSocketPath,
@@ -280,7 +281,14 @@ describe("process-probe", () => {
       };
 
       await expect(
-        waitForProcessExit({ kind: "terminal-worker", record }, { timeoutMs: 120, intervalMs: 25 }),
+        waitForProcessExit(
+          {
+            kind: "terminal-worker",
+            record,
+            inspector: { inspect: async () => realInspection },
+          },
+          { timeoutMs: 120, intervalMs: 25 },
+        ),
       ).rejects.toThrow(/terminal-worker .*ownership=stranded/);
     });
   });
@@ -335,6 +343,7 @@ describe("process-probe", () => {
             kind: "process-identity",
             pid: child.pid!,
             startedAt: inspection.snapshot.startedAt,
+            inspector: { inspect: async () => inspection },
           },
           { timeoutMs: 120, intervalMs: 25 },
         ),

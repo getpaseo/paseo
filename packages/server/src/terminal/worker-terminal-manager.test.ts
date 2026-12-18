@@ -2997,9 +2997,12 @@ it("force closes a worker from cleanup without a grace period", async () => {
     cleanedUp = true;
   } finally {
     if (!cleanedUp) {
-      await stopTcpTestProgramByPortFile(portFile);
-      if (detached) {
-        await reapTerminalWorkers({ paseoHome, gracefulMs: 0 }).catch(() => {});
+      try {
+        await stopTcpTestProgramByPortFile(portFile);
+      } finally {
+        if (detached) {
+          await reapTerminalWorkers({ paseoHome, gracefulMs: 0 }).catch(() => {});
+        }
       }
     }
   }

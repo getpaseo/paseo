@@ -55,7 +55,7 @@ export interface WaitForProcessExitOptions {
   intervalMs?: number;
 }
 
-type ProbeOutcome = { exited: true } | { exited: false; detail: string };
+type ProbeOutcome = { exited: true } | { exited: false; detail: string; lookupTimedOut?: boolean };
 
 export type EndpointProbeResult =
   | { status: "accepting" }
@@ -107,9 +107,13 @@ export async function waitForProcessExit(
   while (Date.now() < deadline) {
     const remainingMs = deadline - Date.now();
     await delay(Math.min(intervalMs, Math.max(1, remainingMs)));
-    outcome = await probe(Math.max(50, deadline - Date.now()));
-    if (outcome.exited) {
+    const nextOutcome = await probe(Math.max(50, deadline - Date.now()));
+    if (nextOutcome.exited) {
       return;
+    }
+    // Keep a concrete ownership/endpoint diagnosis if a final near-deadline slice timed out.
+    if (!nextOutcome.lookupTimedOut || outcome.lookupTimedOut) {
+      outcome = nextOutcome;
     }
   }
 
@@ -167,9 +171,13 @@ async function runWithRemainingBudget(
   try {
     return await Promise.race([
       work(),
-      delay(budgetMs, { exited: false, detail: timeoutDetail } satisfies ProbeOutcome, {
-        signal: timeout.signal,
-      }),
+      delay(
+        budgetMs,
+        { exited: false, detail: timeoutDetail, lookupTimedOut: true } satisfies ProbeOutcome,
+        {
+          signal: timeout.signal,
+        },
+      ),
     ]);
   } finally {
     timeout.abort();

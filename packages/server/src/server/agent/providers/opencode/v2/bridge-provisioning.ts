@@ -68,37 +68,41 @@ export async function provisionLocalBridge(
   const runtime: BridgeProvisioningRuntime =
     operations === defaultRuntime ? defaultRuntime : { ...defaultRuntime, ...operations };
   const directory = path.join(input.configDirectory, "plugins", "paseo-managed-bridge");
-  await serializeProvisionForDirectory(directory, runtime.platform, async () => {
-    await runtime.mkdir(path.dirname(directory), { recursive: true });
-    let created = false;
-    try {
-      await runtime.mkdir(directory);
-      created = true;
-    } catch (error) {
-      if (getErrorCode(error) !== "EEXIST") throw error;
-    }
-    const manifest = path.join(directory, "package.json");
-    if (created) {
-      await runtime.writeFileAtomic(manifest, PACKAGE);
-    } else if (!isManagedPackage(await readManagedManifest(manifest, runtime))) {
-      throw new Error(`Cannot install OpenCode bridge: ${directory} is not managed by Paseo`);
-    }
-    const artifact = await runtime.readBinaryFile(input.artifact);
-    const state = await runtime.readBinaryFile(
-      path.join(path.dirname(input.artifact), "state.mjs"),
-    );
-    const stateTarget = path.join(directory, "state.mjs");
-    const existingState = await readOptionalBinaryFile(stateTarget, runtime);
-    if (!existingState) {
-      await runtime.writeFileAtomic(stateTarget, state);
-    } else if (!existingState.equals(state)) {
-      throw new Error(`Cannot update OpenCode bridge state module at ${stateTarget}`);
-    }
-    const target = path.join(directory, "server.js");
-    const existing = await readOptionalBinaryFile(target, runtime);
-    if (!existing?.equals(artifact)) {
-      await runtime.writeFileAtomic(target, artifact);
-    }
+  await serializeProvisionForDirectory({
+    directory,
+    platform: runtime.platform,
+    task: async () => {
+      await runtime.mkdir(path.dirname(directory), { recursive: true });
+      let created = false;
+      try {
+        await runtime.mkdir(directory);
+        created = true;
+      } catch (error) {
+        if (getErrorCode(error) !== "EEXIST") throw error;
+      }
+      const manifest = path.join(directory, "package.json");
+      if (created) {
+        await runtime.writeFileAtomic(manifest, PACKAGE);
+      } else if (!isManagedPackage(await readManagedManifest(manifest, runtime))) {
+        throw new Error(`Cannot install OpenCode bridge: ${directory} is not managed by Paseo`);
+      }
+      const artifact = await runtime.readBinaryFile(input.artifact);
+      const state = await runtime.readBinaryFile(
+        path.join(path.dirname(input.artifact), "state.mjs"),
+      );
+      const stateTarget = path.join(directory, "state.mjs");
+      const existingState = await readOptionalBinaryFile(stateTarget, runtime);
+      if (!existingState) {
+        await runtime.writeFileAtomic(stateTarget, state);
+      } else if (!existingState.equals(state)) {
+        throw new Error(`Cannot update OpenCode bridge state module at ${stateTarget}`);
+      }
+      const target = path.join(directory, "server.js");
+      const existing = await readOptionalBinaryFile(target, runtime);
+      if (!existing?.equals(artifact)) {
+        await runtime.writeFileAtomic(target, artifact);
+      }
+    },
   });
 }
 
@@ -107,11 +111,15 @@ function normalizeDirectoryKey(directory: string, platform: NodeJS.Platform): st
   return platform === "win32" ? resolved.toLowerCase() : resolved;
 }
 
-async function serializeProvisionForDirectory(
-  directory: string,
-  platform: NodeJS.Platform,
-  task: () => Promise<void>,
-): Promise<void> {
+async function serializeProvisionForDirectory({
+  directory,
+  platform,
+  task,
+}: {
+  directory: string;
+  platform: NodeJS.Platform;
+  task: () => Promise<void>;
+}): Promise<void> {
   const key = normalizeDirectoryKey(directory, platform);
   const previous = inFlightProvisions.get(key) ?? Promise.resolve();
   const current = previous.catch(() => undefined).then(task);
@@ -152,12 +160,12 @@ async function readManagedManifest(
   const retryCodes =
     runtime.platform === "win32" ? WINDOWS_MANIFEST_RETRY_CODES : POSIX_MANIFEST_RETRY_CODES;
   try {
-    return await readWithRetry(
-      () => runtime.readTextFile(file),
+    return await readWithRetry({
+      read: () => runtime.readTextFile(file),
       retryCodes,
-      MANIFEST_RETRY_BUDGET_MS,
+      budgetMs: MANIFEST_RETRY_BUDGET_MS,
       runtime,
-    );
+    });
   } catch (error) {
     if (getErrorCode(error) === "ENOENT") {
       return "";
@@ -172,12 +180,12 @@ async function readOptionalBinaryFile(
 ): Promise<Buffer | undefined> {
   const retryCodes = runtime.platform === "win32" ? WINDOWS_LOCK_ERROR_CODES : new Set<string>();
   try {
-    return await readWithRetry(
-      () => runtime.readBinaryFile(file),
+    return await readWithRetry({
+      read: () => runtime.readBinaryFile(file),
       retryCodes,
-      FILE_LOCK_RETRY_BUDGET_MS,
+      budgetMs: FILE_LOCK_RETRY_BUDGET_MS,
       runtime,
-    );
+    });
   } catch (error) {
     if (getErrorCode(error) === "ENOENT") {
       return undefined;
@@ -186,12 +194,17 @@ async function readOptionalBinaryFile(
   }
 }
 
-async function readWithRetry<T>(
-  read: () => Promise<T>,
-  retryCodes: ReadonlySet<string>,
-  budgetMs: number,
-  runtime: Pick<BridgeProvisioningRuntime, "now" | "sleep">,
-): Promise<T> {
+async function readWithRetry<T>({
+  read,
+  retryCodes,
+  budgetMs,
+  runtime,
+}: {
+  read: () => Promise<T>;
+  retryCodes: ReadonlySet<string>;
+  budgetMs: number;
+  runtime: Pick<BridgeProvisioningRuntime, "now" | "sleep">;
+}): Promise<T> {
   const deadline = runtime.now() + budgetMs;
   for (;;) {
     try {

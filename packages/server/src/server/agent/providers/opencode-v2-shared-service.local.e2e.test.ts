@@ -445,12 +445,31 @@ describe("OpenCode v2 discovered concurrent launches", () => {
     });
     cleanups.push(() => secondaryClient.shutdown());
 
-    const hubs = await Promise.all(
+    const startAllWithCleanup = async <T>(
+      tasks: Array<Promise<T>>,
+      cleanupOf: (value: T) => () => Promise<void>,
+    ): Promise<T[]> => {
+      const results = await Promise.allSettled(tasks);
+      for (const result of results) {
+        if (result.status === "fulfilled") {
+          cleanups.push(cleanupOf(result.value));
+        }
+      }
+      const rejected = results.find(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      if (rejected) {
+        throw rejected.reason;
+      }
+      return results.map((result) => (result as PromiseFulfilledResult<T>).value);
+    };
+
+    const hubs = await startAllWithCleanup(
       [1, 2].map((index) =>
         HttpMcpFixture.start({ token: `concurrent-token-${index}`, marker: `CONCURRENT_${index}` }),
       ),
+      (hub) => () => hub.close(),
     );
-    for (const hub of hubs) cleanups.push(() => hub.close());
 
     const launchInputs = [
       hubLaunch({
@@ -469,16 +488,17 @@ describe("OpenCode v2 discovered concurrent launches", () => {
       }),
     ] as const;
 
-    const [first, second] = await Promise.all([
-      primaryClient.createSession(launchInputs[0].config, launchInputs[0].launch, {
-        persistSession: false,
-      }),
-      secondaryClient.createSession(launchInputs[1].config, launchInputs[1].launch, {
-        persistSession: false,
-      }),
-    ]);
-    cleanups.push(() => first.close());
-    cleanups.push(() => second.close());
+    const [first, second] = await startAllWithCleanup(
+      [
+        primaryClient.createSession(launchInputs[0].config, launchInputs[0].launch, {
+          persistSession: false,
+        }),
+        secondaryClient.createSession(launchInputs[1].config, launchInputs[1].launch, {
+          persistSession: false,
+        }),
+      ],
+      (session) => () => session.close(),
+    );
 
     const [firstResult, secondResult] = await Promise.all([
       first.run(`concurrent-1 ${scriptedCall("hub_marker")}`),

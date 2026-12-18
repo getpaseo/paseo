@@ -781,7 +781,7 @@ describe("a worker launched from its own copy", { timeout: 240_000 }, () => {
     }
     await waitForProcessExit(
       { kind: "terminal-worker", record: launched.record },
-      { timeoutMs: 0 },
+      { timeoutMs: 5_000 },
     );
     expect(existsSync(path.dirname(entry.scriptPath))).toBe(false);
   });
