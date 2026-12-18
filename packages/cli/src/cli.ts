@@ -39,6 +39,12 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     },
   },
   {
+    name: "inbox",
+    args: [],
+    description: "Read owner-action items across connected Paseo hosts",
+    load: async () => (await import("./commands/inbox.js")).createInboxCommand(),
+  },
+  {
     name: "run",
     args: ["<prompt>"],
     description: "Create and start an agent with a task",

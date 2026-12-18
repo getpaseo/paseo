@@ -17,6 +17,7 @@ The Paseo CLI lets you manage agents from your terminal. It's the same interface
 ```bash
 paseo run "fix the tests"            # Start an agent
 paseo ls                             # List running agents
+paseo inbox                          # List owner-action items
 paseo attach <id>                    # Stream agent output
 paseo send <id> "also fix linting"   # Send follow-up task
 paseo logs <id>                      # View agent timeline
@@ -90,6 +91,34 @@ JSON output never includes connection credentials.
 `update --meta` replaces supplied keys; `--remove-meta` removes keys. Replacing a connection retains
 the pinned daemon identity. Add `--replace-identity` with `--connection` only after verifying a changed
 destination. `rm` removes the saved connection; agents and workspaces on that host keep running.
+
+## Action inbox
+
+Read questions, approvals, failures, and review-ready agent runs without changing them:
+
+```bash
+paseo inbox
+paseo inbox --workspace "Release prep"
+paseo inbox --workspace wks_123 --state pending
+paseo inbox --server build-box --json
+```
+
+The command reads the selected daemon and its online connected hosts. Each item includes its source
+server ID, workspace ID and name, agent ID, state, kind, safe summary, timestamp, and Paseo deep
+link. `pending` means the agent is waiting for a question, approval, or other input. `historical`
+means a failed or finished run still needs review. Host-qualified IDs keep agents and requests from
+different machines distinct.
+
+`--workspace` matches an exact workspace ID or name. `--server` matches an exact server ID,
+registration ID, or host label. Add `--state pending` or `--state historical` to select one state.
+Use `--limit` to bound a page. In JSON output, pass `pageInfo.nextCursor` to `--cursor` while
+`pageInfo.hasMore` is true. The command reads every source API page before applying result
+pagination, so a page is not limited to the daemon's first agent page.
+
+Action inbox agent cards are derived from the authenticated agent and workspace APIs; there is no
+separate plugin-state endpoint for them. The command is read-only and cannot approve, deny, answer,
+dismiss, mark read, or clear an item. Device-local read markers and Action inbox pull-request rows
+are not included.
 
 ## Provider diagnostics
 

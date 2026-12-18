@@ -148,6 +148,7 @@ paseo run --provider claude/opus-4.6 "implement user authentication"
 paseo run --provider codex/gpt-5.5 --worktree feature-x "implement feature X"
 
 paseo ls                           # list running agents
+paseo inbox                        # list questions, approvals, failures, and review-ready work
 paseo attach abc123                # stream live output
 paseo send abc123 "also add tests" # follow-up task
 

@@ -52,7 +52,19 @@ describe("canonical CLI surface", () => {
     expect(help).toContain("project");
     expect(help).toContain("workspace");
     expect(help).toContain("heartbeat");
+    expect(help).toContain("inbox");
     expect(help).not.toContain("worktree");
+  });
+
+  it("offers read-only Action inbox filters and pagination", async () => {
+    const inbox = (await createCli()).commands.find((command) => command.name() === "inbox");
+    const help = inbox?.helpInformation();
+
+    expect(help).toContain("--workspace <name-or-id>");
+    expect(help).toContain("--server <id-or-label>");
+    expect(help).toContain("--state <state>");
+    expect(help).toContain("--limit <n>");
+    expect(help).toContain("--cursor <item-id>");
   });
 
   it("offers identical top-level and daemon config reload commands", async () => {
