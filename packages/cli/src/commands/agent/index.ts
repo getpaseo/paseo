@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { runModeCommand } from "./mode.js";
+import { createQueueCommand } from "./queue.js";
 import { addArchiveOptions, runArchiveCommand } from "./archive.js";
 import { addDeleteOptions, runDeleteCommand } from "./delete.js";
 import { addLsOptions, runLsCommand } from "./ls.js";
@@ -68,6 +69,8 @@ export function createAgentCommand(): Command {
   addJsonAndDaemonHostOptions(addWaitOptions(agent.command("wait"))).action(
     withOutput(runWaitCommand),
   );
+
+  agent.addCommand(createQueueCommand());
 
   // Advanced agent commands (less common operations)
   addJsonAndDaemonHostOptions(

@@ -2326,6 +2326,7 @@ export const CancelAgentRequestMessageSchema = z.object({
   type: z.literal("cancel_agent_request"),
   agentId: z.string(),
   requestId: z.string().optional(),
+  includeHeldQueue: z.boolean().optional(),
 });
 
 export const RestartServerRequestMessageSchema = z.object({
@@ -2453,6 +2454,20 @@ export const QueuedAgentMessagePayloadSchema = z.object({
 
 export type QueuedAgentMessagePayload = z.infer<typeof QueuedAgentMessagePayloadSchema>;
 
+export const AgentQueueSummarySchema = z.object({
+  held: z.boolean(),
+  items: z.array(
+    z.object({
+      position: z.number().int().positive(),
+      messageId: z.string(),
+      state: z.enum(["queued", "dispatching", "held"]),
+      source: QueuedMessageSenderSchema,
+      firstLine: z.string(),
+    }),
+  ),
+});
+export type AgentQueueSummary = z.infer<typeof AgentQueueSummarySchema>;
+
 export { AgentQueueCollection };
 
 const AgentQueueSyncSchemas = defineSyncCollectionSchemas({
@@ -2478,6 +2493,12 @@ export const AgentQueuePromoteRequestMessageSchema = z.object({
   agentId: z.string(),
   messageId: z.string(),
   activeTurnBehavior: ActiveTurnBehaviorSchema,
+  requestId: z.string(),
+});
+
+export const AgentQueueResumeRequestMessageSchema = z.object({
+  type: z.literal("agent.queue.resume.request"),
+  agentId: z.string(),
   requestId: z.string(),
 });
 
@@ -4223,6 +4244,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ArchivedAgentHeadSyncRequestMessageSchema,
   AgentQueueWithdrawRequestMessageSchema,
   AgentQueuePromoteRequestMessageSchema,
+  AgentQueueResumeRequestMessageSchema,
   ProviderSubagentTimelineRequestMessageSchema,
   SetAgentTimelineSubscriptionRequestMessageSchema,
   AgentForkContextRequestMessageSchema,
@@ -4794,6 +4816,7 @@ export const ServerInfoStatusPayloadSchema = z
         nonAgentMessageQueue: z.boolean().optional(),
         // COMPAT(agentMessageQueue): added in v0.18.2, remove gate after 2027-06-01.
         agentMessageQueue: z.boolean().optional(),
+        agentQueueResume: z.boolean().optional(),
         // COMPAT(agentTurnIdentity): accept peers that observed pre-release v0.2.6 through 2027-01-31.
         agentTurnIdentity: z.boolean().optional(),
         // COMPAT(projectlessWorkspaces): added in v0.22.0, remove gate after 2027-06-10.
@@ -6027,6 +6050,16 @@ export const AgentQueuePromoteResponseMessageSchema = z.object({
   }),
 });
 
+export const AgentQueueResumeResponseMessageSchema = z.object({
+  type: z.literal("agent.queue.resume.response"),
+  payload: z.object({
+    requestId: z.string(),
+    agentId: z.string(),
+    resumed: z.boolean(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const ProviderSubagentTimelineResponseMessageSchema = z.object({
   type: z.literal("agent.provider_subagents.timeline.get.response"),
   payload: z.object({
@@ -6157,6 +6190,7 @@ export const CancelAgentResponseMessageSchema = z.object({
     agentId: z.string(),
     agent: AgentSnapshotPayloadSchema.nullable(),
     error: z.string().nullable().optional(),
+    heldQueueFirstLines: z.array(z.string()).optional(),
   }),
 });
 
@@ -8742,6 +8776,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentQueueSyncResponseMessageSchema,
   AgentQueueWithdrawResponseMessageSchema,
   AgentQueuePromoteResponseMessageSchema,
+  AgentQueueResumeResponseMessageSchema,
   AgentQueueUpdateMessageSchema,
   ArchivedWorkspaceHeadSyncResponseMessageSchema,
   ArchivedWorkspaceHeadUpdateMessageSchema,

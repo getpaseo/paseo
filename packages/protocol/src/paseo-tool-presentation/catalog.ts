@@ -227,6 +227,12 @@ export const PASEO_TOOL_CATALOG = {
     context: targetAgent(),
     detail: { inputOrder: ["agentId"] },
   },
+  resume_agent_queue: {
+    label: "Resume queue",
+    completedLabel: "Resumed queue",
+    context: targetAgent(),
+    detail: { inputOrder: ["agentId"] },
+  },
   archive_agent: {
     label: "Archive agent",
     completedLabel: "Archived agent",

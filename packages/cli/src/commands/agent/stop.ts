@@ -1,4 +1,6 @@
+import { stripVTControlCharacters } from "node:util";
 import { Command } from "commander";
+import { describeDaemonTarget } from "../../utils/daemon-target.js";
 import { connectToDaemon } from "../../utils/client.js";
 import { isSameOrDescendantPath } from "../../utils/paths.js";
 import type {
@@ -8,10 +10,18 @@ import type {
   CommandError,
 } from "../../output/index.js";
 
+interface HeldQueueReminder {
+  agentId: string;
+  count: number;
+  firstLines: string[];
+  resumeCommand: string;
+}
+
 /** Result type for agent stop command */
 export interface StopResult {
   stoppedCount: number;
   agentIds: string[];
+  heldQueues?: HeldQueueReminder[];
 }
 
 /** Schema for stop command output */
@@ -36,6 +46,19 @@ export interface AgentStopOptions extends CommandOptions {
 
 export type AgentStopResult = SingleResult<StopResult>;
 
+function formatResumeCommand(agentId: string, options: AgentStopOptions): string {
+  const quote = (arg: string) =>
+    /^[\w./:@-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'";
+  const base = `paseo agent queue resume ${quote(agentId)}`;
+  if (options.home) return `${base} --home ${quote(options.home)}`;
+  if (!options.host) return base;
+  const host = describeDaemonTarget(options.daemonTarget);
+  if (host !== options.host && (host.includes("REDACTED") || !host.includes("://"))) {
+    return `${base} (use the same --host selector)`;
+  }
+  return `${base} --host ${quote(host)}`;
+}
+
 export async function runStopCommand(
   id: string | undefined,
   options: AgentStopOptions,
@@ -57,6 +80,7 @@ export async function runStopCommand(
     const fetchPayload = await client.fetchAgents({ filter: { includeArchived: true } });
     let agents = fetchPayload.entries.map((entry) => entry.agent);
     const stoppedIds: string[] = [];
+    const heldQueues: HeldQueueReminder[] = [];
 
     if (options.all) {
       // Stop all agents (not archived)
@@ -86,8 +110,8 @@ export async function runStopCommand(
       agents.map(async (agent) => {
         if (agent.status !== "running") return { ok: true as const, id: agent.id, stopped: false };
         try {
-          await client.cancelAgent(agent.id);
-          return { ok: true as const, id: agent.id, stopped: true };
+          const firstLines = await client.cancelAgentWithHeldQueue(agent.id);
+          return { ok: true as const, id: agent.id, stopped: true, firstLines };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
           return { ok: false as const, id: agent.id, message };
@@ -101,18 +125,42 @@ export async function runStopCommand(
       }
       if (result.stopped) {
         stoppedIds.push(result.id);
+        if (result.firstLines?.length) {
+          heldQueues.push({
+            agentId: result.id,
+            count: result.firstLines.length,
+            firstLines: result.firstLines,
+            resumeCommand: formatResumeCommand(result.id, options),
+          });
+        }
       }
     }
 
     await client.close();
+
+    let schema = stopSchema;
+    if (heldQueues.length) {
+      const { renderTable } = await import("../../output/table.js");
+      const reminders = heldQueues.flatMap(({ agentId, count, firstLines, resumeCommand }) => [
+        `${count} held ${count === 1 ? "message" : "messages"} for ${agentId}.`,
+        ...firstLines.map((line) => `  ${stripVTControlCharacters(line)}`),
+        `Resume with ${resumeCommand}`,
+      ]);
+      schema = {
+        ...stopSchema,
+        renderHuman: (result, outputOptions) =>
+          [renderTable(result, outputOptions), ...reminders].join("\n"),
+      };
+    }
 
     return {
       type: "single",
       data: {
         stoppedCount: stoppedIds.length,
         agentIds: stoppedIds,
+        ...(heldQueues.length ? { heldQueues } : {}),
       },
-      schema: stopSchema,
+      schema,
     };
   } catch (err) {
     await client.close().catch(() => {});
