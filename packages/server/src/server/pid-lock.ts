@@ -206,7 +206,10 @@ interface AcquirePidLockOptions {
   ownerPid?: number;
 }
 
-export function isSamePidLock(left: PidLockIdentity, right: PidLockIdentity): boolean {
+export function isSamePidLock(
+  left: PidLockIdentity | PidLockInfo,
+  right: PidLockIdentity | PidLockInfo,
+): boolean {
   return left.pid === right.pid && left.startedAt === right.startedAt;
 }
 
