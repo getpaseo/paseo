@@ -5566,8 +5566,8 @@ describe("exact GitHub pull request observations", () => {
     if (!orderByMatch?.[1]) {
       throw new Error(`Expected orderBy argument on comments connection: ${match[1]}`);
     }
-    expect(orderByMatch[1]).toMatch(/field\s*:\s*UPDATED_AT/);
-    expect(orderByMatch[1]).toMatch(/direction\s*:\s*ASC/);
+    expect(orderByMatch[1]).toMatch(/\bfield\s*:\s*UPDATED_AT\b/);
+    expect(orderByMatch[1]).toMatch(/\bdirection\s*:\s*ASC\b/);
     const selectedFields = new Set(match[2].trim().split(/\s+/));
     for (const field of expectedFields) {
       expect(selectedFields).toContain(field);
