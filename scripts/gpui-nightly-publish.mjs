@@ -688,8 +688,8 @@ async function uploadAndVerifyTargets({
         repo,
       },
       {
-        ...(uploadAttempts !== undefined ? { attempts: uploadAttempts } : {}),
-        ...(uploadBackoffMs !== undefined ? { backoffMs: uploadBackoffMs } : {}),
+        attempts: uploadAttempts,
+        backoffMs: uploadBackoffMs,
         sleep,
         upload: ({ release: targetTag, file, repo: targetRepo }) => {
           const result = runGh(["release", "upload", targetTag, file, "--repo", targetRepo]);
@@ -789,17 +789,20 @@ export async function publishGpuiNightly(options, deps = {}) {
   if (Boolean(macosDir) !== Boolean(linuxDir)) {
     throw new Error("Provide both macosDir and linuxDir, or only stagedDir.");
   }
-  const staged = macosDir
-    ? await stageGpuiNightlyAssets({
-        macosDir,
-        linuxDir,
-        stagedDir,
-        version: normalizedVersion,
-      })
-    : await verifyStagedGpuiNightlyAssets({
-        stagedDir,
-        version: normalizedVersion,
-      });
+  let staged;
+  if (macosDir) {
+    staged = await stageGpuiNightlyAssets({
+      macosDir,
+      linuxDir,
+      stagedDir,
+      version: normalizedVersion,
+    });
+  } else {
+    staged = await verifyStagedGpuiNightlyAssets({
+      stagedDir,
+      version: normalizedVersion,
+    });
+  }
   const orderedUploadNames = [staged.names.dmg, staged.names.tarGz, staged.names.checksums];
 
   const release = ghApiJson(runGh, `repos/${repo}/releases/tags/${tag}`);
@@ -836,20 +839,20 @@ export async function publishGpuiNightly(options, deps = {}) {
   }
 
   const missingNames = orderedUploadNames.filter((name) => !existingTargets.has(name));
-  const uploaded =
-    missingNames.length === 0
-      ? []
-      : await uploadAndVerifyTargets({
-          tag,
-          repo,
-          releaseId: release.id,
-          stagedDir,
-          orderedUploadNames,
-          missingNames,
-          preExistingIds,
-          staged,
-          deps: resolvedDeps,
-        });
+  let uploaded = [];
+  if (missingNames.length > 0) {
+    uploaded = await uploadAndVerifyTargets({
+      tag,
+      repo,
+      releaseId: release.id,
+      stagedDir,
+      orderedUploadNames,
+      missingNames,
+      preExistingIds,
+      staged,
+      deps: resolvedDeps,
+    });
+  }
 
   const verifiedAssets = listReleaseAssets(runGh, repo, release.id);
   const pruned = [];
@@ -859,11 +862,15 @@ export async function publishGpuiNightly(options, deps = {}) {
     }
   }
 
-  log(
-    missingNames.length === 0
-      ? `Verified identical GPUI Nightly assets for ${normalizedVersion}; pruned ${pruned.length} older asset(s).`
-      : `Published ${uploaded.length} GPUI Nightly asset(s) for ${normalizedVersion}; pruned ${pruned.length} older asset(s).`,
-  );
+  if (missingNames.length === 0) {
+    log(
+      `Verified identical GPUI Nightly assets for ${normalizedVersion}; pruned ${pruned.length} older asset(s).`,
+    );
+  } else {
+    log(
+      `Published ${uploaded.length} GPUI Nightly asset(s) for ${normalizedVersion}; pruned ${pruned.length} older asset(s).`,
+    );
+  }
 
   return {
     status: missingNames.length === 0 ? "already_present" : "uploaded",

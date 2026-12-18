@@ -470,6 +470,7 @@ function createReleaseHarness({
   initialAssets = [],
   state = makeNightlyState(),
   failUploadName = null,
+  transientPartialFailureName = null,
   omitDigest = false,
   corruptUploadedName = null,
 } = {}) {
@@ -483,6 +484,7 @@ function createReleaseHarness({
   }));
   let nextId = 5000;
   const actions = [];
+  const uploadAttemptsByName = new Map();
 
   const handleApi = (args) => {
     let method = "GET";
@@ -528,8 +530,16 @@ function createReleaseHarness({
     assert.equal(args.includes("--clobber"), false, "automatic uploader must never pass --clobber");
     const filePath = args[3];
     const name = path.basename(filePath);
+    const attempt = (uploadAttemptsByName.get(name) ?? 0) + 1;
+    uploadAttemptsByName.set(name, attempt);
     if (failUploadName && name === failUploadName) {
       return { status: 1, stdout: "", stderr: `simulated upload error for ${name}` };
+    }
+    if (transientPartialFailureName === name && attempt === 1) {
+      const partialId = ++nextId;
+      assets.push({ id: partialId, name, state: "starter", size: 0, digest: null });
+      actions.push(`partial:${partialId}:${name}`);
+      return { status: 1, stdout: "", stderr: "HTTP 502" };
     }
     if (assets.some((a) => a.name === name)) {
       return { status: 1, stdout: "", stderr: "already exists (HTTP 422)" };
@@ -566,7 +576,15 @@ function createReleaseHarness({
   };
 
   const downloadAssetBytes = async (asset) => Buffer.from(asset.content ?? "");
-  return { assets, actions, runGh, downloadAssetBytes, dmgContent, tarContent };
+  return {
+    assets,
+    actions,
+    uploadAttemptsByName,
+    runGh,
+    downloadAssetBytes,
+    dmgContent,
+    tarContent,
+  };
 }
 
 test("publishGpuiNightly paginates >100 assets, uploads sums last without --clobber, verifies hashes, and prunes only older GPUI assets", async () => {
@@ -935,74 +953,9 @@ test("publishGpuiNightly verifies and uploads a pre-staged directory without re-
 test("publishGpuiNightly retries transient upload failures via uploadWithRetry and cleans up partial assets between attempts", async () => {
   const fixture = createFakeArtifacts();
   const names = gpuiNightlyAssetNames(VERSION);
-  const assets = [];
-  const actions = [];
-  let nextId = 8000;
-  let dmgAttempts = 0;
-
-  const runGh = (args) => {
-    if (args[0] === "api") {
-      const endpoint = args[1];
-      if (endpoint === `repos/${REPO}/releases/tags/${NIGHTLY_RELEASE_TAG}`) {
-        return {
-          status: 0,
-          stdout: JSON.stringify({
-            id: 999,
-            tag_name: NIGHTLY_RELEASE_TAG,
-            draft: false,
-            prerelease: true,
-          }),
-          stderr: "",
-        };
-      }
-      if (endpoint.startsWith(`repos/${REPO}/releases/999/assets`)) {
-        const page = Number(new URLSearchParams(endpoint.split("?")[1]).get("page") ?? "1");
-        return {
-          status: 0,
-          stdout: JSON.stringify(page === 1 ? assets : []),
-          stderr: "",
-        };
-      }
-      if (args.includes("-X") && args[args.indexOf("-X") + 1] === "DELETE") {
-        const id = Number(endpoint.split("/").pop());
-        const idx = assets.findIndex((a) => a.id === id);
-        const [removed] = assets.splice(idx, 1);
-        actions.push(`delete:${removed.id}:${removed.name}`);
-        return { status: 0, stdout: "", stderr: "" };
-      }
-    }
-    if (args[0] === "release" && args[1] === "download") {
-      const dir = args[args.indexOf("--dir") + 1];
-      mkdirSync(dir, { recursive: true });
-      writeFileSync(path.join(dir, "nightly.json"), JSON.stringify(makeNightlyState()));
-      return { status: 0, stdout: "", stderr: "" };
-    }
-    if (args[0] === "release" && args[1] === "upload") {
-      const filePath = args[3];
-      const name = path.basename(filePath);
-      if (name === names.dmg) {
-        dmgAttempts += 1;
-        if (dmgAttempts === 1) {
-          const partialId = ++nextId;
-          assets.push({ id: partialId, name, state: "starter", size: 0, digest: null });
-          actions.push(`partial:${partialId}:${name}`);
-          return { status: 1, stdout: "", stderr: "HTTP 502" };
-        }
-      }
-      const bytes = readFileSync(filePath);
-      const id = ++nextId;
-      assets.push({
-        id,
-        name,
-        state: "uploaded",
-        size: bytes.length,
-        digest: `sha256:${sha256Hex(bytes)}`,
-      });
-      actions.push(`upload:${id}:${name}`);
-      return { status: 0, stdout: "", stderr: "" };
-    }
-    throw new Error(`Unexpected gh invocation: ${args.join(" ")}`);
-  };
+  const harness = createReleaseHarness({
+    transientPartialFailureName: names.dmg,
+  });
 
   try {
     const res = await publishGpuiNightly(
@@ -1015,7 +968,8 @@ test("publishGpuiNightly retries transient upload failures via uploadWithRetry a
         stagedDir: fixture.stagedDir,
       },
       {
-        runGh,
+        runGh: harness.runGh,
+        downloadAssetBytes: harness.downloadAssetBytes,
         sleep: async () => {},
         log: () => {},
         warn: () => {},
@@ -1024,13 +978,13 @@ test("publishGpuiNightly retries transient upload failures via uploadWithRetry a
       },
     );
     assert.equal(res.status, "uploaded");
-    assert.equal(dmgAttempts, 2);
-    assert.deepEqual(actions, [
-      `partial:8001:${names.dmg}`,
-      `delete:8001:${names.dmg}`,
-      `upload:8002:${names.dmg}`,
-      `upload:8003:${names.tarGz}`,
-      `upload:8004:${names.checksums}`,
+    assert.equal(harness.uploadAttemptsByName.get(names.dmg), 2);
+    assert.deepEqual(harness.actions, [
+      `partial:5001:${names.dmg}`,
+      `delete:5001:${names.dmg}`,
+      `upload:5002:${names.dmg}`,
+      `upload:5003:${names.tarGz}`,
+      `upload:5004:${names.checksums}`,
     ]);
   } finally {
     fixture.cleanup();
