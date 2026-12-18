@@ -621,23 +621,47 @@ const noRawPidLivenessAssert = {
   },
 };
 
-function hasExplicitPollTimeout(args) {
-  if (args.length < 2) return false;
-  const options = unwrapExpression(args[1]);
+function objectExpressionHasTimeout(node, sourceCode, seen) {
+  return node.properties.some((property) => {
+    if (property.type === "SpreadElement") {
+      return expressionHasTimeout(property.argument, sourceCode, seen);
+    }
+    return (
+      property.type === "Property" && !property.computed && propertyName(property.key) === "timeout"
+    );
+  });
+}
+
+function expressionHasTimeout(node, sourceCode, seen = new Set()) {
+  const options = unwrapExpression(node);
   if (!options) return false;
-  if (options.type === "Identifier" && options.name === "undefined") return false;
+  if (options.type === "Identifier") {
+    if (options.name === "undefined") return false;
+    if (seen.has(options)) return true;
+    seen.add(options);
+    const definition = findDefinition(options, sourceCode);
+    if (
+      definition?.type === "Variable" &&
+      definition.parent.kind === "const" &&
+      definition.node.id.type === "Identifier" &&
+      definition.node.init
+    ) {
+      return expressionHasTimeout(definition.node.init, sourceCode, seen);
+    }
+    // Non-local / imported / function-parameter bindings keep pass-through compatibility.
+    return true;
+  }
   if (options.type === "UnaryExpression" && options.operator === "void") return false;
   if (options.type === "Literal" && options.value === null) return false;
   if (options.type === "ObjectExpression") {
-    return options.properties.some(
-      (property) =>
-        property.type === "SpreadElement" ||
-        (property.type === "Property" &&
-          !property.computed &&
-          propertyName(property.key) === "timeout"),
-    );
+    return objectExpressionHasTimeout(options, sourceCode, seen);
   }
   return true;
+}
+
+function hasExplicitPollTimeout(args, sourceCode) {
+  if (args.length < 2) return false;
+  return expressionHasTimeout(args[1], sourceCode);
 }
 
 const requirePollTimeout = {
@@ -649,7 +673,8 @@ const requirePollTimeout = {
         allowlist.reportUnused(node);
       },
       CallExpression(node) {
-        if (!isExpectPollCall(node) || hasExplicitPollTimeout(node.arguments)) return;
+        if (!isExpectPollCall(node) || hasExplicitPollTimeout(node.arguments, context.sourceCode))
+          return;
         if (allowlist.consume()) return;
         context.report({ node, message: REQUIRE_POLL_TIMEOUT_MESSAGE });
       },

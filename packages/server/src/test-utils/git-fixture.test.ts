@@ -109,7 +109,9 @@ describe("git-fixture", () => {
       process.env.GIT_CONFIG_PARAMETERS = "'commit.gpgsign=true'";
 
       const fixture = await createGitFixture({ branch: "env-branch", withRemote: true });
-      expect(await fixture.git(["rev-parse", "--show-toplevel"])).toBe(fixture.dir);
+      expect(path.resolve(await fixture.git(["rev-parse", "--show-toplevel"]))).toBe(
+        path.resolve(fixture.dir),
+      );
       expect(await fixture.git(["symbolic-ref", "--short", "HEAD"])).toBe("env-branch");
       const blobSha = await fixture.git(["hash-object", "-w", "--stdin"], {
         input: "from-stdin\n",

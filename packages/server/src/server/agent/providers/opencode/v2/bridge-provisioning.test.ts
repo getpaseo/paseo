@@ -1,6 +1,5 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "vitest";
 import { createTempDir } from "../../../../../test-utils/temp-dir.js";
 import { writeFileAtomic } from "../../../../atomic-file.js";
@@ -30,6 +29,75 @@ function createDeferred<T = void>(): {
     resolve = res;
   });
   return { promise, resolve };
+}
+
+async function assertSerializedProvisions({
+  firstDir,
+  secondDir,
+  source,
+  updatedSource,
+  platform,
+}: {
+  firstDir: string;
+  secondDir: string;
+  source: string;
+  updatedSource: string;
+  platform?: NodeJS.Platform;
+}): Promise<void> {
+  const firstEntered = createDeferred();
+  const releaseFirst = createDeferred();
+  let active = 0;
+  let maxActive = 0;
+  let secondStarted = false;
+  const order: string[] = [];
+
+  const createRuntime = (label: "first" | "second") => ({
+    ...(platform ? { platform } : {}),
+    mkdir: async (dirPath: string, options?: { recursive?: boolean }) => {
+      if (!options?.recursive) {
+        if (label === "second") secondStarted = true;
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        order.push(`enter:${label}`);
+        if (label === "first") {
+          firstEntered.resolve();
+          await releaseFirst.promise;
+        }
+      }
+      return mkdir(dirPath, options);
+    },
+  });
+
+  const runProvision = async (label: "first" | "second", dir: string, artifactPath: string) => {
+    await provisionLocalBridge(
+      { configDirectory: dir, artifact: artifactPath },
+      createRuntime(label),
+    );
+    active -= 1;
+    order.push(`done:${label}`);
+  };
+
+  const first = runProvision("first", firstDir, source);
+
+  await firstEntered.promise;
+  const second = runProvision("second", secondDir, updatedSource);
+
+  // Yield macrotasks to confirm `second` stays queued behind `first` while `first` is blocked.
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(secondStarted).toBe(false);
+
+  releaseFirst.resolve();
+  await Promise.all([first, second]);
+
+  expect(maxActive).toBe(1);
+  expect(active).toBe(0);
+  expect(order).toEqual(["enter:first", "done:first", "enter:second", "done:second"]);
+  expect(await hasManagedBridge(firstDir)).toBe(true);
+  expect(await hasManagedBridge(secondDir)).toBe(true);
+  expect(
+    await readFile(path.join(secondDir, "plugins/paseo-managed-bridge/server.js"), "utf8"),
+  ).toContain("version: 2");
 }
 
 test("installs a watched plugin without changing existing OpenCode configuration", async () => {
@@ -65,16 +133,34 @@ test("waits for a delayed managed manifest beyond writeFileAtomic's 500ms-exceed
   const bridgeDir = path.join(root, "plugins", "paseo-managed-bridge");
   await mkdir(bridgeDir, { recursive: true });
 
-  const writer = (async () => {
-    await delay(700);
-    await writeFileAtomic(path.join(bridgeDir, "package.json"), MANAGED_PACKAGE);
-  })();
+  let elapsed = 0;
+  let written = false;
+  let attempts = 0;
+  const manifestPath = path.join(bridgeDir, "package.json");
 
   await expect(
-    provisionLocalBridge({ configDirectory: root, artifact: source }),
+    provisionLocalBridge(
+      { configDirectory: root, artifact: source },
+      {
+        now: () => elapsed,
+        sleep: async (ms) => {
+          elapsed += ms;
+          if (!written && elapsed >= 700) {
+            written = true;
+            await writeFileAtomic(manifestPath, MANAGED_PACKAGE);
+          }
+        },
+        readTextFile: async (filePath) => {
+          attempts += 1;
+          return readFile(filePath, "utf8");
+        },
+      },
+    ),
   ).resolves.toBeUndefined();
-  await writer;
 
+  expect(written).toBe(true);
+  expect(elapsed).toBeGreaterThanOrEqual(700);
+  expect(attempts).toBeGreaterThan(1);
   expect(await hasManagedBridge(root)).toBe(true);
   expect(await readFile(path.join(bridgeDir, "state.mjs"), "utf8")).toBe(
     "export const state = new Map();",
@@ -116,21 +202,33 @@ test("rejects an empty unmanaged directory once the manifest retry budget expire
   expect(elapsed).toBeGreaterThanOrEqual(2500);
 }, 30_000);
 
-test("recovers cleanly when an earlier concurrent provision attempt fails", async () => {
+test("recovers cleanly when an earlier concurrent provision attempt fails while callers are queued", async () => {
   const root = await createTempDir("paseo-opencode-recover-");
   const { source } = await createBridgeFixtures(root);
   const missingSource = path.join(root, "missing.js");
   const variantDir = path.join(root, ".", "nested", "..");
+  const failingEntered = createDeferred();
+  const releaseFailing = createDeferred();
 
-  await expect(
-    provisionLocalBridge({ configDirectory: root, artifact: missingSource }),
-  ).rejects.toThrow();
+  const failing = provisionLocalBridge(
+    { configDirectory: root, artifact: missingSource },
+    {
+      readBinaryFile: async (filePath) => {
+        failingEntered.resolve();
+        await releaseFailing.promise;
+        return readFile(filePath);
+      },
+    },
+  );
 
-  await Promise.all([
-    provisionLocalBridge({ configDirectory: root, artifact: source }),
-    provisionLocalBridge({ configDirectory: variantDir, artifact: source }),
-  ]);
+  await failingEntered.promise;
+  const queuedFirst = provisionLocalBridge({ configDirectory: root, artifact: source });
+  const queuedSecond = provisionLocalBridge({ configDirectory: variantDir, artifact: source });
 
+  releaseFailing.resolve();
+
+  await expect(failing).rejects.toThrow();
+  await Promise.all([queuedFirst, queuedSecond]);
   expect(await hasManagedBridge(root)).toBe(true);
 }, 30_000);
 
@@ -139,70 +237,13 @@ test("serializes concurrent in-process calls per normalized directory", async ()
   const { source } = await createBridgeFixtures(root);
   const updatedSource = path.join(root, "source-v2.js");
   await writeFile(updatedSource, "export default { id: 'paseo', version: 2 };");
-  const firstDir = path.join(root, "config");
-  const secondDir = path.join(root, "config", "nested", "..");
-  const firstEntered = createDeferred();
-  const releaseFirst = createDeferred();
-  let active = 0;
-  let maxActive = 0;
-  const events: string[] = [];
 
-  const trackedRuntime = (label: string, onEnter?: () => Promise<void>) => ({
-    mkdir: async (dirPath: string, options?: { recursive?: boolean }) => {
-      if (!options?.recursive) {
-        active += 1;
-        maxActive = Math.max(maxActive, active);
-        events.push(`start:${label}`);
-        await onEnter?.();
-      }
-      return mkdir(dirPath, options);
-    },
-    writeFileAtomic: async (filePath: string, data: string | Uint8Array) => {
-      events.push(`write:${label}:${path.basename(filePath)}`);
-      await writeFileAtomic(filePath, data);
-      if (path.basename(filePath) === "server.js") {
-        events.push(`end:${label}`);
-        active -= 1;
-      }
-    },
+  await assertSerializedProvisions({
+    firstDir: path.join(root, "config"),
+    secondDir: path.join(root, "config", "nested", ".."),
+    source,
+    updatedSource,
   });
-
-  const first = provisionLocalBridge(
-    { configDirectory: firstDir, artifact: source },
-    trackedRuntime("first", async () => {
-      firstEntered.resolve();
-      await releaseFirst.promise;
-    }),
-  );
-
-  await firstEntered.promise;
-  const second = provisionLocalBridge(
-    { configDirectory: secondDir, artifact: updatedSource },
-    trackedRuntime("second"),
-  );
-  await Promise.resolve();
-  await Promise.resolve();
-  expect(events).toEqual(["start:first"]);
-
-  releaseFirst.resolve();
-  await Promise.all([first, second]);
-
-  expect(maxActive).toBe(1);
-  expect(active).toBe(0);
-  expect(events).toEqual([
-    "start:first",
-    "write:first:package.json",
-    "write:first:state.mjs",
-    "write:first:server.js",
-    "end:first",
-    "start:second",
-    "write:second:server.js",
-    "end:second",
-  ]);
-  expect(await hasManagedBridge(firstDir)).toBe(true);
-  expect(
-    await readFile(path.join(firstDir, "plugins/paseo-managed-bridge/server.js"), "utf8"),
-  ).toContain("version: 2");
 }, 30_000);
 
 test("folds directory case when serializing concurrent win32 provisioning calls", async () => {
@@ -210,61 +251,18 @@ test("folds directory case when serializing concurrent win32 provisioning calls"
   const { source } = await createBridgeFixtures(root);
   const updatedSource = path.join(root, "source-v2.js");
   await writeFile(updatedSource, "export default { id: 'paseo', version: 2 };");
-  const firstDir = path.join(root, "Config");
-  const secondDir = path.join(root, "config");
-  const firstEntered = createDeferred();
-  const releaseFirst = createDeferred();
-  let active = 0;
-  let maxActive = 0;
-  const events: string[] = [];
 
-  const trackedRuntime = (label: string, onEnter?: () => Promise<void>) => ({
-    platform: "win32" as const,
-    mkdir: async (dirPath: string, options?: { recursive?: boolean }) => {
-      if (!options?.recursive) {
-        active += 1;
-        maxActive = Math.max(maxActive, active);
-        events.push(`start:${label}`);
-        await onEnter?.();
-      }
-      return mkdir(dirPath, options);
-    },
-    writeFileAtomic: async (filePath: string, data: string | Uint8Array) => {
-      await writeFileAtomic(filePath, data);
-      if (path.basename(filePath) === "server.js") {
-        events.push(`end:${label}`);
-        active -= 1;
-      }
-    },
+  await assertSerializedProvisions({
+    firstDir: path.join(root, "Config"),
+    secondDir: path.join(root, "config"),
+    source,
+    updatedSource,
+    platform: "win32",
   });
-
-  const first = provisionLocalBridge(
-    { configDirectory: firstDir, artifact: source },
-    trackedRuntime("first", async () => {
-      firstEntered.resolve();
-      await releaseFirst.promise;
-    }),
-  );
-
-  await firstEntered.promise;
-  const second = provisionLocalBridge(
-    { configDirectory: secondDir, artifact: updatedSource },
-    trackedRuntime("second"),
-  );
-  await Promise.resolve();
-  await Promise.resolve();
-  expect(events).toEqual(["start:first"]);
-
-  releaseFirst.resolve();
-  await Promise.all([first, second]);
-
-  expect(maxActive).toBe(1);
-  expect(active).toBe(0);
-  expect(events).toEqual(["start:first", "end:first", "start:second", "end:second"]);
 }, 30_000);
 
 test.each(["ENOENT", "EPERM", "EACCES", "EBUSY"] as const)(
-  "retries %s when reading managed manifest within the >=2500ms budget",
+  "retries %s when reading managed manifest on win32 within the >=2500ms budget",
   async (code) => {
     const root = await createTempDir("paseo-opencode-manifest-retry-");
     const { source } = await createBridgeFixtures(root);
@@ -277,6 +275,7 @@ test.each(["ENOENT", "EPERM", "EACCES", "EBUSY"] as const)(
     await provisionLocalBridge(
       { configDirectory: root, artifact: source },
       {
+        platform: "win32",
         now: () => elapsed,
         sleep: async (ms) => {
           elapsed += ms;
@@ -297,6 +296,32 @@ test.each(["ENOENT", "EPERM", "EACCES", "EBUSY"] as const)(
   },
   30_000,
 );
+
+test("fails immediately without lock-retry delay on Unix EACCES manifest errors", async () => {
+  const root = await createTempDir("paseo-opencode-unix-eacces-");
+  const { source } = await createBridgeFixtures(root);
+  const bridgeDir = path.join(root, "plugins", "paseo-managed-bridge");
+  await mkdir(bridgeDir, { recursive: true });
+
+  let elapsed = 0;
+  await expect(
+    provisionLocalBridge(
+      { configDirectory: root, artifact: source },
+      {
+        platform: "linux",
+        now: () => elapsed,
+        sleep: async (ms) => {
+          elapsed += ms;
+        },
+        readTextFile: async () => {
+          throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+        },
+      },
+    ),
+  ).rejects.toThrow("permission denied");
+
+  expect(elapsed).toBe(0);
+}, 30_000);
 
 test("gives readManagedManifest at least a 2500ms retry budget before failing", async () => {
   const root = await createTempDir("paseo-opencode-manifest-budget-");
@@ -324,7 +349,7 @@ test("gives readManagedManifest at least a 2500ms retry budget before failing", 
 }, 30_000);
 
 test.each(["EPERM", "EACCES", "EBUSY"] as const)(
-  "retries transient %s errors on state.mjs and server.js reads without rewriting unchanged files",
+  "retries transient %s errors on state.mjs and server.js reads on win32 without rewriting unchanged files",
   async (code) => {
     const root = await createTempDir("paseo-opencode-file-lock-");
     const { source } = await createBridgeFixtures(root);
@@ -343,6 +368,7 @@ test.each(["EPERM", "EACCES", "EBUSY"] as const)(
     await provisionLocalBridge(
       { configDirectory: root, artifact: source },
       {
+        platform: "win32",
         now: () => elapsed,
         sleep: async (ms) => {
           elapsed += ms;

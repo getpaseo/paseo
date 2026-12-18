@@ -26,7 +26,6 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { createConnection } from "node:net";
 import { spawnSync } from "node:child_process";
 import * as pty from "node-pty";
 import xterm from "@xterm/headless";
@@ -36,6 +35,12 @@ import { tmpdir } from "node:os";
 import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { waitForProcessExit } from "../test-utils/process-probe.js";
+import {
+  buildTcpTestProgramScript,
+  probeTcpPort,
+  stopTcpTestProgram,
+  waitForTcpPortFile,
+} from "../test-utils/tcp-test-program.js";
 import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 
 const hasZsh = existsSync("/bin/zsh");
@@ -1608,52 +1613,6 @@ describe("terminal activity interruption", () => {
 });
 
 describe("killAndWait", () => {
-  function stubbornProgramScript(portFile: string): string {
-    const pendingFile = `${portFile}.tmp`;
-    return `process.on("SIGHUP", () => {});
-      const net = require("node:net");
-      const fs = require("node:fs");
-      const server = net.createServer((socket) => {
-        socket.on("error", () => {});
-        socket.on("data", (chunk) => {
-          if (String(chunk).includes("STOP")) process.exit(0);
-        });
-      });
-      server.listen(0, "127.0.0.1", () => {
-        fs.writeFileSync(${JSON.stringify(pendingFile)}, String(server.address().port));
-        fs.renameSync(${JSON.stringify(pendingFile)}, ${JSON.stringify(portFile)});
-      });`;
-  }
-
-  async function isTcpAccepting(port: number): Promise<boolean> {
-    return await new Promise((resolve) => {
-      const socket = createConnection({ host: "127.0.0.1", port });
-      const finish = (accepting: boolean) => {
-        socket.destroy();
-        resolve(accepting);
-      };
-      socket.setTimeout(2_000, () => finish(false));
-      socket.once("connect", () => finish(true));
-      socket.once("error", () => finish(false));
-    });
-  }
-
-  async function stopStubbornProgramOnPort(port: number): Promise<void> {
-    await new Promise<void>((resolve) => {
-      const socket = createConnection({ host: "127.0.0.1", port });
-      const done = () => {
-        socket.destroy();
-        resolve();
-      };
-      socket.setTimeout(1_000, done);
-      socket.once("connect", () => {
-        socket.end("STOP\n", done);
-      });
-      socket.once("error", done);
-    });
-    await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 }).catch(() => {});
-  }
-
   // A program that ignores SIGHUP, so only a hard kill ends it.
   async function startStubbornProgram() {
     const dir = createManagedTempDir("terminal-kill-and-wait-");
@@ -1664,12 +1623,10 @@ describe("killAndWait", () => {
         cwd: dir,
         name: "Stubborn",
         command: process.execPath,
-        args: ["-e", stubbornProgramScript(portFile)],
+        args: ["-e", buildTcpTestProgramScript(portFile, { ignoreSighup: true })],
       }),
     );
-    const deadline = Date.now() + 10_000;
-    while (!existsSync(portFile) && Date.now() < deadline) await delay(50);
-    const port = Number(readFileSync(portFile, "utf8"));
+    const port = await waitForTcpPortFile(portFile);
     return { session, port };
   }
 
@@ -1679,15 +1636,15 @@ describe("killAndWait", () => {
     const { session, port } = await startStubbornProgram();
     let exited = false;
     try {
-      expect(await isTcpAccepting(port)).toBe(true);
+      expect(await probeTcpPort(port)).toBe("alive");
 
       await session.killAndWait({ gracefulTimeoutMs: 0 });
 
-      expect(await isTcpAccepting(port)).toBe(false);
+      expect(await probeTcpPort(port)).toBe("stopped");
       exited = true;
     } finally {
       if (!exited) {
-        await stopStubbornProgramOnPort(port);
+        await stopTcpTestProgram(port);
       }
     }
   });
@@ -1700,7 +1657,7 @@ describe("killAndWait", () => {
     const portFile = join(dir, "program.port");
     const script = join(dir, "kill-and-exit.mts");
     const terminalModule = pathToFileURL(join(import.meta.dirname, "terminal.ts")).href;
-    const program = stubbornProgramScript(portFile);
+    const program = buildTcpTestProgramScript(portFile, { ignoreSighup: true });
     writeFileSync(
       script,
       `import { existsSync } from "node:fs";
@@ -1733,7 +1690,7 @@ describe("killAndWait", () => {
       if (!exited && existsSync(portFile)) {
         const port = Number(readFileSync(portFile, "utf8"));
         if (Number.isInteger(port) && port > 0) {
-          await stopStubbornProgramOnPort(port);
+          await stopTcpTestProgram(port);
         }
       }
     }

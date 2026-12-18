@@ -50,6 +50,12 @@ import type {
 import { identifyTerminalWorker } from "./terminal-worker-ownership.js";
 import { createTerminalWorkerProcessInspector } from "./terminal-worker-processes.js";
 import { waitForProcessExit, type ProcessExitTarget } from "../test-utils/process-probe.js";
+import {
+  buildTcpTestProgramScript,
+  probeTcpPort,
+  stopTcpTestProgramByPortFile,
+  waitForTcpPortFile,
+} from "../test-utils/tcp-test-program.js";
 import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 import { TerminalCleanupNotConfirmedError } from "./terminal-cleanup-error.js";
 import { readUnconfirmedTerminalCleanup, reapTerminalWorkers } from "./terminal-worker-reaper.js";
@@ -82,69 +88,6 @@ function nodeTerminalCommand(script: string): { command: string; args: string[] 
     command: process.execPath,
     args: ["-e", script],
   };
-}
-
-function nodeTcpProgramScript(portFile: string, body = ""): string {
-  const pendingFile = `${portFile}.tmp`;
-  return `
-    const net = require("node:net");
-    const fs = require("node:fs");
-    const server = net.createServer((socket) => {
-      socket.on("error", () => {});
-      socket.on("data", (chunk) => {
-        if (String(chunk).includes("STOP")) process.exit(0);
-      });
-    });
-    server.listen(0, "127.0.0.1", () => {
-      fs.writeFileSync(${JSON.stringify(pendingFile)}, String(server.address().port));
-      fs.renameSync(${JSON.stringify(pendingFile)}, ${JSON.stringify(portFile)});
-    });
-    ${body}
-  `;
-}
-
-async function isTcpAccepting(port: number): Promise<boolean> {
-  return await new Promise((resolve) => {
-    const socket = createConnection({ host: "127.0.0.1", port });
-    const finish = (accepting: boolean) => {
-      socket.destroy();
-      resolve(accepting);
-    };
-    socket.setTimeout(2_000, () => finish(false));
-    socket.once("connect", () => finish(true));
-    socket.once("error", () => finish(false));
-  });
-}
-
-async function stopProgramOnPort(port: number): Promise<void> {
-  await new Promise<void>((resolve) => {
-    const socket = createConnection({ host: "127.0.0.1", port });
-    const done = () => {
-      socket.destroy();
-      resolve();
-    };
-    socket.setTimeout(1_000, done);
-    socket.once("connect", () => {
-      socket.end("STOP\n", done);
-    });
-    socket.once("error", done);
-  });
-  await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 }).catch(() => {});
-}
-
-async function stopProgramOnPortFile(portFile: string): Promise<void> {
-  if (!existsSync(portFile)) {
-    return;
-  }
-  const port = Number(readFileSync(portFile, "utf8"));
-  if (Number.isInteger(port) && port > 0) {
-    await stopProgramOnPort(port);
-  }
-}
-
-async function waitForPortFile(portFile: string): Promise<number> {
-  await waitForCondition(() => existsSync(portFile), 10_000);
-  return Number(readFileSync(portFile, "utf8"));
 }
 
 const terminalStopFile = ".test-terminal-stop";
@@ -934,9 +877,8 @@ it.each([false, true])(
       workspaceId: "ws-unfinished-kill",
       cwd,
       ...nodeTerminalCommand(
-        nodeTcpProgramScript(
-          endingPortPath,
-          `
+        buildTcpTestProgramScript(endingPortPath, {
+          body: `
             setInterval(() => {
               if (fs.existsSync(${JSON.stringify(exitRequestPath)})) {
                 fs.writeFileSync(${JSON.stringify(exitObservedPath)}, "");
@@ -944,16 +886,16 @@ it.each([false, true])(
               }
             }, 25);
           `,
-        ),
+        }),
       ),
     });
     const remaining = await first.createTerminal({
       workspaceId: "ws-unfinished-kill",
       cwd,
-      ...nodeTerminalCommand(nodeTcpProgramScript(remainingPortPath)),
+      ...nodeTerminalCommand(buildTcpTestProgramScript(remainingPortPath)),
     });
-    const endingPort = await waitForPortFile(endingPortPath);
-    const remainingPort = await waitForPortFile(remainingPortPath);
+    const endingPort = await waitForTcpPortFile(endingPortPath);
+    const remainingPort = await waitForTcpPortFile(remainingPortPath);
     const [record] = await workerRecords(paseoHome);
 
     // Seed a retained cleanup through the same record interface the reaper writes. Windows
@@ -2994,21 +2936,21 @@ it("closes terminals and their worker through authenticated shutdown", async () 
     await stopping.createTerminal({
       workspaceId: "ws-no-identity",
       cwd: paseoHome,
-      ...nodeTerminalCommand(nodeTcpProgramScript(portFile)),
+      ...nodeTerminalCommand(buildTcpTestProgramScript(portFile)),
     });
-    const port = await waitForPortFile(portFile);
+    const port = await waitForTcpPortFile(portFile);
     const [record] = await workerRecords(paseoHome);
 
     await stopping.closeTerminals();
 
     // The worker closed its terminals before it answered; it stops listening as it exits.
-    expect(await isTcpAccepting(port)).toBe(false);
+    expect(await probeTcpPort(port)).toBe("stopped");
     programExited = true;
     expect(await listTerminalWorkerRecords(paseoHome)).toEqual([]);
     await waitForProcessExit({ kind: "terminal-worker", record: record! }, { timeoutMs: 5_000 });
   } finally {
     if (!programExited) {
-      await stopProgramOnPortFile(portFile);
+      await stopTcpTestProgramByPortFile(portFile);
     }
   }
 }, 30000);
@@ -3025,9 +2967,9 @@ it("force closes a worker from cleanup without a grace period", async () => {
     await previous.createTerminal({
       workspaceId: "ws-no-identity",
       cwd: paseoHome,
-      ...nodeTerminalCommand(nodeTcpProgramScript(portFile)),
+      ...nodeTerminalCommand(buildTcpTestProgramScript(portFile)),
     });
-    const port = await waitForPortFile(portFile);
+    const port = await waitForTcpPortFile(portFile);
     const [record] = await workerRecords(paseoHome);
     await previous.detach();
     detached = true;
@@ -3036,13 +2978,13 @@ it("force closes a worker from cleanup without a grace period", async () => {
     const result = await reapTerminalWorkers({ paseoHome, gracefulMs: 0 });
 
     expect(result.signaled).toContain(record!.pid);
-    expect(await isTcpAccepting(port)).toBe(false);
+    expect(await probeTcpPort(port)).toBe("stopped");
     expect(await listTerminalWorkerRecords(paseoHome)).toEqual([]);
     await waitForProcessExit({ kind: "terminal-worker", record: record! }, { timeoutMs: 5_000 });
     cleanedUp = true;
   } finally {
     if (!cleanedUp) {
-      await stopProgramOnPortFile(portFile);
+      await stopTcpTestProgramByPortFile(portFile);
       if (detached) {
         await reapTerminalWorkers({ paseoHome, gracefulMs: 0 }).catch(() => {});
       }
@@ -3057,11 +2999,11 @@ it("launches past stale records without signaling an unrelated live pid", async 
   const exited = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
   await waitForProcessExit({ kind: "child-process", child: exited }, { timeoutMs: 5_000 });
   const reusedPortFile = join(paseoHome, "reused.port");
-  const reused = spawn(process.execPath, ["-e", nodeTcpProgramScript(reusedPortFile)], {
+  const reused = spawn(process.execPath, ["-e", buildTcpTestProgramScript(reusedPortFile)], {
     stdio: "ignore",
   });
   try {
-    const reusedPort = await waitForPortFile(reusedPortFile);
+    const reusedPort = await waitForTcpPortFile(reusedPortFile);
     for (const pid of [exited.pid!, reused.pid!]) {
       writeTerminalWorkerRecord(paseoHome, {
         recordId: `dead-worker-${pid}`,
@@ -3084,7 +3026,7 @@ it("launches past stale records without signaling an unrelated live pid", async 
     expect(records).toHaveLength(1);
     expect(reused.exitCode).toBeNull();
     expect(reused.signalCode).toBeNull();
-    expect(await isTcpAccepting(reusedPort)).toBe(true);
+    expect(await probeTcpPort(reusedPort)).toBe("alive");
   } finally {
     if (reused.exitCode === null && reused.signalCode === null) {
       reused.kill("SIGKILL");
@@ -3308,9 +3250,9 @@ it.skipIf(!isPlatform("win32"))(
       await previous.createTerminal({
         workspaceId: "worker-crash",
         cwd: paseoHome,
-        ...nodeTerminalCommand(nodeTcpProgramScript(portFile)),
+        ...nodeTerminalCommand(buildTcpTestProgramScript(portFile)),
       });
-      const port = await waitForPortFile(portFile);
+      const port = await waitForTcpPortFile(portFile);
       const [record] = await workerRecords(paseoHome);
       await previous.detach();
       detached = true;
@@ -3327,7 +3269,7 @@ it.skipIf(!isPlatform("win32"))(
       console.log(`Windows orphaned-program check: ${survived ? "survived" : "died"}`);
     } finally {
       if (!programExited) {
-        await stopProgramOnPortFile(portFile);
+        await stopTcpTestProgramByPortFile(portFile);
       }
       if (detached) {
         await reapTerminalWorkers({ paseoHome, gracefulMs: 0 }).catch(() => {});

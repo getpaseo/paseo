@@ -17,7 +17,8 @@ const MANIFEST_RETRY_BUDGET_MS = 2500;
 const FILE_LOCK_RETRY_BUDGET_MS = 2500;
 const RETRY_DELAY_MS = 25;
 const WINDOWS_LOCK_ERROR_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
-const MANIFEST_RETRY_ERROR_CODES = new Set(["ENOENT", ...WINDOWS_LOCK_ERROR_CODES]);
+const POSIX_MANIFEST_RETRY_CODES = new Set(["ENOENT"]);
+const WINDOWS_MANIFEST_RETRY_CODES = new Set(["ENOENT", ...WINDOWS_LOCK_ERROR_CODES]);
 
 export interface BridgeProvisioningRuntime {
   platform: NodeJS.Platform;
@@ -146,12 +147,14 @@ function isManagedPackage(content: string): boolean {
 
 async function readManagedManifest(
   file: string,
-  runtime: Pick<BridgeProvisioningRuntime, "readTextFile" | "now" | "sleep">,
+  runtime: Pick<BridgeProvisioningRuntime, "platform" | "readTextFile" | "now" | "sleep">,
 ): Promise<string> {
+  const retryCodes =
+    runtime.platform === "win32" ? WINDOWS_MANIFEST_RETRY_CODES : POSIX_MANIFEST_RETRY_CODES;
   try {
     return await readWithRetry(
       () => runtime.readTextFile(file),
-      MANIFEST_RETRY_ERROR_CODES,
+      retryCodes,
       MANIFEST_RETRY_BUDGET_MS,
       runtime,
     );
@@ -165,12 +168,13 @@ async function readManagedManifest(
 
 async function readOptionalBinaryFile(
   file: string,
-  runtime: Pick<BridgeProvisioningRuntime, "readBinaryFile" | "now" | "sleep">,
+  runtime: Pick<BridgeProvisioningRuntime, "platform" | "readBinaryFile" | "now" | "sleep">,
 ): Promise<Buffer | undefined> {
+  const retryCodes = runtime.platform === "win32" ? WINDOWS_LOCK_ERROR_CODES : new Set<string>();
   try {
     return await readWithRetry(
       () => runtime.readBinaryFile(file),
-      WINDOWS_LOCK_ERROR_CODES,
+      retryCodes,
       FILE_LOCK_RETRY_BUDGET_MS,
       runtime,
     );

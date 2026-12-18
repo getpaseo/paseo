@@ -56,10 +56,24 @@ export interface WaitForProcessExitOptions {
 
 type ProbeOutcome = { exited: true } | { exited: false; detail: string };
 
-type EndpointProbeResult =
+export type EndpointProbeResult =
   | { status: "accepting" }
   | { status: "refused"; code: string }
   | { status: "unknown"; reason: string };
+
+/**
+ * Probes whether a TCP listener on `host:port` is currently accepting connections,
+ * explicitly refused, or inconclusive.
+ */
+export async function probeTcpEndpoint(
+  port: number,
+  options?: { host?: string; timeoutMs?: number },
+): Promise<EndpointProbeResult> {
+  return probeSocketConnection(
+    { host: options?.host ?? "127.0.0.1", port },
+    options?.timeoutMs ?? DEFAULT_ENDPOINT_PROBE_TIMEOUT_MS,
+  );
+}
 
 /**
  * Wait for a process or server endpoint to exit using Windows-safe proofs instead of raw

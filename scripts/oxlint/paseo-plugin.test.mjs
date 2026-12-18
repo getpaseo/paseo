@@ -471,6 +471,8 @@ for (const source of [
   "await expect.poll(() => ready, {}).toBe(true);",
   "await expect.poll(() => ready, { interval: 50 }).toBe(true);",
   "await expect.poll(() => ready, { interval: 50 } as const).toBe(true);",
+  "const opts = { interval: 50 };\nawait expect.poll(() => ready, opts).toBe(true);",
+  "const opts = { interval: 50 };\nawait expect.poll(() => ready, { ...opts }).toBe(true);",
 ]) {
   test(`expect.poll without explicit timeout is reported: ${source}`, () => {
     const result = lint(source, "paseo/require-poll-timeout", undefined, "probe.test.ts");

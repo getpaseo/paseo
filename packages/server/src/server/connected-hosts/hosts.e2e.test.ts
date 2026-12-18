@@ -5,7 +5,7 @@ import pino from "pino";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { build as esbuildBuild } from "esbuild";
+import { buildCli } from "../../../../cli/scripts/build.mjs";
 import { afterAll, afterEach, expect, test } from "vitest";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { createPaseoApi } from "@getpaseo/client";
@@ -686,51 +686,23 @@ export default function contribute(server) {
 
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
 
 let builtCliDir: string | undefined;
 let builtCliEntrypointPromise: Promise<string> | undefined;
 
-// Bundle the CLI from source once per test file so every invocation runs as a plain `node`
-// subprocess without repeating cold `tsx` transpile startup or reading a stale `packages/cli/dist`.
+// Bundle the CLI via packages/cli/scripts/build.mjs once per test file so every invocation runs as
+// a plain `node` subprocess without repeating cold `tsx` startup or reading a stale `packages/cli/dist`.
 async function getBuiltCliEntrypoint(): Promise<string> {
   builtCliEntrypointPromise ??= (async () => {
-    const cliPackageRoot = fileURLToPath(new URL("../../../../cli", import.meta.url));
-    const pkg = JSON.parse(await readFile(join(cliPackageRoot, "package.json"), "utf8")) as {
-      version: string;
-    };
     const outDir = await createTempDir("paseo-hosts-cli-", { cleanup: "manual" });
     builtCliDir = outDir;
-    await esbuildBuild({
-      entryPoints: { index: join(cliPackageRoot, "src/index.ts") },
-      outdir: outDir,
-      bundle: true,
-      splitting: true,
-      format: "esm",
-      platform: "node",
-      target: "node22",
+    const { entrypoint } = await buildCli({
+      outDir,
       conditions: ["source"],
-      external: ["bufferutil", "utf-8-validate"],
-      plugins: [
-        {
-          name: "external-server-except-daemon-files",
-          setup(buildContext) {
-            buildContext.onResolve({ filter: /^@getpaseo\/server(\/.*)?$/ }, (args) => {
-              if (args.path === "@getpaseo/server/daemon-files") return null;
-              return { path: args.path, external: true };
-            });
-          },
-        },
-      ],
-      define: {
-        __PASEO_CLI_VERSION__: JSON.stringify(pkg.version),
-      },
-      banner: {
-        js: 'import { createRequire as __paseoCliCreateRequire } from "node:module"; const require = __paseoCliCreateRequire(import.meta.url);',
-      },
-      logLevel: "warning",
+      minify: false,
+      clean: false,
     });
-    return join(outDir, "index.js");
+    return entrypoint;
   })();
   return builtCliEntrypointPromise;
 }
