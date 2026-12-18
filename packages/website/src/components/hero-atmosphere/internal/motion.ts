@@ -15,7 +15,7 @@ import {
 import { type Vec, clamp, vec } from "./geometry";
 import { BUTTERFLY_RANGE, type Scene, type SceneButterfly, type Side } from "./scene";
 import { type SwayingSpray, brushSprays, createSwayingSpray, settleSprays } from "./sway";
-import { type WingSide, projectWing } from "./wings";
+import { BUTTERFLY_VIEWBOX, type WingSide, projectWing } from "./wings";
 import type { Zone } from "./zone";
 
 /** Data attributes the scene view puts on its elements so the runtime can find them. */
@@ -400,7 +400,7 @@ function roomy(zone: Zone): Zone | null {
  */
 function openingSeat(spec: SceneButterfly): Vec {
   const cx = spec.size / 2;
-  const cy = (spec.size * 30) / 36 / 2;
+  const cy = (spec.size * BUTTERFLY_VIEWBOX.height) / BUTTERFLY_VIEWBOX.width / 2;
   const hr = (spec.heading * Math.PI) / 180;
   return vec(
     cx - (cx * Math.cos(hr) - cy * Math.sin(hr)),

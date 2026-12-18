@@ -72,21 +72,31 @@ function run(
   return frames;
 }
 
-const awayFromPage = () => null;
+function awayFromPage() {
+  return null;
+}
 
 /** A cursor that touches the butterfly on its leaf and is then gone. */
-const startledThenLeftAlone = (time: number) => (time < 0.1 ? vec(150, 230) : null);
+function startledThenLeftAlone(time: number) {
+  return time < 0.1 ? vec(150, 230) : null;
+}
 
 /** A cursor circling just behind the butterfly, the way a visitor chases it. */
-const chasing = (time: number, b: Butterfly) =>
-  vec(b.position.x + Math.cos(time * 3) * 45, b.position.y + Math.sin(time * 3) * 45);
+function chasing(time: number, b: Butterfly) {
+  return vec(b.position.x + Math.cos(time * 3) * 45, b.position.y + Math.sin(time * 3) * 45);
+}
 
 /** A cursor circling the leaf 110px out: close, but never close enough to startle it. */
-const passingBy = (time: number) =>
-  vec(150 + 110 * Math.cos(time * 2), 200 + 110 * Math.sin(time * 2));
+function passingBy(time: number) {
+  return vec(150 + 110 * Math.cos(time * 2), 200 + 110 * Math.sin(time * 2));
+}
 
-const distance = (pose: Pose, at: Vec) => Math.hypot(pose.x - at.x, pose.y - at.y);
-const isInsideZone = ({ pose }: Frame) => zoneDistance(ZONE, pose.x, pose.y) <= 0;
+function distance(pose: Pose, at: Vec) {
+  return Math.hypot(pose.x - at.x, pose.y - at.y);
+}
+function isInsideZone({ pose }: Frame) {
+  return zoneDistance(ZONE, pose.x, pose.y) <= 0;
+}
 
 /** Seconds between successive moments the wings are fully open. */
 function breathCycles(frames: Frame[]): number[] {

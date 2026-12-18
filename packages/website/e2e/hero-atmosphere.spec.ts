@@ -70,8 +70,12 @@ async function expectButterfliesShown(page: Page) {
   }
 }
 
-const centerOf = (box: Box): Point => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
-const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+function centerOf(box: Box): Point {
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+function distance(a: Point, b: Point) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
 
 async function bodyOf(butterfly: Locator): Promise<Point> {
   return centerOf(await boxOf(drawingOf(butterfly)));

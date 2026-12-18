@@ -5,16 +5,33 @@ export interface Vec {
   y: number;
 }
 
-export const vec = (x: number, y: number): Vec => ({ x, y });
-export const add = (a: Vec, b: Vec): Vec => vec(a.x + b.x, a.y + b.y);
-export const sub = (a: Vec, b: Vec): Vec => vec(a.x - b.x, a.y - b.y);
-export const mul = (a: Vec, s: number): Vec => vec(a.x * s, a.y * s);
-export const perp = (a: Vec): Vec => vec(-a.y, a.x);
-export const polar = (angle: number, r: number): Vec =>
-  vec(Math.cos(angle) * r, Math.sin(angle) * r);
-export const lerp = (a: number, b: number, t: number): number => a + (b - a) * t;
-export const radians = (degrees: number): number => (degrees * Math.PI) / 180;
-export const clamp = (x: number, lo: number, hi: number): number => Math.max(lo, Math.min(hi, x));
+export function vec(x: number, y: number): Vec {
+  return { x, y };
+}
+export function add(a: Vec, b: Vec): Vec {
+  return vec(a.x + b.x, a.y + b.y);
+}
+export function sub(a: Vec, b: Vec): Vec {
+  return vec(a.x - b.x, a.y - b.y);
+}
+export function mul(a: Vec, s: number): Vec {
+  return vec(a.x * s, a.y * s);
+}
+export function perp(a: Vec): Vec {
+  return vec(-a.y, a.x);
+}
+export function polar(angle: number, r: number): Vec {
+  return vec(Math.cos(angle) * r, Math.sin(angle) * r);
+}
+export function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+export function radians(degrees: number): number {
+  return (degrees * Math.PI) / 180;
+}
+export function clamp(x: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, x));
+}
 
 /** The shortest turn, in degrees from -180 to 180, from one heading to another. Headings may be any size. */
 export function turnTo(from: number, to: number): number {
@@ -41,14 +58,16 @@ export function seededRandom(seed: number): Random {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-  const random = next as Random;
-  random.range = (lo, hi) => lo + (hi - lo) * next();
-  return random;
+  return Object.assign(next, { range: (lo: number, hi: number) => lo + (hi - lo) * next() });
 }
 
 /** One decimal place: enough for hairline artwork and keeps the markup small. */
-export const fmt = (n: number): string => (Math.round(n * 10) / 10).toString();
-const point = (p: Vec): string => `${fmt(p.x)} ${fmt(p.y)}`;
+export function fmt(n: number): string {
+  return (Math.round(n * 10) / 10).toString();
+}
+function point(p: Vec): string {
+  return `${fmt(p.x)} ${fmt(p.y)}`;
+}
 
 export interface CurvePoint {
   p: Vec;
