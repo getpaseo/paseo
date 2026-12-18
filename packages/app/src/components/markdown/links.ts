@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import type { LinkPressEvent } from "react-native-enriched-markdown";
+import { buildInternalLinkRoute } from "@getpaseo/protocol/internal-link";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { matchCommandLink, type CommandHints } from "@/agent-commands";
@@ -8,6 +9,8 @@ import {
   useAssistantFileLinkEnvironment,
   type AssistantFileLinkSource,
 } from "@/assistant-file-links";
+import { parseFileProtocolUrl } from "@/assistant-file-links/parse";
+import { getIsElectron } from "@/constants/platform";
 import { useOptionalToast } from "@/contexts/toast-context";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { useStableEvent } from "@/hooks/use-stable-event";
@@ -22,6 +25,30 @@ export interface MarkdownLinks {
   press(link: LinkPressEvent): void;
   /** The link's menu, or null when it has none and the platform's own menu stays. */
   describe(link: LinkPressEvent): LinkMenuSubject | null;
+}
+
+/**
+ * The `href` a web anchor draws for a link, which the browser follows on its own, as on a middle
+ * click. Undefined leaves the link inert.
+ */
+export function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
+  if (!rawHref) return undefined;
+  if (parseFileProtocolUrl(rawHref) || /^[A-Za-z]:[\\/]/.test(rawHref)) {
+    return rawHref;
+  }
+  const classified = classifyLink(rawHref);
+  if (classified.kind === "block") {
+    // Blocked schemes and unroutable paseo:// links become inert spans.
+    // Non-URL strings (reason === "invalid") stay intact for relative/workspace file paths.
+    return classified.reason === "invalid" ? rawHref : undefined;
+  }
+  if (classified.kind === "internal") {
+    // On plain browser Web, rewrite navigable paseo:// links to their in-app route so
+    // middle-click opens a new Paseo Web tab instead of launching Desktop. On Electron,
+    // keep paseo:// so setWindowOpenHandler routes it through the desktop opener.
+    return getIsElectron() ? rawHref : buildInternalLinkRoute(classified.target);
+  }
+  return rawHref;
 }
 
 export interface UseMarkdownLinksInput {

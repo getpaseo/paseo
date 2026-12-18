@@ -125,8 +125,11 @@ function isSelected(decorations: readonly Decoration[]): boolean {
   return decorations.some((decoration) => decoration.spec.selectedToken === true);
 }
 
-function TokenView({ node, decorations, extension }: ReactNodeViewProps): ReactElement {
-  const { host } = extension.options as TokenNodeOptions;
+interface TokenViewProps extends ReactNodeViewProps {
+  host: TokenHost | null;
+}
+
+function TokenView({ node, decorations, host }: TokenViewProps): ReactElement {
   const { kind, label, title } = tokenAttributesOf(node);
   const render = host?.renderToken();
   if (!render) return <NodeViewWrapper as="span">{label}</NodeViewWrapper>;
@@ -181,7 +184,9 @@ export const TokenNode = EngineNode.create<TokenNodeOptions>({
   },
 
   addNodeView() {
-    return ReactNodeViewRenderer(TokenView, {
+    const { host } = this.options;
+    const HostedTokenView = (props: ReactNodeViewProps) => <TokenView {...props} host={host} />;
+    return ReactNodeViewRenderer(HostedTokenView, {
       as: "span",
       attrs: ({ node }) => ({ "data-token-source": tokenSource(node), contenteditable: "false" }),
       // The engine handles every event on a pill the way it handles text.

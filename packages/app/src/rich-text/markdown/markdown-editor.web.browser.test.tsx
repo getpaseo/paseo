@@ -166,6 +166,7 @@ async function openEditor(
     | "onChange"
     | "onSave"
     | "onReadOnlyChange"
+    | "linkAttributes"
     | "onOpenLink"
     | "onLinkContextMenu"
     | "renderBlockCorner"
@@ -178,6 +179,11 @@ async function openEditor(
       caller.saves += 1;
     },
     onReadOnlyChange: (reason) => caller.reasons.push(reason),
+    // The caller lets the browser follow web links only, and keeps every destination for copy.
+    linkAttributes: (destination) => {
+      const kept = { "data-destination": destination };
+      return destination.startsWith("https:") ? { ...kept, href: destination } : kept;
+    },
     onOpenLink: (href) => caller.links.push(href),
     // The caller has a menu for file links only.
     onLinkContextMenu: (href) => {
@@ -338,22 +344,19 @@ describe("MarkdownEditor on the web", () => {
     expect(caller.links).toEqual(["paseo://agent/abc", "file:///repo/notes.md"]);
   });
 
-  it("shows each link's destination as the file names it, but never a script", async () => {
+  it("draws each link with the attributes the caller gives its destination", async () => {
     const caller = await openEditor(
-      "[a](paseo://agent/abc) [b](file:///repo/notes.md) [c](./docs/guide.md) " +
-        "[d](https://example.com) [e](javascript:alert(1)) [f](java%09script:x) [g](file:notes.md)\n",
+      "[a](paseo://agent/abc) [b](./docs/guide.md) [c](https://example.com) [d](javascript:alert(1))\n",
     );
-    const hrefs = Array.from(caller.editor().querySelectorAll("a")).map((link) =>
-      link.getAttribute("href"),
-    );
-    expect(hrefs).toEqual([
-      "paseo://agent/abc",
-      "file:///repo/notes.md",
-      "./docs/guide.md",
-      "https://example.com",
-      "",
-      "java%09script:x",
-      "",
+    const links = Array.from(caller.editor().querySelectorAll("a")).map((link) => ({
+      href: link.getAttribute("href"),
+      destination: link.getAttribute("data-destination"),
+    }));
+    expect(links).toEqual([
+      { href: null, destination: "paseo://agent/abc" },
+      { href: null, destination: "./docs/guide.md" },
+      { href: "https://example.com", destination: "https://example.com" },
+      { href: null, destination: "javascript:alert(1)" },
     ]);
   });
 

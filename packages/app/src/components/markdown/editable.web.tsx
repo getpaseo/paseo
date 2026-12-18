@@ -14,6 +14,7 @@ import { withUnistyles } from "react-native-unistyles";
 import { useAgentCommandHints } from "@/agent-commands";
 import { createElementClipboardContent } from "@/assistant-selection-copy/content.web";
 import {
+  MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE,
   markdownCopyImageAttributes,
   TRAILING_CODE_LINE_BREAKS,
 } from "@/assistant-selection-copy/markup";
@@ -38,7 +39,7 @@ import { BlockCopyButton } from "./block-copy-button";
 import type { EditableMarkdownProps } from "./editable";
 import { useMarkdownImages, type MarkdownImageContext } from "./images";
 import { LinkMenu, useOpenLinkMenu } from "./link-menu";
-import { useMarkdownLinks, type MarkdownLinks } from "./links";
+import { resolveWebAnchorHref, useMarkdownLinks, type MarkdownLinks } from "./links";
 import { markdownLinkSource, PENDING_MARKDOWN_IMAGE } from "./source";
 import { useMarkdownOccurrenceContext } from "./occurrence-context";
 import { createMarkdownEditorAppearance } from "./styles";
@@ -149,10 +150,7 @@ function EditorImage({ image }: { image: MarkdownImage }): ReactElement {
     images.open(load.uri);
   });
   // A copied quote names the image by its path in the file, not the URL it is drawn from.
-  const copied = useMemo(
-    () => markdownCopyImageAttributes({ source: image.src, alt: image.alt }),
-    [image.alt, image.src],
-  );
+  const copied = markdownCopyImageAttributes({ source: image.src, alt: image.alt });
   if (load?.status === "pending") {
     return <img src={PENDING_MARKDOWN_IMAGE} alt={image.alt} style={style} {...copied} />;
   }
@@ -171,6 +169,16 @@ function EditorImage({ image }: { image: MarkdownImage }): ReactElement {
 
 function renderImage(image: MarkdownImage): ReactElement {
   return <EditorImage image={image} />;
+}
+
+/**
+ * A link draws the `href` the read-only preview draws, so the browser follows only what it would. A
+ * copied quote names the destination as the file does.
+ */
+function linkAttributes(destination: string): Record<string, string> {
+  const href = resolveWebAnchorHref(destination);
+  const copied = { [MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE]: destination };
+  return href === undefined ? copied : { ...copied, href };
 }
 
 /** The copy control of a code block or a quote, as the read-only preview shows it. */
@@ -273,6 +281,7 @@ function EditableMarkdownBody({
         fallback={readOnly}
         renderImage={renderImage}
         renderBlockCorner={renderBlockCorner}
+        linkAttributes={linkAttributes}
         onOpenLink={handleOpenLink}
         onLinkContextMenu={handleLinkContextMenu}
         testID="markdown-editor"

@@ -11,6 +11,7 @@ import {
 } from "./markdown-editor-styles.web";
 import { markdownCorners } from "./markdown-corners.web";
 import { markdownImagePlacement, markdownImageView } from "./markdown-image.web";
+import { markdownLinkView } from "./markdown-link.web";
 import { markdownExtensions } from "./markdown-schema";
 
 // One mounted Markdown editor: the engine instance, the revision of the source it shows, and a
@@ -108,7 +109,7 @@ function saveShortcut(host: MarkdownViewHost): Extension {
 
 function editorExtensions(host: MarkdownViewHost): AnyExtension[] {
   return [
-    ...markdownExtensions(markdownImageView(host)),
+    ...markdownExtensions({ image: markdownImageView(host), link: markdownLinkView(host) }),
     markdownImagePlacement,
     markdownCorners(host),
     codeHighlighting(host),
@@ -161,8 +162,7 @@ function linkUnder(view: EditorView, event: MouseEvent): HTMLAnchorElement | nul
 
 /**
  * The destination of `anchor` as the document holds it, or null for a link with none. The drawn
- * `<a>` loses the href of a scheme the engine does not allow, such as `paseo:` or `file:`, so it is
- * not read.
+ * `<a>` carries the caller's form of it, or none, so it is not read.
  */
 function destinationOf(view: EditorView, anchor: HTMLAnchorElement): string | null {
   const text = view.state.doc.nodeAt(view.posAtDOM(anchor, 0));

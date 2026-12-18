@@ -34,6 +34,7 @@ export interface MarkdownEngineViewProps extends Pick<
   | "renderImage"
   | "renderBlockCorner"
   | "highlightCode"
+  | "linkAttributes"
   | "onOpenLink"
   | "onLinkContextMenu"
   | "appearance"

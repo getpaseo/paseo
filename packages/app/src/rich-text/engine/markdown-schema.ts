@@ -3,6 +3,7 @@ import { Code } from "@tiptap/extension-code";
 import { CodeBlock } from "@tiptap/extension-code-block";
 import { Heading } from "@tiptap/extension-heading";
 import { Image } from "@tiptap/extension-image";
+import { Link } from "@tiptap/extension-link";
 import { OrderedList, TaskItem, TaskList } from "@tiptap/extension-list";
 import { Table, TableKit } from "@tiptap/extension-table";
 import { Paragraph } from "@tiptap/extension-paragraph";
@@ -121,13 +122,12 @@ const MarkdownOrderedList = OrderedList.extend({
  * each position in the document, and the task list and table tokenizers split everything after it
  * into lines first, which makes opening a long file quadratic.
  */
-function startingOnly({
-  tokenizer,
-  canStart,
-}: {
+interface StartingOnlyInput {
   tokenizer: MarkdownTokenizer | undefined;
-  canStart: (src: string) => boolean;
-}): MarkdownTokenizer {
+  canStart(src: string): boolean;
+}
+
+function startingOnly({ tokenizer, canStart }: StartingOnlyInput): MarkdownTokenizer {
   if (!tokenizer) throw new Error("The upstream extension no longer tokenizes Markdown");
   return {
     ...tokenizer,
@@ -165,21 +165,26 @@ const MarkdownTable = Table.extend({
   }),
 });
 
-// The read-only preview's rule: any destination but script and data URLs, and `file:` only as a
-// `file://` URL. A link the mark refuses keeps an empty `href`, so a copied quote would lose it.
-const UNSAFE_LINK_DESTINATION = /^(?:javascript|vbscript|data|file(?!:\/\/)):/i;
-// Browsers ignore whitespace and control characters inside a scheme, as in `java\tscript:`.
-const IGNORED_IN_SCHEME = /[\s\p{Cc}]/gu;
-
-function isSafeLinkDestination(url: string): boolean {
-  return !UNSAFE_LINK_DESTINATION.test(url.replace(IGNORED_IN_SCHEME, ""));
-}
-
 /** Markdown images sit inside text, as in a table cell or a link. */
 export const MarkdownImage = Image.configure({ inline: true });
 
-/** The schema's extensions. The mounted editor passes an image that draws through the caller. */
-export function markdownExtensions(image: AnyExtension = MarkdownImage): AnyExtension[] {
+/** The upstream link mark. A link opens only through the caller, never on a plain click. */
+export const MarkdownLink = Link.configure({
+  openOnClick: false,
+  autolink: false,
+  linkOnPaste: false,
+});
+
+/** The mounted editor's image and link, which draw through the caller. */
+export interface MarkdownExtensionsInput {
+  image: AnyExtension;
+  link: AnyExtension;
+}
+
+/** The schema's extensions, with the headless image and link unless the editor passes its own. */
+export function markdownExtensions(
+  { image, link }: MarkdownExtensionsInput = { image: MarkdownImage, link: MarkdownLink },
+): AnyExtension[] {
   return [
     StarterKit.configure({
       paragraph: false,
@@ -190,12 +195,7 @@ export function markdownExtensions(image: AnyExtension = MarkdownImage): AnyExte
       underline: false,
       trailingNode: false,
       dropcursor: false,
-      link: {
-        openOnClick: false,
-        autolink: false,
-        linkOnPaste: false,
-        isAllowedUri: isSafeLinkDestination,
-      },
+      link: false,
     }),
     MarkdownParagraph,
     MarkdownHeading,
@@ -207,6 +207,7 @@ export function markdownExtensions(image: AnyExtension = MarkdownImage): AnyExte
     MarkdownTaskList,
     TaskItem.configure({ nested: true }),
     image,
+    link,
   ];
 }
 

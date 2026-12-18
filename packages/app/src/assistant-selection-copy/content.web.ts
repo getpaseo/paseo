@@ -17,6 +17,7 @@ import {
   MARKDOWN_COPY_LANGUAGE_ATTRIBUTE,
   MARKDOWN_COPY_LIST_MARKER_ATTRIBUTE,
   MARKDOWN_COPY_LIST_START_ATTRIBUTE,
+  MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE,
   MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE,
   MARKDOWN_COPY_SRC_ATTRIBUTE,
   MARKDOWN_COPY_TAG_ATTRIBUTE,
@@ -750,6 +751,14 @@ function restoreLinkTitles(container: HTMLElement): void {
   }
 }
 
+function restoreLinkDestinations(container: HTMLElement): void {
+  for (const link of container.querySelectorAll(`a[${MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE}]`)) {
+    const destination = link.getAttribute(MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE) ?? "";
+    link.removeAttribute(MARKDOWN_COPY_LINK_DESTINATION_ATTRIBUTE);
+    link.setAttribute("href", destination);
+  }
+}
+
 function restoreMarkdownElements(container: HTMLElement): void {
   for (const ignored of container.querySelectorAll(
     `[${MARKDOWN_COPY_IGNORE_ATTRIBUTE}], ${KATEX_MATHML_SELECTOR}`,
@@ -805,6 +814,7 @@ function restoreMarkdownElements(container: HTMLElement): void {
 
   restoreMathSources(container);
   restoreLinkTitles(container);
+  restoreLinkDestinations(container);
 
   freeTaskCheckboxes(container);
   const presentational = Array.from(
@@ -813,28 +823,25 @@ function restoreMarkdownElements(container: HTMLElement): void {
   for (const element of presentational.toReversed()) {
     element.replaceWith(...element.childNodes);
   }
-  joinTasksToTheirText(container);
   // Turndown escapes line-start Markdown per text node, so text split by an unwrapped
   // element, such as `#` and ` for`, has to be one node to keep `# for` literal.
   container.normalize();
 }
 
 /**
- * An editor draws a task's checkbox inside a label that names it for screen readers. The label is
- * not content, and the task rule reads the checkbox only straight inside `li`.
+ * An editor draws a task as a label that holds its checkbox and names it for screen readers, then
+ * the task's content. The label is not content, and the task rule reads the checkbox only straight
+ * inside `li`. The content's first paragraph joins the checkbox, so the task reads `[x] text`.
  */
 function freeTaskCheckboxes(container: HTMLElement): void {
   for (const label of container.querySelectorAll("label")) {
     const checkbox = label.querySelector('input[type="checkbox"]');
-    if (checkbox) label.replaceWith(checkbox);
-  }
-}
-
-/** A task reads `[x] text` on one line, so the paragraph after its checkbox loses its wrapper. */
-function joinTasksToTheirText(container: HTMLElement): void {
-  for (const checkbox of container.querySelectorAll('li > input[type="checkbox"]')) {
-    const paragraph = checkbox.nextElementSibling;
-    if (paragraph?.tagName === "P") paragraph.replaceWith(...paragraph.childNodes);
+    if (!checkbox) continue;
+    const firstParagraph = label.nextElementSibling?.firstChild;
+    label.replaceWith(checkbox);
+    if (firstParagraph instanceof HTMLParagraphElement) {
+      firstParagraph.replaceWith(...firstParagraph.childNodes);
+    }
   }
 }
 

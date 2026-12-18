@@ -143,13 +143,18 @@ export function createMarkdownStyles(
   };
 }
 
+interface MarkdownEditorAppearanceInput {
+  blockGap: number;
+  compactLayout: boolean;
+}
+
 /**
  * The editor's appearance for a file's Markdown, from the same values as `createMarkdownStyles`.
  * The editor keeps the room the read-only blocks keep for their copy control, so text wraps alike.
  */
 export function createMarkdownEditorAppearance(
   theme: Theme,
-  { blockGap, compactLayout }: { blockGap: number; compactLayout: boolean },
+  { blockGap, compactLayout }: MarkdownEditorAppearanceInput,
 ): MarkdownEditorAppearance {
   // A file's Markdown reads at the regular size on every layout, as the read-only preview draws it.
   const fontSize = bodyFontSize({ theme, compact: false });

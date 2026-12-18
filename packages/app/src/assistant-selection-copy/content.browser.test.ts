@@ -1096,6 +1096,16 @@ describe("quote copy", () => {
     }
   });
 
+  it("copies a rendered task with its second paragraph apart", async () => {
+    const rendered = await renderMarkdown(
+      "> - [x] First paragraph\n>\n>   Second paragraph\n",
+      "Second paragraph",
+    );
+    expect(createElementClipboardContent(fixtureElement(rendered, "blockquote"))?.plainText).toBe(
+      "- [x] First paragraph\n\n    Second paragraph",
+    );
+  });
+
   it("copies what a streaming quote shows at the time of the copy", async () => {
     const first = await renderMarkdown("> First draft", "First draft");
     const quote = fixtureElement(first, "blockquote");

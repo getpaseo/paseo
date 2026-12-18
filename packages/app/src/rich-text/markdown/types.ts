@@ -135,6 +135,11 @@ export interface MarkdownEditorProps {
   /** Drawn in the corner of every code block and quote, such as a control that copies it. */
   renderBlockCorner(corner: MarkdownBlockCorner): ReactElement;
   highlightCode?(code: string, language: string | null): readonly MarkdownCodeSpan[];
+  /**
+   * Attributes of the `<a>` drawn for a link to `destination`, as the document holds it. The
+   * browser follows its `href` on its own, as on a middle click; without one the link is inert.
+   */
+  linkAttributes(destination: string): Readonly<Record<string, string>>;
   /** Cmd/Ctrl+click on a link. */
   onOpenLink(href: string): void;
   /**

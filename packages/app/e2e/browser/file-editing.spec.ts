@@ -88,8 +88,19 @@ function markdownEditor(page: Page) {
   return page.getByTestId("markdown-editor").filter({ visible: true });
 }
 
+interface TypeAtEndOfPreviewBlockInput {
+  page: Page;
+  /** The text the Preview block shows. */
+  text: string;
+  typed: string;
+}
+
 /** Types at the end of the Preview block that shows `text`, as a person editing it would. */
-async function typeAtEndOfPreviewBlock(page: Page, text: string, typed: string): Promise<void> {
+async function typeAtEndOfPreviewBlock({
+  page,
+  text,
+  typed,
+}: TypeAtEndOfPreviewBlockInput): Promise<void> {
   await markdownEditor(page).getByText(text, { exact: true }).click();
   await page.keyboard.press("End");
   await page.keyboard.type(typed);
@@ -918,7 +929,7 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(toolbar.getByTestId("file-read-only")).toHaveCount(0);
 
     // Autosaves an edit with the rest of the file unchanged.
-    await typeAtEndOfPreviewBlock(page, "Edit me", " now");
+    await typeAtEndOfPreviewBlock({ page, text: "Edit me", typed: " now" });
     await expect(modified).toBeVisible();
     await expect(page.getByLabel("Editor status dirty")).toBeVisible();
     await expect(modified).not.toBeVisible({ timeout: 5_000 });
@@ -926,7 +937,7 @@ test.describe("CodeMirror workspace file editing", () => {
 
     // Saves on Ctrl/Cmd+S while autosave is held.
     const releaseTimers = await holdPageTimers(page);
-    await typeAtEndOfPreviewBlock(page, "Edit me now", "!");
+    await typeAtEndOfPreviewBlock({ page, text: "Edit me now", typed: "!" });
     await page.keyboard.press("ControlOrMeta+s");
     await expect
       .poll(() => readFile(markdownPath, "utf8"))
@@ -939,7 +950,7 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(page.getByTestId("file-conflict-alert")).toHaveCount(0);
 
     // Shares one buffer with Source, which Find searches.
-    await typeAtEndOfPreviewBlock(page, "From disk", " in Preview");
+    await typeAtEndOfPreviewBlock({ page, text: "From disk", typed: " in Preview" });
     await selectFileView(page, "Source");
     await expect(editor(page)).toContainText("From disk in Preview");
     await editor(page).click();
@@ -1111,6 +1122,30 @@ test.describe("CodeMirror workspace file editing", () => {
         "![chart](./chart.png)\n\n```ts\nconst answer = 42;\n```\n\n- [x] Done\n- [ ] Later\n\n" +
           "Ask [the agent](paseo://agent/abc).",
       );
+  });
+
+  test("lets the browser follow an editable preview's link only as the read-only preview does", async ({
+    page,
+    withWorkspace,
+  }) => {
+    const workspace = await withWorkspace({ prefix: "file-md-link-href-" });
+    await writeFile(
+      path.join(workspace.repoPath, "links.md"),
+      "See [Appearance](paseo://settings/appearance) and [script](javascript:alert(1)).\n",
+      "utf8",
+    );
+    await workspace.navigateTo();
+    await openFileExplorer(page);
+    await openFileFromExplorer(page, "links.md");
+
+    // A middle click follows the drawn href: a link to the app opens its page in a new browser
+    // tab, and a script link draws none.
+    const preview = markdownEditor(page);
+    await expect(preview.getByRole("link", { name: "Appearance", exact: true })).toHaveAttribute(
+      "href",
+      "/settings/appearance",
+    );
+    await expect(preview.locator("a", { hasText: "script" })).not.toHaveAttribute("href");
   });
 
   test("previews and refreshes an HTML plan while preserving source access", async ({

@@ -26,6 +26,12 @@ function Corner({ host, corner }: CornerProps): ReactElement {
   return host.props().renderBlockCorner(corner);
 }
 
+interface CornerViewInput {
+  node: Node;
+  editor: Editor;
+  host: MarkdownViewHost;
+}
+
 class CornerView implements NodeView {
   readonly dom: HTMLElement;
   readonly contentDOM: HTMLElement;
@@ -33,7 +39,7 @@ class CornerView implements NodeView {
   private readonly renderer: ReactRenderer<unknown, CornerProps>;
   private readonly type: Node["type"];
 
-  constructor({ node, editor, host }: { node: Node; editor: Editor; host: MarkdownViewHost }) {
+  constructor({ node, editor, host }: CornerViewInput) {
     this.type = node.type;
     const kind = node.type.name === "codeBlock" ? "code" : "quote";
     this.dom = document.createElement(kind === "code" ? "pre" : "blockquote");

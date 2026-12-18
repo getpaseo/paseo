@@ -15,21 +15,20 @@ import {
   type MarkdownRenderers,
 } from "react-native-enriched-markdown";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { buildInternalLinkRoute } from "@getpaseo/protocol/internal-link";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
-import { isExternalHref, parseFileProtocolUrl } from "@/assistant-file-links/parse";
+import { isExternalHref } from "@/assistant-file-links/parse";
 import { useFileLink } from "@/assistant-file-links";
 import {
   MARKDOWN_COPY_LINK_TITLE_ATTRIBUTE,
   MARKDOWN_COPY_RECOGNIZED_LINK_ATTRIBUTE,
 } from "@/assistant-selection-copy/markup";
-import { getIsElectron } from "@/constants/platform";
 import { useForgeShorthand } from "@/git/forge-shorthand";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
 import type { Theme } from "@/styles/theme";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useOpenLinkMenu } from "./link-menu";
+import { resolveWebAnchorHref } from "./links";
 import { MermaidFence } from "./fence/mermaid";
 import { isRecognizedLink, markdownLinkSource } from "./source";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
@@ -76,26 +75,6 @@ function WebLink(props: LinkRendererProps) {
     return <PendingWebLink anchorProps={props.anchorProps}>{props.children}</PendingWebLink>;
   }
   return <InteractiveWebLink {...props} />;
-}
-
-function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
-  if (!rawHref) return undefined;
-  if (parseFileProtocolUrl(rawHref) || /^[A-Za-z]:[\\/]/.test(rawHref)) {
-    return rawHref;
-  }
-  const classified = classifyLink(rawHref);
-  if (classified.kind === "block") {
-    // Blocked schemes and unroutable paseo:// links become inert spans.
-    // Non-URL strings (reason === "invalid") stay intact for relative/workspace file paths.
-    return classified.reason === "invalid" ? rawHref : undefined;
-  }
-  if (classified.kind === "internal") {
-    // On plain browser Web, rewrite navigable paseo:// links to their in-app route so
-    // middle-click opens a new Paseo Web tab instead of launching Desktop. On Electron,
-    // keep paseo:// so setWindowOpenHandler routes it through the desktop opener.
-    return getIsElectron() ? rawHref : buildInternalLinkRoute(classified.target);
-  }
-  return rawHref;
 }
 
 function matchesLinkDestination(

@@ -86,6 +86,7 @@ function CheckedMarkdownEditor({
       renderImage={props.renderImage}
       renderBlockCorner={props.renderBlockCorner}
       highlightCode={props.highlightCode}
+      linkAttributes={props.linkAttributes}
       onOpenLink={props.onOpenLink}
       onLinkContextMenu={props.onLinkContextMenu}
       appearance={props.appearance}
