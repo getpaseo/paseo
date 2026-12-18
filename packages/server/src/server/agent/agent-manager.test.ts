@@ -14768,17 +14768,19 @@ describe("a child left running by a runtime that stopped without reporting its e
     };
   }
 
+  interface StrandedChildContext {
+    manager: AgentManager;
+    parentId: string;
+    providerHistory: AgentStreamEvent[];
+    sessions: HistorySession[];
+    events: AgentManagerEvent[];
+    backend: GatedChildBackend;
+    reportRunning: (id: string) => Promise<void>;
+    load: () => Promise<unknown>;
+  }
+
   async function withStrandedChild(
-    run: (context: {
-      manager: AgentManager;
-      parentId: string;
-      providerHistory: AgentStreamEvent[];
-      sessions: HistorySession[];
-      events: AgentManagerEvent[];
-      backend: GatedChildBackend;
-      reportRunning: (id: string) => Promise<void>;
-      load: () => Promise<unknown>;
-    }) => Promise<void>,
+    run: (context: StrandedChildContext) => Promise<void>,
     strandedIds: readonly string[] = ["provider-child"],
   ): Promise<void> {
     const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stranded-provider-child-"));
