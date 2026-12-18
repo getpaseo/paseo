@@ -87,6 +87,9 @@ export async function daemonLogPath(home: string): Promise<string> {
   return path.join(home, "daemon.log");
 }
 
+// Keep legacy export name available on @getpaseo/server/daemon-files.
+export { daemonLogPath as readDaemonLogPath };
+
 export async function createDaemonNotReadyError(
   home: string,
   instance: PidLockInfo,

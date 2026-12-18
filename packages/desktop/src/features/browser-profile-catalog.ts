@@ -10,7 +10,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function hasExactKeys(record: Record<string, unknown>, allowed: readonly string[]): boolean {
+function hasOnlyAllowedKeys(record: Record<string, unknown>, allowed: readonly string[]): boolean {
   for (const key of Object.keys(record)) {
     if (!allowed.includes(key)) return false;
   }
@@ -30,7 +30,7 @@ function parseName(value: unknown): string | null {
 }
 
 function parseCreateInput(input: unknown): { name: string; color?: BrowserProfileColor } | null {
-  if (!isRecord(input) || !hasExactKeys(input, ["name", "color"])) return null;
+  if (!isRecord(input) || !hasOnlyAllowedKeys(input, ["name", "color"])) return null;
   const name = parseName(input.name);
   if (!name) return null;
   if (input.color === undefined) return { name };
@@ -41,7 +41,7 @@ function parseCreateInput(input: unknown): { name: string; color?: BrowserProfil
 function parseRenameInput(
   input: unknown,
 ): { slug: string; name: string; color: BrowserProfileColor } | null {
-  if (!isRecord(input) || !hasExactKeys(input, ["slug", "name", "color"])) return null;
+  if (!isRecord(input) || !hasOnlyAllowedKeys(input, ["slug", "name", "color"])) return null;
   if (typeof input.slug !== "string" || input.slug.length === 0) return null;
   const name = parseName(input.name);
   const color = parseColor(input.color);
@@ -49,14 +49,14 @@ function parseRenameInput(
 }
 
 function parseRemoveInput(input: unknown): { slug: string } | null {
-  if (!isRecord(input) || !hasExactKeys(input, ["slug"])) return null;
+  if (!isRecord(input) || !hasOnlyAllowedKeys(input, ["slug"])) return null;
   return typeof input.slug === "string" && input.slug.length > 0 ? { slug: input.slug } : null;
 }
 
 function parseCatalog(input: unknown): BrowserProfileCatalogEntry[] {
   if (
     !isRecord(input) ||
-    !hasExactKeys(input, ["version", "profiles"]) ||
+    !hasOnlyAllowedKeys(input, ["version", "profiles"]) ||
     input.version !== 1 ||
     !Array.isArray(input.profiles)
   ) {
@@ -64,7 +64,7 @@ function parseCatalog(input: unknown): BrowserProfileCatalogEntry[] {
   }
   const entries: BrowserProfileCatalogEntry[] = [];
   for (const row of input.profiles) {
-    if (!isRecord(row) || !hasExactKeys(row, ["slug", "name", "color"])) {
+    if (!isRecord(row) || !hasOnlyAllowedKeys(row, ["slug", "name", "color"])) {
       throw new Error("Invalid browser profile entry");
     }
     if (typeof row.slug !== "string" || !isNamedBrowserProfileSlug(row.slug)) {

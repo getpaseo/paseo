@@ -87,30 +87,36 @@ function parseStoredSettings(raw: unknown): StoredDesktopSettings {
   const rawUpdates = isRecord(raw.updates) ? raw.updates : undefined;
   const rawNotifications = isRecord(raw.notifications) ? raw.notifications : undefined;
   const rawDaemon = isRecord(raw.daemon) ? raw.daemon : undefined;
+  const releaseChannel =
+    coerceReleaseChannel(raw.releaseChannel) ?? DEFAULT_DESKTOP_SETTINGS.releaseChannel;
+  const updateMode =
+    (rawUpdates ? coerceUpdateMode(rawUpdates.mode) : null) ??
+    DEFAULT_DESKTOP_SETTINGS.updates.mode;
+  const playSound =
+    (rawNotifications ? coerceBoolean(rawNotifications.playSound) : null) ??
+    DEFAULT_DESKTOP_SETTINGS.notifications.playSound;
+  const manageBuiltInDaemon =
+    (rawDaemon ? coerceBoolean(rawDaemon.manageBuiltInDaemon) : null) ??
+    DEFAULT_DESKTOP_SETTINGS.daemon.manageBuiltInDaemon;
+  const keepRunningAfterQuit =
+    (rawDaemon ? coerceBoolean(rawDaemon.keepRunningAfterQuit) : null) ??
+    DEFAULT_DESKTOP_SETTINGS.daemon.keepRunningAfterQuit;
+
   return {
     ...raw,
-    releaseChannel:
-      coerceReleaseChannel(raw.releaseChannel) ?? DEFAULT_DESKTOP_SETTINGS.releaseChannel,
+    releaseChannel,
     updates: {
       ...rawUpdates,
-      mode:
-        (rawUpdates ? coerceUpdateMode(rawUpdates.mode) : null) ??
-        DEFAULT_DESKTOP_SETTINGS.updates.mode,
+      mode: updateMode,
     },
     notifications: {
       ...rawNotifications,
-      playSound:
-        (rawNotifications ? coerceBoolean(rawNotifications.playSound) : null) ??
-        DEFAULT_DESKTOP_SETTINGS.notifications.playSound,
+      playSound,
     },
     daemon: {
       ...rawDaemon,
-      manageBuiltInDaemon:
-        (rawDaemon ? coerceBoolean(rawDaemon.manageBuiltInDaemon) : null) ??
-        DEFAULT_DESKTOP_SETTINGS.daemon.manageBuiltInDaemon,
-      keepRunningAfterQuit:
-        (rawDaemon ? coerceBoolean(rawDaemon.keepRunningAfterQuit) : null) ??
-        DEFAULT_DESKTOP_SETTINGS.daemon.keepRunningAfterQuit,
+      manageBuiltInDaemon,
+      keepRunningAfterQuit,
     },
   };
 }

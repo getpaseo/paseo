@@ -90,6 +90,7 @@ function resolveTargetSubcommand(subArgv: readonly string[]): string | null {
       getGlobalCliOptions(),
       KNOWN_DAEMON_SUBCOMMANDS,
       DAEMON_STOP_FLAGS,
+      true,
     )?.name ?? null
   );
 }
@@ -102,11 +103,19 @@ const SUBCOMMANDS_WITH_OPTIONS = new Set(
   DAEMON_SUBCOMMAND_MANIFEST.filter((entry) => entry.hasOptions).map((entry) => entry.name),
 );
 
+function enforceExactLeafArguments(command: Command): void {
+  if (command.commands.length === 0) {
+    command.allowExcessArguments(false);
+    return;
+  }
+  for (const subcommand of command.commands) {
+    enforceExactLeafArguments(subcommand);
+  }
+}
+
 function attachDaemonSubcommands(daemon: Command, commands: readonly Command[]): void {
   for (const command of commands) {
-    if (command.registeredArguments.length === 0 && command.commands.length === 0) {
-      command.allowExcessArguments(false);
-    }
+    enforceExactLeafArguments(command);
     daemon.addCommand(command);
   }
 }

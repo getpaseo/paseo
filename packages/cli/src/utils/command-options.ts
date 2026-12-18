@@ -88,6 +88,7 @@ export function resolveLeadingSubcommand(
   options: readonly Option[],
   knownCommands: ReadonlySet<string>,
   stopFlags: ReadonlySet<string>,
+  allowDoubleDash = false,
 ): ResolvedLeadingCommand | null {
   const longOptions = new Map<string, Option>();
   const shortOptions = new Map<string, Option>();
@@ -99,7 +100,14 @@ export function resolveLeadingSubcommand(
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (token === undefined) return null;
-    if (token === "--" || token === "help") {
+    if (token === "--") {
+      if (!allowDoubleDash) return null;
+      const next = argv[index + 1];
+      return next && knownCommands.has(next)
+        ? { name: next, restArgv: argv.slice(index + 2) }
+        : null;
+    }
+    if (token === "help") {
       const next = argv[index + 1];
       return next && knownCommands.has(next)
         ? { name: next, restArgv: argv.slice(index + 2) }

@@ -216,22 +216,45 @@ describe("canonical CLI surface", () => {
     }
   });
 
-  it("rejects flags passed after -- to daemon subcommands instead of silently ignoring them", async () => {
+  it("does not dispatch actions after a leading -- and rejects excess flags after daemon --", async () => {
     for (const argv of [
-      ["--", "daemon", "stop", "--home", "/tmp/other", "--keep-terminals"],
+      ["--", "daemon", "config", "set", "daemon.listen", "localhost:9999", "--home", "/tmp/other"],
+      ["--", "restart", "--home", "/tmp/other"],
+    ]) {
+      const cli = await createCliForArgv(argv);
+      const target = cli.commands.find((command) => command.name() === argv[1]);
+      expect(target?.commands).toEqual([]);
+      let actionInvoked = false;
+      cli.hook("preAction", () => {
+        actionInvoked = true;
+      });
+      const silent = { writeOut: () => {}, writeErr: () => {} };
+      const applySilentOverrides = (cmd: typeof cli) => {
+        cmd.exitOverride().configureOutput(silent);
+        for (const child of cmd.commands) applySilentOverrides(child);
+      };
+      applySilentOverrides(cli);
+      try {
+        await cli.parseAsync(["node", "paseo", ...argv]);
+      } catch {
+        // Commander may exitOverride with helpDisplayed on stub commands.
+      }
+      expect(actionInvoked).toBe(false);
+    }
+
+    for (const argv of [
       ["daemon", "--", "stop", "--home", "/tmp/other", "--keep-terminals"],
+      ["daemon", "--", "config", "set", "daemon.listen", "localhost:9999", "--home", "/tmp/other"],
     ]) {
       const cli = await createCliForArgv(argv);
       const silent = { writeOut: () => {}, writeErr: () => {} };
-      cli.exitOverride().configureOutput(silent);
-      for (const command of cli.commands) {
-        command.exitOverride().configureOutput(silent);
-        for (const subcommand of command.commands) {
-          subcommand.exitOverride().configureOutput(silent);
-        }
-      }
+      const applySilentOverrides = (cmd: typeof cli) => {
+        cmd.exitOverride().configureOutput(silent);
+        for (const child of cmd.commands) applySilentOverrides(child);
+      };
+      applySilentOverrides(cli);
       await expect(cli.parseAsync(["node", "paseo", ...argv])).rejects.toThrow(
-        /too many arguments for 'stop'/i,
+        /too many arguments/i,
       );
     }
   });
