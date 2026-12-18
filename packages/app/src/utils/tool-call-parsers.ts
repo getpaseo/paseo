@@ -12,7 +12,7 @@ export interface DiffLine {
   content: string;
   segments?: DiffSegment[];
   // Syntax-highlight tokens for the code on this line (prefix char excluded),
-  // attached by highlightDiffLines when the file's language is supported.
+  // attached by useHighlightedDiffLines when the file's language is supported.
   tokens?: HighlightToken[];
 }
 

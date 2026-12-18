@@ -39,6 +39,7 @@ export interface HighlightEngineLoader {
 // stall when a large Read/Write block is expanded. Callers fall back to plain
 // monospace text. Generous enough to cover the vast majority of real blocks.
 export const MAX_HIGHLIGHT_CHARS = 100_000;
+const MAX_CACHE_ENTRIES = 200;
 
 export function canHighlightText(
   code: string,
@@ -86,12 +87,11 @@ export function plainToKeyedLines(code: string): KeyedLine[] | null {
 
 export function createHighlightEngineLoader(
   loadEngine: () => Promise<HighlightEngine>,
-  maxCacheEntries = 200,
 ): HighlightEngineLoader {
   let engine: HighlightEngine | null = null;
   let pendingLoad: Promise<HighlightEngine | null> | null = null;
   const listeners = new Set<() => void>();
-  const tokenizationCache = new LRUCache<string, HighlightToken[][]>(maxCacheEntries);
+  const tokenizationCache = new LRUCache<string, HighlightToken[][]>(MAX_CACHE_ENTRIES);
 
   const isReady = (): boolean => engine !== null;
 

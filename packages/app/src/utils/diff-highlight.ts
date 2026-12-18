@@ -1,8 +1,7 @@
 import { useMemo } from "react";
 import type { HighlightToken } from "@getpaseo/highlight/themes";
 import {
-  canHighlightText,
-  getHighlightEngine,
+  MAX_HIGHLIGHT_CHARS,
   tokenizeToLines,
   useHighlightEngine,
   type HighlightEngine,
@@ -36,17 +35,47 @@ function diffLineCode(line: DiffLine): string {
   return content;
 }
 
-interface DiffHighlightInput {
-  oldText: string | null;
-  newText: string | null;
-  positions: Array<{ oldIndex: number; newIndex: number }>;
+// Allocation-free eligibility check so huge diffs or unsupported mounts skip joining lines until
+// the engine confirms grammar support for `filePath`.
+function canHighlightDiff(diffLines: DiffLine[], filePath: string | null | undefined): boolean {
+  if (!filePath || diffLines.length === 0) return false;
+  let oldLength = 0;
+  let oldCount = 0;
+  let newLength = 0;
+  let newCount = 0;
+  for (const line of diffLines) {
+    const len = diffLineCode(line).length;
+    if (line.type === "context" || line.type === "remove") {
+      oldLength += len + (oldCount > 0 ? 1 : 0);
+      oldCount += 1;
+    }
+    if (line.type === "context" || line.type === "add") {
+      newLength += len + (newCount > 0 ? 1 : 0);
+      newCount += 1;
+    }
+    if (oldLength > MAX_HIGHLIGHT_CHARS && newLength > MAX_HIGHLIGHT_CHARS) {
+      return false;
+    }
+  }
+  return (
+    (oldLength > 0 && oldLength <= MAX_HIGHLIGHT_CHARS) ||
+    (newLength > 0 && newLength <= MAX_HIGHLIGHT_CHARS)
+  );
 }
 
-function prepareDiffHighlight(
+// Attach syntax-highlight tokens to each diff line. We reconstruct the old and new document text by
+// position — counting context/remove into "old" and context/add into "new" — so this works
+// regardless of whether the source diff carried real `@@ -n,m +n,m @@` line ranges (Codex emits
+// bare `@@`). Each document is highlighted as a whole so the parser keeps cross-line context.
+function applyDiffHighlight(
   diffLines: DiffLine[],
-  filePath: string | null | undefined,
-): DiffHighlightInput | null {
-  if (!filePath || diffLines.length === 0) return null;
+  filePath: string,
+  engine: HighlightEngine,
+): DiffLine[] {
+  // Gate on real grammar support BEFORE reconstructing documents so unsupported files allocate nothing.
+  if (!engine.isLanguageSupported(filePath)) {
+    return diffLines;
+  }
 
   const oldCode: string[] = [];
   const newCode: string[] = [];
@@ -73,34 +102,14 @@ function prepareDiffHighlight(
 
   const oldJoined = oldCode.length > 0 ? oldCode.join("\n") : null;
   const newJoined = newCode.length > 0 ? newCode.join("\n") : null;
-  const oldText = oldJoined && canHighlightText(oldJoined, filePath) ? oldJoined : null;
-  const newText = newJoined && canHighlightText(newJoined, filePath) ? newJoined : null;
-  if (!oldText && !newText) return null;
-
-  return { oldText, newText, positions };
-}
-
-function applyDiffHighlight(
-  diffLines: DiffLine[],
-  prepared: DiffHighlightInput,
-  filePath: string,
-  engine: HighlightEngine,
-): DiffLine[] {
-  // Gate on real grammar support: an unsupported language would tokenize to a
-  // single style-less token per line, which would shadow the word-level change
-  // segments the diff already computes. Better to keep those.
-  if (!engine.isLanguageSupported(filePath)) {
-    return diffLines;
-  }
-
-  const oldTokens = prepared.oldText ? tokenizeToLines(prepared.oldText, filePath) : null;
-  const newTokens = prepared.newText ? tokenizeToLines(prepared.newText, filePath) : null;
+  const oldTokens = oldJoined ? tokenizeToLines(oldJoined, filePath) : null;
+  const newTokens = newJoined ? tokenizeToLines(newJoined, filePath) : null;
   if (!oldTokens && !newTokens) {
     return diffLines;
   }
 
   return diffLines.map((line, index) => {
-    const { oldIndex, newIndex } = prepared.positions[index];
+    const { oldIndex, newIndex } = positions[index];
     let tokens: HighlightToken[] | undefined;
     if ((line.type === "add" || line.type === "context") && newTokens) {
       tokens = newTokens[newIndex];
@@ -111,36 +120,17 @@ function applyDiffHighlight(
   });
 }
 
-// Attach syntax-highlight tokens to each diff line. Language comes from the file
-// path. We reconstruct the old and new document text from the
-// diff lines by position — counting context/remove into "old" and context/add
-// into "new" — so this works regardless of whether the source diff carried real
-// `@@ -n,m +n,m @@` line ranges (Codex emits bare `@@`). Each document is
-// highlighted as a whole so the parser has cross-line context (multi-line
-// strings, template literals, comments). Returns the input unchanged when the
-// language is unsupported or the content exceeds the highlighter size cap.
-export function highlightDiffLines(
-  diffLines: DiffLine[],
-  filePath: string | null | undefined,
-  engine: HighlightEngine | null = getHighlightEngine(),
-): DiffLine[] {
-  if (!engine || !filePath) return diffLines;
-  const prepared = prepareDiffHighlight(diffLines, filePath);
-  if (!prepared) return diffLines;
-  return applyDiffHighlight(diffLines, prepared, filePath, engine);
-}
-
 export function useHighlightedDiffLines(
   diffLines: DiffLine[],
   filePath: string | null | undefined,
 ): DiffLine[] {
-  const prepared = useMemo(() => prepareDiffHighlight(diffLines, filePath), [diffLines, filePath]);
-  const highlightEngine = useHighlightEngine(prepared !== null);
+  const eligible = useMemo(() => canHighlightDiff(diffLines, filePath), [diffLines, filePath]);
+  const highlightEngine = useHighlightEngine(eligible);
   return useMemo(
     () =>
-      highlightEngine && prepared && filePath
-        ? applyDiffHighlight(diffLines, prepared, filePath, highlightEngine)
+      highlightEngine && eligible && filePath
+        ? applyDiffHighlight(diffLines, filePath, highlightEngine)
         : diffLines,
-    [diffLines, filePath, highlightEngine, prepared],
+    [diffLines, eligible, filePath, highlightEngine],
   );
 }
