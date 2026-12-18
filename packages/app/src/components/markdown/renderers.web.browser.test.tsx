@@ -457,3 +457,35 @@ describe("web Markdown block spacing", () => {
     expect(trailingMargins.filter((margin) => !margin.endsWith(" 0px"))).toEqual([]);
   });
 });
+
+describe("web Markdown strikethrough", () => {
+  beforeEach(async () => {
+    await preloadMarkdownParser();
+  });
+
+  it("renders single-tilde approximations and paths literally without strikethrough", () => {
+    renderMarkdownWithProviders(
+      [
+        "Add sponsors (~€1,100/mo) and `example.app` (~€400/mo), and core recurring revenue...",
+        "",
+        "Latencies ~10ms to ~20ms, (~$500) and (~$400), (~/dev/paseo) and (~/Downloads), `~foo~`.",
+      ].join("\n"),
+    );
+
+    expect(container.querySelectorAll("del, s")).toHaveLength(0);
+    expect(container.textContent).toContain("(~€1,100/mo)");
+    expect(container.textContent).toContain("(~€400/mo)");
+    expect(container.textContent).toContain("(~$500) and (~$400)");
+    expect(container.textContent).toContain("(~/dev/paseo) and (~/Downloads)");
+    expect(container.querySelector("code")?.textContent).toBe("example.app");
+  });
+
+  it("renders double-tilde strikethrough while keeping inline code intact", () => {
+    renderMarkdownWithProviders("Keep `~foo~` and strike ~~deleted~~.");
+
+    const struck = container.querySelectorAll("del, s");
+    expect(struck).toHaveLength(1);
+    expect(struck[0]?.textContent).toBe("deleted");
+    expect(container.querySelector("code")?.textContent).toBe("~foo~");
+  });
+});

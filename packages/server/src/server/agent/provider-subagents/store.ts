@@ -22,6 +22,7 @@ export interface ProviderSubagentDescriptor {
   toolCallId: string | null;
   cwd: string | null;
   subtitle: string | null;
+  archivedAt?: string | null;
 }
 
 export type ProviderSubagentInputEvent =
@@ -111,19 +112,23 @@ export class ProviderSubagentStore {
 
     const subagent = await this.timeline.recordChild(scope, (previous) => {
       const timestamp = event.timestamp ?? new Date().toISOString();
+      const status = event.status ?? previous?.status ?? "running";
+      // Resuming a child clears archivedAt; late or terminal upserts preserve it.
+      const archivedAt = event.status === "running" ? null : (previous?.archivedAt ?? null);
       return {
         id: event.id,
         parentAgentId,
         provider,
         title: stickyField(event.title, previous?.title),
         description: stickyField(event.description, previous?.description),
-        status: event.status ?? previous?.status ?? "running",
+        status,
         createdAt: previous?.createdAt ?? timestamp,
         updatedAt: timestamp,
         toolCallId: stickyField(event.toolCallId, previous?.toolCallId),
         cwd: stickyField(event.cwd, previous?.cwd),
         subtitle: stickyField(event.subtitle, previous?.subtitle),
         parentSubagentId: stickyField(event.parentSubagentId, previous?.parentSubagentId),
+        archivedAt,
       };
     });
     return subagent ? { type: "upsert", subagent } : null;
@@ -209,14 +214,75 @@ export class ProviderSubagentStore {
   }
 
   /** The parent's listed children, oldest first. Retired children are not listed. */
-  async list(parentAgentId: string): Promise<ProviderSubagentDescriptor[]> {
+  async list(
+    parentAgentId: string,
+    options?: { includeArchived?: boolean },
+  ): Promise<ProviderSubagentDescriptor[]> {
+    const includeArchived = options?.includeArchived === true;
     return (await this.timeline.listChildren(parentAgentId))
-      .flatMap((child) => (!child.retired && child.descriptor ? [child.descriptor] : []))
+      .flatMap((child) => {
+        if (child.retired || !child.descriptor) return [];
+        if (!includeArchived && child.descriptor.archivedAt != null) return [];
+        return [child.descriptor];
+      })
       .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
 
   async get(parentAgentId: string, subagentId: string): Promise<ProviderSubagentDescriptor | null> {
-    return (await this.list(parentAgentId)).find((child) => child.id === subagentId) ?? null;
+    return (
+      (await this.list(parentAgentId, { includeArchived: true })).find(
+        (child) => child.id === subagentId,
+      ) ?? null
+    );
+  }
+
+  /**
+   * Archives finished children under `parentAgentId` in one timeline commit, skipping any still
+   * `"running"`. Returns archived entries, skipped running IDs, and upsert events to broadcast.
+   */
+  async archiveFinished(
+    parentAgentId: string,
+    options?: {
+      subagentIds?: readonly string[];
+      parentSubagentId?: string | null;
+      archivedAt?: string;
+    },
+  ): Promise<{
+    archived: Array<{ subagentId: string; archivedAt: string }>;
+    skippedIds: string[];
+    events: Array<Extract<ProviderSubagentStoreEvent, { type: "upsert" }>>;
+  }> {
+    const requestedIds = options?.subagentIds ? new Set(options.subagentIds) : null;
+    const filterParent = options?.parentSubagentId !== undefined;
+    const stamp = options?.archivedAt ?? new Date().toISOString();
+    return this.timeline.updateChildren(parentAgentId, (children) => {
+      const updates: Array<{ subagentId: string; descriptor: ProviderSubagentDescriptor }> = [];
+      const archived: Array<{ subagentId: string; archivedAt: string }> = [];
+      const skippedIds: string[] = [];
+      const events: Array<Extract<ProviderSubagentStoreEvent, { type: "upsert" }>> = [];
+      const ordered = children
+        .flatMap((child) => (!child.retired && child.descriptor ? [child.descriptor] : []))
+        .sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+      for (const descriptor of ordered) {
+        if (requestedIds && !requestedIds.has(descriptor.id)) continue;
+        if (filterParent && (descriptor.parentSubagentId ?? null) !== options?.parentSubagentId) {
+          continue;
+        }
+        if (descriptor.status === "running") {
+          skippedIds.push(descriptor.id);
+          continue;
+        }
+        if (descriptor.archivedAt != null) {
+          archived.push({ subagentId: descriptor.id, archivedAt: descriptor.archivedAt });
+          continue;
+        }
+        const next: ProviderSubagentDescriptor = { ...descriptor, archivedAt: stamp };
+        updates.push({ subagentId: descriptor.id, descriptor: next });
+        archived.push({ subagentId: descriptor.id, archivedAt: stamp });
+        events.push({ type: "upsert", subagent: next });
+      }
+      return { updates, result: { archived, skippedIds, events } };
+    });
   }
 
   fetchTimeline(
@@ -229,7 +295,7 @@ export class ProviderSubagentStore {
 
   /** Deletes the parent's history and every child's, retired children included. */
   async deleteParent(parentAgentId: string): Promise<ProviderSubagentStoreEvent[]> {
-    const listed = await this.list(parentAgentId);
+    const listed = await this.list(parentAgentId, { includeArchived: true });
     await this.timeline.delete({ agentId: parentAgentId });
     return listed.map((child) => ({ type: "remove", parentAgentId, subagentId: child.id }));
   }

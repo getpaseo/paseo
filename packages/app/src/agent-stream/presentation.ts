@@ -12,6 +12,7 @@ import {
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import {
+  getIncomingAgentMessage,
   isAgentToolCallItem,
   type AgentToolCallItem,
   type StreamItem,
@@ -129,8 +130,8 @@ export function createStreamPresentation() {
 
   function presentRows(item: StreamItem): StreamItem[] {
     if (isAgentToolCallItem(item)) {
-      const message = item.payload.data.agentMessage;
-      if (message?.event === "message") {
+      const message = getIncomingAgentMessage(item);
+      if (message) {
         return [
           {
             kind: "user_message",
@@ -143,7 +144,8 @@ export function createStreamPresentation() {
           },
         ];
       }
-      if (message) return [presentLegacyNotification(item, message)];
+      const legacy = item.payload.data.agentMessage;
+      if (legacy) return [presentLegacyNotification(item, legacy)];
     }
     return [item.kind === "user_message" ? presentUserMessage(item) : item];
   }

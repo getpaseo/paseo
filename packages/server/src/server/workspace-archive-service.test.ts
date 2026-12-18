@@ -25,6 +25,7 @@ import { createWorktree, listPaseoWorktrees, type WorktreeConfig } from "../util
 import type { ManagedAgent } from "./agent/agent-manager.js";
 import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
+import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
 import { WorkspaceArchiveOperations } from "./workspace-archive-operations.js";
 import {
   archiveByScope,
@@ -191,6 +192,7 @@ function createArchiveDeps(input: ArchiveDepsInput): ArchiveTestDependencies {
       invalidateWorktrees: () => {},
       scheduleRefreshForCwd: () => {},
     } as Pick<WorkspaceGitService, "invalidateWorktrees" | "scheduleRefreshForCwd">,
+    projectConfigStore: createTestProjectConfigStore(),
     agentManager: {
       listAgents: () => [],
       getAgent: () => null,

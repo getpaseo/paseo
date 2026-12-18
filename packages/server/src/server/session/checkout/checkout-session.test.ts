@@ -32,6 +32,7 @@ import {
   createNoGitWorkspaceRuntimeSnapshot,
   createNoopWorkspaceGitService,
 } from "../../test-utils/workspace-git-service-stub.js";
+import { createTestProjectConfigStore } from "../../../test-utils/project-config-store.js";
 import { createWorktree, deletePaseoWorktree } from "../../../utils/worktree.js";
 import { expandTilde } from "../../../utils/path.js";
 import type { GitMetadataGenerator } from "./git-metadata-generator.js";
@@ -147,6 +148,9 @@ function makeCheckoutSession(options?: {
       hostCalls.renameCurrentBranch.push({ cwd, branch });
       return { previousBranch: null, currentBranch: branch };
     },
+    isWorkspaceObserved: () => true,
+    noteWorkspaceDemand: () => {},
+    retainWorkspaceDemand: () => () => {},
     ...options?.host,
   };
   const gitMutation: GitMutationFake = {
@@ -279,6 +283,52 @@ describe("CheckoutSession", () => {
             error: { code: "UNKNOWN", message: "boom" },
           }),
         },
+      ]);
+    });
+
+    it("promotes unobserved workspaces and forces a fresh catch-up read on status request", async () => {
+      const demandCalls: Array<{ cwd: string; ensureObserved?: boolean }> = [];
+      const snapshotCalls: Array<{ cwd: string; options: unknown }> = [];
+      let observed = false;
+
+      const { checkout } = makeCheckoutSession({
+        host: {
+          isWorkspaceObserved: () => observed,
+          noteWorkspaceDemand: (cwd, options) => {
+            demandCalls.push({ cwd, ensureObserved: options?.ensureObserved });
+            observed = true;
+          },
+        },
+        git: {
+          getGitSnapshot: async (cwd, options) => {
+            snapshotCalls.push({ cwd, options });
+            return createGitSnapshot(cwd, "caught-up");
+          },
+        },
+      });
+
+      await checkout.handleStatusRequest({
+        type: "checkout_status_request",
+        cwd: "/repo",
+        requestId: "r-cold",
+      });
+      expect(demandCalls).toEqual([{ cwd: "/repo", ensureObserved: true }]);
+      expect(snapshotCalls).toEqual([
+        { cwd: "/repo", options: { force: true, reason: "checkout-status-catchup" } },
+      ]);
+
+      await checkout.handleStatusRequest({
+        type: "checkout_status_request",
+        cwd: "/repo",
+        requestId: "r-warm",
+      });
+      expect(demandCalls).toEqual([
+        { cwd: "/repo", ensureObserved: true },
+        { cwd: "/repo", ensureObserved: false },
+      ]);
+      expect(snapshotCalls).toEqual([
+        { cwd: "/repo", options: { force: true, reason: "checkout-status-catchup" } },
+        { cwd: "/repo", options: undefined },
       ]);
     });
   });
@@ -1758,7 +1808,12 @@ it("creates a PR from a restored exact base using the host metadata and a forge 
     writeFileSync(join(created.worktreePath, "feature.txt"), "feature\n");
     git(created.worktreePath, "add", ".");
     git(created.worktreePath, "commit", "-m", "feature");
-    await deletePaseoWorktree({ cwd: repo, paseoHome, worktreePath: created.worktreePath });
+    await deletePaseoWorktree({
+      cwd: repo,
+      paseoHome,
+      worktreePath: created.worktreePath,
+      projectConfigStore: createTestProjectConfigStore(),
+    });
     const restored = await createWorktree({
       cwd: repo,
       paseoHome,
@@ -1849,6 +1904,9 @@ it("blocks branch switch, rename, commit, and stash mutations on non-git managed
         emitWorkspaceUpdateForCwd: async () => {},
         handleWorkspaceGitBranchSnapshot: () => {},
         renameCurrentBranch: (cwd, branch) => renameCurrentBranch(cwd, branch, { paseoHome }),
+        isWorkspaceObserved: () => true,
+        noteWorkspaceDemand: () => {},
+        retainWorkspaceDemand: () => () => {},
       },
       gitMutation,
       workspaceGitService,
@@ -1963,6 +2021,9 @@ describe("checkout_status_request vs checkout_pr_status_request forge hydration"
           emitWorkspaceUpdateForCwd: async () => {},
           handleWorkspaceGitBranchSnapshot: () => {},
           renameCurrentBranch: async () => ({ previousBranch: null, currentBranch: "main" }),
+          isWorkspaceObserved: () => true,
+          noteWorkspaceDemand: () => {},
+          retainWorkspaceDemand: () => () => {},
         },
         gitMutation: createGitMutationService({ workspaceGitService, logger }),
         workspaceGitService,

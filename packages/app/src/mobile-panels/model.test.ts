@@ -845,6 +845,72 @@ it("snaps an active mid-swipe gesture or in-flight overlay immediately on viewpo
   expect(snappedClosed.state.gesture).toBeNull();
 });
 
+it("cancels an active gesture via snap on resign-active or animated cancel on finalize", () => {
+  const initial = createMobilePanelMotionState({ target: "agent", revision: 2 });
+  // No-op when idle.
+  const idleCancel = transitionMobilePanel(initial, { type: "gesture.cancel", immediate: true });
+  expect(idleCancel.state).toBe(initial);
+  expect(idleCancel.snapTarget).toBeUndefined();
+
+  // Mid-drag from settled center: immediate cancel (AppState) snaps straight to center.
+  const dragging = transitionMobilePanel(initial, {
+    type: "gesture.begin",
+    origin: "agent",
+  }).state;
+  expect(dragging.gesture).toEqual({ startedRevision: 2 });
+
+  const snapped = transitionMobilePanel(dragging, { type: "gesture.cancel", immediate: true });
+  expect(snapped.snapTarget).toBe("agent");
+  expect(snapped.animationTarget).toBeUndefined();
+  expect(snapped.state.gesture).toBeNull();
+  expect(snapped.state.motionTarget).toBe("agent");
+  expect(snapped.state.target).toBe("agent");
+  expect(
+    canBeginMobilePanelGesture({
+      state: snapped.state,
+      origin: "agent",
+      destination: "agent-list",
+      position: 0,
+    }),
+  ).toBe(true);
+
+  // In-app finalize cancel: stale revision is ignored; matching revision animates back smoothly.
+  const staleCancel = transitionMobilePanel(dragging, {
+    type: "gesture.cancel",
+    startedRevision: 1,
+  });
+  expect(staleCancel.state).toBe(dragging);
+
+  const animatedCancel = transitionMobilePanel(dragging, {
+    type: "gesture.cancel",
+    startedRevision: 2,
+  });
+  expect(animatedCancel.animationTarget).toBe("agent");
+  expect(animatedCancel.snapTarget).toBeUndefined();
+  expect(animatedCancel.state.gesture).toBeNull();
+  expect(animatedCancel.state.motionTarget).toBe("agent");
+
+  // Mid-drag after a pending commit -> snaps to the pending target and preserves the pending echo.
+  const openFinished = transitionMobilePanel(dragging, {
+    type: "gesture.finish",
+    startedRevision: 2,
+    success: true,
+    target: "agent-list",
+  }).state;
+  const reverseDragging = transitionMobilePanel(openFinished, {
+    type: "gesture.begin",
+    origin: "agent-list",
+  }).state;
+  const cancelledReverse = transitionMobilePanel(reverseDragging, {
+    type: "gesture.cancel",
+    immediate: true,
+  });
+  expect(cancelledReverse.snapTarget).toBe("agent-list");
+  expect(cancelledReverse.state.gesture).toBeNull();
+  expect(cancelledReverse.state.motionTarget).toBe("agent-list");
+  expect(cancelledReverse.state.pendingCommits).toEqual([{ revision: 3, target: "agent-list" }]);
+});
+
 describe("mobile workspace switch", () => {
   function scenario() {
     const events: string[] = [];

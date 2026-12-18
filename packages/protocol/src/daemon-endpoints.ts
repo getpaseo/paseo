@@ -1,4 +1,8 @@
-import type { ConnectionOfferV2 } from "./connection-offer.js";
+import {
+  buildConnectionOffer,
+  isRelayPreimageRouteId,
+  type ConnectionOffer,
+} from "./connection-offer-wire.js";
 
 export interface HostPortParts {
   host: string;
@@ -15,8 +19,20 @@ export interface ParsedConnectionUri extends ConnectionUriParts {
 }
 
 export interface ParsedRelayConnectionUri {
-  offer: ConnectionOfferV2;
+  offer: ConnectionOffer;
   password?: string;
+}
+
+function readRelayRouteFromParams(searchParams: URLSearchParams): string | undefined {
+  const routes = searchParams.getAll("route");
+  if (routes.length > 1) {
+    throw new Error("Relay connection URI has duplicate route parameters");
+  }
+  const routeId = routes[0];
+  if (routeId !== undefined && !isRelayPreimageRouteId(routeId)) {
+    throw new Error("Relay connection URI has an invalid route");
+  }
+  return routeId;
 }
 
 export function parseRelayConnectionUri(input: string): ParsedRelayConnectionUri {
@@ -46,14 +62,18 @@ export function parseRelayConnectionUri(input: string): ParsedRelayConnectionUri
   if (security !== null && security !== "protected") {
     throw new Error("Relay connection URI has an unsupported security mode");
   }
+  const routeId = readRelayRouteFromParams(url.searchParams);
+  const useTls = url.searchParams.get("ssl") === "true";
+  const offer = buildConnectionOffer({
+    serverId,
+    daemonPublicKeyB64: key,
+    endpoint,
+    useTls,
+    routeId,
+    ...(security === "protected" ? { minimumSecurityMode: "protected" as const } : {}),
+  });
   return {
-    offer: {
-      v: 2,
-      serverId,
-      daemonPublicKeyB64: key,
-      relay: { endpoint, useTls: url.searchParams.get("ssl") === "true" },
-      ...(security === "protected" ? { minimumSecurityMode: "protected" as const } : {}),
-    },
+    offer,
     ...(password ? { password } : {}),
   };
 }
@@ -63,7 +83,15 @@ export function serializeRelayConnectionUri(parts: ParsedRelayConnectionUri): st
     `relay://${parts.offer.relay.endpoint}/${encodeURIComponent(parts.offer.serverId)}`,
   );
   url.searchParams.set("key", parts.offer.daemonPublicKeyB64);
-  if (parts.offer.relay.useTls) url.searchParams.set("ssl", "true");
+  let useTls = parts.offer.relay.useTls;
+  if (parts.offer.v === 3) {
+    if (!isRelayPreimageRouteId(parts.offer.relay.routeId)) {
+      throw new Error("Relay connection URI has an invalid route");
+    }
+    url.searchParams.set("route", parts.offer.relay.routeId);
+    useTls ??= shouldUseTlsForDefaultHostedRelay(parts.offer.relay.endpoint);
+  }
+  if (useTls) url.searchParams.set("ssl", "true");
   if (parts.offer.minimumSecurityMode) {
     url.searchParams.set("security", parts.offer.minimumSecurityMode);
   }
@@ -256,6 +284,7 @@ export function buildRelayWebSocketUrl(params: {
   endpoint: string;
   useTls: boolean;
   serverId: string;
+  routeId?: string;
   role: RelayRole;
   /**
    * Per-connection routing identifier used by the daemon to open server data sockets.
@@ -268,7 +297,7 @@ export function buildRelayWebSocketUrl(params: {
   const protocol = params.useTls ? "wss" : "ws";
   const hostPart = isIpv6 ? `[${host}]` : host;
   const url = new URL(`${protocol}://${hostPart}:${port}/ws`);
-  url.searchParams.set("serverId", params.serverId);
+  url.searchParams.set("serverId", params.routeId ?? params.serverId);
   url.searchParams.set("role", params.role);
   url.searchParams.set("v", normalizeRelayProtocolVersion(params.version));
   if (params.connectionId) {
