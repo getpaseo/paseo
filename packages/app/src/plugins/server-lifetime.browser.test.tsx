@@ -22,6 +22,7 @@ import {
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { seedSessionHosts, seedSessionWorkspaces } from "@/test/seed-session";
+import { workspaceRef } from "@/workspace/ref";
 import { pluginButtonStore } from "./buttons";
 import { PluginHeaderButtons } from "./buttons/view";
 import { usePluginAttachmentPicker } from "./attachments/picker";
@@ -60,8 +61,7 @@ const noop = () => {};
 
 function buildPaneValue(tab: ReturnType<typeof collectAllTabs>[number]): PaneContextValue {
   return {
-    serverId: SERVER_ID,
-    workspaceId: WORKSPACE_ID,
+    workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
     host: "main",
     tabId: tab.tabId,
     target: tab.target,

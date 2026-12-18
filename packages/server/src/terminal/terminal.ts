@@ -119,7 +119,6 @@ export interface TerminalSession {
   getActivity(): TerminalActivity | null;
   setActivity(state: TerminalActivityState): void;
   clearActivityAttention(): boolean;
-  setTitle(title: string): void;
   getExitInfo(): TerminalExitInfo | null;
   kill(): void;
   killAndWait(options?: { gracefulTimeoutMs?: number; forceTimeoutMs?: number }): Promise<void>;
@@ -127,6 +126,7 @@ export interface TerminalSession {
 
 /** A session that owns its PTY in this process, so it knows the program's pid. */
 export interface LocalTerminalSession extends TerminalSession {
+  setTitle(title: string): void;
   readonly pid: number;
   serializeReplay(options?: TerminalReplayOptions): {
     metadata: TerminalReplayMetadata;

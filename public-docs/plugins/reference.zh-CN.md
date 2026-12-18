@@ -492,13 +492,22 @@ interface UsageAccount {
 }
 
 type UsageScope =
-  | { kind: "global" }
-  | { kind: "session"; provider: string; model?: string; env: Record<string, string> };
+  | { kind: "global"; launch?: ProviderLaunch }
+  | {
+      kind: "session";
+      provider: string;
+      model?: string;
+      env: Record<string, string>;
+      launch?: ProviderLaunch;
+    };
 
 interface UsageSourceRegistration {
   id: string;
   label: string;
   icon?: string;
+  provider?: string;
+  providers?: readonly string[];
+  locatorEnvKeys?: readonly string[];
   input: ZodType;
   refresh?: "automatic" | "manual";
   discover(scope: UsageScope): Promise<UsageAccount[]>;
@@ -525,6 +534,8 @@ type UsageProblem =
 会话发现只返回该 Agent 运行时使用的那个登录。Agent 弹出框只使用这些输入；它从不尝试来自全局发现或其他 Agent 的登录。对于其他任何 Provider，返回 `[]`。全局发现会列出每个账号，包括已过期的登录。
 
 从会话的启动环境中解析会话账号。没有登录时返回 `[]`。不要在会话发现中扫描默认存储，也不要在全局发现中扫描 Agent。发现是一种查询，没有 Agent 生命周期钩子。已关闭的 Agent 在恢复之前没有会话范围。
+
+主机的 Usage 列表还会为每个已启用且配置了目录或凭据定位环境变量的 Provider 运行一次会话发现，使自定义 Provider 的登录在运行任何 Agent 之前就能显示。daemon 只会将该范围分发给声明了 `providers` 且包含该 Provider 基础 ID（若未继承则为其自身 ID）的用量来源，此时不带 `model`，且 `env` 会过滤为仅保留标准 OS/XDG 定位变量（`HOME`、`USERPROFILE`、`USER`、`APPDATA`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_STATE_HOME`）加上来源自己声明的 `locatorEnvKeys`。未声明的 Provider 环境变量（例如认证 token、API 密钥和任意配置变量）默认会被剥离；只有声明了 `provider` 的来源（同一所属插件或内置插件内）还会收到该 Provider 解析后的 `launch`（命令、参数及完整环境变量）。
 
 输入指定凭据存储的位置；不要把凭据放进输入或报告中。Paseo 在调用 `fetch()` 之前会按你的 schema 校验每个输入。在任何范围内，相同的键就是同一份报告；只有当有序的登录输入一致时，获取才会共享五分钟的缓存。每次登录获取有 20 秒的截止时间。
 
@@ -970,7 +981,9 @@ export default function contribute(client: PluginClientContext) {
 
 ### 侧边栏项 {#sidebar-items}
 
-`addSidebarHeaderItem` 在侧边栏顶部的列表中添加一行。`addSidebarFooterItem` 在底部添加一行，位于 **添加 project** 和底部图标行之间。图标行是固定的；插件不能向其中添加内容。两者都接受 `{ id, title, Component }`。`title` 是该项在 **设置 → 侧边栏** 中的标签（用户在那里重新排序和隐藏各项），也是 `SidebarRow` 的默认标签和无障碍标签。设置页面为这些项显示一个通用的插件图标；来自已弃用的 `addSidebarItem` 的行保留其注册时的图标。
+`addSidebarHeaderItem` 在侧边栏顶部的列表中添加一行。`addSidebarFooterItem` 在底部添加一行，位于 **添加 project** 和底部图标行之间。`addSidebarFooterIcon` 向该图标行添加一个紧凑的图标操作。三者都接受 `{ id, title, Component }` 并返回一个清理函数。`title` 是该项在 **设置 → 侧边栏** 中的标签（用户在那里重新排序和隐藏各项）。
+
+使用来自 `@getpaseo/plugin/client/ui` 的 `SidebarFooterIcon` 渲染底部图标。每个 `addSidebarFooterIcon` 注册项应只渲染单个 `SidebarFooterIcon`（或 `null`），以对应底栏中的单个图标位；返回 `null` 仍会保留该槽位（以及溢出菜单中的对应占位），不再需要时请调用注册返回的清理函数释放槽位。传入任意一种[图标](#icons)形式的 `icon`、回调 `onPress`，以及可选的 `label`（覆盖提示框、无障碍标签和菜单标签；默认使用本地化后的 `title`）、`active` 和 `badge: { text, tone?, accessibilityLabel? }`（`tone` 为 `"default" | "accent" | "warning" | "danger"`，默认 `"accent"`；`accessibilityLabel` 默认使用 `text`）。在手机上该操作出现在侧边栏的“更多”菜单中；在宽布局中图标行空间不足时，核心图标会优先保留，插件图标按从右到左的顺序移入溢出菜单。如果插件面向旧版客户端，可在注册前检查 `!client.addSidebarFooterIcon` 并保留顶部或底部行作为回退。
 
 当插件安装在多台主机上时，侧边栏项按应用当前显示的界面所属的主机渲染。不在任何主机的界面上时，它使用最近一次在该插件的某个界面中选择的主机，或最近一次从它的某个项打开的主机，否则使用第一台主机。
 
@@ -989,16 +1002,17 @@ export default function contribute(client: PluginClientContext) {
 
 用 `@getpaseo/plugin/client/ui` 中的侧边栏组件渲染该项：
 
-| 组件               | 属性与行为                                                                                                                                                                                                                                             |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `SidebarRow`       | 必填 `onPress`；可选 `icon`（任意一种[图标](#icons)形式）、`label`、`active`、`trailing`、`id`。占满整行宽度。`trailing` 渲染在行的可按区域旁边，因此其中的按钮可以单独按下；按下其中其他位置则相当于按下该行。`id` 用于在测试 ID 中区分同一项的多行。 |
-| `SidebarSeparator` | 没有属性。侧边栏的分隔线，放在各组行之间。                                                                                                                                                                                                             |
+| 组件                | 属性与行为                                                                                                                                                                                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `SidebarRow`        | 必填 `onPress`；可选 `icon`（任意一种[图标](#icons)形式）、`label`、`active`、`trailing`、`id`。占满整行宽度。`trailing` 渲染在行的可按区域旁边，因此其中的按钮可以单独按下；按下其中其他位置则相当于按下该行。`id` 用于在测试 ID 中区分同一项的多行。 |
+| `SidebarFooterIcon` | 必填 `icon`（任意一种[图标](#icons)形式）和 `onPress`；可选 `label`、`active`、`badge: { text, tone?, accessibilityLabel? }`。在底部图标行中渲染图标按钮，在溢出或手机“更多”面板中渲染为菜单项。                                                       |
+| `SidebarSeparator`  | 没有属性。侧边栏的分隔线，放在各组行之间。                                                                                                                                                                                                             |
 
 弹出框锚定在被按下的那一行，无论按下的是行本身还是它的 `trailing` 内容，因此每行的“More”按钮会在它自己的行旁边打开弹出框。
 
 ```tsx
 import type { PluginSidebarItemProps, PluginPopoverProps } from "@getpaseo/plugin/client";
-import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { SidebarFooterIcon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text } from "react-native";
 
 function SyncDetails({ theme, close, openScreen }: PluginPopoverProps) {
@@ -1013,7 +1027,24 @@ function SyncItem({ openPopover }: PluginSidebarItemProps) {
   return <SidebarRow icon="RefreshCw" onPress={() => openPopover(SyncDetails)} />;
 }
 
+function InboxScreen({ theme }: { theme: PluginSidebarItemProps["theme"] }) {
+  return <Text style={{ color: theme.colors.foreground }}>Inbox</Text>;
+}
+
+function InboxIcon({ currentScreen, openScreen }: PluginSidebarItemProps) {
+  return (
+    <SidebarFooterIcon
+      icon="Inbox"
+      active={currentScreen?.screenId === "inbox"}
+      badge={{ text: "3", tone: "warning" }}
+      onPress={() => openScreen({ screenId: "inbox" })}
+    />
+  );
+}
+
+client.addScreen({ id: "inbox", title: "Inbox", Component: InboxScreen });
 client.addSidebarFooterItem({ id: "sync", title: "Sync", Component: SyncItem });
+client.addSidebarFooterIcon({ id: "inbox", title: "Inbox", Component: InboxIcon });
 ```
 
 抛出错误的项不会渲染任何内容；侧边栏的其余部分继续正常工作。
@@ -1069,7 +1100,7 @@ export default function contribute(client: PluginClientContext) {
 
 #### 在运行时添加和移除项 {#add-and-remove-items-at-runtime}
 
-`addSidebarHeaderItem` 和 `addSidebarFooterItem` 在入口返回之后仍然可用。它们各自返回一个移除函数；项会在不重新加载的情况下出现和消失：
+`addSidebarHeaderItem`、`addSidebarFooterItem` 和 `addSidebarFooterIcon` 在入口返回之后仍然可用。它们各自返回一个移除函数；项会在不重新加载的情况下出现和消失：
 
 ```tsx
 let removeAlerts: (() => void) | null = null;

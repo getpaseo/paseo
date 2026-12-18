@@ -11,7 +11,9 @@ const target = targets.find((candidate) => candidate.appId === appId);
 if (!target) throw new Error(`Missing Hermes target for ${appId}`);
 
 await new Promise((resolve, reject) => {
-  const socket = new WebSocket(target.webSocketDebuggerUrl);
+  const socket = new WebSocket(target.webSocketDebuggerUrl, {
+    origin: `http://127.0.0.1:${metroPort}`,
+  });
   const timeout = setTimeout(() => reject(new Error("Hermes stall timed out")), duration + 5000);
   socket.on("open", () => {
     socket.send(
@@ -23,6 +25,7 @@ await new Promise((resolve, reject) => {
         },
       }),
     );
+    process.stdout.write("sent\n");
   });
   socket.on("message", (message) => {
     const response = JSON.parse(message.toString());

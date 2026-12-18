@@ -5,26 +5,29 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import type { McpServerStatus } from "@getpaseo/protocol/messages";
+import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import {
   SettingsAction,
+  SettingsAddRow,
   SettingsCard,
-  SettingsDetailRow,
   SettingsRow,
+  SettingsRowMenu,
   SettingsSection,
-  SettingsSelect,
   SettingsSwitch,
+  type SettingsRowHintStatus,
 } from "@/components/settings";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
+import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { Field, FormTextInput } from "@/components/ui/form-field";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
 import { useFetchQuery } from "@/data/query";
+import { TunnelProviderMenuItems, type TunnelProvidersLoad } from "@/tunnels/provider-picker";
 import type { McpServerConfigPatch, McpServerModel } from "./model";
 import { useCopy } from "./parts";
-import { mcpUrlKind } from "./presentation";
-
-const NO_TUNNEL = "none";
+import { customMcpUrl, hostMcpUrls, mcpUrlKind, tunnelView, type TunnelView } from "./presentation";
 
 function serverBadge(
   enabled: boolean,
@@ -36,7 +39,7 @@ function serverBadge(
   return { label: t("mcpServer.server.statusStopped"), variant: "muted" };
 }
 
-/** Enable toggle, live status badge, and active MCP URLs with Copy buttons. */
+/** The enable toggle and the live status badge. */
 export function ServerSection({
   model,
   status,
@@ -66,7 +69,6 @@ export function ServerSection({
     ),
     [badge.label, badge.variant],
   );
-  const ephemeral = status.tunnel?.state === "ready" && status.tunnel.stability === "ephemeral";
 
   return (
     <SettingsSection title={t("mcpServer.server.section")}>
@@ -85,42 +87,12 @@ export function ServerSection({
           testID="mcp-server-enabled"
         />
       </SettingsCard>
-      {ephemeral ? (
-        <InlineAlert
-          size="sm"
-          variant="warning"
-          title={t("mcpServer.server.tunnelEphemeral")}
-          testID="mcp-server-ephemeral"
-        />
-      ) : null}
-      <SettingsCard testID="mcp-server-urls">
-        {status.mcpUrls.length === 0 ? (
-          <SettingsRow hint={t("mcpServer.urls.none")} />
-        ) : (
-          status.mcpUrls.map((url) => <UrlRow key={url} status={status} url={url} />)
-        )}
-      </SettingsCard>
     </SettingsSection>
   );
 }
 
-function UrlRow({ status, url }: { status: McpServerStatus; url: string }) {
-  const { t } = useTranslation();
-  const copy = useCopy();
-  const onCopy = useCallback(() => copy(url), [copy, url]);
-  return (
-    <SettingsAction
-      label={url}
-      hint={t(`mcpServer.urls.${mcpUrlKind(status, url)}`)}
-      actionLabel={t("common.actions.copy")}
-      onPress={onCopy}
-      testID="mcp-server-url"
-    />
-  );
-}
-
-/** Optional tunnel and optional reverse-proxy public URL. */
-export function NetworkSection({
+/** Every address a client can use: this host's own URLs, the tunnel, and the custom URL. */
+export function UrlsSection({
   serverId,
   model,
   status,
@@ -130,133 +102,288 @@ export function NetworkSection({
   status: McpServerStatus;
 }) {
   const { t } = useTranslation();
-  const [editingPublicUrl, setEditingPublicUrl] = useState(false);
-  const openPublicUrl = useCallback(() => setEditingPublicUrl(true), []);
-  const closePublicUrl = useCallback(() => setEditingPublicUrl(false), []);
+  const [editingCustomUrl, setEditingCustomUrl] = useState(false);
+  const openCustomUrl = useCallback(() => setEditingCustomUrl(true), []);
+  const closeCustomUrl = useCallback(() => setEditingCustomUrl(false), []);
+  const hostUrls = hostMcpUrls(status);
+
+  return (
+    <SettingsSection title={t("mcpServer.urls.section")}>
+      <SettingsCard testID="mcp-server-urls">
+        {hostUrls.length === 0 ? (
+          <SettingsRow hint={t("mcpServer.urls.none")} />
+        ) : (
+          hostUrls.map((url) => <HostUrlRow key={url} status={status} url={url} />)
+        )}
+        <TunnelRow serverId={serverId} model={model} status={status} />
+        <CustomUrlRow model={model} status={status} onEdit={openCustomUrl} />
+      </SettingsCard>
+      <CustomUrlSheet
+        model={model}
+        status={status}
+        visible={editingCustomUrl}
+        onClose={closeCustomUrl}
+      />
+    </SettingsSection>
+  );
+}
+
+function HostUrlRow({ status, url }: { status: McpServerStatus; url: string }) {
+  const { t } = useTranslation();
+  const copy = useCopy();
+  const onCopy = useCallback(() => copy(url), [copy, url]);
+  return (
+    <SettingsAction
+      label={url}
+      hint={t(
+        mcpUrlKind(status, url) === "local" ? "mcpServer.urls.local" : "mcpServer.urls.network",
+      )}
+      actionLabel={t("common.actions.copy")}
+      onPress={onCopy}
+      testID="mcp-server-url"
+    />
+  );
+}
+
+function useTunnelProviders(serverId: string, model: McpServerModel) {
   const providers = useFetchQuery({
     queryKey: ["mcp-server-tunnel-providers", serverId],
     queryFn: () => model.listTunnelProviders(),
     staleTimeMs: 30_000,
     dataShape: "list",
   });
-  const retryProviders = useCallback(() => {
-    void providers.refetch();
-  }, [providers]);
+  const load = useMemo<TunnelProvidersLoad>(() => {
+    if (providers.isError) return { status: "error", message: providers.error.message };
+    if (!providers.data) return { status: "loading" };
+    return { status: "ready", providers: providers.data };
+  }, [providers.data, providers.error, providers.isError]);
+  const { refetch } = providers;
+  const retry = useCallback(() => {
+    void refetch();
+  }, [refetch]);
+  return { load, retry, list: providers.data };
+}
+
+function providerLabel(
+  providers: readonly TunnelProviderInfo[] | undefined,
+  providerId: string,
+): string {
+  return providers?.find((provider) => provider.id === providerId)?.label ?? providerId;
+}
+
+interface TunnelRowContent {
+  label: string;
+  hint: string;
+  hintStatus?: SettingsRowHintStatus;
+  error?: string;
+}
+
+function tunnelRowContent(view: TunnelView, provider: string, t: TFunction): TunnelRowContent {
+  const label = t("mcpServer.urls.tunnel");
+  switch (view.kind) {
+    case "none":
+      return {
+        label,
+        hint: t(
+          view.requiresAuth ? "mcpServer.urls.tunnelRequiresAuth" : "mcpServer.urls.tunnelHint",
+        ),
+      };
+    case "waiting":
+      return { label, hint: t("mcpServer.urls.tunnelOpensWhenOn", { provider }) };
+    case "connecting":
+      return {
+        label: view.url ?? label,
+        hint: t(
+          view.reconnecting
+            ? "mcpServer.urls.tunnelReconnecting"
+            : "mcpServer.urls.tunnelConnecting",
+        ),
+        hintStatus: "busy",
+      };
+    case "ready":
+      return {
+        label: view.url,
+        hint: view.ephemeral ? t("mcpServer.urls.tunnelEphemeral", { provider }) : provider,
+      };
+    case "failed":
+      return {
+        label,
+        hint: t("mcpServer.urls.tunnelFailed"),
+        error: view.error ?? undefined,
+      };
+  }
+}
+
+/**
+ * The tunnel in every state: a provider picker when none is set, then connecting, the HTTPS URL,
+ * or the provider's error with Retry. The menu stops a tunnel in any state.
+ */
+function TunnelRow({
+  serverId,
+  model,
+  status,
+}: {
+  serverId: string;
+  model: McpServerModel;
+  status: McpServerStatus;
+}) {
+  const { t } = useTranslation();
+  const copy = useCopy();
+  const providers = useTunnelProviders(serverId, model);
+  const choose = useMutation({
+    mutationFn: (tunnelProviderId: string | null) => model.configure({ tunnelProviderId }),
+  });
+  const { mutate } = choose;
+  const stop = useCallback(() => mutate(null), [mutate]);
+
+  const saved = tunnelView(status);
+  // From the moment a provider is chosen or retried, the row shows the tunnel connecting.
+  const openingProviderId = choose.isPending ? (choose.variables ?? null) : null;
+  const view: TunnelView =
+    openingProviderId && (saved.kind === "none" || saved.kind === "failed")
+      ? { kind: "connecting", providerId: openingProviderId, url: null, reconnecting: false }
+      : saved;
+  const failedProviderId = view.kind === "failed" ? view.providerId : null;
+  const readyUrl = view.kind === "ready" ? view.url : null;
+  const retry = useCallback(() => {
+    if (failedProviderId) mutate(failedProviderId);
+  }, [failedProviderId, mutate]);
+  const copyUrl = useCallback(() => {
+    if (readyUrl) copy(readyUrl);
+  }, [copy, readyUrl]);
+
+  const content = tunnelRowContent(
+    view,
+    view.kind === "none" ? "" : providerLabel(providers.list, view.providerId),
+    t,
+  );
+  const error = choose.error
+    ? t("mcpServer.server.saveFailed", { message: choose.error.message })
+    : content.error;
 
   return (
-    <SettingsSection title={t("mcpServer.network.section")}>
-      <SettingsCard>
-        <TunnelRow model={model} status={status} providers={providers} />
-        <SettingsDetailRow
-          label={t("mcpServer.server.publicUrl")}
-          hint={t("mcpServer.server.publicUrlHint")}
-          summary={status.publicUrl ?? t("mcpServer.server.publicUrlNone")}
-          onPress={openPublicUrl}
-          testID="mcp-server-public-url"
-        />
-      </SettingsCard>
-      {providers.isError ? (
-        <InlineAlert
-          size="sm"
-          variant="error"
-          title={t("mcpServer.server.tunnelLoadFailed", { message: providers.error.message })}
-          testID="mcp-server-tunnel-error"
-        >
-          <View style={styles.retryRow}>
+    <SettingsRow
+      label={content.label}
+      hint={content.hint}
+      hintStatus={content.hintStatus}
+      error={error}
+      errorTestID="mcp-server-tunnel-error"
+      testID="mcp-server-tunnel"
+    >
+      {view.kind === "none" ? (
+        <DropdownMenu>
+          <DropdownTrigger
+            disabled={view.requiresAuth}
+            accessibilityRole="button"
+            accessibilityLabel={t("mcpServer.urls.tunnelAdd")}
+            testID="mcp-server-tunnel-add"
+          >
+            {t("mcpServer.urls.tunnelAdd")}
+          </DropdownTrigger>
+          <DropdownMenuContent side="bottom" align="end" width={280}>
+            <TunnelProviderMenuItems
+              load={providers.load}
+              onRetry={providers.retry}
+              onSelect={mutate}
+              testID="mcp-server-tunnel"
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        <View style={styles.trailing}>
+          {view.kind === "ready" ? (
+            <Button variant="outline" onPress={copyUrl} testID="mcp-server-tunnel-copy">
+              {t("common.actions.copy")}
+            </Button>
+          ) : null}
+          {view.kind === "failed" ? (
             <Button
               variant="outline"
-              size="sm"
-              loading={providers.isFetching}
-              onPress={retryProviders}
+              onPress={retry}
+              disabled={choose.isPending}
               testID="mcp-server-tunnel-retry"
             >
               {t("common.actions.retry")}
             </Button>
-          </View>
-        </InlineAlert>
-      ) : null}
-      <PublicUrlSheet
-        model={model}
-        status={status}
-        visible={editingPublicUrl}
-        onClose={closePublicUrl}
-      />
-    </SettingsSection>
+          ) : null}
+          <SettingsRowMenu
+            label={t("mcpServer.urls.tunnelActions")}
+            disabled={choose.isPending}
+            testID="mcp-server-tunnel-menu"
+          >
+            <DropdownMenuItem onSelect={stop} testID="mcp-server-tunnel-stop">
+              {t("mcpServer.urls.tunnelStop")}
+            </DropdownMenuItem>
+          </SettingsRowMenu>
+        </View>
+      )}
+    </SettingsRow>
   );
 }
 
-/** What the tunnel row says under its label: tokens-required notice, saved-while-stopped, live URL, or progress. */
-function tunnelHint(status: McpServerStatus, t: TFunction): string {
-  if (!status.auth.bearerTokens) {
-    return t("mcpServer.server.tunnelRequiresTokens");
-  }
-  const { tunnel } = status;
-  if (!tunnel || tunnel.state === "error") {
-    return t("mcpServer.server.tunnelHint");
-  }
-  if (!status.enabled || tunnel.state === "closed") {
-    return t("mcpServer.server.tunnelSavedStopped");
-  }
-  if (tunnel.state === "ready" && tunnel.url) return tunnel.url;
-  return t("mcpServer.server.tunnelStarting");
-}
-
-function TunnelRow({
+/** The owner's own address in front of this host: an add row until set, then the URL. */
+function CustomUrlRow({
   model,
   status,
-  providers,
+  onEdit,
 }: {
   model: McpServerModel;
   status: McpServerStatus;
-  providers: ReturnType<
-    typeof useFetchQuery<Awaited<ReturnType<McpServerModel["listTunnelProviders"]>>>
-  >;
+  onEdit(): void;
 }) {
   const { t } = useTranslation();
-  const choose = useMutation({
-    mutationFn: (providerId: string) =>
-      model.configure({ tunnelProviderId: providerId === NO_TUNNEL ? null : providerId }),
+  const copy = useCopy();
+  const remove = useMutation({
+    mutationFn: () => model.configure({ publicUrl: null }),
   });
-  const current = status.tunnel?.providerId ?? NO_TUNNEL;
-  const tokensOff = !status.auth.bearerTokens;
-  const blockedByNoAuth = tokensOff && current === NO_TUNNEL;
-  const options = useMemo(() => {
-    const list = [{ value: NO_TUNNEL, label: t("mcpServer.server.tunnelNone") }];
-    if (!tokensOff) {
-      for (const provider of providers.data ?? []) {
-        list.push({ value: provider.id, label: provider.label });
-      }
-    }
-    // A provider that is saved while loading, while tokens are off, or from an unloaded plugin
-    // stays selectable so it remains visible and can be cleared.
-    if (!list.some((option) => option.value === current)) {
-      list.push({ value: current, label: current });
-    }
-    return list;
-  }, [current, providers.data, t, tokensOff]);
-  const tunnelError =
-    status.tunnel?.state === "error" && status.tunnel.error
-      ? t("mcpServer.server.tunnelError", { message: status.tunnel.error })
-      : undefined;
+  const { mutate } = remove;
+  const removeUrl = useCallback(() => mutate(), [mutate]);
+  // While the server is off there is no MCP URL yet, so the row shows the address the owner saved.
+  const mcpUrl = customMcpUrl(status);
+  const copyUrl = useCallback(() => {
+    if (mcpUrl) copy(mcpUrl);
+  }, [copy, mcpUrl]);
+
+  if (!status.publicUrl) {
+    return (
+      <SettingsAddRow
+        label={t("mcpServer.urls.customUrlAdd")}
+        onPress={onEdit}
+        testID="mcp-server-public-url-add"
+      />
+    );
+  }
   return (
-    <SettingsSelect
-      label={t("mcpServer.server.tunnel")}
-      hint={
-        !blockedByNoAuth && providers.isPending
-          ? t("mcpServer.server.tunnelLoading")
-          : tunnelHint(status, t)
-      }
-      value={choose.isPending && choose.variables ? choose.variables : current}
-      options={options}
-      onValueChange={choose.mutate}
-      disabled={choose.isPending || blockedByNoAuth}
+    <SettingsRow
+      label={mcpUrl ?? status.publicUrl}
+      hint={t("mcpServer.urls.customUrl")}
       error={
-        choose.error
-          ? t("mcpServer.server.saveFailed", { message: choose.error.message })
-          : tunnelError
+        remove.error
+          ? t("mcpServer.server.saveFailed", { message: remove.error.message })
+          : undefined
       }
-      testID="mcp-server-tunnel"
-    />
+      testID="mcp-server-public-url"
+    >
+      <View style={styles.trailing}>
+        {mcpUrl ? (
+          <Button variant="outline" onPress={copyUrl} testID="mcp-server-public-url-copy">
+            {t("common.actions.copy")}
+          </Button>
+        ) : null}
+        <SettingsRowMenu
+          label={t("mcpServer.urls.customUrlActions")}
+          disabled={remove.isPending}
+          testID="mcp-server-public-url-menu"
+        >
+          <DropdownMenuItem onSelect={onEdit} testID="mcp-server-public-url-edit">
+            {t("mcpServer.urls.customUrlEdit")}
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={removeUrl} testID="mcp-server-public-url-remove">
+            {t("mcpServer.urls.customUrlRemove")}
+          </DropdownMenuItem>
+        </SettingsRowMenu>
+      </View>
+    </SettingsRow>
   );
 }
 
@@ -287,7 +414,7 @@ function EditSheet({
   );
 }
 
-function PublicUrlSheet({
+function CustomUrlSheet({
   model,
   status,
   visible,
@@ -301,17 +428,17 @@ function PublicUrlSheet({
   const { t } = useTranslation();
   return (
     <EditSheet
-      title={t("mcpServer.server.publicUrl")}
+      title={t("mcpServer.urls.customUrl")}
       visible={visible}
       onClose={onClose}
       testID="mcp-server-public-url-sheet"
     >
-      <PublicUrlForm model={model} status={status} onDone={onClose} />
+      <CustomUrlForm model={model} status={status} onDone={onClose} />
     </EditSheet>
   );
 }
 
-function PublicUrlForm({
+function CustomUrlForm({
   model,
   status,
   onDone,
@@ -328,16 +455,14 @@ function PublicUrlForm({
   });
   const { mutate } = save;
   const submit = useCallback(() => mutate(url.trim() || null), [mutate, url]);
-  const clear = useCallback(() => mutate(null), [mutate]);
   return (
     <View style={styles.stack}>
-      <InlineAlert size="sm" variant="info" title={t("mcpServer.server.publicUrlHint")} />
-      <Field label={t("mcpServer.server.publicUrl")}>
+      <Field label={t("mcpServer.urls.customUrl")} hint={t("mcpServer.urls.customUrlHint")}>
         <FormTextInput
           initialValue={status.publicUrl ?? ""}
           onChangeText={setUrl}
-          placeholder={t("mcpServer.server.publicUrlPlaceholder")}
-          accessibilityLabel={t("mcpServer.server.publicUrl")}
+          placeholder={t("mcpServer.urls.customUrlPlaceholder")}
+          accessibilityLabel={t("mcpServer.urls.customUrl")}
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="url"
@@ -351,35 +476,20 @@ function PublicUrlForm({
           title={t("mcpServer.server.saveFailed", { message: save.error.message })}
         />
       ) : null}
-      <View style={styles.actions}>
-        {status.publicUrl ? (
-          <Button
-            variant="secondary"
-            style={styles.action}
-            onPress={clear}
-            disabled={save.isPending}
-          >
-            {t("mcpServer.server.clear")}
-          </Button>
-        ) : null}
-        <Button
-          variant="default"
-          style={styles.action}
-          onPress={submit}
-          loading={save.isPending}
-          disabled={save.isPending}
-          testID="mcp-server-public-url-save"
-        >
-          {t("common.actions.save")}
-        </Button>
-      </View>
+      <Button
+        variant="default"
+        onPress={submit}
+        loading={save.isPending}
+        disabled={save.isPending}
+        testID="mcp-server-public-url-save"
+      >
+        {t("common.actions.save")}
+      </Button>
     </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
   stack: { gap: theme.spacing[4] },
-  retryRow: { flexDirection: "row", marginTop: theme.spacing[2] },
-  actions: { flexDirection: "row", gap: theme.spacing[3] },
-  action: { flex: 1 },
+  trailing: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
 }));

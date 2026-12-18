@@ -37,6 +37,475 @@ import {
 import { projectTimelineRows } from "../timeline-projection.js";
 import { AgentTimeline, type TimelineEntry } from "../timeline/index.js";
 
+describe("Codex prompt hook rejection", () => {
+  test.each([
+    { status: "blocked", entryKind: "feedback" },
+    { status: "stopped", entryKind: "stop" },
+  ])(
+    "shows a $status queued follow-up without failing accepted work in the same turn",
+    async ({ status, entryKind }) => {
+      const appServer = createFakeCodexAppServer({
+        "turn/steer": () => ({ turn: { id: "native-A" } }),
+      });
+      const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      try {
+        await session.steerActiveTurn!("Allowed follow-up", { expectedTurnId: paseoTurnId });
+        await session.steerActiveTurn!("Rejected follow-up", { expectedTurnId: paseoTurnId });
+        appServer.completesHook({
+          threadId: "thread-1",
+          turnId: "native-A",
+          eventName: "userPromptSubmit",
+          status: "completed",
+          entries: [],
+        });
+        appServer.completesHook({
+          threadId: "thread-1",
+          turnId: "native-A",
+          eventName: "userPromptSubmit",
+          status,
+          entries: [{ kind: entryKind, text: "Follow-up rejected" }],
+        });
+        appServer.says({ threadId: "thread-1", text: "Accepted work completed" });
+        const completion = waitForNextTurnCompletion(session);
+        appServer.completeTurn();
+        await expect(completion).resolves.toMatchObject({ type: "turn_completed" });
+        expect(events).toContainEqual(
+          expect.objectContaining({
+            type: "timeline",
+            item: expect.objectContaining({
+              type: "assistant_message",
+              text: "Accepted work completed",
+            }),
+          }),
+        );
+        expect(events).toContainEqual({
+          type: "timeline",
+          provider: "codex",
+          item: { type: "notification", level: "error", message: "Follow-up rejected" },
+          turnId: paseoTurnId,
+        });
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test.each([
+    ["First reason", "", "First reason"],
+    ["", "Later reason", "Later reason"],
+    ["First reason", "Later reason", "First reason"],
+  ])(
+    "retains the first supplied rejection reason for %j then %j",
+    async (first, second, expected) => {
+      const appServer = createFakeCodexAppServer();
+      const { session } = await startPublicSteeringSession(appServer);
+      try {
+        for (const text of [first, second]) {
+          appServer.completesHook({
+            threadId: "thread-1",
+            turnId: "native-A",
+            eventName: "userPromptSubmit",
+            status: "stopped",
+            entries: [{ kind: "stop", text }],
+          });
+        }
+        const completion = waitForNextTurnCompletion(session);
+        appServer.completeTurn();
+        await expect(completion).resolves.toMatchObject({ type: "turn_failed", error: expected });
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test.each([
+    { order: "before", steps: ["reject", "accept"] },
+    { order: "after", steps: ["accept", "reject"] },
+  ] as const)(
+    "keeps an accepted input successful when rejected input arrives $order it, even without a reply",
+    async ({ steps }) => {
+      const appServer = createFakeCodexAppServer();
+      const { session } = await startPublicSteeringSession(appServer);
+      try {
+        function rejectInput(): void {
+          appServer.completesHook({
+            threadId: "thread-1",
+            turnId: "native-A",
+            eventName: "userPromptSubmit",
+            status: "blocked",
+            entries: [{ kind: "feedback", text: "Rejected follow-up" }],
+          });
+        }
+        function acceptInput(): void {
+          appServer.acceptsUserMessage({
+            threadId: "thread-1",
+            turnId: "native-A",
+            itemId: "accepted-input",
+            text: "Accepted prompt",
+          });
+        }
+        const actions = { accept: acceptInput, reject: rejectInput };
+        for (const step of steps) actions[step]();
+        const completion = waitForNextTurnCompletion(session);
+        appServer.completeTurn();
+        await expect(completion).resolves.toMatchObject({ type: "turn_completed" });
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test.each([
+    { status: "interrupted", expected: { type: "turn_canceled", reason: "interrupted" } },
+    { status: "failed", expected: { type: "turn_failed", error: "Native failure" } },
+  ] as const)(
+    "preserves native $status outcomes after a rejected prompt",
+    async ({ status, expected }) => {
+      const appServer = createFakeCodexAppServer();
+      const { session } = await startPublicSteeringSession(appServer);
+      try {
+        appServer.completesHook({
+          threadId: "thread-1",
+          turnId: "native-A",
+          eventName: "userPromptSubmit",
+          status: "blocked",
+          entries: [{ kind: "feedback", text: "Rejected prompt" }],
+        });
+        const completion = waitForNextTurnCompletion(session);
+        appServer.completeTurn({ status, error: { message: "Native failure" } });
+        await expect(completion).resolves.toMatchObject(expected);
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test.each([
+    { threadId: "thread-1", turnId: "older-turn" },
+    { threadId: "child-thread", turnId: "native-A" },
+  ])("does not count foreign input as accepted work: $threadId $turnId", async (input) => {
+    const appServer = createFakeCodexAppServer();
+    const { session } = await startPublicSteeringSession(appServer);
+    try {
+      appServer.acceptsUserMessage({ ...input, itemId: "foreign-input", text: "Unrelated input" });
+      appServer.completesHook({
+        threadId: "thread-1",
+        turnId: "native-A",
+        eventName: "userPromptSubmit",
+        status: "blocked",
+        entries: [{ kind: "feedback", text: "Rejected prompt" }],
+      });
+      const completion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await expect(completion).resolves.toMatchObject({
+        type: "turn_failed",
+        error: "Rejected prompt",
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([
+    {
+      housekeeping: "compaction",
+      setup(appServer: FakeCodexAppServer) {
+        appServer.startsCompaction({ threadId: "thread-1", itemId: "pre-prompt-compaction" });
+        appServer.completesCompaction({ threadId: "thread-1", itemId: "pre-prompt-compaction" });
+      },
+    },
+    {
+      housekeeping: "hook context",
+      setup(appServer: FakeCodexAppServer) {
+        appServer.addsHookContext({
+          threadId: "thread-1",
+          turnId: "native-A",
+          itemId: "hook-context",
+          text: "Housekeeping context",
+        });
+      },
+    },
+  ])("does not count pre-prompt $housekeeping as accepted task work", async ({ setup }) => {
+    const appServer = createFakeCodexAppServer();
+    const { session } = await startPublicSteeringSession(appServer);
+    try {
+      setup(appServer);
+      appServer.completesHook({
+        threadId: "thread-1",
+        turnId: "native-A",
+        eventName: "userPromptSubmit",
+        status: "blocked",
+        entries: [{ kind: "feedback", text: "Rejected after compaction" }],
+      });
+      const completion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await expect(completion).resolves.toMatchObject({
+        type: "turn_failed",
+        error: "Rejected after compaction",
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([
+    { status: "blocked", entryKind: "feedback" },
+    { status: "stopped", entryKind: "stop" },
+  ])(
+    "fails a fully $status manager run and permits a corrected submission",
+    async ({ status, entryKind }) => {
+      const appServer = createFakeCodexAppServer();
+      const provider = createProviderWithFakeAppServer(appServer);
+      const client: AgentClient = {
+        provider: "codex",
+        capabilities: provider.capabilities,
+        isAvailable: async () => true,
+        fetchCatalog: async () => ({ models: [], modes: [] }),
+        createSession: (...args) => provider.createSession(...args),
+        resumeSession: (...args) => provider.resumeSession(...args),
+      };
+      const manager = new AgentManager({ clients: { codex: client }, logger: createTestLogger() });
+      const agent = await manager.resumeAgentFromPersistence(
+        { provider: "codex", sessionId: "thread-1" },
+        createConfig({ cwd: process.cwd() }),
+      );
+      try {
+        const run = manager.runAgent(agent.id, "Disallowed prompt", {
+          clientMessageId: "blocked-prompt",
+        });
+        const failure = expect(run).rejects.toThrow("Remove the disallowed text and retry.");
+        await appServer.waitForTurnStart();
+        appServer.startsTurn({ threadId: "thread-1", turnId: "native-A" });
+        appServer.completesHook({
+          threadId: "thread-1",
+          turnId: "native-A",
+          eventName: "userPromptSubmit",
+          status,
+          entries: [{ kind: entryKind, text: "Remove the disallowed text and retry." }],
+        });
+        appServer.completeTurn();
+        await failure;
+
+        expect(await manager.getTimeline(agent.id)).toEqual([
+          {
+            type: "user_message",
+            text: "Disallowed prompt",
+            messageId: "blocked-prompt",
+            clientMessageId: "blocked-prompt",
+          },
+          {
+            type: "notification",
+            level: "error",
+            message: "Remove the disallowed text and retry.",
+          },
+          {
+            type: "assistant_message",
+            text: "[System Error] Remove the disallowed text and retry.",
+          },
+        ]);
+        expect(manager.hasInFlightRun(agent.id)).toBe(false);
+        expect(manager.getAgent(agent.id)?.lastError).toBe("Remove the disallowed text and retry.");
+
+        const retry = manager.runAgent(agent.id, "Corrected prompt", {
+          clientMessageId: "corrected-prompt",
+        });
+        await appServer.waitForTurnStart(2);
+        appServer.startsTurn({ threadId: "thread-1", turnId: "native-B" });
+        appServer.says({ threadId: "thread-1", text: "Accepted" });
+        appServer.completeTurn();
+        await expect(retry).resolves.toMatchObject({ finalText: "Accepted", canceled: false });
+        expect(manager.hasInFlightRun(agent.id)).toBe(false);
+        appServer.assertNoErrors();
+      } finally {
+        await manager.closeAgent(agent.id);
+      }
+    },
+  );
+
+  test("a late child hook does not keep an idle runtime alive", async () => {
+    const appServer = createFakeCodexAppServer();
+    const { session } = await startPublicSteeringSession(appServer);
+    try {
+      const completion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await completion;
+      appServer.completesHook({
+        threadId: "child-thread",
+        turnId: "child-turn",
+        eventName: "userPromptSubmit",
+        status: "blocked",
+        entries: [],
+      });
+      const warning = waitForNextEvent(
+        session,
+        "timeline",
+        ({ item }) => item.type === "notification" && item.message === "After child hook",
+      );
+      appServer.warns({ threadId: "thread-1", message: "After child hook" });
+      await warning;
+      expect(await session.canStopRuntime!()).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([
+    { status: "blocked", kind: "feedback" },
+    { status: "stopped", kind: "stop" },
+  ])("shows $status feedback and accepts the next turn", async ({ status, kind }) => {
+    const appServer = createFakeCodexAppServer();
+    const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    try {
+      appServer.completesHook({
+        threadId: "thread-1",
+        turnId: "native-A",
+        eventName: "userPromptSubmit",
+        status,
+        entries: [{ kind, text: "Remove the disallowed text and retry." }],
+      });
+      const completion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await completion;
+
+      expect(events).toEqual([
+        {
+          type: "timeline",
+          provider: "codex",
+          item: {
+            type: "notification",
+            level: "error",
+            message: "Remove the disallowed text and retry.",
+          },
+          turnId: paseoTurnId,
+        },
+        {
+          type: "turn_failed",
+          provider: "codex",
+          error: "Remove the disallowed text and retry.",
+          turnId: paseoTurnId,
+        },
+      ]);
+
+      events.length = 0;
+      const replacement = await session.startTurn("Allowed replacement prompt");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-B" });
+      appServer.says({ threadId: "thread-1", text: "Accepted" });
+      const replacementCompletion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await replacementCompletion;
+
+      expect(events.filter((event) => event.type.startsWith("turn_"))).toEqual([
+        { type: "turn_started", provider: "codex", turnId: replacement.turnId },
+        { type: "turn_completed", provider: "codex", usage: undefined, turnId: replacement.turnId },
+      ]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([
+    { eventName: "preToolUse", status: "blocked", turnId: "native-A", threadId: "thread-1" },
+    {
+      eventName: "userPromptSubmit",
+      status: "completed",
+      turnId: "native-A",
+      threadId: "thread-1",
+    },
+    { eventName: "userPromptSubmit", status: "failed", turnId: "native-A", threadId: "thread-1" },
+    {
+      eventName: "userPromptSubmit",
+      status: "blocked",
+      turnId: "older-turn",
+      threadId: "thread-1",
+    },
+    { eventName: "userPromptSubmit", status: "blocked", turnId: null, threadId: "thread-1" },
+    {
+      eventName: "userPromptSubmit",
+      status: "blocked",
+      turnId: "native-A",
+      threadId: "child-thread",
+    },
+  ])(
+    "does not fail the foreground turn for an unrelated hook: $eventName $status $turnId $threadId",
+    async ({ eventName, status, turnId, threadId }) => {
+      const appServer = createFakeCodexAppServer();
+      const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+      const events: AgentStreamEvent[] = [];
+      session.subscribe((event) => events.push(event));
+      try {
+        appServer.completesHook({
+          threadId,
+          turnId,
+          eventName,
+          status,
+          entries: [{ kind: "feedback", text: "Unrelated feedback" }],
+        });
+        const completion = waitForNextTurnCompletion(session);
+        appServer.completeTurn();
+        await completion;
+        expect(events).toEqual([
+          { type: "turn_completed", provider: "codex", turnId: paseoTurnId, usage: undefined },
+        ]);
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("provides an actionable failure when the blocking hook has no feedback", async () => {
+    const appServer = createFakeCodexAppServer();
+    const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    try {
+      appServer.completesHook({
+        threadId: "thread-1",
+        turnId: "native-A",
+        eventName: "userPromptSubmit",
+        status: "blocked",
+        entries: [],
+      });
+      const completion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await completion;
+      expect(events).toEqual([
+        {
+          type: "timeline",
+          provider: "codex",
+          item: {
+            type: "notification",
+            level: "error",
+            message: "Prompt rejected by a UserPromptSubmit hook.",
+          },
+          turnId: paseoTurnId,
+        },
+        {
+          type: "turn_failed",
+          provider: "codex",
+          error: "Prompt rejected by a UserPromptSubmit hook.",
+          turnId: paseoTurnId,
+        },
+      ]);
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+});
+
 describe("mapCodexPlanUpdateToTodo", () => {
   test("preserves checklist progress without creating a plan card", () => {
     expect(
@@ -97,6 +566,7 @@ import {
   fakeCodexThreadHistory,
   type FakeCodexAppServer,
   waitForNextEvent,
+  waitForNextTurnCompletion,
   waitForNextPermission,
   waitForNextTimelineItem,
   waitForProviderSubagent,
@@ -218,6 +688,49 @@ function createFakeCodexAppServerProcess(spawn: () => ChildProcessWithoutNullStr
     spawn: () => spawn(),
   };
 }
+
+test.each(["create", "resume"] as const)(
+  "keeps Paseo caller identity in the Codex shell policy on %s",
+  async (operation) => {
+    const appServer = createFakeCodexAppServer();
+    const processPort = createFakeCodexAppServerProcess(() => appServer.child);
+    let spawnArgs: string[] | undefined;
+    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+      appServerProcess: {
+        ...processPort,
+        spawn: ({ args }) => {
+          spawnArgs = args;
+          return appServer.child;
+        },
+      },
+    });
+    const internals = castInternals<{
+      goalsEnabledPromise: Promise<boolean> | null;
+      autoReviewEnabledPromise: Promise<boolean> | null;
+    }>(provider);
+    internals.goalsEnabledPromise = Promise.resolve(false);
+    internals.autoReviewEnabledPromise = Promise.resolve(false);
+    const agentId = "00000000-0000-4000-8000-000000000301";
+    const launchContext = { agentId, env: { PASEO_AGENT_ID: agentId } };
+    const session =
+      operation === "create"
+        ? await provider.createSession(createConfig(), launchContext)
+        : await provider.resumeSession(
+            { sessionId: "saved-thread" },
+            createConfig(),
+            launchContext,
+          );
+    try {
+      expect(spawnArgs).toEqual([
+        "app-server",
+        "-c",
+        `shell_environment_policy.set.PASEO_AGENT_ID="${agentId}"`,
+      ]);
+    } finally {
+      await session.close();
+    }
+  },
+);
 
 async function startPublicSteeringSession(
   appServer: FakeCodexAppServer,
@@ -958,6 +1471,230 @@ describe("Codex active-turn steering admission", () => {
     );
     await session.close();
   });
+
+  test("correlates untagged steered user_message echoes back to their clientMessageId", async () => {
+    const appServer = createFakeCodexAppServer({
+      "turn/steer": () => ({ turn: { id: "native-A" } }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      const { turnId } = await session.startTurn("first", { clientMessageId: "client-initial" });
+      await appServer.waitForTurnStart();
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-A" });
+
+      const initialEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, { id: "codex-msg-1", text: "first", turnId: "native-A" });
+      await expect(initialEcho).resolves.toMatchObject({
+        item: {
+          type: "user_message",
+          messageId: "codex-msg-1",
+          clientMessageId: "client-initial",
+          text: "first",
+        },
+      });
+
+      await expect(
+        session.steerActiveTurn("follow up", {
+          expectedTurnId: turnId,
+          clientMessageId: "client-steer-1",
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+      await expect(
+        session.steerActiveTurn("follow up", {
+          expectedTurnId: turnId,
+          clientMessageId: "client-steer-2",
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+
+      const firstSteerEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, {
+        id: "codex-msg-2",
+        text: "follow up",
+        turnId: "native-A",
+      });
+      await expect(firstSteerEcho).resolves.toMatchObject({
+        item: {
+          type: "user_message",
+          messageId: "codex-msg-2",
+          clientMessageId: "client-steer-1",
+          text: "follow up",
+        },
+      });
+
+      const secondSteerEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, {
+        id: "codex-msg-3",
+        text: "follow up",
+        turnId: "native-A",
+      });
+      await expect(secondSteerEcho).resolves.toMatchObject({
+        item: {
+          type: "user_message",
+          messageId: "codex-msg-3",
+          clientMessageId: "client-steer-2",
+          text: "follow up",
+        },
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("keeps a steer's clientMessageId off the first prompt's echo while that echo is pending", async () => {
+    const appServer = createFakeCodexAppServer({
+      "turn/steer": () => ({ turn: { id: "native-A" } }),
+    });
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+    try {
+      const { turnId } = await session.startTurn("first", { clientMessageId: "client-initial" });
+      await appServer.waitForTurnStart();
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-A" });
+      await expect(
+        session.steerActiveTurn("follow up", {
+          expectedTurnId: turnId,
+          clientMessageId: "client-steer",
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+
+      const firstEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, { id: "codex-msg-1", text: "first", turnId: "native-A" });
+      await expect(firstEcho).resolves.toMatchObject({
+        item: { messageId: "codex-msg-1", clientMessageId: "client-initial" },
+      });
+
+      const steerEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, { id: "codex-msg-2", text: "follow up", turnId: "native-A" });
+      await expect(steerEcho).resolves.toMatchObject({
+        item: { messageId: "codex-msg-2", clientMessageId: "client-steer" },
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("correlates an untagged steer echo that arrives before turn/steer resolves", async () => {
+    const steerAck = deferred<{ turn: { id: string } }>();
+    const appServer = createFakeCodexAppServer({
+      "turn/steer": () => steerAck.promise,
+    });
+    const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+    try {
+      const steer = session.steerActiveTurn!("early echo", {
+        expectedTurnId: paseoTurnId,
+        clientMessageId: "client-steer-early",
+      });
+      await appServer.waitForRequest("turn/steer");
+
+      const earlyEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, {
+        id: "codex-msg-early",
+        text: "early echo",
+        turnId: "native-A",
+      });
+      await expect(earlyEcho).resolves.toMatchObject({
+        item: {
+          type: "user_message",
+          messageId: "codex-msg-early",
+          clientMessageId: "client-steer-early",
+          text: "early echo",
+        },
+      });
+
+      steerAck.resolve({ turn: { id: "native-A" } });
+      await expect(steer).resolves.toEqual({ status: "accepted" });
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("drops pending steer correlation on rejection and turn completion", async () => {
+    let steerAttempts = 0;
+    const appServer = createFakeCodexAppServer({
+      "turn/steer": () => {
+        steerAttempts += 1;
+        if (steerAttempts === 1) {
+          return {
+            __jsonRpcError: { code: -32600, message: "no active turn to steer" },
+          };
+        }
+        return { turn: { id: "native-A" } };
+      },
+    });
+    const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
+    try {
+      await expect(
+        session.steerActiveTurn!("same text", {
+          expectedTurnId: paseoTurnId,
+          clientMessageId: "client-rejected",
+        }),
+      ).resolves.toEqual({ status: "unavailable" });
+
+      await expect(
+        session.steerActiveTurn!("same text", {
+          expectedTurnId: paseoTurnId,
+          clientMessageId: "client-accepted",
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+
+      // The rejected steer must not claim this echo before completion clears pending entries.
+      const acceptedEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, {
+        id: "codex-msg-accepted",
+        text: "same text",
+        turnId: "native-A",
+      });
+      await expect(acceptedEcho).resolves.toMatchObject({
+        item: { type: "user_message", clientMessageId: "client-accepted" },
+      });
+
+      // Accepted steer that never echoes before the turn completes must not leak into the next turn.
+      await expect(
+        session.steerActiveTurn!("same text", {
+          expectedTurnId: paseoTurnId,
+          clientMessageId: "client-unconsumed",
+        }),
+      ).resolves.toEqual({ status: "accepted" });
+
+      appServer.completeTurn();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      await session.startTurn("same text");
+      await appServer.waitForTurnStart();
+      appServer.startsTurn({ threadId: "thread-1", turnId: "native-B" });
+
+      const nextTurnEcho = waitForNextTimelineItem(session, "user_message");
+      emitCodexUserMessage(appServer, {
+        id: "codex-msg-next",
+        text: "same text",
+        turnId: "native-B",
+      });
+      const event = await nextTurnEcho;
+      expect(event.item).toMatchObject({
+        type: "user_message",
+        messageId: "codex-msg-next",
+        text: "same text",
+      });
+      expect(
+        event.item.type === "user_message" ? event.item.clientMessageId : undefined,
+      ).toBeUndefined();
+      appServer.assertNoErrors();
+    } finally {
+      await session.close();
+    }
+  });
 });
 
 async function startCompactionTurnTest(): Promise<{
@@ -1503,6 +2240,52 @@ process.stdin.on("data", (chunk) => {
 }
 
 describe("Codex app-server provider", () => {
+  test.each([
+    { persistSession: false, goalsEnabled: false },
+    { persistSession: true, goalsEnabled: true },
+  ])(
+    "exposes goals only for saved Codex sessions ($persistSession)",
+    async ({ persistSession, goalsEnabled }) => {
+      const appServer = createFakeCodexAppServer({
+        "skills/list": () => ({ data: [] }),
+      });
+      const launches: string[][] = [];
+      const client = new CodexAppServerAgentClient(
+        createTestLogger(),
+        {
+          command: {
+            mode: "replace",
+            argv: [process.execPath, "-e", 'console.log("codex-cli 0.171.0")', "--"],
+          },
+        },
+        {
+          appServerProcess: {
+            resolvePrefix: async () => ({ command: "codex", args: [] }),
+            spawn: ({ args }) => {
+              launches.push(args);
+              return appServer.child;
+            },
+          },
+        },
+      );
+      const session = await client.createSession(createConfig(), undefined, { persistSession });
+      try {
+        const commands = await session.listCommands();
+        expect({
+          launch: launches,
+          listed: commands.some((command) => command.name === "goal"),
+          handled: session.tryHandleOutOfBand("/goal review the changes") !== null,
+        }).toEqual({
+          launch: [goalsEnabled ? ["app-server", "--enable", "goals"] : ["app-server"]],
+          listed: goalsEnabled,
+          handled: goalsEnabled,
+        });
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   test.each([
     ["0.114.0", "auto"],
     ["0.128.0", "auto-review"],
@@ -2140,6 +2923,34 @@ describe("Codex app-server provider", () => {
       }
     },
   );
+
+  test.each([
+    { name: "Compare two projects", expectedTitle: "Compare two projects" },
+    { name: "  升级多智能体协作配置  ", expectedTitle: "升级多智能体协作配置" },
+    { name: null, expectedTitle: undefined },
+    { name: "   ", expectedTitle: undefined },
+  ])("imports the native Codex thread name: $name", async ({ name, expectedTitle }) => {
+    const appServer = createFakeCodexAppServer({
+      "thread/resume": () => ({
+        thread: { id: "native-thread", name },
+        model: "gpt-5.4",
+        reasoningEffort: "medium",
+      }),
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const config = createConfig({ model: undefined, thinkingOptionId: undefined });
+    const imported = await provider.importSession(
+      { providerHandleId: "native-thread", cwd: config.cwd! },
+      { config, storedConfig: config },
+    );
+
+    try {
+      expect(imported.config.title).toBe(expectedTitle);
+      appServer.assertNoErrors();
+    } finally {
+      await imported.session.close();
+    }
+  });
 
   test("provider persistence leaves options owned by the stored agent config", async () => {
     const appServer = createFakeCodexAppServer();
@@ -3049,6 +3860,135 @@ describe("Codex app-server provider", () => {
     } finally {
       await session.close();
     }
+  });
+
+  test("offers the persistence choices from a Codex MCP elicitation and returns the selected one", async () => {
+    const appServer = createFakeCodexAppServer();
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+
+    await session.connect();
+    const permissionRequested = waitForNextPermission(session);
+    appServer.requestMcpElicitation({
+      threadId: "thread-1",
+      turnId: "turn-1",
+      serverName: "computer-use",
+      message: "Allow Computer Use to use Safari?",
+      requestedSchema: { type: "object", properties: {} },
+      _meta: { connector_id: "computer-use", persist: ["session", "always", "forever"] },
+    });
+
+    const permission = await permissionRequested;
+    expect(permission.request.actions).toEqual([
+      { id: "deny", label: "Deny", behavior: "deny", variant: "danger", intent: "dismiss" },
+      {
+        id: "mcp_persist_session",
+        label: "Allow for this session",
+        behavior: "allow",
+        variant: "secondary",
+      },
+      { id: "mcp_persist_always", label: "Always allow", behavior: "allow", variant: "secondary" },
+      { id: "allow_once", label: "Allow once", behavior: "allow", variant: "primary" },
+    ]);
+    await session.respondToPermission(permission.request.id, {
+      behavior: "allow",
+      selectedActionId: "mcp_persist_always",
+    });
+
+    await expect(appServer.waitForMcpElicitationDecision()).resolves.toEqual({
+      action: "accept",
+      content: {},
+      _meta: { persist: "always" },
+    });
+    appServer.resolvesMcpElicitation();
+    appServer.assertNoErrors();
+    await session.close();
+  });
+
+  test("offers a single persistence choice from a Codex MCP elicitation", async () => {
+    const appServer = createFakeCodexAppServer();
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+
+    await session.connect();
+    const permissionRequested = waitForNextPermission(session);
+    appServer.requestMcpElicitation({
+      threadId: "thread-1",
+      turnId: "turn-1",
+      serverName: "computer-use",
+      message: "Allow Computer Use to use Safari?",
+      requestedSchema: { type: "object", properties: {} },
+      _meta: { connector_id: "computer-use", persist: "session" },
+    });
+
+    const permission = await permissionRequested;
+    expect(permission.request.actions).toEqual([
+      { id: "deny", label: "Deny", behavior: "deny", variant: "danger", intent: "dismiss" },
+      {
+        id: "mcp_persist_session",
+        label: "Allow for this session",
+        behavior: "allow",
+        variant: "secondary",
+      },
+      { id: "allow_once", label: "Allow once", behavior: "allow", variant: "primary" },
+    ]);
+    await session.respondToPermission(permission.request.id, {
+      behavior: "allow",
+      selectedActionId: "mcp_persist_session",
+    });
+
+    await expect(appServer.waitForMcpElicitationDecision()).resolves.toEqual({
+      action: "accept",
+      content: {},
+      _meta: { persist: "session" },
+    });
+    appServer.resolvesMcpElicitation();
+    appServer.assertNoErrors();
+    await session.close();
+  });
+
+  test("replies without persistence when the user allows a Codex MCP elicitation once", async () => {
+    const appServer = createFakeCodexAppServer();
+    const session = new CodexAppServerAgentSession(
+      createConfig({ cwd: "/workspace/project" }),
+      null,
+      createTestLogger(),
+      async () => appServer.child,
+    );
+
+    await session.connect();
+    const permissionRequested = waitForNextPermission(session);
+    appServer.requestMcpElicitation({
+      threadId: "thread-1",
+      turnId: "turn-1",
+      serverName: "computer-use",
+      message: "Allow Computer Use to use Safari?",
+      requestedSchema: { type: "object", properties: {} },
+      _meta: { connector_id: "computer-use", persist: ["session", "always"] },
+    });
+
+    const permission = await permissionRequested;
+    await session.respondToPermission(permission.request.id, {
+      behavior: "allow",
+      selectedActionId: "allow_once",
+    });
+
+    await expect(appServer.waitForMcpElicitationDecision()).resolves.toEqual({
+      action: "accept",
+      content: {},
+      _meta: null,
+    });
+    appServer.resolvesMcpElicitation();
+    appServer.assertNoErrors();
+    await session.close();
   });
 
   test("initializes Codex app-server without making Paseo the request originator", async () => {
@@ -5864,7 +6804,10 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("returns only the latest assistant item without its visual boundary", async () => {
+  test.each([
+    { boundary: "the first content delta", chunks: ["  ", "  ", "npm test"] },
+    { boundary: "item completion", chunks: ["  ", "  "] },
+  ])("preserves split indentation through $boundary", async ({ chunks }) => {
     const appServer = createFakeCodexAppServer();
     const session = new CodexAppServerAgentSession(
       createConfig({ cwd: "/workspace/project" }),
@@ -5886,16 +6829,19 @@ describe("Codex app-server provider", () => {
       appServer.says({
         threadId: "thread-1",
         itemId: "second-parent-message",
-        text: "Second report.",
-        chunks: ["", "Second report."],
+        text: "    npm test",
+        chunks,
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
       appServer.completeTurn();
       await new Promise<void>((resolve) => setImmediate(resolve));
 
       const result = await resultPromise;
-      expect(result.finalText).toBe("Second report.");
-      expect(result.finalText).not.toContain("---");
+      expect(result.finalText).toBe("    npm test");
+      expect(result.timeline.filter((item) => item.type === "assistant_message")).toEqual([
+        { type: "assistant_message", messageId: "first-parent-message", text: "First report." },
+        { type: "assistant_message", messageId: "second-parent-message", text: "    npm test" },
+      ]);
       appServer.assertNoErrors();
     } finally {
       await session.close();
@@ -8045,6 +8991,33 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test.each([
+    { info: { httpConnectionFailed: { httpStatusCode: 503 } }, code: "httpConnectionFailed" },
+    { info: "serverOverloaded", code: "serverOverloaded" },
+    { info: null, code: undefined },
+    { info: {}, code: undefined },
+    { info: { one: 1, two: 2 }, code: undefined },
+  ])(
+    "forwards only the failure variant of $info as the turn_failed code",
+    async ({ info, code }) => {
+      const { appServer, session, terminalEvent } = await startCompactionTurnTest();
+
+      try {
+        appServer.completeTurn({
+          status: "failed",
+          error: { message: "Request failed.", codexErrorInfo: info },
+        });
+        const event = await terminalEvent;
+
+        expect(event).toMatchObject({ type: "turn_failed", error: "Request failed." });
+        expect((event as Extract<AgentStreamEvent, { type: "turn_failed" }>).code).toBe(code);
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   test("emits and dedupes Codex thread/compacted notifications", async () => {
     const session = createSession();
     session.activeForegroundTurnId = null;
@@ -9412,7 +10385,7 @@ describe("Codex app-server provider", () => {
     ]);
   });
 
-  test("emits a markdown divider when a new Codex assistant item starts after the previous one completed", async () => {
+  test("does not prepend a markdown divider when a new Codex assistant item starts", async () => {
     const session = createSession();
     const events: AgentStreamEvent[] = [];
     session.subscribe((event) => events.push(event));
@@ -9453,7 +10426,7 @@ describe("Codex app-server provider", () => {
         item: {
           type: "assistant_message",
           messageId: "assistant-item-4",
-          text: "\n\n---\n\nCI is still cooking. I’m staying on the current run rather than jumping around, because the first red job will tell us exactly whether anything else needs work.",
+          text: "CI is still cooking. I’m staying on the current run rather than jumping around, because the first red job will tell us exactly whether anything else needs work.",
         },
       },
     ]);

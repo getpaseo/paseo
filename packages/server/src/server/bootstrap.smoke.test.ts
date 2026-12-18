@@ -1,3 +1,4 @@
+import { hash } from "bcryptjs";
 import { resolveDaemonVersion } from "./daemon-version.js";
 import os from "node:os";
 import { randomUUID } from "node:crypto";
@@ -26,7 +27,7 @@ import { AgentStorage, type StoredAgentRecord } from "./agent/agent-storage.js";
 import { ensureAgentLoaded, loadAgentHistory } from "./agent/agent-loading.js";
 import { AgentManagerShuttingDownError } from "./agent/agent-manager.js";
 import { generateLocalPairingOffer } from "./pairing-offer.js";
-import { readLocalCredential } from "./local-credential.js";
+import { ownerRequest } from "./test-utils/owner-request.js";
 import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { createTestAgentClients } from "./test-utils/fake-agent-client.js";
 import { DaemonClient } from "./test-utils/daemon-client.js";
@@ -616,11 +617,10 @@ describe("paseo daemon bootstrap", () => {
       expect(beforeCors.headers.get("access-control-allow-origin")).toBe(
         "https://before.example.test",
       );
-      const localToken = readLocalCredential(paseoHome);
-      expect(localToken).toBeTruthy();
+      const localRequest = ownerRequest(daemon.getOwnerEndpoint()!);
       const beforeMcp = await fetch(`http://127.0.0.1:${target.port}/_internal/mcp/agents`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${localToken!}` },
+        ...localRequest,
       });
       // Any answer from the agent MCP handler proves the route is live; the handler
       // rejects a body-less POST as an unsupported media type.
@@ -692,7 +692,7 @@ describe("paseo daemon bootstrap", () => {
         (
           await fetch(`http://127.0.0.1:${target.port}/_internal/mcp/agents`, {
             method: "POST",
-            headers: { Authorization: `Bearer ${localToken!}` },
+            ...localRequest,
           })
         ).status,
       ).toBe(404);
@@ -1003,21 +1003,16 @@ describe("paseo daemon bootstrap", () => {
     }
   });
 
-  test("closes paseo.db when an earlier shutdown step fails", async () => {
-    const daemonHandle = await createTestPaseoDaemon();
-    const credentialPath = path.join(daemonHandle.paseoHome, "local-credential");
-    try {
-      // A directory where the local credential belongs makes the first shutdown step throw.
-      await rm(credentialPath, { force: true });
-      await mkdir(path.join(credentialPath, "blocked"), { recursive: true });
-      await expect(daemonHandle.daemon.stop()).rejects.toThrow();
-      await expect(access(path.join(daemonHandle.paseoHome, "paseo.db-wal"))).rejects.toMatchObject(
-        { code: "ENOENT" },
-      );
-    } finally {
-      await rm(credentialPath, { recursive: true, force: true });
-      await daemonHandle.close();
+  test("removes the owner socket on shutdown", async () => {
+    const daemon = await createTestPaseoDaemon();
+    const endpoint = daemon.ownerEndpoint!;
+    await daemon.daemon.stop();
+    if (process.platform !== "win32") {
+      await expect(access(endpoint)).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     }
+    await daemon.close();
   });
 
   test("daemon websocket upgrades cleanly on /ws", async () => {
@@ -1262,15 +1257,14 @@ export default function contribute(plugin: unknown) {
     const daemonHandle = await createTestPaseoDaemon({
       logger,
       mcpDebug: true,
+      auth: { password: await hash("test-owner-password", 4) },
     });
 
     try {
-      const localToken = readLocalCredential(daemonHandle.paseoHome);
-      expect(localToken).toBeTruthy();
       const response = await fetch(`http://127.0.0.1:${daemonHandle.port}/_internal/mcp/agents`, {
         method: "POST",
         headers: {
-          Authorization: `Bearer ${localToken!}`,
+          Authorization: "Bearer test-owner-password",
           Accept: "application/json, text/event-stream",
           "Content-Type": "application/json",
         },
@@ -1290,8 +1284,8 @@ export default function contribute(plugin: unknown) {
       expect(logs).toContain("[redacted]");
       expect(logs).toContain('"method":"tools/call"');
       expect(logs).toContain('"hasParams":true');
-      expect(logs).not.toContain(localToken!);
       expect(logs).not.toContain("secret-body-token");
+      expect(logs).not.toContain("test-owner-password");
       expect(logs).not.toContain("apiKey");
     } finally {
       await daemonHandle.close();
@@ -1677,10 +1671,14 @@ test("disabled recovery closes stale active records without resuming sessions", 
   );
   for (const record of records) await storage.upsert(record);
   let sessionsCreated = 0;
+  let sessionsResumed = 0;
   const handle = await createTestPaseoDaemon({
     paseoHomeRoot: root,
     resumeOnStartup: false,
     agentClients: createTestAgentClients({
+      beforeResumeSession: async () => {
+        sessionsResumed++;
+      },
       beforeCreateSession: async () => {
         sessionsCreated++;
       },
@@ -1688,14 +1686,11 @@ test("disabled recovery closes stale active records without resuming sessions", 
   });
   const client = new DaemonClient({ url: `ws://127.0.0.1:${handle.port}/ws` });
   try {
-    const expected = records.map((record) => ({
-      ...record,
-      resumeOnStartup: false,
-      lastStatus:
-        record.lastStatus === "running" || record.lastStatus === "initializing"
-          ? "closed"
-          : record.lastStatus,
-    }));
+    const expected = records.map((record) =>
+      record.lastStatus === "running" || record.lastStatus === "initializing"
+        ? { ...record, resumeOnStartup: false, lastStatus: "closed" as const }
+        : record,
+    );
     expect(
       (await handle.daemon.agentStorage.listAll()).sort((a, b) => a.id.localeCompare(b.id)),
     ).toEqual(expected.sort((a, b) => a.id.localeCompare(b.id)));
@@ -1707,11 +1702,21 @@ test("disabled recovery closes stale active records without resuming sessions", 
     ).toEqual(expected);
     expect(handle.daemon.agentManager.listAgents()).toEqual([]);
     expect(sessionsCreated).toBe(0);
+    expect(sessionsResumed).toBe(0);
     await client.connect();
     const snapshot = await client.fetchAgents({ filter: { includeArchived: true } });
     expect(
       Object.fromEntries(snapshot.entries.map((entry) => [entry.agent.id, entry.agent.status])),
     ).toEqual(Object.fromEntries(expected.map((record) => [record.id, record.lastStatus])));
+    const closedId = records.find((record) => record.lastStatus === "closed")!.id;
+    const beforeStop = structuredClone(await handle.daemon.agentStorage.get(closedId));
+    await expect(client.cancelAgent(closedId)).resolves.toBeUndefined();
+    await expect(client.cancelAgent(closedId)).resolves.toBeUndefined();
+    expect(await handle.daemon.agentStorage.get(closedId)).toEqual(beforeStop);
+    expect(handle.daemon.agentManager.listAgents()).toEqual([]);
+    expect(sessionsCreated).toBe(0);
+    expect(sessionsResumed).toBe(0);
+    await expect(client.cancelAgent("missing-agent")).rejects.toThrow("not found");
     const opened = await ensureAgentLoaded(records[0]!.id, {
       agentManager: handle.daemon.agentManager,
       agentStorage: handle.daemon.agentStorage,
@@ -1719,6 +1724,7 @@ test("disabled recovery closes stale active records without resuming sessions", 
     });
     expect(opened.id).toBe(records[0]!.id);
     expect(opened.persistence?.sessionId).toBe("session-0");
+    expect(sessionsResumed).toBe(1);
     expect(opened.lifecycle).toBe("idle");
     await handle.daemon.agentManager.runAgent(opened.id, "hello");
     expect(handle.daemon.agentManager.getAgent(opened.id)?.lifecycle).toBe("idle");

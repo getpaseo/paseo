@@ -521,7 +521,7 @@ describe("wire schema compatibility", () => {
     expect(parsed.capabilities.supportsActiveTurnSteering).toBeUndefined();
   });
 
-  test("agent snapshots preserve explicit supportsActiveTurnSteering values", () => {
+  test("agent snapshots still accept legacy supportsActiveTurnSteering via catchall", () => {
     const base = {
       id: "agent-1",
       provider: "claude",
