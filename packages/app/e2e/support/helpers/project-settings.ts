@@ -27,17 +27,6 @@ function getSessionMessage(message: WebSocketMessage): Record<string, unknown> |
   return maybeEnvelope.message as Record<string, unknown>;
 }
 
-export function observeProjectConfigRpcErrors(page: Page): unknown[] {
-  const errors: unknown[] = [];
-  page.on("websocket", (socket) => {
-    socket.on("framereceived", ({ payload }) => {
-      const message = getSessionMessage(payload);
-      if (message?.type === "rpc_error") errors.push(message.payload);
-    });
-  });
-  return errors;
-}
-
 // --- Navigation ---
 
 export async function openProjects(page: Page): Promise<void> {

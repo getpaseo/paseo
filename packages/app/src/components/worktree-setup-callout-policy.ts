@@ -1,3 +1,4 @@
+import type { QueryStatus } from "@tanstack/react-query";
 import type { PaseoConfigRaw } from "@getpaseo/protocol/messages";
 import { i18n } from "@/i18n/i18next";
 import { buildProjectSettingsRoute } from "@/utils/host-routes";
@@ -47,8 +48,13 @@ export function selectActiveGitWorkspaceProject(
   return { serverId, projectId, repoRoot };
 }
 
-export function shouldShowWorktreeSetupCallout(readResult: ReadProjectConfigResult | undefined) {
-  return readResult?.ok === true && !hasSetupCommands(readResult.config ?? {});
+export function shouldShowWorktreeSetupCallout(
+  readResult: ReadProjectConfigResult | undefined,
+  status: QueryStatus,
+) {
+  return (
+    status === "success" && readResult?.ok === true && !hasSetupCommands(readResult.config ?? {})
+  );
 }
 
 export function buildWorktreeSetupCalloutPolicy(

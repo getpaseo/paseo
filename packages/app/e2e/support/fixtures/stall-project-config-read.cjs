@@ -1,16 +1,20 @@
-// The isolated daemon sees a slow filesystem only for the project marked by the browser test.
-const { existsSync } = require("node:fs");
-const fs = require("node:fs/promises");
-const { syncBuiltinESMExports } = require("node:module");
+// Occupy the isolated daemon's sole libuv worker without blocking JS timers or WebSockets.
+const fs = require("node:fs");
 const path = require("node:path");
-const { setTimeout: delay } = require("node:timers/promises");
+const { isMainThread } = require("node:worker_threads");
 
-const lstat = fs.lstat;
-fs.lstat = async function (file, ...options) {
-  if (typeof file === "string" && path.basename(file) === "paseo.json") {
-    const marker = path.join(path.dirname(file), ".e2e-stall-project-config");
-    while (existsSync(marker)) await delay(50);
-  }
-  return lstat(file, ...options);
-};
-syncBuiltinESMExports();
+if (isMainThread && /^daemon-worker\.(js|ts)$/.test(path.basename(process.argv[1] ?? ""))) {
+  const pipe = process.env.E2E_STALL_PIPE;
+  const wait = setInterval(() => {
+    if (!fs.existsSync(pipe)) return;
+    clearInterval(wait);
+    const fd = fs.openSync(pipe, "r+");
+    fs.read(fd, Buffer.alloc(1), 0, 1, null, () => fs.closeSync(fd));
+    fs.renameSync(pipe, pipe + ".ready");
+    const release = setInterval(() => {
+      if (fs.existsSync(pipe + ".ready")) return;
+      clearInterval(release);
+      fs.writeSync(fd, "x");
+    }, 20).unref();
+  }, 20).unref();
+}
