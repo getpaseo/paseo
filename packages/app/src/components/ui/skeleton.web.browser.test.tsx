@@ -49,14 +49,18 @@ it("drives production skeleton shapes on the compositor with zero extra React co
     );
   });
 
-  const animations = [...container.querySelectorAll("div")].flatMap((element) =>
-    element.getAnimations(),
+  const leaves = [...container.querySelectorAll("div")].filter(
+    (element) => element.childElementCount === 0,
   );
-  expect(animations.length).toBeGreaterThan(0);
-  const firstStartTime = animations[0].startTime;
-  for (const animation of animations) {
-    expect(animation.startTime).toBe(firstStartTime);
-    expect(animation.playState).toBe("running");
+  expect(leaves).toHaveLength(36);
+  const firstAnimations = leaves[0].getAnimations();
+  expect(firstAnimations).toHaveLength(1);
+  const firstStartTime = firstAnimations[0].startTime;
+  for (const leaf of leaves) {
+    const animations = leaf.getAnimations();
+    expect(animations).toHaveLength(1);
+    expect(animations[0].startTime).toBe(firstStartTime);
+    expect(animations[0].playState).toBe("running");
   }
 
   const commitsAfterMount = commits;

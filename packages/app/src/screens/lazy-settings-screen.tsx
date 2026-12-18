@@ -11,6 +11,8 @@ import { createLazyPanel } from "@/panels/lazy-panel";
 import { PanelLoading } from "@/panels/panel-loading";
 import type { SettingsScreenProps } from "@/screens/settings-screen";
 
+export type LazySettingsScreenProps = Pick<SettingsScreenProps, "view">;
+
 export type LoadSettingsScreen = () => Promise<ComponentType<SettingsScreenProps>>;
 
 async function defaultLoadSettingsScreen(): Promise<ComponentType<SettingsScreenProps>> {
@@ -63,7 +65,7 @@ export function createLazySettingsScreen(
     <PanelLoading testID="settings-screen-loading" />,
   );
 
-  return function LazySettingsScreen(props: SettingsScreenProps) {
+  return function LazySettingsScreen(props: LazySettingsScreenProps) {
     // Register native transition listeners + Android Back guard immediately when the route
     // mounts; only the layout callback stays inside SettingsScreen / SettingsRenderError so the
     // compact web drawer waits until real content (or Retry) mounts instead of revealing a spinner.
@@ -83,7 +85,7 @@ export function createLazySettingsScreen(
           onError={logSettingsRenderError}
           renderError={renderError}
         >
-          <LazySettingsBody {...props} onContentLayout={onContentLayout} />
+          <LazySettingsBody view={props.view} onContentLayout={onContentLayout} />
         </RenderErrorBoundary>
       </View>
     );

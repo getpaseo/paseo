@@ -15,7 +15,7 @@ const SKELETON_PULSE_LOOP: IndicatorLoop = {
 };
 
 /** Opaque handle shared by a skeleton's shapes so they animate in lockstep. */
-export class SkeletonPulseHandle {
+class SkeletonPulseHandle {
   readonly #moving: boolean;
 
   constructor(moving: boolean) {
@@ -26,6 +26,8 @@ export class SkeletonPulseHandle {
     return handle.#moving;
   }
 }
+
+export type { SkeletonPulseHandle };
 
 const MOVING_HANDLE = new SkeletonPulseHandle(true);
 const STILL_HANDLE = new SkeletonPulseHandle(false);

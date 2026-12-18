@@ -1492,7 +1492,7 @@ function SettingsDetailPane({
 
 export interface SettingsScreenProps {
   view: SettingsView;
-  onContentLayout?: () => void;
+  onContentLayout: () => void;
 }
 
 export default function SettingsScreen({ view, onContentLayout }: SettingsScreenProps) {

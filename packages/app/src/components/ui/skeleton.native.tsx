@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { Animated, type StyleProp, type ViewStyle } from "react-native";
 
 /** Opaque handle shared by a skeleton's shapes so they animate in lockstep. */
-export class SkeletonPulseHandle {
+class SkeletonPulseHandle {
   readonly #value: Animated.Value;
 
   constructor(value: Animated.Value) {
@@ -13,6 +13,8 @@ export class SkeletonPulseHandle {
     return handle.#value;
   }
 }
+
+export type { SkeletonPulseHandle };
 
 /** One looping value per skeleton, shared by its shapes so they pulse together. */
 export function useSkeletonPulse(): SkeletonPulseHandle {
