@@ -382,122 +382,10 @@ describe("updates across 30 pruned per-Nightly releases followed by a Stable", (
     const version = "0.21.4-nightly.20261218.1";
     const tag = `v${version}`;
     const payload = Buffer.from("paseo-nightly-appimage-binary-payload-v1");
-    const sha512 = createHash("sha512").update(payload).digest("base64");
-    const nightlyLinuxYml = [
-      `version: ${version}`,
-      "files:",
-      "  - url: Paseo-x86_64.AppImage",
-      `    sha512: ${sha512}`,
-      `    size: ${payload.byteLength}`,
-      "path: Paseo-x86_64.AppImage",
-      `sha512: ${sha512}`,
-      "releaseDate: '2026-12-18T05:00:00.000Z'",
-      "",
-    ].join("\n");
-
-    const requestedPaths: string[] = [];
-    let servedPayload = payload;
-    const server = createServer((req, res) => {
-      const requestPath = req.url ?? "/";
-      requestedPaths.push(requestPath);
-      if (requestPath === `${RELEASES_PATH}.atom`) {
-        const xml =
-          '<?xml version="1.0" encoding="UTF-8"?>' +
-          '<feed xmlns="http://www.w3.org/2005/Atom">' +
-          `<entry><title>${tag}</title><link rel="alternate" type="text/html" href="http://127.0.0.1${RELEASES_PATH}/tag/${tag}"/><content>No content.</content></entry>` +
-          `<entry><title>v0.21.3</title><link rel="alternate" type="text/html" href="http://127.0.0.1${RELEASES_PATH}/tag/v0.21.3"/><content>No content.</content></entry>` +
-          "</feed>";
-        res.writeHead(200, { "content-type": "application/atom+xml" });
-        res.end(xml);
-        return;
-      }
-      if (requestPath === `${RELEASES_PATH}/download/${tag}/nightly-linux.yml`) {
-        res.writeHead(200, { "content-type": "text/yaml" });
-        res.end(nightlyLinuxYml);
-        return;
-      }
-      if (requestPath === `${RELEASES_PATH}/download/${tag}/Paseo-x86_64.AppImage`) {
-        res.writeHead(200, {
-          "content-type": "application/octet-stream",
-          "content-length": String(servedPayload.byteLength),
-        });
-        res.end(servedPayload);
-        return;
-      }
-      res.writeHead(404);
-      res.end("Not Found");
-    });
-
-    const createLoopbackUpdater = async (cacheDir: string) => {
-      await writeFile(
-        path.join(cacheDir, "app-update.yml"),
-        "provider: github\nowner: getpaseo\nrepo: paseo\nupdaterCacheDirName: paseo-updater\n",
-      );
-      const updater = new AppImageUpdater(null, {
-        version: "0.21.3",
-        name: "Paseo",
-        isPackaged: true,
-        appUpdateConfigPath: path.join(cacheDir, "app-update.yml"),
-        userDataPath: cacheDir,
-        baseCachePath: cacheDir,
-        whenReady: () => Promise.resolve(),
-        relaunch: () => undefined,
-        quit: () => undefined,
-        onQuit: () => undefined,
-      });
-      updater.logger = null;
-      updater.autoDownload = false;
-      updater.disableDifferentialDownload = true;
-      Reflect.set(updater, "_testOnlyOptions", { platform: "linux" });
-      Reflect.set(updater, "httpExecutor", new LoopbackHttpExecutor());
-
-      const configuredOptions: unknown[] = [];
-      const realSetFeedUrl = updater.setFeedURL.bind(updater);
-      configureAppUpdateFeed(
-        {
-          setFeedURL(options) {
-            configuredOptions.push(options);
-            realSetFeedUrl({
-              ...options,
-              protocol: "http",
-              host: `127.0.0.1:${port}`,
-            });
-          },
-          set allowPrerelease(value: boolean) {
-            updater.allowPrerelease = value;
-          },
-          get allowPrerelease() {
-            return updater.allowPrerelease;
-          },
-          set channel(value: string | null) {
-            updater.channel = value;
-          },
-          get channel() {
-            return updater.channel;
-          },
-          set allowDowngrade(value: boolean) {
-            updater.allowDowngrade = value;
-          },
-          get allowDowngrade() {
-            return updater.allowDowngrade;
-          },
-        },
-        "nightly",
-      );
-      return { updater, configuredOptions };
-    };
-
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const { port } = server.address() as AddressInfo;
-    const downloadDir = await mkdtemp(path.join(os.tmpdir(), "paseo-nightly-download-"));
-    const tamperCheckDir = await mkdtemp(path.join(os.tmpdir(), "paseo-nightly-tamper-"));
-    const installedAppImage = path.join(downloadDir, "installed-Paseo-x86_64.AppImage");
-    await writeFile(installedAppImage, "previous-stable-appimage");
-    const previousAppImageEnv = process.env.APPIMAGE;
-    process.env.APPIMAGE = installedAppImage;
+    const fixture = await startLoopbackNightlyFixture({ version, payload });
 
     try {
-      const { updater, configuredOptions } = await createLoopbackUpdater(downloadDir);
+      const { updater, configuredOptions } = await fixture.createUpdater();
       expect(configuredOptions).toEqual([{ provider: "github", owner: "getpaseo", repo: "paseo" }]);
       const checkResult = await updater.checkForUpdates();
       expect(checkResult?.isUpdateAvailable).toBe(true);
@@ -506,30 +394,165 @@ describe("updates across 30 pruned per-Nightly releases followed by a Stable", (
       const downloadedFiles = await updater.downloadUpdate(checkResult?.cancellationToken);
       expect(downloadedFiles).toHaveLength(1);
       expect(await readFile(downloadedFiles[0])).toEqual(payload);
-      expect(requestedPaths).toEqual([
+      expect(fixture.requestedPaths).toEqual([
         `${RELEASES_PATH}.atom`,
         `${RELEASES_PATH}/download/${tag}/nightly-linux.yml`,
         `${RELEASES_PATH}/download/${tag}/Paseo-x86_64.AppImage`,
       ]);
 
-      // Tampered payload bytes against the same manifest sha512 must be rejected.
-      servedPayload = Buffer.from("tampered-nightly-appimage-binary-payload!");
+      fixture.setServedPayload(Buffer.from("tampered-nightly-appimage-binary-payload!"));
       const { updater: tamperUpdater, configuredOptions: tamperOptions } =
-        await createLoopbackUpdater(tamperCheckDir);
+        await fixture.createUpdater();
       expect(tamperOptions).toEqual([{ provider: "github", owner: "getpaseo", repo: "paseo" }]);
       const tamperCheck = await tamperUpdater.checkForUpdates();
       await expect(tamperUpdater.downloadUpdate(tamperCheck?.cancellationToken)).rejects.toThrow(
         /sha512 checksum mismatch/i,
       );
     } finally {
+      await fixture.cleanup();
+    }
+  });
+});
+
+async function startLoopbackNightlyFixture({
+  version,
+  payload,
+}: {
+  version: string;
+  payload: Buffer;
+}) {
+  const tag = `v${version}`;
+  const sha512 = createHash("sha512").update(payload).digest("base64");
+  const nightlyLinuxYml = [
+    `version: ${version}`,
+    "files:",
+    "  - url: Paseo-x86_64.AppImage",
+    `    sha512: ${sha512}`,
+    `    size: ${payload.byteLength}`,
+    "path: Paseo-x86_64.AppImage",
+    `sha512: ${sha512}`,
+    "releaseDate: '2026-12-18T05:00:00.000Z'",
+    "",
+  ].join("\n");
+  const atomXml =
+    '<?xml version="1.0" encoding="UTF-8"?>' +
+    '<feed xmlns="http://www.w3.org/2005/Atom">' +
+    `<entry><title>${tag}</title><link rel="alternate" type="text/html" href="http://127.0.0.1${RELEASES_PATH}/tag/${tag}"/><content>No content.</content></entry>` +
+    `<entry><title>v0.21.3</title><link rel="alternate" type="text/html" href="http://127.0.0.1${RELEASES_PATH}/tag/v0.21.3"/><content>No content.</content></entry>` +
+    "</feed>";
+
+  const requestedPaths: string[] = [];
+  let servedPayload = payload;
+  const server = createServer((req, res) => {
+    const requestPath = req.url ?? "/";
+    requestedPaths.push(requestPath);
+    if (requestPath === `${RELEASES_PATH}.atom`) {
+      res.writeHead(200, { "content-type": "application/atom+xml" });
+      res.end(atomXml);
+      return;
+    }
+    if (requestPath === `${RELEASES_PATH}/download/${tag}/nightly-linux.yml`) {
+      res.writeHead(200, { "content-type": "text/yaml" });
+      res.end(nightlyLinuxYml);
+      return;
+    }
+    if (requestPath === `${RELEASES_PATH}/download/${tag}/Paseo-x86_64.AppImage`) {
+      res.writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": String(servedPayload.byteLength),
+      });
+      res.end(servedPayload);
+      return;
+    }
+    res.writeHead(404);
+    res.end("Not Found");
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  const rootDir = await mkdtemp(path.join(os.tmpdir(), "paseo-nightly-download-"));
+  const installedAppImage = path.join(rootDir, "installed-Paseo-x86_64.AppImage");
+  await writeFile(installedAppImage, "previous-stable-appimage");
+  const previousAppImageEnv = process.env.APPIMAGE;
+  process.env.APPIMAGE = installedAppImage;
+
+  let updaterCount = 0;
+  const createUpdater = async () => {
+    updaterCount += 1;
+    const cacheDir = await mkdtemp(path.join(rootDir, `cache-${updaterCount}-`));
+    const configPath = path.join(cacheDir, "app-update.yml");
+    await writeFile(
+      configPath,
+      "provider: github\nowner: getpaseo\nrepo: paseo\nupdaterCacheDirName: paseo-updater\n",
+    );
+    const updater = new AppImageUpdater(null, {
+      version: "0.21.3",
+      name: "Paseo",
+      isPackaged: true,
+      appUpdateConfigPath: configPath,
+      userDataPath: cacheDir,
+      baseCachePath: cacheDir,
+      whenReady: () => Promise.resolve(),
+      relaunch: () => undefined,
+      quit: () => undefined,
+      onQuit: () => undefined,
+    });
+    updater.logger = null;
+    updater.autoDownload = false;
+    updater.disableDifferentialDownload = true;
+    Reflect.set(updater, "_testOnlyOptions", { platform: "linux" });
+    Reflect.set(updater, "httpExecutor", new LoopbackHttpExecutor());
+
+    const configuredOptions: unknown[] = [];
+    const realSetFeedUrl = updater.setFeedURL.bind(updater);
+    configureAppUpdateFeed(
+      {
+        setFeedURL(options) {
+          configuredOptions.push(options);
+          realSetFeedUrl({
+            ...options,
+            protocol: "http",
+            host: `127.0.0.1:${port}`,
+          });
+        },
+        set allowPrerelease(value: boolean) {
+          updater.allowPrerelease = value;
+        },
+        get allowPrerelease() {
+          return updater.allowPrerelease;
+        },
+        set channel(value: string | null) {
+          updater.channel = value;
+        },
+        get channel() {
+          return updater.channel;
+        },
+        set allowDowngrade(value: boolean) {
+          updater.allowDowngrade = value;
+        },
+        get allowDowngrade() {
+          return updater.allowDowngrade;
+        },
+      },
+      "nightly",
+    );
+    return { updater, configuredOptions };
+  };
+
+  return {
+    requestedPaths,
+    setServedPayload(nextPayload: Buffer) {
+      servedPayload = nextPayload;
+    },
+    createUpdater,
+    async cleanup() {
       if (previousAppImageEnv === undefined) {
         delete process.env.APPIMAGE;
       } else {
         process.env.APPIMAGE = previousAppImageEnv;
       }
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      await rm(downloadDir, { recursive: true, force: true });
-      await rm(tamperCheckDir, { recursive: true, force: true });
-    }
-  });
-});
+      await rm(rootDir, { recursive: true, force: true });
+    },
+  };
+}

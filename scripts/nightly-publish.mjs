@@ -463,7 +463,7 @@ async function uploadGpuiPlatforms({
   const uploadedPlatforms = [];
   const newHashes = new Map();
 
-  const tryStage = async (platform, dir, targetName, rawSpec) => {
+  const tryStage = async ({ platform, dir, targetName, rawSpec }) => {
     if (!requestedPlatforms.has(platform)) {
       return;
     }
@@ -490,8 +490,18 @@ async function uploadGpuiPlatforms({
     }
   };
 
-  await tryStage("gpui-macos", gpuiMacosDir, names.macos, RAW_GPUI_FILES.macos);
-  await tryStage("gpui-linux", gpuiLinuxDir, names.linux, RAW_GPUI_FILES.linux);
+  await tryStage({
+    platform: "gpui-macos",
+    dir: gpuiMacosDir,
+    targetName: names.macos,
+    rawSpec: RAW_GPUI_FILES.macos,
+  });
+  await tryStage({
+    platform: "gpui-linux",
+    dir: gpuiLinuxDir,
+    targetName: names.linux,
+    rawSpec: RAW_GPUI_FILES.linux,
+  });
 
   if (uploadedDeliverables.length === 0) {
     return state;
@@ -1038,12 +1048,13 @@ async function promoteDraftRelease({
 }
 
 function parseRequestedPlatforms(platforms) {
-  const list = Array.isArray(platforms)
-    ? platforms
-    : String(platforms ?? "")
-        .split(/\s+/)
-        .filter(Boolean);
-  return new Set(list);
+  if (Array.isArray(platforms)) {
+    return new Set(platforms);
+  }
+  const tokens = String(platforms ?? "")
+    .split(/\s+/)
+    .filter(Boolean);
+  return new Set(tokens);
 }
 
 export async function publishNightlyRelease(options, deps = {}) {

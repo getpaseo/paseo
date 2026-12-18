@@ -1191,6 +1191,23 @@ test("find-release and find-state-release CLIs locate drafts and published relea
       "v0.21.5-nightly.20261216.1",
       "v0.21.5-nightly.20261214.1",
     ]);
+
+    // A published Nightly with only a starter nightly.json refuses silent fallback
+    // to an older snapshot so release history cannot be dropped.
+    assert.throws(
+      () =>
+        selectLatestStateRelease([
+          {
+            id: 12,
+            tag_name: "v0.21.5-nightly.20261216.1",
+            draft: false,
+            prerelease: true,
+            assets: [{ name: "nightly.json", state: "starter" }],
+          },
+          releases[1],
+        ]),
+      /missing a completed nightly\.json/,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

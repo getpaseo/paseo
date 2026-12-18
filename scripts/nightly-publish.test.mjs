@@ -878,3 +878,47 @@ test("starter desktop manifest placeholders keep the Nightly release as a privat
     rmSync(workDir, { recursive: true, force: true });
   }
 });
+
+test("retrying GPUI Linux skips upload when an existing macOS binary has only a starter checksum placeholder", async () => {
+  const workDir = mkdtempSync(path.join(tmpdir(), "paseo-nightly-publish-gpui-starter-sums-"));
+  try {
+    const { linuxDir } = writeGpuiFixtures(workDir, { linuxContent: "linux-retry" });
+    const gpuiNames = gpuiNightlyAssetNames(VERSION);
+    const entry = plannedEntry(VERSION, {
+      publishedAt: AT.toISOString(),
+      platforms: {
+        macos: { availableAt: AT.toISOString() },
+        windows: { availableAt: AT.toISOString() },
+        linux: { availableAt: AT.toISOString() },
+      },
+    });
+    const fake = createFakeGitHub({
+      state: { schemaVersion: 1, nightlies: [entry] },
+      targetDraft: false,
+      initialTargetAssets: {
+        [gpuiNames.macos]: "existing-mac-dmg",
+        [gpuiNames.checksums]: "",
+      },
+      starterAssetNames: [gpuiNames.checksums],
+    });
+
+    const result = await publishNightlyRelease(
+      {
+        repo: REPO,
+        version: VERSION,
+        commit: COMMIT,
+        platforms: "gpui-linux",
+        gpuiLinuxDir: linuxDir,
+        workDir,
+      },
+      fake.deps,
+    );
+
+    assert.equal(result.state.nightlies[0].platforms["gpui-linux"], undefined);
+    assert.equal(fake.targetAssets.has(gpuiNames.linux), false);
+    assert.equal(fake.targetAssets.get(gpuiNames.checksums), "");
+    assert.ok(fake.warnings.some((w) => w.includes("avoid dropping its checksum")));
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});

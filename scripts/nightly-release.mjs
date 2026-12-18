@@ -20,7 +20,7 @@ export { isNightlyReleaseTag, nightlyReleaseTag };
 export const NIGHTLY_STATE_ASSET = "nightly.json";
 export const NIGHTLY_KEPT_RELEASES = 5;
 export const RELEASES_JQ_FILTER =
-  '[.[] | {id, tag_name, draft, prerelease, html_url, assets: [.assets[] | select(.state != "starter") | {name}]}]';
+  "[.[] | {id, tag_name, draft, prerelease, html_url, assets: [.assets[] | {name, state}]}]";
 export const REQUIRED_DESKTOP_PLATFORMS = ["macos", "windows", "linux"];
 export const CORE_NIGHTLY_PLATFORMS = ["macos", "windows", "linux", "npm"];
 export const MOBILE_NIGHTLY_PLATFORMS = ["android", "ios"];
@@ -817,12 +817,26 @@ export function selectLatestStateRelease(releases) {
   const draftTags = nightlyReleases
     .filter((release) => release.draft === true)
     .map((release) => release.tag_name);
-  const stateRelease =
-    nightlyReleases.find((release) =>
-      (release.assets ?? []).some(
-        (asset) => asset?.name === NIGHTLY_STATE_ASSET && asset?.state !== "starter",
-      ),
-    ) ?? null;
+  const hasCompleteStateAsset = (release) =>
+    (release.assets ?? []).some(
+      (asset) => asset?.name === NIGHTLY_STATE_ASSET && asset?.state !== "starter",
+    );
+  const stateRelease = nightlyReleases.find(hasCompleteStateAsset) ?? null;
+  const newestPublishedRelease = nightlyReleases.find(
+    (release) => release.draft !== true && release.prerelease === true,
+  );
+  const fellBackPastPublished =
+    newestPublishedRelease &&
+    (!stateRelease ||
+      compareReleaseVersions(
+        stateRelease.tag_name.slice(1),
+        newestPublishedRelease.tag_name.slice(1),
+      ) < 0);
+  if (fellBackPastPublished) {
+    throw new Error(
+      `Published Nightly ${newestPublishedRelease.tag_name} is missing a completed ${NIGHTLY_STATE_ASSET}; refusing to fall back to an older snapshot.`,
+    );
+  }
 
   return { stateRelease, existingTags, draftTags };
 }
