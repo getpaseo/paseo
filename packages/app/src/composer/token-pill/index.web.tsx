@@ -2,7 +2,7 @@ import type { CSSProperties, ReactElement } from "react";
 import { withUnistyles } from "react-native-unistyles";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import { composerLineHeight } from "@/composer/line-height";
-import type { PromptEditorProps, PromptToken } from "@/rich-text";
+import type { PromptToken } from "@/rich-text";
 import type { Theme } from "@/styles/theme";
 
 // A file, command or skill in the composer, drawn inline in the prompt. The pill is a DOM span: it
@@ -108,6 +108,6 @@ function TokenPill({ token, selected, appearance }: PillProps): ReactElement {
 
 const ThemedTokenPill = withUnistyles(TokenPill);
 
-export const renderPromptToken: PromptEditorProps["renderToken"] = (token, { selected }) => (
-  <ThemedTokenPill token={token} selected={selected} uniProps={pillAppearance} />
-);
+export function renderPromptToken(token: PillToken, state: { selected: boolean }): ReactElement {
+  return <ThemedTokenPill token={token} selected={state.selected} uniProps={pillAppearance} />;
+}

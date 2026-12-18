@@ -853,22 +853,22 @@ export function usePromptTokenizer(input: {
     [draft],
   );
   const canLoadCommands = resolveCanLoadCommands({ serverId, agentId, isDraftContext });
+  const hasCommands = canLoadCommands && canListCommands;
   const commandsQuery = useAutocompleteCommands({
     serverId,
     agentId,
-    enabled: listCommands && canLoadCommands && canListCommands,
+    enabled: listCommands && hasCommands,
     draftConfig: queryDraftConfig,
   });
-  const hasCommands = canLoadCommands && canListCommands;
-  const commandsKey = JSON.stringify(
-    hasCommands
-      ? promptCommandsOf({
-          commands: commandsQuery.commands,
-          pluginCommands: pluginClientSlashCommands,
-          isDraftContext,
-        })
-      : NO_PROMPT_COMMANDS,
-  );
+  let promptCommands: readonly PromptCommand[] = NO_PROMPT_COMMANDS;
+  if (hasCommands) {
+    promptCommands = promptCommandsOf({
+      commands: commandsQuery.commands,
+      pluginCommands: pluginClientSlashCommands,
+      isDraftContext,
+    });
+  }
+  const commandsKey = JSON.stringify(promptCommands);
   return useMemo(
     () => createPromptTokenizer(JSON.parse(commandsKey) as PromptCommand[]),
     [commandsKey],
