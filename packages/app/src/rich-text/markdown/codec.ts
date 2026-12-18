@@ -46,6 +46,8 @@ export interface MarkdownEngineViewProps extends Pick<
   revision: number;
   /** Canonical Markdown of every top-level block, once the editor shows `source`. */
   onLoad(blocks: readonly string[]): void;
-  /** Canonical Markdown of every top-level block, after each user edit. */
+  /** Canonical Markdown of every top-level block, after each user edit but Undo and Redo. */
   onBlocksChange(blocks: readonly string[]): void;
+  /** Canonical Markdown of every top-level block, after each Undo and Redo. */
+  onBlocksRestore(blocks: readonly string[]): void;
 }

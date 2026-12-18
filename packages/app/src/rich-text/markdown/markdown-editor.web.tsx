@@ -82,6 +82,7 @@ function CheckedMarkdownEditor({
       revision={state.revision}
       onLoad={editing.load}
       onBlocksChange={editing.edit}
+      onBlocksRestore={editing.restore}
       onSave={props.onSave}
       renderImage={props.renderImage}
       renderBlockCorner={props.renderBlockCorner}

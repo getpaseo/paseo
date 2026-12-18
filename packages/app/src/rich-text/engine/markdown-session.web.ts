@@ -1,5 +1,12 @@
-import { Extension, type AnyExtension, type Editor, type EditorOptions } from "@tiptap/core";
+import {
+  Extension,
+  type AnyExtension,
+  type Editor,
+  type EditorEvents,
+  type EditorOptions,
+} from "@tiptap/core";
 import type { Node } from "@tiptap/pm/model";
+import { isHistoryTransaction } from "@tiptap/pm/history";
 import { EditorState, Plugin, PluginKey, Selection } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import type { MarkdownEngineViewProps } from "../markdown/codec";
@@ -270,8 +277,13 @@ export class MarkdownViewSession implements MarkdownViewHost {
     onLoad(blocksOf(doc));
   };
 
-  private readonly handleUpdate = ({ editor }: { editor: Editor }): void => {
-    this.current.onBlocksChange(blocksOf(editor.state.doc));
+  private readonly handleUpdate = ({ editor, transaction }: EditorEvents["update"]): void => {
+    const blocks = blocksOf(editor.state.doc);
+    if (isHistoryTransaction(transaction)) {
+      this.current.onBlocksRestore(blocks);
+      return;
+    }
+    this.current.onBlocksChange(blocks);
   };
 
   /** A right click on a link opens the caller's menu for it, when it has one. */

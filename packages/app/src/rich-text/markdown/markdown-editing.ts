@@ -55,10 +55,10 @@ export class MarkdownEditing {
   /** The view reported the same blocks as `baseline`, so edits can be written. */
   private verified = false;
   /**
-   * Each text the caller held since the view showed its value, oldest first: the value as the view
-   * first showed it, then each edit. An edit that comes back to one's blocks, as undo does, writes
-   * its text again, so the caller holds its bytes again. The canonical blocks alone would lose the
-   * spelling and the separators the reconcile could not see.
+   * Each text the caller held since the view showed its value, least recently used first: the
+   * value as the view first showed it, then each edit. An Undo or Redo that comes back to one's
+   * blocks writes its text again, so the caller holds its bytes again. The canonical blocks alone
+   * would lose the spelling and the separators the reconcile could not see.
    */
   private held: CallerText[] = [];
   private revision = 0;
@@ -87,7 +87,7 @@ export class MarkdownEditing {
   /** The view shows the current revision with these blocks: the third part of the proof. */
   readonly load = (blocks: readonly string[]): void => {
     if (!this.baseline || this.verified) return;
-    if (!sameBlocks(canonicalsOf(this.baseline), blocks)) {
+    if (!holdsBlocks(this.baseline, blocks)) {
       this.becomeReadOnly("unstable");
       return;
     }
@@ -96,21 +96,34 @@ export class MarkdownEditing {
     this.report(null);
   };
 
-  /** A user edit in the view. The caller receives the new text before this returns. */
+  /**
+   * A user edit in the view, written against the text the caller holds. The caller receives the
+   * new text before this returns.
+   */
   readonly edit = (blocks: readonly string[]): void => {
+    this.apply(blocks, (write) => this.reconcile(write));
+  };
+
+  /**
+   * An Undo or Redo in the view. Blocks the caller held before write that text again; others are
+   * written as an edit.
+   */
+  readonly restore = (blocks: readonly string[]): void => {
+    this.apply(blocks, (write) => this.takeHeld(blocks) ?? this.reconcile(write));
+  };
+
+  private apply(blocks: readonly string[], writeOf: (write: EditWrite) => CallerText): void {
     const { props, baseline, text: previous } = this;
     if (!props || !baseline || !this.verified || previous === null) return;
-    const write = this.write({ blocks, baseline, previous, lineSeparator: props.lineSeparator });
+    const write = writeOf({ blocks, baseline, previous, lineSeparator: props.lineSeparator });
     this.baseline = write.baseline;
     if (write.text === previous) return;
     this.text = write.text;
     props.onChange(write.text);
-  };
+  }
 
   /** The caller's text for the view's blocks, in the caller's line endings. */
-  private write({ blocks, baseline, previous, lineSeparator }: EditWrite): CallerText {
-    const held = this.held.findLast((text) => holdsBlocks(text.baseline, blocks));
-    if (held) return held;
+  private reconcile({ blocks, baseline, previous, lineSeparator }: EditWrite): CallerText {
     const write = reconcileMarkdown({ codec: this.codec, baseline, blocks });
     const text = {
       baseline: write.baseline,
@@ -120,7 +133,20 @@ export class MarkdownEditing {
     return text;
   }
 
-  /** Keeps `text` for undo, letting go of the oldest edits beyond the limits. */
+  /** The latest text held for `blocks`, now the most recently used, or null. */
+  private takeHeld(blocks: readonly string[]): CallerText | null {
+    const index = this.held.findLastIndex((text) => holdsBlocks(text.baseline, blocks));
+    if (index < 0) return null;
+    const text = this.held[index];
+    // The opened text is always kept, so it stays first.
+    if (index > 0) {
+      this.held.splice(index, 1);
+      this.held.push(text);
+    }
+    return text;
+  }
+
+  /** Keeps `text` for undo, letting go of the least recently used edits beyond the limits. */
   private hold(text: CallerText): void {
     this.held.push(text);
     while (this.held.length > 1 && exceedsHoldLimits(this.held.slice(1))) {
@@ -161,10 +187,6 @@ export class MarkdownEditing {
   }
 }
 
-function canonicalsOf(parsed: ParsedMarkdown): string[] {
-  return parsed.blocks.map((block) => block.canonical);
-}
-
 function exceedsHoldLimits(edits: readonly CallerText[]): boolean {
   if (edits.length > HELD_EDITS) return true;
   return edits.reduce((size, edit) => size + edit.text.length, 0) > HELD_TEXT_BUDGET;
@@ -175,8 +197,4 @@ function holdsBlocks(parsed: ParsedMarkdown, blocks: readonly string[]): boolean
     parsed.blocks.length === blocks.length &&
     parsed.blocks.every((block, index) => block.canonical === blocks[index])
   );
-}
-
-function sameBlocks(a: readonly string[], b: readonly string[]): boolean {
-  return a.length === b.length && a.every((block, index) => block === b[index]);
 }

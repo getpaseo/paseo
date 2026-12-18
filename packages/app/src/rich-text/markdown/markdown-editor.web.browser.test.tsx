@@ -181,8 +181,9 @@ async function openEditor(
     onReadOnlyChange: (reason) => caller.reasons.push(reason),
     // The caller lets the browser follow web links only, and keeps every destination for copy.
     linkAttributes: (destination) => {
-      const kept = { "data-destination": destination };
-      return destination.startsWith("https:") ? { ...kept, href: destination } : kept;
+      const attributes: Record<string, string> = { "data-destination": destination };
+      if (destination.startsWith("https:")) attributes.href = destination;
+      return attributes;
     },
     onOpenLink: (href) => caller.links.push(href),
     // The caller has a menu for file links only.
@@ -309,6 +310,14 @@ describe("MarkdownEditor on the web", () => {
 
     await userEvent.keyboard("?");
     expect(caller.text()).toBe("Reloaded?\n");
+  });
+
+  it("writes a block's own spelling again when undo brings it back", async () => {
+    const caller = await openEditor("_word_ here\n");
+    await caretAtEndOf(caller, "word here");
+    await userEvent.keyboard("{Control>}a{/Control}{Backspace}");
+    await userEvent.keyboard("{Control>}z{/Control}");
+    expect(caller.changes.at(-1)).toBe("_word_ here\n");
   });
 
   it("waits for an open composition before showing an outside value", async () => {

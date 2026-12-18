@@ -97,12 +97,12 @@ describe("MarkdownEditing", () => {
     expect(caller.changes).toEqual(["First\r\n\r\nChanged\n"]);
   });
 
-  it("writes the opened bytes again when edits come back to the opened blocks", () => {
+  it("writes the opened bytes again when undo comes back to the opened blocks", () => {
     const caller = openEditor();
     caller.render("_word_\n");
     caller.editing.load(["*word*"]);
     caller.editing.edit([]);
-    caller.editing.edit(["*word*"]);
+    caller.editing.restore(["*word*"]);
     expect(caller.changes).toEqual(["", "_word_\n"]);
   });
 
@@ -113,7 +113,7 @@ describe("MarkdownEditing", () => {
     caller.editing.edit(["AB"]);
     caller.render("AB\n");
     caller.editing.edit([]);
-    caller.editing.edit(["AB"]);
+    caller.editing.restore(["AB"]);
     expect(caller.changes).toEqual(["AB\n", "", "AB\n"]);
   });
 
@@ -123,8 +123,32 @@ describe("MarkdownEditing", () => {
     caller.editing.load(["*word*", "A"]);
     caller.editing.edit(["*word*", "AB"]);
     caller.editing.edit(["AB"]);
-    caller.editing.edit(["*word*", "AB"]);
+    caller.editing.restore(["*word*", "AB"]);
     expect(caller.changes).toEqual(["_word_\n\nAB\n", "AB\n", "_word_\n\nAB\n"]);
+  });
+
+  it("writes an ordinary edit against the text the caller holds, not an earlier one", () => {
+    const caller = openEditor();
+    caller.render("X\n\n\nB\n");
+    caller.editing.load(["X", "B"]);
+    caller.editing.edit([]);
+    caller.editing.edit(["Y", "B"]);
+    caller.editing.edit(["X", "B"]);
+    expect(caller.changes).toEqual(["", "Y\n\nB", "X\n\nB"]);
+  });
+
+  it("keeps a text undo came back to, as long as the newest edit", () => {
+    const caller = openEditor();
+    caller.render("A\n");
+    caller.editing.load(["A"]);
+    caller.editing.edit(["AB"]);
+    for (let length = 1; length < 100; length += 1) {
+      caller.editing.edit([`AB${"x".repeat(length)}`]);
+    }
+    caller.editing.restore(["AB"]);
+    caller.editing.edit([]);
+    caller.editing.restore(["AB"]);
+    expect(caller.changes.at(-1)).toBe("AB\n");
   });
 
   it("does not show its own edit again when the caller echoes it", () => {
