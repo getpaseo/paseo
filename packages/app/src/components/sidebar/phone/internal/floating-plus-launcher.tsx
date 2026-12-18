@@ -32,6 +32,7 @@ import {
 } from "@/components/ui/floating-control";
 import { useIconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { isWeb } from "@/constants/platform";
+import { FILLED_FOCUS_RING_DATASET } from "@/styles/focus-ring";
 import { supportsTouchHaptics } from "@/constants/touch-timing";
 import { HostBadge } from "@/hosts/host-badge";
 import { useMobilePanelGestureRefs } from "@/mobile-panels/provider";
@@ -339,6 +340,7 @@ export function FloatingPlusLauncher({
       <View
         accessible
         collapsable={false}
+        dataSet={FILLED_FOCUS_RING_DATASET}
         accessibilityRole="button"
         accessibilityLabel={accessibilityLabel}
         accessibilityActions={ACTIVATE_ACCESSIBILITY_ACTIONS}

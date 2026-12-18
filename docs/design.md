@@ -227,6 +227,8 @@ Imperative errors are `Alert.alert("Error", "Unable to ...")` (the React Native 
 
 Disabled state is `opacity: theme.opacity[50]` on the outer pressable. Color changes for disabled state are wrong; a disabled button is the same button, dimmer.
 
+Keyboard focus on web is one app-wide ring (`packages/app/public/index.html`), drawn inside the control's box (`outline-offset: -2px`) so `overflow: hidden` ancestors — toolbars, sidebar rows, tab strips, cards, and plugin views — cannot clip it. Inside the box the ring sits on the control's fill, so a control filled with the accent or destructive color, or a surface with that fill, carries `FILLED_FOCUS_RING_DATASET` from `packages/app/src/styles/focus-ring.ts` to paint a surface band inside the ring; a button that paints its fill on a child disc marks that disc with `FILLED_FOCUS_RING_TARGET_DATASET`. `<Button>` marks its `default` and `destructive` variants automatically; custom filled pressables mark themselves. Tight text links (`a[href]` automatically, and non-anchor links via `OUTER_FOCUS_RING_DATASET`) and `<Switch>` tracks keep the ring outside their box so it does not cover glyphs or the thumb.
+
 Partial failure (a list mostly fine but one source errored) is a bordered banner above the list, listing each failure in red-300 `xs` (`packages/app/src/screens/projects-screen.tsx:151-159`). The list still renders.
 
 State surfaces at the smallest scope it affects. Field error stays under the field; page error is a banner; flow-stopping error is an `Alert`.

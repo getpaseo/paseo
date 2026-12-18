@@ -34,6 +34,7 @@ import {
 } from "react";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
+import { FILLED_FOCUS_RING_TARGET_DATASET } from "@/styles/focus-ring";
 import type { Theme } from "@/styles/theme";
 import {
   controlSizingForLayout,
@@ -395,7 +396,7 @@ function VoiceButtonIcon({
 }) {
   if (isDictating) {
     return (
-      <View style={styles.voiceButtonRecordingDisc}>
+      <View style={styles.voiceButtonRecordingDisc} dataSet={FILLED_FOCUS_RING_TARGET_DATASET}>
         <Square size={discGlyphSize} color="white" fill="white" />
       </View>
     );
@@ -942,7 +943,10 @@ function SendButtonTooltip({
         testID={submitButtonTestID}
         style={sendButtonCombinedStyle}
       >
-        <View style={submitLabel ? styles.sendButtonDiscLabeled : styles.sendButtonDisc}>
+        <View
+          style={submitLabel ? styles.sendButtonDiscLabeled : styles.sendButtonDisc}
+          dataSet={FILLED_FOCUS_RING_TARGET_DATASET}
+        >
           <SendButtonContent
             isSubmitLoading={isSubmitLoading}
             submitIcon={submitIcon}
@@ -2664,6 +2668,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   sendButton: {
     minWidth: TOOLBAR_DISC_SIZE,
     height: TOOLBAR_DISC_SIZE,
+    borderRadius: theme.borderRadius.full,
     alignItems: "center",
     justifyContent: "center",
   },

@@ -18,6 +18,7 @@ import { useTranslation } from "react-i18next";
 import type { PendingPermission } from "@/types/shared";
 import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { isWeb } from "@/constants/platform";
+import { FILLED_FOCUS_RING_DATASET } from "@/styles/focus-ring";
 import { FormTextInput } from "@/components/ui/form-field";
 import { CONTROL_FOCUS_RING_EXTENT } from "@/components/ui/control-geometry";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
@@ -663,6 +664,7 @@ export function QuestionFormCard({
             accessibilityRole="button"
             accessibilityLabel={primaryActionLabel}
             testID="question-form-primary-action"
+            dataSet={FILLED_FOCUS_RING_DATASET}
           >
             {pendingAction === "submit" ? (
               <LoadingSpinner size="small" color={theme.colors.accentForeground} />

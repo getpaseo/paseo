@@ -18,6 +18,7 @@ import type { PrHint } from "@/git/pr-hint";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useSidebarMetaPreferences } from "@/components/sidebar/display-preferences/model";
+import { OUTER_FOCUS_RING_DATASET } from "@/styles/focus-ring";
 import type { Theme } from "@/styles/theme";
 import { PullRequestStateIcon } from "@/git/pull-request-state-icon";
 import {
@@ -262,6 +263,7 @@ function PullRequestItem({ hint }: { hint: PrHint }) {
         number: hint.number,
         context: presentation.changeRequestContext,
       })}
+      dataSet={OUTER_FOCUS_RING_DATASET}
       hitSlop={4}
       onPressIn={handlePressIn}
       onPress={handlePress}

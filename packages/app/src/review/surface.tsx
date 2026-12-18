@@ -26,6 +26,7 @@ import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { createReviewEditorScope } from "./editor";
 import { isWeb } from "@/constants/platform";
+import { FILLED_FOCUS_RING_DATASET } from "@/styles/focus-ring";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import type { Theme } from "@/styles/theme";
 import {
@@ -93,6 +94,7 @@ export function InlineReviewAddButton({
       accessibilityLabel={t("review.comment.add")}
       hitSlop={SMALL_ACTION_HIT_SLOP}
       onPress={onPress}
+      dataSet={FILLED_FOCUS_RING_DATASET}
       style={[styles.gutterActionVisual, style]}
     >
       <ThemedPlus size={16} strokeWidth={2.4} uniProps={accentForegroundIconColorMapping} />

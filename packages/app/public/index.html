@@ -110,14 +110,12 @@
          clicks and looks out of place against our themed surfaces. Keep a
          themed ring for keyboard users via native :focus-visible scoped to
          interactive controls (never containers, backdrops, menus, or
-         listboxes). Wrapping target selectors in :where() keeps specificity at
-         (0, 1, 0) so component-level Unistyles overrides (e.g. outlineWidth: 0
-         on custom-ringed inputs or outlineOffset: -2 on inset header buttons)
-         win by source order. */
-      /* The composer toolbar clips overflow at the height of its controls. */
-      [data-agent-controls-toolbar="true"] {
-        --focus-outline-offset: -2px;
-      }
+         listboxes). Draw the ring inside the control's own box by default so
+         overflow: hidden ancestors (toolbars, sidebar rows, tab strips, cards,
+         and plugin views) cannot clip it. Wrapping target selectors in :where()
+         keeps specificity at (0, 1, 0) so component-level Unistyles overrides
+         (e.g. outlineWidth: 0 on custom-ringed inputs or Switch) win by source
+         order. */
       :where(*:focus) {
         outline: none;
       }
@@ -137,7 +135,31 @@
         [role="slider"]:not([aria-disabled="true"])
       ):focus-visible {
         outline: 2px solid var(--colors-ring, #20744a);
-        outline-offset: var(--focus-outline-offset, 2px);
+        outline-offset: var(--focus-outline-offset, -2px);
+      }
+      /* Text links fill their box to the edge, so an inner ring would cover
+         their glyphs. Keep the ring outside the box. */
+      :where(a[href], [data-focus-ring="outer"]):focus-visible {
+        outline-offset: 2px;
+      }
+      /* An inner ring sits on the control's own fill and vanishes against
+         accent or destructive fills (or controls placed on a filled surface).
+         Paint a surface band just inside the ring so it stays visible. When a
+         button paints its fill on a child disc (e.g. composer send, stop, and
+         recording buttons), mark that disc with data-focus-ring-target="filled"
+         so the band paints on the disc rather than behind it. */
+      [data-focus-ring="filled"]:focus-visible,
+      [data-focus-ring="filled"] :focus-visible {
+        box-shadow: inset 0 0 0 4px var(--colors-surface0, #ffffff);
+      }
+      /* A child fill disc is its own stacking context in React Native Web
+         (position: relative; z-index: 0), so it paints over the parent's
+         inset outline. Paint both the 2px ring and the 2px surface contrast
+         band directly onto the filled disc. */
+      :focus-visible > [data-focus-ring-target="filled"] {
+        box-shadow:
+          inset 0 0 0 2px var(--colors-ring, #20744a),
+          inset 0 0 0 4px var(--colors-surface0, #ffffff);
       }
       :where([role="switch"]:not([aria-disabled="true"]):focus-visible) [data-switch-track="true"] {
         outline: 2px solid var(--colors-ring, #20744a);

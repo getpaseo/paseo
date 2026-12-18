@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { composerLocator } from "./composer";
+import { composerLocator, fillComposerDraft } from "./composer";
 
 // How far on each side of a control's edge to look for its focus ring, in CSS pixels.
 const EDGE_BAND_PX = 6;
@@ -14,6 +14,35 @@ export async function expectComposerToolbarFocusRings(page: Page): Promise<void>
       .soft(Math.min(...Object.values(sides)), `${name} focus ring: ${JSON.stringify(sides)}`)
       .toBeGreaterThanOrEqual(0.9);
   }
+}
+
+export async function expectFilledSendButtonFocusRing(page: Page): Promise<void> {
+  await fillComposerDraft(page, "hello");
+  const send = page.getByRole("button", { name: "Send message", exact: true });
+  await expect(send).toBeVisible();
+  const { changed, perimeter } = await focusedPixelChange(page, send, () =>
+    tabUntilFocused(page, send),
+  );
+  await expect(send).toHaveCSS("outline-offset", "-2px");
+  const fillDisc = send.locator('[data-focus-ring-target="filled"]');
+  await expect(fillDisc).toHaveCount(1);
+  expect(
+    changed,
+    `changed pixels around filled Send button: ${changed} (perimeter ${perimeter})`,
+  ).toBeGreaterThanOrEqual(perimeter * 0.8);
+}
+
+export async function expectControlFocusRingVisible(page: Page, target: Locator): Promise<void> {
+  await expect(target).toBeVisible();
+  await target.focus();
+  await page.keyboard.press("Shift+Tab");
+  await tabUntilFocused(page, target);
+  await expect(target).toHaveCSS("outline-offset", "-2px");
+  const sides = await focusRingSideCoverage(page, target);
+  expect(
+    Math.min(...Object.values(sides)),
+    `control focus ring coverage: ${JSON.stringify(sides)}`,
+  ).toBeGreaterThanOrEqual(0.9);
 }
 
 interface FocusRingSides {
@@ -44,6 +73,48 @@ async function edgeRegion(page: Page, target: Locator) {
   };
   const png = (await page.screenshot({ clip })).toString("base64");
   return { clip, png };
+}
+
+/**
+ * Pixels inside `target`'s edge band that changed when `focus` moved keyboard focus onto it.
+ * Used on accent-filled controls where the ring shares the fill colour and relies on the inner
+ * surface band to show.
+ */
+async function focusedPixelChange(
+  page: Page,
+  target: Locator,
+  focus: () => Promise<void>,
+): Promise<{ changed: number; perimeter: number }> {
+  const before = await edgeRegion(page, target);
+  await focus();
+  const after = await edgeRegion(page, target);
+  const box = (await target.boundingBox())!;
+  const changed = await page.evaluate(
+    async ({ a, b }) => {
+      const decode = async (b64: string) => {
+        const bitmap = await createImageBitmap(
+          await (await fetch(`data:image/png;base64,${b64}`)).blob(),
+        );
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const ctx = canvas.getContext("2d")!;
+        ctx.drawImage(bitmap, 0, 0);
+        return ctx.getImageData(0, 0, bitmap.width, bitmap.height).data;
+      };
+      const beforeData = await decode(a);
+      const afterData = await decode(b);
+      let count = 0;
+      for (let i = 0; i < beforeData.length; i += 4) {
+        const delta =
+          Math.abs(beforeData[i]! - afterData[i]!) +
+          Math.abs(beforeData[i + 1]! - afterData[i + 1]!) +
+          Math.abs(beforeData[i + 2]! - afterData[i + 2]!);
+        if (delta > 30) count += 1;
+      }
+      return count;
+    },
+    { a: before.png, b: after.png },
+  );
+  return { changed, perimeter: Math.round(2 * (box.width + box.height)) };
 }
 
 /**

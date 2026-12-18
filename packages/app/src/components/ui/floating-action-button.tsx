@@ -11,6 +11,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { FILLED_FOCUS_RING_DATASET } from "@/styles/focus-ring";
 import {
   FLOATING_CAPSULE_END_INSET,
   FLOATING_CONTROL_SIZE,
@@ -64,6 +65,7 @@ export const FloatingButton = forwardRef<View, FloatingButtonProps>(function Flo
   return (
     <PressHighlight
       ref={ref}
+      dataSet={tone === "primary" ? FILLED_FOCUS_RING_DATASET : undefined}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={accessibilityState}
