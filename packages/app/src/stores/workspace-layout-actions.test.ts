@@ -10,6 +10,14 @@ function pane(id: string, tabIds: string[], onRead?: () => void): SplitNode {
     target: { kind: "file", path: tabId },
     createdAt: 1,
   }));
+  tabIds.forEach((value, index) =>
+    Object.defineProperty(tabIds, index, {
+      get() {
+        onRead?.();
+        return value;
+      },
+    }),
+  );
   const snapshot = { id, tabIds, tabs, focusedTabId: tabIds[0] };
   return { kind: "pane", pane: snapshot };
 }
@@ -32,6 +40,7 @@ it("validates surviving links in one pass, keeping cross-pane parents and droppi
     pane("main", ["child", "orphan", "closing"]),
     pane("right", ["other", "parent"], () => reads++),
   );
+  reads = 0;
   const close = (parentTabIdByTabId?: Record<string, string>) =>
     closeTabInLayout({
       layout: { root, focusedPaneId: "main", parentTabIdByTabId },
@@ -39,10 +48,11 @@ it("validates surviving links in one pass, keeping cross-pane parents and droppi
       explorerSidebarPaneId: null,
     });
   close();
-  const baseline = reads;
-  reads = 0;
+  expect(reads).toBe(0);
+  expect(close({ child: "orphan" })?.parentTabIdByTabId).toEqual({ child: "orphan" });
+  expect(reads).toBe(0);
   expect(close({ child: "parent", orphan: "missing" })?.parentTabIdByTabId).toEqual({
     child: "parent",
   });
-  expect(reads - baseline).toBeLessThanOrEqual(2);
+  expect(reads).toBeLessThanOrEqual(2);
 });

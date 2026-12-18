@@ -1264,12 +1264,18 @@ export function findPaneById(root: SplitNode, paneId: string | null | undefined)
 }
 
 export function findPaneContainingTab(root: SplitNode, tabId: string): SplitPane | null {
-  const internalRoot = asInternalNode(root);
+  return findInternalPaneContainingTab(asInternalNode(root), tabId);
+}
+
+function findInternalPaneContainingTab(
+  internalRoot: SplitNodeInternal,
+  tabId: string,
+): SplitPaneInternal | null {
   if (internalRoot.kind === "pane") {
     return internalRoot.pane.tabs.some((tab) => tab.tabId === tabId) ? internalRoot.pane : null;
   }
   for (const child of internalRoot.group.children) {
-    const pane = findPaneContainingTab(child, tabId);
+    const pane = findInternalPaneContainingTab(child, tabId);
     if (pane) {
       return pane;
     }
@@ -1749,15 +1755,17 @@ export function closeTabInLayout(input: CloseTabInLayoutInput): WorkspaceLayout 
       : null;
 
   const paneKeepsOtherTabs = pane.tabIds.length > 1;
-  const closeSuccessorTabId = resolveTabDepartureSuccessor(
-    paneKeepsOtherTabs ? "close" : "close-last-tab",
-    {
-      pane,
-      departingTabId: input.tabId,
-      openTabIds: { has: (tabId) => findPaneContainingTab(internalLayout.root, tabId) !== null },
-      parentTabIdByTabId: input.layout.parentTabIdByTabId,
-    },
-  );
+  const context = {
+    pane,
+    departingTabId: input.tabId,
+    parentTabIdByTabId: input.layout.parentTabIdByTabId,
+  };
+  const closeSuccessorTabId = paneKeepsOtherTabs
+    ? resolveTabDepartureSuccessor("close", context)
+    : resolveTabDepartureSuccessor("close-last-tab", {
+        ...context,
+        openTabIds: { has: (tabId) => findPaneContainingTab(internalLayout.root, tabId) !== null },
+      });
   const fallbackPaneId = findNearestSiblingPaneId(internalLayout.root, pane.id);
   const nextRoot = detachTabFromTree(internalLayout.root, {
     tabId: input.tabId,
@@ -2138,7 +2146,7 @@ export function splitPaneInLayout(input: SplitPaneInLayoutInput): SplitPaneInLay
   if (!findPaneById(layout.root, input.targetPaneId)) {
     return null;
   }
-  const sourcePane = findPaneContainingTab(layout.root, input.tabId);
+  const sourcePane = findInternalPaneContainingTab(layout.root, input.tabId);
   if (!sourcePane) {
     return null;
   }
@@ -2228,7 +2236,7 @@ export function splitWorkspaceRootRightInLayout(
 
 export function moveTabToPaneInLayout(input: MoveTabToPaneInLayoutInput): WorkspaceLayout | null {
   const layout = asInternalLayout(input.layout);
-  const sourcePane = findPaneContainingTab(layout.root, input.tabId);
+  const sourcePane = findInternalPaneContainingTab(layout.root, input.tabId);
   const targetPane = findPaneById(layout.root, input.toPaneId);
   // The Explorer takes tabs while it is off screen: on a phone its pane is never shown.
   const targetRefusesTabs =
@@ -2237,10 +2245,7 @@ export function moveTabToPaneInLayout(input: MoveTabToPaneInLayoutInput): Worksp
     return null;
   }
 
-  const isMovingSoleNewTab =
-    sourcePane.id !== input.toPaneId &&
-    sourcePane.tabIds.length === 1 &&
-    (sourcePane as SplitPaneInternal).tabs[0]?.target.kind === "new_tab";
+  const isMovingSoleNewTab = sourcePane.id !== input.toPaneId && isSoleNewTabPane(sourcePane);
   if (isMovingSoleNewTab && input.toPaneId !== input.explorerSidebarPaneId) {
     return sourcePane.id === input.explorerSidebarPaneId
       ? setPaneHiddenInLayout({ layout, paneId: sourcePane.id, hidden: true })
@@ -2396,8 +2401,8 @@ function findMissingParentEndpoints(
     missing.add(parentId);
   }
   for (const pane of collectAllPanesIncludingHidden(root)) {
-    for (const tab of (pane as SplitPaneInternal).tabs) {
-      if (missing.delete(tab.tabId) && missing.size === 0) return missing;
+    for (const tabId of pane.tabIds) {
+      if (missing.delete(tabId) && missing.size === 0) return missing;
     }
   }
   return missing;
