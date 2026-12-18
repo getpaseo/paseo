@@ -138,7 +138,8 @@ export class ProviderSubagentStore {
         [{ item: event.item, provider, timestamp: event.timestamp }],
         { publish: publish && ((recorded) => publish(toUpdate(recorded))) },
       );
-      return commits ? toUpdate(commits) : null;
+      if (!commits) return null;
+      return toUpdate(commits);
     }
 
     const subagent = await this.timeline.recordChild(
@@ -196,7 +197,8 @@ export class ProviderSubagentStore {
       items.map((entry) => ({ item: entry.item, provider, timestamp: entry.timestamp })),
       { publish: publish && ((rows) => toUpdates(rows).forEach(publish)) },
     );
-    return commits ? toUpdates(commits) : [];
+    if (!commits) return [];
+    return toUpdates(commits);
   }
 
   /**
