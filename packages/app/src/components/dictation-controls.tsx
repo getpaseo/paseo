@@ -36,7 +36,6 @@ const EMPTY_REASON_MESSAGE_KEYS = {
   "no-transcript": "message.dictation.empty.noTranscript",
 } as const satisfies Record<DictationEmptyReason, string>;
 
-// The line under the meter once an attempt has finished without text.
 function resolveResultText(input: {
   t: TFunction;
   status: DictationStatus;
@@ -241,7 +240,7 @@ export function DictationOverlay({
       </Pressable>
 
       <View style={overlayStyles.centerContainer}>
-        {!resultText ? (
+        {!isEmpty ? (
           <View style={overlayStyles.meterRow}>
             <VolumeMeter
               volume={volume}

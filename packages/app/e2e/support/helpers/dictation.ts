@@ -1,4 +1,5 @@
 import { expect, type Page } from "../fixtures";
+import { parseWsJsonFrame } from "./ws-frames";
 
 /**
  * Replaces the browser microphone with an oscillator. `silent` keeps the stream
@@ -68,12 +69,8 @@ export function observeDictation(page: Page) {
 }
 
 function sessionMessage(payload: string | Buffer): Record<string, unknown> | null {
-  try {
-    const envelope = JSON.parse(typeof payload === "string" ? payload : payload.toString("utf8"));
-    return envelope.type === "session" ? envelope.message : null;
-  } catch {
-    return null;
-  }
+  const envelope = parseWsJsonFrame<{ type?: string; message?: Record<string, unknown> }>(payload);
+  return envelope?.type === "session" ? (envelope.message ?? null) : null;
 }
 
 export async function recordDictation(page: Page, observed: { waitForAudio(): Promise<void> }) {

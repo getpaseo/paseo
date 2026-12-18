@@ -11,7 +11,7 @@ import {
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 
 // Silence is finalized by the real daemon without calling a transcription service.
-// A closed local endpoint makes an unexpected transcription request fail the test.
+// The closed local endpoint also lets non-silent input exercise transcription failure.
 test.use({
   e2eDaemonEnvironment: {
     PASEO_DICTATION_ENABLED: "1",
@@ -77,4 +77,24 @@ test.describe("Dictation empty result", () => {
       }
     });
   });
+});
+
+test("keeps the timer visible when transcription fails", async ({ page }) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "dictation-error-",
+    title: "Transcription error",
+  });
+  await installSyntheticMicrophone(page);
+  const observed = observeDictation(page);
+  try {
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+    await recordDictation(page, observed);
+    await expect(page.getByText(/^Dictation failed/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Retry dictation" })).toBeVisible();
+    await expect(page.getByText(/^\d{2}:\d{2}$/)).toBeVisible();
+    await discardDictation(page);
+  } finally {
+    await agent.cleanup();
+  }
 });
