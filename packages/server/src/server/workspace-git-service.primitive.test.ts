@@ -750,8 +750,8 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
 
     refreshStatus.resolve(createCheckoutStatus(REPO_CWD, { currentBranch: "feature" }));
     await refresh;
-    // A branch change resets the PR status but not where the same remote lives on the web.
-    expect(await service.getSnapshot(REPO_CWD, { includeForge: true })).toEqual({
+    // Read the Git-only result before requesting hydration for the new branch.
+    expect(await service.getSnapshot(REPO_CWD, { includeForge: false })).toEqual({
       ...createSnapshot(REPO_CWD, {
         git: {
           currentBranch: "feature",
@@ -764,6 +764,11 @@ describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {
         },
       }),
       forgeWeb: { host: "github.com" },
+    });
+    expect(service.readPrStatus(REPO_CWD)).toMatchObject({
+      state: "pending",
+      status: null,
+      updatedAt: null,
     });
     expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
     expect(getCheckoutShortstat).toHaveBeenCalledTimes(2);

@@ -6,7 +6,14 @@ import { CheckoutDiffCache } from "./checkout-diff-cache.js";
 import { readWorktreeAdminStamp, worktreeListCacheKey } from "./worktree-admin-stamp.js";
 import pLimit from "p-limit";
 import type pino from "pino";
-import type { ForgeWeb, ProjectCheckoutLitePayload } from "@getpaseo/protocol/messages";
+import type {
+  ForgeWeb,
+  ProjectCheckoutLitePayload,
+  WorkspacePrStatusEntry,
+  WorkspacePrStatusRefreshResult,
+} from "@getpaseo/protocol/messages";
+import { normalizeCheckoutPrStatusPayload } from "./checkout/status-projection.js";
+import { withTimeout } from "../utils/promise-timeout.js";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import {
   createGitMetadataReader,
@@ -38,6 +45,7 @@ import {
   getCheckoutWorktreeState,
   getPullRequestStatus,
   forgeAuthStateFromError,
+  isCheckoutPrLookupUnavailable,
   isForgeAuthError,
   projectUpstreamStatus,
   hasOriginRemote,
@@ -142,6 +150,9 @@ export const WORKSPACE_GIT_OBSERVATION_REENSURE_INTERVAL_MS = 60_000;
 const FORGE_PR_STATUS_POLL_FAST_INTERVAL_MS = 20_000;
 const FORGE_PR_STATUS_POLL_SLOW_INTERVAL_MS = 120_000;
 const FORGE_PR_STATUS_POLL_ERROR_BACKOFF_CAP_MS = 300_000;
+const PR_STATUS_STALE_AFTER_MS = FORGE_PR_STATUS_POLL_SLOW_INTERVAL_MS * 2;
+const PR_STATUS_REFRESH_COOLDOWN_MS = 5_000;
+const PR_STATUS_REFRESH_TIMEOUT_MS = 15_000;
 const DEGRADED_GIT_POLL_INTERVAL_MS = 5_000;
 // Degraded polling shells out a full Git refresh per tick, and the repositories that defeat the
 // recursive watcher are the ones where that refresh is expensive. At a fixed cadence the daemon
@@ -171,6 +182,7 @@ const WORKING_TREE_KNOWN_DIRECTORIES_MAX = 50_000;
 // Keep whole workspace pipelines below the lower-level Git process pool so daemon control work
 // retains subprocess and event-loop headroom during large workspace reconciliation bursts.
 export const WORKSPACE_GIT_REFRESH_CONCURRENCY = 4;
+const PR_STATUS_REFRESH_MAX_PENDING = WORKSPACE_GIT_REFRESH_CONCURRENCY * 4;
 export const WORKSPACE_GIT_OBSERVATION_SETUP_CONCURRENCY = 2;
 export const WORKSPACE_GIT_WATCHER_SUBSCRIBE_TIMEOUT_MS = 10_000;
 const WATCH_RECOVERY_BASE_DELAY_MS = 30_000;
@@ -295,6 +307,29 @@ export type WorkspaceGitLocalSnapshot = Pick<
   "cwd" | "git" | "forgeWeb"
 >;
 
+type CachedWorkspacePrStatus = Omit<WorkspacePrStatusEntry, "workspaceId">;
+export const EMPTY_WORKSPACE_PR_STATUS: Readonly<CachedWorkspacePrStatus> = Object.freeze({
+  state: "pending",
+  status: null,
+  forge: null,
+  authState: null,
+  updatedAt: null,
+  stale: false,
+  refreshing: false,
+  error: null,
+});
+
+type WorkspacePrRefreshOutcome = Omit<WorkspacePrStatusRefreshResult, "entry" | "requestId">;
+
+interface PublishedForgeStatus {
+  snapshot: WorkspaceGitRuntimeSnapshot;
+  forge: string | null;
+  authState: ForgeAuthState | null;
+  updatedAtMs: number | null;
+  pullRequest: WorkspaceGitRuntimeSnapshot["forge"]["pullRequest"];
+  error: string | null;
+}
+
 export function snapshotHasForgeLookup(snapshot: WorkspaceGitRuntimeSnapshot): boolean {
   const isGitRepo = snapshot.git.isGit;
   const hasBranch = Boolean(snapshot.git.currentBranch);
@@ -324,6 +359,9 @@ export function snapshotHasLoadedForge(snapshot: WorkspaceGitRuntimeSnapshot): b
 }
 
 export interface WorkspaceGitService {
+  readPrStatus(cwd: string): CachedWorkspacePrStatus;
+  refreshPrStatus(cwd: string): Promise<WorkspacePrRefreshOutcome>;
+
   registerWorkspace(
     params: { cwd: string },
     listener: WorkspaceGitListener,
@@ -675,13 +713,19 @@ interface ScheduledWorkspaceGitRefreshOptions {
   movedRemoteRefs?: ReadonlySet<string>;
 }
 
+interface WorkspaceGitRefreshResult {
+  snapshot: WorkspaceGitRuntimeSnapshot;
+  /** Result of the most recent forced forge pass. Null means it succeeded. */
+  forcedForgeError?: string | null;
+}
+
 type WorkspaceGitRefreshState =
   | {
       status: "idle";
     }
   | {
       status: "in-flight";
-      promise: Promise<WorkspaceGitRuntimeSnapshot>;
+      promise: Promise<WorkspaceGitRefreshResult>;
       request: WorkspaceGitRefreshRequest;
       queued: WorkspaceGitRefreshRequest | null;
       invalidated?: boolean;
@@ -789,6 +833,10 @@ interface WorkspaceGitTarget {
   latestGitLoadedAtMs: number | null;
   latestForge: WorkspaceGitRuntimeSnapshot["forge"] | null;
   latestForgeLoadedAtMs: number | null;
+  latestForgeFallbackError: string | null;
+  publishedForgeStatus: PublishedForgeStatus | null;
+  explicitPrRefresh: Promise<WorkspacePrRefreshOutcome> | null;
+  prRefreshError: string | null;
   latestForgeWeb: ForgeWebEntry | null;
   /** The entry whose reference repository is being looked up, so one remote costs one call. */
   forgeWebLookupEntry: ForgeWebEntry | null;
@@ -821,8 +869,11 @@ interface WorkspaceGitTarget {
 
 interface RetainedWorkspaceSnapshot {
   generation: number;
-  snapshot: WorkspaceGitRuntimeSnapshot;
+  snapshot: WorkspaceGitRuntimeSnapshot | null;
   forgeWeb: ForgeWebEntry | null;
+  publishedForgeStatus: PublishedForgeStatus | null;
+  prRefreshError: string | null;
+  folderMissing: boolean;
   forgeLoaded: boolean;
   pullRequestLookupTarget: WorkspaceForgePrStatusPollTarget | null;
 }
@@ -1085,7 +1136,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly disposeController = new AbortController();
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
-  private readonly pendingRefreshes = new Set<Promise<WorkspaceGitRuntimeSnapshot>>();
+  private readonly pendingRefreshes = new Set<Promise<WorkspaceGitRefreshResult>>();
+  private explicitPrRefreshCount = 0;
+  private readonly prRefreshCooldowns = new Map<
+    string,
+    { completedAtMs: number; timer: NodeJS.Timeout }
+  >();
   private readonly pendingCoverageProbes = new Set<Promise<void>>();
   private readonly pendingForgeWebLookups = new Set<Promise<void>>();
   private readonly snapshotUpdatedListeners = new Set<WorkspaceGitSnapshotUpdatedListener>();
@@ -1204,8 +1260,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     target.listeners.add(listener);
     if (target.folderMissing) {
       void this.resumeWorkspaceIfFolderRestored(target);
-    }
-    if (target.listeners.size === 1) {
+    } else if (target.listeners.size === 1) {
       this.startWorkspaceSubscriptionTimers(target);
     }
     if (target.refreshState.status === "in-flight") {
@@ -1236,8 +1291,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       void this.resumeWorkspaceIfFolderRestored(target);
     } else if (target.latestGit) {
       this.updateForgePrStatusPollForTarget(target);
-    } else if (target.retainedSnapshot) {
-      this.hydrateTargetFromRetainedSnapshotForForgePoll(target, target.retainedSnapshot);
+    } else if (target.retainedSnapshot?.snapshot) {
+      this.hydrateTargetFromRetainedSnapshotForForgePoll(
+        target,
+        target.retainedSnapshot,
+        target.retainedSnapshot.snapshot,
+      );
       this.updateForgePrStatusPollForTarget(target);
     } else {
       this.scheduleForgeOnlyInitialRefresh(target);
@@ -1328,17 +1387,124 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     };
   }
 
+  readPrStatus(cwd: string): CachedWorkspacePrStatus {
+    cwd = resolve(cwd);
+    const target = this.workspaceTargets.get(cwd);
+    const cached = target ?? this.retainedSnapshots.get(cwd);
+    if (!cached) return EMPTY_WORKSPACE_PR_STATUS;
+
+    const published = cached.publishedForgeStatus;
+    const forge = published?.forge ?? null;
+    const updatedAtMs = published?.updatedAtMs ?? null;
+    const error = getWorkspacePrStatusReadError(cached);
+    const authState = published?.authState ?? null;
+    return {
+      state: getWorkspacePrStatusState(error, updatedAtMs, authState),
+      status: normalizeCheckoutPrStatusPayload(published?.pullRequest ?? null, forge ?? undefined),
+      forge,
+      authState,
+      updatedAt: updatedAtMs === null ? null : new Date(updatedAtMs).toISOString(),
+      stale:
+        updatedAtMs !== null &&
+        (error !== null || this.deps.now().getTime() - updatedAtMs >= PR_STATUS_STALE_AFTER_MS),
+      refreshing: isWorkspacePrStatusRefreshing(target),
+      error,
+    };
+  }
+
+  async refreshPrStatus(cwd: string): Promise<WorkspacePrRefreshOutcome> {
+    this.assertNotDisposed();
+    cwd = resolve(cwd);
+    const existing = this.workspaceTargets.get(cwd);
+    if (existing?.explicitPrRefresh) return existing.explicitPrRefresh;
+    const cooldown = this.prRefreshCooldowns.get(cwd);
+    if (cooldown) {
+      const retryAfterMs =
+        cooldown.completedAtMs + PR_STATUS_REFRESH_COOLDOWN_MS - this.deps.now().getTime();
+      if (retryAfterMs > 0) {
+        return {
+          outcome: "throttled",
+          error: "Workspace PR status was just refreshed.",
+          retryAfterMs,
+        };
+      }
+      clearTimeout(cooldown.timer);
+      this.prRefreshCooldowns.delete(cwd);
+    }
+    if (this.explicitPrRefreshCount >= PR_STATUS_REFRESH_MAX_PENDING) {
+      return { outcome: "throttled", error: "The workspace PR status refresh queue is full." };
+    }
+
+    const target = this.ensureWorkspaceTarget(cwd);
+    this.cancelWorkspaceRelease(target);
+    this.explicitPrRefreshCount += 1;
+    const request = this.normalizeRefreshRequest(
+      { force: true, includeForge: true, reason: "workspace-pr-status" },
+      "refreshPrStatus",
+    );
+    const work = this.readSnapshot(cwd, request, {
+      resumeRemoteFetch: false,
+      checkUnobservedDirectory: true,
+    })
+      .then<WorkspacePrRefreshOutcome, WorkspacePrRefreshOutcome>(
+        ({ forcedForgeError }) => {
+          target.prRefreshError = null;
+          if (this.workspaceTargets.get(cwd) !== target) {
+            return { outcome: "failed", error: "Workspace Git status became unavailable." };
+          }
+          const error =
+            forcedForgeError === undefined ? this.readPrStatus(cwd).error : forcedForgeError;
+          return error === null
+            ? { outcome: "completed", error: null }
+            : { outcome: "failed", error };
+        },
+        (error: unknown) => ({
+          outcome: "failed",
+          error: this.recordPrRefreshError(target, error),
+        }),
+      )
+      .finally(() => {
+        this.explicitPrRefreshCount -= 1;
+        target.explicitPrRefresh = null;
+        this.startPrRefreshCooldown(cwd);
+        this.scheduleOrphanWorkspaceRelease(target);
+      });
+    target.explicitPrRefresh = withTimeout(
+      work,
+      PR_STATUS_REFRESH_TIMEOUT_MS,
+      "Workspace PR status refresh timed out.",
+    ).catch((error: Error) => ({
+      outcome: "timed_out",
+      error: this.recordPrRefreshError(target, error),
+    }));
+    return target.explicitPrRefresh;
+  }
+
+  private startPrRefreshCooldown(cwd: string): void {
+    if (this.disposed) return;
+    const timer = setTimeout(() => {
+      this.prRefreshCooldowns.delete(cwd);
+    }, PR_STATUS_REFRESH_COOLDOWN_MS);
+    timer.unref?.();
+    this.prRefreshCooldowns.set(cwd, { completedAtMs: this.deps.now().getTime(), timer });
+  }
+
+  private recordPrRefreshError(target: WorkspaceGitTarget, error: unknown): string {
+    const message = error instanceof Error ? error.message : String(error);
+    target.prRefreshError = message;
+    if (target.closed) this.retainSnapshot(target, null);
+    return message;
+  }
+
   async getGitSnapshot(
     cwd: string,
     options?: WorkspaceGitLocalSnapshotOptions,
   ): Promise<WorkspaceGitLocalSnapshot> {
-    const snapshot = await this.readSnapshot(
-      cwd,
-      this.normalizeRefreshRequest(
-        options ? { ...options, includeForge: false } : { includeForge: false },
-        "getGitSnapshot",
-      ),
+    const request = this.normalizeRefreshRequest(
+      { ...options, includeForge: false },
+      "getGitSnapshot",
     );
+    const { snapshot } = await this.readSnapshot(cwd, request);
     return toLocalWorkspaceGitSnapshot(snapshot);
   }
 
@@ -1346,13 +1512,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     cwd: string,
     options: WorkspaceGitSnapshotOptions,
   ): Promise<WorkspaceGitRuntimeSnapshot> {
-    return this.readSnapshot(cwd, this.normalizeRefreshRequest(options, "getSnapshot"));
+    const request = this.normalizeRefreshRequest(options, "getSnapshot");
+    return (await this.readSnapshot(cwd, request)).snapshot;
   }
 
   private async readSnapshot(
     cwd: string,
     request: WorkspaceGitRefreshRequest,
-  ): Promise<WorkspaceGitRuntimeSnapshot> {
+    options?: { checkUnobservedDirectory: true; resumeRemoteFetch: false },
+  ): Promise<WorkspaceGitRefreshResult> {
     this.assertNotDisposed();
     cwd = resolve(cwd);
     const target = this.ensureWorkspaceTarget(cwd);
@@ -1366,18 +1534,20 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         await target.folderRestorePromise;
       } else if (target.folderMissing) {
         await this.resumeWorkspaceIfFolderRestored(target);
+      } else if (options?.checkUnobservedDirectory && target.listeners.size === 0) {
+        await this.suspendWorkspaceIfFolderMissing(target);
       }
-      if (request.force) {
+      if (request.force && options?.resumeRemoteFetch !== false) {
         this.resumeRepoFetchIfPausedOrErrored(target);
       }
       if (!request.force && this.snapshotSatisfiesRequest(target, request)) {
-        return target.latestSnapshot!;
+        return { snapshot: target.latestSnapshot };
       }
       const staleSnapshot = this.findStaleWhileRevalidateSnapshot(cwd, target, request);
       if (staleSnapshot) {
         this.scheduleBackgroundRevalidation(target, request);
         scheduledBackgroundRevalidation = true;
-        return staleSnapshot;
+        return { snapshot: staleSnapshot };
       }
       const effectiveRequest = this.needsForgeOnlyHydration(target, request)
         ? { ...request, refreshStructure: false, refreshWorktree: false }
@@ -1439,7 +1609,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (latestSnapshot === null) {
       const retained = this.retainedSnapshots.get(cwd);
       if (
-        retained &&
+        retained?.snapshot &&
         this.snapshotSatisfiesForgeRequirement(retained.snapshot, retained.forgeLoaded, request)
       ) {
         return retained.snapshot;
@@ -1451,7 +1621,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private snapshotSatisfiesRequest(
     target: WorkspaceGitTarget,
     request: WorkspaceGitRefreshRequest,
-  ): boolean {
+  ): target is WorkspaceGitTarget & { latestSnapshot: WorkspaceGitRuntimeSnapshot } {
     if (!this.hasLiveGitSnapshot(target)) {
       return false;
     }
@@ -1914,6 +2084,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.checkoutIdentityCache.clear();
     this.metadataReader.clear();
     this.retainedSnapshots.clear();
+    for (const { timer } of this.prRefreshCooldowns.values()) {
+      clearTimeout(timer);
+    }
+    this.prRefreshCooldowns.clear();
     this.snapshotUpdatedListeners.clear();
     this.snapshotInvalidatedListeners.clear();
     // Unsubscribing can remove a target while its Git command still owns the cwd.
@@ -2099,6 +2273,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       forgeWebLookupEntry: null,
       forgeRefreshedForRemote: null,
       latestForgeLoadedAtMs: null,
+      latestForgeFallbackError: null,
+      publishedForgeStatus: retained?.publishedForgeStatus ?? null,
+      explicitPrRefresh: null,
+      prRefreshError: retained?.prRefreshError ?? null,
       retainedSnapshot: retained ?? null,
       retainedPullRequestLookupTarget: retained?.pullRequestLookupTarget ?? null,
       latestSnapshot: null,
@@ -2107,12 +2285,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       latestMergeBase: null,
       factsPromise: null,
       pendingInitialFacts: null,
-      latestFingerprint: retained ? JSON.stringify(retained.snapshot) : null,
+      latestFingerprint: retained?.snapshot ? JSON.stringify(retained.snapshot) : null,
       lastShellOutAtMs: null,
       repoGitRoot: null,
       observationSetupPromise: null,
       observationSetupComplete: false,
-      folderMissing: false,
+      folderMissing: retained?.folderMissing ?? false,
       folderRestorePromise: null,
       closed: false,
       generation: this.nextWorkspaceTargetGeneration++,
@@ -2125,14 +2303,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private hydrateTargetFromRetainedSnapshotForForgePoll(
     target: WorkspaceGitTarget,
     retained: RetainedWorkspaceSnapshot,
+    snapshot: WorkspaceGitRuntimeSnapshot,
   ): void {
-    target.latestGit = retained.snapshot.git;
-    target.latestForge = retained.snapshot.forge;
+    target.latestGit = snapshot.git;
+    target.latestForge = snapshot.forge;
     target.latestForgeWeb = retained.forgeWeb;
-    target.latestSnapshot = retained.snapshot;
-    target.latestFingerprint = JSON.stringify(retained.snapshot);
+    target.latestSnapshot = snapshot;
+    target.latestFingerprint = JSON.stringify(snapshot);
     target.retainedPullRequestLookupTarget = retained.pullRequestLookupTarget;
-    if (retained.forgeLoaded && snapshotHasLoadedForge(retained.snapshot)) {
+    if (retained.forgeLoaded && snapshotHasLoadedForge(snapshot)) {
       target.latestForgeLoadedAtMs = this.deps.now().getTime();
     } else {
       target.latestForgeLoadedAtMs = null;
@@ -2175,7 +2354,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private hasSeededSnapshot(target: WorkspaceGitTarget): boolean {
-    return this.retainedSnapshots.has(target.cwd) || target.latestSnapshot !== null;
+    return (
+      Boolean(this.retainedSnapshots.peek(target.cwd)?.snapshot) || target.latestSnapshot !== null
+    );
   }
 
   private settlePendingInitialFacts(input: {
@@ -2957,7 +3138,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       force: false,
       refreshStructure: true,
       refreshWorktree: true,
-      includeForge: false,
+      includeForge: target.latestSnapshot === null && target.listeners.size > 0,
       reason: "workspace-folder-restored",
       queueIfBusy: true,
       movedRemoteRefs: new Set(),
@@ -4518,11 +4699,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           }
           this.rememberForgePrStatusSnapshot(
             target,
+            pollKey,
             buildForgeSnapshotFromStatus(status, resolution.forge),
             resolution,
           );
         },
         onError: (error) => {
+          this.recordForgePollError(target, pollKey, resolution, error);
           this.logger.warn(
             {
               err: error,
@@ -4534,16 +4717,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             },
             "Failed to run forge PR status self-heal refresh",
           );
-          if (this.isActiveForgeObservedWorkspaceTarget(target) && isForgeAuthError(error)) {
-            this.rememberForgePrStatusSnapshot(
-              target,
-              {
-                ...buildForgeSnapshot(forgeAuthStateFromError(error), null, null),
-                forge: resolution.forge,
-              },
-              resolution,
-            );
-          }
         },
       });
       return;
@@ -4554,6 +4727,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       resolution,
       pollTarget,
       pollImmediately,
+      pollKey,
     });
   }
 
@@ -4580,7 +4754,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           return;
         }
         if (target.latestForgeLoadedAtMs === null) {
-          this.rememberForgePrStatusSnapshot(target, buildUnresolvedRemoteForgeSnapshot(remoteUrl));
+          this.rememberForgePrStatusSnapshot(
+            target,
+            null,
+            buildUnresolvedRemoteForgeSnapshot(remoteUrl),
+          );
         }
       } catch {
         if (target.probingForgeRemoteUrl === remoteUrl) {
@@ -4595,11 +4773,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     resolution,
     pollTarget,
     pollImmediately,
+    pollKey,
   }: {
     target: WorkspaceGitTarget;
     resolution: ForgeResolution;
     pollTarget: WorkspaceForgePrStatusPollTarget;
     pollImmediately: boolean;
+    pollKey: string;
   }): { unsubscribe: () => void } {
     const { forge, service } = resolution;
     let closed = false;
@@ -4634,11 +4814,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           consecutiveErrors = 0;
           this.rememberForgePrStatusSnapshot(
             target,
+            pollKey,
             buildForgeSnapshotFromStatus(status, forge),
             resolution,
           );
         }
       } catch (error) {
+        if (!closed && this.isActiveForgeObservedWorkspaceTarget(target)) {
+          this.recordForgePollError(target, pollKey, resolution, error);
+        }
         consecutiveErrors += 1;
         this.logger.warn(
           {
@@ -4651,17 +4835,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           },
           "Failed to run forge PR status self-heal refresh",
         );
-        if (
-          !closed &&
-          this.isActiveForgeObservedWorkspaceTarget(target) &&
-          isForgeAuthError(error)
-        ) {
-          this.rememberForgePrStatusSnapshot(
-            target,
-            { ...buildForgeSnapshot(forgeAuthStateFromError(error), null, null), forge },
-            resolution,
-          );
-        }
       } finally {
         schedule(computeGenericForgeNextInterval(latestStatus, consecutiveErrors));
       }
@@ -4794,9 +4967,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private requestWorkspaceSnapshot(
     target: WorkspaceGitTarget,
     request: WorkspaceGitRefreshRequest,
-  ): Promise<WorkspaceGitRuntimeSnapshot> {
+  ): Promise<WorkspaceGitRefreshResult> {
     if (target.folderMissing) {
-      return Promise.resolve(target.latestSnapshot ?? buildNotGitSnapshot(target.cwd));
+      return Promise.resolve({
+        snapshot: target.latestSnapshot ?? buildNotGitSnapshot(target.cwd),
+      });
     }
     if (target.refreshState.status === "in-flight") {
       this.workspaceRefreshLimit.promote(target.cwd, refreshOriginPriority(request.origin));
@@ -4812,7 +4987,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       !this.needsInitialForgeHydration(target, request) &&
       this.shouldThrottleNonForcedRefresh(target)
     ) {
-      return Promise.resolve(target.latestSnapshot);
+      return Promise.resolve({ snapshot: target.latestSnapshot });
     }
 
     const promise = this.runWorkspaceRefreshLoop(target, request).finally(() => {
@@ -4928,12 +5103,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private async runWorkspaceRefreshLoop(
     target: WorkspaceGitTarget,
     initialRequest: WorkspaceGitRefreshRequest,
-  ): Promise<WorkspaceGitRuntimeSnapshot> {
+  ): Promise<WorkspaceGitRefreshResult> {
     let request = initialRequest;
     let snapshot = target.latestSnapshot ?? buildNotGitSnapshot(target.cwd);
     let failure: { error: unknown } | null = null;
+    let forcedForgeError: string | null | undefined;
 
     while (true) {
+      const forcesForge = request.force && request.includeForge;
       if (
         request.emitUnchanged === true &&
         request.movedRemoteRefs.size === 0 &&
@@ -4975,6 +5152,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           break;
         }
         snapshot = admittedSnapshot;
+        if (forcesForge) {
+          forcedForgeError = getWorkspaceForgeError(snapshot.forge);
+        }
         this.rememberSnapshot(target, snapshot, {
           forceEmit:
             request.force || (request.emitUnchanged === true && request.movedRemoteRefs.size > 0),
@@ -4983,31 +5163,41 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         failure = null;
       } catch (error) {
         failure = { error };
+        if (forcesForge) {
+          forcedForgeError = error instanceof Error ? error.message : String(error);
+        }
       }
 
       if (target.folderMissing) {
         failure = null;
         break;
       }
-      if (this.disposed || target.closed || this.workspaceTargets.get(target.cwd) !== target) {
-        break;
-      }
-
-      const state = target.refreshState;
-      if (state.status !== "in-flight" || !state.queued) {
-        break;
-      }
-
-      request = state.queued;
-      state.queued = null;
-      state.request = request;
-      state.invalidated = false;
+      const queued = this.takeQueuedWorkspaceRefresh(target);
+      if (!queued) break;
+      request = queued;
     }
 
     if (failure) {
+      this.recordPrRefreshError(target, failure.error);
       throw failure.error;
     }
-    return snapshot;
+    return { snapshot, forcedForgeError };
+  }
+
+  private takeQueuedWorkspaceRefresh(
+    target: WorkspaceGitTarget,
+  ): WorkspaceGitRefreshRequest | null {
+    if (this.disposed || target.closed || this.workspaceTargets.get(target.cwd) !== target) {
+      return null;
+    }
+    const state = target.refreshState;
+    if (state.status !== "in-flight" || !state.queued) return null;
+
+    const request = state.queued;
+    state.queued = null;
+    state.request = request;
+    state.invalidated = false;
+    return request;
   }
 
   private async refreshSnapshot(
@@ -5254,6 +5444,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.latestForge = buildForgeUnavailableSnapshot();
       target.latestForgeWeb = null;
       target.latestForgeLoadedAtMs = target.latestGitLoadedAtMs;
+      target.latestForgeFallbackError = null;
       this.syncRepoFetchRemoteUrl(target, hadPreviousGit, previousRemoteUrl, null);
       return facts;
     }
@@ -5324,42 +5515,54 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): void {
     const remoteChanged = hadPreviousGit && previousRemoteUrl !== remoteUrl;
     if (remoteChanged) {
-      // Invalidate cached remote/host/slug state immediately on a remote change,
-      // even before the first forge poll has returned, so replacement polls never
-      // query the previous repository.
+      // Replacement polls must resolve the new remote before querying its repository.
       this.forgeResolver.invalidate(target.cwd);
-    }
-    if (!remoteUrl) {
-      target.latestForge = buildForgeUnavailableSnapshot();
       target.latestForgeWeb = null;
-      target.latestForgeLoadedAtMs = target.latestGitLoadedAtMs;
+    }
+
+    const lookupUnavailable =
+      !remoteUrl ||
+      !target.latestGit?.currentBranch ||
+      isCheckoutPrLookupUnavailable(target.latestFacts);
+    if (
+      !lookupUnavailable &&
+      !hadPreviousGit &&
+      this.restoreRetainedForgeState(target, remoteUrl)
+    ) {
       return;
     }
-    const retained = !hadPreviousGit ? target.retainedSnapshot : null;
-    if (retained && retainedSnapshotMatchesGit(retained.snapshot, target.latestGit)) {
-      target.latestForge = retained.snapshot.forge;
-      target.latestForgeLoadedAtMs =
-        retained.forgeLoaded && snapshotHasLoadedForge(retained.snapshot)
-          ? target.latestGitLoadedAtMs
-          : null;
-      this.restoreRetainedForgeWeb(target, remoteUrl, retained);
-      return;
-    }
-    if (remoteChanged) {
+
+    const identityChanged =
+      remoteChanged || previousForgePrStatusPollKey !== this.getForgePrStatusPollKey(target);
+    const needsUnavailableSnapshot =
+      lookupUnavailable &&
+      (target.latestForge?.authState !== "no_remote" || target.latestForgeLoadedAtMs === null);
+    if (identityChanged || needsUnavailableSnapshot) {
       target.latestForge = buildForgeUnavailableSnapshot();
-      target.latestForgeWeb = null;
-      target.latestForgeLoadedAtMs = null;
+      target.latestForgeLoadedAtMs = lookupUnavailable ? target.latestGitLoadedAtMs : null;
+      target.latestForgeFallbackError = null;
+    }
+    if (remoteUrl && (remoteChanged || !hadPreviousGit)) {
       this.seedForgeIdentityFromSyncResolution(target, remoteUrl);
-      return;
     }
-    if (!hadPreviousGit) {
-      this.seedForgeIdentityFromSyncResolution(target, remoteUrl);
-      return;
+  }
+
+  private restoreRetainedForgeState(target: WorkspaceGitTarget, remoteUrl: string): boolean {
+    const retained = target.retainedSnapshot;
+    const published = retained?.publishedForgeStatus;
+    // A missing directory can discard the Git snapshot while retaining the PR observation.
+    const snapshot = retained?.snapshot ?? published?.snapshot;
+    if (!retained || !snapshot || !retainedSnapshotMatchesGit(snapshot, target.latestGit)) {
+      return false;
     }
-    if (hadPreviousGit && previousForgePrStatusPollKey !== this.getForgePrStatusPollKey(target)) {
-      target.latestForge = buildForgeUnavailableSnapshot();
-      target.latestForgeLoadedAtMs = target.latestGitLoadedAtMs;
-    }
+
+    target.latestForge = snapshot.forge;
+    target.latestForgeLoadedAtMs =
+      published?.snapshot.forge === snapshot.forge
+        ? (published.updatedAtMs ?? target.latestGitLoadedAtMs)
+        : null;
+    this.restoreRetainedForgeWeb(target, remoteUrl, retained);
+    return true;
   }
 
   private seedForgeIdentityFromSyncResolution(target: WorkspaceGitTarget, remoteUrl: string): void {
@@ -5402,10 +5605,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       };
     }
     if (forgeWebChanged || needsForgeId) {
-      this.rememberSnapshot(target, this.combineSnapshot(target), {
-        forceEmit: false,
-        partial: true,
-      });
+      this.rememberSnapshot(target, this.combineSnapshot(target), { partial: true });
     }
     this.queueForgeWebReferenceLookupIfDue(target);
   }
@@ -5422,7 +5622,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.latestForgeWeb = retained.forgeWeb;
       return;
     }
-    if (!retained.snapshot.forgeWeb) {
+    if (!retained.snapshot?.forgeWeb) {
       return;
     }
     const resolution = this.forgeResolver.resolveFromRemoteUrl(remoteUrl);
@@ -5463,7 +5663,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     // this async resolution populates), so GitHub Enterprise is no longer gated
     // out by a cloud-only identity check.
     if (!resolution || !remoteUrl) {
-      target.latestForge = buildUnresolvedRemoteForgeSnapshot(remoteUrl);
+      target.latestForgeFallbackError = null;
+      target.latestForge = isCheckoutPrLookupUnavailable(facts)
+        ? buildForgeUnavailableSnapshot()
+        : buildUnresolvedRemoteForgeSnapshot(remoteUrl);
       target.latestForgeWeb = null;
       target.latestForgeLoadedAtMs = this.deps.now().getTime();
       return;
@@ -5474,10 +5677,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       forgeService.invalidate({ cwd: target.cwd });
     }
 
-    const forgeSnapshot = await loadForgeSnapshot({
+    const {
+      forge: forgeSnapshot,
+      checkedAtMs,
+      fallbackError,
+    } = await loadForgeSnapshot({
       cwd: target.cwd,
       forgeService,
-      now: this.deps.now(),
       deps: this.deps,
       force: forceForge,
       reason: request.reason,
@@ -5500,6 +5706,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       ? previousForge.pullRequest
       : forgeSnapshot.pullRequest;
     target.latestForge = { ...forgeSnapshot, pullRequest, forge: resolution.forge };
+    target.latestForgeFallbackError = fallbackError ?? null;
     // Publish the host with the snapshot; the parent lookup finishes in the background. Read the
     // previous entry after the wait: a lookup for the old entry may have completed meanwhile.
     const loadedAtMs = this.deps.now().getTime();
@@ -5510,7 +5717,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       nowMs: loadedAtMs,
     });
     const forgeSucceeded = forgeSnapshot.error === null && forgeSnapshot.authState !== "error";
-    target.latestForgeLoadedAtMs = forgeSucceeded ? loadedAtMs : null;
+    target.latestForgeLoadedAtMs = forgeSucceeded ? (checkedAtMs ?? loadedAtMs) : null;
     this.queueForgeWebReferenceLookup(target);
   }
 
@@ -5554,17 +5761,25 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     });
   }
 
+  private isCurrentForgePrStatusPoll(target: WorkspaceGitTarget, pollKey: string): boolean {
+    return (
+      target.forgePrStatusPollKey === pollKey && this.getForgePrStatusPollKey(target) === pollKey
+    );
+  }
+
   private rememberForgePrStatusSnapshot(
     target: WorkspaceGitTarget,
+    pollKey: string | null,
     github: WorkspaceGitRuntimeSnapshot["forge"],
     resolution?: ForgeResolution,
   ): void {
-    if (target.closed || this.workspaceTargets.get(target.cwd) !== target) {
+    if (pollKey !== null && !this.isCurrentForgePrStatusPoll(target, pollKey)) {
       return;
     }
 
     const nowMs = this.deps.now().getTime();
     target.latestForge = github;
+    target.latestForgeFallbackError = null;
     target.latestForgeLoadedAtMs = nowMs;
     const remoteUrl = target.latestGit?.remoteUrl ?? null;
     if (resolution && remoteUrl) {
@@ -5647,10 +5862,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         return;
       }
       target.latestForgeWeb = next;
-      this.rememberSnapshot(target, this.combineSnapshot(target), {
-        forceEmit: false,
-        partial: true,
-      });
+      const snapshot = target.latestSnapshot;
+      if (snapshot?.git.remoteUrl === next.remoteUrl) {
+        this.rememberSnapshot(target, { ...snapshot, forgeWeb: next.forgeWeb }, { partial: true });
+      }
     } finally {
       if (target.forgeWebLookupEntry === entry) {
         target.forgeWebLookupEntry = null;
@@ -5658,10 +5873,93 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
   }
 
+  private publishForgeStatus(
+    target: WorkspaceGitTarget,
+    snapshot: WorkspaceGitRuntimeSnapshot,
+  ): void {
+    const previous = target.publishedForgeStatus;
+    if (previous?.snapshot.forge === snapshot.forge) return;
+
+    target.prRefreshError = null;
+    const forge = snapshot.forge;
+    const checkedAtMs = target.latestForgeLoadedAtMs;
+    const fallbackError = target.latestForgeFallbackError;
+    const error = fallbackError ?? getWorkspaceForgeError(forge);
+    if (checkedAtMs === null && error === null) {
+      target.publishedForgeStatus = null;
+      return;
+    }
+    const previousForBranch = getForgeStatusForBranch(previous, snapshot.git);
+    if (
+      fallbackError !== null &&
+      checkedAtMs !== null &&
+      previousForBranch?.updatedAtMs != null &&
+      previousForBranch.updatedAtMs > checkedAtMs
+    ) {
+      // Self-heal polls publish independently of the checkout lookup's fallback cache.
+      target.publishedForgeStatus = { ...previousForBranch, snapshot, error: fallbackError };
+      return;
+    }
+
+    const retainPrevious = error !== null && fallbackError === null;
+    const retained = retainPrevious ? previousForBranch : null;
+    const updatedAtMs = retainPrevious ? (retained?.updatedAtMs ?? null) : checkedAtMs;
+    target.publishedForgeStatus = {
+      snapshot,
+      forge: forge.forge ?? null,
+      authState: forge.authState,
+      error,
+      updatedAtMs,
+      pullRequest: forge.pullRequest ?? retained?.pullRequest ?? null,
+    };
+  }
+
+  private recordForgePollError(
+    target: WorkspaceGitTarget,
+    pollKey: string,
+    resolution: ForgeResolution,
+    error: unknown,
+  ): void {
+    if (!this.isCurrentForgePrStatusPoll(target, pollKey)) return;
+
+    const message = error instanceof Error ? error.message : String(error);
+    const { forge } = resolution;
+    if (isForgeAuthError(error)) {
+      this.rememberForgePrStatusSnapshot(
+        target,
+        pollKey,
+        { ...buildForgeSnapshot(forgeAuthStateFromError(error), null, { message }), forge },
+        resolution,
+      );
+      return;
+    }
+    const published = target.publishedForgeStatus;
+    if (published) {
+      target.publishedForgeStatus = {
+        ...published,
+        error: message,
+      };
+      return;
+    }
+
+    // A Git-only refresh can publish the new checkout before its first forge result.
+    target.publishedForgeStatus = {
+      snapshot: target.latestSnapshot ?? this.combineSnapshot(target),
+      forge,
+      authState: null,
+      updatedAtMs: null,
+      pullRequest: null,
+      error: message,
+    };
+  }
+
   // Only the newest target for a cwd may retain its snapshot, so a slow refresh from an older
   // target never replaces facts a later target already read.
-  private retainSnapshot(target: WorkspaceGitTarget, snapshot: WorkspaceGitRuntimeSnapshot): void {
-    if (this.disposed || target.folderMissing) {
+  private retainSnapshot(
+    target: WorkspaceGitTarget,
+    snapshot: WorkspaceGitRuntimeSnapshot | null,
+  ): void {
+    if (this.disposed) {
       return;
     }
     const liveTarget = this.workspaceTargets.get(target.cwd);
@@ -5672,21 +5970,39 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     ) {
       return;
     }
-    const retainedForgeWeb =
-      target.latestForgeWeb && target.latestForgeWeb.remoteUrl === snapshot.git.remoteUrl
-        ? target.latestForgeWeb
-        : null;
-    const retainedPullRequestLookupTarget =
-      target.latestFacts?.isGit && target.latestFacts.currentBranch === snapshot.git.currentBranch
-        ? (target.latestFacts.pullRequestLookupTarget ?? null)
-        : target.retainedPullRequestLookupTarget;
+    if (!target.folderMissing && snapshot && snapshot !== target.latestSnapshot) {
+      this.publishForgeStatus(target, snapshot);
+    }
+    const retainedSnapshot = target.folderMissing ? null : (snapshot ?? retained?.snapshot ?? null);
     this.retainedSnapshots.set(target.cwd, {
       generation: target.generation,
-      snapshot,
-      forgeWeb: retainedForgeWeb,
-      forgeLoaded: target.latestForgeLoadedAtMs !== null && snapshotHasLoadedForge(snapshot),
-      pullRequestLookupTarget: retainedPullRequestLookupTarget,
+      snapshot: retainedSnapshot,
+      ...this.getRetainedForgeState(target, retainedSnapshot, retained?.forgeWeb ?? null),
+      publishedForgeStatus: target.publishedForgeStatus,
+      prRefreshError: target.prRefreshError,
+      folderMissing: target.folderMissing,
     });
+  }
+
+  private getRetainedForgeState(
+    target: WorkspaceGitTarget,
+    snapshot: WorkspaceGitRuntimeSnapshot | null,
+    retainedForgeWeb: ForgeWebEntry | null,
+  ): Pick<RetainedWorkspaceSnapshot, "forgeWeb" | "forgeLoaded" | "pullRequestLookupTarget"> {
+    if (!snapshot) {
+      return { forgeWeb: null, forgeLoaded: false, pullRequestLookupTarget: null };
+    }
+
+    const forgeWeb = target.latestForgeWeb ?? retainedForgeWeb;
+    const facts = target.latestFacts;
+    return {
+      forgeWeb: forgeWeb?.remoteUrl === snapshot.git.remoteUrl ? forgeWeb : null,
+      forgeLoaded: target.latestForgeLoadedAtMs !== null && snapshotHasLoadedForge(snapshot),
+      pullRequestLookupTarget:
+        facts?.isGit && facts.currentBranch === snapshot.git.currentBranch
+          ? (facts.pullRequestLookupTarget ?? null)
+          : target.retainedPullRequestLookupTarget,
+    };
   }
 
   private rememberSnapshot(
@@ -5710,10 +6026,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     const gitAndForgeLoaded =
       target.latestGitLoadedAtMs !== null && target.latestForgeLoadedAtMs !== null;
-    const refreshed = !explicitlyPartial && !invalidatedInFlight && gitAndForgeLoaded;
+    const canPublishForge = !explicitlyPartial && !invalidatedInFlight;
+    const refreshed = canPublishForge && gitAndForgeLoaded;
     target.latestSnapshot = snapshot;
     target.retainedSnapshot = null;
     this.retainedSnapshots.delete(target.cwd);
+    if (canPublishForge) {
+      this.publishForgeStatus(target, snapshot);
+    }
     if (this.hasAnyWorkspaceListeners(target)) {
       this.updateForgePrStatusPollForTarget(target);
     }
@@ -6584,17 +6904,24 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private releaseTargetIfUnobserved(target: WorkspaceGitTarget): void {
-    if (this.releaseGraceMs <= 0 || !this.isWorkspaceObservationEstablished(target)) {
+    if (
+      !target.explicitPrRefresh &&
+      (this.releaseGraceMs <= 0 || !this.isWorkspaceObservationEstablished(target))
+    ) {
       this.removeWorkspaceTarget(target);
       return;
     }
-    this.armWorkspaceReleaseTimer(target);
+
+    // Stop polling when the last observer leaves. Explicit refresh work keeps the target alive.
+    this.stopForgePrStatusPollForTarget(target);
+    if (!target.explicitPrRefresh) this.armWorkspaceReleaseTimer(target);
   }
 
   private scheduleOrphanWorkspaceRelease(target: WorkspaceGitTarget): void {
     if (
       this.disposed ||
       target.closed ||
+      target.explicitPrRefresh ||
       this.hasAnyWorkspaceListeners(target) ||
       this.workspaceTargets.get(target.cwd) !== target
     ) {
@@ -6614,14 +6941,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private armWorkspaceReleaseTimer(target: WorkspaceGitTarget): void {
-    // Keep the snapshot and watchers warm for a reconnecting client; stop forge polling now.
-    this.stopForgePrStatusPollForTarget(target);
     this.cancelWorkspaceRelease(target);
     target.releaseTimer = setTimeout(() => {
       target.releaseTimer = null;
       if (
         this.disposed ||
         target.closed ||
+        target.explicitPrRefresh ||
         this.hasAnyWorkspaceListeners(target) ||
         this.workspaceTargets.get(target.cwd) !== target
       ) {
@@ -6651,6 +6977,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private releaseChangedWarmTarget(target: WorkspaceGitTarget): boolean {
     if (
       this.hasAnyWorkspaceListeners(target) ||
+      target.explicitPrRefresh ||
       !target.releaseTimer ||
       !this.isWorkspaceObservationEstablished(target)
     ) {
@@ -6669,7 +6996,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private removeWorkspaceTarget(target: WorkspaceGitTarget): void {
-    if (target.latestSnapshot && !target.folderMissing) {
+    if (target.folderMissing || target.latestSnapshot || target.prRefreshError !== null) {
       this.retainSnapshot(target, target.latestSnapshot);
     }
     this.detachWorkspaceFromRepoTarget(target);
@@ -6861,17 +7188,20 @@ function isRepoRefsInvalidationPath(commonRel: string | undefined): boolean {
 async function loadForgeSnapshot(options: {
   cwd: string;
   forgeService: ForgeService | null;
-  now: Date;
   deps: Pick<WorkspaceGitServiceDependencies, "getPullRequestStatus">;
   force?: boolean;
   reason?: string;
   facts?: CheckoutSnapshotFacts;
   remoteUrl?: string | null;
   runGitCommand: RunGitCommand;
-}): Promise<WorkspaceGitRuntimeSnapshot["forge"]> {
+}): Promise<{
+  forge: WorkspaceGitRuntimeSnapshot["forge"];
+  checkedAtMs?: number;
+  fallbackError?: string;
+}> {
   const forgeService = options.forgeService;
-  if (!forgeService) {
-    return buildForgeSnapshot("no_remote", null, null);
+  if (!forgeService || isCheckoutPrLookupUnavailable(options.facts)) {
+    return { forge: buildForgeUnavailableSnapshot() };
   }
   let remoteUrl: string | null | undefined = options.remoteUrl;
   if (remoteUrl === undefined && options.facts?.isGit) {
@@ -6890,11 +7220,13 @@ async function loadForgeSnapshot(options: {
       });
     } catch (error) {
       if (isForgeAuthError(error)) {
-        return buildForgeSnapshot(forgeAuthStateFromError(error), null, null);
+        return { forge: buildForgeSnapshot(forgeAuthStateFromError(error), null, null) };
       }
-      return buildForgeSnapshot("error", null, {
-        message: error instanceof Error ? error.message : String(error),
-      });
+      return {
+        forge: buildForgeSnapshot("error", null, {
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      };
     }
   }
 
@@ -6909,13 +7241,73 @@ async function loadForgeSnapshot(options: {
       },
       { facts: options.facts, runGitCommand: options.runGitCommand },
     );
-    return buildForgeSnapshot(result.authState, result.status, null);
+    return {
+      forge: buildForgeSnapshot(result.authState, result.status, null),
+      checkedAtMs: result.checkedAtMs,
+      fallbackError: result.fallbackError,
+    };
   } catch (error) {
     // The auth probe succeeded, so a failure here is a command error, not an
     // auth problem — surface it as an error while keeping features enabled.
-    return buildForgeSnapshot("authenticated", null, {
-      message: error instanceof Error ? error.message : String(error),
-    });
+    return {
+      forge: buildForgeSnapshot("authenticated", null, {
+        message: error instanceof Error ? error.message : String(error),
+      }),
+    };
+  }
+}
+
+function getWorkspacePrStatusState(
+  error: string | null,
+  updatedAtMs: number | null,
+  authState: ForgeAuthState | null,
+): CachedWorkspacePrStatus["state"] {
+  if (error) return "error";
+  if (updatedAtMs === null) return "pending";
+  return authState === "no_remote" ? "unavailable" : "ready";
+}
+
+function getWorkspacePrStatusReadError(
+  cached: Pick<WorkspaceGitTarget, "prRefreshError" | "publishedForgeStatus" | "folderMissing">,
+): string | null {
+  if (cached.folderMissing) return "Workspace directory is unavailable.";
+  return cached.prRefreshError ?? cached.publishedForgeStatus?.error ?? null;
+}
+
+function isWorkspacePrStatusRefreshing(target: WorkspaceGitTarget | undefined): boolean {
+  if (!target) return false;
+  const { explicitPrRefresh, refreshState } = target;
+  return (
+    explicitPrRefresh !== null ||
+    (refreshState.status === "in-flight" && refreshState.request.includeForge)
+  );
+}
+
+function getForgeStatusForBranch(
+  status: PublishedForgeStatus | null,
+  git: WorkspaceGitRuntimeSnapshot["git"],
+): PublishedForgeStatus | null {
+  if (
+    status &&
+    status.snapshot.git.currentBranch === git.currentBranch &&
+    status.snapshot.git.remoteUrl === git.remoteUrl
+  ) {
+    return status;
+  }
+  return null;
+}
+
+function getWorkspaceForgeError(forge: WorkspaceGitRuntimeSnapshot["forge"]): string | null {
+  if (forge.error) return forge.error.message;
+  switch (forge.authState) {
+    case "unauthenticated":
+      return "Forge authentication is unavailable.";
+    case "cli_missing":
+      return "The forge CLI is unavailable.";
+    case "error":
+      return "The forge authentication check failed.";
+    default:
+      return null;
   }
 }
 
