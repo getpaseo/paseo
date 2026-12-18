@@ -7,6 +7,7 @@ import {
   type AgentOptionToggleControl,
   type AgentProviderNotice,
   type AgentTaskItem,
+  type AgentTurnStopReason,
   type JsonValue,
   type McpToolIdentity,
   type ProviderOptions,
@@ -34,6 +35,7 @@ export type {
   AgentOptionToggleControl,
   AgentProviderNotice,
   AgentTaskItem,
+  AgentTurnStopReason,
   McpToolIdentity,
   ProviderSwitchContextSummary,
   ProviderSwitchTimelineItem,
@@ -464,6 +466,12 @@ export type AgentStreamEvent =
       metrics?: AgentMetric[];
       /** True when a claimed replacement or ready queued follow-up is starting next. */
       nextTurnPending?: boolean;
+      /**
+       * Why the provider ended the turn, when it says. A budget stop
+       * (`max_turn_requests`, `max_tokens`, `refusal`) means the turn was cut
+       * short rather than finished, so the UI can present it as truncated.
+       */
+      stopReason?: AgentTurnStopReason;
     }
   | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
   /** Full replacement of the metrics shown for the session. An empty list clears them. */
