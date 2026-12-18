@@ -4956,15 +4956,17 @@ class ClaudeAgentSession implements AgentSession {
     const exitCodeMatch = normalized.match(/\bcode\s+(\d+)\b/i);
     const code = exitCodeMatch ? exitCodeMatch[1] : undefined;
     let diagnostic = this.getRecentStderrDiagnostic();
-    const isMissingResumedConversation =
-      this.matchesMissingResumedConversation(normalized) ||
-      (diagnostic ? this.matchesMissingResumedConversation(diagnostic) : false);
-    if (isMissingResumedConversation && diagnostic && normalized.includes(diagnostic)) {
+    const errorMatches = this.readMissingResumedConversationLine(normalized) !== null;
+    const stderrLine =
+      !errorMatches && diagnostic ? this.readMissingResumedConversationLine(diagnostic) : null;
+    const baseError = stderrLine ?? normalized;
+    const isMissingResumedConversation = errorMatches || stderrLine !== null;
+    if (isMissingResumedConversation && diagnostic && baseError.includes(diagnostic.trim())) {
       diagnostic = undefined;
     }
     const error = isMissingResumedConversation
-      ? `${normalized}${this.formatMissingResumedConversationSuffix()}`
-      : normalized;
+      ? `${baseError}${this.formatMissingResumedConversationSuffix()}`
+      : baseError;
     return {
       type: "turn_failed",
       provider: "claude",
@@ -6429,12 +6431,12 @@ class ClaudeAgentSession implements AgentSession {
     return changed;
   }
 
-  private matchesMissingResumedConversation(text: string): boolean {
+  private readMissingResumedConversationLine(text: string): string | null {
     if (!this.claudeSessionId) {
-      return false;
+      return null;
     }
-    const match = text.match(/(?:^|:\s*|\n)No conversation found with session ID:\s*([^\r\n;]+)/);
-    return match?.[1]?.trim() === this.claudeSessionId;
+    const match = text.match(/(?:^|:\s*|\n)(No conversation found with session ID:\s*([^\r\n;]+))/);
+    return match?.[2]?.trim() === this.claudeSessionId ? (match[1]?.trim() ?? null) : null;
   }
 
   private formatMissingResumedConversationSuffix(): string {
@@ -6456,7 +6458,7 @@ class ClaudeAgentSession implements AgentSession {
       }
       if (
         /^No conversation found with session ID:\s*(.+)$/.test(entry) &&
-        this.matchesMissingResumedConversation(entry)
+        this.readMissingResumedConversationLine(entry) !== null
       ) {
         return entry.trim();
       }
