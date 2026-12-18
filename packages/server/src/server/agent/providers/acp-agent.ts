@@ -3769,7 +3769,8 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
     const configuredModelId = this.config.model;
     let switchedModel = false;
-    const differentModel = configuredModelId !== this.currentModel;
+    const previousModel = this.currentModel;
+    const differentModel = configuredModelId !== previousModel;
     if (configuredModelId && (differentModel || this.selectInitialModelExplicitly)) {
       try {
         await this.setModelWithSelection({
@@ -3787,7 +3788,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
         );
       }
     }
-    await this.applyConfiguredThinkingOption();
+    await this.applyConfiguredThinkingOption(this.currentModel !== previousModel);
     const configuredFeatureValues = this.config.providerOptions ?? {};
     for (const featureOption of this.configFeatureOptions) {
       if (!Object.prototype.hasOwnProperty.call(configuredFeatureValues, featureOption.id)) {
@@ -3810,7 +3811,7 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     this.openOptionsPatch = this.featureDifferences(configuredFeatureValues);
   }
 
-  private async applyConfiguredThinkingOption(): Promise<void> {
+  private async applyConfiguredThinkingOption(modelChanged: boolean): Promise<void> {
     if (this.initialHandle) {
       // Restoring the saved model or mode can also change the current thinking level.
       this.thinkingOptionId =
@@ -3818,6 +3819,21 @@ export class ACPAgentSession implements AgentSession, ACPClient {
     }
 
     const requested = this.config.thinkingOptionId;
+    const switchedAtStartup = modelChanged && !this.initialHandle;
+    const usesConfigOptions = !this.thinkingOptionWriter;
+    if (switchedAtStartup && usesConfigOptions) {
+      this.thinkingOptionId = deriveCurrentConfigValue(this.configOptions, "thought_level");
+      if (requested) {
+        const option = findSelectConfigOption({
+          configOptions: this.configOptions,
+          category: "thought_level",
+          value: requested,
+        });
+        if (!findSelectConfigChoice({ option, value: requested })) {
+          return;
+        }
+      }
+    }
     if (!requested || requested === this.thinkingOptionId) {
       return;
     }
