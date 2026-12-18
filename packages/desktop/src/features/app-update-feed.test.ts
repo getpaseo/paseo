@@ -12,7 +12,7 @@ import { AppUpdater } from "electron-updater";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { configureAppUpdateFeed } from "./app-update-feed";
-import type { AppReleaseChannel } from "./app-update-rollout";
+import type { AppReleaseChannel } from "./app-update-types";
 
 const RELEASES_PATH = "/getpaseo/paseo/releases";
 // GitHub's releases.atom lists this many of the newest releases.

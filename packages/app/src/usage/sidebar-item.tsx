@@ -15,14 +15,17 @@ import {
   Text,
   useWindowDimensions,
   View,
-  type Animated,
   type LayoutChangeEvent,
   type PressableStateCallbackType,
 } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SidebarRowLabel } from "@/components/sidebar/sidebar-header-row";
 import { PressHighlight } from "@/components/ui/press-highlight";
-import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
+import {
+  SkeletonPulse,
+  type SkeletonPulseHandle,
+  useSkeletonPulse,
+} from "@/components/ui/skeleton";
 import { density } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -338,7 +341,7 @@ function UsageSummarySkeleton({ lines }: { lines: UsageSummaryLines }) {
   );
 }
 
-function UsageSummarySkeletonLine({ pulse }: { pulse: Animated.Value }) {
+function UsageSummarySkeletonLine({ pulse }: { pulse: SkeletonPulseHandle }) {
   return (
     <View style={styles.group}>
       <SkeletonPulse pulse={pulse} style={styles.skeletonIcon} />

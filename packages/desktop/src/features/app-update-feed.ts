@@ -1,5 +1,5 @@
 import { NIGHTLY_RELEASE_TAG } from "@getpaseo/protocol/release-track";
-import type { AppReleaseChannel } from "./app-update-rollout.js";
+import type { AppReleaseChannel } from "./app-update-types.js";
 
 const REPOSITORY = { owner: "getpaseo", repo: "paseo" } as const;
 

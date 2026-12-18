@@ -932,3 +932,69 @@ test("reusable Android run lookup finds valid android-nightly-apk artifacts and 
     "SHA256SUMS-0.21.3-nightly.20261202.1-android.txt",
   ]);
 });
+
+test("notes render the separated GPUI NATIVE-EXPERIMENTAL section idempotently without changing nightly.json schema", () => {
+  const { repository, tuesday } = runReleaseCycle();
+  try {
+    const state = recordAll(tuesday.state, tuesday.version, 15);
+    const snapshotBefore = serializeNightlyState(state);
+    const notes = renderNightlyNotes(state, { repository: "getpaseo/paseo" });
+
+    assert.equal(serializeNightlyState(state), snapshotBefore);
+    assert.equal(state.schemaVersion, 1);
+    assert.deepEqual(Object.keys(state.nightlies[0].platforms).sort(), [
+      "linux",
+      "macos",
+      "npm",
+      "windows",
+    ]);
+
+    const tableEnd = notes.indexOf("| npm | 0.21.3-nightly.20261215.1 |");
+    const regularHeading = notes.indexOf("### Regular desktop downloads");
+    const gpuiHeading = notes.indexOf("### ⚠️ GPUI Native — NATIVE-EXPERIMENTAL");
+    const changelogHeading = notes.indexOf("### Since last Nightly 0.21.3-nightly.20261214.1");
+
+    assert.ok(tableEnd !== -1);
+    assert.ok(regularHeading > tableEnd);
+    assert.ok(gpuiHeading > regularHeading);
+    assert.ok(changelogHeading > gpuiHeading);
+
+    assert.match(
+      notes,
+      /\[Download Electron Nightly\]\(https:\/\/paseo\.sh\/download\?channel=nightly\)/,
+    );
+    assert.match(
+      notes,
+      /\*\*For testers only\.\*\* Features may be missing or broken\. Bring a running Paseo daemon\. Use Direct connection or paste a pairing link\. QR scanning is unavailable\. Download updates manually\./,
+    );
+    assert.match(
+      notes,
+      /In Assets, look for \*\*Paseo-GPUI-NATIVE-EXPERIMENTAL\*\* and the exact version \*\*0\.21\.3-nightly\.20261215\.1\*\*\./,
+    );
+    assert.match(notes, /Apple silicon, macOS 15\+ · open the DMG and copy Paseo GPUI\.app/);
+    assert.match(notes, /Linux x64, Ubuntu 24\.04 test target · extract the tar\.gz/);
+    assert.match(notes, /Only use a set with both downloads and its SHA256SUMS file\./);
+
+    // Re-rendering (e.g. on retry or backfill) never duplicates the warning section.
+    const rerendered = renderNightlyNotes(parseNightlyState(snapshotBefore), {
+      repository: "getpaseo/paseo",
+    });
+    assert.equal(rerendered, notes);
+    assert.equal(rerendered.split("### ⚠️ GPUI Native — NATIVE-EXPERIMENTAL").length - 1, 1);
+
+    // Core asset rotation never touches GPUI NATIVE-EXPERIMENTAL assets.
+    const rotated = listRotatedAssets(
+      state,
+      [
+        `Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-${tuesday.version}.dmg`,
+        `Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-${tuesday.version}.tar.gz`,
+        `Paseo-GPUI-NATIVE-EXPERIMENTAL-SHA256SUMS-${tuesday.version}.txt`,
+        "Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-0.21.2-nightly.20261201.1.dmg",
+      ],
+      { keep: 1 },
+    );
+    assert.deepEqual(rotated, []);
+  } finally {
+    repository.cleanup();
+  }
+});

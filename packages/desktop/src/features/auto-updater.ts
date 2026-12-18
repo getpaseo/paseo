@@ -21,11 +21,8 @@ import {
 } from "./app-update-service.js";
 import { configureAppUpdateFeed } from "./app-update-feed.js";
 import { createAppUpdatePacing } from "./app-update-pacing.js";
-import {
-  rolloutBucket,
-  type AppReleaseChannel,
-  type AppUpdateCheckIntent,
-} from "./app-update-rollout.js";
+import { rolloutBucket } from "./app-update-rollout.js";
+import type { AppReleaseChannel, AppUpdateCheckIntent } from "./app-update-types.js";
 
 export {
   type AppReleaseChannel,

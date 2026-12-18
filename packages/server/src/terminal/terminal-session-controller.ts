@@ -434,15 +434,7 @@ export class TerminalSessionController {
 
   private async handleListTerminalsRequest(msg: ListTerminalsRequest): Promise<void> {
     if (!this.terminalManager) {
-      this.emit({
-        type: "list_terminals_response",
-        payload: {
-          ...(msg.cwd ? { cwd: msg.cwd } : {}),
-          terminals: [],
-          requestId: msg.requestId,
-        },
-      });
-      return;
+      throw new Error("Terminal manager not available");
     }
 
     try {
@@ -469,19 +461,11 @@ export class TerminalSessionController {
         },
       });
     } catch (error) {
-      this.sessionLogger.error({ err: error, cwd: msg.cwd }, "Failed to list terminals");
       if (error instanceof TerminalWorkerIncompatibleError) {
         this.emitIncompatible(msg, error);
         return;
       }
-      this.emit({
-        type: "list_terminals_response",
-        payload: {
-          ...(msg.cwd ? { cwd: msg.cwd } : {}),
-          terminals: [],
-          requestId: msg.requestId,
-        },
-      });
+      throw error;
     }
   }
 

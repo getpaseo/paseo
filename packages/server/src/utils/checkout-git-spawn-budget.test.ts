@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import pino from "pino";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createGitFixture } from "../test-utils/git-fixture.js";
+import { createTempDirSync, removeTempDir, removeTempDirSync } from "../test-utils/temp-dir.js";
 import { createFileObserver } from "../server/file-observer/index.js";
 import { createTestRegistries } from "../server/test-fixtures/reconciliation-registries.js";
 import { WorkspaceGitServiceImpl } from "../server/workspace-git-service.js";
@@ -45,43 +46,22 @@ function git(cwd: string, ...args: string[]): string {
   });
 }
 
-function initTrackedRepo(tempDir: string, name = "repo"): { repoDir: string; remoteDir: string } {
-  const remoteDir = join(tempDir, `${name}-remote.git`);
-  const repoDir = join(tempDir, name);
-  mkdirSync(remoteDir, { recursive: true });
-  mkdirSync(repoDir, { recursive: true });
-  git(remoteDir, "init", "--bare", "-b", "main");
-  git(repoDir, "init", "-b", "main");
-  git(repoDir, "config", "user.email", "test@test.com");
-  git(repoDir, "config", "user.name", "Test");
-  writeFileSync(join(repoDir, "README.md"), "initial\n");
-  git(repoDir, "add", ".");
-  git(repoDir, "commit", "-m", "initial");
-  git(repoDir, "remote", "add", "origin", remoteDir);
-  git(repoDir, "push", "-u", "origin", "main");
-  return { repoDir, remoteDir };
+async function initTrackedRepo(): Promise<{ repoDir: string; remoteDir: string }> {
+  const fixture = await createGitFixture({ withRemote: true });
+  return { repoDir: fixture.dir, remoteDir: fixture.remoteDir! };
 }
 
-function initGitHubRepo(input: {
-  tempDir: string;
-  name: string;
+async function initGitHubRepo(input: {
   branch: string;
   remoteUrl: string;
-}): { repoDir: string; headSha: string } {
-  const repoDir = join(input.tempDir, input.name);
-  mkdirSync(repoDir, { recursive: true });
-  git(repoDir, "init", "-b", "main");
-  git(repoDir, "config", "user.email", "test@test.com");
-  git(repoDir, "config", "user.name", "Test");
-  writeFileSync(join(repoDir, "README.md"), "initial\n");
-  git(repoDir, "add", ".");
-  git(repoDir, "commit", "-m", "initial");
-  git(repoDir, "checkout", "-b", input.branch);
-  writeFileSync(join(repoDir, "feature.txt"), "change\n");
-  git(repoDir, "add", ".");
-  git(repoDir, "commit", "-m", "feature commit");
-  git(repoDir, "remote", "add", "origin", input.remoteUrl);
-  return { repoDir, headSha: git(repoDir, "rev-parse", "HEAD").trim() };
+}): Promise<{ repoDir: string; headSha: string }> {
+  const fixture = await createGitFixture();
+  await fixture.git(["checkout", "-b", input.branch]);
+  writeFileSync(join(fixture.dir, "feature.txt"), "change\n");
+  await fixture.git(["add", "."]);
+  await fixture.git(["commit", "-m", "feature commit"]);
+  await fixture.git(["remote", "add", "origin", input.remoteUrl]);
+  return { repoDir: fixture.dir, headSha: await fixture.git(["rev-parse", "HEAD"]) };
 }
 
 function createFakeGitHubRunner(input: {
@@ -185,13 +165,13 @@ async function waitForObservationReady(
 
 describe("withManagedGitDiscoveryCeiling", () => {
   it("avoids double-wrapping for the same paseoHome", () => {
-    const tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-ceiling-wrap-")));
+    const tempDir = createTempDirSync("paseo-ceiling-wrap-", { cleanup: "manual" });
     try {
       const wrappedOnce = withManagedGitDiscoveryCeiling(runGitCommand, tempDir);
       const wrappedTwice = withManagedGitDiscoveryCeiling(wrappedOnce, tempDir);
       expect(wrappedTwice).toBe(wrappedOnce);
     } finally {
-      rmSync(tempDir, { recursive: true, force: true });
+      removeTempDirSync(tempDir);
     }
   });
 });
@@ -203,7 +183,7 @@ describe("Checkout Git spawn budgets", () => {
   const cleanups: Array<() => Promise<void> | void> = [];
 
   beforeEach(() => {
-    tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), "paseo-git-spawn-metrics-")));
+    tempDir = createTempDirSync("paseo-git-spawn-metrics-", { cleanup: "manual" });
     restoreAmbientGitEnv = isolateTestGitEnv();
     paseoHome = join(tempDir, "paseo-home");
     mkdirSync(paseoHome, { recursive: true });
@@ -216,11 +196,11 @@ describe("Checkout Git spawn budgets", () => {
     }
     restoreAmbientGitEnv?.();
     restoreAmbientGitEnv = null;
-    rmSync(tempDir, { recursive: true, force: true });
+    await removeTempDir(tempDir);
   });
 
   it("stays within budget on full Paseo worktree refresh (<= 7 clean, <= 8 with untracked files)", async () => {
-    const { repoDir } = initTrackedRepo(tempDir);
+    const { repoDir } = await initTrackedRepo();
     const created = await createWorktree({
       cwd: repoDir,
       worktreeSlug: "feature-spawn-count",
@@ -296,7 +276,7 @@ describe("Checkout Git spawn budgets", () => {
   });
 
   it("skips git status when preservedWorktreeDirty is supplied (structure-only refresh, <= 5 spawns)", async () => {
-    const { repoDir } = initTrackedRepo(tempDir);
+    const { repoDir } = await initTrackedRepo();
     git(repoDir, "checkout", "-b", "feature/structure-only");
     writeFileSync(join(repoDir, "file.txt"), "a\n");
     git(repoDir, "add", "file.txt");
@@ -333,7 +313,7 @@ describe("Checkout Git spawn budgets", () => {
   });
 
   it("skips ls-files in getCheckoutWorktreeState when no untracked files exist", async () => {
-    const { repoDir } = initTrackedRepo(tempDir);
+    const { repoDir } = await initTrackedRepo();
     git(repoDir, "checkout", "-b", "feature/wt-edit");
     writeFileSync(join(repoDir, "README.md"), "modified\n");
     const facts = await getCheckoutSnapshotFacts(repoDir, { paseoHome });
@@ -355,7 +335,7 @@ describe("Checkout Git spawn budgets", () => {
   });
 
   it("routes cold resolveRepoRoot/getProjectSlug/resolveRepoRemoteUrl to getCheckoutIdentity (<= 3 spawns cold, 0 warm)", async () => {
-    const { repoDir } = initTrackedRepo(tempDir);
+    const { repoDir, remoteDir } = await initTrackedRepo();
     const service = new WorkspaceGitServiceImpl({
       logger: pino({ enabled: false }),
       paseoHome,
@@ -370,7 +350,7 @@ describe("Checkout Git spawn budgets", () => {
 
     expect(realpathSync.native(repoRoot)).toBe(repoDir);
     expect(slug).toBe("repo");
-    expect(remoteUrl).toBe(join(tempDir, "repo-remote.git"));
+    expect(remoteUrl).toBe(remoteDir);
     // One cached getCheckoutIdentity call: <= 3 spawns (topology rev-parse, branch rev-parse, remote config).
     expect(coldMetrics.commands.length).toBeLessThanOrEqual(3);
     expect(
@@ -384,24 +364,18 @@ describe("Checkout Git spawn budgets", () => {
     startGitCommandMetrics();
     expect(realpathSync.native(await service.resolveRepoRoot(repoDir))).toBe(repoDir);
     expect(await service.getProjectSlug(repoDir)).toBe("repo");
-    expect(await service.resolveRepoRemoteUrl(repoDir)).toBe(join(tempDir, "repo-remote.git"));
+    expect(await service.resolveRepoRemoteUrl(repoDir)).toBe(remoteDir);
     const warmMetrics = stopGitCommandMetrics();
     expect(warmMetrics.commands).toHaveLength(0);
   });
 
   it("avoids double structural refresh and redundant rev-parse on cold registerWorkspace (<= 9 spawns)", async () => {
-    const repoDir = join(tempDir, "local-repo");
-    mkdirSync(repoDir, { recursive: true });
-    git(repoDir, "init", "-b", "main");
-    git(repoDir, "config", "user.email", "test@test.com");
-    git(repoDir, "config", "user.name", "Test");
-    writeFileSync(join(repoDir, "README.md"), "hello\n");
-    git(repoDir, "add", ".");
-    git(repoDir, "commit", "-m", "initial");
-    git(repoDir, "checkout", "-b", "feature/cold-open");
+    const fixture = await createGitFixture();
+    const repoDir = fixture.dir;
+    await fixture.git(["checkout", "-b", "feature/cold-open"]);
     writeFileSync(join(repoDir, "work.txt"), "line\n");
-    git(repoDir, "add", "work.txt");
-    git(repoDir, "commit", "-m", "work");
+    await fixture.git(["add", "work.txt"]);
+    await fixture.git(["commit", "-m", "work"]);
 
     const observer = createFileObserver();
     const service = new WorkspaceGitServiceImpl({
@@ -429,7 +403,7 @@ describe("Checkout Git spawn budgets", () => {
     expect(metrics.commands.filter((c) => c.args[0] === "rev-parse")).toHaveLength(1);
     expect(metrics.commands.filter((c) => c.args[0] === "status").length).toBeLessThanOrEqual(2);
     expect(metrics.commands.length).toBeLessThanOrEqual(9);
-  }, 60_000);
+  });
 
   it("handles unborn, detached/mid-rebase, ambiguous branch+tag, local/gone upstream, and legacy bare baseRef", async () => {
     // 1. Unborn repository
@@ -445,7 +419,7 @@ describe("Checkout Git spawn budgets", () => {
     });
 
     // 2. Ambiguous branch + tag (`release` branch ahead of `release` tag)
-    const { repoDir } = initTrackedRepo(tempDir, "edge-repo");
+    const { repoDir } = await initTrackedRepo();
     git(repoDir, "checkout", "-b", "release");
     writeFileSync(join(repoDir, "r1.txt"), "r1\n");
     git(repoDir, "add", "r1.txt");
@@ -516,7 +490,7 @@ describe("Checkout Git spawn budgets", () => {
         (c) => c.args[0] === "rev-parse" && c.args.includes("--git-path"),
       ),
     ).toHaveLength(0);
-    rmSync(rebaseMergeDir, { recursive: true, force: true });
+    removeTempDirSync(rebaseMergeDir);
 
     // 5. Legacy bare `baseRef` ("main") resolves with 0 show-ref spawns
     const legacyWt = await createWorktree({
@@ -541,7 +515,7 @@ describe("Checkout Git spawn budgets", () => {
   });
 
   it("recognizes default-layout worktrees without git worktree list while resolving nested plugin worktrees to their own root", async () => {
-    const { repoDir } = initTrackedRepo(tempDir, "ownership-repo");
+    const { repoDir } = await initTrackedRepo();
     const defaultWt = await createWorktree({
       cwd: repoDir,
       worktreeSlug: "default-layout",
@@ -578,9 +552,7 @@ describe("Checkout Git spawn budgets", () => {
   });
 
   it("passes remoteUrl from WorkspaceGitService into GitHubService with 0 git config remote.origin.url spawns", async () => {
-    const { repoDir, headSha } = initGitHubRepo({
-      tempDir,
-      name: "github-passthrough-repo",
+    const { repoDir, headSha } = await initGitHubRepo({
       branch: "feature/merged-pr",
       remoteUrl: "https://github.com/acme/widgets.git",
     });
@@ -633,9 +605,7 @@ describe("Checkout Git spawn budgets", () => {
   });
 
   it("shares origin URL resolution in standalone GitHubService, keeps github.com cached past 60s, and re-reads on forced standalone check", async () => {
-    const { repoDir, headSha } = initGitHubRepo({
-      tempDir,
-      name: "github-standalone-repo",
+    const { repoDir, headSha } = await initGitHubRepo({
       branch: "feature/standalone",
       remoteUrl: "https://github.com/acme/standalone.git",
     });
@@ -717,8 +687,8 @@ describe("Checkout Git spawn budgets", () => {
   });
 
   it("attributes every Git spawn during registerWorkspace, getCheckout, and loadIgnoredDirs with 0 unattributed commands", async () => {
-    const { repoDir } = initTrackedRepo(tempDir, "attribution-repo");
-    const { repoDir: identityRepoDir } = initTrackedRepo(tempDir, "attribution-identity-repo");
+    const { repoDir } = await initTrackedRepo();
+    const { repoDir: identityRepoDir } = await initTrackedRepo();
     writeFileSync(join(repoDir, ".gitignore"), "ignored-dir/\n");
     mkdirSync(join(repoDir, "ignored-dir"), { recursive: true });
     writeFileSync(join(repoDir, "ignored-dir", "junk.txt"), "x\n");
@@ -762,9 +732,8 @@ describe("Checkout Git spawn budgets", () => {
   });
 
   it("keeps initial refresh as the sole facts owner across saturated concurrent registerWorkspace calls", async () => {
-    const repoDirs = Array.from(
-      { length: 6 },
-      (_, index) => initTrackedRepo(tempDir, `saturated-repo-${index}`).repoDir,
+    const repoDirs = await Promise.all(
+      Array.from({ length: 6 }, async () => (await initTrackedRepo()).repoDir),
     );
     const service = new WorkspaceGitServiceImpl({
       paseoHome,
@@ -793,10 +762,10 @@ describe("Checkout Git spawn budgets", () => {
         (cmd) => cmd.args[0] === "for-each-ref" && cmd.provenance === "workspace-refresh:initial",
       ),
     ).toHaveLength(repoDirs.length);
-  }, 60_000);
+  });
 
   it("cuts cold getCheckoutIdentity to 1 rev-parse and warm getCheckoutIdentity + getCheckoutSnapshotFacts to 0 rev-parse spawns", async () => {
-    const { repoDir } = initTrackedRepo(tempDir, "phase2-revparse-budget");
+    const { repoDir, remoteDir } = await initTrackedRepo();
     const metadataReader = createGitMetadataReader({ paseoHome });
 
     // Cold getCheckoutIdentity: 1 rev-parse (topology), 0 rev-parse --abbrev-ref HEAD.
@@ -807,7 +776,7 @@ describe("Checkout Git spawn budgets", () => {
     expect(coldIdentity).toMatchObject({
       isGit: true,
       currentBranch: "main",
-      remoteUrl: join(tempDir, "phase2-revparse-budget-remote.git"),
+      remoteUrl: remoteDir,
     });
     expect(coldMetrics.commands.filter((c) => c.args[0] === "rev-parse")).toHaveLength(1);
     expect(coldMetrics.commands.filter((c) => c.args.includes("--abbrev-ref"))).toHaveLength(0);
@@ -867,7 +836,7 @@ describe("Checkout Git spawn budgets", () => {
   });
 
   it("shares config and refs across 5 linked worktrees on cold start (config <= 1, for-each-ref <= 1, remote === 0, unattributed === 0)", async () => {
-    const { repoDir } = initTrackedRepo(tempDir, "phase3-5wt-cold");
+    const { repoDir } = await initTrackedRepo();
     const worktreePaths: string[] = [];
     for (let index = 1; index <= 5; index += 1) {
       const created = await createWorktree({
@@ -933,10 +902,10 @@ describe("Checkout Git spawn budgets", () => {
     expect(
       runtimeMetrics.provenanceTop.find(([label]) => label === "unattributed"),
     ).toBeUndefined();
-  }, 60_000);
+  });
 
   it("runs warm 5-worktree WorkspaceReconciliationService pass with 0 git spawns", async () => {
-    const { repoDir } = initTrackedRepo(tempDir, "phase3-reconcile");
+    const { repoDir } = await initTrackedRepo();
     const worktreePaths: string[] = [];
     for (let index = 1; index <= 5; index += 1) {
       const created = await createWorktree({
@@ -1004,10 +973,10 @@ describe("Checkout Git spawn budgets", () => {
     await reconciliation.reconcileNow();
     const warmMetrics = stopGitCommandMetrics();
     expect(warmMetrics.commands).toEqual([]);
-  }, 60_000);
+  });
 
   it("short-circuits rev-list, merge-base, and diff --shortstat on a clean checkout at base (headOid === comparisonBaseOid)", async () => {
-    const { repoDir } = initTrackedRepo(tempDir, "phase4-clean-at-base");
+    const { repoDir } = await initTrackedRepo();
     const created = await createWorktree({
       cwd: repoDir,
       worktreeSlug: "clean-at-base",
@@ -1068,7 +1037,7 @@ describe("Checkout Git spawn budgets", () => {
   });
 
   it("reuses mergeBaseOid on warm working-tree edits (<= 2 spawns tracked-only, <= 3 with untracked)", async () => {
-    const { repoDir } = initTrackedRepo(tempDir, "phase4-worktree-edit");
+    const { repoDir } = await initTrackedRepo();
     git(repoDir, "checkout", "-b", "feature/diverged-edit");
     writeFileSync(join(repoDir, "committed.txt"), "c1\nc2\n");
     git(repoDir, "add", "committed.txt");
@@ -1139,7 +1108,7 @@ describe("Checkout Git spawn budgets", () => {
   });
 
   it("does not skip diff --shortstat in getCheckoutWorktreeState when HEAD commits race ahead of stale facts", async () => {
-    const { repoDir } = initTrackedRepo(tempDir, "phase4-head-race");
+    const { repoDir } = await initTrackedRepo();
     const metadataReader = createGitMetadataReader({ paseoHome });
 
     // Clean checkout at base: HEAD === origin/main.
@@ -1170,7 +1139,7 @@ describe("Checkout Git spawn budgets", () => {
   it.skipIf(!SUPPORTS_FETCH_PORCELAIN)(
     "cuts warm no-op background fetch to 1 spawn and origin/main FF narrow refresh to <= 2 spawns per worktree in WorkspaceGitService",
     async () => {
-      const { repoDir, remoteDir } = initTrackedRepo(tempDir, "phase4-bg-fetch");
+      const { repoDir, remoteDir } = await initTrackedRepo();
       // Real cloned repos already have `refs/remotes/origin/HEAD`; set it before starting observation
       // so the initial cold fetch warms `knownRefs` without creating `origin/HEAD` mid-test.
       git(repoDir, "remote", "set-head", "origin", "main");
@@ -1308,6 +1277,5 @@ describe("Checkout Git spawn budgets", () => {
         { timeout: 10_000, interval: 20 },
       );
     },
-    60_000,
   );
 });
