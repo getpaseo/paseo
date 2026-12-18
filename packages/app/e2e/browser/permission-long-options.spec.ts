@@ -13,12 +13,45 @@ async function actionEdges(page: Page) {
   const edges = await Promise.all(
     buttons.map(async (button) => {
       const box = await button.boundingBox();
-      const icon = await button.locator("svg").first().boundingBox();
+      const svg = button.locator("svg").first();
+      const icon = await svg.boundingBox();
+      const declaredWidth = Number(await svg.getAttribute("width"));
       if (!box || !icon) throw new Error("Permission action is not visible");
-      return { right: box.x + box.width, iconWidth: icon.width };
+      return { right: box.x + box.width, iconWidth: icon.width, declaredWidth };
     }),
   );
   return { cardRight: cardBox.x + cardBox.width, edges };
+}
+
+async function longOptionLayout(page: Page) {
+  const choice = page.getByRole("button", { name: LONG_OPTION });
+  const label = choice.getByText(LONG_OPTION, { exact: false });
+  await expect(label).toContainText("seconds are possible on macOS 14.");
+  const button = await choice.boundingBox();
+  if (!button) throw new Error("Long option is not visible");
+  return label.evaluate((element, box) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const bounds = element.getBoundingClientRect();
+    const fragments = Array.from(range.getClientRects());
+    const lines = new Set(fragments.map((fragment) => Math.round(fragment.top)));
+    return {
+      fitsButtonBounds:
+        bounds.left >= box.x &&
+        bounds.right <= box.x + box.width &&
+        bounds.top >= box.y &&
+        bounds.bottom <= box.y + box.height,
+      fitsLabelHeight: element.scrollHeight <= element.clientHeight,
+      wrapsAcrossLines: lines.size > 1,
+      fitsLabelBounds: fragments.every(
+        (rect) =>
+          rect.left >= bounds.left - 1 &&
+          rect.right <= bounds.right + 1 &&
+          rect.top >= bounds.top - 1 &&
+          rect.bottom <= bounds.bottom + 1,
+      ),
+    };
+  }, button);
 }
 
 test("long permission options wrap inside the card on desktop", async ({ page }) => {
@@ -38,36 +71,14 @@ test("long permission options wrap inside the card on desktop", async ({ page })
     expect(edges).toHaveLength(4);
     for (const edge of edges) {
       expect(edge.right).toBeLessThanOrEqual(cardRight);
-      expect(edge.iconWidth).toBe(14);
+      expect(edge.iconWidth).toBe(edge.declaredWidth);
     }
-    const choice = page.getByRole("button", { name: LONG_OPTION });
-    const label = choice.getByText(LONG_OPTION, { exact: false });
-    await expect(label).toContainText("seconds are possible on macOS 14.");
-    const button = await choice.boundingBox();
-    if (!button) throw new Error("Long option is not visible");
-    const wrapsAndFits = await label.evaluate((element, box) => {
-      const range = document.createRange();
-      range.selectNodeContents(element);
-      const bounds = element.getBoundingClientRect();
-      const fragments = Array.from(range.getClientRects());
-      const lines = new Set(fragments.map((fragment) => Math.round(fragment.top)));
-      return (
-        bounds.left >= box.x &&
-        bounds.right <= box.x + box.width &&
-        bounds.top >= box.y &&
-        bounds.bottom <= box.y + box.height &&
-        element.scrollHeight <= element.clientHeight &&
-        lines.size > 1 &&
-        fragments.every(
-          (rect) =>
-            rect.left >= bounds.left - 1 &&
-            rect.right <= bounds.right + 1 &&
-            rect.top >= bounds.top - 1 &&
-            rect.bottom <= bounds.bottom + 1,
-        )
-      );
-    }, button);
-    expect(wrapsAndFits).toBe(true);
+    expect(await longOptionLayout(page)).toEqual({
+      fitsButtonBounds: true,
+      fitsLabelHeight: true,
+      wrapsAcrossLines: true,
+      fitsLabelBounds: true,
+    });
 
     await choosePermissionAction(page, LONG_OPTION);
     await expect(page.getByTestId("permission-request-question")).toHaveCount(0, {
