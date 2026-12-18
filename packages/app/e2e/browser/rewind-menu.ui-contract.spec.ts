@@ -57,10 +57,16 @@ async function selectRewindOption(page: Page, name: string): Promise<void> {
 
 async function expectAcceptedImage(page: Page, session: MockAgentWorkspace) {
   await expect(page.getByTestId("user-message").last()).toHaveAttribute("aria-busy", "false");
+  await expectTimelineImage(session);
+}
+
+async function expectTimelineImage(session: MockAgentWorkspace) {
   await session.client.waitForFinish(session.agentId);
   const timeline = await session.client.fetchAgentTimeline(session.agentId);
   const message = timeline.entries.findLast(({ item }) => item.type === "user_message")?.item;
-  expect(message).toMatchObject({ type: "user_message", images: [{ mimeType: "image/png" }] });
+  const images = message?.type === "user_message" ? message.images : undefined;
+  expect(images).toMatchObject([{ mimeType: "image/png" }]);
+  return images![0]!;
 }
 
 async function rewindMessageWithImage(page: Page, prompt: string): Promise<void> {
@@ -463,13 +469,7 @@ test.describe("Rewind sheet", () => {
       await session.client.sendAgentMessage(session.agentId, prompt, {
         images: [{ data: COMPOSER_TEST_IMAGE_BASE64, mimeType: "image/png" }],
       });
-      await session.client.waitForFinish(session.agentId);
-      const timeline = await session.client.fetchAgentTimeline(session.agentId);
-      const message = timeline.entries.find(
-        ({ item }) => item.type === "user_message" && item.text === prompt,
-      )?.item;
-      const image = message?.type === "user_message" ? message.images?.[0] : undefined;
-      if (!image) throw new Error("Expected the sent message to include an uploaded image");
+      const image = await expectTimelineImage(session);
       expect(resolve(image.path).startsWith(resolve(process.env.E2E_PASEO_HOME!) + sep)).toBe(true);
       await unlink(image.path);
       await openAgentRoute(page, session);
