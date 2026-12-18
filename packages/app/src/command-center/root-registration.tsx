@@ -7,7 +7,6 @@ import CircleDashed from "lucide-react-native/icons/circle-dashed";
 import Copy from "lucide-react-native/icons/copy";
 import Folder from "lucide-react-native/icons/folder";
 import FolderPlus from "lucide-react-native/icons/folder-plus";
-import History from "lucide-react-native/icons/rotate-ccw-clock";
 import Home from "lucide-react-native/icons/house";
 import Import from "lucide-react-native/icons/import";
 import Keyboard from "lucide-react-native/icons/keyboard";
@@ -32,9 +31,8 @@ import { openWorkspaceSwitcherSticky } from "@/workspace-switcher";
 import { clearCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
 import {
-  buildOpenProjectRoute,
+  buildNewWorkspaceRoute,
   buildSchedulesRoute,
-  buildSessionsRoute,
   buildSettingsRoute,
 } from "@/utils/host-routes";
 import type { CommandCenterContribution, CommandCenterIconProps } from "./contributions";
@@ -45,9 +43,6 @@ import { getThemeCommandCenterIcon } from "./theme-icon";
 
 const ThemedPlus = withUnistyles(Plus, (theme) => ({ color: theme.colors.foregroundMuted }));
 const ThemedFolderPlus = withUnistyles(FolderPlus, (theme) => ({
-  color: theme.colors.foregroundMuted,
-}));
-const ThemedHistory = withUnistyles(History, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
 const ThemedCalendarClock = withUnistyles(CalendarClock, (theme) => ({
@@ -84,10 +79,6 @@ function AddProjectIcon({ size }: CommandCenterIconProps) {
 
 function SettingsIcon({ size }: CommandCenterIconProps) {
   return <ThemedSettings size={size} strokeWidth={2.2} />;
-}
-
-function HistoryIcon({ size }: CommandCenterIconProps) {
-  return <ThemedHistory size={size} strokeWidth={2.2} />;
 }
 
 function SchedulesIcon({ size }: CommandCenterIconProps) {
@@ -132,8 +123,7 @@ export function CommandCenterRootActions() {
   const openAddProject = useOpenAddProject();
   const { open: openImportSession, sheet: importSessionSheet } = useImportSession();
   const settingsRoute = useMemo<Href>(() => buildSettingsRoute(), []);
-  const homeRoute = useMemo<Href>(() => buildOpenProjectRoute(), []);
-  const sessionsRoute = useMemo<Href>(() => buildSessionsRoute(), []);
+  const homeRoute = useMemo<Href>(() => buildNewWorkspaceRoute(), []);
   const schedulesRoute = useMemo<Href>(() => buildSchedulesRoute(), []);
   const setShortcutsDialogOpen = useKeyboardShortcutsStore((state) => state.setShortcutsDialogOpen);
   // Narrow selector on purpose: a whole-store subscription would re-register every root action
@@ -235,31 +225,13 @@ export function CommandCenterRootActions() {
         visibility: "query",
         run: () => {
           clearCommandCenterFocusRestoreElement();
-          router.push(homeRoute);
+          router.navigate(homeRoute);
         },
         presentation: {
           kind: "action",
           title: t("shell.commandCenter.home"),
           sectionTitle: t("shell.commandCenter.actions"),
           icon: HomeIcon,
-        },
-      },
-      {
-        id: "history",
-        group: "actions",
-        groupRank: 0,
-        rank: 4,
-        keywords: ["history", "sessions", "recent"],
-        visibility: "always",
-        run: () => {
-          clearCommandCenterFocusRestoreElement();
-          router.push(sessionsRoute);
-        },
-        presentation: {
-          kind: "action",
-          title: t("sidebar.sections.sessions"),
-          sectionTitle: t("shell.commandCenter.actions"),
-          icon: HistoryIcon,
         },
       },
       {
@@ -419,7 +391,6 @@ export function CommandCenterRootActions() {
     openAddProject,
     openImportSession,
     schedulesRoute,
-    sessionsRoute,
     setGroupMode,
     setShortcutsDialogOpen,
     settingsRoute,

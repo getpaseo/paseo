@@ -64,7 +64,8 @@ test("the toolbar settles on one density without flipping as the window widens",
     await composer.expectToolbarWidthBetween(300, 395);
     await composer.startRecordingDensity();
     for (let width = 880; width <= 1000; width += 8) await composer.setWindowWidth(width);
-    await composer.expectAtMostOneDensityChange();
+    await composer.expectToggleInlineAtFullDensity();
+    await composer.expectOneDensityChange();
   });
 });
 

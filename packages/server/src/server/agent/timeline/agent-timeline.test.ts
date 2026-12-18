@@ -234,6 +234,7 @@ describe.each(
       firstMessageId: "m1",
       lastMessageId: "m1",
       expected: "First half and second half",
+      merges: true,
     },
     {
       scenario: "different message IDs",
@@ -241,6 +242,7 @@ describe.each(
       firstMessageId: "m0",
       lastMessageId: "m1",
       expected: " and second half",
+      merges: false,
     },
     {
       scenario: "different turns",
@@ -248,6 +250,7 @@ describe.each(
       firstMessageId: "m1",
       lastMessageId: "m1",
       expected: " and second half",
+      merges: false,
     },
     {
       scenario: "missing message IDs",
@@ -255,10 +258,11 @@ describe.each(
       firstMessageId: undefined,
       lastMessageId: undefined,
       expected: " and second half",
+      merges: false,
     },
   ])(
     "reads the newest assistant message across notifications for $scenario",
-    async ({ firstTurnId, firstMessageId, lastMessageId, expected }) => {
+    async ({ firstTurnId, firstMessageId, lastMessageId, expected, merges }) => {
       const timeline = createTimeline();
       const scope = root("a");
       await timeline.create(scope);
@@ -278,10 +282,76 @@ describe.each(
 
       expect(await timeline.lastAssistantMessage(scope)).toBe(expected);
       expect((await timeline.readRows(scope)).map(({ item }) => item)).toEqual(
-        entries.map(({ item }) => item),
+        merges
+          ? [
+              {
+                type: "assistant_message",
+                text: "First half and second half",
+                messageId: "m1",
+              },
+              ...entries.slice(1, 3).map(({ item }) => item),
+            ]
+          : entries.map(({ item }) => item),
       );
+      if (merges) {
+        const page = await timeline.fetch(scope, { direction: "tail", limit: 1 });
+        expect(
+          page.rows
+            .filter(({ item }) => item.type === "assistant_message")
+            .map(({ item }) => (item.type === "assistant_message" ? item.text : "")),
+        ).toEqual(["First half and second half"]);
+      }
     },
   );
+
+  it("keeps an assistant message whole across a plugin row between chunks", async () => {
+    const timeline = createTimeline();
+    const scope = root("a");
+    await timeline.create(scope);
+    await timeline.append(scope, [
+      { turnId: "turn", item: { type: "assistant_message", text: "First", messageId: "m1" } },
+      {
+        item: {
+          type: "plugin",
+          id: "notice",
+          pluginId: "demo",
+          kind: "notice",
+          version: 1,
+          data: { text: "working" },
+        },
+      },
+      { turnId: "turn", item: { type: "assistant_message", text: " second", messageId: "m1" } },
+    ]);
+
+    expect((await timeline.readRows(scope)).map(({ item }) => item)).toEqual([
+      { type: "assistant_message", text: "First second", messageId: "m1" },
+      {
+        type: "plugin",
+        id: "notice",
+        pluginId: "demo",
+        kind: "notice",
+        version: 1,
+        data: { text: "working" },
+      },
+    ]);
+  });
+
+  it("does not join assistant chunks across a reasoning row", async () => {
+    const timeline = createTimeline();
+    const scope = root("a");
+    await timeline.create(scope);
+    await timeline.append(scope, [
+      { turnId: "turn", item: { type: "assistant_message", text: "A", messageId: "m1" } },
+      { turnId: "turn", item: { type: "reasoning", text: "thinking" } },
+      { turnId: "turn", item: { type: "assistant_message", text: "B", messageId: "m1" } },
+    ]);
+
+    expect((await timeline.readRows(scope)).map(({ item }) => item)).toEqual([
+      { type: "assistant_message", text: "A", messageId: "m1" },
+      { type: "reasoning", text: "thinking" },
+      { type: "assistant_message", text: "B", messageId: "m1" },
+    ]);
+  });
 
   it("keeps provider child history apart from its parent's", async () => {
     const timeline = createTimeline();
@@ -316,6 +386,25 @@ describe.each(
     expect(after.size).toBe(0);
     expect(timeline.residentSize(root("a"))).toBe(0);
     expect(await timeline.open(root("a"))).toEqual(after);
+  });
+
+  it("forgets an agent's resident sizes and keeps its history", async () => {
+    const timeline = createTimeline();
+    const child = { agentId: "a", subagentId: "child" };
+    await timeline.create(root("a"));
+    await timeline.open(child);
+    await timeline.create(root("b"));
+    await append(timeline, "a", { type: "assistant_message", text: "parent" });
+    await timeline.append(child, [{ item: { type: "assistant_message", text: "child" } }]);
+    await append(timeline, "b", { type: "assistant_message", text: "other" });
+
+    timeline.forgetResidentSizes("a");
+
+    expect(timeline.residentSize(root("a"))).toBeNull();
+    expect(timeline.residentSize(child)).toBeNull();
+    expect(timeline.residentSize(root("b"))).toBe(1);
+    expect((await timeline.describe(root("a")))?.size).toBe(1);
+    expect((await timeline.describe(child))?.size).toBe(1);
   });
 
   it("bounds ingested content", async () => {
@@ -1818,7 +1907,7 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     expect(rows[1]).toMatchObject({ item: { status: "completed" }, turnMetrics: metrics });
   });
 
-  it("keeps a streaming assistant message whole when a steering prompt is recorded mid-stream", async () => {
+  it("keeps streaming assistant chunks separate when a steering prompt is recorded mid-stream", async () => {
     const timeline = new AgentTimeline(create());
     await timeline.create(scope, { epoch: "e" });
     await timeline.ingest(scope, {
@@ -1830,8 +1919,9 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     });
 
     expect((await timeline.readRows(scope)).map((row) => row.item)).toEqual([
-      { type: "assistant_message", text: "with the uncommitted changes.", messageId: "msg-1" },
+      { type: "assistant_message", text: "with the uncommit", messageId: "msg-1" },
       { type: "user_message", text: "keep going" },
+      { type: "assistant_message", text: "ted changes.", messageId: "msg-1" },
     ]);
   });
 

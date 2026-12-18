@@ -218,26 +218,37 @@ export function parseAgentMessages(text: string): AgentMessage[] | null {
   return parseMarkedMessages(text) ?? parseLegacyEnvelopes(text);
 }
 
-/** True when the prompt carries only finish/status notifications and no other user or agent message. */
-export function isNotificationOnlyPrompt(prompt: AgentPromptInput): boolean {
+/**
+ * When the prompt carries only `agent-notification` entries (no user text, agent messages, or
+ * other work), returns the deduplicated set of source agent IDs. Returns `null` when the prompt
+ * carries any non-notification work.
+ */
+export function getNotificationOnlySourceAgentIds(prompt: AgentPromptInput): Set<string> | null {
   let text: string;
   if (typeof prompt === "string") {
     text = prompt;
   } else {
-    if (!Array.isArray(prompt)) return false;
+    if (!Array.isArray(prompt)) return null;
     const parts: string[] = [];
     for (const block of prompt) {
-      if (block.type !== "text" || "mimeType" in block) return false;
+      if (block.type !== "text" || "mimeType" in block) return null;
       parts.push(block.text);
     }
     text = parts.join("\n");
   }
   const messages = parseAgentMessages(text);
-  return (
-    messages !== null &&
-    messages.length > 0 &&
-    messages.every((message) => message.source?.kind === "agent-notification")
-  );
+  if (!messages || messages.length === 0) return null;
+  const sources = new Set<string>();
+  for (const message of messages) {
+    if (message.source?.kind !== "agent-notification") return null;
+    sources.add(message.source.agentId);
+  }
+  return sources;
+}
+
+/** True when the prompt carries only finish/status notifications and no other user or agent message. */
+export function isNotificationOnlyPrompt(prompt: AgentPromptInput): boolean {
+  return getNotificationOnlySourceAgentIds(prompt) !== null;
 }
 
 export function parseAgentMessage(text: string): AgentMessage | null {

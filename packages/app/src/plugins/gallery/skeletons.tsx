@@ -1,16 +1,14 @@
-import { useMemo } from "react";
 import { View, type Animated } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsCard } from "@/components/settings";
+import { createCardRowGeometry } from "@/components/ui/control-geometry";
 import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
-import { settingsStyles } from "@/styles/settings";
 
 const ROWS = [0, 1, 2, 3];
 
 function RowSkeleton({ pulse }: { pulse: Animated.Value }) {
-  const rowStyle = useMemo(() => [settingsStyles.row, styles.row], []);
   return (
-    <View style={rowStyle}>
+    <View style={styles.row}>
       <SkeletonPulse pulse={pulse} style={styles.tile} />
       <View style={styles.text}>
         <SkeletonPulse pulse={pulse} style={styles.title} />
@@ -94,7 +92,10 @@ export function PluginPageSkeleton() {
 const styles = StyleSheet.create((theme) => {
   const shape = { backgroundColor: theme.colors.surface2, borderRadius: theme.borderRadius.sm };
   return {
-    row: { gap: theme.spacing[3] },
+    row: {
+      ...createCardRowGeometry(theme),
+      gap: theme.spacing[3],
+    },
     header: {
       flexDirection: "row",
       alignItems: "center",

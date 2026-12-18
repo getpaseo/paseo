@@ -7,6 +7,7 @@ test("plugin header and composer buttons share actions, menus, content, and upda
 }, info) => {
   test.setTimeout(240_000);
   await withButtonShowcase(page, info, async (buttons) => {
+    await buttons.readComposerStatus();
     await buttons.verifyObservationLifetime();
     await buttons.openWideMenusAndPopovers();
     await buttons.runAndUpdateActions();

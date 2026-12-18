@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { Text, type StyleProp, type TextStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useIsCompactFormFactor } from "@/constants/layout";
 
 interface ScreenTitleProps {
   children: ReactNode;
@@ -15,7 +16,11 @@ interface ScreenTitleProps {
  * HeaderIconBadge) — never nested inside this component.
  */
 export function ScreenTitle({ children, numberOfLines = 1, testID, style }: ScreenTitleProps) {
-  const combinedStyle = useMemo(() => [styles.text, style], [style]);
+  const isCompact = useIsCompactFormFactor();
+  const combinedStyle = useMemo(
+    () => [styles.text, isCompact ? styles.textCompact : styles.textWide, style],
+    [isCompact, style],
+  );
   return (
     <Text style={combinedStyle} numberOfLines={numberOfLines} testID={testID}>
       {children}
@@ -28,10 +33,12 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
     fontSize: theme.fontSize.base,
-    fontWeight: {
-      xs: "400",
-      md: "300",
-    },
     color: theme.colors.foreground,
+  },
+  textCompact: {
+    fontWeight: "400",
+  },
+  textWide: {
+    fontWeight: "300",
   },
 }));

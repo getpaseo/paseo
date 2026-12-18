@@ -1,8 +1,11 @@
 import type { CreateObservationBackend } from "./internal/contracts.js";
 import { createLinuxBackend } from "./internal/linux.js";
+import { createNativeChangesBackend } from "./internal/native-changes.js";
 import { createNativeRecursiveBackend } from "./internal/native-recursive.js";
 import { createObserverPaths } from "./internal/paths.js";
 import { FileObserverService } from "./internal/service.js";
+
+export { FileObservationLimitError } from "./internal/errors.js";
 
 export type FileChangeType = "create" | "update" | "delete";
 
@@ -15,6 +18,12 @@ export interface FileObserverOptions {
   ignore?: string[];
   // Aborting before `subscribe()` resolves stops the startup scan and rejects with the reason.
   signal?: AbortSignal;
+  // "changes" reports that something changed without keeping a file inventory: no startup scan
+  // and no size limit, but no recovered paths either. A burst the platform watcher drops arrives
+  // as one update of the root, and every native event is an "update" (no create/delete split).
+  // For consumers that only need to know when to re-read state, such as Git status. Linux keeps
+  // its directory watcher, whose limit protects inotify itself.
+  precision?: "exact" | "changes";
 }
 
 export type FileObserverCallback = (error: Error | null, events: FileChange[]) => void;
@@ -65,7 +74,10 @@ export function createFileObserver(): FileObserver {
   const paths = createObserverPaths(platform);
   const createBackend: CreateObservationBackend =
     platform === "darwin" || platform === "win32"
-      ? (host) => createNativeRecursiveBackend(host, paths)
+      ? (host) =>
+          host.precision === "changes"
+            ? createNativeChangesBackend(host)
+            : createNativeRecursiveBackend(host, paths)
       : (host) => createLinuxBackend(host, paths);
   return new FileObserverService(createBackend, paths);
 }

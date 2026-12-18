@@ -44,7 +44,7 @@ const agent = await client.agents.create({
 | `options`          | Provider-native settings such as sandbox and permission rules. |
 | `systemPrompt`     | Additional system or developer instructions.                   |
 | `mcpServers`       | Session-scoped MCP servers.                                    |
-| `toolPolicy`       | Exact preapproval rules for MCP tools.                         |
+| `toolPolicy`       | [Tool policy](/docs/sdk/reference#tool-policy).                |
 
 [Provider options](/docs/sdk/provider-options) lists the accepted sandbox and permission settings.
 

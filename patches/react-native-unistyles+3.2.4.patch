@@ -158,13 +158,504 @@ index a9c1804..f5a3c20 100644
  
          return Insets(
              this._insets.top / density,
-diff --git a/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTreeManager.cpp b/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTreeManager.cpp
-index 01026dc..3786ec4 100644
---- a/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTreeManager.cpp
-+++ b/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTreeManager.cpp
-@@ -17,13 +17,16 @@ void shadow::ShadowTreeManager::updateShadowTree(jsi::Runtime& rt) {
+diff --git a/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.cpp b/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.cpp
+index 7960fd7..a20b884 100644
+--- a/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.cpp
++++ b/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.cpp
+@@ -60,37 +60,51 @@ void core::UnistylesRegistry::updateTheme(jsi::Runtime& rt, std::string& themeNa
+ 
+ void core::UnistylesRegistry::linkShadowNodeWithUnistyle(
+     jsi::Runtime& rt,
+-    const ShadowNodeFamily* shadowNodeFamily,
++    const ShadowNodeFamily::Shared& shadowNodeFamily,
+     std::vector<std::shared_ptr<UnistyleData>>& unistylesData,
+     std::optional<folly::dynamic> initialScopedUpdate
+ ) {
+-    this->trafficController.withLock([this, &rt, &unistylesData, shadowNodeFamily, &initialScopedUpdate](){
++    // released after unlocking, so a family destructor never runs within the lock
++    shadow::ReleasedFamilies releasedFamilies;
++
++    this->trafficController.withLock([this, &unistylesData, &shadowNodeFamily, &initialScopedUpdate, &releasedFamilies](){
++        auto family = shadowNodeFamily.get();
++        auto it = this->_shadowRegistry.find(family);
++
+         // Clear suspension state if this family was previously suspended
+-        if (_suspendedFamilies.erase(shadowNodeFamily) > 0) {
+-            auto* mutableFamily = const_cast<ShadowNodeFamily*>(shadowNodeFamily);
+-            mutableFamily->nativeProps_DEPRECATED.reset();
++        if (it != this->_shadowRegistry.end() && it->second.isSuspended) {
++            shadow::resetNativeProps(family);
+             // Clear old registry entries to prevent stale UnistyleData accumulation
+-            this->_shadowRegistry.erase(shadowNodeFamily);
+-            // Remove any stale traffic controller entry (e.g. from a theme change during suspension)
+-            this->trafficController.removeShadowNode(shadowNodeFamily);
++            // and any stale traffic controller entry (e.g. from a theme change during suspension)
++            this->forgetFamilyUnsafe(family, releasedFamilies);
          }
  
+-        std::for_each(unistylesData.begin(), unistylesData.end(), [this, shadowNodeFamily](std::shared_ptr<UnistyleData> unistyleData){
+-            this->_shadowRegistry[shadowNodeFamily].emplace_back(unistyleData);
+-        });
++        auto& linkedFamily = this->_shadowRegistry[family];
++
++        linkedFamily.family = shadowNodeFamily;
++        linkedFamily.unistyles.insert(linkedFamily.unistyles.end(), unistylesData.begin(), unistylesData.end());
+ 
+         // Required for scoped themes to apply on initial mount
+         if (initialScopedUpdate.has_value()) {
+-            shadow::ShadowLeafUpdates updates;
++            this->trafficController.setUpdate(shadowNodeFamily, std::move(*initialScopedUpdate));
++        }
+ 
+-            updates.emplace(shadowNodeFamily, std::move(*initialScopedUpdate));
+-            this->trafficController.setUpdates(updates);
++        // a session without dependency changes never reaches buildDependencyMap, so link sweeps too
++        if (this->_shadowRegistry.size() >= this->_sweepThreshold) {
++            this->sweepOrphanedFamiliesUnsafe(releasedFamilies);
++            this->_sweepThreshold = std::max(MIN_SWEEP_THRESHOLD, this->_shadowRegistry.size() * 2);
+         }
+     });
+ }
+ 
+ void core::UnistylesRegistry::removeDuplicatedUnistyles(const ShadowNodeFamily *shadowNodeFamily, std::vector<core::Unistyle::Shared>& unistyles) {
+-    auto targetFamilyUnistyles = this->_shadowRegistry[shadowNodeFamily];
++    auto it = this->_shadowRegistry.find(shadowNodeFamily);
++
++    if (it == this->_shadowRegistry.end()) {
++        return;
++    }
++
++    auto& targetFamilyUnistyles = it->second.unistyles;
+ 
+     unistyles.erase(
+         std::remove_if(
+@@ -111,23 +125,54 @@ void core::UnistylesRegistry::removeDuplicatedUnistyles(const ShadowNodeFamily *
+ }
+ 
+ void core::UnistylesRegistry::unlinkShadowNodeWithUnistyles(const ShadowNodeFamily* shadowNodeFamily) {
+-    this->trafficController.withLock([this, shadowNodeFamily](){
+-        this->_shadowRegistry.erase(shadowNodeFamily);
+-        this->_suspendedFamilies.erase(shadowNodeFamily);
+-        this->trafficController.removeShadowNode(shadowNodeFamily);
++    shadow::ReleasedFamilies releasedFamilies;
++
++    this->trafficController.withLock([this, shadowNodeFamily, &releasedFamilies](){
++        this->forgetFamilyUnsafe(shadowNodeFamily, releasedFamilies);
+     });
+ }
+ 
++void core::UnistylesRegistry::forgetFamilyUnsafe(const ShadowNodeFamily* shadowNodeFamily, shadow::ReleasedFamilies& releasedFamilies) {
++    auto it = this->_shadowRegistry.find(shadowNodeFamily);
++
++    if (it != this->_shadowRegistry.end()) {
++        releasedFamilies.emplace_back(std::move(it->second.family));
++        this->_shadowRegistry.erase(it);
++    }
++
++    this->trafficController.removeShadowNode(shadowNodeFamily, releasedFamilies);
++}
++
++void core::UnistylesRegistry::sweepOrphanedFamiliesUnsafe(shadow::ReleasedFamilies& releasedFamilies) {
++    // shadow nodes own their family and React Native keeps only weak references beside them, so a
++    // family owned by our pin alone left every shadow tree without an unlink and can't come back
++    std::vector<const ShadowNodeFamily*> orphanedFamilies;
++
++    for (const auto& [family, linkedFamily] : this->_shadowRegistry) {
++        if (linkedFamily.family.use_count() == 1) {
++            orphanedFamilies.emplace_back(family);
++        }
++    }
++
++    for (const auto* family : orphanedFamilies) {
++        this->forgetFamilyUnsafe(family, releasedFamilies);
++    }
++}
++
+ void core::UnistylesRegistry::suspendShadowNode(const ShadowNodeFamily* shadowNodeFamily) {
+     this->trafficController.withLock([this, shadowNodeFamily](){
+-        if (this->_shadowRegistry.contains(shadowNodeFamily)) {
+-            this->_suspendedFamilies.insert(shadowNodeFamily);
++        auto it = this->_shadowRegistry.find(shadowNodeFamily);
++
++        if (it != this->_shadowRegistry.end()) {
++            it->second.isSuspended = true;
+         }
+     });
+ }
+ 
+ bool core::UnistylesRegistry::isSuspended(const ShadowNodeFamily* family) const noexcept {
+-    return _suspendedFamilies.count(family) > 0;
++    auto it = this->_shadowRegistry.find(family);
++
++    return it != this->_shadowRegistry.end() && it->second.isSuspended;
+ }
+ 
+ std::shared_ptr<core::StyleSheet> core::UnistylesRegistry::addStyleSheet(jsi::Runtime& rt, core::StyleSheetType type, jsi::Object&& rawValue) {
+@@ -143,34 +188,40 @@ core::DependencyMap core::UnistylesRegistry::buildDependencyMap(std::vector<Unis
+     core::DependencyMap dependencyMap;
+ 
+     std::unordered_set<UnistyleDependency> uniqueDependencies(deps.begin(), deps.end());
++    shadow::ReleasedFamilies releasedFamilies;
+ 
+-    for (const auto& [family, unistyles] : this->_shadowRegistry) {
+-        bool hasAnyOfDependencies = false;
++    this->trafficController.withLock([this, &dependencyMap, &uniqueDependencies, &releasedFamilies](){
++        // we iterate the whole registry anyway, so drop families unmounted without unlink first
++        this->sweepOrphanedFamiliesUnsafe(releasedFamilies);
+ 
+-        // Check if any dependency matches
+-        for (const auto& unistyleData : unistyles) {
+-            for (const auto& dep : unistyleData->unistyle->dependencies) {
+-                if (uniqueDependencies.count(dep)) {
+-                    hasAnyOfDependencies = true;
+-                    break;
++        for (const auto& [family, linkedFamily] : this->_shadowRegistry) {
++            bool hasAnyOfDependencies = false;
++
++            // Check if any dependency matches
++            for (const auto& unistyleData : linkedFamily.unistyles) {
++                for (const auto& dep : unistyleData->unistyle->dependencies) {
++                    if (uniqueDependencies.count(dep)) {
++                        hasAnyOfDependencies = true;
++                        break;
++                    }
+                 }
++
++                if (hasAnyOfDependencies) {
++                    break;
++                };
+             }
+ 
+-            if (hasAnyOfDependencies) {
+-                break;
+-            };
+-        }
++            if (!hasAnyOfDependencies) {
++                continue;
++            }
+ 
+-        if (!hasAnyOfDependencies) {
+-            continue;
++            dependencyMap[family].insert(
++                dependencyMap[family].end(),
++                linkedFamily.unistyles.begin(),
++                linkedFamily.unistyles.end()
++            );
+         }
+-
+-        dependencyMap[family].insert(
+-            dependencyMap[family].end(),
+-            unistyles.begin(),
+-            unistyles.end()
+-        );
+-    }
++    });
+ 
+     return dependencyMap;
+ }
+@@ -178,25 +229,35 @@ core::DependencyMap core::UnistylesRegistry::buildDependencyMap(std::vector<Unis
+ // called from proxied function only, we don't know host
+ // so we need to rebuild all instances as they may have different variants
+ void core::UnistylesRegistry::shadowLeafUpdateFromUnistyle(jsi::Runtime& rt, Unistyle::Shared unistyle, jsi::Value& maybePressableId) {
+-    shadow::ShadowLeafUpdates updates;
+-    this->trafficController.withLock([this, &rt, &maybePressableId, unistyle, &updates](){
++    this->trafficController.withLock([this, &rt, &maybePressableId, unistyle](){
+         auto parser = parser::Parser(nullptr);
+         std::optional<std::string> pressableId = maybePressableId.isString()
+             ? std::make_optional(maybePressableId.asString(rt).utf8(rt))
+             : std::nullopt;
+ 
+-        for (const auto& [family, unistyles] : this->_shadowRegistry) {
+-            for (const auto& unistyleData : unistyles) {
++        for (const auto& [family, linkedFamily] : this->_shadowRegistry) {
++            for (const auto& unistyleData : linkedFamily.unistyles) {
+                 if (unistyleData->unistyle == unistyle) {
+-                    updates[family] = parser.parseStylesToShadowTreeStyles(rt, { unistyleData });
++                    this->trafficController.setUpdate(linkedFamily.family, parser.parseStylesToShadowTreeStyles(rt, { unistyleData }));
+                 }
+             }
+         }
+-
+-        this->trafficController.setUpdates(updates);
+     });
+ }
+ 
++void core::UnistylesRegistry::queueShadowLeafUpdatesUnsafe(shadow::ShadowLeafUpdates& updates) {
++    for (auto& [family, props] : updates) {
++        auto it = this->_shadowRegistry.find(family);
++
++        // unlinked or swept since the dependency map was built, there is nothing to update
++        if (it == this->_shadowRegistry.end()) {
++            continue;
++        }
++
++        this->trafficController.setUpdate(it->second.family, std::move(props));
++    }
++}
++
+ std::vector<std::shared_ptr<core::StyleSheet>>core::UnistylesRegistry::getStyleSheetsToRefresh(std::vector<UnistyleDependency>& unistylesDependencies) {
+     std::vector<std::shared_ptr<core::StyleSheet>> stylesheetsToRefresh;
+     std::unordered_set<UnistyleDependency> depSet(
+@@ -263,10 +324,15 @@ void core::UnistylesRegistry::setScopedTheme(std::optional<std::string> themeNam
+ }
+ 
+ void core::UnistylesRegistry::destroy() {
++    // released at return, after unlocking
++    auto pendingUpdates = this->trafficController.withLock([this](){
++        return this->trafficController.takeUpdates();
++    });
++
+     this->_state.reset();
+     this->_styleSheetRegistry.clear();
+     this->_shadowRegistry.clear();
+-    this->_suspendedFamilies.clear();
++    this->_sweepThreshold = MIN_SWEEP_THRESHOLD;
+     this->_scopedTheme = std::nullopt;
+     _nextStyleSheetTag.store(0);
+ }
+diff --git a/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.h b/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.h
+index f501232..65fb0dd 100644
+--- a/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.h
++++ b/node_modules/react-native-unistyles/cxx/core/UnistylesRegistry.h
+@@ -23,6 +23,16 @@ using namespace facebook::react;
+ 
+ using DependencyMap = std::unordered_map<const ShadowNodeFamily*, std::vector<std::shared_ptr<UnistyleData>>>;
+ 
++// Paseo backport of https://github.com/jpudysz/react-native-unistyles/pull/1266 (3.4.0): the
++// registry pins every linked family, so its raw key never outlives the family. React can free an
++// unmounted family before its ref cleanup unlinks it, or never unlink it at all (a node removed
++// while its <Suspense> boundary was suspended only gets suspend()).
++struct LinkedFamily {
++    ShadowNodeFamily::Shared family;
++    std::vector<std::shared_ptr<UnistyleData>> unistyles;
++    bool isSuspended = false;
++};
++
+ struct UnistylesRegistry: public StyleSheetRegistry {
+     static UnistylesRegistry& get();
+ 
+@@ -40,13 +50,16 @@ struct UnistylesRegistry: public StyleSheetRegistry {
+     UnistylesState& getState();
+     void createState();
+     std::vector<std::shared_ptr<core::StyleSheet>> getStyleSheetsToRefresh(std::vector<UnistyleDependency>& unistylesDependencies);
+-    void linkShadowNodeWithUnistyle(jsi::Runtime& rt, const ShadowNodeFamily*, std::vector<std::shared_ptr<UnistyleData>>& unistylesData, std::optional<folly::dynamic> initialScopedUpdate = std::nullopt);
++    void linkShadowNodeWithUnistyle(jsi::Runtime& rt, const ShadowNodeFamily::Shared&, std::vector<std::shared_ptr<UnistyleData>>& unistylesData, std::optional<folly::dynamic> initialScopedUpdate = std::nullopt);
+     void unlinkShadowNodeWithUnistyles(const ShadowNodeFamily*);
+     void suspendShadowNode(const ShadowNodeFamily*);
+     bool isSuspended(const ShadowNodeFamily*) const noexcept;
+     std::shared_ptr<core::StyleSheet> addStyleSheet(jsi::Runtime& rt, core::StyleSheetType type, jsi::Object&& rawValue);
+     DependencyMap buildDependencyMap(std::vector<UnistyleDependency>& deps);
+     void shadowLeafUpdateFromUnistyle(jsi::Runtime& rt, Unistyle::Shared unistyle, jsi::Value& maybePressableId);
++    // call it only within trafficController.withLock!
++    // queues updates for families that are still linked, pinned by their registry entry
++    void queueShadowLeafUpdatesUnsafe(shadow::ShadowLeafUpdates& updates);
+     shadow::ShadowTrafficController trafficController{};
+     const std::optional<std::string> getScopedTheme();
+     void removeDuplicatedUnistyles(const ShadowNodeFamily* shadowNodeFamily, std::vector<core::Unistyle::Shared>& unistyles);
+@@ -61,8 +74,16 @@ private:
+     std::optional<std::string> _scopedTheme{};
+     std::unique_ptr<UnistylesState> _state{};
+     std::unordered_map<int, std::shared_ptr<core::StyleSheet>> _styleSheetRegistry{};
+-    std::unordered_map<const ShadowNodeFamily*, std::vector<std::shared_ptr<UnistyleData>>> _shadowRegistry{};
+-    std::unordered_set<const ShadowNodeFamily*> _suspendedFamilies{};
++    static constexpr size_t MIN_SWEEP_THRESHOLD = 64;
++
++    std::unordered_map<const ShadowNodeFamily*, LinkedFamily> _shadowRegistry{};
++    // link sweeps once the registry doubles, so the sweep is amortized O(1) per link
++    size_t _sweepThreshold = MIN_SWEEP_THRESHOLD;
++
++    // call them only within trafficController.withLock!
++    // pins are moved to releasedFamilies, so they can be released after unlocking
++    void forgetFamilyUnsafe(const ShadowNodeFamily* shadowNodeFamily, shadow::ReleasedFamilies& releasedFamilies);
++    void sweepOrphanedFamiliesUnsafe(shadow::ReleasedFamilies& releasedFamilies);
+ };
+ 
+ inline UnistylesRegistry& UnistylesRegistry::get() {
+diff --git a/node_modules/react-native-unistyles/cxx/hybridObjects/HybridShadowRegistry.cpp b/node_modules/react-native-unistyles/cxx/hybridObjects/HybridShadowRegistry.cpp
+index c3e6061..5429acc 100644
+--- a/node_modules/react-native-unistyles/cxx/hybridObjects/HybridShadowRegistry.cpp
++++ b/node_modules/react-native-unistyles/cxx/hybridObjects/HybridShadowRegistry.cpp
+@@ -102,7 +102,7 @@ jsi::Value HybridShadowRegistry::link(jsi::Runtime &rt, const jsi::Value &thisVa
+ 
+     registry.linkShadowNodeWithUnistyle(
+         rt,
+-        &shadowNodeWrapper->getFamily(),
++        shadowNodeWrapper->getFamilyShared(),
+         unistylesData,
+         std::move(initialScopedUpdate)
+     );
+diff --git a/node_modules/react-native-unistyles/cxx/parser/Parser.cpp b/node_modules/react-native-unistyles/cxx/parser/Parser.cpp
+index 536d771..591566a 100644
+--- a/node_modules/react-native-unistyles/cxx/parser/Parser.cpp
++++ b/node_modules/react-native-unistyles/cxx/parser/Parser.cpp
+@@ -442,7 +442,7 @@ void parser::Parser::rebuildShadowLeafUpdates(jsi::Runtime& rt, core::Dependency
+             updates.emplace(shadowNode, std::move(rawProps));
+         }
+ 
+-        registry.trafficController.setUpdates(updates);
++        registry.queueShadowLeafUpdatesUnsafe(updates);
+         registry.trafficController.resumeUnistylesTraffic();
+     });
+ }
+diff --git a/node_modules/react-native-unistyles/cxx/shadowTree/ShadowLeafUpdate.h b/node_modules/react-native-unistyles/cxx/shadowTree/ShadowLeafUpdate.h
+index 1cdc1b3..32b48f5 100644
+--- a/node_modules/react-native-unistyles/cxx/shadowTree/ShadowLeafUpdate.h
++++ b/node_modules/react-native-unistyles/cxx/shadowTree/ShadowLeafUpdate.h
+@@ -2,6 +2,9 @@
+ 
+ #include <jsi/jsi.h>
+ #include <folly/dynamic.h>
++#include <memory>
++#include <mutex>
++#include <vector>
+ #include <react/renderer/uimanager/UIManager.h>
+ 
+ namespace margelo::nitro::unistyles::shadow {
+@@ -12,4 +15,39 @@ using namespace facebook::react;
+ // translates Unistyles changes to unified shadow tree changes
+ using ShadowLeafUpdates = std::unordered_map<const ShadowNodeFamily*, folly::dynamic>;
+ 
++// Paseo backport of https://github.com/jpudysz/react-native-unistyles/pull/1266 (3.4.0) and the
++// pinned updates of 3.8.0: a pending update pins its family, so its raw key stays valid until the
++// update is committed, even when React frees the shadow node first.
++struct PinnedShadowLeafUpdate {
++    ShadowNodeFamily::Shared family;
++    folly::dynamic props;
++};
++
++using PinnedShadowLeafUpdates = std::unordered_map<const ShadowNodeFamily*, PinnedShadowLeafUpdate>;
++
++// Pins moved out within the traffic lock and dropped after unlocking, so a family destructor
++// (and its onUnmountedFamilyDestroyed callback) never runs while the lock is held.
++using ReleasedFamilies = std::vector<ShadowNodeFamily::Shared>;
++
++// React Native 0.86.1+ reads and writes nativeProps_DEPRECATED under nativePropsMutex
++// (ShadowNode::clone, UIManager::setNativeProps). Writing it without that lock races with a
++// clone on another thread. Backport of NativeProps.h from Unistyles 3.9.1.
++inline void mergeNativeProps(const ShadowNodeFamily* family, const folly::dynamic& props) {
++    std::lock_guard<std::mutex> lock(family->nativePropsMutex);
++
++    if (family->nativeProps_DEPRECATED && family->nativeProps_DEPRECATED->isObject()) {
++        family->nativeProps_DEPRECATED->update(props);
++
++        return;
++    }
++
++    family->nativeProps_DEPRECATED = std::make_unique<folly::dynamic>(props);
++}
++
++inline void resetNativeProps(const ShadowNodeFamily* family) {
++    std::lock_guard<std::mutex> lock(family->nativePropsMutex);
++
++    family->nativeProps_DEPRECATED.reset();
++}
++
+ }
+diff --git a/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTrafficController.h b/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTrafficController.h
+index aafbece..27a9122 100644
+--- a/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTrafficController.h
++++ b/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTrafficController.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #import "mutex"
++#import "utility"
+ #import "ShadowLeafUpdate.h"
+ 
+ namespace margelo::nitro::unistyles::shadow {
+@@ -20,40 +21,30 @@ struct ShadowTrafficController {
+         this->_canCommit = true;
+     }
+ 
+-    inline shadow::ShadowLeafUpdates& getUpdates() {
++    inline void setUpdate(ShadowNodeFamily::Shared family, folly::dynamic props) {
+         // call it only within withLock!
+-        return _unistylesUpdates;
+-    }
+-
+-    inline void setUpdates(shadow::ShadowLeafUpdates& newUpdates) {
+-        // call it only within withLock!
+-        auto& targetUpdates = _unistylesUpdates;
+-
+-        // this is important as overriding updates may skip some interim changes
+-        // Unistyles emits different events so this will make sure that everything is synced
+-        std::for_each(newUpdates.begin(), newUpdates.end(), [&targetUpdates](auto& pair){
+-            if (targetUpdates.contains(pair.first)) {
+-                targetUpdates[pair.first] = std::move(pair.second);
++        // a replaced entry pins the same family as the new one, so this never drops a last owner
++        auto key = family.get();
+ 
+-                return;
+-            }
+-
+-            targetUpdates.emplace(pair.first, std::move(pair.second));
+-        });
++        _unistylesUpdates.insert_or_assign(key, PinnedShadowLeafUpdate{std::move(family), std::move(props)});
+     }
+ 
+-    inline void removeShadowNode(const ShadowNodeFamily* shadowNodeFamily) {
++    inline PinnedShadowLeafUpdates takeUpdates() {
+         // call it only within withLock!
+-        if (_unistylesUpdates.contains(shadowNodeFamily)) {
+-            _unistylesUpdates.erase(shadowNodeFamily);
+-        }
++        // drains the queue, the caller owns the pins and releases them after unlocking
++        return std::exchange(_unistylesUpdates, {});
+     }
+ 
+-    inline void restore() {
++    inline void removeShadowNode(const ShadowNodeFamily* shadowNodeFamily, ReleasedFamilies& releasedFamilies) {
+         // call it only within withLock!
++        auto it = _unistylesUpdates.find(shadowNodeFamily);
++
++        if (it == _unistylesUpdates.end()) {
++            return;
++        }
+ 
+-        _unistylesUpdates = {};
+-        _canCommit = false;
++        releasedFamilies.emplace_back(std::move(it->second.family));
++        _unistylesUpdates.erase(it);
+     }
+ 
+     template <typename F>
+@@ -65,7 +56,7 @@ struct ShadowTrafficController {
+ 
+ private:
+     std::atomic<bool> _canCommit = false;
+-    shadow::ShadowLeafUpdates _unistylesUpdates{};
++    PinnedShadowLeafUpdates _unistylesUpdates{};
+ 
+     // this struct should be accessed in thread-safe manner. Otherwise shadow tree updates
+     // from different threads will break it
+diff --git a/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTreeManager.cpp b/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTreeManager.cpp
+index 01026dc..f2e3079 100644
+--- a/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTreeManager.cpp
++++ b/node_modules/react-native-unistyles/cxx/shadowTree/ShadowTreeManager.cpp
+@@ -9,31 +9,60 @@ using AffectedNodes = std::unordered_map<const ShadowNodeFamily*, std::unordered
+ void shadow::ShadowTreeManager::updateShadowTree(jsi::Runtime& rt) {
+     auto& registry = core::UnistylesRegistry::get();
+ 
++    // Paseo: the drained updates pin their families, so the raw pointers below stay valid during
++    // the commit. Declared outside of the lock, so the last pin is released after unlocking.
++    PinnedShadowLeafUpdates pinnedUpdates;
++
+     registry.trafficController.withLock([&](){
+-        auto updates = registry.trafficController.getUpdates();
++        pinnedUpdates = registry.trafficController.takeUpdates();
+ 
+-        if (updates.empty()) {
++        if (pinnedUpdates.empty()) {
+             return;
+         }
+ 
++        ShadowLeafUpdates updates;
++        updates.reserve(pinnedUpdates.size());
++
++        for (auto& [family, update] : pinnedUpdates) {
++            updates.emplace(family, std::move(update.props));
++        }
++
  #if REACT_NATIVE_VERSION_MINOR >= 81
 -        std::unordered_map<Tag, folly::dynamic> tagToProps;
 +        // Paseo backport of https://github.com/jpudysz/react-native-unistyles/pull/1357.
@@ -178,26 +669,25 @@ index 01026dc..3786ec4 100644
              auto safeProps = props.isObject() ? props : folly::dynamic::object();
  
 -            tagToProps.insert({family->getTag(), safeProps});
--
-             auto* mutableFamily = const_cast<ShadowNodeFamily*>(family);
++            shadow::mergeNativeProps(family, safeProps);
  
-             if (mutableFamily->nativeProps_DEPRECATED && mutableFamily->nativeProps_DEPRECATED->isObject()) {
-@@ -31,9 +34,30 @@ void shadow::ShadowTreeManager::updateShadowTree(jsi::Runtime& rt) {
-             } else {
-                 mutableFamily->nativeProps_DEPRECATED = std::make_unique<folly::dynamic>(safeProps);
-             }
-+
+-            auto* mutableFamily = const_cast<ShadowNodeFamily*>(family);
 +            affectedSurfaces.insert(family->getSurfaceId());
-         }
++        }
  
--        UIManagerBinding::getBinding(rt)->getUIManager().updateShadowTree(std::move(tagToProps));
+-            if (mutableFamily->nativeProps_DEPRECATED && mutableFamily->nativeProps_DEPRECATED->isObject()) {
+-                mutableFamily->nativeProps_DEPRECATED->update(safeProps);
+-            } else {
+-                mutableFamily->nativeProps_DEPRECATED = std::make_unique<folly::dynamic>(safeProps);
 +        const auto& shadowTreeRegistry = UIManagerBinding::getBinding(rt)->getUIManager().getShadowTreeRegistry();
 +
 +        shadowTreeRegistry.enumerate([&updates, &affectedSurfaces](const ShadowTree& shadowTree, bool&){
 +            if (!affectedSurfaces.contains(shadowTree.getSurfaceId())) {
 +                return;
-+            }
-+
+             }
+-        }
+ 
+-        UIManagerBinding::getBinding(rt)->getUIManager().updateShadowTree(std::move(tagToProps));
 +            auto transaction = [&updates](const RootShadowNode& oldRootShadowNode) -> RootShadowNode::Unshared {
 +                auto affectedNodes = shadow::ShadowTreeManager::findAffectedNodes(oldRootShadowNode, updates);
 +
@@ -214,6 +704,22 @@ index 01026dc..3786ec4 100644
  #else
          const auto& shadowTreeRegistry = UIManagerBinding::getBinding(rt)->getUIManager().getShadowTreeRegistry();
  
+@@ -46,14 +75,9 @@ void shadow::ShadowTreeManager::updateShadowTree(jsi::Runtime& rt) {
+ 
+                 for (const auto& [family, props] : updates) {
+                     // Merge props to fix glitches caused by REA updates
+-                    auto* mutableFamily = const_cast<ShadowNodeFamily*>(family);
+                     auto safeProps = props.isObject() ? props : folly::dynamic::object();
+ 
+-                    if (mutableFamily->nativeProps_DEPRECATED && mutableFamily->nativeProps_DEPRECATED->isObject()) {
+-                        mutableFamily->nativeProps_DEPRECATED->update(safeProps);
+-                    } else {
+-                        mutableFamily->nativeProps_DEPRECATED = std::make_unique<folly::dynamic>(safeProps);
+-                    }
++                    shadow::mergeNativeProps(family, safeProps);
+                 }
+ 
+                 return  std::static_pointer_cast<RootShadowNode>(shadow::ShadowTreeManager::cloneShadowTree(
 diff --git a/node_modules/react-native-unistyles/lib/commonjs/core/withUnistyles/withUnistyles.js b/node_modules/react-native-unistyles/lib/commonjs/core/withUnistyles/withUnistyles.js
 index 5a0d049..36d7db4 100644
 --- a/node_modules/react-native-unistyles/lib/commonjs/core/withUnistyles/withUnistyles.js
@@ -905,7 +1411,7 @@ index 120ff60..5e724b2 100644
      this.dependenciesMap.clear();
      this.disposeListenersMap.clear();
 diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
-index 305fa49..c6f5fb6 100644
+index 305fa49..d80c331 100644
 --- a/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
 +++ b/node_modules/react-native-unistyles/lib/commonjs/web/runtime.js
 @@ -35,10 +35,17 @@ class UnistylesRuntime {
@@ -928,7 +1434,26 @@ index 305fa49..c6f5fb6 100644
          return _types.ColorScheme.Dark;
        default:
          return _types.ColorScheme.Unspecified;
-@@ -190,7 +197,6 @@ class UnistylesRuntime {
+@@ -166,9 +173,16 @@ class UnistylesRuntime {
+       this.rootElement?.classList.add(this.themeName ?? '');
+       return;
+     }
+-    this.rootElement?.classList.remove(this.themeName ?? '');
+-    this.setTheme((0, _utils.schemeToTheme)(this.colorScheme));
++    // Drop the manual theme's class and publish the adaptive state before the theme changes,
++    // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++    const manualTheme = this.themeName;
++    const adaptiveTheme = (0, _utils.schemeToTheme)(this.colorScheme);
++    this.rootElement?.classList.remove(manualTheme ?? '');
++    this.services.state.themeName = adaptiveTheme;
+     this.services.state.hasAdaptiveThemes = isEnabled;
++    if (adaptiveTheme !== manualTheme) {
++      this.services.listener.emitChanges([_NativePlatform.UnistyleDependency.Theme, _NativePlatform.UnistyleDependency.ThemeName]);
++    }
+   };
+   setRootViewBackgroundColor = color => {
+     if ((0, _utils.isServer)()) {
+@@ -190,7 +204,6 @@ class UnistylesRuntime {
          return (0, _utils.convertTheme)(key, value);
        })));
        this.services.registry.css.addTheme(themeName, newTheme);
@@ -1615,7 +2140,7 @@ index 6362f43..31e3190 100644
      this.dependenciesMap.clear();
      this.disposeListenersMap.clear();
 diff --git a/node_modules/react-native-unistyles/lib/module/web/runtime.js b/node_modules/react-native-unistyles/lib/module/web/runtime.js
-index 7f13a06..a4b6570 100644
+index 7f13a06..190d9c5 100644
 --- a/node_modules/react-native-unistyles/lib/module/web/runtime.js
 +++ b/node_modules/react-native-unistyles/lib/module/web/runtime.js
 @@ -31,10 +31,17 @@ export class UnistylesRuntime {
@@ -1638,7 +2163,26 @@ index 7f13a06..a4b6570 100644
          return ColorScheme.Dark;
        default:
          return ColorScheme.Unspecified;
-@@ -186,7 +193,6 @@ export class UnistylesRuntime {
+@@ -162,9 +169,16 @@ export class UnistylesRuntime {
+       this.rootElement?.classList.add(this.themeName ?? '');
+       return;
+     }
+-    this.rootElement?.classList.remove(this.themeName ?? '');
+-    this.setTheme(schemeToTheme(this.colorScheme));
++    // Drop the manual theme's class and publish the adaptive state before the theme changes,
++    // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++    const manualTheme = this.themeName;
++    const adaptiveTheme = schemeToTheme(this.colorScheme);
++    this.rootElement?.classList.remove(manualTheme ?? '');
++    this.services.state.themeName = adaptiveTheme;
+     this.services.state.hasAdaptiveThemes = isEnabled;
++    if (adaptiveTheme !== manualTheme) {
++      this.services.listener.emitChanges([UnistyleDependency.Theme, UnistyleDependency.ThemeName]);
++    }
+   };
+   setRootViewBackgroundColor = color => {
+     if (isServer()) {
+@@ -186,7 +200,6 @@ export class UnistylesRuntime {
          return convertTheme(key, value);
        })));
        this.services.registry.css.addTheme(themeName, newTheme);
@@ -1646,6 +2190,27 @@ index 7f13a06..a4b6570 100644
      }
    };
    getTheme = (themeName = this.themeName, CSSVars = false) => {
+diff --git a/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts b/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
+index f6eec2b..1d130d2 100644
+--- a/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
++++ b/node_modules/react-native-unistyles/lib/typescript/src/types/breakpoints.d.ts
+@@ -9,6 +9,7 @@ type ExtractBreakpoints<T> = T extends object ? keyof T extends BreakpointsOrMed
+     [K in keyof T]: ExtractBreakpoints<T[K]>;
+ } : T;
+ type IsEmptyObject<T> = T extends Record<string, never> ? true : keyof T extends never ? true : false;
++type ParseStyleValue<V, ShouldFlatten> = V extends object ? V extends OpaqueColorValue ? ColorValue : ExtractBreakpoints<V> : V extends string ? ShouldFlatten extends true ? string : V : V;
+ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer R ? (...args: A) => ParseNestedObject<R, false> : T extends object ? T extends {
+     variants: infer R;
+     compoundVariants: infer C;
+@@ -17,7 +18,7 @@ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer
+ } ? IsEmptyObject<ParseNestedObject<Omit<T, 'variants'>, false>> extends true ? ParseVariants<FlattenVariants<R, false>> : ParseVariants<FlattenVariants<R, false>> & ParseNestedObject<Omit<T, 'variants'>, false> extends never ? ParseVariants<FlattenVariants<R, true>> & ParseNestedObject<Omit<T, 'variants'>, false> : ParseVariants<FlattenVariants<R, false>> & ParseNestedObject<Omit<T, 'variants'>, false> : T extends {
+     compoundVariants: object;
+ } ? ParseNestedObject<Omit<T, 'compoundVariants'>, false> : {
+-    [K in keyof T as K extends '_web' ? never : K]: T[K] extends object ? T[K] extends OpaqueColorValue ? ColorValue : ExtractBreakpoints<T[K]> : T[K] extends string ? ShouldFlatten extends true ? string : T[K] : T[K];
++    [K in keyof T as K extends '_web' ? never : K]: ParseStyleValue<T[K], ShouldFlatten>;
+ } : T;
+ type FlattenVariants<T, ShouldFlatten> = T extends object ? {
+     [K in keyof T]: T[K] extends object ? {
 diff --git a/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx b/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx
 index 27723c0..8ab111a 100644
 --- a/node_modules/react-native-unistyles/src/core/withUnistyles/withUnistyles.native.tsx
@@ -1707,6 +2272,44 @@ index e347b7a..fc155ad 100644
              ...(narrowedProps.style
                  ? {
                        // Override default component styles with undefined values to reset them
+diff --git a/node_modules/react-native-unistyles/src/types/breakpoints.ts b/node_modules/react-native-unistyles/src/types/breakpoints.ts
+index 7c40c80..b91c91b 100644
+--- a/node_modules/react-native-unistyles/src/types/breakpoints.ts
++++ b/node_modules/react-native-unistyles/src/types/breakpoints.ts
+@@ -21,6 +21,16 @@ type ExtractBreakpoints<T> = T extends object
+ // Helper type to check if the base styles (without variants) are truly empty or just {}
+ type IsEmptyObject<T> = T extends Record<string, never> ? true : keyof T extends never ? true : false
+ 
++type ParseStyleValue<V, ShouldFlatten> = V extends object
++    ? V extends OpaqueColorValue
++        ? ColorValue
++        : ExtractBreakpoints<V>
++    : V extends string
++      ? ShouldFlatten extends true
++          ? string
++          : V
++      : V
++
+ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer R
+     ? (...args: A) => ParseNestedObject<R, false>
+     : T extends object
+@@ -43,15 +53,7 @@ type ParseNestedObject<T, ShouldFlatten> = T extends (...args: infer A) => infer
+             : T extends { compoundVariants: object }
+               ? ParseNestedObject<Omit<T, 'compoundVariants'>, false>
+               : {
+-                    [K in keyof T as K extends '_web' ? never : K]: T[K] extends object
+-                        ? T[K] extends OpaqueColorValue
+-                            ? ColorValue
+-                            : ExtractBreakpoints<T[K]>
+-                        : T[K] extends string
+-                          ? ShouldFlatten extends true
+-                              ? string
+-                              : T[K]
+-                          : T[K]
++                    [K in keyof T as K extends '_web' ? never : K]: ParseStyleValue<T[K], ShouldFlatten>
+                 }
+       : T
+ 
 diff --git a/node_modules/react-native-unistyles/src/web/css/core.ts b/node_modules/react-native-unistyles/src/web/css/core.ts
 index 2615985..0dd715d 100644
 --- a/node_modules/react-native-unistyles/src/web/css/core.ts
@@ -2468,7 +3071,7 @@ index 39e0d9d..a21ba95 100644
          this.dependenciesMap.clear()
          this.disposeListenersMap.clear()
 diff --git a/node_modules/react-native-unistyles/src/web/runtime.ts b/node_modules/react-native-unistyles/src/web/runtime.ts
-index a16dac0..5236f38 100644
+index a16dac0..7ba3ea8 100644
 --- a/node_modules/react-native-unistyles/src/web/runtime.ts
 +++ b/node_modules/react-native-unistyles/src/web/runtime.ts
 @@ -39,10 +39,18 @@ export class UnistylesRuntime {
@@ -2492,7 +3095,28 @@ index a16dac0..5236f38 100644
                  return ColorScheme.Dark
              default:
                  return ColorScheme.Unspecified
-@@ -239,7 +247,6 @@ export class UnistylesRuntime {
+@@ -202,9 +210,18 @@ export class UnistylesRuntime {
+             return
+         }
+ 
+-        this.rootElement?.classList.remove(this.themeName ?? '')
+-        this.setTheme(schemeToTheme(this.colorScheme) as AppThemeName)
++        // Drop the manual theme's class and publish the adaptive state before the theme changes,
++        // so no `:root.<theme>` class outlives the switch and outranks the OS color scheme rules.
++        const manualTheme = this.themeName
++        const adaptiveTheme = schemeToTheme(this.colorScheme) as AppThemeName
++
++        this.rootElement?.classList.remove(manualTheme ?? '')
++        this.services.state.themeName = adaptiveTheme
+         this.services.state.hasAdaptiveThemes = isEnabled
++
++        if (adaptiveTheme !== manualTheme) {
++            this.services.listener.emitChanges([UnistyleDependency.Theme, UnistyleDependency.ThemeName])
++        }
+     }
+ 
+     setRootViewBackgroundColor = (color: string) => {
+@@ -239,7 +256,6 @@ export class UnistylesRuntime {
                  ) as UnistylesTheme,
              )
              this.services.registry.css.addTheme(themeName, newTheme)

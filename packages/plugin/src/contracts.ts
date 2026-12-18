@@ -4,6 +4,18 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginSerializableIcon } from "./icons.js";
 import type { PluginRpcContract } from "./rpc.js";
 
+export interface PluginFontSizes {
+  readonly sm: number;
+  readonly base: number;
+  readonly lg: number;
+  readonly xl: number;
+  readonly "2xl": number;
+  readonly "3xl": number;
+  readonly "4xl": number;
+  readonly content: number;
+  readonly code: number;
+}
+
 export interface PluginTheme {
   readonly colors: {
     readonly surface0: string;
@@ -18,6 +30,8 @@ export interface PluginTheme {
     readonly statusWarning: string;
     readonly statusDanger: string;
   };
+  /** Scaled by Settings > Appearance > Interface / Content / Code size. */
+  readonly fontSize?: PluginFontSizes;
 }
 
 export type WorkspaceIndicator =
@@ -28,10 +42,14 @@ export type WorkspaceIndicator =
   | "attention"
   | "done";
 
+/** What a project's root is. Every project has one; a workspace with no project has none. */
+type ProjectKind = "git" | "non_git" | "directory";
+
 export interface PluginWorkspaceSnapshot {
   readonly ref: WorkspaceRef;
   readonly hostId: string;
-  readonly project: ProjectRef;
+  /** Null when the workspace belongs to no project. The `project*` fields are null with it. */
+  readonly project: ProjectRef | null;
   readonly pinnedAt: string | null;
   readonly labels: readonly string[];
   readonly background: boolean;
@@ -48,18 +66,18 @@ export interface PluginWorkspaceSnapshot {
   readonly indicator: WorkspaceIndicator;
   readonly indicatorLabel: string | null;
   readonly id: string;
-  readonly projectId: string;
-  readonly projectDisplayName: string;
-  readonly projectRootPath: string;
+  readonly projectId: string | null;
+  readonly projectDisplayName: string | null;
+  readonly projectRootPath: string | null;
   readonly directory: string;
-  readonly projectKind: "git" | "non_git" | "directory";
+  readonly projectKind: ProjectKind | null;
   readonly kind: "directory" | "local_checkout" | "checkout" | "worktree";
   readonly name: string;
   readonly title: string | null;
   /**
    * Raw daemon status; prefer indicator for presentation. `waiting` means no turn is running and
-   * the workspace is waiting on background work an agent started. Hosts that predate it report
-   * that state as `running`.
+   * an agent is waiting on background work it started or on other agents. Hosts that predate it
+   * report that state as `running`.
    */
   readonly status: WorkspaceIndicator;
   readonly statusEnteredAt: string | null;
@@ -152,7 +170,7 @@ export interface PluginProjectSnapshot {
   readonly hostId: string;
   readonly displayName: string;
   readonly rootPath: string;
-  readonly kind: PluginWorkspaceSnapshot["projectKind"];
+  readonly kind: ProjectKind;
   readonly iconRevision: string | null;
 }
 
