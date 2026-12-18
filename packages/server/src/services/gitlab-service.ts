@@ -629,7 +629,9 @@ const PULL_REQUEST_CHECK_STATUS_BY_PIPELINE_JOB_STATUS = {
   unknown: "pending",
 } as const satisfies Record<PipelineJobStatus, PullRequestCheck["status"]>;
 
-function isCrossRepositoryMergeRequest(mr: GitLabMergeRequest): boolean {
+function isCrossRepositoryMergeRequest(
+  mr: GitLabMergeRequest,
+): mr is GitLabMergeRequest & { source_project_id: number } {
   if (mr.source_project_id == null || mr.target_project_id == null) {
     throw new Error(
       `Cannot tell whether merge request !${mr.iid} comes from a fork: glab returned no source or target project id`,
@@ -1024,13 +1026,26 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     return runJson(["mr", "view", ref, "-F", "json"], { cwd }, GitLabMergeRequestSchema);
   }
 
-  async function loadSourceProject(cwd: string, projectId: number) {
+  async function loadSourceProject(input: GetPullRequestOptions, projectId: number) {
     try {
-      return await runJson(["api", `projects/${projectId}`], { cwd }, GitLabSourceProjectSchema);
-    } catch (error) {
-      // The target's MR ref remains fetchable even if the source project is private.
-      if (error instanceof GlabCommandError && /\b404\b/.test(error.stderr)) return null;
-      throw error;
+      const project = await runJson(
+        ["api", `projects/${projectId}`],
+        { cwd: input.cwd },
+        GitLabSourceProjectSchema,
+      );
+      const origin = await resolveForgeRemoteUrlOrLoad({
+        cwd: input.cwd,
+        remoteUrl: input.remoteUrl,
+        loadRemoteUrl: resolveRemoteUrl,
+      });
+      return {
+        owner: project.namespace.full_path,
+        sshUrl: /^https?:\/\//i.test(origin ?? "") ? null : project.ssh_url_to_repo,
+        url: project.http_url_to_repo,
+      };
+    } catch {
+      // Fork metadata is optional. The target MR ref still identifies the commit.
+      return null;
     }
   }
 
@@ -1363,19 +1378,22 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
       const mr = await viewMergeRequest(input.cwd, String(input.number));
       const isCrossRepository = isCrossRepositoryMergeRequest(mr);
       const sourceProject = isCrossRepository
-        ? await loadSourceProject(input.cwd, mr.source_project_id!)
+        ? await loadSourceProject(input, mr.source_project_id)
         : null;
+      const checkoutRefs = [
+        { remoteName: "origin", remoteRef: `refs/merge-requests/${mr.iid}/head` },
+      ];
+      if (!isCrossRepository) {
+        checkoutRefs.push({ remoteName: "origin", remoteRef: `refs/heads/${mr.source_branch}` });
+      }
       return {
         number: mr.iid,
         baseRefName: mr.target_branch,
         headRefName: mr.source_branch,
-        checkoutRefs: [
-          { remoteName: "origin", remoteRef: `refs/merge-requests/${mr.iid}/head` },
-          { remoteName: "origin", remoteRef: `refs/heads/${mr.source_branch}` },
-        ],
-        headOwnerLogin: sourceProject?.namespace.full_path ?? null,
-        headRepositorySshUrl: sourceProject?.ssh_url_to_repo ?? null,
-        headRepositoryUrl: sourceProject?.http_url_to_repo ?? null,
+        checkoutRefs,
+        headOwnerLogin: sourceProject?.owner ?? null,
+        headRepositorySshUrl: sourceProject?.sshUrl ?? null,
+        headRepositoryUrl: sourceProject?.url ?? null,
         isCrossRepository,
         headRefKind: "branch",
       };
