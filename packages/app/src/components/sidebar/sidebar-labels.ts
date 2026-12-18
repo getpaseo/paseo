@@ -28,15 +28,12 @@ export function filterWorkspacesByLabels(
 export function resolveActiveLabelFilter(input: {
   filter: SidebarLabelFilter;
   projection: WorkspaceLabelProjection;
-  registeredHosts: readonly { serverId: string }[];
   workspaces: Iterable<SidebarWorkspaceEntry>;
 }): SidebarLabelFilter {
   const { filter, projection, workspaces } = input;
   if (filter.labels.length === 0) return filter;
-  const registered = new Set(input.registeredHosts.map((host) => host.serverId));
   const known = new Set<string>();
   for (const host of projection.hosts) {
-    if (!registered.has(host.serverId) || host.status === "unsupported") continue;
     for (const label of host.labels) known.add(workspaceLabelKey(label.name));
   }
   for (const workspace of workspaces) {

@@ -153,6 +153,7 @@ class WorkspaceLabelsController {
       return;
     }
     this.disconnect(input.serverId);
+    if (!input.supportsWorkspaceLabels) this.replicas.delete(input.serverId);
     const replica = this.replicas.get(input.serverId) ?? new HostWorkspaceLabelReplica();
     this.replicas.set(input.serverId, replica);
     if (!input.supportsWorkspaceLabels) {
@@ -199,6 +200,17 @@ class WorkspaceLabelsController {
     this.connections.delete(serverId);
     const replica = this.replicas.get(serverId);
     if (replica) this.publish(serverId, replica, "offline", null);
+  }
+
+  removeHost(serverId: string): void {
+    this.replicas.delete(serverId);
+    this.disconnect(serverId);
+    useWorkspaceLabels.setState((state) => {
+      if (!state.hosts[serverId]) return state;
+      const hosts = { ...state.hosts };
+      delete hosts[serverId];
+      return { hosts };
+    });
   }
 
   async setAssignment(input: {
@@ -266,6 +278,7 @@ class WorkspaceLabelsController {
     status: WorkspaceLabelHostSnapshot["status"],
     error: string | null,
   ): void {
+    if (this.replicas.get(serverId) !== replica) return;
     useWorkspaceLabels.getState().setHost({
       serverId,
       labels: replica.snapshot().labels,
