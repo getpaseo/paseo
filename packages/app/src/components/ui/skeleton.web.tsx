@@ -44,9 +44,11 @@ export function useSkeletonPulse(): SkeletonPulseHandle {
 export function SkeletonPulse({
   pulse,
   style,
+  testID = "skeleton-pulse",
 }: {
   pulse: SkeletonPulseHandle;
   style: StyleProp<ViewStyle>;
+  testID?: string;
 }) {
   let loop: IndicatorLoop | null = null;
   if (SkeletonPulseHandle.isMoving(pulse)) {
@@ -54,5 +56,5 @@ export function SkeletonPulse({
   }
   const targetRef = useIndicatorLoop(loop);
   const pulseStyle = useMemo(() => [style, RESTING_STYLE], [style]);
-  return <View ref={targetRef} style={pulseStyle} />;
+  return <View ref={targetRef} style={pulseStyle} testID={testID} />;
 }

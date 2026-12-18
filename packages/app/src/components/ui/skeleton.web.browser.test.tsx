@@ -1,8 +1,8 @@
 import React, { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import { INDICATOR_STEP_MS } from "@/components/indicator-motion/steps";
+import { SidebarAgentListSkeleton } from "@/components/sidebar-agent-list-skeleton";
 import { PrActivitySkeleton } from "@/git/pull-request-panel/activity-skeleton";
 
 let root: Root | null = null;
@@ -39,18 +39,17 @@ function waitNextIndicatorStep(): Promise<void> {
   });
 }
 
-function collectLeafAnimations(rootElement: Element): Animation[] {
-  const leaves = [...rootElement.querySelectorAll("div")].filter(
-    (element) => element.childElementCount === 0,
-  );
-  expect(leaves.length).toBeGreaterThanOrEqual(2);
+async function collectReadyPulseAnimations(rootElement: Element): Promise<Animation[]> {
+  const pulseTargets = [...rootElement.querySelectorAll('[data-testid="skeleton-pulse"]')];
+  expect(pulseTargets.length).toBeGreaterThanOrEqual(2);
   const animations: Animation[] = [];
-  for (const leaf of leaves) {
-    const running = leaf.getAnimations();
+  for (const target of pulseTargets) {
+    const running = target.getAnimations();
     expect(running).toHaveLength(1);
     expect(running[0].playState).toBe("running");
     animations.push(running[0]);
   }
+  await Promise.all(animations.map((animation) => animation.ready));
   return animations;
 }
 
@@ -68,8 +67,9 @@ it("drives production skeletons on the compositor with shared phase and zero ext
 
   const sidebarRoot = container.querySelector('[data-testid="sidebar-agent-list-skeleton"]');
   expect(sidebarRoot).not.toBeNull();
-  const sidebarAnimations = collectLeafAnimations(sidebarRoot!);
+  const sidebarAnimations = await collectReadyPulseAnimations(sidebarRoot!);
   const sharedStartTime = sidebarAnimations[0].startTime;
+  expect(typeof sharedStartTime).toBe("number");
   for (const animation of sidebarAnimations) {
     expect(animation.startTime).toBe(sharedStartTime);
   }
@@ -87,8 +87,9 @@ it("drives production skeletons on the compositor with shared phase and zero ext
 
   const activityRoot = container.querySelector('[data-testid="pr-pane-activity-skeleton"]');
   expect(activityRoot).not.toBeNull();
-  const activityAnimations = collectLeafAnimations(activityRoot!);
+  const activityAnimations = await collectReadyPulseAnimations(activityRoot!);
   for (const animation of activityAnimations) {
+    expect(typeof animation.startTime).toBe("number");
     expect(animation.startTime).toBe(sharedStartTime);
   }
 

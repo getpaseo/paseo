@@ -43,9 +43,11 @@ export function useSkeletonPulse(): SkeletonPulseHandle {
 export function SkeletonPulse({
   pulse,
   style,
+  testID = "skeleton-pulse",
 }: {
   pulse: SkeletonPulseHandle;
   style: StyleProp<ViewStyle>;
+  testID?: string;
 }) {
   const pulseStyle = useMemo(() => {
     const opacity = SkeletonPulseHandle.valueOf(pulse).interpolate({
@@ -54,5 +56,5 @@ export function SkeletonPulse({
     });
     return [style, { opacity }];
   }, [pulse, style]);
-  return <Animated.View style={pulseStyle} />;
+  return <Animated.View style={pulseStyle} testID={testID} />;
 }
