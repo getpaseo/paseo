@@ -1173,6 +1173,24 @@ test("find-release and find-state-release CLIs locate drafts and published relea
     );
     assert.match(stateOut, /^lookup=untagged-abc123$/m);
     assert.match(stateOut, /^draft_tags=v0\.21\.5-nightly\.20261215\.1$/m);
+
+    // A starter nightly.json placeholder on a newer draft is ignored for state reading
+    // while keeping the draft tag in existingTags for version allocation.
+    const starterSelection = selectLatestStateRelease([
+      {
+        id: 11,
+        tag_name: "v0.21.5-nightly.20261216.1",
+        draft: true,
+        prerelease: true,
+        assets: [{ name: "nightly.json", state: "starter" }],
+      },
+      releases[1],
+    ]);
+    assert.equal(starterSelection.stateRelease?.tag_name, "v0.21.5-nightly.20261214.1");
+    assert.deepEqual(starterSelection.existingTags, [
+      "v0.21.5-nightly.20261216.1",
+      "v0.21.5-nightly.20261214.1",
+    ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

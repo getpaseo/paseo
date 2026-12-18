@@ -123,9 +123,14 @@ function pickNightlyWindowsAssets(release: NightlyGitHubRelease, version: string
   return null;
 }
 
+function isPublishedNightly(release: NightlyGitHubRelease): boolean {
+  const isLivePrerelease = release.prerelease && !release.draft;
+  return isLivePrerelease && isNightlyVersion(release.tag_name);
+}
+
 function publishedNightlies(releases: NightlyGitHubRelease[]) {
   return releases
-    .filter((release) => release.prerelease && !release.draft && isNightlyVersion(release.tag_name))
+    .filter(isPublishedNightly)
     .map((release) => ({ release, version: stripLeadingV(release.tag_name) }));
 }
 
@@ -149,7 +154,8 @@ export function selectNightlyRelease(
   const windowsMatch = candidates
     .map(({ release, version }) => {
       const assets = pickNightlyWindowsAssets(release, version);
-      return assets ? { version, assets } : null;
+      if (!assets) return null;
+      return { version, assets };
     })
     .find((entry) => entry !== null);
   const windows = windowsMatch?.version ?? null;

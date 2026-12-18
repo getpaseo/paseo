@@ -20,7 +20,7 @@ export { isNightlyReleaseTag, nightlyReleaseTag };
 export const NIGHTLY_STATE_ASSET = "nightly.json";
 export const NIGHTLY_KEPT_RELEASES = 5;
 export const RELEASES_JQ_FILTER =
-  "[.[] | {id, tag_name, draft, prerelease, html_url, assets: [.assets[] | {name}]}]";
+  '[.[] | {id, tag_name, draft, prerelease, html_url, assets: [.assets[] | select(.state != "starter") | {name}]}]';
 export const REQUIRED_DESKTOP_PLATFORMS = ["macos", "windows", "linux"];
 export const CORE_NIGHTLY_PLATFORMS = ["macos", "windows", "linux", "npm"];
 export const MOBILE_NIGHTLY_PLATFORMS = ["android", "ios"];
@@ -412,9 +412,12 @@ export function recordStagedPlatform(state, { version, platform }) {
   }
   const existing = new Set(entry.stagedPlatforms ?? []);
   existing.add(platform);
-  const nightlies = state.nightlies.map((nightly) =>
-    nightly === entry ? { ...nightly, stagedPlatforms: [...existing] } : nightly,
-  );
+  const nightlies = state.nightlies.map((nightly) => {
+    if (nightly !== entry) {
+      return nightly;
+    }
+    return { ...nightly, stagedPlatforms: [...existing] };
+  });
   return { state: { ...state, nightlies } };
 }
 
@@ -816,7 +819,9 @@ export function selectLatestStateRelease(releases) {
     .map((release) => release.tag_name);
   const stateRelease =
     nightlyReleases.find((release) =>
-      (release.assets ?? []).some((asset) => asset?.name === NIGHTLY_STATE_ASSET),
+      (release.assets ?? []).some(
+        (asset) => asset?.name === NIGHTLY_STATE_ASSET && asset?.state !== "starter",
+      ),
     ) ?? null;
 
   return { stateRelease, existingTags, draftTags };
@@ -979,7 +984,10 @@ export function reconcileDraftReleases(state, releasesOrDraftTags) {
     }
     return next;
   });
-  return changed ? { ...state, nightlies } : state;
+  if (!changed) {
+    return state;
+  }
+  return { ...state, nightlies };
 }
 
 function fetchProjectedReleases(options) {

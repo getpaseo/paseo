@@ -114,6 +114,8 @@ function handleFakeApiCall({
   targetRelease,
   targetAssets,
   releases,
+  extraTagLookups,
+  starterAssetNames,
   gitTagRefs,
   deletedDraftIds,
   deletedOrphanTags,
@@ -125,6 +127,9 @@ function handleFakeApiCall({
 
   if (method === "GET" && endpoint.startsWith(`repos/${REPO}/releases/tags/`)) {
     const requestedTag = endpoint.slice(`repos/${REPO}/releases/tags/`.length);
+    if (extraTagLookups.has(requestedTag)) {
+      return { status: 0, stdout: JSON.stringify(extraTagLookups.get(requestedTag)), stderr: "" };
+    }
     const match = releases.find((release) => !release.draft && release.tag_name === requestedTag);
     return match
       ? { status: 0, stdout: JSON.stringify(match), stderr: "" }
@@ -147,7 +152,11 @@ function handleFakeApiCall({
     method === "GET" &&
     endpoint === `repos/${REPO}/releases/${targetRelease.id}/assets?per_page=100`
   ) {
-    const assets = [...targetAssets.keys()].map((name, idx) => ({ id: idx + 1, name }));
+    const assets = [...targetAssets.keys()].map((name, idx) => ({
+      id: idx + 1,
+      name,
+      state: starterAssetNames.has(name) ? "starter" : "uploaded",
+    }));
     return { status: 0, stdout: JSON.stringify(assets), stderr: "" };
   }
   if (method === "PATCH" && endpoint === `repos/${REPO}/releases/${targetRelease.id}`) {
@@ -226,6 +235,8 @@ function createFakeGitHub({
   initialTargetAssets = {},
   extraReleases = [],
   extraReleaseAssets = {},
+  extraTagLookups = {},
+  starterAssetNames = [],
   gitTagRefs = [],
   failPatch = false,
   checksumDownloadError = null,
@@ -270,6 +281,8 @@ function createFakeGitHub({
   const logs = [];
   const artifactSet = new Set(availableArtifacts);
   const failUploadSet = new Set(failUploadNames);
+  const extraTagLookupMap = new Map(Object.entries(extraTagLookups));
+  const starterAssetSet = new Set(starterAssetNames);
 
   const runGh = (args) => {
     if (args[0] === "api") {
@@ -278,6 +291,8 @@ function createFakeGitHub({
         targetRelease,
         targetAssets,
         releases,
+        extraTagLookups: extraTagLookupMap,
+        starterAssetNames: starterAssetSet,
         gitTagRefs,
         deletedDraftIds,
         deletedOrphanTags,
@@ -789,12 +804,27 @@ test("retrying an older published Nightly syncs nightly.json back to the authori
   }
 });
 
-test("pruning cleans up orphaned Nightly git tags left behind by earlier release deletions", async () => {
+test("pruning cleans up orphaned Nightly git tags while sparing retained tags beyond page one even when notes mention 404", async () => {
   const workDir = mkdtempSync(path.join(tmpdir(), "paseo-nightly-publish-orphan-tags-"));
   try {
+    const retainedBeyondPageOne = "v0.21.5-nightly.20261203.1";
     const fake = createFakeGitHub({
       state: { schemaVersion: 1, nightlies: [plannedEntry()] },
-      gitTagRefs: [TAG, "v0.21.5-nightly.20261201.1", "v0.21.5-nightly.20261202.1"],
+      gitTagRefs: [
+        TAG,
+        retainedBeyondPageOne,
+        "v0.21.5-nightly.20261201.1",
+        "v0.21.5-nightly.20261202.1",
+      ],
+      extraTagLookups: {
+        [retainedBeyondPageOne]: {
+          id: 999,
+          tag_name: retainedBeyondPageOne,
+          draft: false,
+          prerelease: true,
+          body: "- Fix 404 on download (#9001)",
+        },
+      },
     });
 
     const result = await publishNightlyRelease(
@@ -814,6 +844,36 @@ test("pruning cleans up orphaned Nightly git tags left behind by earlier release
       "v0.21.5-nightly.20261201.1",
       "v0.21.5-nightly.20261202.1",
     ]);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("starter desktop manifest placeholders keep the Nightly release as a private draft", async () => {
+  const workDir = mkdtempSync(path.join(tmpdir(), "paseo-nightly-publish-starter-manifest-"));
+  try {
+    const fake = createFakeGitHub({
+      state: { schemaVersion: 1, nightlies: [plannedEntry()] },
+      starterAssetNames: ["nightly-linux.yml"],
+    });
+
+    await assert.rejects(
+      () =>
+        publishNightlyRelease(
+          {
+            repo: REPO,
+            version: VERSION,
+            commit: COMMIT,
+            platforms: "macos windows linux",
+            desktopRunId: "1001",
+            workDir,
+          },
+          fake.deps,
+        ),
+      /missing: linux/,
+    );
+
+    assert.equal(fake.targetRelease.draft, true);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

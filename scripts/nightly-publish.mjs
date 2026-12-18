@@ -377,14 +377,18 @@ function buildMergedGpuiChecksums({
   repo,
   releaseId,
   releaseLookup,
-  checksumsName,
+  gpuiNames,
   newHashes,
   stagedDir,
   gpuiStageDir,
   warn,
 }) {
+  const checksumsName = gpuiNames.checksums;
   const mergedHashes = new Map();
   const remoteAssets = listRemoteAssetNames({ runGh, repo, releaseId });
+  const siblingAssets = [gpuiNames.macos, gpuiNames.linux].filter(
+    (name) => !newHashes.has(name) && remoteAssets.has(name),
+  );
   if (remoteAssets.has(checksumsName)) {
     const existingSumsDir = path.join(stagedDir, "gpui-existing-sums");
     mkdirSync(existingSumsDir, { recursive: true });
@@ -409,6 +413,11 @@ function buildMergedGpuiChecksums({
     for (const [file, hash] of parseChecksumsFile(existingSumsPath)) {
       mergedHashes.set(file, hash);
     }
+  } else if (siblingAssets.length > 0) {
+    warn(
+      `::warning::Sibling GPUI asset (${siblingAssets.join(", ")}) exists without a completed ${checksumsName}; skipping GPUI upload to avoid dropping its checksum.`,
+    );
+    return null;
   }
   for (const [file, hash] of newHashes) {
     mergedHashes.set(file, hash);
@@ -455,7 +464,10 @@ async function uploadGpuiPlatforms({
   const newHashes = new Map();
 
   const tryStage = async (platform, dir, targetName, rawSpec) => {
-    if (!requestedPlatforms.has(platform) || !dir || !existsSync(dir)) {
+    if (!requestedPlatforms.has(platform)) {
+      return;
+    }
+    if (!dir || !existsSync(dir)) {
       return;
     }
     if (platform === "gpui-macos" && !gpuiMacosSigned) {
@@ -491,7 +503,7 @@ async function uploadGpuiPlatforms({
       repo,
       releaseId,
       releaseLookup,
-      checksumsName: names.checksums,
+      gpuiNames: names,
       newHashes,
       stagedDir: dirs.staged,
       gpuiStageDir,
