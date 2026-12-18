@@ -362,6 +362,7 @@ export const useDraftStore = create<DraftStore>()(
       },
 
       restoreDraftInputIfEmpty: ({ draftKey, draft }) => {
+        get().flushDraftText(draftKey);
         const store = get();
         const record = store.drafts[draftKey];
         if (record?.lifecycle === "active") {

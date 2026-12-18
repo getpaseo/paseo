@@ -2519,6 +2519,7 @@ export const ja: TranslationResources = {
       both: "会話とファイルを巻き戻す",
     },
     errors: {
+      missingImages: "一部の画像を復元できませんでした。",
       failed: "エージェントの巻き戻しに失敗しました",
     },
   },

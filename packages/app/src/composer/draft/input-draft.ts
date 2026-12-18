@@ -182,12 +182,11 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
 
   const restoreIfEmpty = useCallback(
     (draft: DraftInput) => {
-      textPublication.flush();
       if (!useDraftStore.getState().restoreDraftInputIfEmpty({ draftKey, draft })) return false;
       if (draft.text.length > 0) publishTextReplacement("replace", draft.text);
       return true;
     },
-    [draftKey, publishTextReplacement, textPublication],
+    [draftKey, publishTextReplacement],
   );
 
   const setAttachments = useCallback(

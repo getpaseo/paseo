@@ -2568,6 +2568,7 @@ export const fr: TranslationResources = {
       both: "Revenir en arrière sur la conversation et les fichiers",
     },
     errors: {
+      missingImages: "Certaines images n’ont pas pu être restaurées.",
       failed: "Impossible de faire revenir l’agent en arrière",
     },
   },

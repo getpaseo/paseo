@@ -2516,6 +2516,7 @@ export const ar: TranslationResources = {
       both: "ترجيع المحادثة والملفات",
     },
     errors: {
+      missingImages: "تعذرت استعادة بعض الصور.",
       failed: "فشل في إرجاع الوكيل",
     },
   },

@@ -1,3 +1,5 @@
+import { mkdir, readdir, unlink } from "node:fs/promises";
+import { join } from "node:path";
 import type { Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -8,6 +10,7 @@ import {
 } from "../support/helpers/command-center";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import {
+  COMPOSER_TEST_IMAGE_BASE64,
   attachComposerTestImage,
   attachFileFromMenu,
   composerLocator,
@@ -436,6 +439,37 @@ test.describe("Rewind sheet", () => {
       }
     });
   }
+
+  test("rewinds and restores text when an uploaded image is unreadable", async ({ page }) => {
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "rewind-missing-",
+      title: "Missing image",
+    });
+    try {
+      const prompt = "Review the missing image.";
+      const uploads = join(process.env.E2E_PASEO_HOME!, "uploads");
+      await mkdir(uploads, { recursive: true });
+      const before = new Set(await readdir(uploads));
+      await session.client.sendAgentMessage(session.agentId, prompt, {
+        images: [{ data: COMPOSER_TEST_IMAGE_BASE64, mimeType: "image/png" }],
+      });
+      await session.client.waitForFinish(session.agentId);
+      const added = (await readdir(uploads)).filter((id) => !before.has(id));
+      expect(added).toHaveLength(1);
+      await unlink(join(uploads, added[0]!, "image.png"));
+      await openAgentRoute(page, session);
+      await expectComposerVisible(page);
+      await userMessage(page, prompt)
+        .getByRole("button", { name: "Rewind to this message" })
+        .press("Enter");
+      await selectRewindOption(page, "Rewind conversation");
+      await expectUserMessageCount(page, 0);
+      await expectComposerDraft(page, prompt);
+      await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
+    } finally {
+      await session.cleanup();
+    }
+  });
 
   test("restores a sent image when rewinding after reload", async ({ page }) => {
     const prompt = "Review this image after reloading the chat.";

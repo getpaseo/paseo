@@ -31,7 +31,7 @@ export function useDaemonUploadedImages(input: {
     const releases: (() => void)[] = [];
     for (const image of imagesRef.current) {
       const cacheKey = buildCacheKey(serverId, image);
-      const retained = acquireDaemonUploadedImage({client,image,serverId});
+      const retained = acquireDaemonUploadedImage({ client, image, serverId });
       releases.push(retained.release);
 
       void retained.promise

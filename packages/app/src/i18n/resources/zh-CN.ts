@@ -2464,6 +2464,7 @@ export const zhCN: TranslationResources = {
       both: "回退对话和文件",
     },
     errors: {
+      missingImages: "部分图片无法恢复。",
       failed: "回退 agent 失败",
     },
   },

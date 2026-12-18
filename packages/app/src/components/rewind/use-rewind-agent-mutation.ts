@@ -51,7 +51,7 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
         composerRestore && shouldRestoreComposerForRewindMode(mode)
           ? {
               text: rewoundText,
-              images: await Promise.all(
+              images: await Promise.allSettled(
                 (input.images ?? []).map((image) =>
                   acquireUserMessageImage({ image, client, serverId: input.serverId }),
                 ),
@@ -84,7 +84,12 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
       return draft;
     },
     onSuccess: (draft) => {
-      if (draft) composerRestore?.completeRewind(draft);
+      if (!draft) return;
+      const images = draft.images.flatMap((result) =>
+        result.status === "fulfilled" ? [result.value] : [],
+      );
+      composerRestore?.completeRewind({ ...draft, images });
+      if (images.length < draft.images.length) toast.show(t("rewind.errors.missingImages"));
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : t("rewind.errors.failed"));
