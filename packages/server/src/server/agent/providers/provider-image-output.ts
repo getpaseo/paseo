@@ -4,6 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import path from "node:path";
 import { parseLocalImagePath } from "@getpaseo/protocol/path-utils";
 
+import { readImageDimensions, sniffRasterMimeType } from "../image-dimensions.js";
 import { resolvePaseoHome } from "../../paseo-home.js";
 import type { AgentTimelineItem } from "../agent-sdk-types.js";
 
@@ -34,8 +35,8 @@ function getMaterializedImageAttachmentDir(): Promise<string> {
   return attachmentDirectory;
 }
 
-async function createAttachmentDirectory(): Promise<string> {
-  const dir = path.join(resolvePaseoHome(), PROVIDER_IMAGE_ATTACHMENT_DIR);
+async function createAttachmentDirectory(home = resolvePaseoHome()): Promise<string> {
+  const dir = path.join(home, PROVIDER_IMAGE_ATTACHMENT_DIR);
   await fs.mkdir(dir, { recursive: true, mode: PRIVATE_ATTACHMENT_DIR_MODE });
   return dir;
 }
@@ -115,10 +116,27 @@ export async function materializeProviderImage(image: {
   }
 }
 
+// Only a local CLI invocation selects a file. Never call this on paths from Markdown.
+export async function attachLocalImage(file: string, home: string): Promise<string> {
+  const entry = await fs.stat(file);
+  if (!entry.isFile()) throw new Error("Expected a regular image file");
+  if (entry.size > MAX_PROVIDER_IMAGE_BYTES) throw new Error("Image attachment exceeds size limit");
+  const bytes = await fs.readFile(file);
+  const mime = sniffRasterMimeType(bytes);
+  if (!mime || !readImageDimensions(bytes))
+    throw new Error("Expected a PNG, JPEG, GIF or WebP image");
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const dir = await createAttachmentDirectory(home);
+  const saved = await materializeInDirectory(dir, digest + "." + getImageExtension(mime), bytes);
+  const source = markdownImageSource(saved.path);
+  if (!source) throw new Error("Invalid image attachment path");
+  return imageParagraph(source).trim();
+}
+
 function materializeInDirectory(
   dir: string,
   filename: string,
-  data: string,
+  data: string | Buffer,
 ): Promise<MaterializedProviderImage> {
   const filePath = path.join(dir, filename);
   const pending = pendingWrites.get(filePath);
@@ -134,7 +152,7 @@ function materializeInDirectory(
 async function publishImage(
   dir: string,
   filePath: string,
-  data: string,
+  data: string | Buffer,
 ): Promise<MaterializedProviderImage> {
   const [directory, existing] = await Promise.allSettled([fs.lstat(dir), fs.stat(filePath)]);
   if (directory.status === "rejected") throw directory.reason;
@@ -157,8 +175,12 @@ async function publishImage(
     try {
       // Restore owner permissions if the umask masked them at open.
       await file.chmod(MATERIALIZED_IMAGE_FILE_MODE);
-      // Decode again only for new content, retaining one chunk at a time.
-      for await (const bytes of decodeImage(data)) await file.writeFile(bytes);
+      if (typeof data === "string") {
+        // Decode again only for new content, retaining one chunk at a time.
+        for await (const bytes of decodeImage(data)) await file.writeFile(bytes);
+      } else {
+        await file.writeFile(data);
+      }
     } finally {
       await file.close();
     }
@@ -303,40 +325,33 @@ export async function renderProviderImageOutputAsAssistantMarkdown(
     ...(messageId ? { messageId } : {}),
   });
   const source = nonEmptyString(image.path) ?? nonEmptyString(image.url);
-  if (source && !isDataImageSource(source)) {
-    const resolvedSource = markdownImageSource(source);
-    if (resolvedSource) {
-      const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
-      // Image outputs remain standalone paragraphs when adjacent assistant chunks merge.
-      return assistantMessage(
-        `\n\n![${altText}](${escapeMarkdownImageSource(resolvedSource)})\n\n`,
-      );
-    }
-  }
-
   const data = nonEmptyString(image.data) ?? (source && isDataImageSource(source) ? source : null);
-  if (!data) {
-    return source ? assistantMessage(OMITTED_PROVIDER_IMAGE_MESSAGE) : null;
+  // A saved path may already have been reused by the time this reply is replayed.
+  if (!data || !options.materialize) {
+    if (!source && !data) return null;
+    const resolved = source && !isDataImageSource(source) ? markdownImageSource(source) : null;
+    return assistantMessage(
+      resolved ? imageParagraph(resolved, image.altText) : OMITTED_PROVIDER_IMAGE_MESSAGE,
+    );
   }
 
   let materialized: MaterializedProviderImage | null = null;
   try {
-    materialized = options.materialize
-      ? await options.materialize({
-          data,
-          mimeType: nonEmptyString(image.mimeType),
-        })
-      : null;
+    materialized = await options.materialize({ data, mimeType: nonEmptyString(image.mimeType) });
   } catch {
     materialized = null;
   }
-  const materializedSource = materialized?.path ? markdownImageSource(materialized.path) : null;
-  if (!materializedSource || isDataImageSource(materialized!.path)) {
-    return assistantMessage(OMITTED_PROVIDER_IMAGE_MESSAGE);
-  }
-
-  const altText = escapeMarkdownImageAlt(nonEmptyString(image.altText) ?? "Image");
+  const resolved =
+    materialized?.path && !isDataImageSource(materialized.path)
+      ? markdownImageSource(materialized.path)
+      : null;
   return assistantMessage(
-    `\n\n![${altText}](${escapeMarkdownImageSource(materializedSource)})\n\n`,
+    resolved ? imageParagraph(resolved, image.altText) : OMITTED_PROVIDER_IMAGE_MESSAGE,
   );
+}
+
+// Keep adjacent image outputs in separate paragraphs when assistant chunks merge.
+function imageParagraph(source: string, alt?: string | null): string {
+  const altText = escapeMarkdownImageAlt(nonEmptyString(alt) ?? "Image");
+  return `\n\n![${altText}](${escapeMarkdownImageSource(source)})\n\n`;
 }

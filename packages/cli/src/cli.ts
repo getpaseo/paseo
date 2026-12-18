@@ -2,6 +2,7 @@ import { Command, Option } from "commander";
 import { withOutput } from "./output/with-output.js";
 import {
   addDaemonHostOption,
+  addLocalDaemonOptions,
   addJsonAndDaemonHostOptions,
   withGlobalOptions,
 } from "./utils/command-options.js";
@@ -21,6 +22,18 @@ const ROOT_VALUE_OPTIONS = new Set(["-o", "--format", "--host", "--home"]);
 const ROOT_STOP_FLAGS = new Set(["-v", "--version", "-h", "--help"]);
 
 const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
+  {
+    name: "attach-image",
+    args: ["<file>"],
+    description: "Copy an image into the local Paseo home and print a Markdown link",
+    load: async () => {
+      const { runAttachImage } = await import("./commands/attach-image.js");
+      return addLocalDaemonOptions(new Command("attach-image"))
+        .description("Copy an image into the local Paseo home and print a Markdown link")
+        .argument("<file>", "PNG, JPEG, GIF or WebP file to keep after the original is removed")
+        .action(withOutput<{ markdown: string }, [string]>(runAttachImage));
+    },
+  },
   {
     name: "host",
     args: [],
