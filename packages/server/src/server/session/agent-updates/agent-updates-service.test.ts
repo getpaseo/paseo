@@ -811,6 +811,195 @@ test("flushPendingUpdates waits for in-flight live agent updates to finish", asy
   ]);
 });
 
+test("filtered non-sync removal does not tombstone an active agent in shared DirectorySyncService", async () => {
+  const directorySync = new DirectorySyncService("shared-generation");
+  const syncedMessages: SessionOutboundMessage[] = [];
+  const filteredMessages: SessionOutboundMessage[] = [];
+  const project = makeProject();
+
+  let agentA: AgentSnapshotPayload = {
+    ...makeAgentPayload({ id: "agent-a", workspaceId: "ws-1" }),
+    title: "Alpha",
+  };
+  let agentB: AgentSnapshotPayload = {
+    ...makeAgentPayload({ id: "agent-b", workspaceId: "ws-1" }),
+    title: "Beta",
+  };
+
+  const service = createAgentUpdatesService({
+    emit: () => {},
+    enrichAgentPayload: async (value) => value,
+    resolveLatestAgentPayload: async (id) => {
+      if (id === agentA.id) return agentA;
+      if (id === agentB.id) return agentB;
+      return null;
+    },
+    isProviderVisibleToClient: () => true,
+    buildProjectPlacementForWorkspaceId: async () => project,
+    emitWorkspaceUpdateForWorkspaceId: async () => {},
+    sequenceAgentUpdate: (payload, agent, placement, agentId, includeSequence, includeBackground) =>
+      directorySync.sequenceAgentUpdate(
+        payload,
+        agent ? { agent, project: placement } : null,
+        agentId,
+        includeSequence,
+        includeBackground,
+      ),
+    logger: { error: () => {} } as unknown as pino.Logger,
+  });
+
+  const initial = directorySync.synchronizeAgents(
+    [
+      { agent: agentA, project },
+      { agent: agentB, project },
+    ],
+    {},
+  );
+  service.beginSubscription({
+    subscriptionId: "synced",
+    filter: { includeArchived: false },
+    syncEnabled: true,
+    emit: (message) => syncedMessages.push(message),
+  });
+  service.flushBootstrapped("synced", { snapshotAgentIds: [agentA.id, agentB.id] });
+
+  service.beginSubscription({
+    subscriptionId: "filtered",
+    filter: { query: "Alpha" },
+    syncEnabled: false,
+    emit: (message) => filteredMessages.push(message),
+  });
+  service.flushBootstrapped("filtered", { snapshotAgentIds: [agentA.id] });
+
+  // Agent A stops matching the filtered subscription while remaining active.
+  agentA = { ...makeAgentPayload({ id: "agent-a", workspaceId: "ws-1" }), title: "Gamma" };
+  await service.emitStoredRecord({ id: agentA.id, workspaceId: "ws-1" } as StoredAgentRecord);
+
+  // Agent B updates, advancing the synced client's cursor past where the premature tombstone would sit.
+  agentB = { ...makeAgentPayload({ id: "agent-b", workspaceId: "ws-1" }), title: "Beta-2" };
+  await service.emitStoredRecord({ id: agentB.id, workspaceId: "ws-1" } as StoredAgentRecord);
+
+  const syncedSeqs = syncedMessages
+    .filter((message) => message.type === "agent_update" && typeof message.payload.seq === "number")
+    .map((message) => (message.type === "agent_update" ? (message.payload.seq ?? 0) : 0));
+  const afterSeq = Math.max(initial.sync.headSeq, ...syncedSeqs);
+
+  expect(
+    filteredMessages.map((message) => (message.type === "agent_update" ? message.payload : null)),
+  ).toEqual([{ kind: "remove", agentId: agentA.id }]);
+
+  // Synced client goes offline; agent A is then archived.
+  service.clearSubscription("synced");
+  const catchup = directorySync.synchronizeAgents([{ agent: agentB, project }], {
+    generation: initial.sync.generation,
+    afterSeq,
+  });
+
+  expect(catchup.sync.mode).toBe("changes");
+  expect(catchup.sync.removals).toEqual([{ id: agentA.id, seq: afterSeq + 1 }]);
+});
+
+test("hiding an active agent from a background-filtered synced subscription does not tombstone it", async () => {
+  const directorySync = new DirectorySyncService("shared-generation");
+  const foregroundMessages: SessionOutboundMessage[] = [];
+  const project = makeProject();
+
+  let backgroundVisible = true;
+  let agentBg: AgentSnapshotPayload = {
+    ...makeAgentPayload({ id: "agent-bg", workspaceId: "ws-bg" }),
+    title: "Worker",
+  };
+  let agentOther: AgentSnapshotPayload = {
+    ...makeAgentPayload({ id: "agent-other", workspaceId: "ws-1" }),
+    title: "Other",
+  };
+
+  const service = createAgentUpdatesService({
+    emit: () => {},
+    enrichAgentPayload: async (value) => value,
+    resolveLatestAgentPayload: async (id) => {
+      if (id === agentBg.id) return agentBg;
+      if (id === agentOther.id) return agentOther;
+      return null;
+    },
+    isProviderVisibleToClient: () => true,
+    includesWorkspace: async (agent, visibility) =>
+      visibility === true || agent.id !== agentBg.id || backgroundVisible,
+    buildProjectPlacementForWorkspaceId: async () => project,
+    emitWorkspaceUpdateForWorkspaceId: async () => {},
+    sequenceAgentUpdate: (payload, agent, placement, agentId, includeSequence, includeBackground) =>
+      directorySync.sequenceAgentUpdate(
+        payload,
+        agent ? { agent, project: placement } : null,
+        agentId,
+        includeSequence,
+        includeBackground,
+      ),
+    logger: { error: () => {} } as unknown as pino.Logger,
+  });
+
+  const initialBg = directorySync.synchronizeAgents(
+    [
+      { agent: agentBg, project },
+      { agent: agentOther, project },
+    ],
+    {},
+    true,
+  );
+  service.beginSubscription({
+    subscriptionId: "foreground-synced",
+    filter: { includeArchived: false },
+    backgroundVisibility: false,
+    syncEnabled: true,
+    emit: (message) => foregroundMessages.push(message),
+  });
+  service.flushBootstrapped("foreground-synced", {
+    snapshotAgentIds: [agentBg.id, agentOther.id],
+  });
+
+  // Workspace moves to background: hidden from foreground-synced, still active for includeBackground=true.
+  backgroundVisible = false;
+  agentBg = { ...makeAgentPayload({ id: "agent-bg", workspaceId: "ws-bg" }), title: "Worker BG" };
+  await service.emitStoredRecord({ id: agentBg.id, workspaceId: "ws-bg" } as StoredAgentRecord);
+
+  // Foreground client receives a sequenced removal.
+  expect(
+    foregroundMessages.map((message) => (message.type === "agent_update" ? message.payload : null)),
+  ).toEqual([
+    expect.objectContaining({
+      kind: "remove",
+      agentId: agentBg.id,
+      generation: "shared-generation",
+      seq: expect.any(Number),
+    }),
+  ]);
+
+  // Another update advances headSeq past the hidden-workspace event.
+  agentOther = {
+    ...makeAgentPayload({ id: "agent-other", workspaceId: "ws-1" }),
+    title: "Other 2",
+  };
+  await service.emitStoredRecord({ id: agentOther.id, workspaceId: "ws-1" } as StoredAgentRecord);
+  const midSync = directorySync.synchronizeAgents(
+    [
+      { agent: agentBg, project },
+      { agent: agentOther, project },
+    ],
+    { generation: initialBg.sync.generation, afterSeq: initialBg.sync.headSeq },
+    true,
+  );
+  expect(midSync.sync.removals).toEqual([]);
+
+  // Now agentBg is actually archived while the includeBackground=true client is offline.
+  const catchup = directorySync.synchronizeAgents(
+    [{ agent: agentOther, project }],
+    { generation: midSync.sync.generation, afterSeq: midSync.sync.headSeq },
+    true,
+  );
+  expect(catchup.sync.mode).toBe("changes");
+  expect(catchup.sync.removals).toEqual([{ id: agentBg.id, seq: midSync.sync.headSeq + 1 }]);
+});
+
 test("non-sync paginated subscriptions (snapshotAgentIds: null) still emit removals for page-2+ agents", async () => {
   const h = buildHarness();
   h.service.beginSubscription({ subscriptionId: "sub", filter: { archived: false } });
