@@ -182,6 +182,23 @@ describe("translation resources", () => {
     expect(canonicalKeys(zhCN)).toEqual(englishKeys);
   });
 
+  it("describes uncommitted changes in the Russian archive setting", () => {
+    expect(ru.settings.host.workspaces.archiveAfterMerge.description).toContain(
+      "без незафиксированных изменений",
+    );
+  });
+
+  it("translates the desktop Open location settings into Russian", () => {
+    const english = flattenStrings(en.settings.layout.openInSidePane);
+    const russian = flattenStrings(ru.settings.layout.openInSidePane);
+    const untranslated = Object.keys(english).filter((key) => russian[key] === english[key]);
+
+    expect(untranslated).toEqual([]);
+    expect(ru.settings.layout.openInSidePane.sources.diffFiles.label).toBe(
+      "Открытие исходного файла из просмотра изменений",
+    );
+  });
+
   it("includes every Arabic form for provider-usage durations", () => {
     const arabicStrings = flattenStrings(ar);
     for (const key of arabicProviderUsagePluralKeys) {
@@ -338,6 +355,15 @@ describe("translation resources", () => {
     expect(ko.desktop.daemon.lifecycle.stopMessage.split("\n")).toHaveLength(4);
   });
 
+  it("uses reservation wording for Korean schedule labels", () => {
+    expect(ko.sidebar.sections.schedules).toBe("예약");
+    expect(ko.mcpServer.presets.fullHint).toBe("워크스페이스를 만들고 보관하며 예약도 관리합니다.");
+    expect(ko.settings.host.tools.groups.schedules).toEqual({
+      title: "예약",
+      hint: "예약 및 하트비트 생성과 관리",
+    });
+  });
+
   it("uses the French navigation and Git meanings for reported labels", () => {
     expect(fr.common.back).toBe("Retour");
     expect(fr.common.actions.back).toBe("Retour");
@@ -346,6 +372,14 @@ describe("translation resources", () => {
     expect(fr.common.connectionStatus.connecting).toBe("Connexion…");
     expect(fr.workspace.git.pr.sections.checks).toBe("Vérifications");
     expect(fr.sidebar.display.show.checks).toBe("Vérifications");
+  });
+
+  it("shows Open location in French", () => {
+    expect(fr.settings.layout.openInSidePane.title).toBe("Emplacement d’ouverture");
+  });
+
+  it("shows the daemon stop action in French", () => {
+    expect(fr.desktop.daemon.lifecycle.stop).toBe("Arrêter le daemon");
   });
 
   it("separates French interpolation placeholders from neighboring words", () => {

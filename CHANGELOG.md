@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.21.6 - 2026-12-17
+
+### Fixed
+
+- Fixed iOS app-switch swipes along the bottom home indicator or interrupted drawer drags freezing the sidebar overlay partially open until force-close ([#13626](https://github.com/getpaseo/paseo/pull/13626))
+- Fixed Paseo failing to start when a saved workspace label has an unsupported color, falling back to the default violet color while keeping its name and assignments ([#13573](https://github.com/getpaseo/paseo/pull/13573))
+- Fixed display math blocks (`$$ ... $$`) rendering as blank space in Android release builds ([#13479](https://github.com/getpaseo/paseo/pull/13479))
+- Fixed text inside Markdown table cells on Android not being selectable or copyable ([#13466](https://github.com/getpaseo/paseo/pull/13466) by [@LiebeLee](https://github.com/LiebeLee))
+- Fixed the Android inline composer jumping or showing a brief blank frame while growing or shrinking lines ([#13430](https://github.com/getpaseo/paseo/pull/13430))
+- Fixed `Cmd+/` (or `Ctrl+/`) failing to toggle comments in the file editor for TypeScript, JavaScript, JSX/TSX, Python, Go, Rust, CSS, HTML, Markdown, YAML, and other languages ([#6076](https://github.com/getpaseo/paseo/pull/6076) by [@3ae3ae](https://github.com/3ae3ae))
+- Fixed the web and desktop slash command picker staying in place when opening or closing the Explorer sidebar moves the composer in a wide window ([#13482](https://github.com/getpaseo/paseo/pull/13482))
+- Fixed the web and desktop terminal leaking palette color query replies into program input for CLIs such as Pi ([#13421](https://github.com/getpaseo/paseo/pull/13421))
+- Fixed voice mode dropping spoken replies that arrive while you are talking or after a turn with an empty transcript ([#13393](https://github.com/getpaseo/paseo/pull/13393))
+- Fixed Claude Code terminals with terminal agent hooks enabled staying marked as working while waiting at permission or question dialogs ([#13177](https://github.com/getpaseo/paseo/pull/13177))
+- Fixed Codex web search rows in the timeline omitting the returned result titles and links ([#12246](https://github.com/getpaseo/paseo/pull/12246) by [@luoph](https://github.com/luoph), [@RRD-dev](https://github.com/RRD-dev))
+- Fixed Codex steered follow-up messages appearing twice in the timeline when the provider echo omits the client message ID ([#13571](https://github.com/getpaseo/paseo/pull/13571) by [@iqshen](https://github.com/iqshen))
+- Fixed Oh My Pi (OMP) turns staying stuck in the running state when the model request stops producing events or receives an unsupported extension dialog request ([#13163](https://github.com/getpaseo/paseo/pull/13163) by [@r-moiseev](https://github.com/r-moiseev))
+- Fixed OpenCode losing step context token updates on filtered responses or failed model catalog limit lookups ([#13230](https://github.com/getpaseo/paseo/pull/13230) by [@chanhopk](https://github.com/chanhopk))
+- Fixed Claude Code background task notifications replacing user prompts in **Import Session** previews ([#13425](https://github.com/getpaseo/paseo/pull/13425) by [@wzh4464](https://github.com/wzh4464))
+- Fixed Pi sessions with large system prompts appearing untitled in **Import Session** ([#13577](https://github.com/getpaseo/paseo/pull/13577))
+- Fixed Zed installed as a Flatpak on Linux missing from **Open in editor** ([#5718](https://github.com/getpaseo/paseo/pull/5718))
+- Fixed leftover archived worktree folders under Paseo's worktrees root appearing as separate entries in **Projects** suggestions ([#13330](https://github.com/getpaseo/paseo/pull/13330) by [@tic-top](https://github.com/tic-top))
+- Fixed GitLab and Gitea merge request refresh failures reporting a generic CLI command failure instead of naming the unexpected response field ([#13593](https://github.com/getpaseo/paseo/pull/13593))
+- Fixed `paseo run --output-schema` failing on plugin providers such as Muse that do not declare native structured-output support ([#13494](https://github.com/getpaseo/paseo/pull/13494))
+- Fixed long unbroken text in plugin timeline cards overflowing past the card edge on web and desktop ([#13275](https://github.com/getpaseo/paseo/pull/13275) by [@alfred0zhu](https://github.com/alfred0zhu))
+- Fixed localized plugin overviews falling back to English for regional locales when only the base language translation exists ([#13343](https://github.com/getpaseo/paseo/pull/13343) by [@sobamemil](https://github.com/sobamemil))
+- Fixed evicted desktop and web workspaces staying retained in memory after hovering sidebar rows ([#13412](https://github.com/getpaseo/paseo/pull/13412))
+- Fixed Paseo Desktop logging `MaxListenersExceededWarning` for browser new-tab requests when switching across more than ten retained workspaces ([#13499](https://github.com/getpaseo/paseo/pull/13499) by [@feltrindavide](https://github.com/feltrindavide))
+
+## 0.21.5 - 2026-12-15
+
+### Fixed
+
+- Fixed tall agent question cards scrolling the question text out of view by making the card scroll internally with **Dismiss** and **Submit** pinned ([#13461](https://github.com/getpaseo/paseo/pull/13461))
+- Fixed notices or plugin items arriving mid-stream splitting a streamed assistant reply into separate messages ([#13453](https://github.com/getpaseo/paseo/pull/13453) by [@Tong-bit-art](https://github.com/Tong-bit-art))
+- Fixed Claude Code sessions failing to start on older or org-managed Claude Code binaries (< 2.1.326) by running Paseo's built-in tools in-process and skipping configured external MCP servers with a warning ([#13361](https://github.com/getpaseo/paseo/pull/13361), [#13427](https://github.com/getpaseo/paseo/pull/13427))
+- Fixed OMP agents exiting mid-turn during long streamed replies by requesting delta-only message updates ([#13400](https://github.com/getpaseo/paseo/pull/13400) by [@LiebeLee](https://github.com/LiebeLee))
+- Fixed closing an idle OMP session stopping the shared OMP daemon and breaking transcript persistence for other OMP sessions ([#13404](https://github.com/getpaseo/paseo/pull/13404) by [@LiebeLee](https://github.com/LiebeLee))
+- Fixed plugin copy buttons failing on web UIs served over plain HTTP without the Clipboard API ([#13440](https://github.com/getpaseo/paseo/pull/13440) by [@superlikex](https://github.com/superlikex))
+- Fixed the **Installed** plugins tab showing English manifest descriptions instead of localized descriptions and ignoring localized text in search ([#13344](https://github.com/getpaseo/paseo/pull/13344) by [@sobamemil](https://github.com/sobamemil))
+- Removed the withdrawn Agoragentic entry from **Add provider** ([#13429](https://github.com/getpaseo/paseo/pull/13429))
+
 ## 0.21.4 - 2026-12-14
 
 ### Improved

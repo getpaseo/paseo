@@ -14,6 +14,7 @@ import {
   type WorkspaceNamingContext,
   type ForgeDefinitionLookup,
 } from "./agent/prompt-attachments.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import { buildMetadataPrompt } from "../utils/build-metadata-prompt.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
@@ -28,6 +29,7 @@ export interface GenerateBranchNameFromFirstAgentContextOptions {
   agentManager: AgentManager;
   cwd: string;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   providerSnapshotManager?: Pick<ProviderSnapshotManager, "listProviders">;
   daemonConfig?: StructuredGenerationDaemonConfig | null;
   currentSelection?: {
@@ -53,12 +55,14 @@ async function buildPrompt(
   options: {
     cwd: string;
     workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
+    projectConfigStore: Pick<ProjectConfigStore, "read">;
     hostInstructions?: string;
   },
 ): Promise<string> {
   return buildMetadataPrompt({
     cwd: options.cwd,
     workspaceGitService: options.workspaceGitService,
+    projectConfigStore: options.projectConfigStore,
     hostInstructions: options.hostInstructions,
     contract: [
       "Generate a title and a git branch name for a coding agent from the user prompt and attachments.",
@@ -122,6 +126,7 @@ export async function generateBranchNameFromFirstAgentContext(
       prompt: await buildPrompt(seed, {
         cwd: options.cwd,
         workspaceGitService: options.workspaceGitService,
+        projectConfigStore: options.projectConfigStore,
         hostInstructions: options.daemonConfig?.metadataGeneration?.instructions,
       }),
       schema: BranchNameSchema,

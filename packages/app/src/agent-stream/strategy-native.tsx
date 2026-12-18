@@ -287,7 +287,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     reportInitialHistoryVisibility(
       isNativeHistoryVisible(isListPlaced, historyStartPaginationState.visible),
     );
-  }, [isListPlaced, historyStartPaginationState.visible, reportInitialHistoryVisibility]);
+  }, [agentId, isListPlaced, historyStartPaginationState.visible, reportInitialHistoryVisibility]);
   const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;

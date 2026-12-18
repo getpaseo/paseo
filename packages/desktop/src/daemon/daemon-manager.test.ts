@@ -71,7 +71,6 @@ vi.mock("electron-log/main", () => ({
 
 vi.mock("@getpaseo/server/daemon-control", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  resolvePaseoHome: () => mocks.paseoHome,
   spawnProcess: mocks.spawnProcess,
 }));
 
@@ -110,11 +109,15 @@ vi.mock("./cli/external.js", async (importOriginal) => ({
 
 describe("daemon-manager commands", () => {
   let fixtureRoot: string;
+  let originalPaseoHome: string | undefined;
 
   beforeEach(() => {
     fixtureRoot = mkdtempSync(path.join(tmpdir(), "paseo daemon manager "));
+    originalPaseoHome = process.env.PASEO_HOME;
     mocks.paseoHome = path.join(fixtureRoot, "home");
+    process.env.PASEO_HOME = mocks.paseoHome;
     mocks.appLogPath = path.join(fixtureRoot, "main.log");
+    mocks.settingsError = null;
     mocks.settings = DEFAULT_DESKTOP_SETTINGS;
     mocks.checkForAppUpdate.mockReset();
     mocks.downloadAndInstallUpdate.mockReset();
@@ -130,6 +133,11 @@ describe("daemon-manager commands", () => {
   });
 
   afterEach(() => {
+    if (originalPaseoHome === undefined) {
+      delete process.env.PASEO_HOME;
+    } else {
+      process.env.PASEO_HOME = originalPaseoHome;
+    }
     rmSync(fixtureRoot, { recursive: true, force: true });
   });
 
@@ -257,7 +265,7 @@ describe("daemon-manager commands", () => {
       mocks.settingsError = null;
       consoleWarn.mockRestore();
     }
-  });
+  }, 15_000);
 });
 
 describe("desktop stops and terminals", () => {

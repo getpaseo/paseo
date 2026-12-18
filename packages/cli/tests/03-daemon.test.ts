@@ -20,7 +20,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { mkdtemp, readFile, rm, writeFile } from "fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import YAML from "yaml";
@@ -181,6 +181,31 @@ try {
     });
     assert.strictEqual(result.exitCode, 1, "an explicit endpoint must not report local status");
     assert.match(result.stderr, /127.0.0.1:1/);
+  }
+
+  // Combined short flags (-qo json), --home --, and daemon -- status resolve against built CLI
+  {
+    const quietCombined = await runLocalPaseo(["daemon", "-qo", "json", "status"], {
+      PASEO_HOME: paseoHome,
+    });
+    assert.strictEqual(quietCombined.exitCode, 0, quietCombined.stderr);
+    assert.strictEqual(quietCombined.stdout.trim(), "daemon");
+
+    const dashHomeParent = await mkdtemp(join(tmpdir(), "paseo-dash-home-"));
+    try {
+      const dashHomeStatus = await runLocalPaseo(
+        ["--home", "--", "daemon", "status", "--json"],
+        {},
+        dashHomeParent,
+      );
+      assert.strictEqual(dashHomeStatus.exitCode, 0, dashHomeStatus.stderr);
+      assert.strictEqual(
+        JSON.parse(dashHomeStatus.stdout).home,
+        join(await realpath(dashHomeParent), "--"),
+      );
+    } finally {
+      await rm(dashHomeParent, { recursive: true, force: true });
+    }
   }
 
   // Test 6: daemon stop handles daemon not running gracefully

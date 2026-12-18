@@ -3,6 +3,73 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
+  schedules: {
+    title: "Расписания",
+    active: "Активные",
+    ended: "Завершённые",
+    empty: "Нет активных расписаний",
+    emptyHint: "Запускайте агентов с заданной периодичностью.",
+    noEnded: "Нет завершённых расписаний",
+    loadFailed: "Не удалось загрузить расписания",
+    connecting: "Подключение",
+    docs: "Открыть документацию",
+    new: "Новое расписание",
+    edit: "Изменить расписание",
+    editHeartbeat: "Изменить пульс",
+    create: "Создать расписание",
+    save: "Сохранить изменения",
+    name: "Название",
+    nameLabel: "Название расписания",
+    optional: "Необязательно",
+    prompt: "Промпт",
+    promptHint: "Что агент должен делать при каждом запуске?",
+    maxRuns: "Максимум запусков",
+    unlimited: "Без ограничений",
+    archive: "Архивировать после завершения",
+    cadence: "Периодичность",
+    selectCadence: "Выберите периодичность",
+    cron: "Выражение cron",
+    custom: "Свой cron",
+    minute: "Каждую минуту",
+    hour: "Каждый час",
+    hourAt: "Каждый час в {{minute}} мин.",
+    dailyAtNine: "Ежедневно в 9:00",
+    weekdaysAtNine: "По будням в 9:00",
+    mondaysAtNine: "По понедельникам в 9:00",
+    at: "{{day}} в {{time}} ({{timezone}})",
+    daily: "Ежедневно",
+    weekdays: "По будням",
+    weekends: "По выходным",
+    sunday: "По воскресеньям",
+    monday: "По понедельникам",
+    tuesday: "По вторникам",
+    wednesday: "По средам",
+    thursday: "По четвергам",
+    friday: "По пятницам",
+    saturday: "По субботам",
+    selectHost: "Выберите хост",
+    selectProject: "Выберите проект",
+    hostFirst: "Сначала выберите хост.",
+    searchProjects: "Поиск проектов...",
+    thinking: "Уровень рассуждений",
+    selectThinking: "Выберите уровень рассуждений",
+    mode: "Режим",
+    selectMode: "Выберите режим",
+    defaultMode: "Режим по умолчанию",
+    noModes: "Для этой модели нет доступных режимов.",
+    selectIsolation: "Выберите изоляцию",
+    target: "Цель",
+    agentUnavailable: "Агент недоступен",
+    untitledAgent: "Агент без названия",
+    noHosts: "Хосты не найдены",
+    noProjects: "Проекты не найдены",
+    noThinking: "Нет вариантов рассуждения",
+    noModeOptions: "Режимы не найдены",
+    noIsolation: "Нет вариантов изоляции",
+    noCadences: "Варианты не найдены",
+    retry: "Повторить",
+    hostLoadFailed: "Не удалось загрузить расписания",
+  },
   pluginCombobox: {
     searching: "Поиск…",
     empty: "Нет результатов",
@@ -244,6 +311,7 @@ export const ru: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "Чтобы выполнить /{{command}}, удалите вложения.",
       failedToSend: "Не удалось отправить сообщение",
+      sendConnectionLost: "Соединение прервано. Paseo не удалось подтвердить отправку сообщения.",
       failedToCreateAgent: "Не удалось создать агента.",
       noHostSelected: "Хост не выбран",
       initialPromptRequired: "Необходим инициализирующий промпт",
@@ -941,14 +1009,10 @@ export const ru: TranslationResources = {
         openUrl: "Открыть URL туннеля",
         copyUrl: "Скопировать URL туннеля",
         stop: "Остановить туннель",
-        loadingProviders: "Проверка провайдеров туннелей...",
-        noProviders: "Нет доступных провайдеров туннелей.",
         providersLoadFailed: "Не удалось загрузить провайдеров туннелей.",
-        retry: "Повторить",
         openFailed: "Не удалось открыть туннель для {{scriptName}}",
         stopFailed: "Не удалось остановить туннель для {{scriptName}}",
         errorFallback: "Ошибка туннеля.",
-        unavailable: "Недоступно",
       },
       states: {
         exitCode: "Код выхода: {{code}}",
@@ -1111,6 +1175,13 @@ export const ru: TranslationResources = {
             "Будет остановлен {{count}} работающий агент (отмена не возобновит остановленный ход)",
           runningAgents:
             "Будет остановлено работающих агентов: {{count}} (отмена не возобновит остановленный ход)",
+          uncommittedFileDeleted: "Будет безвозвратно удалено незакоммиченных файлов: {{count}}",
+          uncommittedFilesDeleted: "Будет безвозвратно удалено незакоммиченных файлов: {{count}}",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "Будет безвозвратно удалено элементов в папке: {{count}}",
+          folderItemsDeleted: "Будет безвозвратно удалено элементов в папке: {{count}}",
+          checkFailed: "Не удалось проверить рабочее пространство: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1442,6 +1513,9 @@ export const ru: TranslationResources = {
     plugins: {
       title: "Плагины",
     },
+    workspaces: {
+      title: "Рабочие пространства",
+    },
     host: {
       noHost: "Нет хоста",
       switchTitle: "Сменить хост",
@@ -1501,6 +1575,11 @@ export const ru: TranslationResources = {
           "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и {{agents}}, а терминалы будут закрыты. Файлы на диске не будут изменены.",
         removeMessageWithRunningAgents:
           "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и остановлено: {{runningAgents}} (с архивацией {{agents}} и закрытием терминалов). Файлы на диске не будут изменены.",
+        removeMessageDisposingWorktrees:
+          "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}}, закрыты терминалы и удалены worktree Paseo. Папка проекта не будет изменена.",
+        removeMessageDisposingWorktreesWithAgents:
+          "Удалить проект «{{projectName}}»?\n\nБудут архивированы {{workspaces}} и {{agents}}, закрыты терминалы и удалены worktree Paseo. Папка проекта не будет изменена.",
+        removeMessageWithWarnings: "Удалить проект «{{projectName}}»?\n\n{{warnings}}",
         workspaceCount_one: "{{count}} рабочее пространство",
         workspaceCount_few: "{{count}} рабочих пространства",
         workspaceCount_many: "{{count}} рабочих пространств",
@@ -1590,6 +1669,8 @@ export const ru: TranslationResources = {
         archivedCount: "Архивировано рабочих пространств: {{count}}",
         undoArchive: "Отменить",
         undoArchiveFailed: "Не удалось отменить архивацию",
+        archivedDirectoryLeftBehind:
+          "Рабочее пространство архивировано. Его папка осталась на диске: {{path}}",
       },
     },
   },
@@ -2764,6 +2845,7 @@ export const ru: TranslationResources = {
   settings: {
     title: "Настройки",
     loading: "Загрузка настроек...",
+    loadFailed: "Не удалось загрузить настройки",
     groups: {
       app: "Это устройство",
       host: "Хост",
@@ -2810,7 +2892,45 @@ export const ru: TranslationResources = {
       addRoute: "Добавить маршрут",
       activeRoute: "Активный",
     },
-    layout: en.settings.layout,
+    layout: {
+      openInSidePane: {
+        title: "Место открытия",
+        destinations: {
+          main: "В основной панели",
+          side: "В боковой панели",
+          explorer: "В панели проводника",
+        },
+        sources: {
+          explorerFiles: {
+            label: "Нажатие на файл в панели проводника",
+            description: "Открывать выбранные в проводнике файлы рядом с текущей панелью",
+          },
+          diffs: {
+            label: "Нажатие на изменение в проводнике или чате",
+            description: "Открывать изменения из проводника и чатов рядом с текущей панелью",
+          },
+          chatFiles: {
+            label: "Нажатие на файл в чате с агентом",
+            description: "Открывать ссылки на файлы и файлы из вызовов инструментов рядом с чатом",
+          },
+          diffFiles: {
+            label: "Открытие исходного файла из просмотра изменений",
+            description: "Открывать исходный файл рядом с его изменениями",
+          },
+          subagents: {
+            label: "Нажатие на субагента в чате с агентом",
+            description: "Открывать субагентов рядом с родительским агентом",
+          },
+          pullRequests: {
+            label: "Нажатие на pull request в панели проводника",
+            description: "Открывать сведения о pull request рядом с панелью изменений",
+          },
+          serviceUrls: {
+            label: "Нажатие на URL сервиса скрипта",
+          },
+        },
+      },
+    },
     editor: {
       title: "Редактор",
       vimKeybindings: "Сочетания клавиш Vim",
@@ -3451,9 +3571,13 @@ export const ru: TranslationResources = {
         relay: "Ретранслятор",
         local: "Локальный",
         remoteSsh: "Удалённый SSH",
+        routedVia: "Через {{origin}}",
       },
       connectionKinds: {
         local: "Локальный",
+        localSocket: "Локальный сокет",
+        localPipe: "Локальный канал",
+        localhost: "Локальный хост",
         relay: "Ретранслятор",
         tailscale: "Tailscale",
         ssh: "SSH",
@@ -3575,7 +3699,20 @@ export const ru: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: {
+          label: "Архивировать рабочие пространства после слияния PR",
+          description:
+            "Автоматически архивировать рабочие пространства Paseo без незафиксированных изменений после слияния их pull request",
+        },
         unavailable: "Подключитесь к этому хосту, чтобы управлять рабочими пространствами",
+      },
+      terminalAgents: {
+        title: "Агенты в терминале",
+        hooks: {
+          label: "Включить хуки для агентов в терминале",
+          description:
+            "Получать уведомления и сведения о состоянии агентов в терминале. Хуки будут добавлены в файлы конфигурации агентов.",
+        },
       },
       terminalProfiles: {
         unavailable: "Подключитесь к этому хосту, чтобы управлять профилями терминала",
@@ -3969,6 +4106,12 @@ export const ru: TranslationResources = {
       switch: "открыть",
       cancel: "отмена",
     },
+  },
+  tunnels: {
+    unavailable: "Недоступно",
+    loadingProviders: "Проверка провайдеров туннелей...",
+    noProviders: "Нет доступных провайдеров туннелей.",
+    retry: "Повторить",
   },
   mcpServer: mcpServer.ru,
 };

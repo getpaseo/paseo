@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
-import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
+import {
+  continuesTimelineTurn,
+  findTimelineTurnFooter,
+  continuesMetricTurn,
+  isTimelineTurnTrigger,
+} from "@getpaseo/protocol/timeline-turn";
 import type { AgentMetric, AgentTimelineItem } from "../../agent-sdk-types.js";
 import type {
   AgentTimelineFetchOptions,
@@ -24,6 +29,7 @@ import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.
 import type { DaemonDatabase, ReadSql, SchemaModule, WriteSql } from "../../../database/index.js";
 import type {
   AgentTimelineBackend,
+  ChildUpdatePlan,
   RetiredChildSelector,
   TimelineBackendAppendResult,
   TimelineBackendCommitProviderSwitchResult,
@@ -411,6 +417,26 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
         JSON.stringify(descriptor),
         record.id,
       );
+    });
+  }
+
+  updateChildren<T>(
+    agentId: string,
+    update: (children: readonly TimelineChild[]) => ChildUpdatePlan<T>,
+  ): T {
+    return this.database.write((sql) => {
+      const { updates, result } = update(
+        listChildren(sql, agentId).filter((child) => !child.retired),
+      );
+      for (const entry of updates) {
+        sql.run(
+          "UPDATE timeline_scopes SET descriptor = ? WHERE agent_id = ? AND subagent_id = ? AND child_retired = 0",
+          JSON.stringify(entry.descriptor),
+          agentId,
+          entry.subagentId,
+        );
+      }
+      return result;
     });
   }
 
@@ -937,8 +963,8 @@ function lastActiveTextRow(sql: ReadSql, scopeId: number): ProjectedTimelineRow 
 }
 
 /**
- * Finds an active assistant message immediately preceding a trailing run of `user_message`,
- * `notification`, or `plugin` rows recorded mid-stream (a steer or a notice), mirroring
+ * Finds an active assistant message immediately preceding a trailing run of `notification`
+ * or `plugin` rows recorded mid-stream (never crossing a `user_message`), mirroring
  * `assistantContinuationIndex` in `TimelineProjection`.
  */
 function findContinuingAssistantRow(
@@ -946,10 +972,12 @@ function findContinuingAssistantRow(
   scopeId: number,
   entry: ProjectedTimelineRow,
 ): ProjectedTimelineRow | undefined {
-  if (entry.item.type !== "assistant_message") return undefined;
+  if (entry.item.type !== "assistant_message" || entry.item.messageId === undefined) {
+    return undefined;
+  }
   const candidate = sql.get<{ seq_start: number; item_type: string; row: string }>(
     "SELECT seq_start, item_type, row " +
-      `FROM timeline_rows WHERE ${ACTIVE} AND item_type NOT IN ('user_message', 'notification', 'plugin') ` +
+      `FROM timeline_rows WHERE ${ACTIVE} AND item_type NOT IN ('notification', 'plugin') ` +
       "ORDER BY seq_start DESC LIMIT 1",
     scopeId,
   );
@@ -962,20 +990,9 @@ function findContinuingAssistantRow(
   if (!coverage || coverage.max_end + 1 !== entry.seqStart) return undefined;
   const previous = parseRow({ row: candidate.row });
   if (!continuesAssistantMessage(previous, entry)) return undefined;
-  // A notice can interrupt a stream, but only the same provider message can join across it.
-  const skippedNonUserRow = sql.get<{ present: number }>(
-    "SELECT 1 AS present FROM timeline_rows " +
-      `WHERE ${ACTIVE} AND seq_start > ? AND seq_start < ? ` +
-      "AND item_type IN ('notification', 'plugin') LIMIT 1",
-    scopeId,
-    candidate.seq_start,
-    entry.seqStart,
-  );
   if (
-    skippedNonUserRow &&
-    (previous.item.type !== "assistant_message" ||
-      previous.item.messageId === undefined ||
-      previous.item.messageId !== entry.item.messageId)
+    previous.item.type !== "assistant_message" ||
+    previous.item.messageId !== entry.item.messageId
   ) {
     return undefined;
   }
@@ -1048,10 +1065,6 @@ function continuesShape(previous: RowShape, next: RowShape): boolean {
   );
 }
 
-/**
- * The row a completed turn's metrics go on: the turn's last assistant message, else its last row
- * when that row is a tool call. Mirrors `TimelineProjection.stampTurnMetrics`.
- */
 function turnFooterSeq(
   sql: ReadSql,
   scopeId: number,
@@ -1075,18 +1088,35 @@ function turnFooterSeq(
       ) ?? (tail.seq_start > activeSegmentStartSeq && tail.turn_id === null ? tail : undefined);
   }
   if (!last) return null;
-  let next: RowShape | undefined;
+  // A plugin append has no turn ID. Follow the same run to its actual end.
+  if (last.seq_start < tail.seq_start) {
+    const origin = last.turn_id ?? undefined;
+    for (const row of sql.iterate<RowShape>(
+      `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start > ? ORDER BY seq_start`,
+      scopeId,
+      last.seq_start,
+    )) {
+      if (!continuesMetricTurn(origin, row.turn_id ?? undefined, row.turn_trigger === 1)) break;
+      last = row;
+    }
+  }
+  return findTimelineTurnFooter(rowsEndingAt(sql, scopeId, last.seq_start));
+}
+
+function* rowsEndingAt(sql: ReadSql, scopeId: number, last: number) {
   for (const row of sql.iterate<RowShape>(
     `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start <= ? ` +
       "ORDER BY seq_start DESC",
     scopeId,
-    last.seq_start,
+    last,
   )) {
-    if (next && !continuesShape(row, next)) break;
-    if (row.item_type === "assistant_message") return row.seq_start;
-    next = row;
+    yield {
+      position: row.seq_start,
+      type: row.item_type,
+      turnId: row.turn_id ?? undefined,
+      isTrigger: row.turn_trigger === 1,
+    };
   }
-  return last.item_type === "tool_call" ? last.seq_start : null;
 }
 
 /**

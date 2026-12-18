@@ -1,23 +1,16 @@
-import { access, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, readFile, stat, writeFile } from "node:fs/promises";
+import { createTempDir } from "../../test-utils/temp-dir.js";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 import { PluginSecretStore } from "./secrets.js";
 import { PluginSettingsStore } from "./settings/index.js";
 
-const directories: string[] = [];
-
 async function createStore() {
-  const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-secrets-"));
-  directories.push(directory);
+  const directory = await createTempDir("paseo-plugin-secrets-");
   return { directory, store: new PluginSecretStore(directory) };
 }
-
-afterEach(async () => {
-  await Promise.all(directories.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-});
 
 describe("PluginSecretStore", () => {
   it("round-trips, lists, deletes, validates keys, writes 0o600, and serializes concurrent writes", async () => {

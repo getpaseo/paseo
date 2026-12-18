@@ -11,6 +11,7 @@ import {
   type AttemptFirstAgentBranchAutoNameResult,
 } from "./paseo-worktree-service.js";
 import type { GitMutationService } from "./session/git-mutation/git-mutation-service.js";
+import type { ProjectConfigStore } from "../utils/paseo-config-file.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { PersistedWorkspaceRecord, WorkspaceRegistry } from "./workspace-registry.js";
 import {
@@ -27,6 +28,7 @@ interface WorkspaceAutoNameOptions {
   agentManager: AgentManager;
   workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   workspaceGitService: WorkspaceGitService;
+  projectConfigStore: Pick<ProjectConfigStore, "read">;
   providerSnapshotManager: ProviderSnapshotManager;
   readDaemonConfig: () => StructuredGenerationDaemonConfig;
   gitMutation: Pick<GitMutationService, "notifyGitMutation">;
@@ -45,6 +47,7 @@ export class WorkspaceAutoName {
   private readonly agentManager: AgentManager;
   private readonly workspaceRegistry: Pick<WorkspaceRegistry, "update">;
   private readonly workspaceGitService: WorkspaceGitService;
+  private readonly projectConfigStore: Pick<ProjectConfigStore, "read">;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
   private readonly readDaemonConfig: () => StructuredGenerationDaemonConfig;
   private readonly gitMutation: Pick<GitMutationService, "notifyGitMutation">;
@@ -58,6 +61,7 @@ export class WorkspaceAutoName {
     this.agentManager = options.agentManager;
     this.workspaceRegistry = options.workspaceRegistry;
     this.workspaceGitService = options.workspaceGitService;
+    this.projectConfigStore = options.projectConfigStore;
     this.providerSnapshotManager = options.providerSnapshotManager;
     this.readDaemonConfig = options.readDaemonConfig;
     this.gitMutation = options.gitMutation;
@@ -207,6 +211,7 @@ export class WorkspaceAutoName {
       agentManager: this.agentManager,
       cwd: input.cwd,
       workspaceGitService: this.workspaceGitService,
+      projectConfigStore: this.projectConfigStore,
       providerSnapshotManager: this.providerSnapshotManager,
       daemonConfig: this.readDaemonConfig(),
       currentSelection: input.currentSelection ?? undefined,

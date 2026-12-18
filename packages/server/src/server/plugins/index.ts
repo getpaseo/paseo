@@ -61,6 +61,7 @@ interface PluginRuntimePort {
   drainEvents?: PluginRuntime["drainEvents"];
   before?: PluginLifecycle["before"];
   wait?: PluginLifecycle["wait"];
+  checkWorkspaceArchive?: PluginRuntime["checkWorkspaceArchive"];
   hasWorktreeManager?: PluginWorktreeManagerRuntime["hasWorktreeManager"];
   createWorktree?: PluginWorktreeManagerRuntime["createWorktree"];
   removeWorktree?: PluginWorktreeManagerRuntime["removeWorktree"];
@@ -273,6 +274,14 @@ export class PluginService {
       return this.runtime.before(name, request);
     }
     return request;
+  };
+
+  readonly checkWorkspaceArchive: PluginRuntime["checkWorkspaceArchive"] = async (
+    workspace,
+    options,
+  ) => {
+    await this.waitForRequiredPluginsReady();
+    return (await this.runtime.checkWorkspaceArchive?.(workspace, options)) ?? [];
   };
 
   readonly hasWorktreeManager: PluginWorktreeManagerRuntime["hasWorktreeManager"] = (options) => {

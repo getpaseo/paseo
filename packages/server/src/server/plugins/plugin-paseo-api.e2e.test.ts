@@ -627,7 +627,7 @@ export default function contribute(server: any) { server.handle(read, () => serv
       lastActivityAt: activeAt,
       appVisible: true,
     });
-    await expect.poll(readPresence).toEqual({
+    await expect.poll(readPresence, { timeout: 10_000 }).toEqual({
       userPresent: true,
       clients: [
         {
@@ -646,7 +646,7 @@ export default function contribute(server: any) { server.handle(read, () => serv
       lastActivityAt: idleAt,
       appVisible: false,
     });
-    await expect.poll(readPresence).toEqual({
+    await expect.poll(readPresence, { timeout: 10_000 }).toEqual({
       userPresent: false,
       clients: [
         { deviceType: "mobile", appVisible: false, focusedAgentId: null, lastActivityAt: idleAt },

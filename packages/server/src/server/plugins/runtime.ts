@@ -20,7 +20,9 @@ import {
 } from "@getpaseo/plugin/server/provider";
 import type {
   PluginHookEvents,
+  PluginPresence,
   PluginHookAgent,
+  PluginHookWorkspace,
   AgentToolResult,
   PluginWorktreeCreateInput,
   PluginWorktreeRemoveRequest,
@@ -30,8 +32,11 @@ import type {
   TunnelTarget,
 } from "@getpaseo/plugin/server";
 import { z } from "zod";
-import type { PluginPresence } from "@getpaseo/plugin/server";
-import { validateBeforeRequest, validateBeforeResult } from "./lifecycle/index.js";
+import {
+  validateArchiveCheckResult,
+  validateBeforeRequest,
+  validateBeforeResult,
+} from "./lifecycle/index.js";
 import { fork } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -59,7 +64,7 @@ import {
   ForgeCommandError,
 } from "../../services/forge-cli-command.js";
 import { parsePluginForgeProviderDescriptors, parsePluginForgeResult } from "./forge-validation.js";
-import type { PluginRequirements } from "@getpaseo/protocol/messages";
+import type { PluginRequirements, WorkspaceArchiveWarning } from "@getpaseo/protocol/messages";
 import type {
   PluginProcessMessage,
   PluginProcessRequest,
@@ -181,6 +186,8 @@ function resolveInvocationResult(
 
 interface LoadedPlugin {
   id: string;
+  /** The manifest name, or the id when the manifest has none. */
+  name: string;
   instanceId: string;
   requirements: PluginRequirements | undefined;
   clientBundle: string;
@@ -544,6 +551,7 @@ export class PluginRuntime {
     if (!bundles.serverBundle) throw new Error(`Built-in plugin ${input.id} needs a server entry`);
     const loaded = await this.launchPlugin({
       pluginId: input.id,
+      name: manifest.name ?? input.id,
       pluginDirectory: directory,
       requirements: manifest.requirements,
       child: new InternalPluginChild(evaluateBundle(bundles.serverBundle)),
@@ -1000,6 +1008,63 @@ export class PluginRuntime {
     return request;
   }
 
+  /**
+   * Asks every plugin with a `workspace.archive.before` hook, in parallel, what archiving this
+   * workspace would destroy. A check that throws, returns an invalid result or times out becomes a
+   * `check_failed` warning, so a broken plugin cannot make a workspace impossible to archive.
+   * Rejects only when `signal` aborts.
+   */
+  async checkWorkspaceArchive(
+    workspace: PluginHookWorkspace,
+    options: { signal: AbortSignal },
+  ): Promise<WorkspaceArchiveWarning[]> {
+    const plugins = [...this.plugins.values()]
+      .filter((loaded) => loaded.hooks.includes("workspace.archive.before"))
+      .sort((left, right) => left.id.localeCompare(right.id));
+    const results = await Promise.all(
+      plugins.map((loaded) => this.checkPluginWorkspaceArchive(loaded, workspace, options.signal)),
+    );
+    return results.flat();
+  }
+
+  private async checkPluginWorkspaceArchive(
+    loaded: LoadedPlugin,
+    workspace: PluginHookWorkspace,
+    signal: AbortSignal,
+  ): Promise<WorkspaceArchiveWarning[]> {
+    const plugin = { id: loaded.id, name: loaded.name };
+    try {
+      const output = await this.request(
+        loaded,
+        {
+          type: "hook",
+          requestId: randomUUID(),
+          name: "workspace.archive.before",
+          input: { workspace },
+        },
+        { signal },
+      );
+      const { warnings } = validateArchiveCheckResult(output);
+      return warnings.map(({ message, code }) =>
+        code === undefined ? { message, plugin } : { message, code, plugin },
+      );
+    } catch (error) {
+      signal.throwIfAborted();
+      this.appendLog(
+        loaded.id,
+        "stderr",
+        `Lifecycle hook workspace.archive.before failed: ${describeError(error)}`,
+      );
+      return [
+        {
+          code: "check_failed",
+          message: `Couldn't check this workspace: ${describeError(error)}`,
+          plugin,
+        },
+      ];
+    }
+  }
+
   hasWorktreeManager(options?: {
     operation?: "create" | "remove" | "restore";
     preferredPluginId?: string;
@@ -1195,6 +1260,8 @@ export class PluginRuntime {
         loaded.pending.delete(requestId);
         if (message.type === "tool.call")
           void send(child, { type: "tool.cancel", requestId }).catch(() => {});
+        if (message.type === "hook")
+          void send(child, { type: "hook.cancel", requestId }).catch(() => {});
         if (isWorktreeManagerRequest(message))
           void send(child, { type: "worktree.cancel", requestId }).catch(() => {});
         if (isInstallationRequest(message))
@@ -1315,6 +1382,7 @@ export class PluginRuntime {
       const clientBundle = bundles.clientBundle ?? "";
       return {
         id: pluginId,
+        name: manifest.name ?? pluginId,
         instanceId: randomUUID(),
         clientBundle,
         clientBundleHash: hashClientBundle(clientBundle),
@@ -1340,6 +1408,7 @@ export class PluginRuntime {
     }
     return this.launchPlugin({
       pluginId,
+      name: manifest.name ?? pluginId,
       pluginDirectory: directory,
       requirements: manifest.requirements,
       child: this.spawnChild(),
@@ -1350,6 +1419,7 @@ export class PluginRuntime {
 
   private async launchPlugin(input: {
     pluginId: string;
+    name: string;
     pluginDirectory: string;
     requirements: PluginRequirements | undefined;
     child: PluginChild;
@@ -1464,6 +1534,7 @@ export class PluginRuntime {
     }
     loaded = {
       id: pluginId,
+      name: input.name,
       instanceId: randomUUID(),
       clientBundle,
       clientBundleHash: hashClientBundle(clientBundle),

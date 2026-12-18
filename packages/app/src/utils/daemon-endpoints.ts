@@ -35,6 +35,7 @@ export {
 export function buildRelayWebSocketUrl(params: {
   endpoint: string;
   serverId: string;
+  routeId?: string;
   useTls: boolean;
 }): string {
   return buildSharedRelayWebSocketUrl({ ...params, role: "client" });

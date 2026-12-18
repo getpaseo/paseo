@@ -231,4 +231,43 @@ describe("@gotgenes/pi-subagents adapter", () => {
       }),
     ).toBeUndefined();
   });
+  test("maps a steered subagent to completed for spawn results, follow-ups, and notifications", () => {
+    const host = createPiExtensionHost();
+    const spawn = host.mapToolCall({
+      callId: "call-1",
+      toolName: "subagent",
+      args: { subagent_type: "Explore", prompt: "Inspect" },
+      status: "completed",
+      result: { details: { agentId: "native-1", status: "steered" } },
+    });
+    expect(spawn?.subagents).toEqual([
+      {
+        type: "upsert",
+        id: "call-1",
+        title: "Explore",
+        description: "Inspect",
+        toolCallId: "call-1",
+        status: "completed",
+      },
+    ]);
+
+    const followup = host.mapToolCall({
+      callId: "followup-1",
+      toolName: "get_subagent_result",
+      args: { agent_id: "native-1" },
+      status: "completed",
+      result: { details: { agentId: "native-1", status: "steered" } },
+    });
+    expect(followup?.subagents).toEqual([{ type: "upsert", id: "call-1", status: "completed" }]);
+
+    const notification = host.mapCustomMessage({
+      role: "custom",
+      customType: "subagent-notification",
+      content: "Wrapped up (turn limit)",
+      details: { id: "native-1", status: "steered" },
+    });
+    expect(notification?.subagents).toEqual([
+      { type: "upsert", id: "call-1", description: undefined, status: "completed" },
+    ]);
+  });
 });

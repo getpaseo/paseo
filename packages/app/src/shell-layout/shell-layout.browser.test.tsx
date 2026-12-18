@@ -1,3 +1,4 @@
+import { buildDeterministicWorkspaceTabId } from "@/workspace-tabs/identity";
 import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, Profiler, useCallback, useMemo, type ReactNode } from "react";
@@ -16,18 +17,24 @@ import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
 import { ToastProvider } from "@/contexts/toast-context";
 import { CoreActionsProvider } from "@/core-actions";
 import { AddHostProvider } from "@/hosts/add-host";
+import {
+  filePanelChoiceListenerCount,
+  registerMarkdownTabWithTwoChoices,
+} from "@/file-panels/testing";
 import { i18n } from "@/i18n/i18next";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
 import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { renderThemedStackScreenLayout } from "@/navigation/themed-stack";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-chrome";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import { WindowLayoutSurface } from "@/window-layout/surface";
 import {
   WorkspaceDesktopTabsRow,
   WorkspaceTabMeasurementScope,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
+import { workspaceRef } from "@/workspace/ref";
 import { type MobilePanelView, usePanelStore } from "@/stores/panel-store";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
@@ -210,7 +217,13 @@ function TabRailProviders({
   );
 }
 
-function SingleTabRail({ paneId, tabs }: { paneId: string; tabs: typeof TEST_TABS }) {
+function SingleTabRail({
+  paneId,
+  tabs,
+}: {
+  paneId: string;
+  tabs: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"];
+}) {
   return (
     <WorkspaceTabMeasurementScope>
       <WorkspaceDesktopTabsRow
@@ -218,8 +231,7 @@ function SingleTabRail({ paneId, tabs }: { paneId: string; tabs: typeof TEST_TAB
         isFocused
         ownsKeyboardShortcuts={false}
         tabs={tabs}
-        normalizedServerId="srv"
-        normalizedWorkspaceId="ws"
+        workspace={workspaceRef("srv", "ws")}
         setHoveredCloseTabKey={NOOP}
         onNavigateTab={NOOP}
         onCloseTab={NOOP}
@@ -240,7 +252,13 @@ function SingleTabRail({ paneId, tabs }: { paneId: string; tabs: typeof TEST_TAB
   );
 }
 
-function TabRailShell({ showTabs }: { showTabs: boolean }) {
+function TabRailShell({
+  showTabs,
+  tabs = TEST_TABS,
+}: {
+  showTabs: boolean;
+  tabs?: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"];
+}) {
   return (
     <ViewportProvider>
       <ShellLayoutProvider intent={TAB_RAIL_INTENT} reconcileOverlayStore={false}>
@@ -248,7 +266,7 @@ function TabRailShell({ showTabs }: { showTabs: boolean }) {
           <WorkspaceTabMeasurementScope>
             {showTabs ? (
               <>
-                <SingleTabRail paneId="pane-1" tabs={TEST_TABS} />
+                <SingleTabRail paneId="pane-1" tabs={tabs} />
                 <SingleTabRail paneId="pane-2" tabs={SIBLING_TEST_TABS} />
               </>
             ) : (
@@ -463,6 +481,82 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     expect(usePanelStore.getState().mobilePanel.revision).toBeGreaterThan(openedRevision);
   });
 
+  it("adds no file panel listeners for agent tabs and keeps Open with on the file tab", async () => {
+    ensurePanelsRegistered();
+    await setBrowserViewport(1280, 800);
+    const queryClient = new QueryClient();
+    const path = "notes.md";
+    let file: ReturnType<typeof registerMarkdownTabWithTwoChoices> | undefined;
+    const renderTabs = async (agentIds: string[]) => {
+      const tabs: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"] = [
+        {
+          ...TEST_TABS[0]!,
+          tab: {
+            key: "notes",
+            tabId: "notes",
+            kind: "file",
+            target: { kind: "file", path },
+          },
+        },
+        ...agentIds.map((agentId) => ({
+          ...TEST_TABS[0]!,
+          isActive: false,
+          tab: {
+            key: agentId,
+            tabId: agentId,
+            kind: "agent" as const,
+            target: { kind: "agent" as const, agentId },
+          },
+        })),
+      ];
+      await act(async () =>
+        root.render(
+          <TabRailProviders queryClient={queryClient}>
+            <TabRailShell showTabs tabs={tabs} />
+          </TabRailProviders>,
+        ),
+      );
+    };
+    try {
+      await renderTabs(["a"]);
+      await expect.element(page.getByTestId("workspace-tab-agent_a")).toBeVisible();
+      const listeners = filePanelChoiceListenerCount();
+      await renderTabs(["a", "b", "c"]);
+      await expect.element(page.getByTestId("workspace-tab-agent_c")).toBeVisible();
+      expect(filePanelChoiceListenerCount()).toBe(listeners);
+      const chip = page.getByTestId(
+        `workspace-tab-${buildDeterministicWorkspaceTabId({ kind: "file", path })}`,
+      );
+      await act(async () => {
+        chip.element().dispatchEvent(
+          new MouseEvent("contextmenu", {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+            clientX: 80,
+            clientY: 20,
+          }),
+        );
+      });
+      const openWith = page.getByTestId("workspace-tab-context-notes-open-with");
+      expect(openWith.query()).toBeNull();
+      await act(async () => {
+        file = registerMarkdownTabWithTwoChoices(
+          { workspace: workspaceRef("srv", "ws"), tabId: "notes" },
+          path,
+        );
+      });
+      await expect.element(openWith).toBeVisible();
+      await openWith.click();
+      await page.getByTestId("workspace-tab-context-notes-open-with-plugin:dashboard/rich").click();
+      expect(file?.choice.getSnapshot().chosenPanelId).toBe("plugin:dashboard/rich");
+    } finally {
+      await act(async () => root.render(null));
+      await file?.unregister();
+      queryClient.clear();
+    }
+  });
+
   it("renders WorkspaceDesktopTabsRow chips on Frame 1 from ShellLayout tabRailWidth across compact<->full toggles", async () => {
     ensurePanelsRegistered();
     await setBrowserViewport(1280, 800);
@@ -644,6 +738,12 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
   it("keeps real LeftSidebar mounted in RegionSlot without unmounting across 480 <-> 800 <-> 1280px", async () => {
     const initialPanelState = usePanelStore.getState();
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const hostRuntime = getHostRuntimeStore() as unknown as {
+      hostRegistryLoaded: boolean;
+      markHostRegistryLoaded: () => void;
+    };
+    const previousRegistryLoaded = hostRuntime.hostRegistryLoaded;
+    hostRuntime.markHostRegistryLoaded();
 
     try {
       await setBrowserViewport(1280, 800);
@@ -715,6 +815,7 @@ describe("Phase 3 persistent RegionSlot, LeftSidebar, WorkspaceCenterColumn, and
         listScroll,
       );
     } finally {
+      hostRuntime.hostRegistryLoaded = previousRegistryLoaded;
       usePanelStore.setState(initialPanelState, true);
     }
   });

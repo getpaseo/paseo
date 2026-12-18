@@ -4,7 +4,6 @@ import type { PluginIcon, PluginScreenParams, PluginScreenProps } from "@getpase
 import type { PluginTheme } from "@getpaseo/plugin";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useMemo, type ComponentType } from "react";
-import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
@@ -17,7 +16,6 @@ import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
 import { HostFilter } from "@/components/hosts/host-filter";
 import type { HostPickerHost } from "@/components/hosts/host-picker";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
-import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostRuntimeConnectionStatus, useHosts } from "@/runtime/host-runtime";
@@ -27,7 +25,8 @@ import { usePluginHostNavigation } from "./host-navigation";
 import { usePluginOpenScreen } from "./navigation";
 import { PluginIconView } from "./icons";
 import { toPluginTheme } from "./theme";
-import { pluginExecutionApprovals, usePluginExecutionDecision } from "./execution-approval";
+import { BlockedPluginState } from "./blocked-plugin-state";
+import { usePluginExecutionDecision } from "./execution-approval";
 import { useInstalledPlugin, usePluginCatalogStatus, usePluginInstallations } from "./registry";
 import { buildPluginSurfaceRoute, pluginScreenParamsFromRoute } from "./routes";
 import {
@@ -64,13 +63,14 @@ const SURFACE_ERRORS = {
 function PluginSurfacePlaceholder({
   status,
   blocked,
-  onAllow,
+  serverId,
+  pluginId,
 }: {
   status: PluginSurfacePlaceholderStatus;
   blocked: boolean;
-  onAllow(): void;
+  serverId: string;
+  pluginId: string;
 }) {
-  const { t } = useTranslation();
   if (status === "loading") {
     return (
       <View
@@ -84,16 +84,7 @@ function PluginSurfacePlaceholder({
     );
   }
   if (blocked && status === "unavailable") {
-    return (
-      <View style={styles.blockedState}>
-        <Text style={styles.blockedText}>
-          {t("settings.plugins.clientExecution.surfaceBlocked")}
-        </Text>
-        <Button variant="outline" onPress={onAllow}>
-          {t("settings.plugins.clientExecution.allowAction")}
-        </Button>
-      </View>
-    );
+    return <BlockedPluginState serverId={serverId} pluginId={pluginId} />;
   }
   return <Text style={styles.errorText}>{SURFACE_ERRORS[status]}</Text>;
 }
@@ -216,11 +207,6 @@ export function PluginSurfaceScreenView({
   const catalogStatus = usePluginCatalogStatus(serverId);
   const clientDecision = usePluginExecutionDecision(serverId, pluginId);
   const placeholderStatus = resolvePluginSurfacePlaceholder({ connectionStatus, catalogStatus });
-  const allowPlugin = useCallback(() => {
-    if (serverId && pluginId) {
-      pluginExecutionApprovals.setDecision(serverId, pluginId, "approved");
-    }
-  }, [pluginId, serverId]);
   const compact = useIsCompactFormFactor();
   const { sidebarItem, surface } = useMemo(
     () => resolvePluginSurfaceContribution(plugin, identity),
@@ -325,7 +311,8 @@ export function PluginSurfaceScreenView({
           <PluginSurfacePlaceholder
             status={placeholderStatus}
             blocked={clientDecision === "declined"}
-            onAllow={allowPlugin}
+            serverId={serverId}
+            pluginId={pluginId}
           />
         )}
       </BottomSafeAreaInset>
@@ -386,14 +373,5 @@ const styles = StyleSheet.create((theme) => ({
   errorText: {
     color: theme.colors.statusDanger,
     padding: theme.spacing[4],
-  },
-  blockedState: {
-    padding: theme.spacing[6],
-    alignItems: "flex-start",
-    gap: theme.spacing[3],
-  },
-  blockedText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.base,
   },
 }));

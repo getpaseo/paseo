@@ -66,7 +66,10 @@ export async function resolveForgeWebReference(input: {
     return input.entry.retryAtMs === null ? input.entry : { ...input.entry, retryAtMs: null };
   }
   try {
-    const referenceRepository = await lookup.call(input.resolution.service, { cwd: input.cwd });
+    const referenceRepository = await lookup.call(input.resolution.service, {
+      cwd: input.cwd,
+      remoteUrl: input.entry.remoteUrl,
+    });
     return {
       ...input.entry,
       forgeWeb: referenceRepository ? { host, referenceRepository } : { host },

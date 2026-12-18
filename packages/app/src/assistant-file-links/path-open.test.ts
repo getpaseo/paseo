@@ -219,3 +219,31 @@ it("keeps a later selection when an earlier nested-file lookup finishes last", a
   await earlier;
   expect(opened).toEqual(["guide.md"]);
 });
+
+it("keeps resolved file paths and independent terminal clicks until cancellation", async () => {
+  const { createInlinePathOpener } = await import("./path-open");
+  const probe = Promise.withResolvers<never>();
+  const opened: string[] = [];
+  const opener = createInlinePathOpener({
+    workspaceRoot: "/repo",
+    preserveResolvedFilePath: true,
+    pendingOpens: "all",
+    client: {
+      listDirectory: () => probe.promise,
+      getDirectorySuggestions: async () => ({ entries: [], error: null }),
+    },
+    openFile: (location) => opened.push(location.path),
+    openDirectory: (directory) => opened.push(directory),
+    openOutsideDirectory: (directory) => opened.push(directory),
+  });
+  const first = opener.open({ raw: "a.ts", path: "/repo/a.ts" }, "side");
+  await opener.open({ raw: "b.ts:42", path: "/repo/b.ts", lineStart: 42 }, "side");
+  probe.reject(new Error("Not a directory"));
+  await first;
+  expect(opened).toEqual(["/repo/b.ts", "/repo/a.ts"]);
+
+  const last = opener.open({ raw: "c.ts", path: "/repo/c.ts" }, "side");
+  opener.cancel();
+  await last;
+  expect(opened).toHaveLength(2);
+});
