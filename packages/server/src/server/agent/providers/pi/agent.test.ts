@@ -2961,10 +2961,20 @@ describe("PiRpcAgentSession", () => {
     },
   );
 
+  test("Pi reports cancellation when shutdown joins a timed-out Stop", async () => {
+    const { pi, session, events } = await createSession();
+    const { turnId } = await session.startTurn("stop working");
+    pi.latestSession().closeOutcome = "stopped";
+
+    await session.close();
+
+    expect(events.turnLifecycleEvents().at(-1)).toEqual({ type: "turn_canceled", turnId });
+  });
+
   test("Pi reports a turn that finishes during shutdown", async () => {
     const { pi, session, events } = await createSession();
     const { turnId } = await session.startTurn("finish working");
-    pi.latestSession().finishTurnOnClose = true;
+    pi.latestSession().closeOutcome = "completed";
 
     await session.close();
 

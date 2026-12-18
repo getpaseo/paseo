@@ -2440,8 +2440,8 @@ export class PiRpcAgentSession implements AgentSession {
     this.pendingSettledMessages = null;
     this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
-    // Closing the runtime leaves unfinished work for restart recovery.
-    if (this.closed) return;
+    // Shutdown preserves unfinished work, but a timed-out Stop still cancels it.
+    if (this.closed && !stopped) return;
     this.emit(
       stopped
         ? { type: "turn_canceled", provider: this.provider, turnId, reason: "interrupted" }
