@@ -144,6 +144,10 @@ const activitySchema = z.object({
 const editableActivitySchema = activitySchema.omit({ updatedAt: true }).extend({
   lastEditedAt: z.string().nullable(),
 });
+const commentSchema = activitySchema.extend({
+  createdAt: z.string().optional(),
+  lastEditedAt: z.string().nullable().optional(),
+});
 const reviewSchema = editableActivitySchema.extend({ submittedAt: z.string().nullable() });
 const inlineSchema = editableActivitySchema.extend({ publishedAt: z.string().nullable() });
 const mergeQueueRemovalSchema = z.object({ id: z.string(), reason: z.string().nullable() });
@@ -175,7 +179,7 @@ function connection(name: string, fields: string, cursor?: string, size = PAGE_S
 function conversation(cursor?: string) {
   return `comments(last: ${PAGE_SIZE}, orderBy: { field: UPDATED_AT, direction: ASC }${cursor ? `, before: ${JSON.stringify(cursor)}` : ""}) {
     pageInfo { hasNextPage: hasPreviousPage endCursor: startCursor }
-    nodes { id url updatedAt }
+    nodes { id url createdAt updatedAt lastEditedAt }
   }`;
 }
 
@@ -337,12 +341,19 @@ export async function readGitHubChangeRequests(
           url,
           pr.comments,
           (nodes) => {
-            const comments = z.array(activitySchema).parse(nodes);
-            for (const item of comments) {
-              snapshot.activity.push({ ...item, kind: "comment" });
+            const comments = z.array(commentSchema).parse(nodes);
+            for (const { createdAt, lastEditedAt, updatedAt, ...item } of comments) {
+              const revision = lastEditedAt ?? createdAt ?? updatedAt;
+              snapshot.activity.push({
+                ...item,
+                ...(revision !== undefined ? { updatedAt: revision } : {}),
+                kind: "comment",
+              });
             }
             // Walk from newest to oldest. Finish reading all comments that
             // share the committed timestamp, even if they span pages.
+            // Stop only when a comment's stored edit revision still matches GitHub's updatedAt
+            // so a non-edit updatedAt bump never cuts off older edits ahead of it.
             for (const { id, updatedAt } of comments.toReversed()) {
               if (updatedAt === undefined) continue;
               if (committedUpdate === undefined && revisions?.[id] === updatedAt) {

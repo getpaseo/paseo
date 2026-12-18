@@ -5487,7 +5487,6 @@ describe("exact GitHub pull request observations", () => {
       vi.useRealTimers();
     }
   }
-  }
 
   function observeChecks(rollup: { state: string; contexts: unknown[] }) {
     return observePullRequest({
@@ -5564,18 +5563,18 @@ describe("exact GitHub pull request observations", () => {
       },
     });
 
-      expect(snapshots).toEqual([
-        expect.objectContaining({
-          activity: [
-            {
-              id: "RFMQE_1",
-              kind: "merge queue removal",
-              url: "https://github.com/acme/widgets/pull/41",
-              message: "Removed from the merge queue (failed_checks).",
-            },
-          ],
-        }),
-      ]);
+    expect(snapshots).toEqual([
+      expect.objectContaining({
+        activity: [
+          {
+            id: "RFMQE_1",
+            kind: "merge queue removal",
+            url: "https://github.com/acme/widgets/pull/41",
+            message: "Removed from the merge queue (failed_checks).",
+          },
+        ],
+      }),
+    ]);
   });
 
   it("reads edits in update order and stops paging after the committed revision", async () => {
@@ -5780,6 +5779,100 @@ describe("exact GitHub pull request observations", () => {
           },
         ]),
       );
+    } finally {
+      service.dispose?.();
+      vi.useRealTimers();
+    }
+  });
+  it("ignores non-edit updatedAt bumps on PR conversation comments until lastEditedAt advances", async () => {
+    vi.useFakeTimers();
+    const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    const address = "https://github.com/owner/repo/pull/42";
+    const createdAt = "2026-11-27T09:00:00Z";
+    const rateLimit = {
+      limit: 5000,
+      remaining: 4900,
+      resetAt: new Date(Date.now() + 100_000).toISOString(),
+    };
+    const responses = [
+      [createdAt, null],
+      ["2026-11-27T09:30:00Z", null],
+      ["2026-11-27T11:00:00Z", "2026-11-27T11:00:00Z"],
+    ].map(([updatedAt, lastEditedAt]) =>
+      JSON.stringify({
+        data: {
+          rateLimit,
+          request0: {
+            pullRequest: {
+              state: "OPEN",
+              headRefOid: "abc",
+              reviewDecision: null,
+              statusCheckRollup: null,
+              comments: {
+                ...empty,
+                nodes: [
+                  {
+                    id: "comment-1",
+                    url: `${address}#issuecomment-1`,
+                    createdAt,
+                    updatedAt,
+                    lastEditedAt,
+                  },
+                ],
+              },
+              reviews: empty,
+              reviewThreads: empty,
+              timelineItems: { nodes: [] },
+            },
+          },
+        },
+      }),
+    );
+    const runner = createRunner(responses);
+    const service = createGitHubService({ runner: runner.runner, resolveGhPath: async () => "gh" });
+    const received: Array<{ activity: Array<{ id: string; updatedAt?: string }> }> = [];
+    const errors: unknown[] = [];
+    try {
+      service.changeRequests.observe(address, {
+        knownActivityRevisions: () => ({ "comment-1": createdAt }),
+        async snapshot(snapshot) {
+          received.push(snapshot);
+        },
+        error(error) {
+          errors.push(error);
+        },
+      });
+      await vi.advanceTimersByTimeAsync(25);
+      expect(runner.calls[0]?.args.at(-1)).toContain(
+        "nodes { id url createdAt updatedAt lastEditedAt }",
+      );
+      expect(received[0]?.activity).toEqual([
+        {
+          id: "comment-1",
+          url: `${address}#issuecomment-1`,
+          updatedAt: createdAt,
+          kind: "comment",
+        },
+      ]);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(received[1]?.activity).toEqual([
+        {
+          id: "comment-1",
+          url: `${address}#issuecomment-1`,
+          updatedAt: createdAt,
+          kind: "comment",
+        },
+      ]);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(errors).toEqual([]);
+      expect(received[2]?.activity).toEqual([
+        {
+          id: "comment-1",
+          url: `${address}#issuecomment-1`,
+          updatedAt: "2026-11-27T11:00:00Z",
+          kind: "comment",
+        },
+      ]);
     } finally {
       service.dispose?.();
       vi.useRealTimers();

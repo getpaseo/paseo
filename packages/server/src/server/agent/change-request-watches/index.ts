@@ -136,14 +136,13 @@ function hasPendingChecks(
   );
 }
 
-function describeUpdate(group: WatchGroup, next: ChangeRequestSnapshot) {
-  const previous = group.snapshot;
+function describeCheckUpdates(
+  previous: WatchGroup["snapshot"],
+  next: ChangeRequestSnapshot,
+): string[] {
   const failed = new Set(
     previous.checks.filter((check) => check.state === "failed").map((check) => check.id),
   );
-  const seen = new Set(group.seenActivity);
-  const activityUpdatedAt = { ...group.activityUpdatedAt };
-  let reconciledLegacyActivity = false;
   const failedChecks = next.checks
     .filter(
       (check) =>
@@ -168,7 +167,15 @@ function describeUpdate(group: WatchGroup, next: ChangeRequestSnapshot) {
   ) {
     changes.push(`Checks settled with failures on ${next.headSha}.`);
   }
-  for (const activity of next.activity) {
+  return changes;
+}
+
+function describeActivityUpdates(group: WatchGroup, activities: ChangeRequestSnapshot["activity"]) {
+  const seen = new Set(group.seenActivity);
+  const activityUpdatedAt = { ...group.activityUpdatedAt };
+  const changes: string[] = [];
+  let reconciledLegacyActivity = false;
+  for (const activity of activities) {
     const known = seen.has(activity.id);
     const previousRevision = activityUpdatedAt[activity.id];
     const revised =
@@ -192,8 +199,19 @@ function describeUpdate(group: WatchGroup, next: ChangeRequestSnapshot) {
       `Existing review activity reconciled after watcher upgrade; recheck current status: ${group.url}`,
     );
   }
-  if (next.state !== "open") changes.push(`Change request ${next.state}.`);
   return { changes, seenActivity: [...seen], activityUpdatedAt };
+}
+
+function describeUpdate(group: WatchGroup, next: ChangeRequestSnapshot) {
+  const checkChanges = describeCheckUpdates(group.snapshot, next);
+  const activity = describeActivityUpdates(group, next.activity);
+  const changes = [...checkChanges, ...activity.changes];
+  if (next.state !== "open") changes.push(`Change request ${next.state}.`);
+  return {
+    changes,
+    seenActivity: activity.seenActivity,
+    activityUpdatedAt: activity.activityUpdatedAt,
+  };
 }
 
 export type ChangeRequestWatches = ReturnType<typeof createChangeRequestWatches>;
