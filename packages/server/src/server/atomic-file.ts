@@ -27,12 +27,15 @@ const runtime: AtomicFileRuntime = {
   sleep,
 };
 
-async function writeHandlePayload(
-  handle: AtomicFileHandle,
-  data: string | NodeJS.ArrayBufferView,
-): Promise<void> {
+type FilePayload = string | NodeJS.ArrayBufferView | AsyncIterable<string>;
+
+async function writeHandlePayload(handle: AtomicFileHandle, data: FilePayload): Promise<void> {
   if (typeof data === "string") {
     await handle.writeFile(data, "utf8");
+    return;
+  }
+  if (Symbol.asyncIterator in data) {
+    for await (const chunk of data) await handle.writeFile(chunk, "utf8");
     return;
   }
   const bytes =
@@ -44,7 +47,7 @@ async function writeHandlePayload(
 
 export async function writeFileAtomic(
   filePath: string,
-  data: string | NodeJS.ArrayBufferView,
+  data: FilePayload,
   operations: Partial<AtomicFileRuntime> = runtime,
 ): Promise<void> {
   const resolved: AtomicFileRuntime =

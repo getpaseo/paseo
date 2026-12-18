@@ -106,6 +106,7 @@ import {
 } from "./agent-storage.js";
 import {
   buildProviderSwitchHandoff,
+  transcriptPages,
   HANDOFF_TAIL_LIMIT,
   prependHandoffAttachment,
   promptHasChatHistoryAttachment,
@@ -3223,7 +3224,7 @@ export class AgentManager {
       markerRow?.item.type === "provider_switch"
         ? markerRow.item.fromProvider
         : source.fromProvider;
-    const handoff = buildProviderSwitchHandoff({
+    const handoff = await this.switchHandoff(scope, activeHead.activeSegmentStartSeq - 1, {
       rows: activeTail.rows.filter((row) => row.seq < activeHead.activeSegmentStartSeq),
       hasOlder: activeTail.hasOlder,
       fromProvider,
@@ -3289,6 +3290,26 @@ export class AgentManager {
     return commitResult.row.seq;
   }
 
+  private async switchHandoff(
+    scope: TimelineScope,
+    throughSeq: number,
+    input: Parameters<typeof buildProviderSwitchHandoff>[0],
+  ) {
+    const handoff = buildProviderSwitchHandoff(input);
+    if (!handoff.summary.truncated || !this.registry) return handoff;
+    try {
+      const pages = transcriptPages({ timeline: this.timeline, scope, throughSeq });
+      const transcriptPath = await this.registry.writeHandoffTranscript(scope.agentId, pages);
+      if (transcriptPath) return buildProviderSwitchHandoff({ ...input, transcriptPath });
+    } catch (err) {
+      this.logger.warn(
+        { err, agentId: scope.agentId },
+        "Could not save chat transcript for handoff",
+      );
+    }
+    return handoff;
+  }
+
   private async buildActiveSwitchHandoff(
     scope: TimelineScope,
     existingLive: ActiveManagedAgent | null,
@@ -3303,7 +3324,7 @@ export class AgentManager {
       limit: HANDOFF_TAIL_LIMIT,
       wholeTurns: true,
     });
-    return buildProviderSwitchHandoff({
+    return this.switchHandoff(scope, tail.window.maxSeq, {
       rows: tail.rows,
       hasOlder: tail.hasOlder,
       fromProvider: source.fromProvider,
@@ -5348,7 +5369,7 @@ export class AgentManager {
     const fromProvider =
       markerRow?.item.type === "provider_switch" ? markerRow.item.fromProvider : agent.provider;
     const stored = this.registry ? await this.registry.get(agent.id) : null;
-    const handoff = buildProviderSwitchHandoff({
+    const handoff = await this.switchHandoff(scope, head.activeSegmentStartSeq - 1, {
       rows: beforePage.rows,
       hasOlder: beforePage.hasOlder,
       fromProvider,

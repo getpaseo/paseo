@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { Logger } from "pino";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 
-import { writeJsonFileAtomic } from "../atomic-file.js";
+import { writeFileAtomic, writeJsonFileAtomic } from "../atomic-file.js";
 import {
   AgentFeatureSchema,
   AgentMetricSchema,
@@ -507,6 +507,21 @@ export class AgentStorage {
     this.emitRecordChange({ previous: previousRecord, next: record });
   }
 
+  private transcriptPath(agentId: string): string {
+    return path.resolve(this.baseDir, `${encodeURIComponent(agentId)}.handoff.jsonl`);
+  }
+
+  async writeHandoffTranscript(
+    agentId: string,
+    pages: AsyncIterable<string>,
+  ): Promise<string | null> {
+    const record = await this.get(agentId);
+    if (!record || record.internal) return null;
+    const file = this.transcriptPath(agentId);
+    await writeFileAtomic(file, pages, { open: (name, flags) => fs.open(name, flags, 0o600) });
+    return file;
+  }
+
   beginDelete(agentId: string): void {
     this.deleting.add(agentId);
   }
@@ -521,6 +536,7 @@ export class AgentStorage {
     this.beginDelete(agentId);
     await (this.pendingWrites.get(agentId) ?? Promise.resolve());
     const paths = Array.from(this.pathsById.get(agentId) ?? []);
+    paths.push(this.transcriptPath(agentId));
     await Promise.all(
       paths.map(async (filePath) => {
         try {

@@ -5,6 +5,8 @@ import type {
   AgentTimelineItem,
   ProviderSwitchContextSummary,
 } from "../agent-sdk-types.js";
+import type { AgentTimelineCursor } from "../agent-timeline-store-types.js";
+import type { AgentTimeline, TimelineScope } from "../timeline/index.js";
 import type { ProjectedTimelineRow } from "../timeline-projection.js";
 import {
   curateProjectedActivityEntries,
@@ -39,17 +41,47 @@ function wrapHandoffContextText(input: {
   body: string;
   fromProvider: AgentProvider;
   toProvider: AgentProvider;
+  transcriptPath?: string;
   agentTitle?: string | null;
   cwd?: string | null;
 }): string {
   const header = [
     `Chat history from this Paseo conversation before switching from ${input.fromProvider} to ${input.toProvider}.`,
   ];
+  if (input.transcriptPath) header.push(`Chat transcript (JSONL): ${input.transcriptPath}`);
   const agentTitle = trimMetadata(input.agentTitle);
   const cwd = trimMetadata(input.cwd);
   if (agentTitle) header.push(`Conversation: ${agentTitle}`);
   if (cwd) header.push(`Directory: ${cwd}`);
   return `<chat-history-summary>\n${header.join("\n")}\n\n${input.body}\n</chat-history-summary>`;
+}
+
+// Read the same active messages the chat shows, never the provider prompts containing
+// earlier handoffs. Page through tool-heavy chats without retaining their tool output.
+export async function* transcriptPages(input: {
+  timeline: AgentTimeline;
+  scope: TimelineScope;
+  throughSeq: number;
+}) {
+  let cursor: AgentTimelineCursor | undefined;
+  for (;;) {
+    const page = await input.timeline.fetch(input.scope, {
+      direction: "after",
+      cursor,
+      limit: 100,
+    });
+    if (page.reset) throw new Error("Chat history changed during handoff");
+    let chunk = "";
+    for (const { seqStart, timestamp, provider, item } of page.rows) {
+      if (seqStart > input.throughSeq || (cursor && seqStart <= cursor.seq)) continue;
+      if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+      const role = item.type === "user_message" ? "user" : "assistant";
+      chunk += JSON.stringify({ timestamp, provider, role, text: item.text }) + "\n";
+    }
+    if (chunk) yield chunk;
+    if (!page.hasNewer || page.endSeq === null || page.endSeq >= input.throughSeq) return;
+    cursor = { epoch: page.epoch, retirementCount: page.retirementCount, seq: page.endSeq };
+  }
 }
 
 function fitHandoffEntries(
@@ -101,6 +133,7 @@ export function buildProviderSwitchHandoff(input: {
   hasOlder: boolean;
   fromProvider: AgentProvider;
   toProvider: AgentProvider;
+  transcriptPath?: string;
   agentTitle?: string | null;
   cwd?: string | null;
   budgetChars?: number;
@@ -135,6 +168,7 @@ export function buildProviderSwitchHandoff(input: {
     body: "",
     fromProvider: input.fromProvider,
     toProvider: input.toProvider,
+    transcriptPath: input.transcriptPath,
     agentTitle: input.agentTitle,
     cwd: input.cwd,
   }).length;
@@ -153,6 +187,7 @@ export function buildProviderSwitchHandoff(input: {
     body: fitted.body,
     fromProvider: input.fromProvider,
     toProvider: input.toProvider,
+    transcriptPath: input.transcriptPath,
     agentTitle: input.agentTitle,
     cwd: input.cwd,
   });

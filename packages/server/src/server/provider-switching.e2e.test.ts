@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -902,6 +903,53 @@ describe("Provider switching with the daemon message queue", () => {
       startLongClaudeTurn,
     };
   }
+
+  it("keeps one readable transcript across switches when the handoff omits earlier turns", async () => {
+    const { client, agentId, claude, codex, promptsOn } = await startClaudeChat();
+    for (let i = 0; i < 51; i++) {
+      await client.sendMessage(agentId, `Follow-up ${i}`, { messageId: randomUUID() });
+      await client.waitForFinish(agentId, 10_000);
+    }
+
+    async function switchAndRead(target: E2EFakeClient, text: string) {
+      await client.switchAgentProvider(agentId, {
+        provider: target.provider,
+        text,
+        messageId: randomUUID(),
+      });
+      await client.waitForFinish(agentId, 10_000);
+      const prompt = promptsOn(target).at(-1)!;
+      expect(prompt).not.toContain("First turn");
+      const file = prompt.match(/^Chat transcript \(JSONL\): (.+)$/m)?.[1];
+      if (!file) throw new Error("Expected a transcript reference in the handoff");
+      const transcript = await readFile(file, "utf8");
+      expect(transcript).not.toContain("<chat-history-summary>");
+      return {
+        file,
+        messages: transcript
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      };
+    }
+
+    const first = await switchAndRead(codex, "Continue on Codex");
+    expect(first.messages.slice(0, 2)).toMatchObject([
+      { role: "user", text: "First turn" },
+      { role: "assistant", text: "claude reply 1" },
+    ]);
+    expect(first.messages.at(-1)).toMatchObject({ role: "assistant", text: "claude reply 52" });
+    const second = await switchAndRead(claude, "Back to Claude");
+    expect(second.file).toBe(first.file);
+    expect(second.messages).toEqual([
+      ...first.messages,
+      expect.objectContaining({ role: "user", text: "Continue on Codex" }),
+      expect.objectContaining({ role: "assistant", text: "codex reply 1" }),
+    ]);
+
+    await client.deleteAgent(agentId);
+    await expect(readFile(second.file)).rejects.toMatchObject({ code: "ENOENT" });
+  });
 
   it("keeps an agent's message that arrives while a switch opens the target for the target", async () => {
     const chat = await startClaudeChat();
