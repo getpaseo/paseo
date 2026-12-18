@@ -37,7 +37,7 @@ import { WorkspaceHeartbeatCount } from "@/components/sidebar/workspace-heartbea
 import { WorkspaceWaitingCount } from "@/components/sidebar/workspace-waiting-count";
 
 import { densityIconBox } from "@/styles/density";
-import type { Theme } from "@/styles/theme";
+import { uiMediumFontFamily, type Theme } from "@/styles/theme";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import {
@@ -544,6 +544,7 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => {
     },
     shortcutBadgeText: {
       color: theme.colors.foregroundMuted,
+      fontFamily: uiMediumFontFamily(theme.fontFamily.ui),
       fontSize: theme.fontSize.sm,
       fontWeight: theme.fontWeight.medium,
       lineHeight: 14,
@@ -885,6 +886,7 @@ const styles = StyleSheet.create((theme) => {
     // to the meta row, so it takes the full width the trailing slot leaves behind.
     workspaceBranchText: {
       color: theme.colors.foreground,
+      fontFamily: theme.fontFamily.ui,
       fontSize: theme.fontSize.base,
       fontWeight: "400",
       lineHeight: metrics.titleLine,

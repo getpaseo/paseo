@@ -245,26 +245,40 @@ Register this package before React Native's core package through its Expo config
 Android builds use the prebuilt `react-android` library, so patching Java under `node_modules` does
 not change the shipped scroll view. Keep this behavior in the app's compiled native module.
 
-## View preallocation is off
+## React Native feature-flag overrides
 
-`plugins/with-android-disable-view-preallocation.js` forces `disableViewPreallocationAndroid` to
-`true` from `MainApplication.onCreate`. React Native 0.86 preallocates Fabric views before the mount
-batch runs. When a view mounts and is flattened in the next commit, the preallocation drain
-registers its tag with no view behind it, and a later child removal crashes in
-`SurfaceMountingManager.removeViewAt` with "Unable to remove a view from a view that is not a
-ViewGroup" (Play fingerprint `103391ea5a`, [react-native#60018](https://github.com/facebook/react-native/issues/60018)).
-The cost is that view creation moves from the preallocation phase into the mount batch.
+`plugins/with-android-react-native-feature-flags.js` forces two Android flags from
+`MainApplication.onCreate`:
+
+- `disableViewPreallocationAndroid`: React Native 0.86 preallocates Fabric views before the mount
+  batch runs. When a view mounts and is flattened in the next commit, the preallocation drain
+  registers its tag with no view behind it, and a later child removal crashes in
+  `SurfaceMountingManager.removeViewAt` with "Unable to remove a view from a view that is not a
+  ViewGroup" (Play fingerprint `103391ea5a`,
+  [react-native#60018](https://github.com/facebook/react-native/issues/60018)). The cost is that
+  view creation moves from the preallocation phase into the mount batch.
+- `disableTextLayoutManagerCacheAndroid`: Fabric's text measure cache key holds the requested text
+  style but not the resolved system font configuration. After a live light/dark switch on HyperOS,
+  cached widths from the previous theme survive; single-line sidebar labels overflow them and
+  ellipsize until the process restarts. Disable the cache so a relayout measures with the current
+  font ([react-native#48320](https://github.com/react/react-native/issues/48320),
+  [react-native#57950](https://github.com/react/react-native/issues/57950),
+  [react-native#59332](https://github.com/react/react-native/issues/59332)). The sidebar also sets
+  an explicit `fontFamily` on its text because Android Fabric measures plain text with
+  `Typeface.DEFAULT` while rendering uses the activity's default typeface.
 
 `DefaultNewArchitectureEntryPoint` installs the Stable flag defaults and has no public way to add
-one more flag. The plugin calls `ReactNativeFeatureFlags.dangerouslyForceOverride` right after
+more flags. The plugin calls `ReactNativeFeatureFlags.dangerouslyForceOverride` right after
 `loadReactNative(this)` with a provider that delegates to the same Stable defaults and overrides
-only that flag. It runs before the lazy `reactHost` exists and before Fabric reads the flag.
+only those flags. It runs before the lazy `reactHost` exists and before Fabric reads the flags.
 
-Remove the plugin and its `app.config.js` entry when React Native ships the fix
+Remove the preallocation override when React Native ships the fix
 ([react-native#60019](https://github.com/facebook/react-native/pull/60019), 0.86 pick
 [react-native-releases#1547](https://github.com/reactwg/react-native-releases/issues/1547)) and
 Paseo upgrades to it. The same flag does not cover the touch-deferred delete variant
-(react-native#60660).
+(react-native#60660). Remove the text cache override when React Native resolves the rendering
+typeface for measurement and keys the cache by the resolved font configuration. Keep the sidebar's
+explicit families until then.
 
 ## F-Droid / source-only Android builds
 

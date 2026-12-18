@@ -740,6 +740,7 @@ const styles = StyleSheet.create((theme) => ({
   value: {
     flexShrink: 0,
     color: theme.colors.foreground,
+    fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
     lineHeight: SUMMARY_LINE_HEIGHT,
     fontVariant: ["tabular-nums"],

@@ -101,6 +101,7 @@ const styles = StyleSheet.create((theme) => {
       height: metrics.titleLine,
       lineHeight: metrics.titleLine,
       color: theme.colors.foregroundExtraMuted,
+      fontFamily: theme.fontFamily.ui,
       fontSize: theme.fontSize.sm,
       fontWeight: theme.fontWeight.normal,
       flexShrink: 0,
