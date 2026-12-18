@@ -157,21 +157,17 @@ it.each([
     `${printError}; process.on('SIGTERM', () => process.exit(1)); setInterval(() => {}, 1000)`,
     commandFailure,
   ],
-])(
-  "reports a failed CLI with %s",
-  async (_, script, expected) => {
-    const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
-    directories.push(directory);
-    const cli = path.join(directory, "cli.cjs");
-    await writeFile(cli, `${script}; process.exitCode = 1;`);
-    const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
-    const source = new Usage().registration();
-    const [account] = await source.discover({ kind: "global", launch });
-    if (!account) throw new Error("Expected a discovered account");
-    await expect(source.fetch(account.input)).rejects.toMatchObject({ message: expected });
-  },
-  25000,
-);
+])("reports a failed CLI with %s", async (_, script, expected) => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
+  directories.push(directory);
+  const cli = path.join(directory, "cli.cjs");
+  await writeFile(cli, `${script}; process.exitCode = 1;`);
+  const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
+  const source = new Usage({ commandTimeoutMs: 1500 }).registration();
+  const [account] = await source.discover({ kind: "global", launch });
+  if (!account) throw new Error("Expected a discovered account");
+  await expect(source.fetch(account.input)).rejects.toMatchObject({ message: expected });
+});
 
 it("is fetched only when the user refreshes, because each fetch refreshes quota on Google's backend", () => {
   expect(new Usage().registration().refresh).toBe("manual");

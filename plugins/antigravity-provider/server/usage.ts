@@ -126,6 +126,8 @@ function formatShortLabel(groupLabel: string, window: string): string {
 }
 
 export class Usage {
+  constructor(private readonly options: { commandTimeoutMs?: number } = {}) {}
+
   private readonly launches = new Map<string, ProviderLaunch>();
 
   registration(): UsageSourceRegistration {
@@ -161,7 +163,7 @@ export class Usage {
             [...launch.args.slice(0, acpIndex), "-p", "/usage", "--output-format", "json"],
             {
               env: launch.env,
-              timeout: 18_000,
+              timeout: this.options.commandTimeoutMs ?? 18_000,
               maxBuffer: 1024 * 1024,
             },
           );
