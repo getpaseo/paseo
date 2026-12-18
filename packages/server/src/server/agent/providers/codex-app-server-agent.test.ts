@@ -146,7 +146,31 @@ describe("Codex prompt hook rejection", () => {
     }
   });
 
-  test("shows blocking feedback and accepts the next turn", async () => {
+  test("a late child hook does not keep an idle runtime alive", async () => {
+    const appServer = createFakeCodexAppServer();
+    const { session } = await startPublicSteeringSession(appServer);
+    try {
+      const completion = waitForNextTurnCompletion(session);
+      appServer.completeTurn();
+      await completion;
+      appServer.completesHook({
+        threadId: "child-thread",
+        turnId: "child-turn",
+        eventName: "userPromptSubmit",
+        status: "blocked",
+        entries: [],
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(await session.canStopRuntime!()).toBe(true);
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([
+    { status: "blocked", kind: "feedback" },
+    { status: "stopped", kind: "stop" },
+  ])("shows $status feedback and accepts the next turn", async ({ status, kind }) => {
     const appServer = createFakeCodexAppServer();
     const { session, paseoTurnId } = await startPublicSteeringSession(appServer);
     const events: AgentStreamEvent[] = [];
@@ -157,8 +181,8 @@ describe("Codex prompt hook rejection", () => {
         threadId: "thread-1",
         turnId: "native-A",
         eventName: "userPromptSubmit",
-        status: "blocked",
-        entries: [{ kind: "feedback", text: "Remove the disallowed text and retry." }],
+        status,
+        entries: [{ kind, text: "Remove the disallowed text and retry." }],
       });
       const completion = waitForNextTurnCompletion(session);
       appServer.completeTurn();

@@ -6870,6 +6870,10 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     const parsed = CodexNotificationSchema.parse({ method, params });
     this.traceParsedNotification(method, params, parsed);
+    if (parsed.kind === "hook_completed") {
+      this.handleHookCompletedNotification(parsed);
+      return;
+    }
     const route = this.resolveCodexThreadRoute(getCodexNotificationThreadId(parsed));
     if (route.kind === "pending_sub_agent") {
       this.bufferPendingSubAgentNotification(route.threadId, parsed);
@@ -6991,9 +6995,6 @@ export class CodexAppServerAgentSession implements AgentSession {
         return;
       case "warning":
         this.handleWarningNotification(parsed);
-        return;
-      case "hook_completed":
-        this.handleHookCompletedNotification(parsed);
         return;
       case "plan_updated":
         this.handlePlanUpdatedNotification(parsed);
@@ -7644,7 +7645,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   ): void {
     const rejectsCurrentPrompt =
       parsed.eventName === "userPromptSubmit" &&
-      parsed.status === "blocked" &&
+      parsed.threadId === this.currentThreadId &&
+      (parsed.status === "blocked" || parsed.status === "stopped") &&
       this.currentTurnId !== null &&
       parsed.turnId === this.currentTurnId;
     if (!rejectsCurrentPrompt) return;

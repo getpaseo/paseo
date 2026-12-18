@@ -434,12 +434,12 @@ export function createFakeCodexAppServer(
       }
     },
     async waitForTurnStart(occurrence = 1) {
-      const message = await waitForMessage(
-        (candidate) =>
-          messages.filter((request) => request.method === "turn/start")[occurrence - 1] ===
-          candidate,
-        "turn start request",
-      );
+      let starts = 0;
+      const message = await waitForMessage((candidate) => {
+        if (candidate.method !== "turn/start") return false;
+        starts += 1;
+        return starts === occurrence;
+      }, "turn start request");
       return toJsonObject(message.params);
     },
     async waitForRequest(method) {
