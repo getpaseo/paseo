@@ -1,13 +1,15 @@
 import { createReadStream } from "node:fs";
-import { randomUUID } from "node:crypto";
-import { appendFile, copyFile, rename, rm } from "node:fs/promises";
+import { appendFile } from "node:fs/promises";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import type { SessionStore, SessionStoreEntry } from "@anthropic-ai/claude-agent-sdk";
 
 const APPEND_CHUNK_LENGTH = 1 << 20;
 
-export function projectFolderSessionStore(projectFolder: string): SessionStore {
+export function projectFolderSessionStore(
+  projectFolder: string,
+  stagingPath: string,
+): SessionStore {
   const transcriptPath = (sessionId: string) => path.join(projectFolder, `${sessionId}.jsonl`);
   return {
     async load({ sessionId }) {
@@ -28,28 +30,16 @@ export function projectFolderSessionStore(projectFolder: string): SessionStore {
       }
       return entries;
     },
-    async append({ sessionId }, entries) {
-      const destination = transcriptPath(sessionId);
-      const temporary = destination + "." + randomUUID() + ".tmp";
-      try {
-        try {
-          await copyFile(destination, temporary);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    async append(_key, entries) {
+      let chunk = "";
+      for (const entry of entries) {
+        chunk += `${JSON.stringify(entry)}\n`;
+        if (chunk.length >= APPEND_CHUNK_LENGTH) {
+          await appendFile(stagingPath, chunk, "utf8");
+          chunk = "";
         }
-        let chunk = "";
-        for (const entry of entries) {
-          chunk += `${JSON.stringify(entry)}\n`;
-          if (chunk.length >= APPEND_CHUNK_LENGTH) {
-            await appendFile(temporary, chunk, "utf8");
-            chunk = "";
-          }
-        }
-        await appendFile(temporary, chunk, "utf8");
-        await rename(temporary, destination);
-      } finally {
-        await rm(temporary, { force: true });
       }
+      await appendFile(stagingPath, chunk, "utf8");
     },
   };
 }

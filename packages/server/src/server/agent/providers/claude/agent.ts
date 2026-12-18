@@ -3744,10 +3744,21 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
+    return this.rewindConversation(input.messageId, false);
+  }
+
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+    return this.rewindConversation(input.messageId, true);
+  }
+
+  private async rewindConversation(
+    messageId: string,
+    restoreFiles: boolean,
+  ): Promise<ConversationRewindCut> {
     const rewind = new AbortController();
     this.currentRewind = rewind;
     try {
-      return await this.applyConversationRewind(input.messageId, rewind.signal);
+      return await this.applyConversationRewind(messageId, rewind.signal, restoreFiles);
     } finally {
       if (this.currentRewind === rewind) this.currentRewind = null;
     }
@@ -3756,6 +3767,7 @@ class ClaudeAgentSession implements AgentSession {
   private async applyConversationRewind(
     targetId: string,
     signal: AbortSignal,
+    restoreFiles: boolean,
   ): Promise<ConversationRewindCut> {
     let target: ClaudeConversationRewindTarget;
     try {
@@ -3765,7 +3777,21 @@ class ClaudeAgentSession implements AgentSession {
     } catch (error) {
       throw RewindNotAppliedError.from(error);
     }
+    const restoreWorkspace = async () => {
+      signal.throwIfAborted();
+      if (!restoreFiles) return;
+      try {
+        await this.revertFiles({ messageId: targetId });
+      } catch (error) {
+        throw RewindNotAppliedError.from(error);
+      }
+      if (signal.aborted)
+        throw new RewindNotAppliedError(
+          "Workspace files were restored, but the conversation rewind was stopped.",
+        );
+    };
     if (target.kind === "fresh-session") {
+      await restoreWorkspace();
       this.startFreshConversationSession();
       return { kind: "after", retainedMessageId: null };
     }
@@ -3781,7 +3807,10 @@ class ClaudeAgentSession implements AgentSession {
         transcriptPath: currentSessionId ? await this.resolveHistoryPath(currentSessionId) : null,
         messageId: target.messageId,
         resolveMessageId: (messageId) => this.resolveClaudeMessageId(messageId),
-        setSessionId: (sessionId) => this.rebindConversationSession(sessionId, signal),
+        setSessionId: async (sessionId) => {
+          await restoreWorkspace();
+          await this.rebindConversationSession(sessionId, signal);
+        },
       });
     } catch (error) {
       failure = error;
@@ -3804,15 +3833,6 @@ class ClaudeAgentSession implements AgentSession {
       query: await this.ensureQuery(),
       messageId,
     });
-  }
-
-  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
-    try {
-      await this.revertFiles(input);
-    } catch (error) {
-      throw RewindNotAppliedError.from(error);
-    }
-    return this.revertConversation(input);
   }
 
   private resolveSlashCommandInvocation(prompt: AgentPromptInput): SlashCommandInvocation | null {

@@ -1,3 +1,6 @@
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { rename, rm } from "node:fs/promises";
 import { createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { Worker } from "node:worker_threads";
@@ -49,8 +52,30 @@ export function createClaudeRewindSdk(fork: typeof forkInWorker): ClaudeRewindSd
 
 export const realClaudeRewindSdk = createClaudeRewindSdk(forkInWorker);
 
-function forkInWorker(
+async function forkInWorker(
   request: ClaudeForkRequest,
+  signal: AbortSignal,
+): Promise<{ sessionId: string }> {
+  const folder = path.dirname(request.transcriptPath);
+  const stagingPath = path.join(folder, randomUUID() + ".tmp");
+  try {
+    const fork = await runForkWorker({ ...request, stagingPath }, signal);
+    signal.throwIfAborted();
+    const destination = path.join(folder, fork.sessionId + ".jsonl");
+    await rename(stagingPath, destination);
+    if (signal.aborted) {
+      await rm(destination, { force: true });
+      signal.throwIfAborted();
+    }
+    return fork;
+  } catch (error) {
+    await rm(stagingPath, { force: true });
+    throw error;
+  }
+}
+
+function runForkWorker(
+  request: ClaudeForkRequest & { stagingPath: string },
   signal: AbortSignal,
 ): Promise<{ sessionId: string }> {
   return new Promise((resolve, reject) => {

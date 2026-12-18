@@ -308,35 +308,50 @@ describe("ClaudeAgentSession persisted history load", () => {
     }
   }, 60_000);
 
-  test("interrupt prevents a late fork from switching sessions", async () => {
-    const entries = [
-      { type: "user", uuid: "u1", message: { content: "first" } },
-      { type: "assistant", uuid: "a1", message: { content: "first reply" } },
-      { type: "user", uuid: "u2", message: { content: "second" } },
-      { type: "assistant", uuid: "a2", message: { content: "second reply" } },
-    ];
-    mkdirSync(path.dirname(transcriptPath()), { recursive: true });
-    writeFileSync(transcriptPath(), entries.map((entry) => JSON.stringify(entry)).join("\n"));
-    const started = Promise.withResolvers<void>();
-    const finish = Promise.withResolvers<{ sessionId: string }>();
-    const session = await resume(undefined, {
-      async forkSession() {
-        started.resolve();
-        return finish.promise;
-      },
-    });
-    try {
-      await Array.fromAsync(session.streamHistory());
-      const rewind = session.revertConversation!({ messageId: "u2" });
-      await started.promise;
-      await session.interrupt();
-      finish.resolve({ sessionId: "late" });
-      await expect(rewind).rejects.toThrow(/abort/i);
-      expect(session.id).toBe(SESSION_ID);
-    } finally {
-      await session.close();
-    }
-  });
+  test.each(["conversation", "both"] as const)(
+    "interrupt prevents a late %s rewind from changing files or sessions",
+    async (mode) => {
+      const entries = [
+        { type: "user", uuid: "u1", message: { content: "first" } },
+        { type: "assistant", uuid: "a1", message: { content: "first reply" } },
+        { type: "user", uuid: "u2", message: { content: "second" } },
+        { type: "assistant", uuid: "a2", message: { content: "second reply" } },
+      ];
+      mkdirSync(path.dirname(transcriptPath()), { recursive: true });
+      writeFileSync(transcriptPath(), entries.map((entry) => JSON.stringify(entry)).join("\n"));
+      const started = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<{ sessionId: string }>();
+      let restored = false;
+      const queryFactory: ClaudeQueryFactory = (input) =>
+        Object.assign(replyFactory("live")(input), {
+          async rewindFiles() {
+            restored = true;
+            return { canRewind: true };
+          },
+        });
+      const session = await resume(queryFactory, {
+        async forkSession() {
+          started.resolve();
+          return finish.promise;
+        },
+      });
+      try {
+        await Array.fromAsync(session.streamHistory());
+        const rewind =
+          mode === "both"
+            ? session.revertBoth!({ messageId: "u2" })
+            : session.revertConversation!({ messageId: "u2" });
+        await started.promise;
+        await session.interrupt();
+        finish.resolve({ sessionId: "late" });
+        await expect(rewind).rejects.toThrow(/abort/i);
+        expect(restored).toBe(false);
+        expect(session.id).toBe(SESSION_ID);
+      } finally {
+        await session.close();
+      }
+    },
+  );
 
   test("rebinds ordered history before returning from rewind and accepts a live turn", async () => {
     const entries = [

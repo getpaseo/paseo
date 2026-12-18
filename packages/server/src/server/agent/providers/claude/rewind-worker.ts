@@ -20,14 +20,17 @@ export type ClaudeForkReply =
     };
 
 const port = parentPort!;
-const request: ClaudeForkRequest = workerData;
+const request: ClaudeForkRequest & { stagingPath: string } = workerData;
 try {
   // On its own, the SDK looks for the session under the daemon's CLAUDE_CONFIG_DIR, while a
   // provider can point Claude Code at another one. Forking through a store rooted at the
   // transcript's folder reads the session where Claude Code wrote it and writes the fork beside it.
   const fork = await forkSession(request.sessionId, {
     upToMessageId: request.upToMessageId,
-    sessionStore: projectFolderSessionStore(path.dirname(request.transcriptPath)),
+    sessionStore: projectFolderSessionStore(
+      path.dirname(request.transcriptPath),
+      request.stagingPath,
+    ),
   });
   port.postMessage({ kind: "forked", sessionId: fork.sessionId } satisfies ClaudeForkReply);
 } catch (cause) {

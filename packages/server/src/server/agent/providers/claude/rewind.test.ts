@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  watch,
   readlinkSync,
   rmSync,
   writeFileSync,
@@ -22,7 +23,7 @@ import {
   revertClaudeFiles,
   realClaudeRewindSdk,
 } from "./rewind.js";
-import { projectFolderSessionStore } from "./rewind-session-store.js";
+
 import { FakeClaudeSdk } from "./test-rewind-claude-sdk.js";
 
 describe("Claude rewind", () => {
@@ -449,74 +450,63 @@ describe("Claude rewind against the Claude SDK", () => {
     expect(peak).toBe(1);
   });
 
-  test("forks a long transcript without blocking the daemon's event loop", async () => {
-    tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-long-"));
-    const projectDir = path.join(tempRoot, "projects", "-repo");
-    mkdirSync(projectDir, { recursive: true });
-    const sessionId = randomUUID();
-    const transcriptPath = path.join(projectDir, `${sessionId}.jsonl`);
-    const turns = 43_000;
-    const lastUser = writeLongTranscript(transcriptPath, sessionId, turns);
+  test.runIf(process.platform === "linux")(
+    "interrupting a transcript write leaves only the original session",
+    async () => {
+      tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-stop-"));
+      const folder = tempRoot;
+      const sessionId = randomUUID();
+      const transcriptPath = path.join(folder, sessionId + ".jsonl");
+      const upToMessageId = writeLongTranscript(transcriptPath, sessionId, 20000);
+      const stop = new AbortController();
+      const watcher = watch(folder, (_, name) => {
+        if (name?.endsWith(".tmp")) stop.abort();
+      });
+      try {
+        await expect(
+          realClaudeRewindSdk.forkSession(sessionId, {
+            upToMessageId,
+            transcriptPath,
+            signal: stop.signal,
+          }),
+        ).rejects.toMatchObject({ name: "AbortError" });
+        await expect
+          .poll(() => readdirSync(folder), { timeout: 10000 })
+          .toEqual([sessionId + ".jsonl"]);
+      } finally {
+        watcher.close();
+      }
+    },
+  );
 
-    const run = () =>
-      realClaudeRewindSdk.forkSession(sessionId, { upToMessageId: lastUser, transcriptPath });
-    const { result: fork, blockingMs } =
-      typeof Reflect.get(process, "threadCpuUsage") === "function"
-        ? await measureMainThreadWork("claude fork main-thread work", run)
-        : { result: await run(), blockingMs: null };
-    if (blockingMs !== null) expect(blockingMs).toBeLessThan(50);
-    const forkLines = readFileSync(path.join(projectDir, `${fork.sessionId}.jsonl`), "utf8")
-      .trim()
-      .split("\n");
-    expect(forkLines).toHaveLength(turns * 2);
-    expect(JSON.parse(forkLines[turns * 2 - 2]!).forkedFrom).toEqual({
-      sessionId,
-      messageUuid: lastUser,
-    });
-  });
-});
+  test.runIf(typeof Reflect.get(process, "threadCpuUsage") === "function")(
+    "forks a long transcript without blocking the daemon's event loop",
+    async () => {
+      tempRoot = mkdtempSync(path.join(tmpdir(), "claude-rewind-long-"));
+      const projectDir = path.join(tempRoot, "projects", "-repo");
+      mkdirSync(projectDir, { recursive: true });
+      const sessionId = randomUUID();
+      const transcriptPath = path.join(projectDir, `${sessionId}.jsonl`);
+      const turns = 43_000;
+      const lastUser = writeLongTranscript(transcriptPath, sessionId, turns);
 
-describe("Claude project folder session store", () => {
-  let root: string | null = null;
-
-  afterEach(() => {
-    if (root) rmSync(root, { recursive: true, force: true });
-    root = null;
-  });
-
-  test("a later serialization failure leaves no partial transcript", async () => {
-    root = mkdtempSync(path.join(tmpdir(), "claude-rewind-store-"));
-    const store = projectFolderSessionStore(root);
-    const key = { projectKey: "-repo", sessionId: randomUUID() };
-    await expect(
-      store.append(key, [
-        { type: "user", text: "x".repeat(1 << 20) },
-        { type: "assistant", value: 1n },
-      ]),
-    ).rejects.toThrow();
-    expect(readdirSync(root)).toEqual([]);
-  });
-
-  test("appends entries after existing ones, byte for byte, and loads them back", async () => {
-    root = mkdtempSync(path.join(tmpdir(), "claude-rewind-store-"));
-    const store = projectFolderSessionStore(root);
-    const key = { projectKey: "-repo", sessionId: randomUUID() };
-    const transcriptPath = path.join(root, `${key.sessionId}.jsonl`);
-    const existing = { type: "user", uuid: randomUUID(), message: { content: "already there" } };
-    writeFileSync(transcriptPath, `${JSON.stringify(existing)}\n`);
-    const entries = Array.from({ length: 4_000 }, (_, index) => ({
-      type: "assistant",
-      uuid: randomUUID(),
-      message: { content: `reply ${index} ✓ ${"x".repeat(1_000)}` },
-    }));
-
-    await store.append(key, entries);
-
-    expect(readFileSync(transcriptPath, "utf8")).toBe(
-      [existing, ...entries].map((entry) => `${JSON.stringify(entry)}\n`).join(""),
-    );
-    expect(await store.load(key)).toEqual([existing, ...entries]);
-  });
+      const run = () =>
+        realClaudeRewindSdk.forkSession(sessionId, { upToMessageId: lastUser, transcriptPath });
+      const { result: fork, blockingMs } = await measureMainThreadWork(
+        "claude fork main-thread work",
+        run,
+      );
+      expect(blockingMs).toBeLessThan(50);
+      const forkLines = readFileSync(path.join(projectDir, `${fork.sessionId}.jsonl`), "utf8")
+        .trim()
+        .split("\n");
+      expect(forkLines).toHaveLength(turns * 2);
+      expect(JSON.parse(forkLines[turns * 2 - 2]!).forkedFrom).toEqual({
+        sessionId,
+        messageUuid: lastUser,
+      });
+    },
+  );
 });
 
 function writeLongTranscript(transcriptPath: string, sessionId: string, turns: number): string {
