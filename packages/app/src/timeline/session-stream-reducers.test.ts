@@ -899,6 +899,124 @@ describe("processTimelineResponse", () => {
     ]);
   });
 
+  it("closes the newest loading compaction when older attempts were left open", () => {
+    const compactionEntry = (
+      seq: number,
+      status: "loading" | "completed",
+    ): TimelineResponseEntry => ({
+      seqStart: seq,
+      seqEnd: seq,
+      provider: "codex",
+      item: { type: "compaction", status, trigger: "auto" },
+      timestamp: new Date(1000 + seq).toISOString(),
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      isInitializing: true,
+      hasActiveInitDeferred: true,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        reset: false,
+        epoch: "epoch-1",
+        window: { minSeq: 1, maxSeq: 11, nextSeq: 12 },
+        startCursor: { seq: 1 },
+        endCursor: { seq: 11 },
+        entries: [
+          compactionEntry(1, "loading"),
+          compactionEntry(2, "loading"),
+          compactionEntry(3, "loading"),
+          makeTimelineEntry(4, "keep working", "user_message"),
+          compactionEntry(5, "loading"),
+          ...[6, 7, 8, 9, 10].map((seq) =>
+            makeToolCallTimelineEntry(seq, `call-${seq}`, "completed", {
+              type: "unknown",
+              input: {},
+              output: null,
+            }),
+          ),
+          compactionEntry(11, "completed"),
+        ],
+      },
+    });
+
+    expect(
+      [...result.tail, ...result.head]
+        .filter(
+          (item): item is Extract<StreamItem, { kind: "compaction" }> => item.kind === "compaction",
+        )
+        .map((item) => ({ status: item.status, cursor: item.timelineCursor })),
+    ).toEqual([
+      { status: "loading", cursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 } },
+      { status: "loading", cursor: { epoch: "epoch-1", seq: 2, anchorSeq: 2 } },
+      { status: "loading", cursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 } },
+      { status: "completed", cursor: { epoch: "epoch-1", seq: 11, anchorSeq: 5 } },
+    ]);
+  });
+
+  it("merges a retained compaction completion into the newest loading state", () => {
+    const liveCompaction = hydrateStreamState(
+      [
+        {
+          event: {
+            type: "timeline",
+            provider: "codex",
+            item: { type: "compaction", status: "completed", trigger: "auto", preTokens: 1200 },
+          } as AgentStreamEventPayload,
+          timestamp: new Date(3000),
+          timelineCursor: { epoch: "epoch-1", seq: 3, anchorSeq: 3 },
+        },
+      ],
+      { source: "canonical" },
+    );
+    const loadingEntry = (seq: number): TimelineResponseEntry => ({
+      seqStart: seq,
+      seqEnd: seq,
+      provider: "codex",
+      item: { type: "compaction", status: "loading", trigger: "auto" },
+      timestamp: new Date(1000 + seq).toISOString(),
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentHead: liveCompaction,
+      isInitializing: true,
+      hasActiveInitDeferred: true,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "tail",
+        reset: false,
+        epoch: "epoch-1",
+        window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+        startCursor: { seq: 1 },
+        endCursor: { seq: 2 },
+        entries: [loadingEntry(1), loadingEntry(2)],
+      },
+    });
+
+    expect(
+      [...result.tail, ...result.head]
+        .filter(
+          (item): item is Extract<StreamItem, { kind: "compaction" }> => item.kind === "compaction",
+        )
+        .map((item) => ({
+          status: item.status,
+          cursor: item.timelineCursor,
+          preTokens: item.preTokens,
+        })),
+    ).toEqual([
+      {
+        status: "loading",
+        cursor: { epoch: "epoch-1", seq: 1, anchorSeq: 1 },
+        preTokens: undefined,
+      },
+      {
+        status: "completed",
+        cursor: { epoch: "epoch-1", seq: 3, anchorSeq: 2 },
+        preTokens: 1200,
+      },
+    ]);
+  });
+
   it("replaces a painted replica with an empty authoritative timeline", () => {
     const result = processTimelineResponse({
       ...baseTimelineInput,

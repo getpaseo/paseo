@@ -608,7 +608,8 @@ function mergeRetainedLifecycleItem(tail: StreamItem[], retained: StreamItem): S
     return next;
   }
   if (retained.kind === "compaction" && retained.status === "completed") {
-    const tailIndex = tail.findIndex(
+    // Match the newest open attempt: older starts can stay unmatched in history.
+    const tailIndex = tail.findLastIndex(
       (item) => item.kind === "compaction" && item.status === "loading",
     );
     const existing = tail[tailIndex];
@@ -1741,7 +1742,10 @@ function reduceTimelineCompaction(
   timelineCursor?: TimelinePosition,
 ): StreamItem[] {
   if (item.status === "completed") {
-    const loadingIdx = state.findIndex((s) => s.kind === "compaction" && s.status === "loading");
+    // Match the newest open attempt: older starts can stay unmatched in history.
+    const loadingIdx = state.findLastIndex(
+      (entry) => entry.kind === "compaction" && entry.status === "loading",
+    );
     const existing = loadingIdx >= 0 ? state[loadingIdx] : undefined;
     if (loadingIdx >= 0 && existing && existing.kind === "compaction") {
       const updated: CompactionItem = {
