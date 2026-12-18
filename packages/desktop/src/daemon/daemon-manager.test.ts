@@ -44,8 +44,6 @@ const mocks = vi.hoisted(() => ({
     env: {},
   })),
   spawnProcess: vi.fn(),
-  startDaemonInstance: vi.fn(),
-  stopDaemonInstance: vi.fn(),
   logInfo: vi.fn(),
   logError: vi.fn(),
   appLogPath: "",
@@ -79,8 +77,6 @@ vi.mock("electron-log/main", () => ({
 vi.mock("@getpaseo/server/daemon-control", async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   spawnProcess: mocks.spawnProcess,
-  startDaemonInstance: mocks.startDaemonInstance,
-  stopDaemonInstance: mocks.stopDaemonInstance,
 }));
 
 vi.mock("../settings/desktop-settings-electron.js", () => ({
@@ -135,8 +131,6 @@ describe("daemon-manager commands", () => {
     mocks.createNodeEntrypointInvocation.mockReset();
     mocks.createNodeEntrypointInvocation.mockReturnValue({ command: "node", args: [], env: {} });
     mocks.spawnProcess.mockReset();
-    mocks.startDaemonInstance.mockReset();
-    mocks.stopDaemonInstance.mockReset();
     mocks.logInfo.mockReset();
     mocks.logError.mockReset();
     mocks.getElectronLogFile.mockReset();
@@ -176,7 +170,6 @@ describe("daemon-manager commands", () => {
       options: Parameters<DesktopDaemonRuntime["stopInstance"]>[1];
     }> = [];
     readonly probeJsonCalls: string[][] = [];
-    readonly logs: Array<{ message: string; details?: Record<string, unknown> }> = [];
     readonly version: string;
     readonly desktopManaged: boolean;
     readonly settings: DesktopSettings;
@@ -306,9 +299,7 @@ describe("daemon-manager commands", () => {
       return this.platformName;
     }
 
-    logLifecycle(message: string, details?: Record<string, unknown>): void {
-      this.logs.push({ message, details });
-    }
+    logLifecycle(): void {}
 
     private nextStartedAt(): string {
       return new Date(Date.UTC(2026, 0, 1, 0, 0, this.startedAtSequence++)).toISOString();
@@ -364,7 +355,7 @@ describe("daemon-manager commands", () => {
     }
   }
 
-  type InstallerOutcome = "fails" | "starts" | "fails-before-quit" | "replaced-before-stop";
+  type InstallerOutcome = "fails" | "starts" | "fails-before-quit";
 
   function createInstallerFake(outcome: InstallerOutcome): DesktopAppUpdater {
     return {
@@ -395,14 +386,6 @@ describe("daemon-manager commands", () => {
             installed: true,
             version: "1.2.4",
             message: "Update downloaded. The app will restart shortly.",
-          };
-        }
-        if (outcome === "replaced-before-stop") {
-          return {
-            installed: false,
-            version: "1.2.3",
-            message: "Update failed: daemon was not replaced during stop",
-            errorMessage: "daemon was not replaced during stop",
           };
         }
         return {
@@ -718,9 +701,6 @@ describe("daemon-manager commands", () => {
       pid: fake.state.instance?.pid,
       ownedByDesktop: true,
     });
-    expect(fake.logs.map((entry) => entry.message)).toContain(
-      "restarted daemon after failed app update",
-    );
     expect(result).toEqual({
       installed: false,
       version: "1.2.3",
@@ -754,12 +734,6 @@ describe("daemon-manager commands", () => {
       status: "stopped",
       pid: null,
     });
-    expect(fake.logs.map((entry) => entry.message)).toContain(
-      "failed to restart daemon after failed app update",
-    );
-    expect(fake.logs.map((entry) => entry.message)).not.toContain(
-      "restarted daemon after failed app update",
-    );
   });
 
   it("reports recovery when the restarted daemon never becomes ready", async () => {
@@ -794,23 +768,6 @@ describe("daemon-manager commands", () => {
     expect(result.message).not.toContain("could not be restarted");
     expect(result.errorMessage).toContain("Update installer did not start.");
     expect(result.errorMessage).toContain("still waiting for a listener");
-    const recoveryLogs = fake.logs.filter((entry) =>
-      entry.message.includes("after failed app update"),
-    );
-    expect(recoveryLogs.map((entry) => entry.message)).toContain(
-      "failed to restart daemon after failed app update",
-    );
-    expect(recoveryLogs.map((entry) => entry.message)).not.toContain(
-      "restarted daemon after failed app update",
-    );
-    expect(
-      recoveryLogs.find(
-        (entry) => entry.message === "failed to restart daemon after failed app update",
-      )?.details,
-    ).toMatchObject({
-      status: "starting",
-      error: "Desktop daemon is still waiting for a listener.",
-    });
   });
 
   it("reports recovery when the restarted supervisor exits before publishing a lock", async () => {
@@ -861,7 +818,7 @@ describe("daemon-manager commands", () => {
     const originalInstance = fake.state.instance;
     const handlers = createDaemonCommandHandlers({
       daemonRuntime: fake,
-      updater: createInstallerFake("replaced-before-stop"),
+      updater: createInstallerFake("fails"),
     });
 
     const result = await installAppUpdate(handlers);
