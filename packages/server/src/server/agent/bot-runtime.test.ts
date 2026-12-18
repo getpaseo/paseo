@@ -355,4 +355,20 @@ describe("buildBotSkillsPrompt", () => {
     );
     expect(found).toBe("/repo/skills");
   });
+
+  test("prefers app.asar.unpacked over app.asar for packaged desktop builds", async () => {
+    const unpackedSkills =
+      "/app/resources/app.asar.unpacked/node_modules/@getpaseo/server/dist/server/skills";
+    const asarSkills = "/app/resources/app.asar/node_modules/@getpaseo/server/dist/server/skills";
+    const found = await resolveBundledSkillsDir(
+      "file:///app/resources/app.asar/node_modules/@getpaseo/server/dist/server/server/agent/bot-runtime.js",
+      {
+        cwd: "/elsewhere",
+        exists: async (file) =>
+          file === `${unpackedSkills}/video-studio/SKILL.md` ||
+          file === `${asarSkills}/video-studio/SKILL.md`,
+      },
+    );
+    expect(found).toBe(unpackedSkills);
+  });
 });

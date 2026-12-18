@@ -117,6 +117,32 @@ function resolveModuleDir(moduleUrl?: string): string | null {
   return null;
 }
 
+function preferUnpackedAsarDir(dir: string): string | null {
+  const boundaries = dir.split(path.sep);
+  const suffix = "app.asar.unpacked";
+  if (dir.endsWith(suffix)) return null;
+  const archive = boundaries.findIndex((part) => part === "app.asar" || part === suffix);
+  if (archive < 0) return null;
+  const unpacked = boundaries.slice(0, archive + 1);
+  unpacked[archive] = suffix;
+  return unpacked.concat(boundaries.slice(archive + 1)).join(path.sep);
+}
+
+function unpackedResourcesSkillsDir(): string | null {
+  const resourcesPath = (process as { resourcesPath?: unknown }).resourcesPath;
+  if (typeof resourcesPath !== "string" || resourcesPath.length === 0) return null;
+  return path.join(
+    resourcesPath,
+    "app.asar.unpacked",
+    "node_modules",
+    "@getpaseo",
+    "server",
+    "dist",
+    "server",
+    "skills",
+  );
+}
+
 /** Resolves the bundled `skills/` directory next to the server build or repo checkout. */
 export async function resolveBundledSkillsDir(
   moduleUrl: string = import.meta.url,
@@ -141,7 +167,18 @@ export async function resolveBundledSkillsDir(
   const cwd = options.cwd ?? process.cwd();
   const rawHome = env.PASEO_HOME ?? "~/.paseo";
   const paseoHome = rawHome.startsWith("~") ? path.join(os.homedir(), rawHome.slice(1)) : rawHome;
+  const unpackedModuleDir = moduleDir ? preferUnpackedAsarDir(moduleDir) : null;
+  const resourcesSkillsDir = moduleDir ? unpackedResourcesSkillsDir() : null;
   const candidates = [
+    // Unpacked first: external CLIs cannot read inside Electron's app.asar archive.
+    ...(unpackedModuleDir
+      ? [
+          path.resolve(unpackedModuleDir, "..", "..", "skills"),
+          path.resolve(unpackedModuleDir, "..", "..", "..", "skills"),
+          path.resolve(unpackedModuleDir, "..", "..", "..", "..", "skills"),
+        ]
+      : []),
+    ...(resourcesSkillsDir ? [resourcesSkillsDir] : []),
     ...(moduleDir
       ? [
           path.resolve(moduleDir, "..", "..", "skills"),
