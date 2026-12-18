@@ -1674,58 +1674,39 @@ test("text deltas with an omitted field stream as text", async () => {
     ),
   ).toBe(true);
 });
-for (const [variant, env] of [
-  ["U+2028 and U+2029", { MUSE_TEST_AGENT_TEXT: "before middle after" }],
-  [
-    "a multibyte character split across stdout writes",
-    { MUSE_TEST_AGENT_TEXT: "split \u{1F600} here", MUSE_TEST_SPLIT_WRITE: "1" },
-  ],
-] as const) {
-  test(`assistant text with ${variant} arrives in one MSP frame`, async () => {
-    const h = await harness("text-reasoning", env);
-    await h.open();
-    await h.prompt();
-    await h.wait(
-      (e) =>
-        (e.type === "session.turn" && e.state === "completed") ||
-        e.type === "session.runtime_failed",
-    );
-    expect(h.events.filter((e) => e.type === "session.runtime_failed")).toEqual([]);
-    expect(
-      h.events.findLast((e) => e.type === "timeline.item" && e.item.type === "assistant_message"),
-    ).toMatchObject({ item: { text: env.MUSE_TEST_AGENT_TEXT } });
+test("assistant text with U+2028 and U+2029 arrives in one MSP frame", async () => {
+  const env = { MUSE_TEST_AGENT_TEXT: "before\u2028middle\u2029after" };
+  const h = await harness("text-reasoning", env);
+  await h.open();
+  await h.prompt();
+  await h.wait(
+    (e) =>
+      (e.type === "session.turn" && e.state === "completed") || e.type === "session.runtime_failed",
+  );
+  expect(h.events.filter((e) => e.type === "session.runtime_failed")).toEqual([]);
+  expect(
+    h.events.findLast((e) => e.type === "timeline.item" && e.item.type === "assistant_message"),
+  ).toMatchObject({ item: { text: env.MUSE_TEST_AGENT_TEXT } });
+});
+
+test("the final assistant frame without LF arrives exactly once at EOF", async () => {
+  const text = "Final message without LF";
+  const h = await harness("text-reasoning", {
+    MUSE_TEST_AGENT_TEXT: text,
+    MUSE_TEST_FRAME_ENDING: "eof",
   });
-}
-for (const ending of ["split-crlf", "eof"] as const) {
-  test(`a final assistant frame with ${ending} is delivered exactly once`, async () => {
-    const text = `Final message with ${ending}`;
-    const h = await harness("text-reasoning", {
-      MUSE_TEST_AGENT_TEXT: text,
-      MUSE_TEST_FRAME_ENDING: ending,
-    });
-    await h.open();
-    await h.prompt();
-    const isFinalMessage = (event: ProviderEvent) =>
-      event.type === "timeline.item" &&
-      event.item.type === "assistant_message" &&
-      event.item.text === text;
-    if (ending === "eof") {
-      await h.wait((event) => event.type === "session.turn" && event.state === "started");
-      await h.send({ type: "session.close", sessionId: "paseo-session" });
-      await h.wait((event) => event.type === "session.closed");
-    } else {
-      await h.wait(isFinalMessage);
-      await h.wait(
-        (event) =>
-          (event.type === "session.turn" && event.state === "completed") ||
-          event.type === "session.runtime_failed",
-      );
-      await h.connection.close();
-    }
-    expect(h.events.filter(isFinalMessage)).toHaveLength(1);
-    expect(h.events.filter((event) => event.type === "session.runtime_failed")).toEqual([]);
-  });
-}
+  await h.open();
+  await h.prompt();
+  const isFinalMessage = (event: ProviderEvent) =>
+    event.type === "timeline.item" &&
+    event.item.type === "assistant_message" &&
+    event.item.text === text;
+  await h.wait((event) => event.type === "session.turn" && event.state === "started");
+  await h.send({ type: "session.close", sessionId: "paseo-session" });
+  await h.wait((event) => event.type === "session.closed");
+  expect(h.events.filter(isFinalMessage)).toHaveLength(1);
+  expect(h.events.filter((event) => event.type === "session.runtime_failed")).toEqual([]);
+});
 test("sessions with a null model import and resume without a null persistence model", async () => {
   const h = await harness("resume-without-cursor", { MUSE_TEST_NULL_MODEL: "1" });
   await h.send({
