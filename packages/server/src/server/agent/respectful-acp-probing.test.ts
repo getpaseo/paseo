@@ -5,7 +5,7 @@ import path from "node:path";
 import { runAcpProvider } from "@getpaseo/plugin/server/acp";
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, onTestFinished, test } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
@@ -138,45 +138,59 @@ function disabledBuiltinsOverrides() {
 }
 
 describe("respectful ACP probing", () => {
-  test.each(["first read", "refresh"])(
-    "a deleted workspace cannot break the global ACP catalog on %s",
-    async (operation) => {
-      const dir = await createTempDir("paseo-acp-deleted-");
-      const cwd = path.join(dir, "workspace");
-      await mkdir(cwd);
-      await rm(cwd, { recursive: true });
-      const provider = "echo-acp";
-      const fixture = path.resolve(import.meta.dirname, "../daemon-e2e/acp-echo-fixture.cjs");
-      const manager = new ProviderSnapshotManager({
-        logger: createTestLogger(),
-        providerOverrides: disabledBuiltinsOverrides(),
-      });
-      try {
-        manager.replacePluginProviders([
-          runAcpProvider({
-            id: provider,
-            label: "Echo ACP",
-            command: [process.execPath, fixture, path.join(dir, "pids")],
-          }),
-        ]);
-        manager.settlePluginProviders();
-        const globalEntry = () => manager.getProvider({ provider, wait: true });
-        if (operation === "refresh") {
-          expect(await globalEntry()).toMatchObject({ status: "ready" });
-          await manager.refreshSnapshotForCwd({ cwd, providers: [provider] });
-        } else {
-          await manager.getProvider({ provider, cwd, wait: true });
-        }
-        expect(await globalEntry()).toMatchObject({ status: "ready" });
-        await mkdir(cwd);
-        expect(await manager.getProvider({ provider, cwd, wait: true })).toMatchObject({
-          status: "ready",
-        });
-      } finally {
-        await manager.shutdown();
-      }
-    },
-  );
+  async function deletedWorkspace() {
+    const dir = await createTempDir("paseo-acp-deleted-");
+    const cwd = path.join(dir, "workspace");
+    await mkdir(cwd);
+    await rm(cwd, { recursive: true });
+    const provider = "echo-acp";
+    const fixture = path.resolve(import.meta.dirname, "../daemon-e2e/acp-echo-fixture.cjs");
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: disabledBuiltinsOverrides(),
+    });
+    onTestFinished(() => manager.shutdown());
+    manager.replacePluginProviders([
+      runAcpProvider({
+        id: provider,
+        label: "Echo ACP",
+        command: [process.execPath, fixture, path.join(dir, "pids")],
+      }),
+    ]);
+    manager.settlePluginProviders();
+    return { manager, provider, cwd };
+  }
+
+  test("a first read in a deleted workspace fails locally and leaves global discovery ready", async () => {
+    const { manager, provider, cwd } = await deletedWorkspace();
+
+    expect(await manager.getProvider({ provider, cwd, wait: true })).toMatchObject({
+      status: "error",
+    });
+    expect(await manager.getProvider({ provider, wait: true })).toMatchObject({ status: "ready" });
+
+    await mkdir(cwd);
+    expect(await manager.getProvider({ provider, cwd, wait: true })).toMatchObject({
+      status: "ready",
+    });
+  });
+
+  test("refreshing a deleted workspace fails locally and preserves the warm global catalog", async () => {
+    const { manager, provider, cwd } = await deletedWorkspace();
+    expect(await manager.getProvider({ provider, wait: true })).toMatchObject({ status: "ready" });
+
+    await manager.refreshSnapshotForCwd({ cwd, providers: [provider] });
+
+    expect(await manager.getProvider({ provider, cwd, wait: false })).toMatchObject({
+      status: "error",
+    });
+    expect(await manager.getProvider({ provider, wait: true })).toMatchObject({ status: "ready" });
+
+    await mkdir(cwd);
+    expect(await manager.getProvider({ provider, cwd, wait: true })).toMatchObject({
+      status: "ready",
+    });
+  });
 
   test("plugin ACP on_demand coalesces across 3 workspaces (1 spawn), hydrates from disk on restart (0 spawns), and re-discovers when binary changes", async () => {
     const dir = await createTempDir("paseo-acp-ondemand-");
