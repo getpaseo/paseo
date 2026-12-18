@@ -172,13 +172,15 @@ describe("layoutStream", () => {
           : thought("after", 8);
       const rows = [userMessage("one", 1), thought("before", 2), toolCall("read", 3), last];
       for (const [index, item] of rows.entries()) {
-        item.turnId = "first";
+        if (item.kind !== "plugin") item.turnId = "first";
         item.timelineCursor = { epoch: "e", seq: index + 1, anchorSeq: index + 1 };
       }
       const next = { ...userMessage("two", 9), turnId: "second" };
       for (const work of [
         stampCompletedTurnMetrics(rows, metrics, "first"),
-        stampTimelineTurnMetrics(rows, "e", [{ seqEnd: 4, turnMetrics: metrics }]),
+        stampTimelineTurnMetrics(rows, "e", [
+          { seqEnd: mode === "plugin" ? 3 : 4, turnMetrics: metrics },
+        ]),
       ]) {
         const tail =
           mode === "grouped"

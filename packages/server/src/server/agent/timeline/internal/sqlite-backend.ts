@@ -1066,6 +1066,17 @@ function turnFooterSeq(
       ) ?? (tail.seq_start > activeSegmentStartSeq && tail.turn_id === null ? tail : undefined);
   }
   if (!last) return null;
+  // A plugin append has no turn ID. Follow the same run to its actual end.
+  if (last.seq_start < tail.seq_start) {
+    for (const row of sql.iterate<RowShape>(
+      `SELECT ${SHAPE_COLUMNS} FROM timeline_rows WHERE ${ACTIVE} AND seq_start > ? ORDER BY seq_start`,
+      scopeId,
+      last.seq_start,
+    )) {
+      if (!continuesShape(last, row)) break;
+      last = row;
+    }
+  }
   return findTimelineTurnFooter(rowsEndingAt(sql, scopeId, last.seq_start));
 }
 

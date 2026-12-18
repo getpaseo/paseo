@@ -5141,6 +5141,14 @@ describe("turn metrics", () => {
 
   it("restores metrics to the visible footer after a repeated todo snapshot", () => {
     const todo: AgentTimelineItem = { type: "todo", items: [{ text: "check", completed: false }] };
+    const snapshot: AgentStreamEventPayload = { type: "timeline", provider: "claude", item: todo };
+    const live = liveTurn([
+      makeTimelineEvent("start", "user_message"),
+      snapshot,
+      makeTimelineEvent("thinking", "reasoning"),
+      snapshot,
+      turnCompleted(),
+    ]);
     const result = processTimelineResponse({
       ...baseTimelineInput,
       payload: {
@@ -5156,6 +5164,7 @@ describe("turn metrics", () => {
         ],
       },
     });
+    expect(metricsByKind(result.tail)).toEqual(metricsByKind(live.tail));
     expect(metricsByKind(result.tail)).toEqual([
       { kind: "user_message", turnMetrics: undefined },
       { kind: "todo_list", turnMetrics: undefined },

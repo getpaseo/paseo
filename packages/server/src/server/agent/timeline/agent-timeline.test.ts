@@ -1867,6 +1867,27 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     expect(await turnMetricsByRow(timeline)).toEqual([null, null]);
   });
 
+  it("includes an untagged card after a tagged prompt but stops at the next trigger", async () => {
+    const timeline = new AgentTimeline(create());
+    await timeline.create(scope, { epoch: "e" });
+    const item = {
+      type: "plugin",
+      id: "status",
+      pluginId: "test",
+      kind: "status",
+      version: 1,
+      data: {},
+    } as const;
+    await timeline.append(scope, [
+      { item: { type: "user_message", text: "first" }, turnId: "one" },
+      { item },
+      { item: { type: "user_message", text: "next" }, turnId: "two" },
+      { item: { ...item, id: "next" } },
+    ]);
+    await timeline.stampTurnMetrics(scope, metrics, { turnId: "one" });
+    expect(await turnMetricsByRow(timeline)).toEqual([null, metrics, null, null]);
+  });
+
   it("retains metrics when the closing plugin card updates", async () => {
     const timeline = new AgentTimeline(create());
     await timeline.create(scope, { epoch: "e" });
@@ -1903,23 +1924,26 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("turn metrics over a '$name' backend",
     });
   });
 
-  it("keeps the stats on a message whose chunks the projection merges", async () => {
-    const timeline = new AgentTimeline(create());
-    const at = "2026-11-22T00:00:00.000Z";
-    await timeline.create(scope, {
-      epoch: "e",
-      entries: [
-        { timestamp: at, item: { type: "user_message", text: "go" } },
-        { timestamp: at, item: { type: "assistant_message", text: "Do" } },
-        { timestamp: at, item: { type: "assistant_message", text: "ne" }, turnMetrics: metrics },
-      ],
-    });
+  it.each(["assistant_message", "reasoning"] as const)(
+    "keeps the stats when the projection merges %s chunks",
+    async (type) => {
+      const timeline = new AgentTimeline(create());
+      const at = "2026-11-22T00:00:00.000Z";
+      await timeline.create(scope, {
+        epoch: "e",
+        entries: [
+          { timestamp: at, item: { type: "user_message", text: "go" } },
+          { timestamp: at, item: { type, text: "Do" } },
+          { timestamp: at, item: { type, text: "ne" }, turnMetrics: metrics },
+        ],
+      });
 
-    const rows = (await timeline.fetch(scope)).rows;
+      const rows = (await timeline.fetch(scope)).rows;
 
-    expect(rows).toHaveLength(2);
-    expect(rows[1]).toMatchObject({ item: { text: "Done" }, turnMetrics: metrics });
-  });
+      expect(rows).toHaveLength(2);
+      expect(rows[1]).toMatchObject({ item: { text: "Done" }, turnMetrics: metrics });
+    },
+  );
 
   it("keeps the stats on a tool card whose updates the projection merges", async () => {
     const timeline = new AgentTimeline(create());

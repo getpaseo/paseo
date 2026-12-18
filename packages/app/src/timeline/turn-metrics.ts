@@ -10,11 +10,9 @@ export function stampCompletedTurnMetrics(
   turnId: string | undefined,
 ): StreamItem[] {
   if (!metrics || metrics.length === 0) return items;
-  const last = lastIndexOfTurn(items, turnId);
-  if (last === null) return items;
-  const index = findTimelineTurnFooter(rowsEndingAt(items, last));
+  const index = lastIndexOfTurn(items, turnId);
   if (index === null) return items;
-  return replaceAt(items, index, metrics);
+  return stampRuntimeFooter(items, index, metrics);
 }
 
 /** A repeated snapshot can update an earlier row. Resolve the footer after reduction. */
@@ -34,13 +32,23 @@ export function stampTimelineTurnMetrics(
   let next = items;
   items.forEach((item, index) => {
     const metrics = metricsBySeq.get(cursorSeqIn(item.timelineCursor, epoch) ?? -1);
-    if (!metrics) return;
-    let last = index;
-    while (last + 1 < items.length && continuesRuntimeTurn(items[last], items[last + 1])) last++;
-    const footer = findTimelineTurnFooter(rowsEndingAt(items, last));
-    if (footer !== null) next = replaceAt(next, footer, metrics);
+    if (metrics) next = stampRuntimeFooter(next, index, metrics);
   });
   return next;
+}
+
+// A tagged row or stamped snapshot identifies the run. Untagged plugin cards
+// can follow it before the next trigger, even when the daemon stamped an earlier row.
+function stampRuntimeFooter(
+  items: StreamItem[],
+  index: number,
+  metrics: AgentMetric[],
+): StreamItem[] {
+  let last = index;
+  while (last + 1 < items.length && continuesRuntimeTurn(items[last], items[last + 1])) last++;
+  const footer = findTimelineTurnFooter(rowsEndingAt(items, last));
+  if (footer === null) return items;
+  return replaceAt(items, footer, metrics);
 }
 
 function* rowsEndingAt(items: StreamItem[], last: number) {

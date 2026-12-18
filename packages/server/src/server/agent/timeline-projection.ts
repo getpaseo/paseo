@@ -266,6 +266,7 @@ function mergeReasoningChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
       },
       timestamp: entry.timestamp,
       seqEnd: entry.seqEnd,
+      ...(entry.turnMetrics ? { turnMetrics: entry.turnMetrics } : {}),
       sourceSeqRanges: mergeSeqRanges(previous.sourceSeqRanges, entry.sourceSeqRanges),
       collapsed: Array.from(collapsedKinds),
     };
@@ -858,8 +859,13 @@ export class TimelineProjection {
    * Returns null when the turn has no such row.
    */
   stampTurnMetrics(metrics: AgentMetric[], turnId?: string): ProjectedTimelineRow | null {
-    const last = this.lastRowIndexOfTurn(turnId);
+    let last = this.lastRowIndexOfTurn(turnId);
     if (last === null) return null;
+    while (
+      last + 1 < this.rows.length &&
+      continuesProjectedTurn(this.rows[last], this.rows[last + 1])
+    )
+      last++;
     const index = findTimelineTurnFooter(this.rowsEndingAt(last));
     if (index === null) return null;
     this.rows[index] = { ...this.rows[index], turnMetrics: metrics };
