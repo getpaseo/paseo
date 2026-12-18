@@ -170,7 +170,11 @@ function createServer(
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
     null,
-    { allowedOrigins: new Set(), ...createTestProjectConfigResources() },
+    {
+      allowedOrigins: new Set(),
+      ...createTestProjectConfigResources(),
+      getBoundTcpAddresses: () => [],
+    },
     createWorkspaceAutoNameStub(),
     createWorkspaceRuntimeStore(),
     undefined,

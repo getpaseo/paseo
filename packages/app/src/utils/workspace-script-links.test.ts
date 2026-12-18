@@ -73,6 +73,21 @@ describe("resolveWorkspaceScriptLink", () => {
     });
   });
 
+  it("offers the daemon address externally and a loopback URL for a learned route's proxy", () => {
+    expect(
+      resolveLink({
+        type: "directTcp",
+        endpoint: "100.100.1.5:6767",
+        display: "100.100.1.5:6767",
+        learnedFromConnectionId: "relay:relay.paseo.sh:443",
+      }),
+    ).toEqual({
+      label: "100.100.1.5:3000",
+      url: "http://100.100.1.5:3000",
+      proxiedUrl: "http://localhost:3000",
+    });
+  });
+
   it("ignores legacy *.localhost proxy URLs and returns localhost:<port>", () => {
     expect(
       resolveLink(null, {
