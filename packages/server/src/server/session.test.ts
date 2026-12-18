@@ -696,6 +696,81 @@ test("routes plugin requests and releases its owned catalog subscription on clea
   expect(releasePluginSubscription).toHaveBeenCalledOnce();
 });
 
+interface SessionCleanupInternals {
+  unsubscribeSetupObservation: () => void;
+  unsubscribeAgentEvents: (() => void) | null;
+  unsubscribeProjectMutations: (() => void) | null;
+  agentQueue: { close: () => void };
+  archiveHeads: { close: () => void };
+  agentUpdates: { dispose: () => void };
+  providerCatalogSession: { dispose: () => void };
+  terminalController: { dispose: () => void };
+  checkoutSession: { cleanup: () => void };
+  workspaceObservation: { dispose: () => void };
+}
+
+test("cleanup runs every dispose step even when delivery.close rejects, then propagates the error", async () => {
+  const session = createSessionForTest();
+  const internals = asSessionInternalsHelper<SessionCleanupInternals>(session);
+  const calls: string[] = [];
+  const record = (name: string, original?: () => void) => () => {
+    calls.push(name);
+    original?.();
+  };
+
+  const deliveryError = new Error("delivery close failed");
+  session.delivery.close = async () => {
+    calls.push("delivery");
+    throw deliveryError;
+  };
+  internals.unsubscribeSetupObservation = record(
+    "unsubscribeSetupObservation",
+    internals.unsubscribeSetupObservation,
+  );
+  internals.unsubscribeAgentEvents = record("unsubscribeAgentEvents");
+  internals.unsubscribeProjectMutations = record("unsubscribeProjectMutations");
+  const agentQueueClose = internals.agentQueue.close.bind(internals.agentQueue);
+  internals.agentQueue.close = record("agentQueue", agentQueueClose);
+  const archiveHeadsClose = internals.archiveHeads.close.bind(internals.archiveHeads);
+  internals.archiveHeads.close = record("archiveHeads", archiveHeadsClose);
+  const agentUpdatesDispose = internals.agentUpdates.dispose.bind(internals.agentUpdates);
+  internals.agentUpdates.dispose = record("agentUpdates", agentUpdatesDispose);
+  const providerCatalogDispose = internals.providerCatalogSession.dispose.bind(
+    internals.providerCatalogSession,
+  );
+  internals.providerCatalogSession.dispose = record(
+    "providerCatalogSession",
+    providerCatalogDispose,
+  );
+  const terminalDispose = internals.terminalController.dispose.bind(internals.terminalController);
+  internals.terminalController.dispose = record("terminalController", terminalDispose);
+  const checkoutCleanup = internals.checkoutSession.cleanup.bind(internals.checkoutSession);
+  internals.checkoutSession.cleanup = record("checkoutSession", checkoutCleanup);
+  const workspaceObservationDispose = internals.workspaceObservation.dispose.bind(
+    internals.workspaceObservation,
+  );
+  internals.workspaceObservation.dispose = record(
+    "workspaceObservation",
+    workspaceObservationDispose,
+  );
+
+  await expect(session.cleanup()).rejects.toBe(deliveryError);
+
+  expect(calls).toEqual([
+    "unsubscribeSetupObservation",
+    "delivery",
+    "unsubscribeAgentEvents",
+    "agentQueue",
+    "archiveHeads",
+    "unsubscribeProjectMutations",
+    "agentUpdates",
+    "providerCatalogSession",
+    "terminalController",
+    "checkoutSession",
+    "workspaceObservation",
+  ]);
+});
+
 test("pushes reports the daemon updates on its own only while a source asks for them", async () => {
   const messages: SessionOutboundMessage[] = [];
   const listeners = new Set<(report: UsageReportEntry) => void>();
