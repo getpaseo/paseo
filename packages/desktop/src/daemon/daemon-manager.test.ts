@@ -2,15 +2,19 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DaemonInstanceError, readDaemonInstance } from "@getpaseo/server/daemon-control";
+import { DaemonInstanceError, type DaemonInstance } from "@getpaseo/server/daemon-control";
 
 import { createDesktopAttachmentManager } from "../features/attachments";
-import { DEFAULT_DESKTOP_SETTINGS } from "../settings/desktop-settings";
+import type { AppUpdateInstallResult } from "../features/auto-updater";
+import { DEFAULT_DESKTOP_SETTINGS, type DesktopSettings } from "../settings/desktop-settings";
 import { ExternalCliCommandError } from "./cli/external";
 import {
   createDaemonCommandHandlers,
   keepsTerminalsOnStop,
   stopCapturedDaemon,
+  type DesktopAppUpdater,
+  type DesktopDaemonRuntime,
+  type DesktopDaemonStatus,
   type DesktopDaemonStopReason,
 } from "./daemon-manager";
 
@@ -148,55 +152,288 @@ describe("daemon-manager commands", () => {
     rmSync(fixtureRoot, { recursive: true, force: true });
   });
 
-  const nowIso = (): string => new Date().toISOString();
+  type FakeDaemonPhase = "stopped" | "running" | "starting";
+  type FakeStartOutcome = "running" | "starting" | "error";
+  type FakeStopOutcome = "stopped" | "stop-failed" | "replaced";
 
-  function daemonInstance(startedAt: string) {
-    return {
-      pid: process.pid,
-      startedAt,
-      hostname: hostname(),
-      uid: process.getuid?.() ?? 0,
-      listen: "127.0.0.1:6799",
-      desktopManaged: true,
-    };
+  interface FakeDaemonRuntimeOptions {
+    home: string;
+    initialPhase?: "stopped" | "running";
+    version?: string;
+    desktopManaged?: boolean;
+    platform?: NodeJS.Platform;
+    settings?: DesktopSettings;
+    startOutcome?: FakeStartOutcome;
+    startError?: Error;
+    stopOutcome?: FakeStopOutcome;
   }
 
-  function writeRunningDesktopDaemon(startedAt: string): void {
-    mkdirSync(mocks.paseoHome, { recursive: true });
-    writeFileSync(
-      path.join(mocks.paseoHome, "paseo.pid"),
-      JSON.stringify(daemonInstance(startedAt)),
-    );
-  }
+  class FakeDaemonRuntime implements DesktopDaemonRuntime {
+    readonly state: { phase: FakeDaemonPhase; instance: DaemonInstance | null };
+    readonly startCalls: Array<Parameters<DesktopDaemonRuntime["startInstance"]>[0]> = [];
+    readonly stopCalls: Array<{
+      home: string;
+      options: Parameters<DesktopDaemonRuntime["stopInstance"]>[1];
+    }> = [];
+    readonly probeJsonCalls: string[][] = [];
+    readonly logs: Array<{ message: string; details?: Record<string, unknown> }> = [];
+    readonly version: string;
+    readonly desktopManaged: boolean;
+    readonly settings: DesktopSettings;
+    startOutcome: FakeStartOutcome;
+    startError: Error | undefined;
+    stopOutcome: FakeStopOutcome;
+    private readonly homePath: string;
+    private readonly platformName: NodeJS.Platform;
+    private startedAtSequence = 1;
 
-  function mockStoppedDaemon(startedAt: string): void {
-    mocks.stopDaemonInstance.mockImplementation(async () => {
-      rmSync(path.join(mocks.paseoHome, "paseo.pid"), { force: true });
+    constructor(options: FakeDaemonRuntimeOptions) {
+      this.homePath = options.home;
+      this.version = options.version ?? "1.2.3";
+      this.desktopManaged = options.desktopManaged ?? true;
+      this.platformName = options.platform ?? process.platform;
+      this.settings = options.settings ?? DEFAULT_DESKTOP_SETTINGS;
+      this.startOutcome = options.startOutcome ?? "running";
+      this.startError = options.startError;
+      this.stopOutcome = options.stopOutcome ?? "stopped";
+      if (options.initialPhase === "running") {
+        this.state = { phase: "running", instance: this.createInstance("running") };
+      } else {
+        this.state = { phase: "stopped", instance: null };
+      }
+    }
+
+    home(): string {
+      return this.homePath;
+    }
+
+    async getSettings(): Promise<DesktopSettings> {
+      return this.settings;
+    }
+
+    async readInstance(home: string): Promise<DaemonInstance | null> {
+      if (home !== this.homePath) return null;
+      return this.state.phase === "stopped" ? null : this.state.instance;
+    }
+
+    async startInstance(
+      input: Parameters<DesktopDaemonRuntime["startInstance"]>[0],
+    ): Promise<Awaited<ReturnType<DesktopDaemonRuntime["startInstance"]>>> {
+      this.startCalls.push(input);
+      if (this.state.phase !== "stopped" && this.state.instance) {
+        return { instance: this.state.instance, spawned: false };
+      }
+      if (this.startOutcome === "error") {
+        this.state.phase = "stopped";
+        this.state.instance = null;
+        throw this.startError ?? new Error("spawn ENOENT");
+      }
+      const nextPhase: FakeDaemonPhase = this.startOutcome === "starting" ? "starting" : "running";
+      const instance = this.createInstance(nextPhase);
+      this.state.phase = nextPhase;
+      this.state.instance = instance;
+      input.onAcquired?.(instance);
+      if (nextPhase === "starting") {
+        throw new DaemonInstanceError("DAEMON_NOT_READY", "daemon is not ready");
+      }
+      return { instance, spawned: true };
+    }
+
+    async stopInstance(
+      home: string,
+      options: Parameters<DesktopDaemonRuntime["stopInstance"]>[1],
+    ): Promise<Awaited<ReturnType<DesktopDaemonRuntime["stopInstance"]>>> {
+      this.stopCalls.push({ home, options });
+      if (home !== this.homePath) throw new Error(`Unexpected daemon home: ${home}`);
+      const selected = options?.instance;
+      const current = this.state.instance;
+      if (selected) {
+        if (!current || current.pid !== selected.pid || current.startedAt !== selected.startedAt) {
+          throw new DaemonInstanceError(
+            "DAEMON_REPLACED",
+            `Supervisor changed for ${home}; refusing to stop PID ${selected.pid}.`,
+          );
+        }
+      }
+      if (!current) {
+        return { action: "not_running", pid: null, forced: false, usedLifecycleRpc: false };
+      }
+      if (this.stopOutcome === "replaced") {
+        const replacement = this.createInstance("running", { pid: current.pid + 1 });
+        this.state.phase = "running";
+        this.state.instance = replacement;
+        throw new DaemonInstanceError(
+          "DAEMON_REPLACED",
+          `Supervisor changed for ${home}; stop of PID ${current.pid} was not confirmed.`,
+        );
+      }
+      this.state.phase = "stopped";
+      this.state.instance = null;
+      if (this.stopOutcome === "stop-failed") {
+        throw new Error("stop not confirmed");
+      }
       return {
         action: "stopped",
-        pid: process.pid,
-        startedAt,
+        pid: current.pid,
         forced: false,
         usedLifecycleRpc: true,
       };
-    });
+    }
+
+    async probeJson(args: string[]): Promise<Record<string, unknown>> {
+      this.probeJsonCalls.push(args);
+      if (args[0] === "daemon" && args[1] === "status") return this.statusPayload();
+      return { action: "ok" };
+    }
+
+    async probeText(_args: string[]): Promise<string> {
+      return "fake daemon status";
+    }
+
+    createInvocation(): ReturnType<DesktopDaemonRuntime["createInvocation"]> {
+      return { command: "node", args: ["fake-daemon-runner.js"], env: { PATH: "/usr/bin" } };
+    }
+
+    resolveRunnerEntrypoint(): ReturnType<DesktopDaemonRuntime["resolveRunnerEntrypoint"]> {
+      return { entryPath: "/fixture/supervisor-entrypoint.js", execArgv: [] };
+    }
+
+    getBundledCliShimPath(): string {
+      return "/fixture/paseo-cli-shim";
+    }
+
+    resolveAppVersion(): string {
+      return this.version;
+    }
+
+    isPackaged(): boolean {
+      return true;
+    }
+
+    platform(): NodeJS.Platform {
+      return this.platformName;
+    }
+
+    logLifecycle(message: string, details?: Record<string, unknown>): void {
+      this.logs.push({ message, details });
+    }
+
+    private nextStartedAt(): string {
+      return new Date(Date.UTC(2026, 0, 1, 0, 0, this.startedAtSequence++)).toISOString();
+    }
+
+    private createInstance(
+      phase: "running" | "starting",
+      overrides?: Partial<DaemonInstance>,
+    ): DaemonInstance {
+      return {
+        pid: process.pid,
+        startedAt: this.nextStartedAt(),
+        hostname: hostname(),
+        uid: process.getuid?.() ?? 0,
+        listen: phase === "running" ? "127.0.0.1:6799" : null,
+        desktopManaged: this.desktopManaged,
+        ...overrides,
+      };
+    }
+
+    private statusPayload(): Record<string, unknown> {
+      const instance = this.state.instance;
+      if (this.state.phase === "stopped" || !instance) {
+        return {
+          localDaemon: "stopped",
+          pid: null,
+          startedAt: null,
+          listen: null,
+          hostname: null,
+          desktopManaged: false,
+        };
+      }
+      if (this.state.phase === "starting") {
+        return {
+          localDaemon: "not_ready",
+          pid: instance.pid,
+          startedAt: instance.startedAt,
+          listen: null,
+          hostname: instance.hostname,
+          desktopManaged: this.desktopManaged,
+        };
+      }
+      return {
+        localDaemon: "running",
+        pid: instance.pid,
+        startedAt: instance.startedAt,
+        listen: instance.listen,
+        hostname: instance.hostname,
+        daemonVersion: this.version,
+        desktopManaged: this.desktopManaged,
+        serverId: "srv_restarted",
+      };
+    }
   }
 
-  function mockRestartedDaemon(startedAt: string): void {
-    const restarted = daemonInstance(startedAt);
-    mocks.startDaemonInstance.mockImplementation(
-      async (input: { onAcquired?: (instance: ReturnType<typeof daemonInstance>) => void }) => {
-        writeFileSync(path.join(mocks.paseoHome, "paseo.pid"), JSON.stringify(restarted));
-        input.onAcquired?.(restarted);
-        return { instance: restarted, spawned: true };
+  type InstallerOutcome = "fails" | "starts" | "fails-before-quit" | "replaced-before-stop";
+
+  function createInstallerFake(outcome: InstallerOutcome): DesktopAppUpdater {
+    return {
+      checkForAppUpdate: async () => {
+        throw new Error("checkForAppUpdate is not expected in installer handoff tests");
       },
-    );
-    mocks.runExternalCliJsonCommand.mockResolvedValue({
-      ...restarted,
-      localDaemon: "running",
-      serverId: "srv_restarted",
-      daemonVersion: "1.2.3",
-    });
+      downloadAndInstallUpdate: async (_input, onBeforeQuit) => {
+        if (outcome === "fails-before-quit") {
+          return {
+            installed: false,
+            version: "1.2.3",
+            message: "No update available.",
+          };
+        }
+        try {
+          await onBeforeQuit?.();
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          return {
+            installed: false,
+            version: "1.2.3",
+            message: `Update failed: ${message}`,
+            errorMessage: message,
+          };
+        }
+        if (outcome === "starts") {
+          return {
+            installed: true,
+            version: "1.2.4",
+            message: "Update downloaded. The app will restart shortly.",
+          };
+        }
+        if (outcome === "replaced-before-stop") {
+          return {
+            installed: false,
+            version: "1.2.3",
+            message: "Update failed: daemon was not replaced during stop",
+            errorMessage: "daemon was not replaced during stop",
+          };
+        }
+        return {
+          installed: false,
+          version: "1.2.3",
+          message: "Update failed: Update installer did not start.",
+          errorMessage: "Update installer did not start.",
+        };
+      },
+    };
+  }
+
+  async function installAppUpdate(
+    handlers: ReturnType<typeof createDaemonCommandHandlers>,
+    args: Record<string, unknown> = {},
+  ): Promise<AppUpdateInstallResult> {
+    return (await handlers.install_app_update(args)) as AppUpdateInstallResult;
+  }
+
+  async function daemonStatus(
+    handlers: ReturnType<typeof createDaemonCommandHandlers>,
+  ): Promise<DesktopDaemonStatus> {
+    return (await handlers.desktop_daemon_status()) as DesktopDaemonStatus;
   }
 
   it("returns the Electron main-process log tail from electron-log", () => {
@@ -326,45 +563,37 @@ describe("daemon-manager commands", () => {
   }, 15_000);
 
   it("restarts the desktop daemon when an app update fails after it stopped the daemon", async () => {
-    const startedAt = nowIso();
-    writeRunningDesktopDaemon(startedAt);
-    mockStoppedDaemon(startedAt);
-    mockRestartedDaemon(nowIso());
-    mocks.downloadAndInstallUpdate.mockImplementation(
-      async (
-        _input: { currentVersion: string; releaseChannel: string },
-        onBeforeQuit?: () => Promise<void>,
-      ) => {
-        await onBeforeQuit?.();
-        return {
-          installed: false,
-          version: "1.2.3",
-          message: "Update failed: Update installer did not start.",
-          errorMessage: "Update installer did not start.",
-        };
-      },
-    );
+    const fake = new FakeDaemonRuntime({ home: mocks.paseoHome, initialPhase: "running" });
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("fails"),
+    });
 
-    const result = await createDaemonCommandHandlers().install_app_update({});
+    const result = await installAppUpdate(handlers);
 
-    expect(mocks.stopDaemonInstance).toHaveBeenCalledTimes(1);
-    expect(mocks.stopDaemonInstance).toHaveBeenCalledWith(
-      mocks.paseoHome,
-      expect.objectContaining({
-        keepTerminals: keepsTerminalsOnStop("app_update", process.platform),
-      }),
-    );
-    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
-    expect(mocks.startDaemonInstance).toHaveBeenCalledWith(
-      expect.objectContaining({
-        home: mocks.paseoHome,
-        mode: "managed",
-        desktopManaged: true,
-      }),
-    );
-    await expect(readDaemonInstance(mocks.paseoHome)).resolves.toMatchObject({
+    expect(fake.stopCalls).toHaveLength(1);
+    expect(fake.stopCalls[0]?.options).toMatchObject({
+      keepTerminals: keepsTerminalsOnStop("app_update", fake.platform()),
+    });
+    expect(fake.startCalls).toHaveLength(1);
+    expect(fake.startCalls[0]).toMatchObject({
+      home: mocks.paseoHome,
+      mode: "managed",
+      desktopManaged: true,
+    });
+    expect(fake.state.phase).toBe("running");
+    expect(fake.state.instance).toMatchObject({
       pid: process.pid,
       desktopManaged: true,
+      listen: "127.0.0.1:6799",
+    });
+    await expect(daemonStatus(handlers)).resolves.toMatchObject({
+      status: "running",
+      ownedByDesktop: true,
+      pid: fake.state.instance?.pid,
+      desktopManaged: true,
+      version: "1.2.3",
+      serverId: "srv_restarted",
     });
     expect(result).toEqual({
       installed: false,
@@ -375,28 +604,22 @@ describe("daemon-manager commands", () => {
   });
 
   it("leaves the daemon stopped when the app update installer starts", async () => {
-    const startedAt = nowIso();
-    writeRunningDesktopDaemon(startedAt);
-    mockStoppedDaemon(startedAt);
-    mocks.downloadAndInstallUpdate.mockImplementation(
-      async (
-        _input: { currentVersion: string; releaseChannel: string },
-        onBeforeQuit?: () => Promise<void>,
-      ) => {
-        await onBeforeQuit?.();
-        return {
-          installed: true,
-          version: "1.2.4",
-          message: "Update downloaded. The app will restart shortly.",
-        };
-      },
-    );
+    const fake = new FakeDaemonRuntime({ home: mocks.paseoHome, initialPhase: "running" });
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("starts"),
+    });
 
-    const result = await createDaemonCommandHandlers().install_app_update({});
+    const result = await installAppUpdate(handlers);
 
-    expect(mocks.stopDaemonInstance).toHaveBeenCalledTimes(1);
-    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
-    await expect(readDaemonInstance(mocks.paseoHome)).resolves.toBeNull();
+    expect(fake.stopCalls).toHaveLength(1);
+    expect(fake.startCalls).toHaveLength(0);
+    expect(fake.state).toEqual({ phase: "stopped", instance: null });
+    await expect(daemonStatus(handlers)).resolves.toMatchObject({
+      status: "stopped",
+      pid: null,
+      ownedByDesktop: false,
+    });
     expect(result).toEqual({
       installed: true,
       version: "1.2.4",
@@ -405,17 +628,21 @@ describe("daemon-manager commands", () => {
   });
 
   it("does not start the daemon when the install fails before the quit step", async () => {
-    mockRestartedDaemon(nowIso());
-    mocks.downloadAndInstallUpdate.mockResolvedValue({
-      installed: false,
-      version: "1.2.3",
-      message: "No update available.",
+    const fake = new FakeDaemonRuntime({ home: mocks.paseoHome, initialPhase: "running" });
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("fails-before-quit"),
     });
 
-    const result = await createDaemonCommandHandlers().install_app_update({});
+    const result = await installAppUpdate(handlers);
 
-    expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
-    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
+    expect(fake.stopCalls).toHaveLength(0);
+    expect(fake.startCalls).toHaveLength(0);
+    expect(fake.state.phase).toBe("running");
+    await expect(daemonStatus(handlers)).resolves.toMatchObject({
+      status: "running",
+      ownedByDesktop: false,
+    });
     expect(result).toEqual({
       installed: false,
       version: "1.2.3",
@@ -424,26 +651,21 @@ describe("daemon-manager commands", () => {
   });
 
   it("does not start a daemon when the update fails and no daemon was running", async () => {
-    mockRestartedDaemon(nowIso());
-    mocks.downloadAndInstallUpdate.mockImplementation(
-      async (
-        _input: { currentVersion: string; releaseChannel: string },
-        onBeforeQuit?: () => Promise<void>,
-      ) => {
-        await onBeforeQuit?.();
-        return {
-          installed: false,
-          version: "1.2.3",
-          message: "Update failed: Update installer did not start.",
-          errorMessage: "Update installer did not start.",
-        };
-      },
-    );
+    const fake = new FakeDaemonRuntime({ home: mocks.paseoHome });
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("fails"),
+    });
 
-    const result = await createDaemonCommandHandlers().install_app_update({});
+    const result = await installAppUpdate(handlers);
 
-    expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
-    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
+    expect(fake.stopCalls).toHaveLength(0);
+    expect(fake.startCalls).toHaveLength(0);
+    expect(fake.state).toEqual({ phase: "stopped", instance: null });
+    await expect(daemonStatus(handlers)).resolves.toMatchObject({
+      status: "stopped",
+      pid: null,
+    });
     expect(result).toEqual({
       installed: false,
       version: "1.2.3",
@@ -453,30 +675,28 @@ describe("daemon-manager commands", () => {
   });
 
   it("does not restart when built-in daemon management is disabled and the daemon is not owned", async () => {
-    writeRunningDesktopDaemon(nowIso());
-    mocks.settings = {
-      ...DEFAULT_DESKTOP_SETTINGS,
-      daemon: { ...DEFAULT_DESKTOP_SETTINGS.daemon, manageBuiltInDaemon: false },
-    };
-    mocks.downloadAndInstallUpdate.mockImplementation(
-      async (
-        _input: { currentVersion: string; releaseChannel: string },
-        onBeforeQuit?: () => Promise<void>,
-      ) => {
-        await onBeforeQuit?.();
-        return {
-          installed: false,
-          version: "1.2.3",
-          message: "Update failed: Update installer did not start.",
-          errorMessage: "Update installer did not start.",
-        };
+    const fake = new FakeDaemonRuntime({
+      home: mocks.paseoHome,
+      initialPhase: "running",
+      settings: {
+        ...DEFAULT_DESKTOP_SETTINGS,
+        daemon: { ...DEFAULT_DESKTOP_SETTINGS.daemon, manageBuiltInDaemon: false },
       },
-    );
+    });
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("fails"),
+    });
 
-    const result = await createDaemonCommandHandlers().install_app_update({});
+    const result = await installAppUpdate(handlers);
 
-    expect(mocks.stopDaemonInstance).not.toHaveBeenCalled();
-    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
+    expect(fake.stopCalls).toHaveLength(0);
+    expect(fake.startCalls).toHaveLength(0);
+    expect(fake.state.phase).toBe("running");
+    await expect(daemonStatus(handlers)).resolves.toMatchObject({
+      status: "running",
+      ownedByDesktop: false,
+    });
     expect(result).toEqual({
       installed: false,
       version: "1.2.3",
@@ -486,44 +706,29 @@ describe("daemon-manager commands", () => {
   });
 
   it("restores the daemon when the stop fails after an owned daemon was selected", async () => {
-    writeRunningDesktopDaemon(nowIso());
-    const restartedStartedAt = nowIso();
-    mockRestartedDaemon(restartedStartedAt);
-    mocks.stopDaemonInstance.mockImplementation(async () => {
-      rmSync(path.join(mocks.paseoHome, "paseo.pid"), { force: true });
-      throw new Error("stop not confirmed");
+    const fake = new FakeDaemonRuntime({
+      home: mocks.paseoHome,
+      initialPhase: "running",
+      stopOutcome: "stop-failed",
     });
-    mocks.downloadAndInstallUpdate.mockImplementation(
-      async (
-        _input: { currentVersion: string; releaseChannel: string },
-        onBeforeQuit?: () => Promise<void>,
-      ) => {
-        try {
-          await onBeforeQuit?.();
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          return {
-            installed: false,
-            version: "1.2.3",
-            message: `Update failed: ${message}`,
-            errorMessage: message,
-          };
-        }
-        return {
-          installed: true,
-          version: "1.2.4",
-          message: "Update downloaded. The app will restart shortly.",
-        };
-      },
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("fails"),
+    });
+
+    const result = await installAppUpdate(handlers);
+
+    expect(fake.stopCalls).toHaveLength(1);
+    expect(fake.startCalls).toHaveLength(1);
+    expect(fake.state.phase).toBe("running");
+    await expect(daemonStatus(handlers)).resolves.toMatchObject({
+      status: "running",
+      pid: fake.state.instance?.pid,
+      ownedByDesktop: true,
+    });
+    expect(fake.logs.map((entry) => entry.message)).toContain(
+      "restarted daemon after failed app update",
     );
-
-    const result = await createDaemonCommandHandlers().install_app_update({});
-
-    expect(mocks.stopDaemonInstance).toHaveBeenCalledTimes(1);
-    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
-    await expect(readDaemonInstance(mocks.paseoHome)).resolves.toMatchObject({
-      startedAt: restartedStartedAt,
-    });
     expect(result).toEqual({
       installed: false,
       version: "1.2.3",
@@ -533,68 +738,154 @@ describe("daemon-manager commands", () => {
   });
 
   it("keeps the update failure visible when the daemon cannot be restarted", async () => {
-    const startedAt = nowIso();
-    writeRunningDesktopDaemon(startedAt);
-    mockStoppedDaemon(startedAt);
-    mocks.startDaemonInstance.mockRejectedValue(new Error("spawn ENOENT"));
-    mocks.downloadAndInstallUpdate.mockImplementation(
-      async (
-        _input: { currentVersion: string; releaseChannel: string },
-        onBeforeQuit?: () => Promise<void>,
-      ) => {
-        await onBeforeQuit?.();
-        return {
-          installed: false,
-          version: "1.2.3",
-          message: "Update failed: Update installer did not start.",
-          errorMessage: "Update installer did not start.",
-        };
-      },
-    );
+    const fake = new FakeDaemonRuntime({
+      home: mocks.paseoHome,
+      initialPhase: "running",
+      startOutcome: "error",
+      startError: new Error("spawn ENOENT"),
+    });
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("fails"),
+    });
 
-    const result = await createDaemonCommandHandlers().install_app_update({});
+    const result = await installAppUpdate(handlers);
 
-    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
+    expect(fake.startCalls).toHaveLength(1);
     expect(result.installed).toBe(false);
     expect(result.message).toContain("Update failed: Update installer did not start.");
     expect(result.message).toContain("spawn ENOENT");
     expect(result.errorMessage).toContain("Update installer did not start.");
     expect(result.errorMessage).toContain("spawn ENOENT");
-    await expect(readDaemonInstance(mocks.paseoHome)).resolves.toBeNull();
+    expect(fake.state).toEqual({ phase: "stopped", instance: null });
+    await expect(daemonStatus(handlers)).resolves.toMatchObject({
+      status: "stopped",
+      pid: null,
+    });
+    expect(fake.logs.map((entry) => entry.message)).toContain(
+      "failed to restart daemon after failed app update",
+    );
+    expect(fake.logs.map((entry) => entry.message)).not.toContain(
+      "restarted daemon after failed app update",
+    );
   });
 
   it("reports recovery when the restarted daemon never becomes ready", async () => {
-    const startedAt = nowIso();
-    writeRunningDesktopDaemon(startedAt);
-    mockStoppedDaemon(startedAt);
-    mocks.startDaemonInstance.mockRejectedValue(
-      new DaemonInstanceError("DAEMON_NOT_READY", "daemon is not ready"),
-    );
-    mocks.downloadAndInstallUpdate.mockImplementation(
-      async (
-        _input: { currentVersion: string; releaseChannel: string },
-        onBeforeQuit?: () => Promise<void>,
-      ) => {
-        await onBeforeQuit?.();
-        return {
-          installed: false,
-          version: "1.2.3",
-          message: "Update failed: Update installer did not start.",
-          errorMessage: "Update installer did not start.",
-        };
-      },
-    );
+    const fake = new FakeDaemonRuntime({
+      home: mocks.paseoHome,
+      initialPhase: "running",
+      startOutcome: "starting",
+    });
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("fails"),
+    });
 
-    const result = await createDaemonCommandHandlers().install_app_update({});
+    const result = await installAppUpdate(handlers);
 
-    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
+    expect(fake.startCalls).toHaveLength(1);
+    expect(fake.state.phase).toBe("starting");
+    expect(fake.state.instance).toMatchObject({
+      pid: process.pid,
+      listen: null,
+      desktopManaged: true,
+    });
+    await expect(daemonStatus(handlers)).resolves.toMatchObject({
+      status: "starting",
+      pid: fake.state.instance?.pid,
+      listen: null,
+      ownedByDesktop: true,
+    });
     expect(result.installed).toBe(false);
+    expect(result.message).toContain("Update failed: Update installer did not start.");
+    expect(result.message).toContain("still waiting for a listener");
+    expect(result.message).not.toContain("could not be restarted");
+    expect(result.errorMessage).toContain("Update installer did not start.");
+    expect(result.errorMessage).toContain("still waiting for a listener");
+    const recoveryLogs = fake.logs.filter((entry) =>
+      entry.message.includes("after failed app update"),
+    );
+    expect(recoveryLogs.map((entry) => entry.message)).toContain(
+      "failed to restart daemon after failed app update",
+    );
+    expect(recoveryLogs.map((entry) => entry.message)).not.toContain(
+      "restarted daemon after failed app update",
+    );
+    expect(
+      recoveryLogs.find(
+        (entry) => entry.message === "failed to restart daemon after failed app update",
+      )?.details,
+    ).toMatchObject({
+      status: "starting",
+      error: "Desktop daemon is still waiting for a listener.",
+    });
+  });
+
+  it("reports recovery when the restarted supervisor exits before publishing a lock", async () => {
+    const fake = new FakeDaemonRuntime({
+      home: mocks.paseoHome,
+      initialPhase: "running",
+      startOutcome: "error",
+      startError: new DaemonInstanceError("DAEMON_NOT_READY", "daemon is not ready"),
+    });
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("fails"),
+    });
+
+    const result = await installAppUpdate(handlers);
+
+    expect(fake.startCalls).toHaveLength(1);
+    expect(fake.state).toEqual({ phase: "stopped", instance: null });
+    await expect(daemonStatus(handlers)).resolves.toMatchObject({
+      status: "stopped",
+      pid: null,
+    });
     expect(result.message).toContain("Update failed: Update installer did not start.");
     expect(result.message).toContain("Desktop daemon could not be restarted");
     expect(result.message).toContain("status: stopped");
     expect(result.errorMessage).toContain("Update installer did not start.");
     expect(result.errorMessage).toContain("Desktop daemon could not be restarted");
-    await expect(readDaemonInstance(mocks.paseoHome)).resolves.toBeNull();
+  });
+
+  it("does not restart a replacement daemon when another supervisor replaces it during the update stop", async () => {
+    const fake = new FakeDaemonRuntime({
+      home: mocks.paseoHome,
+      initialPhase: "running",
+      stopOutcome: "replaced",
+    });
+    const originalInstance = fake.state.instance;
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("replaced-before-stop"),
+    });
+
+    const result = await installAppUpdate(handlers);
+
+    expect(originalInstance).not.toBeNull();
+    expect(fake.startCalls).toHaveLength(0);
+    expect(fake.state.phase).toBe("running");
+    expect(fake.state.instance).not.toBeNull();
+    expect(fake.state.instance).not.toEqual(originalInstance);
+    expect(fake.state.instance).toMatchObject({
+      pid: (originalInstance?.pid ?? 0) + 1,
+      listen: "127.0.0.1:6799",
+      desktopManaged: true,
+    });
+    await expect(daemonStatus(handlers)).resolves.toMatchObject({
+      status: "running",
+      pid: fake.state.instance?.pid,
+      ownedByDesktop: false,
+      desktopManaged: true,
+    });
+    expect(result.installed).toBe(false);
+    expect(result.message).toContain("Update failed: Supervisor changed for");
+    expect(result.message).toContain(`stop of PID ${originalInstance?.pid} was not confirmed`);
+    expect(result.message).not.toContain("could not be restarted");
+    expect(result.message).not.toContain("still waiting for a listener");
+    expect(fake.logs.map((entry) => entry.message)).toContain(
+      "skipping daemon recovery after failed app update because another supervisor replaced it",
+    );
   });
 });
 
