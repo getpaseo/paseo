@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
@@ -790,19 +790,22 @@ describe("AgentManager rewind run ownership", () => {
     }
     const { manager, agentId, prompt, activeTexts } = await createConversationHarness({
       session: new CancellableSession(),
-      interruptSessionMs: 100,
     });
     await prompt("first");
     const rewind = expect(manager.rewind(agentId, "first", "conversation")).rejects.toThrow(
       "Rewind stopped",
     );
     await started.promise;
+    // Advance only the start wait. Timeline cleanup uses real immediates while the settlement clock stays paused.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      const replacement = await manager.replaceAgentRun(agentId, "replacement", {
+      const replacement = manager.replaceAgentRun(agentId, "replacement", {
         clientMessageId: "replacement",
       });
-      await Array.fromAsync(replacement);
+      await vi.advanceTimersToNextTimerAsync();
+      await Array.fromAsync(await replacement);
     } finally {
+      vi.useRealTimers();
       interrupted.resolve();
       await rewind;
     }
