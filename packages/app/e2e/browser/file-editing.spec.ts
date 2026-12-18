@@ -1148,6 +1148,36 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(preview.locator("a", { hasText: "script" })).not.toHaveAttribute("href");
   });
 
+  test("keeps a link's destination when it is cut and pasted in the editable preview", async ({
+    page,
+    context,
+    withWorkspace,
+  }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const workspace = await withWorkspace({ prefix: "file-md-link-move-" });
+    await writeFile(
+      path.join(workspace.repoPath, "move.md"),
+      "See [Appearance](paseo://settings/appearance).\n\nTarget\n",
+      "utf8",
+    );
+    await workspace.navigateTo();
+    await openFileExplorer(page);
+    await openFileFromExplorer(page, "move.md");
+
+    const target = markdownEditor(page).getByText("Target", { exact: true });
+    await markdownEditor(page).locator("p", { hasText: "See" }).click({ clickCount: 3 });
+    await page.keyboard.press("ControlOrMeta+x");
+    await target.click();
+    await page.keyboard.press("End");
+    await page.keyboard.press("ControlOrMeta+v");
+
+    // The anchor Preview draws carries the browser's route; the file keeps the link to the app.
+    await selectFileView(page, "Source");
+    await expect(editor(page)).toContainText(
+      "TargetSee [Appearance](paseo://settings/appearance).",
+    );
+  });
+
   test("previews and refreshes an HTML plan while preserving source access", async ({
     page,
     withWorkspace,
