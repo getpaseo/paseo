@@ -1,17 +1,8 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { DaemonClient } from "../test-utils/daemon-client.js";
@@ -20,6 +11,7 @@ import { readDaemonInstance, stopDaemonInstance } from "../daemon-instance.js";
 import { currentBootId } from "../pid-lock.js";
 import { resolveTerminalWorkerSocketPath } from "../../terminal/terminal-worker-socket-path.js";
 import { connectTerminalWorker } from "../../terminal/terminal-worker-client.js";
+import { identifyTerminalWorker } from "../../terminal/terminal-worker-ownership.js";
 import { createTerminalWorkerProcessInspector } from "../../terminal/terminal-worker-processes.js";
 import { reapTerminalWorkers } from "../../terminal/terminal-worker-reaper.js";
 import { launchTerminalWorker } from "../../terminal/terminal-worker-launch.js";
@@ -30,6 +22,13 @@ import {
   writeTerminalWorkerRecord,
   type TerminalWorkerRecord,
 } from "../../terminal/terminal-worker-record.js";
+import { waitForProcessExit } from "../../test-utils/process-probe.js";
+import {
+  buildAtomicPublishSnippet,
+  buildTcpTestProgramScript,
+  probeTcpPort,
+} from "../../test-utils/tcp-test-program.js";
+import { createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
 
 // Real supervisors started through scripts/supervisor-entrypoint.ts, driven by DaemonClient the
 // way the app drives them. Every daemon, worker and program here lives in a throwaway home and
@@ -50,17 +49,10 @@ interface Harness {
 }
 
 const harnesses: Harness[] = [];
-const extraPids = new Set<number>();
+const extraChildren: ChildProcess[] = [];
+const extraProcesses: Array<{ pid: number; startedAt: string }> = [];
+const extraWorkerHomes: string[] = [];
 const extraDirs: string[] = [];
-
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 async function waitFor<T>(
   probe: () => Promise<T | null | undefined | false> | T | null | undefined | false,
@@ -95,7 +87,7 @@ async function getAvailablePort(): Promise<number> {
 async function startSupervisor(
   options: { home?: string; port?: number; pathPrefix?: string } = {},
 ): Promise<Harness> {
-  const home = options.home ?? mkdtempSync(path.join(tmpdir(), "tw-life-"));
+  const home = options.home ?? createTempDirSync("tw-life-", { cleanup: "manual" });
   const workDir = path.join(home, "work");
   mkdirSync(workDir, { recursive: true });
   const port = options.port ?? (await getAvailablePort());
@@ -196,34 +188,48 @@ async function createWorkspace(client: DaemonClient, harness: Harness): Promise<
 interface MarkedTerminal {
   id: string;
   programPid: number;
+  port: number;
 }
 
-// A terminal whose program writes its pid, prints a marker and echoes each input line.
+// A terminal whose program listens on loopback TCP, writes its pid + port, prints a marker and echoes each input line.
 async function createMarkedTerminal(
   client: DaemonClient,
   harness: Harness,
   workspaceId: string,
   marker: string,
 ): Promise<MarkedTerminal> {
-  const pidFile = path.join(harness.workDir, `${marker}.pid`);
+  const infoFile = path.join(harness.workDir, `${marker}.json`);
   const created = await client.createTerminal(harness.workDir, marker, undefined, {
     workspaceId,
     command: process.execPath,
     args: [
       "-e",
-      `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-       console.log(${JSON.stringify(marker)});
+      `const fs = require("node:fs");
+       const net = require("node:net");
+       const server = net.createServer((socket) => {
+         socket.on("error", () => {});
+       });
+       server.listen(0, "127.0.0.1", () => {
+         ${buildAtomicPublishSnippet(
+           JSON.stringify(infoFile),
+           "JSON.stringify({ pid: process.pid, port: server.address().port })",
+         )};
+         console.log(${JSON.stringify(marker)});
+       });
        process.stdin.on("data", (data) => console.log("ECHO:" + data.toString().trim()));`,
     ],
   });
   if (!created.terminal) throw new Error(created.error ?? "terminal creation failed");
-  const programPid = await waitFor(
-    () => (existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : null),
+  const info = await waitFor(
+    () =>
+      existsSync(infoFile)
+        ? (JSON.parse(readFileSync(infoFile, "utf8")) as { pid: number; port: number })
+        : null,
     "terminal program did not start",
     10_000,
   );
   await waitForScreen(client, created.terminal.id, marker);
-  return { id: created.terminal.id, programPid };
+  return { id: created.terminal.id, programPid: info.pid, port: info.port };
 }
 
 // A shell program that ignores SIGHUP. With `exec`, the shell becomes `sleep`: same pid and
@@ -234,7 +240,13 @@ async function createHupResistantTerminal(
   workspaceId: string,
   name: string,
   mode: "exec" | "child",
-): Promise<{ id: string; shellPid: number; sleepPid: number }> {
+): Promise<{
+  id: string;
+  shellPid: number;
+  shellStartedAt: string;
+  sleepPid: number;
+  sleepStartedAt: string;
+}> {
   const shellPidFile = path.join(harness.workDir, `${name}.shell.pid`);
   const sleepPidFile = path.join(harness.workDir, `${name}.sleep.pid`);
   const script =
@@ -253,18 +265,30 @@ async function createHupResistantTerminal(
       : null;
   const shellPid = await waitFor(() => read(shellPidFile), "shell did not start", 10_000);
   const sleepPid = await waitFor(() => read(sleepPidFile), "sleep did not start", 10_000);
-  extraPids.add(shellPid);
-  extraPids.add(sleepPid);
+  const shellStartedAt = await waitFor(
+    async () => {
+      const inspection = await inspector.inspect(shellPid);
+      return inspection.status === "alive" ? inspection.snapshot.startedAt : null;
+    },
+    "shell birth time unavailable",
+    10_000,
+  );
   // `exec` replaces the shell; wait until the process really is `sleep`.
-  await waitFor(
+  const sleepStartedAt = await waitFor(
     async () => {
       const inspection = await inspector.inspect(sleepPid);
-      return inspection.status === "alive" && inspection.snapshot.commandLine?.startsWith("sleep");
+      return inspection.status === "alive" && inspection.snapshot.commandLine?.startsWith("sleep")
+        ? inspection.snapshot.startedAt
+        : null;
     },
     "sleep did not start",
     10_000,
   );
-  return { id: created.terminal.id, shellPid, sleepPid };
+  extraProcesses.push(
+    { pid: shellPid, startedAt: shellStartedAt },
+    { pid: sleepPid, startedAt: sleepStartedAt },
+  );
+  return { id: created.terminal.id, shellPid, shellStartedAt, sleepPid, sleepStartedAt };
 }
 
 async function screen(client: DaemonClient, terminalId: string): Promise<string> {
@@ -287,14 +311,10 @@ async function expectKept(
 ) {
   const listed = await client.listTerminals(undefined, undefined, {});
   expect(listed.terminals.map((entry) => entry.id)).toContain(terminal.id);
-  expect(isAlive(terminal.programPid)).toBe(true);
+  expect(await probeTcpPort(terminal.port)).toBe("alive");
   expect(await screen(client, terminal.id)).toContain(marker);
   client.sendTerminalInput(terminal.id, { type: "input", data: `after-${trigger}\r` });
   await waitForScreen(client, terminal.id, `ECHO:after-${trigger}`);
-}
-
-async function waitUntilGone(pid: number, what: string) {
-  await waitFor(() => !isAlive(pid), `${what} (pid ${pid}) is still alive`, 15_000);
 }
 
 async function liveRecords(home: string): Promise<TerminalWorkerRecord[]> {
@@ -309,60 +329,91 @@ async function currentWorkerRecord(home: string): Promise<TerminalWorkerRecord> 
   return records[0]!;
 }
 
-async function expectAllClosed(home: string, pids: number[]) {
-  for (const pid of pids) {
-    await waitUntilGone(pid, "a process that should be closed");
-  }
-  expect(await liveRecords(home)).toEqual([]);
-}
-
-function spawnUnrelated(): ChildProcess {
-  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1e9)"], {
+async function spawnUnrelated(
+  workDir: string,
+  name: string,
+): Promise<{ child: ChildProcess; port: number }> {
+  const portFile = path.join(workDir, `${name}.port`);
+  const child = spawn(process.execPath, ["-e", buildTcpTestProgramScript(portFile)], {
     detached: true,
     stdio: "ignore",
   });
   child.unref();
-  extraPids.add(child.pid!);
-  return child;
+  extraChildren.push(child);
+  const port = await waitFor(
+    () => (existsSync(portFile) ? Number(readFileSync(portFile, "utf8")) : null),
+    `unrelated process ${name} did not bind loopback port`,
+    10_000,
+  );
+  return { child, port };
+}
+
+async function killRunningChild(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    // gone
+  }
+  await waitForProcessExit({ kind: "child-process", child }, { timeoutMs: 5_000 }).catch(
+    () => undefined,
+  );
+}
+
+async function cleanupHarness(harness: Harness): Promise<void> {
+  if (harness.supervisor.exitCode === null && harness.supervisor.signalCode === null) {
+    try {
+      harness.supervisor.kill("SIGCONT");
+    } catch {
+      // gone
+    }
+  }
+  await stopDaemonInstance(harness.home, { force: true, timeoutMs: 15_000 }).catch(() => undefined);
+  await killRunningChild(harness.supervisor);
+  for (const record of await liveRecords(harness.home)) {
+    const ownership = await identifyTerminalWorker(record, { inspector }).catch(() => null);
+    if (ownership && (ownership.status === "owned" || ownership.status === "stranded")) {
+      try {
+        process.kill(record.pid, "SIGCONT");
+      } catch {
+        // gone
+      }
+    }
+  }
+  await reapTerminalWorkers({ paseoHome: harness.home, gracefulMs: 0 }).catch(() => undefined);
+  await removeTempDir(harness.home);
+}
+
+async function cleanupExtraProcess(proc: { pid: number; startedAt: string }): Promise<void> {
+  const inspection = await inspector.inspect(proc.pid).catch(() => null);
+  if (inspection?.status !== "alive" || inspection.snapshot.startedAt !== proc.startedAt) {
+    return;
+  }
+  try {
+    process.kill(proc.pid, "SIGKILL");
+  } catch {
+    // gone
+  }
 }
 
 afterEach(async () => {
   for (const harness of harnesses.splice(0)) {
-    const pid = harness.supervisor.pid;
-    if (pid && isAlive(pid)) {
-      try {
-        process.kill(pid, "SIGCONT");
-      } catch {
-        // gone
-      }
-    }
-    await stopDaemonInstance(harness.home, { force: true, timeoutMs: 15_000 }).catch(
-      () => undefined,
-    );
-    if (pid && isAlive(pid)) process.kill(pid, "SIGKILL");
-    for (const record of await liveRecords(harness.home)) {
-      if (isAlive(record.pid)) {
-        try {
-          process.kill(record.pid, "SIGCONT");
-        } catch {
-          // gone
-        }
-      }
-    }
-    await reapTerminalWorkers({ paseoHome: harness.home, gracefulMs: 0 }).catch(() => undefined);
-    rmSync(harness.home, { recursive: true, force: true });
+    await cleanupHarness(harness);
   }
-  for (const pid of extraPids) {
-    if (isAlive(pid)) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch {
-        // gone
-      }
-    }
+  for (const home of extraWorkerHomes.splice(0)) {
+    await reapTerminalWorkers({ paseoHome: home, gracefulMs: 0 }).catch(() => undefined);
   }
-  extraPids.clear();
-  for (const dir of extraDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const child of extraChildren.splice(0)) {
+    await killRunningChild(child);
+  }
+  for (const proc of extraProcesses.splice(0)) {
+    await cleanupExtraProcess(proc);
+  }
+  for (const dir of extraDirs.splice(0)) {
+    await removeTempDir(dir);
+  }
 });
 
 describe("terminals across daemon restarts", { timeout: 240_000 }, () => {
@@ -371,7 +422,7 @@ describe("terminals across daemon restarts", { timeout: 240_000 }, () => {
     let client = await connect(harness);
     const workspaceId = await createWorkspace(client, harness);
     const terminal = await createMarkedTerminal(client, harness, workspaceId, "MARKER-SETTINGS");
-    const workerPid = (await currentWorkerRecord(harness.home)).pid;
+    const workerRecord = await currentWorkerRecord(harness.home);
 
     // Exactly what the app sends from Settings: no killTerminals.
     let daemonPid = await daemonWorkerPid(client);
@@ -379,18 +430,21 @@ describe("terminals across daemon restarts", { timeout: 240_000 }, () => {
     await client.close();
     client = await waitForReplacement(harness, daemonPid);
     await expectKept(client, terminal, "MARKER-SETTINGS", "settings-restart");
-    expect((await currentWorkerRecord(harness.home)).pid).toBe(workerPid);
+    expect((await currentWorkerRecord(harness.home)).pid).toBe(workerRecord.pid);
 
     daemonPid = await daemonWorkerPid(client);
     await client.restartServer("settings_update", undefined, { killTerminals: true });
     await client.close();
     client = await waitForReplacement(harness, daemonPid);
-    await waitUntilGone(terminal.programPid, "terminal program");
-    await waitUntilGone(workerPid, "old terminal worker");
-    expect((await client.listTerminals(undefined, undefined, {})).terminals).toEqual([]);
-    expect((await liveRecords(harness.home)).every((record) => record.pid !== workerPid)).toBe(
-      true,
+    await waitForProcessExit({ kind: "tcp", port: terminal.port }, { timeoutMs: 15_000 });
+    await waitForProcessExit(
+      { kind: "terminal-worker", record: workerRecord },
+      { timeoutMs: 15_000 },
     );
+    expect((await client.listTerminals(undefined, undefined, {})).terminals).toEqual([]);
+    expect(
+      (await liveRecords(harness.home)).every((record) => record.pid !== workerRecord.pid),
+    ).toBe(true);
     await client.close();
   });
 
@@ -410,7 +464,7 @@ describe("terminals across daemon restarts", { timeout: 240_000 }, () => {
   test("daemon.update.request restarts the daemon and keeps the terminal", async () => {
     // Fake npm only: `ls` reports this checkout as the global install at the daemon's
     // version, `install -g` does nothing, and anything else fails so real npm never runs.
-    const fakeBin = mkdtempSync(path.join(tmpdir(), "tw-npm-"));
+    const fakeBin = createTempDirSync("tw-npm-", { cleanup: "manual" });
     extraDirs.push(fakeBin);
     const listing = JSON.stringify({
       path: path.join(fakeBin, "global"),
@@ -476,7 +530,7 @@ if (has("-g", "ls", "@getpaseo/cli", "--json", "--depth=0", "--long")) {
         15_000,
       );
       process.kill(daemonPid, "SIGSTOP");
-      expect(isAlive(terminal.programPid)).toBe(true);
+      expect(await probeTcpPort(terminal.port)).toBe("alive");
       process.kill(supervisorPid, "SIGCONT");
       await client.close();
 
@@ -488,7 +542,7 @@ if (has("-g", "ls", "@getpaseo/cli", "--json", "--depth=0", "--long")) {
       expect(forced).toBeGreaterThan(-1);
       expect(cleaned).toBeGreaterThan(forced);
       expect(respawned).toBeGreaterThan(cleaned);
-      expect(isAlive(terminal.programPid)).toBe(false);
+      await waitForProcessExit({ kind: "tcp", port: terminal.port }, { timeoutMs: 5_000 });
       expect((await client.listTerminals(undefined, undefined, {})).terminals).toEqual([]);
       await client.close();
     },
@@ -509,10 +563,22 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
         "hup",
         "child",
       );
-      const workerPid = (await currentWorkerRecord(harness.home)).pid;
+      const workerRecord = await currentWorkerRecord(harness.home);
       await client.close();
       await stopDaemon(harness);
-      await expectAllClosed(harness.home, [terminal.shellPid, terminal.sleepPid, workerPid]);
+      await waitForProcessExit(
+        { kind: "process-identity", pid: terminal.shellPid, startedAt: terminal.shellStartedAt },
+        { timeoutMs: 15_000 },
+      );
+      await waitForProcessExit(
+        { kind: "process-identity", pid: terminal.sleepPid, startedAt: terminal.sleepStartedAt },
+        { timeoutMs: 15_000 },
+      );
+      await waitForProcessExit(
+        { kind: "terminal-worker", record: workerRecord },
+        { timeoutMs: 15_000 },
+      );
+      expect(await liveRecords(harness.home)).toEqual([]);
     },
   );
 
@@ -530,11 +596,21 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
           "orphan",
           "exec",
         );
-        const workerPid = (await currentWorkerRecord(harness.home)).pid;
+        const workerRecord = await currentWorkerRecord(harness.home);
         const daemonPid = await daemonWorkerPid(client);
-        process.kill(workerPid, "SIGKILL");
-        await waitUntilGone(workerPid, "terminal worker");
-        await waitUntilGone(terminal.sleepPid, "orphaned terminal program");
+        process.kill(workerRecord.pid, "SIGKILL");
+        await waitForProcessExit(
+          { kind: "terminal-worker", record: workerRecord },
+          { timeoutMs: 15_000 },
+        );
+        await waitForProcessExit(
+          {
+            kind: "process-identity",
+            pid: terminal.sleepPid,
+            startedAt: terminal.sleepStartedAt,
+          },
+          { timeoutMs: 15_000 },
+        );
         await waitFor(
           async () => (await client.listTerminals(undefined, undefined, {})).terminals.length === 0,
           "dead terminal was not removed",
@@ -544,7 +620,16 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
         await expectKept(client, replacement, "RECOVERED", "worker-death");
         await client.close();
         await stopDaemonInstance(harness.home, { force });
-        await expectAllClosed(harness.home, [terminal.sleepPid, replacement.programPid]);
+        await waitForProcessExit(
+          {
+            kind: "process-identity",
+            pid: terminal.sleepPid,
+            startedAt: terminal.sleepStartedAt,
+          },
+          { timeoutMs: 15_000 },
+        );
+        await waitForProcessExit({ kind: "tcp", port: replacement.port }, { timeoutMs: 15_000 });
+        expect(await liveRecords(harness.home)).toEqual([]);
       },
     );
   }
@@ -556,11 +641,16 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
       const client = await connect(harness);
       const workspaceId = await createWorkspace(client, harness);
       const terminal = await createMarkedTerminal(client, harness, workspaceId, "MARKER-STOPPED");
-      const workerPid = (await currentWorkerRecord(harness.home)).pid;
+      const workerRecord = await currentWorkerRecord(harness.home);
       await client.close();
-      process.kill(workerPid, "SIGSTOP");
+      process.kill(workerRecord.pid, "SIGSTOP");
       await stopDaemonInstance(harness.home, { force: true });
-      await expectAllClosed(harness.home, [workerPid, terminal.programPid]);
+      await waitForProcessExit(
+        { kind: "terminal-worker", record: workerRecord },
+        { timeoutMs: 15_000 },
+      );
+      await waitForProcessExit({ kind: "tcp", port: terminal.port }, { timeoutMs: 15_000 });
+      expect(await liveRecords(harness.home)).toEqual([]);
     },
   );
 
@@ -581,50 +671,53 @@ describe("terminals when the daemon stops", { timeout: 240_000 }, () => {
     const harness = await startSupervisor();
     const client = await connect(harness);
     await client.close();
-    const reused = spawnUnrelated();
-    const earlierBoot = spawnUnrelated();
+    const reused = await spawnUnrelated(harness.workDir, "reused");
+    const earlierBoot = await spawnUnrelated(harness.workDir, "earlier-boot");
     const base = await currentWorkerRecord(harness.home);
     // A reused pid with its old record-specific socket gone must never be signaled.
     writeTerminalWorkerRecord(harness.home, {
       ...base,
       recordId: "stale-record",
-      pid: reused.pid!,
+      pid: reused.child.pid!,
       socketPath: resolveTerminalWorkerSocketPath({
         paseoHome: harness.home,
-        workerPid: reused.pid!,
+        workerPid: reused.child.pid!,
         recordId: "stale-record",
       }),
-      terminals: [{ id: "t-stale", pid: reused.pid!, startedAt: "Thu Jan  1 00:00:00 1970" }],
+      terminals: [{ id: "t-stale", pid: reused.child.pid!, startedAt: "Thu Jan  1 00:00:00 1970" }],
     });
     // Records from an earlier boot are retired before checking any process.
     writeTerminalWorkerRecord(harness.home, {
       ...base,
       recordId: "earlier-boot-record",
-      pid: earlierBoot.pid!,
+      pid: earlierBoot.child.pid!,
       bootId: currentBootId() ? "another-boot" : null,
       createdAt: "2000-01-01T00:00:00.000Z",
-      terminals: [{ id: "t-boot", pid: earlierBoot.pid!, startedAt: null }],
+      terminals: [{ id: "t-boot", pid: earlierBoot.child.pid!, startedAt: null }],
     });
 
     await stopDaemon(harness);
-    expect(isAlive(reused.pid!)).toBe(true);
-    expect(isAlive(earlierBoot.pid!)).toBe(true);
+    expect(reused.child.exitCode).toBeNull();
+    expect(await probeTcpPort(reused.port)).toBe("alive");
+    expect(earlierBoot.child.exitCode).toBeNull();
+    expect(await probeTcpPort(earlierBoot.port)).toBe("alive");
     expect(await liveRecords(harness.home)).toEqual([]);
 
     // A second round through --force, with the stale record put back.
     writeTerminalWorkerRecord(harness.home, {
       ...base,
       recordId: "stale-record",
-      pid: reused.pid!,
+      pid: reused.child.pid!,
       socketPath: resolveTerminalWorkerSocketPath({
         paseoHome: harness.home,
-        workerPid: reused.pid!,
+        workerPid: reused.child.pid!,
         recordId: "stale-record",
       }),
-      terminals: [{ id: "t-stale", pid: reused.pid!, startedAt: "Thu Jan  1 00:00:00 1970" }],
+      terminals: [{ id: "t-stale", pid: reused.child.pid!, startedAt: "Thu Jan  1 00:00:00 1970" }],
     });
     await stopDaemonInstance(harness.home, { force: true });
-    expect(isAlive(reused.pid!)).toBe(true);
+    expect(reused.child.exitCode).toBeNull();
+    expect(await probeTcpPort(reused.port)).toBe("alive");
     expect(await liveRecords(harness.home)).toEqual([]);
   });
 });
@@ -634,9 +727,10 @@ describe("a worker launched from its own copy", { timeout: 240_000 }, () => {
   // the home, launch from the copy. Here the copy's node-pty (ConPTY on Windows) opens a real
   // terminal; nothing is loaded from this checkout once the worker runs.
   test("opens a terminal and runs a command from the copied bundle and node-pty", async () => {
-    const home = mkdtempSync(path.join(tmpdir(), "tw-copy-home-"));
-    const bundleDirectory = mkdtempSync(path.join(tmpdir(), "tw-copy-bundle-"));
+    const home = createTempDirSync("tw-copy-home-", { cleanup: "manual" });
+    const bundleDirectory = createTempDirSync("tw-copy-bundle-", { cleanup: "manual" });
     extraDirs.push(home, bundleDirectory);
+    extraWorkerHomes.push(home);
     const buildScript = path.join(SERVER_ROOT, "scripts/build-terminal-worker.mjs");
     const { buildTerminalWorkerBundle } = (await import(buildScript)) as {
       buildTerminalWorkerBundle(input: { outDir: string }): Promise<void>;
@@ -657,7 +751,6 @@ describe("a worker launched from its own copy", { timeout: 240_000 }, () => {
       paseoVersion: "0.0.0-copy",
       entry,
     });
-    extraPids.add(launched.record.pid);
     expect(launched.record.runtime).toBe(entry.runtime);
     const manager = createWorkerTerminalManager({
       worker: await connectTerminalWorker({
@@ -686,7 +779,10 @@ describe("a worker launched from its own copy", { timeout: 240_000 }, () => {
     } finally {
       await manager.closeTerminals();
     }
-    expect(isAlive(launched.record.pid)).toBe(false);
+    await waitForProcessExit(
+      { kind: "terminal-worker", record: launched.record },
+      { timeoutMs: 5_000 },
+    );
     expect(existsSync(path.dirname(entry.scriptPath))).toBe(false);
   });
 });
