@@ -1343,7 +1343,9 @@ describe("Gitea-family ChangeRequestSource polling", () => {
   });
 
   it("keeps blocked need_approval Actions tasks pending and delivers digests across restart via ChangeRequestWatches", async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
     const artifacts = join(import.meta.dirname, "../../../../.artifacts");
     await mkdir(artifacts, { recursive: true });
     const home = await mkdtemp(join(artifacts, "gitea-watch-"));
@@ -1515,12 +1517,17 @@ describe("Gitea-family ChangeRequestSource polling", () => {
       );
       // `writeJsonFileAtomic` can become visible on disk before `commit()` arms the digest
       // timer or an overlapping poll finishes `serialize()` and re-arms the poller, so step
-      // fake timers inside `waitFor` until each async persistence/delivery phase settles.
+      // fake timers inside `waitFor` until the digest is delivered, then wait for the
+      // atomic flush on disk to clear `pendingDigest`.
       await vi.waitFor(
         async () => {
-          if (harness.turns.length === 0) {
-            await vi.advanceTimersByTimeAsync(32_000);
-          }
+          await vi.advanceTimersByTimeAsync(32_000);
+          expect(harness.turns).toHaveLength(1);
+        },
+        { timeout: 10_000 },
+      );
+      await vi.waitFor(
+        async () => {
           const current = JSON.parse(
             await readFile(join(home, "change-request-watches.json"), "utf8"),
           ) as Array<{ pendingDigest?: unknown }>;
@@ -1528,7 +1535,6 @@ describe("Gitea-family ChangeRequestSource polling", () => {
         },
         { timeout: 10_000 },
       );
-      expect(harness.turns).toHaveLength(1);
       expect(harness.turns[0]!.prompt).toContain("Checks passed on sha-approval.");
       expect(harness.turns[0]!.prompt).toContain(`${prUrl}#pullrequestreview-88`);
       expect(harness.turns[0]!.prompt).toContain(`${prUrl}#issuecomment-901`);
@@ -1553,7 +1559,7 @@ describe("Gitea-family ChangeRequestSource polling", () => {
       await harness.close();
       await rm(home, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   it("reads 55 inline review comments in a single request and paginates >50 commit statuses via X-Total-Count", async () => {
     vi.useFakeTimers();
