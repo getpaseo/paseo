@@ -40,6 +40,23 @@ test("daemon-files stays zero-Zod and excludes persisted-config schemas", async 
   );
 });
 
+test("daemon-control stays zero-Zod and excludes persisted-config and terminal-worker-reaper", async () => {
+  const { inputs, externals } = await runtimeGraph("@getpaseo/server/daemon-control", {
+    staticOnly: true,
+  });
+  expect(
+    inputs.filter((file) =>
+      /(?:persisted-config|terminal-worker-reaper|tree-kill|\/zod\/)/.test(file),
+    ),
+  ).toEqual([]);
+  expect(
+    externals.filter(
+      (specifier) =>
+        specifier === "zod" || specifier.startsWith("zod/") || specifier === "tree-kill",
+    ),
+  ).toEqual([]);
+});
+
 test("CLI command registration does not load the daemon implementation", async () => {
   const inputs = await runtimeDependencies("../../../cli/src/cli.ts");
   expect(
@@ -47,7 +64,10 @@ test("CLI command registration does not load the daemon implementation", async (
   ).toEqual([]);
 });
 
-async function runtimeGraph(entry: string): Promise<{ inputs: string[]; externals: string[] }> {
+async function runtimeGraph(
+  entry: string,
+  options: { staticOnly?: boolean } = {},
+): Promise<{ inputs: string[]; externals: string[] }> {
   const { build } = await import("esbuild");
   const { fileURLToPath } = await import("node:url");
   const { isAbsolute } = await import("node:path");
@@ -57,6 +77,8 @@ async function runtimeGraph(entry: string): Promise<{ inputs: string[]; external
       contents: `import ${JSON.stringify(entry.startsWith("@") ? entry : fileURLToPath(new URL(entry, import.meta.url)))};`,
       resolveDir: fileURLToPath(new URL(".", import.meta.url)),
     },
+    outdir: options.staticOnly ? "/tmp/paseo-exports-graph-check" : undefined,
+    splitting: options.staticOnly ?? false,
     bundle: true,
     write: false,
     metafile: true,
@@ -80,6 +102,20 @@ async function runtimeGraph(entry: string): Promise<{ inputs: string[]; external
       },
     ],
   });
+  if (options.staticOnly) {
+    const entryOutKey = Object.keys(result.metafile.outputs).find((key) =>
+      key.endsWith("stdin.js"),
+    );
+    const entryOut = entryOutKey ? result.metafile.outputs[entryOutKey] : undefined;
+    const inputs = entryOut ? Object.keys(entryOut.inputs) : [];
+    const staticExternals = entryOut
+      ? entryOut.imports
+          .filter((imp) => imp.kind !== "dynamic-import" && imp.external)
+          .map((imp) => imp.path)
+      : [];
+    expect(inputs.length).toBeGreaterThan(1);
+    return { inputs, externals: staticExternals };
+  }
   const inputs = Object.keys(result.metafile.inputs);
   expect(inputs.length).toBeGreaterThan(1);
   return { inputs, externals: [...externals] };

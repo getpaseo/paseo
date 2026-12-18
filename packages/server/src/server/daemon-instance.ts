@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
   getPidLockInfo,
@@ -13,14 +12,14 @@ import {
   createDaemonNotReadyError,
   DaemonInstanceError,
   readDaemonInstance,
+  readDaemonLogPath,
 } from "./daemon-files.js";
 import { daemonLaunchEnvironment } from "./config-environment.js";
 import { ensurePrivateDirectory } from "./private-files.js";
-import { readPersistedConfig } from "./persisted-config.js";
-import { reapTerminalWorkers } from "../terminal/terminal-worker-reaper.js";
-import treeKill from "tree-kill";
-const killTree = (pid: number, signal: string): Promise<void> =>
-  new Promise((resolve, reject) =>
+
+async function killTree(pid: number, signal: string): Promise<void> {
+  const { default: treeKill } = await import("tree-kill");
+  await new Promise<void>((resolve, reject) =>
     treeKill(pid, signal, (error) => {
       if (error) {
         reject(error);
@@ -29,30 +28,31 @@ const killTree = (pid: number, signal: string): Promise<void> =>
       resolve();
     }),
   );
+}
 
 // Process ownership only: desktop and CLI load this entry in their own processes.
-// Keep daemon bootstrap and WebSocket schemas out of its dependency tree.
+// Keep daemon bootstrap, persisted-config schemas, and terminal reaping out of its startup tree.
 export {
   DaemonInstanceError,
   ensurePrivateDirectory,
   isSameDaemonInstance,
+  readDaemonConfiguredListen,
   readDaemonInstance,
   resolvePaseoHome,
   waitForDaemonReady,
   type DaemonInstance,
 } from "./daemon-files.js";
 export { daemonLaunchEnvironment } from "./config-environment.js";
-export {
-  TerminalCleanupNotConfirmedError,
-  retryUnconfirmedTerminalCleanup,
-} from "../terminal/terminal-worker-reaper.js";
+export { TerminalCleanupNotConfirmedError } from "../terminal/terminal-cleanup-error.js";
 
-export function daemonLogPath(home: string): string {
-  try {
-    return path.resolve(home, readPersistedConfig(home).log?.file?.path ?? "daemon.log");
-  } catch {
-    return path.join(home, "daemon.log");
-  }
+export async function retryUnconfirmedTerminalCleanup(paseoHome: string): Promise<void> {
+  const { retryUnconfirmedTerminalCleanup: retry } =
+    await import("../terminal/terminal-worker-reaper.js");
+  await retry(paseoHome);
+}
+
+export function daemonLogPath(home: string): Promise<string> {
+  return readDaemonLogPath(home);
 }
 
 function notReady(home: string, instance: PidLockInfo): Promise<DaemonInstanceError> {
@@ -205,6 +205,7 @@ async function closeLeftoverTerminals(
   options: { keepTerminals?: boolean; forced: boolean },
 ): Promise<void> {
   if (options.keepTerminals) return;
+  const { reapTerminalWorkers } = await import("../terminal/terminal-worker-reaper.js");
   await reapTerminalWorkers({ paseoHome: home, gracefulMs: options.forced ? 0 : undefined });
 }
 
@@ -273,7 +274,7 @@ export async function startDaemonInstance(input: {
         onAcquired(instance);
       }
       if (exit) {
-        const logPath = daemonLogPath(input.home);
+        const logPath = await daemonLogPath(input.home);
         const log = await readFile(logPath, "utf8").catch(() => "");
         throw new DaemonInstanceError(
           "DAEMON_START_FAILED",
@@ -293,7 +294,7 @@ export async function startDaemonInstance(input: {
         if (acquired) throw await notReady(input.home, acquired);
         throw new DaemonInstanceError(
           "DAEMON_NOT_READY",
-          `Supervisor PID ${child.pid} remains running but has not published its lock for ${input.home}. Logs: ${daemonLogPath(input.home)}. Check paseo daemon status --home ${JSON.stringify(input.home)}. Stop with paseo daemon stop --home ${JSON.stringify(input.home)} once its lock is published, or signal this PID.`,
+          `Supervisor PID ${child.pid} remains running but has not published its lock for ${input.home}. Logs: ${await daemonLogPath(input.home)}. Check paseo daemon status --home ${JSON.stringify(input.home)}. Stop with paseo daemon stop --home ${JSON.stringify(input.home)} once its lock is published, or signal this PID.`,
         );
       }
       await delay(100, undefined, { signal });

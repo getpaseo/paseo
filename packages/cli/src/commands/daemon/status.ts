@@ -2,15 +2,11 @@ import { Command } from "commander";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client-core";
 import {
   readDaemonInstance,
+  readDaemonConfiguredListen,
   daemonLogPath,
   isSameDaemonInstance,
   DaemonInstanceError,
 } from "@getpaseo/server/daemon-control";
-import {
-  readPersistedConfig,
-  resolveConfigFromPersisted,
-  getMainListenAddress,
-} from "@getpaseo/server/configuration";
 import {
   connectToDaemon,
   defaultConnectTimeout,
@@ -31,7 +27,7 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
   const instance = target.kind === "instance" ? await readDaemonInstance(target.home) : null;
   const local =
     target.kind === "instance"
-      ? localStatus(target.home, instance)
+      ? await localStatus(target.home, instance)
       : { host: describeDaemonTarget(target) };
   const observed =
     target.kind === "endpoint" || instance?.listen
@@ -128,12 +124,7 @@ async function probeDaemonStatus(
   return { ...live, connectedDaemon, note };
 }
 
-function localStatus(home: string, instance: Awaited<ReturnType<typeof readDaemonInstance>>) {
-  const config = resolveConfigFromPersisted(
-    home,
-    readPersistedConfig(home, { defaultsIfMissing: true }),
-    { env: {} },
-  );
+async function localStatus(home: string, instance: Awaited<ReturnType<typeof readDaemonInstance>>) {
   let localDaemon = "stopped";
   if (instance) localDaemon = instance.listen ? "running" : "not_ready";
   return {
@@ -144,9 +135,9 @@ function localStatus(home: string, instance: Awaited<ReturnType<typeof readDaemo
     ownerEndpoint: instance?.ownerEndpoint,
     serverId: instance?.serverId ?? undefined,
     hostname: instance?.hostname ?? null,
-    configuredListen: getMainListenAddress(config.listen),
+    configuredListen: await readDaemonConfiguredListen(home),
     localDaemon,
     desktopManaged: instance?.desktopManaged === true,
-    logPath: daemonLogPath(home),
+    logPath: await daemonLogPath(home),
   };
 }

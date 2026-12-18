@@ -1,29 +1,59 @@
 import { ipcMain } from "electron";
-import { z } from "zod";
 
-import { listAvailableEditorTargets, openEditorTarget, openInDefaultApp } from "./registry.js";
-import { createEditorTargetRuntime } from "./runtime.js";
-import type { EditorTarget, EditorTargetRuntime } from "./target.js";
+import type { EditorTarget, EditorTargetLaunchInput, EditorTargetRuntime } from "./target.js";
 
 interface IpcHandlerRegistry {
   handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
 }
 
-const EditorTargetListInputSchema = z.object({
-  workspacePath: z.string().trim().min(1).optional(),
-});
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
-const EditorTargetLaunchInputSchema = z.object({
-  editorId: z.string().trim().min(1),
-  workspacePath: z.string().trim().min(1),
-  filePath: z.string().trim().min(1).optional(),
-  line: z.number().int().positive().optional(),
-  column: z.number().int().positive().optional(),
-});
+function readOptionalTrimmedString(value: unknown, field: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`Invalid editor target ${field}`);
+  }
+  return value.trim();
+}
 
-const DefaultAppInputSchema = z.object({
-  path: z.string().trim().min(1),
-});
+function readRequiredTrimmedString(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`Invalid editor target ${field}`);
+  }
+  return value.trim();
+}
+
+function readOptionalPositiveInt(value: unknown, field: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+    throw new Error(`Invalid editor target ${field}`);
+  }
+  return value;
+}
+
+function parseListInput(payload: unknown): { workspacePath?: string } {
+  const input = payload ?? {};
+  if (!isRecord(input)) throw new Error("Invalid editor target list payload");
+  return { workspacePath: readOptionalTrimmedString(input.workspacePath, "workspacePath") };
+}
+
+function parseLaunchInput(payload: unknown): EditorTargetLaunchInput & { editorId: string } {
+  if (!isRecord(payload)) throw new Error("Invalid editor target launch payload");
+  return {
+    editorId: readRequiredTrimmedString(payload.editorId, "editorId"),
+    workspacePath: readRequiredTrimmedString(payload.workspacePath, "workspacePath"),
+    filePath: readOptionalTrimmedString(payload.filePath, "filePath"),
+    line: readOptionalPositiveInt(payload.line, "line"),
+    column: readOptionalPositiveInt(payload.column, "column"),
+  };
+}
+
+function parseDefaultAppInput(payload: unknown): { path: string } {
+  if (!isRecord(payload)) throw new Error("Invalid default app payload");
+  return { path: readRequiredTrimmedString(payload.path, "path") };
+}
 
 export function registerEditorTargetHandlers(
   options: {
@@ -33,18 +63,40 @@ export function registerEditorTargetHandlers(
   } = {},
 ): void {
   const ipc = options.ipc ?? ipcMain;
-  const runtime = options.runtime ?? createEditorTargetRuntime();
+  let cachedRuntime: EditorTargetRuntime | undefined = options.runtime;
+  let modulesPromise:
+    | Promise<{
+        registry: typeof import("./registry.js");
+        runtime: EditorTargetRuntime;
+      }>
+    | undefined;
 
-  ipc.handle("paseo:editor:listTargets", (_event, payload: unknown) => {
-    const { workspacePath } = EditorTargetListInputSchema.parse(payload ?? {});
-    return listAvailableEditorTargets(runtime, options.targets, { workspacePath });
+  function loadEditorTargets() {
+    if (!modulesPromise) {
+      modulesPromise = Promise.all([
+        import("./registry.js"),
+        cachedRuntime ? Promise.resolve(null) : import("./runtime.js"),
+      ]).then(([registry, runtimeMod]) => {
+        cachedRuntime ??= runtimeMod!.createEditorTargetRuntime();
+        return { registry, runtime: cachedRuntime };
+      });
+    }
+    return modulesPromise;
+  }
+
+  ipc.handle("paseo:editor:listTargets", async (_event, payload: unknown) => {
+    const { workspacePath } = parseListInput(payload);
+    const { registry, runtime } = await loadEditorTargets();
+    return registry.listAvailableEditorTargets(runtime, options.targets, { workspacePath });
   });
   ipc.handle("paseo:editor:openTarget", async (_event, payload: unknown) => {
-    const input = EditorTargetLaunchInputSchema.parse(payload);
-    await openEditorTarget(input, runtime, options.targets);
+    const input = parseLaunchInput(payload);
+    const { registry, runtime } = await loadEditorTargets();
+    await registry.openEditorTarget(input, runtime, options.targets);
   });
   ipc.handle("paseo:editor:openDefaultApp", async (_event, payload: unknown) => {
-    const { path } = DefaultAppInputSchema.parse(payload);
-    await openInDefaultApp(path, runtime);
+    const { path } = parseDefaultAppInput(payload);
+    const { registry, runtime } = await loadEditorTargets();
+    await registry.openInDefaultApp(path, runtime);
   });
 }

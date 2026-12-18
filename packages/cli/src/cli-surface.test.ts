@@ -13,6 +13,14 @@ describe("canonical CLI surface", () => {
     expect(lazyHelp).toBe(fullHelp);
   });
 
+  it("produces identical daemon help whether subcommands are lazy stubs or hydrated", async () => {
+    const lazyDaemon = (await createCliForArgv(["daemon", "--help"])).commands.find(
+      (c) => c.name() === "daemon",
+    );
+    const fullDaemon = (await createCli()).commands.find((c) => c.name() === "daemon");
+    expect(lazyDaemon?.helpInformation()).toBe(fullDaemon?.helpInformation());
+  });
+
   it.each(["send", "agent send"])("%s accepts an explicit behavior override", async (path) => {
     const cli = await createCli();
     const owner =

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { getMainListenAddress } from "./listeners.js";
 import {
   getPidLockInfo,
   isPidLockOwnerRunning,
@@ -31,15 +32,40 @@ export async function readDaemonInstance(home: string): Promise<PidLockInfo | nu
   return lock && isPidLockOwnerRunning(lock) ? lock : null;
 }
 
-export async function readDaemonLogPath(home: string): Promise<string> {
+function resolveLogPathFromConfigText(home: string, text: string): string {
+  const raw = JSON.parse(text) as {
+    log?: { file?: { path?: unknown } };
+  };
+  const configured = raw?.log?.file?.path;
+  if (typeof configured === "string" && configured.length > 0) {
+    return path.resolve(home, configured);
+  }
+  return path.join(home, "daemon.log");
+}
+
+const DEFAULT_CONFIGURED_LISTEN = "127.0.0.1:6767";
+
+export async function readDaemonConfiguredListen(home: string): Promise<string> {
   try {
     const raw = JSON.parse(await readFile(path.join(home, "config.json"), "utf8")) as {
-      log?: { file?: { path?: unknown } };
+      daemon?: { listen?: unknown };
     };
-    const configured = raw?.log?.file?.path;
-    if (typeof configured === "string" && configured.length > 0) {
-      return path.resolve(home, configured);
+    const configured = raw?.daemon?.listen;
+    if (typeof configured === "string" && configured.trim().length > 0) {
+      return getMainListenAddress(configured);
     }
+  } catch {
+    // Missing or unreadable config falls back to the default local listen address.
+  }
+  return DEFAULT_CONFIGURED_LISTEN;
+}
+
+export async function readDaemonLogPath(home: string): Promise<string> {
+  try {
+    return resolveLogPathFromConfigText(
+      home,
+      await readFile(path.join(home, "config.json"), "utf8"),
+    );
   } catch {
     // Missing or unreadable config falls back to the default daemon log path.
   }

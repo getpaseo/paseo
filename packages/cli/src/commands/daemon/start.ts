@@ -20,7 +20,7 @@ export async function runStart(options: CommandOptions, _command: Command) {
     home,
     pid: result.instance.pid,
     listen: result.instance.listen,
-    logPath: daemonLogPath(home),
+    logPath: await daemonLogPath(home),
   };
   return {
     type: "single" as const,

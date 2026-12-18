@@ -1,35 +1,133 @@
 import { Command } from "commander";
-import { startCommand, daemonRunCommand } from "./start.js";
-import { daemonStatusCommand } from "./status.js";
-import { daemonStopCommand } from "./stop.js";
-import { daemonRestartCommand } from "./restart.js";
-import { runSetPasswordCommand } from "./set-password.js";
-import { pairCommand } from "./pair.js";
-import { daemonReloadCommand } from "./reload.js";
-import { daemonConfigCommand } from "./config.js";
-import { withOutput } from "../../output/index.js";
-import { addJsonOption, addLocalDaemonOptions } from "../../utils/command-options.js";
 
-export function createDaemonCommand(): Command {
+interface DaemonSubcommandManifestEntry {
+  readonly name: string;
+  readonly description: string;
+  readonly hasOptions: boolean;
+  readonly load: () => Promise<Command>;
+}
+
+const DAEMON_SUBCOMMAND_MANIFEST: readonly DaemonSubcommandManifestEntry[] = [
+  {
+    name: "start",
+    description: "Start the local daemon from persistent configuration (local operation)",
+    hasOptions: true,
+    load: async () => (await import("./start.js")).startCommand(),
+  },
+  {
+    name: "run",
+    description: "Run a local daemon in the foreground with deployment environment overrides",
+    hasOptions: true,
+    load: async () => (await import("./start.js")).daemonRunCommand(),
+  },
+  {
+    name: "status",
+    description: "Observe the selected daemon and its published endpoint",
+    hasOptions: true,
+    load: async () => (await import("./status.js")).daemonStatusCommand(),
+  },
+  {
+    name: "stop",
+    description: "Stop the selected daemon",
+    hasOptions: true,
+    load: async () => (await import("./stop.js")).daemonStopCommand(),
+  },
+  {
+    name: "restart",
+    description: "Restart the selected daemon worker, retaining its supervisor launch",
+    hasOptions: true,
+    load: async () => (await import("./restart.js")).daemonRestartCommand(),
+  },
+  {
+    name: "reload",
+    description: "Reload config.json without restarting",
+    hasOptions: true,
+    load: async () => (await import("./reload.js")).daemonReloadCommand(),
+  },
+  {
+    name: "pair",
+    description: "Print the daemon pairing QR code and link",
+    hasOptions: true,
+    load: async () => (await import("./pair.js")).pairCommand(),
+  },
+  {
+    name: "config",
+    description: "Read or edit persistent local configuration (local operation)",
+    hasOptions: false,
+    load: async () => (await import("./config.js")).daemonConfigCommand(),
+  },
+  {
+    name: "set-password",
+    description: "Set, change, or remove the daemon password",
+    hasOptions: true,
+    load: async () => {
+      const [{ runSetPasswordCommand }, { withOutput }, { addJsonOption, addLocalDaemonOptions }] =
+        await Promise.all([
+          import("./set-password.js"),
+          import("../../output/index.js"),
+          import("../../utils/command-options.js"),
+        ]);
+      return addJsonOption(
+        addLocalDaemonOptions(
+          new Command("set-password")
+            .description("Set, change, or remove the daemon password")
+            .option("--remove", "Remove the daemon password"),
+        ),
+      ).action(withOutput(runSetPasswordCommand));
+    },
+  },
+];
+
+const KNOWN_DAEMON_SUBCOMMANDS = new Set(DAEMON_SUBCOMMAND_MANIFEST.map((entry) => entry.name));
+
+function resolveTargetSubcommand(subArgv: readonly string[]): string | null {
+  for (let index = 0; index < subArgv.length; index += 1) {
+    const token = subArgv[index];
+    if (token === undefined || token === "--" || token === "-h" || token === "--help") {
+      return null;
+    }
+    if (token.startsWith("-")) continue;
+    if (token === "help") {
+      const next = subArgv[index + 1];
+      return next && KNOWN_DAEMON_SUBCOMMANDS.has(next) ? next : null;
+    }
+    return KNOWN_DAEMON_SUBCOMMANDS.has(token) ? token : null;
+  }
+  return null;
+}
+
+function createSubcommandStub(entry: DaemonSubcommandManifestEntry): Command {
+  return new Command(entry.name).description(entry.description);
+}
+
+const SUBCOMMANDS_WITH_OPTIONS = new Set(
+  DAEMON_SUBCOMMAND_MANIFEST.filter((entry) => entry.hasOptions).map((entry) => entry.name),
+);
+
+export async function createDaemonCommandForArgv(subArgv: readonly string[]): Promise<Command> {
   const daemon = new Command("daemon").description("Manage the Paseo daemon");
-  for (const command of [
-    startCommand(),
-    daemonRunCommand(),
-    daemonStatusCommand(),
-    daemonStopCommand(),
-    daemonRestartCommand(),
-    daemonReloadCommand(),
-    pairCommand(),
-    daemonConfigCommand(),
-  ])
+  daemon.configureHelp({
+    subcommandTerm(cmd) {
+      const hasOptions = cmd.options.length > 0 || SUBCOMMANDS_WITH_OPTIONS.has(cmd.name());
+      const args = cmd.registeredArguments
+        .map((arg) => (arg.required ? `<${arg.name()}>` : `[${arg.name()}]`))
+        .join(" ");
+      return cmd.name() + (hasOptions ? " [options]" : "") + (args ? ` ${args}` : "");
+    },
+  });
+  const targetName = resolveTargetSubcommand(subArgv);
+  for (const entry of DAEMON_SUBCOMMAND_MANIFEST) {
+    const command = entry.name === targetName ? await entry.load() : createSubcommandStub(entry);
     daemon.addCommand(command);
-  addJsonOption(
-    addLocalDaemonOptions(
-      daemon
-        .command("set-password")
-        .description("Set, change, or remove the daemon password")
-        .option("--remove", "Remove the daemon password"),
-    ),
-  ).action(withOutput(runSetPasswordCommand));
+  }
+  return daemon;
+}
+
+export async function createDaemonCommand(): Promise<Command> {
+  const daemon = new Command("daemon").description("Manage the Paseo daemon");
+  const commands = await Promise.all(DAEMON_SUBCOMMAND_MANIFEST.map((entry) => entry.load()));
+  for (const command of commands) {
+    daemon.addCommand(command);
+  }
   return daemon;
 }

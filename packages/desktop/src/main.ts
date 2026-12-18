@@ -119,13 +119,9 @@ import {
   stopDesktopManagedDaemonOnQuitIfNeeded,
 } from "./daemon/quit-lifecycle.js";
 import { runDesktopStartup } from "./desktop-startup.js";
-import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
+import { registerBrowserAutomationIpc } from "./features/browser-automation/register.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
-import {
-  type AppReleaseChannel,
-  installAppUpdateOnQuit,
-  startAppUpdatePacing,
-} from "./features/auto-updater.js";
+import type { AppReleaseChannel } from "./features/app-update-types.js";
 import {
   buildInternalLinkRoute,
   parseInternalLink,
@@ -1187,16 +1183,6 @@ async function bootstrap(): Promise<void> {
     externalProtocolPolicy,
     resolveParentWindow: (contents) => BrowserWindow.fromWebContents(contents),
   });
-  try {
-    const profiles = await profileCatalog.list();
-    await pruneOrphanedBrowserProfilePartitions(
-      app.getPath("userData"),
-      new Set(profiles.map((entry) => entry.slug)),
-    );
-  } catch (error) {
-    log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
-  }
-  void startAppUpdatePacing();
 
   protocol.handle(
     APP_SCHEME,
@@ -1262,6 +1248,21 @@ async function bootstrap(): Promise<void> {
   bootstrapIsComplete = true;
   resolveBootstrapComplete();
 
+  void import("./features/auto-updater.js")
+    .then(({ startAppUpdatePacing }) => startAppUpdatePacing())
+    .catch((error) => log.warn("[auto-updater] failed to start update pacing", error));
+  void profileCatalog
+    .list()
+    .then((profiles) =>
+      pruneOrphanedBrowserProfilePartitions(
+        app.getPath("userData"),
+        new Set(profiles.map((entry) => entry.slug)),
+      ),
+    )
+    .catch((error) => {
+      log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
+    });
+
   if (pendingInternalNavigation) {
     const target = pendingInternalNavigation;
     pendingInternalNavigation = null;
@@ -1317,6 +1318,7 @@ const quitLifecycle = createQuitLifecycle({
         error,
       );
     }
+    const { installAppUpdateOnQuit } = await import("./features/auto-updater.js");
     return installAppUpdateOnQuit({
       currentVersion: app.getVersion(),
       releaseChannel,

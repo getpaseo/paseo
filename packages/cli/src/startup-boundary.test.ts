@@ -98,6 +98,8 @@ describe("CLI startup import boundary", () => {
     ["thin host command", "src/commands/host/index.ts"],
     ["thin provider ls command", "src/commands/provider/ls.ts"],
     ["thin workspace ls command", "src/commands/workspace/ls.ts"],
+    ["daemon root command", "src/commands/daemon/index.ts"],
+    ["daemon status command", "src/commands/daemon/status.ts"],
   ])(
     "%s does not statically pull forbidden heavy dependencies",
     async (_label, entryRelPath) => {

@@ -495,54 +495,57 @@ function parseAutomationExecutionContext(rawContext: unknown): AutomationExecuti
   };
 }
 
+export async function handleBrowserAutomationCommand(
+  event: unknown,
+  rawRequest: unknown,
+  rawContext: unknown,
+) {
+  const hostContents = (event as { sender?: FocusGuardHostWebContents }).sender;
+  const hostWebContentsId = hostContents?.id;
+  if (!hostContents || typeof hostWebContentsId !== "number") {
+    return {
+      requestId: readRequestId(rawRequest),
+      ok: false as const,
+      error: {
+        code: "browser_unsupported" as const,
+        message: "Browser automation requires a host window.",
+      },
+    };
+  }
+  const parsedContext = parseAutomationExecutionContext(rawContext);
+  if (!parsedContext) {
+    return {
+      requestId: readRequestId(rawRequest),
+      ok: false as const,
+      error: {
+        code: "browser_unsupported" as const,
+        message: "Invalid automation execution context.",
+        retryable: false,
+      },
+    };
+  }
+  const registry = createRegistry(hostContents);
+  const parsed = BrowserAutomationExecuteRequestSchema.safeParse(rawRequest);
+  if (!parsed.success) {
+    return {
+      requestId: readRequestId(rawRequest),
+      ok: false as const,
+      error: {
+        code: "browser_unsupported" as const,
+        message: `Invalid automation request: ${parsed.error.message}`,
+        retryable: false,
+      },
+    };
+  }
+  return executeAutomationCommand(parsed.data, registry, parsedContext, {
+    snapshotEngine: hostSnapshotEngines.get(hostContents),
+  });
+}
+
 export function registerBrowserAutomationIpc(options?: { ipc?: IpcHandlerRegistry }): void {
   const ipc = options?.ipc ?? ipcMain;
 
-  ipc.handle(
-    "paseo:browser:execute-automation-command",
-    async (event, rawRequest: unknown, rawContext: unknown) => {
-      const hostContents = (event as { sender?: FocusGuardHostWebContents }).sender;
-      const hostWebContentsId = hostContents?.id;
-      if (!hostContents || typeof hostWebContentsId !== "number") {
-        return {
-          requestId: readRequestId(rawRequest),
-          ok: false as const,
-          error: {
-            code: "browser_unsupported" as const,
-            message: "Browser automation requires a host window.",
-          },
-        };
-      }
-      const parsedContext = parseAutomationExecutionContext(rawContext);
-      if (!parsedContext) {
-        return {
-          requestId: readRequestId(rawRequest),
-          ok: false as const,
-          error: {
-            code: "browser_unsupported" as const,
-            message: "Invalid automation execution context.",
-            retryable: false,
-          },
-        };
-      }
-      const registry = createRegistry(hostContents);
-      const parsed = BrowserAutomationExecuteRequestSchema.safeParse(rawRequest);
-      if (!parsed.success) {
-        return {
-          requestId: readRequestId(rawRequest),
-          ok: false as const,
-          error: {
-            code: "browser_unsupported" as const,
-            message: `Invalid automation request: ${parsed.error.message}`,
-            retryable: false,
-          },
-        };
-      }
-      return executeAutomationCommand(parsed.data, registry, parsedContext, {
-        snapshotEngine: hostSnapshotEngines.get(hostContents),
-      });
-    },
-  );
+  ipc.handle("paseo:browser:execute-automation-command", handleBrowserAutomationCommand);
 }
 
 function readRequestId(rawRequest: unknown): string {

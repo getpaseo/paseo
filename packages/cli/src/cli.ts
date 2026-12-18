@@ -14,7 +14,7 @@ interface CommandManifestEntry {
   readonly args: readonly string[];
   readonly description: string;
   readonly hidden?: boolean;
-  readonly load: () => Promise<Command>;
+  readonly load: (subArgv?: readonly string[]) => Promise<Command>;
 }
 
 const ROOT_VALUE_OPTIONS = new Set(["-o", "--format", "--host", "--home"]);
@@ -224,7 +224,10 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     name: "daemon",
     args: [],
     description: "Manage the Paseo daemon",
-    load: async () => (await import("./commands/daemon/index.js")).createDaemonCommand(),
+    load: async (subArgv) => {
+      const mod = await import("./commands/daemon/index.js");
+      return subArgv ? mod.createDaemonCommandForArgv(subArgv) : mod.createDaemonCommand();
+    },
   },
   {
     name: "hub",
@@ -374,11 +377,9 @@ function finalizeProgram(program: Command): Command {
   return program;
 }
 
-/**
- * Identify the single top-level command referenced by `cliArgv` (skipping root flags
- * and resolving `help <command>`) so runtime execution only imports that command's module.
- */
-export function resolveTargetCommandName(cliArgv: readonly string[]): string | null {
+function resolveTargetCommand(
+  cliArgv: readonly string[],
+): { name: string; subArgv: readonly string[] } | null {
   for (let index = 0; index < cliArgv.length; index += 1) {
     const token = cliArgv[index];
     if (token === undefined || token === "--") return null;
@@ -391,11 +392,23 @@ export function resolveTargetCommandName(cliArgv: readonly string[]): string | n
 
     if (token === "help") {
       const next = cliArgv[index + 1];
-      return next && KNOWN_CLI_COMMANDS.has(next) ? next : null;
+      return next && KNOWN_CLI_COMMANDS.has(next)
+        ? { name: next, subArgv: cliArgv.slice(index + 2) }
+        : null;
     }
-    return KNOWN_CLI_COMMANDS.has(token) ? token : null;
+    return KNOWN_CLI_COMMANDS.has(token)
+      ? { name: token, subArgv: cliArgv.slice(index + 1) }
+      : null;
   }
   return null;
+}
+
+/**
+ * Identify the single top-level command referenced by `cliArgv` (skipping root flags
+ * and resolving `help <command>`) so runtime execution only imports that command's module.
+ */
+export function resolveTargetCommandName(cliArgv: readonly string[]): string | null {
+  return resolveTargetCommand(cliArgv)?.name ?? null;
 }
 
 /**
@@ -404,10 +417,11 @@ export function resolveTargetCommandName(cliArgv: readonly string[]): string | n
  */
 export async function createCliForArgv(cliArgv: readonly string[]): Promise<Command> {
   const program = createRootProgram();
-  const targetName = resolveTargetCommandName(cliArgv);
+  const target = resolveTargetCommand(cliArgv);
 
   for (const entry of COMMAND_MANIFEST) {
-    const command = entry.name === targetName ? await entry.load() : createStubCommand(entry);
+    const command =
+      entry.name === target?.name ? await entry.load(target.subArgv) : createStubCommand(entry);
     if (entry.hidden) {
       program.addCommand(command, { hidden: true });
     } else {
