@@ -53,6 +53,19 @@ test("endpoint descriptions redact pairing material and credentials", () => {
   expect(
     describeDaemonTarget({ kind: "endpoint", host: "https://app.paseo.sh/#offer=private" }),
   ).not.toContain("private");
+  const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+  expect(
+    describeDaemonTarget({
+      kind: "endpoint",
+      host: `relay://relay.paseo.sh:443/srv_example?key=pk&route=${routeId}&ssl=true`,
+    }),
+  ).toBe("relay://relay.paseo.sh:443/srv_example");
+  expect(
+    describeDaemonTarget({
+      kind: "endpoint",
+      host: `wss://relay.paseo.sh/ws?serverId=${routeId}&role=client&v=2`,
+    }),
+  ).not.toContain(routeId);
 });
 
 test("a pairing offer without a URL prefix still redacts its key", () => {

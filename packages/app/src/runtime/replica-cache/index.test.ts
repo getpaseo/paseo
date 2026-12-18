@@ -894,6 +894,7 @@ describe("ReplicaCache", () => {
     const pluginItem: StreamItem = {
       kind: "plugin",
       id: "reports/test-report/1",
+      turnMetrics: [{ label: "Tokens", value: "42" }],
       pluginId: "reports",
       pluginItemId: "test-report/1",
       itemKind: "test-report",

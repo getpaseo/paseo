@@ -1,5 +1,5 @@
 import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
-import type { StreamItem } from "@/types/stream";
+import { getIncomingAgentMessage, isAgentToolCallItem, type StreamItem } from "@/types/stream";
 
 /**
  * Runtime turn membership shared with daemon pagination and turnMetrics stamping.
@@ -10,7 +10,11 @@ export function continuesRuntimeTurn(
   next: StreamItem | null,
 ): boolean {
   if (!previous || !next) return false;
-  return continuesTimelineTurn(previous.turnId, next.turnId, isTurnTrigger(next));
+  return continuesTimelineTurn(
+    previous.turnId,
+    next.turnId,
+    isTurnTrigger(next) && !continuesProjectedTrigger(previous, next),
+  );
 }
 
 /**
@@ -20,7 +24,13 @@ export function continuesRuntimeTurn(
  */
 export function continuesTurn(previous: StreamItem | null, next: StreamItem | null): boolean {
   if (!previous || !next) return false;
-  if (next.kind === "user_message") return false;
+  const source = turnSource(next);
+  if (
+    source.kind === "user_message" ||
+    (next.kind === "plugin" && getIncomingAgentMessage(source))
+  ) {
+    return continuesProjectedTrigger(previous, next);
+  }
   return continuesRuntimeTurn(previous, next);
 }
 
@@ -49,11 +59,25 @@ export function belongsToTurn(item: StreamItem, turnId: string | null): boolean 
   return turnId !== null && item.turnId === turnId;
 }
 
-/** Inputs that start a turn when older history has no canonical turn IDs. */
+export function turnSource(item: StreamItem): StreamItem {
+  return item.kind === "plugin" ? (item.source ?? item) : item;
+}
+
 export function isTurnTrigger(item: StreamItem): boolean {
+  const source = turnSource(item);
   return isTimelineTurnTrigger(
-    item.kind === "tool_call" && item.payload.source === "agent"
-      ? { type: item.kind, ...item.payload.data }
-      : { type: item.kind },
+    isAgentToolCallItem(source)
+      ? { type: source.kind, name: source.payload.data.name }
+      : { type: source.kind },
+  );
+}
+
+/** Consecutive replacement rows for one prompt represent a single trigger. */
+export function continuesProjectedTrigger(previous: StreamItem, next: StreamItem): boolean {
+  return (
+    previous.kind === "plugin" &&
+    next.kind === "plugin" &&
+    previous.source === next.source &&
+    isTurnTrigger(next)
   );
 }

@@ -228,6 +228,27 @@ test.describe("CodeMirror workspace file editing", () => {
     }
   });
 
+  test("opens a file followed by a Korean particle in assistant prose", async ({ page }) => {
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "korean-prose-",
+      title: "Korean file link",
+      initialPrompt: "요약 파일을 알려 주세요.",
+      featureValues: { mockAssistantResponse: "결과는 docs/요약.md에 있습니다." },
+    });
+    try {
+      await mkdir(path.join(session.cwd, "docs"), { recursive: true });
+      await writeFile(path.join(session.cwd, "docs/요약.md"), "# 작업 요약\n");
+      await openAgentRoute(page, session);
+      const link = page.getByRole("link", { name: "docs/요약.md", exact: true });
+      await expect(link).toBeVisible();
+      await link.click();
+      await expectFileTabOpen(page, "docs/요약.md");
+      await expectPreviewText(page, "작업 요약");
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("opens the non-ASCII file named by an assistant markdown link", async ({ page }) => {
     const session = await seedMockAgentWorkspace({
       repoPrefix: "encoded-markdown-link-",
