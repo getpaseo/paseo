@@ -59,7 +59,7 @@ interface InspectRow {
 /** Schema for key-value display with custom serialization for JSON/YAML */
 function createInspectSchema(agent: AgentInspect): OutputSchema<InspectRow> {
   return {
-    idField: "key",
+    idField: (row) => (row.key === "Id" ? row.value : null),
     columns: [
       { header: "KEY", field: "key" },
       {

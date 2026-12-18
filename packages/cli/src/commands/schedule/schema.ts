@@ -23,7 +23,7 @@ export function createScheduleInspectSchema(
   record: ScheduleRecord,
 ): OutputSchema<ScheduleInspectRow> {
   return {
-    idField: "key",
+    idField: (row) => (row.key === "Id" ? row.value : null),
     columns: [
       { header: "KEY", field: "key", width: 18 },
       { header: "VALUE", field: "value", width: 80 },
