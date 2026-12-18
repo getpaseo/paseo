@@ -17,7 +17,8 @@ import { Dimensions, View, type Role, type StyleProp, type ViewStyle } from "rea
 import { FadeIn, FadeOut } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal, usePortal } from "@gorhom/portal";
-import { OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
+import { createPortal } from "react-dom";
+import { getOverlayRoot, OverlayLayerProvider, useOverlayLayer } from "@/lib/overlay-root";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { FloatingSurface } from "@/components/ui/floating";
 import { useFloatingPanelPortalHostName } from "@/components/ui/floating-panel-portal";
@@ -400,17 +401,21 @@ export function HoverCardContent(props: HoverCardContentProps): ReactElement | n
   }, [closing, closingHere, finishClose, open, portalHostName]);
 
   if (!ctx || (!open && !closingHere)) return null;
+  const surface = (
+    <HoverCardSurface
+      {...props}
+      layer={ctx.layer}
+      triggerRef={ctx.triggerRef}
+      contentRef={ctx.contentRef}
+      closing={ctx.closing}
+      finishClose={ctx.finishClose}
+      pointerHandlers={ctx.contentPointerHandlers}
+    />
+  );
+  if (isWeb) return createPortal(surface, getOverlayRoot(), portalHostName);
   return (
     <HoverCardPortal key={portalHostName} hostName={portalHostName}>
-      <HoverCardSurface
-        {...props}
-        layer={ctx.layer}
-        triggerRef={ctx.triggerRef}
-        contentRef={ctx.contentRef}
-        closing={ctx.closing}
-        finishClose={ctx.finishClose}
-        pointerHandlers={ctx.contentPointerHandlers}
-      />
+      {surface}
     </HoverCardPortal>
   );
 }
