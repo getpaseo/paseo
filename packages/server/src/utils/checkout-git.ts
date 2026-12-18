@@ -5125,12 +5125,14 @@ export async function mergeToBase(
   const isSameCheckout = resolve(operationCwd) === resolve(currentWorktreeRoot);
   const originalBranch = await getCurrentBranch(operationCwd);
   const mode = options.mode ?? "merge";
-  const marker = await checkMergeTarget(operationCwd, mode);
+  await checkMergeTarget(operationCwd, mode);
   try {
     await runGitCommand(["checkout", normalizedBaseRef], {
       cwd: operationCwd,
       timeout: 120_000,
     });
+    // A post-checkout hook can stage unrelated work even on the current branch.
+    const marker = await checkMergeTarget(operationCwd, mode);
     try {
       if (mode === "squash") {
         await runGitCommand(["merge", "--squash", currentBranch], {

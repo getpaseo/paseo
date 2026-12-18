@@ -4641,11 +4641,32 @@ const x = 1;
       writeFileSync(join(repoDir, file), "mine\n");
       mergeGit(repoDir, "add", file);
       const before = mergeGit(repoDir, "write-tree");
-      await expect(mergeToBase(feature, { baseRef: "main", mode: "squash" })).rejects.toThrow();
+      await expect(mergeToBase(feature, { baseRef: "main", mode: "squash" })).rejects.toThrow(
+        "staged changes",
+      );
       expect(mergeGit(repoDir, "write-tree")).toBe(before);
       expect(readFileSync(join(repoDir, file), "utf8")).toBe("mine\n");
     },
   );
+
+  it("preserves work staged by post-checkout before a squash", async () => {
+    const feature = prepareFeature(true);
+    const hooks = join(tempDir, "hooks");
+    mkdirSync(hooks);
+    mergeGit(repoDir, "config", "core.hooksPath", hooks);
+    writeFileSync(
+      join(hooks, "post-checkout"),
+      "#!/bin/sh\necho mine > generated\ngit add generated\n",
+      { mode: 0o755 },
+    );
+    const before = mergeGit(repoDir, "rev-parse", "HEAD");
+    await expect(mergeToBase(feature, { baseRef: "main", mode: "squash" })).rejects.toThrow(
+      "staged changes",
+    );
+    expect(mergeGit(repoDir, "rev-parse", "HEAD")).toBe(before);
+    expect(mergeGit(repoDir, "show", ":generated")).toBe("mine");
+    expectRecoveredCheckout("SQUASH_MSG", "A  generated");
+  });
 
   it("reports failed squash recovery and retains the message after a hook edits staged content", async () => {
     const feature = prepareFeature(true);
