@@ -36,7 +36,7 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { getLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
-import { clearUnarchiveAgentPending, isAgentUnarchiving } from "@/stores/unarchive-agent-store";
+import { isAgentUnarchiving } from "@/hooks/use-unarchive-agent";
 import { keepArchiveHead, type KeptArchiveHead } from "@/test/archive-head";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
@@ -378,7 +378,6 @@ describe("CommandCenter jank-free search", () => {
 
   afterEach(() => {
     routerState.pathname = "/";
-    clearUnarchiveAgentPending({ serverId: SERVER_ID, agentId: "arch-agent-1" });
     useKeyboardShortcutsStore.setState({
       commandCenterOpen: false,
       commandCenterTab: "all",

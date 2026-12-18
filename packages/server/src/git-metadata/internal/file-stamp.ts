@@ -10,6 +10,13 @@ export const MAX_RACY_HASH_BYTES = 64 * 1024;
 
 export interface FileStampOptions {
   readonly now?: () => number;
+  /**
+   * Earlier wall-clock anchor used when revalidating a cached or bracketed stamp whose files
+   * may have aged past the 2 s racy window since the original stamp was captured. Small files
+   * (<= 64 KiB) that were racy at `racyAnchorMs` are hashed again so aging across the 2 s
+   * boundary neither causes a spurious cache miss nor misses an earlier same-mtime racy write.
+   */
+  readonly racyAnchorMs?: number;
   /** When true and the file was hashed within the racy window, decode UTF-8 text to avoid a second read. */
   readonly includeContentText?: boolean;
 }
@@ -20,6 +27,7 @@ export type FileStampResult =
   | {
       readonly kind: "file";
       readonly stamp: string;
+      readonly racyHashed: boolean;
       readonly contentText?: string;
     }
   | { readonly kind: "unsignable" };
@@ -61,7 +69,13 @@ export async function stampFile(
 
   const nowMs = (options?.now ?? Date.now)();
   const newestMs = Math.max(info.mtimeMs, info.ctimeMs);
-  if (nowMs - newestMs < RACY_WRITE_MARGIN_MS) {
+  const currentlyRacy = nowMs - newestMs < RACY_WRITE_MARGIN_MS;
+  const anchoredRacy =
+    options?.racyAnchorMs !== undefined &&
+    options.racyAnchorMs - newestMs < RACY_WRITE_MARGIN_MS &&
+    info.size <= MAX_RACY_HASH_BYTES;
+
+  if (currentlyRacy || anchoredRacy) {
     if (info.size > MAX_RACY_HASH_BYTES) {
       return { kind: "unsignable" };
     }
@@ -76,11 +90,59 @@ export async function stampFile(
     return {
       kind: "file",
       stamp: `file:${baseTuple}:${hash}`,
+      racyHashed: true,
       ...(options?.includeContentText ? { contentText: read.buffer.toString("utf8") } : {}),
     };
   }
 
-  return { kind: "file", stamp: `file:${baseTuple}` };
+  return { kind: "file", stamp: `file:${baseTuple}`, racyHashed: false };
+}
+
+export interface AnchoredStamp {
+  readonly stamp: string;
+  readonly stampedAtMs: number;
+  readonly hasRacyHash: boolean;
+}
+
+/**
+ * Returns the racy-window anchor timestamp to pass on a bracketed follow-up stamp when the
+ * initial stamp included any racy-hashed files.
+ */
+export function getRacyAnchorMs(stamp: AnchoredStamp | null | undefined): number | undefined {
+  return stamp?.hasRacyHash ? stamp.stampedAtMs : undefined;
+}
+
+/**
+ * Compares a cached stamp against a newly computed `current` stamp, revalidating with
+ * `cached.stampedAtMs` when `cached.hasRacyHash` is true so files aging past the 2 s racy
+ * window upgrade seamlessly without spurious cache misses or missed same-mtime writes.
+ */
+export async function matchOrUpgradeAnchoredStamp<T extends AnchoredStamp>(input: {
+  readonly cached: AnchoredStamp;
+  readonly current: T;
+  readonly restampAtAnchor: (racyAnchorMs: number) => Promise<T | null>;
+}): Promise<
+  { readonly matched: false } | { readonly matched: true; readonly stamp: AnchoredStamp }
+> {
+  const { cached, current, restampAtAnchor } = input;
+  if (cached.stamp === current.stamp) {
+    return { matched: true, stamp: cached };
+  }
+  if (!cached.hasRacyHash) {
+    return { matched: false };
+  }
+  const anchored = await restampAtAnchor(cached.stampedAtMs);
+  if (anchored !== null && anchored.stamp === cached.stamp) {
+    return {
+      matched: true,
+      stamp: {
+        stamp: current.stamp,
+        stampedAtMs: current.stampedAtMs,
+        hasRacyHash: current.hasRacyHash,
+      },
+    };
+  }
+  return { matched: false };
 }
 
 /**

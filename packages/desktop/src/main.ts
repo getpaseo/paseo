@@ -13,7 +13,6 @@ import { createBrowserProfileCatalog } from "./features/browser-profile-catalog.
 import path from "node:path";
 import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { pathToFileURL } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import {
@@ -133,9 +132,9 @@ import {
   type PaseoInternalLinkTarget,
 } from "@getpaseo/protocol/internal-link";
 import { InternalNavigationInbox, parseInternalLinkFromArgv } from "./agent-navigation.js";
+import { APP_PRIVILEGED_SCHEME, APP_SCHEME, createAppProtocolHandler } from "./app-scheme.js";
 
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
-const APP_SCHEME = "paseo";
 const PASEO_DEBUG = process.env.PASEO_DEBUG === "1";
 const DISABLE_SINGLE_INSTANCE_LOCK = process.env.PASEO_DISABLE_SINGLE_INSTANCE_LOCK === "1";
 const APP_NAME = process.env.PASEO_TEST_APP_NAME?.trim() || "Paseo";
@@ -720,12 +719,7 @@ ipcMain.handle("paseo:browser:copy-element", (_event, payload: unknown) =>
   browserCapture.copy(payload),
 );
 
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: APP_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true },
-  },
-]);
+protocol.registerSchemesAsPrivileged([APP_PRIVILEGED_SCHEME]);
 
 // ---------------------------------------------------------------------------
 // Window creation
@@ -1204,35 +1198,13 @@ async function bootstrap(): Promise<void> {
   }
   void startAppUpdatePacing();
 
-  const appDistDir = getAppDistDir();
-  protocol.handle(APP_SCHEME, (request) => {
-    const { hostname: requestHost, pathname, search, hash } = new URL(request.url);
-    if (requestHost.toLowerCase() !== "app") {
-      return new Response("Not found", { status: 404 });
-    }
-    const decodedPath = decodeURIComponent(pathname);
-
-    // Chromium can occasionally request the exported entrypoint directly.
-    // Canonicalize it back to the route URL so Expo Router sees `/`, not `/index.html`.
-    if (decodedPath.endsWith("/index.html")) {
-      const normalizedPath = decodedPath.slice(0, -"/index.html".length) || "/";
-      return Response.redirect(`${APP_SCHEME}://app${normalizedPath}${search}${hash}`, 307);
-    }
-
-    const filePath = path.join(appDistDir, decodedPath);
-    const relativePath = path.relative(appDistDir, filePath);
-
-    if (relativePath.startsWith("..") || path.isAbsolute(relativePath)) {
-      return new Response("Not found", { status: 404 });
-    }
-
-    // SPA fallback: serve index.html for routes without a file extension
-    if (!relativePath || !path.extname(relativePath)) {
-      return net.fetch(pathToFileURL(path.join(appDistDir, "index.html")).toString());
-    }
-
-    return net.fetch(pathToFileURL(filePath).toString());
-  });
+  protocol.handle(
+    APP_SCHEME,
+    createAppProtocolHandler({
+      appDistDir: getAppDistDir(),
+      fetchFile: (fileUrl) => net.fetch(fileUrl),
+    }),
+  );
 
   await applyAppIcon();
   setupApplicationMenu({

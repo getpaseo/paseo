@@ -211,7 +211,11 @@ import {
   type WorkspaceTabLaunchDestination,
 } from "@/workspace-tabs/launcher";
 import type { TerminalTabDestination } from "@/screens/workspace/terminals/use-workspace-terminals";
-import { useCanReopenClosedWorkspaceTab, useClosingWorkspaceTabIds } from "@/workspace-tabs/close";
+import {
+  canReopenClosedWorkspaceTabNow,
+  useCanReopenClosedWorkspaceTab,
+  useClosingWorkspaceTabIds,
+} from "@/workspace-tabs/close";
 import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import { useRegisterAppShellToastChrome } from "@/components/toast-host";
 import { BAR_HEIGHT, supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
@@ -1469,6 +1473,7 @@ function WorkspaceScreenContent({
     closingTabIds,
     client,
     serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
     tabs: uiTabs,
     enabled: hasHydratedWorkspaceLayoutStore,
     getClientId: getOrCreateClientId,
@@ -2177,24 +2182,39 @@ function WorkspaceScreenContent({
     [activeTab, fileActions],
   );
 
+  const readFocusedTabIdNow = useCallback((): string | null => {
+    const layoutState = useWorkspaceLayoutStore.getState();
+    const currentSheets = layoutState.sheetsByWorkspace[workspaceKey];
+    const topSheetTabId = currentSheets?.at(-1)?.tab.tabId ?? null;
+    if (topSheetTabId) return topSheetTabId;
+    const currentLayout = layoutState.layoutByWorkspace[workspaceKey];
+    if (!currentLayout) return null;
+    return deriveWorkspacePaneState({
+      layout: currentLayout,
+      tabs: collectAllTabs(currentLayout.root),
+      paneId: currentLayout.focusedPaneId,
+    }).activeTabId;
+  }, [workspaceKey]);
+
   const handleWorkspaceCurrentTabCloseAction = useCallback(
     (invocation: ActionInvocation): void | ActionDeclined => {
-      if (!activeTabId) return;
+      const currentTabId = readFocusedTabIdNow();
+      if (!currentTabId) return;
       if (invocation.actionId === "paseo/workspace.tab.close-left") {
-        void commands.tabs.closeToLeft(activeTabId);
+        void commands.tabs.closeToLeft(currentTabId);
         return;
       }
       if (invocation.actionId === "paseo/workspace.tab.close-right") {
-        void commands.tabs.closeToRight(activeTabId);
+        void commands.tabs.closeToRight(currentTabId);
         return;
       }
       if (invocation.actionId === "paseo/workspace.tab.close-others") {
-        void commands.tabs.closeOthers(activeTabId);
+        void commands.tabs.closeOthers(currentTabId);
         return;
       }
       return DECLINED;
     },
-    [activeTabId, commands],
+    [commands, readFocusedTabIdNow],
   );
 
   const handleWorkspaceTabAction = useCallback(
@@ -2206,11 +2226,13 @@ function WorkspaceScreenContent({
         case "paseo/workspace.tab.menu.open":
           commands.tabs.openNewTab({ paneId: focusedPaneTabState.pane?.id });
           return;
-        case "paseo/workspace.tab.close-current":
-          if (activeTabId) {
-            void commands.tabs.close(activeTabId);
+        case "paseo/workspace.tab.close-current": {
+          const currentTabId = readFocusedTabIdNow();
+          if (currentTabId) {
+            void commands.tabs.close(currentTabId);
           }
           return;
+        }
         case "paseo/workspace.tab.navigate.index": {
           if (invocation.index === undefined) return DECLINED;
           const next = tabs[invocation.index - 1] ?? null;
@@ -2237,7 +2259,14 @@ function WorkspaceScreenContent({
           return DECLINED;
       }
     },
-    [activeTabId, commands, handleCreateTerminal, focusedPaneTabState.pane?.id, tabs],
+    [
+      activeTabId,
+      commands,
+      handleCreateTerminal,
+      focusedPaneTabState.pane?.id,
+      readFocusedTabIdNow,
+      tabs,
+    ],
   );
 
   const handleWorkspaceDirectTargetAction = useCallback(
@@ -2443,7 +2472,7 @@ function WorkspaceScreenContent({
     enabled: isRouteFocused && showWorkspaceSetup,
   });
   useActionHandler("paseo/workspace.tab.reopen-closed", commands.tabs.reopenClosed, {
-    enabled: isRouteFocused && canReopenClosedTab,
+    enabled: () => isRouteFocused && canReopenClosedWorkspaceTabNow(workspaceKey),
   });
 
   const activeTabDescriptor = useMemo(() => activeTab?.descriptor ?? null, [activeTab]);

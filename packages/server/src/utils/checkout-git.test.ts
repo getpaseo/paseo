@@ -856,7 +856,7 @@ describe("checkout git utilities", () => {
     expect(diff.diff).not.toContain("+added source line");
   });
 
-  it("reads Git config once via config --list -z when collecting facts for an origin-tracking branch", async () => {
+  it("reads Git config once via config --list --show-origin -z when collecting facts for an origin-tracking branch", async () => {
     setupRemoteTrackingMain(repoDir, tempDir);
 
     startGitCommandMetrics();
@@ -865,7 +865,9 @@ describe("checkout git utilities", () => {
     const configCommands = metrics.commands.filter((command) => command.args[0] === "config");
 
     expect(facts.isGit).toBe(true);
-    expect(configCommands.map((command) => command.args)).toEqual([["config", "--list", "-z"]]);
+    expect(configCommands.map((command) => command.args)).toEqual([
+      ["config", "--list", "--show-origin", "-z"],
+    ]);
   });
 
   it("reads a non-origin branch remote without replacing it with the origin URL in one config listing", async () => {
@@ -889,7 +891,9 @@ describe("checkout git utilities", () => {
     expect(facts.remoteUrl).toBe("git@github.com:upstream/repo.git");
     expect(facts.branchRemoteName).toBe("fork");
     expect(facts.pullRequestLookupTarget?.headRepositoryOwner).toBe("contributor");
-    expect(configCommands.map((command) => command.args)).toEqual([["config", "--list", "-z"]]);
+    expect(configCommands.map((command) => command.args)).toEqual([
+      ["config", "--list", "--show-origin", "-z"],
+    ]);
   });
 
   it("reuses checkout snapshot facts across status, shortstat, and PR status reads", async () => {
