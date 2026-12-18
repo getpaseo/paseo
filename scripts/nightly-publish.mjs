@@ -2,7 +2,6 @@
 // npm results to the rolling Nightly GitHub prerelease (`0.0.0-nightly`). Owns
 // staging, checksums, per-platform error isolation, manifest rollback on upload
 // failure, Linux unversioned AppImage ordering, release notes, and asset rotation.
-import { spawnSync } from "node:child_process";
 import {
   copyFileSync,
   existsSync,
@@ -14,6 +13,7 @@ import {
 import path from "node:path";
 
 import { isMainModule } from "./is-main-module.mjs";
+import { defaultRunGh, defaultSleep, parseOptions, requireOption } from "./nightly-cli-utils.mjs";
 import {
   ANDROID_PLATFORM_ARTIFACTS,
   backfillApprovedIosBuilds,
@@ -41,30 +41,9 @@ const PLATFORM_MANIFESTS = {
 const LINUX_UNVERSIONED_APPIMAGE = "Paseo-nightly-x86_64.AppImage";
 const LINUX_UNVERSIONED_CHECKSUM = "SHA256SUMS-nightly-linux.txt";
 
-function defaultRunGh(args) {
-  const command = process.platform === "win32" ? "gh.exe" : "gh";
-  const result = spawnSync(command, args, {
-    encoding: "utf8",
-    shell: process.platform === "win32",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  if (result.error) {
-    return { status: 1, stdout: "", stderr: result.error.message };
-  }
-  return {
-    status: result.status ?? 1,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-  };
-}
-
 async function defaultMergeMacManifest(arm64Path, x64Path, outputPath) {
   const { mergeMacManifest } = await import("./merge-mac-manifest.mjs");
   return mergeMacManifest(arm64Path, x64Path, outputPath);
-}
-
-function defaultSleep(delayMs) {
-  return new Promise((resolve) => setTimeout(resolve, delayMs));
 }
 
 function copyMatchingFiles(sourceDir, targetDir, predicate) {
@@ -741,26 +720,6 @@ export async function publishNightlyRelease(options, deps = {}) {
 
   updateNotesAndRotateAssets({ state, tag, repo, nightlyDir: dirs.nightly, runGh });
   return { state };
-}
-
-function parseOptions(argv) {
-  const options = {};
-  for (let index = 0; index < argv.length; index += 2) {
-    const flag = argv[index];
-    if (!flag.startsWith("--")) {
-      throw new Error(`Unexpected argument "${flag}".`);
-    }
-    options[flag.slice(2)] = argv[index + 1] ?? "";
-  }
-  return options;
-}
-
-function requireOption(options, name) {
-  const value = options[name];
-  if (!value) {
-    throw new Error(`Missing --${name}.`);
-  }
-  return value;
 }
 
 if (isMainModule(import.meta.url)) {

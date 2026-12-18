@@ -1,7 +1,7 @@
 // Eligibility verification, clean staging, atomic upload, and older-set
 // pruning for automatic GPUI NATIVE-EXPERIMENTAL builds attached to 0.0.0-nightly.
 // Leaves nightly.json, release notes, tags, and core Nightly assets untouched.
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { isMainModule } from "./is-main-module.mjs";
+import { defaultRunGh, defaultSleep, parseOptions, requireOption } from "./nightly-cli-utils.mjs";
 import { NIGHTLY_PLATFORMS, NIGHTLY_RELEASE_TAG, parseNightlyState } from "./nightly-release.mjs";
 import { writeChecksums } from "./release-checksums.mjs";
 import {
@@ -79,31 +80,6 @@ export function listPrunedGpuiAssets(assets, currentVersion) {
     const assetVersion = parseGpuiNightlyAssetVersion(asset?.name);
     return assetVersion !== null && compareReleaseVersions(assetVersion, current) < 0;
   });
-}
-
-function defaultRunGh(args) {
-  const command = process.platform === "win32" ? "gh.exe" : "gh";
-  const result = spawnSync(command, args, {
-    encoding: "utf8",
-    shell: process.platform === "win32",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  if (result.error) {
-    return {
-      status: 1,
-      stdout: "",
-      stderr: result.error.message,
-    };
-  }
-  return {
-    status: result.status ?? 1,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-  };
-}
-
-function defaultSleep(delayMs) {
-  return new Promise((resolve) => setTimeout(resolve, delayMs));
 }
 
 function isNotFoundGhError(result) {
@@ -896,26 +872,6 @@ export async function publishGpuiNightly(options, deps = {}) {
     uploaded,
     pruned,
   };
-}
-
-function parseOptions(argv) {
-  const options = {};
-  for (let index = 0; index < argv.length; index += 2) {
-    const flag = argv[index];
-    if (!flag.startsWith("--")) {
-      throw new Error(`Unexpected argument "${flag}".`);
-    }
-    options[flag.slice(2)] = argv[index + 1] ?? "";
-  }
-  return options;
-}
-
-function requireOption(options, name) {
-  const value = options[name];
-  if (!value) {
-    throw new Error(`Missing --${name}.`);
-  }
-  return value;
 }
 
 function writeOutputs(outputs) {
