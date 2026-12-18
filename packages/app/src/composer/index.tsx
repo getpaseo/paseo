@@ -1094,6 +1094,12 @@ function ComposerContentImpl({
   const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
+  const trayOccupied =
+    selectedAttachments.length > 0 || isUploadingFile || pendingNativeImagePastes > 0;
+  useLayoutEffect(() => {
+    editingSession.setAttachmentTrayOccupied(trayOccupied);
+    return () => editingSession.setAttachmentTrayOccupied(false);
+  }, [editingSession, trayOccupied]);
   const [sendError, setSendError] = useState<string | null>(null);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
   const [githubSearchQuery, setGithubSearchQuery] = useState("");
@@ -1425,6 +1431,8 @@ function ComposerContentImpl({
           currentProvider,
           currentModel,
           stagedProviderSwitch: stagedProviderSwitch?.snapshot,
+          waitForAgentArchiveSettled: () =>
+            getHostRuntimeStore().whenAgentArchiveSettled(serverId, targetAgentId),
           onProviderSwitchCommitted: async (agent) => {
             if (agent) {
               getHostRuntimeStore().tryAcceptAgentSnapshot(
@@ -1507,6 +1515,8 @@ function ComposerContentImpl({
           supportsForgeAttachments: supportsForgeSearch,
         }),
         stagedProviderSwitch: sent?.snapshot,
+        waitForAgentArchiveSettled: () =>
+          getHostRuntimeStore().whenAgentArchiveSettled(serverId, targetAgentId),
         // The host owns the switch now. A choice made since then stays staged.
         onProviderSwitchQueued: () => {
           if (sent) settleStagedProviderSwitch(serverId, targetAgentId, sent);

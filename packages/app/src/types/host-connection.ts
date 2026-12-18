@@ -1,4 +1,8 @@
-import type { ConnectionOffer } from "@getpaseo/protocol/connection-offer";
+import {
+  buildConnectionOffer,
+  RELAY_ROUTE_ID_PATTERN,
+  type ConnectionOffer,
+} from "@getpaseo/protocol/connection-offer";
 import {
   normalizeHostPort,
   normalizeLoopbackToLocalhost,
@@ -58,6 +62,7 @@ export interface RelayHostConnection {
   relayEndpoint: string;
   useTls?: boolean;
   daemonPublicKeyB64: string;
+  routeId?: string;
   /**
    * Pinned once this daemon identity has negotiated protected endpoint
    * security, or when its pairing offer required it. Never cleared by a
@@ -164,11 +169,7 @@ function hostConnectionEquals(left: HostConnection, right: HostConnection): bool
     return remoteSshConnectionEquals(left, right);
   }
   if (left.type === "relay" && right.type === "relay") {
-    return (
-      left.relayEndpoint === right.relayEndpoint &&
-      left.useTls === right.useTls &&
-      left.daemonPublicKeyB64 === right.daemonPublicKeyB64
-    );
+    return relayHostConnectionEquals(left, right);
   }
 
   return false;
@@ -183,6 +184,15 @@ function directTcpConnectionEquals(
     (left.useTls ?? false) === (right.useTls ?? false) &&
     left.learnedFromConnectionId === right.learnedFromConnectionId &&
     left.daemonPublicKeyB64 === right.daemonPublicKeyB64
+  );
+}
+
+function relayHostConnectionEquals(left: RelayHostConnection, right: RelayHostConnection): boolean {
+  return (
+    left.relayEndpoint === right.relayEndpoint &&
+    left.useTls === right.useTls &&
+    left.daemonPublicKeyB64 === right.daemonPublicKeyB64 &&
+    left.routeId === right.routeId
   );
 }
 
@@ -558,23 +568,19 @@ export function hostConnectionUri(connection: HostConnection, serverId: string):
       return `pipe://${connection.path}`;
     case "remoteSsh":
       return serializeSshTransportUri(connection);
-    case "relay":
+    case "relay": {
       if (!serverId || !connection.daemonPublicKeyB64) return null;
       return serializeRelayConnectionUri({
-        offer: {
-          v: 2,
+        offer: buildConnectionOffer({
           serverId,
           daemonPublicKeyB64: connection.daemonPublicKeyB64,
-          relay: {
-            endpoint: connection.relayEndpoint,
-            useTls:
-              connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
-          },
-          ...(connection.minimumSecurityMode
-            ? { minimumSecurityMode: connection.minimumSecurityMode }
-            : {}),
-        },
+          endpoint: connection.relayEndpoint,
+          useTls: connection.useTls ?? shouldUseTlsForDefaultHostedRelay(connection.relayEndpoint),
+          routeId: connection.routeId,
+          minimumSecurityMode: connection.minimumSecurityMode,
+        }),
       });
+    }
     case "routed":
       return null;
   }
@@ -590,6 +596,7 @@ export function relayConnectionFromOffer(offer: ConnectionOffer): RelayHostConne
     relayEndpoint,
     useTls,
     daemonPublicKeyB64: offer.daemonPublicKeyB64.trim(),
+    ...(offer.v === 3 ? { routeId: offer.relay.routeId } : {}),
     ...(offer.minimumSecurityMode ? { minimumSecurityMode: offer.minimumSecurityMode } : {}),
   };
 }
@@ -657,6 +664,7 @@ const StoredHostConnectionSchema = z.discriminatedUnion("type", [
     relayEndpoint: z.string(),
     useTls: z.boolean().optional(),
     daemonPublicKeyB64: z.string(),
+    routeId: z.string().regex(RELAY_ROUTE_ID_PATTERN).optional(),
     minimumSecurityMode: z.literal("protected").optional(),
   }),
 ]);
@@ -708,6 +716,7 @@ function normalizeStoredConnection(connection: StoredHostConnection): HostConnec
         relayEndpoint,
         ...(useTls !== undefined ? { useTls } : {}),
         daemonPublicKeyB64,
+        ...(connection.routeId ? { routeId: connection.routeId } : {}),
         ...(connection.minimumSecurityMode
           ? { minimumSecurityMode: connection.minimumSecurityMode }
           : {}),

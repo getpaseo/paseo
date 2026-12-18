@@ -660,7 +660,11 @@ describe("AgentSubscriptions durable lifecycle", () => {
     expect(subs.isSubscribed({ subscriberAgentId: "peer", targetAgentId: "child" })).toBe(false);
     expect(h.delivered).toHaveLength(1);
     expect(h.delivered[0]?.recipientId).toBe("peer");
-    expect(h.delivered[0]?.source).toMatchObject({ kind: "agent-notification", event: "closed" });
+    expect(h.delivered[0]?.source).toMatchObject({
+      kind: "agent-notification",
+      event: "closed",
+      title: "Child Worker",
+    });
     expect(h.delivered[0]?.text).toContain("was archived.");
 
     // 2. Already-idle target archived by someone else -> silent for durable subscribers!

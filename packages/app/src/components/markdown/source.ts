@@ -1,7 +1,7 @@
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
-import { normalizeMarkdownHtml } from "./html";
+import { CELL_LINE_BREAK, normalizeMarkdownHtml } from "./html";
 import { adaptMarkdownMath, isOffsetInRanges } from "./math";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
@@ -382,19 +382,22 @@ export function prepareMarkdownSource(
       edits.push({ start: start + match.index + 1, end: start + match.index + 1, text: " " });
     }
   }
-  function adaptTextNode(start: number, end: number) {
+  function adaptTextNode(start: number, end: number, inTableCell: boolean) {
     const slice = source.slice(start, end);
     const text = slice.replace(
-      /(?<!\\)(?:(&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);)|(\|\|))/g,
-      (match, entity: string | undefined, _bars: string | undefined, offset: number) => {
+      /(?<!\\)(?:((?:&(?:#(?:[xX][\da-fA-F]+|\d+)|[a-zA-Z][a-zA-Z\d]+);)+)|\|\|)/g,
+      (match, entities: string | undefined, offset: number) => {
         if (isOffsetInRanges(start + offset, mathRanges)) return match;
-        if (entity) return decodeString(entity).replace(/[!-/:-@[-`{-~]/g, "\\$&");
+        if (entities) {
+          const decoded = escapeMarkdownText(decodeString(entities));
+          return inTableCell ? decoded.replace(/\r\n?|\n/g, CELL_LINE_BREAK) : decoded;
+        }
         return "\\|\\|";
       },
     );
     if (text !== slice) edits.push({ start, end, text });
   }
-  function visit(node: Nodes, previous?: Nodes) {
+  function visit(node: Nodes, previous?: Nodes, inTableCell = false) {
     const position = node.position;
     if (position?.start.offset !== undefined && position.end.offset !== undefined) {
       const start = position.start.offset;
@@ -415,10 +418,12 @@ export function prepareMarkdownSource(
         if (!isOffsetInRanges(start, mathRanges)) collectImage(node, start, end);
         return;
       }
-      if (node.type === "text") adaptTextNode(start, end);
+      if (node.type === "text") adaptTextNode(start, end, inTableCell);
     }
     if ("children" in node)
-      node.children.forEach((child, index) => visit(child, node.children[index - 1]));
+      node.children.forEach((child, index) =>
+        visit(child, node.children[index - 1], inTableCell || node.type === "tableCell"),
+      );
   }
   visit(getTree());
   return {

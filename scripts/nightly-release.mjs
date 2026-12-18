@@ -1,25 +1,36 @@
 // The Nightly release record and the decisions the Nightly workflow makes from
-// it. Every Nightly lives on one rolling GitHub prerelease (NIGHTLY_RELEASE_TAG).
-// Its `nightly.json` asset is the record: one entry per Nightly with the source
-// commit, the Stable it follows, its notes, and when each platform became
-// available. The workflow only moves files; this module decides what they say.
+// it. Each Nightly publishes to its own `v<version>` GitHub prerelease carrying
+// Electron desktop, GPUI NATIVE-EXPERIMENTAL, Android APK, and `nightly.json`.
+// The workflow only moves files; this module decides versions, notes, retry
+// targets, and release pruning.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
+import { getReleaseLookupTag } from "./github-release.mjs";
 import { isMainModule } from "./is-main-module.mjs";
 import {
   compareReleaseVersions,
   computeNightlyVersion,
-  NIGHTLY_RELEASE_TAG,
-  NIGHTLY_VERSION_SOURCE,
+  isNightlyReleaseTag,
+  nightlyReleaseTag,
   parseReleaseVersion,
 } from "./release-version-utils.mjs";
 
-export { NIGHTLY_RELEASE_TAG };
+export { isNightlyReleaseTag, nightlyReleaseTag };
 export const NIGHTLY_STATE_ASSET = "nightly.json";
+export const NIGHTLY_KEPT_RELEASES = 5;
+export const RELEASES_JQ_FILTER =
+  "[.[] | {id, tag_name, draft, prerelease, html_url, assets: [.assets[] | {name, state}]}]";
+export const REQUIRED_DESKTOP_PLATFORMS = ["macos", "windows", "linux"];
 export const CORE_NIGHTLY_PLATFORMS = ["macos", "windows", "linux", "npm"];
 export const MOBILE_NIGHTLY_PLATFORMS = ["android", "ios"];
-export const NIGHTLY_PLATFORMS = [...CORE_NIGHTLY_PLATFORMS, ...MOBILE_NIGHTLY_PLATFORMS];
+export const GPUI_NIGHTLY_PLATFORMS = ["gpui-macos", "gpui-linux"];
+export const NIGHTLY_PLATFORMS = [
+  ...CORE_NIGHTLY_PLATFORMS,
+  ...MOBILE_NIGHTLY_PLATFORMS,
+  ...GPUI_NIGHTLY_PLATFORMS,
+];
+export const GPUI_EXPERIMENTAL_PREFIX = "Paseo-GPUI-NATIVE-EXPERIMENTAL";
 export const DESKTOP_PLATFORM_ARTIFACTS = {
   macos: ["desktop-macos-arm64", "desktop-macos-x64"],
   windows: ["desktop-windows"],
@@ -28,12 +39,24 @@ export const DESKTOP_PLATFORM_ARTIFACTS = {
 export const ANDROID_PLATFORM_ARTIFACTS = {
   android: ["android-nightly-apk"],
 };
-export const NIGHTLY_KEPT_BUILDS = 7;
 export const TESTFLIGHT_CHANGELOG_MAX_LENGTH = 4000;
 
 const STATE_SCHEMA_VERSION = 1;
 const PULL_REQUEST_SUBJECT = /^(?<title>.+?) \(#(?<number>\d+)\)$/;
 const RELEASE_CHORE_SUBJECT = /^chore\(release\)/;
+
+/** Exact GPUI NATIVE-EXPERIMENTAL release asset filenames for a Nightly version. */
+export function gpuiNightlyAssetNames(version) {
+  const parsed = parseReleaseVersion(String(version ?? "").trim());
+  if (!parsed.isNightly) {
+    throw new Error(`${version} is not a Nightly version.`);
+  }
+  return {
+    macos: `${GPUI_EXPERIMENTAL_PREFIX}-macOS-arm64-${parsed.version}.dmg`,
+    linux: `${GPUI_EXPERIMENTAL_PREFIX}-Linux-x64-${parsed.version}.tar.gz`,
+    checksums: `${GPUI_EXPERIMENTAL_PREFIX}-SHA256SUMS-${parsed.version}.txt`,
+  };
+}
 
 export function emptyNightlyState() {
   return { schemaVersion: STATE_SCHEMA_VERSION, nightlies: [] };
@@ -131,12 +154,19 @@ export function listChangesSinceStable(git, { source, stableTag }) {
 // Planning a Nightly
 // ---------------------------------------------------------------------------
 
-/** Whether any platform offered this Nightly. A planned Nightly whose builds all failed never reached testers. */
-function isPublished(nightly) {
-  return Object.keys(nightly.platforms).length > 0;
+/**
+ * Whether this Nightly's GitHub prerelease was promoted out of draft. A planned
+ * Nightly that remained a draft because a required Electron desktop build failed
+ * never reached desktop testers.
+ */
+export function isPublished(nightly) {
+  if (nightly.publishedAt !== undefined) {
+    return Boolean(nightly.publishedAt);
+  }
+  return REQUIRED_DESKTOP_PLATFORMS.every((platform) => Boolean(nightly.platforms?.[platform]));
 }
 
-function newestPublished(state) {
+export function newestPublished(state) {
   return state.nightlies.find(isPublished) ?? null;
 }
 
@@ -159,19 +189,29 @@ function firstAvailability(state, number) {
   return first;
 }
 
+function collectKnownNightlyVersions(state, existingTags) {
+  const versions = new Set(state.nightlies.map((nightly) => nightly.version));
+  for (const rawTag of existingTags) {
+    if (isNightlyReleaseTag(rawTag)) {
+      versions.add(rawTag.trim().slice(1));
+    }
+  }
+  return [...versions];
+}
+
 /**
  * What tonight's run does. It skips when the newest published Nightly already
  * has main's commit. Otherwise it names the next version and records the new
- * entry before anything builds, so a failed platform can be retried from the
- * same commit after main moves on. Notes compare with the newest Nightly a
- * platform published, because a Nightly that failed everywhere reached nobody.
+ * entry (as an unpublished draft) before anything builds, so a failed platform
+ * can be retried from the same commit after main moves on.
  */
-export function planNightly({ state, git, source, stable, now }) {
+export function planNightly({ state, git, source, stable, now, existingTags = [] }) {
   const previous = newestPublished(state);
   if (previous?.commit === source) {
     return {
       action: "skip",
       reason: `main is still at ${source.slice(0, 12)}, published as ${previous.version}.`,
+      targetVersion: previous.version,
       state,
     };
   }
@@ -179,7 +219,7 @@ export function planNightly({ state, git, source, stable, now }) {
   const version = computeNightlyVersion({
     stableVersion: stable.version,
     date: now,
-    publishedVersions: state.nightlies.map((nightly) => nightly.version),
+    publishedVersions: collectKnownNightlyVersions(state, existingTags),
   });
   const sinceStable = listChangesSinceStable(git, { source, stableTag: stable.tag });
   const sinceNightly = previous
@@ -192,6 +232,7 @@ export function planNightly({ state, git, source, stable, now }) {
     version,
     commit: source,
     createdAt: now.toISOString(),
+    publishedAt: null,
     stable: { version: stable.version, tag: stable.tag },
     previous: previous ? { version: previous.version, commit: previous.commit } : null,
     notes: {
@@ -215,14 +256,32 @@ export function planNightly({ state, git, source, stable, now }) {
 
 /**
  * Rebuilds a recorded Nightly from its recorded commit, for the platforms that
- * never published it. Platforms that did keep their live files untouched.
- * Pending platforms (e.g. TestFlight builds awaiting Apple review) count as zero
+ * are neither published nor already staged on its draft release. Pending
+ * platforms (e.g. TestFlight builds awaiting Apple review) count as zero
  * exposure and remain eligible on retry.
  */
-export function retryNightly(state, version) {
+export function retryNightly(state, version, { existingReleaseTags } = {}) {
   const entry = findNightly(state, version);
-  const platforms = NIGHTLY_PLATFORMS.filter((platform) => !entry.platforms[platform]);
-  if (platforms.length === 0) {
+  const tag = nightlyReleaseTag(entry.version);
+  let staged = new Set(entry.stagedPlatforms ?? []);
+  if (existingReleaseTags && !existingReleaseTags.has(tag)) {
+    if (isPublished(entry)) {
+      throw new Error(
+        `Cannot retry ${version}: its GitHub release ${tag} has already been pruned.`,
+      );
+    }
+    const head = newestPublished(state);
+    if (head && compareReleaseVersions(entry.version, head.version) < 0) {
+      throw new Error(
+        `Cannot retry ${version}: newer Nightly ${nightlyReleaseTag(head.version)} is already published.`,
+      );
+    }
+    staged = new Set();
+  }
+  const platforms = NIGHTLY_PLATFORMS.filter(
+    (platform) => !entry.platforms[platform] && !staged.has(platform),
+  );
+  if (platforms.length === 0 && isPublished(entry)) {
     return { action: "skip", reason: `${version} is already available on every platform.` };
   }
   return { action: "build", version: entry.version, commit: entry.commit, platforms };
@@ -315,10 +374,8 @@ function omitPendingPlatform(nightly, platform) {
 }
 
 /**
- * Records that `version` became available on `platform` and says whether its
- * update manifest may replace the published one. A retry of an older Nightly
- * that finishes after a newer one keeps its downloads, but never takes the
- * platform back to an older build. Clears any matching `pendingPlatforms` entry.
+ * Records that `version` became available on `platform` and says whether it is
+ * the newest build on that platform. Clears any matching `pendingPlatforms` entry.
  */
 export function recordAvailability(state, { version, platform, at, metadata = null }) {
   assertPlatform(platform);
@@ -340,6 +397,56 @@ export function recordAvailability(state, { version, platform, at, metadata = nu
     };
   });
   return { state: { ...state, nightlies }, becomesHead };
+}
+
+/**
+ * Records that `platform` uploaded its assets to the unpublished draft release
+ * for `version`. Draft assets do not count as user exposure until promoted, but
+ * recording them lets `retry_version` skip rebuilding them.
+ */
+export function recordStagedPlatform(state, { version, platform }) {
+  assertPlatform(platform);
+  const entry = findNightly(state, version);
+  if (entry.platforms[platform]) {
+    return { state };
+  }
+  const existing = new Set(entry.stagedPlatforms ?? []);
+  existing.add(platform);
+  const nightlies = state.nightlies.map((nightly) => {
+    if (nightly !== entry) {
+      return nightly;
+    }
+    return { ...nightly, stagedPlatforms: [...existing] };
+  });
+  return { state: { ...state, nightlies } };
+}
+
+/**
+ * Marks `version`'s GitHub prerelease as published and promotes every included
+ * GitHub-hosted platform (`platforms`) into live availability.
+ */
+export function markReleasePublished(state, { version, at, platforms }) {
+  const entry = findNightly(state, version);
+  const iso = at.toISOString();
+  for (const platform of platforms) {
+    assertPlatform(platform);
+  }
+  const nightlies = state.nightlies.map((nightly) => {
+    if (nightly !== entry) {
+      return nightly;
+    }
+    const { stagedPlatforms: _dropped, ...rest } = nightly;
+    const nextPlatforms = { ...rest.platforms };
+    for (const platform of platforms) {
+      nextPlatforms[platform] ??= { availableAt: iso };
+    }
+    return {
+      ...rest,
+      publishedAt: rest.publishedAt ?? iso,
+      platforms: nextPlatforms,
+    };
+  });
+  return { state: { ...state, nightlies } };
 }
 
 /**
@@ -464,6 +571,20 @@ function toBuildStatusResult(result, approvedBuilds, terminalBuilds) {
   };
 }
 
+function isSkippedPendingReviewCheck(checkResult) {
+  if (!checkResult) {
+    return false;
+  }
+  if (checkResult.status === "skipped_pending_review") {
+    return true;
+  }
+  return checkResult.status === undefined && checkResult.should_build === false;
+}
+
+function isReadyCheck(checkResult) {
+  return checkResult?.status === "ready" || checkResult?.status === "ready_to_distribute";
+}
+
 /**
  * Extracts structured iOS Nightly workflow status and approved/terminal build
  * backfill lists from `eas workflow:run nightly-ios.yml --non-interactive --wait --json`.
@@ -490,7 +611,7 @@ export function parseEasIosWorkflowResult(rawOutput) {
     return direct;
   }
 
-  if (checkResult?.status === "skipped_pending_review" || checkResult?.should_build === false) {
+  if (isSkippedPendingReviewCheck(checkResult)) {
     return {
       status: "skipped_pending_review",
       appVersion: checkResult.app_version || "0.999.0",
@@ -500,7 +621,7 @@ export function parseEasIosWorkflowResult(rawOutput) {
   }
 
   const anyJobFailed = jobs.some((job) => job?.status === "FAILURE" || job?.status === "CANCELED");
-  if (checkResult?.status === "ready" && !anyJobFailed) {
+  if (isReadyCheck(checkResult) && !anyJobFailed) {
     return {
       status: "checked",
       appVersion: checkResult.app_version || "0.999.0",
@@ -523,6 +644,8 @@ const PLATFORM_LABELS = {
   npm: "npm",
   android: "Android",
   ios: "iOS",
+  "gpui-macos": "GPUI macOS (NATIVE-EXPERIMENTAL)",
+  "gpui-linux": "GPUI Linux (NATIVE-EXPERIMENTAL)",
 };
 
 /**
@@ -587,92 +710,186 @@ function formatPullRequestList(state, pullRequests, repository) {
     .join("\n");
 }
 
+function renderGpuiSection(entry) {
+  const names = gpuiNightlyAssetNames(entry.version);
+  const hasMacos = Boolean(entry.platforms["gpui-macos"]);
+  const hasLinux = Boolean(entry.platforms["gpui-linux"]);
+  const lines = [
+    "### ⚠️ GPUI Native — NATIVE-EXPERIMENTAL",
+    "**For testers only.** Features may be missing or broken. Bring a running Paseo daemon. Use Direct connection or paste a pairing link. QR scanning is unavailable. Download updates manually.",
+    "",
+  ];
+
+  if (!hasMacos && !hasLinux) {
+    lines.push("GPUI Native (`NATIVE-EXPERIMENTAL`) builds were not included in this Nightly.");
+    return lines;
+  }
+
+  lines.push(
+    `In Assets, look for **\`${GPUI_EXPERIMENTAL_PREFIX}\`** (checksums in \`${names.checksums}\`):`,
+  );
+  if (hasMacos) {
+    lines.push(
+      `* Apple silicon, macOS 15+ (\`${names.macos}\`) · open the DMG and copy Paseo GPUI.app to Applications`,
+    );
+  }
+  if (hasLinux) {
+    lines.push(
+      `* Linux x64, Ubuntu 24.04 test target (\`${names.linux}\`) · extract the tar.gz and run \`./paseo-gpui-linux-x64/paseo-gpui\` · requires a graphical desktop and Vulkan`,
+    );
+  }
+  return lines;
+}
+
 /**
- * The rolling release body: the newest published Nightly's notes and what
- * each platform has. Pass `version` to preview a planned Nightly's notes.
+ * The per-Nightly GitHub prerelease body. Pass `version` to render notes for a
+ * specific Nightly (including a preview during `plan`); omit to render the
+ * newest published Nightly.
  */
 export function renderNightlyNotes(state, { repository, version }) {
-  const newest = version ? findNightly(state, version) : newestPublished(state);
-  if (!newest) {
+  const entry = version ? findNightly(state, version) : newestPublished(state);
+  if (!entry) {
     return "No Nightly has been published yet.";
   }
   const source = `https://github.com/${repository}`;
+  const tag = nightlyReleaseTag(entry.version);
 
   const lines = [
     `A new Nightly is built from main on days it changes. Things may break. Choose Stable if you rely on Paseo for everyday work.`,
     "",
-    `**${newest.version}** from [\`${newest.commit.slice(0, 12)}\`](${source}/commit/${newest.commit}), built ${newest.createdAt}.`,
+    `**${tag}** from [\`${entry.commit.slice(0, 12)}\`](${source}/commit/${entry.commit}), built ${entry.createdAt}.`,
     "",
-    // GitHub's "Source code" downloads on this release follow its tag, not this Nightly.
-    `Source code: [browse](${source}/tree/${newest.commit}) · [download](${source}/archive/${newest.commit}.tar.gz). The Source code archives below are not this Nightly.`,
-    "",
-    "| Platform | Nightly | Available since |",
+    "| Platform | Status | Available since |",
     "| --- | --- | --- |",
   ];
+
+  const isVisibleMobilePlatform = (platform) => {
+    const hasEntryStatus = Boolean(entry.platforms[platform] || entry.pendingPlatforms?.[platform]);
+    return hasEntryStatus || platformHead(state, platform) !== null;
+  };
   const visiblePlatforms = [
     ...CORE_NIGHTLY_PLATFORMS,
-    ...MOBILE_NIGHTLY_PLATFORMS.filter((platform) => platformHead(state, platform) !== null),
+    ...MOBILE_NIGHTLY_PLATFORMS.filter(isVisibleMobilePlatform),
+    ...GPUI_NIGHTLY_PLATFORMS.filter((platform) => Boolean(entry.platforms[platform])),
   ];
+
   for (const platform of visiblePlatforms) {
-    const head = platformHead(state, platform);
-    lines.push(
-      head
-        ? `| ${PLATFORM_LABELS[platform]} | ${head.version} | ${head.platforms[platform].availableAt} |`
-        : `| ${PLATFORM_LABELS[platform]} | Not available | |`,
-    );
+    const info = entry.platforms[platform];
+    if (info) {
+      lines.push(`| ${PLATFORM_LABELS[platform]} | ${entry.version} | ${info.availableAt} |`);
+    } else if (entry.pendingPlatforms?.[platform]) {
+      lines.push(`| ${PLATFORM_LABELS[platform]} | Pending review | |`);
+    } else {
+      lines.push(`| ${PLATFORM_LABELS[platform]} | Not included | |`);
+    }
   }
 
-  if (newest.notes.sinceNightly !== null && newest.previous) {
+  lines.push(
+    "",
+    "### Regular desktop downloads",
+    "[Download Electron Nightly](https://paseo.sh/download?channel=nightly) for the usual desktop experience.",
+    "",
+    "---",
+    "",
+    ...renderGpuiSection(entry),
+    "",
+    "---",
+  );
+
+  if (entry.notes.sinceNightly !== null && entry.previous) {
     lines.push(
       "",
-      `### Since last Nightly ${newest.previous.version}`,
+      `### Since last Nightly ${nightlyReleaseTag(entry.previous.version)}`,
       "",
-      formatPullRequestList(state, newest.notes.sinceNightly, repository),
+      formatPullRequestList(state, entry.notes.sinceNightly, repository),
     );
   }
   lines.push(
     "",
-    `### Since Stable ${newest.stable.version}`,
+    `### Since Stable ${entry.stable.version}`,
     "",
-    formatPullRequestList(state, newest.notes.sinceStable, repository),
-    "",
-    `Every Nightly, its commit and its notes are kept in \`${NIGHTLY_STATE_ASSET}\` on this release.`,
+    formatPullRequestList(state, entry.notes.sinceStable, repository),
   );
   return `${lines.join("\n")}\n`;
 }
 
 // ---------------------------------------------------------------------------
-// Download rotation
+// Release discovery & pruning (keeps GitHub releases.atom uncrowded)
 // ---------------------------------------------------------------------------
 
-const VERSIONED_ASSET = new RegExp(
-  `^(?:Paseo-(?:Setup-)?|SHA256SUMS-)(?<version>${NIGHTLY_VERSION_SOURCE})[-.]`,
-);
+/**
+ * Picks the newest Nightly release (published or draft, by semver descending)
+ * that holds `nightly.json`, and collects all existing Nightly release tags so
+ * same-day build numbers never collide even after a crashed draft.
+ */
+export function selectLatestStateRelease(releases) {
+  const nightlyReleases = releases
+    .filter((release) => isNightlyReleaseTag(release?.tag_name))
+    .sort((left, right) => compareReleaseVersions(right.tag_name.slice(1), left.tag_name.slice(1)));
+
+  const existingTags = nightlyReleases.map((release) => release.tag_name);
+  const draftTags = nightlyReleases
+    .filter((release) => release.draft === true)
+    .map((release) => release.tag_name);
+  const hasCompleteStateAsset = (release) =>
+    (release.assets ?? []).some(
+      (asset) => asset?.name === NIGHTLY_STATE_ASSET && asset?.state !== "starter",
+    );
+  const stateRelease = nightlyReleases.find(hasCompleteStateAsset) ?? null;
+  const newestPublishedRelease = nightlyReleases.find(
+    (release) => release.draft !== true && release.prerelease === true,
+  );
+  const fellBackPastPublished =
+    newestPublishedRelease &&
+    (!stateRelease ||
+      compareReleaseVersions(
+        stateRelease.tag_name.slice(1),
+        newestPublishedRelease.tag_name.slice(1),
+      ) < 0);
+  if (fellBackPastPublished) {
+    throw new Error(
+      `Published Nightly ${newestPublishedRelease.tag_name} is missing a completed ${NIGHTLY_STATE_ASSET}; refusing to fall back to an older snapshot.`,
+    );
+  }
+
+  return { stateRelease, existingTags, draftTags };
+}
 
 /**
- * Release assets to delete: downloads of Nightlies older than the newest
- * `keep`, except a build that is still the newest on some platform. The
- * record in nightly.json is never rotated.
+ * Lists older Nightly releases to prune so GitHub's 10-entry `releases.atom`
+ * feed always keeps non-Nightly slots for Stable and legacy Beta updaters.
+ *
+ * - Keeps the newest `keep` published Nightly prereleases (by semver descending).
+ * - Deletes abandoned Nightly drafts strictly older than `newestPublishedVersion`.
+ * - Never touches Stable, Beta, or non-Nightly releases.
  */
-export function listRotatedAssets(state, assetNames, { keep = NIGHTLY_KEPT_BUILDS } = {}) {
-  const retained = new Set(state.nightlies.slice(0, keep).map((nightly) => nightly.version));
-  for (const platform of NIGHTLY_PLATFORMS) {
-    const head = platformHead(state, platform);
-    if (head) {
-      retained.add(head.version);
-    }
+export function listPrunedNightlyReleases(
+  releases,
+  { keep = NIGHTLY_KEPT_RELEASES, newestPublishedVersion = null } = {},
+) {
+  const nightlyReleases = releases.filter((release) => isNightlyReleaseTag(release?.tag_name));
+
+  const published = nightlyReleases
+    .filter((release) => !release.draft && release.prerelease)
+    .sort((left, right) => compareReleaseVersions(right.tag_name.slice(1), left.tag_name.slice(1)));
+  const publishedToDelete = published.slice(keep);
+
+  let draftsToDelete = [];
+  if (newestPublishedVersion) {
+    const isOlderDraft = (release) =>
+      release.draft === true &&
+      compareReleaseVersions(release.tag_name.slice(1), newestPublishedVersion) < 0;
+    draftsToDelete = nightlyReleases.filter(isOlderDraft);
   }
-  return assetNames.filter((name) => {
-    const version = name.match(VERSIONED_ASSET)?.groups?.version;
-    return version !== undefined && !retained.has(version);
-  });
+
+  return { publishedToDelete, draftsToDelete };
 }
 
 // ---------------------------------------------------------------------------
 // Command line, used by .github/workflows/nightly.yml
 // ---------------------------------------------------------------------------
 
-function parseOptions(argv) {
+export function parseOptions(argv) {
   const options = {};
   for (let index = 0; index < argv.length; index += 2) {
     const flag = argv[index];
@@ -684,7 +901,7 @@ function parseOptions(argv) {
   return options;
 }
 
-function requireOption(options, name) {
+export function requireOption(options, name) {
   const value = options[name];
   if (!value) {
     throw new Error(`Missing --${name}.`);
@@ -734,106 +951,228 @@ function createGhRunLookup(repository, workflow) {
   };
 }
 
-function runCommand(command, options) {
-  switch (command) {
-    case "plan": {
-      const statePath = requireOption(options, "state");
-      const stableTag = requireOption(options, "stable-tag");
-      const git = createGit(options.cwd ?? process.cwd());
-      const source = options.source || resolveMainHead(git);
-      const plan = planNightly({
-        state: readState(statePath),
-        git,
-        source,
-        stable: {
-          tag: stableTag,
-          version: parseReleaseVersion(stableTag.replace(/^v/, "")).version,
-        },
-        now: options.now ? new Date(options.now) : new Date(),
-      });
-      writeFileSync(statePath, serializeNightlyState(plan.state));
-      if (plan.action === "skip") {
-        const outputs = { action: "skip", reason: plan.reason };
-        if (hasPendingIosBuilds(plan.state)) {
-          outputs.has_pending_ios = "true";
-        }
-        writeOutputs(outputs);
-        return;
-      }
-      writeOutputs({
-        action: "build",
-        version: plan.version,
-        commit: plan.commit,
-        platforms: plan.platforms.join(" "),
-      });
-      return;
-    }
-    case "retry": {
-      const statePath = requireOption(options, "state");
-      const retry = retryNightly(readState(statePath), requireOption(options, "version"));
-      if (retry.action === "skip") {
-        writeOutputs({ action: "skip", reason: retry.reason });
-        return;
-      }
-      writeOutputs({
-        action: "build",
-        version: retry.version,
-        commit: retry.commit,
-        platforms: retry.platforms.join(" "),
-      });
-      return;
-    }
-    case "find-desktop-run": {
-      const repository = requireOption(options, "repository");
-      const version = requireOption(options, "version");
-      const platforms = requireOption(options, "platforms").split(/\s+/).filter(Boolean);
-      const runId = findReusableDesktopRun({
-        version,
-        platforms,
-        ...createGhRunLookup(repository, "desktop-release.yml"),
-      });
-      if (runId !== null) {
-        process.stdout.write(`${runId}\n`);
-      }
-      return;
-    }
-    case "find-android-run": {
-      const repository = requireOption(options, "repository");
-      const version = requireOption(options, "version");
-      const runId = findReusableAndroidRun({
-        version,
-        ...createGhRunLookup(repository, "android-apk-release.yml"),
-      });
-      if (runId !== null) {
-        process.stdout.write(`${runId}\n`);
-      }
-      return;
-    }
-    case "testflight-changelog": {
-      const statePath = requireOption(options, "state");
-      const version = requireOption(options, "version");
-      process.stdout.write(`${renderTestFlightChangelog(readState(statePath), { version })}\n`);
-      return;
-    }
-    case "parse-ios-result": {
-      const filePath = requireOption(options, "file");
-      const raw = readFileSync(filePath, "utf8");
-      process.stdout.write(`${JSON.stringify(parseEasIosWorkflowResult(raw))}\n`);
-      return;
-    }
-    case "notes": {
-      const statePath = requireOption(options, "state");
-      process.stdout.write(
-        renderNightlyNotes(readState(statePath), {
-          repository: requireOption(options, "repository"),
-          version: options.version,
-        }),
-      );
-      return;
-    }
-    default:
-      throw new Error(`Unknown command "${command}".`);
+export function findReleaseByTag(releases, tag) {
+  const exactPublished = releases.find((release) => !release.draft && release.tag_name === tag);
+  if (exactPublished) {
+    return exactPublished;
   }
+  return releases.find((release) => release.draft === true && release.tag_name === tag) ?? null;
+}
+
+const GITHUB_HOSTED_PLATFORMS = new Set([
+  ...REQUIRED_DESKTOP_PLATFORMS,
+  "android",
+  ...GPUI_NIGHTLY_PLATFORMS,
+]);
+
+/**
+ * Reconciles `nightly.json` against live GitHub release draft status so a
+ * failed draft promotion can never leave an unpublished draft marked published
+ * or expose draft GitHub-hosted assets as tester-available (preserving
+ * independent npm and iOS availability).
+ * Accepts either release objects (`{ draft, tag_name }`) or draft tag strings.
+ */
+export function reconcileDraftReleases(state, releasesOrDraftTags) {
+  const draftVersions = new Set();
+  for (const item of releasesOrDraftTags ?? []) {
+    if (typeof item === "string") {
+      if (isNightlyReleaseTag(item)) {
+        draftVersions.add(item.trim().slice(1));
+      }
+      continue;
+    }
+    if (item?.draft === true && isNightlyReleaseTag(item?.tag_name)) {
+      draftVersions.add(item.tag_name.trim().slice(1));
+    }
+  }
+  if (draftVersions.size === 0) {
+    return state;
+  }
+  let changed = false;
+  const nightlies = state.nightlies.map((nightly) => {
+    if (!draftVersions.has(nightly.version)) {
+      return nightly;
+    }
+    const hostedAvailable = Object.keys(nightly.platforms ?? {}).filter((platform) =>
+      GITHUB_HOSTED_PLATFORMS.has(platform),
+    );
+    if (!nightly.publishedAt && hostedAvailable.length === 0) {
+      return nightly;
+    }
+    changed = true;
+    const platforms = { ...nightly.platforms };
+    const staged = new Set(nightly.stagedPlatforms ?? []);
+    for (const platform of hostedAvailable) {
+      delete platforms[platform];
+      staged.add(platform);
+    }
+    const next = { ...nightly, publishedAt: null, platforms };
+    if (staged.size > 0) {
+      next.stagedPlatforms = [...staged];
+    }
+    return next;
+  });
+  if (!changed) {
+    return state;
+  }
+  return { ...state, nightlies };
+}
+
+function fetchProjectedReleases(options) {
+  if (options["releases-file"]) {
+    return JSON.parse(readFileSync(options["releases-file"], "utf8"));
+  }
+  return JSON.parse(
+    execFileSync(
+      "gh",
+      [
+        "api",
+        `repos/${requireOption(options, "repository")}/releases?per_page=100`,
+        "--jq",
+        RELEASES_JQ_FILTER,
+      ],
+      { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
+    ),
+  );
+}
+
+function runFindStateReleaseCommand(options) {
+  const releases = fetchProjectedReleases(options);
+  const { stateRelease, existingTags, draftTags } = selectLatestStateRelease(releases);
+  let lookup = "";
+  if (stateRelease) {
+    lookup = getReleaseLookupTag(stateRelease);
+  }
+  writeOutputs({
+    lookup,
+    tag: stateRelease?.tag_name ?? "",
+    existing_tags: existingTags.join(" "),
+    draft_tags: draftTags.join(" "),
+  });
+}
+
+function runFindReleaseCommand(options) {
+  const releases = fetchProjectedReleases(options);
+  const target = findReleaseByTag(releases, requireOption(options, "tag"));
+  if (target) {
+    process.stdout.write(`${getReleaseLookupTag(target)}\n`);
+  }
+}
+
+function runPlanCommand(options) {
+  const statePath = requireOption(options, "state");
+  const stableTag = requireOption(options, "stable-tag");
+  const existingTags = (options["existing-tags"] ?? "").split(/\s+/).filter(Boolean);
+  const draftTags = (options["draft-tags"] ?? "").split(/\s+/).filter(Boolean);
+  const git = createGit(options.cwd ?? process.cwd());
+  const source = options.source || resolveMainHead(git);
+  const plan = planNightly({
+    state: reconcileDraftReleases(readState(statePath), draftTags),
+    git,
+    source,
+    stable: {
+      tag: stableTag,
+      version: parseReleaseVersion(stableTag.replace(/^v/, "")).version,
+    },
+    now: options.now ? new Date(options.now) : new Date(),
+    existingTags,
+  });
+  writeFileSync(statePath, serializeNightlyState(plan.state));
+  if (plan.action === "skip") {
+    const outputs = {
+      action: "skip",
+      reason: plan.reason,
+      target_version: plan.targetVersion ?? "",
+    };
+    if (hasPendingIosBuilds(plan.state)) {
+      outputs.has_pending_ios = "true";
+    }
+    writeOutputs(outputs);
+    return;
+  }
+  writeOutputs({
+    action: "build",
+    version: plan.version,
+    tag: nightlyReleaseTag(plan.version),
+    commit: plan.commit,
+    platforms: plan.platforms.join(" "),
+  });
+}
+
+function runRetryCommand(options) {
+  const statePath = requireOption(options, "state");
+  const draftTags = (options["draft-tags"] ?? "").split(/\s+/).filter(Boolean);
+  let existingReleaseTags;
+  if (Object.hasOwn(options, "existing-tags")) {
+    existingReleaseTags = new Set((options["existing-tags"] ?? "").split(/\s+/).filter(Boolean));
+  }
+  const reconciledState = reconcileDraftReleases(readState(statePath), draftTags);
+  const retry = retryNightly(reconciledState, requireOption(options, "version"), {
+    existingReleaseTags,
+  });
+  if (retry.action === "skip") {
+    writeOutputs({ action: "skip", reason: retry.reason });
+    return;
+  }
+  writeOutputs({
+    action: "build",
+    version: retry.version,
+    tag: nightlyReleaseTag(retry.version),
+    commit: retry.commit,
+    platforms: retry.platforms.join(" "),
+  });
+}
+
+const CLI_COMMANDS = {
+  "find-state-release": runFindStateReleaseCommand,
+  "find-release": runFindReleaseCommand,
+  plan: runPlanCommand,
+  retry: runRetryCommand,
+  "find-desktop-run": (options) => {
+    const runId = findReusableDesktopRun({
+      version: requireOption(options, "version"),
+      platforms: requireOption(options, "platforms").split(/\s+/).filter(Boolean),
+      ...createGhRunLookup(requireOption(options, "repository"), "desktop-release.yml"),
+    });
+    if (runId !== null) {
+      process.stdout.write(`${runId}\n`);
+    }
+  },
+  "find-android-run": (options) => {
+    const runId = findReusableAndroidRun({
+      version: requireOption(options, "version"),
+      ...createGhRunLookup(requireOption(options, "repository"), "android-apk-release.yml"),
+    });
+    if (runId !== null) {
+      process.stdout.write(`${runId}\n`);
+    }
+  },
+  "testflight-changelog": (options) => {
+    const text = renderTestFlightChangelog(readState(requireOption(options, "state")), {
+      version: requireOption(options, "version"),
+    });
+    process.stdout.write(`${text}\n`);
+  },
+  "parse-ios-result": (options) => {
+    const raw = readFileSync(requireOption(options, "file"), "utf8");
+    process.stdout.write(`${JSON.stringify(parseEasIosWorkflowResult(raw))}\n`);
+  },
+  notes: (options) => {
+    process.stdout.write(
+      renderNightlyNotes(readState(requireOption(options, "state")), {
+        repository: requireOption(options, "repository"),
+        version: options.version,
+      }),
+    );
+  },
+};
+
+function runCommand(command, options) {
+  const handler = CLI_COMMANDS[command];
+  if (!handler) {
+    throw new Error(`Unknown command "${command}".`);
+  }
+  handler(options);
 }
 
 if (isMainModule(import.meta.url)) {

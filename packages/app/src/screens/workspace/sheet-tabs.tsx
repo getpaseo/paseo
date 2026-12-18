@@ -10,6 +10,8 @@ import {
   type IsolatedBottomSheetModalRef,
   systemBackPress,
 } from "@/components/ui/isolated-bottom-sheet-modal";
+import { isNative } from "@/constants/platform";
+import { useBlockMobilePanelOpenGestures } from "@/mobile-panels/provider";
 import {
   SheetPane,
   useSheetPaneBridge,
@@ -134,15 +136,15 @@ function PresentedSheetTab({
     [requestClose],
   );
   const close = useCallback(() => sheetRef.current?.close(), []);
-  // Only the workspace on screen owns Back.
-  const ownsBackPress = isTop && isOnScreen;
+  const isActiveSheet = isTop && isOnScreen;
+  useBlockMobilePanelOpenGestures(isNative && isActiveSheet);
   useEffect(() => {
-    if (!ownsBackPress) return;
+    if (!isActiveSheet) return;
     return systemBackPress.subscribe(() => {
       close();
       return true;
     });
-  }, [close, ownsBackPress]);
+  }, [close, isActiveSheet]);
 
   return (
     <IsolatedBottomSheetModal
