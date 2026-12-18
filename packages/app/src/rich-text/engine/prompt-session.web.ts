@@ -118,7 +118,6 @@ type KeyPress = Pick<PromptKeyEvent, "key" | "shiftKey" | "altKey" | "ctrlKey" |
 
 const NO_MODIFIERS = { shiftKey: false, altKey: false, ctrlKey: false, metaKey: false };
 
-/** The prompt text of the last document read, kept until the document changes. */
 interface ReplaceInput {
   view: EditorView;
   /** The prompt's new text, in any line breaks. */
@@ -126,6 +125,7 @@ interface ReplaceInput {
   selection: PromptSelection;
 }
 
+/** The prompt text of the last document read, kept until the document changes. */
 interface TextCache {
   doc: Node;
   text: string;
