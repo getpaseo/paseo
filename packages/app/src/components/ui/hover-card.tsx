@@ -175,12 +175,25 @@ function PointerHoverCard({
     return releaseLayer;
   }, [isOpen, releaseLayer]);
 
+  const dismiss = useCallback(() => {
+    const content = contentRef.current;
+    const trigger = triggerRef.current;
+    if (
+      isWeb &&
+      content instanceof HTMLElement &&
+      content.contains(document.activeElement) &&
+      trigger instanceof HTMLElement
+    ) {
+      trigger.focus({ preventScroll: true });
+    }
+    closeWithFade();
+  }, [closeWithFade]);
+
   const keyPressed = useCallback(
     (event: KeyboardInputEvent): boolean => {
       if (event.key === "Escape" && isOpen) {
         event.preventDefault();
-        if (focusInside()) (triggerRef.current as unknown as HTMLElement | null)?.focus();
-        closeWithFade();
+        dismiss();
         return true;
       }
       if (!isWeb) return false;
@@ -204,7 +217,7 @@ function PointerHoverCard({
       }
       return false;
     },
-    [closeWithFade, focusInside, isOpen, openNow],
+    [dismiss, focusInside, isOpen, openNow],
   );
 
   const { ref: setOverlayScope } = useOverlayRegistration({
@@ -282,7 +295,7 @@ function PointerHoverCard({
     const { left, right } = trigger.getBoundingClientRect();
     const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry && Math.abs(entry.boundingClientRect.left - left) > 1) closeWithFade();
+        if (entry && Math.abs(entry.boundingClientRect.left - left) > 1) dismiss();
       },
       {
         rootMargin: `0px ${Math.ceil(right) + 1 - window.innerWidth}px 0px ${1 - Math.floor(left)}px`,
@@ -291,7 +304,7 @@ function PointerHoverCard({
     );
     observer.observe(trigger);
     return () => observer.disconnect();
-  }, [closeWithFade, isOpen]);
+  }, [dismiss, isOpen]);
 
   // While open, the safe zone covers trigger + content + the bridge between
   // them. Close only fires when the pointer leaves the safe zone; re-entering
