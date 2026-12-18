@@ -10,8 +10,9 @@ import { BuiltinPluginLoader } from "../plugins/builtin/index.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { execFileSync } from "node:child_process";
+import { BUILTIN_PROVIDER_IDS } from "@getpaseo/protocol/provider-manifest";
 import { createDaemonTestContext } from "../test-utils/index.js";
-import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
+import { createTestAgentClient, createTestAgentClients } from "../test-utils/fake-agent-client.js";
 
 function isBinaryInstalled(binary: string): boolean {
   try {
@@ -283,6 +284,51 @@ async function waitForFixture(condition: () => boolean, description: string): Pr
   }
 }
 
+test("answers a directory the client never asked about with a hash it already holds", async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "paseo-known-hashes-"));
+  const agentClients = createTestAgentClients();
+  const daemon = await createTestPaseoDaemon({
+    mcpEnabled: false,
+    agentClients,
+    // Keep host-installed provider CLIs out of a snapshot test that only checks hash reuse.
+    providerOverrides: Object.fromEntries(
+      BUILTIN_PROVIDER_IDS.map((id) => [id, { enabled: id in agentClients }]),
+    ),
+  });
+  const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  const settled = (cwd: string) =>
+    vi.waitFor(
+      async () => {
+        const snapshot = await client.getProvidersSnapshot({ cwd });
+        expect(snapshot.entries.map((entry) => entry.status)).not.toContain("loading");
+        return snapshot;
+      },
+      { timeout: 30_000 },
+    );
+  try {
+    await client.connect();
+    const repo = await settled(path.join(root, "repo"));
+    expect(repo.entries.some((entry) => entry.status === "ready")).toBe(true);
+    const worktree = path.join(root, "worktree");
+    // The daemon discovers the worktree on its own; this client has no hash recorded for it.
+    expect((await settled(worktree)).snapshotHash).toBe(repo.snapshotHash);
+
+    const reply = await client.getProvidersSnapshot({
+      cwd: worktree,
+      knownHashes: ["another-held-hash", repo.snapshotHash!],
+    });
+    expect(reply).toMatchObject({
+      notModified: true,
+      snapshotHash: repo.snapshotHash,
+      entries: [],
+    });
+  } finally {
+    await client.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 60000);
+
 test("bundled fx requires a config entry and lists models instead of its providers", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-fx-optin-"));
   const record = path.join(root, "launches.txt");
@@ -408,7 +454,7 @@ test("bundled Hoplite requires a config entry and removal survives restart", asy
     await daemon.close();
     daemon = await createTestPaseoDaemon({
       ...options,
-      staticDir: daemon.staticDir,
+      workDir: daemon.workDir,
       providerOverrides: loadConfig(daemon.paseoHome, { env: {} }).providerOverrides,
     });
     client = await connect();
@@ -430,7 +476,7 @@ test("bundled Hoplite requires a config entry and removal survives restart", asy
     await daemon.close();
     daemon = await createTestPaseoDaemon({
       ...options,
-      staticDir: daemon.staticDir,
+      workDir: daemon.workDir,
       providerOverrides: loadConfig(daemon.paseoHome, { env: {} }).providerOverrides,
     });
     client = await connect();
@@ -449,7 +495,7 @@ test("bundled Hoplite requires a config entry and removal survives restart", asy
     await client.close();
     await daemon.close();
     await rm(root, { recursive: true, force: true });
-    await rm(daemon.staticDir, { recursive: true, force: true });
+    await rm(daemon.workDir, { recursive: true, force: true });
   }
 }, 60000);
 
@@ -703,7 +749,7 @@ async function withRestartedThinkingChat(
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-acp-thinking-resume-"));
   const options = {
     paseoHomeRoot: root,
-    staticDir: path.join(root, "static"),
+    workDir: path.join(root, "static"),
     cleanup: false,
     mcpEnabled: false,
     pluginsEnabled: false,

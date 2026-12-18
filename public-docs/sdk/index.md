@@ -3,7 +3,7 @@ title: TypeScript SDK
 description: Run Paseo coding agents from a TypeScript program.
 nav: Overview
 order: 50
-category: TypeScript SDK
+category: Getting started
 ---
 
 # TypeScript SDK

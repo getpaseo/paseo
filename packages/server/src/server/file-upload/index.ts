@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { appendFile, mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
+import { appendFile, lstat, mkdir, open, realpath, rm, writeFile } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, sep } from "node:path";
 
 import { FileTransferOpcode, type FileTransferFrame } from "@getpaseo/protocol/binary-frames/index";
@@ -217,6 +217,7 @@ export class FileUploadStore {
   }
 
   private async startWriting(upload: PendingUpload): Promise<void> {
+    if (upload.started) throw new Error("Upload begin frame repeated.");
     await mkdir(join(this.paseoHome, "uploads", upload.id), { recursive: true });
     await writeFile(upload.path, new Uint8Array());
     upload.started = true;
@@ -237,6 +238,7 @@ export class FileUploadStore {
   }
 
   private async completeUpload(upload: PendingUpload): Promise<FileUploadResponse> {
+    if (!upload.started) throw new Error("Upload ended before file begin.");
     this.clearPendingUpload(upload);
     if (upload.receivedBytes !== upload.size) {
       await this.removeUploadDirectory(upload);
@@ -245,6 +247,7 @@ export class FileUploadStore {
         `Upload size mismatch: expected ${upload.size}, received ${upload.receivedBytes}.`,
       );
     }
+    await assertUploadedFileMatches(upload);
     upload.completed = true;
     return buildUploadResponse(upload, null);
   }
@@ -312,6 +315,18 @@ function buildUploadResponse(upload: PendingUpload, error: string | null): FileU
       error,
     },
   };
+}
+
+// lstat, not stat: the receipt must describe the path itself, not whatever a link points to.
+async function assertUploadedFileMatches(upload: PendingUpload): Promise<void> {
+  const stats = await lstat(upload.path).catch(() => null);
+  if (!stats) throw new Error("Uploaded file is missing on disk.");
+  if (!stats.isFile()) throw new Error("Uploaded file is not a regular file.");
+  if (stats.size !== upload.size) {
+    throw new Error(
+      `Uploaded file size mismatch: expected ${upload.size}, found ${stats.size} on disk.`,
+    );
+  }
 }
 
 // Most file systems cap a single file name at 255 bytes.

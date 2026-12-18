@@ -34,22 +34,74 @@ language, such as OVERVIEW.zh-CN.md. Readers in that language see it instead.
 -->
 `;
 
-const TSCONFIG = {
-  compilerOptions: {
-    target: "ES2020",
-    module: "ESNext",
-    moduleResolution: "Bundler",
-    lib: ["ES2023"],
-    types: ["react"],
-    jsx: "react-jsx",
-    strict: true,
-    skipLibCheck: true,
-    noEmit: true,
-    esModuleInterop: true,
-    allowSyntheticDefaultImports: true,
-  },
-  include: ["**/*.ts", "**/*.tsx"],
-};
+const GITIGNORE = "node_modules/\n";
+
+function createTsConfig(serverOnly: boolean) {
+  return {
+    compilerOptions: {
+      target: "ES2020",
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      lib: ["ES2023"],
+      types: serverOnly ? ["node"] : ["react", "node"],
+      ...(serverOnly ? {} : { jsx: "react-jsx" }),
+      strict: true,
+      skipLibCheck: true,
+      noEmit: true,
+      esModuleInterop: true,
+      allowSyntheticDefaultImports: true,
+    },
+    include: serverOnly ? ["**/*.ts"] : ["**/*.ts", "**/*.tsx"],
+  };
+}
+
+function createPackageJson(id: string, version: string, serverOnly: boolean) {
+  return {
+    name: id,
+    private: true,
+    version: "0.0.0",
+    files: serverOnly
+      ? [
+          "paseo-plugin.json",
+          "OVERVIEW.md",
+          "OVERVIEW.*.md",
+          "index.server.ts",
+          "index.server.tsx",
+          "server/",
+        ]
+      : [
+          "paseo-plugin.json",
+          "OVERVIEW.md",
+          "OVERVIEW.*.md",
+          "index.client.ts",
+          "index.client.tsx",
+          "index.server.ts",
+          "index.server.tsx",
+          "client/",
+          "server/",
+          "shared/",
+        ],
+    scripts: { typecheck: "tsc --noEmit" },
+    devDependencies: {
+      "@getpaseo/plugin": version,
+      ...(serverOnly
+        ? {}
+        : {
+            "@tanstack/react-query": "^5.90.11",
+          }),
+      "@types/node": "^20.9.0",
+      ...(serverOnly
+        ? {}
+        : {
+            "@types/react": "~19.2.0",
+            react: "19.1.0",
+            "react-native": "0.81.5",
+          }),
+      typescript: "^5.9.3",
+      zod: "^4.4.3",
+    },
+  };
+}
 
 const CLIENT_ENTRY = `import type { PluginClientContext, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { SidebarRow } from "@getpaseo/plugin/client/ui";
@@ -162,17 +214,39 @@ export async function openExternal(url: string): Promise<void> {
 }
 `;
 
+const SERVER_ONLY_ENTRY = `import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { createGreeting } from "./server/greeting";
+
+export default function contribute(server: PluginServerContext) {
+  server.addHook("agent.create.after", async ({ agent }) => {
+    console.log(createGreeting(agent.id));
+  });
+  return () => {};
+}
+`;
+
+const SERVER_ONLY_GREETING = `export function createGreeting(name: string) {
+  return "Hello, " + name + "!";
+}
+`;
+
 export interface PluginScaffold {
   id: string;
   directory: string;
 }
 
+export interface ScaffoldPluginOptions {
+  id?: string;
+  serverOnly?: boolean;
+}
+
 export async function scaffoldPluginDirectory(
   targetDirectory: string,
-  requestedId?: string,
+  options: ScaffoldPluginOptions = {},
 ): Promise<PluginScaffold> {
   const directory = path.resolve(targetDirectory);
-  const id = PluginIdSchema.parse(requestedId ?? path.basename(directory));
+  const id = PluginIdSchema.parse(options.id ?? path.basename(directory));
+  const serverOnly = options.serverOnly === true;
   await mkdir(directory, { recursive: true });
   const existing = await readdir(directory);
   if (existing.length > 0) {
@@ -180,33 +254,8 @@ export async function scaffoldPluginDirectory(
   }
 
   const version = resolveCliVersion();
-  const packageJson = {
-    name: id,
-    private: true,
-    version: "0.0.0",
-    files: [
-      "paseo-plugin.json",
-      "OVERVIEW.md",
-      "OVERVIEW.*.md",
-      "index.client.ts",
-      "index.client.tsx",
-      "index.server.ts",
-      "index.server.tsx",
-      "client/",
-      "server/",
-      "shared/",
-    ],
-    scripts: { typecheck: "tsc --noEmit" },
-    devDependencies: {
-      "@getpaseo/plugin": version,
-      "@tanstack/react-query": "^5.90.11",
-      "@types/react": "~19.2.0",
-      react: "19.1.0",
-      "react-native": "0.81.5",
-      typescript: "^5.9.3",
-      zod: "^4.4.3",
-    },
-  };
+  const packageJson = createPackageJson(id, version, serverOnly);
+  const tsconfig = createTsConfig(serverOnly);
   const files = new Map<string, string>([
     [
       "paseo-plugin.json",
@@ -224,17 +273,24 @@ export async function scaffoldPluginDirectory(
     ],
     ["OVERVIEW.md", OVERVIEW],
     ["package.json", `${JSON.stringify(packageJson, null, 2)}\n`],
-    ["tsconfig.json", `${JSON.stringify(TSCONFIG, null, 2)}\n`],
-    ["index.client.tsx", CLIENT_ENTRY],
-    ["index.server.ts", SERVER_ENTRY],
-    ["shared/greeting.ts", SHARED_GREETING],
-    ["server/greeting.ts", SERVER_GREETING],
-    ["client/greeting.tsx", CLIENT_GREETING],
-    ["client/web.ts", CLIENT_WEB],
+    ["tsconfig.json", `${JSON.stringify(tsconfig, null, 2)}\n`],
+    [".gitignore", GITIGNORE],
+    ...(serverOnly
+      ? ([
+          ["index.server.ts", SERVER_ONLY_ENTRY],
+          ["server/greeting.ts", SERVER_ONLY_GREETING],
+        ] as const)
+      : ([
+          ["index.client.tsx", CLIENT_ENTRY],
+          ["index.server.ts", SERVER_ENTRY],
+          ["shared/greeting.ts", SHARED_GREETING],
+          ["server/greeting.ts", SERVER_GREETING],
+          ["client/greeting.tsx", CLIENT_GREETING],
+          ["client/web.ts", CLIENT_WEB],
+        ] as const)),
   ]);
-  await Promise.all(
-    ["shared", "server", "client"].map((name) => mkdir(path.join(directory, name))),
-  );
+  const subdirectories = serverOnly ? ["server"] : ["shared", "server", "client"];
+  await Promise.all(subdirectories.map((name) => mkdir(path.join(directory, name))));
   await Promise.all(
     [...files].map(([filename, contents]) =>
       writeFile(path.join(directory, filename), contents, { flag: "wx" }),

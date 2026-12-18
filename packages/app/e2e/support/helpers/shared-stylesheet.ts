@@ -120,7 +120,27 @@ function installSharedStylesheetWatch(): void {
   });
 }
 
+async function flushPendingStylesheetFinalizers(page: Page): Promise<void> {
+  // Unistyles' web registry uses FinalizationRegistry as a GC fallback to remove CSS rules
+  // for previously unmounted nodes whose synchronous remove() was missed. Drain pending GC
+  // finalizers and their Promise.resolve() removal microtasks before starting a measurement
+  // window so earlier unmounts cannot delete rules mid-interaction.
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    await cdp.send("HeapProfiler.collectGarbage");
+  } finally {
+    await cdp.detach();
+  }
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        setTimeout(() => requestAnimationFrame(() => resolve()), 0);
+      }),
+  );
+}
+
 export async function rememberSharedStylesheet(page: Page): Promise<void> {
+  await flushPendingStylesheetFinalizers(page);
   await page.evaluate(`(() => {
     (${installSharedStylesheetWatch.toString()})();
     window.__PASEO_SHARED_STYLESHEET_WATCH__ = {

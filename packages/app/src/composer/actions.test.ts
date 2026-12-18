@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
+import { createAgentQueueModel } from "@/agent-queue/model";
 import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
+import { queuedItem, startAgentQueueDaemon } from "@/test/agent-queue-daemon";
 import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachments/service";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
@@ -324,7 +326,6 @@ describe("cancelComposerAgent", () => {
     client: ComposerCancelClient & { canceledIds: string[] };
     agentId: string;
     isAgentRunning: boolean;
-    isCancellingAgent: boolean;
     isConnected: boolean;
   } {
     const canceledIds: string[] = [];
@@ -337,17 +338,23 @@ describe("cancelComposerAgent", () => {
       },
       agentId: "agent",
       isAgentRunning: true,
-      isCancellingAgent: false,
       isConnected: true,
     };
   }
 
-  it("returns the cancel request when the agent is running, connected, and not already canceling", async () => {
+  it("returns the cancel request when the agent is running and connected", async () => {
     const input = baseInput();
     const result = cancelComposerAgent(input);
     expect(result).not.toBeNull();
     await result;
     expect(input.client.canceledIds).toEqual(["agent"]);
+  });
+
+  it("allows a second cancel request while the first is still running", async () => {
+    const input = baseInput();
+    await cancelComposerAgent(input);
+    await cancelComposerAgent(input);
+    expect(input.client.canceledIds).toEqual(["agent", "agent"]);
   });
 
   it("returns a rejected cancel request to the composer", async () => {
@@ -363,13 +370,6 @@ describe("cancelComposerAgent", () => {
   it("does nothing when the agent is not running", () => {
     const input = baseInput();
     const result = cancelComposerAgent({ ...input, isAgentRunning: false });
-    expect(result).toBeNull();
-    expect(input.client.canceledIds).toEqual([]);
-  });
-
-  it("does nothing when the agent is already being canceled", () => {
-    const input = baseInput();
-    const result = cancelComposerAgent({ ...input, isCancellingAgent: true });
     expect(result).toBeNull();
     expect(input.client.canceledIds).toEqual([]);
   });
@@ -463,31 +463,62 @@ describe("dispatchComposerAgentMessage", () => {
     expect(client.calls[0]?.options.activeTurnBehavior).toBe("steer");
   });
 
-  it("stamps only a steer optimistic row with the daemon active turn ID", async () => {
-    const client = createFakeSendClient();
-    const stream = createFakeStream();
+  it("never stamps a client-guessed turnId on optimistic user messages", async () => {
+    const steerClient = createFakeSendClient();
+    const steerStream = createFakeStream();
     await dispatchComposerAgentMessage({
-      client,
+      client: steerClient,
       agentId: "agent",
       text: "hello",
       attachments: [],
       uploadImages: async () => [],
-      submission: stream,
+      submission: steerStream,
       activeTurnBehavior: "steer",
-      activeTurnId: "turn-1",
     });
-    expect(stream.tail.get("agent")?.[0]).toMatchObject({ turnId: "turn-1" });
-    const legacy = createFakeStream();
+    expect(steerStream.tail.get("agent")?.[0]?.turnId).toBeUndefined();
+    expect(steerClient.calls[0]?.options.activeTurnBehavior).toBe("steer");
+
+    const slashStream = createFakeStream();
     await dispatchComposerAgentMessage({
-      client,
-      agentId: "legacy",
-      text: "hello",
+      client: createFakeSendClient(),
+      agentId: "claude-agent",
+      text: "  /compact  ",
       attachments: [],
       uploadImages: async () => [],
-      submission: legacy,
+      submission: slashStream,
       activeTurnBehavior: "steer",
     });
-    expect(legacy.tail.get("legacy")?.[0]?.turnId).toBeUndefined();
+    expect(slashStream.tail.get("claude-agent")?.[0]?.turnId).toBeUndefined();
+
+    const interruptStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: createFakeSendClient(),
+      agentId: "codex-agent",
+      text: "interrupt this turn",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: interruptStream,
+      activeTurnBehavior: "interrupt",
+    });
+    expect(interruptStream.tail.get("codex-agent")?.[0]?.turnId).toBeUndefined();
+  });
+
+  it("rolls back optimistic steer message cleanly on host rejection", async () => {
+    const rejection = new Error("Host rejected mid-turn prompt");
+    const stream = createFakeStream();
+    await expect(
+      dispatchComposerAgentMessage({
+        client: createFakeSendClient({ rejection }),
+        agentId: "acp-agent",
+        text: "rejected follow-up",
+        attachments: [],
+        uploadImages: async () => [],
+        submission: stream,
+        activeTurnBehavior: "steer",
+      }),
+    ).rejects.toBe(rejection);
+    expect(stream.head.get("acp-agent")).toEqual([]);
+    expect(stream.tail.get("acp-agent") ?? []).toEqual([]);
   });
 
   it("removes the submitted prompt when the host rejects it", async () => {
@@ -898,8 +929,6 @@ describe("enqueueComposerAgentMessage", () => {
   });
 
   it("shows an optimistic row immediately during upload and send, disables it while pending, and reconciles or rolls back cleanly", async () => {
-    const { createAgentQueueModel } = await import("@/agent-queue/model");
-    const { queuedItem, startAgentQueueDaemon } = await import("@/test/agent-queue-daemon");
     const daemon = await startAgentQueueDaemon();
     try {
       await daemon.publish("agent", {

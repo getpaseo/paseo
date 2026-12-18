@@ -3,13 +3,8 @@ import { expect, type Page } from "@playwright/test";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
 import { getE2EDaemonPort } from "./daemon-port";
 import { getServerId } from "./server-id";
-import { expectAppRoute } from "./route-assertions";
 import { waitForWorkspaceTabsVisible } from "./workspace-tabs";
-import {
-  buildHostAgentDetailRoute,
-  buildHostWorkspaceRoute,
-  buildSessionsRoute,
-} from "@/utils/host-routes";
+import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
 
 export interface ArchiveTabAgent {
   id: string;
@@ -219,6 +214,12 @@ export async function expectWorkspaceArchiveOutcome(
   await expectWorkspaceTabVisible(page, input.survivingAgentId);
 }
 
+export async function selectWorkspaceAgentTab(page: Page, agentId: string): Promise<void> {
+  const tab = page.getByTestId(`workspace-tab-agent_${agentId}`).filter({ visible: true });
+  await tab.click();
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+}
+
 export async function closeActiveAgentWithShortcut(page: Page, agentId: string): Promise<void> {
   await page.keyboard.press("Alt+Shift+w");
   await expectWorkspaceTabHidden(page, agentId);
@@ -252,73 +253,18 @@ export async function reloadWorkspace(page: Page, workspaceId: string): Promise<
   await waitForWorkspaceTabsVisible(page);
 }
 
-export async function openSessions(page: Page): Promise<void> {
-  const sessionsButton = page.getByTestId("sidebar-sessions");
-  await expect(sessionsButton).toBeVisible({ timeout: 30_000 });
-  await sessionsButton.click();
-  await expectAppRoute(page, buildSessionsRoute(), { timeout: 30_000 });
-  await expect(page.getByText("History", { exact: true }).last()).toBeVisible({
-    timeout: 30_000,
-  });
-}
-
-const AGENT_ROW_SELECTOR = '[data-testid^="agent-row-"]';
-
-function getSessionRowByTitle(page: Page, title: string) {
-  return page.locator(AGENT_ROW_SELECTOR).filter({ hasText: title }).first();
-}
-
-export async function expectSessionRowVisible(page: Page, title: string): Promise<void> {
-  await expect(getSessionRowByTitle(page, title)).toBeVisible({ timeout: 30_000 });
-}
-
-export async function expectSessionRowArchived(page: Page, title: string): Promise<void> {
-  await expect(getSessionRowByTitle(page, title)).toContainText("Archived", { timeout: 30_000 });
-}
-
-export async function expectSessionRowNotArchived(page: Page, title: string): Promise<void> {
-  await expect(getSessionRowByTitle(page, title)).not.toContainText("Archived", {
-    timeout: 30_000,
-  });
-}
-
-export async function clickSessionRow(page: Page, title: string): Promise<void> {
-  const row = getSessionRowByTitle(page, title);
-  await expect(row).toBeVisible({ timeout: 30_000 });
-  await row.click();
-}
-
-export async function expectSessionsEmptyState(page: Page): Promise<void> {
-  // Guard: the sessions-empty spec owns a pristine daemon, so this helper only
-  // needs to distinguish an empty result from the expected seeded rows.
-  await expect(page.locator(AGENT_ROW_SELECTOR)).toHaveCount(0, { timeout: 5_000 });
-  await expect(page.getByText("No sessions yet")).toBeVisible({ timeout: 30_000 });
-}
-
-export async function archiveAgentFromSessions(
+export async function openArchivedAgent(
   page: Page,
-  input: { agentId: string; title: string },
+  input: { serverId?: string; agentId: string; inApp?: boolean },
 ): Promise<void> {
-  const row = getSessionRowByTitle(page, input.title);
-  await expect(row).toBeVisible({ timeout: 30_000 });
-  const box = await row.boundingBox();
-  if (!box) {
-    throw new Error(`Could not read bounding box for session row ${input.agentId}.`);
+  const route = buildHostAgentDetailRoute(input.serverId ?? getServerId(), input.agentId);
+  if (input.inApp) {
+    await page.evaluate((url) => {
+      window.history.pushState(null, "", url);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    }, route);
+  } else {
+    await page.goto(route);
   }
-
-  // Long-press the row. Idle agents are archived immediately (no modal).
-  // Running/initializing agents show a confirmation modal instead.
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.waitForTimeout(900);
-  await page.mouse.up();
-
-  // If a confirmation modal appears (running agent), click the archive button.
-  const archiveButton = page.getByTestId("agent-action-archive").first();
-  const modalVisible = await archiveButton.isVisible().catch(() => false);
-  if (modalVisible) {
-    await archiveButton.click();
-  }
-
-  await expectSessionRowArchived(page, input.title);
+  await expectArchivedAgentFocused(page, input.agentId);
 }

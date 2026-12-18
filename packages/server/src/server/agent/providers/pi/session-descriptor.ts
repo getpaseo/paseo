@@ -14,9 +14,8 @@ import { createRealpathAwarePathMatcher } from "../../../../utils/path.js";
 const PI_CONFIG_DIR_NAME = ".pi";
 const PI_AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
 const PI_SESSION_DIR_ENV = "PI_CODING_AGENT_SESSION_DIR";
-// Import listing intentionally bounds header parsing to this window. Sessions
-// with unusually large preambles may omit their first-prompt preview.
 const HEAD_BYTES = 64 * 1024;
+const PREVIEW_SCAN_BYTES = 1024 * 1024;
 const TAIL_BYTES = 256 * 1024;
 const FULL_SCAN_LINE_LIMIT = 2_000;
 const PI_SESSION_HEADER_SCAN_BYTES = 1024 * 1024;
@@ -29,6 +28,7 @@ interface PiSessionDescriptorOptions extends ListImportableSessionsOptions {
   runtimeSettings?: ProviderRuntimeSettings;
   env?: NodeJS.ProcessEnv;
   homeDir?: string;
+  reader?: PiSessionFileReader;
 }
 
 interface PiSessionHeader {
@@ -66,6 +66,19 @@ interface RankedSessionFile {
   mtime: Date;
 }
 
+interface PiSessionFileReader {
+  readHead(filePath: string, maxBytes: number): Promise<string | null>;
+  readTail(filePath: string): Promise<string>;
+}
+
+interface PiSessionDescriptorReadOptions {
+  filePath: string;
+  reader?: PiSessionFileReader;
+  matchesCwd?: ((cwd: string) => boolean) | null;
+}
+
+const sessionFileReader: PiSessionFileReader = { readHead: readHeadChunk, readTail };
+
 export interface PiImportSessionConfig {
   model?: string;
   thinkingOptionId?: string;
@@ -88,9 +101,12 @@ export async function listPiImportableSessions(
   const sessions: ImportableProviderSession[] = [];
 
   for (const entry of candidates) {
-    const session = await readPiImportableSession(entry.file);
+    const session = await readPiImportableSession({
+      filePath: entry.file,
+      reader: options.reader,
+      matchesCwd,
+    });
     if (!session) continue;
-    if (matchesCwd && !matchesCwd(session.cwd)) continue;
     sessions.push(session);
     if (sessions.length >= limit) {
       break;
@@ -156,7 +172,7 @@ async function readSessionFileStart(filePath: string, maxBytes: number): Promise
 }
 
 export async function readPiImportSessionConfig(filePath: string): Promise<PiImportSessionConfig> {
-  const descriptor = await readPiSessionDescriptor(filePath);
+  const descriptor = await readPiSessionDescriptor({ filePath });
   if (!descriptor) return {};
   return toPiImportSessionConfig(descriptor);
 }
@@ -270,13 +286,13 @@ async function rankSessionFilesByMtime(files: string[]): Promise<RankedSessionFi
 }
 
 async function readPiImportableSession(
-  filePath: string,
+  options: PiSessionDescriptorReadOptions,
 ): Promise<ImportableProviderSession | null> {
-  const descriptor = await readPiSessionDescriptor(filePath);
+  const descriptor = await readPiSessionDescriptor(options);
   if (!descriptor) return null;
 
   return {
-    providerHandleId: filePath,
+    providerHandleId: options.filePath,
     cwd: descriptor.cwd,
     title: descriptor.title,
     firstPromptPreview: normalizePromptPreview(descriptor.firstUserMessage),
@@ -287,16 +303,29 @@ async function readPiImportableSession(
   };
 }
 
-async function readPiSessionDescriptor(filePath: string): Promise<PiSessionDescriptor | null> {
-  const headChunk = await readHeadChunk(filePath);
+async function readPiSessionDescriptor({
+  filePath,
+  reader = sessionFileReader,
+  matchesCwd,
+}: PiSessionDescriptorReadOptions): Promise<PiSessionDescriptor | null> {
+  const headChunk = await reader.readHead(filePath, HEAD_BYTES);
   if (!headChunk) return null;
   const header = parseSessionHeader(headChunk.split(/\r?\n/u, 1)[0]?.trim() ?? "");
   if (!header) return null;
+  // Workspace misses need only the header, even when the match is an older file.
+  if (matchesCwd && !matchesCwd(header.cwd)) return null;
 
-  const tail = await readTail(filePath).catch(() => "");
+  const tail = await reader.readTail(filePath).catch(() => "");
   const tailInfo = parseSessionTail(tail);
   const headInfo = parseSessionHeadFromChunk(headChunk);
-  const title = tailInfo.title ?? headInfo.title ?? headInfo.firstUserMessage;
+  // Pi can store the entire system prompt before the first user message.
+  // Widen the preview only for matching sessions that filled the initial window.
+  let preview = headInfo;
+  if (!headInfo.firstUserMessage && Buffer.byteLength(headChunk) >= HEAD_BYTES) {
+    const extended = await reader.readHead(filePath, PREVIEW_SCAN_BYTES);
+    if (extended) preview = parseSessionHeadFromChunk(extended);
+  }
+  const title = tailInfo.title ?? preview.title ?? preview.firstUserMessage;
   const model = tailInfo.model ?? headInfo.model;
   const thinkingOptionId = tailInfo.thinkingOptionId ?? headInfo.thinkingOptionId;
   const lastActivityAt =
@@ -305,7 +334,7 @@ async function readPiSessionDescriptor(filePath: string): Promise<PiSessionDescr
   return {
     cwd: header.cwd,
     title,
-    firstUserMessage: headInfo.firstUserMessage,
+    firstUserMessage: preview.firstUserMessage,
     lastUserMessage: tailInfo.lastUserMessage,
     lastActivityAt,
     model,
@@ -320,11 +349,11 @@ function toPiImportSessionConfig(descriptor: PiSessionDescriptor): PiImportSessi
   };
 }
 
-async function readHeadChunk(filePath: string): Promise<string | null> {
+async function readHeadChunk(filePath: string, maxBytes: number): Promise<string | null> {
   const handle = await open(filePath, "r").catch(() => null);
   if (!handle) return null;
   try {
-    const buffer = Buffer.alloc(HEAD_BYTES);
+    const buffer = Buffer.alloc(maxBytes);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     if (bytesRead <= 0) return null;
     return buffer.subarray(0, bytesRead).toString("utf8");

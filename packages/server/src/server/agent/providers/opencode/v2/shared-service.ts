@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { Logger } from "pino";
 import type { ProviderRuntimeSettings } from "../../../provider-launch-config.js";
 import type { OpenCodeBridge } from "../bridge.js";
-import { validateOpenCodeResponse } from "./http-response.js";
+import { AbortGroup } from "./abort-scope.js";
 import { resolveOpenCodeHomeDir } from "../paths.js";
 import { openCodeConfigDirectory, provisionLocalBridge } from "./bridge-provisioning.js";
 import { awaitPaseoPlugin } from "./readiness.js";
@@ -37,7 +37,7 @@ export async function connectSharedService(
 ): Promise<SharedService> {
   const server = selection.server;
   const { logger } = options;
-  const lifetime = new AbortController();
+  const lifetime = new AbortGroup();
   const closed = new Error(`OpenCode external server connection closed (${server.url})`);
   let resolveExited!: (error: Error) => void;
   const exited = new Promise<Error>((resolve) => {
@@ -46,26 +46,8 @@ export async function connectSharedService(
   const authorization = server.password
     ? `Basic ${Buffer.from(`opencode:${server.password}`).toString("base64")}`
     : undefined;
-  const client = OpenCode.make({
-    baseUrl: server.url,
-    ...(authorization ? { headers: { Authorization: authorization } } : {}),
-    fetch: async (request, init) => {
-      const signal = init?.signal
-        ? AbortSignal.any([init.signal, lifetime.signal])
-        : lifetime.signal;
-      let response: Response;
-      try {
-        response = await fetch(request, { ...init, signal });
-      } catch (error) {
-        // Paseo does not own this process, so a refused connection is its only exit signal.
-        if (isConnectionRefused(error)) markExited(error);
-        throw error;
-      }
-      return validateOpenCodeResponse(request, response);
-    },
-  });
   const markExited = (cause: unknown) => {
-    if (lifetime.signal.aborted) return;
+    if (lifetime.isAborted) return;
     const error = new Error(`OpenCode server at ${server.url} stopped accepting connections`, {
       cause,
     });
@@ -73,10 +55,20 @@ export async function connectSharedService(
     lifetime.abort(error);
     resolveExited(error);
   };
+  const client = OpenCode.make({
+    baseUrl: server.url,
+    ...(authorization ? { headers: { Authorization: authorization } } : {}),
+    fetch: lifetime.createFetch({
+      onFetchError: (error) => {
+        // Paseo does not own this process, so a refused connection is its only exit signal.
+        if (isConnectionRefused(error)) markExited(error);
+      },
+    }),
+  });
   let info: Awaited<ReturnType<typeof client.server.info>>;
   try {
     info = await client.server.info({
-      signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(30_000)]),
+      signal: AbortSignal.timeout(30_000),
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -117,7 +109,7 @@ export async function connectSharedService(
   const generation: SharedService = {
     client,
     stop: async () => {
-      if (lifetime.signal.aborted) return;
+      if (lifetime.isAborted) return;
       lifetime.abort(closed);
       resolveExited(closed);
     },

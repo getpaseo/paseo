@@ -142,15 +142,31 @@ export function createLocalFileAttachmentStore(params: {
 
     async save(input): Promise<AttachmentMetadata> {
       const target = await resolveTarget(input);
-      await writeFromSource({
-        fileSystem,
-        source: input.source,
-        targetUri: target.targetUri,
-        mimeType: target.mimeType,
-      });
-
-      const info = await fileSystem.getInfo(target.targetUri);
-      const byteSize = info.exists ? info.size : null;
+      let byteSize: number | null = null;
+      if (
+        input.id !== undefined &&
+        input.source.kind === "bytes" &&
+        input.source.bytes.byteLength > 0
+      ) {
+        const existing = await fileSystem.getInfo(target.targetUri);
+        if (
+          existing.exists &&
+          !existing.isDirectory &&
+          existing.size === input.source.bytes.byteLength
+        ) {
+          byteSize = existing.size;
+        }
+      }
+      if (byteSize === null) {
+        await writeFromSource({
+          fileSystem,
+          source: input.source,
+          targetUri: target.targetUri,
+          mimeType: target.mimeType,
+        });
+        const info = await fileSystem.getInfo(target.targetUri);
+        byteSize = info.exists ? info.size : null;
+      }
       return {
         id: target.id,
         mimeType: target.mimeType,
@@ -159,6 +175,31 @@ export function createLocalFileAttachmentStore(params: {
         fileName: target.fileName,
         byteSize,
         createdAt: target.createdAt,
+      };
+    },
+
+    async find(input): Promise<AttachmentMetadata | null> {
+      if (!baseDirectory) {
+        return null;
+      }
+      const mimeType = normalizeMimeType(input.mimeType);
+      const fileName = input.fileName ?? null;
+      const extension = extensionForAttachment({ fileName, mimeType });
+      const targetUri = input.storageKey
+        ? pathToFileUri(input.storageKey)
+        : `${baseDirectory}${input.id}${extension}`;
+      const info = await fileSystem.getInfo(targetUri);
+      if (!info.exists || info.isDirectory) {
+        return null;
+      }
+      return {
+        id: input.id,
+        mimeType,
+        storageType: params.storageType,
+        storageKey: fileUriToPath(targetUri),
+        fileName,
+        byteSize: info.size,
+        createdAt: Date.now(),
       };
     },
 
