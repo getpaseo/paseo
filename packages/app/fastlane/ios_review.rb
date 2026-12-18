@@ -6,11 +6,13 @@ module IosReview
   PLATFORM_IOS = "IOS"
   NIGHTLY_APP_VERSION = "0.999.0"
   NIGHTLY_RESERVED_VERSION_PATTERN = /\A\d+\.999\.\d+\z/
+  NIGHTLY_EXTERNAL_GROUPS = ["Paseo Beta"].freeze
   NIGHTLY_AVAILABLE_EXTERNAL_STATES = %w[
     IN_BETA_TESTING
     BETA_APPROVED
     READY_FOR_BETA_TESTING
   ].freeze
+  DEFAULT_NIGHTLY_PROCESSING_TIMEOUT_SECONDS = 60 * 60
   DEFAULT_NIGHTLY_VERIFY_TIMEOUT_SECONDS = 180
   DEFAULT_NIGHTLY_VERIFY_POLL_INTERVAL = 10
 
@@ -759,10 +761,21 @@ module IosReview
     expired_builds = []
     rejected_builds = []
     existing_expired_builds = []
+    invalid_builds = []
+    existing_target_build = nil
 
     builds.each do |build|
       build_number = build.version.to_s
       classified = classify_nightly_beta_build(build)
+      processing_state = build.respond_to?(:processing_state) ? build.processing_state.to_s : ""
+
+      if target_build && build_number == target_build
+        existing_target_build = {
+          build: build,
+          classified: classified,
+          processing_state: processing_state,
+        }
+      end
 
       case classified[:state]
       when :available
@@ -781,6 +794,8 @@ module IosReview
         rejected_builds << build_number
       when :expired
         existing_expired_builds << build_number
+      else
+        invalid_builds << build_number if %w[INVALID FAILED].include?(processing_state)
       end
     end
 
@@ -798,7 +813,15 @@ module IosReview
       )
     end
 
-    terminal_builds = (rejected_builds + existing_expired_builds + expired_builds).uniq
+    if target_build && invalid_builds.include?(target_build)
+      failed_state = existing_target_build[:processing_state]
+      ui.user_error!(
+        "Nightly iOS build #{NIGHTLY_APP_VERSION} (#{target_build}) already exists on App Store Connect in #{failed_state} processing state; " \
+        "Apple rejects duplicate build numbers (ITMS-90189). Plan a new Nightly build instead.",
+      )
+    end
+
+    terminal_builds = (rejected_builds + existing_expired_builds + expired_builds + invalid_builds).uniq
     review_in_flight = !pending_builds.empty?
     if target_build && approved_builds.include?(target_build)
       ui.message("Nightly build #{NIGHTLY_APP_VERSION} (#{target_build}) is already approved on TestFlight; skipping duplicate build.")
@@ -807,6 +830,7 @@ module IosReview
         app_version: NIGHTLY_APP_VERSION,
         build_number: target_build,
         should_build: false,
+        should_distribute_existing: false,
         review_in_flight: review_in_flight,
         approved_builds: approved_builds,
         terminal_builds: terminal_builds,
@@ -823,7 +847,50 @@ module IosReview
         app_version: NIGHTLY_APP_VERSION,
         build_number: target_build,
         should_build: false,
+        should_distribute_existing: false,
         review_in_flight: true,
+        approved_builds: approved_builds,
+        terminal_builds: terminal_builds,
+        pending_builds: pending_builds,
+        expired_builds: expired_builds,
+      }
+      return write_nightly_json_output(result, output_path: output_path, ui: ui)
+    end
+
+    if target_build && existing_target_build && existing_target_build[:classified][:state] == :processing
+      if review_in_flight
+        ui.message(
+          "Nightly build #{NIGHTLY_APP_VERSION} (#{target_build}) already exists on App Store Connect, " \
+          "but another build is awaiting Beta App Review; skipping distribution.",
+        )
+        result = {
+          status: "skipped_pending_review",
+          app_version: NIGHTLY_APP_VERSION,
+          build_number: target_build,
+          should_build: false,
+          should_distribute_existing: false,
+          review_in_flight: true,
+          approved_builds: approved_builds,
+          terminal_builds: terminal_builds,
+          pending_builds: pending_builds,
+          expired_builds: expired_builds,
+        }
+        return write_nightly_json_output(result, output_path: output_path, ui: ui)
+      end
+
+      state_label = existing_target_build[:processing_state].empty? ? "unknown" : existing_target_build[:processing_state]
+      ui.message(
+        "Nightly build #{NIGHTLY_APP_VERSION} (#{target_build}) already exists on App Store Connect " \
+        "(processing_state=#{state_label}); skipping rebuild and distributing existing build.",
+      )
+      result = {
+        status: "ready_to_distribute",
+        app_version: NIGHTLY_APP_VERSION,
+        build_number: target_build,
+        processing_state: existing_target_build[:processing_state],
+        should_build: false,
+        should_distribute_existing: true,
+        review_in_flight: false,
         approved_builds: approved_builds,
         terminal_builds: terminal_builds,
         pending_builds: pending_builds,
@@ -839,6 +906,7 @@ module IosReview
       status: status,
       app_version: NIGHTLY_APP_VERSION,
       should_build: should_build,
+      should_distribute_existing: false,
       review_in_flight: review_in_flight,
       approved_builds: approved_builds,
       terminal_builds: terminal_builds,
@@ -846,6 +914,108 @@ module IosReview
       expired_builds: expired_builds,
     }
     write_nightly_json_output(result, output_path: output_path, ui: ui)
+  end
+
+  def distribute_existing_nightly_build(
+    client:,
+    app:,
+    ui:,
+    build_number:,
+    pilot_runner:,
+    changelog: nil,
+    groups: NIGHTLY_EXTERNAL_GROUPS,
+    timeout_seconds: DEFAULT_NIGHTLY_PROCESSING_TIMEOUT_SECONDS,
+    poll_interval: DEFAULT_BUILD_POLL_INTERVAL,
+    sleep_fn: Kernel.method(:sleep),
+    clock: Time.method(:now)
+  )
+    target_build = normalize_optional_string(build_number)
+    ui.user_error!("APP_BUILD_VERSION is required to distribute an existing Nightly TestFlight build.") if target_build.nil?
+    target_changelog = normalize_optional_string(changelog)
+
+    deadline = clock.call + timeout_seconds
+    loop do
+      builds = client.find_nightly_builds(app, version: NIGHTLY_APP_VERSION)
+      build = builds.find { |b| b.version.to_s == target_build }
+
+      if build.nil?
+        if clock.call >= deadline
+          ui.user_error!("Timed out waiting for Nightly iOS build #{NIGHTLY_APP_VERSION} (#{target_build}) to appear on App Store Connect.")
+        end
+        ui.message("Waiting for Nightly build #{NIGHTLY_APP_VERSION} (#{target_build}) to appear on App Store Connect...")
+        sleep_fn.call(poll_interval)
+        next
+      end
+
+      classified = classify_nightly_beta_build(build)
+      case classified[:state]
+      when :available
+        ui.message("Nightly build #{NIGHTLY_APP_VERSION} (#{target_build}) is already available on TestFlight; skipping duplicate distribution.")
+        return { status: :already_available, app_version: NIGHTLY_APP_VERSION, build_number: target_build }
+      when :waiting_for_review, :in_review
+        ui.message("Nightly build #{NIGHTLY_APP_VERSION} (#{target_build}) is already awaiting Beta App Review; skipping duplicate submission.")
+        return { status: :already_pending_review, app_version: NIGHTLY_APP_VERSION, build_number: target_build }
+      when :rejected
+        ui.user_error!(
+          "Nightly iOS build #{NIGHTLY_APP_VERSION} (#{target_build}) was rejected by Beta App Review " \
+          "(external_build_state=#{classified[:external_state]}, beta_review_state=#{classified[:review_state]}).",
+        )
+      when :expired
+        ui.user_error!("Nightly iOS build #{NIGHTLY_APP_VERSION} (#{target_build}) is expired.")
+      end
+
+      processing_state = build.respond_to?(:processing_state) ? build.processing_state.to_s : ""
+      if %w[INVALID FAILED].include?(processing_state)
+        ui.user_error!(
+          "Nightly iOS build #{NIGHTLY_APP_VERSION} (#{target_build}) failed App Store Connect processing (state: #{processing_state}).",
+        )
+      end
+
+      if processing_state == "VALID" && classified[:external_state] != "PROCESSING"
+        concurrent_review = builds.find do |other|
+          other.version.to_s != target_build &&
+            %i[waiting_for_review in_review].include?(classify_nightly_beta_build(other)[:state])
+        end
+        if concurrent_review
+          ui.user_error!(
+            "Cannot submit Nightly iOS build #{NIGHTLY_APP_VERSION} (#{target_build}) because another Nightly iOS build " \
+            "(#{concurrent_review.version}) is already in Beta App Review.",
+          )
+        end
+
+        remaining_timeout = [(deadline - clock.call).ceil, 60].max.to_i
+        ui.message(
+          "Distributing existing Nightly build #{NIGHTLY_APP_VERSION} (#{target_build}) to #{groups.join(', ')} and submitting for Beta App Review...",
+        )
+        pilot_runner.call(
+          app_version: NIGHTLY_APP_VERSION,
+          build_number: target_build,
+          groups: groups,
+          changelog: target_changelog,
+          wait_processing_timeout_duration: remaining_timeout,
+        )
+        return {
+          status: :distributed,
+          app_version: NIGHTLY_APP_VERSION,
+          build_number: target_build,
+          groups: groups,
+          changelog: target_changelog,
+        }
+      end
+
+      if clock.call >= deadline
+        ui.user_error!(
+          "Timed out waiting for Nightly iOS build #{NIGHTLY_APP_VERSION} (#{target_build}) to finish App Store Connect processing " \
+          "(processing_state=#{processing_state}, external_build_state=#{classified[:external_state]}).",
+        )
+      end
+
+      ui.message(
+        "Nightly build #{NIGHTLY_APP_VERSION} (#{target_build}) is still processing " \
+        "(processing_state=#{processing_state.empty? ? 'unknown' : processing_state}, external_build_state=#{classified[:external_state]}); waiting...",
+      )
+      sleep_fn.call(poll_interval)
+    end
   end
 
   def verify_nightly_beta_state(

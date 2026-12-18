@@ -567,6 +567,7 @@ test("stable iOS releases upload once and distribute to external testers before 
   assert.match(distribution, /^    type: testflight$/m);
   assert.match(distribution, /external_groups:\s*\n\s+- Paseo Beta/);
   assert.match(distribution, /^      submit_beta_review: true$/m);
+  assert.match(distribution, /^      wait_processing_timeout_seconds: 3600$/m);
 
   const review = jobs.get("submit_ios_for_review").join("\n");
   assert.match(review, new RegExp(`needs: \\[build_ios, ${distributionId}\\]`));
@@ -1591,4 +1592,97 @@ test("nightly workflow builds signed GPUI macOS and Linux x64 in parallel with E
   assert.equal(downloads[0]["continue-on-error"], true);
   assert.equal(downloads[1]["continue-on-error"], true);
   assert.match(downloads[0].if, /needs\.gpui-macos\.outputs\.signed_notarized == 'true'/);
+});
+
+test("Nightly iOS passes nightly.json via workflow artifact under least-privilege permissions and gives ASC processing a 60-minute budget", () => {
+  const nightlyParsed = JSON.parse(
+    execFileSync(
+      "ruby",
+      [
+        "-ryaml",
+        "-rjson",
+        "-e",
+        'data = YAML.safe_load_file(".github/workflows/nightly.yml"); puts JSON.generate(data)',
+      ],
+      { cwd: repoRoot, encoding: "utf8" },
+    ),
+  );
+
+  const planJob = nightlyParsed.jobs.plan;
+  const uploadStateStep = planJob.steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  assert.ok(uploadStateStep, "plan uploads nightly.json as a workflow artifact");
+  assert.equal(uploadStateStep.with.path, "nightly/nightly.json");
+  assert.match(uploadStateStep.if, /steps\.mode\.outputs\.publish == 'true'/);
+  assert.match(uploadStateStep.if, /steps\.plan\.outputs\.action == 'build'/);
+  assert.ok(planJob.outputs.state_artifact_name, "plan exposes state_artifact_name output");
+  assert.equal(planJob.outputs.release_lookup, undefined);
+
+  const iosJob = nightlyParsed.jobs.ios;
+  assert.equal(iosJob["timeout-minutes"], 90);
+  assert.deepEqual(iosJob.permissions, { contents: "read", packages: "read" });
+  const downloadStateStep = iosJob.steps.find((step) =>
+    step.uses?.startsWith("actions/download-artifact@"),
+  );
+  assert.ok(downloadStateStep, "ios downloads nightly.json via workflow artifact");
+  assert.equal(downloadStateStep.if, "needs.plan.outputs.action == 'build'");
+  assert.equal(downloadStateStep.with.name, "${{ needs.plan.outputs.state_artifact_name }}");
+  assert.equal(downloadStateStep.with.path, "nightly");
+  for (const step of iosJob.steps) {
+    if (typeof step.run === "string") {
+      assert.doesNotMatch(
+        step.run,
+        /gh release download/,
+        "ios job must not download nightly.json from a draft release under contents: read",
+      );
+    }
+  }
+
+  const easNightlyParsed = JSON.parse(
+    execFileSync(
+      "ruby",
+      [
+        "-ryaml",
+        "-rjson",
+        "-e",
+        'data = YAML.safe_load_file("packages/app/.eas/workflows/nightly-ios.yml"); puts JSON.generate(data)',
+      ],
+      { cwd: repoRoot, encoding: "utf8" },
+    ),
+  );
+  assert.equal(easNightlyParsed.jobs.distribute_ios.params.wait_processing_timeout_seconds, 3600);
+  assert.ok(easNightlyParsed.jobs.check_review.outputs.should_distribute_existing);
+  assert.ok(easNightlyParsed.jobs.check_review.outputs.target_build_number);
+
+  const distributeExisting = easNightlyParsed.jobs.distribute_existing_ios;
+  assert.ok(distributeExisting, "nightly-ios.yml defines distribute_existing_ios recovery job");
+  assert.deepEqual(distributeExisting.needs, ["check_review"]);
+  assert.equal(
+    distributeExisting.env?.APP_BUILD_VERSION,
+    "${{ needs.check_review.outputs.target_build_number }}",
+  );
+  assert.equal(distributeExisting.env?.TESTFLIGHT_CHANGELOG, "${{ inputs.changelog }}");
+  const distributeRunStep = distributeExisting.steps.find((step) =>
+    step.run?.includes("distribute_existing_nightly_build"),
+  );
+  assert.ok(distributeRunStep, "distribute_existing_ios invokes Fastlane recovery lane");
+  assert.doesNotMatch(distributeRunStep.run, /\$\{\{\s*inputs\.changelog\s*\}\}/);
+
+  const verifyJob = easNightlyParsed.jobs.verify_beta_state;
+  assert.deepEqual(verifyJob.after, [
+    "check_review",
+    "build_ios",
+    "distribute_ios",
+    "distribute_existing_ios",
+  ]);
+  assert.equal(verifyJob.needs, undefined);
+  for (const [jobId, job] of Object.entries(easNightlyParsed.jobs)) {
+    if (typeof job.if === "string") {
+      assert.ok(
+        job.if.length <= 250,
+        `EAS workflow job ${jobId} if condition exceeds 250-char schema limit (${job.if.length})`,
+      );
+    }
+  }
 });

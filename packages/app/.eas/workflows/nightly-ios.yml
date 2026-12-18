@@ -41,6 +41,8 @@ jobs:
     runs_on: macos-medium
     outputs:
       should_build: ${{ steps.check.outputs.should_build }}
+      should_distribute_existing: ${{ steps.check.outputs.should_distribute_existing }}
+      target_build_number: ${{ steps.check.outputs.target_build_number }}
       result_json: ${{ steps.check.outputs.result_json }}
     steps:
       - uses: eas/checkout
@@ -66,11 +68,15 @@ jobs:
           bundle exec fastlane ios check_nightly_review
           if [[ "$check_only" == "true" ]]; then
             should_build="false"
+            should_distribute_existing="false"
           else
-            should_build="$(ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["should_build"]' "$result_file")"
+            should_build="$(ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["should_build"] == true' "$result_file")"
+            should_distribute_existing="$(ruby -rjson -e 'puts JSON.parse(File.read(ARGV[0]))["should_distribute_existing"] == true' "$result_file")"
           fi
           result_json="$(ruby -rjson -e 'puts JSON.generate(JSON.parse(File.read(ARGV[0])))' "$result_file")"
           set-output should_build "$should_build"
+          set-output should_distribute_existing "$should_distribute_existing"
+          set-output target_build_number "$target_build_number"
           set-output result_json "$result_json"
 
   build_ios:
@@ -96,13 +102,29 @@ jobs:
       external_groups:
         - Paseo Beta
       submit_beta_review: true
-      wait_processing_timeout_seconds: 1200
+      wait_processing_timeout_seconds: 3600
       changelog: ${{ inputs.changelog }}
+
+  distribute_existing_ios:
+    name: Distribute existing iOS Nightly to TestFlight
+    needs: [check_review]
+    if: ${{ inputs.check_only != true && needs.check_review.outputs.should_distribute_existing == 'true' }}
+    environment: production
+    runs_on: macos-medium
+    env:
+      APP_BUILD_VERSION: ${{ needs.check_review.outputs.target_build_number }}
+      TESTFLIGHT_CHANGELOG: ${{ inputs.changelog }}
+    steps:
+      - uses: eas/checkout
+      - name: Install fastlane
+        run: bundle install
+      - name: Wait for processing and distribute existing build to TestFlight
+        run: bundle exec fastlane ios distribute_existing_nightly_build
 
   verify_beta_state:
     name: Verify Nightly TestFlight state
-    needs: [check_review, build_ios, distribute_ios]
-    if: ${{ inputs.check_only != true && needs.check_review.outputs.should_build == 'true' }}
+    after: [check_review, build_ios, distribute_ios, distribute_existing_ios]
+    if: ${{ after.distribute_ios.status == 'success' || after.distribute_existing_ios.status == 'success' }}
     environment: production
     runs_on: macos-medium
     outputs:
@@ -116,7 +138,7 @@ jobs:
         run: |
           set -euo pipefail
           result_file="${TMPDIR:-/tmp}/nightly-ios-verify.json"
-          export APP_BUILD_VERSION="${{ needs.build_ios.outputs.app_build_version }}"
+          export APP_BUILD_VERSION="${{ after.build_ios.outputs.app_build_version || after.check_review.outputs.target_build_number }}"
           export OUTPUT_PATH="$result_file"
           bundle exec fastlane ios verify_nightly_beta_state
           result_json="$(ruby -rjson -e 'puts JSON.generate(JSON.parse(File.read(ARGV[0])))' "$result_file")"

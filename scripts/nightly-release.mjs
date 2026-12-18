@@ -571,6 +571,24 @@ function toBuildStatusResult(result, approvedBuilds, terminalBuilds) {
   };
 }
 
+function isSkippedPendingReviewCheck(checkResult) {
+  if (!checkResult) {
+    return false;
+  }
+  if (checkResult.status === "skipped_pending_review") {
+    return true;
+  }
+  return (
+    checkResult.should_build === false &&
+    checkResult.should_distribute_existing !== true &&
+    checkResult.status !== "ready_to_distribute"
+  );
+}
+
+function isReadyCheck(checkResult) {
+  return checkResult?.status === "ready" || checkResult?.status === "ready_to_distribute";
+}
+
 /**
  * Extracts structured iOS Nightly workflow status and approved/terminal build
  * backfill lists from `eas workflow:run nightly-ios.yml --non-interactive --wait --json`.
@@ -597,7 +615,7 @@ export function parseEasIosWorkflowResult(rawOutput) {
     return direct;
   }
 
-  if (checkResult?.status === "skipped_pending_review" || checkResult?.should_build === false) {
+  if (isSkippedPendingReviewCheck(checkResult)) {
     return {
       status: "skipped_pending_review",
       appVersion: checkResult.app_version || "0.999.0",
@@ -607,7 +625,7 @@ export function parseEasIosWorkflowResult(rawOutput) {
   }
 
   const anyJobFailed = jobs.some((job) => job?.status === "FAILURE" || job?.status === "CANCELED");
-  if (checkResult?.status === "ready" && !anyJobFailed) {
+  if (isReadyCheck(checkResult) && !anyJobFailed) {
     return {
       status: "checked",
       appVersion: checkResult.app_version || "0.999.0",

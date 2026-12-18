@@ -386,7 +386,12 @@ which build is newest, what to delete); the workflow only moves files.
   bundle ID `sh.paseo`) with pinned marketing version `0.999.0` and build number `YYYYMMDDNN`, and
   distributes to the existing `Paseo Beta` external TestFlight group with deterministic "What to
   Test" notes (`renderTestFlightChangelog`). `packages/app/fastlane/ios_review.rb` inspects review
-  state before and after submission (`check_nightly_review` and `verify_nightly_beta_state`):
+  state before and after submission (`check_nightly_review`, `distribute_existing_nightly_build`,
+  and `verify_nightly_beta_state`):
+  - If a retry targets a build number already uploaded to App Store Connect as `PROCESSING` or
+    `VALID` (not yet submitted), `nightly-ios.yml` skips rebuilding, waits for processing (up to
+    60 minutes), and distributes that existing build to `Paseo Beta` instead of hitting
+    `ITMS-90189`.
   - Builds approved immediately are recorded under `platforms.ios`.
   - Builds queued for Beta App Review are recorded under `pendingPlatforms.ios`, which counts as
     zero exposure on the website, notes, and retries until a later run backfills approval (or clears
