@@ -1,9 +1,11 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 import { createEditorTargetHandlers } from "./handlers.js";
-import type { EditorTarget, EditorTargetRuntime } from "./target.js";
+import type { EditorTarget, EditorTargetLaunchInput, EditorTargetRuntime } from "./target.js";
 
-function createFakeRuntime(): EditorTargetRuntime {
+function createRecordingRuntime(): EditorTargetRuntime & { openedPaths: string[] } {
+  const openedPaths: string[] = [];
   return {
+    openedPaths,
     platform: "linux",
     env: {},
     pathExists: () => true,
@@ -11,19 +13,25 @@ function createFakeRuntime(): EditorTargetRuntime {
     listDirectory: () => [],
     expandHomePath: (p) => p,
     resolveCommand: () => "/usr/bin/code",
-    spawnDetached: vi.fn(async () => {}),
-    openPath: vi.fn(async () => {}),
-    revealPath: vi.fn(),
+    spawnDetached: async () => {},
+    openPath: async (targetPath) => {
+      openedPaths.push(targetPath);
+    },
+    revealPath: () => {},
     loadIcon: async () => ({ kind: "symbol", name: "terminal" }),
     hasMacApplication: () => false,
     getMacApplicationBundle: () => null,
-    openMacApplication: vi.fn(async () => {}),
+    openMacApplication: async () => {},
   };
 }
 
-function createFakeTarget(id = "vscode"): EditorTarget & { launch: ReturnType<typeof vi.fn> } {
+function createRecordingTarget(
+  id = "vscode",
+): EditorTarget & { launches: EditorTargetLaunchInput[] } {
+  const launches: EditorTargetLaunchInput[] = [];
   return {
     id,
+    launches,
     describe: async () => ({
       id,
       label: "VS Code",
@@ -31,14 +39,16 @@ function createFakeTarget(id = "vscode"): EditorTarget & { launch: ReturnType<ty
       icon: { kind: "symbol", name: "terminal" },
     }),
     isInstalled: async () => true,
-    launch: vi.fn(async () => {}),
+    launch: async (input) => {
+      launches.push(input);
+    },
   };
 }
 
 describe("editor target IPC handlers", () => {
   test("lists installed targets and forwards valid launch and default app requests", async () => {
-    const runtime = createFakeRuntime();
-    const target = createFakeTarget();
+    const runtime = createRecordingRuntime();
+    const target = createRecordingTarget();
     const handlers = createEditorTargetHandlers({ runtime, targets: [target] });
 
     const listed = await handlers.listTargets({ workspacePath: "  /repo  " });
@@ -51,7 +61,7 @@ describe("editor target IPC handlers", () => {
       line: 10,
       column: 2,
     });
-    expect(target.launch).toHaveBeenCalledWith(
+    expect(target.launches).toEqual([
       {
         editorId: "vscode",
         workspacePath: "/repo",
@@ -59,16 +69,15 @@ describe("editor target IPC handlers", () => {
         line: 10,
         column: 2,
       },
-      runtime,
-    );
+    ]);
 
     await handlers.openDefaultApp({ path: " /repo/README.md " });
-    expect(runtime.openPath).toHaveBeenCalledWith("/repo/README.md");
+    expect(runtime.openedPaths).toEqual(["/repo/README.md"]);
   });
 
   test("rejects malformed payloads before invoking runtime operations", async () => {
-    const runtime = createFakeRuntime();
-    const target = createFakeTarget();
+    const runtime = createRecordingRuntime();
+    const target = createRecordingTarget();
     const handlers = createEditorTargetHandlers({ runtime, targets: [target] });
 
     await expect(handlers.listTargets({ workspacePath: "   " })).rejects.toThrow();
@@ -77,7 +86,7 @@ describe("editor target IPC handlers", () => {
       handlers.openTarget({ editorId: "vscode", workspacePath: "/repo", line: 0 }),
     ).rejects.toThrow();
     await expect(handlers.openDefaultApp({ path: "" })).rejects.toThrow();
-    expect(target.launch).not.toHaveBeenCalled();
-    expect(runtime.openPath).not.toHaveBeenCalled();
+    expect(target.launches).toEqual([]);
+    expect(runtime.openedPaths).toEqual([]);
   });
 });
