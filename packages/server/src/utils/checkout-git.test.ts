@@ -11,7 +11,7 @@ import {
   mkdirSync,
   statSync,
 } from "fs";
-import { join } from "path";
+import { join, resolve as resolvePath } from "path";
 import { win32 } from "node:path";
 import { tmpdir } from "os";
 import pino from "pino";
@@ -4597,6 +4597,173 @@ const x = 1;
     await expect(mergeToBase(repoDir, { baseRef: "main", mode: "squash" })).rejects.toThrow(
       "failed to sign the data",
     );
+  });
+
+  it("restores the branch and working tree after a squash merge conflict", async () => {
+    const conflictFile = join(repoDir, "conflict.txt");
+    writeFileSync(conflictFile, "base\n");
+    execFileSync("git", ["add", "conflict.txt"], { cwd: repoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add conflict file"], {
+      cwd: repoDir,
+    });
+
+    execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoDir });
+    writeFileSync(conflictFile, "feature change\n");
+    writeFileSync(join(repoDir, "added.txt"), "added on feature\n");
+    execFileSync("git", ["add", "conflict.txt", "added.txt"], { cwd: repoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "feature change"], {
+      cwd: repoDir,
+    });
+
+    execFileSync("git", ["checkout", "main"], { cwd: repoDir });
+    writeFileSync(conflictFile, "main change\n");
+    execFileSync("git", ["add", "conflict.txt"], { cwd: repoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "main change"], {
+      cwd: repoDir,
+    });
+
+    execFileSync("git", ["checkout", "feature"], { cwd: repoDir });
+    writeFileSync(join(repoDir, "note.txt"), "keep untracked\n");
+
+    await expect(mergeToBase(repoDir, { baseRef: "main", mode: "squash" })).rejects.toBeInstanceOf(
+      MergeConflictError,
+    );
+
+    const squashMsgPath = resolvePath(
+      repoDir,
+      execFileSync("git", ["rev-parse", "--git-path", "SQUASH_MSG"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim(),
+    );
+    expect(await getCurrentBranch(repoDir)).toBe("feature");
+    expect(existsSync(squashMsgPath)).toBe(false);
+    expect(
+      execFileSync("git", ["status", "--porcelain", "-uall"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim(),
+    ).toBe("?? note.txt");
+    expect(readFileSync(conflictFile, "utf8")).toBe("feature change\n");
+    expect(existsSync(join(repoDir, "added.txt"))).toBe(true);
+  });
+
+  it("cleans up the base worktree after a linked-worktree squash merge conflict", async () => {
+    const conflictFile = join(repoDir, "conflict.txt");
+    writeFileSync(conflictFile, "base\n");
+    execFileSync("git", ["add", "conflict.txt"], { cwd: repoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "add conflict file"], {
+      cwd: repoDir,
+    });
+
+    const featureWorktree = join(tmpdir(), `paseo-squash-conflict-wt-${Date.now()}`);
+    execFileSync("git", ["worktree", "add", "-b", "feature", featureWorktree, "main"], {
+      cwd: repoDir,
+    });
+    try {
+      writeFileSync(join(featureWorktree, "conflict.txt"), "feature change\n");
+      writeFileSync(join(featureWorktree, "added.txt"), "added on feature\n");
+      execFileSync("git", ["add", "conflict.txt", "added.txt"], { cwd: featureWorktree });
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "feature change"], {
+        cwd: featureWorktree,
+      });
+
+      writeFileSync(conflictFile, "main change\n");
+      execFileSync("git", ["add", "conflict.txt"], { cwd: repoDir });
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "main change"], {
+        cwd: repoDir,
+      });
+
+      await expect(
+        mergeToBase(featureWorktree, { baseRef: "main", mode: "squash" }),
+      ).rejects.toBeInstanceOf(MergeConflictError);
+
+      const squashMsgPath = resolvePath(
+        repoDir,
+        execFileSync("git", ["rev-parse", "--git-path", "SQUASH_MSG"], {
+          cwd: repoDir,
+          encoding: "utf8",
+        }).trim(),
+      );
+      expect(await getCurrentBranch(repoDir)).toBe("main");
+      expect(existsSync(squashMsgPath)).toBe(false);
+      expect(
+        execFileSync("git", ["status", "--porcelain", "-uall"], {
+          cwd: repoDir,
+          encoding: "utf8",
+        }).trim(),
+      ).toBe("");
+      expect(readFileSync(conflictFile, "utf8")).toBe("main change\n");
+      expect(existsSync(join(repoDir, "added.txt"))).toBe(false);
+    } finally {
+      rmSync(featureWorktree, { recursive: true, force: true });
+    }
+  });
+
+  it("cleans up staged changes on the base worktree when squash or merge commit fails", async () => {
+    const featureWorktree = join(tmpdir(), `paseo-squash-sign-wt-${Date.now()}`);
+    execFileSync("git", ["worktree", "add", "-b", "feature", featureWorktree, "main"], {
+      cwd: repoDir,
+    });
+    try {
+      writeFileSync(join(featureWorktree, "feature.txt"), "feature\n");
+      execFileSync("git", ["add", "feature.txt"], { cwd: featureWorktree });
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "feature commit"], {
+        cwd: featureWorktree,
+      });
+
+      writeFileSync(join(repoDir, "main-only.txt"), "main\n");
+      execFileSync("git", ["add", "main-only.txt"], { cwd: repoDir });
+      execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "main diverge"], {
+        cwd: repoDir,
+      });
+
+      execFileSync("git", ["config", "commit.gpgsign", "true"], { cwd: repoDir });
+      execFileSync("git", ["config", "gpg.format", "openpgp"], { cwd: repoDir });
+      execFileSync("git", ["config", "gpg.program", process.execPath], { cwd: repoDir });
+
+      await expect(
+        mergeToBase(featureWorktree, { baseRef: "main", mode: "squash" }),
+      ).rejects.toThrow("failed to sign the data");
+
+      const squashMsgPath = resolvePath(
+        repoDir,
+        execFileSync("git", ["rev-parse", "--git-path", "SQUASH_MSG"], {
+          cwd: repoDir,
+          encoding: "utf8",
+        }).trim(),
+      );
+      expect(existsSync(squashMsgPath)).toBe(false);
+      expect(
+        execFileSync("git", ["status", "--porcelain", "-uall"], {
+          cwd: repoDir,
+          encoding: "utf8",
+        }).trim(),
+      ).toBe("");
+      expect(existsSync(join(repoDir, "feature.txt"))).toBe(false);
+
+      await expect(
+        mergeToBase(featureWorktree, { baseRef: "main", mode: "merge" }),
+      ).rejects.toThrow("failed to sign the data");
+
+      const mergeHeadPath = resolvePath(
+        repoDir,
+        execFileSync("git", ["rev-parse", "--git-path", "MERGE_HEAD"], {
+          cwd: repoDir,
+          encoding: "utf8",
+        }).trim(),
+      );
+      expect(existsSync(mergeHeadPath)).toBe(false);
+      expect(
+        execFileSync("git", ["status", "--porcelain", "-uall"], {
+          cwd: repoDir,
+          encoding: "utf8",
+        }).trim(),
+      ).toBe("");
+      expect(existsSync(join(repoDir, "feature.txt"))).toBe(false);
+    } finally {
+      rmSync(featureWorktree, { recursive: true, force: true });
+    }
   });
 
   it("uses stored baseRefName for Paseo worktrees (no heuristics)", async () => {
