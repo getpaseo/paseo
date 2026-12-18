@@ -1,4 +1,5 @@
 import { parseDocument, stringify } from "yaml";
+import type { MarkdownLineSeparator } from "@/rich-text";
 
 export interface MarkdownFrontMatterRow {
   key: string;
@@ -66,14 +67,17 @@ export class MarkdownPreviewSource {
 
 export interface MarkdownPreviewWrite {
   body: string;
-  lineSeparator: string;
+  lineSeparator: MarkdownLineSeparator;
 }
 
 /**
  * Front matter that ends the file has no line break after its closing `---`, so a body written
  * after it starts on a line of its own.
  */
-function sourceWithBody({ prefix, body }: MarkdownPreviewDocument, lineSeparator: string): string {
+function sourceWithBody(
+  { prefix, body }: MarkdownPreviewDocument,
+  lineSeparator: MarkdownLineSeparator,
+): string {
   const bodyStartsItsLine = prefix === "" || prefix === BYTE_ORDER_MARK || /[\r\n]$/.test(prefix);
   if (body === "" || bodyStartsItsLine) return prefix + body;
   return prefix + lineSeparator + body;

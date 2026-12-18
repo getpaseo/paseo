@@ -32,15 +32,22 @@ function write({
 }
 
 function replaceBlock(index: number, from: string, to: string) {
-  return (blocks: string[]) =>
-    blocks.map((block, position) => (position === index ? block.replace(from, to) : block));
+  return (blocks: string[]) => {
+    const replaced = [...blocks];
+    replaced[index] = blocks[index].replace(from, to);
+    return replaced;
+  };
 }
 
 function changedLines(before: string, after: string): number[] {
   const beforeLines = before.split("\n");
   const afterLines = after.split("\n");
   expect(afterLines).toHaveLength(beforeLines.length);
-  return beforeLines.flatMap((line, index) => (line === afterLines[index] ? [] : [index]));
+  const changed: number[] = [];
+  for (const [index, line] of beforeLines.entries()) {
+    if (line !== afterLines[index]) changed.push(index);
+  }
+  return changed;
 }
 
 describe("reconcileMarkdown", () => {
@@ -157,9 +164,8 @@ describe("reconcileMarkdown", () => {
     const body = Array.from({ length: 40 }, (_, index) => `Paragraph ${index}`).join("\n\n");
     const baseline = open(body, counting);
     counting.reset();
-    const blocks = canonicalBlocks(baseline).map((block, index) =>
-      index === 20 ? `${block}!` : block,
-    );
+    const blocks = canonicalBlocks(baseline);
+    blocks[20] = `${blocks[20]}!`;
     reconcileMarkdown({ codec: counting, baseline, blocks });
     expect(counting.parses).toBeLessThanOrEqual(3);
   });
