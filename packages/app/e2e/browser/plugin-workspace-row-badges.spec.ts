@@ -45,11 +45,12 @@ function Broken() {
 
 export default function contribute(client) {
   client.addWorkspaceRowBadgeItem({ id: "review", title: "Review state", icon: "Eye", Component: Review });
+  // Between two badges that draw, so a gap left by either would widen the space between those two.
+  client.addWorkspaceRowBadgeItem({ id: "quiet", title: "Quiet state", icon: "Moon", Component: Quiet });
+  client.addWorkspaceRowBadgeItem({ id: "broken", title: "Broken state", icon: "Bug", Component: Broken });
   client.addWorkspaceRowBadgeItem({ id: "docs", title: "Docs state", icon: "BookOpen", Component: Docs });
   client.addWorkspaceRowBadgeItem({ id: "icon", title: "Icon state", icon: "Star", Component: IconOnly });
   client.addWorkspaceRowBadgeItem({ id: "empty", title: "Empty label state", icon: "Circle", Component: EmptyLabel });
-  client.addWorkspaceRowBadgeItem({ id: "quiet", title: "Quiet state", icon: "Moon", Component: Quiet });
-  client.addWorkspaceRowBadgeItem({ id: "broken", title: "Broken state", icon: "Bug", Component: Broken });
   return () => {};
 }
 `;
@@ -63,6 +64,33 @@ function badgeLine(page: Page, itemId: keyof typeof LABELS) {
 
 function badge(page: Page, itemId: keyof typeof LABELS) {
   return page.getByLabel(LABELS[itemId], { exact: true }).locator("visible=true");
+}
+
+// The line's own badges in the test: its branch and two workspace labels.
+const BRANCH = "main";
+const WORKSPACE_LABELS = ["ui", "qa"] as const;
+// theme.spacing[2]
+const BADGE_GAP = 8;
+
+/** The pixels between each badge on the line and the one before it, read off what is painted. */
+async function badgeGaps(page: Page) {
+  const badges = [
+    page.getByTestId("sidebar-workspace-branch"),
+    ...WORKSPACE_LABELS.map((name) => page.getByTestId(`workspace-label-chip-${name}`)),
+    ...["In review", "Docs", "Icon state", "Empty label state"].map((name) =>
+      page.getByLabel(name, { exact: true }),
+    ),
+  ];
+  const boxes = await Promise.all(
+    badges.map(async (locator) => {
+      const box = await locator.locator("visible=true").boundingBox();
+      if (!box) throw new Error(`No box for ${locator}`);
+      return box;
+    }),
+  );
+  return boxes
+    .slice(1)
+    .map((box, index) => Math.round(box.x - boxes[index].x - boxes[index].width));
 }
 
 async function toggleShowItem(page: Page, label: string, touch: boolean) {
@@ -83,6 +111,13 @@ test("a plugin badge shows on workspace rows, hides quietly, and follows its Sho
   test.setTimeout(120_000);
   const workspace = await seedWorkspace({ repoPrefix: "row-badges-", title: TITLE });
   const client = await connectNewWorkspaceDaemonClient({ ownProjects: false });
+  for (const name of WORKSPACE_LABELS) {
+    await workspace.client.setWorkspaceLabel({
+      workspaceId: workspace.workspaceId,
+      label: { name, color: "red" },
+      assigned: true,
+    });
+  }
   const config = await client.getDaemonConfig();
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-row-badges-"));
   try {
@@ -102,7 +137,7 @@ test("a plugin badge shows on workspace rows, hides quietly, and follows its Sho
       await expect(badge(page, "review")).toBeVisible();
       await expect(badge(page, "review")).toContainText("In review");
       // The null and throwing items after them draw nothing, and the line adds nothing of its own.
-      await expect(badgeLine(page, "review")).toHaveText("In reviewDocs");
+      await expect(badgeLine(page, "review")).toHaveText("uiqaIn reviewDocs");
       // An icon-only badge is named by its item's title.
       await expect(
         page.getByLabel("Icon state", { exact: true }).locator("visible=true"),
@@ -112,6 +147,19 @@ test("a plugin badge shows on workspace rows, hides quietly, and follows its Sho
       ).toBeVisible();
       await expect(page.getByText(TITLE).first()).toBeVisible();
       await page.screenshot({ path: info.outputPath("wide.png") });
+    });
+
+    await test.step("the row's own badges and plugin badges are equally spaced", async () => {
+      await toggleShowItem(page, "Branch", false);
+      await expect(page.getByTestId("sidebar-workspace-branch")).toBeVisible();
+      await page.screenshot({ path: info.outputPath("mixed.png") });
+      // Nothing is drawn between badges, and the quiet and broken items hold no space.
+      await expect(badgeLine(page, "review")).toHaveText(
+        [BRANCH, ...WORKSPACE_LABELS, "In review", "Docs"].join(""),
+      );
+      expect(await badgeGaps(page)).toEqual(Array(6).fill(BADGE_GAP));
+      await toggleShowItem(page, "Branch", false);
+      await expect(page.getByTestId("sidebar-workspace-branch")).toHaveCount(0);
     });
 
     await test.step("every item has a Show toggle, and switching one off removes only that badge", async () => {
@@ -124,8 +172,7 @@ test("a plugin badge shows on workspace rows, hides quietly, and follows its Sho
       await page.getByRole("menuitem", { name: "Review state", exact: true }).click();
       await closeSidebarDisplayPreferences(page);
       await expect(badge(page, "review")).toHaveCount(0);
-      // The first badge is gone, so the next one leads the line without a "·".
-      await expect(badgeLine(page, "docs")).toHaveText("Docs");
+      await expect(badgeLine(page, "docs")).toHaveText("uiqaDocs");
       await toggleShowItem(page, "Review state", false);
       await expect(badge(page, "review")).toBeVisible();
     });

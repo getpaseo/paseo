@@ -1,14 +1,15 @@
 export type { ArchivedWorkspace, ArchivedWorkspaceAgent } from "./internal/hosts";
+export { useHoldArchivedWorkspaceHeads } from "./internal/head";
 export {
-  useArchivedWorkspace,
-  useArchivedWorkspaces,
-  type ArchivedWorkspaceList,
-  type ArchivedWorkspaceLookup,
-} from "./internal/use-archived-workspaces";
+  createArchivedWorkspaceSource,
+  type ArchiveScope,
+  type ArchivedWorkspaceHit,
+} from "./internal/source";
+export { holdLatestArchivedWorkspaces, type HeldArchivedWorkspaces } from "./internal/preview";
+export { useArchivedWorkspace, type ArchivedWorkspaceLookup } from "./internal/lookup";
 export {
-  ARCHIVED_WORKSPACES_LIST_LIMIT,
-  useArchivedWorkspaceSearch,
-  type ArchivedWorkspaceSearch,
-} from "./internal/use-archived-workspace-search";
-export { openArchivedWorkspace, unarchiveWorkspace } from "./internal/actions";
+  openArchivedWorkspace,
+  unarchiveWorkspace,
+  useWorkspaceUnarchiving,
+} from "./internal/actions";
 export { toArchiveErrorMessage } from "./internal/errors";

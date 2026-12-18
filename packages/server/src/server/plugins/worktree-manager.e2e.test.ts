@@ -785,7 +785,7 @@ test("untrusted workspaces pass untrusted=true to worktree manager remove and re
     // Mark the persisted workspace record as originating from an untrusted fork PR and reload daemon.
     await client.close();
     await daemon.close();
-    const workspacesPath = path.join(daemon.paseoHome, "projects", "workspaces.json");
+    const workspacesPath = path.join(daemon.paseoHome, "projects", "workspaces.v2.json");
     const records = JSON.parse(await readFile(workspacesPath, "utf8")) as Array<
       Record<string, unknown>
     >;

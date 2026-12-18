@@ -1,5 +1,5 @@
 import { getAgentStatusPriority } from "@getpaseo/protocol/agent-state-bucket";
-import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
+import { getParentAgentIdFromLabels, isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
 import {
   compareMatchClasses,
   textFieldsMatchClass,
@@ -42,6 +42,7 @@ export const FETCH_AGENTS_SORT_KEYS = [
   "created_at",
   "updated_at",
   "title",
+  "archived_at",
 ] as const;
 
 export type FetchAgentsSortKey = (typeof FETCH_AGENTS_SORT_KEYS)[number];
@@ -69,6 +70,8 @@ export function createFetchAgentsPager(): SortablePager<AgentSnapshotPayload, Fe
           return Date.parse(agent.updatedAt);
         case "title":
           return agent.title?.toLocaleLowerCase() ?? "";
+        case "archived_at":
+          return agent.archivedAt ? Date.parse(agent.archivedAt) : 0;
       }
     },
   });
@@ -85,10 +88,15 @@ export interface QueryAgentsInput {
   requiresAttention?: boolean;
   thinkingOptionId?: string | null;
   includeArchived?: boolean;
+  /** Only archived agents; the caller also sets `includeArchived` so they are loaded. */
+  archivedOnly?: boolean;
+  /** Leave out agents labelled with a parent agent. */
+  excludeSubagents?: boolean;
   includeBackground?: BackgroundVisibility;
   includeUnavailablePersisted?: boolean;
-  activePlacementsByWorkspaceId?: ReadonlyMap<string, ProjectPlacementPayload> | null;
+  activePlacementsByWorkspaceId?: ReadonlyMap<string, ProjectPlacementPayload | null> | null;
   requireProjectPlacement?: boolean;
+  includeProjectless?: boolean;
   limit?: number;
   cursor?: string;
 }
@@ -246,10 +254,18 @@ export function matchesAgentSnapshotFilters(
     statuses?: readonly AgentSnapshotPayload["status"][];
     requiresAttention?: boolean;
     thinkingOptionId?: string | null;
+    archivedOnly?: boolean;
+    excludeSubagents?: boolean;
   },
   cwdMatcher: (filterCwd: string | undefined, candidateCwd: string) => boolean = matchesAgentCwd,
 ): boolean {
   if (filter.statuses && filter.statuses.length > 0 && !filter.statuses.includes(agent.status)) {
+    return false;
+  }
+  if (filter.archivedOnly && !agent.archivedAt) {
+    return false;
+  }
+  if (filter.excludeSubagents && isDelegatedAgent(agent)) {
     return false;
   }
   if (!cwdMatcher(filter.cwd, agent.cwd)) {
@@ -327,7 +343,7 @@ export class AgentDirectory {
       workspaces: Pick<WorkspaceRegistry, "get">;
       listWorkspaceProjectKeys?(
         workspaceIds: readonly string[],
-      ): Promise<ReadonlyMap<string, string>>;
+      ): Promise<ReadonlyMap<string, string | null>>;
       resolveProjectPlacement?(workspaceId: string): Promise<ProjectPlacementPayload | null>;
       projectLive(agent: ManagedAgent): Promise<AgentSnapshotPayload>;
       projectStored(record: StoredAgentRecord): AgentSnapshotPayload;
@@ -521,6 +537,7 @@ export class AgentDirectory {
       activePlacements,
       projectKeys,
       requireProjectPlacement: input.requireProjectPlacement === true,
+      includeProjectless: input.includeProjectless !== false,
       getPlacement,
     });
 
@@ -559,21 +576,30 @@ export class AgentDirectory {
 
   private async filterDefaultSortMembership(input: {
     candidates: AgentSnapshotPayload[];
-    activePlacements: ReadonlyMap<string, ProjectPlacementPayload> | null;
+    activePlacements: ReadonlyMap<string, ProjectPlacementPayload | null> | null;
     projectKeys: ReadonlySet<string> | null;
     requireProjectPlacement: boolean;
+    includeProjectless: boolean;
     getPlacement: (workspaceId: string | undefined) => Promise<ProjectPlacementPayload | null>;
   }): Promise<AgentSnapshotPayload[]> {
-    const { candidates, activePlacements, projectKeys, requireProjectPlacement, getPlacement } =
-      input;
+    const {
+      candidates,
+      activePlacements,
+      projectKeys,
+      requireProjectPlacement,
+      includeProjectless,
+      getPlacement,
+    } = input;
     if (activePlacements) {
-      if (!projectKeys?.size) return candidates;
+      if (!projectKeys?.size && includeProjectless) return candidates;
       return candidates.filter((agent) => {
-        const placement = agent.workspaceId ? activePlacements.get(agent.workspaceId) : undefined;
-        return Boolean(placement && projectKeys.has(placement.projectKey));
+        if (!agent.workspaceId) return false;
+        const placement = activePlacements.get(agent.workspaceId);
+        if (!includeProjectless && !placement) return false;
+        return !projectKeys?.size || Boolean(placement && projectKeys.has(placement.projectKey));
       });
     }
-    if (!requireProjectPlacement && !projectKeys?.size) {
+    if (!requireProjectPlacement && includeProjectless && !projectKeys?.size) {
       return candidates;
     }
     if (this.deps.listWorkspaceProjectKeys) {
@@ -586,10 +612,10 @@ export class AgentDirectory {
       ];
       const projectKeysByWorkspaceId = await this.deps.listWorkspaceProjectKeys(uniqueWorkspaceIds);
       return candidates.filter((agent) => {
-        if (!agent.workspaceId) return false;
-        const projectKey = projectKeysByWorkspaceId.get(agent.workspaceId);
-        if (!projectKey) return false;
-        return !projectKeys?.size || projectKeys.has(projectKey);
+        if (!agent.workspaceId || !projectKeysByWorkspaceId.has(agent.workspaceId)) return false;
+        const projectKey = projectKeysByWorkspaceId.get(agent.workspaceId) ?? null;
+        if (!projectKeys?.size) return includeProjectless || projectKey !== null;
+        return projectKey !== null && projectKeys.has(projectKey);
       });
     }
     const placements = await Promise.all(
@@ -644,17 +670,24 @@ export class AgentDirectory {
     );
     const getWorkspaceRecord = this.createCachedWorkspaceLoader();
 
+    const includeProjectless = input.includeProjectless !== false;
     const hydrated = await Promise.all(
       candidates.map(async (agent) => {
         const project = await getPlacement(agent.workspaceId);
-        if (input.requireProjectPlacement && !project) return null;
         if (projectKeys?.size && (!project || !projectKeys.has(project.projectKey))) return null;
+        const workspace =
+          !project && agent.workspaceId ? await getWorkspaceRecord(agent.workspaceId) : null;
+        if (
+          (input.requireProjectPlacement || !includeProjectless) &&
+          !project &&
+          (!includeProjectless || !workspace || workspace.projectId !== null)
+        ) {
+          return null;
+        }
         const recencyMs = resolveAgentListActivityTime(agent);
         if (queryText.length === 0) {
           return { entry: { agent, project }, matchClass: null, recencyMs };
         }
-        const workspace =
-          !project && agent.workspaceId ? await getWorkspaceRecord(agent.workspaceId) : null;
         const matchClass = agentQueryMatchClass(queryText, agent, project, workspace);
         return matchClass ? { entry: { agent, project }, matchClass, recencyMs } : null;
       }),
@@ -674,7 +707,7 @@ export class AgentDirectory {
   }
 
   private createCachedPlacementLoader(
-    activePlacements: ReadonlyMap<string, ProjectPlacementPayload> | null,
+    activePlacements: ReadonlyMap<string, ProjectPlacementPayload | null> | null,
   ): (workspaceId: string | undefined) => Promise<ProjectPlacementPayload | null> {
     const cache = new Map<string, Promise<ProjectPlacementPayload | null>>();
     return (workspaceId) => {

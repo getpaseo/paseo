@@ -290,6 +290,40 @@ describe("createGitLabService getReferenceRepository", () => {
 
     await expect(service.getReferenceRepository?.({ cwd: "/repo" })).resolves.toBeNull();
   });
+
+  it("uses provided remoteUrl without calling resolveRemoteUrl for auth and reference lookups", async () => {
+    let remoteReads = 0;
+    const { service, calls } = makeService(
+      (args) => {
+        if (args[0] === "auth") {
+          return ok("Logged in to gitlab.example.com");
+        }
+        return ok(
+          JSON.stringify({
+            path_with_namespace: "passed-group/passed-project",
+            forked_from_project: { path_with_namespace: "upstream/passed-project" },
+          }),
+        );
+      },
+      {
+        resolveRemoteUrl: async () => {
+          remoteReads += 1;
+          return "git@wrong.example.com:wrong/repo.git";
+        },
+      },
+    );
+    const remoteUrl = "https://gitlab.example.com/passed-group/passed-project.git";
+
+    await expect(service.isAuthenticated({ cwd: "/repo", remoteUrl })).resolves.toBe(true);
+    await expect(service.getReferenceRepository?.({ cwd: "/repo", remoteUrl })).resolves.toBe(
+      "upstream/passed-project",
+    );
+    expect(remoteReads).toBe(0);
+    expect(calls).toEqual([
+      ["auth", "status", "--hostname", "gitlab.example.com"],
+      ["api", "projects/passed-group%2Fpassed-project"],
+    ]);
+  });
 });
 
 describe("createGitLabService", () => {
@@ -536,6 +570,27 @@ describe("createGitLabService", () => {
     expect(calls[0]).toEqual(["mr", "view", "14", "-F", "json"]);
   });
 
+  it("throws instead of classifying a merge request as same-repository when project ids are missing", async () => {
+    const withoutIds: Record<string, unknown> = { ...OPEN_MR };
+    delete withoutIds.source_project_id;
+    delete withoutIds.target_project_id;
+    const { service } = makeService(() => ok(JSON.stringify(withoutIds)));
+
+    await expect(
+      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 14 }),
+    ).rejects.toThrow();
+  });
+
+  it("throws when only the source project id is unconfirmed on a merge request", async () => {
+    const { service } = makeService(() =>
+      ok(JSON.stringify({ ...OPEN_MR, source_project_id: null, target_project_id: 101 })),
+    );
+
+    await expect(
+      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 14 }),
+    ).rejects.toThrow();
+  });
+
   it("marks fork merge request checkout targets as cross-repository", async () => {
     const { service } = makeService(() =>
       ok(
@@ -591,6 +646,27 @@ describe("createGitLabService", () => {
       "main",
       "--yes",
     ]);
+  });
+
+  it("parses a legacy merge request URL without the /-/ segment from glab output", async () => {
+    const { service } = makeService(() =>
+      ok(
+        "Creating merge request for release/v0.4.0 into main\n" +
+          "http://gitlab.example.test/group/project/merge_requests/42\n",
+      ),
+    );
+    const result = await service.createPullRequest({
+      cwd: "/repo",
+      repo: "group/project",
+      title: "Ship it",
+      head: "release/v0.4.0",
+      base: "main",
+      body: "Body",
+    });
+    expect(result).toEqual({
+      url: "http://gitlab.example.test/group/project/merge_requests/42",
+      number: 42,
+    });
   });
 
   it("merges with the requested strategy when GitLab reports the MR as mergeable", async () => {
@@ -1554,11 +1630,34 @@ describe("createGitLabService", () => {
     );
   });
 
-  it("surfaces non-JSON glab stdout as a GlabCommandError", async () => {
-    const { service } = makeService(() => ok("not json at all"));
-    await expect(service.getPullRequest({ cwd: "/repo", number: 1 })).rejects.toBeInstanceOf(
-      GlabCommandError,
+  it("identifies the invalid MR list field after glab succeeds", async () => {
+    const { service } = makeService(() =>
+      ok(JSON.stringify([{ ...OPEN_MR, references: "private value" }])),
     );
+    await expect(
+      service.getCurrentPullRequestStatus({ cwd: "/repo", headRef: OPEN_MR.source_branch }),
+    ).rejects.toMatchObject({
+      name: "GlabCommandError",
+      message: "Could not read glab response: unexpected value at [0].references",
+    });
+  });
+
+  it("distinguishes malformed output from a failed glab command", async () => {
+    const { service } = makeService(() => ok("not json at all"));
+    await expect(service.getPullRequest({ cwd: "/repo", number: 1 })).rejects.toMatchObject({
+      name: "GlabCommandError",
+      message: "Could not read glab response: invalid JSON",
+    });
+  });
+
+  it("keeps the command failure message when glab exits unsuccessfully", async () => {
+    const { service } = makeService(() => {
+      throw { code: 1, stderr: "command failed" };
+    });
+    await expect(service.getPullRequest({ cwd: "/repo", number: 1 })).rejects.toMatchObject({
+      message: "GitLab CLI command failed: glab mr view 1 -F json",
+      exitCode: 1,
+    });
   });
 
   it("surfaces schema-mismatched glab JSON as a GlabCommandError", async () => {

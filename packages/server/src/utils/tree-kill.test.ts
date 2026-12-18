@@ -65,11 +65,18 @@ function killIfRunning(pid: number | null | undefined): void {
 function spawnOwnerWithDescendant(options: {
   childPidPath: string;
   detachedDescendant: boolean;
+  ownerExitsOnSigterm?: boolean;
+  descendantIgnoresSigterm?: boolean;
 }): ChildProcess {
   const descendantOptions = options.detachedDescendant
     ? '{ detached: true, stdio: "ignore" }'
     : '{ stdio: "ignore" }';
   const childUnref = options.detachedDescendant ? "child.unref();" : "";
+  const ownerSignalHandler = options.ownerExitsOnSigterm
+    ? 'process.on("SIGTERM", () => process.exit(0));'
+    : 'process.on("SIGTERM", () => {});';
+  const descendantSignalHandler =
+    options.descendantIgnoresSigterm === false ? "" : 'process.on("SIGTERM", () => {});';
 
   return spawn(
     process.execPath,
@@ -77,12 +84,12 @@ function spawnOwnerWithDescendant(options: {
       "-e",
       `
         const { spawn } = require("node:child_process");
-        process.on("SIGTERM", () => {});
+        ${ownerSignalHandler}
         const child = spawn(process.execPath, [
           "-e",
           ${JSON.stringify(`
             const fs = require("node:fs");
-            process.on("SIGTERM", () => {});
+            ${descendantSignalHandler}
             fs.writeFileSync(${JSON.stringify(options.childPidPath)}, String(process.pid));
             setInterval(() => {}, 1000);
           `)}
@@ -178,6 +185,65 @@ describe("terminateWithTreeKill", () => {
       expect(result).toBe("killed");
       await expectOwnerAndDescendantStopped(
         "owner or separate-process-group descendant survived terminateWithTreeKill",
+      );
+    },
+  );
+
+  test.runIf(process.platform !== "win32")(
+    "graceful process scope leaves a shared descendant running when the owner exits",
+    async () => {
+      tempDir = await mkdtemp(join(tmpdir(), "paseo-server-tree-kill-"));
+      const childPidPath = join(tempDir, "descendant.pid");
+
+      ownerProcess = spawnOwnerWithDescendant({
+        childPidPath,
+        detachedDescendant: false,
+        ownerExitsOnSigterm: true,
+        descendantIgnoresSigterm: false,
+      });
+      expect(ownerProcess.pid).toBeTypeOf("number");
+      await waitForFixtureReady(childPidPath);
+
+      const result = await terminateWithTreeKill(ownerProcess, {
+        gracefulSignalScope: "process",
+        gracefulTimeoutMs: 2000,
+        forceTimeoutMs: 2000,
+      });
+
+      expect(result).toBe("terminated");
+      await waitFor(
+        () => !isProcessRunning(ownerProcess?.pid ?? -1),
+        5000,
+        "owner did not exit after the process-scoped graceful signal",
+      );
+      // A tree-scoped graceful signal also hits the descendant; give it time to die.
+      await sleep(200);
+      expect(isProcessRunning(descendantPid ?? -1)).toBe(true);
+    },
+  );
+
+  test.runIf(process.platform !== "win32")(
+    "process-scoped graceful timeout still force-kills the tree",
+    async () => {
+      tempDir = await mkdtemp(join(tmpdir(), "paseo-server-tree-kill-"));
+      const childPidPath = join(tempDir, "descendant.pid");
+
+      ownerProcess = spawnOwnerWithDescendant({
+        childPidPath,
+        detachedDescendant: false,
+      });
+      expect(ownerProcess.pid).toBeTypeOf("number");
+      await waitForFixtureReady(childPidPath);
+
+      const result = await terminateWithTreeKill(ownerProcess, {
+        gracefulSignalScope: "process",
+        gracefulTimeoutMs: 100,
+        forceTimeoutMs: 2000,
+      });
+
+      expect(result).toBe("killed");
+      await expectOwnerAndDescendantStopped(
+        "owner or descendant survived the force path under process-scoped graceful shutdown",
       );
     },
   );
