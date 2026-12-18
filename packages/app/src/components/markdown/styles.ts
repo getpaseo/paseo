@@ -1,4 +1,4 @@
-import { contrastRatio, mixHexColors } from "@/utils/color";
+import { contrastRatio, mixHexColors, paintHexOver } from "@/utils/color";
 import type { MarkdownStyle } from "react-native-enriched-markdown";
 import type { Theme } from "@/styles/theme";
 import { isWeb } from "@/constants/platform";
@@ -14,15 +14,24 @@ export function createMarkdownStyles(
     blockGap,
   }: { compact?: boolean; muted?: boolean; blockGap: number },
 ): { markdownStyle: MarkdownStyle; selectionColor: string; containerStyle?: typeof WEB_CONTAINER } {
-  const { syntax } = theme.colors;
-  function tokenColor(color: string) {
-    for (let step = 0; step < 10; step++) {
-      const candidate =
-        step === 0 ? color : mixHexColors(color, theme.colors.foreground, step / 10);
-      if (contrastRatio(candidate, theme.colors.surface2) >= 4.5) return candidate;
-    }
-    return theme.colors.foreground;
+  const { syntax, surface0, surface2, foreground } = theme.colors;
+  const background = paintHexOver(surface0, surface2);
+  const text = paintHexOver(background, foreground);
+  const minimumContrast = 4.5;
+  let target = text;
+  if (contrastRatio(text, background) < minimumContrast) {
+    target = contrastRatio("#000000", background) >= minimumContrast ? "#000000" : "#ffffff";
   }
+
+  function tokenColor(color: string) {
+    if (contrastRatio(color, background) >= minimumContrast) return color;
+    for (let step = 1; step < 10; step++) {
+      const candidate = mixHexColors(color, target, step / 10);
+      if (contrastRatio(candidate, background) >= minimumContrast) return candidate;
+    }
+    return target;
+  }
+
   const fontSize = compact ? theme.fontSize.base : theme.fontSize.content;
   // Every block is followed by the same gap; the library drops it after the last block.
   const block = { marginTop: 0, marginBottom: blockGap };

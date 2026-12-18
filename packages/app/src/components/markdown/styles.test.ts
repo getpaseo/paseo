@@ -29,11 +29,36 @@ it("keeps Dracula tokens readable on a light code block", () => {
   const { codeBlock } = createMarkdownStyles(theme, { blockGap: 16 }).markdownStyle;
   expect(codeBlock?.backgroundColor).toBe(lightTheme.colors.surface2);
   expect(codeBlock?.syntaxColors).toMatchObject({
+    keyword: expect.any(String),
     variable: expect.any(String),
     punctuation: expect.any(String),
     string: expect.any(String),
   });
+  expect(codeBlock?.syntaxColors?.keyword).not.toBe(codeBlock?.syntaxColors?.string);
   for (const token of Object.values(codeBlock?.syntaxColors ?? {})) {
     expect(contrastRatio(String(token), lightTheme.colors.surface2)).toBeGreaterThanOrEqual(4.5);
   }
+});
+
+it("preserves readable tokens on a translucent dark control", () => {
+  const syntax = resolveSyntaxColors("github", "dark");
+  const theme = {
+    ...darkTheme,
+    colors: { ...darkTheme.colors, syntax, surface0: "#161616", surface2: "#ffffff18" },
+  };
+  const { codeBlock } = createMarkdownStyles(theme, { blockGap: 16 }).markdownStyle;
+  expect(codeBlock?.backgroundColor).toBe("#ffffff18");
+  expect(codeBlock?.syntaxColors).toMatchObject({ keyword: syntax.keyword, string: syntax.string });
+});
+
+it("keeps strings readable when the theme foreground has insufficient contrast", () => {
+  const syntax = resolveSyntaxColors("github", "light");
+  const theme = {
+    ...lightTheme,
+    colors: { ...lightTheme.colors, syntax, foreground: "#707070", surface2: "#909090" },
+  };
+  const { codeBlock } = createMarkdownStyles(theme, { blockGap: 16 }).markdownStyle;
+  expect(
+    contrastRatio(String(codeBlock?.syntaxColors?.string), theme.colors.surface2),
+  ).toBeGreaterThanOrEqual(4.5);
 });
