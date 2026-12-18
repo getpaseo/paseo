@@ -707,6 +707,7 @@ async function tryResolveMergeBase(cwd: string, baseRef: string): Promise<string
 type FileStat = { additions: number; deletions: number; isBinary: boolean } | null;
 
 // Parsed patches need a stable wire format regardless of terminal presentation settings.
+export const GIT_PATCH_CONFIG_ARGS = ["-c", "diff.suppressBlankEmpty=false"] as const;
 export const GIT_PATCH_FORMAT_ARGS = [
   "--no-ext-diff",
   "--no-color",
@@ -716,6 +717,7 @@ export const GIT_PATCH_FORMAT_ARGS = [
 
 function buildGitDiffArgs(args: { ignoreWhitespace?: boolean; extra: string[] }): string[] {
   return [
+    ...GIT_PATCH_CONFIG_ARGS,
     "diff",
     ...GIT_PATCH_FORMAT_ARGS,
     ...(args.ignoreWhitespace ? ["-w"] : []),
@@ -3667,7 +3669,15 @@ export async function getCommitFileDiff({
   const oldPath = renames.get(path);
   const paths = oldPath === undefined ? [path] : [oldPath, path];
   const { stdout } = await runGitWithLiteralPaths(
-    ["show", sha, "--format=", "--diff-merges=first-parent", "-M", ...GIT_PATCH_FORMAT_ARGS],
+    [
+      ...GIT_PATCH_CONFIG_ARGS,
+      "show",
+      sha,
+      "--format=",
+      "--diff-merges=first-parent",
+      "-M",
+      ...GIT_PATCH_FORMAT_ARGS,
+    ],
     paths,
     {
       cwd: worktreeRoot,
