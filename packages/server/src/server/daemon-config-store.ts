@@ -3,6 +3,7 @@ import {
   loadPersistedConfig,
   savePersistedConfigAsync,
   loadPersistedConfigAsync,
+  type DaemonMcpServerConfig,
   type PersistedConfig,
 } from "./persisted-config.js";
 import { ProviderOverrideSchema } from "./agent/provider-launch-config.js";
@@ -1022,6 +1023,30 @@ export class DaemonConfigStore {
     const result = this.mutations.then(operation);
     this.mutations = result.catch(() => {});
     return result;
+  }
+
+  /** MCP Server settings stay out of the mutable config: its own RPCs own them. */
+  public readMcpServer(): DaemonMcpServerConfig {
+    return this.lastKnownPersisted.daemon?.mcpServer ?? {};
+  }
+
+  /**
+   * Reads, changes, and saves the MCP Server settings as one queued step, so overlapping changes
+   * each apply to the result of the one before. A `change` that throws saves nothing.
+   */
+  public updateMcpServer(
+    change: (current: DaemonMcpServerConfig) => DaemonMcpServerConfig,
+  ): Promise<void> {
+    return this.enqueue(async () => {
+      const persisted = await loadPersistedConfigAsync(this.paseoHome, this.logger);
+      const config = change(persisted.daemon?.mcpServer ?? {});
+      const withMcpServer = (source: PersistedConfig): PersistedConfig => ({
+        ...source,
+        daemon: { ...source.daemon, mcpServer: config },
+      });
+      await savePersistedConfigAsync(this.paseoHome, withMcpServer(persisted), this.logger);
+      this.lastKnownPersisted = withMcpServer(this.lastKnownPersisted);
+    });
   }
 
   public readServicePorts(): Promise<NonNullable<PersistedConfig["worktrees"]>["servicePorts"]> {

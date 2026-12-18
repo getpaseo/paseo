@@ -48,15 +48,14 @@ export function useUnarchiveAgent({ serverId, agentId }: UnarchiveAgentTarget) {
   const unarchive = useCallback(
     async (options?: {
       onRefreshed?: (result: { historyDiverged?: boolean }) => void;
-    }): Promise<void> => {
-      await runAgentUnarchive({
+    }): Promise<boolean> =>
+      runAgentUnarchive({
         serverId,
         agentId,
         client,
         isConnected,
         onRefreshed: options?.onRefreshed,
-      });
-    },
+      }),
     [agentId, client, isConnected, serverId],
   );
 

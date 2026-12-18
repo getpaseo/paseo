@@ -20,6 +20,18 @@ export interface PinnedSidebarGroups {
   pinnedChats: SidebarWorkspacePlacement[];
   // Everything else, with pinned chats removed. Feeds the draggable project list.
   unpinnedProjects: SidebarProjectEntry[];
+  // Workspaces that belong to no project, with pinned chats removed. Feeds the No project group.
+  unpinnedUnownedWorkspaces: SidebarWorkspacePlacement[];
+}
+
+/** What the sidebar can pin from: each project's workspaces and the ones with no project. */
+export interface PinnableSidebarWorkspaces {
+  projects: SidebarProjectEntry[];
+  unownedWorkspaces: SidebarWorkspacePlacement[];
+}
+
+function eachPinnableWorkspace(input: PinnableSidebarWorkspaces): SidebarWorkspacePlacement[] {
+  return [...input.projects.flatMap((project) => project.workspaces), ...input.unownedWorkspaces];
 }
 
 function projectWithoutPinnedWorkspaces(
@@ -35,19 +47,17 @@ function projectWithoutPinnedWorkspaces(
 }
 
 function buildPinnedSidebarKeys(
-  projects: SidebarProjectEntry[],
+  placements: readonly SidebarWorkspacePlacement[],
   workspaceMaps: ReadonlyMap<string, ReadonlyMap<string, { pinnedAt?: string | null }>>,
 ): PinnedSidebarKeys {
   const pinnedWorkspaceKeys: string[] = [];
   const pinnedAtByKey: Record<string, string> = {};
 
-  for (const project of projects) {
-    for (const placement of project.workspaces) {
-      const workspace = workspaceMaps.get(placement.serverId)?.get(placement.workspaceId);
-      if (workspace?.pinnedAt) {
-        pinnedWorkspaceKeys.push(placement.workspaceKey);
-        pinnedAtByKey[placement.workspaceKey] = workspace.pinnedAt;
-      }
+  for (const placement of placements) {
+    const workspace = workspaceMaps.get(placement.serverId)?.get(placement.workspaceId);
+    if (workspace?.pinnedAt) {
+      pinnedWorkspaceKeys.push(placement.workspaceKey);
+      pinnedAtByKey[placement.workspaceKey] = workspace.pinnedAt;
     }
   }
   return { pinnedWorkspaceKeys, pinnedAtByKey };
@@ -72,7 +82,7 @@ function arePinnedSidebarKeysEqual(left: PinnedSidebarKeys, right: PinnedSidebar
 const EMPTY_WORKSPACE_MAPS: Array<ReadonlyMap<string, { pinnedAt?: string | null }> | null> = [];
 
 export function usePinnedSidebarKeys(
-  projects: SidebarProjectEntry[],
+  pinnable: PinnableSidebarWorkspaces,
   options?: { enabled?: boolean },
 ): PinnedSidebarKeys {
   const enabled = options?.enabled !== false;
@@ -80,14 +90,14 @@ export function usePinnedSidebarKeys(
     pinnedWorkspaceKeys: [],
     pinnedAtByKey: {},
   });
+  const { projects, unownedWorkspaces } = pinnable;
+  const placements = useMemo(
+    () => eachPinnableWorkspace({ projects, unownedWorkspaces }),
+    [projects, unownedWorkspaces],
+  );
   const serverIds = useMemo(
-    () =>
-      Array.from(
-        new Set(
-          projects.flatMap((project) => project.workspaces.map((workspace) => workspace.serverId)),
-        ),
-      ),
-    [projects],
+    () => Array.from(new Set(placements.map((workspace) => workspace.serverId))),
+    [placements],
   );
   const workspaceMaps = useStoreWithEqualityFn(
     useSessionStore,
@@ -112,38 +122,43 @@ export function usePinnedSidebarKeys(
         workspaceMapByServerId.set(serverId, workspaceMap);
       }
     }
-    const nextKeys = buildPinnedSidebarKeys(projects, workspaceMapByServerId);
+    const nextKeys = buildPinnedSidebarKeys(placements, workspaceMapByServerId);
     if (arePinnedSidebarKeysEqual(previousKeysRef.current, nextKeys)) {
       return previousKeysRef.current;
     }
     previousKeysRef.current = nextKeys;
     return nextKeys;
-  }, [enabled, projects, serverIds, workspaceMaps]);
+  }, [enabled, placements, serverIds, workspaceMaps]);
 }
 
 // Splits the sidebar into a dedicated Pinned section (chats) and the regular list below.
 // Pinned chats are ordered most-recently-pinned first.
-export function splitPinnedSidebarGroups(input: {
-  projects: SidebarProjectEntry[];
-  keys: PinnedSidebarKeys;
-  pinnedWorkspaceOrder: string[];
-}): PinnedSidebarGroups {
-  const { projects, keys, pinnedWorkspaceOrder } = input;
+export function splitPinnedSidebarGroups(
+  input: PinnableSidebarWorkspaces & {
+    keys: PinnedSidebarKeys;
+    pinnedWorkspaceOrder: string[];
+  },
+): PinnedSidebarGroups {
+  const { projects, unownedWorkspaces, keys, pinnedWorkspaceOrder } = input;
   if (keys.pinnedWorkspaceKeys.length === 0) {
-    return { pinnedChats: [], unpinnedProjects: projects };
+    return {
+      pinnedChats: [],
+      unpinnedProjects: projects,
+      unpinnedUnownedWorkspaces: unownedWorkspaces,
+    };
   }
   const pinnedWorkspaceKeySet = new Set(keys.pinnedWorkspaceKeys);
-  const pinnedChats: SidebarWorkspacePlacement[] = [];
-  const unpinnedProjects: SidebarProjectEntry[] = [];
-
-  for (const project of projects) {
-    for (const workspace of project.workspaces) {
-      if (pinnedWorkspaceKeySet.has(workspace.workspaceKey)) {
-        pinnedChats.push(workspace);
-      }
-    }
-    unpinnedProjects.push(projectWithoutPinnedWorkspaces(project, pinnedWorkspaceKeySet));
-  }
+  const pinnedChats = eachPinnableWorkspace(input).filter((workspace) =>
+    pinnedWorkspaceKeySet.has(workspace.workspaceKey),
+  );
+  const unpinnedProjects = projects.map((project) =>
+    projectWithoutPinnedWorkspaces(project, pinnedWorkspaceKeySet),
+  );
+  const unpinnedUnownedWorkspaces = unownedWorkspaces.some((workspace) =>
+    pinnedWorkspaceKeySet.has(workspace.workspaceKey),
+  )
+    ? unownedWorkspaces.filter((workspace) => !pinnedWorkspaceKeySet.has(workspace.workspaceKey))
+    : unownedWorkspaces;
 
   pinnedChats.sort((a, b) =>
     (keys.pinnedAtByKey[b.workspaceKey] ?? "").localeCompare(
@@ -158,5 +173,6 @@ export function splitPinnedSidebarGroups(input: {
       getKey: (workspace) => workspace.workspaceKey,
     }),
     unpinnedProjects,
+    unpinnedUnownedWorkspaces,
   };
 }

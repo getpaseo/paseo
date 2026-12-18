@@ -189,6 +189,63 @@ test.describe("Composer controls folding on a touch device", () => {
       await session.cleanup();
     }
   });
+
+  test("tapping folded controls on a wide tablet pane opens Agent settings with Model, Thinking, and Mode", async ({
+    page,
+  }) => {
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "composer-tablet-folded-drawer-",
+      title: "Tablet folded chat",
+      model: "ten-second-stream",
+      thinkingOptionId: "low",
+    });
+    try {
+      // Wide viewport (>= 600pt, tablet/iPad) whose composer pane folds controls into one pill.
+      await page.setViewportSize({ width: 640, height: 960 });
+      await openAgentRoute(page, session);
+      await expectComposerVisible(page);
+
+      const trigger = page.getByTestId("combined-model-selector").filter({ visible: true }).first();
+      await expect(trigger).toBeVisible({ timeout: 30_000 });
+      await trigger.click();
+
+      const sheet = page.getByTestId("agent-controls-model-sheet");
+      const dialog = sheet.getByRole("dialog");
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toContainText("Agent settings");
+
+      // Model row, Thinking slider, and Mode radio list are all rendered with non-zero layout.
+      const modelRow = dialog.getByTestId("agent-controls-model");
+      const thinkingSlider = dialog.getByTestId("agent-controls-thinking");
+      const modeCard = dialog.getByTestId("mode-control");
+      await expect(modelRow).toBeVisible();
+      await expect(thinkingSlider).toBeVisible();
+      await expect(modeCard).toBeVisible();
+      for (const locator of [modelRow, thinkingSlider, modeCard]) {
+        const box = await locator.boundingBox();
+        expect(box?.height ?? 0).toBeGreaterThan(0);
+      }
+
+      // Changing thinking effort from the slider selects High immediately (independent of whether
+      // the narrow folded pill has room to show the secondary thinking label beside the model name).
+      const highStop = dialog.getByTestId("agent-controls-thinking-high");
+      await highStop.click();
+      await expect(highStop).toHaveAttribute("aria-selected", "true");
+
+      // Drill into Model page and step back with Escape, then close with Escape.
+      await modelRow.getByRole("button").click();
+      await expect(dialog.getByTestId("mobile-model-page")).toBeVisible();
+      await expect(dialog.getByTestId("model-search-all-input")).toBeFocused();
+
+      await page.keyboard.press("Escape");
+      await expect(modelRow).toBeVisible();
+      await expect(highStop).toHaveAttribute("aria-selected", "true");
+      await page.keyboard.press("Escape");
+      await expect(sheet).toHaveCount(0);
+    } finally {
+      await session.cleanup();
+    }
+  });
 });
 
 test.describe("Folded model control on a phone", () => {

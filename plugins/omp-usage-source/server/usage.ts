@@ -639,6 +639,7 @@ export class OmpUsageSource {
       icon: "icon.svg",
       provider: "omp",
       providers: ["omp"],
+      locatorEnvKeys: ["OMP_PROFILE", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "PI_PROFILE"],
       input: inputSchema,
       discover: (scope) => this.discover(scope),
       fetch: (input) => this.fetch(input),

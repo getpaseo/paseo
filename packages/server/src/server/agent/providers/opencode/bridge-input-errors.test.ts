@@ -1,6 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { StoredScheduleSchema } from "@getpaseo/protocol/schedule/types";
 import { expect, test } from "vitest";
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import { createPaseoToolCatalog } from "../../tools/paseo-tools.js";
@@ -9,6 +10,7 @@ import { AgentStorage } from "../../agent-storage.js";
 import { ProviderSnapshotManager } from "../../provider-snapshot-manager.js";
 import { OpenCodeBridge } from "./bridge.js";
 import { ScheduleService } from "../../../schedule/service.js";
+import { createTestProjectConfigStore } from "../../../../test-utils/project-config-store.js";
 import { createWorkspaceScriptsService } from "../../../session/workspace-scripts/workspace-scripts-service.js";
 import { FileBackedWorkspaceRegistry } from "../../../workspace-registry.js";
 import { WorkspaceScriptRuntimeStore } from "../../../workspace-script-runtime-store.js";
@@ -38,6 +40,7 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
   const workspaceScripts = createWorkspaceScriptsService({
     scriptRuntimeStore: new WorkspaceScriptRuntimeStore(),
     terminalManager: createTerminalManager(),
+    projectConfigStore: createTestProjectConfigStore(),
     workspaceRegistry: new FileBackedWorkspaceRegistry(
       path.join(paseoHome, "workspaces.json"),
       logger,
@@ -57,13 +60,24 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
     assertAutomationAllowed: unused,
   });
   const agentMessages = createTestAgentMessages({ agentManager, agentStorage, logger });
+  const catalogScheduleService = Object.create(scheduleService, {
+    inspect: {
+      value: async (id: string) => {
+        if (id === "broken") {
+          return StoredScheduleSchema.parse({ id: "broken", prompt: 17 });
+        }
+        return scheduleService.inspect(id);
+      },
+    },
+  }) as ScheduleService;
   const catalog = createPaseoToolCatalog({
     workspaceScripts,
     agentManager,
     agentStorage,
     agentMessages: () => agentMessages,
-    scheduleService,
+    scheduleService: catalogScheduleService,
     providerSnapshotManager,
+    projectConfigStore: createTestProjectConfigStore(),
     logger,
   });
   const bridge = new OpenCodeBridge({ paseoHome, logger });
@@ -95,10 +109,6 @@ test("bridge preserves tool failure messages and classifies invalid requests as 
       tools.find((tool: { name: string }) => tool.name === "update_schedule").inputSchema
         .properties,
     ).not.toHaveProperty("every");
-    await writeFile(
-      path.join(paseoHome, "schedules", "broken.json"),
-      JSON.stringify({ id: "broken", prompt: 17 }),
-    );
     const observed = [];
     for (const [tool, body, expected] of [
       [

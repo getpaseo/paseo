@@ -30,8 +30,6 @@ import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import Check from "lucide-react-native/icons/check";
 import ChevronDown from "lucide-react-native/icons/chevron-down";
 import X from "lucide-react-native/icons/x";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
-import { openExplorerSidebarView } from "@/workspace-tabs/explorer-sidebar";
 import {
   AssistantMessage,
   SpeakMessage,
@@ -57,7 +55,8 @@ import type {
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
 import { useSessionStore } from "@/stores/session-store";
 import { useRevealedText } from "@/hooks/use-revealed-text";
-import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
+import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
+import type { WorkspaceRef } from "@/workspace/ref";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
 import type { ToastApi } from "@/components/toast-host";
@@ -259,6 +258,7 @@ export interface AgentStreamViewHandle {
 export interface AgentStreamViewProps {
   agentId: string;
   serverId?: string;
+  workspace?: WorkspaceRef;
   context: AgentScreenAgent;
   streamItems: StreamItem[];
   streamHead?: StreamItem[];
@@ -277,6 +277,7 @@ export interface AgentStreamViewProps {
   bottomOverlayControlClearance?: number;
   toast?: ToastApi | null;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
+  onOpenWorkspaceDirectory?: (directoryPath: string) => void;
   readOnly?: boolean;
   historyPagination?: {
     hasOlder: boolean;
@@ -314,50 +315,36 @@ function resolveBottomOverlayControlOffset(clearance: number | undefined): numbe
 }
 
 /**
- * Owns expanded turn state across both active turns (live expanded rail) and closed turns,
- * keeping a completed turn expanded synchronously when the reader is detached or expanded a call.
+ * Owns the reader's turn disclosure. `expandedTurnHostIds` holds the turns the reader opened.
+ * `unfoldedTurnHostIds` holds turns that ended while the reader had a tool call or group open
+ * inside them: they stay as they ran, since folding would move the rows being read. Scroll
+ * position never keeps a finished turn open; the reading anchor absorbs the fold.
  */
 function useTurnCollapseControl(input: {
   agentId: string;
-  nearBottom: NearBottom;
-  isTimelineDetached: boolean;
   toolCallExpansion: ReturnType<typeof useAgentToolCallExpansion>;
 }) {
   const [expandedTurnHostIds, setExpandedTurnHostIds] = useState<ReadonlySet<string>>(new Set());
-  const [collapsedLiveTurnHostIds, setCollapsedLiveTurnHostIds] = useState<ReadonlySet<string>>(
-    new Set(),
-  );
-  const [trackedLiveTurnAgentId, setTrackedLiveTurnAgentId] = useState(input.agentId);
+  const [unfoldedTurnHostIds, setUnfoldedTurnHostIds] = useState<ReadonlySet<string>>(new Set());
+  const [trackedAgentId, setTrackedAgentId] = useState(input.agentId);
   const [trackedLiveTurn, setTrackedLiveTurn] = useState<LiveTurnInfo | null>(null);
 
   const syncLiveTurn = useCallback(
     (nextLiveTurn: LiveTurnInfo | null) => {
-      if (trackedLiveTurnAgentId !== input.agentId) {
-        setTrackedLiveTurnAgentId(input.agentId);
+      if (trackedAgentId !== input.agentId) {
+        setTrackedAgentId(input.agentId);
         setTrackedLiveTurn(nextLiveTurn);
-        if (collapsedLiveTurnHostIds.size > 0) {
-          setCollapsedLiveTurnHostIds(new Set());
-        }
+        if (expandedTurnHostIds.size > 0) setExpandedTurnHostIds(new Set());
+        if (unfoldedTurnHostIds.size > 0) setUnfoldedTurnHostIds(new Set());
         return;
       }
       if (trackedLiveTurn?.hostId !== nextLiveTurn?.hostId) {
-        if (trackedLiveTurn) {
-          const wasManuallyCollapsed = collapsedLiveTurnHostIds.has(trackedLiveTurn.hostId);
-          const shouldAutoKeepOpen =
-            !wasManuallyCollapsed &&
-            (!input.nearBottom.get() ||
-              input.isTimelineDetached ||
-              input.toolCallExpansion.hasManuallyExpandedCall(trackedLiveTurn.callIds));
-          if (shouldAutoKeepOpen && !expandedTurnHostIds.has(trackedLiveTurn.hostId)) {
-            const nextExpanded = new Set(expandedTurnHostIds);
-            nextExpanded.add(trackedLiveTurn.hostId);
-            setExpandedTurnHostIds(nextExpanded);
-          }
-          if (wasManuallyCollapsed) {
-            const nextCollapsed = new Set(collapsedLiveTurnHostIds);
-            nextCollapsed.delete(trackedLiveTurn.hostId);
-            setCollapsedLiveTurnHostIds(nextCollapsed);
-          }
+        if (
+          trackedLiveTurn &&
+          !unfoldedTurnHostIds.has(trackedLiveTurn.hostId) &&
+          input.toolCallExpansion.hasOpenDisclosure(trackedLiveTurn.callIds)
+        ) {
+          setUnfoldedTurnHostIds(new Set(unfoldedTurnHostIds).add(trackedLiveTurn.hostId));
         }
         setTrackedLiveTurn(nextLiveTurn);
         return;
@@ -371,46 +358,26 @@ function useTurnCollapseControl(input: {
       }
     },
     [
-      collapsedLiveTurnHostIds,
       expandedTurnHostIds,
       input.agentId,
-      input.isTimelineDetached,
-      input.nearBottom,
       input.toolCallExpansion,
+      trackedAgentId,
       trackedLiveTurn,
-      trackedLiveTurnAgentId,
+      unfoldedTurnHostIds,
     ],
   );
 
-  const setTurnExpanded = useCallback(
-    (hostId: string, expanded: boolean, liveTurnHostId: string | undefined) => {
-      if (liveTurnHostId === hostId) {
-        setCollapsedLiveTurnHostIds((previous) => {
-          const shouldLiveCollapse = !expanded;
-          if (previous.has(hostId) === shouldLiveCollapse) return previous;
-          const next = new Set(previous);
-          if (shouldLiveCollapse) next.add(hostId);
-          else next.delete(hostId);
-          return next;
-        });
-      }
-      setExpandedTurnHostIds((previous) => {
-        if (previous.has(hostId) === expanded) return previous;
-        const next = new Set(previous);
-        if (expanded) next.add(hostId);
-        else next.delete(hostId);
-        return next;
-      });
-    },
-    [],
-  );
+  const setTurnExpanded = useCallback((hostId: string, expanded: boolean) => {
+    setExpandedTurnHostIds((previous) => {
+      if (previous.has(hostId) === expanded) return previous;
+      const next = new Set(previous);
+      if (expanded) next.add(hostId);
+      else next.delete(hostId);
+      return next;
+    });
+  }, []);
 
-  return {
-    expandedTurnHostIds,
-    collapsedLiveTurnHostIds,
-    syncLiveTurn,
-    setTurnExpanded,
-  };
+  return { expandedTurnHostIds, unfoldedTurnHostIds, syncLiveTurn, setTurnExpanded };
 }
 
 // Keep entry/exit animations off on Android due to RN dispatchDraw crashes
@@ -459,6 +426,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     {
       agentId,
       serverId,
+      workspace,
       context,
       streamItems,
       streamHead: providedStreamHead,
@@ -474,6 +442,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       bottomOverlayControlClearance,
       toast,
       onOpenWorkspaceFile,
+      onOpenWorkspaceDirectory,
       readOnly = false,
       historyPagination,
     },
@@ -530,11 +499,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
 
     const workspaceRoot = context.cwd?.trim() || "";
-    const { revealDirectory } = useFileExplorerActions({
-      serverId: resolvedServerId,
-      workspaceId: context.workspaceId,
-      workspaceRoot,
-    });
     const agentHistoryPagination = useLoadOlderAgentHistory({
       serverId: resolvedServerId,
       agentId,
@@ -569,15 +533,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       },
     );
     const openInlineDirectory = useStableEvent((directoryPath: string) => {
-      void revealDirectory(directoryPath);
-      openExplorerSidebarView({
-        isCompact: isMobile,
-        workspaceKey: buildWorkspaceTabPersistenceKey({
-          serverId: resolvedServerId,
-          workspaceId: context.workspaceId ?? "",
-        }),
-        view: "files",
-      });
+      const targetPath = workspaceRoot
+        ? buildAbsoluteExplorerPath({ workspaceRoot, entryPath: directoryPath })
+        : directoryPath;
+      onOpenWorkspaceDirectory?.(targetPath);
     });
     const openInlineOutsideDirectory = useOpenOutsideWorkspaceFolder(resolvedServerId);
     const inlinePathOpener = useMemo(
@@ -641,11 +600,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const isTurnActive = effectiveTurnPresentation.isActive;
     const turnCollapse = useTurnCollapseControl({
       agentId,
-      nearBottom,
-      isTimelineDetached,
       toolCallExpansion,
     });
-    const { expandedTurnHostIds, collapsedLiveTurnHostIds } = turnCollapse;
+    const { expandedTurnHostIds, unfoldedTurnHostIds } = turnCollapse;
     const presentStream = useMemo(() => createStreamPresentation(), []);
     const presentation = useMemo(
       () =>
@@ -656,7 +613,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           display: chatDisplay,
           autoExpandReasoning,
           expandedTurnHostIds,
-          collapsedLiveTurnHostIds,
+          unfoldedTurnHostIds,
           isTurnActive,
           activeTurnId: effectiveTurnPresentation.turnId,
         }),
@@ -668,7 +625,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         chatDisplay,
         autoExpandReasoning,
         expandedTurnHostIds,
-        collapsedLiveTurnHostIds,
+        unfoldedTurnHostIds,
         isTurnActive,
         effectiveTurnPresentation.turnId,
       ],
@@ -803,9 +760,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
 
     // The summary line holds its row around this; chat find opens a turn without a hold.
-    const setTurnExpanded = useStableEvent((hostId: string, expanded: boolean) => {
-      turnCollapse.setTurnExpanded(hostId, expanded, presentation.turns.liveTurn?.hostId);
-    });
+    const { setTurnExpanded } = turnCollapse;
     // Chat find reveals a match inside a collapsed turn by opening the turn first.
     const revealLoadedMessage = useStableEvent((messageId: string): boolean => {
       const hostId = presentation.turns.hostIdByFoldedMessageId.get(messageId);
@@ -876,7 +831,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           <AssistantFileLinkResolverProvider
             client={client}
             serverId={resolvedServerId}
-            workspaceId={context.workspaceId}
+            workspace={workspace}
             workspaceRoot={workspaceRoot}
             onOpenWorkspaceFile={handleInlinePathPress}
             toast={toast}
@@ -899,15 +854,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           </AssistantFileLinkResolverProvider>
         );
       },
-      [
-        agentId,
-        client,
-        context.workspaceId,
-        handleInlinePathPress,
-        resolvedServerId,
-        toast,
-        workspaceRoot,
-      ],
+      [agentId, client, handleInlinePathPress, resolvedServerId, toast, workspace, workspaceRoot],
     );
 
     const renderSingleToolCallItem = useCallback(
@@ -1483,47 +1430,43 @@ function historyPaginationPropsEqual(
   );
 }
 
+const STREAM_VIEW_SHALLOW_PROPS = [
+  "agentId",
+  "serverId",
+  "workspace",
+  "streamItems",
+  "streamHead",
+  "pendingPermissions",
+  "pendingMessageSubmissions",
+  "turnPresentation",
+  "isAuthoritativeHistoryReady",
+  "isInitialHistoryLoading",
+  "revealInitialHistory",
+  "onInitialHistoryVisibilityChange",
+  "bottomOverlayTailClearance",
+  "bottomOverlayControlClearance",
+  "toast",
+  "onOpenWorkspaceFile",
+  "onOpenWorkspaceDirectory",
+  "readOnly",
+] as const satisfies ReadonlyArray<keyof AgentStreamViewProps>;
+
 function agentStreamViewPropsEqual(
   left: AgentStreamViewProps,
   right: AgentStreamViewProps,
 ): boolean {
   const reasons: string[] = [];
-  if (left.agentId !== right.agentId) reasons.push("agentId");
-  if (left.serverId !== right.serverId) reasons.push("serverId");
-  reasons.push(...collectAgentScreenAgentDiffs(left.context, right.context));
-  if (left.streamItems !== right.streamItems) reasons.push("streamItems");
-  if (left.streamHead !== right.streamHead) reasons.push("streamHead");
-  if (left.pendingPermissions !== right.pendingPermissions) reasons.push("pendingPermissions");
-  if (left.pendingMessageSubmissions !== right.pendingMessageSubmissions) {
-    reasons.push("pendingMessageSubmissions");
+  for (const prop of STREAM_VIEW_SHALLOW_PROPS) {
+    if (left[prop] !== right[prop]) {
+      reasons.push(prop);
+    }
   }
-  if (left.turnPresentation !== right.turnPresentation) reasons.push("turnPresentation");
+  reasons.push(...collectAgentScreenAgentDiffs(left.context, right.context));
   if (
     !bottomAnchorRouteRequestsEqual(left.routeBottomAnchorRequest, right.routeBottomAnchorRequest)
   ) {
     reasons.push("routeBottomAnchorRequest");
   }
-  if (left.isAuthoritativeHistoryReady !== right.isAuthoritativeHistoryReady) {
-    reasons.push("isAuthoritativeHistoryReady");
-  }
-  if (left.isInitialHistoryLoading !== right.isInitialHistoryLoading) {
-    reasons.push("isInitialHistoryLoading");
-  }
-  if (left.revealInitialHistory !== right.revealInitialHistory) {
-    reasons.push("revealInitialHistory");
-  }
-  if (left.onInitialHistoryVisibilityChange !== right.onInitialHistoryVisibilityChange) {
-    reasons.push("onInitialHistoryVisibilityChange");
-  }
-  if (left.bottomOverlayTailClearance !== right.bottomOverlayTailClearance) {
-    reasons.push("bottomOverlayTailClearance");
-  }
-  if (left.bottomOverlayControlClearance !== right.bottomOverlayControlClearance) {
-    reasons.push("bottomOverlayControlClearance");
-  }
-  if (left.toast !== right.toast) reasons.push("toast");
-  if (left.onOpenWorkspaceFile !== right.onOpenWorkspaceFile) reasons.push("onOpenWorkspaceFile");
-  if (left.readOnly !== right.readOnly) reasons.push("readOnly");
   if (!historyPaginationPropsEqual(left.historyPagination, right.historyPagination)) {
     reasons.push("historyPagination");
   }

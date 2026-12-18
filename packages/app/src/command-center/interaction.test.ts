@@ -162,6 +162,7 @@ describe("Command Center interaction", () => {
     publish(["a", "b"]);
     expect(model.getSnapshot()).toEqual({
       query: "a",
+      projectedQuery: "a",
       activeId: "a",
       pointerHoverEnabled: false,
     });
@@ -345,6 +346,7 @@ describe("Command Center interaction", () => {
     });
     expect(model.getSnapshot()).toEqual({
       query: "b",
+      projectedQuery: "b",
       activeId: "b",
       pointerHoverEnabled: false,
     });
@@ -366,6 +368,7 @@ describe("Command Center interaction", () => {
     model.layout(80);
     expect(model.getSnapshot()).toEqual({
       query: "",
+      projectedQuery: "",
       activeId: null,
       pointerHoverEnabled: false,
     });
@@ -423,5 +426,101 @@ describe("Command Center interaction", () => {
     expect(model.getSnapshot().activeId).toBe("alpha-2");
     expect(model.confirm(onConfirm)).toBe(true);
     expect(confirmed).toEqual(["alpha-2"]);
+  });
+
+  it("preserves activeId and projectedQuery across setQuery until the deferred projection settles while queueing actions", () => {
+    const { model, confirmed, onConfirm, publish } = setup();
+    model.setQuery("a");
+    publish(["epsilon", "alpha"]);
+    expect(model.getSnapshot()).toEqual({
+      query: "a",
+      projectedQuery: "a",
+      activeId: "epsilon",
+      pointerHoverEnabled: false,
+    });
+
+    // Urgent keystroke commits before useDeferredValue updates the list: active row and
+    // projectedQuery must stay painted on the still-mounted rows (no unselected flash frame).
+    model.setQuery("al");
+    expect(model.getSnapshot()).toEqual({
+      query: "al",
+      projectedQuery: "a",
+      activeId: "epsilon",
+      pointerHoverEnabled: false,
+    });
+
+    // Projection is still stale, so ArrowDown and Enter must queue instead of acting on "epsilon".
+    expect(model.move("next")).toBe(true);
+    expect(model.confirm(onConfirm)).toBe(true);
+    expect(model.getSnapshot().activeId).toBe("epsilon");
+    expect(confirmed).toEqual([]);
+
+    // Stale update carrying the previous deferredQuery must not settle or clear the active row.
+    model.update({
+      open: true,
+      scopeKey: "tab:all",
+      deferSelectionWhileLoading: false,
+      query: "a",
+      projection: results(["epsilon", "alpha"]),
+      loading: false,
+      onConfirm,
+    });
+    expect(model.getSnapshot()).toEqual({
+      query: "al",
+      projectedQuery: "a",
+      activeId: "epsilon",
+      pointerHoverEnabled: false,
+    });
+    expect(confirmed).toEqual([]);
+
+    // Deferred projection for "al" lands: projectedQuery, activeId, and queued actions settle together.
+    publish(["alpha", "almanac"]);
+    expect(model.getSnapshot()).toEqual({
+      query: "al",
+      projectedQuery: "al",
+      activeId: "almanac",
+      pointerHoverEnabled: false,
+    });
+    expect(confirmed).toEqual(["almanac"]);
+  });
+
+  it("clears activeId while preserving projectedQuery on setQuery when deferSelectionWhileLoading is enabled", () => {
+    const { model, publish } = setup({
+      scopeKey: "sublist:files",
+      deferSelectionWhileLoading: true,
+    });
+    model.setQuery("a");
+    publish(["alpha.ts"], false);
+    expect(model.getSnapshot()).toEqual({
+      query: "a",
+      projectedQuery: "a",
+      activeId: "alpha.ts",
+      pointerHoverEnabled: false,
+    });
+
+    model.setQuery("al");
+    expect(model.getSnapshot()).toEqual({
+      query: "al",
+      projectedQuery: "a",
+      activeId: null,
+      pointerHoverEnabled: false,
+    });
+
+    // Stale results while loading must keep activeId cleared and projectedQuery on the old rows.
+    publish(["alpha.ts"], true);
+    expect(model.getSnapshot()).toEqual({
+      query: "al",
+      projectedQuery: "a",
+      activeId: null,
+      pointerHoverEnabled: false,
+    });
+
+    publish(["almanac.ts"], false);
+    expect(model.getSnapshot()).toEqual({
+      query: "al",
+      projectedQuery: "al",
+      activeId: "almanac.ts",
+      pointerHoverEnabled: false,
+    });
   });
 });
