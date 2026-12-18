@@ -157,11 +157,18 @@ it("surfaces the JSON error a failing CLI prints on stdout", async () => {
   );
 });
 
-it("reports a failed CLI without exposing its stderr", async () => {
+it.each([
+  ["stderr only", "process.stderr.write('authentication token=private')"],
+  ["invalid JSON", "console.log('invalid')"],
+  [
+    "success JSON",
+    "console.log(JSON.stringify({ status: 'SUCCESS', command: { name: 'usage', data: { groups: [] } } }))",
+  ],
+])("reports a failed CLI with %s as a command failure", async (_, script) => {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
   directories.push(directory);
   const cli = path.join(directory, "cli.cjs");
-  await writeFile(cli, `process.stderr.write('authentication token=private'); process.exit(1);`);
+  await writeFile(cli, `${script}; process.exitCode = 1;`);
   const launch = { command: process.execPath, args: [cli, "acp"], env: { HOME: directory } };
   const source = new Usage().registration();
   const [account] = await source.discover({ kind: "global", launch });
