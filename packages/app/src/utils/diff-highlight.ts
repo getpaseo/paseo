@@ -145,9 +145,9 @@ function applyDiffHighlight({
 
   return diffLines.map((line, index) => {
     let tokens: HighlightToken[] | undefined;
-    if ((line.type === "add" || line.type === "context") && newSide) {
+    if (newSide && newSide.indices[index] >= 0) {
       tokens = newSide.tokensByLine[newSide.indices[index]];
-    } else if (line.type === "remove" && oldSide) {
+    } else if (oldSide && oldSide.indices[index] >= 0) {
       tokens = oldSide.tokensByLine[oldSide.indices[index]];
     }
     return tokens ? { ...line, tokens } : line;

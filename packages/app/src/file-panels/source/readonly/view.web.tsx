@@ -110,9 +110,10 @@ function languageFor(input: {
   presentation: Exclude<SourcePresentation, "unsupported">;
   engine: HighlightEngine | null;
 }) {
-  return input.presentation === "highlighted"
-    ? (input.engine?.getLanguageForFile(input.filename)?.extension ?? [])
-    : [];
+  if (input.presentation !== "highlighted" || !input.engine) return [];
+  const language = input.engine.getLanguageForFile(input.filename);
+  if (!language) return [];
+  return language.extension;
 }
 
 const FRAME_STYLE = {

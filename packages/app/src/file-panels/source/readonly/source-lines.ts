@@ -9,6 +9,46 @@ import {
 const SLICE_BUDGET_MS = 12;
 const PLAIN_LINES_PER_UNIT = 2000;
 
+type SourceLineSteps = Generator<HighlightToken[][] | undefined, HighlightToken[][], void>;
+
+function advanceSliceBudget(
+  steps: SourceLineSteps,
+  onLines: (lines: HighlightToken[][]) => void,
+): boolean {
+  const deadline = performance.now() + SLICE_BUDGET_MS;
+  do {
+    const step = steps.next();
+    if (step.done) {
+      onLines(step.value);
+      return true;
+    }
+    if (step.value) onLines(step.value);
+  } while (performance.now() < deadline);
+  return false;
+}
+
+function scheduleSourceLineSlices({
+  steps,
+  onLines,
+  isCancelled,
+}: {
+  steps: SourceLineSteps;
+  onLines: (lines: HighlightToken[][]) => void;
+  isCancelled: () => boolean;
+}): () => void {
+  let cancelSlice: (() => void) | null = null;
+
+  function runSlice() {
+    if (isCancelled()) return;
+    if (!advanceSliceBudget(steps, onLines)) {
+      cancelSlice = scheduleSlice(runSlice);
+    }
+  }
+
+  cancelSlice = scheduleSlice(runSlice);
+  return () => cancelSlice?.();
+}
+
 /**
  * Splits `content` into source lines, highlighted or plain, a time slice per task so a large file
  * never blocks the JavaScript thread. Highlighting reports `firstLines` lines highlighted, the
@@ -24,24 +64,15 @@ export function buildSourceLines(
   onLines: (lines: HighlightToken[][]) => void,
 ): () => void {
   let cancelled = false;
-  let cancelSlice: (() => void) | null = null;
+  let cancelScheduled: (() => void) | null = null;
 
-  function startSteps(steps: Generator<HighlightToken[][] | undefined, HighlightToken[][], void>) {
+  function startSteps(steps: SourceLineSteps) {
     if (cancelled) return;
-    cancelSlice = scheduleSlice(runSlice);
-    function runSlice() {
-      if (cancelled) return;
-      const deadline = performance.now() + SLICE_BUDGET_MS;
-      do {
-        const step = steps.next();
-        if (step.done) {
-          onLines(step.value);
-          return;
-        }
-        if (step.value) onLines(step.value);
-      } while (performance.now() < deadline);
-      cancelSlice = scheduleSlice(runSlice);
-    }
+    cancelScheduled = scheduleSourceLineSlices({
+      steps,
+      onLines,
+      isCancelled: () => cancelled,
+    });
   }
 
   function startHighlighted(engine: HighlightEngine) {
@@ -52,29 +83,33 @@ export function buildSourceLines(
     );
   }
 
-  if (input.presentation === "plain") {
-    startSteps(plainLinesInSteps(input.content));
-  } else {
-    const engine = getHighlightEngine();
-    if (engine) {
-      startHighlighted(engine);
-    } else {
-      void ensureHighlightEngineLoaded().then((loaded) => {
-        if (cancelled) return undefined;
-        if (loaded) {
-          startHighlighted(loaded);
-        } else {
-          startSteps(plainLinesInSteps(input.content));
-        }
-        return undefined;
-      });
-    }
+  function cancel() {
+    cancelled = true;
+    cancelScheduled?.();
   }
 
-  return () => {
-    cancelled = true;
-    cancelSlice?.();
-  };
+  if (input.presentation === "plain") {
+    startSteps(plainLinesInSteps(input.content));
+    return cancel;
+  }
+
+  const engine = getHighlightEngine();
+  if (engine) {
+    startHighlighted(engine);
+    return cancel;
+  }
+
+  void ensureHighlightEngineLoaded().then((loaded) => {
+    if (cancelled) return undefined;
+    if (loaded) {
+      startHighlighted(loaded);
+    } else {
+      startSteps(plainLinesInSteps(input.content));
+    }
+    return undefined;
+  });
+
+  return cancel;
 }
 
 /**
