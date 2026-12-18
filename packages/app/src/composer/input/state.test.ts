@@ -10,6 +10,7 @@ import {
   resolveGlyphRailOffset,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
+  resolveShouldSubmitOnEnter,
   resolveAlternateSendAction,
   runAlternateSendAction,
   runDefaultSendAction,
@@ -173,6 +174,26 @@ describe("dictation keyboard behavior", () => {
 });
 
 describe("dictation transcript behavior", () => {
+  it.each([false, true])(
+    "keeps a blocked transcript in the draft (running: %s)",
+    (isAgentRunning) => {
+      const actions: string[] = [];
+      applyDictationTranscript("spoken prompt", {
+        value: "typed context",
+        defaultSendBehavior: "queue",
+        isAgentRunning,
+        onQueue: () => actions.push("queue"),
+        onSubmit: () => actions.push("submit"),
+        replaceText: (text) => actions.push(text),
+        attachments: [],
+        cwd: "/repo",
+        autoSend: true,
+        isSubmitDisabled: true,
+      });
+      expect(actions).toEqual(["typed context spoken prompt"]);
+    },
+  );
+
   it("publishes an auto-sent transcript to the composer before submitting it", () => {
     const actions: string[] = [];
 
@@ -186,6 +207,7 @@ describe("dictation transcript behavior", () => {
       attachments: [],
       cwd: "/repo",
       autoSend: true,
+      isSubmitDisabled: false,
     });
 
     expect(actions).toEqual([
@@ -629,5 +651,54 @@ describe("resolveComposerSubmitBehavior", () => {
     expect(resolveComposerSubmitBehavior(true, "enter", true)).toBeUndefined();
     expect(resolveComposerSubmitBehavior(true, "mod-enter", false)).toBeUndefined();
     expect(resolveComposerSubmitBehavior(false, "enter", false)).toBeUndefined();
+  });
+});
+
+describe("resolveShouldSubmitOnEnter", () => {
+  it("enables Enter-to-send for desktop web and GPUI when a hardware keyboard is present", () => {
+    expect(
+      resolveShouldSubmitOnEnter({
+        supportsConfigurableComposerSendKeys: true,
+        hasHardwareKeyboard: true,
+        isElectron: false,
+      }),
+    ).toBe(true);
+  });
+
+  it("enables Enter-to-send for Electron even when pointer/hardware presence reports false", () => {
+    expect(
+      resolveShouldSubmitOnEnter({
+        supportsConfigurableComposerSendKeys: true,
+        hasHardwareKeyboard: false,
+        isElectron: true,
+      }),
+    ).toBe(true);
+  });
+
+  it("keeps Enter as newline on touch-only web without a hardware keyboard", () => {
+    expect(
+      resolveShouldSubmitOnEnter({
+        supportsConfigurableComposerSendKeys: true,
+        hasHardwareKeyboard: false,
+        isElectron: false,
+      }),
+    ).toBe(false);
+  });
+
+  it("disables configurable Enter-to-send on native iOS/Android regardless of width or keyboard", () => {
+    expect(
+      resolveShouldSubmitOnEnter({
+        supportsConfigurableComposerSendKeys: false,
+        hasHardwareKeyboard: true,
+        isElectron: false,
+      }),
+    ).toBe(false);
+    expect(
+      resolveShouldSubmitOnEnter({
+        supportsConfigurableComposerSendKeys: false,
+        hasHardwareKeyboard: false,
+        isElectron: false,
+      }),
+    ).toBe(false);
   });
 });

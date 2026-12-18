@@ -1,6 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
+import type { SupportedLocale } from "./locales";
 import { ar } from "./resources/ar";
 import { en } from "./resources/en";
 import { es } from "./resources/es";
@@ -10,6 +12,11 @@ import { ko } from "./resources/ko";
 import { ptBR } from "./resources/pt-BR";
 import { ru } from "./resources/ru";
 import { zhCN } from "./resources/zh-CN";
+
+const locales = { ar, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN } satisfies Record<
+  Exclude<SupportedLocale, "en">,
+  unknown
+>;
 
 function flattenKeys(value: unknown, prefix = ""): string[] {
   if (typeof value !== "object" || value === null) {
@@ -38,7 +45,9 @@ function canonicalKeys(value: unknown): string[] {
     ...new Set(
       keys.map((key) => {
         const baseKey = key.replace(pluralSuffixPattern, "");
-        return baseKey !== key && keySet.has(baseKey) ? baseKey : key;
+        const isPluralForm =
+          baseKey !== key && (keySet.has(baseKey) || keySet.has(`${baseKey}_other`));
+        return isPluralForm ? baseKey : key;
       }),
     ),
   ].sort();
@@ -81,6 +90,32 @@ function findInterpolationMismatches(resource: unknown): string[] {
   });
 }
 
+// The plural forms a language uses for the counts 0 to 120 that an English counted string lacks.
+// i18next falls back to English for a count whose form is missing.
+function findMissingPluralForms(locale: string, resource: unknown): string[] {
+  const keys = new Set(flattenKeys(resource));
+  const rules = new Intl.PluralRules(locale);
+  const categories = new Set<string>();
+  for (let count = 0; count <= 120; count++) {
+    categories.add(rules.select(count));
+  }
+
+  const missing: string[] = [];
+  for (const englishKey of flattenKeys(en)) {
+    const key = englishKey.replace(pluralSuffixPattern, "");
+    if (key === englishKey || keys.has(key)) {
+      continue;
+    }
+    for (const category of categories) {
+      const form = `${locale} ${key}_${category}`;
+      if (!keys.has(`${key}_${category}`) && !missing.includes(form)) {
+        missing.push(form);
+      }
+    }
+  }
+  return missing;
+}
+
 const appSourceRoot = join(__dirname, "..");
 const untranslatedConnectionErrors = [
   "Daemon unavailable",
@@ -102,7 +137,7 @@ const pullRequestPanelSources = [
   "git/pull-request-panel/pane.tsx",
   "git/pull-request-panel/data.ts",
   "git/pull-request-panel/checks-section.tsx",
-  "components/sidebar/sidebar-status-list.tsx",
+  "components/sidebar/workspaces/internal/sidebar-header.tsx",
 ] as const;
 const untranslatedPullRequestPanelLabels = [
   "Activity",
@@ -179,6 +214,23 @@ describe("translation resources", () => {
     expect(canonicalKeys(zhCN)).toEqual(englishKeys);
   });
 
+  it("describes uncommitted changes in the Russian archive setting", () => {
+    expect(ru.settings.host.workspaces.archiveAfterMerge.description).toContain(
+      "без незафиксированных изменений",
+    );
+  });
+
+  it("translates the desktop Open location settings into Russian", () => {
+    const english = flattenStrings(en.settings.layout.openInSidePane);
+    const russian = flattenStrings(ru.settings.layout.openInSidePane);
+    const untranslated = Object.keys(english).filter((key) => russian[key] === english[key]);
+
+    expect(untranslated).toEqual([]);
+    expect(ru.settings.layout.openInSidePane.sources.diffFiles.label).toBe(
+      "Открытие исходного файла из просмотра изменений",
+    );
+  });
+
   it("includes every Arabic form for provider-usage durations", () => {
     const arabicStrings = flattenStrings(ar);
     for (const key of arabicProviderUsagePluralKeys) {
@@ -186,6 +238,68 @@ describe("translation resources", () => {
         expect(arabicStrings[`${key}_${suffix}`]).toBeTypeOf("string");
       }
     }
+  });
+
+  it("says the heartbeat count in the selected language for every count", async () => {
+    const i18n = createInstance();
+    await i18n.init({
+      compatibilityJSON: "v4",
+      fallbackLng: "en",
+      resources: Object.fromEntries(
+        Object.entries({ en, ...locales }).map(([locale, resource]) => [
+          locale,
+          { translation: resource },
+        ]),
+      ),
+    });
+    const english = i18n.getFixedT("en");
+    for (const locale of Object.keys(locales)) {
+      const t = i18n.getFixedT(locale);
+      for (let count = 0; count <= 120; count++) {
+        expect(t("sidebar.heartbeatCount", { count }), `${locale} ${count}`).not.toBe(
+          english("sidebar.heartbeatCount", { count }),
+        );
+      }
+    }
+  });
+
+  it("resolves all Arabic and Russian plural forms for project and label counts", async () => {
+    const i18n = createInstance();
+    await i18n.init({
+      compatibilityJSON: "v4",
+      fallbackLng: "en",
+      resources: {
+        en: { translation: en },
+        ar: { translation: ar },
+        ru: { translation: ru },
+      },
+    });
+    const english = i18n.getFixedT("en");
+    const keys = [
+      "sidebar.project.confirmations.workspaceCount",
+      "sidebar.project.confirmations.agentCount",
+      "sidebar.project.confirmations.runningAgentCount",
+      "workspaceLabels.manage.deleteMessage",
+      "onboarding.setup.steps.projects.suggestions.addSelected",
+    ] as const;
+
+    const arabic = i18n.getFixedT("ar");
+    const russian = i18n.getFixedT("ru");
+    for (const key of keys) {
+      for (let count = 0; count <= 120; count++) {
+        expect(arabic(key, { count }), `ar ${key} ${count}`).not.toBe(english(key, { count }));
+        expect(arabic(key, { count }), `ar ${key} ${count}`).toMatch(/[\u0600-\u06FF]/);
+        expect(russian(key, { count }), `ru ${key} ${count}`).not.toBe(english(key, { count }));
+        expect(russian(key, { count }), `ru ${key} ${count}`).toMatch(/[\u0400-\u04FF]/);
+      }
+    }
+  });
+
+  it("gives every counted string the plural forms its language uses", () => {
+    const missing = Object.entries(locales).flatMap(([locale, resource]) =>
+      findMissingPluralForms(locale, resource),
+    );
+    expect(missing).toEqual([]);
   });
 
   it("keeps non-English supported languages translated beyond fallback labels", () => {
@@ -281,6 +395,15 @@ describe("translation resources", () => {
     expect(ko.desktop.daemon.lifecycle.stopMessage.split("\n")).toHaveLength(4);
   });
 
+  it("uses reservation wording for Korean schedule labels", () => {
+    expect(ko.sidebar.sections.schedules).toBe("예약");
+    expect(ko.mcpServer.presets.fullHint).toBe("워크스페이스를 만들고 보관하며 예약도 관리합니다.");
+    expect(ko.settings.host.tools.groups.schedules).toEqual({
+      title: "예약",
+      hint: "예약 및 하트비트 생성과 관리",
+    });
+  });
+
   it("uses the French navigation and Git meanings for reported labels", () => {
     expect(fr.common.back).toBe("Retour");
     expect(fr.common.actions.back).toBe("Retour");
@@ -289,6 +412,14 @@ describe("translation resources", () => {
     expect(fr.common.connectionStatus.connecting).toBe("Connexion…");
     expect(fr.workspace.git.pr.sections.checks).toBe("Vérifications");
     expect(fr.sidebar.display.show.checks).toBe("Vérifications");
+  });
+
+  it("shows Open location in French", () => {
+    expect(fr.settings.layout.openInSidePane.title).toBe("Emplacement d’ouverture");
+  });
+
+  it("shows the daemon stop action in French", () => {
+    expect(fr.desktop.daemon.lifecycle.stop).toBe("Arrêter le daemon");
   });
 
   it("separates French interpolation placeholders from neighboring words", () => {
@@ -355,6 +486,8 @@ describe("translation resources", () => {
     expect(en.shell.commandCenter.workspaces).toBe("Workspaces");
     expect(en.shell.commandCenter.recentWorkspaces).toBe("Recent workspaces");
     expect(en.shell.commandCenter.tabs.all).toBe("All");
+    expect(en.shell.commandCenter.tabs.archived).toBe("Archived");
+    expect(en.shell.commandCenter.noArchivedWorkspaces).toBe("No archived workspaces");
     expect(en.shell.commandCenter.newAgent).toBe("New agent");
     expect(en.shell.commandCenter.addProject).toBe("Add project");
     expect(en.shell.commandCenter.home).toBe("Home");
@@ -438,9 +571,6 @@ describe("translation resources", () => {
     expect(en.workspace.browser.controls.enterUrl).toBe("Enter URL");
     expect(en.workspace.terminal.hostDisconnected).toBe("Host is not connected");
     expect(en.panels.file.directoryMissing).toBe("Workspace directory not found.");
-    expect(en.openProject.tiles.importSession.description).toBe(
-      "Open a Claude Code, Codex or other session you started in a terminal",
-    );
   });
 
   it("includes workspace Git and review keys for the Batch 4B migration", () => {
@@ -479,7 +609,6 @@ describe("translation resources", () => {
     );
     expect(en.newWorkspace.title).toBe("New workspace");
     expect(en.newWorkspace.refPicker.searchBranches).toBe("Search branches");
-    expect(en.openProject.tiles.addProject.title).toBe("Add a project");
   });
 
   it("includes provider selector and pairing keys for the Batch 4D migration", () => {
@@ -588,7 +717,8 @@ describe("translation resources", () => {
       pending: "Pending: {{count}}",
     });
     expect(en.sidebar.project.empty.title).toBe("No projects yet");
-    expect(en.sidebar.project.empty.description).toBe("Add a project to get started");
+    expect(en.sidebar.project.empty.addProjectDescription).toBe("Open a folder or repo");
+    expect(en.sidebar.project.empty.importSessionDescription).toBe("Continue a past agent session");
     expect(en.settings.projectList.hostLoadFailed).toBe(
       "Couldn't load projects from host {{hostName}}: {{message}}",
     );
@@ -851,5 +981,22 @@ describe("translation resources", () => {
     expect(en.startup.logs.loading).toBe("Loading daemon logs...");
     expect(en.startup.logs.unavailable).toBe("No daemon logs available.");
     expect(en.startup.logs.loadFailed).toBe("Unable to load daemon logs: {{message}}");
+  });
+
+  it("registers the proper-noun Nikus theme label across all 9 locales", () => {
+    for (const resource of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      expect(resource.settings.appearance.theme.options.nikus).toBe("Nikus");
+    }
+  });
+
+  it("localizes project removal danger zone keys across all 9 locales", () => {
+    expect(en.settings.project.dangerZone).toBe("Danger zone");
+    expect(en.settings.project.removeHint).toBe(
+      "Removes this project from Paseo without deleting files on disk",
+    );
+    for (const resource of [ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      expect(resource.settings.project.dangerZone).not.toBe(en.settings.project.dangerZone);
+      expect(resource.settings.project.removeHint).not.toBe(en.settings.project.removeHint);
+    }
   });
 });

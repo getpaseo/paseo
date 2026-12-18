@@ -68,6 +68,7 @@ export interface WorkspaceCommandCenterLabels {
   previousTab: string;
   nextTab: string;
   closeCurrentTab: string;
+  reopenClosedTab: string;
   renameAgent: string;
   renameTerminal: string;
   reloadAgent: string;
@@ -113,6 +114,7 @@ export interface WorkspaceCommandCenterIcons {
   previousTab?: CommandCenterIcon;
   nextTab?: CommandCenterIcon;
   close?: CommandCenterIcon;
+  reopenClosedTab?: CommandCenterIcon;
   rename?: CommandCenterIcon;
   reload?: CommandCenterIcon;
   copy?: CommandCenterIcon;
@@ -591,6 +593,16 @@ function buildCreationContributions(
       }),
     );
   }
+  contributions.push(
+    buildQueryAction(source, {
+      id: "tab:reopen-closed",
+      rank: 3.5,
+      title: source.labels.reopenClosedTab,
+      keywords: ["tab", "reopen", "closed", "restore", "undo"],
+      icon: source.icons.reopenClosedTab,
+      actionId: "paseo/workspace.tab.reopen-closed",
+    }),
+  );
   return contributions;
 }
 

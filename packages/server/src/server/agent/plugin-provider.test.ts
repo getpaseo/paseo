@@ -22,6 +22,7 @@ import type {
   ProviderEvent,
   ProviderInput,
   ProviderRegistration,
+  ProviderStatus,
 } from "@getpaseo/plugin/server/provider";
 import { sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
@@ -2727,6 +2728,54 @@ describe("PluginAgentClientRegistry", () => {
       registry.replace([]);
     }
   });
+
+  const OUTPUT_SCHEMA = {
+    type: "object",
+    properties: { answer: { type: "string" } },
+    required: ["answer"],
+  };
+
+  test("runs a structured-output turn on a provider without prompt.output_schema, sending no schema", async () => {
+    const harness = createProviderHarness({ capabilities: CAPABILITIES });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const session = await registry.clients()[harness.registration.id]!.createSession({
+      provider: harness.registration.id,
+      cwd: "/workspace",
+    });
+    try {
+      await expect(
+        session.startTurn("answer as JSON", { outputSchema: OUTPUT_SCHEMA }),
+      ).resolves.toEqual({ turnId: "turn-1" });
+      const prompt = harness.inputs.find((input) => input.type === "session.prompt");
+      expect(prompt).toMatchObject({ prompt: { input: { type: "message" } } });
+      expect(prompt).not.toMatchObject({ prompt: { outputSchema: expect.anything() } });
+    } finally {
+      await session.close();
+      registry.replace([]);
+    }
+  });
+
+  test("hands the schema to a provider that negotiated prompt.output_schema", async () => {
+    const harness = createProviderHarness({
+      capabilities: [...CAPABILITIES, "prompt.output_schema"],
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const session = await registry.clients()[harness.registration.id]!.createSession({
+      provider: harness.registration.id,
+      cwd: "/workspace",
+    });
+    try {
+      await session.startTurn("answer as JSON", { outputSchema: OUTPUT_SCHEMA });
+      expect(harness.inputs.find((input) => input.type === "session.prompt")).toMatchObject({
+        prompt: { outputSchema: OUTPUT_SCHEMA },
+      });
+    } finally {
+      await session.close();
+      registry.replace([]);
+    }
+  });
 });
 
 describe("plugin conversation rewind", () => {
@@ -4716,4 +4765,892 @@ test("surfaces inline session.runtime_failed before session.prompt_result withou
     await plugins.shutdown();
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("propagates ACP createSessionObserver subsessions, nested timelines, replay, and close through AgentManager", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "paseo-acp-subsession-e2e-"));
+  const logger = createTestLogger();
+  const executable = join(dir, "acp-subsession.cjs");
+  await writeFsFile(
+    executable,
+    `
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { protocolVersion: message.params.protocolVersion, agentCapabilities: { loadSession: true } },
+    });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "acp-root-1" } });
+  } else if (message.method === "session/load") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: message.params.sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "spawn-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "completed",
+          rawInput: { Role: "Researcher", Prompt: "Find docs" },
+        },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { modes: null, configOptions: [] } });
+  } else if (message.method === "session/prompt") {
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-root-1",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "spawn-1",
+          name: "spawn_child",
+          title: "Spawn child",
+          status: "in_progress",
+          rawInput: { Role: "Researcher", Prompt: "Find docs" },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-root-1",
+        update: { sessionUpdate: "tool_call_update", toolCallId: "spawn-1", status: "completed" },
+      },
+    });
+    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`,
+  );
+
+  let closeObserverCalls = 0;
+  const registration = runAcpProvider({
+    id: "acp-subsession-e2e",
+    label: "ACP Subsession E2E",
+    command: [process.execPath, executable],
+    transformers: [
+      {
+        createSessionObserver(context) {
+          let emittedLive = false;
+          const emitSubtree = (status: "running" | "completed") => {
+            context.emit({
+              type: "session.opened",
+              sessionId: "child-1",
+              parentSessionId: context.sessionId,
+              toolCallId: "spawn-1",
+              capabilities: [],
+              restoration: "parent",
+              title: "Researcher",
+              description: "Find docs",
+              cwd: context.cwd,
+            });
+            context.emit({
+              type: "session.turn",
+              sessionId: "child-1",
+              turnId: "child-1:turn:1",
+              state: "started",
+            });
+            context.emit({
+              type: "timeline.item",
+              sessionId: "child-1",
+              item: { type: "assistant_message", id: "c1-msg", text: "Checking nested worker" },
+            });
+            context.emit({
+              type: "session.opened",
+              sessionId: "grandchild-1",
+              parentSessionId: "child-1",
+              toolCallId: "child-spawn-1",
+              capabilities: [],
+              restoration: "parent",
+              title: "Deep Worker",
+              description: "Read detail",
+              cwd: context.cwd,
+            });
+            context.emit({
+              type: "session.turn",
+              sessionId: "grandchild-1",
+              turnId: "grandchild-1:turn:1",
+              state: "started",
+            });
+            context.emit({
+              type: "timeline.item",
+              sessionId: "grandchild-1",
+              item: { type: "assistant_message", id: "gc1-msg", text: "Grandchild result" },
+            });
+            if (status === "completed") {
+              context.emit({
+                type: "session.turn",
+                sessionId: "grandchild-1",
+                turnId: "grandchild-1:turn:1",
+                state: "completed",
+              });
+              context.emit({
+                type: "session.turn",
+                sessionId: "child-1",
+                turnId: "child-1:turn:1",
+                state: "completed",
+              });
+            }
+          };
+          return {
+            onToolCall(toolCall) {
+              if (
+                context.history === "skip" &&
+                toolCall.id === "spawn-1" &&
+                toolCall.status === "completed" &&
+                !emittedLive
+              ) {
+                emittedLive = true;
+                emitSubtree("running");
+              }
+            },
+            onReady() {
+              if (context.history === "replay") emitSubtree("completed");
+            },
+            onClose() {
+              closeObserverCalls += 1;
+              context.emit({
+                type: "session.turn",
+                sessionId: "grandchild-1",
+                turnId: "grandchild-1:turn:1",
+                state: "canceled",
+              });
+              context.emit({ type: "session.closed", sessionId: "grandchild-1" });
+              context.emit({
+                type: "session.turn",
+                sessionId: "child-1",
+                turnId: "child-1:turn:1",
+                state: "canceled",
+              });
+              context.emit({ type: "session.closed", sessionId: "child-1" });
+            },
+          };
+        },
+      },
+    ],
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([registration]);
+  const registry = buildProviderRegistry(logger, { pluginProviders: plugins.definitions() });
+  const manager = new AgentManager({
+    logger,
+    clients: { [registration.id]: registry[registration.id].createClient(logger) },
+    providerDefinitions: { [registration.id]: registry[registration.id] },
+  });
+
+  try {
+    const liveAgent = await manager.createAgent(
+      { provider: registration.id, cwd: dir },
+      undefined,
+      { workspaceId: undefined },
+    );
+    await manager.runAgent(liveAgent.id, "Run subagent");
+    await expect.poll(() => manager.listProviderSubagents(liveAgent.id)).toHaveLength(2);
+
+    expect(await manager.listProviderSubagents(liveAgent.id)).toMatchObject([
+      {
+        id: "child-1",
+        parentSubagentId: null,
+        toolCallId: "spawn-1",
+        title: "Researcher",
+        description: "Find docs",
+        status: "running",
+      },
+      {
+        id: "grandchild-1",
+        parentSubagentId: "child-1",
+        toolCallId: "child-spawn-1",
+        title: "Deep Worker",
+        description: "Read detail",
+        status: "running",
+      },
+    ]);
+
+    const childTimeline = await manager.fetchProviderSubagentTimeline(liveAgent.id, "child-1");
+    expect(childTimeline.rows.map((entry) => entry.item)).toContainEqual(
+      expect.objectContaining({ type: "assistant_message", text: "Checking nested worker" }),
+    );
+    const grandchildTimeline = await manager.fetchProviderSubagentTimeline(
+      liveAgent.id,
+      "grandchild-1",
+    );
+    expect(grandchildTimeline.rows.map((entry) => entry.item)).toContainEqual(
+      expect.objectContaining({ type: "assistant_message", text: "Grandchild result" }),
+    );
+
+    const persistence = liveAgent.persistence!;
+    await manager.closeAgent(liveAgent.id);
+    expect(closeObserverCalls).toBe(1);
+
+    const imported = await manager.importProviderSession({
+      provider: registration.id,
+      cwd: dir,
+      providerHandleId: persistence.sessionId,
+      workspaceId: liveAgent.workspaceId ?? "",
+    });
+    expect(await manager.listProviderSubagents(imported.id)).toMatchObject([
+      { id: "child-1", parentSubagentId: null, status: "completed" },
+      { id: "grandchild-1", parentSubagentId: "child-1", status: "completed" },
+    ]);
+    const replayedTimeline = await manager.fetchProviderSubagentTimeline(
+      imported.id,
+      "grandchild-1",
+    );
+    expect(replayedTimeline.rows.map((entry) => entry.item)).toContainEqual(
+      expect.objectContaining({ type: "assistant_message", text: "Grandchild result" }),
+    );
+  } finally {
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("deferred ACP (AGY-shaped) mid-turn send: non-deferred replaces with prompt before turn_started, deferred steers T1, and expired deferred starts T2", async () => {
+  const home = await mkdtemp(join(tmpdir(), "paseo-agy-midturn-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(join(home, "agents"), logger);
+  let notifyAgent: ((message: AcpStreamMessage) => void) | null = null;
+  let promptCount = 0;
+  let cancelCount = 0;
+  let releaseActivePrompt: ((stopReason: "cancelled" | "end_turn") => void) | null = null;
+  const registration = runAcpProvider({
+    id: "agy-deferred-acp",
+    label: "AGY Deferred ACP",
+    acpOptions: {
+      deferTurnOnRunningTools: { settleDelayMs: 30, quietLimitMs: 1_000 },
+    },
+    connector() {
+      let controller!: ReadableStreamDefaultController<AcpStreamMessage>;
+      const readable = new ReadableStream<AcpStreamMessage>({
+        start(ctrl) {
+          controller = ctrl;
+        },
+      });
+      const send = (message: AcpStreamMessage) => controller.enqueue(message);
+      notifyAgent = send;
+      const writable = new WritableStream<AcpStreamMessage>({
+        write(message) {
+          if (!("method" in message)) return;
+          if (message.method === "session/cancel") {
+            cancelCount += 1;
+            const release = releaseActivePrompt;
+            releaseActivePrompt = null;
+            release?.("cancelled");
+            return;
+          }
+          if (!("id" in message)) return;
+          if (message.method === "initialize") {
+            send({
+              jsonrpc: "2.0",
+              id: message.id,
+              result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+            });
+            return;
+          }
+          if (message.method === "session/new") {
+            send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "acp-agy-1" } });
+            return;
+          }
+          if (message.method === "session/prompt") {
+            promptCount += 1;
+            if (promptCount === 1) {
+              // Active non-deferred turn: stays open until cancelled.
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Working on Turn 1" },
+                  },
+                },
+              });
+              releaseActivePrompt = (stopReason) => {
+                send({ jsonrpc: "2.0", id: message.id, result: { stopReason } });
+              };
+              return;
+            }
+            if (promptCount === 2) {
+              // Replacement T2 enters deferred state with an in-progress background tool.
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Turn 2 reply" },
+                  },
+                },
+              });
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "tool_call",
+                    toolCallId: "bg-deferred-1",
+                    name: "run_command",
+                    title: "Deferred job",
+                    status: "in_progress",
+                  },
+                },
+              });
+              send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+              // Emit a post-end_turn update on the same FIFO stream so the test observes
+              // deferred state deterministically without a fixed sleep.
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Waiting on deferred job" },
+                  },
+                },
+              });
+              return;
+            }
+            if (promptCount === 3) {
+              // Steer admitted while deferred on bg-deferred-1.
+              send({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId: "acp-agy-1",
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text: "Deferred steer reply" },
+                  },
+                },
+              });
+              send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+              return;
+            }
+            // Prompt 4 after deferred turn expires -> fresh turn T3.
+            send({
+              jsonrpc: "2.0",
+              method: "session/update",
+              params: {
+                sessionId: "acp-agy-1",
+                update: {
+                  sessionUpdate: "agent_message_chunk",
+                  content: { type: "text", text: "Post-expiry reply" },
+                },
+              },
+            });
+            send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } });
+            return;
+          }
+          if (message.method === "session/close") {
+            send({ jsonrpc: "2.0", id: message.id, result: {} });
+          }
+        },
+      });
+      return { readable, writable };
+    },
+  });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([registration]);
+  const manager = new AgentManager({ clients: plugins.clients(), registry: storage, logger });
+  const observed: Array<{ label: string; turnId?: string }> = [];
+  const unsubscribe = manager.subscribe((event) => {
+    if (event.type !== "agent_stream") return;
+    if (event.event.type === "turn_started") {
+      observed.push({ label: "turn_started", turnId: event.event.turnId });
+    } else if (event.event.type === "turn_canceled") {
+      observed.push({ label: "turn_canceled", turnId: event.event.turnId });
+    } else if (event.event.type === "turn_completed") {
+      observed.push({ label: "turn_completed", turnId: event.event.turnId });
+    } else if (event.event.type === "timeline" && event.event.item.type === "user_message") {
+      observed.push({
+        label: `user:${event.event.item.clientMessageId}`,
+        turnId: event.event.turnId,
+      });
+    } else if (event.event.type === "timeline" && event.event.item.type === "assistant_message") {
+      observed.push({
+        label: `assistant:${event.event.item.text}`,
+        turnId: event.event.turnId,
+      });
+    }
+  });
+
+  try {
+    const agent = await manager.createAgent({ provider: registration.id, cwd: home }, undefined, {
+      workspaceId: undefined,
+    });
+
+    // 1. Active non-deferred AGY turn -> mid-turn steer rejects & replaces T1 -> T2.
+    const first = await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Start active task",
+      runOptions: { clientMessageId: "agy-u1" },
+      logger,
+    });
+    expect(first.disposition).toBe("turn_started");
+    if (first.disposition === "turn_started") await first.started;
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant:Working on Turn 1"))
+      .toBe(true);
+
+    const replaceSend = await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Replace active turn",
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "agy-u2" },
+      logger,
+    });
+    expect(replaceSend.disposition).toBe("turn_started");
+    if (replaceSend.disposition === "turn_started") await replaceSend.started;
+    expect(cancelCount).toBe(1);
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant:Turn 2 reply"))
+      .toBe(true);
+
+    const u2Idx = observed.findIndex((entry) => entry.label === "user:agy-u2");
+    const t2TurnId = observed[u2Idx]?.turnId;
+    const t2StartIdx = observed.findIndex(
+      (entry) => entry.label === "turn_started" && entry.turnId === t2TurnId,
+    );
+    const t2ReplyIdx = observed.findIndex((entry) => entry.label === "assistant:Turn 2 reply");
+    expect(t2TurnId).toBeDefined();
+    expect(t2TurnId).not.toBe(observed.find((entry) => entry.label === "user:agy-u1")?.turnId);
+    expect(u2Idx).toBeGreaterThanOrEqual(0);
+    expect(t2StartIdx).toBeGreaterThan(u2Idx);
+    expect(t2ReplyIdx).toBeGreaterThan(t2StartIdx);
+
+    // 2. Wait for the post-end_turn update proving T2 is deferred on bg-deferred-1, then steer.
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant:Waiting on deferred job"))
+      .toBe(true);
+    expect(manager.getAgent(agent.id)?.lifecycle).toBe("running");
+
+    const deferredSteer = await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "Steer deferred turn",
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "agy-u3" },
+      logger,
+    });
+    expect(deferredSteer.disposition).toBe("steered");
+    expect(cancelCount).toBe(1);
+    await expect
+      .poll(() => observed.some((entry) => entry.label === "assistant:Deferred steer reply"))
+      .toBe(true);
+    expect(observed.find((entry) => entry.label === "user:agy-u3")?.turnId).toBe(t2TurnId);
+
+    // 3. Deferred tool completes and settleDelayMs expires -> T2 completes -> next prompt starts T3.
+    notifyAgent!({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "acp-agy-1",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bg-deferred-1",
+          status: "completed",
+        },
+      },
+    });
+    await expect.poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 }).toBe("idle");
+
+    const afterExpiry = await sendPreparedPromptToAgent({
+      agentManager: manager,
+      agentStorage: storage,
+      agentId: agent.id,
+      prompt: "After deferred expiry",
+      activeTurnBehavior: "steer",
+      runOptions: { clientMessageId: "agy-u4" },
+      logger,
+    });
+    expect(afterExpiry.disposition).toBe("turn_started");
+    if (afterExpiry.disposition === "turn_started") await afterExpiry.started;
+    await expect.poll(() => manager.getAgent(agent.id)?.lifecycle, { timeout: 3_000 }).toBe("idle");
+
+    const u4Idx = observed.findIndex((entry) => entry.label === "user:agy-u4");
+    const t3TurnId = observed[u4Idx]?.turnId;
+    const t3StartIdx = observed.findIndex(
+      (entry) => entry.label === "turn_started" && entry.turnId === t3TurnId,
+    );
+    const t3ReplyIdx = observed.findIndex((entry) => entry.label === "assistant:Post-expiry reply");
+    expect(t3TurnId).toBeDefined();
+    expect(t3TurnId).not.toBe(t2TurnId);
+    expect(t3StartIdx).toBeGreaterThan(u4Idx);
+    expect(t3ReplyIdx).toBeGreaterThan(t3StartIdx);
+  } finally {
+    unsubscribe();
+    await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await storage.flush();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("lazily connects command-backed plugin providers for session listing", async () => {
+  const logger = createTestLogger();
+  const cwd = tmpdir();
+  let listableStatusCalls = 0;
+  let listableConnects = 0;
+  let missingConnects = 0;
+  let noListConnects = 0;
+  let gatedAvailable = false;
+  let gatedConnects = 0;
+
+  const listableHarness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list"],
+    handleInput: async (input, emit) => {
+      if (input.type !== "sessions") return false;
+      emit({
+        type: "sessions",
+        requestId: input.requestId,
+        sessions: [
+          {
+            persistence: { version: 1, data: { sessionId: "native-lazy-1" } },
+            cwd,
+            title: "Lazy listed session",
+            updatedAt: "2026-04-01T00:00:00.000Z",
+          },
+        ],
+      });
+      return true;
+    },
+  });
+  const noListHarness = createProviderHarness({
+    capabilities: ["prompt.message"],
+  });
+  const gatedHarness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list"],
+    handleInput: async (input, emit) => {
+      if (input.type !== "sessions") return false;
+      emit({
+        type: "sessions",
+        requestId: input.requestId,
+        sessions: [
+          {
+            persistence: { version: 1, data: { sessionId: "native-gated-1" } },
+            cwd,
+            title: "Gated session",
+            updatedAt: "2026-04-02T00:00:00.000Z",
+          },
+        ],
+      });
+      return true;
+    },
+  });
+
+  const listableRegistration: ProviderRegistration = {
+    ...listableHarness.registration,
+    id: "lazy-listable",
+    label: "Lazy Listable",
+    command: [process.execPath, "-e", ""],
+    async status() {
+      listableStatusCalls += 1;
+      await nextTurn();
+      return { available: true };
+    },
+    async connect(request) {
+      listableConnects += 1;
+      return listableHarness.registration.connect(request);
+    },
+  };
+  const missingRegistration: ProviderRegistration = {
+    id: "lazy-missing",
+    label: "Lazy Missing",
+    command: [join(cwd, `paseo-missing-binary-${process.pid}`)],
+    async connect() {
+      missingConnects += 1;
+      throw new Error("should not connect when executable is missing");
+    },
+  };
+  const noListRegistration: ProviderRegistration = {
+    ...noListHarness.registration,
+    id: "lazy-no-list",
+    label: "Lazy No List",
+    command: [process.execPath, "-e", ""],
+    async connect(request) {
+      noListConnects += 1;
+      return noListHarness.registration.connect(request);
+    },
+  };
+  const gatedRegistration: ProviderRegistration = {
+    ...gatedHarness.registration,
+    id: "lazy-gated",
+    label: "Lazy Gated",
+    command: [process.execPath, "-e", ""],
+    async status() {
+      return gatedAvailable
+        ? { available: true }
+        : { available: false, diagnostic: "Sign in first" };
+    },
+    async connect(request) {
+      gatedConnects += 1;
+      return gatedHarness.registration.connect(request);
+    },
+  };
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([
+    listableRegistration,
+    missingRegistration,
+    noListRegistration,
+    gatedRegistration,
+  ]);
+  const registry = buildProviderRegistry(logger, { pluginProviders: plugins.definitions() });
+  const clients = {
+    "lazy-listable": registry["lazy-listable"].createClient(logger),
+    "lazy-missing": registry["lazy-missing"].createClient(logger),
+    "lazy-no-list": registry["lazy-no-list"].createClient(logger),
+    "lazy-gated": registry["lazy-gated"].createClient(logger),
+  };
+  const manager = new AgentManager({
+    logger,
+    clients,
+    providerDefinitions: {
+      "lazy-listable": registry["lazy-listable"],
+      "lazy-missing": registry["lazy-missing"],
+      "lazy-no-list": registry["lazy-no-list"],
+      "lazy-gated": registry["lazy-gated"],
+    },
+  });
+
+  try {
+    expect(listableConnects).toBe(0);
+    expect(noListConnects).toBe(0);
+
+    // Concurrent cold listings share one availability probe and connection attempt.
+    const [listing, concurrentListing] = await Promise.all([
+      manager.listImportableSessions({ limit: 20 }),
+      manager.listImportableSessions({ limit: 20 }),
+    ]);
+    for (const result of [listing, concurrentListing]) {
+      expect(result.providerErrors).toEqual([]);
+      expect(result.sessions).toEqual([
+        expect.objectContaining({
+          provider: "lazy-listable",
+          cwd,
+          title: "Lazy listed session",
+        }),
+      ]);
+    }
+    expect(listableStatusCalls).toBe(1);
+    expect(listableConnects).toBe(1);
+    expect(missingConnects).toBe(0);
+    expect(noListConnects).toBe(1);
+    expect(gatedConnects).toBe(0);
+    expect(clients["lazy-listable"].capabilities.supportsSessionListing).toBe(true);
+    expect(clients["lazy-no-list"].capabilities.supportsSessionListing).toBe(false);
+
+    // Once an unavailable provider becomes available, cold listing connects and returns its rows.
+    gatedAvailable = true;
+    const afterSignIn = await manager.listImportableSessions({ limit: 20 });
+    expect(afterSignIn.providerErrors).toEqual([]);
+    expect(afterSignIn.sessions).toEqual([
+      expect.objectContaining({
+        provider: "lazy-gated",
+        cwd,
+        title: "Gated session",
+      }),
+      expect.objectContaining({
+        provider: "lazy-listable",
+        cwd,
+        title: "Lazy listed session",
+      }),
+    ]);
+    expect(listableConnects).toBe(1);
+    expect(noListConnects).toBe(1);
+    expect(gatedConnects).toBe(1);
+    expect(noListHarness.inputs).toEqual([]);
+  } finally {
+    await plugins.shutdown();
+  }
+
+  expect(clients["lazy-listable"].capabilities.supportsSessionListing).toBe(false);
+  await expect(clients["lazy-missing"].listImportableSessions?.()).rejects.toThrow(
+    "Provider runtime is closed",
+  );
+});
+
+test("coalesces cold listings during a concurrent launch-wrap connection", async () => {
+  const statusStarted = Promise.withResolvers<void>();
+  const finishStatus = Promise.withResolvers<ProviderStatus>();
+  const connectionStarted = Promise.withResolvers<void>();
+  const finishConnection = Promise.withResolvers<void>();
+  const unavailable: ProviderStatus = { available: false, diagnostic: "Sign in first" };
+  const harness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list", "session.launch_wrap"],
+    async handleInput(input) {
+      throw new Error(`Unexpected provider input: ${input.type}`);
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([
+    {
+      ...harness.registration,
+      command: [process.execPath],
+      launchWrap: true,
+      status() {
+        statusStarted.resolve();
+        return finishStatus.promise;
+      },
+      async connect(request) {
+        connectionStarted.resolve();
+        await finishConnection.promise;
+        return harness.registration.connect(request);
+      },
+    },
+  ]);
+  const client = registry.clients()[harness.registration.id]!;
+  try {
+    const first = client.listImportableSessions!();
+    await statusStarted.promise;
+    const wrap = client.requireLaunchWrap!();
+    await connectionStarted.promise;
+    const second = client.listImportableSessions!();
+
+    finishStatus.resolve(unavailable);
+    finishConnection.resolve();
+    await Promise.all([
+      expect(Promise.all([first, second])).resolves.toEqual([[], []]),
+      expect(wrap).resolves.toBeUndefined(),
+    ]);
+    expect(harness.inputs).toEqual([]);
+  } finally {
+    finishStatus.resolve(unavailable);
+    finishConnection.resolve();
+    await registry.shutdown();
+  }
+});
+
+test("listing started after launch-wrap connects still waits for the pending status check", async () => {
+  const statusStarted = Promise.withResolvers<void>();
+  const finishStatus = Promise.withResolvers<ProviderStatus>();
+  const unavailable: ProviderStatus = { available: false, diagnostic: "Sign in first" };
+  const harness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list", "session.launch_wrap"],
+    async handleInput(input) {
+      throw new Error(`Unexpected provider input: ${input.type}`);
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([
+    {
+      ...harness.registration,
+      command: [process.execPath],
+      launchWrap: true,
+      status() {
+        statusStarted.resolve();
+        return finishStatus.promise;
+      },
+    },
+  ]);
+  const client = registry.clients()[harness.registration.id]!;
+  try {
+    const first = client.listImportableSessions!();
+    await statusStarted.promise;
+    await client.requireLaunchWrap!();
+    const second = client.listImportableSessions!();
+
+    finishStatus.resolve(unavailable);
+    await expect(Promise.all([first, second])).resolves.toEqual([[], []]);
+    expect(harness.inputs).toEqual([]);
+  } finally {
+    finishStatus.resolve(unavailable);
+    await registry.shutdown();
+  }
+});
+
+test("cold listing surfaces status() failures and does not block shutdown", async () => {
+  const logger = createTestLogger();
+  const statusStarted = Promise.withResolvers<void>();
+  let resolveHangingStatus: ((value: { available: true }) => void) | undefined;
+  let hangingConnects = 0;
+
+  const failingRegistration: ProviderRegistration = {
+    id: "lazy-status-error",
+    label: "Lazy Status Error",
+    command: [process.execPath, "-e", ""],
+    async status() {
+      throw new Error("Plugin RPC timed out");
+    },
+    async connect() {
+      throw new Error("should not connect after status() failure");
+    },
+  };
+  const hangingRegistration: ProviderRegistration = {
+    id: "lazy-status-hang",
+    label: "Lazy Status Hang",
+    command: [process.execPath, "-e", ""],
+    status() {
+      return new Promise((resolve) => {
+        resolveHangingStatus = resolve;
+        statusStarted.resolve();
+      });
+    },
+    async connect() {
+      hangingConnects += 1;
+      throw new Error("should not connect after shutdown");
+    },
+  };
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([failingRegistration, hangingRegistration]);
+  const registry = buildProviderRegistry(logger, { pluginProviders: plugins.definitions() });
+  const clients = {
+    "lazy-status-error": registry["lazy-status-error"].createClient(logger),
+    "lazy-status-hang": registry["lazy-status-hang"].createClient(logger),
+  };
+  const manager = new AgentManager({
+    logger,
+    clients,
+    providerDefinitions: {
+      "lazy-status-error": registry["lazy-status-error"],
+      "lazy-status-hang": registry["lazy-status-hang"],
+    },
+  });
+
+  const errorListing = await manager.listImportableSessions({
+    limit: 20,
+    providerFilter: new Set(["lazy-status-error"]),
+  });
+  expect(errorListing.sessions).toEqual([]);
+  expect(errorListing.providerErrors).toEqual([
+    {
+      provider: "lazy-status-error",
+      message: "Plugin RPC timed out",
+    },
+  ]);
+
+  const hangingListing = clients["lazy-status-hang"].listImportableSessions?.();
+  await statusStarted.promise;
+
+  // Shutdown must complete without waiting on an in-flight cold status() probe.
+  await plugins.shutdown();
+  resolveHangingStatus?.({ available: true });
+  await expect(hangingListing).rejects.toThrow("Provider runtime is closed");
+  expect(hangingConnects).toBe(0);
 });

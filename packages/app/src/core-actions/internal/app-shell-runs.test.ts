@@ -236,13 +236,13 @@ describe("settings.toggle", () => {
     expect(did).toEqual([["navigate-last-workspace"]]);
   });
 
-  it("opens the project picker route when there is no workspace to return to", () => {
+  it("opens the new workspace route when there is no workspace to return to", () => {
     const { actions, did } = createShell({
       pathname: "/settings/general",
       hasLastWorkspace: false,
     });
     actions.dispatch("paseo/settings.toggle");
-    expect(did).toEqual([["navigate-last-workspace"], ["router-replace", "/open-project"]]);
+    expect(did).toEqual([["navigate-last-workspace"], ["router-replace", "/new"]]);
   });
 
   it("falls back to router.back() on mobile", () => {
@@ -287,6 +287,31 @@ describe("toggle dialogs", () => {
     expect(useKeyboardShortcutsStore.getState().commandCenterOpen).toBe(true);
     actions.dispatch("paseo/command-center.toggle");
     expect(useKeyboardShortcutsStore.getState().commandCenterOpen).toBe(false);
+  });
+
+  it("opens the command center on the Archived tab", () => {
+    const { actions } = createShell();
+    actions.dispatch("paseo/command-center.archived");
+    const store = useKeyboardShortcutsStore.getState();
+    expect(store.commandCenterOpen).toBe(true);
+    expect(store.commandCenterTab).toBe("archived");
+    expect(store.commandCenterArchivedAgentsExpanded).toBe(false);
+  });
+
+  it("switches an open command center to the Archived tab and leaves it open", () => {
+    const { actions } = createShell();
+    useKeyboardShortcutsStore.getState().setCommandCenterOpen(true, { tab: "workspaces" });
+    actions.dispatch("paseo/command-center.archived");
+    const store = useKeyboardShortcutsStore.getState();
+    expect(store.commandCenterOpen).toBe(true);
+    expect(store.commandCenterTab).toBe("archived");
+  });
+
+  it("press Cmd+Y while the command center is open switches it to Archived", () => {
+    const { press } = createShell();
+    useKeyboardShortcutsStore.getState().setCommandCenterOpen(true, { tab: "all" });
+    press({ key: "y", code: "KeyY", ctrlKey: true });
+    expect(useKeyboardShortcutsStore.getState().commandCenterTab).toBe("archived");
   });
 
   it("toggles the shortcuts dialog", () => {

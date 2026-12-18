@@ -1,3 +1,5 @@
+import type { TimelineDelivery } from "./timeline-delivery.js";
+export type { TimelineDelivery } from "./timeline-delivery.js";
 import {
   AGENT_MODE_PERMISSION_TIERS,
   type AgentMetric,
@@ -897,7 +899,11 @@ export interface AgentSession {
   /** Returns an ID unique across the agent lifetime, including resumed sessions and daemon restarts. */
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
-  subscribe(callback: (event: AgentStreamEvent) => void): () => void;
+  subscribe(
+    callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
+    /** Only the timeline owner can decide and acknowledge delivery. */
+    options?: { timelineOwner: true },
+  ): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
   getAvailableModes(): Promise<AgentMode[]>;
@@ -1050,6 +1056,9 @@ export type AgentClientAvailability =
   | { status: "error"; message: string };
 
 export interface AgentClient {
+  /** Internal identity of a native session store shared across provider profiles. */
+  nativeSessionStoreKey?(): string;
+
   resolveUsageLaunch?(): Promise<
     import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined
   >;

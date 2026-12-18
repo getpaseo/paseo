@@ -5,7 +5,7 @@ import {
 } from "@/desktop/host";
 import { useBrowserStore, type BrowserViewport } from "@/desktop/browser/store";
 import { i18n } from "@/i18n/i18next";
-import { WEB_SURFACE_PLANE } from "@/lib/overlay-root";
+import { WEB_SURFACE_PLANE } from "@/lib/web-surface-plane";
 
 const RESIDENT_BROWSER_HOST_ID = "paseo-browser-resident-webviews";
 const BROWSER_ID_ATTRIBUTE = "data-paseo-browser-id";
@@ -376,6 +376,12 @@ export function prepareBrowserWebview(
   webview.setAttribute("allowpopups", "true");
   webview.setAttribute("spellcheck", "false");
   webview.setAttribute("autosize", "on");
+  // Electron appends app-identifying tokens that some sites reject. Set this before
+  // navigation; internal webviews (such as login) do not use this browser helper.
+  webview.setAttribute(
+    "useragent",
+    navigator.userAgent.replace(/\s+(?:Paseo|Electron)\/[\d.]+/g, ""),
+  );
   if (input.initialUrl) {
     (webview as BrowserWebviewElement).src = input.initialUrl;
   }

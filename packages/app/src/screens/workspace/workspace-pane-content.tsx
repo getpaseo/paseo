@@ -1,12 +1,15 @@
 import { ComposerEditingScope } from "@/composer/editing-session";
 import React, { useMemo, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { RenderErrorBoundary } from "@/components/render-error-boundary";
-import { Alert } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
+import { RenderErrorFallback } from "@/components/render-error-fallback";
+import {
+  useSwitchDestination,
+  useSwitchDestinationReport,
+  type FirstContent,
+} from "@/mobile-panels/switch-cover";
 import {
   createPaneFocusContextValue,
   PaneFocusProvider,
@@ -20,6 +23,7 @@ import { RenderProfile } from "@/utils/render-profiler";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import type { OpenInSidePaneSource } from "@/workspace-tabs/open-beside";
 import type { PaneHost } from "@/panels/panel-manifest";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 export interface WorkspacePaneContentModel {
   key: string;
@@ -29,8 +33,7 @@ export interface WorkspacePaneContentModel {
 
 export interface BuildWorkspacePaneContentModelInput {
   tab: WorkspaceTabDescriptor;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   host: PaneHost;
   panelRevision?: number;
   onOpenTab: (target: WorkspaceTabDescriptor["target"]) => void;
@@ -48,8 +51,7 @@ export interface BuildWorkspacePaneContentModelInput {
 
 export function buildWorkspacePaneContentModel({
   tab,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   host,
   panelRevision,
   onOpenTab,
@@ -64,11 +66,10 @@ export function buildWorkspacePaneContentModel({
   const registration = getPanelRegistration(tab.kind);
   invariant(registration, `No panel registration for kind: ${tab.kind}`);
   return {
-    key: `${normalizedServerId}:${normalizedWorkspaceId}:${tab.tabId}`,
+    key: `${workspace.key}:${tab.tabId}`,
     Component: registration.component,
     paneContextValue: {
-      serverId: normalizedServerId,
-      workspaceId: normalizedWorkspaceId,
+      workspace,
       host,
       tabId: tab.tabId,
       target: tab.target,
@@ -101,16 +102,21 @@ function renderPanelError(error: string, retry: () => void) {
   return <PanelRenderError error={error} onRetry={retry} />;
 }
 
+const PANEL_ERROR_CONTENT: FirstContent = { kind: "usable", view: "error" };
+
 function PanelRenderError({ error, onRetry }: { error: string; onRetry: () => void }) {
   const { t } = useTranslation();
+  const switchDestination = useSwitchDestination();
+  useSwitchDestinationReport(switchDestination, PANEL_ERROR_CONTENT);
   return (
-    <View style={styles.renderError} testID="panel-render-error">
-      <Alert variant="error" title={t("panels.renderError.title")} description={error}>
-        <Button variant="outline" size="sm" onPress={onRetry} testID="panel-render-error-retry">
-          {t("common.actions.retry")}
-        </Button>
-      </Alert>
-    </View>
+    <RenderErrorFallback
+      title={t("panels.renderError.title")}
+      error={error}
+      onRetry={onRetry}
+      style={styles.renderError}
+      testID="panel-render-error"
+      retryTestID="panel-render-error-retry"
+    />
   );
 }
 
@@ -135,8 +141,7 @@ export function WorkspacePaneContent({
   const openImportSheet = useStableEvent(paneContextValue.openImportSheet);
   const stablePaneContextValue = useMemo(
     () => ({
-      serverId: paneContextValue.serverId,
-      workspaceId: paneContextValue.workspaceId,
+      workspace: paneContextValue.workspace,
       host: paneContextValue.host,
       tabId: paneContextValue.tabId,
       target: paneContextValue.target,
@@ -158,12 +163,11 @@ export function WorkspacePaneContent({
       openTab,
       openPreferredTarget,
       openTargetToSide,
-      paneContextValue.serverId,
+      paneContextValue.workspace,
       paneContextValue.panelRevision,
       paneContextValue.tabId,
       paneContextValue.target,
       paneContextValue.state,
-      paneContextValue.workspaceId,
       paneContextValue.host,
       paneContextValue.openTargetToSide,
       retargetCurrentTab,

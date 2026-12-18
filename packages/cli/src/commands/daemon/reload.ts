@@ -63,5 +63,7 @@ export async function runDaemonReloadCommand(
 export function daemonReloadCommand(): Command {
   return addJsonAndDaemonHostOptions(
     new Command("reload").description("Reload config.json without restarting"),
-  ).action(withOutput(runDaemonReloadCommand));
+  )
+    .allowExcessArguments(false)
+    .action(withOutput(runDaemonReloadCommand));
 }

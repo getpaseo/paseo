@@ -405,3 +405,50 @@ test("update_schedule patches thinking, archive behavior, and isolation for the 
   expect(await activeAgentIds()).toContain(agentId);
   expect(existsSync(agent.cwd)).toBe(true);
 });
+
+test("archiveOnFinish=true leaves a dirty run worktree active and preserves uncommitted files", async () => {
+  const repoDir = createGitRepo();
+  const schedule = await createNewAgentSchedule({
+    prompt: "Say done.",
+    cadence: { type: "every", everyMs: 60_000 },
+    target: {
+      type: "new-agent",
+      config: {
+        ...getFullAccessConfig("codex"),
+        cwd: repoDir,
+        archiveOnFinish: true,
+        isolation: "worktree",
+      },
+    },
+    runOnCreate: false,
+  });
+  await ctx.client.fetchWorkspaces({ subscribe: {} });
+  let dirtyFile: string | null = null;
+  let runWorkspaceId: string | null = null;
+  const unsubscribe = ctx.client.on("workspace_update", (message) => {
+    if (
+      message.type === "workspace_update" &&
+      message.payload.kind === "upsert" &&
+      message.payload.workspace.workspaceKind === "worktree" &&
+      !dirtyFile
+    ) {
+      runWorkspaceId = message.payload.workspace.id;
+      dirtyFile = path.join(message.payload.workspace.workspaceDirectory, "uncommitted-output.txt");
+      writeFileSync(dirtyFile, "keep scheduled work\n");
+    }
+  });
+
+  try {
+    const ran = await runScheduleOnce(schedule.id);
+    const agentId = requireCompletedAgentId(ran);
+    expect(dirtyFile).not.toBeNull();
+    expect(runWorkspaceId).not.toBeNull();
+    expect(existsSync(dirtyFile!)).toBe(true);
+    expect((await ctx.client.fetchWorkspaces()).entries.map((entry) => entry.id)).toContain(
+      runWorkspaceId,
+    );
+    expect(await activeAgentIds()).toContain(agentId);
+  } finally {
+    unsubscribe();
+  }
+});
