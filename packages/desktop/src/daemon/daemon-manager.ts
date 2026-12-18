@@ -329,6 +329,30 @@ function assertBuiltInDaemonManagementEnabled(settings: DesktopSettings): void {
   }
 }
 
+async function launchDaemon(
+  runtime: DesktopDaemonRuntime = defaultDaemonRuntime,
+): Promise<DesktopDaemonStatus> {
+  const home = runtime.home();
+  const invocation = runtime.createInvocation();
+  try {
+    await runtime.startInstance({
+      home,
+      timeoutMs: 30_000,
+      ...invocation,
+      env: { ...invocation.env, PASEO_CLI: runtime.getBundledCliShimPath() },
+      mode: "managed",
+      desktopManaged: true,
+      onAcquired: (instance) => {
+        ownedLaunches.set(runtime, { home, instance });
+      },
+    });
+  } catch (error) {
+    const { DaemonInstanceError } = await loadDaemonControl();
+    if (!(error instanceof DaemonInstanceError && error.code === "DAEMON_NOT_READY")) throw error;
+  }
+  return resolveDesktopDaemonStatus(runtime);
+}
+
 async function startDaemon(
   runtime: DesktopDaemonRuntime = defaultDaemonRuntime,
 ): Promise<DesktopDaemonStatus> {
@@ -355,25 +379,7 @@ async function startDaemon(
     }
   }
 
-  const home = runtime.home();
-  const invocation = runtime.createInvocation();
-  try {
-    await runtime.startInstance({
-      home,
-      timeoutMs: 30_000,
-      ...invocation,
-      env: { ...invocation.env, PASEO_CLI: runtime.getBundledCliShimPath() },
-      mode: "managed",
-      desktopManaged: true,
-      onAcquired: (instance) => {
-        ownedLaunches.set(runtime, { home, instance });
-      },
-    });
-  } catch (error) {
-    const { DaemonInstanceError } = await loadDaemonControl();
-    if (!(error instanceof DaemonInstanceError && error.code === "DAEMON_NOT_READY")) throw error;
-  }
-  return resolveDesktopDaemonStatus(runtime);
+  return launchDaemon(runtime);
 }
 
 interface DesktopDaemonStopSelection {
@@ -562,35 +568,34 @@ async function restartDaemon(
  */
 async function restartDaemonAfterFailedUpdate(
   result: AppUpdateInstallResult,
+  selectedInstance: DaemonInstance,
   runtime: DesktopDaemonRuntime = defaultDaemonRuntime,
-  selectedInstance: DaemonInstance | null = null,
 ): Promise<AppUpdateInstallResult> {
   let recoveryError: string | null = null;
   let recoveryWarning: string | null = null;
   let recoveryStatus: DesktopDaemonState | "errored" = "errored";
   try {
-    const currentInstance = await runtime.readInstance(runtime.home());
-    if (
-      currentInstance &&
-      selectedInstance &&
-      !isSameDaemonInstance(currentInstance, selectedInstance)
-    ) {
-      runtime.logLifecycle(
-        "skipping daemon recovery after failed app update because another supervisor owns the home",
-        { stoppedPid: selectedInstance.pid, currentPid: currentInstance.pid },
-      );
-      return result;
-    }
-    if (
-      currentInstance &&
-      selectedInstance &&
-      isSameDaemonInstance(currentInstance, selectedInstance)
-    ) {
-      const status = await resolveDesktopDaemonStatus(runtime);
-      recoveryStatus = status.status;
-      recoveryError = "The supervisor selected for the update stop is still running.";
+    const current = await resolveDesktopDaemonStatus(runtime);
+    if (current.status === "running" || current.status === "starting") {
+      const isSelected =
+        current.pid === selectedInstance.pid && current.startedAt === selectedInstance.startedAt;
+      if (isSelected) {
+        recoveryStatus = current.status;
+        if (current.status === "starting") {
+          recoveryWarning = "Desktop daemon is still waiting for a listener.";
+        } else {
+          recoveryError = "The supervisor selected for the update stop is still running.";
+        }
+      } else {
+        runtime.logLifecycle(
+          "skipping daemon recovery after failed app update because another supervisor owns the home",
+          { stoppedPid: selectedInstance.pid, currentPid: current.pid },
+        );
+        return result;
+      }
     } else {
-      const status = await startDaemon(runtime);
+      assertBuiltInDaemonManagementEnabled(await runtime.getSettings());
+      const status = await launchDaemon(runtime);
       recoveryStatus = status.status;
       if (status.status === "running") {
         runtime.logLifecycle("restarted daemon after failed app update", {
@@ -748,7 +753,6 @@ export function createDaemonCommandHandlers(options?: {
     install_app_update: async (args) => {
       const updater = options?.updater ?? (await loadAutoUpdater());
       const currentVersion = daemonRuntime.resolveAppVersion();
-      let stoppedDaemonForUpdate = false;
       let daemonReplacedDuringUpdate = false;
       let selectedDaemonForUpdate: DaemonInstance | null = null;
       const result = await updater.downloadAndInstallUpdate(
@@ -761,7 +765,6 @@ export function createDaemonCommandHandlers(options?: {
             const selection = await selectDesktopDaemonStop("app_update", undefined, daemonRuntime);
             if (!selection) return;
             selectedDaemonForUpdate = selection.instance;
-            stoppedDaemonForUpdate = true;
             await stopSelectedDesktopDaemon(selection, "app_update", daemonRuntime);
           } catch (error) {
             const { DaemonInstanceError } = await loadDaemonControl();
@@ -772,7 +775,7 @@ export function createDaemonCommandHandlers(options?: {
           }
         },
       );
-      if (result.installed || !stoppedDaemonForUpdate || daemonReplacedDuringUpdate) {
+      if (result.installed || !selectedDaemonForUpdate || daemonReplacedDuringUpdate) {
         if (daemonReplacedDuringUpdate && !result.installed) {
           daemonRuntime.logLifecycle(
             "skipping daemon recovery after failed app update because another supervisor replaced it",
@@ -781,7 +784,7 @@ export function createDaemonCommandHandlers(options?: {
         }
         return result;
       }
-      return restartDaemonAfterFailedUpdate(result, daemonRuntime, selectedDaemonForUpdate);
+      return restartDaemonAfterFailedUpdate(result, selectedDaemonForUpdate, daemonRuntime);
     },
     get_local_daemon_version: () => getLocalDaemonVersion(daemonRuntime),
     install_cli: () => installCli(),

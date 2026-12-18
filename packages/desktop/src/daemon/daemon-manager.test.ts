@@ -375,7 +375,10 @@ describe("daemon-manager commands", () => {
 
   type InstallerOutcome = "fails" | "starts" | "fails-before-quit";
 
-  function createInstallerFake(outcome: InstallerOutcome): DesktopAppUpdater {
+  function createInstallerFake(
+    outcome: InstallerOutcome,
+    afterQuit?: () => void,
+  ): DesktopAppUpdater {
     return {
       checkForAppUpdate: async () => {
         throw new Error("checkForAppUpdate is not expected in installer handoff tests");
@@ -399,6 +402,7 @@ describe("daemon-manager commands", () => {
             errorMessage: message,
           };
         }
+        afterQuit?.();
         if (outcome === "starts") {
           return {
             installed: true,
@@ -730,22 +734,12 @@ describe("daemon-manager commands", () => {
   it("does not stop a different supervisor that acquires the home while the installer runs", async () => {
     const fake = new FakeDaemonRuntime({ home: mocks.paseoHome, initialPhase: "running" });
     let foreignInstance: DaemonInstance | null = null;
-    const updater: DesktopAppUpdater = {
-      checkForAppUpdate: async () => {
-        throw new Error("checkForAppUpdate is not expected in installer handoff tests");
-      },
-      downloadAndInstallUpdate: async (_input, onBeforeQuit) => {
-        await onBeforeQuit?.();
+    const handlers = createDaemonCommandHandlers({
+      daemonRuntime: fake,
+      updater: createInstallerFake("fails", () => {
         foreignInstance = fake.simulateExternalSupervisor("0.9.0");
-        return {
-          installed: false,
-          version: "1.2.3",
-          message: "Update failed: Update installer did not start.",
-          errorMessage: "Update installer did not start.",
-        };
-      },
-    };
-    const handlers = createDaemonCommandHandlers({ daemonRuntime: fake, updater });
+      }),
+    });
 
     const result = await installAppUpdate(handlers);
 
