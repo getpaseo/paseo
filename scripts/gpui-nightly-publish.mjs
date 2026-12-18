@@ -802,7 +802,7 @@ async function uploadAndVerifyTargets({
             warn,
           });
           if (reconciled.matchedRemoteId !== null) {
-            createdIds.add(reconciled.matchedRemoteId);
+            // Keep reconciled assets out of createdIds: ownership is unknown after HTTP 422 / dropped responses.
             return 0;
           }
           return result.status;

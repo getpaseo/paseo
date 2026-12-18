@@ -527,6 +527,7 @@ function createReleaseHarness({
   failUploadName = null,
   transientPartialFailureName = null,
   concurrentConflictName = null,
+  concurrentConflictContent = Buffer.from("concurrent-completed-bytes"),
   droppedResponseUploadName = null,
   failAssetListingsAfterUpload = false,
   omitDigest = false,
@@ -560,7 +561,7 @@ function createReleaseHarness({
     }
     if (concurrentConflictName === name && attempt === 1) {
       const concurrentId = ++nextId;
-      const bytes = Buffer.from("concurrent-completed-bytes");
+      const bytes = Buffer.from(concurrentConflictContent);
       assets.push({
         id: concurrentId,
         name,
@@ -1088,39 +1089,79 @@ test("publishGpuiNightly retries transient upload failures via uploadWithRetry a
 test("publishGpuiNightly leaves unexpected completed concurrent assets intact on name conflict", async () => {
   const fixture = createFakeArtifacts();
   const names = gpuiNightlyAssetNames(VERSION);
-  const harness = createReleaseHarness({
-    concurrentConflictName: names.dmg,
-  });
 
   try {
-    await assert.rejects(
-      () =>
-        publishGpuiNightly(
-          {
-            repo: REPO,
-            version: VERSION,
-            commit: COMMIT,
-            macosDir: fixture.macosDir,
-            linuxDir: fixture.linuxDir,
-            stagedDir: fixture.stagedDir,
-          },
-          {
-            runGh: harness.runGh,
-            hashRemoteAsset: harness.hashRemoteAsset,
-            sleep: async () => {},
-            log: () => {},
-            warn: () => {},
-            uploadAttempts: 2,
-            uploadBackoffMs: 0,
-          },
-        ),
-      /conflict/i,
-    );
-    assert.deepEqual(harness.actions, [`concurrent:5001:${names.dmg}`]);
-    assert.equal(
-      harness.assets.some((asset) => asset.id === 5001 && asset.name === names.dmg),
-      true,
-    );
+    // 1. Different-byte conflict fails closed without deleting the concurrent completed asset.
+    {
+      const harness = createReleaseHarness({
+        concurrentConflictName: names.dmg,
+      });
+      await assert.rejects(
+        () =>
+          publishGpuiNightly(
+            {
+              repo: REPO,
+              version: VERSION,
+              commit: COMMIT,
+              macosDir: fixture.macosDir,
+              linuxDir: fixture.linuxDir,
+              stagedDir: fixture.stagedDir,
+            },
+            {
+              runGh: harness.runGh,
+              hashRemoteAsset: harness.hashRemoteAsset,
+              sleep: async () => {},
+              log: () => {},
+              warn: () => {},
+              uploadAttempts: 2,
+              uploadBackoffMs: 0,
+            },
+          ),
+        /conflict/i,
+      );
+      assert.deepEqual(harness.actions, [`concurrent:5001:${names.dmg}`]);
+      assert.equal(
+        harness.assets.some((asset) => asset.id === 5001 && asset.name === names.dmg),
+        true,
+      );
+    }
+
+    // 2. Identical-byte conflict keeps the concurrent completed asset out of rollback even if a sibling upload fails.
+    {
+      const harness = createReleaseHarness({
+        concurrentConflictName: names.dmg,
+        concurrentConflictContent: Buffer.from("macos-dmg-bytes"),
+        failUploadName: names.tarGz,
+      });
+      await assert.rejects(
+        () =>
+          publishGpuiNightly(
+            {
+              repo: REPO,
+              version: VERSION,
+              commit: COMMIT,
+              macosDir: fixture.macosDir,
+              linuxDir: fixture.linuxDir,
+              stagedDir: fixture.stagedDir,
+            },
+            {
+              runGh: harness.runGh,
+              hashRemoteAsset: harness.hashRemoteAsset,
+              sleep: async () => {},
+              log: () => {},
+              warn: () => {},
+              uploadAttempts: 1,
+              uploadBackoffMs: 0,
+            },
+          ),
+        /Failed to upload/,
+      );
+      assert.deepEqual(harness.actions, [`concurrent:5001:${names.dmg}`]);
+      assert.equal(
+        harness.assets.some((asset) => asset.id === 5001 && asset.name === names.dmg),
+        true,
+      );
+    }
   } finally {
     fixture.cleanup();
   }
