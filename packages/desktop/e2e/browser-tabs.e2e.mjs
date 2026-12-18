@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { Agent as IpcAgent } from "undici";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
@@ -459,6 +459,56 @@ async function connectBrowserToolClient(daemonPort, paseoHome, callerAgentId) {
 async function openBrowserWorkspace(page, workspaceKey) {
   await page.getByTestId(`sidebar-workspace-row-${workspaceKey}`).click({ timeout: timeoutMs });
   await expect(page.getByTestId(`workspace-deck-entry-${workspaceKey}`)).toBeVisible();
+}
+
+async function verifyCloseTabShortcut({ page, inspectorPort, workspaceKey }) {
+  await openBrowserWorkspace(page, workspaceKey);
+  const workspace = page.getByTestId(`workspace-deck-entry-${workspaceKey}`);
+  await workspace.getByTestId("workspace-new-tab-button").filter({ visible: true }).first().click();
+  await page.getByTestId("workspace-new-tab-menu-agent").filter({ visible: true }).first().click();
+  const draft = workspace
+    .locator('[data-testid^="workspace-tab-draft_"]')
+    .filter({ visible: true });
+  await expect(draft).toBeVisible();
+
+  // Send the key through X11 so Electron can handle it as a native menu accelerator.
+  const { DISPLAY, XAUTHORITY } = await evaluateDesktopWindow(
+    inspectorPort,
+    "win.focus(); win.webContents.focus(); return { DISPLAY: process.env.DISPLAY, XAUTHORITY: process.env.XAUTHORITY };",
+  );
+  assert(DISPLAY && XAUTHORITY, "Ctrl+W regression requires the private Xvfb display");
+  const pressCloseTabShortcut = () =>
+    execFileSync("xdotool", ["keydown", "ctrl", "key", "w", "keyup", "ctrl"], {
+      env: { ...process.env, DISPLAY, XAUTHORITY },
+    });
+
+  // Command Center disables the workspace close-tab binding.
+  await page.getByTestId("sidebar-search").click();
+  const commandCenterInput = page.getByTestId("command-center-input");
+  await expect(commandCenterInput).toBeFocused();
+  const delivery = await commandCenterInput.evaluateHandle((input) => {
+    const shortcut = { received: false };
+    input.addEventListener(
+      "keyup",
+      (event) => {
+        shortcut.received = event.isTrusted && event.ctrlKey && event.code === "KeyW";
+      },
+      { once: true },
+    );
+    return shortcut;
+  });
+  pressCloseTabShortcut();
+  await page.waitForFunction((shortcut) => shortcut.received, delivery, { timeout: 5000 });
+  await delivery.dispose();
+  await expect(commandCenterInput).toBeVisible();
+  await expect(draft).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(commandCenterInput).toBeHidden();
+
+  pressCloseTabShortcut();
+  await expect(draft).toHaveCount(0);
+  await expect(workspace).toBeVisible();
+  console.log("Ctrl+W closed the workspace tab and kept the desktop window open.");
 }
 
 async function openSecondDesktopWindow(page) {
@@ -1642,7 +1692,7 @@ async function prepareDesktopLaunch({ expoPort, inspectorPort }) {
   const rendererPort = staticServer ? staticServer.port : expoPort;
   const electronExtraArgs = [
     `--inspect=127.0.0.1:${inspectorPort}`,
-    ...(process.platform === "linux" ? ["--no-sandbox"] : []),
+    ...(process.platform === "linux" ? ["--no-sandbox", "--ozone-platform=x11"] : []),
   ];
   const require = createRequire(import.meta.url);
   const desktopArgs = staticServer
@@ -1660,7 +1710,28 @@ async function prepareDesktopLaunch({ expoPort, inspectorPort }) {
   return { staticServer, rendererPort, command, args };
 }
 
+function requireXdotool() {
+  try {
+    execFileSync("xdotool", ["-v"], { stdio: "ignore" });
+  } catch (cause) {
+    throw new Error("Install xdotool to run the Linux desktop browser E2E.", { cause });
+  }
+}
+
 async function main() {
+  const only = {
+    browserProfiles: process.env.PASEO_DESKTOP_BROWSER_PROFILES_ONLY === "1",
+    browserTabDrag: process.env.PASEO_DESKTOP_BROWSER_TAB_DRAG_ONLY === "1",
+    browserPermissions: process.env.PASEO_DESKTOP_BROWSER_PERMISSIONS_ONLY === "1",
+    browserFocus: process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1",
+    workspaceSwitcher: process.env.PASEO_DESKTOP_WORKSPACE_SWITCHER_ONLY === "1",
+    pluginLinks: process.env.PASEO_DESKTOP_PLUGIN_LINKS_ONLY === "1",
+    settingsScroll: process.env.PASEO_DESKTOP_SETTINGS_SCROLL_ONLY === "1",
+    settingsMemory: process.env.PASEO_DESKTOP_SETTINGS_MEMORY_ONLY === "1",
+  };
+  const runCloseTabShortcut = process.platform === "linux" && !Object.values(only).some(Boolean);
+  if (runCloseTabShortcut) requireXdotool();
+
   const artifactDir =
     process.env.PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR ??
     fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-artifacts-"));
@@ -1825,7 +1896,7 @@ async function main() {
         await profileClient.close();
       }
     }
-    if (process.env.PASEO_DESKTOP_BROWSER_PROFILES_ONLY === "1") {
+    if (only.browserProfiles) {
       const profiles = await checkProfiles();
       writeJson(path.join(artifactDir, "result.json"), { profiles });
       console.log("Per-tab browser profile journey passed.");
@@ -1884,13 +1955,13 @@ async function main() {
         await dragClient.close();
       }
     };
-    if (process.env.PASEO_DESKTOP_BROWSER_TAB_DRAG_ONLY === "1") {
+    if (only.browserTabDrag) {
       const tabDrag = await checkTabDrag();
       writeJson(path.join(artifactDir, "result.json"), { tabDrag });
       console.log("Tab drag over a browser pane regression passed.");
       return;
     }
-    if (process.env.PASEO_DESKTOP_BROWSER_PERMISSIONS_ONLY === "1") {
+    if (only.browserPermissions) {
       const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
       client = await connectBrowserToolClient(daemonPort, paseoHome, callerAgentId);
       const permissions = await checkPermissions(client);
@@ -1898,7 +1969,7 @@ async function main() {
       console.log("Desktop browser permissions regression passed.");
       return;
     }
-    if (process.env.PASEO_DESKTOP_BROWSER_FOCUS_ONLY === "1") {
+    if (only.browserFocus) {
       const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
       const typingAgent = {
         workspaceId: workspaceIds.at(-1),
@@ -1910,7 +1981,7 @@ async function main() {
       console.log("Desktop browser focus isolation regression passed.");
       return;
     }
-    if (process.env.PASEO_DESKTOP_WORKSPACE_SWITCHER_ONLY === "1") {
+    if (only.workspaceSwitcher) {
       const callerAgentId = await createCallerAgent(daemonPort, paseoHome);
       client = await connectBrowserToolClient(daemonPort, paseoHome, callerAgentId);
       const workspaceSwitcher = await runWorkspaceSwitcherDesktopRegression({
@@ -1925,7 +1996,7 @@ async function main() {
       console.log("Desktop workspace switcher Electron regression passed.");
       return;
     }
-    if (process.env.PASEO_DESKTOP_PLUGIN_LINKS_ONLY === "1") {
+    if (only.pluginLinks) {
       const pluginLinks = await checkPluginLinks();
       writeJson(path.join(artifactDir, "result.json"), { pluginLinks });
       console.log("Plugin external links and workspace browser passed.");
@@ -1934,18 +2005,26 @@ async function main() {
     const settingsScroll = await runSettingsScrollRegression(page, (size) =>
       resizeDesktopWindow(inspectorPort, size),
     );
-    if (process.env.PASEO_DESKTOP_SETTINGS_SCROLL_ONLY === "1") {
+    if (only.settingsScroll) {
       writeJson(path.join(artifactDir, "result.json"), { settingsScroll });
       console.log("Desktop Settings scroll regression passed.");
       return;
     }
     const settingsMemory = await runSettingsMemoryRegression(page);
-    if (process.env.PASEO_DESKTOP_SETTINGS_MEMORY_ONLY === "1") {
+    if (only.settingsMemory) {
       writeJson(path.join(artifactDir, "result.json"), { settingsMemory });
       console.log(
         `Desktop Settings memory regression passed: ${settingsMemory.detachedAfterWarmRound} detached panes after warm and stress rotations.`,
       );
       return;
+    }
+
+    if (runCloseTabShortcut) {
+      await verifyCloseTabShortcut({
+        page,
+        inspectorPort,
+        workspaceKey: `${status.serverId}:${workspaceIds[0]}`,
+      });
     }
 
     const adaptiveTheme = await runAdaptiveThemeRegression(artifactDir);

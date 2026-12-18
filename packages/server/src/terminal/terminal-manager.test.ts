@@ -455,7 +455,7 @@ it("setTerminalTitle returns false for unknown terminal ids without changing exi
     );
   });
 
-  expect(manager.setTerminalTitle("unknown-id", "x")).toBe(false);
+  await expect(manager.setTerminalTitle("unknown-id", "x")).resolves.toBe(false);
   expect(session.getTitle()).toBe("Existing title");
   expect(snapshots).toEqual([]);
 
@@ -469,7 +469,7 @@ it("setTerminalTitle returns true and updates the terminal title for existing te
     workspaceId: "ws-test",
   });
 
-  expect(manager.setTerminalTitle(session.id, "x")).toBe(true);
+  await expect(manager.setTerminalTitle(session.id, "x")).resolves.toBe(true);
   expect(session.getTitle()).toBe("x");
 });
 
@@ -609,7 +609,7 @@ it("does not emit workspace contribution event for title-only changes", async ()
   });
 
   const session = await manager.createTerminal({ cwd, workspaceId: "ws-test" });
-  manager.setTerminalTitle(session.id, "New title");
+  await manager.setTerminalTitle(session.id, "New title");
 
   expect(events).toEqual([]);
 

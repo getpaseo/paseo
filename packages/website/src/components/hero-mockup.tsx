@@ -11,6 +11,7 @@ import {
   ScaledMockup,
   useMockupScene,
 } from "~/components/mockup";
+import { layoutRect } from "~/layout-rect";
 
 const IN_VIEW = { once: true };
 /** How far down the mockup its start line sits. */
@@ -83,15 +84,6 @@ export function HeroMockup() {
       </div>
     </div>
   );
-}
-
-/** Where an element sits in the window, from layout alone. A slide-in that is still running does not count. */
-function layoutRect(element: HTMLElement) {
-  let top = -window.scrollY;
-  for (let node: Element | null = element; node instanceof HTMLElement; node = node.offsetParent) {
-    top += node.offsetTop;
-  }
-  return { top, bottom: top + element.offsetHeight };
 }
 
 /**
