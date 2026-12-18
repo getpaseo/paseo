@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { createInstance } from "i18next";
 import { describe, expect, it } from "vitest";
+import type { SupportedLocale } from "./locales";
 import { ar } from "./resources/ar";
 import { en } from "./resources/en";
 import { es } from "./resources/es";
@@ -11,6 +12,11 @@ import { ko } from "./resources/ko";
 import { ptBR } from "./resources/pt-BR";
 import { ru } from "./resources/ru";
 import { zhCN } from "./resources/zh-CN";
+
+const locales = { ar, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN } satisfies Record<
+  Exclude<SupportedLocale, "en">,
+  unknown
+>;
 
 function flattenKeys(value: unknown, prefix = ""): string[] {
   if (typeof value !== "object" || value === null) {
@@ -235,7 +241,6 @@ describe("translation resources", () => {
   });
 
   it("says the heartbeat count in the selected language for every count", async () => {
-    const locales = { ar, es, fr, ja, ko, "pt-BR": ptBR, ru, "zh-CN": zhCN };
     const i18n = createInstance();
     await i18n.init({
       compatibilityJSON: "v4",
@@ -258,7 +263,7 @@ describe("translation resources", () => {
     }
   });
 
-  it("resolves all Arabic and Russian plural forms for project removal count labels", async () => {
+  it("resolves all Arabic and Russian plural forms for project and label counts", async () => {
     const i18n = createInstance();
     await i18n.init({
       compatibilityJSON: "v4",
@@ -274,6 +279,8 @@ describe("translation resources", () => {
       "sidebar.project.confirmations.workspaceCount",
       "sidebar.project.confirmations.agentCount",
       "sidebar.project.confirmations.runningAgentCount",
+      "workspaceLabels.manage.deleteMessage",
+      "onboarding.setup.steps.projects.suggestions.addSelected",
     ] as const;
 
     const arabic = i18n.getFixedT("ar");
@@ -289,45 +296,10 @@ describe("translation resources", () => {
   });
 
   it("gives every counted string the plural forms its language uses", () => {
-    const missing = [
-      ...findMissingPluralForms("ar", ar),
-      ...findMissingPluralForms("es", es),
-      ...findMissingPluralForms("fr", fr),
-      ...findMissingPluralForms("ja", ja),
-      ...findMissingPluralForms("ko", ko),
-      ...findMissingPluralForms("pt-BR", ptBR),
-      ...findMissingPluralForms("ru", ru),
-      ...findMissingPluralForms("zh-CN", zhCN),
-    ];
-
+    const missing = Object.entries(locales).flatMap(([locale, resource]) =>
+      findMissingPluralForms(locale, resource),
+    );
     expect(missing).toEqual([]);
-  });
-
-  it("says label removal and project selection counts in Arabic and Russian for every count", async () => {
-    const i18n = createInstance();
-    await i18n.init({
-      compatibilityJSON: "v4",
-      fallbackLng: "en",
-      resources: {
-        en: { translation: en },
-        ar: { translation: ar },
-        ru: { translation: ru },
-      },
-    });
-    const english = i18n.getFixedT("en");
-    const arabic = i18n.getFixedT("ar");
-    const russian = i18n.getFixedT("ru");
-    const keys = [
-      "workspaceLabels.manage.deleteMessage",
-      "onboarding.setup.steps.projects.suggestions.addSelected",
-    ] as const;
-
-    for (const key of keys) {
-      for (let count = 0; count <= 120; count++) {
-        expect(arabic(key, { count }), `ar ${key} ${count}`).not.toBe(english(key, { count }));
-        expect(russian(key, { count }), `ru ${key} ${count}`).not.toBe(english(key, { count }));
-      }
-    }
   });
 
   it("keeps non-English supported languages translated beyond fallback labels", () => {
