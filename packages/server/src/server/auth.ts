@@ -1,7 +1,7 @@
 import { compare, hash, hashSync } from "bcryptjs";
 import type { RequestHandler } from "express";
 import type { DaemonPasswordStore } from "./auth/daemon-password-store.js";
-import { matchesLocalCredential } from "./local-credential.js";
+import { isOwnerSocket } from "./owner-ipc.js";
 
 export const DAEMON_PASSWORD_BCRYPT_COST = 12;
 export const DAEMON_PASSWORD_MAX_UTF8_BYTES = 72;
@@ -17,7 +17,6 @@ export interface DaemonAuthConfig {
   passwordStore?: DaemonPasswordStore;
   getPasswordHash?: () => string | undefined;
   verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
-  localCredential?: () => string | null;
 }
 
 export interface BearerAuthRejectContext {
@@ -115,7 +114,7 @@ export function createRequireBearerMiddleware(
 ): RequestHandler {
   return (req, res, next) => {
     const password = resolveDaemonPasswordHash(auth);
-    if (!password || shouldBypassBearerAuth(req.method, req.path)) {
+    if (!password || isOwnerSocket(req.socket) || shouldBypassBearerAuth(req.method, req.path)) {
       next();
       return;
     }
@@ -123,27 +122,19 @@ export function createRequireBearerMiddleware(
     void (async () => {
       try {
         const token = extractHttpBearerToken(req.header("authorization"));
-        const localCredential = req.path === "/api/status" ? auth?.localCredential?.() : null;
-        const isLocal =
-          localCredential !== null &&
-          localCredential !== undefined &&
-          token !== null &&
-          matchesLocalCredential(localCredential, token);
-        if (!isLocal) {
-          const verification = await verifyDaemonPasswordToken(auth, token);
-          if (!verification.ok) {
-            onReject?.({
-              path: req.path,
-              method: req.method,
-              hasToken: token !== null,
-            });
-            if (verification.throttled) {
-              res.status(429).json({ error: "Too many authentication attempts" });
-            } else {
-              res.status(401).json({ error: "Unauthorized" });
-            }
-            return;
+        const verification = await verifyDaemonPasswordToken(auth, token);
+        if (!verification.ok) {
+          onReject?.({
+            path: req.path,
+            method: req.method,
+            hasToken: token !== null,
+          });
+          if (verification.throttled) {
+            res.status(429).json({ error: "Too many authentication attempts" });
+          } else {
+            res.status(401).json({ error: "Unauthorized" });
           }
+          return;
         }
 
         next();
@@ -154,7 +145,7 @@ export function createRequireBearerMiddleware(
   };
 }
 
-const SELF_AUTHENTICATING_ROUTES = new Set(["/api/files/download", "/mcp/agents"]);
+const SELF_AUTHENTICATING_ROUTES = new Set(["/api/files/download", "/_internal/mcp/agents"]);
 
 function isBearerFreeRoute(path: string): boolean {
   return path === "/api/health" || SELF_AUTHENTICATING_ROUTES.has(path);
@@ -178,13 +169,13 @@ export interface ResolveAgentMcpCallerInput {
   authorizationHeader: string | undefined;
   queryCallerAgentId: string | undefined;
   resolveAgentToken: (token: string) => string | null;
-  localCredential: string | null;
+  localIpc?: boolean;
   passwordHash: string | undefined;
   verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
 }
 
 /**
- * Resolves the authenticated caller for `/mcp/agents`, which is exempt from the
+ * Resolves the authenticated caller for `/_internal/mcp/agents`, which is exempt from the
  * global daemon-password middleware and enforces its own auth boundary. Fails
  * closed even when no daemon password is configured so callers cannot drop
  * credentials to become an unrestricted owner.
@@ -192,7 +183,7 @@ export interface ResolveAgentMcpCallerInput {
  * Resolution order:
  * 1. Per-agent capability token -> agent caller strictly bound to its agentId
  *    (rejects mismatched `?callerAgentId=` with `forbidden`).
- * 2. Daemon `localCredential` (`$PASEO_HOME/local-credential`) -> owner caller.
+ * 2. Local IPC without an agent token -> owner caller.
  * 3. Configured daemon password -> owner caller (or `throttled` under rate limit).
  * 4. Anything else -> `unauthorized`.
  */
@@ -201,6 +192,8 @@ export async function resolveAgentMcpCaller(
 ): Promise<AgentMcpCaller> {
   const token = extractHttpBearerToken(input.authorizationHeader);
   if (token === null) {
+    if (input.localIpc && !input.authorizationHeader)
+      return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
     return { kind: "unauthorized" };
   }
 
@@ -213,10 +206,6 @@ export async function resolveAgentMcpCaller(
       };
     }
     return { kind: "agent", agentId: boundAgentId };
-  }
-
-  if (input.localCredential !== null && matchesLocalCredential(input.localCredential, token)) {
-    return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
   }
 
   if (input.passwordHash) {

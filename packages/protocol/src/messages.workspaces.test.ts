@@ -1317,6 +1317,42 @@ describe("workspace message schemas", () => {
     });
     expect(newDirectory.type).toBe("workspace.create.request");
     expect(newDirectory.source.kind).toBe("directory");
+
+    // Managed directory source must also be accepted without path or projectId.
+    const managedDirectory = WorkspaceCreateRequestSchema.parse({
+      type: "workspace.create.request",
+      requestId: "req-managed",
+      source: {
+        kind: "managed_directory",
+      },
+    });
+    expect(managedDirectory.type).toBe("workspace.create.request");
+    expect(managedDirectory.source).toEqual({ kind: "managed_directory" });
+  });
+
+  test("WorkspaceDescriptorPayloadSchema accepts null project fields for projectless workspaces", () => {
+    const parsed = WorkspaceDescriptorPayloadSchema.parse({
+      id: "wks_0123456789abcdef",
+      projectId: null,
+      projectDisplayName: null,
+      projectCustomName: null,
+      projectCustomIconRevision: null,
+      projectRootPath: null,
+      workspaceDirectory: "/tmp/paseo/workspaces/wks_0123456789abcdef",
+      projectKind: null,
+      workspaceKind: "directory",
+      name: "New workspace",
+      title: null,
+      status: "done",
+      activityAt: null,
+      gitRuntime: null,
+      githubRuntime: null,
+    });
+    expect(parsed.projectId).toBeNull();
+    expect(parsed.projectDisplayName).toBeNull();
+    expect(parsed.projectRootPath).toBeNull();
+    expect(parsed.projectKind).toBeNull();
+    expect(parsed.workspaceDirectory).toBe("/tmp/paseo/workspaces/wks_0123456789abcdef");
   });
 
   test("parses discovery filters, pageInfo.totalCount, and single-workspace fetch RPCs", () => {
