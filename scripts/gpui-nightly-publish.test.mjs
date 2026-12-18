@@ -527,6 +527,8 @@ function createReleaseHarness({
   failUploadName = null,
   transientPartialFailureName = null,
   concurrentConflictName = null,
+  droppedResponseUploadName = null,
+  failAssetListingsAfterUpload = false,
   omitDigest = false,
   corruptUploadedName = null,
 } = {}) {
@@ -539,55 +541,14 @@ function createReleaseHarness({
     ...asset,
   }));
   let nextId = 5000;
+  let uploadedAny = false;
   const actions = [];
   const uploadAttemptsByName = new Map();
 
-  const handleApi = (args) => {
-    let method = "GET";
-    let endpoint = "";
-    for (let i = 1; i < args.length; i += 1) {
-      if (args[i] === "-X") {
-        method = args[++i];
-      } else if (!args[i].startsWith("-")) {
-        endpoint = args[i];
-      }
-    }
-    if (method === "GET" && endpoint === `repos/${REPO}/releases/tags/${NIGHTLY_RELEASE_TAG}`) {
-      return {
-        status: 0,
-        stdout: JSON.stringify({
-          id: 999,
-          tag_name: NIGHTLY_RELEASE_TAG,
-          draft: false,
-          prerelease: true,
-        }),
-        stderr: "",
-      };
-    }
-    if (method === "GET" && endpoint.startsWith(`repos/${REPO}/releases/999/assets`)) {
-      const page = Number(new URLSearchParams(endpoint.split("?")[1]).get("page") ?? "1");
-      const start = (page - 1) * 100;
-      return { status: 0, stdout: JSON.stringify(assets.slice(start, start + 100)), stderr: "" };
-    }
-    if (method === "DELETE" && endpoint.startsWith(`repos/${REPO}/releases/assets/`)) {
-      const id = Number(endpoint.split("/").pop());
-      const idx = assets.findIndex((a) => a.id === id);
-      if (idx === -1) {
-        return { status: 1, stdout: "", stderr: "HTTP 404" };
-      }
-      const [removed] = assets.splice(idx, 1);
-      actions.push(`delete:${removed.id}:${removed.name}`);
-      return { status: 0, stdout: "", stderr: "" };
-    }
-    throw new Error(`Unexpected gh api invocation: ${args.join(" ")}`);
-  };
-
-  const handleUpload = (args) => {
-    assert.equal(args.includes("--clobber"), false, "automatic uploader must never pass --clobber");
-    const filePath = args[3];
-    const name = path.basename(filePath);
+  const handleUpload = ({ name, filePath }) => {
     const attempt = (uploadAttemptsByName.get(name) ?? 0) + 1;
     uploadAttemptsByName.set(name, attempt);
+    uploadedAny = true;
     if (failUploadName && name === failUploadName) {
       return { status: 1, stdout: "", stderr: `simulated upload error for ${name}` };
     }
@@ -621,16 +582,78 @@ function createReleaseHarness({
       bytes = readFileSync(filePath);
     }
     const id = ++nextId;
-    assets.push({
+    const created = {
       id,
       name,
       size: bytes.length,
       state: "uploaded",
       digest: buildMockAssetDigest(bytes, omitDigest),
       content: bytes,
-    });
+    };
+    assets.push(created);
+    if (droppedResponseUploadName === name && attempt === 1) {
+      actions.push(`dropped-save:${id}:${name}`);
+      return { status: 1, stdout: "", stderr: "connection reset by peer" };
+    }
     actions.push(`upload:${id}:${name}`);
-    return { status: 0, stdout: "", stderr: "" };
+    return { status: 0, stdout: JSON.stringify(created), stderr: "" };
+  };
+
+  const handleApi = (args) => {
+    assert.equal(args.includes("--clobber"), false, "automatic uploader must never pass --clobber");
+    let method = "GET";
+    let endpoint = "";
+    let inputPath = "";
+    for (let i = 1; i < args.length; i += 1) {
+      if (args[i] === "-X") {
+        method = args[++i];
+      } else if (args[i] === "--input") {
+        inputPath = args[++i];
+      } else if (args[i] === "-H") {
+        i += 1;
+      } else if (!args[i].startsWith("-") && !endpoint) {
+        endpoint = args[i];
+      }
+    }
+    if (method === "GET" && endpoint === `repos/${REPO}/releases/tags/${NIGHTLY_RELEASE_TAG}`) {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          id: 999,
+          tag_name: NIGHTLY_RELEASE_TAG,
+          upload_url: `https://uploads.github.com/repos/${REPO}/releases/999/assets{?name,label}`,
+          draft: false,
+          prerelease: true,
+        }),
+        stderr: "",
+      };
+    }
+    if (method === "GET" && endpoint.startsWith(`repos/${REPO}/releases/999/assets`)) {
+      if (failAssetListingsAfterUpload && uploadedAny) {
+        return { status: 1, stdout: "", stderr: "HTTP 502 Bad Gateway" };
+      }
+      const page = Number(new URLSearchParams(endpoint.split("?")[1]).get("page") ?? "1");
+      const start = (page - 1) * 100;
+      return { status: 0, stdout: JSON.stringify(assets.slice(start, start + 100)), stderr: "" };
+    }
+    if (
+      method === "POST" &&
+      endpoint.startsWith(`https://uploads.github.com/repos/${REPO}/releases/999/assets?`)
+    ) {
+      const name = new URL(endpoint).searchParams.get("name") ?? "";
+      return handleUpload({ name, filePath: inputPath });
+    }
+    if (method === "DELETE" && endpoint.startsWith(`repos/${REPO}/releases/assets/`)) {
+      const id = Number(endpoint.split("/").pop());
+      const idx = assets.findIndex((a) => a.id === id);
+      if (idx === -1) {
+        return { status: 1, stdout: "", stderr: "HTTP 404" };
+      }
+      const [removed] = assets.splice(idx, 1);
+      actions.push(`delete:${removed.id}:${removed.name}`);
+      return { status: 0, stdout: "", stderr: "" };
+    }
+    throw new Error(`Unexpected gh api invocation: ${args.join(" ")}`);
   };
 
   const runGh = (args) => {
@@ -642,9 +665,6 @@ function createReleaseHarness({
       mkdirSync(dir, { recursive: true });
       writeFileSync(path.join(dir, "nightly.json"), JSON.stringify(state));
       return { status: 0, stdout: "", stderr: "" };
-    }
-    if (args[0] === "release" && args[1] === "upload") {
-      return handleUpload(args);
     }
     throw new Error(`Unexpected gh invocation: ${args.join(" ")}`);
   };
@@ -1094,13 +1114,91 @@ test("publishGpuiNightly leaves unexpected completed concurrent assets intact on
             uploadBackoffMs: 0,
           },
         ),
-      /Failed to upload/,
+      /conflict/i,
     );
     assert.deepEqual(harness.actions, [`concurrent:5001:${names.dmg}`]);
     assert.equal(
       harness.assets.some((asset) => asset.id === 5001 && asset.name === names.dmg),
       true,
     );
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("publishGpuiNightly rolls back uploaded IDs even when subsequent asset listings fail", async () => {
+  const fixture = createFakeArtifacts();
+  const names = gpuiNightlyAssetNames(VERSION);
+  const harness = createReleaseHarness({
+    failAssetListingsAfterUpload: true,
+    failUploadName: names.tarGz,
+  });
+
+  try {
+    await assert.rejects(
+      () =>
+        publishGpuiNightly(
+          {
+            repo: REPO,
+            version: VERSION,
+            commit: COMMIT,
+            macosDir: fixture.macosDir,
+            linuxDir: fixture.linuxDir,
+            stagedDir: fixture.stagedDir,
+          },
+          {
+            runGh: harness.runGh,
+            hashRemoteAsset: harness.hashRemoteAsset,
+            sleep: async () => {},
+            log: () => {},
+            warn: () => {},
+            uploadAttempts: 1,
+            uploadBackoffMs: 0,
+          },
+        ),
+      /Failed to upload/,
+    );
+    assert.deepEqual(harness.actions, [`upload:5001:${names.dmg}`, `delete:5001:${names.dmg}`]);
+    assert.equal(harness.assets.length, 0);
+  } finally {
+    fixture.cleanup();
+  }
+});
+
+test("publishGpuiNightly reconciles matching asset saved before dropped connection instead of retrying into conflict", async () => {
+  const fixture = createFakeArtifacts();
+  const names = gpuiNightlyAssetNames(VERSION);
+  const harness = createReleaseHarness({
+    droppedResponseUploadName: names.dmg,
+  });
+
+  try {
+    const res = await publishGpuiNightly(
+      {
+        repo: REPO,
+        version: VERSION,
+        commit: COMMIT,
+        macosDir: fixture.macosDir,
+        linuxDir: fixture.linuxDir,
+        stagedDir: fixture.stagedDir,
+      },
+      {
+        runGh: harness.runGh,
+        hashRemoteAsset: harness.hashRemoteAsset,
+        sleep: async () => {},
+        log: () => {},
+        warn: () => {},
+        uploadAttempts: 2,
+        uploadBackoffMs: 0,
+      },
+    );
+    assert.equal(res.status, "uploaded");
+    assert.equal(harness.uploadAttemptsByName.get(names.dmg), 1);
+    assert.deepEqual(harness.actions, [
+      `dropped-save:5001:${names.dmg}`,
+      `upload:5002:${names.tarGz}`,
+      `upload:5003:${names.checksums}`,
+    ]);
   } finally {
     fixture.cleanup();
   }

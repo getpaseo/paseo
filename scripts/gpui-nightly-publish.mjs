@@ -630,30 +630,6 @@ function cleanupAssetsWithMatcher({ runGh, repo, releaseId, shouldDelete, warn, 
   }
 }
 
-function cleanupPartialAsset({
-  runGh,
-  repo,
-  releaseId,
-  fileName,
-  preExistingIds,
-  createdIds,
-  warn,
-}) {
-  cleanupAssetsWithMatcher({
-    runGh,
-    repo,
-    releaseId,
-    // Leave already-uploaded assets (including concurrent writers' completed files) intact on conflict.
-    shouldDelete: (asset) =>
-      asset?.name === fileName &&
-      !preExistingIds.has(asset.id) &&
-      !createdIds.has(asset.id) &&
-      asset.state !== "uploaded",
-    warn,
-    failureContext: `Failed while cleaning up partial asset ${fileName}`,
-  });
-}
-
 function collectPreExistingTargetAssets(existingAssets, targetNameSet) {
   const existingTargets = new Map();
   const preExistingIds = new Set();
@@ -670,17 +646,6 @@ function collectPreExistingTargetAssets(existingAssets, targetNameSet) {
   return { existingTargets, preExistingIds };
 }
 
-function recordCreatedAssetId({ runGh, repo, releaseId, fileName, preExistingIds, createdIds }) {
-  const currentAssets = listReleaseAssets({ runGh, repo, releaseId });
-  for (const asset of currentAssets) {
-    if (asset?.name === fileName && !preExistingIds.has(asset.id) && !createdIds.has(asset.id)) {
-      createdIds.add(asset.id);
-      return asset.id;
-    }
-  }
-  return null;
-}
-
 function rollbackCreatedAssets({
   runGh,
   repo,
@@ -690,24 +655,103 @@ function rollbackCreatedAssets({
   createdIds,
   warn,
 }) {
+  for (const assetId of createdIds) {
+    try {
+      deleteAssetById({ runGh, repo, assetId, ignoreNotFound: true });
+    } catch (deleteError) {
+      warn(`::warning::Failed while rolling back created asset ${assetId}: ${deleteError.message}`);
+    }
+  }
   cleanupAssetsWithMatcher({
     runGh,
     repo,
     releaseId,
     shouldDelete: (asset) =>
-      createdIds.has(asset?.id) ||
-      (targetNameSet.has(asset?.name) &&
-        !preExistingIds.has(asset?.id) &&
-        asset.state !== "uploaded"),
+      targetNameSet.has(asset?.name) &&
+      !preExistingIds.has(asset?.id) &&
+      !createdIds.has(asset?.id) &&
+      asset.state !== "uploaded",
     warn,
-    failureContext: "Failed while rolling back newly created GPUI assets",
+    failureContext: "Failed while cleaning up partial GPUI assets",
   });
+}
+
+function resolveUploadBaseUrl({ release, repo }) {
+  const templated = String(release?.upload_url ?? "").trim();
+  if (templated) {
+    return templated.replace(/\{[^}]*\}$/, "");
+  }
+  return `https://uploads.github.com/repos/${repo}/releases/${release.id}/assets`;
+}
+
+function uploadSingleReleaseAsset({ runGh, uploadBaseUrl, file, fileName }) {
+  return runGh([
+    "api",
+    `${uploadBaseUrl}?name=${encodeURIComponent(fileName)}`,
+    "-X",
+    "POST",
+    "-H",
+    "Content-Type: application/octet-stream",
+    "--input",
+    file,
+  ]);
+}
+
+async function reconcileFailedUploadAttempt({
+  runGh,
+  repo,
+  releaseId,
+  fileName,
+  preExistingIds,
+  createdIds,
+  localHash,
+  localSize,
+  hashRemoteAsset,
+  warn,
+}) {
+  let currentAssets;
+  try {
+    currentAssets = listReleaseAssets({ runGh, repo, releaseId });
+  } catch (cleanupError) {
+    warn(`::warning::Failed while inspecting partial asset ${fileName}: ${cleanupError.message}`);
+    return { matchedRemoteId: null };
+  }
+
+  for (const asset of currentAssets) {
+    if (asset?.name !== fileName || preExistingIds.has(asset.id) || createdIds.has(asset.id)) {
+      continue;
+    }
+    if (asset.state !== "uploaded") {
+      try {
+        deleteAssetById({ runGh, repo, assetId: asset.id, ignoreNotFound: true });
+      } catch (cleanupError) {
+        warn(
+          `::warning::Failed while cleaning up partial asset ${fileName}: ${cleanupError.message}`,
+        );
+      }
+      continue;
+    }
+    // Completed asset already exists remotely (e.g. dropped response after server save, or
+    // concurrent writer conflict). Verify integrity without deleting a conflicting file.
+    await assertRemoteAssetMatchesLocal({
+      asset,
+      localHash,
+      localSize,
+      repo,
+      runGh,
+      hashRemoteAsset,
+    });
+    return { matchedRemoteId: asset.id };
+  }
+
+  return { matchedRemoteId: null };
 }
 
 async function uploadAndVerifyTargets({
   tag,
   repo,
   releaseId,
+  uploadBaseUrl,
   stagedDir,
   orderedUploadNames,
   missingNames,
@@ -730,31 +774,36 @@ async function uploadAndVerifyTargets({
         attempts: uploadAttempts,
         backoffMs: uploadBackoffMs,
         sleep,
-        upload: ({ release: targetTag, file, repo: targetRepo }) => {
+        upload: async ({ file, repo: targetRepo }) => {
           const fileName = path.basename(file);
-          const result = runGh(["release", "upload", targetTag, file, "--repo", targetRepo]);
-          if (result.status !== 0) {
-            if (result.stderr?.trim()) {
-              warn(`gh release upload ${fileName} failed: ${result.stderr.trim()}`);
+          const result = uploadSingleReleaseAsset({ runGh, uploadBaseUrl, file, fileName });
+          if (result.status === 0) {
+            const uploadedAsset = JSON.parse(result.stdout || "{}");
+            if (!Number.isInteger(uploadedAsset?.id) || uploadedAsset.id <= 0) {
+              throw new Error(`Upload response for ${fileName} did not include a valid asset id.`);
             }
-            cleanupPartialAsset({
-              runGh,
-              repo: targetRepo,
-              releaseId,
-              fileName,
-              preExistingIds,
-              createdIds,
-              warn,
-            });
-          } else {
-            recordCreatedAssetId({
-              runGh,
-              repo: targetRepo,
-              releaseId,
-              fileName,
-              preExistingIds,
-              createdIds,
-            });
+            createdIds.add(uploadedAsset.id);
+            return 0;
+          }
+
+          if (result.stderr?.trim()) {
+            warn(`Uploading ${fileName} failed: ${result.stderr.trim()}`);
+          }
+          const reconciled = await reconcileFailedUploadAttempt({
+            runGh,
+            repo: targetRepo,
+            releaseId,
+            fileName,
+            preExistingIds,
+            createdIds,
+            localHash: staged.hashes[fileName],
+            localSize: staged.sizes[fileName],
+            hashRemoteAsset,
+            warn,
+          });
+          if (reconciled.matchedRemoteId !== null) {
+            createdIds.add(reconciled.matchedRemoteId);
+            return 0;
           }
           return result.status;
         },
@@ -908,6 +957,7 @@ export async function publishGpuiNightly(options, deps = {}) {
       tag,
       repo,
       releaseId: release.id,
+      uploadBaseUrl: resolveUploadBaseUrl({ release, repo }),
       stagedDir,
       orderedUploadNames,
       missingNames,
