@@ -1,3 +1,4 @@
+import { listCommandsInTemporarySession } from "../draft-commands.js";
 import { zSessionConfigOption } from "@agentclientprotocol/sdk/dist/schema/zod.gen.js";
 import type { Logger } from "pino";
 import { z } from "zod";
@@ -104,11 +105,6 @@ export class CursorACPAgentClient extends GenericACPAgentClient {
 
   async listCommands({ provider, cwd }: AgentSessionConfig) {
     // Cursor persists model switches even for a throwaway command probe.
-    const session = await this.createSession({ provider, cwd });
-    try {
-      return (await session.listCommands?.()) ?? [];
-    } finally {
-      await session.close();
-    }
+    return listCommandsInTemporarySession(this, { provider, cwd }, this.logger);
   }
 }

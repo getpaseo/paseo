@@ -1,3 +1,4 @@
+import { listCommandsInTemporarySession } from "./draft-commands.js";
 import { setImmediate } from "node:timers/promises";
 import type {
   AttachedAgentTool,
@@ -2261,24 +2262,7 @@ export class AgentManager {
         return await client.listCommands(normalizedConfig);
       }
 
-      const session = await client.createSession(normalizedConfig);
-      try {
-        if (!session.listCommands) {
-          throw new Error(
-            `Provider '${normalizedConfig.provider}' does not support listing commands`,
-          );
-        }
-        return await session.listCommands();
-      } finally {
-        try {
-          await session.close();
-        } catch (error) {
-          this.logger.warn(
-            { err: error, provider: normalizedConfig.provider },
-            "Failed to close draft command listing session",
-          );
-        }
-      }
+      return await listCommandsInTemporarySession(client, normalizedConfig, this.logger);
     })().finally(() => {
       if (this.draftCommandsInFlight.get(requestKey) === pending) {
         this.draftCommandsInFlight.delete(requestKey);

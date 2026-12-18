@@ -3154,6 +3154,29 @@ test("normalizeConfig strips legacy 'default' model id", async () => {
   expect(snapshot.config.modeId).toBeUndefined();
 });
 
+test("Cursor returns advertised commands even when closing the probe fails", async () => {
+  class ProbeSession extends TestAgentSession {
+    override async listCommands(): Promise<AgentSlashCommand[]> {
+      return [{ name: "review", description: "Review", argumentHint: "", kind: "command" }];
+    }
+
+    override async close(): Promise<void> {
+      throw new Error("Probe cleanup failed");
+    }
+  }
+
+  class CursorClient extends CursorACPAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      return new ProbeSession(config);
+    }
+  }
+
+  const client = new CursorClient({ logger, command: ["cursor-agent", "acp"] });
+  await expect(
+    client.listCommands({ provider: "acp", cwd: process.cwd(), model: "default" }),
+  ).resolves.toMatchObject([{ name: "review" }]);
+});
+
 test("listDraftCommands returns no commands without guessing a missing model", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-commands-"));
   const storagePath = join(workdir, "agents");
