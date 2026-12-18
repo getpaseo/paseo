@@ -1,28 +1,12 @@
 import { beforeAll, beforeEach, describe, expect, test } from "vitest";
 import pino from "pino";
 
-import type { AgentSession, AgentStreamEvent } from "../agent-sdk-types.js";
 import {
   canRunRealProvider,
   createRealProviderClient,
   getRealProviderConfig,
 } from "../../daemon-e2e/real-provider-test-config.js";
-import { streamSession } from "./test-utils/session-stream-adapter.js";
-
-function isTerminalEvent(event: AgentStreamEvent): boolean {
-  return (
-    event.type === "turn_completed" ||
-    event.type === "turn_failed" ||
-    event.type === "turn_canceled"
-  );
-}
-
-async function runTurn(session: AgentSession, prompt: string): Promise<AgentStreamEvent> {
-  for await (const event of streamSession(session, prompt)) {
-    if (isTerminalEvent(event)) return event;
-  }
-  throw new Error("turn ended without a terminal event");
-}
+import { collectSessionTurnEvents } from "./test-utils/session-stream-adapter.js";
 
 describe("opencode agent whose native session is gone (real)", () => {
   let canRun = false;
@@ -48,10 +32,12 @@ describe("opencode agent whose native session is gone (real)", () => {
 
     const resumed = await client.resumeSession(handle!, config);
     try {
-      const turn = await runTurn(resumed, "Reply with exactly: OK");
+      const events = await collectSessionTurnEvents(resumed, "Reply with exactly: OK");
 
-      expect(turn).toMatchObject({ type: "turn_completed" });
-      expect(resumed.describePersistence()?.sessionId).not.toBe(handle!.sessionId);
+      expect(events.at(-1)).toMatchObject({ type: "turn_completed" });
+      const replacementId = resumed.describePersistence()?.sessionId;
+      expect(replacementId).toEqual(expect.stringMatching(/\S/));
+      expect(replacementId).not.toBe(handle!.sessionId);
     } finally {
       await resumed.close().catch(() => undefined);
     }
