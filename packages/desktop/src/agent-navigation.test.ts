@@ -22,6 +22,39 @@ describe("desktop internal navigation", () => {
       route: "/settings/general",
     });
 
+    expect(
+      parseInternalLinkFromArgv([
+        "/Applications/Paseo.app/Contents/MacOS/Paseo",
+        "--no-sandbox",
+        "paseo://h/server-1/workspace/wks_1/terminal/trm_9",
+      ]),
+    ).toEqual({
+      kind: "terminal",
+      serverId: "server-1",
+      workspaceId: "wks_1",
+      terminalId: "trm_9",
+    });
+
+    expect(
+      parseInternalLinkFromArgv([
+        "/Applications/Paseo.app/Contents/MacOS/Paseo",
+        "paseo://h/server-1/workspace/wks_1/file?path=src%2Fapp.ts&line=12",
+      ]),
+    ).toEqual({
+      kind: "file",
+      serverId: "server-1",
+      workspaceId: "wks_1",
+      path: "src/app.ts",
+      lineStart: 12,
+    });
+
+    expect(
+      parseInternalLinkFromArgv([
+        "/Applications/Paseo.app/Contents/MacOS/Paseo",
+        "paseo://h/server-1/workspace/wks_1/file?path=../secret",
+      ]),
+    ).toBeNull();
+
     expect(parseInternalLinkFromArgv(["paseo", "paseo://pair#offer=secret"])).toBeNull();
   });
 
@@ -38,9 +71,19 @@ describe("desktop internal navigation", () => {
     const inbox = new InternalNavigationInbox();
 
     inbox.deliverOrQueue(7, { kind: "agent", serverId: "server-1", agentId: "agent-1" });
-    inbox.deliverOrQueue(7, { kind: "route", route: "/sessions" });
+    inbox.deliverOrQueue(7, {
+      kind: "terminal",
+      serverId: "server-1",
+      workspaceId: "wks_1",
+      terminalId: "trm_2",
+    });
 
-    expect(inbox.windowReady(7)).toEqual({ kind: "route", route: "/sessions" });
+    expect(inbox.windowReady(7)).toEqual({
+      kind: "terminal",
+      serverId: "server-1",
+      workspaceId: "wks_1",
+      terminalId: "trm_2",
+    });
     expect(inbox.windowReady(7)).toBeNull();
   });
 });

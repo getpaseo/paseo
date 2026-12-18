@@ -22,12 +22,15 @@ interface DesktopWindowOwnerPort<TNavigationTarget> {
   focusedWindow(): OwnedDesktopWindow<TNavigationTarget> | null;
   navigationRoute(target: TNavigationTarget): string;
   deliverNavigation(webContentsId: number, target: TNavigationTarget): TNavigationTarget | null;
+  /** When true, also queue `target` for renderer delivery after creating a cold-start window. */
+  needsDeliveryOnColdStart?(target: TNavigationTarget): boolean;
 }
 
 export interface DesktopWindowOwner<TNavigationTarget> {
   openPrimary(input?: {
     initialRoute?: string | null;
     pendingProjectPath?: string | null;
+    initialDeepLink?: TNavigationTarget | null;
   }): Promise<void>;
   openAdditional(input?: { pendingProjectPath?: string | null }): Promise<void>;
   openOrFocusNavigation(
@@ -47,12 +50,18 @@ export function createDesktopWindowOwner<TNavigationTarget>(
   const open = async (input: {
     initialRoute: string | null;
     pendingProjectPath: string | null;
+    initialDeepLink?: TNavigationTarget | null;
     restoreWindowState: boolean;
   }): Promise<void> => {
     await port.create({
       initialRoute: input.initialRoute,
       restoreWindowState: input.restoreWindowState,
-      onCreated: (webContentsId) => pendingProjects.set(webContentsId, input.pendingProjectPath),
+      onCreated: (webContentsId) => {
+        pendingProjects.set(webContentsId, input.pendingProjectPath);
+        if (input.initialDeepLink && port.needsDeliveryOnColdStart?.(input.initialDeepLink)) {
+          port.deliverNavigation(webContentsId, input.initialDeepLink);
+        }
+      },
       onClosed: (webContentsId) => pendingProjects.delete(webContentsId),
     });
   };
@@ -62,6 +71,7 @@ export function createDesktopWindowOwner<TNavigationTarget>(
       open({
         initialRoute: input.initialRoute ?? null,
         pendingProjectPath: input.pendingProjectPath ?? null,
+        initialDeepLink: input.initialDeepLink ?? null,
         restoreWindowState: true,
       }),
     openAdditional: (input = {}) =>
@@ -81,7 +91,10 @@ export function createDesktopWindowOwner<TNavigationTarget>(
       if (!window || window.isDestroyed()) {
         if (!navigationWindowCreation) {
           navigationWindowCreation = owner
-            .openPrimary({ initialRoute: port.navigationRoute(target) })
+            .openPrimary({
+              initialRoute: port.navigationRoute(target),
+              initialDeepLink: target,
+            })
             .finally(() => {
               navigationWindowCreation = null;
             });

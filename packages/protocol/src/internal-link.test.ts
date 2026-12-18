@@ -21,6 +21,27 @@ describe("internal Paseo links", () => {
         route: "/h/srv-1/workspace/ws-42",
       },
       {
+        target: {
+          kind: "terminal",
+          serverId: "srv-1",
+          workspaceId: "ws-42",
+          terminalId: "trm-9",
+        },
+        link: "paseo://h/srv-1/workspace/ws-42/terminal/trm-9",
+        route: "/h/srv-1/workspace/ws-42",
+      },
+      {
+        target: {
+          kind: "file",
+          serverId: "srv-1",
+          workspaceId: "ws-42",
+          path: "src/app.ts",
+          lineStart: 12,
+        },
+        link: "paseo://h/srv-1/workspace/ws-42/file?path=src%2Fapp.ts&line=12",
+        route: "/h/srv-1/workspace/ws-42",
+      },
+      {
         target: { kind: "route", route: "/settings" },
         link: "paseo://settings",
         route: "/settings",
@@ -104,6 +125,11 @@ describe("internal Paseo links", () => {
       "paseo://settings:8080",
       "https://h/srv/agent/a1",
       "paseo://h/%E0%A4%A/agent/a1",
+      "pa\tseo://settings",
+      "paseo:\r\n//settings/general",
+      "paseo://settings/general\u0000",
+      " paseo://settings/general",
+      "paseo://settings/general ",
       "not-a-url",
     ];
 

@@ -10,9 +10,12 @@ import {
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { matchCommandLink, useAgentCommandHints, type CommandHints } from "@/agent-commands";
 import { useForgeShorthand } from "@/git/forge-shorthand";
+import { parsePaseoDeepLink, type PaseoDeepLink } from "@getpaseo/protocol/deep-link";
+import { parseInternalLink } from "@getpaseo/protocol/internal-link";
 import { classifyLink } from "@getpaseo/protocol/link-classification";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { openExternalUrl } from "@/utils/open-external-url";
+import { openPaseoDeepLink } from "@/utils/paseo-deep-link";
 import { useOptionalToast } from "@/contexts/toast-context";
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import type { Theme } from "@/styles/theme";
@@ -23,7 +26,8 @@ import { MarkdownBlockStack } from "./block-stack";
 import { LinkMenu, useLinkMenuLongPress, type LinkMenuSubject } from "./link-menu";
 import { WEB_RENDERERS } from "./renderers";
 import { createMarkdownStyles } from "./styles";
-import { PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
+import { isPaseoSchemeUrl, PENDING_MARKDOWN_IMAGE, type MarkdownDestinations } from "./source";
+import { MarkdownPaseoLinksContext } from "./paseo-links-context";
 import {
   createStreamingMarkdownSplitter,
   createStreamingMarkdownStabilizer,
@@ -115,6 +119,8 @@ export interface MarkdownRendererProps extends MarkdownImageContext {
   forgeShorthand?: boolean;
   /** Whether single newlines inside a paragraph break the line (`"break"`, default) or join into one line (`"join"`). */
   softBreaks?: MarkdownSoftBreaks;
+  /** Allow `paseo://` deep links on trusted in-app surfaces. Defaults to `false`. */
+  allowPaseoLinks?: boolean;
   /** Stable occurrence identity for workspace image acquisitions across virtualization remounts. */
   occurrenceKey?: string;
 }
@@ -183,9 +189,33 @@ const CommandMarkdownPart = memo(function CommandMarkdownPart(props: MarkdownPar
 
 type ReadMarkdownLink =
   | { kind: "web"; url: string }
+  | { kind: "paseo"; link: PaseoDeepLink; url: string }
   | { kind: "command"; command: string }
   | { kind: "source"; source: AssistantFileLinkSource }
   | { kind: "inert" };
+
+/**
+ * Fail-closed classification for `paseo:` scheme URLs pressed inside Markdown.
+ * Returns `{ kind: "inert" }` when `paseo://` links are disallowed or when the URL is
+ * control-character-smuggled / unroutable; `{ kind: "paseo", ... }` for valid tab deep links;
+ * or `null` to let non-`paseo:` URLs and other valid internal routes proceed normally.
+ */
+export function resolveMarkdownPaseoUrl(
+  url: string,
+  canOpenPaseoLinks: boolean,
+): { kind: "paseo"; link: PaseoDeepLink; url: string } | { kind: "inert" } | null {
+  if (!isPaseoSchemeUrl(url)) {
+    return null;
+  }
+  if (!canOpenPaseoLinks) {
+    return { kind: "inert" };
+  }
+  const deepLink = parsePaseoDeepLink(url);
+  if (deepLink) {
+    return { kind: "paseo", link: deepLink, url };
+  }
+  return parseInternalLink(url) ? null : { kind: "inert" };
+}
 
 /** The text view, with the long press its menu needs on native. */
 function MarkdownText(props: ComponentProps<typeof ThemedMarkdown> & { markdown: string }) {
@@ -223,6 +253,7 @@ const MarkdownPart = memo(function MarkdownPart({
   preStabilized = false,
   agentCommands: _agentCommands,
   destinations = "host",
+  allowPaseoLinks = false,
   forgeShorthand = true,
   softBreaks = "break",
   commandHints = null,
@@ -231,6 +262,7 @@ const MarkdownPart = memo(function MarkdownPart({
   ...imageContext
 }: MarkdownPartProps & { commandHints?: CommandHints | null }) {
   const httpsOnly = destinations === "https";
+  const canOpenPaseoLinks = !httpsOnly && allowPaseoLinks;
   const environment = useAssistantFileLinkEnvironment();
   const actions = useAssistantFileLinkActions();
   const workspaceForgeShorthand = useForgeShorthand();
@@ -247,6 +279,7 @@ const MarkdownPart = memo(function MarkdownPart({
       commandNames: commandHints?.names,
       forgeReferencePattern: activeForgeShorthand?.pattern,
       destinations,
+      allowPaseoLinks: canOpenPaseoLinks,
     },
     imageOccurrence,
   );
@@ -265,11 +298,17 @@ const MarkdownPart = memo(function MarkdownPart({
       const safe = pluginOverviewUrl(url);
       return safe ? { kind: "web", url: safe } : { kind: "inert" };
     }
+    const paseoResult = resolveMarkdownPaseoUrl(url, canOpenPaseoLinks);
+    if (paseoResult) {
+      return paseoResult;
+    }
     return { kind: "source", source: linkSource(url, sourceType) };
   });
   const pressLink = useStableEvent((event: LinkPressEvent) => {
     const link = readLink(event);
-    if (link.kind === "web") {
+    if (link.kind === "paseo") {
+      openPaseoDeepLink(link.link, { toast });
+    } else if (link.kind === "web") {
       void openExternalUrl(link.url).catch((error) => {
         console.warn("[MarkdownRenderer] Failed to open external URL", error);
         toast?.error(t("workspace.linkActions.openFailed"));
@@ -290,6 +329,7 @@ const MarkdownPart = memo(function MarkdownPart({
       if (classified.kind === "block") return null;
       return { kind: "link", linkKind: classified.kind, url: classified.url, workspace };
     };
+    if (link.kind === "paseo") return describeUrl(link.url);
     if (link.kind === "web") return describeUrl(link.url);
     if (link.kind !== "source") return null;
     const inspection = actions.inspect(link.source);
@@ -309,34 +349,36 @@ const MarkdownPart = memo(function MarkdownPart({
   );
   return (
     <MarkdownStreamingContext.Provider value={streaming}>
-      <LinkMenu describeLink={describeLink}>
-        <MarkdownBlockStack imageSources={imageSources}>
-          {segments.map((segment) =>
-            segment.kind === "mermaid" ? (
-              <MermaidFence key={`${segment.kind}:${segment.id}`} code={segment.source} />
-            ) : (
-              <MarkdownText
-                key={`${segment.kind}:${segment.id}`}
-                markdown={segment.source}
-                uniProps={pickMarkdownStyle({ compact, muted, isCompactLayout })}
-                flavor="github"
-                selectable={selectable}
-                md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
-                linkRecognition={linkRecognition}
-                enableTaskListItemToggle={false}
-                enableLinkPreview={false}
-                enableBlockContextMenu={false}
-                // JS reveal owns pacing; native fade animation is a separate experiment.
-                streamingAnimation={false}
-                onLinkPress={pressLink}
-                onImagePress={pressImage}
-                renderers={isWeb ? WEB_RENDERERS : undefined}
-              />
-            ),
-          )}
-        </MarkdownBlockStack>
-      </LinkMenu>
-      {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
+      <MarkdownPaseoLinksContext.Provider value={canOpenPaseoLinks}>
+        <LinkMenu describeLink={describeLink}>
+          <MarkdownBlockStack imageSources={imageSources}>
+            {segments.map((segment) =>
+              segment.kind === "mermaid" ? (
+                <MermaidFence key={`${segment.kind}:${segment.id}`} code={segment.source} />
+              ) : (
+                <MarkdownText
+                  key={`${segment.kind}:${segment.id}`}
+                  markdown={segment.source}
+                  uniProps={pickMarkdownStyle({ compact, muted, isCompactLayout })}
+                  flavor="github"
+                  selectable={selectable}
+                  md4cFlags={softBreaks === "join" ? JOINED_SOFT_BREAKS_MD4C_FLAGS : MD4C_FLAGS}
+                  linkRecognition={linkRecognition}
+                  enableTaskListItemToggle={false}
+                  enableLinkPreview={false}
+                  enableBlockContextMenu={false}
+                  // JS reveal owns pacing; native fade animation is a separate experiment.
+                  streamingAnimation={false}
+                  onLinkPress={pressLink}
+                  onImagePress={pressImage}
+                  renderers={isWeb ? WEB_RENDERERS : undefined}
+                />
+              ),
+            )}
+          </MarkdownBlockStack>
+        </LinkMenu>
+        {image ? <AttachmentLightbox source={image} onClose={closeImage} /> : null}
+      </MarkdownPaseoLinksContext.Provider>
     </MarkdownStreamingContext.Provider>
   );
 });

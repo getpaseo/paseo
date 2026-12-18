@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { i18n } from "@/i18n/i18next";
+import { MarkdownPaseoLinksContext } from "./paseo-links-context";
 import { WEB_RENDERERS } from "./renderers.web";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
@@ -29,7 +30,10 @@ function anchorPropsFor(url: string) {
   return { href: url };
 }
 
-function renderAnchor(link: { url: string; sourceType?: "markdown" | "text" | "inline-code" }) {
+function renderAnchor(
+  link: { url: string; sourceType?: "markdown" | "text" | "inline-code" },
+  options: { allowPaseoLinks?: boolean } = {},
+) {
   if (!Link) {
     throw new Error("Expected a web link renderer");
   }
@@ -38,9 +42,11 @@ function renderAnchor(link: { url: string; sourceType?: "markdown" | "text" | "i
   act(() =>
     root.render(
       <QueryClientProvider client={client}>
-        <Link link={link} anchorProps={anchorProps}>
-          {LINK_TEXT}
-        </Link>
+        <MarkdownPaseoLinksContext.Provider value={options.allowPaseoLinks ?? false}>
+          <Link link={link} anchorProps={anchorProps}>
+            {LINK_TEXT}
+          </Link>
+        </MarkdownPaseoLinksContext.Provider>
       </QueryClientProvider>,
     ),
   );
@@ -91,11 +97,14 @@ it("renders a pending streaming link as a non-interactive link-styled span", () 
   expect(span?.style.overflowWrap).toBe("anywhere");
 });
 
-it("rewrites navigable paseo:// links to in-app web routes on browser web and keeps custom app schemes", () => {
-  const internalAnchor = renderAnchor({
-    url: "paseo://h/srv-1/agent/agent-2",
-    sourceType: "markdown",
-  });
+it("rewrites navigable paseo:// links to in-app web routes when allowPaseoLinks is enabled and keeps custom app schemes", () => {
+  const internalAnchor = renderAnchor(
+    {
+      url: "paseo://h/srv-1/agent/agent-2",
+      sourceType: "markdown",
+    },
+    { allowPaseoLinks: true },
+  );
   expect(internalAnchor.getAttribute("href")).toBe("/h/srv-1/agent/agent-2");
 
   const customAnchor = renderAnchor({
@@ -103,6 +112,33 @@ it("rewrites navigable paseo:// links to in-app web routes on browser web and ke
     sourceType: "markdown",
   });
   expect(customAnchor.getAttribute("href")).toBe("vscode://file/tmp/a.ts");
+});
+
+const DISALLOWED_INTERNAL_LINKS = [
+  { url: "paseo://h/srv-1/agent/agent-2", sourceType: "markdown" as const },
+  { url: "paseo://h/srv-1/workspace/wks-1/terminal/trm-1", sourceType: "markdown" as const },
+  { url: "paseo://settings/general", sourceType: "markdown" as const },
+];
+
+it("renders internal paseo:// links as inert spans when allowPaseoLinks is disabled", () => {
+  if (!Link) {
+    throw new Error("Expected a web link renderer");
+  }
+  for (const internalLink of DISALLOWED_INTERNAL_LINKS) {
+    const client = new QueryClient();
+    const internalAnchorProps = anchorPropsFor(internalLink.url);
+    act(() =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <Link link={internalLink} anchorProps={internalAnchorProps}>
+            Inert internal link
+          </Link>
+        </QueryClientProvider>,
+      ),
+    );
+    expect(container.querySelector("a"), `expected no anchor for ${internalLink.url}`).toBeNull();
+    expect(container.textContent).toContain("Inert internal link");
+  }
 });
 
 const BLOCKED_LINKS = [

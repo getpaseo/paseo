@@ -91,6 +91,8 @@ interface SplitContainerProps {
   onCopyResumeCommand: (agentId: string) => Promise<void> | void;
   onCopyAgentId: (agentId: string) => Promise<void> | void;
   onCopyTerminalId: (terminalId: string) => Promise<void> | void;
+  onCopyTabLink?: (tab: WorkspaceTabDescriptor) => Promise<void> | void;
+  canCopyTabLink?: (tab: WorkspaceTabDescriptor) => boolean;
   onReloadAgent: (agentId: string) => Promise<void> | void;
   onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   onCloseTabsToLeft: (tabId: string, paneTabs: WorkspaceTabDescriptor[]) => Promise<void> | void;
@@ -183,6 +185,8 @@ export function SplitContainer({
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
+  onCopyTabLink,
+  canCopyTabLink,
   onReloadAgent,
   onRenameTab,
   onCloseTabsToLeft,
@@ -300,6 +304,8 @@ export function SplitContainer({
                 onCopyResumeCommand={onCopyResumeCommand}
                 onCopyAgentId={onCopyAgentId}
                 onCopyTerminalId={onCopyTerminalId}
+                onCopyTabLink={onCopyTabLink}
+                canCopyTabLink={canCopyTabLink}
                 onReloadAgent={onReloadAgent}
                 onRenameTab={onRenameTab}
                 onCloseTabsToLeft={onCloseTabsToLeft}
@@ -440,6 +446,8 @@ function SplitNodeView({
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
+  onCopyTabLink,
+  canCopyTabLink,
   onReloadAgent,
   onRenameTab,
   onCloseTabsToLeft,
@@ -536,6 +544,8 @@ function SplitNodeView({
             onCopyResumeCommand={onCopyResumeCommand}
             onCopyAgentId={onCopyAgentId}
             onCopyTerminalId={onCopyTerminalId}
+            onCopyTabLink={onCopyTabLink}
+            canCopyTabLink={canCopyTabLink}
             onReloadAgent={onReloadAgent}
             onRenameTab={onRenameTab}
             onCloseTabsToLeft={onCloseTabsToLeft}
@@ -605,6 +615,8 @@ function SplitNodeView({
                 onCopyResumeCommand={onCopyResumeCommand}
                 onCopyAgentId={onCopyAgentId}
                 onCopyTerminalId={onCopyTerminalId}
+                onCopyTabLink={onCopyTabLink}
+                canCopyTabLink={canCopyTabLink}
                 onReloadAgent={onReloadAgent}
                 onRenameTab={onRenameTab}
                 onCloseTabsToLeft={onCloseTabsToLeft}
@@ -682,6 +694,8 @@ const SplitPaneView = memo(function SplitPaneView({
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
+  onCopyTabLink,
+  canCopyTabLink,
   onReloadAgent,
   onRenameTab,
   onCloseTabsToLeft,
@@ -880,6 +894,8 @@ const SplitPaneView = memo(function SplitPaneView({
                     onCopyResumeCommand={onCopyResumeCommand}
                     onCopyAgentId={onCopyAgentId}
                     onCopyTerminalId={onCopyTerminalId}
+                    onCopyTabLink={onCopyTabLink}
+                    canCopyTabLink={canCopyTabLink}
                     onReloadAgent={onReloadAgent}
                     onRenameTab={onRenameTab}
                     onCloseTabsToLeft={handleCloseTabsToLeft}

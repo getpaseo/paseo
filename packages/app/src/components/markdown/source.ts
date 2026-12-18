@@ -1,3 +1,4 @@
+import { parsePaseoDeepLink } from "@getpaseo/protocol/deep-link";
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
 import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
@@ -71,12 +72,17 @@ const FILE_NAME = String.raw`${PATH_SEGMENT}\.(?:${FILE_EXTENSIONS})`;
 // Bare prose paths need a known extension, a line suffix, or at least two separators.
 const PROSE_PATH = String.raw`(?:${PATH_PREFIX}${HAS_PATH_LETTER}${SEPARATED_PATH}|${HAS_PATH_LETTER}(?:${PATH_SEGMENT}(?:[\\/]${PATH_SEGMENT})*[\\/]${FILE_NAME}|${PATH_SEGMENT}(?:[\\/]${PATH_SEGMENT}){2,}|${SEPARATED_PATH}(?=:)))`;
 
-function createTextPattern(path: string, forgeReferencePattern?: string): RegExp {
-  // Forge references come before paths so `group/project#12` is not read as a path.
+function createTextPattern(
+  path: string,
+  forgeReferencePattern?: string,
+  allowPaseoLinks = false,
+): RegExp {
+  // Forge references and paseo:// links come before paths so substrings are not read as file paths.
+  const bareUrl = allowPaseoLinks ? `(?:${HTTP_BARE_URL}|${PASEO_BARE_URL})` : HTTP_BARE_URL;
   const forgeReference = forgeReferencePattern ? `|${forgeReferencePattern}` : "";
   // The native adapter mistakes a literal + in lookbehind for a quantifier; use its hex escape.
   return new RegExp(
-    String.raw`(?:${BARE_URL}${forgeReference}|(?<![a-zA-Z0-9${PATH_NON_ASCII}_@.%\x2b~:/\\-])(?:${path}|${FILE_NAME})${LINE_SUFFIX}(?![a-zA-Z0-9${PATH_NON_ASCII}_@%+:/\\-]|\.${PATH_CHARACTER}))`,
+    String.raw`(?:${bareUrl}${forgeReference}|(?<![a-zA-Z0-9${PATH_NON_ASCII}_@.%\x2b~:/\\-])(?:${path}|${FILE_NAME})${LINE_SUFFIX}(?![a-zA-Z0-9${PATH_NON_ASCII}_@%+:/\\-]|\.${PATH_CHARACTER}))`,
     "g",
   );
 }
@@ -85,24 +91,28 @@ function createTextPattern(path: string, forgeReferencePattern?: string): RegExp
 // Quotes and unbalanced closing parentheses end the URL. Trailing sentence punctuation stays outside.
 const URL_CHARACTER = String.raw`[^\s<>()"'\x60${URL_BOUNDARY}]`;
 const URL_GROUP = String.raw`\(${URL_CHARACTER}*\)`;
-const BARE_URL = String.raw`https?://(?:${URL_CHARACTER}|${URL_GROUP})*(?:[^\s<>()"'\x60.,;:!?${URL_BOUNDARY}]|${URL_GROUP})`;
+const HTTP_BARE_URL = String.raw`https?://(?:${URL_CHARACTER}|${URL_GROUP})*(?:[^\s<>()"'\x60.,;:!?${URL_BOUNDARY}]|${URL_GROUP})`;
+// Flat character classes only: group alternations inside `*` overflow Java/ICU backtracking stacks.
+const PASEO_BARE_URL = String.raw`paseo://h/${URL_CHARACTER}*[^\s<>()"'\x60.,;:!?${URL_BOUNDARY}]`;
 
 const TEXT_PATTERN = createTextPattern(PROSE_PATH);
-// One entry per distinct workspace forge remote; reuse keeps the engine's regex identity stable.
-const textPatternsByForgeReference = new Map<string, RegExp>();
-function textPattern(forgeReferencePattern?: string): RegExp {
-  if (!forgeReferencePattern) return TEXT_PATTERN;
-  let pattern = textPatternsByForgeReference.get(forgeReferencePattern);
+const TEXT_PATTERN_WITH_PASEO = createTextPattern(PROSE_PATH, undefined, true);
+// One entry per distinct workspace forge remote + paseo link mode; reuse keeps regex identity stable.
+const textPatternsByKey = new Map<string, RegExp>();
+function textPattern(forgeReferencePattern?: string, allowPaseoLinks = false): RegExp {
+  if (!forgeReferencePattern) return allowPaseoLinks ? TEXT_PATTERN_WITH_PASEO : TEXT_PATTERN;
+  const key = `${allowPaseoLinks ? "1" : "0"}:${forgeReferencePattern}`;
+  let pattern = textPatternsByKey.get(key);
   if (!pattern) {
-    pattern = createTextPattern(PROSE_PATH, forgeReferencePattern);
-    textPatternsByForgeReference.set(forgeReferencePattern, pattern);
+    pattern = createTextPattern(PROSE_PATH, forgeReferencePattern, allowPaseoLinks);
+    textPatternsByKey.set(key, pattern);
   }
   return pattern;
 }
 
 // External/https-only Markdown links only what its author wrote as an https URL,
 // plus optional forge shorthand when the caller enables it.
-const HTTPS_BARE_URL = BARE_URL.replace("https?", "https");
+const HTTPS_BARE_URL = HTTP_BARE_URL.replace("https?", "https");
 const HTTPS_TEXT_PATTERN = new RegExp(HTTPS_BARE_URL, "g");
 const HTTPS_INLINE_CODE_PATTERN = /^https:\/\/[^\s<>]+$/;
 const httpsTextPatternsByForgeReference = new Map<string, RegExp>();
@@ -119,7 +129,50 @@ function httpsTextPattern(forgeReferencePattern?: string): RegExp {
 
 export type MarkdownDestinations = "host" | "https";
 
-function linkMetadata(inlineCodePaths: ReadonlySet<string>, forgeReferencePattern?: string) {
+function hasAsciiControlChar(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.codePointAt(0);
+    if (code !== undefined && (code < 0x20 || code === 0x7f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripLeadingC0AndSpace(value: string): string {
+  let start = 0;
+  while (start < value.length && value.charCodeAt(start) <= 0x20) {
+    start += 1;
+  }
+  return value.slice(start);
+}
+
+/**
+ * Detects `paseo:` scheme URLs consistently with the WHATWG URL parser, which strips leading
+ * C0 controls/spaces and removes embedded TAB/CR/LF before scheme matching (so `pa\tseo://...`
+ * resolves as `paseo:`). Also fails closed on any control character before the scheme `:`.
+ */
+export function isPaseoSchemeUrl(url: string): boolean {
+  const strippedLeading = stripLeadingC0AndSpace(url);
+  const whatwgNormalized = strippedLeading.replace(/[\t\r\n]/g, "");
+  if (/^paseo:/i.test(whatwgNormalized)) {
+    return true;
+  }
+  const colonIndex = strippedLeading.indexOf(":");
+  if (colonIndex > 0) {
+    const schemePrefix = strippedLeading.slice(0, colonIndex);
+    if (hasAsciiControlChar(schemePrefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function linkMetadata(
+  inlineCodePaths: ReadonlySet<string>,
+  forgeReferencePattern?: string,
+  allowPaseoLinks = false,
+) {
   // The engine accepts regexes on both platforms. Classify complete code spans
   // first, then pass literal matches rather than maintaining a second path grammar.
   const alternatives = [...inlineCodePaths].map((path) =>
@@ -127,7 +180,7 @@ function linkMetadata(inlineCodePaths: ReadonlySet<string>, forgeReferencePatter
   );
   return {
     linkRecognition: {
-      text: textPattern(forgeReferencePattern),
+      text: textPattern(forgeReferencePattern, allowPaseoLinks),
       inlineCode: new RegExp(
         String.raw`^(?:https?://[^\s<>]+${alternatives.length ? `|${alternatives.join("|")}` : ""})$`,
       ),
@@ -140,6 +193,7 @@ function collectInlineCodePaths(
   source: string,
   workspaceRoot?: string,
   commandNames?: ReadonlySet<string>,
+  allowPaseoLinks = false,
 ): ReadonlySet<string> {
   const paths = new Set<string>();
   const previousEnds = new Map<number, number>();
@@ -160,7 +214,8 @@ function collectInlineCodePaths(
     const classification = classifyAssistantFileLink(value, { workspaceRoot });
     if (
       (classification && classification.kind !== "external") ||
-      (value.startsWith("/") && commandNames?.has(value.slice(1)))
+      (value.startsWith("/") && commandNames?.has(value.slice(1))) ||
+      (allowPaseoLinks && parsePaseoDeepLink(value) !== null)
     )
       paths.add(value);
   }
@@ -229,6 +284,8 @@ export function prepareMarkdownSource(
      *   nothing is recognized as a local file path.
      */
     destinations?: MarkdownDestinations;
+    /** Allow `paseo://` links on trusted in-app Markdown surfaces. Defaults to `false`. */
+    allowPaseoLinks?: boolean;
   } = {},
 ) {
   source = normalizeMarkdownHtml(source);
@@ -242,6 +299,7 @@ export function prepareMarkdownSource(
       mdastExtensions: [gfmTableFromMarkdown()],
     }));
   const httpsOnly = options.destinations === "https";
+  const allowPaseoLinks = !httpsOnly && options.allowPaseoLinks === true;
   const metadata = httpsOnly
     ? {
         linkRecognition: {
@@ -251,8 +309,9 @@ export function prepareMarkdownSource(
         linkSource: markdownLinkSource,
       }
     : linkMetadata(
-        collectInlineCodePaths(source, workspaceRoot, options.commandNames),
+        collectInlineCodePaths(source, workspaceRoot, options.commandNames, allowPaseoLinks),
         options.forgeReferencePattern,
+        allowPaseoLinks,
       );
   const edits: { start: number; end: number; text: string }[] = [];
   if (
@@ -264,6 +323,7 @@ export function prepareMarkdownSource(
       source,
     ) &&
     !(!httpsOnly && mayLinkIntoWorkspace(source, workspaceRoot)) &&
+    !(!httpsOnly && !allowPaseoLinks && /(?:paseo|&#)/i.test(source)) &&
     !(httpsOnly && /\]|<[a-z]+:/i.test(source))
   ) {
     return { images, ...metadata, render: () => source };
@@ -339,12 +399,11 @@ export function prepareMarkdownSource(
       if (lineEnd < end) split(lineEnd);
     }
   }
-  // An external link to anything but an https URL keeps its label and loses the brackets and
-  // destination around it, so edits inside the label still apply.
-  function dropUnsafeDestination(node: Nodes, start: number, end: number) {
-    if (node.type !== "link" && node.type !== "linkReference") return;
-    const target = node.type === "link" ? node : definitions.get(node.identifier);
-    if (pluginOverviewUrl(target?.url)) return;
+  function stripLinkDestination(
+    node: Extract<Nodes, { type: "link" | "linkReference" }>,
+    start: number,
+    end: number,
+  ) {
     const labelStart = node.children[0]?.position?.start.offset;
     const labelEnd = node.children.at(-1)?.position?.end.offset;
     if (labelStart === undefined || labelEnd === undefined) {
@@ -353,6 +412,21 @@ export function prepareMarkdownSource(
     }
     edits.push({ start, end: labelStart, text: "" });
     edits.push({ start: labelEnd, end, text: "" });
+  }
+  // Strip disallowed link destinations while keeping the link label:
+  // - https-only surfaces allow only https overview URLs;
+  // - host surfaces with `allowPaseoLinks === false` strip `paseo:` destinations fail-closed.
+  function dropDisallowedLinkDestination(node: Nodes, start: number, end: number) {
+    if (node.type !== "link" && node.type !== "linkReference") return;
+    const target = node.type === "link" ? node : definitions.get(node.identifier);
+    if (httpsOnly) {
+      if (pluginOverviewUrl(target?.url)) return;
+      stripLinkDestination(node, start, end);
+      return;
+    }
+    if (!allowPaseoLinks && target?.url && isPaseoSchemeUrl(target.url)) {
+      stripLinkDestination(node, start, end);
+    }
   }
   function adaptTableHeaderGap(start: number, previous?: Nodes, line?: number) {
     if (previous?.type !== "paragraph" || previous.position?.end.line !== (line ?? -1) - 1) return;
@@ -393,9 +467,8 @@ export function prepareMarkdownSource(
       if (node.type === "paragraph") splitStandaloneImages(node, start, end);
       if (node.type === "table") adaptTableHeaderGap(start, previous, position.start.line);
       if (!isOffsetInRanges(start, mathRanges)) {
-        if (httpsOnly) {
-          dropUnsafeDestination(node, start, end);
-        } else if (node.type === "link") {
+        dropDisallowedLinkDestination(node, start, end);
+        if (!httpsOnly && node.type === "link") {
           const title = workspaceHoverTitle(node, source.slice(start, end), workspaceRoot);
           if (title !== null)
             edits.push({ start: end - 1, end: end - 1, text: ` ${JSON.stringify(title)}` });

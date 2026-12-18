@@ -31,6 +31,7 @@ import { MermaidFence } from "./fence/mermaid";
 import { isRecognizedLink, markdownLinkSource } from "./source";
 import { PENDING_MARKDOWN_LINK } from "./streaming";
 import { MarkdownStreamingContext } from "./streaming-context";
+import { MarkdownPaseoLinksContext } from "./paseo-links-context";
 import { WebBlockquote } from "./quote-block.web";
 
 const ThemedCodeBlock = withUnistyles(HighlightedCodeBlock);
@@ -69,7 +70,10 @@ function WebLink(props: LinkRendererProps) {
   return <InteractiveWebLink {...props} />;
 }
 
-function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
+export function resolveWebAnchorHref(
+  rawHref: string | undefined,
+  canOpenPaseoLinks = false,
+): string | undefined {
   if (!rawHref) return undefined;
   if (parseFileProtocolUrl(rawHref) || /^[A-Za-z]:[\\/]/.test(rawHref)) {
     return rawHref;
@@ -81,6 +85,10 @@ function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
     return classified.reason === "invalid" ? rawHref : undefined;
   }
   if (classified.kind === "internal") {
+    // Fail closed when the Markdown surface has not opted into Paseo internal links.
+    if (!canOpenPaseoLinks) {
+      return undefined;
+    }
     // On plain browser Web, rewrite navigable paseo:// links to their in-app route so
     // middle-click opens a new Paseo Web tab instead of launching Desktop. On Electron,
     // keep paseo:// so setWindowOpenHandler routes it through the desktop opener.
@@ -90,6 +98,7 @@ function resolveWebAnchorHref(rawHref: string | undefined): string | undefined {
 }
 
 function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps) {
+  const canOpenPaseoLinks = useContext(MarkdownPaseoLinksContext);
   const forgeShorthand = useForgeShorthand();
   // A forge reference like `#12` carries its web URL so hover, copy and new-tab opens work.
   const forgeUrl = link.sourceType === "text" ? forgeShorthand?.resolve(link.url) : null;
@@ -97,7 +106,7 @@ function InteractiveWebLink({ link, anchorProps, children }: LinkRendererProps) 
     forgeUrl ? markdownLinkSource(forgeUrl) : markdownLinkSource(link.url, link.sourceType),
   );
   const tooltip = forgeUrl ?? tooltipPath;
-  const resolvedHref = resolveWebAnchorHref(forgeUrl ?? anchorProps.href);
+  const resolvedHref = resolveWebAnchorHref(forgeUrl ?? anchorProps.href, canOpenPaseoLinks);
   const [hovered, setHovered] = useState(false);
   const handleMouseEnter = useCallback(() => setHovered(true), []);
   const handleMouseLeave = useCallback(() => setHovered(false), []);

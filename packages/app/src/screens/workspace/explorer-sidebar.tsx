@@ -27,6 +27,8 @@ interface ExplorerSidebarDockProps extends Pick<
   | "onCopyResumeCommand"
   | "onCopyAgentId"
   | "onCopyTerminalId"
+  | "onCopyTabLink"
+  | "canCopyTabLink"
   | "onReloadAgent"
   | "onRenameTab"
   | "onCreateNewTab"
@@ -70,6 +72,8 @@ export function ExplorerSidebarDock({
   onCopyResumeCommand,
   onCopyAgentId,
   onCopyTerminalId,
+  onCopyTabLink,
+  canCopyTabLink,
   onReloadAgent,
   onRenameTab,
   onCloseTabsToLeft,
@@ -144,6 +148,8 @@ export function ExplorerSidebarDock({
                   onCopyResumeCommand={onCopyResumeCommand}
                   onCopyAgentId={onCopyAgentId}
                   onCopyTerminalId={onCopyTerminalId}
+                  onCopyTabLink={onCopyTabLink}
+                  canCopyTabLink={canCopyTabLink}
                   onReloadAgent={onReloadAgent}
                   onRenameTab={onRenameTab}
                   onCloseTabsToLeft={handleCloseTabsToLeft}

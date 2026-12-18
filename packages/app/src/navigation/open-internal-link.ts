@@ -1,12 +1,17 @@
 import { router, type Href } from "expo-router";
 import type { PaseoInternalLinkTarget } from "@getpaseo/protocol/internal-link";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
-import { decodeWorkspaceIdFromPathSegment } from "@/utils/host-routes";
 import { navigateToAgent, type NavigateToAgentInput } from "@/utils/navigate-to-agent";
+import { paseoDeepLinkToWorkspaceTabTarget } from "@/utils/paseo-deep-link";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 
 export interface InternalLinkNavigatorDeps {
   openAgent: (input: NavigateToAgentInput) => void;
-  openWorkspace: (input: { serverId: string; workspaceId: string }) => void;
+  openWorkspace: (input: {
+    serverId: string;
+    workspaceId: string;
+    target?: WorkspaceTabTarget;
+  }) => void;
   navigateRoute: (route: string) => void;
 }
 
@@ -31,6 +36,11 @@ export function openInternalLink(
   target: PaseoInternalLinkTarget,
   deps: InternalLinkNavigatorDeps = DEFAULT_DEPS,
 ): void {
+  if (target.kind === "route") {
+    deps.navigateRoute(target.route);
+    return;
+  }
+
   if (target.kind === "agent") {
     // A link names this agent explicitly, so its tab stays open even when the agent is archived.
     deps.openAgent({ serverId: target.serverId, agentId: target.agentId, pin: true });
@@ -38,10 +48,13 @@ export function openInternalLink(
   }
 
   if (target.kind === "workspace") {
-    const workspaceId = decodeWorkspaceIdFromPathSegment(target.workspaceId) ?? target.workspaceId;
-    deps.openWorkspace({ serverId: target.serverId, workspaceId });
+    deps.openWorkspace({ serverId: target.serverId, workspaceId: target.workspaceId });
     return;
   }
 
-  deps.navigateRoute(target.route);
+  deps.openWorkspace({
+    serverId: target.serverId,
+    workspaceId: target.workspaceId,
+    target: paseoDeepLinkToWorkspaceTabTarget(target),
+  });
 }

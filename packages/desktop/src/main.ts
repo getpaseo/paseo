@@ -1088,6 +1088,8 @@ desktopWindowOwner = createDesktopWindowOwner<PaseoInternalLinkTarget>({
   navigationRoute: buildInternalLinkRoute,
   deliverNavigation: (webContentsId, target) =>
     internalNavigationInbox.deliverOrQueue(webContentsId, target),
+  needsDeliveryOnColdStart: (target) =>
+    target.kind !== "agent" && target.kind !== "workspace" && target.kind !== "route",
 });
 
 // ---------------------------------------------------------------------------
@@ -1145,6 +1147,10 @@ function setupSingleInstanceLock(): boolean {
         .catch((error) =>
           log.error("[window] failed to route second-instance internal link", error),
         );
+      return;
+    }
+    if (commandLine.some((arg) => /^paseo:\/\//i.test(arg.trim()))) {
+      log.warn("[window] ignoring malformed paseo:// deep link in second-instance argv");
       return;
     }
 
@@ -1303,6 +1309,7 @@ async function bootstrap(): Promise<void> {
     initialRoute: initialInternalNavigation
       ? buildInternalLinkRoute(initialInternalNavigation)
       : null,
+    initialDeepLink: initialInternalNavigation,
     pendingProjectPath: pendingOpenProjectPath,
   });
   pendingOpenProjectPath = null;
