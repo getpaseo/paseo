@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { readDaemonConfiguredListen, readDaemonLogPath } from "./daemon-files.js";
+import { daemonLogPath, readDaemonConfiguredListen } from "./daemon-files.js";
 
 const tempHomes: string[] = [];
 
@@ -23,7 +23,7 @@ describe("daemon-files config readers", () => {
   it("defaults configured listen to 127.0.0.1:6767 only when config.json is missing", async () => {
     const home = createTempHome();
     await expect(readDaemonConfiguredListen(home)).resolves.toBe("127.0.0.1:6767");
-    await expect(readDaemonLogPath(home)).resolves.toBe(path.join(home, "daemon.log"));
+    await expect(daemonLogPath(home)).resolves.toBe(path.join(home, "daemon.log"));
   });
 
   it("strips UTF-8 BOM when reading configured listen and log path", async () => {
@@ -38,7 +38,7 @@ describe("daemon-files config readers", () => {
     );
 
     await expect(readDaemonConfiguredListen(home)).resolves.toBe("127.0.0.1:7777");
-    await expect(readDaemonLogPath(home)).resolves.toBe(path.join(home, "logs/custom.log"));
+    await expect(daemonLogPath(home)).resolves.toBe(path.join(home, "logs/custom.log"));
   });
 
   it("surfaces malformed or invalid config errors and preserves explicit empty listen strings", async () => {
@@ -70,7 +70,7 @@ describe("daemon-files config readers", () => {
       }),
     );
 
-    await expect(readDaemonLogPath(home)).resolves.toBe(path.join(home, "daemon.log"));
+    await expect(daemonLogPath(home)).resolves.toBe(path.join(home, "daemon.log"));
     await expect(readDaemonConfiguredListen(home)).rejects.toThrow(/Invalid config/);
   });
 });

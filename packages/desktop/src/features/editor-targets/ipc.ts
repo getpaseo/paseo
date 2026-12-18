@@ -55,6 +55,11 @@ function parseDefaultAppInput(payload: unknown): { path: string } {
   return { path: readRequiredTrimmedString(payload.path, "path") };
 }
 
+interface EditorTargetModules {
+  registry: typeof import("./registry.js");
+  runtime: EditorTargetRuntime;
+}
+
 export function registerEditorTargetHandlers(
   options: {
     ipc?: IpcHandlerRegistry;
@@ -63,12 +68,7 @@ export function registerEditorTargetHandlers(
   } = {},
 ): void {
   const ipc = options.ipc ?? ipcMain;
-  let modulesPromise:
-    | Promise<{
-        registry: typeof import("./registry.js");
-        runtime: EditorTargetRuntime;
-      }>
-    | undefined;
+  let modulesPromise: Promise<EditorTargetModules> | undefined;
 
   function loadEditorTargets() {
     if (!modulesPromise) {

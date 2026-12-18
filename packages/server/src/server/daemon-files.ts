@@ -91,7 +91,7 @@ export async function readDaemonConfiguredListen(home: string): Promise<string> 
   return typeof listen === "string" ? getMainListenAddress(listen) : DEFAULT_DAEMON_LISTEN;
 }
 
-export async function readDaemonLogPath(home: string): Promise<string> {
+export async function daemonLogPath(home: string): Promise<string> {
   try {
     return resolveLogPathFromConfigText(
       home,
@@ -107,7 +107,7 @@ export async function createDaemonNotReadyError(
   home: string,
   instance: PidLockInfo,
 ): Promise<DaemonInstanceError> {
-  const logPath = await readDaemonLogPath(home);
+  const logPath = await daemonLogPath(home);
   return new DaemonInstanceError(
     "DAEMON_NOT_READY",
     `Daemon PID ${instance.pid} remains running but is not ready for ${home}.\nLogs: ${logPath}\nStatus: paseo daemon status --home ${JSON.stringify(home)}\nStop: paseo daemon stop --home ${JSON.stringify(home)}`,

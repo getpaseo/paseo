@@ -113,6 +113,15 @@ const SUBCOMMANDS_WITH_OPTIONS = new Set(
   DAEMON_SUBCOMMAND_MANIFEST.filter((entry) => entry.hasOptions).map((entry) => entry.name),
 );
 
+function attachDaemonSubcommands(daemon: Command, commands: readonly Command[]): void {
+  for (const command of commands) {
+    if (command.registeredArguments.length === 0 && command.commands.length === 0) {
+      command.allowExcessArguments(false);
+    }
+    daemon.addCommand(command);
+  }
+}
+
 export async function createDaemonCommandForArgv(subArgv: readonly string[]): Promise<Command> {
   const daemon = new Command("daemon").description("Manage the Paseo daemon");
   daemon.configureHelp({
@@ -125,18 +134,18 @@ export async function createDaemonCommandForArgv(subArgv: readonly string[]): Pr
     },
   });
   const targetName = resolveTargetSubcommand(subArgv);
-  for (const entry of DAEMON_SUBCOMMAND_MANIFEST) {
-    const command = entry.name === targetName ? await entry.load() : createSubcommandStub(entry);
-    daemon.addCommand(command);
-  }
+  const commands = await Promise.all(
+    DAEMON_SUBCOMMAND_MANIFEST.map((entry) =>
+      entry.name === targetName ? entry.load() : createSubcommandStub(entry),
+    ),
+  );
+  attachDaemonSubcommands(daemon, commands);
   return daemon;
 }
 
 export async function createDaemonCommand(): Promise<Command> {
   const daemon = new Command("daemon").description("Manage the Paseo daemon");
   const commands = await Promise.all(DAEMON_SUBCOMMAND_MANIFEST.map((entry) => entry.load()));
-  for (const command of commands) {
-    daemon.addCommand(command);
-  }
+  attachDaemonSubcommands(daemon, commands);
   return daemon;
 }

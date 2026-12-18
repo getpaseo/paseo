@@ -11,8 +11,8 @@ import {
 import {
   createDaemonNotReadyError,
   DaemonInstanceError,
+  daemonLogPath,
   readDaemonInstance,
-  readDaemonLogPath,
 } from "./daemon-files.js";
 import { daemonLaunchEnvironment } from "./config-environment.js";
 import { ensurePrivateDirectory } from "./private-files.js";
@@ -34,6 +34,7 @@ async function killTree(pid: number, signal: string): Promise<void> {
 // Keep daemon bootstrap, persisted-config schemas, and terminal reaping out of its startup tree.
 export {
   DaemonInstanceError,
+  daemonLogPath,
   ensurePrivateDirectory,
   isSameDaemonInstance,
   readDaemonConfiguredListen,
@@ -49,10 +50,6 @@ export async function retryUnconfirmedTerminalCleanup(paseoHome: string): Promis
   const { retryUnconfirmedTerminalCleanup: retry } =
     await import("../terminal/terminal-worker-reaper.js");
   await retry(paseoHome);
-}
-
-export function daemonLogPath(home: string): Promise<string> {
-  return readDaemonLogPath(home);
 }
 
 function notReady(home: string, instance: PidLockInfo): Promise<DaemonInstanceError> {

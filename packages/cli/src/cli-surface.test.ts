@@ -172,6 +172,26 @@ describe("canonical CLI surface", () => {
       expect(status?.options.some((opt) => opt.long === "--json")).toBe(true);
     }
   });
+
+  it("rejects flags passed after -- to daemon subcommands instead of silently ignoring them", async () => {
+    for (const argv of [
+      ["--", "daemon", "stop", "--home", "/tmp/other", "--keep-terminals"],
+      ["daemon", "--", "stop", "--home", "/tmp/other", "--keep-terminals"],
+    ]) {
+      const cli = await createCliForArgv(argv);
+      const silent = { writeOut: () => {}, writeErr: () => {} };
+      cli.exitOverride().configureOutput(silent);
+      for (const command of cli.commands) {
+        command.exitOverride().configureOutput(silent);
+        for (const subcommand of command.commands) {
+          subcommand.exitOverride().configureOutput(silent);
+        }
+      }
+      await expect(cli.parseAsync(["node", "paseo", ...argv])).rejects.toThrow(
+        /too many arguments for 'stop'/i,
+      );
+    }
+  });
 });
 
 it("preserves omitted and explicit false workspace background intent", async () => {

@@ -377,9 +377,12 @@ function finalizeProgram(program: Command): Command {
   return program;
 }
 
-function resolveTargetCommand(
-  cliArgv: readonly string[],
-): { name: string; subArgv: readonly string[] } | null {
+interface ResolvedTargetCommand {
+  name: string;
+  subArgv: readonly string[];
+}
+
+function resolveTargetCommand(cliArgv: readonly string[]): ResolvedTargetCommand | null {
   for (let index = 0; index < cliArgv.length; index += 1) {
     const token = cliArgv[index];
     if (token === undefined) return null;
