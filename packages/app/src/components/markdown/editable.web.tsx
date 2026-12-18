@@ -152,8 +152,9 @@ function EditorImage({ image }: { image: MarkdownImage }): ReactElement {
     pressedWith.current = event.pointerType;
   });
   const open = useStableEvent((event: MouseEvent<HTMLImageElement>) => {
-    const isMouse = pressedWith.current === "mouse";
-    if (isMouse && !event.metaKey && !event.ctrlKey) return;
+    const hasModifier = event.metaKey || event.ctrlKey;
+    const isPlainMouseClick = pressedWith.current === "mouse" && !hasModifier;
+    if (isPlainMouseClick) return;
     if (!load?.uri || event.currentTarget.closest("a")) return;
     event.preventDefault();
     images.open(load.uri);
