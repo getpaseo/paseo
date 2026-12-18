@@ -6,9 +6,11 @@
  * throwaway home; every process it starts is stopped in `finally`.
  */
 
-import { plantUnclosableTerminalProgram } from "../../../scripts/test-support/unclosable-terminal.mts";
+import {
+  goneProcessPid,
+  plantUnclosableTerminalProgram,
+} from "../../../scripts/test-support/unclosable-terminal.mts";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -141,12 +143,6 @@ async function expectKept(terminal: { id: string; pid: number }, name: string, t
 
 async function expectClosed(pid: number, trigger: string) {
   await waitFor(() => !isAlive(pid), `${trigger}: terminal program ${pid} is still alive`, 15_000);
-}
-
-async function goneProcessPid(): Promise<number> {
-  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-  await new Promise((resolve) => child.once("exit", resolve));
-  return child.pid!;
 }
 
 const trackedPids: number[] = [];

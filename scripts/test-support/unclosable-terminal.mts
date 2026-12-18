@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { execFile, spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -20,6 +21,12 @@ async function waitForField(pid: number, field: "comm" | "stat", expected: RegEx
       throw new Error(`Timed out waiting for pid ${pid} ${field} to match ${expected}`);
     await setTimeout(50);
   }
+}
+
+export async function goneProcessPid(): Promise<number> {
+  const child = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await once(child, "exit");
+  return child.pid!;
 }
 
 interface UnclosableTerminalProgram {
@@ -55,11 +62,10 @@ export async function plantUnclosableTerminalProgram(
     await waitForField(parent.pid!, "comm", /(^|\/)sleep$/);
     parent.stdio[3]!.destroy();
     await waitForField(pid, "stat", /^Z/);
-    const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
-    await new Promise((resolve) => gone.once("exit", resolve));
+    const workerPid = await goneProcessPid();
     const record = {
       recordId: "planted-record",
-      pid: gone.pid,
+      pid: workerPid,
       bootId: null,
       createdAt: new Date().toISOString(),
       identity: { startedAt: "Thu Jan  1 00:00:00 1970", commandLine: "planted-worker" },
@@ -70,7 +76,7 @@ export async function plantUnclosableTerminalProgram(
       terminals: [{ id: "planted-terminal", pid, startedAt: await psField(pid, "lstart") }],
     };
     await writeFile(
-      path.join(paseoHome, "terminal-worker", `${gone.pid}.json`),
+      path.join(paseoHome, "terminal-worker", `${workerPid}.json`),
       `${JSON.stringify(record, null, 2)}\n`,
       { mode: 0o600 },
     );
