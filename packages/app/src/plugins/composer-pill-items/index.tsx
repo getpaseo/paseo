@@ -21,15 +21,41 @@ import {
 import { useInstalledPlugins } from "../registry";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { InstalledPlugin, PluginComposerPillItemContribution } from "../types";
+import {
+  matchesComposerPillSlot,
+  sortByComposerPillOrder,
+  type ComposerPillOrderSlot,
+} from "../composer-pill-order";
 import { ComposerPillItemFrameContext, type ComposerPillItemFrame } from "./frame";
 
 export { ComposerPill } from "./kit";
 
 type PopoverContent = ComponentType<PluginComposerPillPopoverProps>;
 
-interface ComposerPillItemTarget {
+export interface ComposerPillItemTarget {
   plugin: InstalledPlugin;
   item: PluginComposerPillItemContribution;
+}
+
+export function usePluginComposerPillItemTargets(
+  serverId: string,
+  slot?: ComposerPillOrderSlot,
+): readonly ComposerPillItemTarget[] {
+  const installed = useInstalledPlugins();
+  return useMemo<ComposerPillItemTarget[]>(
+    () =>
+      sortByComposerPillOrder(
+        installed
+          .filter((plugin) => plugin.serverId === serverId)
+          .flatMap((plugin) =>
+            plugin.composerPillItems
+              .filter((item) => matchesComposerPillSlot(item.order, slot))
+              .map((item) => ({ plugin, item })),
+          ),
+        ({ item }) => item.order,
+      ),
+    [installed, serverId, slot],
+  );
 }
 
 /**
@@ -41,20 +67,15 @@ export function PluginComposerPillItems({
   workspaceId,
   agentId,
   fallbackAnchorRef,
+  slot,
 }: {
   serverId: string;
   workspaceId: string;
   agentId: string;
   fallbackAnchorRef?: RefObject<View | null>;
+  slot?: ComposerPillOrderSlot;
 }) {
-  const installed = useInstalledPlugins();
-  const targets = useMemo<ComposerPillItemTarget[]>(
-    () =>
-      installed
-        .filter((plugin) => plugin.serverId === serverId)
-        .flatMap((plugin) => plugin.composerPillItems.map((item) => ({ plugin, item }))),
-    [installed, serverId],
-  );
+  const targets = usePluginComposerPillItemTargets(serverId, slot);
   return targets.map(({ plugin, item }) => (
     <ThemedComposerPillItemHost
       key={`${plugin.id}/${item.id}:${workspaceId}:${agentId}`}
@@ -124,7 +145,7 @@ function ComposerPillItemHost({
   );
 }
 
-const ThemedComposerPillItemHost = withUnistyles(ComposerPillItemHost);
+export const ThemedComposerPillItemHost = withUnistyles(ComposerPillItemHost);
 
 function ComposerPillItemContent({
   plugin,

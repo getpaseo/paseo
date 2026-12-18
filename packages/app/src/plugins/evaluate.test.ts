@@ -398,6 +398,31 @@ describe("evaluatePluginClientBundle", () => {
     expect(() =>
       evaluatePluginClientBundle("example", item(`id: "inbox", title: "Inbox", Component: "Item"`)),
     ).toThrow("Composer pill item inbox is not a component");
+
+    const ordered = evaluatePluginClientBundle(
+      "example",
+      bundle(`
+        function Item() { return null; }
+        plugin.addComposerPillItem({ id: "leading", title: "Lead", order: -5, Component: Item });
+        plugin.addComposerPillItem({ id: "zero", title: "Zero", order: -0, Component: Item });
+        plugin.addComposerPillItem({ id: "trailing", title: "Trail", order: 10, Component: Item });
+        plugin.addComposerPillItem({ id: "default", title: "Default", Component: Item });
+      `),
+    );
+    expect(ordered.composerPillItems.map(({ id, order }) => ({ id, order }))).toEqual([
+      { id: "leading", order: -5 },
+      { id: "zero", order: 0 },
+      { id: "trailing", order: 10 },
+      { id: "default", order: undefined },
+    ]);
+    for (const invalid of ["NaN", "Infinity", "-Infinity", '"10"', "null"]) {
+      expect(() =>
+        evaluatePluginClientBundle(
+          "example",
+          item(`id: "bad-order", title: "Bad", order: ${invalid}, Component: Item`),
+        ),
+      ).toThrow("Composer pill item bad-order order must be a finite number");
+    }
   });
 
   it("exposes the footer icon kit, validates registrations, and releases ids on cleanup", async () => {
