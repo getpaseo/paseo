@@ -1,7 +1,6 @@
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import pino from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +32,7 @@ import { WorkspaceRuntimeEnvironmentService } from "./workspace-runtime-environm
 import { createPersistedWorkspaceRecord } from "./workspace-registry.js";
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
 import { createTestProjectConfigStore } from "../test-utils/project-config-store.js";
+import { createTempDirSync, removeTempDirSync } from "../test-utils/temp-dir.js";
 
 type TestLaunchDependencies = Omit<WorkspaceLaunchManagerDependencies, "projectConfigStore">;
 
@@ -46,17 +46,22 @@ function createLaunchManager(dependencies: TestLaunchDependencies): WorkspaceLau
 describe("WorkspaceLaunchManager", () => {
   const tempDirs: string[] = [];
 
+  function createWorkspaceDirectory(prefix: string): string {
+    const directory = createTempDirSync(prefix, { cleanup: "manual" });
+    tempDirs.push(directory);
+    return directory;
+  }
+
   afterEach(() => {
     for (const directory of tempDirs.splice(0)) {
-      rmSync(directory, { recursive: true, force: true });
+      removeTempDirSync(directory);
     }
   });
 
   it.each(["dev", ""])(
     "switches active launch %j while retaining its shared workspace environment",
     async (initialName) => {
-      const directory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-"));
-      tempDirs.push(directory);
+      const directory = createWorkspaceDirectory("paseo-workspace-launch-");
       const port = await getFreePort();
       writeFileSync(
         join(directory, "paseo.json"),
@@ -174,8 +179,7 @@ describe("WorkspaceLaunchManager", () => {
   );
 
   it("cleans an unacknowledged creation before rollback and a later retry", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-launch-lost-reply-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-launch-lost-reply-");
     writeFileSync(
       join(directory, "paseo.json"),
       JSON.stringify({
@@ -239,8 +243,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("blocks retry and disposal until an ambiguous creation is confirmed closed", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-launch-pending-cleanup-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-launch-pending-cleanup-");
     writeFileSync(
       join(directory, "paseo.json"),
       JSON.stringify({
@@ -307,8 +310,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("reads current global policy for new leases while preserving existing workspace blocks", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-launch-live-policy-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-launch-live-policy-");
     writeFileSync(
       join(directory, "paseo.json"),
       JSON.stringify({ launches: { dev: { command: "./bin/dev" } } }),
@@ -362,8 +364,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("recovers a surviving launch terminal and its port block after daemon restart", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-recovery-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-workspace-launch-recovery-");
     const port = await getFreePort();
     writeFileSync(
       join(directory, "paseo.json"),
@@ -451,8 +452,7 @@ describe("WorkspaceLaunchManager", () => {
   it.each(["script", "service"])(
     "restores a surviving %s block without inventing a launch",
     async (name) => {
-      const directory = mkdtempSync(join(tmpdir(), "paseo-script-block-recovery-"));
-      tempDirs.push(directory);
+      const directory = createWorkspaceDirectory("paseo-script-block-recovery-");
       const terminalManager = createTerminalManager();
       await terminalManager.manager.createTerminal({
         cwd: directory,
@@ -503,8 +503,7 @@ describe("WorkspaceLaunchManager", () => {
   it.each(["visible", "closing"] as const)(
     "restores a %s dynamic service lease before a launch can allocate",
     async (state) => {
-      const directory = mkdtempSync(join(tmpdir(), "paseo-service-port-recovery-"));
-      tempDirs.push(directory);
+      const directory = createWorkspaceDirectory("paseo-service-port-recovery-");
       writeFileSync(
         join(directory, "paseo.json"),
         JSON.stringify({
@@ -557,8 +556,7 @@ describe("WorkspaceLaunchManager", () => {
   );
 
   it("restores a surviving service without a project as the running owner until its terminal stops", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-service-owner-recovery-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-service-owner-recovery-");
     const workspaceId = "recovered-service-owner";
     const scriptName = "api";
     const key = { workspaceId, scriptName };
@@ -646,8 +644,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("does not restore a captured script block after workspace disposal", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-recovery-disposal-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-recovery-disposal-");
     const captured = createDeferred();
     const resumeDiscovery = createDeferred();
     let firstRead = true;
@@ -702,8 +699,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("serializes launch adoption with disposal without restoring stale output", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-adoption-disposal-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-adoption-disposal-");
     writeFileSync(
       join(directory, "paseo.json"),
       JSON.stringify({ launches: { dev: { command: "./bin/dev" } } }),
@@ -771,8 +767,7 @@ describe("WorkspaceLaunchManager", () => {
   it.each(["deleted", "moved"])(
     "closes all block owners before reusing a %s worktree's ports and restarting",
     async (removal) => {
-      const directory = mkdtempSync(join(tmpdir(), "paseo-block-owner-cleanup-"));
-      tempDirs.push(directory);
+      const directory = createWorkspaceDirectory("paseo-block-owner-cleanup-");
       const terminalManager = createTerminalManager();
       const workspaceId = "removed-block-workspace";
       const sourceBlock = { portBase: 42_000, portCount: 4 };
@@ -813,7 +808,7 @@ describe("WorkspaceLaunchManager", () => {
       });
       await manager.initialize([]);
       if (removal === "deleted") {
-        rmSync(directory, { recursive: true, force: true });
+        removeTempDirSync(directory);
       } else {
         const movedDirectory = `${directory}-moved`;
         renameSync(directory, movedDirectory);
@@ -857,8 +852,7 @@ describe("WorkspaceLaunchManager", () => {
   );
 
   it("waits for a closing launch before starting a replacement on its block", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "launch-switch-closing-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("launch-switch-closing-");
     writeFileSync(
       join(directory, "paseo.json"),
       JSON.stringify({
@@ -1036,8 +1030,7 @@ describe("WorkspaceLaunchManager", () => {
   it.each(["active", "archived", "archive close fails"] as const)(
     "reconciles blocks before another workspace starts (%s)",
     async (owner) => {
-      const directory = mkdtempSync(join(tmpdir(), "paseo-launch-startup-reservations-"));
-      tempDirs.push(directory);
+      const directory = createWorkspaceDirectory("paseo-launch-startup-reservations-");
       writeFileSync(
         join(directory, "paseo.json"),
         JSON.stringify({
@@ -1124,9 +1117,8 @@ describe("WorkspaceLaunchManager", () => {
   );
 
   it("rejects allocation until the worktree config can exclude all explicit ports", async () => {
-    const projectDirectory = mkdtempSync(join(tmpdir(), "launch-project-config-"));
-    const directory = mkdtempSync(join(tmpdir(), "launch-worktree-config-"));
-    tempDirs.push(projectDirectory, directory);
+    const projectDirectory = createWorkspaceDirectory("launch-project-config-");
+    const directory = createWorkspaceDirectory("launch-worktree-config-");
     writeFileSync(
       join(projectDirectory, "paseo.json"),
       JSON.stringify({
@@ -1178,8 +1170,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("releases a stopped launch block after its terminal worker has been retired", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-launch-retired-worker-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-launch-retired-worker-");
     writeFileSync(
       join(directory, "paseo.json"),
       JSON.stringify({
@@ -1237,8 +1228,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("allows empty disposal but preserves leases when the terminal worker is unavailable", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-launch-unavailable-worker-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-launch-unavailable-worker-");
     writeFileSync(
       join(directory, "paseo.json"),
       JSON.stringify({
@@ -1279,8 +1269,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("releases the shared port before starting a replacement launch", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-switch-port-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-workspace-launch-switch-port-");
     const port = await getFreePort();
     const command =
       "node -e \"const net=require('node:net');const server=net.createServer((socket)=>socket.end(process.env.PASEO_LAUNCH_NAME));server.listen(Number(process.env.PASEO_PORT_BASE),'127.0.0.1')\"";
@@ -1331,9 +1320,8 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("uses the project launch definition and replaces a same-named legacy service", async () => {
-    const projectDirectory = mkdtempSync(join(tmpdir(), "paseo-project-launch-"));
-    const workspaceDirectory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-"));
-    tempDirs.push(projectDirectory, workspaceDirectory);
+    const projectDirectory = createWorkspaceDirectory("paseo-project-launch-");
+    const workspaceDirectory = createWorkspaceDirectory("paseo-workspace-launch-");
     const port = await getFreePort();
     writeFileSync(
       join(projectDirectory, "paseo.json"),
@@ -1421,8 +1409,7 @@ describe("WorkspaceLaunchManager", () => {
   it.each([false, true])(
     "stops a surviving same-named script after restart (port block: %s)",
     async (hasPortBlock) => {
-      const directory = mkdtempSync(join(tmpdir(), "paseo-script-launch-recovery-"));
-      tempDirs.push(directory);
+      const directory = createWorkspaceDirectory("paseo-script-launch-recovery-");
       const workspaceId = "workspace-script-launch-recovery";
       const portBase = 43200;
       writeFileSync(
@@ -1501,8 +1488,7 @@ describe("WorkspaceLaunchManager", () => {
   );
 
   it("does not start a replacement launch if its surviving script cannot close", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-script-launch-close-failed-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-script-launch-close-failed-");
     writeFileSync(
       join(directory, "paseo.json"),
       JSON.stringify({ launches: { dev: { command: "./bin/dev" } } }),
@@ -1544,9 +1530,8 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("discovers live TCP listeners and proxies only HTTP endpoints from a project launch", async () => {
-    const projectDirectory = mkdtempSync(join(tmpdir(), "paseo-project-launch-proxy-"));
-    const workspaceDirectory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-proxy-"));
-    tempDirs.push(projectDirectory, workspaceDirectory);
+    const projectDirectory = createWorkspaceDirectory("paseo-project-launch-proxy-");
+    const workspaceDirectory = createWorkspaceDirectory("paseo-workspace-launch-proxy-");
     const port = await getFreePortBlock(3);
     const context = {
       workspaceId: "workspace-launch-proxy-test",
@@ -1627,8 +1612,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("discovers an HTTP listener bound only to IPv6 loopback", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-ipv6-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-workspace-launch-ipv6-");
     const server = http.createServer((_request, response) => response.end("ok"));
     const workspaceRuntimeEnvironment = new WorkspaceRuntimeEnvironmentService();
     const context = {
@@ -1675,8 +1659,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("discovers an HTTP listener without implicitly publishing a route", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-route-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-workspace-launch-route-");
     const launchPort = await getFreePort();
     writeFileSync(
       join(directory, "paseo.json"),
@@ -1727,8 +1710,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("keeps a removed launch visible only until its active runtime stops", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-config-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-workspace-launch-config-");
     const port = await getFreePort();
     writeFileSync(
       join(directory, "paseo.json"),
@@ -1770,8 +1752,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("preserves retained launch output across configuration and restart failures", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-launch-config-read-failure-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-launch-config-read-failure-");
     const port = await getFreePort();
     const configPath = join(directory, "paseo.json");
     const config = JSON.stringify({
@@ -1835,8 +1816,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("keeps dynamic service leases from every workspace outside the launch port block", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-planned-port-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-workspace-launch-planned-port-");
     const plannedServicePort = 44_000;
     writeFileSync(
       join(directory, "paseo.json"),
@@ -1890,9 +1870,8 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("does not exclude a superseded service port from its launch block", async () => {
-    const projectDirectory = mkdtempSync(join(tmpdir(), "paseo-launch-superseded-project-"));
-    const workspaceDirectory = mkdtempSync(join(tmpdir(), "paseo-launch-superseded-worktree-"));
-    tempDirs.push(projectDirectory, workspaceDirectory);
+    const projectDirectory = createWorkspaceDirectory("paseo-launch-superseded-project-");
+    const workspaceDirectory = createWorkspaceDirectory("paseo-launch-superseded-worktree-");
     writeFileSync(
       join(projectDirectory, "paseo.json"),
       JSON.stringify({
@@ -1940,8 +1919,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("releases cached reservations for idle peer services suppressed by project launches", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-launch-idle-peer-service-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-launch-idle-peer-service-");
     const workspaceId = "workspace-launch-idle-peer-service";
     writeFileSync(
       join(directory, "paseo.json"),
@@ -2004,8 +1982,7 @@ describe("WorkspaceLaunchManager", () => {
   it.each(["idle", "runtime store", "visible worker", "closing worker"] as const)(
     "reconciles a sibling's suppressed service lease (%s)",
     async (owner) => {
-      const directory = mkdtempSync(join(tmpdir(), "paseo-launch-sibling-lease-"));
-      tempDirs.push(directory);
+      const directory = createWorkspaceDirectory("paseo-launch-sibling-lease-");
       writeFileSync(
         join(directory, "paseo.json"),
         JSON.stringify({
@@ -2084,8 +2061,7 @@ describe("WorkspaceLaunchManager", () => {
   );
 
   it("reconciles sibling leases without deadlocking concurrent launch starts", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-concurrent-sibling-launches-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-concurrent-sibling-launches-");
     writeFileSync(
       join(directory, "paseo.json"),
       JSON.stringify({
@@ -2136,11 +2112,10 @@ describe("WorkspaceLaunchManager", () => {
     }
   });
 
-  it.each(["runtime store", "surviving worker", "protocol 7"] as const)(
+  it.each(["runtime store", "surviving worker", "unstamped worker"] as const)(
     "protects a peer service port tracked by the %s",
     async (owner) => {
-      const directory = mkdtempSync(join(tmpdir(), "paseo-launch-running-peer-service-"));
-      tempDirs.push(directory);
+      const directory = createWorkspaceDirectory("paseo-launch-running-peer-service-");
       const workspaceId = "workspace-launch-running-peer-service";
       writeFileSync(
         join(directory, "paseo.json"),
@@ -2162,10 +2137,10 @@ describe("WorkspaceLaunchManager", () => {
         const terminal = await terminalManager.manager.createTerminal({
           cwd: join(directory, "previous-checkout"),
           workspaceId,
-          name: owner === "protocol 7" ? "full" : "renamed-service-terminal",
-          workspaceScriptName: owner === "protocol 7" ? undefined : "full",
+          name: owner === "unstamped worker" ? "full" : "renamed-service-terminal",
+          workspaceScriptName: owner === "unstamped worker" ? undefined : "full",
         });
-        if (owner === "protocol 7")
+        if (owner === "unstamped worker")
           Object.assign(terminal, { mayBeUnstampedWorkspaceScript: true });
       } else {
         await ensureWorkspaceServicePortPlan({
@@ -2217,7 +2192,7 @@ describe("WorkspaceLaunchManager", () => {
           new Set(owner === "runtime store" ? [43_001] : []),
         );
         expect(terminalManager.killed).toEqual([]);
-        if (owner === "protocol 7") {
+        if (owner === "unstamped worker") {
           await expect(manager.start(context, "full")).rejects.toThrow(
             "Close the existing terminal named 'full'",
           );
@@ -2231,9 +2206,8 @@ describe("WorkspaceLaunchManager", () => {
   );
 
   it("reserves service ports shadowed only by a worktree-local launch", async () => {
-    const projectDirectory = mkdtempSync(join(tmpdir(), "paseo-launch-project-service-"));
-    const workspaceDirectory = mkdtempSync(join(tmpdir(), "paseo-launch-worktree-service-"));
-    tempDirs.push(projectDirectory, workspaceDirectory);
+    const projectDirectory = createWorkspaceDirectory("paseo-launch-project-service-");
+    const workspaceDirectory = createWorkspaceDirectory("paseo-launch-worktree-service-");
     writeFileSync(
       join(projectDirectory, "paseo.json"),
       JSON.stringify({
@@ -2291,8 +2265,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("waits for an in-flight service plan before leasing a launch port block", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-service-race-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-workspace-launch-service-race-");
     const plannedServicePort = 44_000;
     writeFileSync(
       join(directory, "paseo.json"),
@@ -2434,8 +2407,7 @@ describe("WorkspaceLaunchManager", () => {
   it.each([0, 17])(
     "observes real command exit %i without interactive shell integration",
     async (exitCode) => {
-      const directory = mkdtempSync(join(tmpdir(), "paseo-launch-process-exit-"));
-      tempDirs.push(directory);
+      const directory = createWorkspaceDirectory("paseo-launch-process-exit-");
       writeFileSync(
         join(directory, "paseo.json"),
         JSON.stringify({
@@ -2489,8 +2461,7 @@ describe("WorkspaceLaunchManager", () => {
   );
 
   it("marks a launch stopped when its foreground command finishes", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-command-finished-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-workspace-launch-command-finished-");
     const port = await getFreePort();
     writeFileSync(
       join(directory, "paseo.json"),
@@ -2536,8 +2507,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("does not register endpoints after a launch stops while probes are pending", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-stop-race-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-workspace-launch-stop-race-");
     const port = await getFreePort();
     writeFileSync(
       join(directory, "paseo.json"),
@@ -2589,8 +2559,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("bounds TCP and HTTP probes across large concurrent workspace scans", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-launch-probe-limit-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-launch-probe-limit-");
     writeFileSync(
       join(directory, "paseo.json"),
       JSON.stringify({
@@ -2661,8 +2630,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("backs off HTTP retries, discovers slow servers, and resets after disappearance", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-launch-probe-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-launch-probe-");
     const port = await getFreePort();
     writeFileSync(
       join(directory, "paseo.json"),
@@ -2748,8 +2716,7 @@ describe("WorkspaceLaunchManager", () => {
   });
 
   it("uses the latest branch when it discovers a launch endpoint after a rename", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "paseo-workspace-launch-branch-"));
-    tempDirs.push(directory);
+    const directory = createWorkspaceDirectory("paseo-workspace-launch-branch-");
     const port = await getFreePort();
     writeFileSync(
       join(directory, "paseo.json"),

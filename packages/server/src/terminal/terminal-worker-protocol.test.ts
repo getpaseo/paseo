@@ -5,10 +5,10 @@ import {
 } from "./terminal-worker-protocol.js";
 
 describe("classifyTerminalWorkerProtocol", () => {
-  it("drains v7 palette workers while v8 adds workspace runtime lease metadata", () => {
-    expect(TERMINAL_WORKER_PROTOCOL_VERSION).toBe(8);
-    expect(classifyTerminalWorkerProtocol(7)).toBe("previous");
-    expect(classifyTerminalWorkerProtocol(6)).toBe("obsolete");
+  it("drains v8 workers when v9 adds workspace runtime lease metadata", () => {
+    expect(TERMINAL_WORKER_PROTOCOL_VERSION).toBe(9);
+    expect(classifyTerminalWorkerProtocol(8)).toBe("previous");
+    expect(classifyTerminalWorkerProtocol(7)).toBe("obsolete");
   });
   it("rejects the unreleased cell protocol without a draining adapter", () => {
     expect(classifyTerminalWorkerProtocol(1, 2)).toBe("obsolete");

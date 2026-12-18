@@ -20,11 +20,9 @@ import {
   chmodSync,
   cpSync,
   existsSync,
-  mkdtempSync,
   mkdirSync,
   readFileSync,
   realpathSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -36,6 +34,14 @@ import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
 import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
+import { waitForProcessExit } from "../test-utils/process-probe.js";
+import {
+  buildTcpTestProgramScript,
+  probeTcpPort,
+  stopTcpTestProgram,
+  waitForTcpPortFile,
+} from "../test-utils/tcp-test-program.js";
+import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 
 const hasZsh = existsSync("/bin/zsh");
 
@@ -130,6 +136,12 @@ if (isPlatform("win32") && !process.env.ComSpec && !process.env.COMSPEC) {
 const sessions: TerminalSession[] = [];
 const temporaryDirs: string[] = [];
 
+function createManagedTempDir(prefix: string): string {
+  const dir = createTempDirSync(prefix, { cleanup: "manual" });
+  temporaryDirs.push(dir);
+  return dir;
+}
+
 /**
  * `kill()` only signals; the shell exits asynchronously and keeps writing on
  * the way out (zsh drops a history file and a compdump into `$ZDOTDIR`).
@@ -164,7 +176,7 @@ afterEach(async () => {
     const dir = temporaryDirs.pop();
     if (dir) {
       try {
-        rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 25 });
+        await removeTempDir(dir);
       } catch (error) {
         if (
           typeof error !== "object" ||
@@ -225,8 +237,7 @@ describe("createTerminal", () => {
 
   // macOS-only: node-pty ships the spawn-helper prebuild only for darwin.
   it.runIf(isPlatform("darwin"))("ensures darwin prebuild spawn-helper is executable", () => {
-    const packageRoot = mkdtempSync(join(tmpdir(), "terminal-node-pty-helper-"));
-    temporaryDirs.push(packageRoot);
+    const packageRoot = createManagedTempDir("terminal-node-pty-helper-");
     const prebuildDir = join(packageRoot, "prebuilds", `darwin-${process.arch}`);
     mkdirSync(prebuildDir, { recursive: true });
     const helperPath = join(prebuildDir, "spawn-helper");
@@ -746,8 +757,7 @@ describe("createTerminal", () => {
       // execve resolves the command against the child's PATH, which carries the
       // per-cwd registered environment. A version-manager shim lives there and
       // not necessarily on the daemon's own PATH.
-      const binDir = mkdtempSync(join(tmpdir(), "terminal-envpath-bin-"));
-      temporaryDirs.push(binDir);
+      const binDir = createManagedTempDir("terminal-envpath-bin-");
       const toolPath = join(binDir, "paseo-qa-envpath-tool");
       writeFileSync(toolPath, "#!/usr/bin/env bash\nprintf 'paseo-launch-ok\\n'\nsleep 30\n");
       chmodSync(toolPath, 0o755);
@@ -789,8 +799,7 @@ describe("createTerminal", () => {
     async () => {
       // execve resolves a path-ish command against the child's cwd, never the
       // daemon's own working directory.
-      const projectDir = mkdtempSync(join(tmpdir(), "terminal-relative-cmd-"));
-      temporaryDirs.push(projectDir);
+      const projectDir = createManagedTempDir("terminal-relative-cmd-");
       mkdirSync(join(projectDir, "scripts"));
       const scriptPath = join(projectDir, "scripts", "dev.sh");
       writeFileSync(scriptPath, "#!/usr/bin/env bash\nprintf 'paseo-launch-ok\\n'\nsleep 30\n");
@@ -812,8 +821,7 @@ describe("createTerminal", () => {
   );
 
   it.runIf(isPlatform("linux", "darwin"))("opens an absolute command path", async () => {
-    const projectDir = mkdtempSync(join(tmpdir(), "terminal-absolute-cmd-"));
-    temporaryDirs.push(projectDir);
+    const projectDir = createManagedTempDir("terminal-absolute-cmd-");
     const scriptPath = join(projectDir, "run.sh");
     writeFileSync(scriptPath, "#!/usr/bin/env bash\nprintf 'paseo-launch-ok\\n'\nsleep 30\n");
     chmodSync(scriptPath, 0o755);
@@ -924,8 +932,7 @@ describe.skipIf(isPlatform("win32"))("send input", () => {
 
 describe.skipIf(isPlatform("win32"))("terminal title", () => {
   it.skipIf(!hasZsh)("restores the user's ZDOTDIR through the zsh wrapper", async () => {
-    const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-home-"));
-    temporaryDirs.push(homeDir);
+    const homeDir = createManagedTempDir("terminal-zsh-home-");
     const realZdotdir = join(homeDir, ".config", "zsh");
     mkdirSync(realZdotdir, { recursive: true });
     writeFileSync(join(realZdotdir, ".zshenv"), "export PASEO_TEST_REAL_ZDOTDIR=1\n");
@@ -953,8 +960,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
   });
 
   it("emits the initial title from command args to title listeners", async () => {
-    const packageRoot = mkdtempSync(join(tmpdir(), "terminal-title-script-"));
-    temporaryDirs.push(packageRoot);
+    const packageRoot = createManagedTempDir("terminal-title-script-");
     const scriptPath = join(packageRoot, "npm-cli.js");
     writeFileSync(scriptPath, "setTimeout(() => process.exit(0), 1000);\n");
 
@@ -1024,8 +1030,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
   });
 
   it("emits command completion from VS Code OSC 633 without visible output", async () => {
-    const packageRoot = mkdtempSync(join(tmpdir(), "terminal-command-finished-"));
-    temporaryDirs.push(packageRoot);
+    const packageRoot = createManagedTempDir("terminal-command-finished-");
     const scriptPath = join(packageRoot, "emit-command-finished.sh");
     writeFileSync(scriptPath, "#!/bin/sh\nprintf '\\033]633;D;7\\007'\n");
     chmodSync(scriptPath, 0o755);
@@ -1055,8 +1060,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
   });
 
   it("ignores malformed VS Code OSC 633 command completion payloads", async () => {
-    const packageRoot = mkdtempSync(join(tmpdir(), "terminal-command-finished-malformed-"));
-    temporaryDirs.push(packageRoot);
+    const packageRoot = createManagedTempDir("terminal-command-finished-malformed-");
     const scriptPath = join(packageRoot, "emit-malformed-command-finished.sh");
     writeFileSync(
       scriptPath,
@@ -1124,8 +1128,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
   });
 
   it.skipIf(!hasZsh)("emits zsh shell integration titles for commands and prompts", async () => {
-    const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-integration-home-"));
-    temporaryDirs.push(homeDir);
+    const homeDir = createManagedTempDir("terminal-zsh-integration-home-");
     const realZdotdir = join(homeDir, ".config", "zsh");
     const workingDir = join(homeDir, "dev", "faro");
     mkdirSync(realZdotdir, { recursive: true });
@@ -1155,8 +1158,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
   });
 
   it.skipIf(!hasZsh)("loads the user's zsh prompt when the integration dir is packaged", () => {
-    const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-packaged-home-"));
-    temporaryDirs.push(homeDir);
+    const homeDir = createManagedTempDir("terminal-zsh-packaged-home-");
     writeFileSync(join(homeDir, ".zshrc"), "PS1='PASEO_CUSTOM_PROMPT> '\n");
 
     const fakeAppRoot = join(homeDir, "Paseo.app", "Contents", "Resources");
@@ -1209,8 +1211,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
   it.skipIf(!hasZsh || !isPlatform("linux"))(
     "strips AppImage runtime vars and ARGV0 before spawning zsh terminals",
     () => {
-      const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-appimage-home-"));
-      temporaryDirs.push(homeDir);
+      const homeDir = createManagedTempDir("terminal-zsh-appimage-home-");
       writeFileSync(join(homeDir, ".zshrc"), "");
       const appDir = "/tmp/.mount_Paseo-terminal";
 
@@ -1290,8 +1291,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
   });
 
   it.skipIf(!hasZsh)("emits zsh shell integration command completion", async () => {
-    const homeDir = mkdtempSync(join(tmpdir(), "terminal-zsh-command-finished-home-"));
-    temporaryDirs.push(homeDir);
+    const homeDir = createManagedTempDir("terminal-zsh-command-finished-home-");
     const realZdotdir = join(homeDir, ".config", "zsh");
     const workingDir = join(homeDir, "dev", "faro");
     mkdirSync(realZdotdir, { recursive: true });
@@ -1350,7 +1350,7 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     await waitForScheduledTimers(1);
 
     session.setTitle("User terminal");
-    await vi.advanceTimersByTimeAsync(250);
+    await vi.runOnlyPendingTimersAsync();
     vi.useRealTimers();
 
     expect(seenTitles).toEqual(["Build Log", "User terminal"]);
@@ -1379,8 +1379,19 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     await waitForTitle(session, (title) => title === "Build Log");
 
     session.setTitle("User terminal");
-    session.send({ type: "input", data: "printf '\\033]0;Later Shell Title\\007'\r" });
-    await new Promise((resolve) => setTimeout(resolve, 250));
+    vi.useFakeTimers();
+    try {
+      session.send({
+        type: "input",
+        data: "printf '\\033]0;Later Shell Title\\007processed\\n'\r",
+      });
+      await vi.waitFor(async () => {
+        expect(getLines(await readTerminalState(session))).toContain("processed");
+      });
+      await vi.runOnlyPendingTimersAsync();
+    } finally {
+      vi.useRealTimers();
+    }
 
     expect(seenTitles).toEqual(["Build Log", "User terminal"]);
     expect(session.getTitle()).toBe("User terminal");
@@ -1613,63 +1624,51 @@ describe("terminal activity interruption", () => {
 });
 
 describe("killAndWait", () => {
-  function isAlive(pid: number): boolean {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   // A program that ignores SIGHUP, so only a hard kill ends it.
   async function startStubbornProgram() {
-    const dir = mkdtempSync(join(tmpdir(), "terminal-kill-and-wait-"));
-    temporaryDirs.push(dir);
-    const pidFile = join(dir, "program.pid");
+    const dir = createManagedTempDir("terminal-kill-and-wait-");
+    const portFile = join(dir, "program.port");
     const session = trackSession(
       await createTerminal({
         workspaceId: "ws-test",
         cwd: dir,
         name: "Stubborn",
         command: process.execPath,
-        args: [
-          "-e",
-          `process.on("SIGHUP", () => {});
-           require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-           setInterval(() => {}, 1e9);`,
-        ],
+        args: ["-e", buildTcpTestProgramScript(portFile, { ignoreSighup: true })],
       }),
     );
-    const deadline = Date.now() + 10_000;
-    while (!existsSync(pidFile) && Date.now() < deadline) await delay(50);
-    const pid = Number(readFileSync(pidFile, "utf8"));
-    return { session, pid };
+    const port = await waitForTcpPortFile(portFile);
+    return { session, port };
   }
 
   // The worker's shutdown and "Restart and close terminals" end every terminal with
   // killAndWait and then exit, so the program must be gone when it resolves.
   it("ends a program that survives the soft kill before it resolves", async () => {
-    const { session, pid } = await startStubbornProgram();
-    expect(isAlive(pid)).toBe(true);
+    const { session, port } = await startStubbornProgram();
+    let exited = false;
+    try {
+      expect(await probeTcpPort(port)).toBe("alive");
 
-    await session.killAndWait({ gracefulTimeoutMs: 0 });
+      await session.killAndWait({ gracefulTimeoutMs: 0 });
 
-    expect(isAlive(pid)).toBe(false);
+      expect(await probeTcpPort(port)).toBe("stopped");
+      exited = true;
+    } finally {
+      if (!exited) {
+        await stopTcpTestProgram(port);
+      }
+    }
   });
 
   // The terminal worker's shutdown calls killAndWait and exits at once. On Windows, node-pty's
   // kill reports an exit when it closes the console, and kills the program only later, from a
   // helper process whose report the exited worker never receives.
   it("ends the program before the process that called it exits", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "terminal-kill-and-exit-"));
-    temporaryDirs.push(dir);
-    const pidFile = join(dir, "program.pid");
+    const dir = createManagedTempDir("terminal-kill-and-exit-");
+    const portFile = join(dir, "program.port");
     const script = join(dir, "kill-and-exit.mts");
     const terminalModule = pathToFileURL(join(import.meta.dirname, "terminal.ts")).href;
-    const program = `process.on("SIGHUP", () => {});
-      require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-      setInterval(() => {}, 1e9);`;
+    const program = buildTcpTestProgramScript(portFile, { ignoreSighup: true });
     writeFileSync(
       script,
       `import { existsSync } from "node:fs";
@@ -1683,7 +1682,7 @@ describe("killAndWait", () => {
          args: ["-e", ${JSON.stringify(program)}],
        });
        const deadline = Date.now() + 10_000;
-       while (!existsSync(${JSON.stringify(pidFile)}) && Date.now() < deadline) await delay(50);
+       while (!existsSync(${JSON.stringify(portFile)}) && Date.now() < deadline) await delay(50);
        await session.killAndWait();
        process.exit(0);`,
     );
@@ -1692,14 +1691,19 @@ describe("killAndWait", () => {
       encoding: "utf8",
       timeout: 30_000,
     });
-    expect(caller.status, caller.stderr).toBe(0);
-    const pid = Number(readFileSync(pidFile, "utf8"));
+    let exited = false;
     try {
-      const deadline = Date.now() + 5_000;
-      while (isAlive(pid) && Date.now() < deadline) await delay(100);
-      expect(isAlive(pid)).toBe(false);
+      expect(caller.status, caller.stderr).toBe(0);
+      const port = Number(readFileSync(portFile, "utf8"));
+      await waitForProcessExit({ kind: "tcp", port }, { timeoutMs: 5_000 });
+      exited = true;
     } finally {
-      if (isAlive(pid)) process.kill(pid, "SIGKILL");
+      if (!exited && existsSync(portFile)) {
+        const port = Number(readFileSync(portFile, "utf8"));
+        if (Number.isInteger(port) && port > 0) {
+          await stopTcpTestProgram(port);
+        }
+      }
     }
   });
 });
@@ -1713,8 +1717,7 @@ describe.runIf(isPlatform("win32"))(".cmd shim argv round-trip on Windows", () =
   const argvMarker = "__PASEO_ARGV__";
 
   function writeArgvEchoShim(): { dir: string; cmdPath: string } {
-    const dir = mkdtempSync(join(tmpdir(), "paseo-cmd-shim-"));
-    temporaryDirs.push(dir);
+    const dir = createManagedTempDir("paseo-cmd-shim-");
     const cmdPath = join(dir, "echoargv.cmd");
     const scriptPath = join(dir, "echoargv.js");
     writeFileSync(
@@ -1793,7 +1796,7 @@ describe.runIf(isPlatform("win32"))(".cmd shim argv round-trip on Windows", () =
 it.runIf(isPlatform("linux", "darwin"))(
   "opens a profile command from a PATH entry relative to the terminal cwd",
   async () => {
-    const projectDir = mkdtempSync(join(tmpdir(), "terminal-relative-path-"));
+    const projectDir = createManagedTempDir("terminal-relative-path-");
     mkdirSync(join(projectDir, "bin"));
     const script = join(projectDir, "bin", "paseo-relative-path-tool");
     writeFileSync(script, "#!/bin/sh\nprintf 'paseo-launch-ok\\n'\nexec /bin/sleep 30\n");
@@ -1812,7 +1815,6 @@ it.runIf(isPlatform("linux", "darwin"))(
       expect(session.getExitInfo()).toBeNull();
     } finally {
       await session?.killAndWait({ gracefulTimeoutMs: 1000, forceTimeoutMs: 500 });
-      rmSync(projectDir, { recursive: true, force: true });
     }
   },
 );
@@ -2099,8 +2101,7 @@ it.each(
 it.each([false, true])(
   "replays the observed PTY projection including startup modes (alternate=%s)",
   async (alternate) => {
-    const gate = mkdtempSync(join(tmpdir(), "terminal-projection-"));
-    temporaryDirs.push(gate);
+    const gate = createManagedTempDir("terminal-projection-");
     const release = join(gate, "output");
     const content =
       Array.from({ length: 8 }, (_, i) => `normal-${i}\r\n`).join("") +

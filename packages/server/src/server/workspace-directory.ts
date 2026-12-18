@@ -121,6 +121,7 @@ export interface WorkspaceDirectoryDeps {
   logger: pino.Logger;
   projectRegistry: {
     list(): Promise<PersistedProjectRecord[]>;
+    get(id: string): Promise<PersistedProjectRecord | null>;
   };
   workspaceRegistry: {
     listActive(): Promise<PersistedWorkspaceRecord[]>;
@@ -503,15 +504,12 @@ export class WorkspaceDirectory {
     if (requestedIds && requestedIds.size === 0) {
       return new Map();
     }
-    const [persistedWorkspaces, persistedProjects] = await Promise.all([
-      requestedIds
-        ? Promise.all(Array.from(requestedIds, (id) => this.deps.workspaceRegistry.get(id))).then(
-            (records) =>
-              records.filter((record): record is PersistedWorkspaceRecord => record !== null),
-          )
-        : this.deps.workspaceRegistry.listActive(),
-      this.deps.projectRegistry.list(),
-    ]);
+    const [persistedWorkspaces, persistedProjects] = requestedIds
+      ? await this.readRequestedRecords(requestedIds)
+      : await Promise.all([
+          this.deps.workspaceRegistry.listActive(),
+          this.deps.projectRegistry.list(),
+        ]);
     const activeWorkspaces = activeWorkspaceRecords(persistedWorkspaces, persistedProjects);
     this.forgetInactiveBucketHistory(
       requestedIds ?? this.bucketHistoryByWorkspaceId.keys(),
@@ -526,6 +524,24 @@ export class WorkspaceDirectory {
       includeGitData: options.includeGitData,
       requestedIds,
     });
+  }
+
+  private async readRequestedRecords(ids: ReadonlySet<string>) {
+    const { workspaceRegistry, projectRegistry } = this.deps;
+    const workspaces = (
+      await Promise.all(Array.from(ids, (id) => workspaceRegistry.get(id)))
+    ).filter((record): record is PersistedWorkspaceRecord => record !== null);
+    const projectIds = new Set<string>();
+    for (const workspace of workspaces) {
+      if (workspace.projectId !== null) {
+        projectIds.add(workspace.projectId);
+      }
+    }
+    const projects = await Promise.all(Array.from(projectIds, (id) => projectRegistry.get(id)));
+    return [
+      workspaces,
+      projects.filter((record): record is PersistedProjectRecord => record !== null),
+    ] as const;
   }
 
   private async buildDescriptorsForRecords(options: {

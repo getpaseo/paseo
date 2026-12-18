@@ -1,19 +1,11 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, writeFileSync } from "node:fs";
 import net from "node:net";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
+import { createTempDirSync } from "../test-utils/temp-dir.js";
 import { WorkspaceRuntimeEnvironmentService } from "./workspace-runtime-environment.js";
 
 describe("WorkspaceRuntimeEnvironmentService", () => {
-  const tempDirs: string[] = [];
-
-  afterEach(() => {
-    for (const tempDir of tempDirs.splice(0)) {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
   it.each([
     { start: 0, expectedChecks: 1000 },
     { start: 0.5, expectedChecks: 1500 },
@@ -280,8 +272,7 @@ describe("WorkspaceRuntimeEnvironmentService", () => {
   });
 
   it("lets portScript override range when allocating a workspace block", async () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "workspace-runtime-port-script-"));
-    tempDirs.push(tempDir);
+    const tempDir = createTempDirSync("workspace-runtime-port-script-");
     const port = await getFreePort();
     const scriptPath = createPortScript(tempDir, port);
     const service = new WorkspaceRuntimeEnvironmentService();

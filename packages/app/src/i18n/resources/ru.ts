@@ -1425,6 +1425,8 @@ export const ru: TranslationResources = {
       delete: "Удалить",
       deleteTitle: "Удалить метку «{{name}}»?",
       deleteMessage_one: "Метка будет снята с {{count}} рабочего пространства на этом хосте.",
+      deleteMessage_few: "Метка будет снята с {{count}} рабочих пространств на этом хосте.",
+      deleteMessage_many: "Метка будет снята с {{count}} рабочих пространств на этом хосте.",
       deleteMessage_other: "Метка будет снята с {{count}} рабочих пространств на этом хосте.",
       offline: "Этот хост не в сети.",
       updateHost: "Обновите этот хост для управления метками.",
@@ -2075,6 +2077,8 @@ export const ru: TranslationResources = {
             empty: "Недавних проектов не найдено",
             lastUsed: "Последнее использование {{time}}",
             addSelected_one: "Добавить {{count}} проект",
+            addSelected_few: "Добавить {{count}} проекта",
+            addSelected_many: "Добавить {{count}} проектов",
             addSelected_other: "Добавить проекты: {{count}}",
             adding: "Добавляем…",
             addFailed: "Не удалось добавить эту папку",
@@ -2572,6 +2576,7 @@ export const ru: TranslationResources = {
       both: "Откатить диалог и файлы",
     },
     errors: {
+      missingImages: "Не удалось восстановить некоторые изображения.",
       failed: "Не удалось откатить состояние агента",
     },
   },
@@ -2869,6 +2874,7 @@ export const ru: TranslationResources = {
   settings: {
     title: "Настройки",
     loading: "Загрузка настроек...",
+    loadFailed: "Не удалось загрузить настройки",
     groups: {
       app: "Это устройство",
       host: "Хост",
@@ -2915,7 +2921,45 @@ export const ru: TranslationResources = {
       addRoute: "Добавить маршрут",
       activeRoute: "Активный",
     },
-    layout: en.settings.layout,
+    layout: {
+      openInSidePane: {
+        title: "Место открытия",
+        destinations: {
+          main: "В основной панели",
+          side: "В боковой панели",
+          explorer: "В панели проводника",
+        },
+        sources: {
+          explorerFiles: {
+            label: "Нажатие на файл в панели проводника",
+            description: "Открывать выбранные в проводнике файлы рядом с текущей панелью",
+          },
+          diffs: {
+            label: "Нажатие на изменение в проводнике или чате",
+            description: "Открывать изменения из проводника и чатов рядом с текущей панелью",
+          },
+          chatFiles: {
+            label: "Нажатие на файл в чате с агентом",
+            description: "Открывать ссылки на файлы и файлы из вызовов инструментов рядом с чатом",
+          },
+          diffFiles: {
+            label: "Открытие исходного файла из просмотра изменений",
+            description: "Открывать исходный файл рядом с его изменениями",
+          },
+          subagents: {
+            label: "Нажатие на субагента в чате с агентом",
+            description: "Открывать субагентов рядом с родительским агентом",
+          },
+          pullRequests: {
+            label: "Нажатие на pull request в панели проводника",
+            description: "Открывать сведения о pull request рядом с панелью изменений",
+          },
+          serviceUrls: {
+            label: "Нажатие на URL сервиса скрипта",
+          },
+        },
+      },
+    },
     editor: {
       title: "Редактор",
       vimKeybindings: "Сочетания клавиш Vim",
@@ -3684,7 +3728,20 @@ export const ru: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: {
+          label: "Архивировать рабочие пространства после слияния PR",
+          description:
+            "Автоматически архивировать рабочие пространства Paseo без незафиксированных изменений после слияния их pull request",
+        },
         unavailable: "Подключитесь к этому хосту, чтобы управлять рабочими пространствами",
+      },
+      terminalAgents: {
+        title: "Агенты в терминале",
+        hooks: {
+          label: "Включить хуки для агентов в терминале",
+          description:
+            "Получать уведомления и сведения о состоянии агентов в терминале. Хуки будут добавлены в файлы конфигурации агентов.",
+        },
       },
       terminalProfiles: {
         unavailable: "Подключитесь к этому хосту, чтобы управлять профилями терминала",

@@ -349,7 +349,7 @@ describe("runWorktreeAutoTerminals", () => {
       async getTerminalState() {
         return null;
       },
-      setTerminalTitle() {
+      async setTerminalTitle() {
         return false;
       },
       async setTerminalActivity() {

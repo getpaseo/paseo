@@ -324,6 +324,20 @@ function settleRecoveredTurn(input: {
   return { ...result, commit: "apply", tail: flushHeadToTail(result.tail, result.head), head: [] };
 }
 
+function streamingTurnId(
+  session: SessionState | undefined,
+  agentId: string,
+): string | null | undefined {
+  if (!session) return undefined;
+  const agent = session.agents.get(agentId) ?? session.agentDetails.get(agentId);
+  if (agent?.turn.phase !== "open") return undefined;
+  // Permission events update the chat before the next directory snapshot.
+  for (const permission of session.pendingPermissions.values()) {
+    if (permission.agentId === agentId) return undefined;
+  }
+  return agent.turn.turnId;
+}
+
 function applyAuthoritativeTimelineResponse(input: {
   serverId: string;
   payload: TimelineResponsePayload;
@@ -339,6 +353,7 @@ function applyAuthoritativeTimelineResponse(input: {
   const currentCursor =
     timeline.status === "synced" ? (timeline.range ?? undefined) : input.cachedCursor;
   const result = processTimelineResponse({
+    openTurnId: streamingTurnId(session, agentId),
     payload,
     currentTail: timeline.status === "cold" ? [] : timeline.items,
     currentHead: session?.agentStreamHead.get(agentId) ?? [],

@@ -1962,3 +1962,115 @@ describe("usage source SDK boundary", () => {
     ).toEqual([]);
   });
 });
+
+describe("sidebar footer icon SDK boundary", () => {
+  it("requires addSidebarFooterIcon and types SidebarFooterIcon with PluginIcon, label, and badge tone", () => {
+    expect(
+      typeErrors(`
+      import type {
+        PluginClientContext,
+        PluginIconProps,
+        PluginSidebarItemProps,
+      } from "@getpaseo/plugin/client";
+      import {
+        SidebarFooterIcon,
+        type SidebarFooterIconBadge,
+        type SidebarFooterIconBadgeTone,
+        type SidebarFooterIconProps,
+      } from "@getpaseo/plugin/client/ui";
+
+      function CustomGlyph({ size, color }: PluginIconProps) {
+        void [size, color];
+        return null;
+      }
+
+      function InboxIcon({ currentScreen, openScreen }: PluginSidebarItemProps) {
+        const tone: SidebarFooterIconBadgeTone = "warning";
+        const badge: SidebarFooterIconBadge = { text: "3", tone };
+        const fullProps: SidebarFooterIconProps = {
+          icon: "Inbox",
+          label: "Review queue",
+          active: currentScreen?.screenId === "inbox",
+          badge,
+          onPress: () => openScreen({ screenId: "inbox" }),
+        };
+        return <SidebarFooterIcon {...fullProps} />;
+      }
+
+      function SvgAlertIcon({ openPopover }: PluginSidebarItemProps) {
+        return (
+          <SidebarFooterIcon
+            icon={{ svg: '<svg viewBox="0 0 24 24"></svg>' }}
+            badge={{ text: "!", tone: "danger", accessibilityLabel: "1 error" }}
+            onPress={() => openPopover(() => null)}
+          />
+        );
+      }
+
+      function CustomGlyphIcon() {
+        return (
+          <SidebarFooterIcon
+            icon={CustomGlyph}
+            badge={{ text: "2", tone: "default" }}
+            onPress={() => {}}
+          />
+        );
+      }
+
+      function AccentBellIcon() {
+        return (
+          <SidebarFooterIcon
+            icon="Bell"
+            badge={{ text: "1", tone: "accent" }}
+            onPress={() => {}}
+          />
+        );
+      }
+
+      function InvalidFooterIcons() {
+        return (
+          <>
+            {/* @ts-expect-error invalid badge tone */}
+            <SidebarFooterIcon icon="Bell" badge={{ text: "1", tone: "info" }} onPress={() => {}} />
+            {/* @ts-expect-error icon is required */}
+            <SidebarFooterIcon onPress={() => {}} />
+            {/* @ts-expect-error onPress is required */}
+            <SidebarFooterIcon icon="Bell" />
+          </>
+        );
+      }
+      void InvalidFooterIcons;
+
+      export default function contribute(client: PluginClientContext) {
+        // Required on PluginClientContext (must be directly callable without optional chaining).
+        const stopInbox = client.addSidebarFooterIcon({
+          id: "inbox",
+          title: "Inbox",
+          Component: InboxIcon,
+        });
+        const stopSvg = client.addSidebarFooterIcon({
+          id: "svg-alert",
+          title: "Alert",
+          Component: SvgAlertIcon,
+        });
+        const stopCustom = client.addSidebarFooterIcon({
+          id: "custom-glyph",
+          title: "Custom",
+          Component: CustomGlyphIcon,
+        });
+        const stopBell = client.addSidebarFooterIcon({
+          id: "bell",
+          title: "Bell",
+          Component: AccentBellIcon,
+        });
+        return () => {
+          stopBell();
+          stopCustom();
+          stopSvg();
+          stopInbox();
+        };
+      }
+    `),
+    ).toEqual([]);
+  });
+});

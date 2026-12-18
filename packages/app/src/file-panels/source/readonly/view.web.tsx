@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { FileFind, FileFindModel } from "../find/index.web";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { getLanguageForFile } from "@getpaseo/highlight";
+import { useHighlightEngine, type HighlightEngine } from "@/utils/highlight-cache";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
 import type { EditorVisualTheme } from "../editor/extensions.web";
 import { editorTheme } from "../editor/extensions.web";
@@ -34,7 +34,8 @@ export function FileSourceView({
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const [ready, setReady] = useState(false);
-  const initial = useRef({ content, filename, presentation, theme });
+  const highlightEngine = useHighlightEngine({ enabled: presentation === "highlighted" });
+  const initial = useRef({ content, filename, presentation, theme, highlightEngine });
 
   useEffect(() => {
     if (!hostRef.current) return;
@@ -52,9 +53,13 @@ export function FileSourceView({
           }),
           EditorView.editable.of(false),
           languageCompartment.of(
-            languageFor({ filename: values.filename, presentation: values.presentation }),
+            languageFor({
+              filename: values.filename,
+              presentation: values.presentation,
+              engine: values.highlightEngine,
+            }),
           ),
-          themeCompartment.of(editorTheme(values.theme)),
+          themeCompartment.of(editorTheme(values.theme, values.highlightEngine)),
         ],
       }),
     });
@@ -75,11 +80,13 @@ export function FileSourceView({
   useEffect(() => {
     viewRef.current?.dispatch({
       effects: [
-        languageCompartment.reconfigure(languageFor({ filename, presentation })),
-        themeCompartment.reconfigure(editorTheme(theme)),
+        languageCompartment.reconfigure(
+          languageFor({ filename, presentation, engine: highlightEngine }),
+        ),
+        themeCompartment.reconfigure(editorTheme(theme, highlightEngine)),
       ],
     });
-  }, [filename, presentation, theme]);
+  }, [filename, presentation, theme, highlightEngine]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -101,10 +108,12 @@ export function FileSourceView({
 function languageFor(input: {
   filename: string;
   presentation: Exclude<SourcePresentation, "unsupported">;
+  engine: HighlightEngine | null;
 }) {
-  return input.presentation === "highlighted"
-    ? (getLanguageForFile(input.filename)?.extension ?? [])
-    : [];
+  if (input.presentation !== "highlighted" || !input.engine) return [];
+  const language = input.engine.getLanguageForFile(input.filename);
+  if (!language) return [];
+  return language.extension;
 }
 
 const FRAME_STYLE = {

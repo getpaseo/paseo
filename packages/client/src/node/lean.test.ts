@@ -223,10 +223,6 @@ describe("leanProtocolCodec", () => {
                 status: "ready",
                 models: [],
                 modes: [],
-                thinkingOptions: [],
-                supportsRuntimeModeChange: true,
-                supportsRuntimeModelChange: true,
-                supportsRuntimeThinkingChange: true,
               },
             ],
           },
@@ -262,12 +258,11 @@ describe("leanProtocolCodec", () => {
                 status: "done",
                 activityAt: "2026-01-01T00:00:00.000Z",
                 gitRuntime: {
-                  isGit: true,
                   currentBranch: "main",
                   isDirty: false,
                 },
                 githubRuntime: {
-                  pr: null,
+                  pullRequest: null,
                 },
                 project: {
                   projectKey: "repo",
@@ -301,12 +296,11 @@ describe("leanProtocolCodec", () => {
                   },
                 ],
                 gitRuntime: {
-                  isGit: false,
                   currentBranch: null,
                   isDirty: false,
                 },
                 githubRuntime: {
-                  pr: null,
+                  pullRequest: null,
                 },
                 project: {
                   projectKey: "repo-scripts",
@@ -346,7 +340,6 @@ describe("leanProtocolCodec", () => {
                   status: "idle",
                   createdAt: "2026-01-01T00:00:00.000Z",
                   updatedAt: "2026-01-01T00:00:00.000Z",
-                  lastActivityAt: "2026-01-01T00:00:00.000Z",
                   lastUserMessageAt: null,
                   capabilities: {
                     supportsStreaming: true,
@@ -598,6 +591,47 @@ describe("createLeanHostClient", () => {
     try {
       await client.connect();
       expect(client.getLastServerInfoMessage()?.serverId).toBe("srv_relay_lean");
+    } finally {
+      await client.close();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+    }
+  });
+
+  it("dials routeId from relay://?route= without logging rt-* as serverId", async () => {
+    const daemonKeys = generateKeyPair();
+    const daemonPublicKeyB64 = exportPublicKey(daemonKeys.publicKey);
+    const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+    const dialedUrls: string[] = [];
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
+    const address = wss.address();
+    if (!address || typeof address === "string") throw new Error("Expected TCP address");
+    wss.on("connection", (ws, req) => {
+      dialedUrls.push(req.url ?? "");
+      void handleRelayServerConnection(ws, daemonKeys);
+    });
+
+    const loggedLines: string[] = [];
+    const logger = {
+      debug: (obj: object) => loggedLines.push(JSON.stringify(obj)),
+      info: (obj: object) => loggedLines.push(JSON.stringify(obj)),
+      warn: (obj: object) => loggedLines.push(JSON.stringify(obj)),
+      error: (obj: object) => loggedLines.push(JSON.stringify(obj)),
+      child: () => logger,
+    };
+
+    const offerUrl = `relay://127.0.0.1:${address.port}/srv_relay_lean?key=${encodeURIComponent(daemonPublicKeyB64)}&route=${routeId}`;
+    const client = createLeanHostClient(offerUrl, {
+      clientId: "cid_relay_route_test",
+      clientType: "cli",
+      reconnect: { enabled: false },
+      logger: logger as unknown as Parameters<typeof createLeanHostClient>[1]["logger"],
+    });
+    try {
+      await client.connect();
+      expect(client.getLastServerInfoMessage()?.serverId).toBe("srv_relay_lean");
+      expect(dialedUrls[0]).toContain(`serverId=${routeId}`);
+      expect(loggedLines.join("\n")).not.toContain(routeId);
     } finally {
       await client.close();
       await new Promise<void>((resolve) => wss.close(() => resolve()));

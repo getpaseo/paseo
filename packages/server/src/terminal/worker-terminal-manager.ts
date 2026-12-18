@@ -1,3 +1,4 @@
+import { TerminalRenameUnsupportedError } from "./terminal-rename-error.js";
 import type { TerminalReplaySink, TerminalReplayMetadata } from "./terminal-replay.js";
 import { randomBytes, randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
@@ -51,7 +52,6 @@ import type {
 } from "./terminal-manager.js";
 import {
   classifyTerminalWorkerProtocol,
-  TERMINAL_WORKER_PROTOCOL_VERSION,
   type TerminalWorkerProtocolFit,
 } from "./terminal-worker-protocol.js";
 import type {
@@ -114,7 +114,6 @@ export interface TerminalCreateEnvironment {
 
 interface WorkerTerminalManagerOptions {
   worker: TerminalWorkerConnection;
-  workerProtocolVersion?: number;
   /** Reconnects a surviving worker; null means it is confirmed gone or the owner stopped. */
   reconnect?: () => Promise<TerminalWorkerConnection | null>;
   requestTimeoutMs?: number;
@@ -190,6 +189,13 @@ export function createWorkerTerminalManager(
     new Set<TerminalWorkspaceContributionChangedListener>();
   let workerDisconnected = false;
   let closePromise: Promise<void> | null = null;
+
+  function isV8WorkspaceLaunchWorker(state: WorkerTerminalState): boolean {
+    // COMPAT(v8WorkspaceLaunch): remove when protocol 8 stops draining.
+    // The launch preview published this key even on ordinary terminals. Main's v8
+    // worker omitted it and added the persistent title request instead.
+    return worker.protocolVersion === 8 && Object.hasOwn(state, "workspaceScriptName");
+  }
 
   function emitTerminalsChanged(event: TerminalsChangedEvent): void {
     for (const listener of Array.from(terminalsChangedListeners)) {
@@ -300,8 +306,7 @@ export function createWorkerTerminalManager(
         return record.state.workspaceScriptName;
       },
       get mayBeUnstampedWorkspaceScript() {
-        // COMPAT(unstampedWorkspaceScript): v7 predates launch metadata; remove when v7 stops draining.
-        return managerOptions.workerProtocolVersion === 7;
+        return worker.protocolVersion === 8 && !isV8WorkspaceLaunchWorker(record.state);
       },
       send(message: ClientMessage): void {
         if (message.type === "resize") {
@@ -394,20 +399,6 @@ export function createWorkerTerminalManager(
       },
       getTitle(): string | undefined {
         return record.info.title;
-      },
-      setTitle(nextTitle: string): void {
-        const manualTitle = nextTitle.trim();
-        if (!manualTitle) {
-          return;
-        }
-        record.info = { ...record.info, title: manualTitle };
-        for (const listener of Array.from(record.titleChangeListeners)) {
-          listener(manualTitle);
-        }
-        emitTerminalsChanged({
-          cwd: record.info.cwd,
-          terminals: listTerminalItemsForCwd(record.info.cwd),
-        });
       },
       getExitInfo(): TerminalExitInfo | null {
         return record.exitInfo;
@@ -790,6 +781,20 @@ export function createWorkerTerminalManager(
     });
   }
 
+  async function setTerminalTitle(id: string, title: string): Promise<boolean> {
+    const record = recordsById.get(id);
+    if (!record) return false;
+    const manualTitle = title.trim();
+    if (!manualTitle) return true;
+    if (isV8WorkspaceLaunchWorker(record.state)) {
+      throw new TerminalRenameUnsupportedError(
+        "This terminal was started by an older Paseo worker. Open a new terminal to rename it.",
+      );
+    }
+    const renamed = await sendRequest({ type: "setTitle", terminalId: id, title: manualTitle });
+    return renamed === true;
+  }
+
   function clearRecords(): void {
     for (const terminalId of Array.from(recordsById.keys())) {
       removeRecord(terminalId);
@@ -981,14 +986,7 @@ export function createWorkerTerminalManager(
       return metadata;
     },
 
-    setTerminalTitle(id: string, title: string): boolean {
-      const session = recordsById.get(id)?.session;
-      if (!session) {
-        return false;
-      }
-      session.setTitle(title);
-      return true;
-    },
+    setTerminalTitle,
 
     async setTerminalActivity(id: string, state: TerminalActivityState): Promise<boolean> {
       const record = recordsById.get(id);
@@ -1029,13 +1027,10 @@ export function createWorkerTerminalManager(
     ): Promise<void> {
       const record = recordsById.get(id) ?? closingRecordsById.get(id);
       const { preserveSession: requestedPreserveSession, ...killOptions } = options ?? {};
-      // COMPAT(workspaceLaunchRetainedStop): protocol 7 does not support retaining a stopped session.
       const preserveSession =
         requestedPreserveSession === true &&
         !closingRecordsById.has(id) &&
-        record?.info.retainOnExit === true &&
-        (managerOptions.workerProtocolVersion ?? TERMINAL_WORKER_PROTOCOL_VERSION) ===
-          TERMINAL_WORKER_PROTOCOL_VERSION;
+        record?.info.retainOnExit === true;
       if (record && !preserveSession) closingRecordsById.set(id, record);
       await sendRequest({
         type: "killTerminalAndWait",
@@ -1333,9 +1328,6 @@ export async function startWorkerTerminalManager(
     };
     const manager = createWorkerTerminalManager({
       worker: connection,
-      ...(typeof record.protocolVersion === "number"
-        ? { workerProtocolVersion: record.protocolVersion }
-        : {}),
       reconnect,
       ...(options.requestTimeoutMs === undefined
         ? {}

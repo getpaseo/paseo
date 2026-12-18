@@ -6,19 +6,12 @@
 
 import type { AnyCommandResult, OutputOptions } from "./types.js";
 
-/** Extract ID from item using schema definition */
-function getId<T>(item: T, idField: keyof T | ((item: T) => string)): string {
-  if (typeof idField === "function") {
-    return idField(item);
-  }
-  return String(item[idField]);
-}
-
 /** Render command result in quiet mode (IDs only) */
 export function renderQuiet<T>(result: AnyCommandResult<T>, _options: OutputOptions): string {
-  if (result.type === "single") {
-    return getId(result.data, result.schema.idField);
-  } else {
-    return result.data.map((item) => getId(item, result.schema.idField)).join("\n");
-  }
+  const { idField } = result.schema;
+  const items = result.type === "single" ? [result.data] : result.data;
+  return items
+    .map((item) => (typeof idField === "function" ? idField(item) : String(item[idField])))
+    .filter((id) => id !== null)
+    .join("\n");
 }
