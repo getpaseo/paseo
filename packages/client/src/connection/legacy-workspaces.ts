@@ -41,6 +41,8 @@ export class LegacyWorkspaces {
   private readonly agents = new Map<string, AgentRecord>();
   private readonly agentsByWorkspace = new Map<string, Set<AgentRecord>>();
   private readonly workspaceCache = new Map<string, WorkspaceRecord>();
+  // Insertion order of agents read without a project, kept for when their project returns.
+  private readonly projectlessOrders = new Map<string, number>();
   private nextOrder = 0;
 
   constructor(private readonly parseAgentSnapshot: (value: unknown) => AgentSnapshotPayload) {}
@@ -62,7 +64,10 @@ export class LegacyWorkspaces {
         },
       };
     if (message.type === "agent_update" && message.payload.kind === "upsert")
-      return { ...message, payload: { ...message.payload, agent: stamp(message.payload.agent) } };
+      return {
+        ...message,
+        payload: { ...message.payload, agent: stamp(message.payload.agent) },
+      };
     if (
       (message.type === "fetch_agent_response" ||
         message.type === "fetch_agent_timeline_response" ||
@@ -94,11 +99,26 @@ export class LegacyWorkspaces {
       this.agents.clear();
       this.agentsByWorkspace.clear();
       this.workspaceCache.clear();
+      this.projectlessOrders.clear();
       this.nextOrder = 0;
     }
     const pageIds = new Set<string>();
     const dirtyIds = new Set<string>();
     for (const entry of entries) {
+      if (!entry.project) {
+        // Projectless agents belong to no legacy workspace.
+        pageIds.add(workspaceId(entry));
+        const existing = this.agents.get(entry.agent.id);
+        if (!this.projectlessOrders.has(entry.agent.id)) {
+          this.projectlessOrders.set(entry.agent.id, existing?.order ?? this.nextOrder++);
+        }
+        if (existing) {
+          this.agents.delete(entry.agent.id);
+          this.detachMember(existing.workspaceId, existing);
+          dirtyIds.add(existing.workspaceId);
+        }
+        continue;
+      }
       const newWsId = workspaceId(entry);
       pageIds.add(newWsId);
       dirtyIds.add(newWsId);
@@ -120,7 +140,7 @@ export class LegacyWorkspaces {
         const record: AgentRecord = {
           entry,
           workspaceId: newWsId,
-          order: this.nextOrder++,
+          order: this.takeOrder(entry.agent.id),
           status,
           priority,
         };
@@ -173,7 +193,7 @@ export class LegacyWorkspaces {
       const record: AgentRecord = {
         entry,
         workspaceId: newWsId,
-        order: this.nextOrder++,
+        order: this.takeOrder(update.agent.id),
         status,
         priority,
       };
@@ -182,7 +202,10 @@ export class LegacyWorkspaces {
       return [
         {
           type: "workspace_update",
-          payload: { kind: "upsert", workspace: this.workspaceCache.get(newWsId)!.workspace },
+          payload: {
+            kind: "upsert",
+            workspace: this.workspaceCache.get(newWsId)!.workspace,
+          },
         },
       ];
     }
@@ -197,7 +220,10 @@ export class LegacyWorkspaces {
       return [
         {
           type: "workspace_update",
-          payload: { kind: "upsert", workspace: this.workspaceCache.get(oldWsId)!.workspace },
+          payload: {
+            kind: "upsert",
+            workspace: this.workspaceCache.get(oldWsId)!.workspace,
+          },
         },
       ];
     }
@@ -217,10 +243,16 @@ export class LegacyWorkspaces {
       if (newChanged) {
         changes.push({
           type: "workspace_update",
-          payload: { kind: "upsert", workspace: this.workspaceCache.get(newWsId)!.workspace },
+          payload: {
+            kind: "upsert",
+            workspace: this.workspaceCache.get(newWsId)!.workspace,
+          },
         });
       }
-      changes.push({ type: "workspace_update", payload: { kind: "remove", id: oldWsId } });
+      changes.push({
+        type: "workspace_update",
+        payload: { kind: "remove", id: oldWsId },
+      });
       return changes;
     }
 
@@ -229,13 +261,25 @@ export class LegacyWorkspaces {
       const newRecord = this.workspaceCache.get(newWsId)!;
       if (oldRecord.minOrder < newRecord.minOrder) {
         changes.push(
-          { type: "workspace_update", payload: { kind: "upsert", workspace: oldRecord.workspace } },
-          { type: "workspace_update", payload: { kind: "upsert", workspace: newRecord.workspace } },
+          {
+            type: "workspace_update",
+            payload: { kind: "upsert", workspace: oldRecord.workspace },
+          },
+          {
+            type: "workspace_update",
+            payload: { kind: "upsert", workspace: newRecord.workspace },
+          },
         );
       } else {
         changes.push(
-          { type: "workspace_update", payload: { kind: "upsert", workspace: newRecord.workspace } },
-          { type: "workspace_update", payload: { kind: "upsert", workspace: oldRecord.workspace } },
+          {
+            type: "workspace_update",
+            payload: { kind: "upsert", workspace: newRecord.workspace },
+          },
+          {
+            type: "workspace_update",
+            payload: { kind: "upsert", workspace: oldRecord.workspace },
+          },
         );
       }
       return changes;
@@ -244,12 +288,18 @@ export class LegacyWorkspaces {
     if (oldChanged) {
       changes.push({
         type: "workspace_update",
-        payload: { kind: "upsert", workspace: this.workspaceCache.get(oldWsId)!.workspace },
+        payload: {
+          kind: "upsert",
+          workspace: this.workspaceCache.get(oldWsId)!.workspace,
+        },
       });
     } else if (newChanged) {
       changes.push({
         type: "workspace_update",
-        payload: { kind: "upsert", workspace: this.workspaceCache.get(newWsId)!.workspace },
+        payload: {
+          kind: "upsert",
+          workspace: this.workspaceCache.get(newWsId)!.workspace,
+        },
       });
     }
     return changes;
@@ -271,7 +321,15 @@ export class LegacyWorkspaces {
     return members;
   }
 
+  private takeOrder(agentId: string): number {
+    const order = this.projectlessOrders.get(agentId);
+    if (order === undefined) return this.nextOrder++;
+    this.projectlessOrders.delete(agentId);
+    return order;
+  }
+
   private removeAgent(agentId: string): WorkspaceUpdate[] {
+    this.projectlessOrders.delete(agentId);
     const existing = this.agents.get(agentId);
     if (!existing) return [];
     this.agents.delete(agentId);
@@ -282,7 +340,10 @@ export class LegacyWorkspaces {
       return [
         {
           type: "workspace_update",
-          payload: { kind: "upsert", workspace: this.workspaceCache.get(wsId)!.workspace },
+          payload: {
+            kind: "upsert",
+            workspace: this.workspaceCache.get(wsId)!.workspace,
+          },
         },
       ];
     }
@@ -417,7 +478,8 @@ function isHigherPriority(candidate: AgentRecord, current: AgentRecord): boolean
 }
 
 function buildWorkspace(id: string, entry: AgentEntry, status: Workspace["status"]): Workspace {
-  const { agent, project } = entry;
+  const { agent } = entry;
+  const project = entry.project!;
   const { checkout } = project;
   return {
     id,
@@ -442,7 +504,7 @@ function buildWorkspace(id: string, entry: AgentEntry, status: Workspace["status
   };
 }
 
-function projectsEqual(a: AgentEntry["project"], b: AgentEntry["project"]): boolean {
+function projectsEqual(a: AgentProject, b: AgentProject): boolean {
   if (a === b) return true;
   if (
     a.projectKey !== b.projectKey ||
@@ -486,25 +548,29 @@ function workspacesEqual(a: Workspace, b: Workspace): boolean {
   return projectsEqual(a.project, b.project);
 }
 
+type AgentProject = NonNullable<AgentEntry["project"]>;
+
 function workspaceId(entry: AgentEntry): string {
-  return entry.agent.workspaceId ?? legacyWorkspaceId(entry.project.checkout.cwd);
+  return (
+    entry.agent.workspaceId ?? legacyWorkspaceId(entry.project?.checkout.cwd ?? entry.agent.cwd)
+  );
 }
 
-function workspaceKind(checkout: AgentEntry["project"]["checkout"]): Workspace["workspaceKind"] {
+function workspaceKind(checkout: AgentProject["checkout"]): Workspace["workspaceKind"] {
   if (!checkout.isGit) return "directory";
   if (checkout.isPaseoOwnedWorktree) return "worktree";
   return "checkout";
 }
 
 function workspaceName(entry: AgentEntry, id: string): string {
-  const name = entry.project.workspaceName?.trim();
+  const name = entry.project?.workspaceName?.trim();
   if (name) return name;
-  const branch = entry.project.checkout.currentBranch?.trim();
+  const branch = entry.project?.checkout.currentBranch?.trim();
   if (branch && branch !== "HEAD") return branch;
   return id.slice(id.lastIndexOf("/") + 1);
 }
 
-function gitRuntime(checkout: AgentEntry["project"]["checkout"]): Workspace["gitRuntime"] {
+function gitRuntime(checkout: AgentProject["checkout"]): Workspace["gitRuntime"] {
   if (!checkout.isGit) return null;
   return {
     currentBranch: checkout.currentBranch,

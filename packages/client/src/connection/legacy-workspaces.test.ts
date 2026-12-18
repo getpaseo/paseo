@@ -21,26 +21,28 @@ function legacyWorkspaceId(value: string): string {
 }
 
 function baselineWorkspaceId(entry: AgentEntry): string {
-  return entry.agent.workspaceId ?? legacyWorkspaceId(entry.project.checkout.cwd);
+  return (
+    entry.agent.workspaceId ?? legacyWorkspaceId(entry.project?.checkout.cwd ?? entry.agent.cwd)
+  );
 }
 
-function baselineWorkspaceKind(
-  checkout: AgentEntry["project"]["checkout"],
-): Workspace["workspaceKind"] {
+type AgentProject = NonNullable<AgentEntry["project"]>;
+
+function baselineWorkspaceKind(checkout: AgentProject["checkout"]): Workspace["workspaceKind"] {
   if (!checkout.isGit) return "directory";
   if (checkout.isPaseoOwnedWorktree) return "worktree";
   return "checkout";
 }
 
 function baselineWorkspaceName(entry: AgentEntry, id: string): string {
-  const name = entry.project.workspaceName?.trim();
+  const name = entry.project?.workspaceName?.trim();
   if (name) return name;
-  const branch = entry.project.checkout.currentBranch?.trim();
+  const branch = entry.project?.checkout.currentBranch?.trim();
   if (branch && branch !== "HEAD") return branch;
   return id.slice(id.lastIndexOf("/") + 1);
 }
 
-function baselineGitRuntime(checkout: AgentEntry["project"]["checkout"]): Workspace["gitRuntime"] {
+function baselineGitRuntime(checkout: AgentProject["checkout"]): Workspace["gitRuntime"] {
   if (!checkout.isGit) return null;
   return {
     currentBranch: checkout.currentBranch,
@@ -77,11 +79,17 @@ class BaselineLegacyWorkspaces {
     const changes: WorkspaceUpdate[] = [];
     for (const [id, workspace] of after) {
       if (JSON.stringify(before.get(id)) !== JSON.stringify(workspace))
-        changes.push({ type: "workspace_update", payload: { kind: "upsert", workspace } });
+        changes.push({
+          type: "workspace_update",
+          payload: { kind: "upsert", workspace },
+        });
     }
     for (const id of before.keys())
       if (!after.has(id))
-        changes.push({ type: "workspace_update", payload: { kind: "remove", id } });
+        changes.push({
+          type: "workspace_update",
+          payload: { kind: "remove", id },
+        });
     return changes;
   }
 
@@ -89,6 +97,7 @@ class BaselineLegacyWorkspaces {
     const workspaces = new Map<string, Workspace>();
     for (const entry of this.agents.values()) {
       const { agent, project } = entry;
+      if (!project) continue;
       const { checkout } = project;
       const id = baselineWorkspaceId(entry);
       const status = deriveAgentStateBucket({
@@ -140,7 +149,7 @@ function makeProject(input: {
   remoteUrl?: string | null;
   isPaseoOwnedWorktree?: boolean;
   mainRepoRoot?: string | null;
-}): AgentEntry["project"] {
+}): AgentProject {
   if (input.isGit === false) {
     return {
       projectKey: input.projectKey ?? input.cwd,
@@ -236,7 +245,7 @@ function makeEntry(input: {
         : {}),
       ...(input.archivedAt !== undefined ? { archivedAt: input.archivedAt } : {}),
     },
-    project: input.project ?? makeProject({ cwd: input.cwd }),
+    project: input.project === undefined ? makeProject({ cwd: input.cwd }) : input.project,
   };
 }
 
@@ -313,7 +322,11 @@ describe("LegacyWorkspaces", () => {
     expect(promoted).toHaveLength(1);
     expect(promoted[0]!.payload).toMatchObject({
       kind: "upsert",
-      workspace: { id: "/repo/ws1", status: "running", activityAt: "2026-06-18T10:01:00.000Z" },
+      workspace: {
+        id: "/repo/ws1",
+        status: "running",
+        activityAt: "2026-06-18T10:01:00.000Z",
+      },
     });
 
     // Removing unknown agent is a no-op
@@ -321,8 +334,34 @@ describe("LegacyWorkspaces", () => {
 
     // Removing last agent emits remove
     expect(pair.update(removeMessage("a1"))).toEqual([
-      { type: "workspace_update", payload: { kind: "remove", id: "/repo/ws1" } },
+      {
+        type: "workspace_update",
+        payload: { kind: "remove", id: "/repo/ws1" },
+      },
     ]);
+  });
+
+  test("leaves projectless agents out of legacy workspaces", () => {
+    const pair = createPair();
+    const a1 = makeEntry({ id: "a1", cwd: "/repo/ws1" });
+    const a2 = makeEntry({ id: "a2", cwd: "/repo/ws1", status: "running" });
+    expect(pair.read([a1, a2], true).map((workspace) => workspace.status)).toEqual(["running"]);
+    const a2Projectless = makeEntry({
+      id: "a2",
+      cwd: "/repo/ws1",
+      status: "running",
+      project: null,
+    });
+    expect(pair.read([a2Projectless], false).map((workspace) => workspace.status)).toEqual([
+      "done",
+    ]);
+    expect(pair.read([a1], false).map((workspace) => workspace.status)).toEqual(["done"]);
+    // a2 keeps its place ahead of a3 when its project returns.
+    const a3 = makeEntry({ id: "a3", cwd: "/repo/ws1", updatedAt: "2026-06-18T10:05:00.000Z" });
+    pair.read([a3], false);
+    pair.update(removeMessage("a1"));
+    expect(pair.read([makeEntry({ id: "a2", cwd: "/repo/ws1" })], false)).toHaveLength(1);
+    expect(pair.read([makeEntry({ id: "a4", cwd: "/scratch", project: null })], true)).toEqual([]);
   });
 
   test("handles priority promotion, demotion, and insertion-order tie-breaking", () => {
@@ -367,7 +406,11 @@ describe("LegacyWorkspaces", () => {
     expect(added).toHaveLength(1);
     expect(added[0]!.payload).toMatchObject({
       kind: "upsert",
-      workspace: { id: "/repo/ws1", status: "running", activityAt: "2026-06-18T10:02:00.000Z" },
+      workspace: {
+        id: "/repo/ws1",
+        status: "running",
+        activityAt: "2026-06-18T10:02:00.000Z",
+      },
     });
 
     // Demoting winner back to idle restores a1 (earliest insertion order), not a2
@@ -384,7 +427,11 @@ describe("LegacyWorkspaces", () => {
     expect(demoted).toHaveLength(1);
     expect(demoted[0]!.payload).toMatchObject({
       kind: "upsert",
-      workspace: { id: "/repo/ws1", status: "done", activityAt: "2026-06-18T10:00:00.000Z" },
+      workspace: {
+        id: "/repo/ws1",
+        status: "done",
+        activityAt: "2026-06-18T10:00:00.000Z",
+      },
     });
 
     // Archiving a1 promotes a2 (order 1 < order 2)
@@ -401,7 +448,11 @@ describe("LegacyWorkspaces", () => {
     expect(archived).toHaveLength(1);
     expect(archived[0]!.payload).toMatchObject({
       kind: "upsert",
-      workspace: { id: "/repo/ws1", status: "done", activityAt: "2026-06-18T10:05:00.000Z" },
+      workspace: {
+        id: "/repo/ws1",
+        status: "done",
+        activityAt: "2026-06-18T10:05:00.000Z",
+      },
     });
   });
 
@@ -471,8 +522,16 @@ describe("LegacyWorkspaces", () => {
     const pair = createPair();
     const page1 = pair.read(
       [
-        makeEntry({ id: "a1", cwd: "/repo/ws1", updatedAt: "2026-06-18T10:00:00.000Z" }),
-        makeEntry({ id: "a2", cwd: "/repo/ws2", updatedAt: "2026-06-18T10:01:00.000Z" }),
+        makeEntry({
+          id: "a1",
+          cwd: "/repo/ws1",
+          updatedAt: "2026-06-18T10:00:00.000Z",
+        }),
+        makeEntry({
+          id: "a2",
+          cwd: "/repo/ws2",
+          updatedAt: "2026-06-18T10:01:00.000Z",
+        }),
       ],
       true,
     );
@@ -481,7 +540,11 @@ describe("LegacyWorkspaces", () => {
     // Page 2 mentions ws3 first and ws1 second; ws1 was already seen earlier so ws1 comes first
     const page2 = pair.read(
       [
-        makeEntry({ id: "a3", cwd: "/repo/ws3", updatedAt: "2026-06-18T10:02:00.000Z" }),
+        makeEntry({
+          id: "a3",
+          cwd: "/repo/ws3",
+          updatedAt: "2026-06-18T10:02:00.000Z",
+        }),
         makeEntry({
           id: "a4",
           cwd: "/repo/ws1",
@@ -497,9 +560,21 @@ describe("LegacyWorkspaces", () => {
     // Duplicate agent ID moving workspaces within a single reset read
     const dupPage = pair.read(
       [
-        makeEntry({ id: "x1", cwd: "/repo/old", updatedAt: "2026-06-18T10:00:00.000Z" }),
-        makeEntry({ id: "x2", cwd: "/repo/mid", updatedAt: "2026-06-18T10:01:00.000Z" }),
-        makeEntry({ id: "x1", cwd: "/repo/new", updatedAt: "2026-06-18T10:02:00.000Z" }),
+        makeEntry({
+          id: "x1",
+          cwd: "/repo/old",
+          updatedAt: "2026-06-18T10:00:00.000Z",
+        }),
+        makeEntry({
+          id: "x2",
+          cwd: "/repo/mid",
+          updatedAt: "2026-06-18T10:01:00.000Z",
+        }),
+        makeEntry({
+          id: "x1",
+          cwd: "/repo/new",
+          updatedAt: "2026-06-18T10:02:00.000Z",
+        }),
       ],
       true,
     );
@@ -544,7 +619,10 @@ describe("LegacyWorkspaces", () => {
         cwd,
         workspaceId: nextInt(3) === 0 ? undefined : cwd,
         status,
-        updatedAt: `2026-06-18T10:${String(Math.floor(tick / 60) % 60).padStart(2, "0")}:${String(tick % 60).padStart(2, "0")}.000Z`,
+        updatedAt: `2026-06-18T10:${String(Math.floor(tick / 60) % 60).padStart(
+          2,
+          "0",
+        )}:${String(tick % 60).padStart(2, "0")}.000Z`,
         requiresAttention,
         attentionReason: requiresAttention ? "finished" : null,
         attentionTimestamp: requiresAttention

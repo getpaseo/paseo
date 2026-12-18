@@ -1,74 +1,94 @@
 ---
 title: 更新
-description: Paseo 如何发布版本、稳定版与测试版渠道的区别，以及如何提前获取更新。
+description: Paseo 如何发布版本、稳定版与 Nightly 的区别，以及如何在两者之间切换。
 nav: 更新
 ---
 
 # 更新 {#updates}
 
-Paseo 通过两个渠道发布更新：**Stable**（稳定版）和 **Beta**（测试版）。
+Paseo 通过两个通道发布：**Stable**（稳定版）和 **Nightly**。
 
-大多数版本在稳定版渠道发布。测试版是候选版本，让你在新内容推送给所有人之前先行测试。
+稳定版是默认选项。`main` 有更改的日子会构建新的 Nightly，让你在这些更改进入稳定版之前先行试用。
 
 ## 版本号 {#version-numbers}
 
-Paseo 遵循带预发布标签的[语义化版本](https://semver.org)。
+Paseo 遵循[语义化版本](https://semver.org)。
 
 稳定版看起来是这样：
 
 ```
-v0.1.90
+v0.21.3
 ```
 
-同一版本的测试版看起来是这样：
+Nightly 使用下一个稳定版补丁号，加上 UTC 构建日期和当天的构建序号：
 
 ```
-v0.1.90-beta.1
+0.21.4-nightly.20261214.1
 ```
 
-如果某个版本需要更多测试，我们会发布更多测试版：
+Nightly 排在它所跟随的稳定版（`0.21.3`）之后、下一个稳定版（`0.21.4`）之前。
 
-```
-v0.1.92-beta.1
-v0.1.92-beta.2
-v0.1.92-beta.3
-```
+## 稳定版 {#stable}
 
-版本准备就绪后，最终的稳定版标签是 `v0.1.92`，而不是 `v0.1.93`。这些测试版是通往同一个稳定版本的检查点。
-
-## 稳定版渠道 {#stable-channel}
-
-稳定版渠道是默认渠道。桌面端稳定版会在 **18 小时**内逐步推送：先推送给一小部分用户，再在随后的几小时内推送给所有人。这样即使有意外问题漏网，也不会同时影响所有人。
+稳定版是默认选项。桌面端稳定版会在 **18 小时**内逐步推送：先推送给一小部分用户，再在随后的几小时内推送给所有人。这样即使有意外问题漏网，也不会同时影响所有人。
 
 桌面应用更新后，会等待 **24 小时**再接收下一个常规版本，因此频繁发版不会带来频繁重启。紧急修复不受这段等待限制。在应用中点击 **检查** 会跳过分批推送和等待，立即安装。
 
 大多数用户应该使用稳定版。
 
-## 测试版渠道 {#beta-channel}
+## Nightly {#nightly}
 
-测试版渠道在每个预发布版本发布后立即收到它，没有推送延迟。当某个测试版升级为稳定版时，测试版用户也会立即收到这个稳定版更新。
+当 `main` 有新更改时，每晚发布一个新的 Nightly。它可能会出问题。如果你日常工作依赖 Paseo，请选择稳定版。
 
-测试版是提前获得修复和新功能的最佳方式。如果遇到 bug，请报告；测试版的反馈让稳定版更加可靠。
+| 平台    | 获取 Nightly 的方式                                                                                                                                                 |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 桌面端  | 打开 **设置 → 关于**，在 **发布通道** 下选择 **Nightly** 并确认。                                                                                                   |
+| CLI     | 运行 `npm install -g @getpaseo/cli@nightly`。直接运行 `npm install -g @getpaseo/cli` 仍使用稳定版。                                                                 |
+| Android | 从[下载页面](https://paseo.sh/download?channel=nightly)下载 Nightly APK。它会作为 **Paseo Nightly**（`sh.paseo.nightly`）与稳定版 **Paseo**（`sh.paseo`）并行安装。 |
+| iOS     | 加入 [Paseo Beta TestFlight 群组](https://testflight.apple.com/join/Y5HpSQjJ)。TestFlight 构建会直接覆盖 App Store 版 Paseo。                                       |
 
-### 如何加入测试版渠道 {#how-to-join-the-beta-channel}
+你也可以在[下载页面](https://paseo.sh/download?channel=nightly)下载各平台最新的 Nightly。
 
-| 平台          | 获取测试版的方式                                                                                 |
-| ------------- | ------------------------------------------------------------------------------------------------ |
-| iOS 和 iPadOS | 加入 [Paseo TestFlight 测试版](https://testflight.apple.com/join/Y5HpSQjJ)。                     |
-| Android       | 从 [GitHub releases 页面](https://github.com/getpaseo/paseo/releases)的预发布版本下载 APK。      |
-| 桌面端        | 打开 **设置 → 关于**，在 **发布通道** 下选择 **Beta**。                                          |
-| CLI           | 运行 `npm install -g @getpaseo/cli@beta`。直接运行 `npm install -g @getpaseo/cli` 仍使用稳定版。 |
+在 TestFlight 中，iOS Nightly 的版本号显示为 `0.999.0`，并带有每日构建号（例如 `2026121501`）。你可以在应用的 **设置 → 关于** 或 TestFlight 的 **测试内容**（What to Test）中查看确切的 Nightly 版本号。
 
-在桌面应用中选择 **Beta** 后，应用就会检查测试版更新。
+选择 Nightly 只改变更新的来源，不改变安装方式。你的 **自动更新** 设置仍然生效：
+
+| 设置   | 发布新的 Nightly 时                    |
+| ------ | -------------------------------------- |
+| 自动   | 应用在后台下载，并在你重启时安装。     |
+| 仅通知 | 应用提示有可用更新，只在你选择时下载。 |
+| 关闭   | 在你点击 **检查** 之前不会有任何操作。 |
+
+Nightly 不经过稳定版的分批推送和 24 小时等待。选择 **自动** 时，`main` 有更改的任何一天你都可能收到新构建。
+
+在应用中更新守护进程时，Nightly CLI 会继续使用 `nightly`，稳定版 CLI 会继续使用 `latest`。
+
+### 切换回稳定版 {#going-back-to-stable}
+
+在桌面端，在 **发布通道** 下选择 **Stable**。之后不会再收到 Nightly。更新从不安装更旧的版本，所以当前的 Nightly 会保留，直到更新的稳定版发布。如果想立即使用稳定版，请从[下载页面](https://paseo.sh/download)安装。
+
+对于 CLI，运行 `npm install -g @getpaseo/cli@latest`。即使稳定版比你的 Nightly 旧，npm 也会安装稳定版。
+
+在 Android 上，**Paseo Nightly** 与稳定版 **Paseo** 分开安装，你可以随时继续使用稳定版或卸载 Paseo Nightly。
+
+在 iOS 上，从 App Store 重新安装 **Paseo** 即可立即替换 TestFlight 构建并切回稳定版。
+
+### 从测试版迁移 {#coming-from-beta}
+
+在桌面端、CLI 和 iOS 上，Nightly 取代了 Beta 通道。
+
+- **桌面端**：原来的 Beta 设置现在按稳定版处理。选择 **Nightly** 可以继续提前获取构建。
+- **CLI**：npm 上的 `beta` 标签不再更新。请用 `@latest` 或 `@nightly` 重新安装。
+- **iOS**：现有的 **Paseo Beta** TestFlight 群组现在会自动接收 Nightly 构建和稳定版，无需新的邀请链接。
 
 ## 应用商店 {#app-stores}
 
 桌面端版本和 CLI 通常最先提供。App Store 和 Play Store 的版本需要经过审核，可能会滞后。
 
-App Store 和 Play Store 的商店页面只提供稳定版构建。在 iOS 上，[TestFlight 测试版](https://testflight.apple.com/join/Y5HpSQjJ)就是测试版渠道。每个测试版都会在通过 Apple 的测试版审核后上传到 TestFlight，稳定版也会上传到那里，所以 TestFlight 测试者始终使用最新构建。Android 没有 Play Store 测试版，请从 GitHub 安装测试版 APK。
+App Store 和 Play Store 的商店页面只提供稳定版构建。[Paseo Beta TestFlight 群组](https://testflight.apple.com/join/Y5HpSQjJ)会同时接收 Nightly 构建和稳定版。
 
 ## 出现问题怎么办 {#what-to-do-if-something-breaks}
 
-测试版难免有不完善之处。如果某个测试版带来问题，你可以在 **设置 → 关于 → 发布通道** 中切换回稳定版渠道。下一个稳定版更新会正常安装。
+通过 **设置 → 关于 → 报告问题**，或侧边栏中的 **帮助 → 创建 GitHub Issue** 报告问题。报告会自动填入你正在使用的版本，包括 Nightly 构建号。
 
-如果你需要一个尚未发布到稳定版的修复，请留在测试版并报告问题。测试版中发现的大多数问题都会在稳定版发布前修复。
+要停止接收 Nightly，请[切换回稳定版](#going-back-to-stable)。

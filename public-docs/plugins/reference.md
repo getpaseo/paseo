@@ -649,6 +649,7 @@ interface UsageSourceRegistration {
   icon?: string;
   provider?: string;
   providers?: readonly string[];
+  locatorEnvKeys?: readonly string[];
   input: ZodType;
   refresh?: "automatic" | "manual";
   discover(scope: UsageScope): Promise<UsageAccount[]>;
@@ -684,13 +685,13 @@ The host's Usage list also runs session discovery once for each enabled provider
 config-directory or credential-store locator env var, so a custom provider's login appears before any
 of its agents run. The daemon dispatches that scope **only** to usage sources whose declared
 `providers` list explicitly includes that provider's base ID (or its own ID when it extends none),
-with no `model` and with `env` filtered to this explicit allowlist of non-secret locator variables:
-`HOME`, `USERPROFILE`, `USER`, `APPDATA`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`,
-`CLAUDE_CONFIG_DIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_CONFIG_DIR`,
-`OPENCODE_DB`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`, `PI_PROFILE`, `OMP_PROFILE`,
-`KIMI_CODE_HOME`, and `AGENT_CLI_CREDENTIAL_STORE`. Auth tokens, API keys, and arbitrary env entries
-are stripped. The daemon sets the `harness` of each login found this way to the provider's label, so
-a failed login names its provider. A login that global discovery found first keeps its `harness`.
+with no `model` and with `env` filtered to the standard OS/XDG locator variables (`HOME`,
+`USERPROFILE`, `USER`, `APPDATA`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`) plus
+any source-declared `locatorEnvKeys`. Undeclared provider env entries (such as auth tokens, API keys,
+and arbitrary config vars) are stripped by default; only the source declaring `provider` (within the owning plugin or built-in plugins) also receives
+the provider's resolved `launch` (command, args, and full resolved env). The daemon sets the `harness` of each login found this way to the
+provider's label, so a failed login names its provider. A login that global discovery found first
+keeps its `harness`.
 
 Inputs name credential stores; never put credentials in inputs or reports. Paseo validates each
 input against your schema before calling `fetch()`. The same key in any scope is the same report;
@@ -1146,6 +1147,34 @@ sidebar content region. It returns cleanup. The user selects one view in Setting
 registration does not activate it. See [Build a sidebar view](sidebar-views.md) for the props,
 ref-based queries and actions, device state and theme tokens.
 
+`client.sidebarView` (`PluginSidebarViewController`) lets a plugin inspect and switch among its
+own registered sidebar views plus `"default"`:
+
+- `isActive(viewId)` returns `true` when that view (or `"default"`) is currently active; views
+  not owned by this plugin installation always return `false`.
+- `select(viewId)` switches to one of this plugin's registered `viewId`s (or `"default"`). Calling
+  it with an unowned view ID rejects without changing the active view.
+- `selectDefault()` restores `"default"`.
+- `toggle(viewId)` activates `viewId` when inactive, or switches back to `"default"` when active.
+- `subscribe(listener)` notifies when the active sidebar view selection changes and returns a
+  cleanup function; Paseo also releases active subscriptions when the plugin stops.
+
+```ts
+const stop = client.addSidebarView({
+  id: "agents",
+  title: "Agents",
+  Component: AgentsView,
+});
+
+const unsub = client.sidebarView.subscribe(() => {
+  if (client.sidebarView.isActive("agents")) {
+    // React to activation.
+  }
+});
+
+await client.sidebarView.toggle("agents");
+```
+
 ## Screens and sidebar items
 
 A screen is a full page of plugin UI. A sidebar item is a component Paseo renders in the sidebar
@@ -1208,7 +1237,7 @@ export default function contribute(client: PluginClientContext) {
 
 | Field        | Meaning                                                                                                                                                                                                                                                                                                                           |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `theme`      | Typed `PluginTheme` color tokens for the active Paseo theme.                                                                                                                                                                                                                                                                      |
+| `theme`      | Typed `PluginTheme` color and font-size tokens for the active Paseo theme.                                                                                                                                                                                                                                                        |
 | `host`       | Selected host `id` and display `label`.                                                                                                                                                                                                                                                                                           |
 | `layout`     | `compact` and the `ios`, `android`, or `web` platform.                                                                                                                                                                                                                                                                            |
 | `params`     | The params the screen was opened with, as string keys and values. `{}` when none.                                                                                                                                                                                                                                                 |
@@ -1809,6 +1838,19 @@ when rendering across hosts, such as in a sidebar view.
 
 Unknown providers render Paseo's standard provider fallback.
 
+`ProjectIcon` renders a project's configured icon or its deterministic lettered placeholder. Import it alongside `ProviderIcon` from `@getpaseo/plugin/client/ui`.
+
+```tsx
+<ProjectIcon project={project} size={18} />
+```
+
+| Prop          | Type         | Required | Behavior                                                                        |
+| ------------- | ------------ | -------- | ------------------------------------------------------------------------------- |
+| `project`     | `ProjectRef` | Yes      | Target project reference (`hostId` and `id`, resolved from Paseo's host store). |
+| `size`        | `number`     | No       | Icon width and height in px. Defaults to 16.                                    |
+| `displayName` | `string`     | No       | Fallback name for the lettered placeholder. Defaults to the host project name.  |
+| `testID`      | `string`     | No       | Optional test identifier forwarded to the icon container.                       |
+
 ## Chat footer items {#chat-footer-items}
 
 `client.addChatFooterItem({ id, Component })` registers a per-agent component at the bottom of each interactive scrolling chat on the plugin's host and returns a cleanup function. Use it for live per-agent status, follow-up prompts, or action cards that scroll with the conversation instead of staying pinned above the composer.
@@ -2000,7 +2042,7 @@ limit rather than truncating it. Daemons that support this operation advertise
 
 Plugin UI runs on desktop, browser, iOS, and Android, across every Paseo theme. `theme` is a typed `PluginTheme` mapped from the active host theme. Color and spacing must come from those props. Hardcoded colors and unstyled `Text` break when the host theme changes.
 
-Recreate styles when `theme` or `layout.compact` changes.
+Recreate styles when `theme` or `layout.compact` changes. `theme.fontSize` exposes `PluginFontSizes` tokens (`sm`, `base`, `lg`, `xl`, `"2xl"`, `"3xl"`, `"4xl"`, `content`, and `code`) scaled by Settings > Appearance (Interface, Content, and Code size). Because `theme.fontSize` is optional on older Paseo apps, provide a numeric fallback such as `theme.fontSize?.base ?? 14`.
 
 | Key                             | Required for               | Use it for                          |
 | ------------------------------- | -------------------------- | ----------------------------------- |
@@ -2015,6 +2057,15 @@ Recreate styles when `theme` or `layout.compact` changes.
 | `theme.colors.statusSuccess`    | Success feedback           | Success messages and indicators     |
 | `theme.colors.statusWarning`    | Warning feedback           | Warning messages and indicators     |
 | `theme.colors.statusDanger`     | Failure copy               | Error messages and destructive text |
+| `theme.fontSize?.sm`            | Small labels               | Captions and compact metadata       |
+| `theme.fontSize?.base`          | Body text                  | Default labels, rows, and buttons   |
+| `theme.fontSize?.lg`            | Subheadings                | Section headers                     |
+| `theme.fontSize?.xl`            | Screen titles              | Panel and screen headings           |
+| `theme.fontSize?.["2xl"]`       | Display headings           | Large section titles                |
+| `theme.fontSize?.["3xl"]`       | Prominent headings         | Oversized titles                    |
+| `theme.fontSize?.["4xl"]`       | Hero numbers               | Large KPI or hero headings          |
+| `theme.fontSize?.content`       | Reading text               | Scales with Content size setting    |
+| `theme.fontSize?.code`          | Monospace blocks           | Scales with Code size setting       |
 | `layout.compact`                | Padding and stacking       | `true` on mobile and narrow windows |
 | `layout.platform`               | Platform-specific behavior | `ios`, `android`, or `web`          |
 
@@ -2087,9 +2138,7 @@ plugin's other contributions fail to load with it, so raise `requirements.paseo`
 `appearance` is `"light"` or `"dark"`. Paseo uses it to select the matching surface, status,
 diff, syntax, terminal, and shadow derivation.
 
-Only one contributed theme is active at a time. Selecting one persists the choice; if the plugin is
-later disabled or removed, Paseo falls back to the default theme rather than leaving the app
-unpainted.
+Only one contributed theme is active at a time. Selecting one persists the choice and its palette, so the app opens in that theme before the plugin has loaded and keeps it while the host reconnects. If the plugin is later disabled or removed, Paseo falls back to the default theme once that host has loaded its plugins without it, rather than leaving the app unpainted.
 
 Themes need a host that supports them. A client released before `addTheme` cannot evaluate that client entry and reports
 `client.addTheme is not a function`. Update the client.
@@ -2367,11 +2416,11 @@ Workspace snapshot fields:
 | Field                | Type                                                                           |
 | -------------------- | ------------------------------------------------------------------------------ |
 | `id`                 | `string`                                                                       |
-| `projectId`          | `string`                                                                       |
-| `projectDisplayName` | `string`                                                                       |
-| `projectRootPath`    | `string`                                                                       |
+| `projectId`          | `string \| null`                                                               |
+| `projectDisplayName` | `string \| null`                                                               |
+| `projectRootPath`    | `string \| null`                                                               |
 | `directory`          | `string`                                                                       |
-| `projectKind`        | `"git" \| "non_git" \| "directory"`                                            |
+| `projectKind`        | `"git" \| "non_git" \| "directory" \| null`                                    |
 | `kind`               | `"directory" \| "local_checkout" \| "checkout" \| "worktree"`                  |
 | `name`               | `string`                                                                       |
 | `title`              | `string \| null`                                                               |
@@ -2381,6 +2430,8 @@ Workspace snapshot fields:
 | `diffStat`           | `{ additions: number; deletions: number } \| null`                             |
 | `parentWorkspace`    | `WorkspaceRef \| null`                                                         |
 | `metadata`           | `Readonly<Record<string, JsonValue>>`                                          |
+
+A workspace can belong to no project. Its `project` ref and `project*` fields are then `null`.
 
 Agent snapshot fields:
 
@@ -4250,6 +4301,9 @@ paseo plugin reload my-plugin
 paseo plugin logs my-plugin
 paseo plugin disable my-plugin
 paseo plugin enable my-plugin
+paseo plugin require my-plugin
+paseo plugin unrequire my-plugin
+paseo plugin unrequire my-plugin --offline
 paseo plugin remove my-plugin
 ```
 
@@ -4309,6 +4363,28 @@ Settings; see [Plugin sources](#plugin-sources) for install syntax.
 The daemon-wide **Enable plugins** switch lives under **Settings → Plugins**. A configured plugin remains `disabled` until that switch and the plugin's own enabled state are both on.
 
 The switch is the root `pluginsEnabled` field in `config.json`. After changing it, run `paseo reload --json`. Enabling starts every configured plugin whose own `enabled` value is not `false`; disabling tears down all plugins. No daemon restart is required. Manual edits to plugin source entries are not reloaded; use the plugin lifecycle commands for those.
+
+## Required plugins
+
+Mark an installed, running plugin as required when the daemon must not run without it, such as a
+launch-wrap sandbox plugin. Open the plugin's three-dot menu under **Settings → Plugins** and
+toggle **Required**, run `paseo plugin require <id>`, or add `"required": true` to its entry under
+`plugins` in `config.json`.
+
+- **Startup**: The daemon refuses to start if `pluginsEnabled` is not `true` or if any enabled
+  required plugin fails to compile, load, or initialize. Schedules wait for plugins to start before
+  dispatching.
+- **Runtime**: If a running required plugin exits unexpectedly, the daemon closes open agents and
+  terminals and stops with a non-zero exit code without restarting.
+- **Reload and updates**: Reloading a required plugin compiles and validates the source on disk
+  before stopping the running process. If the new process still fails to start after the old one
+  stops, the daemon stops to fail closed.
+- **Intentional changes**: Disabling or removing a required plugin clears its `required` flag and
+  stops the plugin cleanly without stopping the daemon. Turning off `pluginsEnabled` is rejected
+  while any enabled plugin is required.
+- **Offline recovery**: If a required plugin prevents the daemon from starting, fix the plugin or
+  run `paseo plugin unrequire <id> --offline` (or remove `"required": true` from `config.json`)
+  before starting the daemon again.
 
 ## Load failures
 

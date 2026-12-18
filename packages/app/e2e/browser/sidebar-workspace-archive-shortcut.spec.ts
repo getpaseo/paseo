@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { test, expect, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
@@ -61,7 +62,9 @@ async function expectArchived(page: Page, workspace: SeededWorkspace, workspaceU
 }
 
 test.describe("Archive workspace shortcut", () => {
-  test("archives the active workspace while its row is rendered", async ({ page }) => {
+  test("archives the active workspace while its row is rendered without removing its local checkout", async ({
+    page,
+  }) => {
     const workspace = await seedWorkspace({ repoPrefix: "archive-shortcut-expanded-" });
 
     try {
@@ -71,6 +74,7 @@ test.describe("Archive workspace shortcut", () => {
       await pressArchiveShortcut(page);
 
       await expectArchived(page, workspace, workspaceUrl);
+      expect(existsSync(workspace.repoPath)).toBe(true);
     } finally {
       await workspace.cleanup();
     }

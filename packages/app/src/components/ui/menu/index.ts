@@ -8,7 +8,14 @@
  * See docs/menus.md.
  */
 
-export { MenuRoot, MenuTrigger, type MenuTriggerProps, type MenuTriggerState } from "./menu-root";
+export {
+  MenuRoot,
+  MenuTrigger,
+  useMenuTrigger,
+  type MenuTriggerBinding,
+  type MenuTriggerProps,
+  type MenuTriggerState,
+} from "./menu-root";
 export {
   MenuSurface,
   useMenuSurface,

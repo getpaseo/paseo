@@ -1,6 +1,5 @@
 import type { TFunction } from "i18next";
 import { i18n } from "@/i18n/i18next";
-import type { UsageSummaryLines } from "./summary-lines";
 import {
   formatPct,
   formatDisplayPct,
@@ -85,24 +84,6 @@ export function pinnedUsageMeasureKey(sources: readonly PinnedUsageSource[]): st
       ].join("\u0000"),
     )
     .join("\u0001");
-}
-
-/**
- * How many lines the summary row holds. Until the list is complete and measured it never drops
- * below the remembered count: a first source that fits on one line would otherwise shrink the row, and the
- * rest would grow it back.
- */
-export function usageSummaryRowLines(input: {
-  /** The lines the summary measured, or null before it has. */
-  measured: UsageSummaryLines | null;
-  /** The lines the item last settled on. */
-  reserved: UsageSummaryLines;
-  /** The list has loaded and the summary measured for its final content. */
-  complete: boolean;
-}): UsageSummaryLines {
-  if (input.measured === null) return input.reserved;
-  if (input.complete) return input.measured;
-  return input.measured === 2 || input.reserved === 2 ? 2 : 1;
 }
 
 /**
