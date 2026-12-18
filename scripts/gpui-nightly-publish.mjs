@@ -234,6 +234,15 @@ function validateUpstreamAttemptJobs(jobs, run) {
   };
 }
 
+function isCreatedWithinWindow(createdAt, attemptWindow) {
+  const timestampMs = Date.parse(createdAt ?? "");
+  return (
+    Number.isFinite(timestampMs) &&
+    timestampMs >= attemptWindow.startMs &&
+    timestampMs <= attemptWindow.endMs
+  );
+}
+
 function validateEligibleNightlyEntry({ state, headSha, attemptWindow }) {
   if (!state || state.nightlies.length === 0) {
     return { reason: "nightly.json is missing or empty." };
@@ -255,21 +264,15 @@ function validateEligibleNightlyEntry({ state, headSha, attemptWindow }) {
     };
   }
 
-  const newestCreatedMs = Date.parse(newest.createdAt ?? "");
-  const isCreatedWithinAttempt =
-    Number.isFinite(newestCreatedMs) &&
-    newestCreatedMs >= attemptWindow.startMs &&
-    newestCreatedMs <= attemptWindow.endMs;
-  if (!isCreatedWithinAttempt) {
+  if (!isCreatedWithinWindow(newest.createdAt, attemptWindow)) {
     return {
       reason: `Newest Nightly ${newest.version} (${newest.createdAt}) was not created within this run attempt.`,
     };
   }
 
-  const createdInWindow = state.nightlies.filter((entry) => {
-    const ms = Date.parse(entry?.createdAt ?? "");
-    return Number.isFinite(ms) && ms >= attemptWindow.startMs && ms <= attemptWindow.endMs;
-  });
+  const createdInWindow = state.nightlies.filter((entry) =>
+    isCreatedWithinWindow(entry?.createdAt, attemptWindow),
+  );
   if (createdInWindow.length !== 1) {
     return {
       reason: `Expected exactly 1 Nightly created in attempt window, found ${createdInWindow.length}.`,

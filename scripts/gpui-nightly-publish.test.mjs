@@ -743,26 +743,7 @@ test("publishGpuiNightly paginates >100 assets, uploads sums last without --clob
     tarContent: harness.tarContent,
   });
   try {
-    const result = await publishGpuiNightly(
-      {
-        repo: REPO,
-        tag: NIGHTLY_RELEASE_TAG,
-        version: VERSION,
-        commit: COMMIT,
-        macosDir: fixture.macosDir,
-        linuxDir: fixture.linuxDir,
-        stagedDir: fixture.stagedDir,
-      },
-      {
-        runGh: harness.runGh,
-        hashRemoteAsset: harness.hashRemoteAsset,
-        sleep: async () => {},
-        log: () => {},
-        warn: () => {},
-        uploadAttempts: 1,
-        uploadBackoffMs: 0,
-      },
-    );
+    const result = await harness.publish(fixture);
 
     assert.equal(result.status, "uploaded");
     assert.deepEqual(
@@ -810,25 +791,7 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
           },
         ],
       });
-      const res = await publishGpuiNightly(
-        {
-          repo: REPO,
-          version: VERSION,
-          commit: COMMIT,
-          macosDir: fixture.macosDir,
-          linuxDir: fixture.linuxDir,
-          stagedDir: fixture.stagedDir,
-        },
-        {
-          runGh: harness.runGh,
-          hashRemoteAsset: harness.hashRemoteAsset,
-          sleep: async () => {},
-          log: () => {},
-          warn: () => {},
-          uploadAttempts: 1,
-          uploadBackoffMs: 0,
-        },
-      );
+      const res = await harness.publish(fixture);
       assert.equal(res.status, "already_present");
       assert.deepEqual(harness.actions, [
         `delete:13:Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-${OLDER_VERSION}.dmg`,
@@ -840,29 +803,7 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
       const harness = createReleaseHarness({
         initialAssets: [{ id: 10, name: names.dmg, content: Buffer.from("different-dmg") }],
       });
-      await assert.rejects(
-        () =>
-          publishGpuiNightly(
-            {
-              repo: REPO,
-              version: VERSION,
-              commit: COMMIT,
-              macosDir: fixture.macosDir,
-              linuxDir: fixture.linuxDir,
-              stagedDir: fixture.stagedDir,
-            },
-            {
-              runGh: harness.runGh,
-              hashRemoteAsset: harness.hashRemoteAsset,
-              sleep: async () => {},
-              log: () => {},
-              warn: () => {},
-              uploadAttempts: 1,
-              uploadBackoffMs: 0,
-            },
-          ),
-        /conflict/i,
-      );
+      await assert.rejects(() => harness.publish(fixture), /conflict/i);
       assert.deepEqual(harness.actions, []);
     }
 
@@ -880,29 +821,7 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
         ],
         failUploadName: names.checksums,
       });
-      await assert.rejects(
-        () =>
-          publishGpuiNightly(
-            {
-              repo: REPO,
-              version: VERSION,
-              commit: COMMIT,
-              macosDir: fixture.macosDir,
-              linuxDir: fixture.linuxDir,
-              stagedDir: fixture.stagedDir,
-            },
-            {
-              runGh: harness.runGh,
-              hashRemoteAsset: harness.hashRemoteAsset,
-              sleep: async () => {},
-              log: () => {},
-              warn: () => {},
-              uploadAttempts: 1,
-              uploadBackoffMs: 0,
-            },
-          ),
-        /Failed to upload/,
-      );
+      await assert.rejects(() => harness.publish(fixture), /Failed to upload/);
       assert.deepEqual(harness.actions, [
         `upload:5001:${names.tarGz}`,
         `delete:5001:${names.tarGz}`,
@@ -922,25 +841,7 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
       const harness = createReleaseHarness({
         state: makeNightlyState({ version: NEWER_VERSION, commit: OTHER_COMMIT }),
       });
-      const res = await publishGpuiNightly(
-        {
-          repo: REPO,
-          version: VERSION,
-          commit: COMMIT,
-          macosDir: fixture.macosDir,
-          linuxDir: fixture.linuxDir,
-          stagedDir: fixture.stagedDir,
-        },
-        {
-          runGh: harness.runGh,
-          hashRemoteAsset: harness.hashRemoteAsset,
-          sleep: async () => {},
-          log: () => {},
-          warn: () => {},
-          uploadAttempts: 1,
-          uploadBackoffMs: 0,
-        },
-      );
+      const res = await harness.publish(fixture);
       assert.equal(res.status, "skipped_stale");
       assert.deepEqual(harness.actions, []);
     }
@@ -955,25 +856,7 @@ test("publishGpuiNightly skips identical complete set, fails closed on conflict,
           extraEntries: makeNightlyState().nightlies,
         }),
       });
-      const res = await publishGpuiNightly(
-        {
-          repo: REPO,
-          version: VERSION,
-          commit: COMMIT,
-          macosDir: fixture.macosDir,
-          linuxDir: fixture.linuxDir,
-          stagedDir: fixture.stagedDir,
-        },
-        {
-          runGh: harness.runGh,
-          hashRemoteAsset: harness.hashRemoteAsset,
-          sleep: async () => {},
-          log: () => {},
-          warn: () => {},
-          uploadAttempts: 1,
-          uploadBackoffMs: 0,
-        },
-      );
+      const res = await harness.publish(fixture);
       assert.equal(res.status, "uploaded");
     }
 
@@ -1075,25 +958,7 @@ test("publishGpuiNightly retries transient upload failures via uploadWithRetry a
   });
 
   try {
-    const res = await publishGpuiNightly(
-      {
-        repo: REPO,
-        version: VERSION,
-        commit: COMMIT,
-        macosDir: fixture.macosDir,
-        linuxDir: fixture.linuxDir,
-        stagedDir: fixture.stagedDir,
-      },
-      {
-        runGh: harness.runGh,
-        hashRemoteAsset: harness.hashRemoteAsset,
-        sleep: async () => {},
-        log: () => {},
-        warn: () => {},
-        uploadAttempts: 2,
-        uploadBackoffMs: 0,
-      },
-    );
+    const res = await harness.publish(fixture, { uploadAttempts: 2 });
     assert.equal(res.status, "uploaded");
     assert.equal(harness.uploadAttemptsByName.get(names.dmg), 2);
     assert.deepEqual(harness.actions, [
@@ -1118,29 +983,7 @@ test("publishGpuiNightly leaves unexpected completed concurrent assets intact on
       const harness = createReleaseHarness({
         concurrentConflictName: names.dmg,
       });
-      await assert.rejects(
-        () =>
-          publishGpuiNightly(
-            {
-              repo: REPO,
-              version: VERSION,
-              commit: COMMIT,
-              macosDir: fixture.macosDir,
-              linuxDir: fixture.linuxDir,
-              stagedDir: fixture.stagedDir,
-            },
-            {
-              runGh: harness.runGh,
-              hashRemoteAsset: harness.hashRemoteAsset,
-              sleep: async () => {},
-              log: () => {},
-              warn: () => {},
-              uploadAttempts: 2,
-              uploadBackoffMs: 0,
-            },
-          ),
-        /conflict/i,
-      );
+      await assert.rejects(() => harness.publish(fixture, { uploadAttempts: 2 }), /conflict/i);
       assert.deepEqual(harness.actions, [`concurrent:5001:${names.dmg}`]);
       assert.equal(harness.uploadAttemptsByName.get(names.tarGz), undefined);
       assert.equal(
@@ -1156,29 +999,7 @@ test("publishGpuiNightly leaves unexpected completed concurrent assets intact on
         concurrentConflictContent: Buffer.from("macos-dmg-bytes"),
         failUploadName: names.tarGz,
       });
-      await assert.rejects(
-        () =>
-          publishGpuiNightly(
-            {
-              repo: REPO,
-              version: VERSION,
-              commit: COMMIT,
-              macosDir: fixture.macosDir,
-              linuxDir: fixture.linuxDir,
-              stagedDir: fixture.stagedDir,
-            },
-            {
-              runGh: harness.runGh,
-              hashRemoteAsset: harness.hashRemoteAsset,
-              sleep: async () => {},
-              log: () => {},
-              warn: () => {},
-              uploadAttempts: 1,
-              uploadBackoffMs: 0,
-            },
-          ),
-        /Failed to upload/,
-      );
+      await assert.rejects(() => harness.publish(fixture), /Failed to upload/);
       assert.deepEqual(harness.actions, [`concurrent:5001:${names.dmg}`]);
       assert.equal(harness.uploadAttemptsByName.get(names.tarGz), 1);
       assert.equal(
