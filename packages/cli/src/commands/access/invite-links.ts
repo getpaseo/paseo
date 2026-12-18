@@ -28,12 +28,12 @@ export function composeInviteLinks(input: {
   token: string;
   /** The relay pairing URL the daemon offers, when relay is enabled. */
   relayPairingUrl: string | null;
-  /** The daemon's TCP `host:port`, as the teammate would dial it. */
-  tcpEndpoint: string | null;
+  /** Where the daemon accepts a direct connection, as the teammate would dial it. */
+  directEndpoint: { hostPort: string; useTls: boolean } | null;
 }): InviteLinks {
   return {
     ...composeRelayLinks(input.token, input.relayPairingUrl),
-    ...composeDirectLink(input.token, input.tcpEndpoint),
+    ...composeDirectLink(input.token, input.directEndpoint),
   };
 }
 
@@ -53,13 +53,16 @@ function composeRelayLinks(token: string, pairingUrl: string | null): InviteLink
   };
 }
 
-function composeDirectLink(token: string, endpoint: string | null): InviteLinks {
+function composeDirectLink(
+  token: string,
+  endpoint: { hostPort: string; useTls: boolean } | null,
+): InviteLinks {
   if (!endpoint) {
     return {};
   }
   let parts;
   try {
-    parts = parseHostPort(endpoint);
+    parts = parseHostPort(endpoint.hostPort);
   } catch {
     return {};
   }
@@ -68,5 +71,7 @@ function composeDirectLink(token: string, endpoint: string | null): InviteLinks 
   if (unspecified || isLocalWebSocketUrl(`ws://${host}:${parts.port}/ws`)) {
     return {};
   }
-  return { direct: serializeConnectionUriForStorage({ ...parts, useTls: false, invite: token }) };
+  return {
+    direct: serializeConnectionUriForStorage({ ...parts, useTls: endpoint.useTls, invite: token }),
+  };
 }

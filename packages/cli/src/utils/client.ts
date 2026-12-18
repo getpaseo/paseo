@@ -82,7 +82,7 @@ function describeConnectionRemedy(code: string, target: DaemonTarget, message: s
   if (code === "AUTH_REQUIRED")
     return "The daemon requires a password. Set PASEO_PASSWORD and retry.";
   if (code === "PAIRING_REQUIRED")
-    return "This daemon only admits paired devices. Ask its owner for an invite (paseo access invite) and connect once with --host '<address>?invite=<token>'.";
+    return "This daemon only admits paired devices. Ask its owner to run paseo access invite, then connect once with the full link it prints: paseo --host '<link>' ls.";
   if (code === "INVITE_REJECTED")
     return "The invite was already used, has expired, or was revoked. Ask the owner for a new one.";
   if (code === "ACCOUNT_REVOKED")

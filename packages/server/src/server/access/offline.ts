@@ -1,24 +1,58 @@
 import path from "node:path";
 import { mkdir } from "node:fs/promises";
 import pino from "pino";
+import type {
+  AccessAccountEntry,
+  AccessInvitationSummary,
+  AccessInvitationTargetKind,
+  AccessPolicy,
+  DaemonPermission,
+} from "@getpaseo/protocol/messages";
 import { OWNER_PERMISSIONS } from "../authorization/index.js";
-import { loadOrCreateDaemonKeyPair } from "../daemon-keypair.js";
 import { openDaemonDatabase } from "../database/index.js";
-import { getOrCreateServerId } from "../server-id.js";
 import { AccessService, type AccessCallerContext } from "./index.js";
+import { AccessError } from "./internal/errors.js";
 import { accessSchema } from "./internal/schema.js";
 
+export interface OfflineRevokeTarget {
+  kind: "account" | "credential" | "invitation";
+  id: string;
+}
+
+/**
+ * The owner's administration of a stopped daemon's access state, answering with the same shapes
+ * a running daemon's `access.*` RPCs do. Failures that a caller can act on are `AccessError`s;
+ * recognise them with {@link isAccessError}.
+ */
 export interface OfflineAccess {
-  service: AccessService;
-  /** The home's owner, acting directly on its database the way the daemon's local socket does. */
-  caller: AccessCallerContext;
+  getStatus(): { policy: AccessPolicy; account: { id: string; label: string } };
+  setPolicy(input: { mode?: AccessPolicy["mode"]; relayRequiresAuth?: boolean }): {
+    policy: AccessPolicy;
+  };
+  createInvitation(input: {
+    targetKind: AccessInvitationTargetKind;
+    targetAccountId?: string;
+    targetLabel?: string;
+    targetPermissions?: DaemonPermission[];
+    expiresInMs?: number;
+  }): { invitation: AccessInvitationSummary; token: string };
+  list(): { accounts: AccessAccountEntry[]; invitations: AccessInvitationSummary[] };
+  /** Resolves false when nothing matched the id. */
+  revoke(target: OfflineRevokeTarget): Promise<boolean>;
   close(): void;
+}
+
+export function isAccessError(error: unknown): error is AccessError {
+  return error instanceof AccessError;
 }
 
 /**
  * Opens the access state in `$PASEO_HOME/paseo.db` for a daemon that is not running, so the
  * owner can recover from a lockout. The next daemon start reads whatever this wrote.
  * Callers must not use it while a daemon owns the home.
+ *
+ * Needs only the database: the daemon's identity matters for challenging connecting clients,
+ * which an offline home never does, so a damaged key or server id file cannot block recovery.
  */
 export async function openOfflineAccess(input: { paseoHome: string }): Promise<OfflineAccess> {
   await mkdir(input.paseoHome, { recursive: true });
@@ -28,21 +62,38 @@ export async function openOfflineAccess(input: { paseoHome: string }): Promise<O
     modules: [accessSchema],
     logger,
   });
-  try {
-    const service = new AccessService({
-      database,
-      paseoHome: input.paseoHome,
-      serverId: getOrCreateServerId(input.paseoHome),
-      daemonPublicKeyB64: (await loadOrCreateDaemonKeyPair(input.paseoHome)).publicKeyB64,
-      logger,
-    });
-    return {
-      service,
-      caller: { accountId: "owner", permissions: OWNER_PERMISSIONS, isLocalIpc: true },
-      close: () => database.close(),
-    };
-  } catch (error) {
-    database.close();
-    throw error;
-  }
+  const service = new AccessService({
+    database,
+    paseoHome: input.paseoHome,
+    serverId: "",
+    daemonPublicKeyB64: "",
+    logger,
+  });
+  const owner: AccessCallerContext = {
+    accountId: "owner",
+    permissions: OWNER_PERMISSIONS,
+    isLocalIpc: true,
+  };
+  return {
+    getStatus() {
+      const status = service.getStatus("owner");
+      return { policy: status.policy, account: status.currentAccount };
+    },
+    setPolicy: (change) => ({ policy: service.setPolicy(owner, change).policy }),
+    createInvitation: (request) => service.createInvitation(owner, request),
+    list() {
+      const snapshot = service.listAccounts(owner);
+      return { accounts: snapshot.accounts, invitations: snapshot.invitations ?? [] };
+    },
+    async revoke(target) {
+      if (target.kind === "account") {
+        return (await service.revokeAccount(owner, target.id)).revoked;
+      }
+      if (target.kind === "credential") {
+        return service.revokeCredential(owner, target.id).revoked;
+      }
+      return service.revokeInvitation(owner, target.id).revoked;
+    },
+    close: () => database.close(),
+  };
 }

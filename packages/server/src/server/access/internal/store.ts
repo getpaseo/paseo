@@ -132,6 +132,18 @@ function toAccountSummary(row: AccountRow): AccessAccountSummary {
   };
 }
 
+/** The directory entry a caller without access.manage sees: no permissions, devices or dates. */
+export function toPublicAccountEntry(
+  account: Pick<AccessAccountEntry, "id" | "kind" | "label" | "avatarRevision">,
+): AccessAccountEntry {
+  return {
+    id: account.id,
+    kind: account.kind,
+    label: account.label,
+    avatarRevision: account.avatarRevision,
+  };
+}
+
 function toCredentialSummary(row: CredentialRow): AccessCredentialSummary {
   return {
     id: row.id,
@@ -330,12 +342,14 @@ export class AccessStore {
 
       if (!options.includeSensitive) {
         return {
-          accounts: accountRows.map((row) => ({
-            id: row.id,
-            kind: row.kind,
-            label: row.label,
-            avatarRevision: row.avatar_revision,
-          })),
+          accounts: accountRows.map((row) =>
+            toPublicAccountEntry({
+              id: row.id,
+              kind: row.kind,
+              label: row.label,
+              avatarRevision: row.avatar_revision,
+            }),
+          ),
         };
       }
 

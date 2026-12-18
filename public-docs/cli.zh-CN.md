@@ -510,6 +510,8 @@ paseo access revoke <acc_...|cred_...|inv_...>        # Disconnects the account 
 paseo access protect --off                            # Admit anyone again (--relay-only: relay only)
 ```
 
+保护模式决定谁必须先配对。daemon 密码是单独的一条途径：在用 `paseo daemon set-password --remove` 移除之前，持有密码的人仍然可以连接。
+
 `invite` 会输出一次性令牌；如果 daemon 有队友可以访问的地址，还会输出携带该令牌的链接。队友用 `paseo --host '<link>' ls` 连接一次即可。CLI 会把 Ed25519 密钥保存在 `$PASEO_HOME/client-keypair.json`，之后的命令只需要 `--host '<address>'`。
 
 访问命令可以通过所有者套接字对本地 home 运行，也可以对 `--host` 运行；daemon 停止时则直接操作 `paseo.db`。被锁在外面时，用最后这种方式恢复。

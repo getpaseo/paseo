@@ -16,7 +16,7 @@ const relayPairingUrl = `https://app.paseo.sh/#offer=${encodeConnectionOffer(off
 
 describe("composeInviteLinks", () => {
   it("carries the invite on every relay link and keeps the app origin", () => {
-    const links = composeInviteLinks({ token: "tok", relayPairingUrl, tcpEndpoint: null });
+    const links = composeInviteLinks({ token: "tok", relayPairingUrl, directEndpoint: null });
 
     expect(parseConnectionOfferFromUrl(links.app!)?.invite).toBe("tok");
     expect(links.app).toMatch(/^https:\/\/app\.paseo\.sh\/#offer=/);
@@ -28,23 +28,56 @@ describe("composeInviteLinks", () => {
     const links = composeInviteLinks({
       token: "tok",
       relayPairingUrl: null,
-      tcpEndpoint: "100.64.0.7:6767",
+      directEndpoint: { hostPort: "100.64.0.7:6767", useTls: false },
     });
 
     expect(links).toEqual({ direct: "tcp://100.64.0.7:6767?invite=tok" });
     expect(parseHostTarget(links.direct!)).toMatchObject({ kind: "socket", invite: "tok" });
   });
 
+  it("keeps TLS on the direct link", () => {
+    const links = composeInviteLinks({
+      token: "tok",
+      relayPairingUrl: null,
+      directEndpoint: { hostPort: "daemon.example.org:443", useTls: true },
+    });
+
+    expect(links.direct).toBe("tcp://daemon.example.org:443?ssl=true&invite=tok");
+    expect(parseHostTarget(links.direct!)).toMatchObject({
+      url: "wss://daemon.example.org/ws",
+      invite: "tok",
+    });
+  });
+
+  it("writes an IPv6 address with one pair of brackets", () => {
+    const links = composeInviteLinks({
+      token: "tok",
+      relayPairingUrl: null,
+      directEndpoint: { hostPort: "[2001:db8::7]:6767", useTls: false },
+    });
+
+    expect(parseHostTarget(links.direct!)).toMatchObject({
+      url: "ws://[2001:db8::7]:6767/ws",
+      invite: "tok",
+    });
+  });
+
   it.each(["127.0.0.1:6767", "localhost:6767", "[::1]:6767", "0.0.0.0:6767", "/run/paseo.sock"])(
     "omits the direct link for %s",
-    (tcpEndpoint) => {
-      expect(composeInviteLinks({ token: "tok", relayPairingUrl: null, tcpEndpoint })).toEqual({});
+    (hostPort) => {
+      expect(
+        composeInviteLinks({
+          token: "tok",
+          relayPairingUrl: null,
+          directEndpoint: { hostPort, useTls: false },
+        }),
+      ).toEqual({});
     },
   );
 
   it("has no links when there is no address", () => {
-    expect(composeInviteLinks({ token: "tok", relayPairingUrl: null, tcpEndpoint: null })).toEqual(
-      {},
-    );
+    expect(
+      composeInviteLinks({ token: "tok", relayPairingUrl: null, directEndpoint: null }),
+    ).toEqual({});
   });
 });

@@ -943,8 +943,10 @@ describe("AccessService", () => {
     expect(service.getPolicy().mode).toBe("open");
 
     // Tightening needs no more than access.manage.
-    service.setPolicy(localOwner, { relayRequiresAuth: true });
+    service.setPolicy(manager.caller, { relayRequiresAuth: true });
     expect(service.getPolicy().relayRequiresAuth).toBe(true);
+    service.setPolicy(manager.caller, { mode: "protected" });
+    expect(service.getPolicy().mode).toBe("protected");
   });
 
   test("an avatar download that overlaps an upload returns the image with its own revision", async () => {

@@ -4,8 +4,9 @@ import {
   type AddressInfo,
   type Server as TcpServer,
 } from "node:net";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
+import { createMemoryDeviceKeyStore } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { buildRelayWebSocketUrl } from "@getpaseo/protocol/daemon-endpoints";
 import {
@@ -219,10 +220,15 @@ async function startLocalRelayBridge(): Promise<{
   };
 }
 
-async function connectDirectDaemonClient(port: number, clientId: string): Promise<DaemonClient> {
+async function connectDirectDaemonClient(
+  port: number,
+  clientId: string,
+  options?: Partial<ConstructorParameters<typeof DaemonClient>[0]>,
+): Promise<DaemonClient> {
   const client = new DaemonClient({
     url: `ws://127.0.0.1:${port}/ws`,
     clientId,
+    ...options,
     webSocketFactory: (url) => {
       const ws = new WebSocket(url);
       openWebSockets.push(ws);
@@ -236,6 +242,27 @@ async function connectDirectDaemonClient(port: number, clientId: string): Promis
   daemonClients.push(client);
   await client.connect();
   return client;
+}
+
+async function openDirectTunnelSocket(
+  port: number,
+  ticket: string,
+): Promise<{ closed: Promise<number> }> {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+  openWebSockets.push(socket);
+  await new Promise<void>((resolve, reject) => {
+    socket.once("open", () => resolve());
+    socket.once("error", reject);
+  });
+  const closed = new Promise<number>((resolve) => {
+    socket.once("close", (code) => resolve(code));
+  });
+  const ready = new Promise<void>((resolve) => {
+    socket.once("message", () => resolve());
+  });
+  socket.send(JSON.stringify({ type: "tunnel_hello", ticket }));
+  await ready;
+  return { closed };
 }
 
 async function openDirectTunnel(port: number, ticket: string): Promise<TunnelClientHandle> {
@@ -473,6 +500,100 @@ function createTunnelHandle(params: {
 }
 
 describe("WebSocketServer network tunnel E2E", () => {
+  test(
+    "turning protection on closes the tunnels opened without credentials after their control session is gone",
+    async () => {
+      daemon = await createTestPaseoDaemon();
+      const opener = await connectDirectDaemonClient(daemon.port, "tunnel-open-mode-opener", {
+        reconnect: { enabled: false },
+      });
+      const openerSocket = openWebSockets[openWebSockets.length - 1]!;
+      const { ticket } = await opener.createNetworkTunnelTicket();
+      const tunnel = await openDirectTunnelSocket(daemon.port, ticket);
+
+      const realSetTimeout = globalThis.setTimeout;
+      const pause = (ms: number) => new Promise<void>((resolve) => realSetTimeout(resolve, ms));
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        openerSocket.terminate();
+        await pause(200);
+        await vi.advanceTimersByTimeAsync(90_001);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(await Promise.race([tunnel.closed, pause(300).then(() => "open" as const)])).toBe(
+        "open",
+      );
+
+      const admin = await connectDirectDaemonClient(daemon.port, "tunnel-open-mode-admin", {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        reconnect: { enabled: false },
+      });
+      await admin.setAccessPolicy({ mode: "protected" });
+
+      expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
+        4401,
+      );
+    },
+    TEST_TIMEOUT_MS,
+  );
+
+  test(
+    "revoking a device credential closes the tunnels it opened after its control session is gone",
+    async () => {
+      daemon = await createTestPaseoDaemon();
+      const owner = await connectDirectDaemonClient(daemon.port, "tunnel-admin", {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        reconnect: { enabled: false },
+      });
+      await owner.setAccessPolicy({ mode: "protected" });
+      const invitation = await owner.createAccessInvitation({
+        targetKind: "existing_account",
+        targetAccountId: "owner",
+      });
+      const pairedDevice = await connectDirectDaemonClient(daemon.port, "tunnel-paired-device", {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        deviceLabel: "Paired device",
+        invite: invitation.token,
+        serverId: daemon.daemon.getServerId(),
+        reconnect: { enabled: false },
+      });
+      const pairedSocket = openWebSockets[openWebSockets.length - 1]!;
+      const { ticket } = await pairedDevice.createNetworkTunnelTicket();
+
+      const tunnel = await openDirectTunnelSocket(daemon.port, ticket);
+
+      const realSetTimeout = globalThis.setTimeout;
+      const pause = (ms: number) => new Promise<void>((resolve) => realSetTimeout(resolve, ms));
+      // Only the daemon's timers started from here on, such as the reconnect grace, are faked.
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        pairedSocket.terminate();
+        await pause(200);
+        await vi.advanceTimersByTimeAsync(90_001);
+      } finally {
+        vi.useRealTimers();
+      }
+      // The session that issued the ticket is gone and the tunnel is still open.
+      expect(await Promise.race([tunnel.closed, pause(300).then(() => "open" as const)])).toBe(
+        "open",
+      );
+
+      const directory = await owner.listAccessAccounts();
+      const credentials = directory.accounts.find((account) => account.id === "owner")?.credentials;
+      const pairedCredential = credentials?.find(
+        (credential) => credential.label === "Paired device",
+      );
+      expect(pairedCredential).toBeDefined();
+      await owner.revokeAccessCredential(pairedCredential!.id);
+
+      expect(await Promise.race([tunnel.closed, pause(3_000).then(() => "open" as const)])).toBe(
+        4401,
+      );
+    },
+    TEST_TIMEOUT_MS,
+  );
+
   test(
     "direct secondary WS tunnels HTTP + streaming TCP half-close, blocks replay & SSRF, and receives zero control broadcasts",
     async () => {

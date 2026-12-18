@@ -3376,7 +3376,7 @@ export class DaemonClientCore {
         if (query.type === "workspace.setup.subscribe.request")
           this.requireWorkspaceSetupObservation();
         if (query.type === "plugin.rpc.subscribe.request") this.requirePluginSubscriptions();
-        if (query.type === "access.accounts.list.request") this.requireDaemonAccounts();
+        if (query.type === "access.accounts.list.request") this.requireAccessObservation();
         const requestId = this.createRequestId(options?.requestId);
         const request = this.codec.parseInbound({ ...query, requestId });
         try {
@@ -7442,6 +7442,23 @@ export class DaemonClientCore {
     }
   }
 
+  /**
+   * Account updates route by the host's subscription id. Without host-owned subscriptions the
+   * client substitutes a local id that never matches them, so observation is refused up front.
+   */
+  private requireAccessObservation(): void {
+    this.requireDaemonAccounts();
+    const info = this.getLastServerInfoMessage();
+    if (
+      info?.features?.ownedSubscriptions !== true ||
+      this.config.capabilities?.[CLIENT_CAPS.ownedSubscriptions] === false
+    ) {
+      throw Object.assign(new Error("Update the host to watch daemon accounts."), {
+        code: "unsupported_capability",
+      });
+    }
+  }
+
   async getAccessStatus(requestId?: string): Promise<AccessStatusResult> {
     this.requireDaemonAccounts();
     return this.sendNamespacedCorrelatedSessionRequest<"access.status.get.response">({
@@ -9085,6 +9102,8 @@ export class DaemonClientCore {
       if (this.transport !== transport) return;
       const reason = error instanceof Error ? error.message : `Failed to send ${type}`;
       this.lastErrorValue = reason;
+      // A write failure leaves the socket open; close it before retrying or reporting failure.
+      this.disposeTransport(1011, reason);
       this.scheduleReconnect({ reason, event: failureEvent, reasonCode: "transport_error" });
     };
     try {

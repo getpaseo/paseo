@@ -16969,6 +16969,99 @@ test("an echoed prompt takes its author only from its own agent's submission", a
   }
 });
 
+test("two agents submitting prompts under the same id do not erase each other's pending prompt", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-pending-key-"));
+  let releaseFirstTurn = () => {};
+  const firstTurnReleased = new Promise<void>((resolve) => {
+    releaseFirstTurn = resolve;
+  });
+  let announceFirstTurnStarting = () => {};
+  const firstTurnStarting = new Promise<void>((resolve) => {
+    announceFirstTurnStarting = resolve;
+  });
+  let sessionsCreated = 0;
+  class KeyedSession extends TestAgentSession {
+    private readonly holdsTurn = sessionsCreated++ === 0;
+
+    override async startTurn(): Promise<{ turnId: string }> {
+      const turnId = "turn-keyed";
+      if (this.holdsTurn) {
+        announceFirstTurnStarting();
+        await firstTurnReleased;
+        // The provider echoes the prompt once the turn is running, while Paseo is still submitting it.
+        setTimeout(() => {
+          this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+          this.pushEvent({
+            type: "timeline",
+            provider: this.provider,
+            item: {
+              type: "user_message",
+              text: "echo",
+              clientMessageId: "shared-lead",
+              messageId: "native-echo",
+            },
+            turnId,
+          });
+          this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+        }, 0);
+        return { turnId };
+      }
+      setTimeout(() => {
+        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+      }, 0);
+      return { turnId };
+    }
+  }
+  const client: AgentClient = {
+    provider: "codex",
+    capabilities: TEST_CAPABILITIES,
+    async isAvailable() {
+      return true;
+    },
+    async createSession(config: AgentSessionConfig) {
+      return new KeyedSession(config);
+    },
+    async resumeSession(_handle: AgentPersistenceHandle, config?: Partial<AgentSessionConfig>) {
+      return new KeyedSession({ provider: "codex", cwd: config?.cwd ?? tmpdir() });
+    },
+  };
+  const manager = new AgentManager({ clients: { codex: client }, logger });
+  const alexAgent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  const otherAgent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const alexRun = (async () => {
+      for await (const _event of manager.streamAgent(alexAgent.id, "alex prompt", {
+        clientMessageId: "shared-lead",
+        authorsByMessageId: new Map([["shared-lead", ALEX_AUTHOR]]),
+      })) {
+      }
+    })();
+    await firstTurnStarting;
+    for await (const _event of manager.streamAgent(otherAgent.id, "other prompt", {
+      clientMessageId: "shared-lead",
+    })) {
+    }
+    releaseFirstTurn();
+    await alexRun;
+    const prompts = (await manager.getTimeline(alexAgent.id)).filter(
+      (item) => item.type === "user_message",
+    );
+    expect(prompts).toEqual([
+      expect.objectContaining({ text: "alex prompt", author: ALEX_AUTHOR }),
+    ]);
+  } finally {
+    releaseFirstTurn();
+    await manager.closeAgent(alexAgent.id);
+    await manager.closeAgent(otherAgent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test.each([
   {
     event: {

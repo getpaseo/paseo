@@ -531,6 +531,8 @@ paseo access revoke <acc_...|cred_...|inv_...>        # Disconnects the account 
 paseo access protect --off                            # Admit anyone again (--relay-only: relay only)
 ```
 
+Protection controls who must be paired. A daemon password is separate: it still admits its holder until you remove it with `paseo daemon set-password --remove`.
+
 `invite` prints a single-use token and, where the daemon has an address a teammate can reach, links that carry it. The teammate connects once with `paseo --host '<link>' ls`. The CLI keeps an Ed25519 key in `$PASEO_HOME/client-keypair.json`, so later commands need only `--host '<address>'`.
 
 Access commands run against the local home over the owner socket, against `--host`, and, when the daemon is stopped, directly on `paseo.db`. That last path is the way back in after a lockout.

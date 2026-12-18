@@ -61,12 +61,16 @@ export interface AccessPolicyView {
 
 function describePolicy(view: AccessPolicyView): string {
   if (view.mode === "protected") {
-    return "protected (only paired devices and invitations are admitted)";
+    return "protected (clients must be paired devices or hold an invitation)";
   }
   return view.relayRequiresAuth
     ? "open on your network, paired devices only through the relay"
-    : "open (anyone who can reach the daemon is admitted)";
+    : "open (no pairing required)";
 }
+
+// The password is a separate way in. Turning protection on or off leaves it as it is.
+const PASSWORD_NOTE =
+  "A daemon password, if one is set, still admits its holder. Manage it with: paseo daemon set-password";
 
 const policySchema: OutputSchema<AccessPolicyView> = {
   idField: "mode",
@@ -83,6 +87,7 @@ const policySchema: OutputSchema<AccessPolicyView> = {
       view.offline
         ? "Daemon:  stopped, editing paseo.db directly; the next start picks this up"
         : "Daemon:  running",
+      PASSWORD_NOTE,
     ];
     if (view.disconnectedSessionCount) {
       lines.push(`Disconnected ${view.disconnectedSessionCount} other session(s).`);
@@ -91,11 +96,12 @@ const policySchema: OutputSchema<AccessPolicyView> = {
   },
 };
 
-function toPolicyView(
-  control: AccessControl,
-  state: { policy: AccessPolicy; account: { id: string; label: string } },
-  disconnectedSessionCount?: number,
-): AccessPolicyView {
+function toPolicyView(input: {
+  control: AccessControl;
+  state: { policy: AccessPolicy; account: { id: string; label: string } };
+  disconnectedSessionCount?: number;
+}): AccessPolicyView {
+  const { control, state, disconnectedSessionCount } = input;
   return {
     mode: state.policy.mode,
     relayRequiresAuth: state.policy.relayRequiresAuth,
@@ -111,7 +117,7 @@ export async function runStatusCommand(
   _command: Command,
 ): Promise<SingleResult<AccessPolicyView>> {
   return withAccessControl(options, async (control) =>
-    single(toPolicyView(control, await control.getStatus()), policySchema),
+    single(toPolicyView({ control, state: await control.getStatus() }), policySchema),
   );
 }
 
@@ -137,11 +143,11 @@ export async function runProtectCommand(
     const applied = await control.setPolicy(change);
     const status = await control.getStatus();
     return single(
-      toPolicyView(
+      toPolicyView({
         control,
-        { ...status, policy: applied.policy },
-        applied.disconnectedSessionCount,
-      ),
+        state: { ...status, policy: applied.policy },
+        disconnectedSessionCount: applied.disconnectedSessionCount,
+      }),
       policySchema,
     );
   });
@@ -198,6 +204,8 @@ const inviteSchema: OutputSchema<AccessInviteView> = {
   },
 };
 
+const MAX_ACCOUNT_LABEL_LENGTH = 128;
+
 function parseRole(value: unknown): AccessPermissionPreset {
   const role = value ?? "collaborator";
   if (role !== "owner" && role !== "collaborator") {
@@ -210,11 +218,16 @@ function parseExpiresInMs(value: unknown): number | undefined {
   if (value === undefined) {
     return undefined;
   }
+  let milliseconds: number;
   try {
-    return parseDuration(String(value));
+    milliseconds = parseDuration(String(value));
   } catch (error) {
     throw invalidOptions(error instanceof Error ? error.message : String(error));
   }
+  if (!Number.isSafeInteger(milliseconds) || milliseconds <= 0) {
+    throw invalidOptions("--expires must be a positive duration, such as 10m or 2h.");
+  }
+  return milliseconds;
 }
 
 export async function runInviteCommand(
@@ -228,6 +241,11 @@ export async function runInviteCommand(
   }
   if (addDevice && options.role !== undefined) {
     throw invalidOptions("--role applies to a new account; --add-device keeps the account's role.");
+  }
+  if (label && label.length > MAX_ACCOUNT_LABEL_LENGTH) {
+    throw invalidOptions(
+      `The account name must be ${MAX_ACCOUNT_LABEL_LENGTH} characters or fewer.`,
+    );
   }
   const role = parseRole(options.role);
   const expiresInMs = parseExpiresInMs(options.expires);
@@ -246,7 +264,7 @@ export async function runInviteCommand(
     const links = composeInviteLinks({
       token: created.token,
       relayPairingUrl: await control.getRelayPairingUrl().catch(() => null),
-      tcpEndpoint: control.getTcpEndpoint(),
+      directEndpoint: control.getDirectEndpoint(),
     });
     return single(
       {

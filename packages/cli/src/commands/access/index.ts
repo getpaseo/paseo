@@ -24,9 +24,12 @@ export function createAccessCommand(): Command {
     access
       .command("protect")
       .description(
-        "Admit only paired devices and invitations; remote clients without one are locked out",
+        "Admit only paired devices and invitations; a daemon password is separate and keeps working",
       )
-      .option("--off", "Turn protection off; anyone who can reach the daemon is admitted again")
+      .option(
+        "--off",
+        "Turn protection off; clients no longer need to be paired (a daemon password is unaffected)",
+      )
       .option(
         "--relay-only",
         "Leave direct connections open and require pairing only through the relay",

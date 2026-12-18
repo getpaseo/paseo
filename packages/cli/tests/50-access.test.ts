@@ -102,8 +102,10 @@ try {
 
     const paired = await remote(teammateHome, `${tcp}?invite=${invite.token}`, "ls", "--json");
     assert.strictEqual(paired.exitCode, 0, paired.stderr);
-    const keypairMode = (await stat(join(teammateHome, "client-keypair.json"))).mode & 0o777;
-    assert.strictEqual(keypairMode, 0o600);
+    if (process.platform !== "win32") {
+      const keypairMode = (await stat(join(teammateHome, "client-keypair.json"))).mode & 0o777;
+      assert.strictEqual(keypairMode, 0o600);
+    }
 
     const status = parseJson<PolicyView>(
       await remote(teammateHome, tcp, "access", "status", "--json"),
@@ -113,7 +115,7 @@ try {
     assert.match(alexAccountId, /^acc_/);
 
     const replay = await remote(offlineHome, `${tcp}?invite=${invite.token}`, "ls", "--json");
-    assert.notStrictEqual(replay.exitCode, 0, "an invite is single-use");
+    assert.strictEqual(parseError(replay).code, "INVITE_REJECTED", "an invite is single-use");
     console.log("✓ invite + redeem + reconnect\n");
   }
 
@@ -185,17 +187,34 @@ try {
         if (state.status === "disconnected" || state.status === "disposed") resolve();
       });
     });
+    let giveUp: NodeJS.Timeout | undefined;
+    const disconnectedInTime = Promise.race([
+      disconnected,
+      new Promise<never>((_, reject) => {
+        giveUp = setTimeout(
+          () => reject(new Error("Alex stayed connected after revocation")),
+          10_000,
+        );
+      }),
+    ]);
 
     const revoked = parseJson<RevokeView>(await owner("revoke", alexAccountId, "--json"));
     assert.deepStrictEqual(
       { kind: revoked.kind, revoked: revoked.revoked },
       { kind: "account", revoked: true },
     );
-    await disconnected;
-    await alex.close();
+    try {
+      await disconnectedInTime;
+    } finally {
+      clearTimeout(giveUp);
+      await alex.close();
+    }
 
     const reconnect = await remote(teammateHome, tcp, "ls", "--json");
-    assert.notStrictEqual(reconnect.exitCode, 0, "a revoked account stays out");
+    assert.ok(
+      ["ACCOUNT_REVOKED", "PAIRING_REQUIRED"].includes(parseError(reconnect).code),
+      "a revoked account stays out",
+    );
     console.log("✓ live revocation\n");
   }
 

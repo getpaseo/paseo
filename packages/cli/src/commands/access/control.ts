@@ -33,6 +33,12 @@ export interface AccessInvitationRequest {
   expiresInMs?: number;
 }
 
+export interface DirectEndpoint {
+  /** `host:port`, with IPv6 hosts bracketed. */
+  hostPort: string;
+  useTls: boolean;
+}
+
 export interface RevokeTarget {
   kind: "account" | "credential" | "invitation";
   id: string;
@@ -58,8 +64,8 @@ export interface AccessControl {
   revoke(target: RevokeTarget): Promise<boolean>;
   /** The relay pairing URL the daemon offers, or null when relay is off or unavailable. */
   getRelayPairingUrl(): Promise<string | null>;
-  /** The daemon's TCP `host:port` as best known, for composing a direct invite link. */
-  getTcpEndpoint(): string | null;
+  /** Where the daemon accepts plain direct connections, for composing a direct invite link. */
+  getDirectEndpoint(): DirectEndpoint | null;
   close(): Promise<void>;
 }
 
@@ -86,22 +92,10 @@ export function accessCommandError(code: string, message: string, details?: stri
 
 /** What the daemon refused, in the CLI's error vocabulary: `permission_denied` → `PERMISSION_DENIED`. */
 function toAccessCommandError(error: unknown): unknown {
-  if (isAccessError(error)) {
-    return accessCommandError(error.code.toUpperCase(), error.message);
-  }
   if (error instanceof DaemonRpcError && error.code) {
     return accessCommandError(error.code.toUpperCase(), error.userMessage);
   }
   return error;
-}
-
-// The daemon's AccessError class is only loaded for offline use, so recognise it by shape.
-function isAccessError(error: unknown): error is Error & { code: string } {
-  return (
-    error instanceof Error &&
-    error.name === "AccessError" &&
-    typeof (error as { code?: unknown }).code === "string"
-  );
 }
 
 async function translateErrors<T>(operation: () => Promise<T>): Promise<T> {
@@ -118,28 +112,38 @@ export async function openAccessControl(target: DaemonTarget): Promise<AccessCon
     if (!instance) {
       return openOfflineControl(target.home);
     }
-    const client = await connectToDaemon({ target, instance, timeout: ACCESS_RPC_TIMEOUT_MS });
+    const client = await connectToDaemon({ target, instance });
     return createOnlineControl(client, {
-      tcpEndpoint: instance.listen ? getMainListenAddress(instance.listen) : null,
+      directEndpoint: instance.listen ? directEndpointOfListen(instance.listen) : null,
     });
   }
-  const client = await connectToDaemon({ target, timeout: ACCESS_RPC_TIMEOUT_MS });
-  return createOnlineControl(client, { tcpEndpoint: tcpEndpointOfHost(target.host) });
+  const client = await connectToDaemon({ target });
+  return createOnlineControl(client, { directEndpoint: directEndpointOfHost(target.host) });
 }
 
-function tcpEndpointOfHost(host: string): string | null {
+function directEndpointOfListen(listen: string): DirectEndpoint | null {
+  return { hostPort: getMainListenAddress(listen), useTls: false };
+}
+
+// A direct invite link carries a host, a port and whether TLS is used. An address that also has
+// a path, such as one behind a reverse proxy, cannot be written that way, so it gets no link.
+function directEndpointOfHost(host: string): DirectEndpoint | null {
   const parsed = parseHostTarget(host);
   if (parsed.kind !== "socket" || parsed.offer || parsed.socketPath) {
     return null;
   }
   const url = new URL(parsed.url);
-  const port = url.port || (url.protocol === "wss:" ? "443" : "80");
-  return `${url.hostname.includes(":") ? `[${url.hostname}]` : url.hostname}:${port}`;
+  if (url.pathname !== "/ws") {
+    return null;
+  }
+  const useTls = url.protocol === "wss:";
+  // `hostname` keeps the brackets of an IPv6 address.
+  return { hostPort: `${url.hostname}:${url.port || (useTls ? "443" : "80")}`, useTls };
 }
 
 function createOnlineControl(
   client: DaemonClientCore,
-  daemon: { tcpEndpoint: string | null },
+  daemon: { directEndpoint: DirectEndpoint | null },
 ): AccessControl {
   return {
     offline: false,
@@ -179,54 +183,49 @@ function createOnlineControl(
       const offer = await client.getDaemonPairingOffer({ timeout: ACCESS_RPC_TIMEOUT_MS });
       return offer.relayEnabled ? offer.url || null : null;
     },
-    getTcpEndpoint: () => daemon.tcpEndpoint,
+    getDirectEndpoint: () => daemon.directEndpoint,
     close: () => client.close().catch(() => undefined),
   };
 }
 
 async function openOfflineControl(home: string): Promise<AccessControl> {
   // Loaded only here: the database and crypto behind it are not needed to talk to a running daemon.
-  const { openOfflineAccess } = await import("@getpaseo/server/access-offline");
-  const { service, caller, close } = await openOfflineAccess({ paseoHome: home });
-  const config = resolveConfigFromPersisted(
-    home,
-    readPersistedConfig(home, { defaultsIfMissing: true }),
-    { env: {} },
-  );
+  const { openOfflineAccess, isAccessError } = await import("@getpaseo/server/access-offline");
+  const access = await openOfflineAccess({ paseoHome: home });
+  const toCommandError = (error: unknown): unknown =>
+    isAccessError(error) ? accessCommandError(error.code.toUpperCase(), error.message) : error;
+  const run = async <T>(operation: () => T | Promise<T>): Promise<T> => {
+    try {
+      return await operation();
+    } catch (error) {
+      throw toCommandError(error);
+    }
+  };
   return {
     offline: true,
-    getStatus: () =>
-      translateErrors(async () => {
-        const status = service.getStatus(caller.accountId!);
-        return { policy: status.policy, account: status.currentAccount };
-      }),
+    getStatus: () => run(() => access.getStatus()),
     setPolicy: (input) =>
-      translateErrors(async () => {
-        const result = service.setPolicy(caller, input);
-        return { policy: result.policy, disconnectedSessionCount: 0 };
-      }),
-    createInvitation: (input) =>
-      translateErrors(async () => service.createInvitation(caller, input)),
-    list: () =>
-      translateErrors(async () => {
-        const snapshot = service.listAccounts(caller);
-        return { accounts: snapshot.accounts, invitations: snapshot.invitations ?? [] };
-      }),
-    revoke: (target) =>
-      translateErrors(async () => {
-        if (target.kind === "account") {
-          return (await service.revokeAccount(caller, target.id)).revoked;
-        }
-        if (target.kind === "credential") {
-          return service.revokeCredential(caller, target.id).revoked;
-        }
-        return service.revokeInvitation(caller, target.id).revoked;
-      }),
+      run(() => ({ policy: access.setPolicy(input).policy, disconnectedSessionCount: 0 })),
+    createInvitation: (input) => run(() => access.createInvitation(input)),
+    list: () => run(() => access.list()),
+    revoke: (target) => run(() => access.revoke(target)),
     getRelayPairingUrl: async () => {
       const { resolveLocalPairingOffer } = await import("../daemon/pair.js");
       return (await resolveLocalPairingOffer({ paseoHome: home })).url;
     },
-    getTcpEndpoint: () => getMainListenAddress(config.listen),
-    close: async () => close(),
+    getDirectEndpoint: () => {
+      // Read only to compose an invite link: a damaged config must not block recovery.
+      try {
+        const config = resolveConfigFromPersisted(
+          home,
+          readPersistedConfig(home, { defaultsIfMissing: true }),
+          { env: {} },
+        );
+        return directEndpointOfListen(config.listen);
+      } catch {
+        return null;
+      }
+    },
+    close: async () => access.close(),
   };
 }

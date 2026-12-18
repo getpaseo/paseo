@@ -87,7 +87,7 @@ import {
   type WSTunnelHelloMessage,
   wrapSessionMessage,
 } from "./messages.js";
-import { NetworkTunnelService } from "./network-tunnel/index.js";
+import { NetworkTunnelService, type TunnelAdmission } from "./network-tunnel/index.js";
 import {
   asUint8Array,
   decodeBinaryFrame,
@@ -673,6 +673,7 @@ interface SocketSessionOptions {
   listConnectedClients?: SessionOptions["listConnectedClients"];
   observeConnectedClients?: SessionOptions["observeConnectedClients"];
   getSessionIdForTunnel?: () => string | undefined;
+  getTunnelAdmission?: () => TunnelAdmission | undefined;
   getPasswordStatus?: SessionOptions["getPasswordStatus"];
   setDaemonPassword?: SessionOptions["setDaemonPassword"];
 }
@@ -2136,6 +2137,14 @@ export class VoiceAssistantWebSocketServer {
         this.listConnectedClientsForSession(connection?.session ?? null, options),
       observeConnectedClients: (listener) => this.connectedClientsNotifier.observe(listener),
       getSessionIdForTunnel: () => connection?.session.getSessionId(),
+      getTunnelAdmission: () =>
+        connection
+          ? {
+              credentialId: connection.credentialId ?? null,
+              unprotected: connection.authMethod === "unprotected",
+              viaRelay: this.connectionUsesRelayTransport(connection),
+            }
+          : undefined,
       getPasswordStatus: () => this.passwordStore.getStatus(),
       setDaemonPassword: (input) => {
         if (!connection) {
@@ -2292,6 +2301,7 @@ export class VoiceAssistantWebSocketServer {
           principalId: options.principalId,
           permissions,
           sessionId: options.getSessionIdForTunnel?.(),
+          admission: options.getTunnelAdmission?.(),
         }),
       pushNotifications: this.pushNotifications,
       paseoHome: this.paseoHome,
@@ -3463,6 +3473,7 @@ export class VoiceAssistantWebSocketServer {
         return;
       }
       if (event.kind === "credential_revoked") {
+        this.networkTunnel.revokeCredential(event.credentialId);
         this.evictInBackground(
           this.evictSessionsMatching({
             shouldEvict: (connection) => connection.credentialId === event.credentialId,
@@ -3507,6 +3518,12 @@ export class VoiceAssistantWebSocketServer {
     policy: { mode: "open" | "protected"; relayRequiresAuth: boolean },
     exceptSessionId?: string,
   ): Promise<number> {
+    // Tunnels outlive the session that issued them, so they are revoked by how they were admitted.
+    if (policy.mode === "protected") {
+      this.networkTunnel.revokeUnprotected({ relayOnly: false, exceptSessionId });
+    } else if (policy.relayRequiresAuth) {
+      this.networkTunnel.revokeUnprotected({ relayOnly: true, exceptSessionId });
+    }
     if (policy.mode === "protected") {
       return this.evictSessionsMatching({
         shouldEvict: (connection) =>
@@ -4081,6 +4098,7 @@ export class VoiceAssistantWebSocketServer {
     this.networkTunnel.attachTunnelSocket(ws, {
       principalId: redeemed.principalId,
       sessionId: redeemed.sessionId,
+      admission: redeemed.admission,
       logger: pending.connectionLogger,
     });
   }
@@ -5065,7 +5083,7 @@ export function isWebSocketSameOrigin(
 
 function selectWebSocketProtocol(
   protocols: Set<string>,
-  hasBearerSupport: boolean | string | undefined,
+  hasBearerSupport: boolean,
 ): string | false {
   if (!hasBearerSupport) {
     return protocols.values().next().value ?? false;

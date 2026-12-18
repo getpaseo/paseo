@@ -4,10 +4,27 @@ import type { DaemonPermission } from "../../authorization/index.js";
 export const DEFAULT_TUNNEL_TICKET_TTL_MS = 30_000;
 export const DEFAULT_MAX_TUNNEL_TICKETS = 1024;
 
+/**
+ * How the issuer was admitted. A tunnel keeps it for as long as it lives, so a revocation can
+ * find the tunnel after the session that issued its ticket is gone.
+ */
+export interface TunnelAdmission {
+  credentialId: string | null;
+  /** Admitted by an open policy, with no credential. */
+  unprotected: boolean;
+  viaRelay: boolean;
+}
+
 export interface TunnelTicketIdentity {
   principalId: string;
   permissions: readonly DaemonPermission[];
   sessionId?: string;
+  admission?: TunnelAdmission;
+}
+
+export interface TunnelHolder {
+  sessionId: string | null;
+  admission: TunnelAdmission | null;
 }
 
 export interface IssuedTunnelTicket {
@@ -59,6 +76,7 @@ export class NetworkTunnelTicketStore {
       principalId: identity.principalId,
       permissions: [...identity.permissions],
       ...(identity.sessionId ? { sessionId: identity.sessionId } : {}),
+      ...(identity.admission ? { admission: identity.admission } : {}),
       expiresAtMs,
     });
     return { ticket, expiresAtMs };
@@ -76,6 +94,7 @@ export class NetworkTunnelTicketStore {
       principalId: stored.principalId,
       permissions: stored.permissions,
       ...(stored.sessionId ? { sessionId: stored.sessionId } : {}),
+      ...(stored.admission ? { admission: stored.admission } : {}),
     };
   }
 
@@ -90,6 +109,14 @@ export class NetworkTunnelTicketStore {
   revokeSession(sessionId: string): void {
     for (const [ticket, stored] of this.tickets) {
       if (stored.sessionId === sessionId) {
+        this.tickets.delete(ticket);
+      }
+    }
+  }
+
+  revokeWhere(matches: (holder: TunnelHolder) => boolean): void {
+    for (const [ticket, stored] of this.tickets) {
+      if (matches({ sessionId: stored.sessionId ?? null, admission: stored.admission ?? null })) {
         this.tickets.delete(ticket);
       }
     }

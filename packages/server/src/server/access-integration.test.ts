@@ -1187,12 +1187,14 @@ describe("daemon accounts & admission integration", () => {
       };
 
       // The initial turn is over before any turn is held, so the held turn is the direct one.
-      await expect.poll(() => turnsReachedCompletion).toHaveLength(1);
+      const reachedCompletion = (text: string) =>
+        turnsReachedCompletion.some((prompt) => prompt.includes(text));
+      await expect.poll(() => reachedCompletion("owner initial")).toBe(true);
       await expect.poll(() => statusOf(owner)).toBe("idle");
       holdTurns = true;
 
       await send(alex, { text: "alex direct", messageId: "m-alex-direct" });
-      await expect.poll(() => turnsReachedCompletion).toHaveLength(2);
+      await expect.poll(() => reachedCompletion("alex direct")).toBe(true);
       expect(await statusOf(owner)).toBe("running");
 
       await send(owner, {
@@ -1202,7 +1204,8 @@ describe("daemon accounts & admission integration", () => {
       });
       expect(steeredPrompts).toHaveLength(1);
       expect(steeredPrompts[0]).toContain("owner steer");
-      expect(turnsReachedCompletion).toHaveLength(2);
+      // The steer joined the held turn instead of starting its own.
+      expect(reachedCompletion("owner steer")).toBe(false);
 
       const queuedByAlex = await send(alex, {
         text: "alex queued",

@@ -5383,18 +5383,26 @@ export class AgentManager {
     return prependHandoffAttachment(prompt, handoff.attachment);
   }
 
+  // Two agents may submit prompts under the same id, so an entry belongs to one agent.
+  private pendingSubmittedPromptKey(agentId: string, clientMessageId: string): string {
+    return JSON.stringify([agentId, clientMessageId]);
+  }
+
   private trackPendingSubmittedPrompt(
     agentId: string,
     options: AgentPromptSubmissionOptions | undefined,
     effectivePrompt: AgentPromptInput,
   ): void {
     if (!options?.clientMessageId) return;
-    this.pendingSubmittedPrompts.set(options.clientMessageId, {
-      agentId,
-      displayText: submittedPromptText(effectivePrompt),
-      providerPromptText: renderProviderPromptText(effectivePrompt),
-      authorsByMessageId: options.authorsByMessageId,
-    });
+    this.pendingSubmittedPrompts.set(
+      this.pendingSubmittedPromptKey(agentId, options.clientMessageId),
+      {
+        agentId,
+        displayText: submittedPromptText(effectivePrompt),
+        providerPromptText: renderProviderPromptText(effectivePrompt),
+        authorsByMessageId: options.authorsByMessageId,
+      },
+    );
   }
 
   /** The author the daemon stamped on a prompt that is still being submitted, row by row. */
@@ -5410,9 +5418,14 @@ export class AgentManager {
     return undefined;
   }
 
-  private clearPendingSubmittedPrompt(options: AgentPromptSubmissionOptions | undefined): void {
+  private clearPendingSubmittedPrompt(
+    agentId: string,
+    options: AgentPromptSubmissionOptions | undefined,
+  ): void {
     if (options?.clientMessageId) {
-      this.pendingSubmittedPrompts.delete(options.clientMessageId);
+      this.pendingSubmittedPrompts.delete(
+        this.pendingSubmittedPromptKey(agentId, options.clientMessageId),
+      );
     }
   }
 
@@ -5437,12 +5450,12 @@ export class AgentManager {
       this.trackPendingSubmittedPrompt(agentId, options, effectivePrompt);
       const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
       if (pendingRun.settled) {
-        this.clearPendingSubmittedPrompt(options);
+        this.clearPendingSubmittedPrompt(agentId, options);
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
       return { turnId: result.turnId, effectivePrompt };
     } catch (error) {
-      this.clearPendingSubmittedPrompt(options);
+      this.clearPendingSubmittedPrompt(agentId, options);
       if (error instanceof AgentTurnStartCanceledError) {
         if (!pendingRun.settled) {
           if (options?.clientMessageId) {
@@ -5850,7 +5863,9 @@ export class AgentManager {
         return undefined;
       })
       .finally(() => {
-        this.pendingSubmittedPrompts.delete(clientMessageId);
+        this.pendingSubmittedPrompts.delete(
+          this.pendingSubmittedPromptKey(agent.id, clientMessageId),
+        );
       });
     this.trackBackgroundTask(promptReady);
     // Hold staged and live session events behind the canonical prompt + turn_started boundary.
@@ -8962,8 +8977,9 @@ export class AgentManager {
     const scope: TimelineScope = { agentId: agent.id };
     const existing = await this.timeline.findSubmittedPrompt(scope, clientMessageId);
     if (!existing) {
-      const submitted = this.pendingSubmittedPrompts.get(clientMessageId);
-      const pending = submitted?.agentId === agent.id ? submitted : undefined;
+      const pending = this.pendingSubmittedPrompts.get(
+        this.pendingSubmittedPromptKey(agent.id, clientMessageId),
+      );
       const author = this.findPendingAuthor(agent.id, clientMessageId);
       await this.recordSubmittedPromptItem(
         agent,

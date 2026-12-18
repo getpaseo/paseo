@@ -40,6 +40,7 @@ function createFakeDeviceAuthTransport(options: {
   let lastHelloPublicKeyB64: string | null = null;
   let attempts = 0;
   const transports: DaemonTransport[] = [];
+  const closedTransports = new Set<DaemonTransport>();
 
   const serverInfoFrame = (withCurrentAccount: boolean) => ({
     type: "session",
@@ -170,6 +171,7 @@ function createFakeDeviceAuthTransport(options: {
       close(code, reason) {
         if (closed) return;
         closed = true;
+        closedTransports.add(transport);
         for (const handler of closeHandlers) {
           handler({ code: code ?? 1000, reason: reason ?? "" });
         }
@@ -181,6 +183,8 @@ function createFakeDeviceAuthTransport(options: {
 
   return {
     factory,
+    allTransportsClosed: () =>
+      transports.length > 0 && transports.every((open) => closedTransports.has(open)),
     dropConnection: () => transports.at(-1)?.close(1006, "drop"),
     sent,
     daemonPublicKeyB64,
@@ -679,30 +683,48 @@ describe("DaemonClient device authentication and access SDK", () => {
   });
 
   it.each(["throw", "reject"] as const)(
-    "routes a failed hello.proof write (%s) through the connection error path",
+    "fails connect() and closes the socket when the hello.proof write fails (%s)",
     async (failProofSend) => {
-      const unhandled: unknown[] = [];
-      const onUnhandled = (reason: unknown) => unhandled.push(reason);
-      process.on("unhandledRejection", onUnhandled);
-      try {
-        const fake = createFakeDeviceAuthTransport({ failProofSend });
-        const client = new DaemonClient({
-          url: "ws://127.0.0.1:6767/ws",
-          clientId: "cid_proof_write_failure",
-          deviceKeyStore: createMemoryDeviceKeyStore(),
-          transportFactory: fake.factory,
-          reconnect: { enabled: false },
-        });
-        clients.push(client);
+      const fake = createFakeDeviceAuthTransport({ failProofSend });
+      const client = new DaemonClient({
+        url: "ws://127.0.0.1:6767/ws",
+        clientId: "cid_proof_write_failure",
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+        transportFactory: fake.factory,
+        reconnect: { enabled: false },
+      });
+      clients.push(client);
 
-        await expect(client.connect()).rejects.toThrow(/proof write|Transport send failed/);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(unhandled).toEqual([]);
-      } finally {
-        process.off("unhandledRejection", onUnhandled);
-      }
+      await expect(client.connect()).rejects.toThrow(/proof write|Transport send failed/);
+
+      await expect.poll(() => fake.allTransportsClosed()).toBe(true);
+      expect(fake.getAttempts()).toBe(1);
     },
   );
+
+  it("rejects observeAccessAccounts when subscriptions are not host-owned, without sending a request", async () => {
+    const fake = createFakeDeviceAuthTransport({ features: { ownedSubscriptions: false } });
+    const client = new DaemonClient({
+      url: "ws://127.0.0.1:6767/ws",
+      clientId: "cid_legacy_subscriptions",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      transportFactory: fake.factory,
+      reconnect: { enabled: false },
+    });
+    clients.push(client);
+    await client.connect();
+
+    await expect(client.observeAccessAccounts().ready).rejects.toMatchObject({
+      code: "unsupported_capability",
+    });
+    expect(
+      fake.sent.filter(
+        (frame) =>
+          frame.type === "session" &&
+          (frame.message as { type?: string } | undefined)?.type === "access.accounts.list.request",
+      ),
+    ).toEqual([]);
+  });
 
   it("answers unsupported_capability before sending any access RPC to a host without daemon accounts", async () => {
     const fake = createFakeDeviceAuthTransport({ features: { daemonAccounts: false } });

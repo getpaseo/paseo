@@ -13,6 +13,7 @@ import {
   type NetworkTunnelFrame,
 } from "@getpaseo/protocol/network-tunnel";
 import type { WSTunnelReadyMessage } from "@getpaseo/protocol/messages";
+import type { TunnelAdmission } from "./ticket-store.js";
 import { sendBoundedPhysicalFrame } from "../../websocket/physical-socket.js";
 import {
   resolveAndValidateTunnelDestination,
@@ -42,6 +43,7 @@ export interface TunnelSessionOptions {
   ws: TunnelSocketLike;
   principalId: string;
   sessionId?: string;
+  admission?: TunnelAdmission;
   logger: pino.Logger;
   maxConcurrentStreams?: number;
   maxFramePayloadBytes?: number;
@@ -135,6 +137,7 @@ function mapErrnoToCloseReason(error: unknown): NetworkTunnelCloseReason {
 export class TunnelSession {
   readonly principalId: string;
   readonly sessionId: string | null;
+  readonly admission: TunnelAdmission | null;
   private readonly ws: TunnelSocketLike;
   private readonly logger: pino.Logger;
   private readonly maxConcurrentStreams: number;
@@ -160,6 +163,7 @@ export class TunnelSession {
     this.ws = options.ws;
     this.principalId = options.principalId;
     this.sessionId = options.sessionId ?? null;
+    this.admission = options.admission ?? null;
     this.logger = options.logger.child({ module: "network-tunnel-session" });
     this.maxConcurrentStreams =
       options.maxConcurrentStreams ?? NETWORK_TUNNEL_MAX_CONCURRENT_STREAMS;

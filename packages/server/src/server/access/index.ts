@@ -29,7 +29,7 @@ import {
 } from "./internal/crypto.js";
 import { AccessError } from "./internal/errors.js";
 import { accessSchema } from "./internal/schema.js";
-import { AccessStore } from "./internal/store.js";
+import { AccessStore, toPublicAccountEntry } from "./internal/store.js";
 
 // Only what code outside access/ needs. Everything else stays behind AccessService.
 export { accessSchema, buildDeviceAuthTranscript, isValidEd25519PublicKeyB64 };
@@ -120,16 +120,6 @@ export interface AccessServiceOptions {
   logger?: Logger;
   now?: () => Date;
   randomBytes?: (size: number) => Buffer;
-}
-
-// The directory entry a caller without access.manage sees: no permissions, devices or dates.
-function toPublicAccountEntry(entry: AccessAccountEntry): AccessAccountEntry {
-  return {
-    id: entry.id,
-    kind: entry.kind,
-    label: entry.label,
-    avatarRevision: entry.avatarRevision,
-  };
 }
 
 export class AccessService {
