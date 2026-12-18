@@ -24,11 +24,7 @@ import { MobilePanelsProvider } from "@/mobile-panels/provider";
 import { pluginExecutionApprovals } from "@/plugins/execution-approval";
 import { pluginRegistry } from "@/plugins/registry";
 import { defaultSidebarViewSelectionStore } from "@/plugins/sidebar-view/selection";
-import {
-  getHostRuntimeStore,
-  type HostRuntimeController,
-  type HostRuntimeSnapshot,
-} from "@/runtime/host-runtime";
+import { getHostRuntimeStore, type HostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { defaultHostAppearance } from "@/hosts/appearance";
 import {
   createPointerCapabilitiesSource,
@@ -144,13 +140,10 @@ afterEach(async () => {
     entry.container.remove();
   }
   await defaultSidebarViewSelectionStore.setSelection("default");
-  await AsyncStorage.clear();
   pluginRegistry.removeHost(PLUGIN_HOST_ID);
   pluginRegistry.removeHost(USAGE_HOST_ID);
-  const store = getHostRuntimeStore() as unknown as {
-    setHostsAndSync: (hosts: HostProfile[]) => void;
-    hostRegistryLoaded: boolean;
-  };
+  const store = getHostRuntimeStore() as unknown as TestHostRuntimeStore;
+  await Promise.all(Array.from(store.controllers.values(), (controller) => controller.stop()));
   store.hostRegistryLoaded = false;
   store.setHostsAndSync([]);
   act(() => {
@@ -159,23 +152,35 @@ afterEach(async () => {
     useSidebarCollapsedSectionsStore.setState({ collapsedWorkspaces: false });
     useUsageSummaryLines.setState({ lines: 1 });
   });
+  await AsyncStorage.clear();
 });
 
 const USAGE_HOST_ID = "phone-usage-host";
 
-function installUsageHost(options: {
-  listUsageReports: () => Promise<{ reports: UsageReportEntry[] }>;
-  withHeaderPlugin?: boolean;
-}) {
-  const store = getHostRuntimeStore() as unknown as {
-    setHostsAndSync: (hosts: HostProfile[]) => void;
-    markHostRegistryLoaded: () => void;
-    controllers: Map<string, HostRuntimeController>;
-  };
+interface TestHostRuntimeController {
+  stop: () => Promise<void>;
+  updateSnapshot: (
+    patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
+  ) => void;
+}
+
+interface TestHostRuntimeStore {
+  hostRegistryLoaded: boolean;
+  setHostsAndSync: (hosts: HostProfile[]) => void;
+  markHostRegistryLoaded: () => void;
+  controllers: Map<string, TestHostRuntimeController>;
+}
+
+async function installFakeOnlineHost(serverId: string, client: DaemonClient): Promise<void> {
+  const store = getHostRuntimeStore() as unknown as TestHostRuntimeStore;
+  // Clear any prior controller for this ID so reinstalling in the same test starts fresh,
+  // then stop the probe loop before poking `updateSnapshot` on a host with `connections: []`.
+  await store.controllers.get(serverId)?.stop();
+  store.setHostsAndSync([]);
   store.setHostsAndSync([
     {
-      serverId: USAGE_HOST_ID,
-      label: USAGE_HOST_ID,
+      serverId,
+      label: serverId,
       appearance: defaultHostAppearance(),
       lifecycle: {},
       connections: [],
@@ -185,6 +190,16 @@ function installUsageHost(options: {
     },
   ]);
   store.markHostRegistryLoaded();
+  const controller = store.controllers.get(serverId);
+  if (!controller) throw new Error(`Missing controller for ${serverId}`);
+  await controller.stop();
+  controller.updateSnapshot({ client, connectionStatus: "online" });
+}
+
+async function installUsageHost(options: {
+  listUsageReports: () => Promise<{ reports: UsageReportEntry[] }>;
+  withHeaderPlugin?: boolean;
+}) {
   const client = new DaemonClient({
     url: "ws://127.0.0.1:1",
     clientId: "phone-usage-test",
@@ -199,12 +214,7 @@ function installUsageHost(options: {
     listUsageReports: options.listUsageReports,
     getDaemonConfig: async () => ({ config: { usage: { enabled: true } } }),
   });
-  const controller = store.controllers.get(USAGE_HOST_ID) as unknown as {
-    updateSnapshot: (
-      patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
-    ) => void;
-  };
-  controller.updateSnapshot({ client, connectionStatus: "online" });
+  await installFakeOnlineHost(USAGE_HOST_ID, client);
   useSessionStore.setState((state) => ({
     sessions: {
       ...state.sessions,
@@ -356,25 +366,7 @@ function makeUsageReports(count: number): UsageReportEntry[] {
   return all.slice(0, count);
 }
 
-function installPluginSidebarView() {
-  const store = getHostRuntimeStore() as unknown as {
-    setHostsAndSync: (hosts: HostProfile[]) => void;
-    markHostRegistryLoaded: () => void;
-    controllers: Map<string, HostRuntimeController>;
-  };
-  store.setHostsAndSync([
-    {
-      serverId: PLUGIN_HOST_ID,
-      label: PLUGIN_HOST_ID,
-      appearance: defaultHostAppearance(),
-      lifecycle: {},
-      connections: [],
-      preferredConnectionId: null,
-      createdAt: "2026-09-01T00:00:00.000Z",
-      updatedAt: "2026-09-01T00:00:00.000Z",
-    },
-  ]);
-  store.markHostRegistryLoaded();
+async function installPluginSidebarView() {
   const client = new DaemonClient({
     url: "ws://127.0.0.1:1",
     clientId: "phone-top-line-plugin-test",
@@ -387,12 +379,7 @@ function installPluginSidebarView() {
       release: async () => undefined,
     }),
   });
-  const controller = store.controllers.get(PLUGIN_HOST_ID) as unknown as {
-    updateSnapshot: (
-      patch: Partial<Omit<HostRuntimeSnapshot, "serverId" | "clientGeneration">>,
-    ) => void;
-  };
-  controller.updateSnapshot({ client, connectionStatus: "online" });
+  await installFakeOnlineHost(PLUGIN_HOST_ID, client);
   useSessionStore.getState().initializeSession(PLUGIN_HOST_ID, client, 1);
   useSessionStore.getState().setHasHydratedWorkspaces(PLUGIN_HOST_ID, true);
   pluginExecutionApprovals.setDecision(PLUGIN_HOST_ID, PLUGIN_ID, "approved");
@@ -669,7 +656,7 @@ describe("Phone sidebar top line", () => {
 
   it("omits ListFilter from the top capsule when a plugin replaces the sidebar view, collapsing to [Server] on touch and [Server | ×] on narrow pointer", async () => {
     await act(async () => {
-      installPluginSidebarView();
+      await installPluginSidebarView();
     });
     const container = await mountCompactSidebar();
 
@@ -840,7 +827,7 @@ describe("Phone sidebar plugin view bottom inset", () => {
   it("constrains scrolling plugin lists above floating controls and keeps the last row tappable", async () => {
     pointerControl.setPointerMode("touch");
     await act(async () => {
-      installPluginSidebarView();
+      await installPluginSidebarView();
     });
     const container = await mountCompactSidebar();
 
@@ -891,7 +878,7 @@ describe("Phone sidebar plugin view bottom inset", () => {
   it("constrains bottom-pinned plugin bars above floating controls, disables phantom scrim overhang, and preserves stock Workspaces clearance", async () => {
     pointerControl.setPointerMode("touch");
     await act(async () => {
-      installPluginSidebarView();
+      await installPluginSidebarView();
     });
     const container = await mountCompactSidebar();
 
@@ -955,7 +942,7 @@ describe("Phone sidebar plugin view bottom inset", () => {
 
   it("leaves desktop plugin sidebar views unconstrained with paddingBottom 0", async () => {
     await act(async () => {
-      installPluginSidebarView();
+      await installPluginSidebarView();
     });
     const container = await mountDesktopSidebar();
     await act(async () => {
@@ -979,7 +966,7 @@ describe("Phone sidebar usage strip", () => {
       releaseReports = resolve;
     });
     await act(async () => {
-      installUsageHost({
+      await installUsageHost({
         listUsageReports: () => currentResult,
         withHeaderPlugin: true,
       });
@@ -1044,7 +1031,7 @@ describe("Phone sidebar usage strip", () => {
     pointerControl.setPointerMode("touch");
     let reports: UsageReportEntry[] = [];
     await act(async () => {
-      installUsageHost({
+      await installUsageHost({
         listUsageReports: async () => ({ reports }),
       });
     });
@@ -1077,7 +1064,7 @@ describe("Phone sidebar usage strip", () => {
     });
     pluginRegistry.removeHost(USAGE_HOST_ID);
     await act(async () => {
-      installUsageHost({
+      await installUsageHost({
         listUsageReports: async () => ({ reports }),
       });
     });
@@ -1103,7 +1090,7 @@ describe("Phone sidebar usage strip", () => {
     // Remount with held reports: loading skeleton reserves 44px and settles with 0px shift.
     pluginRegistry.removeHost(USAGE_HOST_ID);
     await act(async () => {
-      installUsageHost({
+      await installUsageHost({
         listUsageReports: () => wrappedPromise,
       });
     });
@@ -1135,7 +1122,7 @@ describe("Phone sidebar usage strip", () => {
       }),
     );
     await act(async () => {
-      installUsageHost({ listUsageReports: async () => ({ reports: makeUsageReports(2) }) });
+      await installUsageHost({ listUsageReports: async () => ({ reports: makeUsageReports(2) }) });
     });
 
     const container = await mountCompactSidebar();
