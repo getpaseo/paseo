@@ -1290,6 +1290,40 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
     expect(explicitEnv.COLORFGBG).toBe("7;0");
   });
 
+  it("defaults COLORTERM to truecolor when the environment does not set it", () => {
+    const env = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", NO_COLOR: "1" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(env.COLORTERM).toBe("truecolor");
+    expect(env.NO_COLOR).toBe("1");
+  });
+
+  it("preserves an inherited COLORTERM", () => {
+    const env = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: {},
+      baseEnv: { PATH: "/usr/bin:/bin", COLORTERM: "24bit" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(env.COLORTERM).toBe("24bit");
+  });
+
+  it("prefers an explicit terminal COLORTERM over the inherited one", () => {
+    const env = buildTerminalEnvironment({
+      shell: "/bin/sh",
+      env: { COLORTERM: "24bit" },
+      baseEnv: { PATH: "/usr/bin:/bin", COLORTERM: "truecolor" },
+      paseoCliBinDir: null,
+      paseoHookCliPath: null,
+    });
+    expect(env.COLORTERM).toBe("24bit");
+  });
+
   it.skipIf(!hasZsh)("emits zsh shell integration command completion", async () => {
     const homeDir = createManagedTempDir("terminal-zsh-command-finished-home-");
     const realZdotdir = join(homeDir, ".config", "zsh");
