@@ -7,7 +7,7 @@ import {
   type createCreationScenario,
 } from "../support/helpers/creation";
 import { gotoAppShell } from "../support/helpers/app";
-import { fillComposerDraft } from "../support/helpers/composer";
+import { fillComposerDraft, expectComposerText } from "../support/helpers/composer";
 import {
   connectNewWorkspaceDaemonClient,
   openNewWorkspaceComposer,
@@ -121,7 +121,7 @@ test("reopening a pending new-workspace draft creates one workspace and one agen
     await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
     await openNewWorkspaceComposer(page, project);
     expect(page.url()).toBe(draftUrl);
-    await expect(page.getByRole("textbox", { name: "Message agent..." })).toHaveValue(prompt, {
+    await expectComposerText(page.getByRole("textbox", { name: "Message agent..." }), prompt, {
       timeout: 30_000,
     });
     await expect(page.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
@@ -267,7 +267,7 @@ test("editing a failed New workspace submission starts without a request key con
     await waitForSidebarHydration(page);
     await openNewWorkspaceComposer(page, {
       projectKey: project.projectKey,
-      projectDisplayName: seeded.workspace.projectDisplayName,
+      projectDisplayName: seeded.workspace.projectDisplayName ?? project.projectDisplayName,
     });
     await selectWorkspaceIsolation(page, "worktree");
     await fillComposerDraft(page, "Start original worktree task.");

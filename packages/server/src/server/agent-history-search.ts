@@ -1,9 +1,12 @@
 import type { AgentSnapshotPayload, ProjectPlacementPayload } from "@getpaseo/protocol/messages";
-import { scoreTextFields } from "@getpaseo/protocol/search/text-match";
+import { prepareTextFieldsMatcher } from "@getpaseo/protocol/search/text-match";
+import type { PersistedWorkspaceRecord } from "./workspace-registry.js";
 
 export interface AgentHistorySearchCandidate {
-  agent: AgentSnapshotPayload;
-  project: ProjectPlacementPayload;
+  agent: Pick<AgentSnapshotPayload, "title">;
+  project: ProjectPlacementPayload | null;
+  /** Names a workspace without a project, which has no placement to read them from. */
+  workspace?: Pick<PersistedWorkspaceRecord, "title" | "displayName" | "branch"> | null;
 }
 
 export interface AgentHistorySearchScope {
@@ -15,19 +18,21 @@ export interface AgentHistorySearchScope {
 }
 
 /** Search the names people recall, never an incomplete subset of transcripts. */
-export function matchesAgentHistoryQuery(
+export function prepareAgentHistoryQuery(
   query: string,
-  { agent, project }: AgentHistorySearchCandidate,
   scope: AgentHistorySearchScope = { oneWorkspace: false },
-): boolean {
-  const title = agent.title ?? "";
-  const fields = scope.oneWorkspace
-    ? [title]
-    : [
-        project.workspaceName ?? "",
-        title,
-        project.checkout.currentBranch ?? "",
-        project.projectName,
-      ];
-  return scoreTextFields(query, fields, { typoTolerant: true }) !== null;
+): (candidate: AgentHistorySearchCandidate) => boolean {
+  const matches = prepareTextFieldsMatcher(query, { typoTolerant: true });
+  return ({ agent, project, workspace }) => {
+    const title = agent.title ?? "";
+    const fields = scope.oneWorkspace
+      ? [title]
+      : [
+          project?.workspaceName ?? workspace?.title ?? workspace?.displayName ?? "",
+          title,
+          project?.checkout.currentBranch ?? workspace?.branch ?? "",
+          project?.projectName ?? "",
+        ];
+    return matches(fields);
+  };
 }

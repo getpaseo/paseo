@@ -1703,11 +1703,49 @@ it("suppresses local Claude credentials for env-token overrides and wrapper comm
       }),
     ]);
 
-    // Session scope suppresses disk fallback for env tokens and wrapper commands.
+    // Session scope suppresses disk fallback for env tokens, foreign endpoints, and wrapper commands,
+    // including when those overrides arrive via scope.launch.env while scope.env is sanitized.
     for (const override of [
       { env: { CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-setup" } },
       { env: { ANTHROPIC_API_KEY: "sk-ant-api03-key" } },
       { env: { ANTHROPIC_AUTH_TOKEN: "bearer-proxy-token" } },
+      { env: { ANTHROPIC_BASE_URL: "https://llm-proxy.example" } },
+      { env: { CLAUDE_CODE_USE_BEDROCK: "1" } },
+      { env: { CLAUDE_CODE_USE_VERTEX: "true" } },
+      { env: { CLAUDE_CODE_USE_FOUNDRY: "yes" } },
+      {
+        launch: {
+          command: "claude",
+          args: [],
+          env: {
+            HOME: home,
+            CLAUDE_CONFIG_DIR: customDir,
+            ANTHROPIC_BASE_URL: "https://llm-proxy.example",
+          },
+        },
+      },
+      {
+        launch: {
+          command: "claude",
+          args: [],
+          env: {
+            HOME: home,
+            CLAUDE_CONFIG_DIR: customDir,
+            CLAUDE_CODE_USE_BEDROCK: "1",
+          },
+        },
+      },
+      {
+        launch: {
+          command: "claude",
+          args: [],
+          env: {
+            HOME: home,
+            CLAUDE_CONFIG_DIR: customDir,
+            ANTHROPIC_API_KEY: "sk-ant-api03-key",
+          },
+        },
+      },
       {
         launch: {
           command: "/opt/homebrew/bin/teamcodex",
@@ -1736,6 +1774,31 @@ it("suppresses local Claude credentials for env-token overrides and wrapper comm
           api,
         ),
       ).toEqual([]);
+    }
+
+    // First-party Anthropic base URL (with optional trailing slash) keeps local usage auth.
+    for (const baseUrl of ["https://api.anthropic.com", "https://api.anthropic.com/"]) {
+      expect(
+        await discover(
+          {
+            kind: "session",
+            provider: "claude",
+            env: { HOME: home, CLAUDE_CONFIG_DIR: customDir },
+            launch: {
+              command: "claude",
+              args: [],
+              env: { HOME: home, CLAUDE_CONFIG_DIR: customDir, ANTHROPIC_BASE_URL: baseUrl },
+            },
+          },
+          lookup,
+          api,
+        ),
+      ).toEqual([
+        expect.objectContaining({
+          key: "work-account.org",
+          label: "work-account@example.test",
+        }),
+      ]);
     }
 
     // Global scope also suppresses local Claude disk fallback when configured provider uses a wrapper or env token.
@@ -1832,6 +1895,40 @@ it("suppresses local Claude credentials for env-token overrides and wrapper comm
   }
 });
 
+it("configured pi session scopes without a selected model discover tilde PI_CODING_AGENT_DIR accounts", async () => {
+  const home = mkdtempSync(join(tmpdir(), "usage-claude-pi-tilde-"));
+  try {
+    mkdirSync(join(home, "pi-work"), { recursive: true });
+    writeFileSync(
+      join(home, "pi-work", "auth.json"),
+      JSON.stringify({ anthropic: { type: "oauth", access: "pi-tilde-token" } }),
+    );
+    const api: typeof fetch = async () =>
+      new Response(JSON.stringify({ account: { uuid: "pi-acct" }, organization: { uuid: "org" } }));
+    const lookup = { home: "/unused-default-home", env: {}, platform: "linux" as const };
+    const env = { HOME: home, PI_CODING_AGENT_DIR: "~/pi-work" };
+
+    expect(await discover({ kind: "session", provider: "pi", env }, lookup, api)).toEqual([
+      expect.objectContaining({
+        key: "pi-acct.org",
+        provider: "pi",
+        input: expect.objectContaining({
+          route: { store: "pi", path: join(home, "pi-work", "auth.json") },
+        }),
+      }),
+    ]);
+    expect(
+      await discover(
+        { kind: "session", provider: "pi", model: "openai/gpt-5.4", env },
+        lookup,
+        api,
+      ),
+    ).toEqual([]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 describe("claude planLabel resolution", () => {
   const USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
   const PROFILE_URL = "https://api.anthropic.com/api/oauth/profile";
@@ -1854,6 +1951,7 @@ describe("claude planLabel resolution", () => {
         uuid: string;
         organization_type?: string | null;
         rate_limit_tier?: string | null;
+        plan_display_name?: string | null;
       };
     };
   }) {
@@ -1931,6 +2029,39 @@ describe("claude planLabel resolution", () => {
 
     const refreshed = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
     expect(refreshed).toMatchObject({ status: "available", planLabel: "Pro" });
+  });
+
+  it("prefers the profile's plan_display_name over the label derived from organization_type and rate_limit_tier", async () => {
+    const env = setupAccount({
+      token: "plan-display-name-token",
+      profile: {
+        account: { uuid: "acct-plan-ultra" },
+        organization: {
+          uuid: "org-plan-ultra",
+          organization_type: "claude_max",
+          rate_limit_tier: "default_claude_max_20x",
+          plan_display_name: "Ultra",
+        },
+      },
+    });
+
+    const [account] = await discover({ kind: "global" }, env.lookup, env.api);
+    const report = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
+    expect(report).toMatchObject({ status: "available", planLabel: "Ultra" });
+
+    env.setProfile({
+      account: { uuid: "acct-plan-ultra" },
+      organization: {
+        uuid: "org-plan-ultra",
+        organization_type: "claude_max",
+        rate_limit_tier: "default_claude_max_20x",
+        plan_display_name: "  ",
+      },
+    });
+    env.advance(24 * 60 * 60_000);
+
+    const blank = await fetchUsage(account!.input as UsageInput, env.api, env.lookup);
+    expect(blank).toMatchObject({ status: "available", planLabel: "Max 20x" });
   });
 
   it("does not mix stale credential rateLimitTier with live profile organization_type", async () => {

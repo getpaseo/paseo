@@ -60,6 +60,7 @@ describe("getCheckoutIdentity", () => {
       const identity = await getCheckoutIdentity(cwd, { paseoHome });
       if (!status.isGit) throw new Error(`${cwd} should be a git checkout`);
       expect(identity).toEqual({
+        gitCommonDir: expect.any(String),
         isGit: true,
         repoRoot: status.repoRoot,
         mainRepoRoot: status.mainRepoRoot,
@@ -79,6 +80,43 @@ describe("getCheckoutIdentity", () => {
       mainRepoRoot,
     });
     expect(await getCheckoutIdentity(plainDir, { paseoHome })).toEqual({ isGit: false });
+  });
+
+  it("does not treat a checkout whose Git metadata lives elsewhere as a linked worktree", async () => {
+    const separateDir = join(tempDir, "separate");
+    const separateGitDir = join(tempDir, "separate-gitdir");
+    git(tempDir, "init", "-b", "main", `--separate-git-dir=${separateGitDir}`, separateDir);
+    git(separateDir, "config", "user.email", "test@test.com");
+    git(separateDir, "config", "user.name", "Test");
+    writeFileSync(join(separateDir, "tracked.txt"), "tracked\n");
+    git(separateDir, "add", ".");
+    git(separateDir, "commit", "-m", "initial");
+
+    const plain = await getCheckoutIdentity(repoDir, { paseoHome });
+    const separate = await getCheckoutIdentity(separateDir, { paseoHome });
+    const separateStatus = await getCheckoutStatus(separateDir, { paseoHome });
+
+    expect(plain).toMatchObject({ isGit: true, mainRepoRoot: null });
+    expect(separate).toMatchObject({ isGit: true, mainRepoRoot: null });
+    expect(separateStatus).toMatchObject({ isGit: true, mainRepoRoot: null });
+  });
+
+  it("does not treat a separate Git directory named .git as a linked worktree", async () => {
+    const codeDir = join(tempDir, "code", "project");
+    const metaGitDir = join(tempDir, "metadata", "project", ".git");
+    mkdirSync(join(tempDir, "code"), { recursive: true });
+    mkdirSync(join(tempDir, "metadata", "project"), { recursive: true });
+    git(tempDir, "init", "-b", "main", `--separate-git-dir=${metaGitDir}`, codeDir);
+    git(codeDir, "config", "user.email", "test@test.com");
+    git(codeDir, "config", "user.name", "Test");
+    writeFileSync(join(codeDir, "tracked.txt"), "tracked\n");
+    git(codeDir, "add", ".");
+    git(codeDir, "commit", "-m", "initial");
+
+    expect(await getCheckoutIdentity(codeDir, { paseoHome })).toMatchObject({
+      isGit: true,
+      mainRepoRoot: null,
+    });
   });
 
   it("reads Git worktree registration once for all marked worktrees in a batch", async () => {
@@ -156,6 +194,49 @@ describe("getCheckoutIdentity", () => {
     expect(
       verbs.filter((verb) => ["status", "ls-files", "rev-list", "diff"].includes(verb)),
     ).toEqual([]);
+  });
+
+  it("ignores enclosing repos and Paseo worktrees for managed workspace directories, while detecting git init inside them", async () => {
+    const outerWorktree = await createWorktree({
+      cwd: repoDir,
+      worktreeSlug: "outer",
+      source: { kind: "branch-off", baseBranch: "main", branchName: "outer" },
+      paseoHome,
+    });
+    const nestedHome = join(outerWorktree.worktreePath, ".dev", "paseo-home");
+    const firstWorkspace = join(nestedHome, "workspaces", "wks_1111111111111111");
+    const secondWorkspace = join(nestedHome, "workspaces", "wks_2222222222222222");
+    mkdirSync(firstWorkspace, { recursive: true });
+    mkdirSync(secondWorkspace, { recursive: true });
+
+    expect(await getCheckoutIdentity(firstWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: false,
+    });
+    expect(await getCheckoutStatus(firstWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: false,
+    });
+
+    git(firstWorkspace, "init", "-b", "standalone");
+    git(firstWorkspace, "config", "user.email", "test@test.com");
+    git(firstWorkspace, "config", "user.name", "Test");
+    writeFileSync(join(firstWorkspace, "note.txt"), "standalone\n");
+    git(firstWorkspace, "add", ".");
+    git(firstWorkspace, "commit", "-m", "init");
+    const firstIdentity = await getCheckoutIdentity(firstWorkspace, { paseoHome: nestedHome });
+    expect(firstIdentity).toMatchObject({
+      isGit: true,
+      mainRepoRoot: null,
+      currentBranch: "standalone",
+      remoteUrl: null,
+      isPaseoOwnedWorktree: false,
+    });
+    if (!firstIdentity.isGit) {
+      throw new Error("Expected firstWorkspace to be detected as a git repo");
+    }
+    expect(realpathSync.native(firstIdentity.repoRoot)).toBe(realpathSync.native(firstWorkspace));
+    expect(await getCheckoutIdentity(secondWorkspace, { paseoHome: nestedHome })).toEqual({
+      isGit: false,
+    });
   });
 
   it("reports worktreeRelativeCwd for root, subdirectory, symlinked root, and symlinked subdirectory", async () => {

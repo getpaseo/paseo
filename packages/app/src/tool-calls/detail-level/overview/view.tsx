@@ -271,6 +271,7 @@ export const ToolCallRunRow = memo(function ToolCallRunRow({
     }
     return (
       <ToolCallDetailsContent
+        borderless
         toolName={loneDescriptor.toolName}
         mcp={loneDescriptor.mcp}
         detail={lonePresentation.detail}

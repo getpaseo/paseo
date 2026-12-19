@@ -14,8 +14,6 @@ export interface HoverSafeZoneTrackerInput {
 
 export interface HoverSafeZoneTracker {
   pointerMoved(x: number, y: number): void;
-  pointerLeftWindow(): void;
-  windowBlurred(): void;
 }
 
 // Tracks the pointer's position relative to a hover card's "safe zone": the
@@ -43,8 +41,6 @@ export function createHoverSafeZoneTracker(input: HoverSafeZoneTrackerInput): Ho
       }
       leave();
     },
-    pointerLeftWindow: leave,
-    windowBlurred: leave,
   };
 }
 
