@@ -1,6 +1,6 @@
 import { MODE } from "./abi.js";
 import { CursorStyleTracker } from "./cursor-style.js";
-import { formatPlainLines, formatReplay } from "./formatter.js";
+import { countPrimaryHistory, formatPlainLines, formatReplay } from "./formatter.js";
 import {
   GhosttyRuntime,
   type GhosttyCallbackHandlers,
@@ -88,9 +88,6 @@ export class GhosttyVtTerminal {
   private rows: number;
   private palette: GhosttyVtPalette;
   private readonly cursorStyle = new CursorStyleTracker();
-  // The primary screen's history, remembered because libghostty-vt reports none while
-  // the alternate screen is active.
-  private primaryHistoryLines = 0;
   private disposed = false;
   private readonly handlers: GhosttyCallbackHandlers;
 
@@ -116,14 +113,17 @@ export class GhosttyVtTerminal {
     }
     this.mutate(() => {
       const { runtime, handle } = this.session;
-      let from = 0;
-      for (const update of this.cursorStyle.find(data)) {
-        runtime.write(handle, data.slice(from, update.end));
-        this.cursorStyle.set(update.style);
-        from = update.end;
-      }
-      runtime.write(handle, from === 0 ? data : data.slice(from));
-      this.rememberPrimaryHistory();
+      // One call: a callback error surfaces after every byte, on both sides of a cursor
+      // shape change, has been parsed.
+      runtime.call(() => {
+        let from = 0;
+        for (const update of this.cursorStyle.find(data)) {
+          runtime.write(handle, data.slice(from, update.end));
+          this.cursorStyle.set(update.style);
+          from = update.end;
+        }
+        runtime.write(handle, from === 0 ? data : data.slice(from));
+      });
     });
   }
 
@@ -135,7 +135,6 @@ export class GhosttyVtTerminal {
       this.session.runtime.resizeTerminal(this.session.handle, cols, rows);
       this.cols = cols;
       this.rows = rows;
-      this.rememberPrimaryHistory();
     });
   }
 
@@ -160,8 +159,10 @@ export class GhosttyVtTerminal {
   /** History lines on the primary screen, also while the alternate screen is active. */
   getRetainedHistoryLines(): number {
     return this.read(() => {
-      this.rememberPrimaryHistory();
-      return this.primaryHistoryLines;
+      const { runtime, handle } = this.session;
+      return countPrimaryHistory(runtime, handle, (scratch) =>
+        this.configureScrollback(runtime, scratch),
+      );
     });
   }
 
@@ -169,19 +170,12 @@ export class GhosttyVtTerminal {
   serializeReplay(options: GhosttyVtReplayOptions = {}): Uint8Array {
     return this.read(() => {
       const { runtime, handle } = this.session;
-      const replay = formatReplay(runtime, handle, {
+      const style = this.cursorStyle.style;
+      return formatReplay(runtime, handle, {
         scrollbackLines: options.scrollbackLines,
         configureScratch: (scratch) => this.configureScrollback(runtime, scratch),
+        suffix: style === undefined ? undefined : `\x1b[${style} q`,
       });
-      const style = this.cursorStyle.style;
-      if (style === undefined) {
-        return replay;
-      }
-      const suffix = new TextEncoder().encode(`\x1b[${style} q`);
-      const withStyle = new Uint8Array(replay.length + suffix.length);
-      withStyle.set(replay);
-      withStyle.set(suffix, replay.length);
-      return withStyle;
     });
   }
 
@@ -270,7 +264,6 @@ export class GhosttyVtTerminal {
   private recover(error: WebAssembly.RuntimeError): void {
     this.session = this.createSession();
     this.cursorStyle.set(undefined);
-    this.primaryHistoryLines = 0;
     this.options.callbacks.onRecovered?.(error);
   }
 
@@ -336,20 +329,12 @@ export class GhosttyVtTerminal {
     runtime.setRgbOption(handle, option.COLOR_CURSOR, this.palette.cursor, "cursor color");
   }
 
-  private rememberPrimaryHistory(): void {
-    const { runtime, handle } = this.session;
-    const { data, screen } = runtime.abi;
-    if (runtime.getEnum(handle, data.ACTIVE_SCREEN, "screen") === screen.PRIMARY) {
-      this.primaryHistoryLines = runtime.getU32(handle, data.SCROLLBACK_ROWS, "scrollback rows");
-    }
-  }
-
   // ---- callbacks from libghostty-vt -------------------------------------------
 
   private createHandlers(): GhosttyCallbackHandlers {
     return {
-      writePty: (data, length) => {
-        this.options.callbacks.onWritePty(this.session.runtime.readString(data, length));
+      writePty: (data) => {
+        this.options.callbacks.onWritePty(data);
       },
       titleChanged: () => {
         const { runtime, handle } = this.session;
@@ -357,46 +342,16 @@ export class GhosttyVtTerminal {
           runtime.getString(handle, runtime.abi.data.TITLE, "title"),
         );
       },
-      unknownSequence: (sequence) => {
-        const { runtime } = this.session;
-        const layout = runtime.abi.layout.unknownSequence;
-        const view = runtime.view;
-        if (view.getUint32(sequence + layout.tag, true) !== runtime.abi.unknownSequenceTagOsc) {
-          return;
-        }
-        if (view.getUint8(sequence + layout.oscTruncated) !== 0) {
-          return;
-        }
-        this.options.callbacks.onUnknownOsc(
-          runtime.readString(
-            view.getUint32(sequence + layout.oscContentPtr, true),
-            view.getUint32(sequence + layout.oscContentLen, true),
-          ),
-        );
+      unknownOsc: (content) => {
+        this.options.callbacks.onUnknownOsc(content);
       },
-      deviceAttributes: (out) => {
-        const { runtime } = this.session;
-        const layout = runtime.abi.layout.deviceAttributes;
-        const view = runtime.view;
-        // Report VT220 with Sixel (4) and the DEC extension set (22): `CSI ? 62 ; 4 ; 22 c`.
-        view.setUint16(out + layout.conformanceLevel, DA1_CONFORMANCE_LEVEL, true);
-        DA1_FEATURES.forEach((feature, index) => {
-          view.setUint16(out + layout.features + index * 2, feature, true);
-        });
-        view.setUint32(out + layout.numFeatures, DA1_FEATURES.length, true);
-        view.setUint16(out + layout.secondaryDeviceType, DA2_DEVICE_TYPE_VT220, true);
-        return true;
-      },
-      colorScheme: (out) => {
-        const { runtime } = this.session;
-        const { colorScheme } = runtime.abi;
-        runtime.view.setUint32(
-          out,
-          this.palette.colorScheme === "dark" ? colorScheme.DARK : colorScheme.LIGHT,
-          true,
-        );
-        return true;
-      },
+      // VT220 with Sixel (4) and the DEC extension set (22): `CSI ? 62 ; 4 ; 22 c`.
+      deviceAttributes: () => ({
+        conformanceLevel: DA1_CONFORMANCE_LEVEL,
+        features: DA1_FEATURES,
+        secondaryDeviceType: DA2_DEVICE_TYPE_VT220,
+      }),
+      colorScheme: () => this.palette.colorScheme,
       reset: () => {
         this.cursorStyle.set(undefined);
       },

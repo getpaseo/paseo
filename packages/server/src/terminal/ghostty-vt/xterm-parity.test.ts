@@ -105,9 +105,7 @@ function historyText(snapshot: ScreenSnapshot): string[] {
   return textRows(snapshot).slice(0, -ROWS);
 }
 
-async function runBoth(input: string) {
-  const reference = createXtermTerminal({ rows: ROWS, cols: COLS });
-  await writeAndWait(reference, input);
+function openGhostty(input: string) {
   const terminal = ghostty.createTerminal({
     rows: ROWS,
     cols: COLS,
@@ -120,13 +118,22 @@ async function runBoth(input: string) {
     callbacks: { onWritePty: () => {}, onTitleChange: () => {}, onUnknownOsc: () => {} },
   });
   terminal.write(input);
-  const replayed = await replayIntoXterm(terminal.serializeReplay(), { rows: ROWS, cols: COLS });
-  return { reference: snapshotXterm(reference), replayed: snapshotXterm(replayed), terminal };
+  return terminal;
+}
+
+async function openXterm(input: string): Promise<ScreenSnapshot> {
+  const reference = createXtermTerminal({ rows: ROWS, cols: COLS });
+  await writeAndWait(reference, input);
+  return snapshotXterm(reference);
 }
 
 describe("ghostty replay seen through xterm.js matches xterm.js", () => {
   it.each(CORPUS)("$name", async ({ input }) => {
-    const { reference, replayed, terminal } = await runBoth(input);
+    const reference = await openXterm(input);
+    const terminal = openGhostty(input);
+    const replayed = snapshotXterm(
+      await replayIntoXterm(terminal.serializeReplay(), { rows: ROWS, cols: COLS }),
+    );
 
     expect(visibleText(replayed)).toEqual(visibleText(reference));
     expect(historyText(replayed)).toEqual(historyText(reference));
@@ -147,13 +154,12 @@ describe("ghostty replay seen through xterm.js matches xterm.js", () => {
     }
     terminal.dispose();
   });
+});
 
-  it.each(CORPUS)("captures the same text as xterm.js: $name", async ({ input }) => {
-    const reference = createXtermTerminal({ rows: ROWS, cols: COLS });
-    await writeAndWait(reference, input);
-    const expected = textRows(snapshotXterm(reference));
-    const { terminal } = await runBoth(input);
-    // Ghostty reports the screen's own rows after the history; xterm.js does the same.
+describe("ghostty capture matches xterm.js", () => {
+  it.each(CORPUS)("$name", async ({ input }) => {
+    const expected = textRows(await openXterm(input));
+    const terminal = openGhostty(input);
     const captured = terminal.captureLines().lines.map((line) => line.trimEnd());
     expect(captured.slice(-ROWS)).toEqual(expected.slice(-ROWS));
     terminal.dispose();

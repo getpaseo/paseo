@@ -4,7 +4,7 @@
 // it can become a shared package when a second consumer needs it.
 import fs from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { describeGhosttyModule } from "./internal/runtime.js";
 import { GhosttyVtTerminal, type GhosttyVtTerminalOptions } from "./internal/terminal.js";
 
@@ -41,7 +41,7 @@ export interface GhosttyVtModule {
 export async function loadGhosttyVtModule(
   source: GhosttyVtModuleSource = {},
 ): Promise<GhosttyVtModule> {
-  const directory = source.wasmDirectory ?? new URL("./wasm/", import.meta.url);
+  const directory = toPath(source.wasmDirectory ?? new URL("./wasm/", import.meta.url));
   const [vtWasm, callbacksWasm] = await Promise.all([
     source.vtWasm ?? readAsset(directory, "ghostty-vt.wasm"),
     source.callbacksWasm ?? readAsset(directory, "ghostty-callbacks.wasm"),
@@ -57,8 +57,10 @@ export async function loadGhosttyVtModule(
   };
 }
 
-async function readAsset(directory: string | URL, name: string): Promise<Uint8Array<ArrayBuffer>> {
-  const base =
-    directory instanceof URL ? directory : pathToFileURL(path.resolve(directory) + path.sep);
-  return new Uint8Array(await fs.readFile(fileURLToPath(new URL(name, base))));
+function toPath(directory: string | URL): string {
+  return directory instanceof URL ? fileURLToPath(directory) : directory;
+}
+
+async function readAsset(directory: string, name: string): Promise<Uint8Array<ArrayBuffer>> {
+  return new Uint8Array(await fs.readFile(path.join(directory, name)));
 }

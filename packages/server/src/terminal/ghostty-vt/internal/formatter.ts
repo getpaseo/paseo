@@ -13,6 +13,8 @@ export interface ReplayRequest {
   readonly scrollbackLines?: number;
   /** Applies the owner's scrollback limits to the scratch terminal used for alternate-screen replay. */
   readonly configureScratch: (scratch: number) => void;
+  /** Appended after the screen, e.g. the cursor shape, so the caller never copies the replay. */
+  readonly suffix?: string;
 }
 
 /**
@@ -31,17 +33,48 @@ export function formatReplay(
   ) {
     // The formatter only sees the active screen. Rebuild the primary screen, and its
     // history, from a copy of the terminal, then let the live alternate screen follow.
-    const scratch = runtime.cloneTerminal(terminal);
-    try {
-      request.configureScratch(scratch);
-      runtime.write(scratch, "\x1b[?1049l");
-      parts.push(formatScreen(runtime, scratch, request.scrollbackLines));
-    } finally {
-      runtime.freeTerminal(scratch);
-    }
+    withPrimaryScreen(runtime, terminal, request.configureScratch, (primary) => {
+      parts.push(formatScreen(runtime, primary, request.scrollbackLines));
+    });
   }
   parts.push(formatScreen(runtime, terminal, request.scrollbackLines));
+  if (request.suffix) {
+    parts.push(encoder.encode(request.suffix));
+  }
   return concat(parts);
+}
+
+/** History lines of the primary screen, also while the alternate screen is active. */
+export function countPrimaryHistory(
+  runtime: GhosttyRuntime,
+  terminal: number,
+  configureScratch: (scratch: number) => void,
+): number {
+  const { data } = runtime.abi;
+  if (runtime.getEnum(terminal, data.ACTIVE_SCREEN, "screen") === runtime.abi.screen.PRIMARY) {
+    return runtime.getU32(terminal, data.SCROLLBACK_ROWS, "scrollback rows");
+  }
+  return withPrimaryScreen(runtime, terminal, configureScratch, (primary) =>
+    runtime.getU32(primary, data.SCROLLBACK_ROWS, "scrollback rows"),
+  );
+}
+
+// The library reports only the active screen, so the primary screen behind an alternate
+// one is read from a copy that has left the alternate screen. The live terminal is untouched.
+function withPrimaryScreen<T>(
+  runtime: GhosttyRuntime,
+  terminal: number,
+  configureScratch: (scratch: number) => void,
+  body: (primary: number) => T,
+): T {
+  const scratch = runtime.cloneTerminal(terminal);
+  try {
+    configureScratch(scratch);
+    runtime.write(scratch, "\x1b[?1049l");
+    return body(scratch);
+  } finally {
+    runtime.freeTerminal(scratch);
+  }
 }
 
 function formatScreen(

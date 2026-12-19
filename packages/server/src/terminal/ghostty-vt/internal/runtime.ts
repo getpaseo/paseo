@@ -30,7 +30,7 @@ const REQUIRED_FUNCTIONS = [
 
 type GhosttyFunctions = Record<(typeof REQUIRED_FUNCTIONS)[number], WasmFn>;
 
-const CALLBACK_EXPORTS = [
+const CALLBACK_NAMES = [
   "write_pty",
   "title_changed",
   "unknown_sequence",
@@ -39,10 +39,11 @@ const CALLBACK_EXPORTS = [
   "reset",
 ] as const;
 
-type CallbackName = (typeof CALLBACK_EXPORTS)[number];
+export type CallbackName = (typeof CALLBACK_NAMES)[number];
 
-/** Argument of env.cb for each callback; the order matches ghostty-callbacks.wasm. */
-const CALLBACK_KIND: readonly CallbackName[] = CALLBACK_EXPORTS;
+function isCallbackName(name: string): name is CallbackName {
+  return (CALLBACK_NAMES as readonly string[]).includes(name);
+}
 
 export interface GhosttyCompiledModules {
   readonly vt: WebAssembly.Module;
@@ -50,15 +51,20 @@ export interface GhosttyCompiledModules {
   readonly abi: GhosttyAbi;
 }
 
-/** What libghostty-vt asks its host for; pointers refer to this runtime's memory. */
+export interface DeviceAttributesReply {
+  conformanceLevel: number;
+  features: readonly number[];
+  secondaryDeviceType: number;
+}
+
+/** What libghostty-vt asks its host for, with the C structs already decoded. */
 export interface GhosttyCallbackHandlers {
-  writePty(data: number, length: number): void;
+  writePty(data: string): void;
   titleChanged(): void;
-  unknownSequence(sequence: number): void;
-  /** Returns whether `out` was filled. */
-  deviceAttributes(out: number): boolean;
-  /** Returns whether `out` was filled. */
-  colorScheme(out: number): boolean;
+  /** An OSC the parser does not know, such as OSC 633; never called for truncated ones. */
+  unknownOsc(content: string): void;
+  deviceAttributes(): DeviceAttributesReply;
+  colorScheme(): "light" | "dark";
   reset(): void;
 }
 
@@ -76,6 +82,20 @@ function bindFunctions(exports: WebAssembly.Exports): GhosttyFunctions {
     bound[name] = candidate as WasmFn;
   }
   return bound as GhosttyFunctions;
+}
+
+function listCallbacks(module: WebAssembly.Module): CallbackName[] {
+  const names = WebAssembly.Module.exports(module)
+    .filter((entry) => entry.kind === "function")
+    .map((entry) => entry.name);
+  const known = names.filter(isCallbackName);
+  const missing = CALLBACK_NAMES.filter((name) => !known.includes(name));
+  if (known.length !== names.length || missing.length > 0) {
+    throw new Error(
+      `ghostty-callbacks.wasm exports [${names.join(", ")}], expected [${CALLBACK_NAMES.join(", ")}]`,
+    );
+  }
+  return known;
 }
 
 function readCString(bytes: Uint8Array, pointer: number): string {
@@ -120,7 +140,12 @@ export class GhosttyRuntime {
   private dataView: DataView;
   private chunkPointer = 0;
   private readonly callbackIndex: Record<CallbackName, number>;
+  // Position of each callback in the callbacks module's export section. The generator
+  // (scripts/build-callbacks-wasm.mjs) numbers its forwarding functions in that order,
+  // so the binary is the one definition of the kind numbers.
+  private readonly callbackKinds: readonly CallbackName[];
   private pendingCallbackError: unknown;
+  private callDepth = 0;
 
   constructor(compiled: GhosttyCompiledModules, handlers: GhosttyCallbackHandlers) {
     this.abi = compiled.abi;
@@ -129,6 +154,7 @@ export class GhosttyRuntime {
     this.memory = instance.exports.memory as WebAssembly.Memory;
     this.bytesView = new Uint8Array(this.memory.buffer);
     this.dataView = new DataView(this.memory.buffer);
+    this.callbackKinds = listCallbacks(compiled.callbacks);
     this.callbackIndex = this.installCallbacks(instance, compiled.callbacks, handlers);
   }
 
@@ -144,9 +170,9 @@ export class GhosttyRuntime {
     });
     const table = vt.exports.__indirect_function_table as WebAssembly.Table;
     const first = table.length;
-    table.grow(CALLBACK_EXPORTS.length);
+    table.grow(this.callbackKinds.length);
     const index = {} as Record<CallbackName, number>;
-    CALLBACK_EXPORTS.forEach((name, offset) => {
+    this.callbackKinds.forEach((name, offset) => {
       table.set(first + offset, callbacks.exports[name]);
       index[name] = first + offset;
     });
@@ -158,20 +184,28 @@ export class GhosttyRuntime {
   // WebAssembly.RuntimeError is a real trap and propagates immediately.
   private dispatch(handlers: GhosttyCallbackHandlers, kind: number, a: number, b: number): number {
     try {
-      switch (CALLBACK_KIND[kind]) {
+      switch (this.callbackKinds[kind]) {
         case "write_pty":
-          handlers.writePty(a, b);
+          handlers.writePty(this.readString(a, b));
           return 0;
         case "title_changed":
           handlers.titleChanged();
           return 0;
         case "unknown_sequence":
-          handlers.unknownSequence(a);
+          this.decodeUnknownSequence(handlers, a);
           return 0;
         case "device_attributes":
-          return handlers.deviceAttributes(a) ? 1 : 0;
+          this.encodeDeviceAttributes(a, handlers.deviceAttributes());
+          return 1;
         case "color_scheme":
-          return handlers.colorScheme(a) ? 1 : 0;
+          this.view.setUint32(
+            a,
+            handlers.colorScheme() === "dark"
+              ? this.abi.colorScheme.DARK
+              : this.abi.colorScheme.LIGHT,
+            true,
+          );
+          return 1;
         case "reset":
           handlers.reset();
           return 0;
@@ -187,10 +221,48 @@ export class GhosttyRuntime {
     }
   }
 
-  /** Runs a call into the library, then rethrows the first error a callback raised. */
+  private decodeUnknownSequence(handlers: GhosttyCallbackHandlers, sequence: number): void {
+    const layout = this.abi.layout.unknownSequence;
+    const view = this.view;
+    if (view.getUint32(sequence + layout.tag, true) !== this.abi.unknownSequenceTagOsc) {
+      return;
+    }
+    if (view.getUint8(sequence + layout.oscTruncated) !== 0) {
+      return;
+    }
+    handlers.unknownOsc(
+      this.readString(
+        view.getUint32(sequence + layout.oscContentPtr, true),
+        view.getUint32(sequence + layout.oscContentLen, true),
+      ),
+    );
+  }
+
+  private encodeDeviceAttributes(out: number, reply: DeviceAttributesReply): void {
+    const layout = this.abi.layout.deviceAttributes;
+    const view = this.view;
+    view.setUint16(out + layout.conformanceLevel, reply.conformanceLevel, true);
+    reply.features.forEach((feature, index) => {
+      view.setUint16(out + layout.features + index * 2, feature, true);
+    });
+    view.setUint32(out + layout.numFeatures, reply.features.length, true);
+    view.setUint16(out + layout.secondaryDeviceType, reply.secondaryDeviceType, true);
+  }
+
+  /**
+   * Runs calls into the library, then rethrows the first error a callback raised. Calls
+   * nest: the error surfaces once the outermost call returns, so a callback that throws
+   * never discards the rest of the bytes being written.
+   */
   call<T>(operation: () => T): T {
-    const result = operation();
-    if (this.pendingCallbackError !== undefined) {
+    this.callDepth += 1;
+    let result: T;
+    try {
+      result = operation();
+    } finally {
+      this.callDepth -= 1;
+    }
+    if (this.callDepth === 0 && this.pendingCallbackError !== undefined) {
       const error = this.pendingCallbackError;
       this.pendingCallbackError = undefined;
       throw error;

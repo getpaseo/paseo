@@ -1,7 +1,9 @@
+import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   loadGhosttyVtModule,
   type GhosttyVtModule,
+  type GhosttyVtCallbacks,
   type GhosttyVtPalette,
   type GhosttyVtTerminal,
   type GhosttyVtTerminalOptions,
@@ -37,27 +39,29 @@ beforeAll(async () => {
   ghostty = await loadGhosttyVtModule();
 });
 
-function open(options: Partial<GhosttyVtTerminalOptions> = {}): Harness {
-  const harness: Harness = {
-    terminal: undefined as unknown as GhosttyVtTerminal,
-    replies: [],
-    titles: [],
-    oscs: [],
-    recoveries: [],
-  };
-  harness.terminal = ghostty.createTerminal({
+/** Opens a terminal that records what it reports; `callbacks` replace individual recorders. */
+function open(
+  options: Partial<GhosttyVtTerminalOptions> = {},
+  callbacks: Partial<GhosttyVtCallbacks> = {},
+): Harness {
+  const replies: string[] = [];
+  const titles: string[] = [];
+  const oscs: string[] = [];
+  const recoveries: WebAssembly.RuntimeError[] = [];
+  const terminal = ghostty.createTerminal({
     rows: 4,
     cols: 16,
     palette: DARK,
-    callbacks: {
-      onWritePty: (data) => harness.replies.push(data),
-      onTitleChange: (title) => harness.titles.push(title),
-      onUnknownOsc: (content) => harness.oscs.push(content),
-      onRecovered: (error) => harness.recoveries.push(error),
-    },
     ...options,
+    callbacks: {
+      onWritePty: (data) => replies.push(data),
+      onTitleChange: (title) => titles.push(title),
+      onUnknownOsc: (content) => oscs.push(content),
+      onRecovered: (error) => recoveries.push(error),
+      ...callbacks,
+    },
   });
-  return harness;
+  return { terminal, replies, titles, oscs, recoveries };
 }
 
 /** What the program receives after writing `query`. */
@@ -217,6 +221,9 @@ describe("replay", () => {
     const rows = textRows(client);
     expect(rows[0]).toBe("truecolor 256 curly");
     expect(rows[1]).toBe("link 界é🙂");
+    expect(Buffer.from(bytes).toString()).toMatch(
+      new RegExp(`${ESC}\\]8;[^;]*;https://example\\.com${ESC}\\\\link${ESC}\\]8;;${ESC}\\\\`),
+    );
     expect(client.rows[0][0]).toMatchObject({ bold: true, italic: true, fg: "50331648:16744512" });
     expect(client.rows[0][10]).toMatchObject({ fg: "33554432:196", bg: "33554432:21" });
     expect(client.rows[0][14].underline).toBe(true);
@@ -330,6 +337,16 @@ describe("alternate screen", () => {
     expect(bytes).toContain("history-0\r\n");
     expect(bytes).toContain("history-2999\r\n");
     expect(bytes.match(/history-\d+/g)).toHaveLength(3_000);
+  });
+
+  it("counts primary history when the screen switches inside one write", () => {
+    const harness = open({ rows: 3, cols: 10 });
+    harness.terminal.write("a\r\nb\r\nc\r\nd\r\ne\x1b[?1049hALT");
+    const split = open({ rows: 3, cols: 10 });
+    split.terminal.write("a\r\nb\r\nc\r\nd\r\ne");
+    split.terminal.write("\x1b[?1049hALT");
+    expect(split.terminal.getRetainedHistoryLines()).toBe(2);
+    expect(harness.terminal.getRetainedHistoryLines()).toBe(2);
   });
 
   it("does not disturb the live terminal", () => {
@@ -473,26 +490,20 @@ describe("failures", () => {
   it("replaces a trapped instance without touching other terminals", () => {
     const sibling = open();
     sibling.terminal.write("sibling");
-    const trapping = open({ rows: 5, cols: 20 });
     let trapNext = true;
-    const terminal = ghostty.createTerminal({
-      rows: 5,
-      cols: 20,
-      palette: DARK,
-      resizePullScrollback: false,
-      callbacks: {
-        onWritePty: () => {
+    const trapping: Harness = open(
+      { rows: 5, cols: 20 },
+      {
+        onWritePty: (data) => {
           if (trapNext) {
             trapNext = false;
             throw new WebAssembly.RuntimeError("unreachable");
           }
-          trapping.replies.push("after");
+          trapping.replies.push(data);
         },
-        onTitleChange: () => {},
-        onUnknownOsc: () => {},
-        onRecovered: (error) => trapping.recoveries.push(error),
       },
-    });
+    );
+    const { terminal } = trapping;
     terminal.write("lost\x1b[5 q");
 
     terminal.write("\x1b[5n");
@@ -503,22 +514,28 @@ describe("failures", () => {
     expect(Buffer.from(terminal.serializeReplay()).toString()).not.toContain(" q");
     terminal.write("recovered\x1b[5n");
     expect(terminal.captureLines().lines[0]).toBe("recovered");
-    expect(trapping.replies).toEqual(["after"]);
+    expect(trapping.replies).toEqual(["\x1b[0n"]);
     expect(sibling.terminal.captureLines().lines[0]).toBe("sibling");
   });
 
-  it("surfaces an ordinary callback error after the write completes", () => {
-    const harness = open({
-      callbacks: {
+  it("surfaces an ordinary callback error only after every byte is parsed", () => {
+    const harness = open(
+      { rows: 3, cols: 20 },
+      {
         onWritePty: () => {
           throw new Error("pty is gone");
         },
-        onTitleChange: () => {},
-        onUnknownOsc: () => {},
       },
-    });
-    expect(() => harness.terminal.write("before\x1b[5nafter")).toThrow("pty is gone");
-    expect(harness.terminal.captureLines().lines[0]).toBe("beforeafter");
+    );
+    // The query comes before a cursor shape change, which splits the write in two.
+    expect(() => harness.terminal.write("A\x1b[5nB\x1b[5 qC")).toThrow("pty is gone");
+    expect(harness.terminal.captureLines().lines[0]).toBe("ABC");
+    expect(replay(harness.terminal)).toContain("\x1b[5 q");
+    // And before a 64 KiB chunk boundary.
+    expect(() => harness.terminal.write(`\x1b[5n${"x".repeat(70_000)}Z`)).toThrow("pty is gone");
+    expect(harness.terminal.captureLines().lines.join("").endsWith("xZ")).toBe(true);
+    // The error is reported once.
+    expect(() => harness.terminal.write("ok")).not.toThrow();
   });
 
   it("ignores writes after dispose and rejects reads", () => {
@@ -543,8 +560,15 @@ describe("loading", () => {
 
   it("reads assets from an explicit directory", async () => {
     const explicit = await loadGhosttyVtModule({
-      wasmDirectory: new URL("./wasm/", import.meta.url).pathname,
+      wasmDirectory: fileURLToPath(new URL("./wasm/", import.meta.url)),
     });
     expect(explicit.version).toBe(ghostty.version);
+  });
+
+  it("reads assets from a directory URL with or without a trailing slash", async () => {
+    for (const url of [new URL("./wasm/", import.meta.url), new URL("./wasm", import.meta.url)]) {
+      const loaded = await loadGhosttyVtModule({ wasmDirectory: url });
+      expect(loaded.version).toBe(ghostty.version);
+    }
   });
 });
