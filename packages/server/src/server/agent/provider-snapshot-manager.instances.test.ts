@@ -135,6 +135,36 @@ describe("provider snapshot manager instances", () => {
     expect(await manager.resolveTargetUsageScope({ provider: "work" })).toBeNull();
   });
 
+  test("a usage scope resolved across a config change describes one configuration", async () => {
+    const preparing = Promise.withResolvers<void>();
+    const finishPreparing = Promise.withResolvers<void>();
+    manager.replacePluginProviders([
+      plugin(
+        "inst",
+        hooks({
+          prepareInstance: async () => {
+            preparing.resolve();
+            await finishPreparing.promise;
+          },
+        }),
+      ),
+    ]);
+    manager.applyMutableProviderConfig({
+      work: { extends: "inst", label: "Work", env: { MARK: "old" } },
+    });
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+
+    const scope = manager.resolveTargetUsageScope({ provider: "work" });
+    await preparing.promise;
+    manager.applyMutableProviderConfig({
+      work: { extends: "inst", label: "Work", env: { MARK: "new" } },
+    });
+    finishPreparing.resolve();
+
+    const resolved = await scope;
+    expect(resolved?.env.MARK).toBe(resolved?.launch?.env?.MARK);
+  });
+
   test("an unrelated config change leaves a working instance working", async () => {
     manager.replacePluginProviders([plugin("inst", hooks())]);
     useInstance();

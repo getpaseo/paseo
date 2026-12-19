@@ -773,22 +773,27 @@ export class ProviderSnapshotManager {
     return this.ensureClient(provider, definition).resolveUsageLaunch?.();
   }
 
+  /** The usage scope of one provider configuration: its env and launch come from the same definition. */
+  private async buildTargetUsageScope(provider: AgentProvider, definition: ProviderDefinition) {
+    // Taken before the first await: a config change while a hook runs installs a new generation.
+    const client = this.ensureClient(provider, definition);
+    const runtimeSettings = await definition.launchRuntimeSettings();
+    const env = createProviderEnv({ baseEnv: process.env, runtimeSettings });
+    const launch = await client.resolveUsageLaunch?.();
+    return {
+      kind: "session" as const,
+      provider: definition.derivedFromProviderId ?? provider,
+      env,
+      ...(launch ? { launch } : {}),
+    };
+  }
+
   async resolveTargetUsageScope(target: { provider: string; model?: string }) {
     const definition = this.generation.definitions[target.provider];
     let cached = this.targetUsageScopes.get(target.provider);
     if (!cached || Date.now() - cached.at >= 60_000) {
       if (!definition?.enabled) return null;
-      const scope = (async () => {
-        const runtimeSettings = await definition.launchRuntimeSettings();
-        const env = createProviderEnv({ baseEnv: process.env, runtimeSettings });
-        const launch = await this.resolveUsageLaunch(target.provider);
-        return {
-          kind: "session" as const,
-          provider: definition.derivedFromProviderId ?? target.provider,
-          env,
-          ...(launch ? { launch } : {}),
-        };
-      })();
+      const scope = this.buildTargetUsageScope(target.provider, definition);
       cached = { at: Date.now(), scope };
       this.targetUsageScopes.set(target.provider, cached);
       void scope.catch(() => {
