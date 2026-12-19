@@ -396,6 +396,8 @@ describe("UsageItemButton while its row resizes", () => {
       await settle(probe.container);
       if (!summaryText(probe.container).includes("5h")) break;
     }
+    // The three labels fit the starting width, so staleness there and the width now differ.
+    expect(narrowWidth).toBeLessThan(260);
     const fresh = mountRow(renderItem(THREE_VALUES_STATE), narrowWidth);
     await settle(fresh.container);
     expect(summaryText(fresh.container)).toBe("30%|31%|32%");
@@ -403,8 +405,11 @@ describe("UsageItemButton while its row resizes", () => {
     // One value fits its labels at that width as at 260, so the row's shrink changes nothing.
     const { container, resizeTo, render } = mountResizable(renderItem(STATE_1), 260);
     await settle(container);
+    expect(summaryMeterCount(container)).toBe(1);
     await resizeTo(narrowWidth);
     expect(summaryText(container)).toContain("31% 5h");
+    // Its meter is still there, so the row never changed layout and holds the width it had at 260.
+    expect(summaryMeterCount(container)).toBe(1);
 
     // Three values do not fit their labels at that width: only their values do.
     render(renderItem(THREE_VALUES_STATE));
