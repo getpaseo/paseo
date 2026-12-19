@@ -156,6 +156,37 @@ describe("buildSourceLines", () => {
     expect(lines).toEqual(content.split("\n").map((text) => [{ text, style: null }]));
   });
 
+  it("waits for a highlighter that is working off the JavaScript thread", async () => {
+    let finish: () => void = () => {};
+    const parsed = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let stepsTaken = 0;
+    const engine: HighlightEngine = {
+      highlightCode,
+      isLanguageSupported,
+      *highlightCodeInSteps(code) {
+        stepsTaken++;
+        yield parsed;
+        stepsTaken++;
+        return [[{ text: code, style: "keyword" }]];
+      },
+    };
+    const reports: HighlightToken[][][] = [];
+    buildSourceLines(unfinished, (lines) => reports.push(lines), {
+      getEngine: () => engine,
+      ensureLoaded: async () => engine,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(stepsTaken).toBe(1);
+    expect(reports).toEqual([]);
+
+    finish();
+    await vi.waitFor(() => expect(reports).toHaveLength(1));
+    expect(reports[0]).toEqual([[{ text: unfinished.content, style: "keyword" }]]);
+  });
+
   it("closes the highlighter when cancelled between slices", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const { engines, isClosed } = unfinishedHighlighter();

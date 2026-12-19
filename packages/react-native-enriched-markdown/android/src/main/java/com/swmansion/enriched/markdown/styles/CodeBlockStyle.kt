@@ -18,22 +18,32 @@ data class CodeBlockStyle(
   val syntaxColors: List<Int>,
 ) : BaseBlockStyle {
   companion object {
+    // In the order of HighlightTokenType in cpp/highlight/CodeBlockHighlighter.hpp,
+    // whose values index this list.
     private val SYNTAX_COLOR_KEYS =
       listOf(
         "keyword",
-        "operatorColor",
-        "punctuation",
+        "comment",
         "string",
         "number",
-        "constant",
-        "comment",
+        "literal",
         "function",
+        "definition",
+        "classColor",
         "type",
-        "variable",
-        "property",
         "tag",
         "attribute",
-        "embedded",
+        "property",
+        "variable",
+        "operatorColor",
+        "punctuation",
+        "regexp",
+        "escape",
+        "meta",
+        "heading",
+        "link",
+        "diffAddition",
+        "diffDeletion",
       )
 
     fun fromReadableMap(

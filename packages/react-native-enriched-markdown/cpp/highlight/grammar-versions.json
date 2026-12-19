@@ -75,6 +75,9 @@
       "version": "0.23.1",
       "scanner": true,
       "default": true,
+      "appendQueries": [
+        "queries/jsx.scm"
+      ],
       "size": "2.8 MB",
       "sha256": "90e80b25a67517a4daf6ad751557bee21efbda7b7a5a554897933245d1734398"
     },
@@ -135,6 +138,9 @@
       ],
       "inherits": [
         "javascript"
+      ],
+      "appendQueries": [
+        "queries/jsx.scm"
       ],
       "default": true,
       "size": "17 MB",

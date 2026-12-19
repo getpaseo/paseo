@@ -23,30 +23,39 @@ const codeBlockTextColor = normalizeColor('#F3F4F6');
 // GitHub-dark syntax palette (Primer prettylights), tuned for the dark code
 // block background (#1F2937). It is the single source of truth for per-token
 // code colors: native reads these resolved values and holds no default of its
-// own. The four inheriting tokens resolve to the code block base color.
+// own. The three inheriting tokens resolve to the code block base color.
 const DEFAULT_CODE_BLOCK_SYNTAX_COLORS = {
   keyword: normalizeColor('#FF7B72'),
-  operatorColor: codeBlockTextColor,
-  punctuation: codeBlockTextColor,
+  comment: normalizeColor('#8B949E'),
   string: normalizeColor('#A5D6FF'),
   number: normalizeColor('#79C0FF'),
-  constant: normalizeColor('#79C0FF'),
-  comment: normalizeColor('#8B949E'),
+  literal: normalizeColor('#79C0FF'),
   function: normalizeColor('#D2A8FF'),
+  definition: normalizeColor('#D2A8FF'),
+  classColor: normalizeColor('#FFA657'),
   type: normalizeColor('#FFA657'),
-  variable: codeBlockTextColor,
-  property: normalizeColor('#79C0FF'),
   tag: normalizeColor('#7EE787'),
   attribute: normalizeColor('#79C0FF'),
-  embedded: codeBlockTextColor
+  property: normalizeColor('#79C0FF'),
+  variable: codeBlockTextColor,
+  operatorColor: codeBlockTextColor,
+  punctuation: codeBlockTextColor,
+  regexp: normalizeColor('#7EE787'),
+  escape: normalizeColor('#79C0FF'),
+  meta: normalizeColor('#79C0FF'),
+  heading: normalizeColor('#79C0FF'),
+  link: normalizeColor('#A5D6FF'),
+  diffAddition: normalizeColor('#7EE787'),
+  diffDeletion: normalizeColor('#FFA198')
 };
-const INHERIT_SYNTAX_TOKENS = new Set(['operatorColor', 'punctuation', 'variable', 'embedded']);
+const INHERIT_SYNTAX_TOKENS = new Set(['operatorColor', 'punctuation', 'variable']);
 
-// The public API exposes `operator`, but the internal/native token is named
-// `operatorColor` because `operator` is a reserved word in the generated C++
-// struct. Map the public key onto the internal token when reading user input.
+// `operator` and `class` are reserved words in the generated C++ structs, so the
+// internal/native tokens are named `operatorColor` and `classColor`. Map the
+// public keys onto them when reading user input.
 const PUBLIC_SYNTAX_TOKEN_KEYS = {
-  operatorColor: 'operator'
+  operatorColor: 'operator',
+  classColor: 'class'
 };
 
 // Explicit type annotation needed: Object.freeze breaks contextual typing, so

@@ -3,6 +3,7 @@ import {
   highlightEngineLoader,
   type HighlightEngine,
   type HighlightEngineLoader,
+  type HighlightStep,
 } from "@/utils/highlight-cache";
 
 /** JavaScript time per slice; the rest of the frame stays free for input and rendering. */
@@ -16,18 +17,22 @@ const MAX_HIGHLIGHTED_TOKENS_PER_LINE = 51;
 /** Where the highlighter comes from. */
 type HighlightEngines = Pick<HighlightEngineLoader, "getEngine" | "ensureLoaded">;
 
-type SourceLineSteps = Generator<HighlightToken[][] | undefined, HighlightToken[][], void>;
+type SourceLineSteps = Generator<HighlightStep, HighlightToken[][], void>;
 
 function limitRowTokens(tokens: HighlightToken[]): HighlightToken[] {
   if (tokens.length <= MAX_HIGHLIGHTED_TOKENS_PER_LINE) return tokens;
   return [{ text: tokens.map((token) => token.text).join(""), style: null }];
 }
 
+/**
+ * Takes steps for one slice. Returns whether they are done, or the work to wait for before the next
+ * slice.
+ */
 function advanceSliceBudget(
   steps: SourceLineSteps,
   onLines: (lines: HighlightToken[][]) => void,
   isCancelled: () => boolean,
-): boolean {
+): boolean | Promise<void> {
   const deadline = performance.now() + SLICE_BUDGET_MS;
   do {
     const step = steps.next();
@@ -35,6 +40,7 @@ function advanceSliceBudget(
       onLines(step.value.map(limitRowTokens));
       return true;
     }
+    if (step.value instanceof Promise) return step.value;
     if (step.value) onLines(step.value.map(limitRowTokens));
   } while (!isCancelled() && performance.now() < deadline);
   return false;
@@ -51,11 +57,20 @@ function scheduleSourceLineSlices({
 }): () => void {
   let cancelSlice: (() => void) | null = null;
 
+  function scheduleNext() {
+    if (!isCancelled()) cancelSlice = scheduleSlice(runSlice);
+  }
+
   function runSlice() {
     if (isCancelled()) return;
-    if (!advanceSliceBudget(steps, onLines, isCancelled)) {
-      cancelSlice = scheduleSlice(runSlice);
+    const outcome = advanceSliceBudget(steps, onLines, isCancelled);
+    if (outcome === true) return;
+    if (outcome === false) {
+      scheduleNext();
+      return;
     }
+    cancelSlice = null;
+    void outcome.then(scheduleNext);
   }
 
   cancelSlice = scheduleSlice(runSlice);

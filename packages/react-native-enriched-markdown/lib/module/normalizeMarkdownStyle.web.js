@@ -109,19 +109,27 @@ const DEFAULT_NORMALIZED_STYLE = Object.freeze({
     padding: 16,
     syntaxColors: {
       keyword: '#FF7B72',
-      operatorColor: '#F3F4F6',
-      punctuation: '#F3F4F6',
+      comment: '#8B949E',
       string: '#A5D6FF',
       number: '#79C0FF',
-      constant: '#79C0FF',
-      comment: '#8B949E',
+      literal: '#79C0FF',
       function: '#D2A8FF',
+      definition: '#D2A8FF',
+      classColor: '#FFA657',
       type: '#FFA657',
-      variable: '#F3F4F6',
-      property: '#79C0FF',
       tag: '#7EE787',
       attribute: '#79C0FF',
-      embedded: '#F3F4F6'
+      property: '#79C0FF',
+      variable: '#F3F4F6',
+      operatorColor: '#F3F4F6',
+      punctuation: '#F3F4F6',
+      regexp: '#7EE787',
+      escape: '#79C0FF',
+      meta: '#79C0FF',
+      heading: '#79C0FF',
+      link: '#A5D6FF',
+      diffAddition: '#7EE787',
+      diffDeletion: '#FFA198'
     }
   },
   link: {
@@ -299,12 +307,15 @@ export const normalizeMarkdownStyle = style => {
   // deeper than mergeSubStyle merges, so resolve the full per-type palette here.
   result.blockquote.admonitions = resolveAdmonitionColors(style.blockquote?.admonitions);
 
-  // The public API exposes `operator`, but the internal token is `operatorColor`
-  // (`operator` is reserved in the generated C++ struct). Remap it after merge.
+  // The public API exposes `operator` and `class`, but the internal tokens are
+  // `operatorColor` and `classColor` (both are reserved in the generated C++
+  // structs). Remap them after merge.
   const syntaxColors = result.codeBlock.syntaxColors;
-  if (syntaxColors && 'operator' in syntaxColors) {
-    syntaxColors.operatorColor = syntaxColors.operator;
-    delete syntaxColors.operator;
+  for (const [publicKey, token] of [['operator', 'operatorColor'], ['class', 'classColor']]) {
+    if (syntaxColors && publicKey in syntaxColors) {
+      syntaxColors[token] = syntaxColors[publicKey];
+      delete syntaxColors[publicKey];
+    }
   }
   const finalResult = Object.freeze(result);
   refCache.set(style, finalResult);
