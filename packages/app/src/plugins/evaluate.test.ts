@@ -128,7 +128,6 @@ describe("evaluatePluginClientBundle", () => {
           plugin.addTimelineTransformer({ id: "transformer", query: { itemType: "tool_call" }, transform() { return { items: [] }; } }),
           plugin.addTimelineRenderer({ kind: "card", version: 1, schema, Component }),
           plugin.onNotificationOpen(function handleOpen() {}),
-          plugin.addChangesMenuItem({ id: "review", title: "Review", onPress() {} }),
           plugin.addSidebarView({ id: "view", title: "View", Component }),
           plugin.sidebarView.subscribe(function handleViewChange() {}),
         ];
@@ -165,7 +164,6 @@ describe("evaluatePluginClientBundle", () => {
         plugin.timelineTransformers,
         plugin.timelineRenderers,
         plugin.notificationOpenHandlers,
-        plugin.changesMenuItems,
         plugin.sidebarViews,
       ].every((items) => items.length === 1),
     ).toBe(true);
@@ -191,7 +189,6 @@ describe("evaluatePluginClientBundle", () => {
         plugin.timelineTransformers,
         plugin.timelineRenderers,
         plugin.notificationOpenHandlers,
-        plugin.changesMenuItems,
         plugin.sidebarViews,
       ].every((items) => items.length === 0),
     ).toBe(true);
@@ -401,6 +398,51 @@ describe("evaluatePluginClientBundle", () => {
     expect(() =>
       evaluatePluginClientBundle("example", item(`id: "inbox", title: "Inbox", Component: "Item"`)),
     ).toThrow("Composer pill item inbox is not a component");
+  });
+
+  it("exposes the footer icon kit, validates registrations, and releases ids on cleanup", async () => {
+    const plugin = evaluatePluginClientBundle(
+      "footer-icon",
+      bundle(`
+        const ui = require("@getpaseo/plugin/client/ui");
+        const remove = plugin.addSidebarFooterIcon({ id: "inbox", title: "Inbox", Component: ui.SidebarFooterIcon });
+        remove();
+        plugin.addSidebarFooterIcon({ id: "inbox", title: "New inbox", Component: ui.SidebarFooterIcon });
+      `),
+    );
+    expect(plugin.sidebarItems.footer).toMatchObject([
+      { id: "inbox", title: "New inbox", presentation: "icon", Component: expect.any(Function) },
+    ]);
+    await plugin.cleanup();
+    expect(plugin.sidebarItems.footer).toEqual([]);
+
+    const item = (fields: string) =>
+      bundle(`function Item() { return null; } plugin.addSidebarFooterIcon({ ${fields} });`);
+    expect(() =>
+      evaluatePluginClientBundle(
+        "footer-icon",
+        bundle(`
+          function Item() { return null; }
+          plugin.addSidebarFooterIcon({ id: "inbox", title: "One", Component: Item });
+          plugin.addSidebarFooterIcon({ id: "inbox", title: "Two", Component: Item });
+        `),
+      ),
+    ).toThrow("Duplicate sidebar footer item: inbox");
+    expect(() =>
+      evaluatePluginClientBundle(
+        "footer-icon",
+        item(`id: "Inbox", title: "Inbox", Component: Item`),
+      ),
+    ).toThrow("Invalid sidebar footer item id: Inbox");
+    expect(() =>
+      evaluatePluginClientBundle("footer-icon", item(`id: "inbox", title: " ", Component: Item`)),
+    ).toThrow("Sidebar item inbox has no title");
+    expect(() =>
+      evaluatePluginClientBundle(
+        "footer-icon",
+        item(`id: "inbox", title: "Inbox", Component: "Item"`),
+      ),
+    ).toThrow("Sidebar item inbox is not a component");
   });
 
   it("expands the addSurface and addSidebarItem aliases to a screen and a legacy header item", () => {
@@ -1001,10 +1043,10 @@ describe("evaluatePluginClientBundle", () => {
     const plugin = evaluatePluginClientBundle(
       "example",
       `(function(require) {
-        const { Icon, ProviderIcon, Modal, useToast, SettingsSection, SidebarRow, ComposerPill, StreamedText, HtmlFrame } = require("@getpaseo/plugin/client/ui");
+        const { Icon, ProjectIcon, ProviderIcon, Modal, useToast, SettingsSection, SidebarRow, ComposerPill, StreamedText, HtmlFrame } = require("@getpaseo/plugin/client/ui");
         const module = { exports: {} };
         module.exports.default = function(plugin) {
-          if (typeof Icon !== "function" || typeof ProviderIcon !== "function" || typeof Modal !== "function" || typeof Modal.Content !== "function" || typeof useToast !== "function" || typeof SettingsSection !== "function" || typeof SidebarRow !== "function" || typeof ComposerPill !== "function" || typeof StreamedText !== "function" || !HtmlFrame || typeof HtmlFrame.render !== "function") {
+          if (typeof Icon !== "function" || typeof ProjectIcon !== "function" || typeof ProviderIcon !== "function" || typeof Modal !== "function" || typeof Modal.Content !== "function" || typeof useToast !== "function" || typeof SettingsSection !== "function" || typeof SidebarRow !== "function" || typeof ComposerPill !== "function" || typeof StreamedText !== "function" || !HtmlFrame || typeof HtmlFrame.render !== "function") {
             throw new Error("React Native plugin UI is incomplete");
           }
           plugin.addSurface("main", function Surface() { return null; });

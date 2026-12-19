@@ -27,7 +27,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 
 import { generateLocalPairingOffer } from "../pairing-offer.js";
-import { readLocalCredential } from "../local-credential.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { FILE_EXPLORER_STREAM_CHUNK_BYTES } from "../file-explorer/service.js";
 import {
@@ -336,7 +335,7 @@ async function waitForCapturedLog(
 
 (shouldRunRelayE2e ? describe : describe.skip)("Relay transport (E2EE) - daemon E2E", () => {
   let relayPort: number;
-  let relayProcess: ChildProcess | null = null;
+  let localRelay: { child: ChildProcess; closed: Promise<void> } | null = null;
   let relayStdoutLines: string[] = [];
   // PASEO_RELAY_E2E_PORT points at an already-running relay (for example the
   // Elixir relay) so the same daemon/client exchanges run against both.
@@ -365,7 +364,7 @@ async function waitForCapturedLog(
     if (options.useLocalRelay !== false) {
       relayArgs.push("--var", "PASEO_RELAY_UPSTREAM:");
     }
-    relayProcess = spawn(
+    const relayProcess = spawn(
       process.execPath,
       [
         "--experimental-vm-modules",
@@ -379,6 +378,12 @@ async function waitForCapturedLog(
         detached: false,
       },
     );
+
+    // Wrangler can exit while esbuild still writes to the inherited pipes.
+    localRelay = {
+      child: relayProcess,
+      closed: new Promise<void>((resolve) => relayProcess.once("close", () => resolve())),
+    };
 
     relayProcess.stdout?.on("data", (data: Buffer) => {
       const lines = data
@@ -407,13 +412,12 @@ async function waitForCapturedLog(
   };
 
   const stopRelay = async () => {
-    if (!relayProcess) return;
-    const process = relayProcess;
-    relayProcess = null;
-    if (process.exitCode !== null || process.signalCode !== null) return;
-    const exited = once(process, "exit");
-    process.kill("SIGTERM");
-    await withTimeout(exited, 10000, "Local relay did not stop");
+    if (!localRelay) return;
+    const { child, closed } = localRelay;
+    localRelay = null;
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    await withTimeout(closed, 10000, "Local relay did not stop");
+    expect(child.stderr?.closed).toBe(true);
   };
 
   // Needs to stop and restart the relay, which only the spawned wrangler relay allows.
@@ -478,7 +482,7 @@ async function waitForCapturedLog(
           update() {},
         });
         const workspace = await remote.workspaces.create({
-          source: { kind: "directory", path: b.staticDir },
+          source: { kind: "directory", path: b.workDir },
           title: "Relayed workspace",
         });
         const terminal = await workspace.terminals.create({
@@ -578,17 +582,13 @@ async function waitForCapturedLog(
         relayEndpoint: daemon.config.relayEndpoint,
       });
       const { serverId, daemonPublicKeyB64 } = decodeOfferFromFragmentUrl(offerUrl);
-      const connectOverRelay = (options?: {
-        password?: string;
-        localCredential?: () => string | undefined;
-      }): Promise<void> => {
+      const connectOverRelay = (password?: string): Promise<void> => {
         const connection = new URL(`relay://127.0.0.1:${relayPort}/${serverId}`);
         connection.searchParams.set("key", daemonPublicKeyB64);
-        if (options?.password) connection.searchParams.set("password", options.password);
+        if (password) connection.searchParams.set("password", password);
         const client = createHostClient(connection.toString(), {
           clientId: crypto.randomUUID(),
           reconnect: { enabled: false },
-          ...(options?.localCredential ? { localCredential: options.localCredential } : {}),
         });
         clients.push(client);
         return client.connect();
@@ -600,22 +600,9 @@ async function waitForCapturedLog(
         (error: unknown) => error,
       );
       expect(getDaemonAuthFailureReason(rejection)).toBe("password_required");
-      await expect(connectOverRelay({ password: "wrong-password" })).rejects.toThrow(
-        "Incorrect password",
-      );
+      await expect(connectOverRelay("wrong-password")).rejects.toThrow("Incorrect password");
 
-      // A daemon's local-credential secret is never accepted over the relay transport.
-      const localToken = readLocalCredential(daemon.paseoHome);
-      expect(localToken).toBeTruthy();
-      const localCredRejection = await connectOverRelay({
-        localCredential: () => localToken ?? undefined,
-      }).then(
-        () => null,
-        (error: unknown) => error,
-      );
-      expect(getDaemonAuthFailureReason(localCredRejection)).toBe("incorrect_password");
-
-      await connectOverRelay({ password: "relay-password" });
+      await connectOverRelay("relay-password");
       expect((await createPaseoApi(clients.at(-1)!).workspaces.list()).entries).toEqual([]);
     } finally {
       try {
@@ -668,10 +655,10 @@ async function waitForCapturedLog(
             },
           ];
           const creation = client.createWorkspace({
-            source: { kind: "directory", path: daemon.staticDir },
+            source: { kind: "directory", path: daemon.workDir },
             agent: {
               provider: "claude",
-              cwd: daemon.staticDir,
+              cwd: daemon.workDir,
               initialPrompt: "Describe these screens.",
               images,
             },
@@ -683,17 +670,17 @@ async function waitForCapturedLog(
         expect((await client.fetchAgents()).entries).toHaveLength(supportsDrain ? 2 : 0);
         await expect(
           client.createWorkspace({
-            source: { kind: "directory", path: daemon.staticDir },
+            source: { kind: "directory", path: daemon.workDir },
             agent: {
               provider: "claude",
-              cwd: daemon.staticDir,
+              cwd: daemon.workDir,
               initialPrompt: "Describe these screens.",
               images: [{ data: "A".repeat(101 * 1024 * 1024), mimeType: "image/png" }],
             },
           }),
         ).rejects.toThrow(/too large.*100\.0 MiB/);
         expect((await client.fetchAgents()).entries).toHaveLength(supportsDrain ? 2 : 0);
-        const agent = await client.createAgent({ provider: "claude", cwd: daemon.staticDir });
+        const agent = await client.createAgent({ provider: "claude", cwd: daemon.workDir });
         const attachment = client.sendMessage(agent.id, "Describe these screens.", {
           images: [{ data: "A".repeat(40 * 1024 * 1024), mimeType: "image/png" }],
         });
@@ -786,7 +773,7 @@ async function waitForCapturedLog(
       const statuses: string[] = [];
       client.subscribeConnectionStatus((state) => statuses.push(state.status));
 
-      const agent = await client.createAgent({ provider: "claude", cwd: daemon.staticDir });
+      const agent = await client.createAgent({ provider: "claude", cwd: daemon.workDir });
 
       // 13 photos × 2 MiB = 26 MiB (> 24 MiB) uploaded sequentially over encrypted relay
       const photoCount = 13;

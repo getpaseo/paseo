@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { chromium } from "playwright";
+import { installComposerTextReader } from "../e2e/support/composer-text.mjs";
 
 const baseUrl = process.env.PASEO_PROFILE_APP_URL ?? "http://localhost:19010";
 const cadenceMs = Number(process.env.PASEO_PROFILE_TYPING_CADENCE_MS ?? 16);
@@ -129,16 +130,28 @@ async function openComposer(page) {
     timeout: 60_000,
   });
   await page.keyboard.press(`Meta+${workspaceDigit}`);
-  const input = page.locator("[data-composer-input]").filter({ visible: true }).first();
+  const input = page.locator("[data-prompt-editor]").filter({ visible: true }).first();
   await input.waitFor({ state: "visible", timeout: 60_000 });
   await input.focus();
-  await input.evaluate((element) => {
-    if (!(element instanceof HTMLTextAreaElement)) {
-      throw new Error("The visible composer input is not a textarea");
-    }
-    element.setSelectionRange(element.value.length, element.value.length);
-  });
+  await placeCaretAtEnd(input);
   return input;
+}
+
+// The composer is an editable element with one paragraph per line; the control is a textarea.
+async function readTargetText(input) {
+  await input.page().evaluate(installComposerTextReader);
+  return input.evaluate((element) => window.__readComposerText(element));
+}
+
+async function placeCaretAtEnd(input) {
+  await input.evaluate((element) => {
+    if (element instanceof HTMLTextAreaElement) {
+      element.setSelectionRange(element.value.length, element.value.length);
+      return;
+    }
+    document.getSelection()?.selectAllChildren(element);
+    document.getSelection()?.collapseToEnd();
+  });
 }
 
 async function prepareTextareaControl(page) {
@@ -162,23 +175,25 @@ async function prepareTextareaControl(page) {
 }
 
 async function installTypingProbe(page, target) {
+  await page.evaluate(installComposerTextReader);
   await page.evaluate((probeTarget) => {
     globalThis.__PASEO_TYPING_BENCHMARK_CLEANUP__?.();
     const element =
       probeTarget === "composer"
-        ? [...document.querySelectorAll("[data-composer-input]")].find(
+        ? [...document.querySelectorAll("[data-prompt-editor]")].find(
             (candidate) => candidate.getClientRects().length > 0,
           )
         : document.querySelector('textarea[aria-label="Plain textarea benchmark"]');
-    if (!(element instanceof HTMLTextAreaElement)) {
+    if (!(element instanceof HTMLElement)) {
       throw new Error(`Typing target ${probeTarget} was not found`);
     }
+    const readText = () => window.__readComposerText(element);
     const composerRoot = element.closest('[data-testid="message-input-root"]');
     const readLayout = () => ({
       inputHeight: element.getBoundingClientRect().height,
       composerHeight: composerRoot?.getBoundingClientRect().height ?? null,
-      valueLength: element.value.length,
-      lineCount: element.value.split("\n").length,
+      valueLength: readText().length,
+      lineCount: readText().split("\n").length,
     });
 
     let sequence = 0;
@@ -490,9 +505,7 @@ async function waitForMeasurement(page, expectedKeys) {
 async function measureTarget(page, input, target, originalText) {
   await input.fill(originalText);
   await input.focus();
-  await input.evaluate((element) => {
-    element.setSelectionRange(element.value.length, element.value.length);
-  });
+  await placeCaretAtEnd(input);
   await page.evaluate(
     () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
   );
@@ -505,9 +518,8 @@ async function measureTarget(page, input, target, originalText) {
     state: globalThis.__PASEO_TYPING_BENCHMARK__,
     commits: globalThis.__PASEO_RENDER_PROFILE__ ?? [],
     renderReasons: globalThis.__PASEO_RENDER_PROFILE_REASONS__ ?? {},
-    value: document.activeElement?.value ?? null,
   }));
-  if (diagnostics.value !== `${originalText}${measuredText}`) {
+  if ((await readTargetText(input)) !== `${originalText}${measuredText}`) {
     throw new Error(
       `Typing target lost input: expected ${measuredText.length} appended characters`,
     );
@@ -578,9 +590,7 @@ async function measureTarget(page, input, target, originalText) {
 async function warmTarget(page, input, originalText) {
   await input.fill(originalText);
   await input.focus();
-  await input.evaluate((element) => {
-    element.setSelectionRange(element.value.length, element.value.length);
-  });
+  await placeCaretAtEnd(input);
   await page.keyboard.type("warmupwarmupwarmupwarmupwarmup", { delay: 5 });
   await input.fill(originalText);
   await page.evaluate(
@@ -665,7 +675,7 @@ async function main() {
 
   try {
     composerInput = await openComposer(composerPage);
-    originalText = await composerInput.inputValue();
+    originalText = await readTargetText(composerInput);
     const textareaInput = await prepareTextareaControl(textareaPage);
     await warmTarget(composerPage, composerInput, originalText);
     await warmTarget(textareaPage, textareaInput, "");

@@ -63,7 +63,6 @@ const AGENT_LIST_GRID_STYLE = {
 // one flattened texture), so the interior just needs the projection to be
 // strong enough to see: a tighter perspective gives the trio a real book-fold.
 const PHONE_PERSPECTIVE_STYLE = { minHeight: 480, perspective: 700 };
-import { CursorFieldProvider } from "~/components/butterfly";
 import { CommandDialog } from "~/components/command-dialog";
 import { AGENT_PAGES } from "~/data/agent-pages";
 import {
@@ -78,6 +77,7 @@ import {
 import type { DesktopPlatform, MobilePlatform } from "~/platform";
 import { isMobilePlatform } from "~/platform";
 import { useRelease, useVisitorPlatform } from "~/routes/__root";
+import { HeroAtmosphere } from "~/components/hero-atmosphere";
 import { HeroMockup } from "~/components/hero-mockup";
 import { useLocale, useLocalizePath } from "~/i18n";
 import {
@@ -128,16 +128,25 @@ export function LandingPage({
   contributors,
   showHubEyebrow = false,
 }: LandingPageProps) {
+  const headlineRef = React.useRef<HTMLHeadingElement>(null);
+  const mockupRef = React.useRef<HTMLDivElement>(null);
   return (
-    <CursorFieldProvider>
-      <div className="min-h-screen bg-background">
+    <div className="relative min-h-screen bg-background">
+      <HeroAtmosphere headlineRef={headlineRef} mockupRef={mockupRef} />
+      {/* Positioned, and after the atmosphere, so the page paints in front of it. */}
+      <div className="relative">
         <PageHeaderBand />
 
         <main>
           {/* Opening bookend: centered hero, interactive desktop mockup, and phone trio */}
           <ChapterBand spacing="none" ruled={false} ticks={false} framed={false}>
             <div className="pt-12 pb-8 md:pt-16 md:pb-10">
-              <Hero title={title} subtitle={subtitle} showHubEyebrow={showHubEyebrow} />
+              <Hero
+                title={title}
+                subtitle={subtitle}
+                showHubEyebrow={showHubEyebrow}
+                headlineRef={headlineRef}
+              />
               <GetStarted />
             </div>
 
@@ -147,7 +156,7 @@ export function LandingPage({
               transition={EASE_OUT_08_DELAY_05}
               className="relative pt-4 pb-6 md:pt-6 md:pb-8"
             >
-              <div>
+              <div ref={mockupRef}>
                 <HeroMockup />
               </div>
             </motion.div>
@@ -214,7 +223,7 @@ export function LandingPage({
 
         <SiteFooter width="default" sponsors={false} />
       </div>
-    </CursorFieldProvider>
+    </div>
   );
 }
 
@@ -222,15 +231,20 @@ function Hero({
   title,
   subtitle,
   showHubEyebrow = false,
+  headlineRef,
 }: {
   title: React.ReactNode;
   subtitle: React.ReactNode;
   showHubEyebrow?: boolean;
+  headlineRef: React.RefObject<HTMLHeadingElement | null>;
 }) {
   return (
     <div className="space-y-6 text-center">
       {showHubEyebrow ? <HubHeroEyebrow /> : null}
-      <h1 className="font-display text-4xl font-semibold tracking-[-0.025em] leading-[1.02] md:text-6xl">
+      <h1
+        ref={headlineRef}
+        className="font-display text-4xl font-semibold tracking-[-0.025em] leading-[1.02] md:text-6xl"
+      >
         {title}
       </h1>
       <p className="mx-auto max-w-lg text-base leading-relaxed text-muted-foreground md:text-lg">
@@ -1547,11 +1561,11 @@ const FAQ_ENTRIES = [
 ] as const;
 
 const FAQ_LINKS = {
-  relay: "/docs/security",
+  relay: "/docs/security/relay-encryption",
   agents: "/agents",
-  muse: "/docs/supported-providers/muse-code",
+  muse: "/docs/providers/muse-code",
   voice: "/docs/voice",
-  connectivity: "/docs/connectivity",
+  connectivity: "/docs/server/remote-access",
   worktrees: "/docs/worktrees",
 };
 

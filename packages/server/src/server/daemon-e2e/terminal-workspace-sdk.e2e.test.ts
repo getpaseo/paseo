@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { createPaseoClient, type PaseoClient } from "@getpaseo/client";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+import { runPaseoCli } from "../test-utils/cli.js";
 
 let daemon: TestPaseoDaemon;
 let client: DaemonClient;
@@ -30,6 +31,73 @@ afterEach(async () => {
   await rm(cwd, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
+async function createQuietTerminal() {
+  const workspaceId = await createWorkspace("CLI capture");
+  return sdk.terminals.create({
+    workspaceId,
+    command: process.execPath,
+    args: ["-e", "process.stdin.resume()"],
+    size: { rows: 10, cols: 40 },
+  });
+}
+
+test.each([
+  ["--end", "4503599627370496.5"],
+  ["--start", "1.0000000000000001"],
+  ["--end", "4.5035996273704965e15"],
+  ["--end", "1e-324"],
+  ["--end", "10e-1"],
+  ["--start", "1.5"],
+  ["--end", "1.5"],
+  ["--start", "1abc"],
+  ["--end", "1abc"],
+  ["--start", ""],
+  ["--end", ""],
+  ["--start", "9007199254740993"],
+  ["--end", "9007199254740993"],
+])("CLI terminal capture rejects %s %j", async (flag, value) => {
+  const terminal = await createQuietTerminal();
+  try {
+    const result = await runPaseoCli({
+      daemon,
+      args: ["terminal", "capture", terminal.id, flag, value, "--json"],
+    });
+    expect(result.exitCode, result.stdout + result.stderr).toBe(1);
+    expect(JSON.parse(result.stderr)).toEqual({
+      error: {
+        code: "INVALID_LINE_NUMBER",
+        message: `Invalid ${flag} value: ${value}`,
+        details: "Use an integer line number.",
+      },
+    });
+  } finally {
+    await terminal.kill();
+  }
+});
+
+test.each([
+  { args: [], lineCount: 10 },
+  { args: ["--start", "0", "--end", "1"], lineCount: 2 },
+  { args: ["--start", "-2", "--end", "-1"], lineCount: 2 },
+  { args: ["--scrollback", "--start", "7", "--end", "1"], lineCount: 2 },
+])("CLI terminal capture preserves valid ranges $args", async ({ args, lineCount }) => {
+  const terminal = await createQuietTerminal();
+  try {
+    const result = await runPaseoCli({
+      daemon,
+      args: ["terminal", "capture", terminal.id, ...args, "--json"],
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      terminalId: terminal.id,
+      lines: Array.from({ length: lineCount }, () => ""),
+      totalLines: 10,
+    });
+  } finally {
+    await terminal.kill();
+  }
+});
+
 test("SDK and workspace handles preserve ownership and actual process directories", async () => {
   const first = await createWorkspace("main");
   const second = await createWorkspace("feature-work");
@@ -39,7 +107,7 @@ test("SDK and workspace handles preserve ownership and actual process directorie
   const b = await sdk.workspaces.ref(second).terminals.create({ name: "Feature", cwd: nested });
   const c = await sdk.terminals.create({
     workspaceId: second,
-    cwd: daemon.staticDir,
+    cwd: daemon.workDir,
     name: "Outside",
   });
   expect(a.current()).toEqual({ id: a.id, workspaceId: first, cwd, name: "Main" });
@@ -47,7 +115,7 @@ test("SDK and workspace handles preserve ownership and actual process directorie
   expect(c.current()).toEqual({
     id: c.id,
     workspaceId: second,
-    cwd: daemon.staticDir,
+    cwd: daemon.workDir,
     name: "Outside",
   });
   const result = await sdk.workspaces.ref(second).terminals.list({ requestId: "feature-list" });
@@ -439,7 +507,7 @@ async function observeWorkspaceScriptNames(
 test("editing paseo.json refreshes every subscribed client for each workspace sharing a directory", async () => {
   const first = await createWorkspace("First workspace");
   const second = await createWorkspace("Second workspace");
-  const registry = path.join(daemon.paseoHome, "projects", "workspaces.json");
+  const registry = path.join(daemon.paseoHome, "projects", "workspaces.v2.json");
   const originalRegistry = await readFile(registry, "utf8");
   const observer = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   await observer.connect();

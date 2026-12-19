@@ -18,6 +18,7 @@ import {
   expectReconnectingToastGone,
   expectReconnectingToastVisible,
 } from "../support/helpers/workspace-ui";
+import { expectComposerText } from "../support/helpers/composer";
 
 interface ViewedTimelineScenario {
   client: SeedDaemonClient;
@@ -32,7 +33,7 @@ async function seedViewedTimelineScenario(
   options: { firstAgentModel?: string } = {},
 ): Promise<ViewedTimelineScenario> {
   const workspace = await seedWorkspace({ repoPrefix: "viewed-timelines-" });
-  const createAgent = (title: string, model = "ten-second-stream") =>
+  const createAgent = (title: string, model = "e2e-fast-stream") =>
     workspace.client.createAgent({
       provider: "mock",
       cwd: workspace.repoPath,
@@ -86,7 +87,7 @@ async function seedRestoredLayoutScenario(): Promise<RestoredLayoutScenario> {
             workspaceId: workspace.workspaceId,
             title,
             modeId: "load-test",
-            model: "ten-second-stream",
+            model: "e2e-fast-stream",
           });
           return { workspaceId: workspace.workspaceId, agentId: agent.id, title };
         }),
@@ -226,7 +227,7 @@ async function openFiveMoreChats(
         workspaceId: scenario.workspaceId,
         title: `Additional chat ${index + 1}`,
         modeId: "load-test",
-        model: "ten-second-stream",
+        model: "e2e-fast-stream",
       }),
     );
   }
@@ -507,7 +508,7 @@ test.describe("Viewed agent timelines", () => {
   }) => {
     test.setTimeout(150_000);
     const subscriptions = observeTimelineSubscriptions(page);
-    const scenario = await seedViewedTimelineScenario({ firstAgentModel: "one-minute-stream" });
+    const scenario = await seedViewedTimelineScenario({ firstAgentModel: "ten-second-stream" });
     try {
       await openAgent(page, scenario, scenario.firstAgentId);
       await startVisibleTurn(page, scenario, "Finish after this chat becomes hidden.");
@@ -555,9 +556,9 @@ test.describe("Viewed agent timelines", () => {
           page.getByText("Committed while the first chat is hidden.", { exact: true }),
         ).toBeVisible();
         await expect(page.getByText("(end of synthetic stream)", { exact: true })).toBeVisible();
-        await expect(composer).toHaveValue("Unsent draft survives hidden streaming");
+        await expectComposerText(composer, "Unsent draft survives hidden streaming");
         await composer.fill("Draft edited after returning");
-        await expect(composer).toHaveValue("Draft edited after returning");
+        await expectComposerText(composer, "Draft edited after returning");
       });
 
       await test.step("Keep the first chat current after opening seven chats", async () => {
