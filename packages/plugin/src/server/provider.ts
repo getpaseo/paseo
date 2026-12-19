@@ -60,6 +60,7 @@ export interface ProviderRegistration {
    * - `"on_demand"`: discovers once when uncached or when the binary changes, caches on disk across restarts, and skips the background timer (default for ACP providers).
    */
   catalogRefresh?: ProviderCatalogRefreshMode;
+  authentication?: { sourceId: string; credentialType?: string };
   /** Equal keys share discovery within this provider. Include effective configuration and execution environment. */
   getCatalogCacheKey?(options: ProviderCatalogOptions): Promise<string | undefined>;
   /** Default executable and arguments; the daemon resolves overrides before status/connect. */

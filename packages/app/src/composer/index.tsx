@@ -7,10 +7,11 @@ import type { ComposerTextSource } from "./text-source";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import type { PromptSelection } from "@/rich-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import type { ReplaceTextOptions } from "@/components/ui/text-input";
+import type { PromptReplaceOptions } from "@/rich-text";
 import {
   beginStagedProviderSwitch,
   clearStagedProviderSwitch,
@@ -464,11 +465,7 @@ function focusMessageInputWithPlatformStrategy(messageInputRef: {
   }
   focusWithRetries({
     focus: () => messageInputRef.current?.focus(),
-    isFocused: () => {
-      const el = messageInputRef.current?.getNativeElement?.() ?? null;
-      const active = typeof document !== "undefined" ? document.activeElement : null;
-      return Boolean(el) && active === el;
-    },
+    isFocused: () => messageInputRef.current?.isFocused() ?? false,
   });
 }
 
@@ -1094,6 +1091,12 @@ function ComposerContentImpl({
   const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
+  const trayOccupied =
+    selectedAttachments.length > 0 || isUploadingFile || pendingNativeImagePastes > 0;
+  useLayoutEffect(() => {
+    editingSession.setAttachmentTrayOccupied(trayOccupied);
+    return () => editingSession.setAttachmentTrayOccupied(false);
+  }, [editingSession, trayOccupied]);
   const [sendError, setSendError] = useState<string | null>(null);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
   const [githubSearchQuery, setGithubSearchQuery] = useState("");
@@ -1119,7 +1122,7 @@ function ComposerContentImpl({
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
 
   const replaceUserInput = useCallback(
-    (text: string, selection?: { start: number; end: number }, options?: ReplaceTextOptions) => {
+    (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
       if (messageInputRef.current) {
         messageInputRef.current.replaceText(text, selection, options);
         return;
@@ -1336,10 +1339,7 @@ function ComposerContentImpl({
     if (isNative) return;
     focusWithRetries({
       focus: () => messageInputRef.current?.focus(),
-      isFocused: () => {
-        const el = messageInputRef.current?.getNativeElement?.() ?? null;
-        return el != null && document.activeElement === el;
-      },
+      isFocused: () => messageInputRef.current?.isFocused() ?? false,
     });
   }, []);
 
@@ -1425,6 +1425,8 @@ function ComposerContentImpl({
           currentProvider,
           currentModel,
           stagedProviderSwitch: stagedProviderSwitch?.snapshot,
+          waitForAgentArchiveSettled: () =>
+            getHostRuntimeStore().whenAgentArchiveSettled(serverId, targetAgentId),
           onProviderSwitchCommitted: async (agent) => {
             if (agent) {
               getHostRuntimeStore().tryAcceptAgentSnapshot(
@@ -1507,6 +1509,8 @@ function ComposerContentImpl({
           supportsForgeAttachments: supportsForgeSearch,
         }),
         stagedProviderSwitch: sent?.snapshot,
+        waitForAgentArchiveSettled: () =>
+          getHostRuntimeStore().whenAgentArchiveSettled(serverId, targetAgentId),
         // The host owns the switch now. A choice made since then stays staged.
         onProviderSwitchQueued: () => {
           if (sent) settleStagedProviderSwitch(serverId, targetAgentId, sent);
@@ -1851,7 +1855,8 @@ function ComposerContentImpl({
       );
       if (recalledText === null) return false;
       event.preventDefault();
-      replaceUserInput(recalledText);
+      // Browsing history is an edit the user can undo, back to the empty draft too.
+      replaceUserInput(recalledText, undefined, { undoable: true });
       return true;
     },
     [agentId, recall, replaceUserInput, serverId],
@@ -2301,7 +2306,7 @@ function ComposerContentImpl({
         submitIcon={submitIcon}
         isSubmitDisabled={isSubmitDisabled}
         isSubmitLoading={isSubmitLoadingVisible}
-        preserveHeightOnSubmit={submitBehavior === "preserve-and-lock"}
+        preserveTextOnSubmit={submitBehavior === "preserve-and-lock"}
         attachments={selectedAttachments}
         cwd={cwd}
         attachmentMenuItems={attachmentMenuItems}

@@ -431,6 +431,95 @@ describe.each<Mode>(["explicit", "discovered"])("OpenCode v2 %s shared service",
   }, 120_000);
 });
 
+describe("OpenCode v2 discovered concurrent launches", () => {
+  const state = useFixture("discovered");
+
+  test("provisions the managed bridge once across concurrent launches and delivers bridge events to both sessions", async () => {
+    const { cleanups } = state;
+    const fixture = state.fixture!;
+    const { bridge, client: primaryClient, project, service } = fixture;
+    const secondaryClient = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      bridge,
+      settings: { env: service.discoveryEnvironment },
+    });
+    cleanups.push(() => secondaryClient.shutdown());
+
+    const startAllWithCleanup = async <T>(
+      tasks: Array<Promise<T>>,
+      cleanupOf: (value: T) => () => Promise<void>,
+    ): Promise<T[]> => {
+      const results = await Promise.allSettled(tasks);
+      for (const result of results) {
+        if (result.status === "fulfilled") {
+          cleanups.push(cleanupOf(result.value));
+        }
+      }
+      const rejected = results.find(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      if (rejected) {
+        throw rejected.reason;
+      }
+      return results.map((result) => (result as PromiseFulfilledResult<T>).value);
+    };
+
+    const hubs = await startAllWithCleanup(
+      [1, 2].map((index) =>
+        HttpMcpFixture.start({ token: `concurrent-token-${index}`, marker: `CONCURRENT_${index}` }),
+      ),
+      (hub) => () => hub.close(),
+    );
+
+    const launchInputs = [
+      hubLaunch({
+        cwd: project,
+        agentId: "concurrent-agent-1",
+        hub: hubs[0]!,
+        token: "concurrent-token-1",
+        secret: "concurrent-secret-1",
+      }),
+      hubLaunch({
+        cwd: project,
+        agentId: "concurrent-agent-2",
+        hub: hubs[1]!,
+        token: "concurrent-token-2",
+        secret: "concurrent-secret-2",
+      }),
+    ] as const;
+
+    const [first, second] = await startAllWithCleanup(
+      [
+        primaryClient.createSession(launchInputs[0].config, launchInputs[0].launch, {
+          persistSession: false,
+        }),
+        secondaryClient.createSession(launchInputs[1].config, launchInputs[1].launch, {
+          persistSession: false,
+        }),
+      ],
+      (session) => () => session.close(),
+    );
+
+    const [firstResult, secondResult] = await Promise.all([
+      first.run(`concurrent-1 ${scriptedCall("hub_marker")}`),
+      second.run(`concurrent-2 ${scriptedCall("hub_marker")}`),
+    ]);
+
+    expect(firstResult.finalText).toBe("RESULT CONCURRENT_1");
+    expect(secondResult.finalText).toBe("RESULT CONCURRENT_2");
+    expect(firstResult.timeline).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "tool_call", name: "hub_marker", status: "completed" }),
+      ]),
+    );
+    expect(secondResult.timeline).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "tool_call", name: "hub_marker", status: "completed" }),
+      ]),
+    );
+  }, 120_000);
+});
+
 /** One built-in Paseo tool that records every execution. */
 function echoTool() {
   const executed: unknown[] = [];

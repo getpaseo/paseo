@@ -1,11 +1,22 @@
 // Local ACP peer shaped like `goose acp`.
 const readline = require("node:readline");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
 
 const inventory = {
   openrouter: { name: "OpenRouter", model: "anthropic/claude-sonnet-4.5" },
   openai: { name: "OpenAI", model: "gpt-4o" },
   anthropic: { name: "Anthropic", model: "sonnet" },
 };
+if (process.argv.includes("--read-custom-provider")) {
+  const file = join(process.env.GOOSE_PATH_ROOT, "config", "custom_providers", "custom_local.json");
+  try {
+    const custom = JSON.parse(readFileSync(file, "utf8"));
+    inventory.custom_local = { name: custom.display_name, model: custom.models[0].name };
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
 let provider = "goose";
 let model = inventory.openrouter.model;
 

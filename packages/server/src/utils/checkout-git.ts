@@ -82,7 +82,7 @@ import {
   readGitStatusPorcelainV2,
   readGitWorktreeDirtyState,
 } from "./git-status-v2.js";
-import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
+import { runGitCommand, runGitWithLiteralPaths, type RunGitCommand } from "./run-git-command.js";
 import { readGitFileContents, readGitFileContentAtRef } from "./git-file-contents.js";
 import {
   isPaseoOwnedWorktreeCwd,
@@ -707,20 +707,21 @@ async function tryResolveMergeBase(cwd: string, baseRef: string): Promise<string
 type FileStat = { additions: number; deletions: number; isBinary: boolean } | null;
 
 // Parsed patches need a stable wire format regardless of terminal presentation settings.
-export const GIT_PATCH_FORMAT_ARGS = [
-  "--no-ext-diff",
-  "--no-color",
-  "--src-prefix=a/",
-  "--dst-prefix=b/",
-] as const;
+export function buildGitPatchArgs(command: "diff" | "show", extra: string[]): string[] {
+  return [
+    "-c",
+    "diff.suppressBlankEmpty=false",
+    command,
+    "--no-ext-diff",
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    ...extra,
+  ];
+}
 
 function buildGitDiffArgs(args: { ignoreWhitespace?: boolean; extra: string[] }): string[] {
-  return [
-    "diff",
-    ...GIT_PATCH_FORMAT_ARGS,
-    ...(args.ignoreWhitespace ? ["-w"] : []),
-    ...args.extra,
-  ];
+  return buildGitPatchArgs("diff", [...(args.ignoreWhitespace ? ["-w"] : []), ...args.extra]);
 }
 
 const TRACKED_DIFF_NUMSTAT_MAX_BYTES = 2 * 1024 * 1024; // 2MB
@@ -797,16 +798,15 @@ async function getTrackedDiffTextForPath(input: {
   ignoreWhitespace: boolean;
 }): Promise<{ path: string; text: string; truncated: boolean }> {
   const paths = input.oldPath ? [input.oldPath, input.path] : [input.path];
-  const result = await runGitCommand(
+  const result = await runGitWithLiteralPaths(
     buildGitDiffArgs({
       ignoreWhitespace: input.ignoreWhitespace,
       extra: [
         ...(input.oldPath ? ["--diff-filter=RC"] : []),
         ...getCheckoutDiffRefArgs(input.refsForDiff),
-        "--",
-        ...paths.map((path) => `:(literal)${path}`),
       ],
     }),
+    paths,
     {
       cwd: input.cwd,
       envOverlay: { ...READ_ONLY_GIT_ENV, ...input.refsForDiff.indexEnv },
@@ -843,15 +843,12 @@ async function getTrackedDiffTexts(input: {
   if (input.paths.length === 0) return [];
   if (input.paths.length === 1)
     return [await getTrackedDiffTextForPath({ ...input, path: input.paths[0] })];
-  const result = await runGitCommand(
+  const result = await runGitWithLiteralPaths(
     buildGitDiffArgs({
       ignoreWhitespace: input.ignoreWhitespace,
-      extra: [
-        ...getCheckoutDiffRefArgs(input.refsForDiff),
-        "--",
-        ...input.paths.map((path) => `:(literal)${path}`),
-      ],
+      extra: getCheckoutDiffRefArgs(input.refsForDiff),
     }),
+    input.paths,
     {
       cwd: input.cwd,
       envOverlay: { ...READ_ONLY_GIT_ENV, ...input.refsForDiff.indexEnv },
@@ -3156,6 +3153,7 @@ export type CheckoutIdentity =
   | { isGit: false }
   | {
       isGit: true;
+      gitCommonDir: string | null;
       repoRoot: string;
       mainRepoRoot: string | null;
       currentBranch: string | null;
@@ -3239,6 +3237,7 @@ export async function getCheckoutIdentity(
   return {
     isGit: true,
     repoRoot: worktreeRoot,
+    gitCommonDir: inspected.gitCommonDir,
     mainRepoRoot: reportedMainRepoRoot,
     currentBranch,
     remoteUrl,
@@ -3668,17 +3667,9 @@ export async function getCommitFileDiff({
   const renames = await getCommitRenames(worktreeRoot, sha);
   const oldPath = renames.get(path);
   const paths = oldPath === undefined ? [path] : [oldPath, path];
-  const { stdout } = await runGitCommand(
-    [
-      "show",
-      sha,
-      "--format=",
-      "--diff-merges=first-parent",
-      "-M",
-      ...GIT_PATCH_FORMAT_ARGS,
-      "--",
-      ...paths.map((filePath) => `:(literal)${filePath}`),
-    ],
+  const { stdout } = await runGitWithLiteralPaths(
+    buildGitPatchArgs("show", [sha, "--format=", "--diff-merges=first-parent", "-M"]),
+    paths,
     {
       cwd: worktreeRoot,
       envOverlay: READ_ONLY_GIT_ENV,
@@ -4737,15 +4728,9 @@ export async function prepareAllChangesIndex(cwd: string, baseRef: string) {
   if (paths.length === 0) return null;
   let entries = "";
   for (let start = 0; start < paths.length; start += TRACKED_DIFF_BATCH_SIZE) {
-    const result = await runGitCommand(
-      [
-        "ls-tree",
-        "-r",
-        "-z",
-        baseRef,
-        "--",
-        ...paths.slice(start, start + TRACKED_DIFF_BATCH_SIZE).map((path) => `:(literal)${path}`),
-      ],
+    const result = await runGitWithLiteralPaths(
+      ["ls-tree", "-r", "-z", baseRef],
+      paths.slice(start, start + TRACKED_DIFF_BATCH_SIZE),
       { cwd, envOverlay: READ_ONLY_GIT_ENV },
     );
     entries += result.stdout;
@@ -4993,7 +4978,15 @@ export async function discardChanges(
   // (clean). Classify from porcelain so each path gets the command that
   // actually applies to it.
   const status = await runGit(
-    ["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--", ...pathspecs],
+    [
+      "--literal-pathspecs",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=normal",
+      "--",
+      ...pathspecs,
+    ],
     {
       cwd: worktreeRoot,
       timeout: DISCARD_CHANGES_TIMEOUT_MS,
