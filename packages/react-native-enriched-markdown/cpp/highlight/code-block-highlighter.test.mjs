@@ -124,23 +124,26 @@ before(async () => {
   ];
   for (const language of LANGUAGES) {
     const grammar = path.join(vendor, 'grammars', language);
-    for (const unit of ['parser', 'scanner']) {
+    // Only the scanner is optional: a missing parser fails the compile.
+    const units = ['parser'];
+    if (fs.existsSync(path.join(grammar, 'scanner.c'))) units.push('scanner');
+    for (const unit of units) {
       const source = path.join(grammar, `${unit}.c`);
-      if (!fs.existsSync(source)) continue;
       const object = path.join(workdir, `${language}.${unit}.o`);
       builds.push(compile(cc, [...cFlags, `-I${grammar}`], source, object));
     }
   }
-  fs.writeFileSync(path.join(workdir, 'driver.cpp'), DRIVER);
-  const sources = {
-    driver: path.join(workdir, 'driver.cpp'),
-    highlighter: path.join(here, 'CodeBlockHighlighter.cpp'),
-    languages: path.join(here, 'CodeBlockLanguages.cpp'),
-    query: path.join(here, 'HighlightQuery.cpp'),
-    grammars: path.join(registry, 'generated_registry.cpp'),
-  };
-  for (const [name, source] of Object.entries(sources)) {
-    builds.push(compile(cxx, cxxFlags, source, path.join(workdir, `${name}.o`)));
+  const driverSource = path.join(workdir, 'driver.cpp');
+  fs.writeFileSync(driverSource, DRIVER);
+  // Every translation unit beside this test, as the iOS and Android builds take them.
+  const highlighterSources = fs
+    .readdirSync(here)
+    .filter((file) => file.endsWith('.cpp'))
+    .map((file) => path.join(here, file));
+  const registrySource = path.join(registry, 'generated_registry.cpp');
+  for (const source of [driverSource, registrySource, ...highlighterSources]) {
+    const object = path.join(workdir, `${path.basename(source, '.cpp')}.o`);
+    builds.push(compile(cxx, cxxFlags, source, object));
   }
   const objects = await Promise.all(builds);
   driver = path.join(workdir, 'driver');
