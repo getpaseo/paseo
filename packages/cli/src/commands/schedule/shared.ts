@@ -455,7 +455,7 @@ function buildNewAgentConfigPatch(
   return Object.keys(patch).length > 0 ? patch : undefined;
 }
 
-export function parsePositiveInt(value: string, flag: string): number {
+function parsePositiveInt(value: string, flag: string): number {
   const parsed = parseSafeInteger(value);
   if (parsed === undefined || parsed <= 0) {
     throw {

@@ -3,9 +3,9 @@ import type { CommandOptions, OutputSchema, SingleResult } from "../../output/in
 import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions } from "../../utils/command-options.js";
 import { parseDuration } from "../../utils/duration.js";
+import { parseSafeInteger } from "../../utils/integer.js";
 import {
   connectScheduleClient,
-  parsePositiveInt,
   toScheduleCommandError,
   toScheduleRow,
   type ScheduleRow,
@@ -67,8 +67,10 @@ async function runCreateHeartbeat(
   }
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
-    const maxRuns =
-      options.maxRuns === undefined ? undefined : parsePositiveInt(options.maxRuns, "--max-runs");
+    const maxRuns = options.maxRuns === undefined ? undefined : parseSafeInteger(options.maxRuns);
+    if (options.maxRuns !== undefined && (maxRuns === undefined || maxRuns <= 0)) {
+      throw new Error("--max-runs must be a positive integer");
+    }
     const payload = await client.scheduleCreate({
       prompt: prompt.trim(),
       cadence: {

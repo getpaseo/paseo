@@ -6,6 +6,7 @@ interface CliOptions {
   daemon: Pick<TestPaseoDaemon, "port" | "paseoHome">;
   args: string[];
   agentId?: string;
+  cwd?: string;
 }
 
 interface CliResult {
@@ -14,7 +15,7 @@ interface CliResult {
   stderr: string;
 }
 
-export function runPaseoCli({ daemon, args, agentId }: CliOptions): Promise<CliResult> {
+export function runPaseoCli({ daemon, args, agentId, cwd }: CliOptions): Promise<CliResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
@@ -22,14 +23,21 @@ export function runPaseoCli({ daemon, args, agentId }: CliOptions): Promise<CliR
         "--no-warnings",
         "--conditions=source",
         "--import",
-        "tsx",
+        import.meta.resolve("tsx"),
         fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
         "--host",
         `127.0.0.1:${daemon.port}`,
         ...args,
       ],
       {
-        env: { ...process.env, PASEO_AGENT_ID: agentId, PASEO_HOME: daemon.paseoHome },
+        cwd,
+        env: {
+          ...Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => !key.startsWith("PASEO_")),
+          ),
+          PASEO_AGENT_ID: agentId,
+          PASEO_HOME: daemon.paseoHome,
+        },
         stdio: ["ignore", "pipe", "pipe"],
         timeout: 20_000,
         killSignal: "SIGKILL",
