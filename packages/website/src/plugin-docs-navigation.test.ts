@@ -312,16 +312,21 @@ describe("legacy redirects", () => {
     }
   });
 
+  const anchorsByDocKey = new Map<string, Set<string>>();
+
   function expectLiveDocTarget(target: string, locale: Locale): void {
     const [targetPath, targetHash] = target.split("#");
     const targetSlug = targetPath === "/docs" ? "" : targetPath!.slice("/docs/".length);
     const doc = getDoc(targetSlug, locale);
     expect(doc, `target ${target} must exist in ${locale}`).toBeDefined();
     if (targetHash) {
-      expect(
-        parseAnchorIds(doc!.content).has(targetHash),
-        `target anchor ${target} must exist in ${locale}`,
-      ).toBe(true);
+      const cacheKey = `${locale}:${targetSlug}`;
+      let anchors = anchorsByDocKey.get(cacheKey);
+      if (!anchors) {
+        anchors = parseAnchorIds(doc!.content);
+        anchorsByDocKey.set(cacheKey, anchors);
+      }
+      expect(anchors.has(targetHash), `target anchor ${target} must exist in ${locale}`).toBe(true);
     }
   }
 

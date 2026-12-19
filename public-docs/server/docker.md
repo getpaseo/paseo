@@ -41,7 +41,7 @@ The official image:
 
 The base image does not bundle agent CLIs such as Claude Code, Codex, OpenCode, GitHub Copilot, Pi, or Muse Code. Add the agents you use in a child image.
 
-Host-side CLI commands must target the container explicitly, for example `paseo --host 127.0.0.1:6767 project ls`. Without an endpoint selector, the CLI looks for a local home supervisor. Container environment variables act as deployment overrides that worker restarts preserve; your container manager owns full supervisor replacement.
+Host-side CLI commands must target the container explicitly over TCP and pass `PASEO_PASSWORD` when a password is set, for example `PASEO_PASSWORD=change-me paseo --host 127.0.0.1:6767 project ls`. Without an endpoint selector, the CLI looks for a local home supervisor. Container environment variables act as deployment overrides that worker restarts preserve; your container manager owns full supervisor replacement.
 
 ## Docker Compose
 
@@ -127,6 +127,9 @@ server {
     listen 443 ssl;
     server_name paseo.example.com;
 
+    ssl_certificate     /etc/letsencrypt/live/paseo.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/paseo.example.com/privkey.pem;
+
     client_max_body_size 100m;
 
     location / {
@@ -134,7 +137,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_buffering off;
         proxy_read_timeout 3600s;

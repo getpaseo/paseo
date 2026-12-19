@@ -154,7 +154,7 @@ nav: 配置
 
 ## paseo.json {#paseojson}
 
-存放在仓库根目录 `paseo.json` 的项目级配置。文件必须是普通文件，且大小不得超过 256 KiB（262,144 字节）。创建新 worktree 时，Paseo 从已提交的基础分支读取 worktree 设置与元数据生成指令。
+存放在仓库根目录 `paseo.json` 的项目级配置。文件必须是普通文件，且大小不得超过 256 KiB（262,144 字节）。创建新 worktree 时，如果检出目录中已存在 `paseo.json`，Paseo 会保留并使用该文件；否则会从源工作目录复制 `paseo.json`。
 
 ### Schema {#paseojson-schema}
 

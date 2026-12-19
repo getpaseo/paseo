@@ -12,11 +12,11 @@ Paseo daemon 可以从用于 API 的同一地址提供浏览器网页应用。�
 
 ## 启用 Web UI {#enable-the-web-ui}
 
-内置 Web UI 默认关闭。在 `config.json` 中启用它，然后启动 daemon：
+内置 Web UI 默认关闭。在 `config.json` 中启用它，如果 daemon 已在运行则重启它（若未运行则启动）：
 
 ```bash
 paseo daemon config set features.webUi.enabled true
-paseo daemon start
+paseo daemon restart   # 如果 daemon 未运行，则执行 `paseo daemon start`
 ```
 
 对于由 systemd 或容器管理器托管的前台部署，向 `paseo daemon run` 传入 `PASEO_WEB_UI_ENABLED=true`：

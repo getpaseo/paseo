@@ -209,13 +209,13 @@ paseo import --provider codex --cwd ~/dev/my-app thread_01abc
 :::entry[`paseo agent <open|mode|reload|detach|update>` — 高级 Agent 操作 {#paseo-agent}]
 管理更多 Agent 生命周期操作。`paseo agent` 同样提供所有顶层 Agent 命令的子命令别名（`ls`、`run`、`import`、`attach`、`logs`、`stop`、`delete`、`send`、`inspect`、`wait`、`archive`）。
 
-| 子命令                         | 参数与行为                                                                                      |
-| ------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `paseo agent open <agent-id>`  | 在 Paseo Desktop 中打开已有 Agent。`--server <server-id>` 覆盖本地 daemon 的服务器 ID。         |
-| `paseo agent mode <id> [mode]` | 切换 Agent 运行模式。传入 `--list` 仅列出可用模式而不修改。                                     |
-| `paseo agent reload <id>`      | 重启 Agent 底层 Provider 进程（支持 ID、前缀或名称）。                                          |
-| `paseo agent detach <id>`      | 将子 Agent 设为独立 Agent，不中断也不移动（支持 ID、前缀或名称）。                              |
-| `paseo agent update <id>`      | 更新元数据或设置：`--name <name>`、`--thinking <id>`、`--label <label>`（可重复或以逗号分隔）。 |
+| 子命令                         | 参数与行为                                                                                                                                                                   |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `paseo agent open <agent-id>`  | 在 Paseo Desktop 中打开已有 Agent。`--server <server-id>` 覆盖本地 daemon 的服务器 ID。                                                                                      |
+| `paseo agent mode <id> [mode]` | 切换 Agent 运行模式。传入 `--list` 仅列出可用模式而不修改。                                                                                                                  |
+| `paseo agent reload <id>`      | 重启 Agent 底层 Provider 进程（支持 ID、前缀或名称）。                                                                                                                       |
+| `paseo agent detach <id>`      | 将子 Agent 设为独立 Agent，不中断也不移动（支持 ID、前缀或名称）。                                                                                                           |
+| `paseo agent update <id>`      | 更新元数据（`--name <name>`、`--label <label>`，可重复或以逗号分隔）或运行时思考级别（`--thinking <id>`）。不要在同一次调用中将 `--thinking` 与 `--name` 或 `--label` 混用。 |
 
 ```bash
 paseo agent open abc123
@@ -223,7 +223,8 @@ paseo agent mode abc123 --list
 paseo agent mode abc123 plan
 paseo agent reload abc123
 paseo agent detach abc123
-paseo agent update abc123 --name "API refactor" --thinking high --label area=api
+paseo agent update abc123 --name "API refactor" --label area=api
+paseo agent update abc123 --thinking high
 ```
 
 :::
@@ -306,11 +307,11 @@ paseo clone getpaseo/paseo --dir ~/dev --protocol ssh
 :::entry[`paseo script <ls|start|stop>` — 管理工作区脚本 {#paseo-script}]
 列出、启动和停止工作区 `paseo.json` 中配置的脚本与服务。
 
-| 子命令                      | 说明                                                                     |
-| --------------------------- | ------------------------------------------------------------------------ |
-| `paseo script ls`           | 列出已配置脚本及其生命周期、受管终端 ID、服务端口、代理 URL 和健康状态。 |
-| `paseo script start <name>` | 通过 Paseo 受管启动器启动指定脚本。                                      |
-| `paseo script stop <name>`  | 通过受管终端停止正在运行的脚本。                                         |
+| 子命令                      | 说明                                                                                                 |
+| --------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `paseo script ls`           | 列出已配置脚本及其生命周期、受管终端 ID、服务端口、本地 URL（`http://localhost:<port>`）和健康状态。 |
+| `paseo script start <name>` | 通过 Paseo 受管启动器启动指定脚本。                                                                  |
+| `paseo script stop <name>`  | 通过受管终端停止正在运行的脚本。                                                                     |
 
 **共享选择参数**：
 
@@ -417,17 +418,17 @@ paseo heartbeat delete hb_123
 :::entry[`paseo onboard` — 运行首次引导配置 {#paseo-onboard}]
 运行首次设置、保存配置、启动本地 daemon（若已在运行则重载配置）并打印配对说明。直接执行 `paseo`（或 `paseo --relay` / `paseo --no-relay`）会调用 `paseo onboard`。执行 `paseo <directory>` 则会在该目录打开 Paseo Desktop。仅限本地操作（拒绝 `--host`）。
 
-| 参数                             | 说明                                                                                                          |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `--home <path>`                  | 本地 daemon 主目录（默认 `~/.paseo`）。                                                                       |
-| `--listen <listen>`              | 监听目标（`host:port`、端口号或 Unix socket 路径）。与 `--port` 互斥。                                        |
-| `--port <port>`                  | 监听的 TCP 端口（默认 `6767`）。与 `--listen` 互斥。                                                          |
-| `--relay`                        | 无需确认直接启用中继连接。                                                                                    |
-| `--no-relay`                     | 禁用中继连接并跳过配对输出。                                                                                  |
-| `--no-mcp`                       | 禁用内置 Paseo MCP 工具（`daemon.mcp.enabled`）。不会禁用外部 HTTP MCP 服务器（`daemon.mcpServer.enabled`）。 |
-| `--hostnames <hosts>`            | 允许的主机名列表（逗号分隔，例如 `"myhost,.example.com"`，或 `"true"` 允许全部）。                            |
-| `--timeout <seconds>`            | 等待 daemon 就绪的最长时间（默认 `600`）。                                                                    |
-| `--voice <ask\|enable\|disable>` | 语音功能配置模式（默认 `ask`；非 TTY 默认禁用）。                                                             |
+| 参数                             | 说明                                                                                                                                                                                                                |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--home <path>`                  | 本地 daemon 主目录（默认 `~/.paseo`）。                                                                                                                                                                             |
+| `--listen <listen>`              | 监听目标（`host:port`、端口号或 Unix socket 路径）。与 `--port` 互斥。                                                                                                                                              |
+| `--port <port>`                  | 监听的 TCP 端口（默认 `6767`）。与 `--listen` 互斥。                                                                                                                                                                |
+| `--relay`                        | 无需确认直接启用中继连接。                                                                                                                                                                                          |
+| `--no-relay`                     | 禁用中继连接并跳过配对输出。                                                                                                                                                                                        |
+| `--no-mcp`                       | 将旧版 `daemon.mcp.enabled` 设为 `false`。如果 `daemon.tools.enabled` 已显式设为 `true`，该选项不会覆盖它（请直接设置 `daemon.tools.enabled: false`）。不会禁用外部 HTTP MCP 服务器（`daemon.mcpServer.enabled`）。 |
+| `--hostnames <hosts>`            | 允许的主机名列表（逗号分隔，例如 `"myhost,.example.com"`，或 `"true"` 允许全部）。                                                                                                                                  |
+| `--timeout <seconds>`            | 等待 daemon 就绪的最长时间（默认 `600`）。                                                                                                                                                                          |
+| `--voice <ask\|enable\|disable>` | 语音功能配置模式（默认 `ask`；非 TTY 默认禁用）。                                                                                                                                                                   |
 
 ```bash
 paseo onboard --port 6767 --no-relay

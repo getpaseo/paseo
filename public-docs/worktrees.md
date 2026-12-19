@@ -144,7 +144,7 @@ Use `.worktreeinclude` for files that already exist locally. Use a [setup hook](
 
 ## paseo.json
 
-Place a `paseo.json` file in your repository root to configure worktree hooks, scripts, services, and automatic terminals. Paseo reads `paseo.json` from the committed version on the base branch you selected, so uncommitted edits in other branches do not affect new worktrees. See the full schema in [Configuration reference](/docs/reference/configuration#paseojson).
+Place a `paseo.json` file in your repository root to configure worktree hooks, scripts, services, and automatic terminals. When a new worktree checkout already contains a committed `paseo.json`, Paseo keeps and reads that file; if the checkout does not have one, Paseo copies `paseo.json` from the source working directory (including uncommitted changes). See the full schema in [Configuration reference](/docs/reference/configuration#paseojson).
 
 ```json
 {
@@ -193,7 +193,7 @@ When the timeout expires, Paseo stops the command and its child processes and st
 
 ## Scripts and services
 
-`scripts` defines named commands that you can run inside a worktree on demand. Mark a script with `"type": "service"` and Paseo supervises it as a long-running process, assigns it a port, monitors its health, and routes HTTP traffic to it through the daemon's reverse proxy.
+`scripts` defines named commands that you can run inside a worktree on demand. Mark a script with `"type": "service"` and Paseo supervises it as a long-running process, assigns it a local port (`http://localhost:<port>`), and monitors its health. Because the daemon does not proxy workspace services, open a [public tunnel](#public-tunnels) when you need to reach a service from another device.
 
 Run scripts from the **Scripts** menu in the app, or manage them from automation with [`paseo script`](/docs/reference/cli#paseo-script) and the [MCP workspace-script tools](/docs/reference/mcp).
 
@@ -315,7 +315,7 @@ Setup hooks, teardown hooks, plain scripts, and services all receive:
 Services additionally receive:
 
 - `$PASEO_PORT`: this service's assigned port.
-- `$PASEO_URL`: this service's proxy URL.
+- `$PASEO_URL`: this service's local URL (`http://localhost:<port>`). Use a [public tunnel](#public-tunnels) to reach the service from another machine.
 - `$PASEO_SERVICE_<NAME>_PORT` and `$PASEO_SERVICE_<NAME>_URL`: peer service ports and URLs.
 - `$HOST`: `127.0.0.1` for local-only daemons, or `0.0.0.0` when the daemon binds all interfaces.
 

@@ -142,7 +142,7 @@ config/*.local.json
 
 ## paseo.json {#paseojson}
 
-在仓库根目录放置 `paseo.json` 来配置 worktree 钩子、脚本、服务和自动打开的终端。Paseo 会从所选基础分支的已提交版本读取 `paseo.json`，因此其他分支上未提交的改动不会影响新 worktree。完整字段见[配置参考](/docs/reference/configuration#paseojson)。
+在仓库根目录放置 `paseo.json` 来配置 worktree 钩子、脚本、服务和自动打开的终端。如果新建 worktree 的检出中已包含已提交的 `paseo.json`，Paseo 会保留并读取该文件；如果检出中不存在该文件，Paseo 会从源工作目录复制 `paseo.json`（包括未提交的修改）。完整字段见[配置参考](/docs/reference/configuration#paseojson)。
 
 ```json
 {
@@ -191,7 +191,7 @@ config/*.local.json
 
 ## 脚本与服务 {#scripts-and-services}
 
-`scripts` 定义可以在 worktree 中按需运行的具名命令。为脚本设置 `"type": "service"` 后，Paseo 会将其作为长时间运行的进程进行监管、分配端口、监测健康状态，并通过 daemon 的反向代理向它路由 HTTP 流量。
+`scripts` 定义可以在 worktree 中按需运行的具名命令。为脚本设置 `"type": "service"` 后，Paseo 会将其作为长时间运行的进程进行监管、分配本地端口（`http://localhost:<port>`）并监测健康状态。由于 daemon 不再反向代理工作区服务，如需从其他设备访问服务，请开启[公共隧道](#public-tunnels)。
 
 你可以在应用的 **Scripts** 菜单中运行它们，也可以在自动化流程中使用 [`paseo script`](/docs/reference/cli#paseo-script) 和 [MCP 工作区脚本工具](/docs/reference/mcp)进行管理。
 
@@ -313,7 +313,7 @@ Setup 钩子、teardown 钩子、普通脚本和服务都能读取以下环境�
 服务还会额外收到：
 
 - `$PASEO_PORT`：该服务分配到的端口。
-- `$PASEO_URL`：该服务的代理 URL。
+- `$PASEO_URL`：该服务的本地 URL（`http://localhost:<port>`）。如需从其他设备访问，请开启[公共隧道](#public-tunnels)。
 - `$PASEO_SERVICE_<NAME>_PORT` 和 `$PASEO_SERVICE_<NAME>_URL`：同工作区其他服务的端口和 URL。
 - `$HOST`：仅本地访问的 daemon 为 `127.0.0.1`，绑定所有网络接口时为 `0.0.0.0`。
 

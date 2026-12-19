@@ -14,11 +14,11 @@ The web app ships inside the daemon package, so the served UI always matches you
 
 ## Enable the web UI
 
-The bundled web UI is disabled by default. Enable it in `config.json` and start the daemon:
+The bundled web UI is disabled by default. Enable it in `config.json`, then restart the daemon if it is already running (or start it if stopped):
 
 ```bash
 paseo daemon config set features.webUi.enabled true
-paseo daemon start
+paseo daemon restart   # or `paseo daemon start` if the daemon is stopped
 ```
 
 For foreground deployments managed by systemd or a container supervisor, pass `PASEO_WEB_UI_ENABLED=true` to `paseo daemon run`:

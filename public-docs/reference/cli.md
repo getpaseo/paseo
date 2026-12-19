@@ -209,13 +209,13 @@ paseo import --provider codex --cwd ~/dev/my-app thread_01abc
 :::entry[`paseo agent <open|mode|reload|detach|update>` — Advanced agent operations {#paseo-agent}]
 Manages additional agent lifecycle actions. `paseo agent` also exposes subcommands for every top-level agent command (`ls`, `run`, `import`, `attach`, `logs`, `stop`, `delete`, `send`, `inspect`, `wait`, `archive`).
 
-| Subcommand                     | Flags and behavior                                                                                                  |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `paseo agent open <agent-id>`  | Open an existing agent in Paseo Desktop. `--server <server-id>` overrides the local daemon server ID.               |
-| `paseo agent mode <id> [mode]` | Switch an agent's operational mode. Pass `--list` to display available modes instead of changing it.                |
-| `paseo agent reload <id>`      | Restart the underlying provider process for an agent (accepts ID, prefix, or name).                                 |
-| `paseo agent detach <id>`      | Make a subagent independent without stopping or moving it (accepts ID, prefix, or name).                            |
-| `paseo agent update <id>`      | Update metadata or settings: `--name <name>`, `--thinking <id>`, `--label <label>` (repeatable or comma-separated). |
+| Subcommand                     | Flags and behavior                                                                                                                                                                                     |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `paseo agent open <agent-id>`  | Open an existing agent in Paseo Desktop. `--server <server-id>` overrides the local daemon server ID.                                                                                                  |
+| `paseo agent mode <id> [mode]` | Switch an agent's operational mode. Pass `--list` to display available modes instead of changing it.                                                                                                   |
+| `paseo agent reload <id>`      | Restart the underlying provider process for an agent (accepts ID, prefix, or name).                                                                                                                    |
+| `paseo agent detach <id>`      | Make a subagent independent without stopping or moving it (accepts ID, prefix, or name).                                                                                                               |
+| `paseo agent update <id>`      | Update metadata (`--name <name>`, `--label <label>`, repeatable or comma-separated) or runtime thinking level (`--thinking <id>`). Do not combine `--thinking` with `--name` or `--label` in one call. |
 
 ```bash
 paseo agent open abc123
@@ -223,7 +223,8 @@ paseo agent mode abc123 --list
 paseo agent mode abc123 plan
 paseo agent reload abc123
 paseo agent detach abc123
-paseo agent update abc123 --name "API refactor" --thinking high --label area=api
+paseo agent update abc123 --name "API refactor" --label area=api
+paseo agent update abc123 --thinking high
 ```
 
 :::
@@ -306,11 +307,11 @@ paseo clone getpaseo/paseo --dir ~/dev --protocol ssh
 :::entry[`paseo script <ls|start|stop>` — Manage workspace scripts {#paseo-script}]
 Lists, starts, and stops scripts and services configured in a workspace's `paseo.json`.
 
-| Subcommand                  | Description                                                                                          |
-| --------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `paseo script ls`           | List configured scripts with lifecycle, supervised terminal ID, service port, proxy URL, and health. |
-| `paseo script start <name>` | Start a configured script through Paseo's managed launcher.                                          |
-| `paseo script stop <name>`  | Stop a running script through its supervised terminal.                                               |
+| Subcommand                  | Description                                                                                                                      |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `paseo script ls`           | List configured scripts with lifecycle, supervised terminal ID, service port, local URL (`http://localhost:<port>`), and health. |
+| `paseo script start <name>` | Start a configured script through Paseo's managed launcher.                                                                      |
+| `paseo script stop <name>`  | Stop a running script through its supervised terminal.                                                                           |
 
 **Shared selection flags**:
 
@@ -417,17 +418,17 @@ paseo heartbeat delete hb_123
 :::entry[`paseo onboard` — Run first-time setup {#paseo-onboard}]
 Runs first-time setup, persists configuration, starts the local daemon (or reloads if already running), and prints pairing instructions. Running bare `paseo` (or `paseo --relay` / `paseo --no-relay`) invokes `paseo onboard`. Running `paseo <directory>` opens Paseo Desktop at that directory instead. Local-only (rejects `--host`).
 
-| Flag                             | Description                                                                                                                          |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `--home <path>`                  | Local daemon home (default `~/.paseo`).                                                                                              |
-| `--listen <listen>`              | Listen target (`host:port`, port, or Unix socket path). Cannot be combined with `--port`.                                            |
-| `--port <port>`                  | TCP port to listen on (default `6767`). Cannot be combined with `--listen`.                                                          |
-| `--relay`                        | Enable relay connection without prompting.                                                                                           |
-| `--no-relay`                     | Disable relay connection and skip pairing output.                                                                                    |
-| `--no-mcp`                       | Disable built-in Paseo MCP tools (`daemon.mcp.enabled`). Does not disable the external HTTP MCP server (`daemon.mcpServer.enabled`). |
-| `--hostnames <hosts>`            | Allowed hostnames (comma-separated, for example `"myhost,.example.com"`, or `"true"` for any).                                       |
-| `--timeout <seconds>`            | Maximum time to wait for daemon readiness (default `600`).                                                                           |
-| `--voice <ask\|enable\|disable>` | Voice feature setup mode (default `ask`; non-TTY defaults to disabled).                                                              |
+| Flag                             | Description                                                                                                                                                                                                                          |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--home <path>`                  | Local daemon home (default `~/.paseo`).                                                                                                                                                                                              |
+| `--listen <listen>`              | Listen target (`host:port`, port, or Unix socket path). Cannot be combined with `--port`.                                                                                                                                            |
+| `--port <port>`                  | TCP port to listen on (default `6767`). Cannot be combined with `--listen`.                                                                                                                                                          |
+| `--relay`                        | Enable relay connection without prompting.                                                                                                                                                                                           |
+| `--no-relay`                     | Disable relay connection and skip pairing output.                                                                                                                                                                                    |
+| `--no-mcp`                       | Set legacy `daemon.mcp.enabled` to `false`. Ignored if `daemon.tools.enabled` is explicitly `true` (set `daemon.tools.enabled: false` directly instead). Does not disable the external HTTP MCP server (`daemon.mcpServer.enabled`). |
+| `--hostnames <hosts>`            | Allowed hostnames (comma-separated, for example `"myhost,.example.com"`, or `"true"` for any).                                                                                                                                       |
+| `--timeout <seconds>`            | Maximum time to wait for daemon readiness (default `600`).                                                                                                                                                                           |
+| `--voice <ask\|enable\|disable>` | Voice feature setup mode (default `ask`; non-TTY defaults to disabled).                                                                                                                                                              |
 
 ```bash
 paseo onboard --port 6767 --no-relay

@@ -90,8 +90,12 @@ paseo status                                    # Check local daemon status
 ```bash
 agent_id=$(paseo run --provider codex --no-wait -q --title api-tests "run the API test suite and fix failures")
 status=$(paseo wait "$agent_id" --json | jq -r '.status')
-test "$status" = "idle"
-paseo logs "$agent_id" --tail 10
+if [ "$status" = "idle" ]; then
+  paseo logs "$agent_id" --tail 10
+else
+  echo "Agent stopped with status: $status" >&2
+  exit 1
+fi
 ```
 
 以换行分隔的 JSON（NDJSON）流式读取实时时间线条目：
@@ -134,8 +138,12 @@ echo "$verdict" | jq -e '.passed == true' >/dev/null
 ```bash
 agent_id=$(paseo run --provider codex/gpt-5.4 --no-wait -q "audit error handling in src/api")
 status=$(paseo wait "$agent_id" --timeout 300 --json | jq -r '.status')
-test "$status" = "idle"
-paseo logs "$agent_id" --tail 20
+if [ "$status" = "idle" ]; then
+  paseo logs "$agent_id" --tail 20
+else
+  echo "Agent stopped with status: $status" >&2
+  exit 1
+fi
 ```
 
 ### 在独立 worktree 中启动任务 {#launch-work-in-an-isolated-worktree}

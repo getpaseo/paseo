@@ -156,7 +156,7 @@ Running `paseo reload` (or `paseo daemon config set`) validates the entire `conf
 
 ## paseo.json {#paseojson}
 
-Project-level configuration stored as `paseo.json` at the repository root. The file must be a regular file of at most 256 KiB (262,144 bytes). For new worktrees, Paseo reads worktree setup and metadata instructions from the committed base branch version.
+Project-level configuration stored as `paseo.json` at the repository root. The file must be a regular file of at most 256 KiB (262,144 bytes). For new worktrees, Paseo keeps the `paseo.json` checked out in the worktree if present, and otherwise copies `paseo.json` from the source working directory.
 
 ### Schema {#paseojson-schema}
 

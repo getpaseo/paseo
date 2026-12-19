@@ -80,13 +80,20 @@ function RefAnchorLink({
   ...props
 }: React.ComponentProps<"a">) {
   const { t } = useTranslation();
-  const [copyStatus, setCopyStatus] = React.useState<"idle" | "copied" | "failed">("idle");
+  const [copyFeedback, setCopyFeedback] = React.useState<{
+    status: "idle" | "copied" | "failed";
+    seq: number;
+  }>({ status: "idle", seq: 0 });
+  const copyAttemptRef = React.useRef(0);
 
   React.useEffect(() => {
-    if (copyStatus === "idle") return;
-    const timer = window.setTimeout(() => setCopyStatus("idle"), 2000);
+    if (copyFeedback.status === "idle") return;
+    const timer = window.setTimeout(
+      () => setCopyFeedback((current) => ({ status: "idle", seq: current.seq })),
+      2000,
+    );
     return () => window.clearTimeout(timer);
-  }, [copyStatus]);
+  }, [copyFeedback.status, copyFeedback.seq]);
 
   const handleClick = React.useCallback(
     (event: React.MouseEvent<HTMLAnchorElement>) => {
@@ -104,18 +111,29 @@ function RefAnchorLink({
           window.history.replaceState(window.history.state, "", href);
         }
         const url = `${window.location.origin}${window.location.pathname}${href}`;
+        const attempt = ++copyAttemptRef.current;
         if (!navigator.clipboard?.writeText) {
-          setCopyStatus("failed");
+          setCopyFeedback({ status: "failed", seq: attempt });
           return;
         }
-        void navigator.clipboard.writeText(url).then(
-          () => setCopyStatus("copied"),
-          () => setCopyStatus("failed"),
-        );
+        void (async () => {
+          try {
+            await navigator.clipboard.writeText(url);
+            if (copyAttemptRef.current === attempt) {
+              setCopyFeedback({ status: "copied", seq: attempt });
+            }
+          } catch {
+            if (copyAttemptRef.current === attempt) {
+              setCopyFeedback({ status: "failed", seq: attempt });
+            }
+          }
+        })();
       }
     },
     [href],
   );
+
+  const copyStatus = copyFeedback.status;
 
   let label = ariaLabel;
   let content: React.ReactNode = children;

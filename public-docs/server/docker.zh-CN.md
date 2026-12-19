@@ -39,7 +39,7 @@ http://localhost:6767
 
 基础镜像不包含 Claude Code、Codex、OpenCode、GitHub Copilot、Pi 或 Muse Code 等 Agent CLI。请在子镜像中安装你需要使用的 Agent。
 
-在宿主机上运行 CLI 命令时必须显式指定容器，例如 `paseo --host 127.0.0.1:6767 project ls`。如果不指定端点，CLI 会查找本地 home 的 supervisor。容器的环境变量属于部署层面的覆盖，重启 worker 时会保留；完整替换 supervisor 由你的容器管理器负责。
+在宿主机上运行 CLI 命令时必须通过 TCP 显式指定容器，并在配置了密码时传入 `PASEO_PASSWORD`，例如 `PASEO_PASSWORD=change-me paseo --host 127.0.0.1:6767 project ls`。如果不指定端点，CLI 会查找本地 home 的 supervisor。容器的环境变量属于部署层面的覆盖，重启 worker 时会保留；完整替换 supervisor 由你的容器管理器负责。
 
 ## Docker Compose {#docker-compose}
 
@@ -125,6 +125,9 @@ server {
     listen 443 ssl;
     server_name paseo.example.com;
 
+    ssl_certificate     /etc/letsencrypt/live/paseo.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/paseo.example.com/privkey.pem;
+
     client_max_body_size 100m;
 
     location / {
@@ -132,7 +135,7 @@ server {
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
-        proxy_set_header Host $host;
+        proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_buffering off;
         proxy_read_timeout 3600s;

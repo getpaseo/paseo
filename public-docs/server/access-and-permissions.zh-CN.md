@@ -31,7 +31,7 @@ paseo daemon set-password --remove
 ### 密码行为与限制 {#password-behavior-and-limits}
 
 - **存储方式**：以 bcrypt 哈希（cost 12）保存在 `$PASEO_HOME/config.json` 的 `daemon.auth.password` 中。最大长度为 72 UTF-8 字节。
-- **在线生效**：运行 `paseo daemon set-password` 或通过 `paseo daemon reload` 重载 `config.json` 后，新密码立即生效并断开其他活动的远程会话。
+- **在线生效**：通过 `paseo daemon set-password` 设置或更换密码，或通过 `paseo daemon reload` 重载 `config.json` 后，新密码立即生效并断开其他活动的远程会话。移除密码会立即生效，且不会断开已有的远程会话。
 - **速率限制**：daemon 允许前 3 次验证失败无延迟，随后按 500 ms 至 5 秒指数退避，同时最多允许 2 个并发验证和 16 个排队请求。
 - **本地 owner IPC 免密**：本地 CLI 命令和 Paseo 桌面端通过 daemon 的用户私有 IPC 套接字（`ownerEndpoint`，Unix 下权限为 `0600`，Windows 下为随机命名的当前用户管道）连接，以 owner 身份认证，无需输入 daemon 密码。
 - **与访问策略独立**：开启或关闭受保护访问模式不会停用已配置的 daemon 密码。持有正确 daemon 密码的客户端仍会被准入。

@@ -33,7 +33,7 @@ In foreground deployments (`paseo daemon run` or Docker), you can also set `PASE
 ### Password behavior and limits
 
 - **Storage**: Stored as a bcrypt hash (cost 12) under `daemon.auth.password` in `$PASEO_HOME/config.json`. Maximum length is 72 UTF-8 bytes.
-- **Live updates**: Running `paseo daemon set-password` or reloading `config.json` with `paseo daemon reload` applies the new password immediately and disconnects other active remote sessions.
+- **Live updates**: Setting or replacing the password with `paseo daemon set-password` or reloading `config.json` with `paseo daemon reload` applies immediately and disconnects other active remote sessions. Removing the password applies immediately without disconnecting existing remote sessions.
 - **Rate limiting**: The daemon allows 3 failed attempts without delay, then applies exponential backoff from 500 ms up to 5 seconds, with a cap of 2 concurrent verifications and 16 queued attempts.
 - **Local owner IPC bypass**: Local CLI commands and Paseo Desktop connect over the daemon's user-private IPC socket (`ownerEndpoint`, mode `0600` on Unix or a random user-scoped named pipe on Windows) and authenticate as owner without entering the daemon password.
 - **Independent from access policy**: Enabling or disabling protected access mode does not disable a configured daemon password. Anyone holding the daemon password is still admitted.
