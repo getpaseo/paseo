@@ -84,10 +84,24 @@ describe("PromptEditor undo history", () => {
     await userEvent.keyboard("typed");
     mounted.handle().replaceText("typed more");
 
-    act(() => runEditCommand("undo"));
+    const handled: boolean[] = [];
+    act(() => {
+      handled.push(runEditCommand("undo"));
+    });
     await expectText(mounted, "typed");
-    act(() => runEditCommand("redo"));
+    act(() => {
+      handled.push(runEditCommand("redo"));
+    });
     await expectText(mounted, "typed more");
+    expect(handled).toEqual([true, true]);
+  });
+
+  it("leaves the Edit menu command to the browser outside a rich editor", () => {
+    const field = document.body.appendChild(document.createElement("textarea"));
+    onCleanup(() => field.remove());
+    field.focus();
+
+    expect(runEditCommand("undo")).toBe(false);
   });
 
   it("undoes an accepted completion back to what was typed", async () => {
@@ -373,26 +387,31 @@ describe("PromptEditor cut history on the web", () => {
   });
 });
 
+/** Drops `text` onto the editor's top left corner, as a drag from another window would. */
+function dropOnto(editor: HTMLElement, { text, html }: { text: string; html?: string }) {
+  const { left, top } = editor.getBoundingClientRect();
+  const dataTransfer = new DataTransfer();
+  dataTransfer.setData("text/plain", text);
+  if (html) dataTransfer.setData("text/html", html);
+  act(() => {
+    editor.dispatchEvent(
+      new DragEvent("drop", {
+        dataTransfer,
+        clientX: left + 2,
+        clientY: top + 2,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+}
+
 describe("PromptEditor text dropped on the web", () => {
   it("keeps every blank line of dropped text", async () => {
     const mounted = mountEditor();
     await focusEditor(mounted);
-    const editor = mounted.editor();
-    const { left, top } = editor.getBoundingClientRect();
-    const dataTransfer = new DataTransfer();
-    dataTransfer.setData("text/plain", "first\n\n\nsecond");
 
-    act(() => {
-      editor.dispatchEvent(
-        new DragEvent("drop", {
-          dataTransfer,
-          clientX: left + 2,
-          clientY: top + 2,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+    dropOnto(mounted.editor(), { text: "first\n\n\nsecond" });
 
     await expectText(mounted, "first\n\n\nsecond");
   });
@@ -400,22 +419,8 @@ describe("PromptEditor text dropped on the web", () => {
   it("takes focus when text is dropped into it", async () => {
     const mounted = mountEditor();
     addFieldBeside().focus();
-    const editor = mounted.editor();
-    const { left, top } = editor.getBoundingClientRect();
-    const dataTransfer = new DataTransfer();
-    dataTransfer.setData("text/plain", "dropped");
 
-    act(() => {
-      editor.dispatchEvent(
-        new DragEvent("drop", {
-          dataTransfer,
-          clientX: left + 2,
-          clientY: top + 2,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-    });
+    dropOnto(mounted.editor(), { text: "dropped" });
 
     await expectText(mounted, "dropped");
     expect(mounted.handle().isFocused()).toBe(true);
@@ -424,22 +429,10 @@ describe("PromptEditor text dropped on the web", () => {
   it("inserts the plain text of a drop that also carries HTML", async () => {
     const mounted = mountEditor();
     await focusEditor(mounted);
-    const editor = mounted.editor();
-    const { left, top } = editor.getBoundingClientRect();
-    const dataTransfer = new DataTransfer();
-    dataTransfer.setData("text/plain", "plain words");
-    dataTransfer.setData("text/html", "<p>formatted <b>words</b></p><p>second</p>");
 
-    act(() => {
-      editor.dispatchEvent(
-        new DragEvent("drop", {
-          dataTransfer,
-          clientX: left + 2,
-          clientY: top + 2,
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
+    dropOnto(mounted.editor(), {
+      text: "plain words",
+      html: "<p>formatted <b>words</b></p><p>second</p>",
     });
 
     await expectText(mounted, "plain words");

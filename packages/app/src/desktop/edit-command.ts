@@ -6,19 +6,18 @@ const HISTORY_INPUT_TYPE: Record<EditCommand, string> = {
 };
 
 /**
- * Runs the Edit menu's Undo or Redo where the user is typing. An editor that keeps its own history
- * answers the standard history input event; anything else gets the browser's own command.
+ * Runs the Edit menu's Undo or Redo in the editor that has focus, and reports whether it did. An
+ * editor that keeps its own history answers the standard history input event. Anything else is
+ * left to the browser's own command.
  */
-export function runEditCommand(command: EditCommand): void {
+export function runEditCommand(command: EditCommand): boolean {
   const target = document.activeElement;
-  if (target instanceof HTMLElement && target.isContentEditable) {
-    const request = new InputEvent("beforeinput", {
-      inputType: HISTORY_INPUT_TYPE[command],
-      bubbles: true,
-      cancelable: true,
-    });
-    target.dispatchEvent(request);
-    if (request.defaultPrevented) return;
-  }
-  document.execCommand(command);
+  if (!(target instanceof HTMLElement) || !target.isContentEditable) return false;
+  const request = new InputEvent("beforeinput", {
+    inputType: HISTORY_INPUT_TYPE[command],
+    bubbles: true,
+    cancelable: true,
+  });
+  target.dispatchEvent(request);
+  return request.defaultPrevented;
 }

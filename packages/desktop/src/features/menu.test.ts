@@ -83,21 +83,9 @@ describe("reloadActiveBrowserOrWindow", () => {
 
 describe("runEditCommand", () => {
   class FakeContents {
-    public readonly sent: Array<{ channel: string; payload: unknown }> = [];
     public readonly edits: string[] = [];
 
-    public constructor(
-      public readonly id: number,
-      private readonly focusIsRichEditor = false,
-    ) {}
-
-    public send(channel: string, payload: unknown): void {
-      this.sent.push({ channel, payload });
-    }
-
-    public executeJavaScript(): Promise<unknown> {
-      return Promise.resolve(this.focusIsRichEditor);
-    }
+    public constructor(public readonly id: number) {}
 
     public undo(): void {
       this.edits.push("undo");
@@ -108,36 +96,51 @@ describe("runEditCommand", () => {
     }
   }
 
-  it("asks the app to undo and redo in a rich editor that has focus", async () => {
-    const host = new FakeContents(101, true);
+  it("leaves Undo and Redo to the app when an editor in it takes the command", async () => {
+    const host = new FakeContents(101);
+    const asked: string[] = [];
+    const askApp = (command: string) => {
+      asked.push(command);
+      return Promise.resolve(true);
+    };
 
-    await runEditCommand({ hostContents: host, focusedContents: host, command: "undo" });
-    await runEditCommand({ hostContents: host, focusedContents: null, command: "redo" });
+    await runEditCommand({ hostContents: host, focusedContents: host, command: "undo", askApp });
+    await runEditCommand({ hostContents: host, focusedContents: null, command: "redo", askApp });
 
-    expect(host.sent).toEqual([
-      { channel: "paseo:event:edit-command", payload: { command: "undo" } },
-      { channel: "paseo:event:edit-command", payload: { command: "redo" } },
-    ]);
+    expect(asked).toEqual(["undo", "redo"]);
     expect(host.edits).toEqual([]);
   });
 
-  it("keeps Chromium's own undo for a text field or frame that has focus", async () => {
-    const host = new FakeContents(101, false);
+  it("keeps Chromium's own command for a text field or frame the app does not take", async () => {
+    const host = new FakeContents(101);
 
-    await runEditCommand({ hostContents: host, focusedContents: host, command: "undo" });
+    await runEditCommand({
+      hostContents: host,
+      focusedContents: host,
+      command: "undo",
+      askApp: () => Promise.resolve(false),
+    });
 
     expect(host.edits).toEqual(["undo"]);
-    expect(host.sent).toEqual([]);
   });
 
-  it("undoes inside a browser page that has focus instead of the app's editor", async () => {
-    const host = new FakeContents(101, true);
+  it("undoes inside a browser page that has focus without asking the app", async () => {
+    const host = new FakeContents(101);
     const page = new FakeContents(11);
+    const asked: string[] = [];
 
-    await runEditCommand({ hostContents: host, focusedContents: page, command: "redo" });
+    await runEditCommand({
+      hostContents: host,
+      focusedContents: page,
+      command: "redo",
+      askApp: (command) => {
+        asked.push(command);
+        return Promise.resolve(true);
+      },
+    });
 
     expect(page.edits).toEqual(["redo"]);
-    expect(host.sent).toEqual([]);
+    expect(asked).toEqual([]);
   });
 
   it("offers Undo and Redo as menu items the app handles", () => {
