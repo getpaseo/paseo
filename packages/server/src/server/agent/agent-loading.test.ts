@@ -8,6 +8,7 @@ import { AgentManager } from "./agent-manager.js";
 import { AgentNotFoundError, ensureAgentLoaded, loadAgentHistory } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
 import { AgentStorage } from "./agent-storage.js";
+import { toAgentPayload } from "./agent-projections.js";
 import type {
   AgentClient,
   AgentLaunchContext,
@@ -142,9 +143,110 @@ test("resuming a stored agent keeps its unread flag and its last-activity time",
     expect(resumed?.requiresAttention).toBe(true);
     expect(resumed?.attentionReason).toBe("finished");
     expect(resumed?.updatedAt).toBe(markedUnread);
-    expect(resumed?.lastActivityAt).toBe(markedUnread);
+    expect(resumed?.lastActivityAt).toBe(lastActive);
     expect(manager.getAgent(agentId)?.attention.requiresAttention).toBe(true);
     expect(manager.getAgent(agentId)?.updatedAt.toISOString()).toBe(markedUnread);
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("clearing unread before resume preserves last activity", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-clear-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const manager = new AgentManager({
+    clients: createTestAgentClients(),
+    registry: storage,
+    logger,
+  });
+  const agentId = "00000000-0000-4000-8000-000000000402";
+  const lastActive = "2026-01-02T03:04:05.000Z";
+  try {
+    await manager.createAgent({ provider: "codex", cwd: root }, agentId, { workspaceId: "w" });
+    await manager.closeAgent(agentId);
+    await manager.flush();
+    await storage.flush();
+    const stored = await storage.get(agentId);
+    if (!stored) throw new Error("expected a stored agent");
+    await storage.upsert({
+      ...stored,
+      updatedAt: lastActive,
+      lastActivityAt: lastActive,
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: lastActive,
+    });
+    const seen: string[] = [];
+    const unsub = manager.subscribe((event) => {
+      if (event.type === "agent_state" && event.agent.id === agentId) {
+        seen.push(toAgentPayload(event.agent).lastActivityAt ?? "missing");
+      }
+    });
+    await manager.clearAgentAttention(agentId);
+    unsub();
+    expect(seen).toContain(lastActive);
+    await storage.flush();
+    const cleared = await storage.get(agentId);
+    expect(cleared?.requiresAttention).toBe(false);
+    expect(cleared?.lastActivityAt).toBe(lastActive);
+    await ensureAgentLoaded(agentId, { agentManager: manager, agentStorage: storage, logger });
+    await manager.flush();
+    await storage.flush();
+    const resumed = await storage.get(agentId);
+    expect(resumed?.updatedAt).toBe(cleared?.updatedAt);
+    expect(resumed?.lastActivityAt).toBe(lastActive);
+  } finally {
+    await manager.closeAgent(agentId).catch(() => undefined);
+    await manager.flush().catch(() => undefined);
+    await storage.flush().catch(() => undefined);
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("reloading after clearing unread preserves last activity", async () => {
+  const root = await mkdtemp(path.join(tmpdir(), "agent-loading-reload-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const manager = new AgentManager({
+    clients: createTestAgentClients(),
+    registry: storage,
+    logger,
+  });
+  const agentId = "00000000-0000-4000-8000-000000000403";
+  const lastActive = "2026-01-02T03:04:05.000Z";
+  try {
+    await manager.createAgent({ provider: "codex", cwd: root }, agentId, { workspaceId: "w" });
+    await manager.closeAgent(agentId);
+    await manager.flush();
+    await storage.flush();
+    const stored = await storage.get(agentId);
+    if (!stored) throw new Error("expected a stored agent");
+    await storage.upsert({
+      ...stored,
+      updatedAt: lastActive,
+      lastActivityAt: lastActive,
+      requiresAttention: true,
+      attentionReason: "finished",
+      attentionTimestamp: lastActive,
+    });
+    await manager.clearAgentAttention(agentId);
+    await storage.flush();
+    const cleared = await storage.get(agentId);
+    expect(cleared?.lastActivityAt).toBe(lastActive);
+    await ensureAgentLoaded(agentId, { agentManager: manager, agentStorage: storage, logger });
+    const reloaded = await manager.reloadAgentSession(agentId);
+    expect(reloaded.lastActivityAt).toBe(lastActive);
+    expect(toAgentPayload(reloaded).lastActivityAt).toBe(lastActive);
+    expect(manager.getAgent(agentId)?.lastActivityAt).toBe(lastActive);
+    await manager.flush();
+    await storage.flush();
+    const afterReload = await storage.get(agentId);
+    expect(afterReload?.lastActivityAt).toBe(lastActive);
+    expect(afterReload?.updatedAt).toBe(cleared?.updatedAt);
   } finally {
     await manager.closeAgent(agentId).catch(() => undefined);
     await manager.flush().catch(() => undefined);
