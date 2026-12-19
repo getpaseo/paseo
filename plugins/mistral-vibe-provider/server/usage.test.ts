@@ -96,7 +96,7 @@ async function discoveredKey(env: UsageEnvironment): Promise<string | undefined>
 describe("mistral vibe credential discovery", () => {
   const stores = useCredentialStores();
 
-  it("reports the monthly Vibe budget with the discovered key", async () => {
+  it("reports the monthly Vibe budget using the discovered login", async () => {
     stores.setEnvKey("test-key");
     const billing = fakeBilling({
       vibe_budget: {
@@ -108,7 +108,8 @@ describe("mistral vibe credential discovery", () => {
       },
     });
 
-    const report = await fetchUsage(ENV_KEY, billing.env);
+    const [account] = await discover(billing.env);
+    const report = await fetchUsage(inputSchema.parse(account?.input), billing.env);
 
     expect(billing.requests.map((request) => request.authorization)).toEqual(["Bearer test-key"]);
     expect(report).toMatchObject({
@@ -202,9 +203,9 @@ describe("mistral vibe credential discovery", () => {
     ["cleared by a later empty assignment", "MISTRAL_API_KEY=old-key\nMISTRAL_API_KEY=\n"],
     ["a different variable", "NOT_MISTRAL_API_KEY=plain-key\n"],
     ["no assignment", "MISTRAL_API_KEY\n"],
-  ])("finds no key when the .env is %s", async (_name, content) => {
+  ])("discovers no account when the .env is %s", async (_name, content) => {
     stores.writeEnvFile(content);
-    expect(await discoveredKey(testEnvironment())).toBeUndefined();
+    expect(await discover(testEnvironment())).toEqual([]);
   });
 
   it("returns no account for a custom-provider setup without a Mistral key", async () => {
@@ -226,15 +227,6 @@ describe("mistral vibe credential safety", () => {
   const stores = useCredentialStores();
   const secret = "never-leak-this-key";
 
-  async function failureOf(run: Promise<unknown>): Promise<Error> {
-    const result = await run.then(
-      (value) => ({ value }),
-      (error: unknown) => ({ error }),
-    );
-    if (!("error" in result)) throw new Error("expected the usage fetch to be rejected");
-    return result.error as Error;
-  }
-
   it.each([
     ["a malformed key with an embedded newline", `${secret}\nsecond-line`],
     ["a key with a trailing space", `${secret} `],
@@ -243,11 +235,9 @@ describe("mistral vibe credential safety", () => {
     stores.setEnvKey(key);
     const billing = fakeBilling({ vibe_budget: { usage_percentage: 1 } });
 
-    const error = await failureOf(fetchUsage(ENV_KEY, billing.env));
-
-    expect(error.message).toBe(
-      "Mistral Vibe login is not a valid API key (check for stray whitespace)",
-    );
+    await expect(fetchUsage(ENV_KEY, billing.env)).rejects.toMatchObject({
+      message: "Mistral Vibe login is not a valid API key (check for stray whitespace)",
+    });
     expect(billing.requests).toEqual([]);
   });
 
@@ -259,22 +249,21 @@ describe("mistral vibe credential safety", () => {
       },
     });
 
-    const error = await failureOf(fetchUsage(ENV_KEY, echoing));
-
-    expect(error.message).toBe("Could not reach the Mistral billing API");
-    expect(error.message).not.toContain(secret);
+    await expect(fetchUsage(ENV_KEY, echoing)).rejects.toMatchObject({
+      message: "Could not reach the Mistral billing API",
+    });
   });
 
   it("reports HTTP and body failures without the key", async () => {
     stores.setEnvKey(secret);
     const html = testEnvironment({ fetch: async () => new Response("<html>", { status: 200 }) });
 
-    expect((await failureOf(fetchUsage(ENV_KEY, billingEnv({}, 500)))).message).toBe(
-      "Mistral billing API returned 500",
-    );
-    expect((await failureOf(fetchUsage(ENV_KEY, html))).message).toBe(
-      "Mistral returned an unreadable billing response",
-    );
+    await expect(fetchUsage(ENV_KEY, billingEnv({}, 500))).rejects.toMatchObject({
+      message: "Mistral billing API returned 500",
+    });
+    await expect(fetchUsage(ENV_KEY, html)).rejects.toMatchObject({
+      message: "Mistral returned an unreadable billing response",
+    });
   });
 });
 
