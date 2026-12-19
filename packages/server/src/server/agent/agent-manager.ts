@@ -2779,10 +2779,11 @@ export class AgentManager {
 
     const launchEnv = record?.launchEnv;
     const workspaceId = resolveResumeWorkspaceId({ options, record });
+    const botProfile = this.resolveResumeBotProfile(record, options);
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       mergedConfig,
       resolvedAgentId,
-      { purpose, env: launchEnv },
+      { purpose, env: launchEnv, botProfile },
     );
     const client = this.requireClient(handle.provider);
     await this.requireProviderAvailableForSession(handle.provider, {
@@ -3366,7 +3367,7 @@ export class AgentManager {
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       targetConfig,
       agentId,
-      { env: source.launchEnv },
+      { env: source.launchEnv, botProfile: this.resolveBotProfile(source.metadata) },
     );
 
     let targetSession: AgentSession | undefined;
@@ -3603,7 +3604,7 @@ export class AgentManager {
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       refreshConfig,
       agentId,
-      { env: existing.launchEnv },
+      { env: existing.launchEnv, botProfile: this.resolveBotProfile(existing.metadata) },
     );
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
@@ -9395,6 +9396,13 @@ export class AgentManager {
     return resolveSessionBotProfile({ metadata, profiles: this.agentProfilesResolver() });
   }
 
+  private resolveResumeBotProfile(
+    record: StoredAgentRecord | null | undefined,
+    options: ResumeAgentOptions | undefined,
+  ): AgentProfile | null {
+    return this.resolveBotProfile(record?.metadata ?? options?.metadata);
+  }
+
   private async prepareSessionConfig(
     config: AgentSessionConfig,
     agentId: string,
@@ -9645,7 +9653,13 @@ export class AgentManager {
         ...agentIdentityEnv({ agentId, cwd, opening }),
       },
     };
-    await this.attachLaunchPaseoTools({ context, agentId, paseoToolPolicy, toolSupport });
+    await this.attachLaunchPaseoTools({
+      context,
+      agentId,
+      paseoToolPolicy,
+      toolSupport,
+      botProfile,
+    });
     await this.attachProjectResourceApproval(context, cwd, opening);
     return context;
   }
@@ -9676,8 +9690,9 @@ export class AgentManager {
     agentId: string;
     paseoToolPolicy: ProviderPaseoToolsPolicy | undefined;
     toolSupport: ReturnType<AgentManager["resolveSessionToolSupport"]>;
+    botProfile: AgentProfile | null;
   }): Promise<void> {
-    const { context, agentId, paseoToolPolicy, toolSupport } = options;
+    const { context, agentId, paseoToolPolicy, toolSupport, botProfile } = options;
     const { voiceActive, generalEnabled, useNativeTools } = toolSupport;
     if (
       this.paseoToolCatalogFactory &&
@@ -9686,6 +9701,7 @@ export class AgentManager {
       // Building the catalog checks the plugin tools against Paseo's own names.
       const catalog = await this.paseoToolCatalogFactory({
         callerAgentId: agentId,
+        ...(botProfile ? { callerBotProfile: botProfile } : {}),
         paseoToolPolicy,
         ...(useNativeTools && voiceActive && !generalEnabled ? { voiceOnly: true } : {}),
       });

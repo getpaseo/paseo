@@ -1225,11 +1225,16 @@ export type ProjectListOptions = Omit<ProjectListRequest, "type" | "requestId"> 
 export interface CreateScheduleOptions {
   prompt: string;
   name?: string | null;
-  cadence: {
-    type: "cron";
-    expression: string;
-    timezone?: string;
-  };
+  cadence:
+    | {
+        type: "cron";
+        expression: string;
+        timezone?: string;
+      }
+    | {
+        type: "every";
+        everyMs: number;
+      };
   target:
     | {
         type: "self";
@@ -1253,6 +1258,7 @@ export interface CreateScheduleOptions {
           providerOptions?: AgentSessionConfig["providerOptions"];
           systemPrompt?: string;
           mcpServers?: AgentSessionConfig["mcpServers"];
+          agentProfileId?: string;
         };
       };
   maxRuns?: number;

@@ -383,7 +383,7 @@ function resolveMcpInitialCwd(
   parentAgent: ManagedAgent | null,
 ): string {
   if (!parentAgent) {
-    return expandUserPath(input.cwd ?? process.cwd());
+    return expandUserPath(input.cwd ?? input.config?.cwd ?? process.cwd());
   }
   return resolveChildAgentCwd({
     parentCwd: parentAgent.cwd,

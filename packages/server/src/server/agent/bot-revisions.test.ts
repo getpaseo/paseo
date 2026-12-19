@@ -122,4 +122,17 @@ describe("BotRevisionStore", () => {
     const file = await readFile(path.join(home, "bot-revisions", "docs-bot.json"), "utf8");
     expect(JSON.parse(file)).toHaveLength(1);
   });
+
+  test("accepts app-generated underscore Bot ids while rejecting path traversal", async () => {
+    const appBot: AgentProfile = {
+      id: "agent_profile_m1_abc",
+      name: "App Bot",
+      provider: "claude",
+    };
+    const revisions = store();
+    const saved = await revisions.record(appBot, "sop_proposal", { summary: "Updated SOP" });
+    expect(saved.botId).toBe("agent_profile_m1_abc");
+    expect(await revisions.list("agent_profile_m1_abc")).toEqual([saved]);
+    await expect(revisions.list("../escape")).rejects.toThrow(/Invalid Bot id/);
+  });
 });

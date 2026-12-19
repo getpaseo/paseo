@@ -3823,13 +3823,17 @@ export class Session {
         });
         return undefined;
       case "set_daemon_config_request":
+        let previousProfiles: ReadonlyMap<string, AgentProfile> = new Map();
         return this.daemonConfigStore
           .patch((current) => {
+            previousProfiles = new Map(
+              (current.agentProfiles ?? []).map((profile) => [profile.id, profile]),
+            );
             assertNoExternalRequiredPluginMutation(current.plugins, msg.config.plugins);
             return msg.config;
           })
           .then(async (config) => {
-            await this.recordManualBotRevisions(msg.config.agentProfiles);
+            await this.recordManualBotRevisions(msg.config.agentProfiles, previousProfiles);
             return this.emit({
               type: "set_daemon_config_response",
               payload: {
@@ -5672,9 +5676,9 @@ export class Session {
       options.botSession ??
       new BotSession({
         host: { emit: (msg) => this.emit(msg) },
-        daemonConfigStore: this.daemonConfigStore,
-        agentStorage: this.agentStorage,
-        projectRegistry: this.projectRegistry,
+        daemonConfigStore: options.daemonConfigStore,
+        agentStorage: options.agentStorage,
+        projectRegistry: options.projectRegistry,
         botRevisions: enhancements?.botRevisions,
         botMemory: enhancements?.botMemory,
         botTriggers: enhancements?.botTriggers,
@@ -5694,12 +5698,12 @@ export class Session {
    * A `set_daemon_config_request` can rewrite the whole profile list, so every unlocked Bot it
    * changed gets one `manual` revision snapshot of its newly saved profile.
    */
-  private async recordManualBotRevisions(next: AgentProfile[] | undefined): Promise<void> {
+  private async recordManualBotRevisions(
+    next: AgentProfile[] | undefined,
+    previous: ReadonlyMap<string, AgentProfile>,
+  ): Promise<void> {
     const revisions = this.botEnhancements?.botRevisions;
     if (!revisions || !Array.isArray(next)) return;
-    const previous = new Map(
-      (this.daemonConfigStore.get().agentProfiles ?? []).map((profile) => [profile.id, profile]),
-    );
     for (const profile of next) {
       if (profile.locked === true) continue;
       const before = previous.get(profile.id);

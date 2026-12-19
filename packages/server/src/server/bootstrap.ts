@@ -1951,10 +1951,12 @@ async function assemblePaseoDaemon({
     resolveSpeakHandler: (agentId) => wsServer?.resolveVoiceSpeakHandler(agentId) ?? null,
     resolveCallerContext: (agentId) => wsServer?.resolveVoiceCallerContext(agentId) ?? null,
     resolveCallerBotProfile: (agentId) =>
-      resolveSessionBotProfile({
-        metadata: agentManager.getAgent(agentId)?.metadata,
-        profiles: daemonConfigStore.get().agentProfiles,
-      }),
+      agentId === runtime.callerAgentId && !agentManager.getAgent(agentId)
+        ? (runtime.callerBotProfile ?? null)
+        : resolveSessionBotProfile({
+            metadata: agentManager.getAgent(agentId)?.metadata,
+            profiles: daemonConfigStore.get().agentProfiles,
+          }),
     botMemory: {
       readMemory: readBotCallerMemory,
       writeMemory: writeBotCallerMemory,

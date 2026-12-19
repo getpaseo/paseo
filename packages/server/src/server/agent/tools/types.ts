@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import type { BuiltInToolGroup, DaemonPermission } from "@getpaseo/protocol/messages";
+import type { AgentProfile, BuiltInToolGroup, DaemonPermission } from "@getpaseo/protocol/messages";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 
 /**
@@ -70,6 +70,8 @@ export interface PaseoToolCatalog {
 
 export interface PaseoToolRuntimeContext {
   callerAgentId?: string;
+  /** The Bot resolved for a new session before that agent is registered. */
+  callerBotProfile?: AgentProfile;
   paseoToolPolicy?: ProviderPaseoToolsPolicy;
   enableVoiceTools?: boolean;
   voiceOnly?: boolean;

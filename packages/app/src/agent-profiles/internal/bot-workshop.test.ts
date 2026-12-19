@@ -90,6 +90,9 @@ describe("Bot workshop helpers", () => {
       summary: "Tighten release checks",
     });
     expect(parseSopProposal("propose_bot_sop_update", payload, undefined)).toEqual(proposal);
+    expect(
+      parseSopProposal("paseo.propose_bot_sop_update", {}, { output: JSON.stringify(payload) }),
+    ).toEqual(proposal);
     expect(parseSopProposal("other_tool", payload, undefined)).toBeNull();
     expect(
       parseSopProposal("propose_bot_sop_update", { ...payload, requiresUserApproval: false }, null),

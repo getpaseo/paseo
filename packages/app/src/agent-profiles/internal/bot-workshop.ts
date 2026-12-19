@@ -132,7 +132,12 @@ function parseJson(value: unknown): unknown {
 }
 
 export function isSopProposalTool(toolName: string): boolean {
-  return toolName === "propose_bot_sop_update" || toolName.endsWith("__propose_bot_sop_update");
+  const trimmed = toolName.trim();
+  return (
+    trimmed === "propose_bot_sop_update" ||
+    trimmed.endsWith("__propose_bot_sop_update") ||
+    trimmed.endsWith(".propose_bot_sop_update")
+  );
 }
 
 export function parseSopProposal(
@@ -144,7 +149,7 @@ export function parseSopProposal(
   const candidates = [input, output].flatMap((value) => {
     const parsed = parseJson(value);
     if (!isRecord(parsed)) return [];
-    const nested = [parsed.structuredContent, parsed.result, parsed];
+    const nested = [parsed.structuredContent, parsed.result, parsed.output, parsed];
     return nested.flatMap((candidate) => {
       const unwrapped = parseJson(candidate);
       return isRecord(unwrapped) && typeof unwrapped.content === "string"

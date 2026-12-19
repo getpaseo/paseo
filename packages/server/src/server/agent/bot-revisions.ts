@@ -20,7 +20,7 @@ function generateRevisionId(): string {
 /** Rejects ids that could escape the revisions directory through path separators or dots. */
 function sanitizeBotId(botId: string): string {
   const trimmed = botId.trim();
-  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(trimmed) || trimmed.includes("..")) {
+  if (!/^[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?$/i.test(trimmed) || trimmed.includes("..")) {
     throw new Error(`Invalid Bot id: ${botId}`);
   }
   return trimmed;

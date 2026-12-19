@@ -1,4 +1,5 @@
 import { isTurnTrigger, isTurnBoundary } from "@/agent-stream/turn-membership";
+import { isSopProposalTool } from "@/agent-profiles/internal/bot-workshop";
 import type { ToolCallDetail, McpToolIdentity } from "@getpaseo/protocol/agent-types";
 import type { StreamItem, ToolCallItem, ThoughtItem } from "@/types/stream";
 
@@ -76,7 +77,11 @@ export function isGroupableToolCall(
     return false;
   }
   const descriptor = describeToolCall(item);
-  return descriptor.detail.type !== "plan" && descriptor.name.trim().toLowerCase() !== "speak";
+  return (
+    descriptor.detail.type !== "plan" &&
+    descriptor.name.trim().toLowerCase() !== "speak" &&
+    !isSopProposalTool(descriptor.name)
+  );
 }
 
 function createRun(calls: readonly GroupableItem[], isSealed: boolean): ToolCallRun {
