@@ -1202,11 +1202,7 @@ function createToolCatalog(
 
   const inheritedScheduleModel = (caller: NonNullable<ReturnType<typeof resolveCallerAgent>>) => {
     const { model, thinkingOptionId } = caller.config;
-    if (
-      model ||
-      !caller.runtimeInfo?.model ||
-      !agentManager.resolvesModelAtSessionStart(caller.provider)
-    ) {
+    if (model || !caller.runtimeInfo?.model || !caller.resolvesModelAtSessionStart) {
       return { model, thinkingOptionId };
     }
     return {
@@ -1219,20 +1215,19 @@ function createToolCatalog(
     callerAgent: NonNullable<ReturnType<typeof resolveCallerAgent>>,
     params?: { provider?: string; cwd?: string },
   ) => {
-    const hasProviderOverride = params?.provider !== undefined;
-    const resolvedProviderModel = hasProviderOverride
-      ? resolveScheduleProviderAndModel({
-          provider: params?.provider,
-          defaultProvider: callerAgent.provider,
-        })
-      : null;
-    const resolvedProvider = resolvedProviderModel?.provider ?? callerAgent.provider;
-    const { model: resolvedModel, thinkingOptionId } = hasProviderOverride
-      ? {
-          model: resolvedProviderModel?.model,
-          thinkingOptionId: callerAgent.config.thinkingOptionId,
-        }
-      : inheritedScheduleModel(callerAgent);
+    let resolvedProvider = callerAgent.provider;
+    let selection;
+    if (params?.provider !== undefined) {
+      const override = resolveScheduleProviderAndModel({
+        provider: params.provider,
+        defaultProvider: callerAgent.provider,
+      });
+      resolvedProvider = override.provider;
+      selection = { model: override.model, thinkingOptionId: callerAgent.config.thinkingOptionId };
+    } else {
+      selection = inheritedScheduleModel(callerAgent);
+    }
+    const { model: resolvedModel, thinkingOptionId } = selection;
     return {
       provider: resolvedProvider,
       cwd: params?.cwd?.trim() ? expandUserPath(params.cwd) : callerAgent.cwd,

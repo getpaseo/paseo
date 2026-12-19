@@ -2618,7 +2618,10 @@ describe("Codex app-server provider", () => {
     const cwd = process.cwd();
     const appServer = createFakeCodexAppServer({
       "collaborationMode/list": () => ({
-        data: [{ name: "Code", mode: "code", model: "global-model" }],
+        data: [
+          { name: "Code", mode: "code", model: "global-model" },
+          { name: "Plan", mode: "plan", model: "project-model" },
+        ],
       }),
       "model/list": () => ({
         data: [
@@ -2672,6 +2675,8 @@ describe("Codex app-server provider", () => {
     );
     try {
       await agent.session.startTurn("use project defaults");
+      manager.registerClient("codex", { ...client, resolvesModelAtSessionStart: false });
+      expect(manager.getAgent(agent.id)?.resolvesModelAtSessionStart).toBe(true);
 
       await expect(appServer.waitForRequest("thread/start")).resolves.toMatchObject({
         model: "project-model",
@@ -2685,6 +2690,15 @@ describe("Codex app-server provider", () => {
       await expect(agent.session.applyOptions?.({ service_tier: "fast" })).rejects.toThrow(
         "not available",
       );
+      await expect(
+        agent.session.applyOptions?.({ plan_mode: true, service_tier: "fast" }),
+      ).resolves.toEqual({ service_tier: "priority" });
+      await expect(
+        agent.session.applyOptions?.({ plan_mode: false, service_tier: "fast" }),
+      ).rejects.toThrow("not available");
+      await expect(agent.session.applyOptions?.({ plan_mode: false })).resolves.toEqual({
+        service_tier: "default",
+      });
       appServer.assertNoErrors();
     } finally {
       await manager.closeAgent(agent.id);

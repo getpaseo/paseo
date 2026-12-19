@@ -4558,14 +4558,13 @@ export class CodexAppServerAgentSession implements AgentSession {
     return this.findCollaborationMode("plan") !== null;
   }
 
-  private resolveCollaborationMode(): {
+  private resolveCollaborationMode(planMode = this.planModeEnabled): {
     mode: string;
     settings: Record<string, unknown>;
     name: string;
   } | null {
     const match =
-      this.findCollaborationMode(this.planModeEnabled ? "plan" : "code") ??
-      this.restoredCollaborationMode;
+      this.findCollaborationMode(planMode ? "plan" : "code") ?? this.restoredCollaborationMode;
     if (!match) return null;
 
     const settings: Record<string, unknown> = {};
@@ -4589,8 +4588,8 @@ export class CodexAppServerAgentSession implements AgentSession {
    * the tiers the catalog advertises for the selected model. The Speed control and the checks
    * below all read this, so what the control offers is what the session will run.
    */
-  private offeredServiceTiers(): CodexServiceTier[] {
-    const modeModel = this.resolvedCollaborationMode?.settings.model;
+  private offeredServiceTiers(mode = this.resolvedCollaborationMode): CodexServiceTier[] {
+    const modeModel = mode?.settings.model;
     const modelId =
       this.config.model ??
       (typeof modeModel === "string" ? modeModel : this.configuredDefaults.model);
@@ -4619,11 +4618,13 @@ export class CodexAppServerAgentSession implements AgentSession {
     return this.resolveServiceTier(this.requestedServiceTier);
   }
 
-  private resolveServiceTier(requested: string | null): string | null {
+  private resolveServiceTier(
+    requested: string | null,
+    tiers = this.offeredServiceTiers(),
+  ): string | null {
     if (requested === "default") return requested;
     // Flex needs catalog support or a Codex version that can send it without a catalog entry.
     if (this.speedModels.length === 0 && requested !== "flex") return requested;
-    const tiers = this.offeredServiceTiers();
     // `fast` names whichever tier the model calls Fast.
     if (requested === "fast" && !tiers.some((tier) => tier.id === "fast")) {
       return tiers.find((tier) => tier.name.toLowerCase() === "fast")?.id ?? null;
@@ -5614,17 +5615,20 @@ export class CodexAppServerAgentSession implements AgentSession {
         CodexProviderOptionsSchema,
         applyProviderOptionsPatch({ options: this.providerOptions, patch: options }),
       ) ?? {};
-    const requested = "service_tier" in options ? readCodexServiceTier(options) : null;
-    let accepted = this.requestedServiceTier;
-    if ("service_tier" in options) {
-      if (requested !== accepted && !this.isServiceTierAvailable(requested)) {
-        throw new Error(
-          `Codex speed '${String(requested)}' is not available for model '${this.config.model ?? "default"}'`,
-        );
-      }
-      // The session keeps the catalog's id for the tier, so a later model switch sees what runs.
-      accepted = requested && (this.resolveServiceTier(requested) ?? requested);
-    }
+    const modeChanged =
+      "plan_mode" in options && (options.plan_mode === true) !== this.planModeEnabled;
+    const destination = modeChanged
+      ? this.resolveCollaborationMode(options.plan_mode === true)
+      : this.resolvedCollaborationMode;
+    const tiers = this.offeredServiceTiers(destination);
+    const requested =
+      "service_tier" in options ? readCodexServiceTier(options) : this.requestedServiceTier;
+    const accepted = this.acceptServiceTier(
+      requested,
+      tiers,
+      modeChanged,
+      "service_tier" in options,
+    );
     this.providerOptions = { ...valid, ...(accepted ? { service_tier: accepted } : {}) };
     this.requestedServiceTier = accepted || null;
     if ("plan_mode" in options) this.setPlanMode(options.plan_mode === true);
@@ -5634,9 +5638,24 @@ export class CodexAppServerAgentSession implements AgentSession {
     return tier !== null && requested !== null && tier !== requested ? { service_tier: tier } : {};
   }
 
-  private isServiceTierAvailable(tier: string | null): boolean {
+  private acceptServiceTier(
+    requested: string | null,
+    tiers: CodexServiceTier[],
+    modeChanged: boolean,
+    explicit: boolean,
+  ): string | null {
+    if (!modeChanged && requested === this.requestedServiceTier) return requested;
+    if (!this.isServiceTierAvailable(requested, tiers)) {
+      if (!explicit) return "default";
+      throw new Error(
+        `Codex speed '${String(requested)}' is not available for model '${this.config.model ?? "default"}'`,
+      );
+    }
+    return requested && (this.resolveServiceTier(requested, tiers) ?? requested);
+  }
+
+  private isServiceTierAvailable(tier: string | null, tiers = this.offeredServiceTiers()): boolean {
     if (tier === null || tier === "default") return true;
-    const tiers = this.offeredServiceTiers();
     const namesFast = tier === "fast" && tiers.some((entry) => entry.name.toLowerCase() === "fast");
     return namesFast || tiers.some((entry) => entry.id === tier);
   }

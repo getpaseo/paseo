@@ -272,7 +272,6 @@ function buildAgentManagerSpies() {
     archiveAgent: vi.fn().mockResolvedValue({ archivedAt: new Date().toISOString() }),
     notifyAgentState: vi.fn(),
     getAgent: vi.fn(),
-    resolvesModelAtSessionStart: (provider: string) => provider === "codex",
     getAgentBackgroundWorkSummary: vi.fn().mockReturnValue(undefined),
     listAgentBackgroundWork: vi.fn().mockReturnValue([]),
     getAgentWaitingOn: vi.fn().mockReturnValue(0),
@@ -7292,6 +7291,7 @@ describe("create_schedule MCP tool", () => {
       const { agentManager, agentStorage, spies } = createTestDeps();
       spies.agentManager.getAgent.mockReturnValue({
         id: "parent-agent",
+        resolvesModelAtSessionStart: provider === "codex",
         provider,
         cwd: REPO_CWD,
         lifecycle: "idle",
