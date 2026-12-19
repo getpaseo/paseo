@@ -36,6 +36,11 @@ export type WorkspaceRouteState =
  */
 export type WorkspaceLoadingSource = "cache" | "connection" | "workspace";
 
+/** Whether the route shows a gate view instead of the workspace. */
+export function isWorkspaceRouteGated(state: WorkspaceRouteState): boolean {
+  return state.kind !== "ready" && state.kind !== "reconnecting";
+}
+
 export function resolveWorkspaceRouteState(input: {
   hostName: string;
   connectionStatus: HostRuntimeConnectionStatus;

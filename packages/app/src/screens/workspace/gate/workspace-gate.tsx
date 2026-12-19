@@ -1,0 +1,173 @@
+import { useCallback, useLayoutEffect, useRef, type ReactNode } from "react";
+import { View, type LayoutChangeEvent } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { MenuHeader } from "@/components/headers/menu-header";
+import { isWeb } from "@/constants/platform";
+import {
+  SwitchDestinationProvider,
+  useSwitchDestinationReport,
+  type FirstContent,
+  type SwitchDestination,
+} from "@/mobile-panels/switch-cover";
+import { PostUnarchiveRevealHoldsProvider } from "@/screens/workspace/post-unarchive-reveal-holds";
+import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
+import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
+import { renderWorkspaceRouteGate } from "@/screens/workspace/workspace-route-state-views";
+import { useWorkspaceRef } from "@/workspace/context";
+import type { WorkspaceGateState } from "./use-workspace-gate";
+
+const SWITCH_ERROR_USABLE: FirstContent = { kind: "usable", view: "error" };
+const SWITCH_RECOVERY_USABLE: FirstContent = { kind: "usable", view: "recovery" };
+
+function resolveGateSwitchReport(
+  isGated: boolean,
+  routeStateKind: WorkspaceRouteState["kind"],
+): FirstContent | null {
+  if (!isGated || routeStateKind === "loading") return null;
+  if (routeStateKind === "unreachable" || routeStateKind === "recoveryInspectionFailed") {
+    return SWITCH_ERROR_USABLE;
+  }
+  return SWITCH_RECOVERY_USABLE;
+}
+
+/** Tells an opening workspace switch cover once the screen has a size. */
+function useSwitchLaidOutReport(input: {
+  destination: SwitchDestination | null;
+  isRouteFocused: boolean;
+}) {
+  const { destination, isRouteFocused } = input;
+  const destinationRef = useRef(destination);
+  destinationRef.current = destination;
+  const hasLaidOutRef = useRef(false);
+  const handleLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      const layout = event?.nativeEvent?.layout;
+      if (layout && layout.width <= 0 && layout.height <= 0) {
+        return;
+      }
+      hasLaidOutRef.current = true;
+      if (isRouteFocused) {
+        destinationRef.current?.laidOut();
+      }
+    },
+    [isRouteFocused],
+  );
+  useLayoutEffect(() => {
+    if (destination && isRouteFocused && hasLaidOutRef.current) {
+      destination.laidOut();
+    }
+  }, [destination, isRouteFocused]);
+  return handleLayout;
+}
+
+export interface WorkspaceGateProps {
+  gate: WorkspaceGateState;
+  isFocused: boolean;
+  switchDestination: SwitchDestination | null;
+  /** Where the workspace content's sheets mount. */
+  sheetPaneHost: SheetPaneHost;
+  children: ReactNode;
+}
+
+/**
+ * Shows the route gate over the workspace until it can be used. Through a post-unarchive handoff the
+ * content mounts hidden beneath the gate, so it can lay out before it is revealed.
+ */
+export function WorkspaceGate({
+  gate,
+  isFocused,
+  switchDestination,
+  sheetPaneHost,
+  children,
+}: WorkspaceGateProps) {
+  const { serverId } = useWorkspaceRef();
+  const gateView = renderWorkspaceRouteGate({
+    serverId,
+    state: gate.routeState,
+    isRouteFocused: isFocused,
+    actions: gate.actions,
+  });
+  useSwitchDestinationReport(
+    switchDestination,
+    resolveGateSwitchReport(gate.isGated, gate.routeState.kind),
+  );
+  const handleLayout = useSwitchLaidOutReport({
+    destination: switchDestination,
+    isRouteFocused: isFocused,
+  });
+  const { isHoldingHandoff } = gate;
+
+  return (
+    <View style={styles.host} onLayout={handleLayout}>
+      {gate.isContentMounted ? (
+        <View
+          style={isHoldingHandoff ? styles.hiddenContent : styles.visibleContent}
+          pointerEvents={isHoldingHandoff ? "none" : "auto"}
+          accessibilityElementsHidden={isHoldingHandoff}
+          importantForAccessibility={isHoldingHandoff ? "no-hide-descendants" : "auto"}
+        >
+          <PostUnarchiveRevealHoldsProvider holds={isHoldingHandoff ? gate.revealHolds : null}>
+            <SheetPaneHostProvider value={sheetPaneHost}>{children}</SheetPaneHostProvider>
+          </PostUnarchiveRevealHoldsProvider>
+        </View>
+      ) : null}
+      {gate.isGated ? (
+        <View style={styles.overlay}>
+          <SwitchDestinationProvider value={switchDestination}>
+            <View style={styles.gateScreen}>
+              <View style={styles.gateRow}>
+                <View style={styles.gateColumn}>
+                  <MenuHeader />
+                  <View style={styles.gateContent}>{gateView}</View>
+                </View>
+              </View>
+            </View>
+          </SwitchDestinationProvider>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  host: {
+    flex: 1,
+    minHeight: 0,
+    position: "relative",
+    // Isolate the overlay stacking context so the left sidebar overlay stays above gated screens on web.
+    zIndex: 0,
+  },
+  visibleContent: {
+    flex: 1,
+    minHeight: 0,
+  },
+  hiddenContent: {
+    flex: 1,
+    minHeight: 0,
+    ...(isWeb ? ({ visibility: "hidden" } as const) : { opacity: 0 }),
+  },
+  overlay: {
+    ...StyleSheet.absoluteFill,
+    zIndex: 1,
+    backgroundColor: theme.colors.surface0,
+  },
+  gateScreen: {
+    flex: 1,
+    backgroundColor: theme.colors.surface0,
+  },
+  gateRow: {
+    zIndex: 0,
+    flex: 1,
+    minHeight: 0,
+    flexDirection: "row",
+    alignItems: "stretch",
+  },
+  gateColumn: {
+    flex: 1,
+    minHeight: 0,
+  },
+  gateContent: {
+    flex: 1,
+    minHeight: 0,
+  },
+}));
