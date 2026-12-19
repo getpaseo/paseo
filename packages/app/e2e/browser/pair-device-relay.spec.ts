@@ -30,7 +30,6 @@ import {
   expectConnectedClientRow,
   enableRelayInPairOrInvite,
   expandConnectedClientRow,
-  expectPairingOffer,
   expectRelayOffInPairOrInvite,
   openDevicesPage,
   openPairOrInviteSheet,
@@ -93,7 +92,6 @@ test("turns relay on from Pair or invite and creates an invite", async ({ page }
     await expectRelayOffInPairOrInvite(page);
     await enableRelayInPairOrInvite(page);
     await createInviteForMyDevice(page);
-    await expectPairingOffer(page);
   } finally {
     await daemon.close();
   }

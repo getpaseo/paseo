@@ -322,10 +322,20 @@ function ConnectionField({ form }: { form: InviteForm }) {
       />
     );
   }
-  // One way to connect leaves nothing to choose.
-  if (state.connections.length === 1) return null;
+  // One way to connect leaves nothing to choose, unless the one that was chosen just went away.
+  if (state.connections.length === 1 && state.connectionLost === null) return null;
   return (
     <Field label={t("devices.invite.connection")}>
+      {state.connectionLost ? (
+        <Alert
+          size="sm"
+          variant="warning"
+          description={t("devices.invite.connectionLost", {
+            connection: connectionLabel(state.connectionLost, t),
+          })}
+          testID="pair-or-invite-connection-lost"
+        />
+      ) : null}
       <SegmentedControl
         variant="track"
         options={options}

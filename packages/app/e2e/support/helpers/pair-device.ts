@@ -539,6 +539,17 @@ export async function createInviteForMyDevice(page: Page): Promise<void> {
   await expectPairingOffer(page);
 }
 
+/** Turning relay on from the sheet fails, leaving the host's own error and the button to retry. */
+export async function expectEnableRelayFailure(
+  page: Page,
+  expectedError = "Relay is controlled by a daemon launch override",
+): Promise<void> {
+  await page.getByTestId("pair-or-invite-enable-relay").click();
+  await expect(page.getByTestId("pair-or-invite-relay-off")).toContainText(expectedError);
+  await expect(page.getByTestId("pair-or-invite-enable-relay")).toBeEnabled();
+  await expect(page.getByTestId("pair-or-invite-create")).toBeDisabled();
+}
+
 export async function expectPairingOffer(page: Page): Promise<void> {
   await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Pairing link" })).toHaveValue(/#offer=/);

@@ -18,7 +18,6 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import {
   getHostRefusalActionLabel,
-  isPasswordRefusal,
   resolveHostRefusal,
   type HostRefusalAction,
   type HostRefusalPresentation,
@@ -33,6 +32,7 @@ import {
   resolveHostRefusalSheetTarget,
   setHostRefusalFailed,
   setHostRefusalSubmitting,
+  showsPasswordForm,
   useHostRefusalSheetStore,
 } from "@/hosts/host-refusal-sheet-state";
 import {
@@ -189,13 +189,16 @@ function HostRefusalSheet({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [resetCount, bumpResetCount] = useReducer((count: number) => count + 1, 0);
 
-  // An invite refusal that also accepts a password starts on the invite. The sheet's own
-  // "Enter password" action and `preferPassword` (the same action tapped on an alert) both switch
-  // it to the password form. `preferPassword` already knows whether this refusal takes a password.
+  // The sheet's own "Enter password" action and `preferPassword` (the same action tapped on an
+  // alert) both switch an invite refusal to the password form.
   const [passwordChosen, setPasswordChosen] = useState(false);
   const showPasswordForm =
     effectiveRejection !== null &&
-    (passwordChosen || preferPassword || isPasswordRefusal(effectiveRejection));
+    showsPasswordForm({
+      rejection: effectiveRejection,
+      chosen: passwordChosen,
+      preferred: preferPassword,
+    });
 
   const presentation = useMemo(
     () =>

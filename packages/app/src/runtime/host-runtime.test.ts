@@ -7969,6 +7969,37 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     useSessionStore.getState().clearSession("srv_invited");
   });
 
+  it("retries an invited direct link with a password without redeeming the invite again", async () => {
+    const probes: Array<{ invite: string | undefined; password: string | undefined }> = [];
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host, invite }) => {
+          probes.push({ invite, password: host.password });
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: "srv_direct_password",
+            hostname: "tailnet-host",
+          };
+        },
+        getClientId: async () => "cid_direct_password",
+      },
+    });
+
+    // The host redeems an invite before it checks a password, so an invite that conflicts with this
+    // device's account would fail every retry that still carries it.
+    await store
+      .beginLinkPairing()
+      .submit("tcp://100.87.114.102:33367?invite=paseo_inv_conflict", "host-password");
+
+    expect(probes).toEqual([{ invite: undefined, password: "host-password" }]);
+
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession("srv_direct_password");
+  });
+
   it("redeems an invited direct link from a pasted link or a scanned QR code through the direct probe", async () => {
     const probes: Array<{ connectionId: string; invite: string | undefined }> = [];
     const storage = createMemoryHostRuntimeStorage();

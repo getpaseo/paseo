@@ -2254,6 +2254,7 @@ export const ru: TranslationResources = {
       nameTooLong: "Используйте не более 128 символов",
       relayOff: "Ретранслятор на этом хосте выключен",
       noAddress: "У этого хоста нет адреса для общего доступа",
+      connectionLost: "{{connection}} больше недоступно. Выберите другое подключение.",
       shareHint: "Отсканируйте в Paseo или откройте ссылку",
       shareHintNamed: "{{name}} может отсканировать это в Paseo или открыть ссылку",
       expiresMinutes: "Одноразовая · Истекает через {{count}} мин",

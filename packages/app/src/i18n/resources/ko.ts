@@ -2227,6 +2227,7 @@ export const ko: TranslationResources = {
       nameTooLong: "128자 이하로 입력하세요",
       relayOff: "이 호스트에서 릴레이가 꺼져 있습니다",
       noAddress: "이 호스트에는 공유할 주소가 없습니다",
+      connectionLost: "{{connection}} 연결을 더 이상 사용할 수 없습니다. 다른 연결을 선택하세요.",
       shareHint: "Paseo로 스캔하거나 링크를 여세요",
       shareHintNamed: "{{name}}님이 Paseo로 스캔하거나 링크를 열 수 있습니다",
       expiresMinutes: "1회용 · {{count}}분 후 만료",

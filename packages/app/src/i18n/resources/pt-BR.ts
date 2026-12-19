@@ -2241,6 +2241,7 @@ export const ptBR: TranslationResources = {
       nameTooLong: "Use 128 caracteres ou menos",
       relayOff: "O relay está desativado neste host",
       noAddress: "Este host não tem endereço para compartilhar",
+      connectionLost: "{{connection}} não está mais disponível. Escolha outra conexão.",
       shareHint: "Escaneie com o Paseo ou abra o link",
       shareHintNamed: "{{name}} pode escanear com o Paseo ou abrir o link",
       expiresMinutes: "Uso único · Expira em {{count}} min",

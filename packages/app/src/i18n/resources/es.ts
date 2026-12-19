@@ -2258,6 +2258,7 @@ export const es: TranslationResources = {
       nameTooLong: "Usa 128 caracteres o menos",
       relayOff: "El relé está desactivado en este host",
       noAddress: "Este host no tiene ninguna dirección para compartir",
+      connectionLost: "{{connection}} ya no está disponible. Elige otra conexión.",
       shareHint: "Escanea esto con Paseo o abre el enlace",
       shareHintNamed: "{{name}} puede escanear esto con Paseo o abrir el enlace",
       expiresMinutes: "Un solo uso · Caduca en {{count}} min",

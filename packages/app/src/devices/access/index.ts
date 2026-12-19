@@ -1,12 +1,16 @@
-export { buildDevicesScreenModel, type AccountView, type DevicesScreenModel } from "./model";
-export { useDaemonAccess, type DaemonAccess } from "./use-daemon-access";
-export { useAccessActions } from "./use-access-actions";
+export {
+  buildDevicesScreenModel,
+  type AccountView,
+  type DevicesScreenModel,
+} from "./internal/model";
+export { useDaemonAccess, type DaemonAccess } from "./internal/use-daemon-access";
+export { useAccessActions } from "./internal/use-access-actions";
 export {
   YourAccountSection,
   SharedAccessSection,
   OtherConnectionsSection,
-} from "./accounts-sections";
-export { ProtectionRows } from "./protection-rows";
-export { TurnOnProtectionSheet } from "./turn-on-protection-sheet";
-export { PairOrInviteModal } from "./pair-or-invite-modal";
-export type { InviteTargetAccount } from "./invite-form-model";
+} from "./internal/accounts-sections";
+export { ProtectionRows } from "./internal/protection-rows";
+export { TurnOnProtectionSheet } from "./internal/turn-on-protection-sheet";
+export { PairOrInviteModal } from "./internal/pair-or-invite-modal";
+export type { InviteTargetAccount } from "./internal/invite-form-model";

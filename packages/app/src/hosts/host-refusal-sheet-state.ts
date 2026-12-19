@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import { create } from "zustand";
-import { canRecoverWithPassword } from "@/hosts/host-refusal";
+import { canRecoverWithPassword, isPasswordRefusal } from "@/hosts/host-refusal";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 
 export interface ActiveRefusalHostScope {
@@ -166,6 +166,20 @@ function wantsPassword(
 ): boolean {
   if (manualOpen?.serverId !== serverId || !manualOpen.preferPassword) return false;
   return rejection === null || canRecoverWithPassword(rejection);
+}
+
+/**
+ * An invite refusal that also takes a password starts on the invite. The form opens when the user
+ * chose it, or `preferred` asked for it, and only while the refusal now on screen still takes a
+ * password: a retry the host refuses without one must not leave the user on a form that cannot work.
+ */
+export function showsPasswordForm(input: {
+  rejection: DaemonHelloRejection;
+  chosen: boolean;
+  preferred: boolean;
+}): boolean {
+  if (isPasswordRefusal(input.rejection)) return true;
+  return (input.chosen || input.preferred) && canRecoverWithPassword(input.rejection);
 }
 
 export function registerActiveRefusalHost(serverId: string): () => void {

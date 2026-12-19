@@ -238,8 +238,8 @@ describe("device merge", () => {
       "owner_protected",
     );
     const devices = model.yourAccount.devices;
-    expect(devices.find((device) => device.credentialId === "iphone")?.isOnline).toBe(true);
-    expect(devices.find((device) => device.credentialId === "mac")?.isOnline).toBe(false);
+    expect(devices.find((device) => device.credentialId === "iphone")?.presence).toBe("online");
+    expect(devices.find((device) => device.credentialId === "mac")?.presence).toBe("offline");
     expect(model.yourAccount.onlineCount).toBe(1);
   });
 
@@ -249,7 +249,7 @@ describe("device merge", () => {
       "owner_protected",
     );
     const mac = model.yourAccount.devices.find((device) => device.credentialId === "mac");
-    expect(mac).toMatchObject({ isThisDevice: true, isOnline: true, canRevoke: false });
+    expect(mac).toMatchObject({ isThisDevice: true, presence: "online", canRevoke: false });
   });
 
   it("recognizes this device from the live current session", () => {
@@ -642,5 +642,99 @@ describe("describeInviteExpiry", () => {
     expect(describeInviteExpiry(90 * MINUTE)).toEqual({ unit: "hours", count: 1 });
     expect(describeInviteExpiry(5 * 60 * MINUTE)).toEqual({ unit: "hours", count: 5 });
     expect(describeInviteExpiry(48 * 60 * MINUTE)).toEqual({ unit: "days", count: 2 });
+  });
+});
+
+describe("open mode with relay authentication", () => {
+  const openWithRelayAuth = (relayRequiresAuth: boolean) =>
+    input({
+      policy: { mode: "open", relayRequiresAuth },
+      accounts: [
+        account({
+          id: "owner",
+          kind: "owner",
+          label: "Mo",
+          permissions: ["daemon.read", "access.manage"],
+          credentials: [
+            credential({ id: "mac", accountId: "owner" }),
+            credential({ id: "iphone", accountId: "owner" }),
+          ],
+        }),
+      ],
+      currentDevicePublicKeyB64: "key-mac",
+    });
+
+  it("shows the owner their own account so a paired device can be revoked", () => {
+    const model = expectMode(buildDevicesScreenModel(openWithRelayAuth(true)), "owner_open");
+    expect(model.yourAccount?.devices.map((device) => device.credentialId)).toEqual([
+      "mac",
+      "iphone",
+    ]);
+    expect(model.yourAccount?.devices.map((device) => device.canRevoke)).toEqual([false, true]);
+  });
+
+  it("has no account to show while relay needs no authentication", () => {
+    const model = expectMode(buildDevicesScreenModel(openWithRelayAuth(false)), "owner_open");
+    expect(model.yourAccount).toBeNull();
+  });
+});
+
+describe("permission ceiling", () => {
+  const manager = ["daemon.read", "access.manage"] as const;
+  const withCeiling = () =>
+    input({
+      serverPermissions: [...manager],
+      currentAccount: {
+        id: "sam",
+        kind: "user",
+        label: "Sam",
+        avatarRevision: null,
+        permissions: [...manager],
+      },
+      accounts: [
+        account({ id: "sam", label: "Sam", permissions: [...manager] }),
+        account({ id: "alex", label: "Alex", permissions: ["daemon.read"] }),
+        account({ id: "ops", label: "Ops", permissions: ["daemon.read", "workspace.manage"] }),
+      ],
+    });
+
+  it("offers Add device only for accounts within the caller's permissions", () => {
+    const model = expectMode(buildDevicesScreenModel(withCeiling()), "owner_protected");
+    const byId = new Map(model.sharedAccounts.map((entry) => [entry.id, entry.canAddDevice]));
+    expect(byId.get("alex")).toBe(true);
+    expect(byId.get("ops")).toBe(false);
+  });
+});
+
+describe("device presence", () => {
+  const collaboratorWithTwoDevices = () =>
+    input({
+      serverPermissions: ["daemon.read"],
+      currentAccount: {
+        id: "alex",
+        kind: "user",
+        label: "Alex",
+        avatarRevision: null,
+        permissions: ["daemon.read"],
+      },
+      accounts: [
+        account({
+          id: "alex",
+          label: "Alex",
+          credentials: [
+            credential({ id: "phone", accountId: "alex" }),
+            credential({ id: "laptop", accountId: "alex" }),
+          ],
+        }),
+      ],
+      currentDevicePublicKeyB64: "key-phone",
+      liveSessions: null,
+    });
+
+  it("does not call a device offline when the caller cannot see live sessions", () => {
+    const model = expectMode(buildDevicesScreenModel(collaboratorWithTwoDevices()), "collaborator");
+    const byId = new Map(model.yourAccount.devices.map((device) => [device.credentialId, device]));
+    expect(byId.get("phone")?.presence).toBe("online");
+    expect(byId.get("laptop")?.presence).toBe("unknown");
   });
 });

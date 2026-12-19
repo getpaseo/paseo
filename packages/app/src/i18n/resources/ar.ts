@@ -2231,6 +2231,7 @@ export const ar: TranslationResources = {
       nameTooLong: "استخدم 128 حرفًا أو أقل",
       relayOff: "التتابع متوقف على هذا المضيف",
       noAddress: "ليس لهذا المضيف عنوان للمشاركة",
+      connectionLost: "لم يعد {{connection}} متاحًا. اختر اتصالًا آخر.",
       shareHint: "امسح هذا الرمز باستخدام Paseo أو افتح الرابط",
       shareHintNamed: "يمكن لـ {{name}} مسح هذا الرمز باستخدام Paseo أو فتح الرابط",
       expiresMinutes: "استخدام واحد · تنتهي خلال {{count}} د",

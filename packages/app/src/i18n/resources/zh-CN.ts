@@ -2194,6 +2194,7 @@ export const zhCN: TranslationResources = {
       nameTooLong: "最多使用 128 个字符",
       relayOff: "此主机已关闭中继",
       noAddress: "此主机没有可共享的地址",
+      connectionLost: "{{connection}} 已不可用。请选择其他连接。",
       shareHint: "用 Paseo 扫描，或打开链接",
       shareHintNamed: "{{name}} 可以用 Paseo 扫描，或打开链接",
       expiresMinutes: "一次性 · {{count}} 分钟后过期",

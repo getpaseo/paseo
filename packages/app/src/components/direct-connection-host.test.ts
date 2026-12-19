@@ -204,6 +204,8 @@ describe("isImportableConnectionLink", () => {
     "not a link",
     "tcp://100.87.114.102:33367",
     "tcp://100.87.114.102:33367?invite=",
+    "tcp://100.87.114.102?invite=paseo_inv_test",
+    "tcp://100.87.114.102:99999?invite=paseo_inv_test",
     "https://example.com/?invite=abc",
   ])("rejects %j", (link) => {
     expect(isImportableConnectionLink(link)).toBe(false);

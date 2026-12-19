@@ -41,6 +41,14 @@ const ThemedLink = withUnistyles(Link);
 
 const DEVICE_DOT_ONLINE = <StatusDot tone="online" slotWidth={LEADING_SLOT_WIDTH} />;
 const DEVICE_DOT_OFFLINE = <StatusDot tone="offline" slotWidth={LEADING_SLOT_WIDTH} />;
+// The state is not known, so the slot keeps the row on its rail without drawing one.
+const DEVICE_DOT_UNKNOWN = <View style={{ width: LEADING_SLOT_WIDTH }} />;
+const DEVICE_DOT_RECONNECTING = <StatusDot tone="warning" slotWidth={LEADING_SLOT_WIDTH} />;
+const DEVICE_DOTS: Record<DeviceView["presence"], ReactNode> = {
+  online: DEVICE_DOT_ONLINE,
+  offline: DEVICE_DOT_OFFLINE,
+  unknown: DEVICE_DOT_UNKNOWN,
+};
 const INVITE_ICON = <InviteIcon />;
 
 function roleLabel(role: AccountRole, t: TFunction): string {
@@ -136,15 +144,22 @@ export function OtherConnectionsSection({
   return (
     <SettingsSection title={t("devices.access.otherConnectionsTitle")}>
       <SettingsCard testID="devices-other-connections-card">
-        {sessions.map((session) => (
-          <SettingsRow
-            key={session.sessionId}
-            label={formatSessionTitle(session, t)}
-            hint={formatSessionHint(session, null, t)}
-            leading={DEVICE_DOT_ONLINE}
-            testID={`devices-other-connection-${session.sessionId}`}
-          />
-        ))}
+        {sessions.map((session) => {
+          const isReconnecting = session.socketCount === 0;
+          return (
+            <SettingsRow
+              key={session.sessionId}
+              label={formatSessionTitle(session, t)}
+              hint={formatSessionHint(session, null, t)}
+              leading={isReconnecting ? DEVICE_DOT_RECONNECTING : DEVICE_DOT_ONLINE}
+              testID={`devices-other-connection-${session.sessionId}`}
+            >
+              {isReconnecting ? (
+                <Text style={styles.status}>{t("devices.status.reconnecting")}</Text>
+              ) : null}
+            </SettingsRow>
+          );
+        })}
       </SettingsCard>
     </SettingsSection>
   );
@@ -170,7 +185,7 @@ function AccountRow({
   const isCompact = useIsCompactFormFactor();
   const summary = accountSummary(account, t);
   const showActions = manageable && (account.canAddDevice || account.canRevokeAccount);
-  // Rows take elements as props, so a stable element keeps them from re-rendering with the parent.
+  // `react-perf/jsx-no-jsx-as-prop` wants an element passed as a prop to be stable.
   const avatar = useMemo(
     () => <AccountAvatar accountId={account.id} label={account.label} />,
     [account.id, account.label],
@@ -231,7 +246,7 @@ function DeviceRow({
   let status: string | null;
   if (device.isThisDevice) {
     status = t("devices.connected.thisDevice");
-  } else if (device.isOnline) {
+  } else if (device.presence === "online") {
     status = t("devices.access.online");
   } else {
     status = formatDurationLabel(device.lastUsedAt, nowMs, t);
@@ -240,7 +255,7 @@ function DeviceRow({
   return (
     <SettingsRow
       label={device.label}
-      leading={device.isOnline ? DEVICE_DOT_ONLINE : DEVICE_DOT_OFFLINE}
+      leading={DEVICE_DOTS[device.presence]}
       testID={`devices-device-${device.credentialId}`}
     >
       <TrailingGroup>

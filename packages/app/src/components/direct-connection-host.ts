@@ -1,4 +1,4 @@
-import { serializeConnectionUriForStorage } from "@/utils/daemon-endpoints";
+import { parseConnectionUri, serializeConnectionUriForStorage } from "@/utils/daemon-endpoints";
 
 export interface DirectConnectionHostInput {
   host: string;
@@ -32,8 +32,6 @@ export interface ParsedDirectConnectionAddress {
   password: string | null;
   /** Explicit `ssl` query flag (`"true"` / `"false"`), or null when omitted. */
   sslParam: boolean | null;
-  /** True when the query carries a non-empty `invite`. */
-  hasInvite: boolean;
 }
 
 export interface DirectConnectionPasteFields {
@@ -148,7 +146,6 @@ export function parseDirectConnectionAddress(input: string): ParsedDirectConnect
       path: "",
       password: null,
       sslParam: null,
-      hasInvite: false,
     };
   }
 
@@ -177,7 +174,6 @@ export function parseDirectConnectionAddress(input: string): ParsedDirectConnect
     path,
     password: query.get("password") || userinfoPassword || null,
     sslParam: parseSslParam(query.get("ssl")),
-    hasInvite: query.getAll("invite").some((value) => value.length > 0),
   };
 }
 
@@ -195,8 +191,13 @@ export function isPairingLink(input: string): boolean {
 export function isInvitedDirectUri(input: string): boolean {
   const trimmed = input.trim();
   if (/[\r\n]/.test(trimmed)) return false;
-  const address = parseDirectConnectionAddress(trimmed);
-  return address.scheme === "tcp" && address.hasInvite;
+  if (parseDirectConnectionAddress(trimmed).scheme !== "tcp") return false;
+  // The importer redeems it with this parser, so a link it would refuse is not importable.
+  try {
+    return parseConnectionUri(trimmed).invite !== undefined;
+  } catch {
+    return false;
+  }
 }
 
 /** Anything the pair-link modal and the QR scanner can redeem: a pairing link or an invited direct link. */

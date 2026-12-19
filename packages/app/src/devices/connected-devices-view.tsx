@@ -756,7 +756,7 @@ function useAccountsScreenModel(
       currentAccount: readyAccess.currentAccount,
       accounts: readyAccess.accounts,
       invitations: readyAccess.invitations,
-      liveSessions: data.canViewClients ? data.sessions : EMPTY_SESSIONS,
+      liveSessions: data.canViewClients ? data.sessions : null,
       currentDevicePublicKeyB64: access.currentDevicePublicKeyB64,
       nowMs,
     });
@@ -831,6 +831,9 @@ function AccountsDevicesView({
               onRequestTurnOn={handleRequestTurnOn}
             />
           </DevicesAccessSection>
+          {model.yourAccount ? (
+            <YourAccountSection account={model.yourAccount} nowMs={nowMs} actions={actions} />
+          ) : null}
           <SharedAccessSection
             accounts={model.sharedAccounts}
             invitations={model.pendingInvitations}

@@ -37,13 +37,16 @@ export interface DevicesScreenInput {
   /** Only an account manager receives invitations. */
   invitations: readonly AccessInvitationSummary[] | undefined;
   /**
-   * `daemon.clients.list`, host links included. Empty for a caller that may not list clients.
-   * `isCurrentSession` names the caller's own session.
+   * `daemon.clients.list`, host links included. Null for a caller that may not list clients, whose
+   * devices then have no known presence. `isCurrentSession` names the caller's own session.
    */
-  liveSessions: readonly DaemonSessionSummary[];
+  liveSessions: readonly DaemonSessionSummary[] | null;
   currentDevicePublicKeyB64: string | null;
   nowMs: number;
 }
+
+/** Unknown when the caller cannot see live sessions, which is not the same as offline. */
+export type DevicePresence = "online" | "offline" | "unknown";
 
 export interface DeviceView {
   credentialId: string;
@@ -51,7 +54,7 @@ export interface DeviceView {
   /** ISO timestamp the daemon last saw this device. */
   lastUsedAt: string;
   isThisDevice: boolean;
-  isOnline: boolean;
+  presence: DevicePresence;
   /**
    * Revoking the device in use would lock the user out, and only the built-in owner may revoke the
    * built-in owner's devices, so those have no one-click revoke.
@@ -99,6 +102,8 @@ export type DevicesScreenModel =
   | {
       mode: "owner_open";
       relayRequiresAuth: boolean;
+      /** Set while relay needs authentication, when this account's own devices are enrolled. */
+      yourAccount: AccountView | null;
       protectionImpact: ProtectionImpact;
       /** Accounts and invites created while protection was on, or by invite over relay. */
       sharedAccounts: AccountView[];
@@ -131,7 +136,8 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     return {
       mode: "owner_open",
       relayRequiresAuth: input.policy.relayRequiresAuth,
-      protectionImpact: buildProtectionImpact(input.liveSessions),
+      yourAccount: input.policy.relayRequiresAuth ? yourAccount : null,
+      protectionImpact: buildProtectionImpact(input.liveSessions ?? []),
       sharedAccounts,
       pendingInvitations,
     };
@@ -159,6 +165,13 @@ function mayChangeAccount(input: DevicesScreenInput, accountId: string): boolean
 /** Daemons that omit permissions predate them and grant the connected owner everything. */
 function canManageAccess(permissions: readonly DaemonPermission[] | undefined): boolean {
   return permissions === undefined || permissions.includes("access.manage");
+}
+
+/** The daemon refuses an invitation that grants more than the inviting session holds. */
+function withinCallerCeiling(entry: AccessAccountEntry, input: DevicesScreenInput): boolean {
+  const ceiling = input.serverPermissions;
+  if (ceiling === undefined || entry.id === input.currentAccount.id) return true;
+  return (entry.permissions ?? []).every((permission) => ceiling.includes(permission));
 }
 
 function roleOfEntry(entry: Pick<AccessAccountEntry, "kind" | "permissions">): AccountRole {
@@ -199,8 +212,8 @@ function buildAccountView(
     avatarRevision: entry.avatarRevision,
     role,
     devices,
-    onlineCount: devices.filter((device) => device.isOnline).length,
-    canAddDevice: mayChangeAccount(input, entry.id),
+    onlineCount: devices.filter((device) => device.presence === "online").length,
+    canAddDevice: mayChangeAccount(input, entry.id) && withinCallerCeiling(entry, input),
     // The built-in owner cannot be revoked, and nobody revokes their own account from here.
     canRevokeAccount:
       entry.id !== BUILT_IN_OWNER_ID &&
@@ -214,7 +227,7 @@ function buildDeviceView(
   accountId: string,
   input: DevicesScreenInput,
 ): DeviceView {
-  const liveSession = input.liveSessions.find((session) => session.credentialId === credential.id);
+  const liveSession = input.liveSessions?.find((session) => session.credentialId === credential.id);
   const isThisDevice =
     (input.currentDevicePublicKeyB64 !== null &&
       credential.publicKeyB64 === input.currentDevicePublicKeyB64) ||
@@ -224,17 +237,26 @@ function buildDeviceView(
     label: credential.label,
     lastUsedAt: credential.lastUsedAt,
     isThisDevice,
-    isOnline: liveSession !== undefined || isThisDevice,
+    presence: presenceOf(liveSession !== undefined || isThisDevice, input.liveSessions),
     canRevoke: !isThisDevice && mayChangeAccount(input, accountId),
   };
+}
+
+function presenceOf(
+  connected: boolean,
+  liveSessions: readonly DaemonSessionSummary[] | null,
+): DevicePresence {
+  if (connected) return "online";
+  return liveSessions === null ? "unknown" : "offline";
 }
 
 function compareDevices(a: DeviceView, b: DeviceView): number {
   if (a.isThisDevice !== b.isThisDevice) {
     return a.isThisDevice ? -1 : 1;
   }
-  if (a.isOnline !== b.isOnline) {
-    return a.isOnline ? -1 : 1;
+  const aOnline = a.presence === "online";
+  if (aOnline !== (b.presence === "online")) {
+    return aOnline ? -1 : 1;
   }
   return Date.parse(b.lastUsedAt) - Date.parse(a.lastUsedAt);
 }
@@ -278,7 +300,7 @@ function buildOtherConnections(input: DevicesScreenInput): DaemonSessionSummary[
   const enrolled = new Set(
     input.accounts.flatMap((entry) => (entry.credentials ?? []).map((credential) => credential.id)),
   );
-  return input.liveSessions.filter(
+  return (input.liveSessions ?? []).filter(
     (session) =>
       session.servesHostLink !== true &&
       (session.credentialId == null || !enrolled.has(session.credentialId)),

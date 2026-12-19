@@ -56,7 +56,7 @@ export interface InviteFormSeed {
 export interface InviteFormDeps {
   createInvitation(
     request: AccessInvitationRequest,
-  ): Promise<{ token: string; invitation: { expiresAt: string } }>;
+  ): Promise<{ token: string; invitation: { createdAt: string; expiresAt: string } }>;
   now?(): number;
 }
 
@@ -74,6 +74,8 @@ export interface InviteFormState {
   connection: InviteConnection | null;
   /** Connections the host can be reached by, in display order. */
   connections: InviteConnection[];
+  /** The connection shown to the user went away. None is chosen until they pick another. */
+  connectionLost: InviteConnection | null;
   /** Relay is the chosen connection, but the host has it turned off. */
   relayIsOff: boolean;
   showAudience: boolean;
@@ -124,6 +126,8 @@ interface Inputs {
   name: string;
   role: InviteRole;
   connectionChoice: InviteConnection | null;
+  /** The connection the form last showed as chosen, so its disappearance is not silent. */
+  shownConnection: InviteConnection | null;
   currentAccountId: string | null;
   endpoints: InviteEndpoints | null;
   step: InviteFormState["step"];
@@ -222,6 +226,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     name: "",
     role: "collaborator",
     connectionChoice: null,
+    shownConnection: null,
     currentAccountId: seed.currentAccountId,
     endpoints: seed.endpoints,
     step: "form",
@@ -232,15 +237,23 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     expiresAtMs: null,
   };
 
-  /** The chosen connection if it is still offered, else a ready one, else relay waiting to be turned on. */
+  /**
+   * The chosen connection if it is still offered. A connection that was shown and is gone leaves
+   * nothing chosen, so the invite never goes out over one the user did not pick. With nothing
+   * shown yet, a ready one, else relay waiting to be turned on.
+   */
   function resolveConnection(
     current: Inputs,
     { offered, ready }: Connections,
-  ): InviteConnection | null {
+  ): { connection: InviteConnection | null; lost: InviteConnection | null } {
     if (current.connectionChoice && offered.includes(current.connectionChoice)) {
-      return current.connectionChoice;
+      return { connection: current.connectionChoice, lost: null };
     }
-    return ready[0] ?? offered[0] ?? null;
+    const shown = current.shownConnection;
+    if (shown !== null && !offered.includes(shown) && offered.length > 0) {
+      return { connection: null, lost: shown };
+    }
+    return { connection: ready[0] ?? offered[0] ?? null, lost: null };
   }
 
   function recipientOf(audience: InviteAudience, name: string): string | null {
@@ -252,7 +265,10 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     const available = availableConnections(current.endpoints);
     const connections = available.offered;
     const { submitted } = current;
-    const connection = submitted ? submitted.connection : resolveConnection(current, available);
+    const resolved = submitted
+      ? { connection: submitted.connection, lost: null }
+      : resolveConnection(current, available);
+    const { connection } = resolved;
     const audience = submitted ? submitted.audience : current.audience;
     const name = submitted ? submitted.name : current.name;
     const role = submitted ? submitted.role : current.role;
@@ -273,6 +289,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       role,
       connection,
       connections,
+      connectionLost: resolved.lost,
       relayIsOff,
       showAudience: !pinned,
       showNameAndRole: asksWho,
@@ -287,11 +304,15 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
   }
 
   let state = derive(inputs);
+  inputs = { ...inputs, shownConnection: state.connection };
 
   function publish(next: Partial<Inputs>): void {
     if (closed) return;
     inputs = { ...inputs, ...next };
     state = derive(inputs);
+    if (state.connection !== null && state.step === "form") {
+      inputs = { ...inputs, shownConnection: state.connection };
+    }
     for (const listener of listeners) listener();
   }
 
@@ -349,11 +370,11 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
         publish({ step: "form", submitted: null, submitError: { kind: "noLink" } });
         return;
       }
-      publish({
-        step: "share",
-        link,
-        expiresAtMs: Date.parse(created.invitation.expiresAt),
-      });
+      // The daemon's two timestamps share one clock, so their difference is the invite's lifetime
+      // whatever this device's clock says. It is counted from now, when the invite arrived.
+      const lifetimeMs =
+        Date.parse(created.invitation.expiresAt) - Date.parse(created.invitation.createdAt);
+      publish({ step: "share", link, expiresAtMs: now() + lifetimeMs });
     } catch (error) {
       publish({ step: "form", submitted: null, submitError: failureOf(error) });
     }

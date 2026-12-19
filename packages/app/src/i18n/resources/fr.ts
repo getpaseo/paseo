@@ -2275,6 +2275,7 @@ export const fr: TranslationResources = {
       nameTooLong: "Utilisez 128 caractères maximum",
       relayOff: "Le relais est désactivé sur cet hôte",
       noAddress: "Cet hôte n'a aucune adresse à partager",
+      connectionLost: "{{connection}} n'est plus disponible. Choisissez une autre connexion.",
       shareHint: "Scannez ceci avec Paseo ou ouvrez le lien",
       shareHintNamed: "{{name}} peut scanner ceci avec Paseo ou ouvrir le lien",
       expiresMinutes: "Usage unique · Expire dans {{count}} min",

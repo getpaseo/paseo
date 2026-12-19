@@ -29,6 +29,14 @@ const EVERYTHING: InviteEndpoints = {
   tailscaleEndpoint: { hostPort: "100.101.102.103:6767", useTls: false },
 };
 
+/** The invitation as the daemon reports it: stamped by the daemon's clock, not the app's. */
+function invitationLasting(daemonNowMs: number, lifetimeMs: number) {
+  return {
+    createdAt: new Date(daemonNowMs).toISOString(),
+    expiresAt: new Date(daemonNowMs + lifetimeMs).toISOString(),
+  };
+}
+
 interface Harness {
   model: InviteFormModel;
   requests: unknown[];
@@ -43,7 +51,7 @@ function open(overrides: Partial<InviteFormSeed> = {}, options: { fail?: Error }
       if (options.fail) throw options.fail;
       return {
         token: TOKEN,
-        invitation: { expiresAt: new Date(NOW_MS + INVITE_EXPIRES_IN_MS).toISOString() },
+        invitation: invitationLasting(NOW_MS, INVITE_EXPIRES_IN_MS),
       };
     },
   };
@@ -158,14 +166,13 @@ describe("available connections", () => {
     expect(model.getState()).toMatchObject({ connections: [], connection: null, canSubmit: false });
   });
 
-  it("falls back while the chosen connection is gone and returns to it when it is back", () => {
+  it("returns to the chosen connection when it comes back", () => {
     const { model } = open();
     model.setConnection("tailscale");
-    expect(model.getState().connection).toBe("tailscale");
     model.applyEndpoints({ ...EVERYTHING, tailscaleEndpoint: null });
-    expect(model.getState().connection).toBe("relay");
+    expect(model.getState().connection).toBeNull();
     model.applyEndpoints(EVERYTHING);
-    expect(model.getState().connection).toBe("tailscale");
+    expect(model.getState()).toMatchObject({ connection: "tailscale", connectionLost: null });
   });
 
   it("lets relay become ready once the host turns it on", () => {
@@ -375,7 +382,7 @@ describe("the share step", () => {
           requests.push(request);
           return {
             token: TOKEN,
-            invitation: { expiresAt: new Date(NOW_MS + 90 * 60_000).toISOString() },
+            invitation: invitationLasting(NOW_MS, 90 * 60_000),
           };
         },
       },
@@ -414,7 +421,7 @@ function openPending(overrides: Partial<InviteFormSeed> = {}): Pending {
             resolve: (ms) =>
               resolve({
                 token: TOKEN,
-                invitation: { expiresAt: new Date(clock.now + ms).toISOString() },
+                invitation: invitationLasting(clock.now, ms),
               }),
             reject,
           };
@@ -626,5 +633,67 @@ describe("subscription", () => {
     unsubscribe();
     model.setName("Alexa");
     expect(calls).toBe(2);
+  });
+});
+
+describe("invite expiry against a skewed clock", () => {
+  async function shareWithDaemonClockOffset(offsetMs: number) {
+    const model = openInviteForm(
+      { currentAccountId: "acct_me", targetAccount: null, endpoints: RELAY_ON },
+      {
+        now: () => NOW_MS,
+        async createInvitation() {
+          return {
+            token: TOKEN,
+            invitation: invitationLasting(NOW_MS + offsetMs, INVITE_EXPIRES_IN_MS),
+          };
+        },
+      },
+    );
+    await model.submit();
+    return model.getState();
+  }
+
+  it("shows a new invite its full lifetime when this device is behind the host", async () => {
+    const state = await shareWithDaemonClockOffset(15 * 60_000);
+    expect(state).toMatchObject({ expired: false, expiry: { unit: "minutes", count: 10 } });
+  });
+
+  it("shows a new invite its full lifetime when this device is ahead of the host", async () => {
+    const state = await shareWithDaemonClockOffset(-15 * 60_000);
+    expect(state).toMatchObject({ expired: false, expiry: { unit: "minutes", count: 10 } });
+  });
+});
+
+describe("a connection that goes away while the form is open", () => {
+  it("asks for a new choice instead of falling back to another connection", () => {
+    const { model } = open();
+    model.setConnection("tailscale");
+    model.applyEndpoints(RELAY_ON);
+    expect(model.getState()).toMatchObject({
+      connection: null,
+      connectionLost: "tailscale",
+      connections: ["relay"],
+      canSubmit: false,
+    });
+    model.setConnection("relay");
+    expect(model.getState()).toMatchObject({
+      connection: "relay",
+      connectionLost: null,
+      canSubmit: true,
+    });
+  });
+
+  it("does the same for the connection it started on", () => {
+    const { model } = open({ endpoints: EVERYTHING });
+    expect(model.getState().connection).toBe("relay");
+    model.applyEndpoints({ ...EVERYTHING, relayPairingUrl: null, canEnableRelay: false });
+    expect(model.getState()).toMatchObject({ connection: null, connectionLost: "relay" });
+  });
+
+  it("follows the host while nothing had been shown yet", () => {
+    const { model } = open({ endpoints: null });
+    model.applyEndpoints(RELAY_ON);
+    expect(model.getState()).toMatchObject({ connection: "relay", connectionLost: null });
   });
 });

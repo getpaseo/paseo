@@ -55,8 +55,9 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function accessStatusQueryKey(serverId: string) {
-  return ["access-status", serverId] as const;
+/** Keyed by connection too: a reconnect can sign in as another account. */
+export function accessStatusQueryKey(serverId: string, connectionEpoch: number) {
+  return ["access-status", serverId, connectionEpoch] as const;
 }
 
 /**
@@ -69,7 +70,9 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId);
-  const isConnected = useHostRuntimeSnapshot(serverId)?.connectionStatus === "online";
+  const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
+  const isConnected = runtimeSnapshot?.connectionStatus === "online";
+  const connectionEpoch = runtimeSnapshot?.connectionEpoch ?? 0;
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
   const [directory, setDirectory] = useState<Directory>(NO_DIRECTORY);
   const [devicePublicKey, setDevicePublicKey] = useState<{
@@ -103,7 +106,7 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
   }, []);
 
   const statusQuery = useFetchQuery({
-    queryKey: accessStatusQueryKey(serverId),
+    queryKey: accessStatusQueryKey(serverId, connectionEpoch),
     queryFn: async () => {
       if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
       return client.getAccessStatus();
@@ -165,13 +168,14 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
       const requested = requireClient();
       const result = await requested.setAccessPolicy(input);
       if (latestClient.current === requested) {
-        queryClient.setQueryData<AccessStatusResult>(accessStatusQueryKey(serverId), (previous) =>
-          previous ? { ...previous, policy: result.policy } : previous,
+        queryClient.setQueryData<AccessStatusResult>(
+          accessStatusQueryKey(serverId, connectionEpoch),
+          (previous) => (previous ? { ...previous, policy: result.policy } : previous),
         );
       }
       return result;
     },
-    [queryClient, requireClient, serverId],
+    [connectionEpoch, queryClient, requireClient, serverId],
   );
   const revokeCredential = useCallback<DaemonAccess["revokeCredential"]>(
     async (credentialId) => {

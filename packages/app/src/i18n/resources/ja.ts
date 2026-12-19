@@ -2223,6 +2223,7 @@ export const ja: TranslationResources = {
       nameTooLong: "128 文字以内で入力してください",
       relayOff: "このホストではリレーがオフです",
       noAddress: "このホストには共有できるアドレスがありません",
+      connectionLost: "{{connection}} は利用できなくなりました。別の接続を選んでください。",
       shareHint: "Paseo でスキャンするか、リンクを開いてください",
       shareHintNamed: "{{name}} は Paseo でスキャンするか、リンクを開けます",
       expiresMinutes: "1 回限り · {{count}} 分後に期限切れ",
