@@ -142,7 +142,8 @@ test("CLI run creates background agents and supports overriding inherited visibi
   const daemon = await createTestPaseoDaemon();
   const cwd = mkdtempSync(path.join(tmpdir(), "paseo-cli-run-background-cwd-"));
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
-  async function runCli(args: string[], callerAgentId = "") {
+  async function runCli(options: { args: string[]; callerAgentId?: string }) {
+    const { args, callerAgentId = "" } = options;
     const { stdout } = await promisify(execFile)(
       process.execPath,
       [
@@ -178,7 +179,7 @@ test("CLI run creates background agents and supports overriding inherited visibi
 
   try {
     await client.connect();
-    const parent = await runCli(["--background"]);
+    const parent = await runCli({ args: ["--background"] });
     expect(parent.status).toBe("completed");
     const parentSnapshot = (await client.fetchAgent(parent.agentId))?.agent;
     expect(parentSnapshot?.background).toBe(true);
@@ -190,8 +191,11 @@ test("CLI run creates background agents and supports overriding inherited visibi
       ),
     ).toContain(workspaceId);
 
-    const inherited = await runCli(["--no-wait"], parent.agentId);
-    const visible = await runCli(["--no-background", "--workspace", workspaceId], parent.agentId);
+    const inherited = await runCli({ args: ["--no-wait"], callerAgentId: parent.agentId });
+    const visible = await runCli({
+      args: ["--no-background", "--workspace", workspaceId],
+      callerAgentId: parent.agentId,
+    });
     expect((await client.fetchAgent(inherited.agentId))?.agent).toMatchObject({
       background: true,
       workspaceId,
