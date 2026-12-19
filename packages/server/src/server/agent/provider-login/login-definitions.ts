@@ -24,7 +24,8 @@ export interface ProviderLoginDefinition {
   flow: "paste_code" | "device_code";
   /** Arguments after the provider's configured command. */
   loginArgs: string[];
-  statusArgs: string[];
+  /** Omit when the login command itself reports the final result. */
+  statusArgs?: string[];
   /** The prompt once the command's output so far contains it, else null. */
   parsePrompt(output: string): ProviderLoginPrompt | null;
   isLoggedIn(status: ProviderLoginStatusOutput): boolean;
@@ -101,5 +102,19 @@ export const CODEX_LOGIN: ProviderLoginDefinition = {
   },
   isLoggedIn({ exitCode, stdout, stderr }) {
     return exitCode === 0 && /\blogged in using\b/i.test(`${stdout}\n${stderr}`);
+  },
+};
+
+export const ANTIGRAVITY_LOGIN: ProviderLoginDefinition = {
+  flow: "paste_code",
+  loginArgs: ["--login"],
+  parsePrompt(output) {
+    const text = stripTerminalEscapes(output);
+    if (!/then paste the authorization code/i.test(text)) return null;
+    const url = firstHttpsUrl(text);
+    return url ? { url } : null;
+  },
+  isLoggedIn({ exitCode }) {
+    return exitCode === 0;
   },
 };

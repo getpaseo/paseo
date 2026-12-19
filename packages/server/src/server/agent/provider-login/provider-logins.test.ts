@@ -6,6 +6,7 @@ import pino from "pino";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { AgentClient } from "../agent-sdk-types.js";
 import { ClaudeAgentClient } from "../providers/claude/agent.js";
+import { PluginAgentClientRegistry } from "../plugin-provider.js";
 import { ProviderLogins } from "./provider-logins.js";
 
 const logger = pino({ level: "silent" });
@@ -282,5 +283,41 @@ describe("ProviderLogins", () => {
     await expect(manager.start("claude-work", "session-a")).rejects.toThrow(
       "Provider claude-work is not configured",
     );
+  });
+});
+
+test("completes an Antigravity ACP login through the registered command", async () => {
+  const executable = path.join(root, "agy");
+  await writeFile(
+    executable,
+    `#!/bin/sh
+[ "$1 $2" = "acp --login" ] || exit 1
+echo "Open this link in a browser to log in with Google:"
+echo "https://accounts.google.com/example"
+echo "Then paste the authorization code, or the full URL of the page you land on, and press Enter:"
+read -r code
+[ "$code" = "fixture-code" ]
+`,
+    { mode: 0o755 },
+  );
+  const registry = new PluginAgentClientRegistry(logger);
+  registry.replace([
+    {
+      id: "antigravity",
+      label: "Antigravity",
+      command: [executable, "acp"],
+      async connect() {
+        throw new Error("Login does not start an agent");
+      },
+    },
+  ]);
+  const manager = createLogins(null, {
+    resolveClient: (provider) => registry.clients()[provider] ?? null,
+  });
+  const login = await manager.start("antigravity", "session");
+  expect(login.url).toBe("https://accounts.google.com/example");
+  await expect(manager.complete(login.id, "session", "fixture-code")).resolves.toEqual({
+    loggedIn: true,
+    error: null,
   });
 });
