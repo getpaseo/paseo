@@ -164,10 +164,14 @@ describe("listCheckoutCommits", () => {
 
   it("shows recent history on the base branch", async () => {
     const { repoDir } = initRepoOnMain();
+    git(["config", "log.showRoot", "false"], repoDir);
     const { baseRef, commits } = await listCheckoutCommits({ cwd: repoDir });
     expect(baseRef).toBeNull();
     expect(commits.map((entry) => entry.subject)).toEqual(["initial"]);
     expect(commits[0]?.isOnBase).toBe(true);
+    expect(commits[0]?.files).toEqual([
+      { path: "README.md", additions: 1, deletions: 0, status: "added" },
+    ]);
   });
 
   it("keeps recent history when the saved base branch no longer exists", async () => {
