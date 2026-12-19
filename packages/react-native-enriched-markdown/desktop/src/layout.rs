@@ -675,6 +675,29 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
+    /// Makes a painted image pressable when the snapshot asks for image presses.
+    fn register_image_press(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        url: &str,
+        alt_text: &str,
+    ) {
+        if !self.snapshot.enable_image_press || url.is_empty() {
+            return;
+        }
+        self.doc.images.push(InteractiveImageRect {
+            x,
+            y,
+            width,
+            height,
+            url: url.to_string(),
+            alt_text: alt_text.to_string(),
+        });
+    }
+
     fn push_paragraph(
         &mut self,
         node: &AstNode,
@@ -755,16 +778,7 @@ impl<'a> LayoutEngine<'a> {
             let height = image.height.min(rh);
             let rect_x = x + rx;
             let rect_y = y + ry + (rh - height) * 0.5;
-            if self.snapshot.enable_image_press && !image.url.is_empty() {
-                self.doc.images.push(InteractiveImageRect {
-                    x: rect_x,
-                    y: rect_y,
-                    width,
-                    height,
-                    url: image.url.clone(),
-                    alt_text: image.alt_text.clone(),
-                });
-            }
+            self.register_image_press(rect_x, rect_y, width, height, &image.url, &image.alt_text);
             self.doc.items.push(LaidOutItem::InlineImage {
                 x: rect_x,
                 y: rect_y,
@@ -1717,16 +1731,7 @@ impl<'a> LayoutEngine<'a> {
                 if im.max_height > 0.0 {
                     h = h.min(im.max_height);
                 }
-                if self.snapshot.enable_image_press && !url.is_empty() {
-                    self.doc.images.push(InteractiveImageRect {
-                        x,
-                        y,
-                        width: w,
-                        height: h,
-                        url: url.clone(),
-                        alt_text: alt_text.clone(),
-                    });
-                }
+                self.register_image_press(x, y, w, h, &url, &alt_text);
                 self.doc.items.push(LaidOutItem::Image {
                     x,
                     y,
@@ -1855,6 +1860,7 @@ pub fn layout_document(snapshot: &MarkdownSnapshot, max_width: Option<f32>) -> L
 #[cfg(test)]
 mod tests {
     use super::*;
+    use url::Url;
 
     fn sample_snapshot() -> MarkdownSnapshot {
         serde_json::from_value(serde_json::json!({
@@ -2274,8 +2280,9 @@ mod tests {
             block_image_source("https://example.com/a.png"),
             Some(ImageSource::Remote(_))
         ));
+        let attachment = Url::from_file_path(std::env::temp_dir().join("attachment.png")).unwrap();
         assert!(matches!(
-            block_image_source("file:///tmp/paseo/attachment.png"),
+            block_image_source(attachment.as_str()),
             Some(ImageSource::File(_))
         ));
         assert!(matches!(

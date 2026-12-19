@@ -76,20 +76,40 @@ function diffPixelCount(
   return diff;
 }
 
-function countMatchingPixels(
+type PixelPredicate = (r: number, g: number, b: number, x: number, y: number) => boolean;
+
+/** Walks the frame once and reports how many pixels match and the box around them. */
+function scanPixels(
   img: { data: Buffer; width: number; height: number; channels: number },
-  pred: (r: number, g: number, b: number, x: number, y: number) => boolean,
+  pred: PixelPredicate,
 ) {
   let count = 0;
+  let minX = img.width;
+  let minY = img.height;
+  let maxX = -1;
+  let maxY = -1;
   for (let y = 0; y < img.height; y++) {
     for (let x = 0; x < img.width; x++) {
       const i = (y * img.width + x) * img.channels;
-      if (pred(img.data[i]!, img.data[i + 1]!, img.data[i + 2]!, x, y)) {
-        count++;
-      }
+      if (!pred(img.data[i]!, img.data[i + 1]!, img.data[i + 2]!, x, y)) continue;
+      count++;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
     }
   }
-  return count;
+  const bounds =
+    count === 0 ? null : { width: maxX - minX + 1, height: maxY - minY + 1, minX, maxX };
+  return { count, bounds };
+}
+
+function countMatchingPixels(img: Raw, pred: PixelPredicate) {
+  return scanPixels(img, pred).count;
+}
+
+function pixelBounds(img: Raw, pred: PixelPredicate) {
+  return scanPixels(img, pred).bounds;
 }
 
 test.skipIf(!endpoint || !markdownFixture)(
@@ -286,24 +306,6 @@ test.skipIf(!endpoint || !markdownFixture)(
 
 type Raw = Awaited<ReturnType<typeof captureRaw>>;
 
-function pixelBounds(img: Raw, pred: (r: number, g: number, b: number) => boolean) {
-  let minX = img.width;
-  let minY = img.height;
-  let maxX = -1;
-  let maxY = -1;
-  for (let y = 0; y < img.height; y++) {
-    for (let x = 0; x < img.width; x++) {
-      const i = (y * img.width + x) * img.channels;
-      if (!pred(img.data[i]!, img.data[i + 1]!, img.data[i + 2]!)) continue;
-      minX = Math.min(minX, x);
-      minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x);
-      maxY = Math.max(maxY, y);
-    }
-  }
-  return maxX < 0 ? null : { width: maxX - minX + 1, height: maxY - minY + 1, minX, maxX };
-}
-
 const isRed = (r: number, g: number, b: number) => r > 190 && g < 80 && b < 80;
 const isGreen = (r: number, g: number, b: number) => g > 140 && r < 80 && b < 110;
 const isBlue = (r: number, g: number, b: number) => b > 200 && r < 80 && g < 130;
@@ -386,17 +388,16 @@ test.skipIf(!endpoint || !markdownFixture)(
       // The words before and after the picture are both there, and none of their ink
       // sits in the picture's columns. The picture is a ring, so a word sliding under it
       // would show through the transparent middle.
-      const dotColumns = pixelBounds(inlineFrame, isMagenta)!;
       const inkInPictureColumns = countMatchingPixels(
         inlineFrame,
-        (r, g, b, x) => x >= dotColumns.minX && x <= dotColumns.maxX && isTextInk(r, g, b),
+        (r, g, b, x) => x >= dot!.minX && x <= dot!.maxX && isTextInk(r, g, b),
       );
       expect(inkInPictureColumns).toBe(0);
       expect(
-        countMatchingPixels(inlineFrame, (r, g, b, x) => x < dotColumns.minX && isTextInk(r, g, b)),
+        countMatchingPixels(inlineFrame, (r, g, b, x) => x < dot!.minX && isTextInk(r, g, b)),
       ).toBeGreaterThan(50);
       expect(
-        countMatchingPixels(inlineFrame, (r, g, b, x) => x > dotColumns.maxX && isTextInk(r, g, b)),
+        countMatchingPixels(inlineFrame, (r, g, b, x) => x > dot!.maxX && isTextInk(r, g, b)),
       ).toBeGreaterThan(50);
 
       // Pressing an inline image reports its URL and alt text.
