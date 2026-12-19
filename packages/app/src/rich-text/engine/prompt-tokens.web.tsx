@@ -246,14 +246,16 @@ function selectedTokens(state: EditorState): DecorationSet | null {
 interface ClearedSelection {
   slice: Slice;
   from: number;
+  /** The selection's head sat before its anchor, as after Shift+Left. */
+  backward: boolean;
 }
 
 /**
  * A browser cannot compose over a selection that holds pills: it keeps the selection and drops the
- * composition. Removing the selection first lets the composition start at a caret. Returns what it
- * removed, so a cancelled composition can give it back.
+ * composition. Removing the selection first lets the composition start at a caret. This reads what
+ * would be removed, so a cancelled composition can give it back.
  */
-function clearSelectedTokens(view: EditorView): ClearedSelection | null {
+function selectionHoldingTokens(view: EditorView): ClearedSelection | null {
   const { selection } = view.state;
   if (selection.empty) return null;
   let holdsToken = false;
@@ -262,16 +264,27 @@ function clearSelectedTokens(view: EditorView): ClearedSelection | null {
     return !holdsToken;
   });
   if (!holdsToken) return null;
-  const cleared = { slice: selection.content(), from: selection.from };
-  view.dispatch(view.state.tr.deleteSelection());
-  return cleared;
+  return {
+    slice: selection.content(),
+    from: selection.from,
+    backward: selection.head < selection.anchor,
+  };
+}
+
+function clearSelection(view: EditorView): void {
+  view.dispatch(view.state.tr.deleteSelection().setMeta("addToHistory", false));
 }
 
 /** Puts a cleared selection back, selected, when its composition ended without committing text. */
 function restoreClearedSelection(view: EditorView, cleared: ClearedSelection): void {
   const transaction = view.state.tr.replaceRange(cleared.from, cleared.from, cleared.slice);
   const end = cleared.from + cleared.slice.size;
-  view.dispatch(transaction.setSelection(TextSelection.create(transaction.doc, cleared.from, end)));
+  const [anchor, head] = cleared.backward ? [end, cleared.from] : [cleared.from, end];
+  view.dispatch(
+    transaction
+      .setSelection(TextSelection.create(transaction.doc, anchor, head))
+      .setMeta("addToHistory", false),
+  );
 }
 
 interface TokenBehaviorOptions {
@@ -301,7 +314,9 @@ export const TokenBehavior = Extension.create<TokenBehaviorOptions>({
       new Plugin({
         key: new PluginKey("paseoTokens"),
         appendTransaction: (transactions, _oldState, state) => {
-          if (!host || host.isComposing()) return null;
+          // While a selection is cleared for a composition its neighbours may join into a token
+          // that was never typed, so pills are read again only once the composition ends.
+          if (!host || host.isComposing() || cleared) return null;
           if (!transactions.some((transaction) => transaction.docChanged)) return null;
           return retokenize(host, state);
         },
@@ -309,13 +324,16 @@ export const TokenBehavior = Extension.create<TokenBehaviorOptions>({
           decorations: selectedTokens,
           handleDOMEvents: {
             compositionstart: (view) => {
-              cleared = clearSelectedTokens(view);
+              // Held before the deletion, so the text left around it is not read as tokens.
+              cleared = selectionHoldingTokens(view);
+              if (cleared) clearSelection(view);
               return false;
             },
             compositionend: (view, event) => {
-              // An empty composition committed nothing, so what it cleared is still the draft.
-              if (cleared && event.data === "") restoreClearedSelection(view, cleared);
+              const restoring = cleared;
               cleared = null;
+              // An empty composition committed nothing, so what it cleared is still the draft.
+              if (restoring && event.data === "") restoreClearedSelection(view, restoring);
               return false;
             },
           },

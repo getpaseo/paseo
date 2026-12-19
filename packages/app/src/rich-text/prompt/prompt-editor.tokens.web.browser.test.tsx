@@ -82,6 +82,18 @@ function at(offset: number) {
   return { start: offset, end: offset };
 }
 
+/**
+ * What a browser sends for an undo. The shortcut itself would reach the browser's own undo of the
+ * cancelled composition, which is not the history under test.
+ */
+function undoAsBrowser(editor: HTMLElement) {
+  act(() => {
+    editor.dispatchEvent(
+      new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true }),
+    );
+  });
+}
+
 function clipboardEvent(element: HTMLElement, type: "copy" | "cut") {
   const event = new ClipboardEvent(type, {
     clipboardData: new DataTransfer(),
@@ -258,6 +270,52 @@ describe("PromptEditor pills under the keyboard", () => {
     await expectText(mounted, 'keep @"a.ts" @"b.ts" end');
     await expectPills(mounted, ["file:a.ts", "file:b.ts"]);
     expect(caret(mounted)).toEqual({ start: 5, end: 20 });
+  });
+
+  it("keeps a cancelled composition's selection when the text around it would join into a token", async () => {
+    const draft = '/revie @"a.ts" w x';
+    const mounted = mountWithPills(draft);
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: 6, end: 15 });
+
+    await composeText("世");
+    await cancelComposition();
+
+    await expectText(mounted, draft);
+    await expectPills(mounted, ["file:a.ts"]);
+    expect(caret(mounted)).toEqual({ start: 6, end: 15 });
+  });
+
+  it("keeps the direction of a cancelled composition's selection", async () => {
+    const mounted = mountWithPills('keep @"a.ts" end');
+    await focusEditor(mounted);
+    mounted.handle().setSelection(at(12));
+    await userEvent.keyboard("{Shift>}{ArrowLeft}{/Shift}");
+    expect(caret(mounted)).toEqual({ start: 5, end: 12 });
+
+    await composeText("世");
+    await cancelComposition();
+    await expectPills(mounted, ["file:a.ts"]);
+    await userEvent.keyboard("{Shift>}{ArrowLeft}{/Shift}");
+
+    expect(caret(mounted)).toEqual({ start: 4, end: 12 });
+  });
+
+  it("does not let undo delete what a cancelled composition cleared and restored", async () => {
+    const draft = 'keep @"a.ts" @"b.ts" end';
+    const mounted = mountWithPills(draft);
+    await focusEditor(mounted);
+    mounted.handle().setSelection(at(draft.length));
+    await userEvent.keyboard("!");
+    await expectText(mounted, `${draft}!`);
+    mounted.handle().setSelection({ start: 5, end: 20 });
+
+    await composeText("世");
+    await cancelComposition();
+    await expectText(mounted, `${draft}!`);
+    undoAsBrowser(mounted.editor());
+
+    expect(mounted.handle().getText()).toContain('@"a.ts" @"b.ts"');
   });
 
   it("makes a pill of a token completed by an IME once the composition commits", async () => {
