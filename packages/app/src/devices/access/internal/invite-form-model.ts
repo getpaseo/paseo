@@ -49,6 +49,8 @@ export interface InviteEndpoints {
 export interface InviteTargetAccount {
   id: string;
   label: string;
+  /** What the account may do, which a new device on it inherits. */
+  role: InviteRole;
 }
 
 export interface InviteFormSeed {
@@ -211,6 +213,16 @@ function letsUninvitedIn(
   return !(connection === "relay" && admission.relayRequiresAuth);
 }
 
+/** The role the link's holder ends up with: the account's own, or the one picked for a new one. */
+function recipientRole(
+  targetAccount: InviteTargetAccount | null,
+  asksWho: boolean,
+  pickedRole: InviteRole,
+): InviteRole | null {
+  if (targetAccount) return targetAccount.role;
+  return asksWho ? pickedRole : null;
+}
+
 function validateName(name: string): InviteNameError | null {
   const trimmed = name.trim();
   if (trimmed.length === 0) return "required";
@@ -299,7 +311,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       openRouteWarning: letsUninvitedIn(
         current.endpoints?.admission ?? null,
         connection,
-        asksWho && role === "collaborator",
+        recipientRole(targetAccount, asksWho, role) === "collaborator",
       ),
       canSubmit: phase.step === "form" && !loading && connection !== null && !relayIsOff,
     };

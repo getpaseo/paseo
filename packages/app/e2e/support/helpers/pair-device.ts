@@ -595,6 +595,23 @@ export async function expectPairingOffer(page: Page, host: { serverId: string })
   await expect(page.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
 }
 
+export async function chooseSomeoneElseAsCollaborator(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name: "Someone else", exact: true }).click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+  await page.getByRole("button", { name: "Collaborator", exact: true }).click();
+}
+
+/** Protection is off on the host, so the address being shared admits anyone as an owner. */
+export async function expectOpenRouteWarning(page: Page): Promise<void> {
+  await expect(page.getByText(/^Protection is off\. Anyone with this address/)).toBeVisible();
+}
+
+/** A created invite waits under Shared access, by the name it was made for. */
+export async function expectPendingInviteFor(page: Page, name: string): Promise<void> {
+  await expect(page.getByText("Shared access", { exact: true })).toBeVisible();
+  await expect(page.getByText(name, { exact: true })).toBeVisible();
+}
+
 export async function cancelPairOrInviteSheet(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByRole("button", { name: "Create invite", exact: true })).toHaveCount(0);

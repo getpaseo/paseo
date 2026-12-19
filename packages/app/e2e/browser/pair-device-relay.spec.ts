@@ -29,6 +29,9 @@ import {
   expectConnectedClientRow,
   expandConnectedClientRow,
   cancelPairOrInviteSheet,
+  chooseSomeoneElseAsCollaborator,
+  expectOpenRouteWarning,
+  expectPendingInviteFor,
   closePairOrInviteSheet,
   createInviteForMyDevice,
   enableRelayInPairOrInvite,
@@ -81,6 +84,25 @@ test("lists connected clients with scopes and creates a relay invite from Pair o
     });
   } finally {
     await viewer.close();
+    await daemon.close();
+  }
+});
+
+test("warns before inviting a collaborator while Protection is off, then lists the invite", async ({
+  page,
+}) => {
+  const daemon = await startIsolatedHostDaemon("pair-device-browser-open-invite", {
+    mutableRelay: { enabled: true },
+  });
+  try {
+    await preparePairingHost(page, daemon);
+    await openPairOrInviteSheet(page);
+    await chooseSomeoneElseAsCollaborator(page, "Alex");
+    await expectOpenRouteWarning(page);
+    await createInviteForMyDevice(page);
+    await closePairOrInviteSheet(page);
+    await expectPendingInviteFor(page, "Alex");
+  } finally {
     await daemon.close();
   }
 });

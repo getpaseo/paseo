@@ -144,7 +144,9 @@ describe("who the invite is for", () => {
   });
 
   it("adds a device to the account Add device was opened for, without asking who", async () => {
-    const harness = openForm({ targetAccount: { id: "acct_alex", label: "Alex" } });
+    const harness = openForm({
+      targetAccount: { id: "acct_alex", label: "Alex", role: "collaborator" },
+    });
     expect(harness.model.getState()).toMatchObject({
       showAudience: false,
       showNameAndRole: false,
@@ -253,6 +255,18 @@ describe("a collaborator link over a route that is open", () => {
 
   it("still warns over Direct when only the relay asks for an invite", () => {
     expect(warned({ ...OPEN, relayRequiresAuth: true }, "direct")).toBe(true);
+  });
+
+  it("warns when a device is added to an existing Collaborator account, not an Owner one", () => {
+    const addDeviceTo = (role: "collaborator" | "owner") => {
+      const { model } = openForm({
+        targetAccount: { id: "acct_alex", label: "Alex", role },
+        endpoints: { ...EVERYTHING, admission: OPEN },
+      });
+      return model.getState().openRouteWarning;
+    };
+    expect(addDeviceTo("collaborator")).toBe(true);
+    expect(addDeviceTo("owner")).toBe(false);
   });
 
   it("does not warn for an owner, or for My device", () => {

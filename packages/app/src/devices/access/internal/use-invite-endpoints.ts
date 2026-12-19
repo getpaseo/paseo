@@ -6,6 +6,7 @@ import { useRelayPairing } from "@/devices/use-relay-pairing";
 import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { InviteEndpoints } from "./invite-form-model";
+import { useAccessStatus } from "./use-daemon-access";
 
 /** A TCP listener is `host:port`; anything else (a socket path) has no address to share. */
 const TCP_ADDRESS = /^[^\s/]+:\d+$/;
@@ -68,18 +69,7 @@ export function useInviteEndpoints(serverId: string): {
     retry: 1,
   });
 
-  // A query that cannot run (the host is not connected) is not one worth waiting for.
-  const accessQuery = useFetchQuery({
-    queryKey: ["invite-endpoints-access", serverId, epoch],
-    queryFn: async () => {
-      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      return client.getAccessStatus();
-    },
-    enabled: Boolean(client && isConnected),
-    dataShape: "value",
-    staleTimeMs: 0,
-    retry: 1,
-  });
+  const accessQuery = useAccessStatus(serverId, true);
 
   const waitingOnRelay =
     supportsPairingRpc && pairingQuery.isPending && pairingQuery.fetchStatus !== "idle";
