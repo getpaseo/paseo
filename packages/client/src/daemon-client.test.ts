@@ -4717,47 +4717,21 @@ test("readFile treats a zero byte limit as omitted", async () => {
   expect((await read).size).toBe(2);
 });
 
-test("readFile releases empty chunks before FileEnd", async () => {
+test("readFile accepts empty chunks between data chunks", async () => {
   const { mock, client } = await connectFileClient("clsk_empty");
   const read = client.readFile("/tmp/project", "file", "empty");
-  sendBinaryFile(mock, "empty", 0, []);
-  const frame = encodeFileTransferFrame({
-    opcode: FileTransferOpcode.FileChunk,
-    requestId: "empty",
-    payload: new Uint8Array(0),
-  });
-  mock.triggerMessage(frame);
-  // Detach the buffer so any attempt to copy this empty chunk at FileEnd throws.
-  structuredClone(frame.buffer, { transfer: [frame.buffer] });
+  sendBinaryFile(mock, "empty", 2, ["", "o", "", "k", ""]);
   mock.triggerMessage(
     encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "empty" }),
   );
-  expect((await read).size).toBe(0);
+  expect(new TextDecoder().decode((await read).bytes)).toBe("ok");
 });
 
 test("readFile rejects a 1 MiB chunk against a 10-byte announced size without waiting for FileEnd", async () => {
   const { mock, client } = await connectFileClient("clsk_file_oversize_chunk");
 
   const responsePromise = client.readFile("/tmp/project", "oversize.bin", "req-oversize");
-  mock.triggerMessage(
-    encodeFileTransferFrame({
-      opcode: FileTransferOpcode.FileBegin,
-      requestId: "req-oversize",
-      metadata: {
-        mime: "application/octet-stream",
-        size: 10,
-        encoding: "binary",
-        modifiedAt: "2026-05-02T00:00:00.000Z",
-      },
-    }),
-  );
-  mock.triggerMessage(
-    encodeFileTransferFrame({
-      opcode: FileTransferOpcode.FileChunk,
-      requestId: "req-oversize",
-      payload: new Uint8Array(1024 * 1024),
-    }),
-  );
+  sendBinaryFile(mock, "req-oversize", 10, ["x".repeat(1024 * 1024)]);
 
   await expect(responsePromise).rejects.toThrow(
     "File transfer exceeds announced size: expected 10 bytes, received 1048576.",

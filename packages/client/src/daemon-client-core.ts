@@ -1,3 +1,4 @@
+import { appendFileChunk, type FileReadBuffer } from "./file-read-buffer.js";
 import {
   DiffStreamRouter,
   DiffSubscriptionError,
@@ -1417,17 +1418,14 @@ interface PendingBinaryFileRead {
   maxBytes?: number;
 }
 
-interface BinaryFileTransferState extends PendingBinaryFileRead {
+interface BinaryFileTransferState extends PendingBinaryFileRead, FileReadBuffer {
   mime: string;
-  size: number;
   encoding: Extract<
     FileTransferFrame,
     { opcode: typeof FileTransferOpcode.FileBegin }
   >["metadata"]["encoding"];
   modifiedAt: string;
   revision?: string;
-  chunks: Uint8Array[];
-  receivedBytes: number;
 }
 
 type RpcWaitResult<T> = { kind: "ok"; value: T } | { kind: "error"; error: DaemonRpcError };
@@ -9541,10 +9539,8 @@ export class DaemonClientCore {
       if (transfer.maxBytes && transfer.size > transfer.maxBytes) {
         return;
       }
-      const chunkBytes = frame.payload.byteLength;
-      if (chunkBytes === 0) return;
-      if (chunkBytes > transfer.size - transfer.receivedBytes) {
-        const receivedBytes = transfer.receivedBytes + chunkBytes;
+      if (!appendFileChunk(transfer, frame.payload)) {
+        const receivedBytes = transfer.receivedBytes + frame.payload.byteLength;
         this.activeBinaryFileTransfers.delete(frame.requestId);
         transfer.chunks.length = 0;
         this.logger.warn(
@@ -9564,8 +9560,6 @@ export class DaemonClientCore {
         );
         return;
       }
-      transfer.receivedBytes += chunkBytes;
-      transfer.chunks.push(frame.payload);
       return;
     }
 
