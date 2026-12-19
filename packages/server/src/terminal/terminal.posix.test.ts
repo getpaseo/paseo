@@ -182,7 +182,7 @@ const DSR_HELPER_SCRIPT = `process.stdin.setRawMode(true);
 process.stdin.resume();
 const mode = process.argv[2] || "cursor";
 const query = mode === "private-cursor" ? "\\x1b[?6n" : mode === "status" ? "\\x1b[5n" : "\\x1b[6n";
-const pattern = mode === "private-cursor" ? /\\x1b\\[\\?(\\d+);(\\d+)(?:;\\d+)?R/ : mode === "status" ? /\\x1b\\[0n/ : /\\x1b\\[(\\d+);(\\d+)R/;
+const pattern = mode === "private-cursor" ? /\\x1b\\[\\?(\\d+);(\\d+)(?:;(\\d+))?R/ : mode === "status" ? /\\x1b\\[0n/ : /\\x1b\\[(\\d+);(\\d+)R/;
 let buf = "";
 const timer = setTimeout(() => {
   process.stdout.write("DSR_TIMEOUT\\n");
@@ -198,31 +198,11 @@ process.stdin.on("data", (chunk) => {
   if (mode === "status") {
     process.stdout.write("DSR_OK:status\\n");
   } else {
-    process.stdout.write("DSR_OK:" + match[1] + ":" + match[2] + "\\n");
+    process.stdout.write("DSR_OK:" + match[1] + ":" + match[2] + (match[3] ? ":" + match[3] : "") + "\\n");
   }
   process.exit(0);
 });
 process.stdout.write(query);
-`;
-
-const OSC11_HELPER_SCRIPT = `process.stdin.setRawMode(true);
-process.stdin.resume();
-let buf = "";
-const timer = setTimeout(() => {
-  process.stdout.write("OSC11_TIMEOUT\\n");
-  process.exit(2);
-}, 2500);
-process.stdin.on("data", (chunk) => {
-  buf += chunk.toString("binary");
-  const match = buf.match(/\\x1b\\](11;rgb:[0-9a-f/]+)(?:\\x1b\\\\|\\x07)/);
-  if (!match) {
-    return;
-  }
-  clearTimeout(timer);
-  process.stdout.write("OSC11_OK:ESC]" + match[1] + "\\n");
-  process.exit(0);
-});
-process.stdout.write("\\x1b]11;?\\x07");
 `;
 
 function writeDaHelper(prefix: string): string {
@@ -238,14 +218,6 @@ function writeDsrHelper(prefix: string): string {
   temporaryDirs.push(dir);
   const path = join(dir, "helper.cjs");
   writeFileSync(path, DSR_HELPER_SCRIPT);
-  return path;
-}
-
-function writeOsc11Helper(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  temporaryDirs.push(dir);
-  const path = join(dir, "helper.cjs");
-  writeFileSync(path, OSC11_HELPER_SCRIPT);
   return path;
 }
 
@@ -362,20 +334,12 @@ function isDsrOkLine(line: string): boolean {
   return line.startsWith("DSR_OK:");
 }
 
-function isOsc11OkLine(line: string): boolean {
-  return line.startsWith("OSC11_OK:");
-}
-
 function hasDaOkLine(state: TerminalState): boolean {
   return getLines(state).some(isDaOkLine);
 }
 
 function hasDsrOkLine(state: TerminalState): boolean {
   return getLines(state).some(isDsrOkLine);
-}
-
-function hasOsc11OkLine(state: TerminalState): boolean {
-  return getLines(state).some(isOsc11OkLine);
 }
 
 function lastNonEmptyLineIsPrompt(state: TerminalState): boolean {
@@ -1190,8 +1154,38 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForState(session, hasDsrOkLine);
 
       const ack = getLines(await readTerminalState(session)).find(isDsrOkLine) ?? "";
-      expect(ack).toMatch(/^DSR_OK:\d+:\d+$/);
+      expect(ack).toMatch(/^DSR_OK:\d+:\d+(:\d+)?$/);
     });
+
+    it.each([
+      ["xterm", /^DSR_OK:\d+:\d+$/],
+      ["ghostty", /^DSR_OK:\d+:\d+:1$/],
+    ])(
+      "answers a private cursor query with the %s engine named by the environment the terminal is created with",
+      async (engine, expected) => {
+        const helperPath = writeDsrHelper("terminal-dsr-engine-helper-");
+        const session = trackSession(
+          await createTerminal({
+            workspaceId: "ws-test",
+            cwd: "/tmp",
+            shell: "/bin/sh",
+            env: { PS1: "$ " },
+            baseEnv: {
+              PATH: process.env.PATH ?? "/usr/bin:/bin",
+              PASEO_TERMINAL_VT_ENGINE: engine,
+            },
+          }),
+        );
+        await waitForLines(session, ["$"]);
+
+        session.send({ type: "input", data: `${process.execPath} ${helperPath} private-cursor\r` });
+        await waitForState(session, hasDsrOkLine);
+
+        // DECXCPR carries a page number only in libghostty-vt's reply.
+        const ack = getLines(await readTerminalState(session)).find(isDsrOkLine) ?? "";
+        expect(ack).toMatch(expected);
+      },
+    );
 
     it("delivers DSR terminal-status replies to a foreground app on stdin", async () => {
       const helperPath = writeDsrHelper("terminal-dsr-status-helper-");
@@ -1214,7 +1208,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
     });
 
     it("delivers OSC 11 background-color replies to a foreground app on stdin", async () => {
-      const helperPath = writeOsc11Helper("terminal-osc11-helper-");
+      const helperPath = writeOscColorHelper("terminal-osc11-helper-");
 
       const session = trackSession(
         await createTerminal({
@@ -1226,11 +1220,8 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       );
       await waitForLines(session, ["$"]);
 
-      session.send({ type: "input", data: `${process.execPath} ${helperPath}\r` });
-      await waitForState(session, hasOsc11OkLine);
-
-      const ack = getLines(await readTerminalState(session)).find(isOsc11OkLine) ?? "";
-      expect(ack).toBe("OSC11_OK:ESC]11;rgb:0b0b/0b0b/0b0b");
+      session.send({ type: "input", data: `${process.execPath} ${helperPath} 11\r` });
+      await waitForOutputLine(session, "OSC_COLOR_OK:11:ESC]11;rgb:0b0b/0b0b/0b0b");
     });
 
     it("reports the terminal creation palette for OSC 10/11/12 queries and sets COLORFGBG", async () => {

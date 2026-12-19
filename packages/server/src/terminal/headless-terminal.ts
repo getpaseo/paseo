@@ -26,13 +26,18 @@ const OSC_COMMAND_FINISHED_PREFIX = "633;";
 
 export type TerminalVtEngine = "ghostty" | "xterm";
 
+// Process-wide, so a bad value is reported once however many terminals open.
 const warnedEngineValues = new Set<string>();
 
 /**
  * Which VT engine backs new terminals: `ghostty` unless PASEO_TERMINAL_VT_ENGINE=xterm asks for
- * the rollback engine. An unrecognized value is reported once and treated as the default.
+ * the rollback engine. An unrecognized value is reported once per `alreadyWarned` set and
+ * treated as the default.
  */
-export function resolveTerminalVtEngine(env: NodeJS.ProcessEnv = process.env): TerminalVtEngine {
+export function resolveTerminalVtEngine(
+  env: NodeJS.ProcessEnv = process.env,
+  alreadyWarned: Set<string> = warnedEngineValues,
+): TerminalVtEngine {
   const value = env.PASEO_TERMINAL_VT_ENGINE?.trim().toLowerCase();
   if (value === undefined || value === "" || value === "ghostty") {
     return "ghostty";
@@ -40,8 +45,8 @@ export function resolveTerminalVtEngine(env: NodeJS.ProcessEnv = process.env): T
   if (value === "xterm") {
     return "xterm";
   }
-  if (!warnedEngineValues.has(value)) {
-    warnedEngineValues.add(value);
+  if (!alreadyWarned.has(value)) {
+    alreadyWarned.add(value);
     console.warn(
       `Ignoring PASEO_TERMINAL_VT_ENGINE=${JSON.stringify(value)}; expected "ghostty" or "xterm". Using ghostty.`,
     );
@@ -187,6 +192,7 @@ function createGhosttyEmulator(
   // libghostty-vt answers every query itself, including `CSI ? u`, through onWritePty. The
   // tracker only records the input modes for the replay preamble, so its replies are dropped.
   const inputModes = new TerminalInputModeTracker();
+  let recoveredDuringWrite = false;
   const terminal = ghostty.createTerminal({
     rows: options.rows,
     cols: options.cols,
@@ -210,6 +216,9 @@ function createGhosttyEmulator(
         }
       },
       onRecovered: (error) => {
+        // The fresh screen reports no input modes, so replay must not either.
+        inputModes.reset();
+        recoveredDuringWrite = true;
         console.warn(
           `libghostty-vt trapped and its terminal was reset to an empty screen; other terminals are unaffected: ${error.message}`,
         );
@@ -225,8 +234,12 @@ function createGhosttyEmulator(
       return terminal.getSize().cols;
     },
     write(data, onCommitted) {
+      recoveredDuringWrite = false;
       terminal.write(data);
-      inputModes.feed(data);
+      // A write that trapped was discarded with the old screen; its modes never took effect.
+      if (!recoveredDuringWrite) {
+        inputModes.feed(data);
+      }
       onCommitted?.();
     },
     flush: (onFlushed) => onFlushed(),

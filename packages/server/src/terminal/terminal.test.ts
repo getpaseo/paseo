@@ -1429,32 +1429,6 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
 });
 
 describe.skipIf(isPlatform("win32"))("colors", () => {
-  // Ghostty replays a palette color as a 256-color index, xterm as the 16-color code.
-  it.each([
-    ["xterm", "\x1b[31m"],
-    ["ghostty", "\x1b[38;5;1m"],
-  ])(
-    "runs the %s engine named by the environment the terminal is created with",
-    async (engine, redForeground) => {
-      const session = trackSession(
-        await createTerminal({
-          workspaceId: "ws-test",
-          cwd: "/tmp",
-          shell: "/bin/sh",
-          env: { PS1: "$ " },
-          baseEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", PASEO_TERMINAL_VT_ENGINE: engine },
-        }),
-      );
-      await waitForLines(session, ["$"]);
-      session.send({ type: "input", data: "printf '\\033[31mRED\\033[0m'\r" });
-      await waitForLines(session, ["$ printf '\\033[31mRED\\033[0m'", "RED$"]);
-
-      const replay = Buffer.from(session.serializeReplay().data).toString("utf8");
-
-      expect(replay).toContain(`${redForeground}RED`);
-    },
-  );
-
   it("captures ANSI 16 color codes (mode 1)", async () => {
     const session = trackSession(
       await createTerminal({

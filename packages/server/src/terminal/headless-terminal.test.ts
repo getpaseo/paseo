@@ -82,8 +82,11 @@ describe("resolveTerminalVtEngine", () => {
   it("warns once about an unrecognized engine and uses ghostty", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    expect(resolveTerminalVtEngine({ PASEO_TERMINAL_VT_ENGINE: "vte" })).toBe("ghostty");
-    expect(resolveTerminalVtEngine({ PASEO_TERMINAL_VT_ENGINE: "vte" })).toBe("ghostty");
+    const alreadyWarned = new Set<string>();
+    const env = { PASEO_TERMINAL_VT_ENGINE: "vte" };
+
+    expect(resolveTerminalVtEngine(env, alreadyWarned)).toBe("ghostty");
+    expect(resolveTerminalVtEngine(env, alreadyWarned)).toBe("ghostty");
 
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]?.[0]).toContain("PASEO_TERMINAL_VT_ENGINE");
@@ -91,21 +94,15 @@ describe("resolveTerminalVtEngine", () => {
 });
 
 describe("engine option", () => {
-  // xterm keeps exactly the scrollback lines asked for; ghostty prunes whole pages.
-  async function retainedHistory(engine: TerminalVtEngine, processEngine: string): Promise<number> {
+  // DECXCPR carries a page number only in libghostty-vt's reply.
+  async function privateCursorReply(engine: TerminalVtEngine, processEngine: string) {
     vi.stubEnv("PASEO_TERMINAL_VT_ENGINE", processEngine);
     try {
-      const terminal = await createHeadlessTerminalEmulator({
-        rows: 4,
-        cols: 20,
-        engine,
-        scrollbackLines: 50,
-        palette: resolveTerminalPalette(undefined),
-        callbacks: { onWritePty: () => {}, onTitleChange: () => {}, onCommandFinished: () => {} },
-      });
+      const replies: string[] = [];
+      const terminal = await createEmulator(replies, engine);
       try {
-        await new Promise<void>((resolve) => terminal.write("line\r\n".repeat(300), resolve));
-        return terminal.getRetainedHistoryLines();
+        await new Promise<void>((resolve) => terminal.write("\x1b[?6n", resolve));
+        return replies.join("");
       } finally {
         terminal.dispose();
       }
@@ -115,11 +112,42 @@ describe("engine option", () => {
   }
 
   it("builds xterm when asked, whatever the process environment says", async () => {
-    expect(await retainedHistory("xterm", "ghostty")).toBe(50);
+    expect(await privateCursorReply("xterm", "ghostty")).toBe("\x1b[?1;1R");
   });
 
   it("builds ghostty when asked, whatever the process environment says", async () => {
-    expect(await retainedHistory("ghostty", "xterm")).toBeGreaterThan(50);
+    expect(await privateCursorReply("ghostty", "xterm")).toBe("\x1b[?1;1;1R");
+  });
+});
+
+describe("the ghostty engine after a WASM trap", () => {
+  it("replays no input modes from the screen it lost", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const terminal = await createHeadlessTerminalEmulator({
+      rows: 4,
+      cols: 20,
+      engine: "ghostty",
+      palette: resolveTerminalPalette(undefined),
+      callbacks: {
+        onWritePty: () => {
+          throw new WebAssembly.RuntimeError("unreachable");
+        },
+        onTitleChange: () => {},
+        onCommandFinished: () => {},
+      },
+    });
+    try {
+      await new Promise<void>((resolve) => terminal.write("\x1b[>1u", resolve));
+      expect(terminal.getInputModePreamble()).toBe("\x1b[=1;1u");
+
+      // The reply to this query traps; the Kitty flags set above go with the old screen.
+      await new Promise<void>((resolve) => terminal.write("\x1b[5n\x1b[>2u", resolve));
+
+      expect(terminal.getInputModePreamble()).toBe("");
+    } finally {
+      terminal.dispose();
+      vi.restoreAllMocks();
+    }
   });
 });
 
