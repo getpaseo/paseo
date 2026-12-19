@@ -1,4 +1,5 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
+import type { CommandError } from "../output/index.js";
 import { matchAgents, type connectToDaemon } from "./client.js";
 
 type DaemonClient = Awaited<ReturnType<typeof connectToDaemon>>;
@@ -18,6 +19,28 @@ export interface AgentLookupClient extends AgentDirectoryClient {
 }
 
 const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+export function validateAgentSelection(
+  command: "stop" | "delete",
+  id: string | undefined,
+  { all, cwd }: { all?: boolean; cwd?: string },
+): void {
+  const details = `Usage: paseo agent ${command} <id> | --all | --cwd <path>`;
+  if (!id && !all && !cwd) {
+    throw {
+      code: "MISSING_ARGUMENT",
+      message: "Agent ID required unless --all or --cwd is specified",
+      details,
+    } satisfies CommandError;
+  }
+  if ([id !== undefined, all, cwd !== undefined].filter(Boolean).length > 1) {
+    throw {
+      code: "INVALID_OPTIONS",
+      message: "Choose only one of an agent ID, --all or --cwd.",
+      details,
+    } satisfies CommandError;
+  }
+}
 
 /** Read the complete directory without agents moving between pages as they update. */
 export async function fetchAllAgents(

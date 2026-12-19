@@ -1,4 +1,5 @@
 import type { Command } from "commander";
+import { validateAgentSelection } from "../../utils/agent-directory.js";
 import { connectToDaemon } from "../../utils/client.js";
 import { isSameOrDescendantPath } from "../../utils/paths.js";
 import type { DaemonClient, FetchAgentHistoryEntry } from "@getpaseo/client/internal/daemon-client";
@@ -53,14 +54,7 @@ export async function runDeleteCommand(
   options: AgentDeleteOptions,
   _command: Command,
 ): Promise<AgentDeleteResult> {
-  if (!id && !options.all && !options.cwd) {
-    const error: CommandError = {
-      code: "MISSING_ARGUMENT",
-      message: "Agent ID required unless --all or --cwd is specified",
-      details: "Usage: paseo agent delete <id> | --all | --cwd <path>",
-    };
-    throw error;
-  }
+  validateAgentSelection("delete", id, options);
 
   const client = await connectToDaemon({ target: options.daemonTarget });
 

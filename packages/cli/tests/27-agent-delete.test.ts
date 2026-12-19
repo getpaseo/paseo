@@ -137,7 +137,7 @@ try {
   }
 
   {
-    console.log("Test 10: a missing full ID does not delete an agent titled with it");
+    console.log("Test 10: missing IDs and conflicting targets leave the stored agent intact");
     const missingId = "11111111-2222-4333-8444-555555555555";
     const titledId = "c9a97e5d-4a92-4646-a016-53032146d0a1";
     const dirs = await createTempDirs();
@@ -178,6 +178,22 @@ try {
         );
       }
 
+      for (const args of [
+        ["--cwd", dirs.workDir, "--all"],
+        [missingId, "--all"],
+        [missingId, "--cwd", dirs.workDir],
+      ]) {
+        for (const command of ["delete", "stop"]) {
+          const result = await runPaseoCli(daemon, [command, ...args, "--json"]);
+          assert.strictEqual(result.exitCode, 1, result.stdout);
+          assert.strictEqual(
+            JSON.parse(result.stderr).error.code,
+            "INVALID_OPTIONS",
+            result.stderr,
+          );
+        }
+      }
+
       const titled = await runPaseoCli(daemon, [
         "agent",
         "inspect",
@@ -191,7 +207,7 @@ try {
     } finally {
       await daemon.stop();
     }
-    console.log("✓ a missing full ID does not delete an agent titled with it\n");
+    console.log("✓ missing IDs and conflicting targets leave the stored agent intact\n");
   }
 } finally {
   await rm(paseoHome, { recursive: true, force: true });
