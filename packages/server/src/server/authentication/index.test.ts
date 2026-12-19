@@ -507,20 +507,29 @@ test("cancelling a sign-in before it saves does not announce an account change",
   }
 });
 
-test("a sign-in that fails after admitting its save still announces an account change", async () => {
+interface AuthenticateFlow {
+  resolve(output: unknown): void;
+  reject(error: Error): void;
+}
+
+/** Runs a sign-in that admits and acknowledges its save, ends it as told, and reports what callers see. */
+async function endAdmittedSignIn(end: (flow: AuthenticateFlow) => void) {
   const host = new AuthenticationService();
-  let fail!: (error: Error) => void;
-  let flow!: Promise<void>;
   const connected = { status: "connected" as const, accountLabel: "Previous Account" };
+  let flow!: AuthenticateFlow;
+  let authenticating!: () => void;
+  const started = new Promise<void>((resolve) => {
+    authenticating = resolve;
+  });
   host.register({
     metadata,
     port: {
       call: ({ operation }) => {
         if (operation === "status") return Promise.resolve(connected);
-        flow = new Promise<void>((_, reject) => {
-          fail = reject;
+        authenticating();
+        return new Promise<unknown>((resolve, reject) => {
+          flow = { resolve, reject };
         });
-        return flow;
       },
       cancel() {},
     },
@@ -532,49 +541,36 @@ test("a sign-in that fails after admitting its save still announces an account c
     host.subscribe((sourceId) => {
       notifications.push(sourceId);
     });
-    const attempt = host.start({ owner: "owner", sourceId: "fixture", methodId: "key" });
-    host.admitCommit({ pluginId: "plugin", id: attempt.id });
-    fail(new Error("cleanup failed after the new credentials were written"));
-    await flow.catch(() => {});
-    expect(notifications).toContain("fixture");
+    const { id } = host.start({ owner: "owner", sourceId: "fixture", methodId: "key" });
+    await started;
+    host.admitCommit({ pluginId: "plugin", id });
+    host.saved({ pluginId: "plugin", id });
+    end(flow);
+    await expect
+      .poll(() => host.get({ owner: "owner", id }).state, { timeout: 10_000 })
+      .not.toBe("finishing");
+    return { attempt: host.get({ owner: "owner", id }), notifications };
   } finally {
     host.close();
   }
+}
+
+test("a sign-in that throws after admitting its save fails and announces an account change", async () => {
+  const { attempt, notifications } = await endAdmittedSignIn((flow) =>
+    flow.reject(new Error("cleanup failed after the new credentials were written")),
+  );
+  expect(attempt.state).toBe("failed");
+  expect(attempt.error).toBe("Authentication failed; check source status and retry");
+  expect(notifications).toContain("fixture");
 });
 
-test("a sign-in that reports a failure after admitting its save still announces an account change", async () => {
-  const host = new AuthenticationService();
-  let finish!: (output: unknown) => void;
-  const connected = { status: "connected" as const, accountLabel: "Previous Account" };
-  host.register({
-    metadata,
-    port: {
-      call: ({ operation }) =>
-        operation === "status"
-          ? Promise.resolve(connected)
-          : new Promise<unknown>((resolve) => {
-              finish = resolve;
-            }),
-      cancel() {},
-    },
-    pluginId: "plugin",
-  });
-  try {
-    await expect.poll(() => host.list()[0]?.status, { timeout: 10_000 }).toEqual(connected);
-    const notifications: string[] = [];
-    host.subscribe((sourceId) => {
-      notifications.push(sourceId);
-    });
-    const attempt = host.start({ owner: "owner", sourceId: "fixture", methodId: "key" });
-    host.admitCommit({ pluginId: "plugin", id: attempt.id });
-    finish({ failure: "Cleanup failed after the new credentials were written" });
-    await expect
-      .poll(() => host.get({ owner: "owner", id: attempt.id }).state, { timeout: 10_000 })
-      .toBe("failed");
-    expect(notifications).toContain("fixture");
-  } finally {
-    host.close();
-  }
+test("a failure reported after an acknowledged save wins over success and announces an account change", async () => {
+  const { attempt, notifications } = await endAdmittedSignIn((flow) =>
+    flow.resolve({ failure: "Cleanup failed after the new credentials were written" }),
+  );
+  expect(attempt.state).toBe("failed");
+  expect(attempt.error).toBe("Cleanup failed after the new credentials were written");
+  expect(notifications).toContain("fixture");
 });
 
 test("registerSource supports login-only in-process sources, isLocalClient, and unavailable acquire", async () => {
