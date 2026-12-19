@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
 import type { PaneHost } from "@/panels/panel-manifest";
-import { AgentTabTooltipBody } from "@/screens/workspace/tabs/agent-tab-tooltip";
+import { AgentTabTooltipBody, toSingleLineTitle } from "@/screens/workspace/tabs/agent-tab-tooltip";
 import { TabMenu } from "@/screens/workspace/tabs/tab-menu";
 import {
   TabStrip,
@@ -56,6 +57,7 @@ export function WorkspaceTabs({
   availableWidth,
   ...stripProps
 }: WorkspaceTabsProps) {
+  const { t } = useTranslation();
   const workspace = useWorkspaceRef();
   const centerChrome = useCenterChromeLayout();
   const { commands, tabMeasurements } = useWorkspaceScreenModel();
@@ -64,20 +66,29 @@ export function WorkspaceTabs({
   const reloadAgent = useReloadAgent(workspace.serverId);
   const { presentations, handlePresentation } = useTabPresentations(tabs);
 
-  const items = useMemo<TabStripItem[]>(
-    () =>
-      tabs.map((tab) => ({
+  const loadingName = t("common.states.loading");
+  // A tab joins the strip once its panel has described it.
+  const { items, pendingTabKeys } = useMemo(() => {
+    const ready: TabStripItem[] = [];
+    const pending: string[] = [];
+    for (const tab of tabs) {
+      const presentation = presentations.get(tab.key);
+      if (!presentation) {
+        pending.push(tab.key);
+        continue;
+      }
+      const name = presentation.titleState === "loading" ? loadingName : presentation.tooltip;
+      ready.push({
         tab,
-        presentation: presentations.get(tab.key),
+        presentation,
+        name: tab.target.kind === "agent" ? toSingleLineTitle(name) : name,
         isActive: tab.tabId === activeTabId,
         isClosing: closingTabIds.has(tab.tabId),
-      })),
-    [activeTabId, closingTabIds, presentations, tabs],
-  );
-  const panePanelKinds = useMemo(
-    () => items.flatMap((item) => (item.presentation ? [item.tab.kind] : [])),
-    [items],
-  );
+      });
+    }
+    return { items: ready, pendingTabKeys: pending };
+  }, [activeTabId, closingTabIds, loadingName, presentations, tabs]);
+  const panePanelKinds = useMemo(() => items.map((item) => item.tab.kind), [items]);
 
   const handleSelect = useCallback(
     (tabId: string) => {
@@ -105,12 +116,12 @@ export function WorkspaceTabs({
     [paneId, reloadAgent],
   );
   const renderTooltip = useCallback(
-    (tab: WorkspaceTabDescriptor, title: string) =>
+    (tab: WorkspaceTabDescriptor, name: string) =>
       tab.target.kind === "agent" ? (
         <AgentTabTooltipBody
           serverId={workspace.serverId}
           agentId={tab.target.agentId}
-          title={title}
+          title={name}
         />
       ) : null,
     [workspace.serverId],
@@ -133,6 +144,7 @@ export function WorkspaceTabs({
       <TabStrip
         {...stripProps}
         tabs={items}
+        pendingTabKeys={pendingTabKeys}
         paneId={paneId}
         availableWidth={availableWidth ?? centerChrome.tabRailWidth}
         rail={host === "explorer" ? "sidebar" : "surface"}

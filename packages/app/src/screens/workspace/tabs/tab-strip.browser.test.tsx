@@ -40,6 +40,7 @@ function item(id: string, activeId: string): TabStripItem {
       icon: EmptyIcon,
       statusBucket: null,
     },
+    name: `Tab ${id}`,
     isActive: id === activeId,
     isClosing: false,
   };
@@ -49,14 +50,7 @@ const container = document.createElement("div");
 container.style.width = "600px";
 document.body.appendChild(container);
 const root = createRoot(container);
-// The browser keeps one real mouse across tests; this is where it waits, clear of the strip.
-const restingPlace = document.createElement("div");
-restingPlace.style.cssText = "position:fixed;right:0;bottom:0;width:40px;height:40px";
-restingPlace.dataset.testid = "resting-place";
-document.body.appendChild(restingPlace);
-
 afterEach(async () => {
-  await userEvent.hover(restingPlace);
   await act(async () => root.render(null));
 });
 
@@ -91,9 +85,15 @@ async function renderStrip(ids: string[], overrides: Partial<TabStripProps> = {}
 
 const chip = (id: string) => page.getByTestId(`workspace-tab-${id}`);
 const closeButton = (id: string) => page.getByTestId(`workspace-new-tab-close-${id}`);
-/** The close control is always mounted; its overlay is what shows and hides it. */
-const closeControlOpacity = (id: string) =>
-  getComputedStyle(closeButton(id).element().parentElement!).opacity;
+/** Whether the close button is drawn and takes the pointer; it stays mounted while hidden. */
+function isCloseShown(id: string): boolean {
+  const button = closeButton(id).element();
+  const { x, y, width, height } = button.getBoundingClientRect();
+  return (
+    button.checkVisibility({ opacityProperty: true }) &&
+    button.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+  );
+}
 
 describe("TabStrip", () => {
   it("draws the tabs it is given and reports selection and close by tab id", async () => {
@@ -117,36 +117,14 @@ describe("TabStrip", () => {
   it("shows the close control of the hovered tab, including while the pointer is on it", async () => {
     await renderStrip(["a", "b", "c"]);
     await userEvent.hover(chip("a"));
-    await expect.poll(() => closeControlOpacity("a")).toBe("1");
-    expect(closeControlOpacity("b")).toBe("0");
+    await expect.poll(() => isCloseShown("a")).toBe(true);
+    expect(isCloseShown("b")).toBe(false);
 
     await userEvent.hover(closeButton("a"));
-    await expect.poll(() => closeControlOpacity("a")).toBe("1");
+    await expect.poll(() => isCloseShown("a")).toBe(true);
 
     await userEvent.hover(chip("b"));
-    await expect.poll(() => closeControlOpacity("b")).toBe("1");
-    expect(closeControlOpacity("a")).toBe("0");
-  });
-
-  it("gives the tab that moves under a still pointer the close control", async () => {
-    await renderStrip(["a", "b", "c"]);
-    const { x, y, width, height } = closeButton("a").element().getBoundingClientRect();
-    const clientX = x + width / 2;
-    const clientY = y + height / 2;
-    // A real mouse move lets Chromium synthesize a second pointerover on layout.
-    // Send only the events before the close to reproduce a missed boundary event.
-    const pointer = { bubbles: true, pointerType: "mouse", clientX, clientY };
-    await act(async () => {
-      chip("a").element().dispatchEvent(new PointerEvent("pointerover", pointer));
-      chip("a").element().dispatchEvent(new PointerEvent("pointermove", pointer));
-    });
-    await expect.poll(() => closeControlOpacity("a")).toBe("1");
-
-    await renderStrip(["b", "c"]);
-    await expect
-      .poll(() => closeButton("b").element().contains(document.elementFromPoint(clientX, clientY)))
-      .toBe(true);
-    expect(closeControlOpacity("b")).toBe("1");
-    expect(closeControlOpacity("c")).toBe("0");
+    await expect.poll(() => isCloseShown("b")).toBe(true);
+    expect(isCloseShown("a")).toBe(false);
   });
 });

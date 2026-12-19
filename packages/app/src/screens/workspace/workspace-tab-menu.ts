@@ -107,7 +107,6 @@ interface BuildWorkspaceDesktopTabActionsInput {
 export interface WorkspaceDesktopTabActions {
   contextMenuTestId: string;
   menuEntries: WorkspaceTabMenuEntry[];
-  closeButtonTestId: string;
 }
 
 function buildCloseBeforeLabel(
@@ -341,6 +340,5 @@ export function buildWorkspaceDesktopTabActions(
       onCloseOtherTabs: input.onCloseOtherTabs,
       labels: input.labels,
     }),
-    closeButtonTestId: getCloseButtonTestId(input.tab),
   };
 }

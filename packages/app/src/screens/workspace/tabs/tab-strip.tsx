@@ -101,7 +101,6 @@ const TAB_MIN_WIDTH = 64;
 const TAB_MAX_WIDTH = 160;
 const TAB_CLOSE_BUTTON_RESERVED_WIDTH = 0;
 const TAB_LABEL_LAYOUT_ALLOWANCE = 4;
-const AGENT_TOOLTIP_TITLE_MAX_LENGTH = 80;
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedX = withUnistyles(X);
@@ -114,15 +113,6 @@ const ThemedMinimize = withUnistyles(Minimize);
 const foregroundColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const extraMutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundExtraMuted });
-
-function normalizeAgentTooltipTitle(title: string): string {
-  return title.replace(/\s+/g, " ").trim();
-}
-
-function formatAgentTooltipTitle(singleLineTitle: string): string {
-  if (singleLineTitle.length <= AGENT_TOOLTIP_TITLE_MAX_LENGTH) return singleLineTitle;
-  return `${singleLineTitle.slice(0, AGENT_TOOLTIP_TITLE_MAX_LENGTH - 1).trimEnd()}…`;
-}
 
 function TabLabelMeasurement({
   tabKey,
@@ -317,14 +307,11 @@ function WorkspaceExitFocusModeButton({
 
 export interface TabStripItem {
   tab: WorkspaceTabDescriptor;
-  /** Undefined until the panel has described itself. The strip draws the tab from then on. */
-  presentation: WorkspaceTabPresentation | undefined;
+  presentation: WorkspaceTabPresentation;
+  /** The chip's accessible name, and its tooltip text when there is no richer body. */
+  name: string;
   isActive: boolean;
   isClosing: boolean;
-}
-
-interface ResolvedTabStripItem extends TabStripItem {
-  presentation: WorkspaceTabPresentation;
 }
 
 export interface TabMenuContext {
@@ -346,7 +333,7 @@ interface WorkspaceTabLabel {
 
 interface WorkspaceTabTrackSnapshot {
   signature: string;
-  tabs: ResolvedTabStripItem[];
+  tabs: TabStripItem[];
   labels: WorkspaceTabLabel[];
   labelWidths: number[];
 }
@@ -378,7 +365,9 @@ function sameWidths(left: number[], right: number[]): boolean {
 }
 
 export interface TabStripProps {
-  tabs: readonly TabStripItem[];
+  tabs: TabStripItem[];
+  /** Keys of tabs that are on their way, so their measurements are kept for them. */
+  pendingTabKeys?: readonly string[];
   /** Label widths that outlive the strip, so it lays out on its first frame when it mounts again. */
   measurements: TabMeasurements;
   /** The surface the strip paints. */
@@ -391,8 +380,8 @@ export interface TabStripProps {
   onReorder: (tabIds: string[]) => void;
   /** The tab's context menu content. */
   renderMenu: (tab: WorkspaceTabDescriptor, context: TabMenuContext) => ReactNode;
-  /** A richer tooltip body than the tab's title, or null to show the title. */
-  renderTooltip?: (tab: WorkspaceTabDescriptor, title: string) => ReactNode;
+  /** A richer tooltip body than the tab's name, or null to show the name. */
+  renderTooltip?: (tab: WorkspaceTabDescriptor, name: string) => ReactNode;
   renderNewTabMenu: () => ReactNode;
   externalDndContext?: boolean;
   activeDragTabId?: string | null;
@@ -409,7 +398,8 @@ export interface TabStripProps {
   availableWidth: number;
 }
 
-const EMPTY_RESOLVED_TAB_ROWS: ResolvedTabStripItem[] = [];
+const NO_TAB_KEYS: readonly string[] = [];
+const NO_TABS: TabStripItem[] = [];
 
 function getFallbackTabLabel(
   tab: WorkspaceTabDescriptor,
@@ -555,8 +545,7 @@ function TabChip({
   rail,
   isClosingTab,
   presentation,
-  tooltipLabel,
-  accessibilityLabel,
+  name,
   onSelect,
   onClose,
   renderMenu,
@@ -576,8 +565,7 @@ function TabChip({
   rail: WorkspaceTabRailSurface;
   isClosingTab: boolean;
   presentation: WorkspaceTabPresentation;
-  tooltipLabel: string;
-  accessibilityLabel: string;
+  name: string;
   onSelect: TabStripProps["onSelect"];
   onClose: TabStripProps["onClose"];
   renderMenu: TabStripProps["renderMenu"];
@@ -693,7 +681,7 @@ function TabChip({
               style={tabChipStyle}
               onPress={handleSelect}
               accessibilityRole="button"
-              accessibilityLabel={accessibilityLabel}
+              accessibilityLabel={name}
               accessibilityState={tabAccessibilityState}
               aria-selected={isActive}
             >
@@ -715,9 +703,7 @@ function TabChip({
             maxWidth={720}
             testID={`workspace-tab-tooltip-${testIdentity}`}
           >
-            {renderTooltip?.(tab, tooltipLabel) ?? (
-              <Text style={styles.newTabTooltipText}>{tooltipLabel}</Text>
-            )}
+            {renderTooltip?.(tab, name) ?? <Text style={styles.newTabTooltipText}>{name}</Text>}
           </TooltipContent>
         </Tooltip>
 
@@ -836,7 +822,7 @@ function useTabLabelMeasurements(
 }
 
 function useWorkspaceTabTrackSnapshot(input: {
-  tabs: ResolvedTabStripItem[];
+  tabs: TabStripItem[];
   tabLabels: WorkspaceTabLabel[];
   tabLabelSignature: string;
   tabsContainerWidth: number;
@@ -882,7 +868,8 @@ function useWorkspaceTabTrackSnapshot(input: {
 }
 
 export function TabStrip({
-  tabs: items,
+  tabs,
+  pendingTabKeys = NO_TAB_KEYS,
   measurements,
   rail = "surface",
   paneId,
@@ -910,12 +897,11 @@ export function TabStrip({
   const isCompact = useIsCompactFormFactor();
   const newTabKeys = useShortcutKeys("paseo/workspace.tab.menu.open");
   const tabScrollBoundary = useHorizontalScrollBoundary();
-  const tabs = useMemo(
-    () => items.filter((item): item is ResolvedTabStripItem => item.presentation !== undefined),
-    [items],
+  const expectedTabKeys = useMemo(
+    () => new Set([...tabs.map((item) => item.tab.key), ...pendingTabKeys]),
+    [pendingTabKeys, tabs],
   );
-  const expectedTabKeys = useMemo(() => new Set(items.map((item) => item.tab.key)), [items]);
-  usePostUnarchiveRevealHold(tabs.length < items.length);
+  usePostUnarchiveRevealHold(pendingTabKeys.length > 0);
   const { labelMeasurements, handleTabLabelLayout } = useTabLabelMeasurements(
     measurements,
     expectedTabKeys,
@@ -967,7 +953,7 @@ export function TabStrip({
 
   const displayedTabs = useMemo(() => {
     if (!trackSnapshot) {
-      return EMPTY_RESOLVED_TAB_ROWS;
+      return NO_TABS;
     }
     const currentTabs = new Map(
       tabs.map((tab, index) => [tab.tab.key, { tab, label: tabLabels[index]?.label }]),
@@ -1002,7 +988,7 @@ export function TabStrip({
   }, [layout.requiresHorizontalScrollFallback, tabsScrollRef]);
 
   const handleDragEnd = useCallback(
-    (nextTabs: ResolvedTabStripItem[]) => {
+    (nextTabs: TabStripItem[]) => {
       onReorder(nextTabs.map((item) => item.tab.tabId));
     },
     [onReorder],
@@ -1010,7 +996,7 @@ export function TabStrip({
 
   const getTabDragData = useMemo(() => {
     if (!paneId) return undefined;
-    return (tab: ResolvedTabStripItem) => ({
+    return (tab: TabStripItem) => ({
       kind: "workspace-tab" as const,
       paneId,
       tabId: tab.tab.tabId,
@@ -1020,7 +1006,7 @@ export function TabStrip({
   const onSidebar = rail === "sidebar";
 
   const renderTab = useCallback(
-    ({ item, index, dragHandleProps, isActive }: DraggableRenderItemInfo<ResolvedTabStripItem>) => {
+    ({ item, index, dragHandleProps, isActive }: DraggableRenderItemInfo<TabStripItem>) => {
       const shouldShowCloseButton =
         layout.closeButtonPolicy === "all" && item.presentation.showCloseButton;
       const layoutItem = layout.items[index] ?? null;
@@ -1205,7 +1191,7 @@ function TabSlot({
   showDropIndicatorBefore,
   showDropIndicatorAfter,
 }: {
-  item: ResolvedTabStripItem;
+  item: TabStripItem;
   isFocused: boolean;
   isDragging: boolean;
   index: number;
@@ -1222,20 +1208,6 @@ function TabSlot({
   showDropIndicatorBefore: boolean;
   showDropIndicatorAfter: boolean;
 }) {
-  const { t } = useTranslation();
-  const presentation = item.presentation;
-
-  const rawTooltipLabel =
-    presentation.titleState === "loading" ? t("common.states.loading") : presentation.tooltip;
-  const accessibilityLabel =
-    item.tab.target.kind === "agent"
-      ? normalizeAgentTooltipTitle(rawTooltipLabel)
-      : rawTooltipLabel;
-  const tooltipLabel =
-    item.tab.target.kind === "agent"
-      ? formatAgentTooltipTitle(accessibilityLabel)
-      : rawTooltipLabel;
-
   return (
     <View style={styles.tabSlot}>
       {showDropIndicatorBefore ? (
@@ -1253,9 +1225,8 @@ function TabSlot({
         showCloseButton={showCloseButton}
         rail={rail}
         isClosingTab={item.isClosing}
-        presentation={presentation}
-        tooltipLabel={tooltipLabel}
-        accessibilityLabel={accessibilityLabel}
+        presentation={item.presentation}
+        name={item.name}
         onSelect={onSelect}
         onClose={onClose}
         renderMenu={renderMenu}

@@ -1040,12 +1040,15 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       });
       const hit = () => document.elementFromPoint(clientX, clientY);
       expect(first.element().contains(hit())).toBe(true);
+      const isDrawn = (element: Element) => element.checkVisibility({ opacityProperty: true });
+      expect(isDrawn(first.element())).toBe(true);
 
       await renderTabs(1);
       await expect.element(page.getByTestId("workspace-tab-first")).not.toBeInTheDocument();
       const second = page.getByTestId("workspace-new-tab-close-second");
       // A locator click would move the mouse and hide the bug.
       await expect.poll(() => second.element().contains(hit())).toBe(true);
+      expect(isDrawn(second.element())).toBe(true);
     } finally {
       model.dispose();
       queryClient.clear();
