@@ -1,6 +1,6 @@
 import { constants as fsConstants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
-import { delimiter, dirname, isAbsolute, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import type { ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
 import which from "which";
@@ -185,15 +185,35 @@ async function isLocalExecutable(candidate: string): Promise<boolean> {
 export interface ExecutableResolutionOptions {
   probeTimeoutMs?: number;
   env?: ProcessEnvRecord;
+  /** Absolute directories checked in order when a bare command name is missing from PATH. */
+  fallbackDirs?: readonly string[];
   /** When false, resolves using the same candidate rules (including Windows WinGet fallback) without spawning `--version`. */
   probe?: boolean;
 }
 
+function normalizeFallbackDirs(fallbackDirs: readonly string[] | undefined): string[] {
+  if (!fallbackDirs?.length) return [];
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const dir of fallbackDirs) {
+    const trimmed = dir.trim();
+    if (!trimmed || !isAbsolute(trimmed) || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    normalized.push(trimmed);
+  }
+  return normalized;
+}
+
 async function findExecutableUncached(
   trimmed: string,
-  options: { probeTimeoutMs: number; env?: ProcessEnvRecord; probe: boolean },
+  options: {
+    probeTimeoutMs: number;
+    env?: ProcessEnvRecord;
+    fallbackDirs: readonly string[];
+    probe: boolean;
+  },
 ): Promise<string | null> {
-  const { probeTimeoutMs, env, probe } = options;
+  const { probeTimeoutMs, env, fallbackDirs, probe } = options;
   const checkCandidate = probe
     ? (command: string, timeout: number) =>
         probeExecutable(command, { probeTimeoutMs: timeout, env })
@@ -205,6 +225,7 @@ async function findExecutableUncached(
       probeExecutable: checkCandidate,
       exists: pathExistsAsync,
       localAppData: env?.LOCALAPPDATA,
+      fallbackDirs,
       probeTimeoutMs,
     });
   }
@@ -219,6 +240,12 @@ async function findExecutableUncached(
       return candidate;
     }
   }
+  for (const dir of fallbackDirs) {
+    const candidate = join(dir, trimmed);
+    if (await checkCandidate(candidate, probeTimeoutMs)) {
+      return candidate;
+    }
+  }
   return null;
 }
 
@@ -229,6 +256,7 @@ export async function findExecutable(
   const {
     probeTimeoutMs = PROBE_TIMEOUT_MS,
     env,
+    fallbackDirs: rawFallbackDirs,
     probe = true,
   } = typeof options === "number" ? { probeTimeoutMs: options } : options;
   const trimmed = name.trim();
@@ -236,11 +264,12 @@ export async function findExecutable(
     return null;
   }
 
-  const cacheKey = buildExecutableCacheKey(trimmed, env, probe);
+  const fallbackDirs = normalizeFallbackDirs(rawFallbackDirs);
+  const cacheKey = buildExecutableCacheKey(trimmed, env, probe, fallbackDirs);
   return getCachedOrInFlightExecutable(
     cacheKey,
     trimmed,
-    () => findExecutableUncached(trimmed, { probeTimeoutMs, env, probe }),
+    () => findExecutableUncached(trimmed, { probeTimeoutMs, env, fallbackDirs, probe }),
     isLocalExecutable,
   );
 }

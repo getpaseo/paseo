@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
 import { PluginSessionHistory } from "./plugin-session-history.js";
-import { resolve as resolvePath } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import type { Logger } from "pino";
 import type { JsonValue, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstallationInspection } from "@getpaseo/protocol/messages";
@@ -193,6 +194,20 @@ class ProviderExecutableNotFoundError extends Error {
   }
 }
 
+function userLocalBinDirs(env: Readonly<Record<string, string>>): string[] {
+  const dirs: string[] = [];
+  if (process.platform === "win32") {
+    const profile = env.USERPROFILE || process.env.USERPROFILE || homedir();
+    if (profile) dirs.push(join(profile, ".local", "bin"));
+    return dirs;
+  }
+  const xdgBinHome = env.XDG_BIN_HOME || process.env.XDG_BIN_HOME;
+  if (xdgBinHome) dirs.push(xdgBinHome);
+  const home = env.HOME || process.env.HOME || homedir();
+  if (home) dirs.push(join(home, ".local", "bin"));
+  return dirs;
+}
+
 class ProviderRuntime {
   private connection: ProviderConnection | null = null;
   connectedLaunch: ProviderLaunch | undefined;
@@ -234,10 +249,17 @@ class ProviderRuntime {
     if (launch.source !== "override") launch.args.unshift(...command.slice(1));
     const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
     launch.env = env;
+    const fallbackDirs =
+      launch.source !== "override" && this.runtimeSettings?.env?.PATH === undefined
+        ? userLocalBinDirs(env)
+        : undefined;
     return {
       launch,
       env,
-      availability: await checkProviderLaunchAvailable(launch, undefined, options),
+      availability: await checkProviderLaunchAvailable(launch, undefined, {
+        ...options,
+        fallbackDirs,
+      }),
     };
   }
 
@@ -2536,6 +2558,8 @@ const FORMER_ACP_PROVIDERS = new Set<string>([
   "goose",
   // COMPAT(hermesProvider): added in v0.17.4, remove after 2027-05-23 once legacy handles have migrated.
   "hermes",
+  // COMPAT(mistralVibeProvider): added in v0.22.0, remove after 2027-12-19 once legacy handles have migrated.
+  "mistral-vibe",
 ]);
 
 function decodePersistence(handle: AgentPersistenceHandle): ProviderPersistence {

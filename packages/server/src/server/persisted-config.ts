@@ -216,26 +216,30 @@ function isLegacyProviderEntry(value: unknown): boolean {
 }
 
 // Catalog providers that moved from `extends: "acp"` to a bundled plugin with the same ID.
-const BUNDLED_FORMER_ACP_PROVIDERS = [
+const BUNDLED_FORMER_ACP_PROVIDERS: ReadonlyArray<{
+  id: string;
+  defaultCommand: readonly string[];
+}> = [
   // COMPAT(gooseProvider): added in v0.17.0, remove after 2027-05-20 once legacy configs have migrated.
-  "goose",
+  { id: "goose", defaultCommand: ["goose", "acp"] },
   // COMPAT(hermesProvider): added in v0.17.4, remove after 2027-05-23 once legacy configs have migrated.
-  "hermes",
-] as const;
+  { id: "hermes", defaultCommand: ["hermes", "acp"] },
+  // COMPAT(mistralVibeProvider): added in v0.22.0, remove after 2027-12-19 once legacy configs have migrated.
+  { id: "mistral-vibe", defaultCommand: ["vibe-acp"] },
+];
 
 function normalizeAgentProviders(value: unknown): unknown {
   if (!isConfigRecord(value)) return value;
 
   const rawProviders: Record<string, unknown> = { ...value };
-  for (const providerId of BUNDLED_FORMER_ACP_PROVIDERS) {
+  for (const { id: providerId, defaultCommand } of BUNDLED_FORMER_ACP_PROVIDERS) {
     const entry = configRecord(rawProviders[providerId]);
     if (entry?.extends !== "acp") continue;
     const { extends: _base, description: _description, command, ...overrides } = entry;
     const usesDefaultCommand =
       Array.isArray(command) &&
-      command.length === 2 &&
-      command[0] === providerId &&
-      command[1] === "acp";
+      command.length === defaultCommand.length &&
+      command.every((arg, index) => arg === defaultCommand[index]);
     rawProviders[providerId] = {
       ...overrides,
       ...(command !== undefined && !usesDefaultCommand ? { command } : {}),

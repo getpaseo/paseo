@@ -2444,6 +2444,67 @@ lines.on("line", (line) => {
     }
   });
 
+  it("preserves model descriptions and _meta on discovered models for transformers", async () => {
+    const executable = await fakeAcp(`const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: {} } });
+  else if (message.method === "session/new") send({
+    jsonrpc: "2.0",
+    id: message.id,
+    result: {
+      sessionId: "native-1",
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "devstral-2",
+          options: [
+            { value: "devstral-2", name: "Devstral 2", description: "mistral/devstral-2", _meta: { thinking_levels: ["low", "high"] } },
+            { value: "devstral-small", name: "Devstral Small", _meta: { thinking_levels: ["off", "high"] } },
+          ],
+        },
+      ],
+    },
+  });
+});`);
+    const registration = runAcpProvider({
+      id: "meta-models",
+      label: "Meta Models",
+      command: [process.execPath, executable],
+    });
+    const connection = await registration.connect({ versions: [1], capabilities: [] });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({ type: "catalog", requestId: "catalog-1", cwd: process.cwd() });
+      const event = await waitForEvent(
+        events,
+        (candidate) => candidate.type === "catalog" || candidate.type === "request.failed",
+      );
+      if (event.type !== "catalog") throw new Error(`Expected catalog, got ${event.type}`);
+      expect(event.catalog.models).toEqual([
+        {
+          id: "devstral-2",
+          label: "Devstral 2",
+          description: "mistral/devstral-2",
+          metadata: { thinking_levels: ["low", "high"] },
+        },
+        {
+          id: "devstral-small",
+          label: "Devstral Small",
+          metadata: { thinking_levels: ["off", "high"] },
+        },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("selects the model control when an agent files several controls under the model category", async () => {
     const executable = await fakeAcp(`const readline = require("node:readline");
 const lines = readline.createInterface({ input: process.stdin });

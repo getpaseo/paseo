@@ -3292,7 +3292,12 @@ function toProviderConfigState(
     model: selectedValue(model),
     mode: selectedValue(modeConfig) ?? modes?.currentModeId,
     thinkingOption: selectedValue(thinking),
-    models: selectOptions(model).map((option) => ({ id: option.value, label: option.label })),
+    models: selectOptions(model).map((option) => {
+      const mapped: ProviderModel = { id: option.value, label: option.label };
+      if (option.description !== undefined) mapped.description = option.description;
+      if (option.metadata !== undefined) mapped.metadata = option.metadata;
+      return mapped;
+    }),
     modes: modeConfig
       ? selectOptions(modeConfig).map((option) => ({
           id: option.value,
@@ -3363,9 +3368,21 @@ function toProviderSetting(option: SessionConfigOption): ProviderSetting {
   };
 }
 
-function selectOptions(
-  option: SessionConfigOption | undefined,
-): Array<{ label: string; value: string; description?: string }> {
+function optionalJsonRecord(
+  value: unknown,
+): Record<string, ReturnType<typeof jsonValue>> | undefined {
+  if (value == null) return undefined;
+  const parsed = jsonValue(value);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  return parsed;
+}
+
+function selectOptions(option: SessionConfigOption | undefined): Array<{
+  label: string;
+  value: string;
+  description?: string;
+  metadata?: Record<string, ReturnType<typeof jsonValue>>;
+}> {
   if (!option || option.type === "boolean") return [];
   return option.options.flatMap((candidate) =>
     "group" in candidate
@@ -3373,12 +3390,14 @@ function selectOptions(
           label: nested.name,
           value: nested.value,
           description: nested.description ?? undefined,
+          metadata: optionalJsonRecord(nested._meta),
         }))
       : [
           {
             label: candidate.name,
             value: candidate.value,
             description: candidate.description ?? undefined,
+            metadata: optionalJsonRecord(candidate._meta),
           },
         ],
   );

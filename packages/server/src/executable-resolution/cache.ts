@@ -92,6 +92,7 @@ export function buildExecutableCacheKey(
   trimmedName: string,
   env: ProcessEnvRecord | undefined,
   probe: boolean,
+  fallbackDirs: readonly string[] = [],
 ): string {
   const pathEnv = env?.PATH !== undefined ? env.PATH : (process.env.PATH ?? "");
   const pathExtEnv = env?.PATHEXT !== undefined ? env.PATHEXT : (process.env.PATHEXT ?? "");
@@ -106,6 +107,7 @@ export function buildExecutableCacheKey(
     localAppData,
     probe,
     relativeCwd,
+    fallbackDirs,
   ]);
 }
 
