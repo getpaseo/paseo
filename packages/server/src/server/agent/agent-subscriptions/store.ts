@@ -12,6 +12,46 @@ export interface AgentSubscription {
   updatedAt: string;
 }
 
+export type AgentSubscriptionReceiptReason = "finished" | "errored" | "was canceled";
+
+/** A durable record that a settled-turn notice was delivered to a subscriber. */
+export interface AgentSubscriptionReceipt {
+  id: string;
+  subscriberAgentId: string;
+  targetAgentId: string;
+  /** Null when the target lives on the local daemon. */
+  targetServerId: string | null;
+  /** The target's settled turn or outcome token the notice reported. */
+  turnId: string;
+  reason: AgentSubscriptionReceiptReason;
+  messageId: string;
+  deliveredAt: string;
+  subscriberInternal: boolean;
+  targetInternal: boolean;
+}
+
+export interface AgentSubscriptionReceiptFilter {
+  subscriberAgentId?: string;
+  targetAgentId?: string;
+  targetServerId?: string | null;
+  turnId?: string;
+  limit?: number;
+  offset?: number;
+  excludeInternal?: boolean;
+}
+
+export interface RecordAgentSubscriptionReceiptInput {
+  subscriptionId: string;
+  subscriberAgentId: string;
+  targetAgentId: string;
+  targetServerId: string | null;
+  turnId: string;
+  reason: AgentSubscriptionReceiptReason;
+  messageId: string;
+  subscriberInternal?: boolean;
+  targetInternal?: boolean;
+}
+
 export interface AgentSubscriptionUpsertInput {
   subscriberAgentId: string;
   targetAgentId: string;
@@ -32,6 +72,8 @@ export interface AgentSubscriptionStore {
   ): Promise<AgentSubscription | null>;
   upsert(input: AgentSubscriptionUpsertInput): Promise<AgentSubscription>;
   updateLastNotifiedTurnId(id: string, turnId: string | null): Promise<void>;
+  recordReceipt(input: RecordAgentSubscriptionReceiptInput): Promise<AgentSubscriptionReceipt>;
+  listReceipts(filter?: AgentSubscriptionReceiptFilter): Promise<AgentSubscriptionReceipt[]>;
   remove(id: string): Promise<boolean>;
   removeEdge(
     subscriberAgentId: string,

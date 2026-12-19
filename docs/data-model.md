@@ -236,7 +236,13 @@ bytes and lone surrogates round-trip through `node:sqlite`. See [agent-lifecycle
 `target_agent_id`, `target_server_id`, `bound_to_parent`, `last_notified_turn_id`). Each edge is
 unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''))`. Legacy
 `$PASEO_HOME/finish-subscriptions.json` files are migrated once on startup and renamed to
-`.migrated`. See [agent-lifecycle.md](agent-lifecycle.md#relationships).
+`.migrated`.
+
+`agent_subscription_receipts` stores one durable dispatched-notice receipt per
+`(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''), turn_id, reason)` with the
+delivered `message_id` and `delivered_at` time. Rows outlive later turns and subscription removal;
+writes prune rows older than 30 days and reads exclude them. See
+[agent-lifecycle.md](agent-lifecycle.md#relationships).
 
 ### Access
 

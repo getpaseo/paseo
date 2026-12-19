@@ -213,6 +213,17 @@ deleted (or a remote host registration is removed). Unloading an idle runtime (`
 subscriptions intact. On first start after upgrade, any legacy `$PASEO_HOME/finish-subscriptions.json`
 is migrated into SQLite and renamed to `.migrated`.
 
+Each settled-turn notice that is actually dispatched also writes a durable row to
+`agent_subscription_receipts`, keyed by subscriber, target, target server, turn token and reason. The
+receipt records the delivered message id and time, remains readable after later turns and
+subscription removal, and is pruned on write and excluded from reads after 30 days. Daemon clients
+read receipts with
+`agents.listAgentFinishReceipts({ subscriberAgentId?, targetAgentId?, serverId?, turnId?, limit?, offset? })`,
+which maps to the `agent.finish_receipts.list.request` WebSocket message and returns
+`{ receipts, hasMore }`; internal agents, unknown-visibility agents, and remote targets without a
+visible remote snapshot are omitted. A client can therefore confirm whether a specific settled turn
+was delivered to a specific recipient instead of inferring it from an active subscription watch.
+
 Bootstrap restores subscriptions after repairing stale running records to `closed` and before opening
 ingress. Restart reconciliation checks `lastNotifiedTurnId` so an already-reported settled turn does
 not replay after a restart. A target chosen for restart recovery is observed after its resume is sent

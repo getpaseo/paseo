@@ -1,9 +1,29 @@
 import { randomUUID } from "node:crypto";
 import type {
   AgentSubscription,
+  AgentSubscriptionReceipt,
+  AgentSubscriptionReceiptFilter,
   AgentSubscriptionStore,
   AgentSubscriptionUpsertInput,
+  RecordAgentSubscriptionReceiptInput,
 } from "../store.js";
+
+const RECEIPT_RETENTION_MS = 30 * 24 * 60 * 60_000;
+
+function receiptKey(
+  input: Pick<
+    AgentSubscriptionReceipt,
+    "subscriberAgentId" | "targetAgentId" | "targetServerId" | "turnId" | "reason"
+  >,
+): string {
+  return JSON.stringify([
+    input.subscriberAgentId,
+    input.targetAgentId,
+    input.targetServerId ?? "",
+    input.turnId,
+    input.reason,
+  ]);
+}
 
 function edgeKey(
   subscriberAgentId: string,
@@ -16,8 +36,10 @@ function edgeKey(
 export function createMemoryAgentSubscriptionStore(): AgentSubscriptionStore {
   const byId = new Map<string, AgentSubscription>();
   const idByEdge = new Map<string, string>();
+  const receiptsById = new Map<string, AgentSubscriptionReceipt>();
+  const receiptIdByKey = new Map<string, string>();
 
-  function clone(record: AgentSubscription): AgentSubscription {
+  function clone<T extends AgentSubscription | AgentSubscriptionReceipt>(record: T): T {
     return { ...record };
   }
 
@@ -88,6 +110,69 @@ export function createMemoryAgentSubscriptionStore(): AgentSubscriptionStore {
         lastNotifiedTurnId: turnId,
         updatedAt: new Date().toISOString(),
       });
+    },
+
+    async recordReceipt(input: RecordAgentSubscriptionReceiptInput) {
+      const now = new Date().toISOString();
+      const cutoff = Date.parse(now) - RECEIPT_RETENTION_MS;
+      for (const [id, receipt] of receiptsById) {
+        if (Date.parse(receipt.deliveredAt) < cutoff) {
+          receiptsById.delete(id);
+          receiptIdByKey.delete(receiptKey(receipt));
+        }
+      }
+      const existingSub = byId.get(input.subscriptionId);
+      if (existingSub) {
+        byId.set(input.subscriptionId, {
+          ...existingSub,
+          lastNotifiedTurnId: input.turnId,
+          updatedAt: now,
+        });
+      }
+      const key = receiptKey(input);
+      const existingId = receiptIdByKey.get(key);
+      const existing = existingId ? receiptsById.get(existingId) : undefined;
+      const receipt: AgentSubscriptionReceipt = {
+        id: existingId ?? randomUUID(),
+        subscriberAgentId: input.subscriberAgentId,
+        targetAgentId: input.targetAgentId,
+        targetServerId: input.targetServerId,
+        turnId: input.turnId,
+        reason: input.reason,
+        messageId: input.messageId,
+        deliveredAt:
+          existing && existing.messageId === input.messageId ? existing.deliveredAt : now,
+        subscriberInternal: input.subscriberInternal ?? false,
+        targetInternal: input.targetInternal ?? false,
+      };
+      receiptsById.set(receipt.id, receipt);
+      receiptIdByKey.set(key, receipt.id);
+      return clone(receipt);
+    },
+
+    async listReceipts(filter: AgentSubscriptionReceiptFilter = {}) {
+      const limit = Math.min(Math.max(filter.limit ?? 100, 1), 501);
+      const offset = Math.max(filter.offset ?? 0, 0);
+      const cutoff = Date.now() - RECEIPT_RETENTION_MS;
+      return [...receiptsById.entries()]
+        .map(([id, receipt], index) => ({ id, receipt, index }))
+        .filter(
+          ({ receipt }) =>
+            Date.parse(receipt.deliveredAt) >= cutoff &&
+            (!filter.excludeInternal || (!receipt.subscriberInternal && !receipt.targetInternal)) &&
+            (filter.subscriberAgentId === undefined ||
+              receipt.subscriberAgentId === filter.subscriberAgentId) &&
+            (filter.targetAgentId === undefined ||
+              receipt.targetAgentId === filter.targetAgentId) &&
+            (filter.targetServerId === undefined ||
+              receipt.targetServerId === filter.targetServerId) &&
+            (filter.turnId === undefined || receipt.turnId === filter.turnId),
+        )
+        .sort(
+          (a, b) => b.receipt.deliveredAt.localeCompare(a.receipt.deliveredAt) || b.index - a.index,
+        )
+        .slice(offset, offset + limit)
+        .map(({ receipt }) => clone(receipt));
     },
 
     async remove(id) {
