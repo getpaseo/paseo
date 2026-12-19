@@ -124,6 +124,8 @@ test("blank composer lines remain present and keep their measured height", async
 
     await test.step("remeasure the current draft when the window narrows", async () => {
       await page.setViewportSize({ width: 1280, height: 1200 });
+      await composer.fill("");
+      await expectComposerHeight(page, collapsedHeight);
       const text = "A sentence that wraps when the editor becomes narrower. ".repeat(8);
       await composer.fill(text);
       await expect(composer).toHaveValue(text);

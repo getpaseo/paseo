@@ -315,6 +315,31 @@ describe("translation resources", () => {
     expect(countMatchingEnglishStrings(zhCN)).toBeLessThan(maxFallbackStrings);
   });
 
+  it("identifies the host in Chinese skill availability and deletion messages", () => {
+    const skills = zhCN.settings.host.skills;
+    expect(skills.chooseEmpty).toContain("此主机");
+    expect(skills.uninstallMessage).toContain("此主机上的");
+    expect(skills.removeMessage).toContain("此主机上的");
+  });
+
+  it("uses Chinese agent terminology for both send shortcuts in every mode", () => {
+    const { descriptions, commandEnterDescriptions } = zhCN.settings.general.defaultSend;
+    for (const guidance of [descriptions, commandEnterDescriptions]) {
+      for (const text of Object.values(guidance)) {
+        expect(text).toContain("智能体运行时");
+      }
+    }
+  });
+
+  it("translates generic product terms inside Chinese sentences", () => {
+    const untranslated = Object.entries(flattenStrings(zhCN))
+      .filter(([, text]) =>
+        /\b(?:Agent|Host|Provider|Model|Workspace)\b| workspace\b| host\b/.test(text),
+      )
+      .map(([key]) => key);
+    expect(untranslated).toEqual([]);
+  });
+
   it("limits Chinese English matches to names, identifiers, and command examples", () => {
     const englishStrings = flattenStrings(en);
     const chineseStrings = flattenStrings(zhCN);
