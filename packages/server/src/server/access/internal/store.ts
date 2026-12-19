@@ -306,7 +306,9 @@ export class AccessStore {
       );
 
       let enrolledCredential: AccessCredentialSummary | null = null;
-      if ((nextMode === "protected" || nextRelayRequiresAuth) && input.enrollCallerDevice) {
+      const turnsOnAuthentication =
+        nextMode === "protected" || (nextRelayRequiresAuth && !previousPolicy.relayRequiresAuth);
+      if (turnsOnAuthentication && input.enrollCallerDevice) {
         const account = sql.get<AccountRow>(
           "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = ? AND revoked_at IS NULL",
           input.enrollCallerDevice.accountId,
@@ -630,9 +632,30 @@ export class AccessStore {
     return this.database.read((sql) => this.listPendingInvitationsInTx(sql, nowIso));
   }
 
-  revokeInvitation(invitationId: string): boolean {
+  /**
+   * Revokes an unconsumed invitation, expired or not. `authorize` sees the row this call is about
+   * to revoke, so the check and the write cannot disagree about which invitation is meant.
+   */
+  revokeInvitation(
+    invitationId: string,
+    authorize: (target: {
+      targetKind: AccessInvitationTargetKind;
+      targetAccountId: string | null;
+    }) => void,
+  ): boolean {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
+      const row = sql.get<{
+        target_kind: AccessInvitationTargetKind;
+        target_account_id: string | null;
+      }>(
+        "SELECT target_kind, target_account_id FROM pairing_invitations WHERE id = ? AND consumed_at IS NULL",
+        invitationId,
+      );
+      if (!row) {
+        return false;
+      }
+      authorize({ targetKind: row.target_kind, targetAccountId: row.target_account_id });
       const result = sql.run(
         "UPDATE pairing_invitations SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL",
         nowIso,

@@ -164,10 +164,10 @@ export function createMcpServerModel(host: McpServerHost) {
     });
   };
 
-  const observe = (observed: McpServerClient): (() => void) => {
+  const observe = (observed: McpServerClient, mayRead: boolean): (() => void) => {
     const current = () => client === observed;
     const status = observed.observeMcpServerStatus();
-    const access = mayReadAccess(observed) ? observed.observeMcpServerAccess() : null;
+    const access = mayRead ? observed.observeMcpServerAccess() : null;
     status.subscribe({
       snapshot: (snapshot) => {
         if (current()) update({ status: { kind: "ready", value: snapshot.status } });
@@ -223,16 +223,17 @@ export function createMcpServerModel(host: McpServerHost) {
       publish(UNSUPPORTED);
       return;
     }
+    const mayRead = mayReadAccess(next);
     publish({
       host: "online",
       // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
       signIn: features.mcpServerOAuth === true,
       status: { kind: "loading" },
-      access: mayReadAccess(next) ? { kind: "loading" } : { kind: "forbidden" },
+      access: mayRead ? { kind: "loading" } : { kind: "forbidden" },
       prompt: null,
     });
     try {
-      stopObserving = observe(next);
+      stopObserving = observe(next, mayRead);
     } catch (error) {
       // The client refuses to observe when its connection dropped after the handshake. The host
       // runtime then reports the change, and the next sync starts over.

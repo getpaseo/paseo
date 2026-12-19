@@ -252,6 +252,8 @@ function createConnectionUri(parts: ConnectionUriParts): URL {
 }
 
 const IPV4_LOOPBACK = /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
+// The URL parser writes `::ffff:127.0.0.1` as `::ffff:7f00:1`.
+const IPV4_MAPPED_LOOPBACK = /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
 
 /** True when a daemon WebSocket URL never leaves this machine: a loopback host or a Unix socket. */
 export function isLocalWebSocketUrl(url: string): boolean {
@@ -267,7 +269,8 @@ export function isLocalWebSocketUrl(url: string): boolean {
     host === "localhost" ||
     host.endsWith(".localhost") ||
     host === "::1" ||
-    IPV4_LOOPBACK.test(host)
+    IPV4_LOOPBACK.test(host) ||
+    IPV4_MAPPED_LOOPBACK.test(host)
   );
 }
 

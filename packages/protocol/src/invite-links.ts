@@ -48,12 +48,9 @@ function composeRelayLinks(token: string, pairingUrl: string | null): InviteLink
   if (!offer) {
     return {};
   }
-  const fragmentIndex = pairingUrl.indexOf(OFFER_FRAGMENT);
-  if (fragmentIndex === -1) {
-    return {};
-  }
   const invited = { ...offer, invite: token };
-  const appBase = pairingUrl.slice(0, fragmentIndex);
+  // The parser found an offer, so the fragment is in the URL.
+  const appBase = pairingUrl.slice(0, pairingUrl.indexOf(OFFER_FRAGMENT));
   return {
     app: `${appBase}${OFFER_FRAGMENT}${encodeConnectionOffer(invited)}`,
     relay: serializeRelayConnectionUri({ offer: invited }),
@@ -86,11 +83,8 @@ function composeDirectLink(token: string, endpoint: DirectEndpoint | null): Invi
 }
 
 const UNSPECIFIED_HOSTS = new Set(["0.0.0.0", "::", "::ffff:0:0"]);
-const IPV4_MAPPED_LOOPBACK = /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
 
 function isUnreachableFromTeammate(url: URL): boolean {
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return (
-    UNSPECIFIED_HOSTS.has(host) || IPV4_MAPPED_LOOPBACK.test(host) || isLocalWebSocketUrl(url.href)
-  );
+  return UNSPECIFIED_HOSTS.has(host) || isLocalWebSocketUrl(url.href);
 }

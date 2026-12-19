@@ -246,6 +246,35 @@ function ownerDeviceLabels(accounts: AccessAccountEntry[]): string[] {
   return credentials.map((credential) => credential.label);
 }
 
+/** Redeems an invitation from a mobile device that proves its key during the handshake. */
+function connectInvitedDevice(options: {
+  wsUrl: string;
+  serverId: string;
+  clientId: string;
+  token: unknown;
+  label: string;
+  device?: ReturnType<typeof makeDeviceKeyPair>;
+}) {
+  const device = options.device ?? makeDeviceKeyPair();
+  return openRawWsSession({
+    url: options.wsUrl,
+    hello: {
+      type: "hello",
+      protocolVersion: DAEMON_PROTOCOL_VERSION,
+      clientId: options.clientId,
+      clientType: "mobile",
+      capabilities: {
+        [CLIENT_CAPS.deviceAuth]: true,
+        [CLIENT_CAPS.evolvableHelloRejection]: true,
+      },
+      invite: options.token,
+      device: { alg: "ed25519", publicKeyB64: device.publicKeyB64, label: options.label },
+    },
+    secretKey: device.secretKey,
+    expectedServerId: options.serverId,
+  });
+}
+
 describe("daemon accounts & admission integration", () => {
   const daemons: TestPaseoDaemon[] = [];
 
@@ -393,29 +422,11 @@ describe("daemon accounts & admission integration", () => {
     ipcOwner.ws.close();
   });
 
-  test("turning on Invite only over relay from a passwordless remote client enrolls its device key, and refuses a client with none", async () => {
+  test("turning on relay authentication from a device-authenticated client enrolls its device key", async () => {
     const daemon = await bootDaemon();
     const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
     const serverId = daemon.daemon.getServerId();
     const device = makeDeviceKeyPair();
-
-    const anon = await openRawWsSession({
-      url: wsUrl,
-      hello: {
-        type: "hello",
-        protocolVersion: DAEMON_PROTOCOL_VERSION,
-        clientId: "cid_relay_anon",
-        clientType: "browser",
-        capabilities: { [CLIENT_CAPS.evolvableHelloRejection]: true },
-      },
-    });
-    const refused = await anon.rpc({
-      type: "access.policy.set.request",
-      relayRequiresAuth: true,
-    });
-    expect(refused.type).toBe("rpc_error");
-    expect(refused.payload.code).toBe("permission_denied");
-    anon.ws.close();
 
     const owner = await openRawWsSession({
       url: wsUrl,
@@ -509,11 +520,9 @@ describe("daemon accounts & admission integration", () => {
     expect(aliceDirectory.find((entry) => entry.id === aliceId)?.credentials).toEqual([
       expect.objectContaining({ accountId: aliceId, label: "Alice iPhone" }),
     ]);
-    expect(
-      aliceDirectory
-        .filter((entry) => entry.id !== aliceId)
-        .every((entry) => entry.credentials === undefined),
-    ).toBe(true);
+    const otherAccounts = aliceDirectory.filter((entry) => entry.id !== aliceId);
+    expect(otherAccounts.map((entry) => entry.id)).toContain("owner");
+    expect(otherAccounts.every((entry) => entry.credentials === undefined)).toBe(true);
     expect(aliceDirectory.every((entry) => entry.permissions === undefined)).toBe(true);
 
     // Collaborator updates own label & avatar, receives redacted access.accounts.changed + server_info
@@ -532,9 +541,11 @@ describe("daemon accounts & admission integration", () => {
       credentials: [expect.objectContaining({ accountId: aliceId })],
     });
     expect(
-      (changedEvent.payload.accounts as AccessAccountEntry[]).find((a) => a.id === "owner")
-        ?.credentials,
-    ).toBeUndefined();
+      (changedEvent.payload.accounts as AccessAccountEntry[]).find((a) => a.id === "owner"),
+    ).toEqual(expect.not.objectContaining({ credentials: expect.anything() }));
+    expect(
+      (changedEvent.payload.accounts as AccessAccountEntry[]).map((entry) => entry.id),
+    ).toContain("owner");
 
     const avatarSet = await alice.rpc({
       type: "access.account.avatar.set.request",
@@ -856,22 +867,13 @@ describe("daemon accounts & admission integration", () => {
         targetKind: "existing_account",
         targetAccountId: "owner",
       });
-      return openRawWsSession({
-        url: wsUrl,
-        hello: {
-          type: "hello",
-          protocolVersion: DAEMON_PROTOCOL_VERSION,
-          clientId: "cid_shared_between_devices",
-          clientType: "mobile",
-          capabilities: {
-            [CLIENT_CAPS.deviceAuth]: true,
-            [CLIENT_CAPS.evolvableHelloRejection]: true,
-          },
-          invite: invitation.payload.token,
-          device: { alg: "ed25519", publicKeyB64: device.publicKeyB64, label },
-        },
-        secretKey: device.secretKey,
-        expectedServerId: serverId,
+      return connectInvitedDevice({
+        wsUrl,
+        serverId,
+        clientId: "cid_shared_between_devices",
+        token: invitation.payload.token,
+        label,
+        device,
       });
     };
     const sessionA = await connectDevice(deviceA, "Device A");
@@ -937,23 +939,12 @@ describe("daemon accounts & admission integration", () => {
               targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
             },
       );
-      const key = makeDeviceKeyPair();
-      return openRawWsSession({
-        url: wsUrl,
-        hello: {
-          type: "hello",
-          protocolVersion: DAEMON_PROTOCOL_VERSION,
-          clientId: `cid_${label}`,
-          clientType: "mobile",
-          capabilities: {
-            [CLIENT_CAPS.deviceAuth]: true,
-            [CLIENT_CAPS.evolvableHelloRejection]: true,
-          },
-          invite: created.payload.token,
-          device: { alg: "ed25519", publicKeyB64: key.publicKeyB64, label },
-        },
-        secretKey: key.secretKey,
-        expectedServerId: serverId,
+      return connectInvitedDevice({
+        wsUrl,
+        serverId,
+        clientId: `cid_${label}`,
+        token: created.payload.token,
+        label,
       });
     };
 

@@ -2159,6 +2159,7 @@ export class VoiceAssistantWebSocketServer {
         accountId: connection?.accountId,
         provenDevice: connection?.provenDevice,
         isLocalIpc: connection?.authMethod === "local_credential",
+        viaRelay: connection ? this.connectionUsesRelayTransport(connection) : false,
         sessionId: connection?.session.getSessionId(),
       }),
       onAccessPolicyApplied: (event) => {

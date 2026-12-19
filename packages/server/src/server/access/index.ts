@@ -112,6 +112,8 @@ export interface AccessCallerContext {
   provenDevice?: ProvenDeviceIdentity;
   /** The caller reached the daemon over its owner-only local socket. */
   isLocalIpc?: boolean;
+  /** The caller reached the daemon through the relay. */
+  viaRelay?: boolean;
   /** The caller's live session, so policy changes can leave it connected. */
   sessionId?: string;
 }
@@ -632,9 +634,7 @@ export class AccessService {
     enrolledCredential: AccessCredentialSummary | null;
   } {
     this.requireManagePermission(caller);
-    if (this.turnsOnAuthentication(input)) {
-      this.requireWayBackIn(caller);
-    }
+    this.requireWayBackIn(caller, input);
     if (this.relaxesPolicy(input)) {
       this.requireOwnerGradeAuthority(caller);
     }
@@ -882,11 +882,11 @@ export class AccessService {
     invitationId: string,
   ): { invitationId: string; revoked: boolean } {
     this.requireManagePermission(caller);
-    const pending = this.store.listInvitations().find((entry) => entry.id === invitationId);
-    if (pending?.targetKind === "existing_account" && pending.targetAccountId) {
-      this.requireOwnerToTouchOwner(caller, pending.targetAccountId);
-    }
-    const revoked = this.store.revokeInvitation(invitationId);
+    const revoked = this.store.revokeInvitation(invitationId, (target) => {
+      if (target.targetKind === "existing_account" && target.targetAccountId) {
+        this.requireOwnerToTouchOwner(caller, target.targetAccountId);
+      }
+    });
     if (revoked) {
       this.emit({ kind: "accounts_changed" });
     }
@@ -936,21 +936,20 @@ export class AccessService {
     );
   }
 
-  // Protected mode, or relay-only authentication, newly makes some clients authenticate.
-  private turnsOnAuthentication(input: {
-    mode?: AccessMode;
-    relayRequiresAuth?: boolean;
-  }): boolean {
-    return (
-      (input.mode === "protected" && this.policy.mode !== "protected") ||
-      (input.relayRequiresAuth === true && !this.policy.relayRequiresAuth)
-    );
-  }
-
   // A remote caller that turns authentication on is evicted on its next reconnect unless it can
   // authenticate again: by the device key enrolled alongside the change, or by a daemon password.
-  private requireWayBackIn(caller: AccessCallerContext): void {
-    if (caller.isLocalIpc || caller.provenDevice || this.passwordStore?.getPasswordHash()) {
+  // Relay-only authentication evicts only callers that came through the relay.
+  private requireWayBackIn(
+    caller: AccessCallerContext,
+    input: { mode?: AccessMode; relayRequiresAuth?: boolean },
+  ): void {
+    if (this.policy.mode === "protected" || caller.isLocalIpc) {
+      return;
+    }
+    const turnsOnProtected = input.mode === "protected";
+    const turnsOnRelayAuth = input.relayRequiresAuth === true && !this.policy.relayRequiresAuth;
+    const evictsCaller = turnsOnProtected || (turnsOnRelayAuth && caller.viaRelay === true);
+    if (!evictsCaller || caller.provenDevice || this.passwordStore?.getPasswordHash()) {
       return;
     }
     throw new AccessError(

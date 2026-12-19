@@ -815,7 +815,7 @@ describe("AccessService", () => {
   });
 
   test("a passwordless remote caller that turns on Invite only over relay keeps a way back in", async () => {
-    const remoteOwner = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const remoteOwner = { accountId: "owner", permissions: OWNER_PERMISSIONS, viaRelay: true };
     const device = {
       alg: "ed25519" as const,
       publicKeyB64: makeDeviceKeyPair().publicKeyB64,
@@ -850,6 +850,11 @@ describe("AccessService", () => {
     });
     expect(reconnect.kind).toBe("admitted");
 
+    // Relay authentication does not evict a caller that reached the daemon directly.
+    const direct = await createHarness();
+    direct.service.setPolicy({ ...remoteOwner, viaRelay: false }, { relayRequiresAuth: true });
+    expect(direct.service.getPolicy().relayRequiresAuth).toBe(true);
+
     const local = await createHarness();
     local.service.setPolicy({ ...remoteOwner, isLocalIpc: true }, { relayRequiresAuth: true });
     expect(local.service.getPolicy().relayRequiresAuth).toBe(true);
@@ -878,6 +883,43 @@ describe("AccessService", () => {
       invitationId: invitation.id,
       revoked: true,
     });
+  });
+
+  test("a delegated manager cannot revoke the owner's invitation after it expired", async () => {
+    let currentTime = new Date("2026-01-01T00:00:00.000Z");
+    const { service } = await createHarness({ now: () => currentTime });
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const manager = await admitNewAccount(service, "Manager", ["access.manage", "daemon.read"]);
+    const { invitation } = service.createInvitation(ownerCaller, {
+      targetKind: "existing_account",
+      targetAccountId: "owner",
+      expiresInMs: 60_000,
+    });
+    currentTime = new Date(currentTime.getTime() + 120_000);
+
+    expect(thrown(() => service.revokeInvitation(manager.caller, invitation.id))).toMatchObject({
+      name: "AccessError",
+      code: "permission_denied",
+    });
+  });
+
+  test("saving relay authentication that is already on does not enroll the caller's device", async () => {
+    const { service } = await createHarness();
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Laptop",
+      clientType: "browser",
+    };
+    const owner = { accountId: "owner", permissions: OWNER_PERMISSIONS, viaRelay: true };
+    service.setPolicy({ ...owner, provenDevice: device }, { relayRequiresAuth: true });
+
+    const saved = service.setPolicy(
+      { ...owner, provenDevice: { ...device, publicKeyB64: makeDeviceKeyPair().publicKeyB64 } },
+      { relayRequiresAuth: true },
+    );
+
+    expect(saved.enrolledCredential).toBeNull();
   });
 
   test("invitations do not outlive an issuer that was revoked or lost the permissions they grant", async () => {
