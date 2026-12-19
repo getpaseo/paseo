@@ -206,22 +206,6 @@ process.stdin.on("data", (chunk) => {
 process.stdout.write(query);
 `;
 
-function writeDaHelper(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  temporaryDirs.push(dir);
-  const path = join(dir, "helper.cjs");
-  writeFileSync(path, DA_HELPER_SCRIPT);
-  return path;
-}
-
-function writeDsrHelper(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  temporaryDirs.push(dir);
-  const path = join(dir, "helper.cjs");
-  writeFileSync(path, DSR_HELPER_SCRIPT);
-  return path;
-}
-
 const OSC_COLOR_HELPER_SCRIPT = `process.stdin.setRawMode(true);
 process.stdin.resume();
 const code = process.argv[2];
@@ -307,24 +291,17 @@ if (mode === "query") {
 }
 `;
 
+/** Stages a node script a foreground program runs inside the terminal; removed with the temporary dirs. */
+function writeHelper(prefix: string, script: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  temporaryDirs.push(dir);
+  const path = join(dir, "helper.cjs");
+  writeFileSync(path, script);
+  return path;
+}
+
 function waitForOutputLine(session: TerminalSession, line: string): Promise<TerminalState> {
   return waitForState(session, (state) => getLines(state).includes(line));
-}
-
-function writeOscColorHelper(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  temporaryDirs.push(dir);
-  const path = join(dir, "helper.cjs");
-  writeFileSync(path, OSC_COLOR_HELPER_SCRIPT);
-  return path;
-}
-
-function writeColorSchemeHelper(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  temporaryDirs.push(dir);
-  const path = join(dir, "helper.cjs");
-  writeFileSync(path, COLOR_SCHEME_HELPER_SCRIPT);
-  return path;
 }
 
 function isDaOkLine(line: string): boolean {
@@ -1058,7 +1035,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
   describe("terminal protocol queries", () => {
     it("delivers a DA1 reply to a foreground app on stdin", async () => {
-      const helperPath = writeDaHelper("terminal-da-helper-");
+      const helperPath = writeHelper("terminal-da-helper-", DA_HELPER_SCRIPT);
 
       const session = trackSession(
         await createTerminal({
@@ -1078,10 +1055,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
     });
 
     it("answers a Kitty keyboard query from a foreground app exactly once", async () => {
-      const dir = mkdtempSync(join(tmpdir(), "terminal-kitty-helper-"));
-      temporaryDirs.push(dir);
-      const helperPath = join(dir, "helper.cjs");
-      writeFileSync(helperPath, KITTY_QUERY_HELPER_SCRIPT);
+      const helperPath = writeHelper("terminal-kitty-helper-", KITTY_QUERY_HELPER_SCRIPT);
       const session = trackSession(
         await createTerminal({
           workspaceId: "ws-test",
@@ -1101,7 +1075,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
     });
 
     it("does not echo DA1 replies onto the prompt after the foreground app exits", async () => {
-      const helperPath = writeDaHelper("terminal-da-cleanup-");
+      const helperPath = writeHelper("terminal-da-cleanup-", DA_HELPER_SCRIPT);
 
       const session = trackSession(
         await createTerminal({
@@ -1119,7 +1093,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
     });
 
     it("delivers public DSR cursor-position replies to a foreground app on stdin", async () => {
-      const helperPath = writeDsrHelper("terminal-dsr-helper-");
+      const helperPath = writeHelper("terminal-dsr-helper-", DSR_HELPER_SCRIPT);
 
       const session = trackSession(
         await createTerminal({
@@ -1144,7 +1118,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
     ])(
       "answers a private cursor query with the %s engine named by the environment the terminal is created with",
       async (engine, expected) => {
-        const helperPath = writeDsrHelper("terminal-dsr-engine-helper-");
+        const helperPath = writeHelper("terminal-dsr-engine-helper-", DSR_HELPER_SCRIPT);
         const session = trackSession(
           await createTerminal({
             workspaceId: "ws-test",
@@ -1169,7 +1143,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
     );
 
     it("delivers DSR terminal-status replies to a foreground app on stdin", async () => {
-      const helperPath = writeDsrHelper("terminal-dsr-status-helper-");
+      const helperPath = writeHelper("terminal-dsr-status-helper-", DSR_HELPER_SCRIPT);
 
       const session = trackSession(
         await createTerminal({
@@ -1189,7 +1163,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
     });
 
     it("delivers OSC 11 background-color replies to a foreground app on stdin", async () => {
-      const helperPath = writeOscColorHelper("terminal-osc11-helper-");
+      const helperPath = writeHelper("terminal-osc11-helper-", OSC_COLOR_HELPER_SCRIPT);
 
       const session = trackSession(
         await createTerminal({
@@ -1211,7 +1185,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
         background: "#abcdef",
         cursor: "#445566",
       };
-      const helperPath = writeOscColorHelper("terminal-osc-all-helper-");
+      const helperPath = writeHelper("terminal-osc-all-helper-", OSC_COLOR_HELPER_SCRIPT);
       const session = trackSession(
         await createTerminal({
           workspaceId: "ws-test",
@@ -1249,7 +1223,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
         background: "#112233cc",
         cursor: "#abcdef40",
       };
-      const helperPath = writeOscColorHelper("terminal-osc-alpha-helper-");
+      const helperPath = writeHelper("terminal-osc-alpha-helper-", OSC_COLOR_HELPER_SCRIPT);
       const session = trackSession(
         await createTerminal({
           workspaceId: "ws-test",
@@ -1279,8 +1253,8 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
     });
 
     it("updates OSC 10/11/12, answers DSR 996/997 + DECRQM 2031, and emits DEC 2031 polarity changes live", async () => {
-      const oscHelper = writeOscColorHelper("terminal-osc-live-helper-");
-      const schemeHelper = writeColorSchemeHelper("terminal-scheme-live-helper-");
+      const oscHelper = writeHelper("terminal-osc-live-helper-", OSC_COLOR_HELPER_SCRIPT);
+      const schemeHelper = writeHelper("terminal-scheme-live-helper-", COLOR_SCHEME_HELPER_SCRIPT);
       const light = { foreground: "#1a1a1e", background: "#ffffff", cursor: "#1a1a1e" };
       const dark = { foreground: "#fafafa", background: "#181b1a", cursor: "#fafafa" };
 
