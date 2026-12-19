@@ -75,7 +75,7 @@ test.describe("Composer attachments", () => {
       png: MINIMAL_PNG,
     });
 
-    await expectComposerDraft(page, text);
+    await expectComposerText(page, text);
     await expectAttachmentPill(page, "composer-image-attachment-pill");
   });
 
@@ -91,7 +91,7 @@ test.describe("Composer attachments", () => {
     await pasteClipboardIntoComposer({ page, png: MINIMAL_PNG });
 
     await expectAttachmentPill(page, "composer-image-attachment-pill");
-    await expectComposerDraft(page, "");
+    await expectComposerText(page, "");
   });
 
   test("selected file shows a loading attachment until upload is acknowledged", async ({

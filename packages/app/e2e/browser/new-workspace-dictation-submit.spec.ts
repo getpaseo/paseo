@@ -335,7 +335,7 @@ test("keeps Find focused when dictation finishes", async ({ page }) => {
     await composerLocator(page).press("ControlOrMeta+d");
     await harness.waitForAudio();
     await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
-    await expect(composerLocator(page)).toHaveValue(TRANSCRIPT);
+    await expectComposerText(page, TRANSCRIPT);
     await expect(find).toBeFocused();
   } finally {
     await agent.cleanup();

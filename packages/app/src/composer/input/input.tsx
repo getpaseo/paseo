@@ -679,8 +679,6 @@ function promptAppearance(theme: Theme, fontFamily: string): PromptEditorAppeara
     lineHeight: theme.fontSize.content * 1.4,
     textColor: theme.colors.foreground,
     placeholderColor: theme.colors.foregroundExtraMuted,
-    caretColor: theme.colors.foreground,
-    selectionColor: theme.colors.terminal.selectionBackground,
   };
 }
 

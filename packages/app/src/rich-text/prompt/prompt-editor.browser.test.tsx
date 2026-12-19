@@ -27,8 +27,6 @@ const APPEARANCE: PromptEditorProps["appearance"] = {
   lineHeight: LINE_HEIGHT,
   textColor: "#111111",
   placeholderColor: "#888888",
-  caretColor: "#111111",
-  selectionColor: "#bbddff",
 };
 
 interface Recorded {

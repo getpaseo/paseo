@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { isRasterImageFile } from "@/attachments/file-types";
 import { collectImageFiles, filesToImageAttachments } from "./image-attachments-from-files";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import type { AttachmentStore } from "@/attachments/types";
@@ -66,6 +67,18 @@ describe("collectImageFiles", () => {
     expect(collectImageFiles([textFile, imagePng])).toEqual([
       { file: imagePng, mimeType: "image/png" },
     ]);
+  });
+
+  it("splits pasted files so each is an image or another file, never neither", () => {
+    const untypedPng = new File([new Uint8Array([0, 1, 2, 3])], "screenshot.png", { type: "" });
+    const untypedNotes = new File(["notes"], "notes", { type: "" });
+    const files = [untypedPng, untypedNotes];
+
+    const images = collectImageFiles(files).map(({ file }) => file);
+    const others = files.filter((file) => !isRasterImageFile(file));
+
+    expect(images).toEqual([untypedPng]);
+    expect(others).toEqual([untypedNotes]);
   });
 
   it("ignores SVG files", () => {
