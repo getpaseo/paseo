@@ -3357,6 +3357,7 @@ export const GitHubSearchRequestSchema = z.object({
 
 export const DirectorySuggestionsRequestSchema = z.object({
   type: z.literal("directory_suggestions_request"),
+  browse: z.literal(true).optional(),
   query: z.string(),
   cwd: z.string().optional(),
   includeFiles: z.boolean().optional(),
@@ -4923,6 +4924,7 @@ export const ServerInfoStatusPayloadSchema = z
         workspaceGithubRepositorySearch: z.boolean().optional(),
         // COMPAT(projectCreateDirectory): added in v0.1.108, remove gate after 2027-01-15.
         projectCreateDirectory: z.boolean().optional(),
+        projectBrowseDirectories: z.boolean().optional(),
         // COMPAT(projectList): added in v0.2.4, drop the gate when floor >= v0.2.4.
         projectList: z.boolean().optional(),
         // COMPAT(projectSuggestions): added in v0.14.1, remove gate after 2027-05-01.
@@ -7572,6 +7574,14 @@ export const GitHubSearchResponseSchema = z.object({
 export const DirectorySuggestionsResponseSchema = z.object({
   type: z.literal("directory_suggestions_response"),
   payload: z.object({
+    browse: z
+      .object({
+        directory: z.string(),
+        home: z.string(),
+        parent: z.string().nullable(),
+        folders: z.array(z.object({ name: z.string(), path: z.string() })),
+      })
+      .optional(),
     directories: z.array(z.string()),
     entries: z
       .array(

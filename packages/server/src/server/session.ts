@@ -39,8 +39,7 @@ import type {
   UsageReportEntry,
   ProviderUsage,
 } from "@getpaseo/protocol/messages";
-import { relative } from "node:path";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute, relative } from "node:path";
 import { CreationService, type CreatedAgent } from "./creation/index.js";
 import type {
   AgentActiveTurnBehavior,
@@ -321,6 +320,11 @@ import {
   searchDirectoryEntries,
   WORKSPACE_SEARCH_HIDDEN_DIRECTORIES,
 } from "../utils/directory-suggestions.js";
+import {
+  readdir as readSearchDirectory,
+  stat as statSearchPath,
+} from "../utils/search-filesystem.js";
+import { expandUserPath } from "./path-utils.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { Resolvable } from "./speech/provider-resolver.js";
 import type { SpeechReadinessSnapshot } from "./speech/speech-runtime.js";
@@ -6896,10 +6900,52 @@ export class Session {
     }
   }
 
+  private async browseProjectDirectories(cwd: string) {
+    if (
+      !isAbsolute(cwd) &&
+      cwd !== "~" &&
+      !cwd.startsWith("~/") &&
+      !(process.platform === "win32" && cwd.startsWith("~\\"))
+    ) {
+      throw new Error("An absolute directory path is required");
+    }
+    const directory = expandUserPath(cwd);
+    if (this.daemonState.reachesDaemonState({ cwd: directory })) {
+      throw new Error("Folder is unavailable");
+    }
+    const folders = [];
+    for (const entry of await readSearchDirectory(directory)) {
+      if (entry.kind !== "directory" && entry.kind !== "symlink") continue;
+      const path = join(directory, entry.name);
+      if (entry.kind === "symlink") {
+        const target = await statSearchPath(path).catch(() => null);
+        if (target?.kind !== "directory") continue;
+      }
+      if (!this.daemonState.reachesDaemonState({ cwd: directory, relativePath: entry.name })) {
+        folders.push({ name: entry.name, path });
+      }
+    }
+    const parent = dirname(directory);
+    return {
+      directory,
+      parent: parent === directory ? null : parent,
+      home: expandUserPath("~"),
+      folders,
+    };
+  }
+
   private async handleDirectorySuggestionsRequest(msg: DirectorySuggestionsRequest): Promise<void> {
     const { query, limit, requestId, cwd, includeFiles, includeDirectories, matchMode } = msg;
 
     try {
+      if (msg.browse) {
+        const browse = await this.browseProjectDirectories(cwd?.trim() || "~");
+        this.emit({
+          type: "directory_suggestions_response",
+          payload: { browse, directories: [], entries: [], error: null, requestId },
+        });
+        return;
+      }
       const workspaceCwd = cwd?.trim();
       const searchesWorkspace = Boolean(workspaceCwd);
       const homeRoot = process.env.HOME ?? homedir();
