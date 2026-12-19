@@ -26,7 +26,7 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import {
-  isPasswordRefusal,
+  canRecoverWithPassword,
   resolveHostRefusal,
   type HostRefusalPresentation,
 } from "@/hosts/host-refusal";
@@ -309,7 +309,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
           }),
         );
         // URI mode has no Password field, so a password refusal asks for it here.
-        if (input.mode === "uri" && isPasswordRefusal(rejection)) {
+        if (input.mode === "uri" && canRecoverWithPassword(rejection)) {
           setInput((current) => promptForPassword(current));
         }
         return;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildDirectConnectionUri,
+  isImportableConnectionLink,
   normalizeDirectConnectionHost,
   parseDirectConnectionPaste,
 } from "./direct-connection-host";
@@ -185,5 +186,26 @@ describe("parseDirectConnectionPaste", () => {
     "https://app.paseo.sh/#offer=abc",
   ])("returns null for %j", (input) => {
     expect(parseDirectConnectionPaste(input)).toBeNull();
+  });
+});
+
+describe("isImportableConnectionLink", () => {
+  it.each([
+    "https://app.paseo.sh/#offer=abc",
+    "relay://relay.example:443/srv_alpha?key=AAAA",
+    "tcp://100.87.114.102:33367?invite=paseo_inv_test",
+    "tcp://[2001:db8::7]:6767?ssl=true&invite=paseo_inv_test",
+  ])("accepts %s", (link) => {
+    expect(isImportableConnectionLink(link)).toBe(true);
+  });
+
+  it.each([
+    "",
+    "not a link",
+    "tcp://100.87.114.102:33367",
+    "tcp://100.87.114.102:33367?invite=",
+    "https://example.com/?invite=abc",
+  ])("rejects %j", (link) => {
+    expect(isImportableConnectionLink(link)).toBe(false);
   });
 });

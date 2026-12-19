@@ -7969,6 +7969,57 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     useSessionStore.getState().clearSession("srv_invited");
   });
 
+  it("redeems an invited direct link from a pasted link or a scanned QR code through the direct probe", async () => {
+    const probes: Array<{ connectionId: string; invite: string | undefined }> = [];
+    const storage = createMemoryHostRuntimeStorage();
+    const store = new HostRuntimeStore({
+      storage,
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ connection, invite }) => {
+          probes.push({ connectionId: connection.id, invite });
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: "srv_direct_invited",
+            hostname: "tailnet-host",
+          };
+        },
+        getClientId: async () => "cid_direct_invite",
+      },
+    });
+    const link = "tcp://100.87.114.102:33367?invite=paseo_inv_test";
+
+    await expect(store.beginLinkPairing().submit(link)).resolves.toMatchObject({
+      status: "connected",
+      serverId: "srv_direct_invited",
+    });
+    await expect(store.importConnectionLink(link, "hostRoot")).resolves.toEqual({
+      status: "connected",
+      serverId: "srv_direct_invited",
+    });
+
+    expect(probes).toEqual([
+      { connectionId: "direct:100.87.114.102:33367", invite: "paseo_inv_test" },
+      { connectionId: "direct:100.87.114.102:33367", invite: "paseo_inv_test" },
+    ]);
+    expect(store.getHosts()[0]?.connections).toEqual([
+      expect.objectContaining({
+        type: "directTcp",
+        endpoint: "100.87.114.102:33367",
+        useTls: false,
+      }),
+    ]);
+    expect(await storage.getItem("@paseo:daemon-registry")).not.toContain("paseo_inv_test");
+
+    // A direct address with no invite is the Direct connection form's job, not a pairing link.
+    await expect(store.beginLinkPairing().submit("tcp://100.87.114.102:33367")).rejects.toThrow();
+    expect(probes).toHaveLength(2);
+
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession("srv_direct_invited");
+  });
+
   it("redeems invited deep links via openProject before reporting connected and propagates rejections", async () => {
     const storage = createMemoryHostRuntimeStorage();
     const capturedProbes: Array<{ serverId: string; invite: string | undefined }> = [];

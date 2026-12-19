@@ -60,22 +60,48 @@ describe("composeInviteLinks", () => {
     });
   });
 
-  it.each(["127.0.0.1:6767", "localhost:6767", "[::1]:6767", "0.0.0.0:6767", "/run/paseo.sock"])(
-    "omits the direct link for %s",
-    (hostPort) => {
-      expect(
-        composeInviteLinks({
-          token: "tok",
-          relayPairingUrl: null,
-          directEndpoint: { hostPort, useTls: false },
-        }),
-      ).toEqual({});
-    },
-  );
+  it.each([
+    "127.0.0.1:6767",
+    "localhost:6767",
+    "[::1]:6767",
+    "0.0.0.0:6767",
+    "[::]:6767",
+    "[0:0:0:0:0:0:0:0]:6767",
+    "[::ffff:127.0.0.1]:6767",
+    "[::ffff:0.0.0.0]:6767",
+    "/run/paseo.sock",
+  ])("omits the direct link for %s", (hostPort) => {
+    expect(
+      composeInviteLinks({
+        token: "tok",
+        relayPairingUrl: null,
+        directEndpoint: { hostPort, useTls: false },
+      }),
+    ).toEqual({});
+  });
 
   it("has no links when there is no address", () => {
     expect(
       composeInviteLinks({ token: "tok", relayPairingUrl: null, directEndpoint: null }),
     ).toEqual({});
+  });
+
+  it("has no direct link for an unbracketed IPv6 address instead of throwing", () => {
+    expect(
+      composeInviteLinks({
+        token: "tok",
+        relayPairingUrl: null,
+        directEndpoint: { hostPort: "2001:db8::7:6767", useTls: false },
+      }),
+    ).toEqual({});
+  });
+
+  it("has no relay links when the pairing URL carries no offer fragment", () => {
+    const withoutFragment = composeInviteLinks({
+      token: "tok",
+      relayPairingUrl: "https://app.paseo.sh/",
+      directEndpoint: null,
+    });
+    expect(withoutFragment).toEqual({});
   });
 });

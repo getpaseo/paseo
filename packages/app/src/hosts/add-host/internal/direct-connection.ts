@@ -1,6 +1,7 @@
 import {
   buildDirectConnectionUri,
   defaultPortForDirectScheme,
+  isImportableConnectionLink,
   isPairingLink,
   parseDirectConnectionAddress,
   parseDirectConnectionPaste,
@@ -55,15 +56,8 @@ export function openDirectConnection(): DirectConnectionForm {
   return { mode: "form", host: "", port: DEFAULT_PORT, useTls: false, password: "" };
 }
 
-function isInvitedDirectUri(input: string): boolean {
-  const trimmed = input.trim();
-  if (/[\r\n]/.test(trimmed)) return false;
-  const address = parseDirectConnectionAddress(trimmed);
-  return address.scheme === "tcp" && address.hasInvite;
-}
-
 function isUriOnlyConnection(input: string): boolean {
-  return isPairingLink(input) || isInvitedDirectUri(input);
+  return isImportableConnectionLink(input);
 }
 
 /** Converts the input to the other mode. A pairing or invited link stays a URI; see `canSwitchToForm`. */

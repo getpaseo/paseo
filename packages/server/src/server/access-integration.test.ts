@@ -393,6 +393,63 @@ describe("daemon accounts & admission integration", () => {
     ipcOwner.ws.close();
   });
 
+  test("turning on Invite only over relay from a passwordless remote client enrolls its device key, and refuses a client with none", async () => {
+    const daemon = await bootDaemon();
+    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+    const serverId = daemon.daemon.getServerId();
+    const device = makeDeviceKeyPair();
+
+    const anon = await openRawWsSession({
+      url: wsUrl,
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_relay_anon",
+        clientType: "browser",
+        capabilities: { [CLIENT_CAPS.evolvableHelloRejection]: true },
+      },
+    });
+    const refused = await anon.rpc({
+      type: "access.policy.set.request",
+      relayRequiresAuth: true,
+    });
+    expect(refused.type).toBe("rpc_error");
+    expect(refused.payload.code).toBe("permission_denied");
+    anon.ws.close();
+
+    const owner = await openRawWsSession({
+      url: wsUrl,
+      hello: {
+        type: "hello",
+        protocolVersion: DAEMON_PROTOCOL_VERSION,
+        clientId: "cid_relay_owner",
+        clientType: "browser",
+        capabilities: {
+          [CLIENT_CAPS.deviceAuth]: true,
+          [CLIENT_CAPS.evolvableHelloRejection]: true,
+        },
+        device: { alg: "ed25519", publicKeyB64: device.publicKeyB64, label: "Owner Laptop" },
+      },
+      secretKey: device.secretKey,
+      expectedServerId: serverId,
+    });
+    const enabled = await owner.rpc({
+      type: "access.policy.set.request",
+      relayRequiresAuth: true,
+    });
+    expect(enabled.type).toBe("access.policy.set.response");
+    expect(enabled.payload.policy).toMatchObject({ mode: "open", relayRequiresAuth: true });
+    expect(enabled.payload.enrolledCredentialId).toMatch(/^cred_/);
+
+    const accounts = await owner.rpc({ type: "access.accounts.list.request" });
+    expect(
+      (accounts.payload.accounts as AccessAccountEntry[])[0]?.credentials?.map(
+        (credential) => credential.publicKeyB64,
+      ),
+    ).toEqual([device.publicKeyB64]);
+    owner.ws.close();
+  });
+
   test("handles invite redemption, account redaction, live avatars/labels, and immediate multi-surface revocation", async () => {
     const daemon = await bootDaemon();
     const serverId = daemon.daemon.getServerId();

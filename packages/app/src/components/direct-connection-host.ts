@@ -191,6 +191,19 @@ export function isPairingLink(input: string): boolean {
   );
 }
 
+/** A `tcp://` connection string that carries an invite, as Pair or invite prints for Direct and Tailscale. */
+export function isInvitedDirectUri(input: string): boolean {
+  const trimmed = input.trim();
+  if (/[\r\n]/.test(trimmed)) return false;
+  const address = parseDirectConnectionAddress(trimmed);
+  return address.scheme === "tcp" && address.hasInvite;
+}
+
+/** Anything the pair-link modal and the QR scanner can redeem: a pairing link or an invited direct link. */
+export function isImportableConnectionLink(input: string): boolean {
+  return isPairingLink(input) || isInvitedDirectUri(input);
+}
+
 function shouldNormalizeBareHostPaste(
   trimmed: string,
   address: ParsedDirectConnectionAddress,

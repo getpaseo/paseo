@@ -1,9 +1,14 @@
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
-import { parseRelayConnectionUri } from "@/utils/daemon-endpoints";
+import { parseConnectionUri, parseRelayConnectionUri } from "@/utils/daemon-endpoints";
+import { isInvitedDirectUri } from "./direct-connection-host";
 
 function pairingTarget(url: string): string | null {
   try {
     const trimmed = url.trim();
+    if (isInvitedDirectUri(trimmed)) {
+      const { host, port } = parseConnectionUri(trimmed);
+      return `direct:${host}:${port}`;
+    }
     const offer =
       trimmed.startsWith("relay://") || trimmed.includes("#connect=")
         ? parseRelayConnectionUri(trimmed).offer

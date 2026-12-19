@@ -21,6 +21,7 @@ import {
   isPasswordRefusal,
   resolveHostRefusal,
   type HostRefusalAction,
+  type HostRefusalPresentation,
 } from "@/hosts/host-refusal";
 import { useHostRefusalAction } from "@/hosts/host-refusal-alert";
 import {
@@ -188,6 +189,14 @@ function HostRefusalSheet({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [resetCount, bumpResetCount] = useReducer((count: number) => count + 1, 0);
 
+  // An invite refusal that also accepts a password starts on the invite. The sheet's own
+  // "Enter password" action and `preferPassword` (the same action tapped on an alert) both switch
+  // it to the password form. `preferPassword` already knows whether this refusal takes a password.
+  const [passwordChosen, setPasswordChosen] = useState(false);
+  const showPasswordForm =
+    effectiveRejection !== null &&
+    (passwordChosen || preferPassword || isPasswordRefusal(effectiveRejection));
+
   const presentation = useMemo(
     () =>
       effectiveRejection
@@ -197,18 +206,11 @@ function HostRefusalSheet({
             t,
             canUpdateApp: getIsElectron(),
             canScanQr: !isWeb,
+            passwordEntry: showPasswordForm,
           })
         : null,
-    [effectiveRejection, hostName, t],
+    [effectiveRejection, hostName, showPasswordForm, t],
   );
-
-  // An invite refusal that also accepts a password starts on the invite. The sheet's own secondary
-  // "Enter password" action and `preferPassword` (the same action tapped on an alert) both switch
-  // it to the password form.
-  const [passwordChosen, setPasswordChosen] = useState(false);
-  const showPasswordForm =
-    effectiveRejection !== null &&
-    (passwordChosen || preferPassword || isPasswordRefusal(effectiveRejection));
 
   const header = useMemo<SheetHeader>(
     () => ({
@@ -321,14 +323,16 @@ function HostRefusalSheet({
     void executeNonPasswordAction(presentation.primaryAction);
   }, [executeNonPasswordAction, presentation]);
 
-  const handleSecondaryPress = useCallback(() => {
-    if (!presentation?.secondaryAction) return;
-    if (presentation.secondaryAction.kind === "enter_password") {
-      setPasswordChosen(true);
-      return;
-    }
-    void executeNonPasswordAction(presentation.secondaryAction);
-  }, [executeNonPasswordAction, presentation]);
+  const handleFollowUpPress = useCallback(
+    (action: HostRefusalAction) => {
+      if (action.kind === "enter_password") {
+        setPasswordChosen(true);
+        return;
+      }
+      void executeNonPasswordAction(action);
+    },
+    [executeNonPasswordAction],
+  );
 
   const primaryButtonLabel = useMemo(() => {
     if (isSubmitting) return t("hostRefusal.passwordSheet.connecting");
@@ -431,19 +435,64 @@ function HostRefusalSheet({
           />
         ) : null}
 
-        {!showPasswordForm && presentation.secondaryAction ? (
-          <Button
-            variant="outline"
-            size={controlSize}
-            onPress={handleSecondaryPress}
+        {showPasswordForm ? null : (
+          <FollowUpActions
+            presentation={presentation}
+            controlSize={controlSize}
             disabled={isSubmitting}
-            testID="host-refusal-sheet-secondary-action"
-          >
-            {getHostRefusalActionLabel(presentation.secondaryAction, t)}
-          </Button>
-        ) : null}
+            onPress={handleFollowUpPress}
+          />
+        )}
       </View>
     </AdaptiveModalSheet>
+  );
+}
+
+function FollowUpActions({
+  presentation,
+  controlSize,
+  disabled,
+  onPress,
+}: {
+  presentation: HostRefusalPresentation;
+  controlSize: "sm" | "md";
+  disabled: boolean;
+  onPress: (action: HostRefusalAction) => void;
+}) {
+  const { t } = useTranslation();
+  const { secondaryAction, tertiaryAction } = presentation;
+  const handleSecondary = useCallback(() => {
+    if (secondaryAction) onPress(secondaryAction);
+  }, [onPress, secondaryAction]);
+  const handleTertiary = useCallback(() => {
+    if (tertiaryAction) onPress(tertiaryAction);
+  }, [onPress, tertiaryAction]);
+
+  return (
+    <>
+      {secondaryAction ? (
+        <Button
+          variant="outline"
+          size={controlSize}
+          onPress={handleSecondary}
+          disabled={disabled}
+          testID="host-refusal-sheet-secondary-action"
+        >
+          {getHostRefusalActionLabel(secondaryAction, t)}
+        </Button>
+      ) : null}
+      {tertiaryAction ? (
+        <Button
+          variant="outline"
+          size={controlSize}
+          onPress={handleTertiary}
+          disabled={disabled}
+          testID="host-refusal-sheet-tertiary-action"
+        >
+          {getHostRefusalActionLabel(tertiaryAction, t)}
+        </Button>
+      ) : null}
+    </>
   );
 }
 

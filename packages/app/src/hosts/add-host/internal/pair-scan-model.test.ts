@@ -65,6 +65,22 @@ describe("openPairScan", () => {
     expect(imports).toEqual([LINK]);
   });
 
+  it("imports a scanned invited direct link and ignores a direct address without an invite", async () => {
+    const direct = "tcp://100.87.114.102:33367?invite=paseo_inv_test";
+    const { scan, imports, connected } = createScanner([
+      { status: "connected", serverId: "srv_direct" },
+    ]);
+
+    scan.scan("tcp://100.87.114.102:33367");
+    expect(scan.getState()).toEqual({ status: "scanning" });
+
+    scan.scan(direct);
+    await settled(scan);
+
+    expect(imports).toEqual([direct]);
+    expect(connected).toEqual(["srv_direct"]);
+  });
+
   it("ends the attempt when the password prompt closes", async () => {
     const { scan, imports } = createScanner([
       { status: "password_required", link: LINK, pairing: PAIRING },

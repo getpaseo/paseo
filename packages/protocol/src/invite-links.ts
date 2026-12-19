@@ -48,8 +48,12 @@ function composeRelayLinks(token: string, pairingUrl: string | null): InviteLink
   if (!offer) {
     return {};
   }
+  const fragmentIndex = pairingUrl.indexOf(OFFER_FRAGMENT);
+  if (fragmentIndex === -1) {
+    return {};
+  }
   const invited = { ...offer, invite: token };
-  const appBase = pairingUrl.slice(0, pairingUrl.indexOf(OFFER_FRAGMENT));
+  const appBase = pairingUrl.slice(0, fragmentIndex);
   return {
     app: `${appBase}${OFFER_FRAGMENT}${encodeConnectionOffer(invited)}`,
     relay: serializeRelayConnectionUri({ offer: invited }),
@@ -60,18 +64,33 @@ function composeDirectLink(token: string, endpoint: DirectEndpoint | null): Invi
   if (!endpoint) {
     return {};
   }
-  let parts;
   try {
-    parts = parseHostPort(endpoint.hostPort);
+    const parts = parseHostPort(endpoint.hostPort);
+    const host = parts.isIpv6 ? `[${parts.host}]` : parts.host;
+    // The URL parser canonicalizes every spelling of an address (`0:0:0:0:0:0:0:0` is `::`).
+    const dialable = new URL(`ws://${host}:${parts.port}/ws`);
+    if (isUnreachableFromTeammate(dialable)) {
+      return {};
+    }
+    return {
+      direct: serializeConnectionUriForStorage({
+        ...parts,
+        useTls: endpoint.useTls,
+        invite: token,
+      }),
+    };
   } catch {
+    // Not an address a teammate could dial, such as an unbracketed IPv6 address.
     return {};
   }
-  const unspecified = parts.host === "0.0.0.0" || parts.host === "::";
-  const host = parts.isIpv6 ? `[${parts.host}]` : parts.host;
-  if (unspecified || isLocalWebSocketUrl(`ws://${host}:${parts.port}/ws`)) {
-    return {};
-  }
-  return {
-    direct: serializeConnectionUriForStorage({ ...parts, useTls: endpoint.useTls, invite: token }),
-  };
+}
+
+const UNSPECIFIED_HOSTS = new Set(["0.0.0.0", "::", "::ffff:0:0"]);
+const IPV4_MAPPED_LOOPBACK = /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/;
+
+function isUnreachableFromTeammate(url: URL): boolean {
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    UNSPECIFIED_HOSTS.has(host) || IPV4_MAPPED_LOOPBACK.test(host) || isLocalWebSocketUrl(url.href)
+  );
 }

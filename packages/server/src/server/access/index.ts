@@ -632,7 +632,7 @@ export class AccessService {
     enrolledCredential: AccessCredentialSummary | null;
   } {
     this.requireManagePermission(caller);
-    if (input.mode === "protected") {
+    if (this.turnsOnAuthentication(input)) {
       this.requireWayBackIn(caller);
     }
     if (this.relaxesPolicy(input)) {
@@ -882,6 +882,10 @@ export class AccessService {
     invitationId: string,
   ): { invitationId: string; revoked: boolean } {
     this.requireManagePermission(caller);
+    const pending = this.store.listInvitations().find((entry) => entry.id === invitationId);
+    if (pending?.targetKind === "existing_account" && pending.targetAccountId) {
+      this.requireOwnerToTouchOwner(caller, pending.targetAccountId);
+    }
     const revoked = this.store.revokeInvitation(invitationId);
     if (revoked) {
       this.emit({ kind: "accounts_changed" });
@@ -932,18 +936,26 @@ export class AccessService {
     );
   }
 
-  // A remote caller that turns protection on is evicted on its next reconnect unless it can
+  // Protected mode, or relay-only authentication, newly makes some clients authenticate.
+  private turnsOnAuthentication(input: {
+    mode?: AccessMode;
+    relayRequiresAuth?: boolean;
+  }): boolean {
+    return (
+      (input.mode === "protected" && this.policy.mode !== "protected") ||
+      (input.relayRequiresAuth === true && !this.policy.relayRequiresAuth)
+    );
+  }
+
+  // A remote caller that turns authentication on is evicted on its next reconnect unless it can
   // authenticate again: by the device key enrolled alongside the change, or by a daemon password.
   private requireWayBackIn(caller: AccessCallerContext): void {
-    if (this.policy.mode === "protected") {
-      return;
-    }
     if (caller.isLocalIpc || caller.provenDevice || this.passwordStore?.getPasswordHash()) {
       return;
     }
     throw new AccessError(
       "permission_denied",
-      "Enabling protected mode from a remote connection requires a proven device key or a daemon password",
+      "Turning on authentication from a remote connection requires a proven device key or a daemon password",
     );
   }
 

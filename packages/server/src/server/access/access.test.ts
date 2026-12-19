@@ -814,6 +814,72 @@ describe("AccessService", () => {
     expect(withPassword.service.isProtected()).toBe(true);
   });
 
+  test("a passwordless remote caller that turns on Invite only over relay keeps a way back in", async () => {
+    const remoteOwner = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Laptop",
+      clientType: "browser",
+    };
+
+    const noDevice = await createHarness();
+    expect(
+      thrown(() => noDevice.service.setPolicy(remoteOwner, { relayRequiresAuth: true })),
+    ).toMatchObject({ name: "AccessError", code: "permission_denied" });
+    expect(noDevice.service.getPolicy()).toMatchObject({ mode: "open", relayRequiresAuth: false });
+
+    // The proven device is enrolled in the same write, so the next relay reconnect succeeds.
+    const proven = await createHarness();
+    const result = proven.service.setPolicy(
+      { ...remoteOwner, provenDevice: device },
+      { relayRequiresAuth: true },
+    );
+    expect(result.policy).toMatchObject({ mode: "open", relayRequiresAuth: true });
+    expect(result.enrolledCredential).not.toBeNull();
+    const reconnect = await proven.service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-laptop",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+      },
+      transport: "relay",
+      provenDevice: device,
+    });
+    expect(reconnect.kind).toBe("admitted");
+
+    const local = await createHarness();
+    local.service.setPolicy({ ...remoteOwner, isLocalIpc: true }, { relayRequiresAuth: true });
+    expect(local.service.getPolicy().relayRequiresAuth).toBe(true);
+
+    const withPassword = await createHarness({ password: "secret-pass" });
+    withPassword.service.setPolicy(remoteOwner, { relayRequiresAuth: true });
+    expect(withPassword.service.getPolicy().relayRequiresAuth).toBe(true);
+  });
+
+  test("a delegated manager cannot revoke the owner's pending device invitation", async () => {
+    const { service } = await createHarness();
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const manager = await admitNewAccount(service, "Manager", ["access.manage", "daemon.read"]);
+    const { invitation } = service.createInvitation(ownerCaller, {
+      targetKind: "existing_account",
+      targetAccountId: "owner",
+    });
+
+    expect(thrown(() => service.revokeInvitation(manager.caller, invitation.id))).toMatchObject({
+      name: "AccessError",
+      code: "permission_denied",
+    });
+    expect(service.listInvitations(ownerCaller).map((entry) => entry.id)).toContain(invitation.id);
+
+    expect(service.revokeInvitation(ownerCaller, invitation.id)).toEqual({
+      invitationId: invitation.id,
+      revoked: true,
+    });
+  });
+
   test("invitations do not outlive an issuer that was revoked or lost the permissions they grant", async () => {
     const { service } = await createHarness();
     const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };

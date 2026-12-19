@@ -7,10 +7,11 @@ import Link from "lucide-react-native/icons/link";
 import type { HostProfile } from "@/types/host-connection";
 import { useHosts, useHostMutations, type PasswordRequiredPairing } from "@/runtime/host-runtime";
 import { uriHostLabel } from "./direct-connection";
+import { isImportableConnectionLink } from "@/components/direct-connection-host";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import {
-  isPasswordRefusal,
+  canRecoverWithPassword,
   resolveHostRefusal,
   type HostRefusalPresentation,
 } from "@/hosts/host-refusal";
@@ -132,7 +133,7 @@ function PairLinkModalContent({
         setErrorMessage(t("pairing.link.errors.required"));
         return;
       }
-      if (!raw.includes("#offer=") && !raw.startsWith("relay://") && !raw.includes("#connect=")) {
+      if (!isImportableConnectionLink(raw)) {
         setErrorMessage(t("pairing.link.errors.missingOffer"));
         return;
       }
@@ -158,7 +159,7 @@ function PairLinkModalContent({
             canScanQr: !isWeb,
           });
           setRefusalPresentation(presentation);
-          setNeedsPassword(isPasswordRefusal(rejection));
+          setNeedsPassword(canRecoverWithPassword(rejection));
           return;
         }
         const message =

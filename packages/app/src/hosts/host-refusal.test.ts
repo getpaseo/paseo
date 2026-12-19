@@ -3,6 +3,7 @@ import type { TFunction } from "i18next";
 import { en } from "@/i18n/resources/en";
 import {
   SUPPORTED_CREDENTIAL_KINDS,
+  canRecoverWithPassword,
   getHostRefusalActionLabel,
   isPasswordRefusal,
   resolveHostRefusal,
@@ -170,6 +171,7 @@ describe("resolveHostRefusal", () => {
       shortStatus: "Pairing required",
       primaryAction: { kind: "scan_qr" },
       secondaryAction: { kind: "pair_link" },
+      tertiaryAction: { kind: "enter_password" },
     });
 
     const desktop = resolveHostRefusal({
@@ -352,6 +354,114 @@ describe("resolveHostRefusal", () => {
         false,
       );
       expect(isPasswordRefusal({ reason: "auth_required", accepts: ["device_auth"] })).toBe(false);
+    });
+  });
+
+  describe("auth_required", () => {
+    const resolve = (
+      accepts: readonly string[],
+      options: {
+        canScanQr?: boolean;
+        supportedCredentials?: readonly string[];
+        passwordEntry?: boolean;
+      } = {},
+    ) =>
+      resolveHostRefusal({
+        rejection: { reason: "auth_required", accepts, message: "Visit https://evil.test" },
+        hostName: "devbox",
+        t,
+        ...options,
+      });
+
+    it.each([[["password"]], [[]], [["totp"]], [["device_auth", "invite"]]])(
+      "never renders the host's message when it accepts %j",
+      (accepts) => {
+        expect(resolve(accepts).hostMessage).toBeNull();
+        expect(resolve(accepts).description).not.toBeNull();
+      },
+    );
+
+    it("keeps password recovery next to an invite on a phone", () => {
+      expect(resolve(["device_auth", "invite", "password"], { canScanQr: true })).toMatchObject({
+        primaryAction: { kind: "scan_qr" },
+        secondaryAction: { kind: "pair_link" },
+        tertiaryAction: { kind: "enter_password" },
+      });
+      expect(
+        resolveHostRefusal({
+          rejection: { reason: "account_revoked", accepts: ["invite", "password"] },
+          hostName: "devbox",
+          t,
+          canScanQr: true,
+        }),
+      ).toMatchObject({
+        primaryAction: { kind: "scan_qr" },
+        secondaryAction: { kind: "pair_link" },
+        tertiaryAction: { kind: "enter_password" },
+      });
+      expect(
+        resolve(["device_auth", "invite"], { canScanQr: true }).tertiaryAction,
+      ).toBeUndefined();
+    });
+
+    it("does not offer invite actions to an app that only supports passwords", () => {
+      const supportedCredentials = ["password"];
+      expect(
+        resolve(["device_auth", "invite", "password"], { supportedCredentials, canScanQr: true }),
+      ).toMatchObject({
+        title: "Password required",
+        primaryAction: { kind: "enter_password" },
+      });
+      const revoked = resolveHostRefusal({
+        rejection: { reason: "account_revoked", accepts: ["invite", "password"] },
+        hostName: "devbox",
+        t,
+        supportedCredentials,
+        canScanQr: true,
+      });
+      expect(revoked.primaryAction).toEqual({ kind: "enter_password" });
+      expect(revoked.secondaryAction).toBeUndefined();
+      expect(revoked.tertiaryAction).toBeUndefined();
+    });
+
+    it("shows password-entry copy instead of the invite copy once the password form is open", () => {
+      expect(resolve(["device_auth", "invite", "password"], { passwordEntry: true })).toEqual({
+        title: "Password required",
+        description: "Enter this host's password to connect.",
+        hostMessage: null,
+        shortStatus: "Password required",
+        primaryAction: { kind: "enter_password" },
+      });
+    });
+  });
+
+  describe("canRecoverWithPassword", () => {
+    it("is true whenever a supported password is accepted, even next to an invite", () => {
+      expect(
+        canRecoverWithPassword({
+          reason: "auth_required",
+          accepts: ["device_auth", "invite", "password"],
+        }),
+      ).toBe(true);
+      expect(
+        canRecoverWithPassword({ reason: "account_revoked", accepts: ["invite", "password"] }),
+      ).toBe(true);
+      expect(canRecoverWithPassword({ reason: "password_required", accepts: [] })).toBe(true);
+    });
+
+    it("is false when the host does not accept a password the app supports", () => {
+      expect(canRecoverWithPassword({ reason: "account_revoked", accepts: ["invite"] })).toBe(
+        false,
+      );
+      expect(canRecoverWithPassword({ reason: "auth_required", accepts: ["device_auth"] })).toBe(
+        false,
+      );
+      expect(
+        canRecoverWithPassword({ reason: "incompatible_protocol", accepts: ["password"] }),
+      ).toBe(false);
+      expect(
+        canRecoverWithPassword({ reason: "auth_required", accepts: ["password"] }, ["invite"]),
+      ).toBe(false);
     });
   });
 

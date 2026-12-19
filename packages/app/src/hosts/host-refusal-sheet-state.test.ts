@@ -323,4 +323,29 @@ describe("host-refusal-sheet-state", () => {
     openHostRefusalSheet("srv_invite", { episode: 1 });
     expect(resolve(false, null)).toBe(true);
   });
+
+  it("keeps invite recovery when a refusal that does not accept a password is opened on the password form", () => {
+    const resolvePreferPassword = (rejection: DaemonHelloRejection) => {
+      const { manualOpen } = useHostRefusalSheetStore.getState();
+      return resolveHostRefusalSheetTarget({
+        activeServerId: null,
+        activeSnapshot: EMPTY_SNAPSHOT,
+        manualOpen,
+        manualSnapshot: { rejection, episode: 1 },
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction: null,
+        failedSnapshot: EMPTY_SNAPSHOT,
+        dismissedEpisodes: {},
+        hasPendingConfirmation: false,
+      })?.preferPassword;
+    };
+
+    openHostRefusalSheet("srv_revoked", { episode: 1, preferPassword: true });
+
+    expect(resolvePreferPassword({ reason: "account_revoked", accepts: ["invite"] })).toBe(false);
+    expect(
+      resolvePreferPassword({ reason: "account_revoked", accepts: ["invite", "password"] }),
+    ).toBe(true);
+  });
 });

@@ -18,6 +18,8 @@ export interface HostRefusalPresentation {
   readonly shortStatus: string;
   readonly primaryAction: HostRefusalAction;
   readonly secondaryAction?: HostRefusalAction;
+  /** A phone offers scan and paste first, so password recovery follows as a third choice. */
+  readonly tertiaryAction?: HostRefusalAction;
 }
 
 export interface ResolveHostRefusalOptions {
@@ -27,6 +29,8 @@ export interface ResolveHostRefusalOptions {
   readonly supportedCredentials?: readonly string[];
   readonly canUpdateApp?: boolean;
   readonly canScanQr?: boolean;
+  /** The password form is open, so show its copy instead of the refusal's own first step. */
+  readonly passwordEntry?: boolean;
 }
 
 // The host knows this device or invite and refuses it. A password cannot fix these.
@@ -39,6 +43,11 @@ const IDENTITY_REFUSAL_REASONS: ReadonlySet<string> = new Set([
 
 const INVITE_CREDENTIAL_KINDS = ["invite", "device_auth"] as const;
 
+// An app that supports neither credential cannot act on an invite refusal.
+function supportsInviteCredential(supportedCredentials: readonly string[]): boolean {
+  return INVITE_CREDENTIAL_KINDS.some((kind) => supportedCredentials.includes(kind));
+}
+
 function acceptsSupportedInvite(
   rejection: DaemonHelloRejection,
   supportedCredentials: readonly string[],
@@ -48,6 +57,24 @@ function acceptsSupportedInvite(
   );
 }
 
+/**
+ * Whether entering a password is one way past this refusal. A host can offer it next to an
+ * invite, so the password form must stay reachable wherever the refusal is shown.
+ */
+export function canRecoverWithPassword(
+  rejection: DaemonHelloRejection,
+  supportedCredentials: readonly string[] = SUPPORTED_CREDENTIAL_KINDS,
+): boolean {
+  if (rejection.reason === "password_required" || rejection.reason === "incorrect_password") {
+    return true;
+  }
+  if (rejection.reason === "incompatible_protocol") {
+    return false;
+  }
+  return supportedCredentials.includes("password") && rejection.accepts.includes("password");
+}
+
+/** Whether the password form is the first step, rather than an invite with a password beside it. */
 export function isPasswordRefusal(
   rejection: DaemonHelloRejection,
   supportedCredentials: readonly string[] = SUPPORTED_CREDENTIAL_KINDS,
@@ -57,7 +84,8 @@ export function isPasswordRefusal(
   }
   if (
     rejection.reason === "incompatible_protocol" ||
-    IDENTITY_REFUSAL_REASONS.has(rejection.reason)
+    (IDENTITY_REFUSAL_REASONS.has(rejection.reason) &&
+      supportsInviteCredential(supportedCredentials))
   ) {
     return false;
   }
@@ -117,6 +145,7 @@ function resolveInviteRefusalCopy(
   supportedCredentials: readonly string[],
   t: TFunction,
 ): InviteRefusalCopy | null {
+  if (!supportsInviteCredential(supportedCredentials)) return null;
   switch (rejection.reason) {
     case "account_revoked":
       return {
@@ -155,13 +184,40 @@ function resolveInviteRefusalCopy(
   }
 }
 
-function resolveInviteSecondaryAction(
+interface InviteFollowUpActions {
+  readonly secondaryAction?: HostRefusalAction;
+  readonly tertiaryAction?: HostRefusalAction;
+}
+
+// Scan or paste leads. Entering the password stays reachable behind it when the host accepts one.
+function resolveInviteFollowUpActions(
   canScanQr: boolean,
   acceptsPassword: boolean,
-): HostRefusalAction | undefined {
-  if (canScanQr) return { kind: "pair_link" };
-  if (acceptsPassword) return { kind: "enter_password" };
-  return undefined;
+): InviteFollowUpActions {
+  const password: HostRefusalAction = { kind: "enter_password" };
+  if (canScanQr) {
+    return {
+      secondaryAction: { kind: "pair_link" },
+      ...(acceptsPassword ? { tertiaryAction: password } : {}),
+    };
+  }
+  return acceptsPassword ? { secondaryAction: password } : {};
+}
+
+// A password-first refusal already reads as password entry, host message included.
+function resolvePasswordEntryRefusal(
+  options: ResolveHostRefusalOptions,
+): HostRefusalPresentation | null {
+  const { rejection, t, supportedCredentials = SUPPORTED_CREDENTIAL_KINDS } = options;
+  if (
+    !canRecoverWithPassword(rejection, supportedCredentials) ||
+    isPasswordRefusal(rejection, supportedCredentials)
+  ) {
+    return null;
+  }
+  const reason =
+    rejection.reason === "incorrect_password" ? "incorrect_password" : "password_required";
+  return resolveKnownHostRefusal(reason, t, options.canUpdateApp ?? false);
 }
 
 export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefusalPresentation {
@@ -174,6 +230,9 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
     canScanQr = false,
   } = options;
 
+  const passwordEntry = options.passwordEntry ? resolvePasswordEntryRefusal(options) : null;
+  if (passwordEntry) return passwordEntry;
+
   const known = resolveKnownHostRefusal(rejection.reason, t, canUpdateApp);
   if (known) return known;
 
@@ -182,7 +241,7 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
 
   const inviteRefusal = resolveInviteRefusalCopy(rejection, hostName, supportedCredentials, t);
   if (inviteRefusal) {
-    const secondaryAction = resolveInviteSecondaryAction(
+    const followUps = resolveInviteFollowUpActions(
       canScanQr,
       supportedAccepts.includes("password"),
     );
@@ -192,18 +251,20 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
       hostMessage: null,
       shortStatus: inviteRefusal.shortStatus,
       primaryAction: canScanQr ? { kind: "scan_qr" } : { kind: "pair_link" },
-      ...(secondaryAction ? { secondaryAction } : {}),
+      ...followUps,
     };
   }
-  const hostMessage = rejection.message
-    ? t("hostRefusal.messageFromHost", { hostName, message: rejection.message })
-    : null;
+  // auth_required is a known reason: the host's text never reaches the screen.
+  const hostMessage =
+    rejection.message && rejection.reason !== "auth_required"
+      ? t("hostRefusal.messageFromHost", { hostName, message: rejection.message })
+      : null;
 
   if (acceptsSupportedInvite(rejection, supportedCredentials)) {
     const primaryAction: HostRefusalAction = canScanQr
       ? { kind: "scan_qr" }
       : { kind: "pair_link" };
-    const secondaryAction = resolveInviteSecondaryAction(
+    const followUps = resolveInviteFollowUpActions(
       canScanQr,
       supportedAccepts.includes("password"),
     );
@@ -213,7 +274,7 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
       hostMessage,
       shortStatus: t("hostRefusal.shortStatus.pairingRequired"),
       primaryAction,
-      ...(secondaryAction ? { secondaryAction } : {}),
+      ...followUps,
     };
   }
 
