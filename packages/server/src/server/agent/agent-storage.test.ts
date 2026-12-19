@@ -685,34 +685,27 @@ describe("AgentStorage", () => {
       fail: () => void;
       release: () => void;
     }
-    let armed: { gate: GatedWrite; promise: Promise<void>; resolveStarted: () => void } | null =
-      null;
+    let armed: {
+      started: PromiseWithResolvers<void>;
+      pending: PromiseWithResolvers<void>;
+    } | null = null;
     return {
       gateNextWrite(): GatedWrite {
-        let resolveStarted!: () => void;
-        let resolveGate!: () => void;
-        let rejectGate!: (error: Error) => void;
-        const started = new Promise<void>((resolve) => {
-          resolveStarted = resolve;
-        });
-        const promise = new Promise<void>((resolve, reject) => {
-          resolveGate = resolve;
-          rejectGate = reject;
-        });
-        const gate: GatedWrite = {
-          started,
-          fail: () => rejectGate(new Error("Simulated write failure")),
-          release: () => resolveGate(),
+        const started = Promise.withResolvers<void>();
+        const pending = Promise.withResolvers<void>();
+        armed = { started, pending };
+        return {
+          started: started.promise,
+          fail: () => pending.reject(new Error("Simulated write failure")),
+          release: () => pending.resolve(),
         };
-        armed = { gate, promise, resolveStarted };
-        return gate;
       },
       writeRecord: async (filePath: string, record: StoredAgentRecord) => {
         if (armed) {
           const current = armed;
           armed = null;
-          current.resolveStarted();
-          await current.promise;
+          current.started.resolve();
+          await current.pending.promise;
         }
         await writeJsonFileAtomic(filePath, record);
       },
