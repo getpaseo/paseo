@@ -8958,6 +8958,7 @@ function isCodexCreateConfigUnattended(input: AgentCreateConfigUnattendedInput):
 }
 
 export class CodexAppServerAgentClient implements AgentClient {
+  readonly resolvesModelAtSessionStart = true;
   readonly provider = CODEX_PROVIDER;
   readonly capabilities = CODEX_APP_SERVER_CAPABILITIES;
   readonly isCreateConfigUnattended = isCodexCreateConfigUnattended;

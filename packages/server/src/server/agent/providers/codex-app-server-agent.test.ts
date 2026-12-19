@@ -2581,7 +2581,7 @@ describe("Codex app-server provider", () => {
   });
 
   test("starts a session without a model on the project's Codex model and effort", async () => {
-    const cwd = "/workspace/project";
+    const cwd = process.cwd();
     const appServer = createFakeCodexAppServer({
       "config/read": (params) => ({
         config:
@@ -2593,15 +2593,35 @@ describe("Codex app-server provider", () => {
         config: { model: "global-model", modelReasoningEffort: "low" },
       }),
     });
-    const session = new CodexAppServerAgentSession(
-      createConfig({ cwd, model: undefined }),
-      null,
-      createTestLogger(),
-      async () => appServer.child,
-    );
-
+    const sessionProvider = createProviderWithFakeAppServer(appServer);
+    const client: AgentClient = {
+      provider: "codex",
+      capabilities: sessionProvider.capabilities,
+      resolvesModelAtSessionStart: sessionProvider.resolvesModelAtSessionStart,
+      isAvailable: async () => true,
+      fetchCatalog: async () => ({
+        models: [
+          {
+            provider: "codex",
+            id: "global-model",
+            label: "Global",
+            isDefault: true,
+          },
+        ],
+        modes: [],
+      }),
+      createSession: (...args) => sessionProvider.createSession(...args),
+      resumeSession: (...args) => sessionProvider.resumeSession(...args),
+    };
+    const manager = new AgentManager({
+      clients: { codex: client },
+      logger: createTestLogger(),
+    });
+    const agent = await manager.createAgent({ provider: "codex", cwd, modeId: "auto" }, undefined, {
+      workspaceId: undefined,
+    });
     try {
-      await session.startTurn("use project defaults");
+      await agent.session.startTurn("use project defaults");
 
       await expect(appServer.waitForRequest("thread/start")).resolves.toMatchObject({
         model: "project-model",
@@ -2612,7 +2632,7 @@ describe("Codex app-server provider", () => {
       });
       appServer.assertNoErrors();
     } finally {
-      await session.close();
+      await manager.closeAgent(agent.id);
     }
   });
 

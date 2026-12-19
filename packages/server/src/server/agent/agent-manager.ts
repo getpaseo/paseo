@@ -9347,7 +9347,7 @@ export class AgentManager {
 
   private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
     const client = this.clients.get(config.provider);
-    if (!client) {
+    if (!client || client.resolvesModelAtSessionStart) {
       return undefined;
     }
     try {
