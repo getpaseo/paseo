@@ -1,4 +1,13 @@
-import { useMemo, type ComponentProps, type PropsWithChildren, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useMemo,
+  useState,
+  type ComponentProps,
+  type PropsWithChildren,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import type { GestureResponderEvent, PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -6,6 +15,7 @@ import Archive from "lucide-react-native/icons/archive";
 import CheckSquare from "lucide-react-native/icons/square-check-big";
 import Circle from "lucide-react-native/icons/circle";
 import CircleCheck from "lucide-react-native/icons/circle-check";
+import ImportIcon from "lucide-react-native/icons/import";
 import Copy from "lucide-react-native/icons/copy";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import Pencil from "lucide-react-native/icons/pencil";
@@ -13,6 +23,11 @@ import Pin from "lucide-react-native/icons/pin";
 import PinOff from "lucide-react-native/icons/pin-off";
 import Tag from "lucide-react-native/icons/tag";
 import { PressHighlight } from "@/components/ui/press-highlight";
+import { ImportSessionSheet } from "@/components/import-session-sheet";
+import { useNavigateToImportedAgent } from "@/hooks/use-import-session";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { getForgePresentation, normalizeForge } from "@/git/forge";
@@ -59,6 +74,8 @@ const ThemedMoreVertical = withUnistyles(MoreVertical);
 const KEBAB_BOX = { touch: 32, pointer: 18 };
 /** Trimmed top slop prevents overlap with the touch project '+' button immediately above. */
 const KEBAB_HIT_SLOP = { top: 4, bottom: 8, left: 8, right: 8 } as const;
+const ThemedImport = withUnistyles(ImportIcon);
+const importLeadingIcon = <ThemedImport size={14} uniProps={foregroundMutedColorMapping} />;
 const ThemedCopy = withUnistyles(Copy);
 const ThemedArchive = withUnistyles(Archive);
 const ThemedCheckSquare = withUnistyles(CheckSquare);
@@ -170,6 +187,85 @@ function WorkspaceMenuItem({
   return <DropdownMenuItem {...props}>{children}</DropdownMenuItem>;
 }
 
+const SidebarWorkspaceImportContext = createContext<{
+  workspace: SidebarWorkspaceEntry;
+  openImport: () => void;
+} | null>(null);
+
+type ImportWorkspace = Pick<
+  SidebarWorkspaceEntry,
+  "serverId" | "workspaceId" | "workspaceDirectory"
+>;
+const OpenSidebarWorkspaceImportContext = createContext<
+  ((workspace: ImportWorkspace) => void) | null
+>(null);
+
+export function SidebarWorkspaceImportProvider({ children }: PropsWithChildren) {
+  const [target, setTarget] = useState<ImportWorkspace | null>(null);
+  const close = useCallback(() => setTarget(null), []);
+
+  return (
+    <OpenSidebarWorkspaceImportContext.Provider value={setTarget}>
+      {children}
+      {target ? <SidebarWorkspaceImportSheet workspace={target} onClose={close} /> : null}
+    </OpenSidebarWorkspaceImportContext.Provider>
+  );
+}
+
+function SidebarWorkspaceImportItem({
+  surface,
+  workspace,
+  openImport,
+}: {
+  surface: MenuSurface;
+  workspace: SidebarWorkspaceEntry;
+  openImport: () => void;
+}) {
+  const { t } = useTranslation();
+  const client = useHostRuntimeClient(workspace.serverId);
+  const connected = useHostRuntimeIsConnected(workspace.serverId);
+  return (
+    <WorkspaceMenuItem
+      surface={surface}
+      testID={`sidebar-workspace-menu-import-session-${workspace.workspaceKey}`}
+      leading={importLeadingIcon}
+      disabled={!client || !connected || !workspace.workspaceDirectory}
+      onSelect={openImport}
+    >
+      {t("workspace.header.actions.importSession")}
+    </WorkspaceMenuItem>
+  );
+}
+
+function SidebarWorkspaceImportSheet({
+  workspace,
+  onClose,
+}: {
+  workspace: ImportWorkspace;
+  onClose: () => void;
+}) {
+  const { serverId, workspaceId, workspaceDirectory } = workspace;
+  const client = useHostRuntimeClient(serverId);
+  const navigateToImportedAgent = useNavigateToImportedAgent(serverId);
+  const openImportedAgent = useCallback(
+    (agentId: string) => navigateToAgent({ serverId, workspaceId, agentId }),
+    [serverId, workspaceId],
+  );
+
+  return (
+    <ImportSessionSheet
+      visible
+      client={client}
+      serverId={serverId}
+      cwd={workspaceDirectory}
+      workspaceId={workspaceId}
+      onClose={onClose}
+      onImportedAgent={openImportedAgent}
+      onImported={navigateToImportedAgent}
+    />
+  );
+}
+
 function SidebarWorkspaceMenuItems({
   surface,
   workspaceKey,
@@ -191,6 +287,7 @@ function SidebarWorkspaceMenuItems({
   openInFileManagerPath,
 }: SidebarWorkspaceMenuItemsProps & { surface: MenuSurface }): ReactNode {
   const { t } = useTranslation();
+  const importTarget = useContext(SidebarWorkspaceImportContext);
   const archiveTrailing = useMemo(
     () => (archiveShortcutKeys ? <Shortcut chord={archiveShortcutKeys} /> : null),
     [archiveShortcutKeys],
@@ -232,6 +329,7 @@ function SidebarWorkspaceMenuItems({
           {t("sidebar.workspace.actions.rename")}
         </WorkspaceMenuItem>
       ) : null}
+      {importTarget ? <SidebarWorkspaceImportItem surface={surface} {...importTarget} /> : null}
       {onMarkAsRead ? (
         <WorkspaceMenuItem
           surface={surface}
@@ -346,6 +444,7 @@ export function SidebarWorkspaceMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
+        testID={`sidebar-workspace-dropdown-menu-${workspaceKey}`}
         width={260}
         pages={pages}
         sheetTitle={t("sidebar.workspace.actions.menu")}
@@ -441,6 +540,15 @@ export function SidebarWorkspaceContextMenu({
     t,
   });
   const { finePointer } = usePointerCapabilities();
+  const isCompact = useIsCompactFormFactor();
+  const openImport = useContext(OpenSidebarWorkspaceImportContext);
+  const importTarget = useMemo(
+    () =>
+      isWeb && !isCompact && finePointer && openImport
+        ? { workspace, openImport: () => openImport(workspace) }
+        : null,
+    [isCompact, finePointer, openImport, workspace],
+  );
   const workspaceTarget = useMemo<WorkspaceLabelTarget | null>(
     () =>
       finePointer
@@ -479,7 +587,7 @@ export function SidebarWorkspaceContextMenu({
     };
   }, [triggerProps.accessibilityRole, triggerProps.disabled, triggerProps.onPress]);
 
-  return (
+  const menu = (
     <ContextMenu
       open={contextMenuOpen}
       onOpenChange={onContextMenuOpenChange}
@@ -524,6 +632,12 @@ export function SidebarWorkspaceContextMenu({
         </ContextMenuContent>
       ) : null}
     </ContextMenu>
+  );
+
+  return (
+    <SidebarWorkspaceImportContext.Provider value={importTarget}>
+      {menu}
+    </SidebarWorkspaceImportContext.Provider>
   );
 }
 
