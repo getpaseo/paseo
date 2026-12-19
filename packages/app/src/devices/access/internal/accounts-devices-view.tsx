@@ -9,7 +9,6 @@ import {
   LegacyDevicesView,
   type DevicesData,
 } from "@/devices/connected-devices-view";
-import { TailscaleSection } from "@/devices/ways-to-connect";
 import { useHosts } from "@/runtime/host-runtime";
 import {
   OtherConnectionsSection,
@@ -55,10 +54,6 @@ function AccessLoadRow({ state }: { state: DaemonAccess["state"] }) {
       </SettingsCard>
     </SettingsSection>
   );
-}
-
-function canConfigureConnectivity(serverInfo: DevicesData["serverInfo"]): boolean {
-  return !serverInfo?.permissions || serverInfo.permissions.includes("daemon.manage");
 }
 
 /**
@@ -136,7 +131,6 @@ export function AccountsDevicesView({
       {model.mode === "owner_protected" ? (
         <OtherConnectionsSection sessions={model.otherConnections} />
       ) : null}
-      {canConfigureConnectivity(serverInfo) ? <TailscaleSection serverId={serverId} /> : null}
       {model.mode === "owner_open" ? <ConnectedClientsSection data={data} /> : null}
       <HostsSectionIfAny data={data} />
       {model.mode === "owner_open" ? (

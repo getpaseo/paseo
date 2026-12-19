@@ -11,31 +11,6 @@ export interface WaysToConnectProps {
   onOpenRelay?: () => void;
 }
 
-function useConnectivityDocsLink() {
-  const { t } = useTranslation();
-  return useMemo(
-    () => ({
-      href: CONNECTIVITY_DOCS_URL,
-      label: t("devices.docs"),
-      accessibilityLabel: t("devices.docsAccessibility"),
-    }),
-    [t],
-  );
-}
-
-/** Tailscale on its own, for the Devices screen of a host with accounts. */
-export function TailscaleSection({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
-  const docsLink = useConnectivityDocsLink();
-  return (
-    <SettingsSection title={t("devices.waysToConnect")} link={docsLink}>
-      <SettingsCard testID="devices-connectivity-card">
-        <TailscaleRow serverId={serverId} />
-      </SettingsCard>
-    </SettingsSection>
-  );
-}
-
 /**
  * The ways another device can connect to a host: Relay, which pairs through a QR code in a sheet,
  * and Tailscale, a switch and an address. Settings and the setup's phone step show this same block.
@@ -51,7 +26,14 @@ export function WaysToConnect({ serverId, onOpenRelay }: WaysToConnectProps) {
     setPairing(true);
   }, [onOpenRelay]);
   const closePairing = useCallback(() => setPairing(false), []);
-  const docsLink = useConnectivityDocsLink();
+  const docsLink = useMemo(
+    () => ({
+      href: CONNECTIVITY_DOCS_URL,
+      label: t("devices.docs"),
+      accessibilityLabel: t("devices.docsAccessibility"),
+    }),
+    [t],
+  );
 
   return (
     <SettingsSection title={t("devices.waysToConnect")} link={docsLink}>
