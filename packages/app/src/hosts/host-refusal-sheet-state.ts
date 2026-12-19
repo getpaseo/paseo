@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import { create } from "zustand";
+import { canRecoverWithPassword, isPasswordRefusal } from "@/hosts/host-refusal";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 
 export interface ActiveRefusalHostScope {
@@ -11,6 +12,8 @@ export interface ActiveRefusalHostScope {
 export interface ManualRefusalSheetOpen {
   serverId: string;
   episode: number;
+  /** Open on the password form rather than the refusal's own first step. */
+  preferPassword: boolean;
 }
 
 export interface FailedRefusalSheetAction {
@@ -53,6 +56,8 @@ export interface HostRefusalSheetTarget {
   rejection: DaemonHelloRejection | null;
   episode: number;
   isManual: boolean;
+  /** The sheet starts on the password form even when the refusal leads with an invite. */
+  preferPassword: boolean;
   actionErrorMessage: string | null;
 }
 
@@ -87,6 +92,11 @@ export function resolveHostRefusalSheetTarget(
       rejection: input.submittingSnapshot.rejection,
       episode: input.submittingSnapshot.episode,
       isManual: input.manualOpen?.serverId === input.submittingServerId,
+      preferPassword: wantsPassword(
+        input.manualOpen,
+        input.submittingServerId,
+        input.submittingSnapshot.rejection,
+      ),
       actionErrorMessage: null,
     };
   }
@@ -101,6 +111,11 @@ export function resolveHostRefusalSheetTarget(
       rejection: input.failedSnapshot.rejection ?? input.failedAction.rejection,
       episode: input.failedSnapshot.episode,
       isManual: true,
+      preferPassword: wantsPassword(
+        input.manualOpen,
+        input.failedAction.serverId,
+        input.failedSnapshot.rejection ?? input.failedAction.rejection,
+      ),
       actionErrorMessage: input.failedAction.message,
     };
   }
@@ -115,6 +130,11 @@ export function resolveHostRefusalSheetTarget(
       rejection: input.manualSnapshot.rejection,
       episode: input.manualSnapshot.episode,
       isManual: true,
+      preferPassword: wantsPassword(
+        input.manualOpen,
+        input.manualOpen.serverId,
+        input.manualSnapshot.rejection,
+      ),
       actionErrorMessage: null,
     };
   }
@@ -129,11 +149,37 @@ export function resolveHostRefusalSheetTarget(
       rejection: input.activeSnapshot.rejection,
       episode: input.activeSnapshot.episode,
       isManual: false,
+      preferPassword: false,
       actionErrorMessage: null,
     };
   }
 
   return null;
+}
+
+// A refusal that does not accept a password keeps its own recovery. Hiding an invite behind a
+// password form it cannot satisfy would leave the user with no way forward.
+function wantsPassword(
+  manualOpen: ManualRefusalSheetOpen | null,
+  serverId: string,
+  rejection: DaemonHelloRejection | null,
+): boolean {
+  if (manualOpen?.serverId !== serverId || !manualOpen.preferPassword) return false;
+  return rejection === null || canRecoverWithPassword(rejection);
+}
+
+/**
+ * An invite refusal that also takes a password starts on the invite. The form opens when the user
+ * chose it, or `preferred` asked for it, and only while the refusal now on screen still takes a
+ * password: a retry the host refuses without one must not leave the user on a form that cannot work.
+ */
+export function showsPasswordForm(input: {
+  rejection: DaemonHelloRejection;
+  chosen: boolean;
+  preferred: boolean;
+}): boolean {
+  if (isPasswordRefusal(input.rejection)) return true;
+  return (input.chosen || input.preferred) && canRecoverWithPassword(input.rejection);
 }
 
 export function registerActiveRefusalHost(serverId: string): () => void {
@@ -158,16 +204,29 @@ export function useActiveRefusalHost(serverId: string | null | undefined, enable
   }, [enabled, normalized]);
 }
 
-export function openHostRefusalSheet(serverId: string, episode?: number): void {
+export interface OpenHostRefusalSheetOptions {
+  episode?: number;
+  /** Start on the password form. The "Enter password" action asks for this. */
+  preferPassword?: boolean;
+}
+
+export function openHostRefusalSheet(
+  serverId: string,
+  options: OpenHostRefusalSheetOptions = {},
+): void {
   const normalized = serverId.trim();
   if (!normalized) return;
   const resolvedEpisode =
-    episode ?? getHostRuntimeStore().getSnapshot(normalized)?.helloRejectionEpisode ?? 0;
+    options.episode ?? getHostRuntimeStore().getSnapshot(normalized)?.helloRejectionEpisode ?? 0;
   useHostRefusalSheetStore.setState((state) => {
     const nextDismissed = { ...state.dismissedEpisodes };
     delete nextDismissed[normalized];
     return {
-      manualOpen: { serverId: normalized, episode: resolvedEpisode },
+      manualOpen: {
+        serverId: normalized,
+        episode: resolvedEpisode,
+        preferPassword: options.preferPassword === true,
+      },
       failedAction: null,
       dismissedEpisodes: nextDismissed,
     };

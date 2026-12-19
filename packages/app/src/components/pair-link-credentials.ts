@@ -1,9 +1,15 @@
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
-import { parseRelayConnectionUri } from "@/utils/daemon-endpoints";
+import { parseConnectionUri, parseRelayConnectionUri } from "@/utils/daemon-endpoints";
+import { isInvitedDirectUri } from "./direct-connection-host";
 
 function pairingTarget(url: string): string | null {
   try {
     const trimmed = url.trim();
+    if (isInvitedDirectUri(trimmed)) {
+      const { host, port, useTls } = parseConnectionUri(trimmed);
+      // A password typed for a TLS host must not be sent over plaintext to the same address.
+      return `direct:${host}:${port}:${useTls ? "tls" : "plain"}`;
+    }
     const offer =
       trimmed.startsWith("relay://") || trimmed.includes("#connect=")
         ? parseRelayConnectionUri(trimmed).offer

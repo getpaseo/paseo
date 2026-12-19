@@ -26,7 +26,7 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import {
-  isPasswordRefusal,
+  canRecoverWithPassword,
   resolveHostRefusal,
   type HostRefusalPresentation,
 } from "@/hosts/host-refusal";
@@ -49,6 +49,7 @@ import {
   uriHostLabel,
   type DirectConnectionForm,
   type DirectConnectionInput,
+  type DirectConnectionLabels,
   type DirectConnectionMode,
   type DirectConnectionUri,
   type ResolvedDirectConnection,
@@ -60,9 +61,7 @@ const FLEX_ONE_STYLE = { flex: 1 } as const;
 // 80% fits the whole form above Cancel and Connect down to 640dp.
 const SNAP_POINTS = ["80%", "92%"];
 
-interface DirectConnectionLabels {
-  hostRequired: string;
-  invalidPort: string;
+interface DirectConnectionFailureLabels extends DirectConnectionLabels {
   invalidConnection: string;
   failedToConnect: (endpoint: string) => string;
   noAdditionalDetails: (detail: string) => string;
@@ -169,10 +168,11 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
   const [formBodyHeight, setFormBodyHeight] = useState<number | null>(null);
 
   const connectIcon = useMemo(() => <ThemedLink2 size={16} />, []);
-  const directConnectionLabels = useMemo<DirectConnectionLabels>(
+  const directConnectionLabels = useMemo<DirectConnectionFailureLabels>(
     () => ({
       hostRequired: t("pairing.direct.errors.hostRequired"),
       invalidPort: t("pairing.direct.errors.invalidPort"),
+      emptyInvite: t("pairing.direct.errors.emptyInvite"),
       invalidConnection: t("pairing.direct.errors.invalidConnection"),
       failedToConnect: (endpoint) => t("pairing.direct.errors.failedToConnect", { endpoint }),
       noAdditionalDetails: (detail) => t("pairing.direct.errors.noAdditionalDetails", { detail }),
@@ -233,15 +233,17 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
 
   const connect = useCallback(
     async (connection: ResolvedDirectConnection) => {
-      if (connection.kind === "relay") {
-        const result = await linkPairing.submit(connection.link, connection.password);
+      // A link that redeems an invite goes through the pairing flow, which remembers a refused invite.
+      const redeem = async (link: string) => {
+        const result = await linkPairing.submit(link, connection.password);
         return result.status === "cancelled" ? null : result;
-      }
+      };
+      if (connection.kind === "relay") return redeem(connection.link);
+      if (connection.inviteLink) return redeem(connection.inviteLink);
       return probeAndUpsertDirectConnection({
         endpoint: connection.endpoint,
         useTls: connection.useTls,
         ...(connection.password ? { password: connection.password } : {}),
-        ...(connection.invite ? { invite: connection.invite } : {}),
       });
     },
     [linkPairing, probeAndUpsertDirectConnection],
@@ -309,7 +311,7 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
           }),
         );
         // URI mode has no Password field, so a password refusal asks for it here.
-        if (input.mode === "uri" && isPasswordRefusal(rejection)) {
+        if (input.mode === "uri" && canRecoverWithPassword(rejection)) {
           setInput((current) => promptForPassword(current));
         }
         return;

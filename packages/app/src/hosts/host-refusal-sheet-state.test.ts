@@ -7,6 +7,7 @@ import {
   registerActiveRefusalHost,
   resetHostRefusalSheetState,
   resolveHostRefusalSheetTarget,
+  showsPasswordForm,
   setHostRefusalFailed,
   setHostRefusalSubmitting,
   useHostRefusalSheetStore,
@@ -16,6 +17,11 @@ import {
 const PASSWORD_REJECTION: DaemonHelloRejection = {
   reason: "incorrect_password",
   accepts: ["password"],
+};
+
+const INVITE_REJECTION: DaemonHelloRejection = {
+  reason: "auth_required",
+  accepts: ["invite", "password"],
 };
 
 const EMPTY_SNAPSHOT: HostRefusalSnapshotSummary = {
@@ -63,6 +69,7 @@ describe("host-refusal-sheet-state", () => {
       rejection: PASSWORD_REJECTION,
       episode: 1,
       isManual: false,
+      preferPassword: false,
       actionErrorMessage: null,
     });
   });
@@ -104,12 +111,13 @@ describe("host-refusal-sheet-state", () => {
       rejection: PASSWORD_REJECTION,
       episode: 2,
       isManual: false,
+      preferPassword: false,
       actionErrorMessage: null,
     });
   });
 
   it("never cross-contaminates an online active host when another host has a stale manualOpen and refuses in background", () => {
-    openHostRefusalSheet("srv_staging", 1);
+    openHostRefusalSheet("srv_staging", { episode: 1 });
     const state = useHostRefusalSheetStore.getState();
 
     expect(
@@ -130,7 +138,7 @@ describe("host-refusal-sheet-state", () => {
 
   it("reopens a dismissed episode when opened explicitly and keeps submitting mounted across transient clears", () => {
     dismissHostRefusalSheet("srv_active", 1);
-    openHostRefusalSheet("srv_active", 1);
+    openHostRefusalSheet("srv_active", { episode: 1 });
     const state = useHostRefusalSheetStore.getState();
 
     expect(
@@ -151,6 +159,7 @@ describe("host-refusal-sheet-state", () => {
       rejection: PASSWORD_REJECTION,
       episode: 1,
       isManual: true,
+      preferPassword: false,
       actionErrorMessage: null,
     });
 
@@ -173,6 +182,7 @@ describe("host-refusal-sheet-state", () => {
       rejection: null,
       episode: 1,
       isManual: false,
+      preferPassword: false,
       actionErrorMessage: null,
     });
   });
@@ -204,6 +214,7 @@ describe("host-refusal-sheet-state", () => {
       rejection: PASSWORD_REJECTION,
       episode: 1,
       isManual: true,
+      preferPassword: false,
       actionErrorMessage: "Unable to connect to host",
     });
 
@@ -243,11 +254,12 @@ describe("host-refusal-sheet-state", () => {
       rejection: PASSWORD_REJECTION,
       episode: 1,
       isManual: false,
+      preferPassword: false,
       actionErrorMessage: null,
     });
 
     // Explicitly opening another host's sheet also clears any prior failedAction immediately.
-    openHostRefusalSheet("srv_other", 1);
+    openHostRefusalSheet("srv_other", { episode: 1 });
     expect(useHostRefusalSheetStore.getState().failedAction).toBeNull();
   });
 
@@ -282,5 +294,84 @@ describe("host-refusal-sheet-state", () => {
     expect(
       getActiveRefusalHostServerId(useHostRefusalSheetStore.getState().activeScopes),
     ).toBeNull();
+  });
+
+  it("opens on the password form when asked to, and keeps that through a submit", () => {
+    const resolve = (preferPassword: boolean, submittingServerId: string | null) => {
+      const { manualOpen } = useHostRefusalSheetStore.getState();
+      return (
+        resolveHostRefusalSheetTarget({
+          activeServerId: null,
+          activeSnapshot: EMPTY_SNAPSHOT,
+          manualOpen,
+          manualSnapshot: { rejection: INVITE_REJECTION, episode: 1 },
+          submittingServerId,
+          submittingSnapshot: { rejection: INVITE_REJECTION, episode: 1 },
+          failedAction: null,
+          failedSnapshot: EMPTY_SNAPSHOT,
+          dismissedEpisodes: {},
+          hasPendingConfirmation: false,
+        })?.preferPassword === preferPassword
+      );
+    };
+
+    openHostRefusalSheet("srv_invite", { episode: 1, preferPassword: true });
+    expect(resolve(true, null)).toBe(true);
+    setHostRefusalSubmitting("srv_invite");
+    expect(resolve(true, "srv_invite")).toBe(true);
+    setHostRefusalSubmitting(null);
+
+    openHostRefusalSheet("srv_invite", { episode: 1 });
+    expect(resolve(false, null)).toBe(true);
+  });
+
+  it("keeps invite recovery when a refusal that does not accept a password is opened on the password form", () => {
+    const resolvePreferPassword = (rejection: DaemonHelloRejection) => {
+      const { manualOpen } = useHostRefusalSheetStore.getState();
+      return resolveHostRefusalSheetTarget({
+        activeServerId: null,
+        activeSnapshot: EMPTY_SNAPSHOT,
+        manualOpen,
+        manualSnapshot: { rejection, episode: 1 },
+        submittingServerId: null,
+        submittingSnapshot: EMPTY_SNAPSHOT,
+        failedAction: null,
+        failedSnapshot: EMPTY_SNAPSHOT,
+        dismissedEpisodes: {},
+        hasPendingConfirmation: false,
+      })?.preferPassword;
+    };
+
+    openHostRefusalSheet("srv_revoked", { episode: 1, preferPassword: true });
+
+    expect(resolvePreferPassword({ reason: "account_revoked", accepts: ["invite"] })).toBe(false);
+    expect(
+      resolvePreferPassword({ reason: "account_revoked", accepts: ["invite", "password"] }),
+    ).toBe(true);
+  });
+});
+
+describe("showsPasswordForm", () => {
+  const INVITE_ONLY: DaemonHelloRejection = { reason: "access_revoked", accepts: ["invite"] };
+
+  it("keeps the form a user chose while the refusal still takes a password", () => {
+    expect(showsPasswordForm({ rejection: INVITE_REJECTION, chosen: true, preferred: false })).toBe(
+      true,
+    );
+  });
+
+  it("drops a chosen form once a retry is refused without a password option", () => {
+    expect(showsPasswordForm({ rejection: INVITE_ONLY, chosen: true, preferred: false })).toBe(
+      false,
+    );
+    expect(showsPasswordForm({ rejection: INVITE_ONLY, chosen: false, preferred: true })).toBe(
+      false,
+    );
+  });
+
+  it("opens on the form for a refusal that leads with a password", () => {
+    expect(
+      showsPasswordForm({ rejection: PASSWORD_REJECTION, chosen: false, preferred: false }),
+    ).toBe(true);
   });
 });

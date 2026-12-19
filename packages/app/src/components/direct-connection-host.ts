@@ -1,4 +1,4 @@
-import { serializeConnectionUriForStorage } from "@/utils/daemon-endpoints";
+import { parseConnectionUri, serializeConnectionUriForStorage } from "@/utils/daemon-endpoints";
 
 export interface DirectConnectionHostInput {
   host: string;
@@ -32,7 +32,7 @@ export interface ParsedDirectConnectionAddress {
   password: string | null;
   /** Explicit `ssl` query flag (`"true"` / `"false"`), or null when omitted. */
   sslParam: boolean | null;
-  /** True when the query carries a non-empty `invite`. */
+  /** True when the query has an `invite` key, even an empty one, as the connection URI parser reads keys. */
   hasInvite: boolean;
 }
 
@@ -177,7 +177,7 @@ export function parseDirectConnectionAddress(input: string): ParsedDirectConnect
     path,
     password: query.get("password") || userinfoPassword || null,
     sslParam: parseSslParam(query.get("ssl")),
-    hasInvite: query.getAll("invite").some((value) => value.length > 0),
+    hasInvite: query.has("invite"),
   };
 }
 
@@ -189,6 +189,31 @@ export function isPairingLink(input: string): boolean {
     trimmed.includes("#connect=") ||
     trimmed.includes("#offer=")
   );
+}
+
+/**
+ * A `tcp://` link that asks to redeem an invite, well formed or not. The Direct form keeps it as a
+ * link so a malformed one fails with a message instead of connecting without the invite.
+ */
+export function isInvitedDirectUri(input: string): boolean {
+  const trimmed = input.trim();
+  if (/[\r\n]/.test(trimmed)) return false;
+  const address = parseDirectConnectionAddress(trimmed);
+  return address.scheme === "tcp" && address.hasInvite;
+}
+
+/** Anything the pair-link modal and the QR scanner can redeem: a pairing link or a valid invited `tcp://` link. */
+export function isImportableConnectionLink(input: string): boolean {
+  return isPairingLink(input) || isRedeemableDirectUri(input);
+}
+
+function isRedeemableDirectUri(input: string): boolean {
+  if (!isInvitedDirectUri(input)) return false;
+  try {
+    return parseConnectionUri(input).invite !== undefined;
+  } catch {
+    return false;
+  }
 }
 
 function shouldNormalizeBareHostPaste(

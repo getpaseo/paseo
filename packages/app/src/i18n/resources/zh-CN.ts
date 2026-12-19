@@ -2274,6 +2274,26 @@ export const zhCN: TranslationResources = {
       title: "需要配对",
       description: "请将此设备重新与此主机配对以连接。",
     },
+    inviteRequired: {
+      title: "需要邀请",
+      description: "{{hostName}} 仅接受受邀账户。请向所有者索取邀请。",
+    },
+    accessRevoked: {
+      title: "访问已撤销",
+      description: "所有者已移除你对此主机的访问权限。请向其索取新的邀请。",
+    },
+    deviceNotRecognized: {
+      title: "无法识别此设备",
+      description: "{{hostName}} 无法识别此设备。请向所有者索取新的邀请。",
+    },
+    inviteExpired: {
+      title: "邀请已过期",
+      description: "此邀请已失效。请向所有者索取新的邀请。",
+    },
+    invalidInvite: {
+      title: "邀请链接无效",
+      description: "此邀请链接无法使用。请向所有者索取新的邀请。",
+    },
     refusedByHost: {
       title: "连接被 {{hostName}} 拒绝",
       description: "请检查此主机的设置并重试。",
@@ -2283,11 +2303,13 @@ export const zhCN: TranslationResources = {
       passwordRequired: "需要密码",
       updateRequired: "需要更新",
       pairingRequired: "需要配对",
+      inviteRequired: "需要邀请",
+      accessRevoked: "访问已撤销",
       refused: "已拒绝",
     },
     actions: {
       enterPassword: "输入密码",
-      pairLink: "粘贴配对链接",
+      pairLink: "粘贴邀请链接",
       scanQr: "扫描二维码",
       checkForUpdates: "检查更新",
     },
@@ -2372,6 +2394,7 @@ export const zhCN: TranslationResources = {
         hostRequired: "主机必填",
         invalidPort: "端口必须在 1 到 65535 之间",
         invalidConnection: "无效连接",
+        emptyInvite: "邀请链接中没有邀请",
         failedTitle: "连接失败",
         failedToConnect: "无法连接到 {{endpoint}}。",
         noAdditionalDetails: "{{detail}}（未提供更多详情）",

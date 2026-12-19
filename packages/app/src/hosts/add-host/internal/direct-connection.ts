@@ -1,6 +1,7 @@
 import {
   buildDirectConnectionUri,
   defaultPortForDirectScheme,
+  isInvitedDirectUri,
   isPairingLink,
   parseDirectConnectionAddress,
   parseDirectConnectionPaste,
@@ -45,21 +46,19 @@ export type ResolvedDirectConnection =
       endpoint: string;
       useTls: boolean;
       password?: string;
-      invite?: string;
+      /** The link as typed, to redeem its invite. Absent when the connection carries none. */
+      inviteLink?: string;
     }
   | { kind: "relay"; link: string; password?: string };
+
+export interface DirectConnectionLabels extends DirectConnectionHostLabels {
+  emptyInvite: string;
+}
 
 const DEFAULT_PORT = "6767";
 
 export function openDirectConnection(): DirectConnectionForm {
   return { mode: "form", host: "", port: DEFAULT_PORT, useTls: false, password: "" };
-}
-
-function isInvitedDirectUri(input: string): boolean {
-  const trimmed = input.trim();
-  if (/[\r\n]/.test(trimmed)) return false;
-  const address = parseDirectConnectionAddress(trimmed);
-  return address.scheme === "tcp" && address.hasInvite;
 }
 
 function isUriOnlyConnection(input: string): boolean {
@@ -196,22 +195,30 @@ export function editPromptPassword(
 /** What Connect dials. Throws the validation error to show when the input cannot connect. */
 export function resolveConnection(
   input: DirectConnectionInput,
-  labels: DirectConnectionHostLabels,
+  labels: DirectConnectionLabels,
 ): ResolvedDirectConnection {
   const effective = commitHost(input);
   if (effective.mode === "form") {
-    return resolveTcpUri(buildDirectConnectionUri(effective, labels));
+    return resolveTcpUri(buildDirectConnectionUri(effective, labels), labels);
   }
   const uri = effective.uri.trim();
   const promptPassword = effective.prompt?.password || undefined;
   if (isPairingLink(uri)) {
     return { kind: "relay", link: uri, ...(promptPassword ? { password: promptPassword } : {}) };
   }
-  return resolveTcpUri(uri, promptPassword);
+  return resolveTcpUri(uri, labels, promptPassword);
 }
 
-function resolveTcpUri(uri: string, passwordOverride?: string): ResolvedDirectConnection {
+function resolveTcpUri(
+  uri: string,
+  labels: DirectConnectionLabels,
+  passwordOverride?: string,
+): ResolvedDirectConnection {
   const parsed = parseConnectionUri(uri);
+  // An empty invite parses as none, which would connect to an open host without enrolling this device.
+  if (isInvitedDirectUri(uri) && !parsed.invite) {
+    throw new Error(labels.emptyInvite);
+  }
   const password = passwordOverride ?? parsed.password;
   return {
     kind: "direct",
@@ -219,7 +226,7 @@ function resolveTcpUri(uri: string, passwordOverride?: string): ResolvedDirectCo
     endpoint: parsed.isIpv6 ? `[${parsed.host}]:${parsed.port}` : `${parsed.host}:${parsed.port}`,
     useTls: parsed.useTls,
     ...(password ? { password } : {}),
-    ...(parsed.invite ? { invite: parsed.invite } : {}),
+    ...(parsed.invite ? { inviteLink: uri } : {}),
   };
 }
 

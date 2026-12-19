@@ -17,7 +17,11 @@ import {
   type DirectConnectionInput,
 } from "./direct-connection";
 
-const LABELS = { hostRequired: "Host is required", invalidPort: "Port is invalid" };
+const LABELS = {
+  hostRequired: "Host is required",
+  invalidPort: "Port is invalid",
+  emptyInvite: "The invite link has no invite in it",
+};
 const RELAY_LINK = "relay://relay.paseo.test:443/srv_abc?key=daemon-key&ssl=true";
 // The link `paseo daemon pair` prints first, next to the relay:// URI.
 const OFFER_LINK = `https://app.paseo.sh/#offer=${Buffer.from(
@@ -567,7 +571,7 @@ describe("typing in Host", () => {
       uri: "tcp://192.168.1.20:6767?ssl=true",
       endpoint: "192.168.1.20:6767",
       useTls: true,
-      invite: "inv_direct_abc",
+      inviteLink: invitedTcp,
     });
 
     const typed = typeHost(openDirectConnection(), invitedTcp);
@@ -576,8 +580,43 @@ describe("typing in Host", () => {
       uri: "tcp://192.168.1.20:6767?ssl=true",
       endpoint: "192.168.1.20:6767",
       useTls: true,
-      invite: "inv_direct_abc",
+      inviteLink: invitedTcp,
     });
+  });
+});
+
+describe("invited tcp:// links that cannot be redeemed", () => {
+  it("refuses an empty invite with the localized message instead of connecting without enrolling", () => {
+    expect(() => resolveConnection(uri("tcp://100.87.114.102:6767?invite="), LABELS)).toThrow(
+      LABELS.emptyInvite,
+    );
+  });
+
+  it.each([
+    ["has no port", "tcp://100.87.114.102?invite=paseo_inv_test"],
+    ["repeats the invite", "tcp://100.87.114.102:6767?invite=paseo_inv_a&invite=paseo_inv_b"],
+    ["has an empty invite", "tcp://100.87.114.102:6767?invite="],
+  ])("keeps a pasted link that %s in URI mode and refuses to connect", (_name, link) => {
+    const pasted = pasteDirectConnection(openDirectConnection(), link);
+    expect(pasted).toEqual({ mode: "uri", uri: link, prompt: null });
+    expect(() => resolveConnection(pasted ?? openDirectConnection(), LABELS)).toThrow();
+  });
+});
+
+describe("invited tcp:// links with an encoded query key", () => {
+  it("keeps the invite instead of converting the link to host and port fields", () => {
+    const link = "tcp://100.87.114.102:6767?%69nvite=paseo_inv_test";
+    const pasted = pasteDirectConnection(openDirectConnection(), link);
+    expect(pasted).toEqual({ mode: "uri", uri: link, prompt: null });
+    expect(resolveConnection(pasted ?? openDirectConnection(), LABELS)).toMatchObject({
+      kind: "direct",
+      inviteLink: link,
+    });
+  });
+
+  it("does not read an invite out of the fragment", () => {
+    const link = "tcp://100.87.114.102:6767#notes?invite=abc";
+    expect(resolveConnection(uri(link), LABELS)).not.toHaveProperty("inviteLink");
   });
 });
 
@@ -640,7 +679,7 @@ describe("resolving the connection", () => {
       uri: "tcp://127.0.0.1:7000",
       endpoint: "127.0.0.1:7000",
       useTls: false,
-      invite: "inv_abc",
+      inviteLink: "tcp://127.0.0.1:7000?invite=inv_abc",
     });
     expect(resolveConnection(uri("tcp://[::1]:7000"), LABELS)).toMatchObject({
       endpoint: "[::1]:7000",

@@ -2340,6 +2340,29 @@ export const es: TranslationResources = {
       title: "Emparejamiento requerido",
       description: "Vuelve a emparejar este dispositivo con el host para conectar.",
     },
+    inviteRequired: {
+      title: "Invitación requerida",
+      description:
+        "{{hostName}} solo acepta cuentas invitadas. Pide una invitación a un propietario.",
+    },
+    accessRevoked: {
+      title: "Acceso revocado",
+      description: "Un propietario eliminó tu acceso a este host. Pídele una nueva invitación.",
+    },
+    deviceNotRecognized: {
+      title: "Dispositivo no reconocido",
+      description:
+        "{{hostName}} no reconoce este dispositivo. Pide una nueva invitación a un propietario.",
+    },
+    inviteExpired: {
+      title: "Invitación caducada",
+      description: "Esta invitación ya no es válida. Pide una nueva invitación a un propietario.",
+    },
+    invalidInvite: {
+      title: "Enlace de invitación no válido",
+      description:
+        "Este enlace de invitación no se puede usar. Pide una nueva invitación a un propietario.",
+    },
     refusedByHost: {
       title: "Conexión rechazada por {{hostName}}",
       description: "Revisa la configuración de este host e inténtalo de nuevo.",
@@ -2349,11 +2372,13 @@ export const es: TranslationResources = {
       passwordRequired: "Contraseña requerida",
       updateRequired: "Actualización requerida",
       pairingRequired: "Emparejamiento requerido",
+      inviteRequired: "Invitación requerida",
+      accessRevoked: "Acceso revocado",
       refused: "Rechazado",
     },
     actions: {
       enterPassword: "Introducir contraseña",
-      pairLink: "Pegar enlace de emparejamiento",
+      pairLink: "Pegar enlace de invitación",
       scanQr: "Escanear código QR",
       checkForUpdates: "Buscar actualizaciones",
     },
@@ -2440,6 +2465,7 @@ export const es: TranslationResources = {
         hostRequired: "Se requiereHost",
         invalidPort: "El puerto debe estar entre 1 y 65535",
         invalidConnection: "Conexión no válida",
+        emptyInvite: "El enlace de invitación no contiene ninguna invitación",
         failedTitle: "La conexión falló",
         failedToConnect: "No pudimos conectarnos a{{endpoint}}.",
         noAdditionalDetails: "{{detail}}(no se proporcionan detalles adicionales)",

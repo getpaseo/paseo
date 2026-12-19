@@ -1,7 +1,7 @@
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
-import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
 import type { ConnectionLinkImport, PasswordRequiredPairing } from "@/runtime/host-runtime";
-import { parseRelayConnectionUri } from "@/utils/daemon-endpoints";
+import { isImportableConnectionLink } from "@/components/direct-connection-host";
+import { uriHostLabel } from "./direct-connection";
 import { getConnectionHelloRejection } from "@/utils/test-daemon-connection";
 
 /**
@@ -111,19 +111,9 @@ export function openPairScan(deps: PairScanDependencies): PairScanModel {
 
 function pairingLinkFromScan(data: string): string | null {
   const raw = data.trim();
-  if (raw.includes("#offer=") || raw.includes("#connect=") || raw.startsWith("relay://")) {
-    return raw;
-  }
-  return null;
+  return isImportableConnectionLink(raw) ? raw : null;
 }
 
 function hostNameFromLink(link: string): string {
-  try {
-    if (link.startsWith("relay://") || link.includes("#connect=")) {
-      return parseRelayConnectionUri(link).offer.serverId;
-    }
-    return parseConnectionOfferFromUrl(link)?.serverId ?? "host";
-  } catch {
-    return "host";
-  }
+  return uriHostLabel(link) ?? "host";
 }

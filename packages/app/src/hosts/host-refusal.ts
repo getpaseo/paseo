@@ -1,7 +1,7 @@
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import type { TFunction } from "i18next";
 
-export const SUPPORTED_CREDENTIAL_KINDS = ["password"] as const;
+export const SUPPORTED_CREDENTIAL_KINDS = ["password", "device_auth", "invite"] as const;
 export type SupportedCredentialKind = (typeof SUPPORTED_CREDENTIAL_KINDS)[number];
 
 export type HostRefusalAction =
@@ -18,6 +18,8 @@ export interface HostRefusalPresentation {
   readonly shortStatus: string;
   readonly primaryAction: HostRefusalAction;
   readonly secondaryAction?: HostRefusalAction;
+  /** A phone offers scan and paste first, so password recovery follows as a third choice. */
+  readonly tertiaryAction?: HostRefusalAction;
 }
 
 export interface ResolveHostRefusalOptions {
@@ -27,64 +29,240 @@ export interface ResolveHostRefusalOptions {
   readonly supportedCredentials?: readonly string[];
   readonly canUpdateApp?: boolean;
   readonly canScanQr?: boolean;
+  /** The password form is open, so show its copy instead of the refusal's own first step. */
+  readonly passwordEntry?: boolean;
 }
 
+// What the refusal asks the user to do first.
+type RefusalLead = "password" | "invite" | "update" | "refused";
+
+// How each reason the app knows leads. Known reasons render only client copy, never the host's
+// message. A reason missing here is unknown and leads by what the host accepts.
+type KnownReasonKind =
+  | "password" // a password is the fix
+  | "update" // this app version cannot connect
+  | "identity" // the host knows this device or invite and refuses it
+  | "auth_required"; // the host wants a credential: an invite if it takes one, else by what it accepts
+
+const KNOWN_REASONS: ReadonlyMap<string, KnownReasonKind> = new Map([
+  ["password_required", "password"],
+  ["incorrect_password", "password"],
+  ["incompatible_protocol", "update"],
+  ["account_revoked", "identity"],
+  ["invalid_credential", "identity"],
+  ["invite_expired", "identity"],
+  ["invalid_invite", "identity"],
+  ["auth_required", "auth_required"],
+]);
+
+const INVITE_CREDENTIAL_KINDS = ["invite", "device_auth"] as const;
+
+interface RejectionFacts {
+  readonly acceptsPassword: boolean;
+  readonly acceptsInvite: boolean;
+  readonly appTakesInvites: boolean;
+  readonly acceptsUnsupportedOnly: boolean;
+}
+
+function readFacts(
+  rejection: DaemonHelloRejection,
+  supportedCredentials: readonly string[],
+): RejectionFacts {
+  const supportedAccepts = rejection.accepts.filter((kind) => supportedCredentials.includes(kind));
+  return {
+    acceptsPassword: supportedAccepts.includes("password"),
+    acceptsInvite: INVITE_CREDENTIAL_KINDS.some((kind) => supportedAccepts.includes(kind)),
+    appTakesInvites: INVITE_CREDENTIAL_KINDS.some((kind) => supportedCredentials.includes(kind)),
+    acceptsUnsupportedOnly: rejection.accepts.length > 0 && supportedAccepts.length === 0,
+  };
+}
+
+function leadFromAccepts(facts: RejectionFacts): RefusalLead {
+  if (facts.acceptsInvite) return "invite";
+  if (facts.acceptsPassword) return "password";
+  return facts.acceptsUnsupportedOnly ? "update" : "refused";
+}
+
+function resolveLead(
+  rejection: DaemonHelloRejection,
+  supportedCredentials: readonly string[],
+): RefusalLead {
+  const facts = readFacts(rejection, supportedCredentials);
+  switch (KNOWN_REASONS.get(rejection.reason)) {
+    case "password":
+      return canRecoverWithPassword(rejection, supportedCredentials) ? "password" : "update";
+    case "update":
+      return "update";
+    case "identity":
+      if (facts.appTakesInvites) return "invite";
+      return facts.acceptsPassword ? "password" : "update";
+    case "auth_required":
+    case undefined:
+      return leadFromAccepts(facts);
+  }
+}
+
+/**
+ * Whether entering a password is one way past this refusal. A host can offer it next to an
+ * invite, so callers keep the password form reachable wherever the refusal is shown.
+ */
+export function canRecoverWithPassword(
+  rejection: DaemonHelloRejection,
+  supportedCredentials: readonly string[] = SUPPORTED_CREDENTIAL_KINDS,
+): boolean {
+  if (!supportedCredentials.includes("password")) return false;
+  if (KNOWN_REASONS.get(rejection.reason) === "update") return false;
+  return (
+    KNOWN_REASONS.get(rejection.reason) === "password" || rejection.accepts.includes("password")
+  );
+}
+
+/** Whether the password form is the first step, rather than an invite with a password beside it. */
 export function isPasswordRefusal(
   rejection: DaemonHelloRejection,
   supportedCredentials: readonly string[] = SUPPORTED_CREDENTIAL_KINDS,
 ): boolean {
-  if (rejection.reason === "password_required" || rejection.reason === "incorrect_password") {
-    return true;
-  }
-  if (rejection.reason === "incompatible_protocol") {
-    return false;
-  }
-  return supportedCredentials.includes("password") && rejection.accepts.includes("password");
+  return resolveLead(rejection, supportedCredentials) === "password";
 }
 
-function resolveKnownHostRefusal(
-  reason: string,
-  t: TFunction,
-  canUpdateApp: boolean,
-): HostRefusalPresentation | null {
-  // Known reasons ignore rejection.message completely and render only trusted client copy.
-  if (reason === "password_required") {
-    return {
-      title: t("hostRefusal.passwordRequired.title"),
-      description: t("hostRefusal.passwordRequired.description"),
-      hostMessage: null,
-      shortStatus: t("hostRefusal.shortStatus.passwordRequired"),
-      primaryAction: { kind: "enter_password" },
-    };
-  }
-  if (reason === "incorrect_password") {
+interface LeadCopy {
+  readonly title: string;
+  readonly description: string;
+  readonly shortStatus: string;
+}
+
+function passwordCopy(rejection: DaemonHelloRejection, t: TFunction): LeadCopy {
+  const shortStatus = t("hostRefusal.shortStatus.passwordRequired");
+  if (rejection.reason === "incorrect_password") {
     return {
       title: t("hostRefusal.incorrectPassword.title"),
       description: t("hostRefusal.incorrectPassword.description"),
-      hostMessage: null,
-      shortStatus: t("hostRefusal.shortStatus.passwordRequired"),
-      primaryAction: { kind: "enter_password" },
+      shortStatus,
     };
   }
-  if (reason === "incompatible_protocol") {
-    return {
-      title: t("hostRefusal.updateRequired.title"),
-      description: t("hostRefusal.updateRequired.incompatibleDescription"),
-      hostMessage: null,
-      shortStatus: t("hostRefusal.shortStatus.updateRequired"),
-      primaryAction: canUpdateApp ? { kind: "update_app" } : { kind: "retry" },
-    };
-  }
-  return null;
+  return {
+    title: t("hostRefusal.passwordRequired.title"),
+    description: t("hostRefusal.passwordRequired.description"),
+    shortStatus,
+  };
 }
 
-function resolveInviteSecondaryAction(
-  canScanQr: boolean,
-  acceptsPassword: boolean,
-): HostRefusalAction | undefined {
-  if (canScanQr) return { kind: "pair_link" };
-  if (acceptsPassword) return { kind: "enter_password" };
-  return undefined;
+function updateCopy(rejection: DaemonHelloRejection, t: TFunction): LeadCopy {
+  return {
+    title: t("hostRefusal.updateRequired.title"),
+    description:
+      rejection.reason === "incompatible_protocol"
+        ? t("hostRefusal.updateRequired.incompatibleDescription")
+        : t("hostRefusal.updateRequired.unsupportedAuthDescription"),
+    shortStatus: t("hostRefusal.shortStatus.updateRequired"),
+  };
+}
+
+function inviteCopy(rejection: DaemonHelloRejection, hostName: string, t: TFunction): LeadCopy {
+  const inviteRequired = t("hostRefusal.shortStatus.inviteRequired");
+  switch (rejection.reason) {
+    case "account_revoked":
+      return {
+        title: t("hostRefusal.accessRevoked.title"),
+        description: t("hostRefusal.accessRevoked.description"),
+        shortStatus: t("hostRefusal.shortStatus.accessRevoked"),
+      };
+    case "invalid_credential":
+      return {
+        title: t("hostRefusal.deviceNotRecognized.title"),
+        description: t("hostRefusal.deviceNotRecognized.description", { hostName }),
+        shortStatus: inviteRequired,
+      };
+    case "invite_expired":
+      return {
+        title: t("hostRefusal.inviteExpired.title"),
+        description: t("hostRefusal.inviteExpired.description"),
+        shortStatus: inviteRequired,
+      };
+    case "invalid_invite":
+      return {
+        title: t("hostRefusal.invalidInvite.title"),
+        description: t("hostRefusal.invalidInvite.description"),
+        shortStatus: inviteRequired,
+      };
+    case "auth_required":
+      return {
+        title: t("hostRefusal.inviteRequired.title"),
+        description: t("hostRefusal.inviteRequired.description", { hostName }),
+        shortStatus: inviteRequired,
+      };
+    default:
+      return {
+        title: t("hostRefusal.pairingRequired.title"),
+        description: t("hostRefusal.pairingRequired.description"),
+        shortStatus: t("hostRefusal.shortStatus.pairingRequired"),
+      };
+  }
+}
+
+function refusedCopy(hostName: string, t: TFunction): LeadCopy {
+  return {
+    title: t("hostRefusal.refusedByHost.title", { hostName }),
+    description: t("hostRefusal.refusedByHost.description"),
+    shortStatus: t("hostRefusal.shortStatus.refused"),
+  };
+}
+
+function resolveCopy(
+  lead: RefusalLead,
+  rejection: DaemonHelloRejection,
+  hostName: string,
+  t: TFunction,
+): LeadCopy {
+  switch (lead) {
+    case "password":
+      return passwordCopy(rejection, t);
+    case "update":
+      return updateCopy(rejection, t);
+    case "invite":
+      return inviteCopy(rejection, hostName, t);
+    case "refused":
+      return refusedCopy(hostName, t);
+  }
+}
+
+interface LeadActions {
+  readonly primaryAction: HostRefusalAction;
+  readonly secondaryAction?: HostRefusalAction;
+  readonly tertiaryAction?: HostRefusalAction;
+}
+
+// Scan or paste leads. Entering the password stays reachable behind it when the host accepts one.
+function inviteActions(canScanQr: boolean, acceptsPassword: boolean): LeadActions {
+  const password: HostRefusalAction = { kind: "enter_password" };
+  if (canScanQr) {
+    return {
+      primaryAction: { kind: "scan_qr" },
+      secondaryAction: { kind: "pair_link" },
+      ...(acceptsPassword ? { tertiaryAction: password } : {}),
+    };
+  }
+  return {
+    primaryAction: { kind: "pair_link" },
+    ...(acceptsPassword ? { secondaryAction: password } : {}),
+  };
+}
+
+function resolveActions(
+  lead: RefusalLead,
+  facts: RejectionFacts,
+  options: { canUpdateApp: boolean; canScanQr: boolean },
+): LeadActions {
+  switch (lead) {
+    case "password":
+      return { primaryAction: { kind: "enter_password" } };
+    case "invite":
+      return inviteActions(options.canScanQr, facts.acceptsPassword);
+    case "update":
+      return { primaryAction: options.canUpdateApp ? { kind: "update_app" } : { kind: "retry" } };
+    case "refused":
+      return { primaryAction: { kind: "retry" } };
+  }
 }
 
 export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefusalPresentation {
@@ -97,59 +275,35 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
     canScanQr = false,
   } = options;
 
-  const known = resolveKnownHostRefusal(rejection.reason, t, canUpdateApp);
-  if (known) return known;
+  const facts = readFacts(rejection, supportedCredentials);
+  const ownLead = resolveLead(rejection, supportedCredentials);
+  // The password form is open on a refusal that leads elsewhere, so it reads as password entry.
+  const showsPasswordEntry =
+    options.passwordEntry === true &&
+    ownLead !== "password" &&
+    canRecoverWithPassword(rejection, supportedCredentials);
+  const lead = showsPasswordEntry ? "password" : ownLead;
 
-  const supportedSet = new Set<string>(supportedCredentials);
-  const supportedAccepts = rejection.accepts.filter((kind) => supportedSet.has(kind));
-  const hostMessage = rejection.message
-    ? t("hostRefusal.messageFromHost", { hostName, message: rejection.message })
-    : null;
-
-  if (supportedAccepts.includes("invite")) {
-    const primaryAction: HostRefusalAction = canScanQr
-      ? { kind: "scan_qr" }
-      : { kind: "pair_link" };
-    const secondaryAction = resolveInviteSecondaryAction(
-      canScanQr,
-      supportedAccepts.includes("password"),
-    );
-    return {
-      title: t("hostRefusal.pairingRequired.title"),
-      description: hostMessage ? null : t("hostRefusal.pairingRequired.description"),
-      hostMessage,
-      shortStatus: t("hostRefusal.shortStatus.pairingRequired"),
-      primaryAction,
-      ...(secondaryAction ? { secondaryAction } : {}),
-    };
-  }
-
-  if (supportedAccepts.includes("password")) {
-    return {
-      title: t("hostRefusal.passwordRequired.title"),
-      description: hostMessage ? null : t("hostRefusal.passwordRequired.description"),
-      hostMessage,
-      shortStatus: t("hostRefusal.shortStatus.passwordRequired"),
-      primaryAction: { kind: "enter_password" },
-    };
-  }
-
-  if (rejection.accepts.length > 0 && supportedAccepts.length === 0) {
-    return {
-      title: t("hostRefusal.updateRequired.title"),
-      description: t("hostRefusal.updateRequired.unsupportedAuthDescription"),
-      hostMessage,
-      shortStatus: t("hostRefusal.shortStatus.updateRequired"),
-      primaryAction: canUpdateApp ? { kind: "update_app" } : { kind: "retry" },
-    };
-  }
+  // A reason the app knows renders only trusted client copy. Only an unknown reason may quote the host.
+  const isKnownReason = KNOWN_REASONS.has(rejection.reason);
+  const hostMessage =
+    !isKnownReason && !showsPasswordEntry && rejection.message
+      ? t("hostRefusal.messageFromHost", { hostName, message: rejection.message })
+      : null;
+  const copy = resolveCopy(
+    lead,
+    showsPasswordEntry ? { ...rejection, reason: "password_required" } : rejection,
+    hostName,
+    t,
+  );
 
   return {
-    title: t("hostRefusal.refusedByHost.title", { hostName }),
-    description: hostMessage ? null : t("hostRefusal.refusedByHost.description"),
+    title: copy.title,
+    // The host's message stands in for the description, except where the app must explain the update.
+    description: hostMessage && lead !== "update" ? null : copy.description,
     hostMessage,
-    shortStatus: t("hostRefusal.shortStatus.refused"),
-    primaryAction: { kind: "retry" },
+    shortStatus: copy.shortStatus,
+    ...resolveActions(lead, facts, { canUpdateApp, canScanQr }),
   };
 }
 

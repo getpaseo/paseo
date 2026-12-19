@@ -2313,6 +2313,26 @@ export const ar: TranslationResources = {
       title: "الإقران مطلوب",
       description: "أعد إقران هذا الجهاز مع المضيف للاتصال.",
     },
+    inviteRequired: {
+      title: "الدعوة مطلوبة",
+      description: "{{hostName}} يقبل الحسابات المدعوة فقط. اطلب دعوة من أحد المالكين.",
+    },
+    accessRevoked: {
+      title: "تم إلغاء الوصول",
+      description: "أزال أحد المالكين وصولك إلى هذا المضيف. اطلب منه دعوة جديدة.",
+    },
+    deviceNotRecognized: {
+      title: "الجهاز غير معروف",
+      description: "{{hostName}} لا يتعرف على هذا الجهاز. اطلب دعوة جديدة من أحد المالكين.",
+    },
+    inviteExpired: {
+      title: "انتهت صلاحية الدعوة",
+      description: "لم تعد هذه الدعوة صالحة. اطلب دعوة جديدة من أحد المالكين.",
+    },
+    invalidInvite: {
+      title: "رابط الدعوة غير صالح",
+      description: "لا يمكن استخدام رابط الدعوة هذا. اطلب دعوة جديدة من أحد المالكين.",
+    },
     refusedByHost: {
       title: "رفض {{hostName}} الاتصال",
       description: "تحقق من إعدادات هذا المضيف ثم حاول مجددًا.",
@@ -2322,11 +2342,13 @@ export const ar: TranslationResources = {
       passwordRequired: "كلمة المرور مطلوبة",
       updateRequired: "التحديث مطلوب",
       pairingRequired: "الإقران مطلوب",
+      inviteRequired: "الدعوة مطلوبة",
+      accessRevoked: "تم إلغاء الوصول",
       refused: "مرفوض",
     },
     actions: {
       enterPassword: "إدخال كلمة المرور",
-      pairLink: "لصق رابط الإقران",
+      pairLink: "لصق رابط الدعوة",
       scanQr: "مسح رمز QR",
       checkForUpdates: "التحقق من التحديثات",
     },
@@ -2413,6 +2435,7 @@ export const ar: TranslationResources = {
         hostRequired: "مطلوب Host",
         invalidPort: "يجب أن يكون المنفذ بين 1 و65535",
         invalidConnection: "اتصال غير صالح",
+        emptyInvite: "لا يحتوي رابط الدعوة على دعوة",
         failedTitle: "فشل الاتصال",
         failedToConnect: "فشلنا في الاتصال بـ{{endpoint}}.",
         noAdditionalDetails: "{{detail}}(لم يتم تقديم تفاصيل إضافية)",

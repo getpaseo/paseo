@@ -30,7 +30,7 @@ export function useHostRefusalAction(serverId: string): (action: HostRefusalActi
     (action: HostRefusalAction) => {
       switch (action.kind) {
         case "enter_password":
-          if (serverId) openHostRefusalSheet(serverId);
+          if (serverId) openHostRefusalSheet(serverId, { preferPassword: true });
           return;
         case "pair_link":
           openPairLink();
@@ -81,7 +81,13 @@ function useHostRefusalBindings(
     }
   }, [presentation.secondaryAction, runAction]);
 
-  return { t, presentation, handlePrimary, handleSecondary };
+  const handleTertiary = useCallback(() => {
+    if (presentation.tertiaryAction) {
+      runAction(presentation.tertiaryAction);
+    }
+  }, [presentation.tertiaryAction, runAction]);
+
+  return { t, presentation, handlePrimary, handleSecondary, handleTertiary };
 }
 
 export function HostRefusalAlert({
@@ -95,11 +101,8 @@ export function HostRefusalAlert({
   rejection: DaemonHelloRejection;
   testID?: string;
 }) {
-  const { t, presentation, handlePrimary, handleSecondary } = useHostRefusalBindings(
-    serverId,
-    hostName,
-    rejection,
-  );
+  const { t, presentation, handlePrimary, handleSecondary, handleTertiary } =
+    useHostRefusalBindings(serverId, hostName, rejection);
 
   const description = useMemo(
     () =>
@@ -135,6 +138,16 @@ export function HostRefusalAlert({
           {getHostRefusalActionLabel(presentation.secondaryAction, t)}
         </Button>
       ) : null}
+      {presentation.tertiaryAction ? (
+        <Button
+          size="sm"
+          variant="outline"
+          onPress={handleTertiary}
+          testID={testID ? `${testID}-tertiary-action` : undefined}
+        >
+          {getHostRefusalActionLabel(presentation.tertiaryAction, t)}
+        </Button>
+      ) : null}
     </InlineAlert>
   );
 }
@@ -155,11 +168,8 @@ export function HostRefusalEmptyState({
   testID?: string;
   testIDPrefix?: string;
 }) {
-  const { t, presentation, handlePrimary, handleSecondary } = useHostRefusalBindings(
-    serverId,
-    hostName,
-    rejection,
-  );
+  const { t, presentation, handlePrimary, handleSecondary, handleTertiary } =
+    useHostRefusalBindings(serverId, hostName, rejection);
 
   return (
     <View style={styles.emptyState} testID={testID}>
@@ -182,6 +192,15 @@ export function HostRefusalEmptyState({
             testID={testIDPrefix ? `${testIDPrefix}-secondary-action` : undefined}
           >
             {getHostRefusalActionLabel(presentation.secondaryAction, t)}
+          </Button>
+        ) : null}
+        {presentation.tertiaryAction ? (
+          <Button
+            variant="outline"
+            onPress={handleTertiary}
+            testID={testIDPrefix ? `${testIDPrefix}-tertiary-action` : undefined}
+          >
+            {getHostRefusalActionLabel(presentation.tertiaryAction, t)}
           </Button>
         ) : null}
         <Button variant="outline" leftIcon={Settings} onPress={onManageHost}>
