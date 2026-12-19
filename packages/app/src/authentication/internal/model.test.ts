@@ -348,8 +348,8 @@ test("rejected retry while a timed-out save still runs keeps its attempt identit
   expect(model.getState().notice?.message).not.toContain("recovery ID");
   expect(model.getState().attempt?.id).toBe("attempt");
   expect(model.getState().attempt?.state).toBe("failed");
-  // The failed attempt was observed, so reopening settings must not try to recover it again.
-  expect(h.stored).toBeNull();
+  // A failed attempt may still have a running writer, so its receipt stays for recovery.
+  expect(h.stored?.id).toBe("attempt");
   model.close();
 });
 
@@ -431,13 +431,42 @@ test("recovery storage rejects older reserved writes across views and preserves 
   ).toBeNull();
 });
 
-test("a terminal result retires its receipt so reopening does not try to recover it", async () => {
+test.each(["succeeded", "cancelled"] as const)(
+  "a %s result retires its receipt so reopening does not try to recover it",
+  async (state) => {
+    const h = harness();
+    const model = await started(h);
+    expect(h.stored?.id).toBe("attempt");
+    h.update({ ...waiting, state, prompt: undefined });
+    await flush();
+    expect(h.stored).toBeNull();
+    model.close();
+  },
+);
+test("a start reply that already ended the attempt leaves no receipt", async () => {
   const h = harness();
+  h.client.authentication.start = async () => ({
+    requestId: "start",
+    attempt: { ...waiting, state: "succeeded", prompt: undefined },
+  });
   const model = await started(h);
-  expect(h.stored?.id).toBe("attempt");
-  h.update({ ...waiting, state: "succeeded", prompt: undefined });
   await flush();
   expect(h.stored).toBeNull();
+  model.close();
+});
+test("revoke guidance tells the user to disconnect when only local cleanup failed", async () => {
+  const h = harness();
+  h.client.authentication.revoke = async () => {
+    const error = new Error(
+      "Request failed: Authentication was revoked, but the local login could not be cleared; disconnect to finish requestType=authentication.revoke.request code=handler_error",
+    );
+    error.name = "DaemonRpcError";
+    throw error;
+  };
+  const model = openAuthentication("source", "key", h.ports);
+  await flush();
+  await model.revoke();
+  expect(model.getState().notice?.message).toContain("Choose Disconnect to finish");
   model.close();
 });
 test("retiring a receipt keeps a newer attempt's receipt", async () => {

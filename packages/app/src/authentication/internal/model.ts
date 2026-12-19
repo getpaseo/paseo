@@ -49,6 +49,10 @@ export function isActiveAttempt(attempt: AuthAttempt | null): boolean {
   return !!attempt && ["starting", "waiting", "finishing"].includes(attempt.state);
 }
 
+function isRetirable(attempt: AuthAttempt): boolean {
+  return attempt.state === "succeeded" || attempt.state === "cancelled";
+}
+
 export function isEnvOverrideStatus(status: AuthSource["status"] | undefined): boolean {
   return status?.status === "connected" && status.via === "env_override";
 }
@@ -62,16 +66,24 @@ export function canCancelAttempt(state: AuthenticationState): boolean {
 }
 
 class MutationDismissed extends Error {}
-function finishingGuidance(error: unknown): string | null {
-  // Only this host-owned rejection is classified. Plugin and transport exceptions
+/** Host-owned rejections that tell the user what to do next, keyed by the daemon's message prefix. */
+const HOST_GUIDANCE: ReadonlyArray<{ prefix: string; guidance: string }> = [
+  {
+    prefix: "Request failed: Authentication is finishing",
+    guidance:
+      "The host is still finishing the previous save. Wait, then retry. Your current sign-in is retained.",
+  },
+  {
+    prefix: "Request failed: Authentication was revoked, but the local login",
+    guidance:
+      "Access was revoked, but the saved login could not be cleared. Choose Disconnect to finish; do not revoke again.",
+  },
+];
+function hostGuidance(error: unknown): string | null {
+  // Only these host-owned rejections are classified. Plugin and transport exceptions
   // remain generic; their messages can contain credential or request material.
-  if (
-    error instanceof Error &&
-    error.name === "DaemonRpcError" &&
-    error.message.startsWith("Request failed: Authentication is finishing")
-  )
-    return "The host is still finishing the previous save. Wait, then retry. Your current sign-in is retained.";
-  return null;
+  if (!(error instanceof Error) || error.name !== "DaemonRpcError") return null;
+  return HOST_GUIDANCE.find(({ prefix }) => error.message.startsWith(prefix))?.guidance ?? null;
 }
 
 /** A view owns observations, never the daemon attempt. No challenge or answer is stored. */
@@ -108,7 +120,9 @@ export function openAuthentication(
   const applyAttempt = (attempt: AuthAttempt) => {
     if (attempt.id !== state.attemptId || attempt.sourceId !== sourceId) return;
     attemptRevision++;
-    if (!isActiveAttempt(attempt)) void ports.attempts.retire(attempt.id).catch(() => {});
+    // A failed attempt keeps its receipt: a timed-out save is reported as failed while its
+    // writer still runs, and reopening settings must still find the attempt to show that.
+    if (isRetirable(attempt)) void ports.attempts.retire(attempt.id).catch(() => {});
     const promptChanged = state.attempt?.prompt?.id !== attempt.prompt?.id;
     const settled = !isActiveAttempt(attempt) || promptChanged;
     const pending =
@@ -232,7 +246,7 @@ export function openAuthentication(
       if (error instanceof MutationDismissed) return;
       if (stillCurrent())
         notice(
-          finishingGuidance(error) ??
+          hostGuidance(error) ??
             failure ??
             `Unable to ${label.toLowerCase()}. Check the host connection and try again.`,
         );
@@ -285,6 +299,9 @@ export function openAuthentication(
         }
         observeAttempt(attempt.id);
         applyAttempt(attempt);
+        // A reply that already ended the attempt has nothing to recover; saving it would
+        // re-create the receipt applyAttempt just retired.
+        if (isRetirable(attempt)) return;
         try {
           await save({ id: attempt.id, submittedPrompt: null });
         } catch {
@@ -294,7 +311,7 @@ export function openAuthentication(
         }
       } catch (error) {
         notice(
-          finishingGuidance(error) ??
+          hostGuidance(error) ??
             "Sign-in start was not confirmed. Check account status; retry uses the host's existing attempt if it is still running.",
         );
       } finally {

@@ -14,7 +14,8 @@ import {
   compact,
   blockBrowserActions,
   loseNextAuthenticationReply,
-  assertNoStoredChallenges,
+  assertReceiptRetired,
+  assertStoredReceiptHoldsOnlyIds,
   revoke,
   holdNextAnswer,
   configureIndependentProvider,
@@ -42,6 +43,7 @@ test("provider account completes sequential plain/secret input and refreshes lin
   await signIn(authentication, "sequential");
   await expect(authentication.page.getByText("Compare code", { exact: true })).toBeVisible();
   await expect(authentication.page.getByText("SECRET_CODE", { exact: true })).toBeVisible();
+  await assertStoredReceiptHoldsOnlyIds(authentication);
   await capture(authentication, "desktop-input");
   await answer(authentication, "Name", "Synthetic account");
   await expect(authentication.page.getByLabel("Key", { exact: true })).toHaveAttribute(
@@ -54,7 +56,7 @@ test("provider account completes sequential plain/secret input and refreshes lin
     authentication.page.getByRole("button", { name: "Sign in again", exact: true }),
   ).toBeVisible();
   await expectProviderReady(authentication);
-  await assertNoStoredChallenges(authentication);
+  await assertReceiptRetired(authentication);
   await control(authentication, "revoke-fail");
   await revoke(authentication);
   await expect(authentication.page.getByText(/Unable to revoke/)).toBeVisible();
