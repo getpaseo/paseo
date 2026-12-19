@@ -4,19 +4,35 @@
 //! acquired workspace images and rewritten them to `file://` URLs it owns, and
 //! it has dropped sources it will not show. The renderer therefore loads only
 //! absolute URLs it can identify: `http(s)://`, `file://` and `data:`. A bare
-//! or relative path is never read from disk.
+//! or relative path is never read from disk. How each kind loads stays inside
+//! this module: callers resolve a URL and ask the result for its picture.
 
 use data_url::DataUrl;
-use gpui::{Image, ImageFormat};
+use gpui::{img, Image, ImageFormat, ObjectFit, SharedUri, StyledImage};
 use std::path::PathBuf;
 use std::sync::Arc;
 use url::Url;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ImageSource {
+pub struct ImageSource(Source);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Source {
     Remote(String),
     File(PathBuf),
     Embedded(Arc<Image>),
+}
+
+impl ImageSource {
+    /// The picture GPUI loads and paints for this source, fitted inside its box.
+    pub fn picture(&self) -> gpui::Img {
+        let picture = match &self.0 {
+            Source::Remote(uri) => img(SharedUri::from(uri.clone())),
+            Source::File(path) => img(path.clone()),
+            Source::Embedded(image) => img(image.clone()),
+        };
+        picture.object_fit(ObjectFit::Contain)
+    }
 }
 
 pub fn resolve_image_source(url: &str) -> Option<ImageSource> {
@@ -26,9 +42,12 @@ pub fn resolve_image_source(url: &str) -> Option<ImageSource> {
         // The parser repairs `https:example.com`, so the slashes are checked on
         // the authored text.
         "http" | "https" if has_authority_slashes(url) && parsed.has_host() => {
-            Some(ImageSource::Remote(parsed.into()))
+            Some(ImageSource(Source::Remote(parsed.into())))
         }
-        "file" if is_local_file_url(&parsed) => parsed.to_file_path().ok().map(ImageSource::File),
+        "file" if is_local_file_url(&parsed) => parsed
+            .to_file_path()
+            .ok()
+            .map(|path| ImageSource(Source::File(path))),
         "data" => embedded_image(parsed.as_str()),
         _ => None,
     }
@@ -51,9 +70,9 @@ fn embedded_image(url: &str) -> Option<ImageSource> {
     let mime = data.mime_type();
     let format = ImageFormat::from_mime_type(&format!("{}/{}", mime.type_, mime.subtype))?;
     let (bytes, _fragment) = data.decode_to_vec().ok()?;
-    Some(ImageSource::Embedded(Arc::new(Image::from_bytes(
+    Some(ImageSource(Source::Embedded(Arc::new(Image::from_bytes(
         format, bytes,
-    ))))
+    )))))
 }
 
 #[cfg(test)]
@@ -62,7 +81,7 @@ mod tests {
 
     fn embedded(url: &str) -> (ImageFormat, Vec<u8>) {
         match resolve_image_source(url) {
-            Some(ImageSource::Embedded(image)) => (image.format(), image.bytes().to_vec()),
+            Some(ImageSource(Source::Embedded(image))) => (image.format(), image.bytes().to_vec()),
             other => panic!("expected an embedded image for {url:?}, got {other:?}"),
         }
     }
@@ -71,13 +90,15 @@ mod tests {
     fn http_and_https_urls_load_remotely() {
         assert_eq!(
             resolve_image_source("https://example.com/a.png"),
-            Some(ImageSource::Remote("https://example.com/a.png".to_string()))
+            Some(ImageSource(Source::Remote(
+                "https://example.com/a.png".to_string()
+            )))
         );
         assert_eq!(
             resolve_image_source("http://example.com/a.png?w=2"),
-            Some(ImageSource::Remote(
+            Some(ImageSource(Source::Remote(
                 "http://example.com/a.png?w=2".to_string()
-            ))
+            )))
         );
     }
 
@@ -86,11 +107,13 @@ mod tests {
     fn file_urls_become_decoded_paths_and_ignore_query_and_fragment() {
         assert_eq!(
             resolve_image_source("file:///tmp/paseo/a%20b.png"),
-            Some(ImageSource::File(PathBuf::from("/tmp/paseo/a b.png")))
+            Some(ImageSource(Source::File(PathBuf::from(
+                "/tmp/paseo/a b.png"
+            ))))
         );
         assert_eq!(
             resolve_image_source("file://localhost/tmp/a.png?x=1#frag"),
-            Some(ImageSource::File(PathBuf::from("/tmp/a.png")))
+            Some(ImageSource(Source::File(PathBuf::from("/tmp/a.png"))))
         );
     }
 

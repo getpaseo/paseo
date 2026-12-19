@@ -322,7 +322,7 @@ async function solidPng(width: number, height: number, color: { r: number; g: nu
 }
 
 test.skipIf(!endpoint || !markdownFixture)(
-  "EnrichedMarkdown paints images from data, file and https URLs and falls back to alt text",
+  "EnrichedMarkdown paints images from data, file and local HTTP URLs and falls back to alt text",
   async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "paseo-gpui-markdown-images-"));
     let server: Server | undefined;
@@ -368,7 +368,7 @@ test.skipIf(!endpoint || !markdownFixture)(
         `http://127.0.0.1:${(imageServer.address() as AddressInfo).port}/blue.png ${pathToFileURL(filePath).href}`,
       );
       await expectContainedWideImage("image-file", isGreen);
-      await expectContainedWideImage("image-https", isBlue);
+      await expectContainedWideImage("image-http", isBlue);
 
       // An unreachable URL and a relative path both keep the alt text and never paint a picture.
       for (const testID of ["image-unreachable", "image-relative"]) {

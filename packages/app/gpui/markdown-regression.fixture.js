@@ -175,11 +175,11 @@ function ImageCase({ id, markdown, onImagePress, width = 320 }) {
   );
 }
 
-// The test types "<https image url> <file image url>" here once its server and temp file exist.
+// The test types "<http image url> <file image url>" here once its server and temp file exist.
 function MarkdownImages() {
   const [sources, setSources] = useState("");
   const [imageEvent, setImageEvent] = useState("none");
-  const [httpsUrl, fileUrl] = sources.split(" ");
+  const [httpUrl, fileUrl] = sources.split(" ");
   const handleImagePress = useCallback((event) => {
     setImageEvent(`${event?.altText}:${event?.url}`);
   }, []);
@@ -197,7 +197,7 @@ function MarkdownImages() {
       </Text>
       <ImageCase id="image-data" markdown={`![Data alt](${RED_PNG_DATA_URI})`} />
       {fileUrl ? <ImageCase id="image-file" markdown={`![File alt](${fileUrl})`} /> : null}
-      {httpsUrl ? <ImageCase id="image-https" markdown={`![Https alt](${httpsUrl})`} /> : null}
+      {httpUrl ? <ImageCase id="image-http" markdown={`![Http alt](${httpUrl})`} /> : null}
       <ImageCase
         id="image-unreachable"
         markdown="![Unreachable alt](http://127.0.0.1:1/none.png)"

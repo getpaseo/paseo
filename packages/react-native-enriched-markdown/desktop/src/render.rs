@@ -1,11 +1,10 @@
-use crate::image_source::ImageSource;
 use crate::interaction::{release_table_scroll, InteractionState};
 use crate::layout::{BulletKind, LaidOutDocument, LaidOutItem};
 use crate::model::hs_color;
 use gpui::{
-    div, img, px, AnyElement, App, Bounds, CursorStyle, Element, ElementId, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ObjectFit, ParentElement,
-    Pixels, SharedUri, StatefulInteractiveElement, Style, Styled, StyledImage, Window,
+    div, px, AnyElement, App, Bounds, CursorStyle, Element, ElementId, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,
+    StatefulInteractiveElement, Style, Styled, StyledImage, Window,
 };
 use react_native_gpui::host_component::{
     rich_text_element, RichParagraph, RichTextAlign, RichTextRun,
@@ -255,7 +254,8 @@ pub fn render_document(
                         let alt = alt_text.clone();
                         let (w, h) = (width.max(0.0), height.max(0.0));
                         frame = frame.child(
-                            picture(source)
+                            source
+                                .picture()
                                 .w(px(w))
                                 .h(px(h))
                                 .with_fallback(move || alt_label(&alt, w)),
@@ -282,7 +282,8 @@ pub fn render_document(
                     .w(px(width.max(0.0)))
                     .h(px(height.max(0.0)))
                     .child(
-                        picture(source)
+                        source
+                            .picture()
                             .w(px(width.max(0.0)))
                             .h(px(height.max(0.0)))
                             .with_fallback(|| div().into_any_element()),
@@ -391,15 +392,6 @@ impl Element for TableScrollLifecycle {
         _cx: &mut App,
     ) {
     }
-}
-
-fn picture(source: &ImageSource) -> gpui::Img {
-    let image = match source {
-        ImageSource::Remote(uri) => img(SharedUri::from(uri.clone())),
-        ImageSource::File(path) => img(path.clone()),
-        ImageSource::Embedded(image) => img(image.clone()),
-    };
-    image.object_fit(ObjectFit::Contain)
 }
 
 fn alt_label(alt_text: &str, width: f32) -> AnyElement {

@@ -2276,19 +2276,14 @@ mod tests {
 
     #[test]
     fn block_image_loads_https_file_and_data_urls_but_never_a_relative_path() {
-        assert!(matches!(
-            block_image_source("https://example.com/a.png"),
-            Some(ImageSource::Remote(_))
-        ));
         let attachment = Url::from_file_path(std::env::temp_dir().join("attachment.png")).unwrap();
-        assert!(matches!(
-            block_image_source(attachment.as_str()),
-            Some(ImageSource::File(_))
-        ));
-        assert!(matches!(
-            block_image_source("data:image/png;base64,iVBORw0KGgo="),
-            Some(ImageSource::Embedded(_))
-        ));
+        for url in [
+            "https://example.com/a.png",
+            attachment.as_str(),
+            "data:image/png;base64,iVBORw0KGgo=",
+        ] {
+            assert!(block_image_source(url).is_some(), "{url} should load");
+        }
         assert_eq!(block_image_source("local/missing.png"), None);
         assert_eq!(block_image_source("/etc/passwd"), None);
     }
