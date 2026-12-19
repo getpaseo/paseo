@@ -61,33 +61,39 @@ export interface GhosttyAbi {
   };
 }
 
-type OptionName =
-  | "USERDATA"
-  | "WRITE_PTY"
-  | "TITLE_CHANGED"
-  | "COLOR_SCHEME"
-  | "DEVICE_ATTRIBUTES"
-  | "COLOR_FOREGROUND"
-  | "COLOR_BACKGROUND"
-  | "COLOR_CURSOR"
-  | "SCROLLBACK_MAX_BYTES"
-  | "SCROLLBACK_MAX_LINES"
-  | "MODE_DEFAULT"
-  | "UNKNOWN_SEQUENCE"
-  | "UNKNOWN_MAX_BYTES"
-  | "RESIZE_PULL_SCROLLBACK"
-  | "RESET";
+// The names the runtime consumes. The loader requires exactly these, so an upgrade that
+// drops an option nothing here uses still loads.
+const OPTION_NAMES = [
+  "WRITE_PTY",
+  "TITLE_CHANGED",
+  "COLOR_SCHEME",
+  "DEVICE_ATTRIBUTES",
+  "COLOR_FOREGROUND",
+  "COLOR_BACKGROUND",
+  "COLOR_CURSOR",
+  "SCROLLBACK_MAX_BYTES",
+  "SCROLLBACK_MAX_LINES",
+  "MODE_DEFAULT",
+  "UNKNOWN_SEQUENCE",
+  "UNKNOWN_MAX_BYTES",
+  "RESIZE_PULL_SCROLLBACK",
+  "RESET",
+] as const;
 
-type DataName =
-  | "COLS"
-  | "ROWS"
-  | "ACTIVE_SCREEN"
-  | "TOTAL_ROWS"
-  | "SCROLLBACK_ROWS"
-  | "TITLE"
-  | "COLOR_PALETTE"
-  | "COLOR_PALETTE_DEFAULT"
-  | "MODE";
+const DATA_NAMES = [
+  "COLS",
+  "ROWS",
+  "ACTIVE_SCREEN",
+  "TOTAL_ROWS",
+  "SCROLLBACK_ROWS",
+  "TITLE",
+  "COLOR_PALETTE",
+  "COLOR_PALETTE_DEFAULT",
+  "MODE",
+] as const;
+
+type OptionName = (typeof OPTION_NAMES)[number];
+type DataName = (typeof DATA_NAMES)[number];
 
 /** DEC private modes are the mode number; ANSI modes set bit 15 (ghostty_mode_new). */
 export const MODE = {
@@ -156,34 +162,8 @@ export function readAbi(typeJson: unknown): GhosttyAbi {
 
   return {
     version: json.library_version,
-    option: pick("GhosttyTerminalOption", types.GhosttyTerminalOption, [
-      "USERDATA",
-      "WRITE_PTY",
-      "TITLE_CHANGED",
-      "COLOR_SCHEME",
-      "DEVICE_ATTRIBUTES",
-      "COLOR_FOREGROUND",
-      "COLOR_BACKGROUND",
-      "COLOR_CURSOR",
-      "SCROLLBACK_MAX_BYTES",
-      "SCROLLBACK_MAX_LINES",
-      "MODE_DEFAULT",
-      "UNKNOWN_SEQUENCE",
-      "UNKNOWN_MAX_BYTES",
-      "RESIZE_PULL_SCROLLBACK",
-      "RESET",
-    ]),
-    data: pick("GhosttyTerminalData", types.GhosttyTerminalData, [
-      "COLS",
-      "ROWS",
-      "ACTIVE_SCREEN",
-      "TOTAL_ROWS",
-      "SCROLLBACK_ROWS",
-      "TITLE",
-      "COLOR_PALETTE",
-      "COLOR_PALETTE_DEFAULT",
-      "MODE",
-    ]),
+    option: pick("GhosttyTerminalOption", types.GhosttyTerminalOption, OPTION_NAMES),
+    data: pick("GhosttyTerminalData", types.GhosttyTerminalData, DATA_NAMES),
     formatterOption: pick("GhosttyFormatterOption", types.GhosttyFormatterOption, [
       "EMIT",
       "UNWRAP",
