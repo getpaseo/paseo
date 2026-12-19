@@ -253,10 +253,10 @@ describe("workspace actions", () => {
       ctx.focusedPane = paneState({
         paneId: "pane-1",
         tabs: [FILE_TAB, AGENT_TAB, TERMINAL_TAB],
-        activeTabId: null,
+        activeTabId: "term-1",
       });
       expect(run("paseo/workspace.tab.next").calls).toEqual([
-        { name: "tabs.reveal", args: ["agent-1"] },
+        { name: "tabs.reveal", args: ["file-1"] },
       ]);
       ctx.focusedPane = paneState({ paneId: "pane-1", tabs: [], activeTabId: null });
       expect(run("paseo/workspace.tab.next").calls).toEqual([]);
