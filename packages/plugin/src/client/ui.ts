@@ -374,6 +374,38 @@ export interface AgentChatProps {
  */
 export declare const AgentChat: ComponentType<AgentChatProps>;
 
+export interface DictationOptions {
+  /** The host that transcribes. Defaults to the current plugin installation's host. */
+  hostId?: string;
+  /** Receives the transcript after `stop()`. Not called when nothing was heard. */
+  onTranscript(text: string): void;
+}
+
+export interface Dictation {
+  /** The host is connected and can transcribe. `start()` does nothing otherwise. */
+  available: boolean;
+  /** `"processing"` while the host transcribes what was recorded. */
+  state: "idle" | "recording" | "processing";
+  /** The microphone level while recording, from 0 to 1. */
+  volume: number;
+  /** Seconds recorded so far. */
+  duration: number;
+  /** Why the last attempt failed, ready to show. Cleared by the next `start()`. */
+  error: string | null;
+  /** Asks for the microphone if needed and starts recording. */
+  start(): Promise<void>;
+  /** Stops recording and transcribes. */
+  stop(): Promise<void>;
+  /** Stops recording and drops the audio. */
+  cancel(): Promise<void>;
+}
+
+/**
+ * Paseo's dictation, for a plugin's own composer: the same microphone capture and host
+ * transcription as the agent tab's voice button. Undefined in apps older than this API.
+ */
+export declare function useDictation(options: DictationOptions): Dictation;
+
 export interface ComposerControlProps {
   /** The control's label and tooltip. */
   title: string;

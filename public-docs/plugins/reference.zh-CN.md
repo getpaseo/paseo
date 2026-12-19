@@ -1298,6 +1298,47 @@ export function Overseer() {
 可运行的 [Agent 对话示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-chat)
 可在消息框、标签页的 composer 和不带 composer 的对话之间切换。
 
+### 听写 {#dictation}
+
+`@getpaseo/plugin/client/ui` 中的 `useDictation` 让插件自己的 composer 拥有 Agent 标签页的语音按钮：
+在桌面、网页和移动端使用相同的麦克风采集，并由主机转写。首次调用 `start()` 时 Paseo 会请求麦克风权限。
+
+```tsx
+import { Icon, useDictation } from "@getpaseo/plugin/client/ui";
+import { Pressable } from "react-native";
+
+function MicButton({ onText }: { onText: (text: string) => void }) {
+  const dictation = useDictation({ onTranscript: onText });
+  const recording = dictation.state === "recording";
+  return (
+    <Pressable
+      disabled={!dictation.available || dictation.state === "processing"}
+      onPress={() => void (recording ? dictation.stop() : dictation.start())}
+    >
+      <Icon name={recording ? "square" : "mic"} />
+    </Pressable>
+  );
+}
+```
+
+| 选项           | 默认值                 | 含义                                           |
+| -------------- | ---------------------- | ---------------------------------------------- |
+| `onTranscript` | 必填                   | 在 `stop()` 后接收文本；没有听到内容时不调用。 |
+| `hostId`       | 当前插件安装所在的主机 | 负责转写的主机。                               |
+
+| 字段        | 含义                                                       |
+| ----------- | ---------------------------------------------------------- |
+| `available` | 主机已连接且开启了听写。否则 `start()` 不做任何事。        |
+| `state`     | `"idle"`、`"recording"`，或主机转写期间的 `"processing"`。 |
+| `volume`    | 录音时的麦克风音量，范围 0 到 1。                          |
+| `duration`  | 已录制的秒数。                                             |
+| `error`     | 上一次失败的原因，可直接显示；下一次 `start()` 时清除。    |
+| `start()`   | 开始录音。                                                 |
+| `stop()`    | 停止录音并转写。                                           |
+| `cancel()`  | 停止录音并丢弃音频。                                       |
+
+早于此 API 的应用没有 `useDictation`；渲染调用它的组件之前，请先检查 `typeof useDictation === "function"`。
+
 ### Modal {#modal}
 
 `Modal` 在紧凑布局中使用底部面板，否则使用居中的对话框。`open` 状态由插件负责。

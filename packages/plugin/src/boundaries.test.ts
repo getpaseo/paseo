@@ -1366,6 +1366,42 @@ describe("agent chat SDK boundary", () => {
   });
 });
 
+describe("dictation SDK boundary", () => {
+  it("exposes useDictation and its types from client UI", () => {
+    expect(
+      typeErrors(`
+      import type { PluginClientContext, PluginScreenProps } from "@getpaseo/plugin/client";
+      import { useDictation, type Dictation } from "@getpaseo/plugin/client/ui";
+      import { Pressable, Text } from "react-native";
+
+      function Mic({ host }: PluginScreenProps) {
+        const dictation: Dictation = useDictation({ hostId: host.id, onTranscript: (text: string) => text });
+        const state: "idle" | "recording" | "processing" = dictation.state;
+        const level: number = dictation.volume + dictation.duration;
+        const ready: boolean = dictation.available;
+        const message: string | null = dictation.error;
+        const toggle = () => (state === "recording" ? dictation.stop() : dictation.start());
+        // @ts-expect-error onTranscript is required
+        useDictation({});
+        // @ts-expect-error state is a closed set
+        const other: typeof state = "failed";
+        void [level, ready, message, other, dictation.cancel()];
+        return (
+          <Pressable onPress={() => void toggle()}>
+            <Text>{state}</Text>
+          </Pressable>
+        );
+      }
+
+      export default function contribute(client: PluginClientContext) {
+        client.addScreen({ id: "main", title: "Main", Component: Mic });
+        return () => {};
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
 describe("ACP session observer SDK boundary", () => {
   it("exposes createSessionObserver and AcpSessionObserver types without breaking root invariants", () => {
     expect(

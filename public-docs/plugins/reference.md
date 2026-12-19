@@ -1632,6 +1632,49 @@ back to the agent's tab:
 The runnable [agent chat example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/agent-chat)
 switches between the message box, the tab's composer, and no composer.
 
+### Dictation
+
+`useDictation` from `@getpaseo/plugin/client/ui` gives a plugin's own composer the voice button of
+the agent tab: the same microphone capture, on desktop, web, and mobile, transcribed by the host.
+Paseo asks for microphone access on the first `start()`.
+
+```tsx
+import { Icon, useDictation } from "@getpaseo/plugin/client/ui";
+import { Pressable } from "react-native";
+
+function MicButton({ onText }: { onText: (text: string) => void }) {
+  const dictation = useDictation({ onTranscript: onText });
+  const recording = dictation.state === "recording";
+  return (
+    <Pressable
+      disabled={!dictation.available || dictation.state === "processing"}
+      onPress={() => void (recording ? dictation.stop() : dictation.start())}
+    >
+      <Icon name={recording ? "square" : "mic"} />
+    </Pressable>
+  );
+}
+```
+
+| Option         | Default                        | Meaning                                                  |
+| -------------- | ------------------------------ | -------------------------------------------------------- |
+| `onTranscript` | Required                       | Receives the text after `stop()`; not called on silence. |
+| `hostId`       | The plugin installation's host | The host that transcribes.                               |
+
+| Field       | Meaning                                                                    |
+| ----------- | -------------------------------------------------------------------------- |
+| `available` | The host is connected and has dictation on. `start()` does nothing if not. |
+| `state`     | `"idle"`, `"recording"`, or `"processing"` while the host transcribes.     |
+| `volume`    | The microphone level while recording, from 0 to 1.                         |
+| `duration`  | Seconds recorded so far.                                                   |
+| `error`     | Why the last attempt failed, ready to show; cleared by the next `start()`. |
+| `start()`   | Starts recording.                                                          |
+| `stop()`    | Stops recording and transcribes.                                           |
+| `cancel()`  | Stops recording and drops the audio.                                       |
+
+Apps older than this API have no `useDictation`; check `typeof useDictation === "function"` before
+rendering the component that calls it.
+
 ### Modal
 
 `Modal` uses a bottom sheet on compact layouts and a centered dialog otherwise. The plugin owns
