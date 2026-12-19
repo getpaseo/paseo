@@ -627,3 +627,42 @@ test("matches login-only source without credentialType and blocks mutations unde
   expect(revokes).toBe(0);
   model.close();
 });
+
+test("an answer that never left the client can be given again after the connection returns", async () => {
+  const h = harness();
+  const model = await started(h);
+  const saved = deferred<void>();
+  const reserveWrite = h.ports.attempts.reserveWrite;
+  h.ports.attempts.reserveWrite = () => () => saved.promise;
+  const first = model.submit("first", "name");
+  h.online(false);
+  saved.resolve();
+  await first;
+  expect(h.submitted).toEqual([]);
+  expect(model.getState().submittedPrompt).toBeNull();
+  h.ports.attempts.reserveWrite = reserveWrite;
+  h.online(true);
+  await model.submit("first", "name");
+  expect(h.submitted).toEqual(["first"]);
+  model.close();
+});
+
+test("a host that stops offering authentication shows a notice instead of throwing on open or reobserve", async () => {
+  const h = harness();
+  const unsupported = () => {
+    throw new Error("Host does not support authentication");
+  };
+  h.client.authentication.observeSources = unsupported;
+  const model = openAuthentication("source", "key", h.ports);
+  await flush();
+  expect(model.getState().notice?.message).toContain("Unable to check the account");
+  model.close();
+
+  const reopened = harness();
+  const returned = await started(reopened);
+  reopened.client.authentication.observeAttempt = unsupported;
+  expect(() => returned.reobserve()).not.toThrow();
+  expect(returned.getState().recovering).toBe(false);
+  expect(returned.getState().notice?.message).toContain("Unable to recover this sign-in");
+  returned.close();
+});

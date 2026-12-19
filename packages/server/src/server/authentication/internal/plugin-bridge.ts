@@ -50,9 +50,7 @@ export function createAuthenticationPluginBridge(
       void deliver({ type: "auth.cancel", requestId });
     };
     // An admitted save or disconnect/revoke remains a writer until its real worker response.
-    // A request deadline or AbortSignal cannot establish that an atomic write stopped.
-    const timeout =
-      operation === "status" || operation === "acquire" ? setTimeout(abort, 30_000) : undefined;
+    // An AbortSignal cannot establish that an atomic write stopped. The service owns the probe deadline.
     return new Promise((resolve, reject) => {
       pending.set(requestId, { resolve, reject });
       signal.addEventListener("abort", abort, { once: true });
@@ -61,7 +59,6 @@ export function createAuthenticationPluginBridge(
         reject(new Error("Authentication worker unavailable"));
       });
     }).finally(() => {
-      clearTimeout(timeout);
       signal.removeEventListener("abort", abort);
     });
   }

@@ -150,7 +150,15 @@ export function openAuthentication(
         "Unable to recover this sign-in. The host may have restarted or its result expired. Check the account status before starting again.",
       );
     };
-    const observation = ports.client.authentication.observeAttempt(id);
+    let observation: ReturnType<typeof ports.client.authentication.observeAttempt>;
+    try {
+      observation = ports.client.authentication.observeAttempt(id);
+    } catch {
+      // The host may have stopped offering authentication since this view opened.
+      releaseAttempt = () => {};
+      handleRecoveryFailure();
+      return;
+    }
     const unsubscribe = observation.subscribe({
       snapshot: ({ attempt }) => {
         if (epoch === generation) applyAttempt(attempt);
@@ -172,7 +180,6 @@ export function openAuthentication(
       })
       .catch(handleRecoveryFailure);
   };
-  const sourceObservation = ports.client.authentication.observeSources();
   let sourceRevision = 0;
   const applySources = (items: AuthSource[]) => {
     sourceRevision++;
@@ -189,23 +196,37 @@ export function openAuthentication(
     }
     publish({ source, sourcesLoaded: true, methodId });
   };
-  cleanups.push(
-    sourceObservation.subscribe({
-      snapshot: ({ sources }) => applySources(sources),
-      update: (message) => {
-        if (message.type === "authentication.sources.update") applySources(message.payload.sources);
-      },
-    }),
-  );
-  void sourceObservation.ready
-    .then(({ sources }) => {
-      if (!sourceRevision) applySources(sources);
-      return undefined;
-    })
-    .catch(() => notice("Unable to check the account. Reopen provider settings to retry."));
-  cleanups.push(() => {
-    void sourceObservation.release().catch(() => {});
-  });
+  const sourcesUnavailable = () =>
+    notice("Unable to check the account. Reopen provider settings to retry.");
+  const observeSources = () => {
+    let sourceObservation: ReturnType<typeof ports.client.authentication.observeSources>;
+    try {
+      sourceObservation = ports.client.authentication.observeSources();
+    } catch {
+      // The host may have stopped offering authentication since this view opened.
+      sourcesUnavailable();
+      return;
+    }
+    cleanups.push(
+      sourceObservation.subscribe({
+        snapshot: ({ sources }) => applySources(sources),
+        update: (message) => {
+          if (message.type === "authentication.sources.update")
+            applySources(message.payload.sources);
+        },
+      }),
+    );
+    void sourceObservation.ready
+      .then(({ sources }) => {
+        if (!sourceRevision) applySources(sources);
+        return undefined;
+      })
+      .catch(sourcesUnavailable);
+    cleanups.push(() => {
+      void sourceObservation.release().catch(() => {});
+    });
+  };
+  observeSources();
   cleanups.push(
     ports.client.subscribeConnectionStatus(({ status }) =>
       publish({ online: status === "connected" }),
@@ -333,7 +354,11 @@ export function openAuthentication(
       publish({ pending: PENDING.submit, submittedPrompt: promptId, notice: null });
       try {
         await save({ id: attempt.id, submittedPrompt: promptId });
-        if (!canContinue(epoch, promptId)) return;
+        if (!canContinue(epoch, promptId)) {
+          // The answer never left this client, so the user may still give it.
+          if (state.submittedPrompt === promptId) publish({ submittedPrompt: null });
+          return;
+        }
         const result = await ports.client.authentication.input(attempt.id, promptId, value);
         if (epoch === generation && revision === attemptRevision) applyAttempt(result.attempt);
       } catch {

@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { z } from "zod";
 import { AuthenticationService } from "./index.js";
 
@@ -267,10 +267,30 @@ test("metadata excludes challenges; source formats are checked and duplicate IDs
   host.close();
 });
 
+test("a status probe that ignores cancellation fails at the service deadline", async () => {
+  vi.useFakeTimers();
+  try {
+    const host = new AuthenticationService();
+    host.register({
+      metadata,
+      port: { call: () => new Promise(() => {}), cancel() {} },
+      pluginId: "plugin",
+    });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(host.list()[0]?.status).toEqual({
+      status: "error",
+      message: "Unable to check authentication",
+    });
+    host.close();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test("published expiry clears connected status without idle acquisition", async () => {
   const host = new AuthenticationService();
   let acquisitions = 0;
-  const expiresAt = new Date(Date.now() + 100).toISOString();
+  const expiresAt = new Date(Date.now() + 500).toISOString();
   host.register({
     metadata,
     port: {
@@ -282,8 +302,9 @@ test("published expiry clears connected status without idle acquisition", async 
     },
     pluginId: "plugin",
   });
-  await Promise.resolve();
-  expect(host.list()[0]?.status).toEqual({ status: "connected", expiresAt });
+  await expect
+    .poll(() => host.list()[0]?.status, { timeout: 10_000 })
+    .toEqual({ status: "connected", expiresAt });
   await expect
     .poll(() => host.list()[0]?.status, { timeout: 10_000 })
     .toEqual({ status: "sign_in_required", reason: "expired" });

@@ -89,16 +89,10 @@ test("browser-only completion returns without waiting for browser launch or anot
   });
   await opened.promise;
   a.update({ ...waiting, state: "succeeded", step: undefined });
-  // Cleanup remains possible on the buggy implementation; the assertion observes
-  // whether source completion needs an unrelated browser event.
-  const result = await Promise.race([
-    flow,
-    new Promise<undefined>((resolve) => setTimeout(resolve, 100)),
-  ]);
+  // The browser launch is still pending. A flow that waits for it never settles,
+  // so the test times out instead of racing a timer.
+  const result = await flow;
   launch.resolve();
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  process.emit("SIGINT");
-  await flow;
   expect(result?.attempt?.state).toBe("succeeded");
 });
 
@@ -243,16 +237,12 @@ for (const pending of pendingModes) {
       );
       await pending.waitReadyBeforeEvent(entered);
       event.trigger(a);
-      const result = await Promise.race([
-        flow,
-        new Promise<undefined>((resolve) => setTimeout(resolve, 100)),
-      ]);
+      // The pending operation stays unresolved until the flow returns on its own.
+      const result = await flow;
       operation.resolve();
       a.ready.resolve({ subscriptionId: "observation", requestId: "initial", attempt: waiting });
-      await flow;
       expect(inputs).toBe(pending.expectedInputs);
-      expect(result).toBeDefined();
-      event.verify(result!);
+      event.verify(result);
     });
   }
 }
@@ -269,7 +259,6 @@ test("failed interrupt acknowledgement preserves exit 130 and an explicitly unkn
     human: false,
     openBrowser: false,
   });
-  await new Promise<void>((resolve) => setImmediate(resolve));
   process.emit("SIGINT");
   expect(await flow).toMatchObject({
     attemptId: waiting.id,

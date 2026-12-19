@@ -313,6 +313,8 @@ export class ProviderSnapshotManager {
   /** One directory check per cwd at a time, so a stalled mount can't pile up blocked stats. */
   private readonly directoryChecks = new Map<string, Promise<boolean>>();
   private readonly usageActivityCache = new Map<AgentProvider, { at: number; active: boolean }>();
+  /** Bumped when a provider's account changes, so a probe that started earlier cannot cache its result. */
+  private readonly usageActivityEpoch = new Map<AgentProvider, number>();
   private readonly events = new EventEmitter();
   private destroyed = false;
   /** Aborts provider work in flight when the manager stops. */
@@ -411,16 +413,28 @@ export class ProviderSnapshotManager {
   invalidateProviders(providers: readonly AgentProvider[]): void {
     for (const provider of providers) {
       this.catalogCache?.deleteProvider(provider);
+      this.usageActivityCache.delete(provider);
+      this.usageActivityEpoch.set(provider, (this.usageActivityEpoch.get(provider) ?? 0) + 1);
     }
     this.clearProviderSnapshots(providers);
   }
 
-  /** Invalidate every provider (built-in, plugin, or derived) linked to an authentication source. */
-  invalidateAuthenticationSource(sourceId: string): void {
-    const providers = Object.entries(this.generation.definitions)
-      .filter(([, definition]) => definition.authentication?.sourceId === sourceId)
-      .map(([provider]) => provider);
-    if (providers.length > 0) this.invalidateProviders(providers);
+  /**
+   * Invalidate every provider (built-in, plugin, or derived) linked to an authentication source.
+   * Returns the affected providers plus the base providers derived ones run on, which is what usage
+   * sources are keyed by.
+   */
+  invalidateAuthenticationSource(sourceId: string): readonly AgentProvider[] {
+    const linked = Object.entries(this.generation.definitions).filter(
+      ([, definition]) => definition.authentication?.sourceId === sourceId,
+    );
+    const providers = linked.map(([provider]) => provider);
+    if (providers.length === 0) return [];
+    this.invalidateProviders(providers);
+    const bases = linked.flatMap(([, definition]) =>
+      definition.derivedFromProviderId ? [definition.derivedFromProviderId] : [],
+    );
+    return [...new Set([...providers, ...bases])];
   }
 
   private clearProviderSnapshots(providers: readonly AgentProvider[]): void {
@@ -809,6 +823,7 @@ export class ProviderSnapshotManager {
     timeoutMs: number,
   ): Promise<boolean> {
     const generation = this.generation;
+    const epoch = this.usageActivityEpoch.get(provider) ?? 0;
     const controller = new AbortController();
     const timedOut = Symbol("usage-provider-activity-timeout");
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -831,7 +846,11 @@ export class ProviderSnapshotManager {
         // picks up the real status once the provider snapshot finishes loading.
         return true;
       }
-      if (outcome.ok && this.generation === generation) {
+      if (
+        outcome.ok &&
+        this.generation === generation &&
+        (this.usageActivityEpoch.get(provider) ?? 0) === epoch
+      ) {
         this.usageActivityCache.set(provider, { at: Date.now(), active: outcome.active });
       }
       return outcome.active;

@@ -54,25 +54,38 @@ export function validateAuthenticationSource<T extends JsonValue>(
     throw new Error("Invalid authentication source");
   }
 
-  const metadata = AuthSourceSchema.omit({ status: true }).parse({
-    id: source.id,
-    label: source.label,
-    icon: source.icon,
-    ...(source.credential ? { credentialType: source.credential.id } : {}),
-    methods: source.methods,
-    supportsRevoke: !!source.revoke,
+  return validateSourceRegistration({
+    metadata: {
+      id: source.id,
+      label: source.label,
+      icon: source.icon,
+      ...(source.credential ? { credentialType: source.credential.id } : {}),
+      methods: source.methods,
+      supportsRevoke: !!source.revoke,
+    },
+    credentialBindingKey: source.credentialBindingKey,
   });
+}
 
+/** The one definition of a valid source registration, shared by the plugin worker and the host. */
+export function validateSourceRegistration({
+  metadata: raw,
+  credentialBindingKey,
+}: {
+  metadata: unknown;
+  credentialBindingKey?: string;
+}): ValidatedAuthenticationSource {
+  const metadata = AuthSourceSchema.omit({ status: true }).parse(raw);
   if (new Set(metadata.methods.map((method) => method.id)).size !== metadata.methods.length) {
     throw new Error("Duplicate authentication method");
   }
-
-  const credentialBindingKey =
-    source.credentialBindingKey !== undefined
-      ? credentialBindingKeySchema.parse(source.credentialBindingKey)
-      : undefined;
-
-  return { metadata, credentialBindingKey };
+  return {
+    metadata,
+    credentialBindingKey:
+      credentialBindingKey !== undefined
+        ? credentialBindingKeySchema.parse(credentialBindingKey)
+        : undefined,
+  };
 }
 
 export async function executeAuthenticationSourceOperation(options: {

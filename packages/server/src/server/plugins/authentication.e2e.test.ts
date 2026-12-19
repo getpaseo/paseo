@@ -404,9 +404,70 @@ test("checked-in synthetic source and independent consumer examples run without 
   }
 }, 60_000);
 
-test.each(["new-login", "disconnect", "reload"])(
-  "timed-out admitted save keeps writer ownership through %s recovery",
-  async (next) => {
+interface SavingRecoveryContext {
+  client: DaemonClient;
+  flow(method: string, name: string): Promise<() => AuthAttempt>;
+  first(): AuthAttempt;
+}
+async function expectConsumerName(client: DaemonClient, name: string): Promise<void> {
+  expect(await client.invokePluginRpc("second-consumer", "consume", {})).toMatchObject({ name });
+}
+async function releaseSaveAndWaitForOldAccount(client: DaemonClient): Promise<void> {
+  await client.invokePluginRpc("authentication-fixture", "control", { operation: "release" });
+  await expect
+    .poll(
+      async () =>
+        ((await client.invokePluginRpc("second-consumer", "consume", {})) as { name?: string })
+          .name,
+      { timeout: 10_000 },
+    )
+    .toBe("Old");
+}
+const savingRecoveries = [
+  {
+    name: "new-login",
+    rejectWhileFinishing: (client: DaemonClient) =>
+      expect(client.authentication.start("synthetic-auth", "sequential")).rejects.toThrow(
+        "finishing",
+      ),
+    recover: async ({ client, flow, first }: SavingRecoveryContext) => {
+      await releaseSaveAndWaitForOldAccount(client);
+      const second = await flow("sequential", "New");
+      await expect.poll(() => second().state, { timeout: 10_000 }).toBe("succeeded");
+      await expectConsumerName(client, "New");
+      expect(first().state).toBe("failed");
+    },
+  },
+  {
+    name: "disconnect",
+    rejectWhileFinishing: (client: DaemonClient) =>
+      expect(client.authentication.disconnect("synthetic-auth")).rejects.toThrow("finishing"),
+    recover: async ({ client, first }: SavingRecoveryContext) => {
+      await releaseSaveAndWaitForOldAccount(client);
+      await client.authentication.disconnect("synthetic-auth");
+      expect(await client.invokePluginRpc("second-consumer", "consume", {})).toMatchObject({
+        status: "sign_in_required",
+      });
+      expect(first().state).toBe("failed");
+    },
+  },
+  {
+    name: "reload",
+    rejectWhileFinishing: (client: DaemonClient) =>
+      expect(client.authentication.disconnect("synthetic-auth")).rejects.toThrow("finishing"),
+    recover: async ({ client, flow }: SavingRecoveryContext) => {
+      await client.disablePlugin("authentication-fixture");
+      await client.enablePlugin("authentication-fixture");
+      const replacement = await flow("sequential", "Replacement");
+      await expect.poll(() => replacement().state, { timeout: 10_000 }).toBe("succeeded");
+      await expectConsumerName(client, "Replacement");
+    },
+  },
+];
+
+test.each(savingRecoveries)(
+  "timed-out admitted save keeps writer ownership through $name recovery",
+  async ({ rejectWhileFinishing, recover }) => {
     const daemon = await createTestPaseoDaemon({
       pluginsEnabled: true,
       authenticationOptions: { finalizationMs: 80, retentionMs: 1 },
@@ -442,48 +503,10 @@ test.each(["new-login", "disconnect", "reload"])(
       const first = await flow("late", "Old");
       await expect.poll(() => first().state, { timeout: 10_000 }).toBe("failed");
       expect(first().error).toContain("result unknown");
-      if (next === "new-login")
-        await expect(client.authentication.start("synthetic-auth", "sequential")).rejects.toThrow(
-          "finishing",
-        );
-      else
-        await expect(client.authentication.disconnect("synthetic-auth")).rejects.toThrow(
-          "finishing",
-        );
+      await rejectWhileFinishing(client);
       await expect(client.authentication.revoke("synthetic-auth")).rejects.toThrow("finishing");
       expect((await client.authentication.cancel(first().id)).outcome).toBe("too_late");
-      if (next === "reload") {
-        await client.disablePlugin("authentication-fixture");
-        await client.enablePlugin("authentication-fixture");
-        const replacement = await flow("sequential", "Replacement");
-        await expect.poll(() => replacement().state, { timeout: 10_000 }).toBe("succeeded");
-        expect(await client.invokePluginRpc("second-consumer", "consume", {})).toMatchObject({
-          name: "Replacement",
-        });
-        return;
-      }
-      await client.invokePluginRpc("authentication-fixture", "control", { operation: "release" });
-      await expect
-        .poll(
-          async () =>
-            ((await client.invokePluginRpc("second-consumer", "consume", {})) as { name?: string })
-              .name,
-          { timeout: 10_000 },
-        )
-        .toBe("Old");
-      if (next === "new-login") {
-        const second = await flow("sequential", "New");
-        await expect.poll(() => second().state, { timeout: 10_000 }).toBe("succeeded");
-        expect(await client.invokePluginRpc("second-consumer", "consume", {})).toMatchObject({
-          name: "New",
-        });
-      } else {
-        await client.authentication.disconnect("synthetic-auth");
-        expect(await client.invokePluginRpc("second-consumer", "consume", {})).toMatchObject({
-          status: "sign_in_required",
-        });
-      }
-      expect(first().state).toBe("failed");
+      await recover({ client, flow, first });
     } finally {
       await Promise.all(observations.map((item) => item.release()));
       await client.close();

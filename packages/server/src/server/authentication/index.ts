@@ -3,7 +3,6 @@ import type { AuthenticationSource } from "@getpaseo/plugin/server/authenticatio
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import {
   AuthProblemSchema,
-  AuthSourceSchema,
   AuthStatusSchema,
   AuthStepSchema,
   type AuthAttempt,
@@ -15,6 +14,7 @@ import type { Logger } from "pino";
 import {
   executeAuthenticationSourceOperation,
   validateAuthenticationSource,
+  validateSourceRegistration,
 } from "./internal/source-adapter.js";
 
 export interface AuthenticationSourceCall {
@@ -63,7 +63,8 @@ const problemSchema = z.discriminatedUnion("status", [
   }),
   ...AuthProblemSchema.options,
 ]);
-const credentialBindingKeySchema = z.string().min(1);
+
+const PROBE_DEADLINE_MS = 30_000;
 
 function active(attempt: Attempt): boolean {
   return ["starting", "waiting", "finishing"].includes(attempt.snapshot.state);
@@ -99,17 +100,16 @@ export class AuthenticationService {
     port: AuthenticationSourcePort;
     pluginId: string;
   }): Source {
-    const parsed = AuthSourceSchema.omit({ status: true }).parse(metadata);
-    const parsedBindingKey =
-      credentialBindingKey !== undefined
-        ? credentialBindingKeySchema.parse(credentialBindingKey)
-        : undefined;
+    const { metadata: parsed, credentialBindingKey: parsedBindingKey } = validateSourceRegistration(
+      {
+        metadata,
+        credentialBindingKey,
+      },
+    );
     const retiring = this.retiringSources.get(parsed.id);
     if (retiring?.saving || retiring?.mutating) throw new Error("Authentication is finishing");
     if (this.sources.has(parsed.id))
       throw new Error(`Duplicate authentication source: ${parsed.id}`);
-    if (new Set(parsed.methods.map((method) => method.id)).size !== parsed.methods.length)
-      throw new Error("Duplicate authentication method");
     const source: Source = {
       metadata: parsed,
       credentialBindingKey: parsedBindingKey,
@@ -159,7 +159,6 @@ export class AuthenticationService {
           attemptId = z.object({ attemptId: z.string() }).parse(input).attemptId;
           inProcessAttempts.set(attemptId, controller);
         }
-        let timeout: ReturnType<typeof setTimeout> | undefined;
         try {
           const execution = executeAuthenticationSourceOperation({
             source: source as AuthenticationSource<JsonValue>,
@@ -183,20 +182,8 @@ export class AuthenticationService {
               },
             },
           });
-          if (operation !== "status" && operation !== "acquire") {
-            return await execution;
-          }
-          // Match worker bridge parity: bound status/acquire probes at 30s so a hung handler cannot wedge checks.
-          void execution.catch(() => {});
-          return await new Promise((resolve, reject) => {
-            timeout = setTimeout(() => {
-              controller.abort();
-              reject(new Error("Authentication operation aborted"));
-            }, 30_000);
-            execution.then(resolve, reject);
-          });
+          return await execution;
         } finally {
-          clearTimeout(timeout);
           signal.removeEventListener("abort", abort);
           if (attemptId !== undefined) inProcessAttempts.delete(attemptId);
         }
@@ -334,6 +321,45 @@ export class AuthenticationService {
       return undefined;
     });
   }
+  /**
+   * The one deadline and cancellation policy for status and acquisition probes: a hung or
+   * cancellation-ignoring handler cannot wedge a check. Adapters only forward the signal and clean
+   * up their transport. Writes never come through here; an admitted write stays a writer until its
+   * real response.
+   */
+  private async probe({
+    source,
+    operation,
+    input,
+    signal,
+  }: {
+    source: Source;
+    operation: "status" | "acquire";
+    input: unknown;
+    signal: AbortSignal;
+  }): Promise<unknown> {
+    const controller = new AbortController();
+    const stop = () => controller.abort(signal.reason);
+    if (signal.aborted) stop();
+    else signal.addEventListener("abort", stop, { once: true });
+    const timer = setTimeout(() => controller.abort(), PROBE_DEADLINE_MS);
+    const abandoned = new Promise<never>((_, reject) => {
+      controller.signal.addEventListener(
+        "abort",
+        () => reject(new Error("Authentication operation aborted")),
+        { once: true },
+      );
+      if (controller.signal.aborted) reject(new Error("Authentication operation aborted"));
+    });
+    try {
+      const call = source.port.call({ operation, input, signal: controller.signal });
+      void call.catch(() => {});
+      return await Promise.race([call, abandoned]);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+    }
+  }
   private async check(source: Source): Promise<number> {
     let revision: number;
     do {
@@ -341,7 +367,8 @@ export class AuthenticationService {
       let status: AuthStatus;
       try {
         status = AuthStatusSchema.parse(
-          await source.port.call({
+          await this.probe({
+            source,
             operation: "status",
             input: {},
             signal: source.lifetime.signal,
@@ -402,7 +429,8 @@ export class AuthenticationService {
       let result: z.infer<typeof problemSchema>;
       try {
         result = problemSchema.parse(
-          await source.port.call({
+          await this.probe({
+            source,
             operation: "acquire",
             input: { forceRefresh: request.forceRefresh },
             signal: lifetime,

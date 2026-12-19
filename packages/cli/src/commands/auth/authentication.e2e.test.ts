@@ -214,6 +214,20 @@ test("CLI starts, resumes and submits across invocations without exposing creden
     expect(stale.stderr).toContain("stale");
     expect(stale.stderr).not.toContain("STALE_SECRET");
     const keyPrompt = await c.prompt(started.id, "Key");
+    const oversizedFile = join(c.home, "oversized-input");
+    await writeFile(oversizedFile, "x".repeat(70_000), { mode: 0o600 });
+    const oversized = await c.run([
+      "auth",
+      "input",
+      started.id,
+      "--prompt",
+      keyPrompt,
+      "--file",
+      oversizedFile,
+      "--json",
+    ]);
+    expect(oversized.code).toBe(1);
+    expect(oversized.stderr).toContain("16384-character limit");
     const keyFile = join(c.home, "input");
     await writeFile(keyFile, "CLI_STORED_SECRET\n", { mode: 0o600 });
     const submitted = await c.run([

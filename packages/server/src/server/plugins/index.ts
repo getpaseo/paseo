@@ -180,9 +180,6 @@ export class PluginService {
           });
         },
       });
-    this.runtime.authentication?.subscribe(() => {
-      this.usageSources.invalidateCache();
-    });
     this.managedSources = dependencies.managedSources ?? null;
     this.builtinPlugins = dependencies.builtinPlugins ?? new BuiltinPluginLoader(undefined, []);
     this.builtinPluginIds = this.builtinPlugins.ids;
@@ -297,6 +294,11 @@ export class PluginService {
   ) => {
     return (await this.runtime.restoreWorktree?.(request, options)) ?? null;
   };
+
+  /** Forgets cached usage for sources tied to these providers; others keep their last reports. */
+  invalidateUsageForProviders(providers: readonly string[]): void {
+    this.usageSources.invalidateProviders(providers);
+  }
 
   get authentication(): PluginRuntime["authentication"] | undefined {
     return this.runtime.authentication;

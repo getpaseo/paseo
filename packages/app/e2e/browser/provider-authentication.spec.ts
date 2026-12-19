@@ -175,6 +175,7 @@ test("a retry rejected while a timed-out save still runs preserves recovery unti
     ),
   ).toBeVisible({ timeout: 40_000 });
   const failedId = await recoveryId(authentication);
+  expect(failedId).toBeTruthy();
   await authentication.page.getByRole("button", { name: "Retry sign-in", exact: true }).click();
   await expect(
     authentication.page.getByText(/The host is still finishing the previous save/),

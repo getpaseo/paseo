@@ -5192,3 +5192,66 @@ test("invalidateAuthenticationSource refreshes all providers linked to sourceId 
     manager.destroy();
   }
 });
+
+test("invalidateAuthenticationSource drops cached usage activity and ignores a probe started before it", async () => {
+  let available = true;
+  let releaseProbe: (() => void) | undefined;
+  let holdNextProbe = false;
+  let probes = 0;
+  const registration: ProviderRegistration = {
+    id: "usage-auth-provider",
+    label: "Usage auth provider",
+    authentication: { sourceId: "usage-source" },
+    async status() {
+      probes += 1;
+      const result = { available };
+      if (holdNextProbe) {
+        holdNextProbe = false;
+        await new Promise<void>((release) => {
+          releaseProbe = release;
+        });
+      }
+      return result;
+    },
+    async connect() {
+      throw new Error("not used");
+    },
+  };
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      codex: { enabled: false },
+      claude: { enabled: false },
+      copilot: { enabled: false },
+      opencode: { enabled: false },
+      pi: { enabled: false },
+    },
+  });
+  try {
+    manager.replacePluginProviders([registration]);
+
+    // The probe result is cached until the account changes.
+    expect(await manager.isProviderActiveForUsage("usage-auth-provider")).toBe(true);
+    const probesAfterFirst = probes;
+    expect(await manager.isProviderActiveForUsage("usage-auth-provider")).toBe(true);
+    expect(probes).toBe(probesAfterFirst);
+    expect(manager.invalidateAuthenticationSource("usage-source")).toEqual(["usage-auth-provider"]);
+    available = false;
+    expect(await manager.isProviderActiveForUsage("usage-auth-provider")).toBe(false);
+
+    // A probe that began before the account changed must not repopulate the cache.
+    available = true;
+    holdNextProbe = true;
+    const stale = manager.isProviderActiveForUsage("usage-auth-provider", { forceRefresh: true });
+    await vi.waitFor(() => expect(releaseProbe).toBeDefined(), { timeout: 2_000 });
+    manager.invalidateAuthenticationSource("usage-source");
+    releaseProbe?.();
+    expect(await stale).toBe(true);
+    available = false;
+    expect(await manager.isProviderActiveForUsage("usage-auth-provider")).toBe(false);
+    expect(manager.invalidateAuthenticationSource("unknown-source")).toEqual([]);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});

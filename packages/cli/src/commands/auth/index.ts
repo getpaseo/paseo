@@ -1,7 +1,7 @@
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { Command } from "commander";
 import { isCancel, select } from "@clack/prompts";
-import { readFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
 import type { AuthSource } from "@getpaseo/protocol/messages";
 import {
   withOutput,
@@ -166,6 +166,29 @@ async function begin({
   }
 }
 
+const MAX_INPUT_CHARACTERS = 16384;
+// UTF-8 uses at most four bytes per character, so no valid input is larger than this.
+const MAX_INPUT_BYTES = MAX_INPUT_CHARACTERS * 4;
+
+async function readBounded(source: AsyncIterable<Buffer | string>): Promise<string> {
+  const chunks: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of source) {
+    const buffer = Buffer.from(chunk);
+    length += buffer.length;
+    if (length > MAX_INPUT_BYTES) throw inputTooLarge();
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function inputTooLarge() {
+  return {
+    code: "AUTH_INPUT_TOO_LARGE",
+    message: `Input exceeds the ${MAX_INPUT_CHARACTERS}-character limit.`,
+  };
+}
+
 async function readInput(options: CommandOptions): Promise<string> {
   if ((options.stdin === true) === (typeof options.file === "string"))
     throw {
@@ -174,29 +197,26 @@ async function readInput(options: CommandOptions): Promise<string> {
         "Select exactly one of --stdin or --file <path>. Values are never accepted as arguments.",
     };
   let value: string;
-  if (typeof options.file === "string") value = await readFile(options.file, "utf8");
-  else {
+  if (typeof options.file === "string") {
+    // Stream with the same bound as stdin so a huge or endless file never loads into memory.
+    const file = createReadStream(options.file);
+    try {
+      value = await readBounded(file);
+    } finally {
+      file.destroy();
+    }
+  } else {
     if (process.stdin.isTTY)
       throw {
         code: "AUTH_INPUT_REQUIRED",
         message:
           "Pipe input to --stdin, use --file, or use auth observe --wait for masked terminal input.",
       };
-    const chunks: Buffer[] = [];
-    let length = 0;
-    for await (const chunk of process.stdin) {
-      const buffer = Buffer.from(chunk);
-      length += buffer.length;
-      if (length > 65536)
-        throw { code: "AUTH_INPUT_TOO_LARGE", message: "Input exceeds the 16384-character limit." };
-      chunks.push(buffer);
-    }
-    value = Buffer.concat(chunks).toString("utf8");
+    value = await readBounded(process.stdin);
   }
   // Remove only a terminal line ending; spaces within a credential are meaningful.
   value = value.replace(/\r?\n$/, "");
-  if (value.length > 16384)
-    throw { code: "AUTH_INPUT_TOO_LARGE", message: "Input exceeds the 16384-character limit." };
+  if (value.length > MAX_INPUT_CHARACTERS) throw inputTooLarge();
   return value;
 }
 
