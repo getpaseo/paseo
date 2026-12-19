@@ -14,6 +14,8 @@ import {
   humanizeProcessTitle,
   normalizeProcessTitle,
   resolveZshShellIntegrationDir,
+  extractLastOutputLines,
+  extractLastOutputLinesFromText,
   type LocalTerminalSession as TerminalSession,
 } from "./terminal.js";
 import {
@@ -2182,3 +2184,129 @@ it.each([false, true])(
     }
   },
 );
+
+describe("extractLastOutputLines and extractLastOutputLinesFromText", () => {
+  it("merges wrapped terminal rows and strips leading/trailing blanks while preserving middle blanks", async () => {
+    const term = new xterm.Terminal({
+      cols: 10,
+      rows: 20,
+      scrollback: 500,
+      allowProposedApi: true,
+    });
+    try {
+      await new Promise<void>((resolve) =>
+        term.write("\r\n\r\nshort1\r\nabcdefghij1234567890XYZ\r\n\r\nshort2\r\n\r\n\r\n", resolve),
+      );
+
+      expect(extractLastOutputLines(term, 10)).toEqual([
+        "short1",
+        "abcdefghij1234567890XYZ",
+        "",
+        "short2",
+      ]);
+      expect(extractLastOutputLines(term, 3)).toEqual(["abcdefghij1234567890XYZ", "", "short2"]);
+      expect(extractLastOutputLines(term, 2)).toEqual(["", "short2"]);
+      expect(extractLastOutputLines(term, 1)).toEqual(["short2"]);
+      expect(extractLastOutputLines(term, 0)).toEqual([]);
+      expect(extractLastOutputLines(term, -5)).toEqual([]);
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("strips leading blanks when limit exceeds non-blank lines or window begins in leading blanks", async () => {
+    const term = new xterm.Terminal({
+      cols: 20,
+      rows: 10,
+      scrollback: 100,
+      allowProposedApi: true,
+    });
+    try {
+      await new Promise<void>((resolve) => term.write("\r\n\r\n\r\nonly-line\r\n\r\n", resolve));
+      expect(extractLastOutputLines(term, 3)).toEqual(["only-line"]);
+      expect(extractLastOutputLines(term, 10)).toEqual(["only-line"]);
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("returns empty array for blank-only terminal buffer", async () => {
+    const term = new xterm.Terminal({
+      cols: 20,
+      rows: 5,
+      scrollback: 10,
+      allowProposedApi: true,
+    });
+    try {
+      await new Promise<void>((resolve) => term.write("   \r\n\t \r\n", resolve));
+      expect(extractLastOutputLines(term, 5)).toEqual([]);
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("handles large scrollback with wrapped lines equivalently to full-buffer scan", async () => {
+    const term = new xterm.Terminal({
+      cols: 40,
+      rows: 20,
+      scrollback: 2000,
+      allowProposedApi: true,
+    });
+    try {
+      const payload: string[] = [];
+      for (let i = 0; i < 600; i++) {
+        if (i % 7 === 0) {
+          payload.push(`wrapped-${i}-${"w".repeat(75)}-end\r\n`);
+        } else if (i % 19 === 0) {
+          payload.push("\r\n");
+        } else {
+          payload.push(`row-${i}\r\n`);
+        }
+      }
+      await new Promise<void>((resolve) => term.write(payload.join(""), resolve));
+
+      const buf = term.buffer.active;
+      const expectedAll: string[] = [];
+      for (let r = 0; r < buf.length; r++) {
+        const line = buf.getLine(r);
+        if (!line) continue;
+        const text = line.translateToString(true);
+        if ((line as { isWrapped?: boolean }).isWrapped === true && expectedAll.length > 0) {
+          expectedAll[expectedAll.length - 1] += text;
+        } else {
+          expectedAll.push(text);
+        }
+      }
+      while (expectedAll.length > 0 && expectedAll[0]!.trim().length === 0) expectedAll.shift();
+      while (expectedAll.length > 0 && expectedAll[expectedAll.length - 1]!.trim().length === 0) {
+        expectedAll.pop();
+      }
+
+      for (const limit of [1, 5, 12, 20, 50]) {
+        expect(extractLastOutputLines(term, limit), `limit=${limit}`).toEqual(
+          expectedAll.slice(-limit),
+        );
+      }
+    } finally {
+      term.dispose();
+    }
+  });
+
+  it("extractLastOutputLinesFromText handles ANSI, CRLF/CR/LF, leading/middle/trailing blanks, and limit edge cases", () => {
+    expect(extractLastOutputLinesFromText("", 5)).toEqual([]);
+    expect(extractLastOutputLinesFromText("   \n\r\n\t\r", 5)).toEqual([]);
+    expect(extractLastOutputLinesFromText("a\nb\nc", 0)).toEqual([]);
+    expect(extractLastOutputLinesFromText("a\nb\nc", -1)).toEqual([]);
+
+    const sample = "\n\n\x1b[31mfirst  \x1b[0m\r\n\r\nsecond\rthird   \r\n\n";
+    expect(extractLastOutputLinesFromText(sample, 10)).toEqual(["first", "", "second", "third"]);
+    expect(extractLastOutputLinesFromText(sample, 3)).toEqual(["", "second", "third"]);
+    expect(extractLastOutputLinesFromText(sample, 2)).toEqual(["second", "third"]);
+    expect(extractLastOutputLinesFromText(sample, 1)).toEqual(["third"]);
+
+    // Leading blanks only (no earlier non-blank before the blank inside limit window)
+    expect(extractLastOutputLinesFromText("\n\n\n\nonly\n\n", 3)).toEqual(["only"]);
+    // CR immediately followed by CRLF produces an empty line between them
+    expect(extractLastOutputLinesFromText("a\r\r\nb", 5)).toEqual(["a", "", "b"]);
+  });
+});

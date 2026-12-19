@@ -583,33 +583,75 @@ export function humanizeProcessTitle(processTitle: string): string | undefined {
   return normalized;
 }
 
-function extractLastOutputLines(terminal: TerminalType, limit: number): string[] {
-  const buffer = terminal.buffer.active;
-  const mergedLines: string[] = [];
+export function extractLastOutputLines(terminal: TerminalType, limit: number): string[] {
+  if (limit <= 0) {
+    return [];
+  }
 
-  for (let row = 0; row < buffer.length; row++) {
+  const buffer = terminal.buffer.active;
+  const collected: string[] = [];
+  let row = buffer.length - 1;
+
+  while (row >= 0) {
     const line = buffer.getLine(row);
+    row--;
     if (!line) {
       continue;
     }
 
-    const text = line.translateToString(true);
-    const isWrapped = (line as { isWrapped?: boolean }).isWrapped === true;
-    if (isWrapped && mergedLines.length > 0) {
-      mergedLines[mergedLines.length - 1] += text;
+    let text = line.translateToString(true);
+    if ((line as { isWrapped?: boolean }).isWrapped === true) {
+      const segments: string[] = [text];
+      while (row >= 0) {
+        const prev = buffer.getLine(row);
+        row--;
+        if (!prev) {
+          continue;
+        }
+        segments.push(prev.translateToString(true));
+        if ((prev as { isWrapped?: boolean }).isWrapped !== true) {
+          break;
+        }
+      }
+      segments.reverse();
+      text = segments.join("");
+    }
+
+    if (collected.length === 0 && text.trim().length === 0) {
       continue;
     }
-    mergedLines.push(text);
+
+    collected.push(text);
+    if (collected.length === limit) {
+      break;
+    }
   }
 
-  while (mergedLines.length > 0 && mergedLines[0]?.trim().length === 0) {
-    mergedLines.shift();
-  }
-  while (mergedLines.length > 0 && mergedLines[mergedLines.length - 1]?.trim().length === 0) {
-    mergedLines.pop();
+  if (collected.length === 0) {
+    return collected;
   }
 
-  return mergedLines.slice(-limit);
+  // If the oldest collected line is blank, keep it only when an earlier
+  // non-blank line exists in the buffer (matching leading-blank stripping).
+  if (collected[collected.length - 1]!.trim().length === 0) {
+    let hasEarlierNonBlank = false;
+    while (row >= 0) {
+      const line = buffer.getLine(row);
+      row--;
+      if (line && line.translateToString(true).trim().length > 0) {
+        hasEarlierNonBlank = true;
+        break;
+      }
+    }
+    if (!hasEarlierNonBlank) {
+      while (collected.length > 0 && collected[collected.length - 1]!.trim().length === 0) {
+        collected.pop();
+      }
+    }
+  }
+
+  collected.reverse();
+  return collected;
 }
 
 const ESC = String.fromCharCode(0x1b);
@@ -623,16 +665,87 @@ function stripAnsiSequences(input: string): string {
   return input.replace(ANSI_SEQUENCE_PATTERN, "");
 }
 
-function extractLastOutputLinesFromText(text: string, limit: number): string[] {
-  const normalized = stripAnsiSequences(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const lines = normalized.split("\n").map((line) => line.trimEnd());
-  while (lines[0]?.trim().length === 0) {
-    lines.shift();
+function normalizeOutputLine(rawLine: string): string {
+  const stripped = rawLine.includes(ESC) ? stripAnsiSequences(rawLine) : rawLine;
+  return stripped.trimEnd();
+}
+
+interface ReverseTextCursor {
+  end: number;
+  crIdx: number;
+  hasMore: boolean;
+}
+
+function readPreviousRawLine(text: string, cursor: ReverseTextCursor): string {
+  const { end } = cursor;
+  const nlIdx = end > 0 ? text.lastIndexOf("\n", end - 1) : -1;
+  if (cursor.crIdx >= end) {
+    cursor.crIdx = end > 0 ? text.lastIndexOf("\r", end - 1) : -1;
   }
-  while (lines[lines.length - 1]?.trim().length === 0) {
-    lines.pop();
+
+  const sepIdx = nlIdx > cursor.crIdx ? nlIdx : cursor.crIdx;
+  const rawLine = text.slice(sepIdx + 1, end);
+
+  if (sepIdx === -1) {
+    cursor.hasMore = false;
+  } else if (sepIdx === nlIdx && nlIdx > 0 && text.charCodeAt(nlIdx - 1) === 0x0d) {
+    cursor.end = nlIdx - 1;
+  } else {
+    cursor.end = sepIdx;
   }
-  return lines.slice(-limit);
+  return rawLine;
+}
+
+function hasEarlierNonBlankTextLine(text: string, cursor: ReverseTextCursor): boolean {
+  while (cursor.hasMore) {
+    if (normalizeOutputLine(readPreviousRawLine(text, cursor)).trim().length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function extractLastOutputLinesFromText(text: string, limit: number): string[] {
+  if (limit <= 0 || text.length === 0) {
+    return [];
+  }
+
+  const collected: string[] = [];
+  const cursor: ReverseTextCursor = {
+    end: text.length,
+    crIdx: text.lastIndexOf("\r"),
+    hasMore: true,
+  };
+
+  while (cursor.hasMore) {
+    const line = normalizeOutputLine(readPreviousRawLine(text, cursor));
+    if (collected.length === 0 && line.trim().length === 0) {
+      continue;
+    }
+
+    collected.push(line);
+    if (collected.length === limit) {
+      break;
+    }
+  }
+
+  if (collected.length === 0) {
+    return collected;
+  }
+
+  // If the oldest collected line is blank, keep it only when an earlier
+  // non-blank line exists in the text (matching leading-blank stripping).
+  if (
+    collected[collected.length - 1]!.trim().length === 0 &&
+    !hasEarlierNonBlankTextLine(text, cursor)
+  ) {
+    while (collected.length > 0 && collected[collected.length - 1]!.trim().length === 0) {
+      collected.pop();
+    }
+  }
+
+  collected.reverse();
+  return collected;
 }
 
 function isExecutableFile(path: string): boolean {
