@@ -545,6 +545,15 @@ function resolveWorkspacesSectionLayout({
   };
 }
 
+function isAnyWorkspaceWaiting(
+  workspaces: readonly SidebarWorkspacePlacement[],
+  entriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>,
+): boolean {
+  return workspaces.some(
+    (placement) => (entriesByKey.get(placement.workspaceKey)?.waitingOn ?? 0) > 0,
+  );
+}
+
 function aggregateCollapsedProjectStatus(
   workspaces: readonly SidebarWorkspacePlacement[],
   entriesByKey: ReadonlyMap<string, SidebarWorkspaceEntry>,
@@ -1154,6 +1163,8 @@ function buildProjectModeBody(args: {
           viewKey: project.viewKey,
           uri: projectIconForViewKey(input.icons, project.viewKey),
           status: aggregateStatus,
+          waiting:
+            collapsed && isAnyWorkspaceWaiting(project.workspaces, input.workspaceEntriesByKey),
         },
         fold: { kind: "project", viewKey: project.viewKey },
         collapsed,

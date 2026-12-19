@@ -373,16 +373,24 @@ function createAgent(
 }
 
 describe("WorkspaceDirectory", () => {
-  test("treats background work as waiting without changing foreground status", async () => {
+  test("treats background work as waiting once the finish has been read", async () => {
+    const workspace = new WorkspaceStatus();
+    workspace.hasRootAgent({ id: "root-agent", status: "idle", backgroundWork: { count: 1 } });
+    await expect(workspace.workspaceStatus()).resolves.toBe("waiting");
+  });
+
+  test("keeps an unread finish as attention while background work runs", async () => {
     const workspace = new WorkspaceStatus();
     workspace.hasRootAgent({
       id: "root-agent",
       status: "idle",
       backgroundWork: { count: 1 },
+      waitingOn: 1,
       requiresAttention: true,
       attentionReason: "finished",
     });
-    await expect(workspace.workspaceStatus()).resolves.toBe("waiting");
+    await expect(workspace.workspaceStatus()).resolves.toBe("attention");
+    await expect(workspace.waitingOn()).resolves.toBe(1);
   });
 
   test("an agent that awaits other agents makes its workspace waiting", async () => {

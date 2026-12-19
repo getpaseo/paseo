@@ -62,6 +62,7 @@ export function ProjectLeadingVisual({
   displayName,
   iconDataUri,
   statusBucket,
+  waiting = false,
   projectViewKey,
   backdrop,
   isArchiving = false,
@@ -70,6 +71,8 @@ export function ProjectLeadingVisual({
   iconDataUri: string | null;
   /** Aggregate status of the project's workspaces; null when it shouldn't be surfaced. */
   statusBucket: SidebarStateBucket | null;
+  /** Some workspace still waits; with `attention`, the ring surrounds the unread dot. */
+  waiting?: boolean;
   projectViewKey: string;
   /** The row's current background, so the status badge can knock out of it. */
   backdrop: SidebarSurfaceBackdrop;
@@ -89,6 +92,7 @@ export function ProjectLeadingVisual({
       displayName={displayName}
       projectViewKey={projectViewKey}
       statusBucket={statusBucket}
+      waiting={waiting}
       backdrop={backdrop}
     />
   );
@@ -104,6 +108,7 @@ export function ProjectStatusIndicator({
   displayName,
   projectViewKey,
   statusBucket,
+  waiting = false,
   backdrop,
   loading = false,
   archived = false,
@@ -113,6 +118,8 @@ export function ProjectStatusIndicator({
   displayName: string;
   projectViewKey: string;
   statusBucket: SidebarStateBucket | null;
+  /** Still waiting on something; with `attention`, the ring surrounds the unread dot. */
+  waiting?: boolean;
   /** The row's current background, so the status badge can knock out of it. */
   backdrop: SidebarSurfaceBackdrop;
   loading?: boolean;
@@ -149,6 +156,7 @@ export function ProjectStatusIndicator({
           <ProjectStatusBadge
             content={badgeContent}
             statusBucket={badgeBucket}
+            waiting={waiting}
             backdrop={backdrop}
           />
         )}
@@ -160,17 +168,23 @@ export function ProjectStatusIndicator({
 function ProjectStatusBadge({
   content,
   statusBucket,
+  waiting,
   backdrop,
 }: {
   content: ProjectStatusBadgeContent;
   statusBucket: SidebarStateBucket;
+  waiting: boolean;
   backdrop: SidebarSurfaceBackdrop;
 }) {
   const { t } = useTranslation();
   // Running skips the shell. The ring is wider than the 12pt shell and carries its own knockout,
   // so nesting it inside would clip it against the very thing that was meant to separate it from
   // the icon. It anchors to the same corner instead, growing around the centre the dot had.
-  if (content.kind === "dot" && (content.bucket === "running" || content.bucket === "waiting")) {
+  const isUnreadWaiting = content.kind === "dot" && content.bucket === "attention" && waiting;
+  if (
+    content.kind === "dot" &&
+    (content.bucket === "running" || content.bucket === "waiting" || isUnreadWaiting)
+  ) {
     return (
       <View
         role="status"
@@ -178,8 +192,8 @@ function ProjectStatusBadge({
         style={styles.statusRingAnchor}
         testID="project-status-badge"
       >
-        {content.bucket === "waiting" ? (
-          <StatusWaitingRing backdrop={backdrop} />
+        {content.bucket === "waiting" || isUnreadWaiting ? (
+          <StatusWaitingRing backdrop={backdrop} attention={isUnreadWaiting} />
         ) : (
           <StatusRing backdrop={backdrop} />
         )}

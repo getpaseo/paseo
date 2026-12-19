@@ -192,6 +192,7 @@ function WorkspaceRowLeadingVisual({
         displayName={leadingProjectName}
         projectViewKey={workspace.projectViewKey}
         statusBucket={workspace.statusBucket}
+        waiting={workspace.waitingOn > 0}
         backdrop={backdrop}
         loading={isLoading}
         archived={isArchived}
@@ -202,6 +203,7 @@ function WorkspaceRowLeadingVisual({
   return (
     <WorkspaceStatusIndicator
       bucket={workspace.statusBucket}
+      waiting={workspace.waitingOn > 0}
       workspaceKind={workspace.workspaceKind}
       loading={isLoading}
       reserveIdleSpace={reserveIdleStatusIndicatorSpace}
@@ -420,11 +422,14 @@ function WorkspaceSelectionCheckbox({
 
 function WorkspaceStatusIndicator({
   bucket,
+  waiting,
   workspaceKind,
   loading = false,
   reserveIdleSpace = true,
 }: {
   bucket: SidebarWorkspaceEntry["statusBucket"];
+  /** Still waiting on something; with `attention`, the ring surrounds the unread dot. */
+  waiting: boolean;
   workspaceKind: SidebarWorkspaceEntry["workspaceKind"];
   loading?: boolean;
   reserveIdleSpace?: boolean;
@@ -449,10 +454,13 @@ function WorkspaceStatusIndicator({
     );
   }
 
-  if (bucket === "waiting") {
+  if (bucket === "waiting" || (bucket === "attention" && waiting)) {
     return (
-      <View style={styles.workspaceStatusDot} testID="workspace-status-indicator-waiting">
-        <StatusWaitingRing />
+      <View
+        style={styles.workspaceStatusDot}
+        testID={`workspace-status-indicator-${bucket}${bucket === "attention" ? "-waiting" : ""}`}
+      >
+        <StatusWaitingRing attention={bucket === "attention"} />
       </View>
     );
   }

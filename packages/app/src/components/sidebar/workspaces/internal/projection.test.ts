@@ -561,7 +561,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
   });
 
   describe("collapsed project aggregate status priority", () => {
-    it("ranks needs_input > failed > running > waiting > attention > done when collapsed, and null when expanded", () => {
+    it("ranks needs_input > failed > running > attention > waiting > done when collapsed, and null when expanded", () => {
       const attention = makeWorkspace("a", "attention");
       const running = makeWorkspace("r", "running");
       const expanded = buildSidebarProjection(
@@ -579,6 +579,7 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
         viewKey: "project",
         uri: null,
         status: null,
+        waiting: false,
       });
 
       const collapsed = buildSidebarProjection(
@@ -598,6 +599,28 @@ describe("buildSidebarProjection (unified Phase 2 data model)", () => {
         viewKey: "project",
         uri: null,
         status: "running",
+        waiting: false,
+      });
+    });
+
+    it("marks a collapsed project as waiting when any workspace waits", () => {
+      const unread = makeWorkspace("a", "attention");
+      const waiter = makeWorkspace("w", "waiting");
+      waiter.entry.waitingOn = 2;
+      const collapsed = buildSidebarProjection(
+        baseInput({
+          projects: [makeProject([unread.placement, waiter.placement])],
+          pinnedKeys: { pinnedWorkspaceKeys: [], pinnedAtByKey: {} },
+          workspaceEntriesByKey: new Map([
+            [unread.entry.workspaceKey, unread.entry],
+            [waiter.entry.workspaceKey, waiter.entry],
+          ]),
+          collapsedProjectKeys: new Set(["project"]),
+        }),
+      );
+      expect(findSection(collapsed.sections, "project:project")?.header?.mark).toMatchObject({
+        status: "attention",
+        waiting: true,
       });
     });
   });

@@ -26,6 +26,7 @@ export interface WorkspaceTabPresentation {
   titleState: "ready" | "loading";
   icon: React.ComponentType<PanelIconProps>;
   statusBucket: SidebarStateBucket | null;
+  waiting?: boolean;
 }
 
 interface WorkspaceTabPresentationResolverProps {
@@ -95,12 +96,14 @@ function WorkspaceTabPresentationResolverInner({
       titleState: descriptor.titleState,
       icon: descriptor.icon,
       statusBucket: descriptor.statusBucket,
+      waiting: descriptor.waiting,
     }),
     [
       descriptor.icon,
       label,
       tooltip,
       descriptor.statusBucket,
+      descriptor.waiting,
       descriptor.subtitle,
       descriptor.titleState,
       tab.key,
@@ -143,6 +146,7 @@ export function WorkspaceTabIcon({
   return (
     <StatusIcon
       statusBucket={presentation.statusBucket}
+      waiting={presentation.waiting}
       size={size}
       statusDotBorderColor={statusDotBorderColor}
       backdrop={backdrop}
