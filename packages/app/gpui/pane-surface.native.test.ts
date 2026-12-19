@@ -1,5 +1,4 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
-import sharp from "sharp";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { connectGpuiDriver, type GpuiDriver } from "./driver-client";
@@ -34,31 +33,12 @@ afterAll(() => driver?.close());
 
 async function capture(testID: string) {
   const node = await driver.nodeWithId(testID, true);
-  // Layout can exist before the renderer has a frame it can capture, so retry until one is ready.
-  let png: string | undefined;
-  await expect
-    .poll(
-      async () => {
-        try {
-          png = (await driver.request<{ png: string }>("screenshot", { tag: node.tag })).png;
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      { timeout: 10_000, interval: 100 },
-    )
-    .toBe(true);
-  const bytes = Buffer.from(png as string, "base64");
-  const { data, info } = await sharp(bytes)
-    .removeAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
+  const { bytes, data, width, height, channels } = await driver.captureElement(node.tag);
   /** The pixel at a fraction of the element, so the check does not depend on the display scale. */
   const pixelAt = (x: number, y: number) => {
-    const column = Math.floor(x * (info.width - 1));
-    const row = Math.floor(y * (info.height - 1));
-    const offset = (row * info.width + column) * info.channels;
+    const column = Math.floor(x * (width - 1));
+    const row = Math.floor(y * (height - 1));
+    const offset = (row * width + column) * channels;
     return [...data.subarray(offset, offset + 3)];
   };
   return { bytes, pixelAt };
