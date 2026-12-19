@@ -1015,6 +1015,7 @@ export class VoiceAssistantWebSocketServer {
           request.recipientId,
           request.prompt,
           {
+            userSubmitted: request.userSubmitted,
             clientMessageId: request.messageIds[0],
             ...(request.uploadedImages.length > 0
               ? { uploadedImages: request.uploadedImages }
@@ -1042,6 +1043,7 @@ export class VoiceAssistantWebSocketServer {
           agentManager,
           agentStorage,
           agentId: batch.recipientId,
+          userSubmitted: batch.userSubmitted,
           prompt: batch.prompt,
           ...(batch.uploadedImages.length > 0 ? { uploadedImages: batch.uploadedImages } : {}),
           ...(batch.uploadedImagesByMessageId.size > 0

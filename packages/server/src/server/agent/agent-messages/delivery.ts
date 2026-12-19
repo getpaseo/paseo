@@ -35,6 +35,7 @@ const QUIET_MS = 2000;
 const MAX_COLLECTING_MS = 10_000;
 
 interface Message {
+  userSubmitted?: boolean;
   recipientId: string;
   messageId?: string;
   source?: AgentPromptSource;
@@ -67,6 +68,7 @@ export type DirectSendResult<Result extends PromptDispatchResult> =
 /** What a queued message is. Urgency and the hold change while it waits. */
 type QueuedContent = Omit<EnqueueStoreInput, "urgency" | "held" | "insertBeforeId">;
 interface Admitted extends QueuedContent {
+  userSubmitted?: boolean;
   /** claimed: a dispatch has it. It leaves the queue when the provider admits the prompt. */
   state: "queued" | "claimed" | "withdrawn" | "rejected";
   /** A steer or interrupt that was not released yet. After a Stop it waits like any other message. */
@@ -116,6 +118,7 @@ interface Inbox {
   stops: number;
 }
 interface DispatchRequest {
+  userSubmitted?: boolean;
   recipientId: string;
   messageIds: readonly string[];
   prompt: AgentPromptInput;
@@ -139,6 +142,7 @@ interface DispatchRequest {
 }
 /** A prompt that does not wait its turn: a person's, or the daemon's own. */
 interface DirectPrompt {
+  userSubmitted?: boolean;
   recipientId: string;
   prompt: AgentPromptInput;
   /** Raw message text when the caller has it, used if queueing behind a boundary. */
@@ -386,13 +390,12 @@ function beforeSwitch(messages: Admitted[]): Admitted[] {
 
 interface DispatchBoundary {
   readonly prompt: AgentPromptInput;
-  readonly source: AgentPromptSource | null | undefined;
   readonly sessionMode?: string;
   readonly providerSwitch?: QueuedProviderSwitch;
 }
 
 function travelsAlone(entry: DispatchBoundary): boolean {
-  return Boolean(entry.providerSwitch) || (!entry.source && isCommand(entry.prompt));
+  return Boolean(entry.providerSwitch) || isCommand(entry.prompt);
 }
 
 function hasConflictingSessionMode(input: {
@@ -405,7 +408,7 @@ function hasConflictingSessionMode(input: {
 }
 
 /**
- * Provider switches, explicitly conflicting session modes and non-agent commands require
+ * Provider switches, explicitly conflicting session modes and slash commands require
  * separate, ordered dispatches.
  */
 function dispatchGroups<Entry>(input: {
@@ -444,7 +447,6 @@ function dispatchGroups<Entry>(input: {
 function boundaryOfAdmitted(message: Admitted): DispatchBoundary {
   return {
     prompt: message.text,
-    source: message.source,
     sessionMode: message.sessionMode,
     providerSwitch: message.providerSwitch,
   };
@@ -635,6 +637,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         return true;
       },
       messageIds: idsOf(messages),
+      userSubmitted: messages.length === 1 && messages[0]?.userSubmitted,
       prompt: formatBatch(batch),
       uploadedImages: uploadedImagesOf(batch),
       uploadedImagesByMessageId: uploadedImagesByMessageIdOf(batch),
@@ -975,7 +978,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   /**
    * Dispatch what the latest steer or interrupt releases: it does not jump the queue, so
    * everything admitted before it goes first. The first compatible boundary group runs now
-   * (respecting provider switches, conflicting session modes and non-agent commands), and
+   * (respecting provider switches, conflicting session modes and slash commands), and
    * later groups follow as turns end. False when nothing may go into the running turn.
    */
   async function release(
@@ -1430,6 +1433,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       { urgency: activeTurnBehavior === "queue" ? null : activeTurnBehavior, held: false },
       receiptFor(recipientId, activeTurnBehavior, source),
     );
+    item.userSubmitted = message.userSubmitted;
     item.beforeDispatch = message.beforeDispatch;
     item.onDispatch = message.onDispatch;
     if (item.state === "queued") admit(item, insertBeforeId);
@@ -1450,6 +1454,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       {
         recipientId: direct.recipientId,
         messageId: direct.messageId,
+        userSubmitted: direct.userSubmitted,
         source: direct.source,
         text,
         attachments,

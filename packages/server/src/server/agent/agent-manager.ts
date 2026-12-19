@@ -5207,7 +5207,7 @@ export class AgentManager {
   async tryRunOutOfBand(
     agentId: string,
     prompt: AgentPromptInput,
-    options?: AgentPromptSubmissionOptions,
+    options?: AgentPromptSubmissionOptions & { userSubmitted?: boolean },
     onAccepted?: () => boolean | void | Promise<boolean | void>,
   ): Promise<boolean> {
     const agent = await this.findOutOfBandRecipient(agentId);
@@ -5215,9 +5215,10 @@ export class AgentManager {
     // Providers parse slash commands from the raw text, so a command another agent sent
     // must reach them without its sender envelope.
     const agentMessage = typeof prompt === "string" ? parseAgentMessage(prompt) : null;
+    const sender = options?.userSubmitted ? "user" : undefined;
     const handler = agent.session.tryHandleOutOfBand?.(
       agentMessage?.source ? agentMessage.text : prompt,
-      agentMessage?.source ? "automation" : "user",
+      agentMessage?.source ? "automation" : sender,
     );
     if (!handler) {
       return false;

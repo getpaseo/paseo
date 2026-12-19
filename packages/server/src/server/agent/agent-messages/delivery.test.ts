@@ -2343,64 +2343,68 @@ test("Stop holds a queued non-agent message and delivers it after a direct promp
   await recipient.delivery.close();
 });
 
-test("a queued non-agent slash command dispatches raw and alone in FIFO order", async () => {
-  const clock = createClock();
-  let running = true;
-  const listeners = new Set<(id: string) => void>();
-  const sent: AgentPromptInput[] = [];
-  const delivery = createAgentMessageDelivery({
-    store: createMemoryAgentMessageQueueStore(),
-    schedule: clock.schedule,
-    isRunning: () => running,
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    dispatch: async (request) => {
-      sent.push(request.prompt);
-      running = true;
-      return "turn_started";
-    },
-    onError: (error) => {
-      throw error;
-    },
-  });
+test.each([undefined, { kind: "agent-message" as const, agentId: "worker" }])(
+  "a queued slash command from %j dispatches alone in FIFO order",
+  async (source) => {
+    const clock = createClock();
+    let running = true;
+    const listeners = new Set<(id: string) => void>();
+    const sent: AgentPromptInput[] = [];
+    const delivery = createAgentMessageDelivery({
+      store: createMemoryAgentMessageQueueStore(),
+      schedule: clock.schedule,
+      isRunning: () => running,
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      dispatch: async (request) => {
+        sent.push(parseAgentMessages(String(request.prompt))?.[0]?.text ?? request.prompt);
+        running = true;
+        return "turn_started";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
 
-  const first = await delivery.enqueue({
-    recipientId: "agent-1",
-    messageId: "u1",
-    text: "First note",
-    activeTurnBehavior: "queue",
-  });
-  const command = await delivery.enqueue({
-    recipientId: "agent-1",
-    messageId: "u2",
-    text: "/review",
-    activeTurnBehavior: "queue",
-  });
-  const third = await delivery.enqueue({
-    recipientId: "agent-1",
-    messageId: "u3",
-    text: "Third note",
-    activeTurnBehavior: "queue",
-  });
+    const first = await delivery.enqueue({
+      recipientId: "agent-1",
+      messageId: "u1",
+      text: "First note",
+      activeTurnBehavior: "queue",
+    });
+    const command = await delivery.enqueue({
+      recipientId: "agent-1",
+      messageId: "u2",
+      source,
+      text: "/goal ship",
+      activeTurnBehavior: "queue",
+    });
+    const third = await delivery.enqueue({
+      recipientId: "agent-1",
+      messageId: "u3",
+      text: "Third note",
+      activeTurnBehavior: "queue",
+    });
 
-  running = false;
-  for (const listener of listeners) listener("agent-1");
-  await first.dispatched;
-  expect(sent).toEqual(["First note"]);
+    running = false;
+    for (const listener of listeners) listener("agent-1");
+    await first.dispatched;
+    expect(sent).toEqual(["First note"]);
 
-  running = false;
-  for (const listener of listeners) listener("agent-1");
-  await command.dispatched;
-  expect(sent).toEqual(["First note", "/review"]);
+    running = false;
+    for (const listener of listeners) listener("agent-1");
+    await command.dispatched;
+    expect(sent).toEqual(["First note", "/goal ship"]);
 
-  running = false;
-  for (const listener of listeners) listener("agent-1");
-  await third.dispatched;
-  expect(sent).toEqual(["First note", "/review", "Third note"]);
-  await delivery.close();
-});
+    running = false;
+    for (const listener of listeners) listener("agent-1");
+    await third.dispatched;
+    expect(sent).toEqual(["First note", "/goal ship", "Third note"]);
+    await delivery.close();
+  },
+);
 
 const peer = { kind: "agent-message" as const, agentId: "worker" };
 

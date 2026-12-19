@@ -1,3 +1,4 @@
+import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 import { describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
@@ -11,7 +12,7 @@ import { AgentStorage } from "../agent-storage.js";
 
 import { CodexAppServerAgentClient } from "./codex-app-server-agent.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
-import type { AgentStreamEvent } from "../agent-sdk-types.js";
+import type { AgentStreamEvent, AgentSession } from "../agent-sdk-types.js";
 
 function isCodexInstalled(): boolean {
   try {
@@ -715,3 +716,56 @@ describe("Codex app-server provider (local e2e)", () => {
     30_000,
   );
 });
+
+test.skipIf(!isCodexInstalled())(
+  "records all four /goal commands as user edits in the next model request",
+  async () => {
+    const server = await startMockResponsesServer([]);
+    const root = createTempDirSync("codex-user-goals-");
+    let session: AgentSession | null = null;
+    try {
+      writeMockCodexConfig(root, server.url);
+      const client = new CodexAppServerAgentClient(createTestLogger(), {
+        env: { CODEX_HOME: root },
+      });
+      session = await client.createSession({
+        provider: "codex",
+        cwd: root,
+        model: "gpt-6.1-sol",
+        thinkingOptionId: "low",
+      });
+      for (const command of [
+        "/goal AUDIT_GOAL: summarize local evidence",
+        "/goal pause",
+        "/goal resume",
+        "/goal clear",
+      ]) {
+        const handler = session.tryHandleOutOfBand?.(command, "user");
+
+        if (!handler) throw new Error("Missing handler for " + command);
+        await handler.run({ emit: () => {} });
+      }
+      expect((await session.run("PROBE_AFTER_GOAL_CLEAR")).finalText).toBe("done");
+      const body = JSON.parse(server.requestBodies.at(-1)!);
+      const goalContext = body.input
+        .filter((item: { role: string }) => item.role === "user")
+        .flatMap((item: { content: Array<{ text?: string }> }) =>
+          item.content.map((part) => part.text ?? ""),
+        )
+        .filter((text: string) => text.includes('<codex_internal_context source="user_goal">'))
+        .join("\n");
+      expect(goalContext).toContain('User set the goal: "AUDIT_GOAL: summarize local evidence"');
+      expect(goalContext).toContain('User set goal status: "paused".');
+      expect(goalContext).toContain('User set goal status: "active".');
+      expect(goalContext).toContain("User cleared the goal.");
+    } finally {
+      try {
+        await session?.close();
+      } finally {
+        await server.close();
+        removeTempDirSync(root);
+      }
+    }
+  },
+  60000,
+);

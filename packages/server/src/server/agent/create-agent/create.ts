@@ -161,6 +161,7 @@ function resolveProviderModel(providerValue: string): ResolvedProviderModel {
 }
 
 interface ResolvedCreateAgent {
+  userSubmitted?: boolean;
   config: AgentSessionConfig;
   createOptions: CreateAgentOptions;
   prompt?: AgentPromptInput;
@@ -287,6 +288,7 @@ async function resolveSessionCreateAgent(
     },
     prompt: hasPromptContent ? prompt : undefined,
     ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
+    userSubmitted: !input.source,
     source: input.source,
     runOptions,
     // Registration commits creation. First-turn failures belong to the created agent.
@@ -473,6 +475,7 @@ async function sendInitialPrompt(
       snapshot,
       prompt,
       ...(resolved.uploadedImages ? { uploadedImages: resolved.uploadedImages } : {}),
+      userSubmitted: resolved.userSubmitted,
       source: resolved.source,
       runOptions: resolved.runOptions,
       logger: resolved.promptLogger ?? dependencies.logger,
