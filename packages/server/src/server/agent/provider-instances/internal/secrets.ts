@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { storedSecret } from "./fields.js";
 import { writePrivateFileAtomic } from "../../../private-files.js";
 
 const SecretsFileSchema = z.object({
@@ -127,7 +128,7 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
       serialized(async () => {
         const stored = instanceSecrets(await read(), id);
         return Object.fromEntries(
-          keys.map((key) => [key, Object.hasOwn(stored, key) && stored[key].length > 0]),
+          keys.map((key) => [key, storedSecret(stored, key) !== undefined]),
         );
       }),
   };

@@ -26,7 +26,10 @@ export function visibleFields(
 }
 
 /** A stored secret is an own, non-empty string: a key named like an Object property is not one. */
-function storedSecret(stored: Readonly<Record<string, string>>, key: string): string | undefined {
+export function storedSecret(
+  stored: Readonly<Record<string, string>>,
+  key: string,
+): string | undefined {
   if (!Object.hasOwn(stored, key)) return undefined;
   const value = stored[key];
   return typeof value === "string" && value.length > 0 ? value : undefined;

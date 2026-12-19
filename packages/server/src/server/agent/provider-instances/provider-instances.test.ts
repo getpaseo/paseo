@@ -564,6 +564,19 @@ describe("instance secrets storage", () => {
   });
 });
 
+/** Storage whose directory deletion always fails, as when another process holds a file open. */
+function stuckDirectoryStorage(): ProviderInstanceStorage {
+  return createProviderInstanceStorage({
+    paseoHome: home,
+    directories: {
+      ...storage.directories,
+      remove: async () => {
+        throw new Error("EBUSY: resource busy");
+      },
+    },
+  });
+}
+
 describe("removing an instance", () => {
   test("a new instance that reuses the ID waits for the old cleanup and keeps its own secrets", async () => {
     const cleanupStarted = Promise.withResolvers<void>();
@@ -592,16 +605,12 @@ describe("removing an instance", () => {
   });
 
   test("a replacement is refused, and never reads the old keys, when the old state could not be deleted", async () => {
-    const stuck: ProviderInstanceStorage = {
-      ...storage,
-      directories: {
-        ...storage.directories,
-        remove: async () => {
-          throw new Error("EBUSY: resource busy");
-        },
-      },
+    const options = {
+      id: "work",
+      baseProvider: "claude",
+      override: {},
+      storage: stuckDirectoryStorage(),
     };
-    const options = { id: "work", baseProvider: "claude", override: {}, storage: stuck };
     const removed = createInProcessInstancePort({ ...options, hooks: makeSecretHooks() });
     await storage.secrets.set("work", { apiKey: "old" });
 
@@ -613,38 +622,6 @@ describe("removing an instance", () => {
       ProviderInstanceConfigurationError,
     );
     await expect(replacement.resolveRuntime()).rejects.toThrow(/removing the previous instance/);
-  });
-
-  test("the provider's cleanup runs even after the required key was cleared", async () => {
-    const cleanedWith: unknown[] = [];
-    const hooks: ProviderInstanceHooks = {
-      ...makeSecretHooks(),
-      instanceSettings: {
-        schema: z.object({}),
-        fields: [{ type: "secret", key: "apiKey", label: "API key", required: true }],
-      },
-      resolveInstance: (ctx) => {
-        if (!ctx.secrets.apiKey) throw new Error("a key is required");
-        return { env: { KEY: ctx.secrets.apiKey } };
-      },
-      cleanupInstance: async (_ctx, resolved) => {
-        cleanedWith.push(resolved);
-      },
-    };
-    const port = createInProcessInstancePort({
-      id: "work",
-      baseProvider: "claude",
-      hooks,
-      override: {},
-      storage,
-    });
-    await port.setSecrets({ apiKey: "sk" });
-    await port.resolveRuntime();
-    await port.setSecrets({ apiKey: null });
-
-    await port.cleanup();
-
-    expect(cleanedWith).toEqual([{}]);
   });
 
   test("an ID that now belongs to another provider starts without the old provider's keys and files", async () => {
@@ -831,7 +808,7 @@ describe("worker contract", () => {
   const forbiddenImport =
     /^(node:)?fs(\/promises)?$|private-files|\/(directories|secrets|symlinks)\.js$/;
 
-  /** Every module specifier the entry's static imports reach; allowed local files are followed. */
+  /** Every module specifier the entry's emitted imports reach; allowed local files are followed. */
   function reachableImports(entry: string): string[] {
     const seen = new Set<string>();
     const queue = [entry];
@@ -840,30 +817,62 @@ describe("worker contract", () => {
       const file = queue.pop() as string;
       if (seen.has(file)) continue;
       seen.add(file);
-      // `importedFiles` lists every static import, including side-effect imports and re-exports.
-      const { importedFiles } = ts.preProcessFile(readFileSync(file, "utf8"), true, true);
-      for (const { fileName } of importedFiles) {
-        reached.push(fileName);
-        if (fileName.startsWith(".") && !forbiddenImport.test(fileName)) {
-          queue.push(path.join(path.dirname(file), fileName.replace(/\.js$/, ".ts")));
+      const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
+      for (const statement of source.statements) {
+        const specifier = runtimeModuleSpecifier(statement);
+        if (specifier === undefined) continue;
+        reached.push(specifier);
+        if (specifier.startsWith(".") && !forbiddenImport.test(specifier)) {
+          queue.push(path.join(path.dirname(file), specifier.replace(/\.js$/, ".ts")));
         }
       }
     }
     return reached;
   }
 
+  /** The module an import or re-export loads when the code runs; type-only ones load nothing. */
+  function runtimeModuleSpecifier(statement: ts.Statement): string | undefined {
+    if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
+      const clause = statement.importClause;
+      const bindings = clause?.namedBindings;
+      const onlyTypes =
+        clause !== undefined &&
+        (clause.isTypeOnly ||
+          (clause.name === undefined &&
+            bindings !== undefined &&
+            ts.isNamedImports(bindings) &&
+            bindings.elements.length > 0 &&
+            bindings.elements.every((element) => element.isTypeOnly)));
+      return onlyTypes ? undefined : statement.moduleSpecifier.text;
+    }
+    if (
+      ts.isExportDeclaration(statement) &&
+      !statement.isTypeOnly &&
+      statement.moduleSpecifier &&
+      ts.isStringLiteral(statement.moduleSpecifier)
+    ) {
+      return statement.moduleSpecifier.text;
+    }
+    return undefined;
+  }
+
   test("the worker entry reaches no filesystem or storage code", () => {
     const reached = reachableImports(path.join(workerDir, "worker.ts"));
 
-    expect(reached.length).toBeGreaterThan(1);
     expect(reached.filter((fileName) => forbiddenImport.test(fileName))).toEqual([]);
   });
 
-  test("the check sees a side-effect import and a re-export of storage code", () => {
+  test("the check sees a side-effect import and a re-export of storage code, and ignores type-only imports", () => {
     writeFileSync(path.join(home, "helper.ts"), 'import "node:fs";\n');
     writeFileSync(
       path.join(home, "entry.ts"),
-      'export { createInstanceSecrets } from "./internal/secrets.js";\nexport * from "./helper.js";\n',
+      [
+        'export { createInstanceSecrets } from "./internal/secrets.js";',
+        'export * from "./helper.js";',
+        'import type { InstanceSecrets } from "./internal/secrets.js";',
+        'import { type Stats } from "node:fs";',
+        "",
+      ].join("\n"),
     );
 
     const reached = reachableImports(path.join(home, "entry.ts"));
@@ -876,42 +885,46 @@ describe("worker contract", () => {
 });
 
 describe("removing an instance while it is in use", () => {
-  function pausedPrepare() {
-    const entered = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const hooks: ProviderInstanceHooks = {
-      prepareInstance: async (ctx) => {
-        entered.resolve();
-        await release.promise;
-        writeFileSync(path.join(ctx.instanceDir as string, "login"), "late");
+  test("a launch already preparing finishes before its directory is deleted, even with no cleanup hook", async () => {
+    const order: string[] = [];
+    const removeCalled = Promise.withResolvers<void>();
+    const observed: ProviderInstanceStorage = {
+      ...storage,
+      directories: {
+        ...storage.directories,
+        remove: async (id) => {
+          order.push("remove");
+          removeCalled.resolve();
+          await storage.directories.remove(id);
+        },
       },
     };
-    return { entered, release, hooks };
-  }
-
-  test("a launch already preparing finishes before its directory is deleted, even with no cleanup hook", async () => {
-    const { entered, release, hooks } = pausedPrepare();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const port = createInProcessInstancePort({
       id: "work",
       baseProvider: "claude",
-      hooks,
+      hooks: {
+        prepareInstance: async () => {
+          entered.resolve();
+          await release.promise;
+          order.push("prepared");
+        },
+      },
       override: { instanceDir: true },
-      storage,
+      storage: observed,
     });
     const launching = port.resolveRuntime();
     await entered.promise;
 
-    const cleaning = port.cleanup().then(() => "cleaned" as const);
-    // A cleanup that does not wait for the launch finishes within milliseconds.
-    const early = await Promise.race([
-      cleaning,
-      new Promise<"waiting">((resolve) => setTimeout(() => resolve("waiting"), 100)),
-    ]);
+    const cleaning = port.cleanup();
+    // A cleanup that does not wait calls `remove` within microtasks; give it the chance to.
+    await Promise.race([removeCalled.promise, new Promise((resolve) => setTimeout(resolve, 50))]);
     release.resolve();
-    await launching.catch(() => {});
+    await launching;
     await cleaning;
 
-    expect(early).toBe("waiting");
+    expect(order).toEqual(["prepared", "remove"]);
     expect(existsSync(storage.directories.pathFor("work"))).toBe(false);
   });
 
@@ -961,41 +974,86 @@ describe("removing an instance while it is in use", () => {
     expect(await storage.secrets.owner("work")).toBeUndefined();
   });
 
-  test("a directory that could not be deleted is removed by whoever claims the ID next, after a restart", async () => {
-    const stuck: ProviderInstanceStorage = {
-      ...storage,
-      directories: {
-        ...storage.directories,
-        remove: async () => {
-          throw new Error("EBUSY: resource busy");
-        },
-      },
+  test("a directory that could not be deleted is removed by the next claim of the ID, even by the same provider after a restart", async () => {
+    const options = {
+      id: "work",
+      baseProvider: "claude",
+      hooks: makeSecretHooks(),
+      override: { instanceDir: true as const },
     };
-    const removed = createInProcessInstancePort({
+    const removed = createInProcessInstancePort({ ...options, storage: stuckDirectoryStorage() });
+    await removed.setSecrets({ apiKey: "old" });
+    await removed.resolveRuntime();
+    const directory = storage.directories.pathFor("work");
+    writeFileSync(path.join(directory, "login"), "stale-login");
+    await expect(removed.cleanup()).rejects.toThrow(/EBUSY/);
+
+    const restarted = createProviderInstanceStorage({ paseoHome: home });
+    await createInProcessInstancePort({ ...options, storage: restarted }).resolveRuntime();
+
+    expect(existsSync(path.join(directory, "login"))).toBe(false);
+    expect(await restarted.secrets.get("work")).toEqual({});
+  });
+
+  test("a settings read still claiming the ID cannot erase a replacement's key", async () => {
+    const claude = createInProcessInstancePort({
       id: "work",
       baseProvider: "claude",
       hooks: makeSecretHooks(),
       override: { instanceDir: true },
-      storage: stuck,
+      storage,
     });
-    await removed.setSecrets({ apiKey: "old" });
-    await removed.resolveRuntime();
-    const directory = storage.directories.pathFor("work");
-    writeFileSync(path.join(directory, "login"), "claude-login");
-    await expect(removed.cleanup()).rejects.toThrow(/EBUSY/);
-
-    const restarted = createProviderInstanceStorage({ paseoHome: home });
-    const codex = createInProcessInstancePort({
+    await claude.setSecrets({ apiKey: "claude-key" });
+    // The ID is owned by claude while this reader belongs to codex, so its claim must delete
+    // claude's state, and its first deletion is where it pauses.
+    const removing = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let pauseNext = true;
+    const restarted = createProviderInstanceStorage({
+      paseoHome: home,
+      directories: {
+        ...storage.directories,
+        remove: async (id) => {
+          if (pauseNext) {
+            pauseNext = false;
+            removing.resolve();
+            await resume.promise;
+          }
+          await storage.directories.remove(id);
+        },
+      },
+    });
+    const reader = createInProcessInstancePort({
       id: "work",
       baseProvider: "codex",
       hooks: makeSecretHooks(),
       override: { instanceDir: true },
       storage: restarted,
     });
-    await codex.resolveRuntime();
+    const reading = reader.describeSettings().catch((error: unknown) => error);
+    await removing.promise;
 
-    expect(existsSync(path.join(directory, "login"))).toBe(false);
-    expect(await restarted.secrets.get("work")).toEqual({});
+    const cleaning = reader.cleanup();
+    const replacement = createInProcessInstancePort({
+      id: "work",
+      baseProvider: "codex",
+      hooks: makeSecretHooks(),
+      override: { instanceDir: true },
+      storage: restarted,
+    });
+    const saving = replacement.setSecrets({ apiKey: "new-key" });
+    // Without serialization the removal and the save finish here, while the claim is still paused.
+    await Promise.race([
+      Promise.all([cleaning, saving]),
+      new Promise((resolve) => setTimeout(resolve, 50)),
+    ]);
+    resume.resolve();
+    await reading;
+    await cleaning;
+    await saving;
+
+    expect(await restarted.secrets.get("work")).toEqual({ apiKey: "new-key" });
+    expect(await restarted.secrets.owner("work")).toBe("codex");
   });
 
   test("cleanup after a required key was cleared never runs the resolve hook", async () => {

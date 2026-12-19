@@ -4,7 +4,10 @@ import type {
   ResolvedProviderInstance,
 } from "@getpaseo/plugin/server/provider";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
+import type {
+  ProviderInstanceSettingsSnapshot,
+  ProviderOverride,
+} from "@getpaseo/protocol/provider-config";
 import { createInstanceDirectories, type InstanceDirectories } from "./internal/directories.js";
 import {
   ProviderInstanceConfigurationError,
@@ -28,7 +31,8 @@ export interface ProviderInstanceStorage {
   secrets: InstanceSecrets;
   /**
    * Run the end of instance `id`: deleting what it owns. A new instance that reuses the ID waits
-   * for it, so it never reads or loses state that belongs to the instance being removed.
+   * for it, so it never reads or loses state that belongs to the instance being removed. Claims
+   * of the same ID run in the same queue.
    */
   retire(id: string, work: () => Promise<void>): Promise<void>;
   /**
@@ -47,42 +51,58 @@ export interface ProviderInstanceStorage {
 /** The daemon-home files instances own: `providers/<id>/` and `provider-secrets.json`. */
 export function createProviderInstanceStorage(options: {
   paseoHome: string;
+  /** How instance directories are created and removed. Defaults to `providers/<id>/` under the home. */
+  directories?: InstanceDirectories;
 }): ProviderInstanceStorage {
-  const retiring = new Map<string, Promise<void>>();
+  const queues = new Map<string, Promise<void>>();
   const failed = new Map<string, unknown>();
-  const directories = createInstanceDirectories(options.paseoHome);
+  const directories = options.directories ?? createInstanceDirectories(options.paseoHome);
   const secrets = createInstanceSecrets(options.paseoHome);
+
+  // Everything that deletes an ID's state runs here, one at a time per ID, so a claim and a
+  // retirement of the same ID never interleave.
+  function enqueue<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const previous = queues.get(id) ?? Promise.resolve();
+    const run = previous.then(work);
+    const settled: Promise<void> = run
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        if (queues.get(id) === settled) queues.delete(id);
+      });
+    queues.set(id, settled);
+    return run;
+  }
+
   return {
     directories,
     secrets,
     retire(id, work) {
-      const previous = retiring.get(id) ?? Promise.resolve();
-      const run = (async () => {
-        await previous;
-        await work();
-        failed.delete(id);
-      })();
-      const settled: Promise<void> = run
-        .catch((error: unknown) => {
+      return enqueue(id, async () => {
+        try {
+          await work();
+          failed.delete(id);
+        } catch (error) {
           failed.set(id, error);
-        })
-        .finally(() => {
-          if (retiring.get(id) === settled) retiring.delete(id);
-        });
-      retiring.set(id, settled);
-      return run;
+          throw error;
+        }
+      });
     },
-    async claim(id, baseProvider) {
-      const owner = await secrets.owner(id);
-      if (owner === baseProvider) return;
-      if (owner !== undefined) {
-        await directories.remove(id);
-        await secrets.deleteInstance(id);
-      }
-      await secrets.setOwner(id, baseProvider);
+    claim(id, baseProvider) {
+      return enqueue(id, async () => {
+        const owner = await secrets.owner(id);
+        if (owner === baseProvider) return;
+        if (owner !== undefined) {
+          await directories.remove(id);
+          await secrets.deleteInstance(id);
+        }
+        await secrets.setOwner(id, baseProvider);
+      });
     },
     async whenRetired(id) {
-      await (retiring.get(id) ?? Promise.resolve());
+      await (queues.get(id) ?? Promise.resolve());
       if (failed.has(id)) {
         throw new ProviderInstanceConfigurationError(
           `Provider "${id}" cannot start: removing the previous instance with this ID failed, so its files or keys may remain.`,
@@ -94,11 +114,9 @@ export function createProviderInstanceStorage(options: {
 }
 
 /** The user's saved configuration for one instance (`agents.providers.<id>`). */
-export interface ProviderInstanceOverride {
-  instanceDir?: true;
-  instanceSettings?: Readonly<Record<string, JsonValue>>;
-  env?: Readonly<Record<string, string>>;
-}
+export type ProviderInstanceOverride = Readonly<
+  Pick<ProviderOverride, "instanceDir" | "instanceSettings" | "env">
+>;
 
 /**
  * What the instance adds to a launch. The launcher layers it: inherited environment, then
