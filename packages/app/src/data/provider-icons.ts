@@ -11,13 +11,20 @@ export function replaceProviderSnapshotIcons(
   serverId: string,
   entries: readonly Pick<ProviderSnapshotEntry, "provider" | "iconSvg" | "extends">[],
 ): void {
-  const icons = new Map<string, SnapshotProviderIcon>();
-  for (const entry of entries) {
-    if (entry.iconSvg) {
-      icons.set(entry.provider, entry.iconSvg);
-    } else if (entry.extends) {
-      icons.set(entry.provider, { extends: entry.extends });
+  providerSnapshotIcons.setState((previous) => {
+    const previousIcons = previous.get(serverId);
+    const icons = new Map<string, SnapshotProviderIcon>();
+    for (const entry of entries) {
+      if (entry.iconSvg) {
+        icons.set(entry.provider, entry.iconSvg);
+      } else if (entry.extends) {
+        // Subscribers select this object by reference, so an unchanged base keeps the old one.
+        const previousIcon = previousIcons?.get(entry.provider);
+        const unchanged =
+          typeof previousIcon === "object" && previousIcon.extends === entry.extends;
+        icons.set(entry.provider, unchanged ? previousIcon : { extends: entry.extends });
+      }
     }
-  }
-  providerSnapshotIcons.setState((previous) => new Map(previous).set(serverId, icons), true);
+    return new Map(previous).set(serverId, icons);
+  }, true);
 }

@@ -87,10 +87,13 @@ function getSnapshotProviderIcon(provider: string, svg: string): ProviderIconCom
 }
 
 function resolveProviderIcon(provider: string, icon?: SnapshotProviderIcon): ProviderIconComponent {
-  const name =
-    typeof icon === "string"
-      ? resolveProviderIconName(provider, icon)
-      : resolveProviderIconName(icon?.extends ?? provider);
+  // An explicit SVG wins, then the base provider's icon, then the provider's own.
+  let name: ReturnType<typeof resolveProviderIconName>;
+  if (typeof icon === "string") {
+    name = resolveProviderIconName(provider, icon);
+  } else {
+    name = resolveProviderIconName(icon?.extends ?? provider);
+  }
   if (name.kind === "builtin") {
     return BUILTIN_PROVIDER_ICONS[name.id];
   }

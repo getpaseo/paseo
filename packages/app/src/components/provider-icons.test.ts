@@ -4,7 +4,7 @@ import Bot from "lucide-react-native/icons/bot";
 import PackagePlus from "lucide-react-native/icons/package-plus";
 import { SvgXml } from "react-native-svg";
 import { afterEach, describe, expect, it } from "vitest";
-import { replaceProviderSnapshotIcons } from "@/data/provider-icons";
+import { providerSnapshotIcons, replaceProviderSnapshotIcons } from "@/data/provider-icons";
 import { useProviderIcon, useProviderIcons, type ProviderIconComponent } from "./provider-icons";
 
 afterEach(cleanup);
@@ -94,6 +94,19 @@ it("updates collection consumers when their host snapshot arrives", () => {
   expect(result.current(provider)).toBe(Bot);
   act(() => replaceProviderSnapshotIcons(serverId, [{ provider, iconSvg: svg }]));
   expect(renderIcon(result.current(provider))).toMatchObject({ props: { xml: svg } });
+});
+
+it("keeps the stored icon reference when a snapshot repeats the same base provider", () => {
+  replaceProviderSnapshotIcons("repeat", [{ provider: "claude-work", extends: "claude" }]);
+  const first = providerSnapshotIcons.getState().get("repeat")?.get("claude-work");
+
+  replaceProviderSnapshotIcons("repeat", [{ provider: "claude-work", extends: "claude" }]);
+  expect(providerSnapshotIcons.getState().get("repeat")?.get("claude-work")).toBe(first);
+
+  replaceProviderSnapshotIcons("repeat", [{ provider: "claude-work", extends: "codex" }]);
+  expect(providerSnapshotIcons.getState().get("repeat")?.get("claude-work")).toEqual({
+    extends: "codex",
+  });
 });
 
 it("resolves derived built-in and plugin icons per host while giving custom iconSvg precedence", () => {

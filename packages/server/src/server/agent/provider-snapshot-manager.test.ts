@@ -4765,10 +4765,8 @@ test("replacing a plugin registration replaces clients and refreshes catalogs fo
     label: "Base Plugin",
     description: "Plugin base provider",
     catalogRefresh: "on_demand",
-    defaultModeId: "default",
-    modes: [{ id: "default", label: "Default", description: "Default mode" }],
-    connect() {
-      let listener: ((event: AgentPluginOutboundEvent) => void) | undefined;
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
       return {
         version: 1,
         capabilities: [],

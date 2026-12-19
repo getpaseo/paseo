@@ -1072,10 +1072,13 @@ describe("provider snapshot extends wire compatibility", () => {
         entries: [legacyEntry],
       },
     });
-    expect(legacyParsed.type).toBe("get_providers_snapshot_response");
-    if (legacyParsed.type === "get_providers_snapshot_response") {
-      expect(legacyParsed.payload.entries[0]).not.toHaveProperty("extends");
-    }
+    expect(legacyParsed).toMatchObject({
+      type: "get_providers_snapshot_response",
+      payload: { entries: [{ provider: "claude-work" }] },
+    });
+    expect(legacyParsed).not.toMatchObject({
+      payload: { entries: [{ extends: expect.anything() }] },
+    });
 
     const newerParsed = SessionOutboundMessageSchema.parse({
       type: "providers_snapshot_update",
@@ -1085,10 +1088,10 @@ describe("provider snapshot extends wire compatibility", () => {
         entries: [newerEntry],
       },
     });
-    expect(newerParsed.type).toBe("providers_snapshot_update");
-    if (newerParsed.type === "providers_snapshot_update") {
-      expect(newerParsed.payload.entries[0]?.extends).toBe("claude");
-    }
+    expect(newerParsed).toMatchObject({
+      type: "providers_snapshot_update",
+      payload: { entries: [{ extends: "claude" }] },
+    });
   });
 
   test("older clients without extends ignore extends on incoming provider snapshots", () => {
