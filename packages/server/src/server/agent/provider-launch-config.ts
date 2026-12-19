@@ -334,7 +334,11 @@ function collectProviderEnvOverlays(
 
 export function createProviderEnvSpec(options: ProviderEnvOptions = {}): ProviderEnvSpec {
   const overlays = collectProviderEnvOverlays(options.runtimeSettings, options.overlays ?? []);
-  const envOverlay: ProcessEnvRecord = Object.assign({}, ...overlays);
+  const envOverlay: ProcessEnvRecord = {};
+  for (const key of options.runtimeSettings?.unsetEnv ?? []) {
+    envOverlay[key] = undefined;
+  }
+  Object.assign(envOverlay, ...overlays);
   for (const key of PARENT_SESSION_ENV_VARS) {
     envOverlay[key] = undefined;
   }

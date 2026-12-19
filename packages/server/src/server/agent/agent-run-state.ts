@@ -4,6 +4,7 @@ import {
   getAgentStreamEventTurnId,
   type AgentSession,
   type AgentStreamEvent,
+  type TimelineDelivery,
 } from "./agent-sdk-types.js";
 
 export interface ForegroundTurnWaiter {
@@ -19,6 +20,11 @@ type ForegroundRunStart =
   | { status: "started"; turnId: string }
   | { status: "failed"; error: string; stale?: true };
 
+export interface SessionEvent {
+  event: AgentStreamEvent;
+  delivery?: TimelineDelivery;
+}
+
 export interface PendingForegroundRun {
   token: string;
   kind: "foreground";
@@ -27,7 +33,7 @@ export interface PendingForegroundRun {
   notificationOnlySources: Set<string> | null;
   /** A rewind holds the run as a lock and never starts a turn, so it stages events it never replays. */
   holdsRewind: boolean;
-  stagedEvents: AgentStreamEvent[];
+  stagedEvents: SessionEvent[];
   checkingPromptAdmission?: boolean;
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;

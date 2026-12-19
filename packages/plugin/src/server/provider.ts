@@ -4,10 +4,11 @@ import {
   type JsonValue,
   type McpToolIdentity,
 } from "@getpaseo/protocol/agent-types";
-import { z } from "zod";
+import { z, type ZodType } from "zod";
+import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 
-export type { McpToolIdentity };
+export type { McpToolIdentity, ProviderConfigField };
 
 export const PROVIDER_PROTOCOL_VERSION = 1 as const;
 
@@ -51,7 +52,7 @@ export const ProviderClientInfoSchema = z
 
 export type ProviderClientInfo = z.infer<typeof ProviderClientInfoSchema>;
 
-export interface ProviderRegistration {
+interface ProviderRegistrationBase {
   /** Activate only while agents.providers contains this provider ID, independently of enabled. */
   requiresConfiguration?: boolean;
   /**
@@ -60,10 +61,9 @@ export interface ProviderRegistration {
    * - `"on_demand"`: discovers once when uncached or when the binary changes, caches on disk across restarts, and skips the background timer (default for ACP providers).
    */
   catalogRefresh?: ProviderCatalogRefreshMode;
+  authentication?: { sourceId: string; credentialType?: string };
   /** Equal keys share discovery within this provider. Include effective configuration and execution environment. */
   getCatalogCacheKey?(options: ProviderCatalogOptions): Promise<string | undefined>;
-  /** Default executable and arguments; the daemon resolves overrides before status/connect. */
-  command?: readonly [string, ...string[]];
   /**
    * Sessions can run behind an `agent.open.before` wrap: the connection offers `session.launch_wrap`
    * and spawns each session as `[...config.wrap, command, ...args]`. Paseo publishes it on the
@@ -81,6 +81,91 @@ export interface ProviderRegistration {
   /** How users install the provider's CLI and which version they run. Every member is optional. */
   installation?: ProviderInstallation;
   connect(request: ProviderConnectRequest): Promise<ProviderConnection>;
+}
+
+/** Default executable and arguments; the daemon resolves overrides before status/connect. */
+type ProviderLaunchCommand = readonly [string, ...string[]];
+
+export type ProviderRegistration = ProviderRegistrationBase &
+  (
+    | { command?: ProviderLaunchCommand; instance?: undefined }
+    | {
+        /** Instances add their arguments to this command, so a provider with instances declares one. */
+        command: ProviderLaunchCommand;
+        /**
+         * Make this provider configurable per instance. Users can add more instances of it, each
+         * with its own settings, secrets and (when it opts in) directory.
+         */
+        instance: ProviderInstanceHooks;
+      }
+  );
+
+/** What Paseo hands every instance hook. One instance is one configured copy of a provider. */
+export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
+  /** The ID the user's configuration gives this instance. */
+  readonly id: string;
+  /** The ID of the registered provider this instance extends. */
+  readonly baseProvider: string;
+  /**
+   * The instance's own directory: absolute, no trailing slash, mode 0700. It keeps the daemon home's own spelling,
+   * so a consumer that needs one Unicode form (for example, to hash the path) normalizes it.
+   * Absent unless the user's configuration turns it on.
+   */
+  readonly instanceDir?: string;
+  /** Non-secret values, already validated by `instanceSettings.schema`. */
+  readonly settings: S;
+  /**
+   * Stored secrets by field key. Only `secret` fields appear here, and only the ones that are
+   * visible and set, so check a key before using it.
+   */
+  readonly secrets: Readonly<Record<string, string | undefined>>;
+  /** The environment the user configured explicitly for this instance. It wins over `resolveInstance`. */
+  readonly env: Readonly<Record<string, string>>;
+}
+
+/** How one instance launches, layered over the daemon's environment. */
+export interface ResolvedProviderInstance {
+  /** Added to the environment. The user's explicit `env` still wins. */
+  env?: Readonly<Record<string, string>>;
+  /** Removed from the environment first, so an ambient login cannot leak into this instance. */
+  unsetEnv?: readonly string[];
+  /** Arguments added to the provider's launch command. */
+  args?: readonly string[];
+  /** Instances that report the same key share one stored login and are signed in one at a time. */
+  credentialBindingKey?: string;
+}
+
+export interface ProviderInstanceHooks<
+  S extends Record<string, JsonValue> = Record<string, JsonValue>,
+> {
+  /** The settings users can edit. Secret fields are stored apart from the configuration. */
+  instanceSettings?: {
+    fields: readonly ProviderConfigField[];
+    schema: ZodType<S>;
+  };
+  /**
+   * Decide how the instance launches. Runs lazily, once per configuration. A required, visible
+   * `secret` field with no stored value stops the launch before this runs.
+   */
+  resolveInstance?(
+    ctx: ProviderInstanceContext<S>,
+  ): Promise<ResolvedProviderInstance> | ResolvedProviderInstance;
+  /** Create whatever the instance needs on disk. Runs after `resolveInstance`, before first use. */
+  prepareInstance?(ctx: ProviderInstanceContext<S>): Promise<void>;
+  /**
+   * Remove what the instance left outside `instanceDir`. Paseo then removes the directory and
+   * secrets. It runs even when the instance can no longer launch, such as after its key was
+   * cleared; `resolved` is then empty.
+   */
+  cleanupInstance?(
+    ctx: ProviderInstanceContext<S>,
+    resolved: ResolvedProviderInstance,
+  ): Promise<void>;
+  /** The command a user runs in a terminal to sign this instance in. */
+  signInCommand?(
+    ctx: ProviderInstanceContext<S>,
+    resolved: ResolvedProviderInstance,
+  ): Promise<readonly string[] | undefined> | readonly string[] | undefined;
 }
 
 export interface ProviderInstallation {

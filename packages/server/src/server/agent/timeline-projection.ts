@@ -1,4 +1,9 @@
-import { continuesTimelineTurn, isTimelineTurnTrigger } from "@getpaseo/protocol/timeline-turn";
+import {
+  continuesTimelineTurn,
+  findTimelineTurnFooter,
+  continuesMetricTurn,
+  isTimelineTurnTrigger,
+} from "@getpaseo/protocol/timeline-turn";
 import type {
   AgentMetric,
   AgentProvider,
@@ -188,6 +193,9 @@ function mergeIdentityEntries(existing: WorkingEntry, entry: WorkingEntry): Work
     case "plugin":
       if (existing.item.type !== "plugin") return null;
       return {
+        ...(existing.turnId === entry.turnId && existing.turnMetrics
+          ? { turnMetrics: existing.turnMetrics }
+          : {}),
         ...entry,
         seqStart: existing.seqStart,
         ...mergeIdentityMetadata(existing, entry, "identity"),
@@ -261,6 +269,7 @@ function mergeReasoningChunks(entries: readonly WorkingEntry[]): WorkingEntry[] 
       },
       timestamp: entry.timestamp,
       seqEnd: entry.seqEnd,
+      ...(entry.turnMetrics ? { turnMetrics: entry.turnMetrics } : {}),
       sourceSeqRanges: mergeSeqRanges(previous.sourceSeqRanges, entry.sourceSeqRanges),
       collapsed: Array.from(collapsedKinds),
     };
@@ -853,22 +862,25 @@ export class TimelineProjection {
    * Returns null when the turn has no such row.
    */
   stampTurnMetrics(metrics: AgentMetric[], turnId?: string): ProjectedTimelineRow | null {
-    const index = this.turnFooterRowIndex(turnId);
+    let last = this.lastRowIndexOfTurn(turnId);
+    if (last === null) return null;
+    const origin = this.rows[last];
+    while (last + 1 < this.rows.length) {
+      const row = this.rows[last + 1];
+      if (!continuesMetricTurn(origin.turnId, row.turnId, isTimelineTurnTrigger(row.item))) break;
+      last++;
+    }
+    const index = findTimelineTurnFooter(this.rowsEndingAt(last));
     if (index === null) return null;
     this.rows[index] = { ...this.rows[index], turnMetrics: metrics };
     return { ...this.rows[index] };
   }
 
-  // Mirrors the app's footer anchor: the turn's last assistant message, else its
-  // last row when that row is a tool call.
-  private turnFooterRowIndex(turnId: string | undefined): number | null {
-    const last = this.lastRowIndexOfTurn(turnId);
-    if (last === null) return null;
-    for (let index = last; index >= 0; index--) {
-      if (index < last && !continuesProjectedTurn(this.rows[index], this.rows[index + 1])) break;
-      if (this.rows[index].item.type === "assistant_message") return index;
+  private *rowsEndingAt(last: number) {
+    for (let position = last; position >= 0; position--) {
+      const { item, turnId } = this.rows[position];
+      yield { position, type: item.type, turnId, isTrigger: isTimelineTurnTrigger(item) };
     }
-    return this.rows[last].item.type === "tool_call" ? last : null;
   }
 
   private lastRowIndexOfTurn(turnId: string | undefined): number | null {

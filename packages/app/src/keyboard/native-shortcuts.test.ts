@@ -63,6 +63,7 @@ describe("overlay and focus precedence in the source pipeline", () => {
     const { pipeline, ranIds } = createCorePipeline({ overlays: registry });
     let dismissals = 0;
     const remove = registry.register({
+      manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Escape"],
       onKeyDown: (event) => {
@@ -87,6 +88,7 @@ describe("overlay and focus precedence in the source pipeline", () => {
     const registry = createOverlayRegistry();
     let selections = 0;
     const remove = registry.register({
+      manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Enter"],
       onKeyDown: () => {
@@ -517,6 +519,7 @@ describe("hardware source adapter", () => {
 
     // An overlay that already holds Enter keeps it after the chord ends.
     const releaseOverlay = overlays.register({
+      manageFocus: true,
       getLayer: () => 20,
       getKeys: () => ["Enter"],
       onKeyDown: () => false,

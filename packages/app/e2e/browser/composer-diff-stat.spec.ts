@@ -8,7 +8,7 @@ import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-
 import { gateNextAgentMessage } from "../support/helpers/agent-message-gate";
 import {
   fillComposerDraft,
-  expectComposerDraft,
+  expectComposerText,
   attachFileFromMenu,
 } from "../support/helpers/composer";
 import { ensureExplorerSidebar, openFilesPanel } from "../support/helpers/workspace-tabs";
@@ -365,7 +365,7 @@ test.describe("send review feedback", () => {
       await test.step("Return to the untouched composer draft", async () => {
         await showWideLayout(page);
         await selectAgentTab(page, workspace.agentId);
-        await expectComposerDraft(page, "Keep this thought");
+        await expectComposerText(page, "Keep this thought");
         await expect(page.getByText("unrelated.txt", { exact: true })).toBeVisible();
         await expect(page.getByTestId("composer-review-attachment-pill")).toHaveCount(0);
       });

@@ -1,0 +1,457 @@
+import { describe, expect, it } from "vitest";
+import {
+  ACCESS_PERMISSION_PRESETS,
+  type AccessAccountEntry,
+  type AccessCredentialSummary,
+  type AccessInvitationSummary,
+} from "@getpaseo/protocol/access";
+import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
+import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import {
+  buildDevicesScreenModel,
+  describeInviteExpiry,
+  type AccessSnapshot,
+  type DevicesScreenInput,
+  type DevicesScreenModel,
+} from "./model";
+import type { LiveClients } from "@/devices/live-clients";
+
+const NOW = Date.parse("2026-12-19T12:00:00Z");
+const OWNER_PERMISSIONS = [...ACCESS_PERMISSION_PRESETS.owner];
+const COLLABORATOR_PERMISSIONS = [...ACCESS_PERMISSION_PRESETS.collaborator];
+const MINUTE = 60_000;
+
+function credential(
+  id: string,
+  accountId: string,
+  overrides: Partial<AccessCredentialSummary> = {},
+): AccessCredentialSummary {
+  return {
+    id,
+    accountId,
+    alg: "ed25519",
+    publicKeyB64: `key-${id}`,
+    label: `${id} device`,
+    clientType: "app",
+    createdAt: "2026-12-01T00:00:00Z",
+    lastUsedAt: "2026-12-19T11:00:00Z",
+    revokedAt: null,
+    ...overrides,
+  };
+}
+
+function account(
+  id: string,
+  credentials: AccessCredentialSummary[] = [],
+  overrides: Partial<AccessAccountEntry> = {},
+): AccessAccountEntry {
+  return {
+    id,
+    kind: id === "owner" ? "owner" : "user",
+    label: id,
+    avatarRevision: null,
+    permissions: COLLABORATOR_PERMISSIONS,
+    credentials,
+    ...overrides,
+  };
+}
+
+function invitation(
+  id: string,
+  overrides: Partial<AccessInvitationSummary> = {},
+): AccessInvitationSummary {
+  return {
+    id,
+    targetKind: "new_account",
+    targetAccountId: null,
+    targetLabel: null,
+    targetPermissions: null,
+    expiresAt: new Date(NOW + 30 * MINUTE).toISOString(),
+    createdByAccountId: "owner",
+    createdAt: "2026-12-19T11:30:00Z",
+    ...overrides,
+  };
+}
+
+function session(
+  sessionId: string,
+  overrides: Partial<DaemonSessionSummary> = {},
+): DaemonSessionSummary {
+  return {
+    sessionId,
+    principalId: `principal-${sessionId}`,
+    isCurrentSession: false,
+    name: sessionId,
+    platform: null,
+    clientType: "browser",
+    appVersion: null,
+    transport: "relay",
+    permissions: [],
+    connectedAt: "2026-12-19T11:00:00Z",
+    socketCount: 1,
+    ...overrides,
+  };
+}
+
+/** An owner signed in as the built-in owner account, with protection on. */
+function snapshot(overrides: Partial<AccessSnapshot> = {}): AccessSnapshot {
+  return {
+    policy: { mode: "protected", relayRequiresAuth: false },
+    currentAccount: {
+      id: "owner",
+      kind: "owner",
+      label: "Mo",
+      avatarRevision: null,
+      permissions: OWNER_PERMISSIONS,
+    },
+    accounts: [account("owner", [credential("mac", "owner")], { permissions: OWNER_PERMISSIONS })],
+    invitations: [],
+    ...overrides,
+  };
+}
+
+function build(overrides: Partial<DevicesScreenInput> = {}): DevicesScreenModel {
+  const model = buildDevicesScreenModel({
+    daemonAccounts: true,
+    serverPermissions: OWNER_PERMISSIONS,
+    access: snapshot(),
+    clients: { status: "ready", sessions: [] },
+    deviceKey: { status: "ready", publicKeyB64: "key-mac" },
+    nowMs: NOW,
+    ...overrides,
+  });
+  if (model === null) throw new Error("expected a model");
+  return model;
+}
+
+function protectedModel(overrides: Partial<DevicesScreenInput> = {}) {
+  const model = build(overrides);
+  if (model.mode !== "owner_protected") throw new Error(`got ${model.mode}`);
+  return model;
+}
+
+function openModel(overrides: Partial<DevicesScreenInput> = {}) {
+  const model = build(overrides);
+  if (model.mode !== "owner_open") throw new Error(`got ${model.mode}`);
+  return model;
+}
+
+const ready = (...sessions: DaemonSessionSummary[]): LiveClients => ({ status: "ready", sessions });
+
+describe("screen mode", () => {
+  it("is legacy on a host without accounts, before it has answered", () => {
+    expect(build({ daemonAccounts: false, access: null })).toEqual({ mode: "legacy" });
+  });
+
+  it("has no model while a host with accounts has not answered", () => {
+    expect(
+      buildDevicesScreenModel({
+        daemonAccounts: true,
+        serverPermissions: OWNER_PERMISSIONS,
+        access: null,
+        clients: { status: "loading" },
+        deviceKey: { status: "loading" },
+        nowMs: NOW,
+      }),
+    ).toBeNull();
+  });
+
+  it("shows a caller without access.manage only their own account", () => {
+    const model = build({
+      serverPermissions: COLLABORATOR_PERMISSIONS,
+      access: snapshot({
+        currentAccount: {
+          id: "alex",
+          kind: "user",
+          label: "Alex",
+          avatarRevision: null,
+          permissions: COLLABORATOR_PERMISSIONS,
+        },
+        // The host lists every active account to a collaborator, but only Alex's own is shown.
+        accounts: [
+          account("alex", [credential("mac", "alex")]),
+          account("jordan", [credential("phone", "jordan")]),
+        ],
+      }),
+      clients: { status: "unavailable", reason: "forbidden" },
+    });
+    expect(model).toEqual({
+      mode: "collaborator",
+      yourAccount: expect.objectContaining({
+        id: "alex",
+        devices: [expect.objectContaining({ credentialId: "mac" })],
+      }),
+    });
+  });
+
+  it.each([
+    ["nothing needs it", { relayRequiresAuth: false }, [], undefined],
+    ["relay needs authentication", { relayRequiresAuth: true }, [], "owner"],
+    [
+      "the account has an enrolled device",
+      { relayRequiresAuth: false },
+      [credential("mac", "owner")],
+      "owner",
+    ],
+  ])("in an open host, shows your account when %s", (_name, policy, credentials, expectedId) => {
+    const model = openModel({
+      access: snapshot({
+        policy: { mode: "open", ...policy },
+        accounts: [account("owner", credentials, { permissions: OWNER_PERMISSIONS })],
+      }),
+    });
+    expect(model.yourAccount?.id).toBe(expectedId);
+    expect(model.sharedAccounts).toEqual([]);
+  });
+
+  it("keeps shared accounts and pending invites visible in an open host", () => {
+    const model = openModel({
+      access: snapshot({
+        policy: { mode: "open", relayRequiresAuth: false },
+        accounts: [
+          account("owner", [], { permissions: OWNER_PERMISSIONS }),
+          account("sam", [credential("sam-phone", "sam")]),
+        ],
+        invitations: [invitation("inv-1")],
+      }),
+    });
+    expect(model.sharedAccounts.map((entry) => entry.id)).toEqual(["sam"]);
+    expect(model.pendingInvitations.map((entry) => entry.id)).toEqual(["inv-1"]);
+  });
+});
+
+describe("what the caller may change", () => {
+  const sam = account("sam", [credential("sam-phone", "sam")]);
+
+  it("lets the built-in owner extend and revoke any shared account", () => {
+    const model = protectedModel({
+      access: snapshot({
+        accounts: [account("owner", [], { permissions: OWNER_PERMISSIONS }), sam],
+      }),
+    });
+    expect(model.sharedAccounts[0]).toMatchObject({
+      canAddDevice: true,
+      canRevokeAccount: true,
+      devices: [{ canRevoke: true }],
+    });
+    expect(model.yourAccount).toMatchObject({ canAddDevice: false, canRevokeAccount: false });
+  });
+
+  it("never offers a change to the built-in owner to another owner", () => {
+    const model = protectedModel({
+      access: snapshot({
+        currentAccount: {
+          id: "sam",
+          kind: "user",
+          label: "Sam",
+          avatarRevision: null,
+          permissions: OWNER_PERMISSIONS,
+        },
+        accounts: [
+          // Not this device's key, so only the account restriction can hide Revoke.
+          account("owner", [credential("laptop", "owner", { publicKeyB64: "key-laptop" })], {
+            permissions: OWNER_PERMISSIONS,
+          }),
+          account("sam", [], { permissions: OWNER_PERMISSIONS }),
+        ],
+        invitations: [
+          invitation("to-owner", { targetKind: "existing_account", targetAccountId: "owner" }),
+        ],
+      }),
+    });
+    expect(model.sharedAccounts[0]).toMatchObject({
+      id: "owner",
+      canAddDevice: false,
+      canRevokeAccount: false,
+      devices: [{ isThisDevice: false, canRevoke: false }],
+    });
+    expect(model.pendingInvitations[0].canRevoke).toBe(false);
+  });
+
+  it("offers Add device only for an account whose permissions the caller holds", () => {
+    const heldByCaller: readonly DaemonPermission[] = COLLABORATOR_PERMISSIONS;
+    const model = protectedModel({
+      serverPermissions: [...heldByCaller, "access.manage"],
+      access: snapshot({
+        accounts: [
+          account("owner", [], { permissions: OWNER_PERMISSIONS }),
+          account("peer", [], { permissions: COLLABORATOR_PERMISSIONS }),
+          account("admin", [], { permissions: OWNER_PERMISSIONS }),
+        ],
+      }),
+    });
+    const byId = Object.fromEntries(model.sharedAccounts.map((entry) => [entry.id, entry]));
+    expect(byId.peer.canAddDevice).toBe(true);
+    expect(byId.admin.canAddDevice).toBe(false);
+  });
+
+  it.each([
+    ["by this device's key", { deviceKey: { status: "ready", publicKeyB64: "key-mac" } }, []],
+    [
+      "by the live session the host marks as ours",
+      { deviceKey: { status: "ready", publicKeyB64: null } },
+      [session("s1", { credentialId: "mac", isCurrentSession: true })],
+    ],
+    ["until this device's key is known", { deviceKey: { status: "loading" } }, []],
+  ] satisfies [string, Partial<DevicesScreenInput>, DaemonSessionSummary[]][])(
+    "cannot revoke the device in use %s",
+    (_name, input, sessions) => {
+      const device = protectedModel({ ...input, clients: ready(...sessions) }).yourAccount
+        .devices[0];
+      expect(device.canRevoke).toBe(false);
+    },
+  );
+});
+
+describe("device presence", () => {
+  const phone = credential("phone", "owner", { lastUsedAt: "2026-12-19T10:00:00Z" });
+  const laptop = credential("laptop", "owner", { lastUsedAt: "2026-12-19T09:00:00Z" });
+  const accounts = [
+    account("owner", [laptop, phone, credential("mac", "owner")], {
+      permissions: OWNER_PERMISSIONS,
+    }),
+  ];
+
+  function devices(clients: LiveClients) {
+    return protectedModel({ access: snapshot({ accounts }), clients }).yourAccount.devices;
+  }
+
+  it("is online only while a socket is open, and offline otherwise", () => {
+    const result = devices(
+      ready(
+        session("s1", { credentialId: "phone", socketCount: 2 }),
+        session("s2", { credentialId: "laptop", socketCount: 0 }),
+      ),
+    );
+    expect(result.map((device) => [device.credentialId, device.presence])).toEqual([
+      ["mac", "online"],
+      ["phone", "online"],
+      ["laptop", "offline"],
+    ]);
+  });
+
+  it.each<LiveClients>([
+    { status: "unavailable", reason: "forbidden" },
+    { status: "loading" },
+    { status: "error", message: "lost" },
+  ])("is unknown, never offline, while clients are %j", (clients) => {
+    const result = devices(clients);
+    expect(result.find((device) => device.credentialId === "phone")?.presence).toBe("unknown");
+    expect(result.find((device) => device.credentialId === "mac")?.presence).toBe("online");
+  });
+});
+
+describe("pending invitations", () => {
+  it("names an invite to your own account by that account and its role", () => {
+    const model = protectedModel({
+      access: snapshot({
+        invitations: [
+          invitation("mine", { targetKind: "existing_account", targetAccountId: "owner" }),
+        ],
+      }),
+    });
+    expect(model.pendingInvitations[0]).toMatchObject({ label: "Mo", role: "owner" });
+  });
+
+  it("takes an invite's role from the permissions it grants, and its label from the invite", () => {
+    const model = protectedModel({
+      access: snapshot({
+        invitations: [
+          invitation("a", { targetLabel: "Jordan", targetPermissions: COLLABORATOR_PERMISSIONS }),
+          invitation("b", { targetLabel: "Riley", targetPermissions: OWNER_PERMISSIONS }),
+          invitation("c"),
+        ],
+      }),
+    });
+    expect(model.pendingInvitations.map((entry) => [entry.label, entry.role])).toEqual([
+      ["Jordan", "collaborator"],
+      ["Riley", "owner"],
+      [null, "collaborator"],
+    ]);
+  });
+
+  it("drops expired invites and lists the soonest to expire first", () => {
+    const model = protectedModel({
+      access: snapshot({
+        invitations: [
+          invitation("later", { expiresAt: new Date(NOW + 50 * MINUTE).toISOString() }),
+          invitation("gone", { expiresAt: new Date(NOW - MINUTE).toISOString() }),
+          invitation("soon", { expiresAt: new Date(NOW + 5 * MINUTE).toISOString() }),
+        ],
+      }),
+    });
+    expect(model.pendingInvitations.map((entry) => entry.id)).toEqual(["soon", "later"]);
+  });
+});
+
+describe("other connections", () => {
+  it("lists live sessions no enrolled device stands behind, reconnecting ones included", () => {
+    const model = protectedModel({
+      clients: ready(
+        session("device", { credentialId: "mac" }),
+        session("password", { authMethod: "password" }),
+        session("local", { credentialId: null, transport: "local_ipc" }),
+        session("dropped", { authMethod: "password", socketCount: 0 }),
+        session("host-link", { servesHostLink: true }),
+      ),
+    });
+    expect(model.otherConnections.map((entry) => entry.sessionId)).toEqual([
+      "password",
+      "local",
+      "dropped",
+    ]);
+  });
+});
+
+describe("turning protection on", () => {
+  const impactOf = (clients: LiveClients) =>
+    openModel({
+      access: snapshot({ policy: { mode: "open", relayRequiresAuth: false } }),
+      clients,
+    }).protectionImpact;
+
+  it("disconnects unprotected sessions and keeps the rest, host links included", () => {
+    const impact = impactOf(
+      ready(
+        session("this", { authMethod: "unprotected", isCurrentSession: true }),
+        session("pixel", { authMethod: "unprotected" }),
+        session("password", { authMethod: "password" }),
+        session("key", { authMethod: "device_key", credentialId: "mac" }),
+        session("hub", { servesHostLink: true, authMethod: "unprotected" }),
+      ),
+    );
+    expect(impact.clientsStatus).toBe("ready");
+    expect(impact.disconnects.map((item) => item.sessionId)).toEqual(["pixel", "hub"]);
+    expect(impact.staysConnected.map((item) => item.sessionId)).toEqual([
+      "this",
+      "password",
+      "key",
+    ]);
+  });
+
+  it.each([
+    [{ status: "loading" }, "loading"],
+    [{ status: "error", message: "lost" }, "error"],
+    [{ status: "unavailable", reason: "unsupported" }, "error"],
+  ] satisfies [LiveClients, string][])(
+    "promises nobody anything while clients are %j",
+    (clients, status) => {
+      expect(impactOf(clients)).toEqual({
+        clientsStatus: status,
+        staysConnected: [],
+        disconnects: [],
+      });
+    },
+  );
+});
+
+describe("describeInviteExpiry", () => {
+  it.each([
+    [30 * MINUTE, { unit: "minutes", count: 30 }],
+    [59 * MINUTE + 30_000, { unit: "hours", count: 1 }],
+    [90 * MINUTE, { unit: "hours", count: 1 }],
+    [3 * 24 * 60 * MINUTE, { unit: "days", count: 3 }],
+  ])("describes %i ms left as %j", (remainingMs, expected) => {
+    expect(describeInviteExpiry(remainingMs)).toEqual(expected);
+  });
+});

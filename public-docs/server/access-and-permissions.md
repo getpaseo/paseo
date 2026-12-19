@@ -1,0 +1,146 @@
+---
+title: Access & permissions
+description: Control who can reach your Paseo daemon with daemon passwords, protected access modes, Ed25519 device invitations, and semantic permissions.
+nav: Access & permissions
+order: 65
+category: Server
+---
+
+# Access & permissions
+
+Paseo offers two independent mechanisms to control access to a daemon: a shared daemon password and per-device Ed25519 authentication backed by semantic permissions. Use a daemon password for fast single-owner protection on network or Docker deployments, and use protected access with pairing invitations when you share a daemon with teammates or want revocable per-device credentials.
+
+Access policy, accounts, device credentials, and pending invitations are stored in `$PASEO_HOME/paseo.db`. Local trust boundaries, `$PASEO_HOME` secret protection, and DNS rebinding checks are covered in the [Security overview](/docs/security).
+
+## Daemon password
+
+Set a shared password to require authentication on network connections, including localhost TCP, browser sessions, explicit CLI `--host` connections, reverse proxies, and relay clients:
+
+```bash
+paseo daemon set-password
+```
+
+On WebSocket connections, a daemon password is one of three accepted credentials alongside a valid pairing invitation or a known, non-revoked paired device. Device credentials and invitations still authenticate WebSocket sessions without the password even when a password is configured. On ordinary HTTP bearer endpoints from network clients, the daemon password is required because device credentials apply only to WebSocket sessions.
+
+To remove the password:
+
+```bash
+paseo daemon set-password --remove
+```
+
+In foreground deployments (`paseo daemon run` or Docker), you can also set `PASEO_PASSWORD` in the environment. When `PASEO_PASSWORD` controls the password, `paseo daemon set-password` refuses edits until you update or unset the environment variable and restart.
+
+### Password behavior and limits
+
+- **Storage**: Stored as a bcrypt hash (cost 12) under `daemon.auth.password` in `$PASEO_HOME/config.json`. Maximum length is 72 UTF-8 bytes.
+- **Live updates**: Setting or replacing the password with `paseo daemon set-password` or reloading `config.json` with `paseo daemon reload` applies immediately and disconnects other active remote sessions. Removing the password applies immediately without disconnecting existing remote sessions.
+- **Rate limiting**: The daemon allows 3 failed attempts without delay, then applies exponential backoff from 500 ms up to 5 seconds, with a cap of 2 concurrent verifications and 16 queued attempts.
+- **Local owner IPC bypass**: Local CLI commands and Paseo Desktop connect over the daemon's user-private IPC socket (`ownerEndpoint`, mode `0600` on Unix or a random user-scoped named pipe on Windows) and authenticate as owner without entering the daemon password.
+- **Independent from access policy**: Enabling or disabling protected access mode does not disable a configured daemon password. Anyone holding the daemon password is still admitted.
+- **Transport confidentiality**: Relay clients transmit the password inside the [end-to-end encrypted relay channel](/docs/security/relay-encryption), so the relay never sees it. Direct HTTP and WebSocket connections do not encrypt traffic on their own, so terminate TLS at a reverse proxy or VPN on untrusted networks.
+- **Exempt paths**: `GET /api/health`, CORS `OPTIONS` preflights, and static [self-hosted web UI](/docs/server/web-ui) assets load without the password so health checks and the login screen work. All API and WebSocket agent endpoints require authentication.
+
+## Access modes
+
+Device-based access control uses an explicit access policy stored in `$PASEO_HOME/paseo.db`. Manage policies, invitations, and revocations with the [`paseo access`](/docs/reference/cli#paseo-access) commands. Check the current policy:
+
+```bash
+paseo access status
+```
+
+Switch between the three policy modes with `paseo access protect`:
+
+| Command                             | Policy state                           | Who can connect                                                                     |
+| ----------------------------------- | -------------------------------------- | ----------------------------------------------------------------------------------- |
+| `paseo access protect`              | `protected`                            | Only paired devices with an Ed25519 credential or a valid invitation                |
+| `paseo access protect --relay-only` | `open` with `relayRequiresAuth: true`  | Direct network connections stay open while relay connections require paired devices |
+| `paseo access protect --off`        | `open` with `relayRequiresAuth: false` | Pairing is not required                                                             |
+
+Enabling `protected` or `--relay-only` disconnects other currently open sessions that do not satisfy the new policy. If the daemon is stopped, `paseo access` reads and updates `paseo.db` directly so the policy applies on the next start.
+
+Remember that a configured daemon password stays active independently of the access policy. To require device credentials exclusively, remove the daemon password with `paseo daemon set-password --remove`.
+
+## Pairing invitations
+
+In protected mode, issue a single-use invitation to enroll a teammate or another one of your own devices.
+
+Invite a new account (defaults to the `collaborator` preset and a 24-hour expiration):
+
+```bash
+paseo access invite --account "Alex" --role collaborator --expires 2h
+```
+
+Grant full owner authority to a new account:
+
+```bash
+paseo access invite --account "Ops" --role owner --expires 1h
+```
+
+Add another device to an existing account without creating a separate account (keeps the account's existing permissions):
+
+```bash
+paseo access invite --add-device acc_... --expires 30m
+```
+
+### How invitation redemption works
+
+- **Single-use token**: Each invitation generates a `paseo_inv_...` token displayed once. The daemon persists only its SHA-256 hash.
+- **Expiration**: Default TTL is 24 hours, and the maximum TTL is 30 days.
+- **Device key binding**: When a client redeems the invitation, it generates an Ed25519 keypair and signs a daemon challenge using the `paseo-device-auth/1` transcript prefix. Once redeemed, the daemon binds that public key as a durable device credential (`cred_...`) and invalidates the invitation token.
+- **Shareable links**: `paseo access invite` prints ready-to-use app, relay, and direct CLI links when relay or a direct address is configured.
+
+## Permissions
+
+The daemon authorizes every account and service principal with explicit semantic permissions rather than protocol names. Permissions are additive allows: if a principal lacks the required permission, the daemon denies the operation.
+
+| Permission          | Scope of authority                                                         |
+| ------------------- | -------------------------------------------------------------------------- |
+| `daemon.read`       | Daemon status, diagnostics, configuration reads, and provider metadata     |
+| `daemon.manage`     | Restart, updates, configuration edits, providers, skills, and plugins      |
+| `tunnel.manage`     | Relay, Hub, connected hosts, service tunnels, and public endpoints         |
+| `access.manage`     | Pairing invitations, accounts, device credentials, grants, and revocation  |
+| `workspace.read`    | Projects, workspaces, agents, timelines, files, diffs, and terminal output |
+| `workspace.write`   | Prompts, agent control, files, terminals, git operations, and scripts      |
+| `workspace.manage`  | Create, rename, archive, and remove projects and workspaces                |
+| `automation.manage` | Schedules, heartbeats, and loops                                           |
+| `hub.execute`       | Agent lifecycle, workspace titling, observation, and recovery for Hub      |
+
+Agents and terminals share `workspace.write` because both execute arbitrary code inside the workspace. When callers route requests across [connected hosts](/docs/server/connected-hosts), the destination daemon intersects the caller's permissions with the host link's credential ceiling so routed calls never widen authority.
+
+### Role presets
+
+When creating an invitation with `paseo access invite --role <role>`, the CLI expands one of two daemon access presets into explicit permissions:
+
+| Preset         | Included permissions                                                                                       | Excluded permissions                              |
+| -------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `owner`        | All 9 permissions                                                                                          | None                                              |
+| `collaborator` | `daemon.read`, `workspace.read`, `workspace.write`, `workspace.manage`, `automation.manage`, `hub.execute` | `daemon.manage`, `access.manage`, `tunnel.manage` |
+
+Presets expand at creation time and are not stored as dynamic roles, so future permission additions never silently widen an existing account.
+
+External [MCP](/docs/mcp) server Bearer tokens are managed separately and use presets (`read`, `orchestrate`, `full`) tailored to MCP clients.
+
+## Revoking access
+
+List all accounts (`acc_...`), paired devices (`cred_...`), and pending invitations (`inv_...`):
+
+```bash
+paseo access ls
+```
+
+Revoke any account, individual device, or unused invitation by its ID:
+
+```bash
+paseo access revoke cred_...
+paseo access revoke inv_...
+paseo access revoke acc_...
+```
+
+Revoking an account (`acc_...`) cascades automatically:
+
+1. Marks the account as revoked.
+2. Revokes every device credential (`cred_...`) belonging to that account.
+3. Invalidates every pending invitation (`inv_...`) targeting that account.
+4. Evicts all active live sessions for that account immediately.
+
+The built-in `owner` account cannot be revoked.

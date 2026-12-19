@@ -1,3 +1,6 @@
+import type { AttachmentMetadata } from "@/attachments/types";
+import { acquireUserMessageImage } from "@/attachments/daemon-uploaded-image";
+import type { UserMessageItem } from "@/types/stream";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -16,11 +19,21 @@ interface UseRewindAgentMutationInput {
   agentId?: string;
   messageId?: string;
   client?: DaemonClient | null;
+  images: UserMessageItem["images"];
+  attachments: UserMessageItem["attachments"];
 }
 
 interface RewindAgentInput {
   mode: RewindMode;
   rewoundText: string;
+}
+
+function rewindKey(serverId?: string, agentId?: string) {
+  return ["agent-rewind", serverId, agentId];
+}
+
+export function useIsRewinding(serverId?: string, agentId?: string) {
+  return useIsMutating({ mutationKey: rewindKey(serverId, agentId), exact: true }) > 0;
 }
 
 export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
@@ -32,17 +45,26 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
   const composerRestore = useRewindComposerRestore();
   const queryClient = useQueryClient();
   const mutationKey = useMemo(
-    () => ["agent-rewind", input.serverId, input.agentId],
+    () => rewindKey(input.serverId, input.agentId),
     [input.serverId, input.agentId],
   );
-  const isPending = useIsMutating({ mutationKey, exact: true }) > 0;
+  const isPending = useIsRewinding(input.serverId, input.agentId);
   const { mutateAsync } = useMutation({
     mutationKey,
-    mutationFn: async ({ mode }: RewindAgentInput) => {
+    mutationFn: async ({ mode, rewoundText }: RewindAgentInput) => {
       if (!input.client || !input.agentId || !input.messageId) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      await input.client.rewindAgent(input.agentId, input.messageId, mode);
+      const client = input.client;
+      const restore = composerRestore && shouldRestoreComposerForRewindMode(mode);
+      let images: PromiseSettledResult<AttachmentMetadata>[] = [];
+      if (restore) {
+        const reads = (input.images ?? []).map((image) =>
+          acquireUserMessageImage({ image, client, serverId: input.serverId }),
+        );
+        images = await Promise.allSettled(reads);
+      }
+      await client.rewindAgent(input.agentId, input.messageId, mode);
       // COMPAT(timelineRewindOperations): added in v0.18.0, remove after 2027-05-25. A daemon with
       // the feature delivers the rewind on the live timeline; an older one replaced the timeline
       // and this client has to read it again.
@@ -64,12 +86,16 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
           ...(cursor ? { cursor: { epoch: cursor.epoch, seq: cursor.endSeq } } : {}),
         });
       }
+      if (!restore) return null;
+      return { text: rewoundText, images, attachments: input.attachments };
     },
-    onSuccess: (_data, variables) => {
-      if (!shouldRestoreComposerForRewindMode(variables.mode)) {
-        return;
-      }
-      composerRestore?.completeRewind(variables.rewoundText);
+    onSuccess: (draft) => {
+      if (!draft) return;
+      const images = draft.images.flatMap((result) =>
+        result.status === "fulfilled" ? [result.value] : [],
+      );
+      composerRestore?.completeRewind({ ...draft, images });
+      if (images.length < draft.images.length) toast.show(t("rewind.errors.missingImages"));
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : t("rewind.errors.failed"));

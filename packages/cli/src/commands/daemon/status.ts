@@ -2,15 +2,10 @@ import { Command } from "commander";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client-core";
 import {
   readDaemonInstance,
-  daemonLogPath,
+  readDaemonConfigSummary,
   isSameDaemonInstance,
   DaemonInstanceError,
 } from "@getpaseo/server/daemon-control";
-import {
-  readPersistedConfig,
-  resolveConfigFromPersisted,
-  getMainListenAddress,
-} from "@getpaseo/server/configuration";
 import {
   connectToDaemon,
   defaultConnectTimeout,
@@ -23,7 +18,9 @@ import { describeDaemonTarget, type DaemonTarget } from "../../utils/daemon-targ
 export function daemonStatusCommand(): Command {
   return addJsonAndDaemonHostOptions(
     new Command("status").description("Observe the selected daemon and its published endpoint"),
-  ).action(withOutput(runStatusCommand));
+  )
+    .allowExcessArguments(false)
+    .action(withOutput(runStatusCommand));
 }
 
 export async function runStatusCommand(options: CommandOptions, _command: Command) {
@@ -31,11 +28,12 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
   const instance = target.kind === "instance" ? await readDaemonInstance(target.home) : null;
   const local =
     target.kind === "instance"
-      ? localStatus(target.home, instance)
+      ? await localStatus(target.home, instance)
       : { host: describeDaemonTarget(target) };
+  const timeout = defaultConnectTimeout(target, target.kind === "endpoint" ? undefined : 1_500);
   const observed =
     target.kind === "endpoint" || instance?.listen
-      ? await probeDaemonStatus(target, instance, local)
+      ? await probeDaemonStatus({ target, instance, local, timeout })
       : { connectedDaemon: "not_probed" };
   const data: Record<string, unknown> = { ...local, ...observed };
   return {
@@ -56,12 +54,17 @@ export async function runStatusCommand(options: CommandOptions, _command: Comman
   };
 }
 
-async function probeDaemonStatus(
-  target: DaemonTarget,
-  instance: Awaited<ReturnType<typeof readDaemonInstance>>,
-  local: Record<string, unknown>,
-) {
-  const timeout = defaultConnectTimeout(target, 1_500);
+async function probeDaemonStatus({
+  target,
+  instance,
+  local,
+  timeout,
+}: {
+  target: DaemonTarget;
+  instance: Awaited<ReturnType<typeof readDaemonInstance>>;
+  local: Record<string, unknown>;
+  timeout: number;
+}) {
   let connectedDaemon = "unreachable";
   let note: string | undefined;
   let live: Record<string, unknown> = {};
@@ -128,14 +131,10 @@ async function probeDaemonStatus(
   return { ...live, connectedDaemon, note };
 }
 
-function localStatus(home: string, instance: Awaited<ReturnType<typeof readDaemonInstance>>) {
-  const config = resolveConfigFromPersisted(
-    home,
-    readPersistedConfig(home, { defaultsIfMissing: true }),
-    { env: {} },
-  );
+async function localStatus(home: string, instance: Awaited<ReturnType<typeof readDaemonInstance>>) {
   let localDaemon = "stopped";
   if (instance) localDaemon = instance.listen ? "running" : "not_ready";
+  const { configuredListen, logPath } = await readDaemonConfigSummary(home);
   return {
     home,
     pid: instance?.pid ?? null,
@@ -144,9 +143,9 @@ function localStatus(home: string, instance: Awaited<ReturnType<typeof readDaemo
     ownerEndpoint: instance?.ownerEndpoint,
     serverId: instance?.serverId ?? undefined,
     hostname: instance?.hostname ?? null,
-    configuredListen: getMainListenAddress(config.listen),
+    configuredListen,
     localDaemon,
     desktopManaged: instance?.desktopManaged === true,
-    logPath: daemonLogPath(home),
+    logPath,
   };
 }

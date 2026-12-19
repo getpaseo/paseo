@@ -1,20 +1,11 @@
 import { useMemo } from "react";
 import type { PluginFilePanelProps } from "@getpaseo/plugin/client";
 import { useInstalledPlugins } from "@/plugins/registry";
-import type { PluginFilePanelContribution, InstalledPlugin } from "@/plugins/types";
-import { filePanelCatalog, type RenderingFilePanel, type SourceFilePanel } from "./catalog";
+import { hostFilePanels, type FilePanel } from "./catalog";
+export type { FilePanel, PluginFilePanel } from "./catalog";
 
 /** Props shared by built-in file panels; excludes plugin-owned capabilities such as `openScreen`. */
 export type BuiltinFilePanelProps = Omit<PluginFilePanelProps, "openScreen">;
-
-export interface PluginFilePanel {
-  id: string;
-  builtin: false;
-  files: PluginFilePanelContribution["files"];
-  plugin: InstalledPlugin;
-  contribution: PluginFilePanelContribution;
-}
-export type FilePanel = RenderingFilePanel | PluginFilePanel | SourceFilePanel;
 
 export function useFilePanels(serverId: string): readonly FilePanel[] {
   const plugins = useInstalledPlugins();
@@ -28,18 +19,4 @@ export function useFilePanels(serverId: string): readonly FilePanel[] {
 export function useAllHostsFilePanels(): readonly FilePanel[] {
   const plugins = useInstalledPlugins();
   return useMemo(() => hostFilePanels(plugins), [plugins]);
-}
-
-function hostFilePanels(plugins: readonly InstalledPlugin[]): readonly FilePanel[] {
-  return filePanelCatalog<PluginFilePanel>(
-    plugins.flatMap((plugin) =>
-      plugin.filePanels.map((contribution) => ({
-        id: `plugin:${plugin.id}/${contribution.id}`,
-        builtin: false,
-        files: contribution.files,
-        plugin,
-        contribution,
-      })),
-    ),
-  );
 }
