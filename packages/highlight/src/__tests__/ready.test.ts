@@ -15,18 +15,15 @@ function refuseSyncCompile(): void {
 }
 
 describe("ensureHighlightReady", () => {
-  it("compiles asynchronously, then highlights synchronously", async () => {
+  it("compiles asynchronously once, then highlights synchronously", async () => {
     refuseSyncCompile();
 
     await ensureHighlightReady();
+    await expect(ensureHighlightReady()).resolves.toBeUndefined();
 
     expect(highlightCode("const a = 1;", "a.ts")[0][0]).toEqual({
       text: "const",
       style: "keyword",
     });
-  });
-
-  it("can be awaited again", async () => {
-    await expect(ensureHighlightReady()).resolves.toBeUndefined();
   });
 });

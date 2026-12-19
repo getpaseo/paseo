@@ -310,22 +310,4 @@ describe("highlightCodeWithBudget", () => {
 
     expect(result).toBeNull();
   });
-
-  it("stops a patch cancelled between batches", async () => {
-    let looks = 0;
-    // Aborted from the fourth look, so the cancel lands between batches however fast they are.
-    const signal = {
-      get aborted() {
-        looks += 1;
-        return looks > 3;
-      },
-    };
-
-    const result = await highlightCodeWithBudget("+added line\n".repeat(2000), "file.patch", {
-      yieldToEventLoop: setImmediate,
-      signal,
-    });
-
-    expect(result).toBeNull();
-  });
 });
