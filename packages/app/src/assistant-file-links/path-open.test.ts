@@ -247,3 +247,47 @@ it("keeps resolved file paths and independent terminal clicks until cancellation
   await last;
   expect(opened).toHaveLength(2);
 });
+
+it.each([
+  ["//localhost/C$/Repo/Example.txt", undefined, "Example.txt"],
+  ["//LOCALHOST/c$/repo/Example.txt", undefined, "Example.txt"],
+  ["file://localhost/C$/Repo/Example.txt", undefined, "Example.txt"],
+  ["file://localhost/C$/Repo/Report%281%29", undefined, "Report(1)"],
+  ["file://localhost/C$/Repo/My%20File.txt#L12", undefined, "My File.txt"],
+  ["file://localhost/C$/repo/Example.txt", "\\\\localhost\\C$\\repo\\Example.txt", "Example.txt"],
+  ["file://localhost/C$/Repo/100%25.txt", "\\\\localhost\\C$\\Repo\\100%25.txt", "100%25.txt"],
+] as const)(
+  "opens a chat link under the current UNC workspace: %s",
+  async (href, text, expectedPath) => {
+    const { classifyForResolution } = await import("./resolver");
+    const { resolveInlinePathDestination } = await import("./path-open");
+    const workspaceRoot = "\\\\localhost\\C$\\Repo";
+    const result = classifyForResolution(
+      text ? { href, text, sourceType: "inline-code" } : { href },
+      { workspaceRoot },
+    );
+    if (result.kind !== "resolved" || result.value.kind !== "file") throw new Error(href);
+    const destination = await resolveInlinePathDestination({
+      target: result.value.target,
+      workspaceRoot,
+      client: null,
+    });
+    expect(destination).toMatchObject({
+      kind: "file",
+      location: { path: expectedPath, ...(href.endsWith("#L12") ? { lineStart: 12 } : {}) },
+    });
+  },
+);
+
+it.each([
+  "file://localhost/C$/Repo/..:12",
+  "//other/C$/Repo/Example.txt",
+  "//localhost/D$/Repo/Example.txt",
+  "//localhost/C$/Repo-other/Example.txt",
+  "//localhost/C$/Repo/%2e%2e/Example.txt",
+])("does not map a different UNC location into the workspace: %s", async (href) => {
+  const { parseAssistantFileLink } = await import("./parse");
+  expect(
+    parseAssistantFileLink(href, { workspaceRoot: "//localhost/C$/Repo", decodeHref: true }),
+  ).toBeNull();
+});
