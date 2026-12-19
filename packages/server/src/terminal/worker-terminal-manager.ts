@@ -14,11 +14,11 @@ import type {
   ClientMessage,
   ServerMessage,
   TerminalActivityTransition,
-  TerminalCommandFinishedInfo,
   TerminalExitInfo,
   TerminalSession,
 } from "./terminal.js";
 import { resolvePaseoCliExecutablePath } from "./paseo-cli-path.js";
+import type { TerminalCommandFinishedInfo } from "./headless-terminal.js";
 import type { CaptureTerminalLinesResult } from "./terminal-capture.js";
 import { connectTerminalWorker, type TerminalWorkerConnection } from "./terminal-worker-client.js";
 import { launchTerminalWorker } from "./terminal-worker-launch.js";
