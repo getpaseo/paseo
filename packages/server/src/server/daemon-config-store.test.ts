@@ -2381,16 +2381,15 @@ test("DaemonConfigStore.patch validates merged provider entries with the config.
     const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted));
 
     // A partial patch reuses the saved label.
-    await expect(
-      store.patch({ providers: { work: { extends: "opencode" } } }),
-    ).resolves.toBeDefined();
+    await store.patch({ providers: { work: { extends: "opencode" } } });
     expect(store.get().providers.work).toMatchObject({
       extends: "opencode",
       label: "Claude (Work)",
     });
 
     // A built-in override that loads from config.json also stays editable.
-    await expect(store.patch({ providers: { claude: { enabled: false } } })).resolves.toBeDefined();
+    await store.patch({ providers: { claude: { enabled: false } } });
+    expect(store.get().providers.claude).toMatchObject({ extends: "codex", enabled: false });
 
     // A new custom entry still needs a label.
     await expect(
