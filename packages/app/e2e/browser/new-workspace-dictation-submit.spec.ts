@@ -176,13 +176,13 @@ test.describe("New Workspace dictation submit", () => {
       await harness.waitForCreateRequest();
 
       const composer = page.getByRole("textbox", { name: "Message agent..." });
-      await expectComposerText(page, TRANSCRIPT);
+      await expectComposerText(composer, TRANSCRIPT);
       await expect(composer).not.toBeEditable();
 
       harness.failWorkspaceCreation();
 
       await expect(composer).toBeEditable();
-      await expectComposerText(page, TRANSCRIPT);
+      await expectComposerText(composer, TRANSCRIPT);
       await expect(page.getByText(CREATE_FAILURE).first()).toBeVisible();
     } finally {
       await seeded.cleanup();

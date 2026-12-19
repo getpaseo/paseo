@@ -283,13 +283,13 @@ test.describe("New workspace entry points", () => {
       const composer = page.getByRole("textbox", { name: "Message agent..." });
       await expect(composer).toBeEditable({ timeout: 30_000 });
       await composer.fill(draftText);
-      await expectComposerText(page, draftText);
+      await expectComposerText(composer, draftText);
 
       await clickArchiveWorkspaceMenuItem(page, rememberedProject.workspaceId);
       await expectWorkspaceAbsentFromSidebar(page, rememberedProject.workspaceId);
 
       await expect(page).toHaveURL(/\/new(?:\?.*)?$/, { timeout: 30_000 });
-      await expectComposerText(page, draftText);
+      await expectComposerText(composer, draftText);
       await expectNewWorkspaceProjectSelected(page, rememberedProject.projectDisplayName);
     } finally {
       await otherProject.cleanup();

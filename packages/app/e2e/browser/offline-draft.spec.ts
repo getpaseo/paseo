@@ -28,5 +28,5 @@ test("an offline workspace draft reports the disconnected host instead of loadin
   await expect(page.getByText("Loading...", { exact: true })).toHaveCount(0);
   await restoreHostConnection(gate);
   await expectComposerModel(page, "Ten second stream");
-  await expectComposerText(page, "hello");
+  await expectComposerText(page.getByRole("textbox", { name: "Message agent..." }), "hello");
 });

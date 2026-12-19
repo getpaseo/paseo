@@ -207,7 +207,7 @@ test.describe("Settings toggle tab regression", () => {
       await expect(page).toHaveURL(/\/settings\/general$/);
       await pressSettingsToggleShortcut(page);
       await expect(page).not.toHaveURL(/\/settings(\/|$)/);
-      await expectComposerText(page, "Keep this short draft in the composer");
+      await expectComposerText(input, "Keep this short draft in the composer");
       await page.waitForTimeout(250);
 
       const frames = await stopComposerFrameCapture(page);
@@ -299,7 +299,7 @@ async function sendDraftWithShortcut(
   const composer = page.getByRole("textbox", { name: "Message agent..." });
   await composer.fill(draft);
   await composer.press(shortcut);
-  await expectComposerText(page, "");
+  await expectComposerText(composer, "");
   await expect(page.getByText(draft, { exact: true })).toBeVisible();
 }
 
@@ -347,9 +347,9 @@ test("send shortcut selection persists and controls the composer", async ({ page
     await test.step("Enter and Shift+Enter keep editing; modifier Enter sends", async () => {
       await composer.fill("First line");
       await composer.press("Enter");
-      await expectComposerText(page, "First line\n");
+      await expectComposerText(composer, "First line\n");
       await composer.press("Shift+Enter");
-      await expectComposerText(page, "First line\n\n");
+      await expectComposerText(composer, "First line\n\n");
       await sendDraftWithShortcut(page, "Sent with Control", "Control+Enter");
       await sendDraftWithShortcut(page, "Sent with Command", "Meta+Enter");
     });
@@ -360,7 +360,7 @@ test("send shortcut selection persists and controls the composer", async ({ page
       await pressSettingsToggleShortcut(page);
       await composer.fill("Shift still edits");
       await composer.press("Shift+Enter");
-      await expectComposerText(page, "Shift still edits\n");
+      await expectComposerText(composer, "Shift still edits\n");
       await sendDraftWithShortcut(page, "Restored Enter submission", "Enter");
     });
   } finally {
@@ -389,9 +389,9 @@ for (const behavior of ["Steer", "Interrupt", "Queue"] as const) {
       const composer = page.getByRole("textbox", { name: "Message agent..." });
       await composer.fill("Follow-up");
       await composer.press("Enter");
-      await expectComposerText(page, "Follow-up\n");
+      await expectComposerText(composer, "Follow-up\n");
       await composer.press("Control+Enter");
-      await expectComposerText(page, "");
+      await expectComposerText(composer, "");
       await expect(page.getByText("Follow-up", { exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "Send queued message" })).toHaveCount(
         behavior === "Queue" ? 1 : 0,
