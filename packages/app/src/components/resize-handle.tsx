@@ -84,7 +84,7 @@ export function ResizeHandle({
       setDragging(true);
 
       pointerStatesRef.current.set(pointerId, {
-        containerSize: dragContainerSize,
+        containerSize,
         pointerStart:
           direction === "horizontal" ? event.nativeEvent.clientX : event.nativeEvent.clientY,
         drag: startResizeHandleDrag({

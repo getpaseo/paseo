@@ -16,6 +16,7 @@ import {
   type WorkspaceHostPort,
   type WorkspaceCopyOutcome,
   type WorkspaceCreatedTerminal,
+  type MountedTabSet,
   type WorkspaceScreenLive,
   type WorkspaceScript,
   type WorkspaceTerminalListTarget,
@@ -1921,6 +1922,126 @@ describe("WorkspaceScreenModel dialogs", () => {
       }),
     ]);
     expect(b.model.dialogs.getSnapshot().renamingTab?.currentTitle).toBe("b's terminal");
+  });
+});
+
+describe("WorkspaceScreenModel mounted tabs", () => {
+  const NONE: ReadonlySet<string> = new Set();
+
+  function openSet(workspaceId = "wks-1") {
+    return createBoundModel(workspaceId).model.mountedTabs.open();
+  }
+
+  function input(
+    tabIds: readonly string[],
+    activeTabId: string | null,
+    { cap = 3, retainedTabIds = NONE } = {},
+  ) {
+    return { tabIds, activeTabId, retainedTabIds, cap };
+  }
+
+  /** One render that reaches the screen. */
+  function show(set: MountedTabSet, ...args: Parameters<typeof input>) {
+    const shown = input(...args);
+    const mounted = set.select(shown);
+    set.commit(shown);
+    return mounted;
+  }
+
+  it("selects a newly active tab at once, and only a committed selection counts", () => {
+    const set = openSet();
+    const tabs = ["a", "b", "c"];
+    expect(show(set, tabs, "a", { cap: 2 })).toEqual(["a"]);
+
+    expect(set.select(input(tabs, "b", { cap: 2 }))).toEqual(["a", "b"]);
+    // A render React threw away leaves no trace.
+    expect(set.select(input(tabs, "c", { cap: 2 }))).toEqual(["a", "c"]);
+  });
+
+  it("evicts the least recently active tab at the cap, keeping tab order", () => {
+    const set = openSet();
+    const tabs = ["a", "b", "c"];
+    show(set, tabs, "a", { cap: 2 });
+    expect(show(set, tabs, "b", { cap: 2 })).toEqual(["a", "b"]);
+    expect(show(set, tabs, "c", { cap: 2 })).toEqual(["b", "c"]);
+    // Activating b again makes c the one to go.
+    expect(show(set, tabs, "b", { cap: 2 })).toEqual(["b", "c"]);
+    expect(show(set, tabs, "a", { cap: 2 })).toEqual(["a", "b"]);
+  });
+
+  it("follows the host's tab order when tabs are reordered", () => {
+    const set = openSet();
+    show(set, ["a", "b"], "a");
+    show(set, ["a", "b"], "b");
+    expect(show(set, ["b", "a"], "b")).toEqual(["b", "a"]);
+  });
+
+  it("keeps retained tabs beyond the cap, and evicts them normally afterwards", () => {
+    const set = openSet();
+    const tabs = ["a", "b", "c", "d", "e"];
+    for (const tabId of ["a", "b", "c", "d"]) {
+      show(set, tabs, tabId);
+    }
+    const retainedTabIds = new Set(["a", "b", "c", "d"]);
+    expect(show(set, tabs, "e", { retainedTabIds })).toEqual(tabs);
+    expect(show(set, tabs, "e")).toEqual(["a", "b", "e"]);
+  });
+
+  it("counts a retained tab once against the cap", () => {
+    const set = openSet();
+    const tabs = ["a", "b", "c"];
+    const retainedTabIds = new Set(["a"]);
+    expect(show(set, tabs, "b", { retainedTabIds })).toEqual(["a", "b"]);
+    expect(show(set, tabs, "a", { retainedTabIds })).toEqual(["a", "b"]);
+    expect(show(set, tabs, "c", { retainedTabIds })).toEqual(["a", "b", "c"]);
+  });
+
+  it("forgets a closed tab, even once the same tab id is opened again", () => {
+    const set = openSet();
+    show(set, ["a", "working_diff"], "working_diff");
+    show(set, ["a", "working_diff"], "a");
+    expect(show(set, ["a"], "a")).toEqual(["a"]);
+    expect(show(set, ["a", "working_diff"], "a")).toEqual(["a"]);
+  });
+
+  it("mounts only tabs the host has, and always room for the active one", () => {
+    const set = openSet();
+    expect(show(set, ["a", "b"], null)).toEqual([]);
+    expect(show(set, ["a", "b"], "gone", { retainedTabIds: new Set(["also-gone"]) })).toEqual([]);
+    show(set, ["a", "b"], "a", { cap: 0 });
+    expect(show(set, ["a", "b"], "b", { cap: 0 })).toEqual(["b"]);
+  });
+
+  it("keeps each host's set apart, and starts a newly opened one empty", () => {
+    const { model } = createBoundModel();
+    const first = model.mountedTabs.open();
+    show(first, ["a", "b"], "a");
+
+    const second = model.mountedTabs.open();
+    expect(show(second, ["a", "b"], "b")).toEqual(["b"]);
+    expect(show(first, ["a", "b"], "a")).toEqual(["a"]);
+  });
+
+  it("forgets its history on dispose and records nothing afterwards", () => {
+    const { model } = createBoundModel();
+    const set = model.mountedTabs.open();
+    show(set, ["a", "b"], "a");
+
+    model.dispose();
+
+    expect(show(set, ["a", "b"], "b")).toEqual(["b"]);
+    expect(show(set, ["a", "b"], "a")).toEqual(["a"]);
+  });
+
+  it("never mounts one workspace's tabs in another, even when the tab ids collide", () => {
+    const a = openSet("wks-a");
+    const b = openSet("wks-b");
+    const tabs = ["agent", "working_diff"];
+    show(a, tabs, "working_diff");
+    show(a, tabs, "agent");
+
+    expect(show(b, tabs, "agent")).toEqual(["agent"]);
+    expect(show(a, tabs, "agent")).toEqual(tabs);
   });
 });
 
