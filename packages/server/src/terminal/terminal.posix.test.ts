@@ -154,11 +154,25 @@ process.stdin.on("data", (chunk) => {
 process.stdout.write("\\x1b[c");
 `;
 
+const KITTY_QUERY_HELPER_SCRIPT = `process.stdin.setRawMode(true);
+process.stdin.resume();
+let buf = "";
+process.stdin.on("data", (chunk) => {
+  buf += chunk.toString("binary");
+});
+process.stdout.write("\\x1b[?u");
+setTimeout(() => {
+  const replies = buf.match(/\\x1b\\[\\?\\d+u/g) ?? [];
+  process.stdout.write("KITTY_REPLIES:" + replies.length + "\\n");
+  process.exit(0);
+}, 600);
+`;
+
 const DSR_HELPER_SCRIPT = `process.stdin.setRawMode(true);
 process.stdin.resume();
 const mode = process.argv[2] || "cursor";
 const query = mode === "private-cursor" ? "\\x1b[?6n" : mode === "status" ? "\\x1b[5n" : "\\x1b[6n";
-const pattern = mode === "private-cursor" ? /\\x1b\\[\\?(\\d+);(\\d+)R/ : mode === "status" ? /\\x1b\\[0n/ : /\\x1b\\[(\\d+);(\\d+)R/;
+const pattern = mode === "private-cursor" ? /\\x1b\\[\\?(\\d+);(\\d+)(?:;\\d+)?R/ : mode === "status" ? /\\x1b\\[0n/ : /\\x1b\\[(\\d+);(\\d+)R/;
 let buf = "";
 const timer = setTimeout(() => {
   process.stdout.write("DSR_TIMEOUT\\n");
@@ -190,12 +204,12 @@ const timer = setTimeout(() => {
 }, 2500);
 process.stdin.on("data", (chunk) => {
   buf += chunk.toString("binary");
-  const match = buf.match(/\\x1b\\]11;rgb:[0-9a-f/]+\\x1b\\\\/);
+  const match = buf.match(/\\x1b\\](11;rgb:[0-9a-f/]+)(?:\\x1b\\\\|\\x07)/);
   if (!match) {
     return;
   }
   clearTimeout(timer);
-  process.stdout.write("OSC11_OK:" + match[0].replace(/\\x1b/g, "ESC") + "\\n");
+  process.stdout.write("OSC11_OK:ESC]" + match[1] + "\\n");
   process.exit(0);
 });
 process.stdout.write("\\x1b]11;?\\x07");
@@ -235,12 +249,12 @@ const timer = setTimeout(() => {
 }, 2500);
 process.stdin.on("data", (chunk) => {
   buf += chunk.toString("binary");
-  const match = buf.match(new RegExp("\\\\x1b\\\\]" + code + ";rgb:[0-9a-f/]+\\\\x1b\\\\\\\\"));
+  const match = buf.match(new RegExp("\\\\x1b\\\\](" + code + ";rgb:[0-9a-f/]+)(?:\\\\x1b\\\\\\\\|\\\\x07)"));
   if (!match) {
     return;
   }
   clearTimeout(timer);
-  process.stdout.write("OSC_COLOR_OK:" + code + ":" + match[0].replace(/\\x1b/g, "ESC") + "\\n");
+  process.stdout.write("OSC_COLOR_OK:" + code + ":ESC]" + match[1] + "\\n");
   process.exit(0);
 });
 process.stdout.write("\\x1b]" + code + ";?\\x07");
@@ -842,7 +856,8 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
       expect(outputRow[0].char).toBe("R");
       expect(outputRow[0].fg).toBe(1); // ANSI red = 1
-      expect(outputRow[0].fgMode).toBe(1); // Mode 1 = 16 ANSI colors
+      // 16 ANSI colors (mode 1), or the same palette index written as a 256-color (mode 2).
+      expect([1, 2]).toContain(outputRow[0].fgMode);
 
       // The "$" after RED should have default color
       expect(outputRow[3].char).toBe("$");
@@ -927,7 +942,8 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
       expect(outputRow[0].char).toBe("B");
       expect(outputRow[0].bg).toBe(1); // ANSI red = 1
-      expect(outputRow[0].bgMode).toBe(1); // Mode 1 = 16 ANSI colors
+      // 16 ANSI colors (mode 1), or the same palette index written as a 256-color (mode 2).
+      expect([1, 2]).toContain(outputRow[0].bgMode);
     });
   });
 
@@ -1090,6 +1106,29 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       expect(ack).toMatch(/^DA_OK:\[\?[\d;]+c$/);
     });
 
+    it("answers a Kitty keyboard query from a foreground app exactly once", async () => {
+      const dir = mkdtempSync(join(tmpdir(), "terminal-kitty-helper-"));
+      temporaryDirs.push(dir);
+      const helperPath = join(dir, "helper.cjs");
+      writeFileSync(helperPath, KITTY_QUERY_HELPER_SCRIPT);
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: "/tmp",
+          shell: "/bin/sh",
+          env: { PS1: "$ " },
+        }),
+      );
+      await waitForLines(session, ["$"]);
+
+      session.send({ type: "input", data: `${process.execPath} ${helperPath}\r` });
+      await waitForState(session, (state) =>
+        getLines(state).some((line) => line.startsWith("KITTY_REPLIES:")),
+      );
+
+      expect(getLines(await readTerminalState(session))).toContain("KITTY_REPLIES:1");
+    });
+
     it("does not echo DA1 replies onto the prompt after the foreground app exits", async () => {
       const helperPath = writeDaHelper("terminal-da-cleanup-");
 
@@ -1185,7 +1224,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForState(session, hasOsc11OkLine);
 
       const ack = getLines(await readTerminalState(session)).find(isOsc11OkLine) ?? "";
-      expect(ack).toBe("OSC11_OK:ESC]11;rgb:0b0b/0b0b/0b0bESC\\");
+      expect(ack).toBe("OSC11_OK:ESC]11;rgb:0b0b/0b0b/0b0b");
     });
 
     it("reports the terminal creation palette for OSC 10/11/12 queries and sets COLORFGBG", async () => {
@@ -1222,7 +1261,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
           getLines(await readTerminalState(session)).find((line) =>
             line.startsWith(`OSC_COLOR_OK:${code}:`),
           ) ?? "";
-        expect(ack).toBe(`OSC_COLOR_OK:${code}:ESC]${code};${expected}ESC\\`);
+        expect(ack).toBe(`OSC_COLOR_OK:${code}:ESC]${code};${expected}`);
       }
     });
 
@@ -1257,7 +1296,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
           getLines(await readTerminalState(session)).find((line) =>
             line.startsWith(`OSC_COLOR_OK:${code}:`),
           ) ?? "";
-        expect(ack).toBe(`OSC_COLOR_OK:${code}:ESC]${code};${response}ESC\\`);
+        expect(ack).toBe(`OSC_COLOR_OK:${code}:ESC]${code};${response}`);
       }
     });
 
@@ -1312,7 +1351,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
 
       // Subsequent OSC 11 and DSR 996 queries immediately reflect the updated dark palette
       await runAtPrompt(session, `${process.execPath} ${oscHelper} 11`);
-      await waitForOutputLine(session, "OSC_COLOR_OK:11:ESC]11;rgb:1818/1b1b/1a1aESC\\");
+      await waitForOutputLine(session, "OSC_COLOR_OK:11:ESC]11;rgb:1818/1b1b/1a1a");
 
       await runAtPrompt(session, `${process.execPath} ${schemeHelper} query`);
       await waitForOutputLine(session, "SCHEME_QUERY_OK:1");
@@ -1429,15 +1468,13 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       session.send({ type: "input", data: "printf '\\033[2 q\\033[?25l'\r" });
 
       const deadline = Date.now() + 5000;
-      while (
-        !new TextDecoder().decode(session.serializeReplay().data).includes("\x1b[?25l\x1b[2 q")
-      ) {
+      const replayText = () => new TextDecoder().decode(session.serializeReplay().data);
+      while (!replayText().includes("\x1b[?25l") || !replayText().includes("\x1b[2 q")) {
         if (Date.now() > deadline) throw new Error("cursor presentation did not reach replay");
         await new Promise((resolve) => setTimeout(resolve, 20));
       }
-      expect(new TextDecoder().decode(session.serializeReplay().data)).toContain(
-        "\x1b[?25l\x1b[2 q",
-      );
+      expect(replayText()).toContain("\x1b[?25l");
+      expect(replayText()).toContain("\x1b[2 q");
     });
 
     it("grid cells have char and color attributes", async () => {

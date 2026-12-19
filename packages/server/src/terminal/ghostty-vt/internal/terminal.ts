@@ -88,11 +88,14 @@ export class GhosttyVtTerminal {
   private readonly cursorStyle = new CursorStyleTracker();
   private disposed = false;
   private readonly handlers: GhosttyCallbackHandlers;
+  private readonly modules: GhosttyCompiledModules;
+  private readonly options: GhosttyVtTerminalOptions;
 
-  constructor(
-    private readonly modules: GhosttyCompiledModules,
-    private readonly options: GhosttyVtTerminalOptions,
-  ) {
+  // Explicit fields rather than parameter properties: the dev terminal worker runs this
+  // file under node's type stripping, which cannot compile parameter properties.
+  constructor(modules: GhosttyCompiledModules, options: GhosttyVtTerminalOptions) {
+    this.modules = modules;
+    this.options = options;
     this.cols = options.cols;
     this.rows = options.rows;
     this.palette = options.palette;
@@ -223,7 +226,14 @@ export class GhosttyVtTerminal {
       return;
     }
     this.disposed = true;
-    this.session.runtime.freeTerminal(this.session.handle);
+    try {
+      this.session.runtime.freeTerminal(this.session.handle);
+    } catch (error) {
+      // A trapped instance cannot be freed; dropping it below releases its memory anyway.
+      if (!(error instanceof WebAssembly.RuntimeError)) {
+        throw error;
+      }
+    }
     // Dropping the runtime releases its whole linear memory to the garbage collector.
   }
 

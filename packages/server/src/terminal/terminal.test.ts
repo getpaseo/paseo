@@ -1451,7 +1451,8 @@ describe.skipIf(isPlatform("win32"))("colors", () => {
 
     expect(outputRow[0].char).toBe("R");
     expect(outputRow[0].fg).toBe(1); // ANSI red = 1
-    expect(outputRow[0].fgMode).toBe(1); // Mode 1 = 16 ANSI colors
+    // 16 ANSI colors (mode 1), or the same palette index written as a 256-color (mode 2).
+    expect([1, 2]).toContain(outputRow[0].fgMode);
 
     // The "$" after RED should have default color
     expect(outputRow[3].char).toBe("$");
@@ -1510,7 +1511,8 @@ describe.skipIf(isPlatform("win32"))("colors", () => {
 
     expect(outputRow[0].char).toBe("B");
     expect(outputRow[0].bg).toBe(1); // ANSI red = 1
-    expect(outputRow[0].bgMode).toBe(1); // Mode 1 = 16 ANSI colors
+    // 16 ANSI colors (mode 1), or the same palette index written as a 256-color (mode 2).
+    expect([1, 2]).toContain(outputRow[0].bgMode);
   });
 });
 
@@ -1992,7 +1994,9 @@ it.each([
   try {
     await new Promise<void>((resolve) => receiver.write(data, resolve));
     expect(styles).toEqual(input.style === undefined ? [] : [input.style]);
-    expect(ansi).toContain(`\x1b[?25${input.visible ? "h" : "l"}`);
+    // A client resets before a replay, and a reset terminal shows its cursor, so only a
+    // hidden cursor has to be stated.
+    expect(ansi.includes("\x1b[?25l")).toBe(!input.visible);
   } finally {
     receiver.dispose();
   }

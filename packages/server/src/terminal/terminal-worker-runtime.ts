@@ -21,7 +21,7 @@ import { listTerminalWorkerRecords, terminalWorkerDirectory } from "./terminal-w
 // A terminal worker outlives the installation that started it. An npm or desktop update
 // replaces that installation's files, so a worker launched from them would fail its next
 // terminal create (node-pty's spawn-helper, the zsh integration). A built daemon therefore
-// copies the worker bundle, its shell integration and node-pty into
+// copies the worker bundle, its shell integration, the libghostty-vt WASM and node-pty into
 // $PASEO_HOME/terminal-worker/<paseoVersion>-<content hash>/ and launches the worker from there.
 // The hash keeps two builds of one version (a local rebuild) from sharing a copy. A copy is
 // removed once no worker record names it: after a worker drains, after a kill cleanup, and at
@@ -31,6 +31,9 @@ export const TERMINAL_WORKER_BUNDLE_NAME = "terminal-worker.mjs";
 // Written last into a finished copy; a directory without it is an interrupted copy.
 const RUNTIME_MARKER = "paseo-terminal-worker-runtime.json";
 const TEMP_PREFIX = ".tmp-";
+// libghostty-vt's binaries, beside the bundle. An upgrade that changes them must not reuse a copy.
+const GHOSTTY_WASM_DIRECTORY = "wasm";
+const GHOSTTY_WASM_FILES = ["ghostty-vt.wasm", "ghostty-callbacks.wasm"];
 
 export class TerminalWorkerRuntimeError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -99,6 +102,9 @@ function runtimeName(input: {
 }): string {
   const hash = createHash("sha256");
   hash.update(readFileSync(path.join(input.bundleDirectory, TERMINAL_WORKER_BUNDLE_NAME)));
+  for (const file of GHOSTTY_WASM_FILES) {
+    hash.update(readFileSync(path.join(input.bundleDirectory, GHOSTTY_WASM_DIRECTORY, file)));
+  }
   hash.update(readFileSync(path.join(input.nodePtyDirectory, "package.json")));
   hash.update(`${process.platform}-${process.arch}`);
   const version = input.paseoVersion.replace(/[^A-Za-z0-9._-]/g, "_");
@@ -144,8 +150,8 @@ function isCompleteRuntime(directory: string): boolean {
 }
 
 /**
- * Copies the worker bundle, its shell integration and node-pty into this home, unless a finished
- * copy of the same content is already there. Returns the entry to launch from the copy.
+ * Copies the worker bundle, its shell integration, the libghostty-vt WASM and node-pty into this
+ * home, unless a finished copy of the same content is already there. Returns the entry to launch from the copy.
  */
 export function prepareTerminalWorkerRuntime(input: {
   paseoHome: string;
@@ -176,6 +182,10 @@ export function prepareTerminalWorkerRuntime(input: {
     copyTree(
       path.join(input.bundleDirectory, "shell-integration"),
       path.join(temporary, "shell-integration"),
+    );
+    copyTree(
+      path.join(input.bundleDirectory, GHOSTTY_WASM_DIRECTORY),
+      path.join(temporary, GHOSTTY_WASM_DIRECTORY),
     );
     copyNodePty(input.nodePtyDirectory, path.join(temporary, "node_modules", "node-pty"));
     writeFileSync(

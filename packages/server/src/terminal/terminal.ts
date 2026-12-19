@@ -687,17 +687,6 @@ export async function createTerminal(
   const activityTracker = new TerminalActivityTracker();
   const activityChangeListeners = new Set<(transition: TerminalActivityTransition) => void>();
 
-  const terminal = createHeadlessTerminalEmulator({
-    rows,
-    cols,
-    palette: resolveTerminalPalette(defaultColors),
-    callbacks: {
-      onWritePty: (data) => ptyProcess.write(data),
-      onTitleChange: handleTerminalTitleChange,
-      onCommandFinished: emitCommandFinished,
-    },
-  });
-
   ensureNodePtySpawnHelperExecutableForCurrentPlatform();
 
   // Create PTY
@@ -717,13 +706,32 @@ export async function createTerminal(
 
   await assertTerminalCommandCanStart({ command, cwd, env: terminalEnv });
 
-  const ptyProcess = pty.spawn(spawnCommand, spawnArgs, {
-    name: "xterm-256color",
-    cols,
+  const terminal = await createHeadlessTerminalEmulator({
     rows,
-    cwd,
-    env: terminalEnv,
+    cols,
+    // ConPTY keeps its own screen buffer, so growing the screen must not pull history back in.
+    resizePullScrollback: process.platform !== "win32",
+    palette: resolveTerminalPalette(defaultColors),
+    callbacks: {
+      onWritePty: (data) => ptyProcess.write(data),
+      onTitleChange: handleTerminalTitleChange,
+      onCommandFinished: emitCommandFinished,
+    },
   });
+
+  let ptyProcess: pty.IPty;
+  try {
+    ptyProcess = pty.spawn(spawnCommand, spawnArgs, {
+      name: "xterm-256color",
+      cols,
+      rows,
+      cwd,
+      env: terminalEnv,
+    });
+  } catch (error) {
+    terminal.dispose();
+    throw error;
+  }
 
   function emitTitleChange(nextTitle: string | undefined): void {
     if (title === nextTitle) {
@@ -865,7 +873,8 @@ export async function createTerminal(
     }
     clearPendingTitleChange();
     activityTracker.dispose();
-    terminal.dispose();
+    // The emulator stays readable: the worker still reads the exited session's size, output and
+    // replay while it publishes the exit. It is reclaimed with the session.
     listeners.clear();
     exitListeners.clear();
     commandFinishedListeners.clear();
@@ -879,9 +888,9 @@ export async function createTerminal(
         return;
       }
       // Commit protocol modes with the parsed bytes, so a replay cut cannot
-      // combine an older xterm buffer with modes from queued future output.
-      const inputModeUpdate = inputModeTracker.feed(data);
-      for (const response of inputModeUpdate.responses) ptyProcess.write(response);
+      // combine an older screen with modes from queued future output. The emulator
+      // answers the Kitty keyboard query; the tracker only records modes for the preamble.
+      inputModeTracker.feed(data);
       stateRevision += 1;
       for (const listener of listeners) {
         listener({ type: "output", data, revision: stateRevision });

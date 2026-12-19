@@ -113,6 +113,17 @@ function terminalCommandWithStopFile(cwd: string, script = "") {
   );
 }
 
+// libghostty-vt drops history a page at a time, so a full 10,000-line history keeps a little
+// fewer than 10,000 lines (about 9,700 to 9,950 at 80 to 200 columns); xterm keeps exactly 10,000.
+function expectRetainedHistory(retained: number, expectedWithoutPruning: number): void {
+  if (expectedWithoutPruning < 9_500) {
+    expect(retained).toBe(expectedWithoutPruning);
+    return;
+  }
+  expect(retained).toBeGreaterThanOrEqual(9_500);
+  expect(retained).toBeLessThanOrEqual(10_000);
+}
+
 async function waitForCondition(
   predicate: () => boolean | Promise<boolean>,
   timeoutMs: number,
@@ -2884,11 +2895,9 @@ it.each([3000, 12050])(
           if (event.type === "data") chunks.push(event.data);
         },
       );
-      expect(metadata).toMatchObject({
-        rows: 4,
-        cols: 80,
-        retainedHistoryLines: Math.min(10000, count - 3),
-      });
+      expect(metadata).toMatchObject({ rows: 4, cols: 80 });
+      const retained = metadata.retainedHistoryLines;
+      expectRetainedHistory(retained, Math.min(10_000, count - 3));
       expect(chunks.every((chunk) => chunk.byteLength <= 64 * 1024)).toBe(true);
       const restored = new xterm.Terminal({
         rows: 4,
@@ -2904,7 +2913,7 @@ it.each([3000, 12050])(
         ).filter((line) => line.includes("row-"));
         expect({ row: buffer.cursorY, col: buffer.cursorX }).toEqual({ row: 3, col: 13 });
         expect(buffer.getLine(buffer.length - 1)!.translateToString(true)).toBe("ROWS-COMPLETE");
-        expect(labels).toHaveLength(Math.min(count, history + 3));
+        expect(labels).toHaveLength(Math.min(retained, history) + 3);
         expect(labels[0]).toContain("row-" + String(count - labels.length).padStart(5, "0"));
         expect(labels.at(-1)).toContain("row-" + String(count - 1).padStart(5, "0") + " 界é🙂");
       } finally {
@@ -3013,7 +3022,7 @@ it.each([false, true])(
         15000,
       );
       const initial = payloads(phone)[0]!;
-      expect((await parse(initial)).history).toBe(10000);
+      expectRetainedHistory((await parse(initial)).history, 10_000);
       pressure = true;
       session.send({ type: "input", data: "BURST" });
       await waitForCondition(() => payloads(phone).length >= 2, 15000);
@@ -3077,7 +3086,7 @@ it.each([false, true])(
       await viewers.attach(fresh, "reattach", restore);
       await waitForCondition(() => payloads(fresh).length === 1, 15000);
       const reattached = await parse(payloads(fresh)[0]!);
-      expect(reattached.history).toBe(10000);
+      expectRetainedHistory(reattached.history, 10_000);
       expect(reattached.text).toContain("row-16049");
       expect(reattached.text).toContain("ECHO:AFTER-CATCH-UP");
       expect(viewers.ended(desktop)).toHaveLength(0);

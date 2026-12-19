@@ -39,7 +39,10 @@ function makeDir(prefix: string): string {
 }
 
 // A built bundle directory and a node-pty package shaped like the real ones.
-function makeSources(bundleSource = "export {};\n"): {
+function makeSources(
+  bundleSource = "export {};\n",
+  ghosttyVtWasm = "vt wasm",
+): {
   bundleDirectory: string;
   nodePtyDirectory: string;
 } {
@@ -47,6 +50,9 @@ function makeSources(bundleSource = "export {};\n"): {
   writeFileSync(path.join(bundleDirectory, "terminal-worker.mjs"), bundleSource);
   mkdirSync(path.join(bundleDirectory, "shell-integration", "zsh"), { recursive: true });
   writeFileSync(path.join(bundleDirectory, "shell-integration", "zsh", ".zshenv"), "# zsh\n");
+  mkdirSync(path.join(bundleDirectory, "wasm"));
+  writeFileSync(path.join(bundleDirectory, "wasm", "ghostty-vt.wasm"), ghosttyVtWasm);
+  writeFileSync(path.join(bundleDirectory, "wasm", "ghostty-callbacks.wasm"), "callbacks wasm");
   const nodePtyDirectory = makeDir("tw-node-pty-");
   writeFileSync(path.join(nodePtyDirectory, "package.json"), '{"version":"1.2.3"}\n');
   mkdirSync(path.join(nodePtyDirectory, "lib"));
@@ -105,6 +111,10 @@ describe("terminal worker runtime copy", () => {
     expect(entry.scriptPath).toBe(path.join(directory, "terminal-worker.mjs"));
     expect(entry.execArgv).toEqual([]);
     expect(existsSync(path.join(directory, "shell-integration", "zsh", ".zshenv"))).toBe(true);
+    expect(readFileSync(path.join(directory, "wasm", "ghostty-vt.wasm"), "utf8")).toBe("vt wasm");
+    expect(readFileSync(path.join(directory, "wasm", "ghostty-callbacks.wasm"), "utf8")).toBe(
+      "callbacks wasm",
+    );
     const nodePty = path.join(directory, "node_modules", "node-pty");
     expect(existsSync(path.join(nodePty, "lib", "index.js"))).toBe(true);
     expect(readdirSync(path.join(nodePty, "prebuilds"))).toEqual([
@@ -141,6 +151,23 @@ describe("terminal worker runtime copy", () => {
     expect(again.runtime).toBe(first.runtime);
     expect(statSync(marker).size).toBe("// the running copy\n".length);
     expect(rebuilt.runtime).not.toBe(first.runtime);
+  });
+
+  it("makes a new copy when a libghostty-vt binary changes", () => {
+    const home = makeDir("tw-runtime-home-");
+    const first = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...makeSources("export {};\n", "vt wasm 1.1.0"),
+    });
+    const upgraded = prepareTerminalWorkerRuntime({
+      paseoHome: home,
+      paseoVersion: "1.0.0",
+      ...makeSources("export {};\n", "vt wasm 1.2.0"),
+    });
+
+    expect(upgraded.runtime).not.toBe(first.runtime);
+    expect(existsSync(first.scriptPath)).toBe(true);
   });
 
   it("replaces a copy an earlier run left unfinished", () => {
@@ -329,5 +356,21 @@ describe("terminal worker bundle", () => {
       packages.map(() => "node-pty"),
     );
     expect(existsSync(path.join(outDir, "shell-integration", "zsh"))).toBe(true);
+  });
+
+  it("ships the libghostty-vt binaries beside the bundle", async () => {
+    const outDir = makeDir("tw-bundle-build-");
+    const script = fileURLToPath(
+      new URL("../../scripts/build-terminal-worker.mjs", import.meta.url),
+    );
+    const { buildTerminalWorkerBundle } = (await import(script)) as {
+      buildTerminalWorkerBundle(input: { outDir: string }): Promise<void>;
+    };
+    await buildTerminalWorkerBundle({ outDir });
+
+    for (const name of ["ghostty-vt.wasm", "ghostty-callbacks.wasm"]) {
+      const source = readFileSync(new URL(`./ghostty-vt/wasm/${name}`, import.meta.url));
+      expect(readFileSync(path.join(outDir, "wasm", name)).equals(source)).toBe(true);
+    }
   });
 });

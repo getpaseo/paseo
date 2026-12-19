@@ -1,6 +1,8 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHeadlessTerminalEmulator, resolveTerminalVtEngine } from "./headless-terminal.js";
+import { resolveTerminalPalette } from "./terminal-palette.js";
 import { cursorColAfter } from "./test-utils/emulator-cursor.js";
 
 const EMOJI_ROW = "A😀👍❤️👋🏽🇰🇷👨‍👩‍👧B";
@@ -43,5 +45,109 @@ describe("createHeadlessTerminalEmulator", () => {
 
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe(String(EMOJI_ROW_END_COL));
+  });
+});
+
+async function createEmulator(replies: string[]) {
+  return createHeadlessTerminalEmulator({
+    rows: 4,
+    cols: 20,
+    palette: resolveTerminalPalette(undefined),
+    callbacks: {
+      onWritePty: (data) => replies.push(data),
+      onTitleChange: () => {},
+      onCommandFinished: () => {},
+    },
+  });
+}
+
+describe("resolveTerminalVtEngine", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("uses ghostty unless PASEO_TERMINAL_VT_ENGINE asks for xterm", () => {
+    expect(resolveTerminalVtEngine({})).toBe("ghostty");
+    expect(resolveTerminalVtEngine({ PASEO_TERMINAL_VT_ENGINE: "" })).toBe("ghostty");
+    expect(resolveTerminalVtEngine({ PASEO_TERMINAL_VT_ENGINE: "ghostty" })).toBe("ghostty");
+    expect(resolveTerminalVtEngine({ PASEO_TERMINAL_VT_ENGINE: "xterm" })).toBe("xterm");
+    expect(resolveTerminalVtEngine({ PASEO_TERMINAL_VT_ENGINE: " XTERM " })).toBe("xterm");
+  });
+
+  it("warns once about an unrecognized engine and uses ghostty", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    expect(resolveTerminalVtEngine({ PASEO_TERMINAL_VT_ENGINE: "vte" })).toBe("ghostty");
+    expect(resolveTerminalVtEngine({ PASEO_TERMINAL_VT_ENGINE: "vte" })).toBe("ghostty");
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain("PASEO_TERMINAL_VT_ENGINE");
+  });
+});
+
+describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
+  beforeEach(() => {
+    vi.stubEnv("PASEO_TERMINAL_VT_ENGINE", engine);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("answers a Kitty keyboard query exactly once", async () => {
+    const replies: string[] = [];
+    const terminal = await createEmulator(replies);
+    try {
+      await new Promise<void>((resolve) => terminal.write("\x1b[>1u\x1b[?u", resolve));
+
+      expect(replies).toEqual(["\x1b[?1u"]);
+    } finally {
+      terminal.dispose();
+    }
+  });
+
+  it("captures the requested rows, padding blank trailing rows", async () => {
+    const terminal = await createEmulator([]);
+    try {
+      await new Promise<void>((resolve) => terminal.write("one\r\ntwo   \r\n", resolve));
+
+      expect(terminal.captureLines()).toEqual({ lines: ["one", "two", "", ""], totalLines: 4 });
+      expect(terminal.captureLines({ start: -3, end: 99 }).lines).toEqual(["two", "", ""]);
+      expect(terminal.captureLines({ start: 2, end: 1 }).lines).toEqual([]);
+    } finally {
+      terminal.dispose();
+    }
+  });
+
+  it("returns the last logical output lines without blank lines around them", async () => {
+    const terminal = await createEmulator([]);
+    try {
+      const wrapped = "x".repeat(25);
+      await new Promise<void>((resolve) =>
+        terminal.write(`\r\n\r\nfirst\r\n${wrapped}\r\nlast\r\n\r\n`, resolve),
+      );
+
+      expect(terminal.extractLastOutputLines(2)).toEqual([wrapped, "last"]);
+      expect(terminal.extractLastOutputLines(10)).toEqual(["first", wrapped, "last"]);
+    } finally {
+      terminal.dispose();
+    }
+  });
+
+  it("reports a color scheme change only while the program asked for reports", async () => {
+    const terminal = await createEmulator([]);
+    try {
+      const light = resolveTerminalPalette({ background: "#ffffff", foreground: "#000000" });
+      const dark = resolveTerminalPalette(undefined);
+
+      expect(terminal.setPalette(light)).toEqual({});
+      await new Promise<void>((resolve) => terminal.write("\x1b[?2031h", resolve));
+
+      expect(terminal.setPalette(dark)).toEqual({ report: "\x1b[?997;1n" });
+      expect(terminal.setPalette(dark)).toEqual({});
+      await new Promise<void>((resolve) => terminal.write("\x1b[?2031l", resolve));
+      expect(terminal.setPalette(light)).toEqual({});
+    } finally {
+      terminal.dispose();
+    }
   });
 });

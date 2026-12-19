@@ -1,8 +1,8 @@
 # ghostty-vt
 
-A VT terminal backed by the official, unpatched `libghostty-vt` WASM build. Nothing in the daemon
-imports this module yet. It imports nothing from the rest of `packages/server`, so it can move to a
-shared package when a second consumer needs it.
+A VT terminal backed by the official, unpatched `libghostty-vt` WASM build. The daemon uses it
+through `headless-terminal.ts`. It imports nothing from the rest of `packages/server`, so it can move
+to a shared package when a second consumer needs it.
 
 ```ts
 const ghostty = await loadGhosttyVtModule();

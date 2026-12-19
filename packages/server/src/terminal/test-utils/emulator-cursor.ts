@@ -4,7 +4,7 @@ import { resolveTerminalPalette } from "../terminal-palette.js";
 /** Column the emulator's cursor reaches after `text`, read from its DSR 6 reply. */
 export async function cursorColAfter(text: string): Promise<number> {
   const replies: string[] = [];
-  const terminal = createHeadlessTerminalEmulator({
+  const terminal = await createHeadlessTerminalEmulator({
     rows: 2,
     cols: 40,
     palette: resolveTerminalPalette(undefined),
