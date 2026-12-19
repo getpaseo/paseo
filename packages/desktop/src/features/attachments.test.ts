@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -209,6 +209,38 @@ describe("desktop attachment files", () => {
 
     await Promise.all([w1Sweep, w2QueuedSweep, w2Read]);
     await expect(readFile(preview.path)).resolves.toEqual(Buffer.from([9, 8, 7]));
+  });
+
+  it("does not let GC delete a file written after the collection started", async () => {
+    await useTempPaseoHome();
+    const manager = createDesktopAttachmentManager();
+    manager.registerWindow(1);
+    manager.registerWindow(2);
+
+    const stale = await manager.writeAttachmentBytes(
+      { attachmentId: "att_race", bytes: new Uint8Array([1]), extension: ".png" },
+      1,
+    );
+    // Both windows report nothing, so att_race is collectable.
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 1);
+    await manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 2);
+    // Recreate the stale file on disk without any window touching it, so only
+    // the in-flight collection below can see it as unreferenced.
+    await mkdir(path.dirname(stale.path), { recursive: true });
+    await writeFile(stale.path, Buffer.from([1]));
+
+    // Window 2 rewrites the same attachment while window 1's collection is in
+    // flight. The write starts after the collection began, so the file it
+    // produces must survive the sweep.
+    const collecting = manager.garbageCollectManagedAttachmentFiles({ referencedIds: [] }, 1);
+    const writing = manager.writeAttachmentBytes(
+      { attachmentId: "att_race", bytes: new Uint8Array([7, 7, 7]), extension: ".png" },
+      2,
+    );
+    const [deleted, written] = await Promise.all([collecting, writing]);
+
+    expect(deleted).toBe(0);
+    await expect(readFile(written.path)).resolves.toEqual(Buffer.from([7, 7, 7]));
   });
 
   it("finds existing managed attachments and returns null when missing", async () => {
