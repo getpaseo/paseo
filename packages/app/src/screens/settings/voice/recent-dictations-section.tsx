@@ -3,7 +3,9 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import * as Clipboard from "expo-clipboard";
-import { Copy, RefreshCcw, Trash2 } from "lucide-react-native";
+import Copy from "lucide-react-native/icons/copy";
+import RefreshCcw from "lucide-react-native/icons/refresh-ccw";
+import Trash2 from "lucide-react-native/icons/trash";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { Button } from "@/components/ui/button";
@@ -16,7 +18,7 @@ import {
 } from "@/dictation/recordings";
 import { transcribeRecording } from "@/dictation/recordings/transcribe-recording";
 import { useDictationRecordings } from "@/dictation/recordings/use-dictation-recordings";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 
@@ -99,12 +101,13 @@ function RecordingRow({
   const { t, i18n } = useTranslation();
   const toast = useToast();
   const client = useHostRuntimeClient(serverId);
+  const isConnected = useHostRuntimeIsConnected(serverId);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
   const { id, outcome } = recording;
 
   const retry = useCallback(async () => {
-    if (!client) return;
+    if (!client || !isConnected) return;
     setRetrying(true);
     setRetryError(null);
     const store = getDictationRecordingStore();
@@ -121,7 +124,7 @@ function RecordingRow({
     } finally {
       setRetrying(false);
     }
-  }, [client, id, t]);
+  }, [client, id, isConnected, t]);
 
   const copy = useCallback(async () => {
     if (outcome.kind !== "transcribed") return;
@@ -169,7 +172,7 @@ function RecordingRow({
           variant="outline"
           leftIcon={RefreshCcw}
           loading={retrying}
-          disabled={!client?.isConnected}
+          disabled={!client || !isConnected}
           onPress={retry}
           accessibilityLabel={t("settings.voice.recordings.retry")}
         >
