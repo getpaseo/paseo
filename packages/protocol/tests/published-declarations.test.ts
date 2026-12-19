@@ -1,10 +1,20 @@
 import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import ts from "typescript";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const run = promisify(execFile);
@@ -38,9 +48,9 @@ function packageNameOf(specifier: string): string {
 }
 
 function bareImportSpecifiers(declaration: string): string[] {
-  const matches = declaration.matchAll(/(?:from\s*|import\s*\(\s*|import\s+)["']([^"']+)["']/g);
-  return [...matches]
-    .map((match) => match[1])
+  return ts
+    .preProcessFile(declaration, true, true)
+    .importedFiles.map((imported) => imported.fileName)
     .filter((specifier) => !specifier.startsWith(".") && !specifier.startsWith("node:"));
 }
 
@@ -67,20 +77,14 @@ beforeAll(async () => {
     { cwd: protocolRoot },
   );
 
-  await writeFile(
-    join(installedPackage, "package.json"),
-    JSON.stringify({
-      name: "@getpaseo/protocol",
-      type: "module",
-      exports: { "./*": { types: "./dist/*.d.ts" } },
-    }),
-  );
+  await copyFile(join(protocolRoot, "package.json"), join(installedPackage, "package.json"));
   const nodeModules = join(scratch, "consumer/node_modules");
-  await symlink(dirname(require.resolve("zod/package.json")), join(nodeModules, "zod"));
+  await symlink(dirname(require.resolve("zod/package.json")), join(nodeModules, "zod"), "junction");
   await mkdir(join(nodeModules, "@types"), { recursive: true });
   await symlink(
     dirname(require.resolve("@types/node/package.json")),
     join(nodeModules, "@types/node"),
+    "junction",
   );
 }, 180_000);
 
@@ -145,5 +149,53 @@ describe("published @getpaseo/protocol declarations", () => {
     );
 
     expect(result).toEqual({ exitCode: 0, output: "" });
+  });
+
+  it("declare the same validator contract as zod-aot's CompiledSchema", async () => {
+    // The generator swaps zod-aot's type for a local copy; a compiler upgrade that changes the
+    // contract must fail here instead of leaving two definitions to compare by hand.
+    const scratchRoot = join(protocolRoot, "codegen/generated");
+    await mkdir(scratchRoot, { recursive: true });
+    const checkDir = await mkdtemp(join(scratchRoot, "paseo-compiled-schema-"));
+    try {
+      await writeFile(
+        join(checkDir, "contract.ts"),
+        [
+          'import type { CompiledSchema } from "zod-aot";',
+          'import { WSOutboundEnvelope } from "../../../src/generated/validation/ws-outbound.aot.js";',
+          "type Local = typeof WSOutboundEnvelope;",
+          "export const toCompiler: CompiledSchema<unknown> = {} as Local;",
+          "export const toLocal: Local = {} as CompiledSchema<unknown>;",
+          "",
+        ].join("\n"),
+      );
+      await writeFile(
+        join(checkDir, "tsconfig.json"),
+        JSON.stringify({
+          extends: join(protocolRoot, "tsconfig.json"),
+          compilerOptions: {
+            noEmit: true,
+            rootDir: protocolRoot,
+            declaration: false,
+            declarationMap: false,
+          },
+          include: ["contract.ts"],
+        }),
+      );
+
+      const result = await run(process.execPath, [tscBin, "-p", join(checkDir, "tsconfig.json")], {
+        cwd: protocolRoot,
+      }).then(
+        () => ({ exitCode: 0, output: "" }),
+        (error: { code: number; stdout: string }) => ({
+          exitCode: error.code,
+          output: error.stdout,
+        }),
+      );
+
+      expect(result).toEqual({ exitCode: 0, output: "" });
+    } finally {
+      await rm(checkDir, { recursive: true, force: true });
+    }
   });
 }, 180_000);
