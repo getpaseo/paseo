@@ -68,9 +68,18 @@ interface BuildOptions {
   tunnelManager?: TunnelManager | null;
   workspace?: PersistedWorkspaceRecord | null;
   spawnThrows?: string;
+  spawnImpl?: (options: SpawnWorkspaceScriptOptions) => Promise<WorktreeScriptResult>;
   runtimeStore?: Pick<WorkspaceRuntimeStore, "get">;
   automationError?: Error;
   getGlobalServicePorts?: () => Promise<PaseoServicePortAllocation | undefined>;
+}
+
+function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
 }
 
 function buildService(options: BuildOptions = {}) {
@@ -103,6 +112,9 @@ function buildService(options: BuildOptions = {}) {
       spawnCalls.push(spawnOptions);
       if (options.spawnThrows) {
         throw new Error(options.spawnThrows);
+      }
+      if (options.spawnImpl) {
+        return options.spawnImpl(spawnOptions);
       }
       spawnOptions.onLifecycleChanged?.();
       return {
@@ -533,5 +545,148 @@ describe("start", () => {
         },
       },
     ]);
+  });
+});
+
+describe("launch concurrency", () => {
+  function writeScriptsConfig(scripts: Record<string, { command: string }>): string {
+    const dir = mkdtempSync(join(tmpdir(), "workspace-scripts-"));
+    tempDirs.push(dir);
+    writeFileSync(join(dir, "paseo.json"), JSON.stringify({ scripts }));
+    return dir;
+  }
+
+  function registeringSpawnImpl(
+    runtimeStore: WorkspaceScriptRuntimeStore,
+    gate: { promise: Promise<void> },
+    onEntered: () => void,
+  ) {
+    return async (spawnOptions: SpawnWorkspaceScriptOptions): Promise<WorktreeScriptResult> => {
+      onEntered();
+      await gate.promise;
+      const terminalId = `terminal-${spawnOptions.scriptName}`;
+      runtimeStore.set({
+        workspaceId: spawnOptions.workspaceId,
+        scriptName: spawnOptions.scriptName,
+        type: "script",
+        lifecycle: "running",
+        terminalId,
+        exitCode: null,
+        port: null,
+      });
+      spawnOptions.onLifecycleChanged?.();
+      return { scriptName: spawnOptions.scriptName, port: null, terminalId };
+    };
+  }
+
+  test("rejects a second concurrent launch of the same script and spawns only one process", async () => {
+    const dir = writeScriptsConfig({ app: { command: "npm run app" } });
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    const gate = deferred();
+    const entered = deferred();
+    const { service, spawnCalls } = buildService({
+      workspace: { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord,
+      scriptRuntimeStore: runtimeStore,
+      spawnImpl: registeringSpawnImpl(runtimeStore, gate, () => entered.resolve()),
+    });
+
+    const first = service.launch({ workspaceId: "ws-1", scriptName: "app" });
+    await entered.promise;
+
+    const second = service.launch({ workspaceId: "ws-1", scriptName: "app" });
+    const secondAssertion = expect(second).rejects.toThrow("Script 'app' is already running");
+    gate.resolve();
+
+    await expect(first).resolves.toMatchObject({
+      scriptName: "app",
+      lifecycle: "running",
+      terminalId: "terminal-app",
+    });
+    await secondAssertion;
+    expect(spawnCalls).toHaveLength(1);
+  });
+
+  test("launches different scripts concurrently", async () => {
+    const dir = writeScriptsConfig({
+      app: { command: "npm run app" },
+      web: { command: "npm run web" },
+    });
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    const gate = deferred();
+    const bothEntered = deferred();
+    let enteredCount = 0;
+    const { service, spawnCalls } = buildService({
+      workspace: { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord,
+      scriptRuntimeStore: runtimeStore,
+      spawnImpl: registeringSpawnImpl(runtimeStore, gate, () => {
+        enteredCount += 1;
+        if (enteredCount === 2) {
+          bothEntered.resolve();
+        }
+      }),
+    });
+
+    const appLaunch = service.launch({ workspaceId: "ws-1", scriptName: "app" });
+    const webLaunch = service.launch({ workspaceId: "ws-1", scriptName: "web" });
+    await bothEntered.promise;
+    expect(spawnCalls.map((call) => call.scriptName)).toEqual(["app", "web"]);
+
+    gate.resolve();
+    await expect(appLaunch).resolves.toMatchObject({ scriptName: "app", lifecycle: "running" });
+    await expect(webLaunch).resolves.toMatchObject({ scriptName: "web", lifecycle: "running" });
+    expect(runtimeStore.listForWorkspace("ws-1")).toHaveLength(2);
+  });
+
+  test("stop during launch waits for the launch and kills its terminal without orphans", async () => {
+    const dir = writeScriptsConfig({ app: { command: "npm run app" } });
+    const runtimeStore = new WorkspaceScriptRuntimeStore();
+    const gate = deferred();
+    const entered = deferred();
+    const killedTerminalIds: string[] = [];
+    const terminalManager = {
+      getTerminal: (terminalId: string) => (terminalId === "terminal-app" ? {} : undefined),
+      async killTerminalAndWait(terminalId: string) {
+        killedTerminalIds.push(terminalId);
+        runtimeStore.set({
+          workspaceId: "ws-1",
+          scriptName: "app",
+          type: "script",
+          lifecycle: "stopped",
+          terminalId,
+          exitCode: 143,
+          port: null,
+        });
+      },
+    } as unknown as TerminalManager;
+    const { service, spawnCalls } = buildService({
+      workspace: { workspaceId: "ws-1", cwd: dir } as PersistedWorkspaceRecord,
+      scriptRuntimeStore: runtimeStore,
+      terminalManager,
+      spawnImpl: registeringSpawnImpl(runtimeStore, gate, () => entered.resolve()),
+    });
+
+    const launch = service.launch({ workspaceId: "ws-1", scriptName: "app" });
+    await entered.promise;
+
+    const stop = service.stop({ workspaceId: "ws-1", scriptName: "app" });
+    const stopAssertion = expect(stop).resolves.toMatchObject({
+      scriptName: "app",
+      lifecycle: "stopped",
+      terminalId: "terminal-app",
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    gate.resolve();
+
+    await expect(launch).resolves.toMatchObject({
+      scriptName: "app",
+      terminalId: "terminal-app",
+    });
+    await stopAssertion;
+    expect(spawnCalls).toHaveLength(1);
+    expect(killedTerminalIds).toEqual(["terminal-app"]);
+    expect(runtimeStore.get({ workspaceId: "ws-1", scriptName: "app" })).toMatchObject({
+      lifecycle: "stopped",
+      terminalId: "terminal-app",
+    });
   });
 });
