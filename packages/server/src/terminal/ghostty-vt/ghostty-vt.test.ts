@@ -7,6 +7,7 @@ import {
   type GhosttyVtTerminal,
   type GhosttyVtTerminalOptions,
 } from "./index.js";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { replayIntoXterm, snapshotXterm, textRows, writeAndWait } from "./xterm-receiver.js";
 
 const ESC = String.fromCharCode(0x1b);
@@ -585,11 +586,10 @@ describe("loading", () => {
   });
 
   it("reads assets from the directory it is given, as a path or a URL with or without a slash", async () => {
-    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
-    const { tmpdir } = await import("node:os");
+    const { writeFile } = await import("node:fs/promises");
     const { join } = await import("node:path");
     const { pathToFileURL } = await import("node:url");
-    const directory = await mkdtemp(join(tmpdir(), "ghostty-vt-assets-"));
+    const directory = await createTempDir("ghostty-vt-assets-");
     try {
       const { vtWasm, callbacksWasm } = await readBinaries();
       await writeFile(join(directory, "ghostty-vt.wasm"), vtWasm);
@@ -600,7 +600,7 @@ describe("loading", () => {
         expect(loaded.version).toBe(ghostty.version);
       }
     } finally {
-      await rm(directory, { recursive: true, force: true });
+      await removeTempDir(directory);
     }
   });
 });
