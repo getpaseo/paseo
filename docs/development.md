@@ -29,6 +29,11 @@ the titlebar row. Production builds leave the variable unset and show no label.
 
 `npm run dev` is only a shorthand for `npm run dev:server`. Keep `127.0.0.1:6767` for the packaged app and production-style `~/.paseo` state.
 
+Keep Expo's default exclusions when adding Metro watch rules. Exclude `packages/server/dist`
+because replacing generated plugin directories can leave Windows watchers busy while Metro
+is idle. Keep the client, protocol, and relay builds in the watch set because the renderer
+imports them.
+
 ## Experimental GPUI client
 
 The opt-in [GPUI target](../packages/app/gpui/README.md) runs the existing React
