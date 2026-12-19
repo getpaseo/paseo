@@ -33,9 +33,9 @@ const CLICK_POINTS = [
 /** Static overlays and a sibling window control mirror the app shell ownership. */
 function buildFixtureHtml(appStyles) {
   const dragOverlay =
-    'style="position:absolute;top:0;left:0;display:block;width:100%;height:100%;-webkit-app-region:drag"';
-  const button = (id, style) =>
-    `<button id="${id}" style="${style}" onclick="count('${id}')">${id}</button>`;
+    'data-window-drag-region="" style="position:absolute;top:0;left:0;display:block;width:100%;height:100%;-webkit-app-region:drag"';
+  const button = (id, style, attrs = "") =>
+    `<button id="${id}" ${attrs} style="${style}" onclick="count('${id}')">${id}</button>`;
   return `<!doctype html><html><head><meta charset="utf-8"><style>${appStyles}</style>
 <style>html,body{margin:0;width:100%;height:100%;background:#161616;color:#ddd;font:12px -apple-system,sans-serif;user-select:none}
 .pane{position:absolute}</style></head><body>
@@ -56,14 +56,14 @@ function buildFixtureHtml(appStyles) {
 <div class="pane" style="left:250px;top:36px;width:750px;height:28px">
   <div ${dragOverlay}></div>
 </div>
-<!-- The sidebar toggle belongs to the window, outside every drag surface subtree. -->
-${button("window-toggle", "position:absolute;left:10px;top:6px;width:60px;height:24px;z-index:2")}
-<div id="focusable" tabindex="0" onclick="count('focusable')"
+<!-- Window-owned controls mounted outside drag containers opt in via data-window-no-drag. -->
+${button("window-toggle", "position:absolute;left:10px;top:6px;width:60px;height:24px;z-index:2", 'data-window-no-drag=""')}
+<div id="focusable" tabindex="0" data-window-no-drag="" onclick="count('focusable')"
      style="position:absolute;left:290px;top:6px;width:60px;height:24px;z-index:2">Focusable</div>
-<div id="negative-button" role="button" tabindex="-1" onclick="count('negative-button')"
+<div id="negative-button" role="button" tabindex="-1" data-window-no-drag="" onclick="count('negative-button')"
      style="position:absolute;left:370px;top:6px;width:60px;height:24px;z-index:2">Button</div>
 <div class="pane" id="chat-root" style="left:250px;top:64px;width:750px;height:536px;overflow:clip">
-  <div id="scroller" tabindex="-1" data-window-content
+  <div id="scroller" tabindex="-1"
        style="width:100%;height:100%;overflow-y:auto;overflow-x:clip;outline:none">
     <div id="chat-inner" style="height:2000px;position:relative">
       <a id="chat-link" href="#" onclick="event.preventDefault();count('chat-link')" style="position:absolute;left:250px;top:160px;width:180px;height:24px">Chat link</a>
@@ -72,10 +72,11 @@ ${button("window-toggle", "position:absolute;left:10px;top:6px;width:60px;height
     </div>
   </div>
 </div>
+<div id="paseo-browser-resident-webviews" style="position:fixed;left:0;top:0;width:100vw;height:100vh;overflow:visible;pointer-events:none;z-index:0"></div>
 <div id="overlay-root" style="position:fixed;inset:0;pointer-events:none;z-index:9999">
   ${button("portal-btn", "position:fixed;left:460px;top:6px;width:60px;height:24px;pointer-events:auto")}
 </div>
-<div style="position:fixed;inset:0;pointer-events:none;z-index:9999">
+<div data-window-overlay-host="" style="position:fixed;inset:0;pointer-events:none;z-index:9999">
   ${button("floating-btn", "position:fixed;left:755px;top:6px;width:60px;height:24px;pointer-events:auto")}
 </div>
 <script>
@@ -83,6 +84,23 @@ ${button("window-toggle", "position:absolute;left:10px;top:6px;width:60px;height
   window.count = (id) => { window.__clicks[id] = (window.__clicks[id] || 0) + 1; };
   window.__fixture = {
     setScroll(value) { document.getElementById("scroller").scrollTop = value; return this.snapshot(); },
+    parkBrowserTab() {
+      return new Promise((resolve) => {
+        const host = document.getElementById("paseo-browser-resident-webviews");
+        const surface = document.createElement("div");
+        surface.setAttribute("data-paseo-browser-surface", "parked-tab");
+        surface.setAttribute("aria-hidden", "true");
+        surface.setAttribute("inert", "");
+        surface.setAttribute("tabindex", "-1");
+        surface.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;opacity:1;pointer-events:none;display:block;visibility:visible";
+        const webview = document.createElement("webview");
+        webview.setAttribute("src", "data:text/html,<h1>Parked browser tab</h1><button>Action</button>");
+        webview.style.cssText = "display:inline-flex;flex:0 0 auto;width:1280px;height:800px;border:0;background:transparent;position:absolute;left:0;top:0;z-index:0";
+        webview.addEventListener("dom-ready", () => resolve(true), { once: true });
+        surface.appendChild(webview);
+        host.appendChild(surface);
+      });
+    },
     placeControl(id, y) {
       const control = document.getElementById(id);
       const rect = control.getBoundingClientRect();
@@ -147,6 +165,9 @@ async function runTitlebarDragGroup(outDir) {
       frame: false,
       show: false,
       backgroundColor: "#161616",
+      webPreferences: {
+        webviewTag: true,
+      },
     });
     const evalPage = (code) => win.webContents.executeJavaScript(code);
     const bounds = () => {
@@ -247,6 +268,18 @@ async function runTitlebarDragGroup(outDir) {
         before,
         after: afterDrag,
       });
+    }
+
+    await evalPage("window.__fixture.parkBrowserTab()");
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    for (const point of DRAG_POINTS) {
+      await resetPosition();
+      const before = bounds();
+      const from = mouseAt(point);
+      await runMouse(["drag", from.x, from.y, from.x + DRAG_DELTA.x, from.y + DRAG_DELTA.y]);
+      const after = bounds();
+      const moved = after.x - before.x === DRAG_DELTA.x && after.y - before.y === DRAG_DELTA.y;
+      record(`parked-webview-${point.check}`, moved, { before, after });
     }
 
     const image = await win.webContents.capturePage();

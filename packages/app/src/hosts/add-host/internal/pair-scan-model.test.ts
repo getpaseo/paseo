@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
+import { DaemonHelloRejectedError } from "@getpaseo/client/internal/daemon-client";
 import type { ConnectionLinkImport, LinkPairing } from "@/runtime/host-runtime";
 import { openPairScan, type PairScanModel } from "./pair-scan-model";
 
 const LINK = "https://app.paseo.sh/#offer=abc";
-const PAIRING: LinkPairing = { submit: async () => ({ status: "cancelled" }) };
+const PAIRING: LinkPairing = {
+  submit: async () => ({ status: "cancelled" }),
+  submitDirectInvite: async () => ({ status: "cancelled" }),
+};
 
 /** The host runtime's side of a scan: each import resolves with the next queued outcome. */
 function createScanner(outcomes: Array<ConnectionLinkImport | Error>) {
@@ -64,6 +68,22 @@ describe("openPairScan", () => {
     expect(imports).toEqual([LINK]);
   });
 
+  it("imports a scanned invited direct link and ignores a direct address without an invite", async () => {
+    const direct = "tcp://100.87.114.102:33367?invite=paseo_inv_test";
+    const { scan, imports, connected } = createScanner([
+      { status: "connected", serverId: "srv_direct" },
+    ]);
+
+    scan.scan("tcp://100.87.114.102:33367");
+    expect(scan.getState()).toEqual({ status: "scanning" });
+
+    scan.scan(direct);
+    await settled(scan);
+
+    expect(imports).toEqual([direct]);
+    expect(connected).toEqual(["srv_direct"]);
+  });
+
   it("ends the attempt when the password prompt closes", async () => {
     const { scan, imports } = createScanner([
       { status: "password_required", link: LINK, pairing: PAIRING },
@@ -91,8 +111,33 @@ describe("openPairScan", () => {
     await settled(scan);
     scan.scan(LINK);
 
-    expect(scan.getState()).toEqual({ status: "stopped", error: "Server disconnected" });
+    expect(scan.getState()).toEqual({
+      status: "stopped",
+      error: "Server disconnected",
+      helloRejection: null,
+      hostName: "host",
+    });
     expect(imports).toEqual([LINK]);
+  });
+
+  it("stops with structured helloRejection for non-password refusals", async () => {
+    const rejection = {
+      reason: "pairing_required",
+      accepts: ["invite"],
+      message: "Re-pair device",
+    };
+    const { scan, imports } = createScanner([new DaemonHelloRejectedError(rejection)]);
+
+    scan.scan("relay://relay.example:443/srv_alpha?key=AAAA");
+    await settled(scan);
+
+    expect(scan.getState()).toEqual({
+      status: "stopped",
+      error: "Connection refused (pairing_required)",
+      helloRejection: rejection,
+      hostName: "srv_alpha",
+    });
+    expect(imports).toEqual(["relay://relay.example:443/srv_alpha?key=AAAA"]);
   });
 
   it("does not navigate for an attempt that finishes after the screen closed", async () => {

@@ -3,6 +3,7 @@ import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ProviderSubagentDescriptorPayload } from "@getpaseo/protocol/messages";
 import {
+  archiveProviderSubagentsOptimistic,
   loadOlderProviderSubagentTimeline,
   observeProviderSubagentTimeline,
   providerSubagentKey,
@@ -15,17 +16,94 @@ const SERVER_ID = "server-1";
 const PARENT_ID = "parent-1";
 const SUBAGENT_ID = "child-1";
 
+/** The pane's history load is what opens a child's transcript. */
+function openTimeline(provider: "codex" | "claude" = "codex") {
+  useProviderSubagentStore.getState().replaceTimeline(SERVER_ID, {
+    projection: "projected",
+    requestId: "open-1",
+    parentAgentId: PARENT_ID,
+    subagentId: SUBAGENT_ID,
+    provider,
+    direction: "tail",
+    epoch: "epoch-1",
+    reset: false,
+    staleCursor: false,
+    gap: false,
+    window: { minSeq: 0, maxSeq: 0, nextSeq: 1 },
+    hasOlder: false,
+    hasNewer: false,
+    rows: [],
+    error: null,
+  });
+}
+
 afterEach(() => {
   useProviderSubagentStore.setState({
     descriptors: new Map(),
     timelines: new Map(),
     hiddenFromTrack: new Set(),
+    pendingArchivedIds: new Set(),
+    archiveFenceByParent: new Map(),
     trackedParents: new Set(),
   });
 });
 
 describe("provider subagent client store", () => {
+  test("keeps a finished subagent listed without creating a transcript nobody opened", () => {
+    const store = useProviderSubagentStore.getState();
+    const subagent: ProviderSubagentDescriptorPayload = {
+      id: SUBAGENT_ID,
+      parentAgentId: PARENT_ID,
+      provider: "claude",
+      title: "Explore",
+      description: null,
+      toolCallId: null,
+      status: "running",
+      createdAt: "2026-07-12T10:00:00.000Z",
+      updatedAt: "2026-07-12T10:00:00.000Z",
+    };
+    store.applyUpdate(SERVER_ID, { kind: "upsert", subagent });
+    store.applyUpdate(SERVER_ID, {
+      kind: "timeline",
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+      provider: "claude",
+      epoch: "epoch-1",
+      seq: 1,
+      timestamp: "2026-07-12T10:00:01.000Z",
+      item: { type: "assistant_message", text: "Subagent output." },
+    });
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...subagent, status: "completed", updatedAt: "2026-07-12T10:00:02.000Z" },
+    });
+
+    const key = providerSubagentKey(SERVER_ID, PARENT_ID, SUBAGENT_ID);
+    expect(useProviderSubagentStore.getState().descriptors.get(key)?.status).toBe("completed");
+    expect(useProviderSubagentStore.getState().timelines.has(key)).toBe(false);
+  });
+
+  test("keeps streaming output into a transcript that was opened", () => {
+    openTimeline("claude");
+    useProviderSubagentStore.getState().applyUpdate(SERVER_ID, {
+      kind: "timeline",
+      parentAgentId: PARENT_ID,
+      subagentId: SUBAGENT_ID,
+      provider: "claude",
+      epoch: "epoch-1",
+      seq: 1,
+      timestamp: "2026-07-12T10:00:01.000Z",
+      item: { type: "assistant_message", text: "Live output." },
+    });
+
+    const timeline = useProviderSubagentStore
+      .getState()
+      .timelines.get(providerSubagentKey(SERVER_ID, PARENT_ID, SUBAGENT_ID));
+    expect(timeline?.lastSeq).toBe(1);
+  });
+
   test("builds a shared stream model from ordered provider updates", () => {
+    openTimeline();
     const subagents = useProviderSubagentStore.getState();
     subagents.applyUpdate(SERVER_ID, {
       kind: "upsert",
@@ -124,6 +202,7 @@ describe("provider subagent client store", () => {
   });
 
   test("removes timelines for children no longer returned by the provider", () => {
+    openTimeline();
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "timeline",
@@ -146,6 +225,7 @@ describe("provider subagent client store", () => {
   });
 
   test("hides finished children locally without removing their timelines", () => {
+    openTimeline();
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "upsert",
@@ -263,6 +343,7 @@ describe("provider subagent client store", () => {
     expect(useProviderSubagentStore.getState().hiddenFromTrack.has(key)).toBe(true);
   });
   test("applies terminal list status to a timeline received before its descriptor", () => {
+    openTimeline();
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "timeline",
@@ -299,6 +380,7 @@ describe("provider subagent client store", () => {
   });
 
   test("keeps late timeline rows terminal after the descriptor completes", () => {
+    openTimeline();
     const store = useProviderSubagentStore.getState();
     store.applyUpdate(SERVER_ID, {
       kind: "upsert",
@@ -798,13 +880,14 @@ describe("projected child history", () => {
     ]);
   });
   test("retains projected display state rather than cumulative tool snapshots", () => {
+    openTimeline();
     for (let seq = 1; seq <= 2000; seq++) {
       useProviderSubagentStore.getState().applyUpdate(SERVER_ID, {
         kind: "timeline",
         parentAgentId: PARENT_ID,
         subagentId: SUBAGENT_ID,
         provider: "codex",
-        epoch: "e",
+        epoch: "epoch-1",
         seq,
         timestamp,
         item: {
@@ -913,5 +996,440 @@ describe("resyncing after the update feed resubscribes", () => {
     await resyncProviderSubagents(daemon.client, SERVER_ID);
 
     expect(daemon.requested).toEqual([PARENT_ID]);
+  });
+});
+
+describe("optimistic provider subagent archival and descriptor hydration", () => {
+  function descriptor(
+    id: string,
+    overrides: Partial<ProviderSubagentDescriptorPayload> = {},
+  ): ProviderSubagentDescriptorPayload {
+    return {
+      id,
+      parentAgentId: PARENT_ID,
+      provider: "claude",
+      title: "Explore",
+      description: `Task ${id}`,
+      status: "completed",
+      createdAt: "2026-12-16T10:00:00.000Z",
+      updatedAt: "2026-12-16T10:00:01.000Z",
+      toolCallId: `call-${id}`,
+      ...overrides,
+    };
+  }
+
+  test("marks finished children pending archive synchronously, fences stale list/upsert responses, and clears on confirm or resume", async () => {
+    const store = useProviderSubagentStore.getState();
+    const childA = descriptor("child-a");
+    const childB = descriptor("child-b");
+    const childRunning = descriptor("child-running", { status: "running" });
+
+    store.applyUpdate(SERVER_ID, { kind: "upsert", subagent: childA });
+    store.applyUpdate(SERVER_ID, { kind: "upsert", subagent: childB });
+    store.applyUpdate(SERVER_ID, { kind: "upsert", subagent: childRunning });
+
+    let resolveStaleList!: (value: {
+      requestId: string;
+      parentAgentId: string;
+      subagents: ProviderSubagentDescriptorPayload[];
+      error: null;
+    }) => void;
+    const staleListPromise = refreshProviderSubagents(
+      {
+        listProviderSubagents: () =>
+          new Promise((resolve) => {
+            resolveStaleList = resolve;
+          }),
+      },
+      SERVER_ID,
+      PARENT_ID,
+    );
+
+    store.markPendingArchive(SERVER_ID, PARENT_ID, ["child-a", "child-b", "child-running"]);
+
+    const keyA = providerSubagentKey(SERVER_ID, PARENT_ID, "child-a");
+    const keyB = providerSubagentKey(SERVER_ID, PARENT_ID, "child-b");
+    const keyRunning = providerSubagentKey(SERVER_ID, PARENT_ID, "child-running");
+
+    expect(useProviderSubagentStore.getState().pendingArchivedIds.has(keyA)).toBe(true);
+    expect(useProviderSubagentStore.getState().pendingArchivedIds.has(keyB)).toBe(true);
+    expect(useProviderSubagentStore.getState().pendingArchivedIds.has(keyRunning)).toBe(false);
+
+    // Stale pre-archive list response (even showing child-a as running) must NOT clear pendingArchivedIds.
+    resolveStaleList({
+      requestId: "stale-list",
+      parentAgentId: PARENT_ID,
+      subagents: [{ ...childA, status: "running", archivedAt: null }, childB, childRunning],
+      error: null,
+    });
+    await staleListPromise;
+
+    expect(useProviderSubagentStore.getState().pendingArchivedIds.has(keyA)).toBe(true);
+    expect(useProviderSubagentStore.getState().pendingArchivedIds.has(keyB)).toBe(true);
+
+    // Stale terminal upsert without archivedAt must NOT clear pendingArchivedIds.
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: { ...childA, updatedAt: "2026-12-16T10:00:02.000Z", archivedAt: null },
+    });
+    expect(useProviderSubagentStore.getState().pendingArchivedIds.has(keyA)).toBe(true);
+
+    // Daemon confirming archivedAt clears pendingArchivedIds and persists archivedAt on the descriptor.
+    store.confirmArchived(SERVER_ID, PARENT_ID, [
+      { subagentId: "child-a", archivedAt: "2026-12-16T10:01:00.000Z" },
+    ]);
+    expect(useProviderSubagentStore.getState().pendingArchivedIds.has(keyA)).toBe(false);
+    expect(useProviderSubagentStore.getState().descriptors.get(keyA)?.archivedAt).toBe(
+      "2026-12-16T10:01:00.000Z",
+    );
+
+    // Partial failure rollback restores ONLY child-b while child-a remains archived.
+    store.rollbackPendingArchive(SERVER_ID, PARENT_ID, ["child-b"]);
+    expect(useProviderSubagentStore.getState().pendingArchivedIds.has(keyB)).toBe(false);
+    expect(useProviderSubagentStore.getState().descriptors.get(keyA)?.archivedAt).toBe(
+      "2026-12-16T10:01:00.000Z",
+    );
+
+    // Provider resuming child-a clears archivedAt so it reappears.
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: {
+        ...childA,
+        status: "running",
+        archivedAt: null,
+        updatedAt: "2026-12-16T10:02:00.000Z",
+      },
+    });
+    expect(useProviderSubagentStore.getState().descriptors.get(keyA)?.archivedAt).toBeNull();
+    expect(useProviderSubagentStore.getState().descriptors.get(keyA)?.status).toBe("running");
+  });
+
+  test("fresh replaceList clears archivedAt when a child resumed and finished while disconnected", () => {
+    const store = useProviderSubagentStore.getState();
+    const key = providerSubagentKey(SERVER_ID, PARENT_ID, "resumed-child");
+
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: descriptor("resumed-child", {
+        status: "completed",
+        archivedAt: "2026-12-16T10:01:00.000Z",
+        updatedAt: "2026-12-16T10:00:00.000Z",
+      }),
+    });
+    expect(useProviderSubagentStore.getState().descriptors.get(key)?.archivedAt).toBe(
+      "2026-12-16T10:01:00.000Z",
+    );
+
+    const currentFence =
+      useProviderSubagentStore
+        .getState()
+        .archiveFenceByParent.get(`${SERVER_ID}\0${PARENT_ID}\0`) ?? 0;
+    store.replaceList(
+      SERVER_ID,
+      PARENT_ID,
+      [
+        descriptor("resumed-child", {
+          status: "completed",
+          archivedAt: null,
+          updatedAt: "2026-12-16T10:05:00.000Z",
+        }),
+      ],
+      { expectedArchiveFence: currentFence },
+    );
+
+    expect(useProviderSubagentStore.getState().descriptors.get(key)?.archivedAt).toBeNull();
+  });
+
+  test("replaceTimeline ignores an older archived descriptor after the child resumed running", () => {
+    const store = useProviderSubagentStore.getState();
+    const key = providerSubagentKey(SERVER_ID, PARENT_ID, "child-race");
+
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: descriptor("child-race", {
+        status: "completed",
+        archivedAt: "2026-12-16T10:01:00.000Z",
+        updatedAt: "2026-12-16T10:00:00.000Z",
+      }),
+    });
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: descriptor("child-race", {
+        status: "running",
+        archivedAt: null,
+        updatedAt: "2026-12-16T10:02:00.000Z",
+      }),
+    });
+
+    // Late timeline.get.response read before the resume arrived.
+    store.replaceTimeline(SERVER_ID, {
+      projection: "projected",
+      requestId: "timeline-stale",
+      parentAgentId: PARENT_ID,
+      subagentId: "child-race",
+      provider: "claude",
+      direction: "tail",
+      epoch: "epoch-1",
+      reset: true,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 1, nextSeq: 2 },
+      hasOlder: false,
+      hasNewer: false,
+      descriptor: descriptor("child-race", {
+        status: "completed",
+        archivedAt: "2026-12-16T10:01:00.000Z",
+        updatedAt: "2026-12-16T10:00:00.000Z",
+      }),
+      rows: [],
+      error: null,
+    });
+
+    expect(useProviderSubagentStore.getState().descriptors.get(key)).toMatchObject({
+      status: "running",
+      archivedAt: null,
+      updatedAt: "2026-12-16T10:02:00.000Z",
+    });
+
+    // At the same updatedAt, an un-archived terminal snapshot does not clear local archivedAt,
+    // whereas a strictly newer un-archived descriptor replaces it.
+    const sameTsKey = providerSubagentKey(SERVER_ID, PARENT_ID, "child-same-ts");
+    store.applyUpdate(SERVER_ID, {
+      kind: "upsert",
+      subagent: descriptor("child-same-ts", {
+        status: "completed",
+        archivedAt: "2026-12-16T10:01:00.000Z",
+        updatedAt: "2026-12-16T10:00:00.000Z",
+      }),
+    });
+    store.replaceTimeline(SERVER_ID, {
+      projection: "projected",
+      requestId: "timeline-same-ts",
+      parentAgentId: PARENT_ID,
+      subagentId: "child-same-ts",
+      provider: "claude",
+      direction: "tail",
+      epoch: "epoch-1",
+      reset: true,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 1, nextSeq: 2 },
+      hasOlder: false,
+      hasNewer: false,
+      descriptor: descriptor("child-same-ts", {
+        status: "completed",
+        archivedAt: null,
+        updatedAt: "2026-12-16T10:00:00.000Z",
+      }),
+      rows: [],
+      error: null,
+    });
+    expect(useProviderSubagentStore.getState().descriptors.get(sameTsKey)?.archivedAt).toBe(
+      "2026-12-16T10:01:00.000Z",
+    );
+
+    store.replaceTimeline(SERVER_ID, {
+      projection: "projected",
+      requestId: "timeline-newer",
+      parentAgentId: PARENT_ID,
+      subagentId: "child-same-ts",
+      provider: "claude",
+      direction: "tail",
+      epoch: "epoch-2",
+      reset: true,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 2, nextSeq: 3 },
+      hasOlder: false,
+      hasNewer: false,
+      descriptor: descriptor("child-same-ts", {
+        status: "completed",
+        archivedAt: null,
+        updatedAt: "2026-12-16T10:05:00.000Z",
+      }),
+      rows: [],
+      error: null,
+    });
+    expect(useProviderSubagentStore.getState().descriptors.get(sameTsKey)?.archivedAt).toBeNull();
+  });
+
+  test("hydrates descriptor from timeline.get.response.descriptor and retains archived descriptors across default list refresh", () => {
+    const store = useProviderSubagentStore.getState();
+    const archivedDescriptor = descriptor("archived-child", {
+      title: "Researcher",
+      description: "Archived task",
+      subtitle: "Claude · 1.2k tokens",
+      status: "completed",
+      archivedAt: "2026-12-16T10:05:00.000Z",
+    });
+
+    store.replaceTimeline(SERVER_ID, {
+      projection: "projected",
+      requestId: "timeline-1",
+      parentAgentId: PARENT_ID,
+      subagentId: "archived-child",
+      provider: "claude",
+      direction: "tail",
+      epoch: "epoch-1",
+      reset: true,
+      staleCursor: false,
+      gap: false,
+      window: { minSeq: 1, maxSeq: 1, nextSeq: 2 },
+      hasOlder: false,
+      hasNewer: false,
+      descriptor: archivedDescriptor,
+      rows: [
+        {
+          seq: 1,
+          timestamp: "2026-12-16T10:00:01.000Z",
+          item: { type: "assistant_message", text: "Preserved transcript" },
+        },
+      ],
+      error: null,
+    });
+
+    const key = providerSubagentKey(SERVER_ID, PARENT_ID, "archived-child");
+    expect(useProviderSubagentStore.getState().descriptors.get(key)).toEqual(archivedDescriptor);
+
+    // Default list omits archived subagents: descriptor and timeline must stay intact for open/reopened tabs.
+    store.replaceList(SERVER_ID, PARENT_ID, [descriptor("active-child", { status: "running" })]);
+
+    expect(useProviderSubagentStore.getState().descriptors.get(key)).toEqual(archivedDescriptor);
+    expect(useProviderSubagentStore.getState().timelines.get(key)?.tail).toEqual([
+      expect.objectContaining({ kind: "assistant_message", text: "Preserved transcript" }),
+    ]);
+  });
+
+  test("archiveProviderSubagentsOptimistic marks pending synchronously, passes parentSubagentId, falls back on older daemons, and rolls back failures", async () => {
+    const store = useProviderSubagentStore.getState();
+    const childA = descriptor("child-a", { parentSubagentId: "nested-parent" });
+    const childB = descriptor("child-b", { parentSubagentId: "nested-parent" });
+    store.applyUpdate(SERVER_ID, { kind: "upsert", subagent: childA });
+    store.applyUpdate(SERVER_ID, { kind: "upsert", subagent: childB });
+
+    // Older daemon fallback: uses hideFromTrack without setting pendingArchivedIds or calling RPC.
+    const olderCalls: unknown[] = [];
+    const fallback = await archiveProviderSubagentsOptimistic({
+      client: {
+        archiveProviderSubagents: async (...args) => {
+          olderCalls.push(args);
+          return {
+            requestId: "r",
+            parentAgentId: PARENT_ID,
+            archived: [],
+            skippedIds: [],
+            error: null,
+          };
+        },
+      },
+      supportsProviderSubagentArchive: false,
+      serverId: SERVER_ID,
+      parentAgentId: PARENT_ID,
+      subagentIds: ["child-a"],
+      parentSubagentId: "nested-parent",
+    });
+    expect(fallback).toEqual({
+      archivedIds: [],
+      skippedIds: [],
+      dismissedIds: ["child-a"],
+      failures: [],
+    });
+    expect(olderCalls).toEqual([]);
+    expect(
+      useProviderSubagentStore
+        .getState()
+        .hiddenFromTrack.has(providerSubagentKey(SERVER_ID, PARENT_ID, "child-a")),
+    ).toBe(true);
+
+    // Capable daemon: marks pending synchronously, sends parentSubagentId, confirms archived & skips skippedIds.
+    const calls: unknown[] = [];
+    let resolveArchive!: (value: {
+      requestId: string;
+      parentAgentId: string;
+      archived: Array<{ subagentId: string; archivedAt: string }>;
+      skippedIds: string[];
+      error: null;
+    }) => void;
+    const capablePromise = archiveProviderSubagentsOptimistic({
+      client: {
+        archiveProviderSubagents: async (parentId, options) => {
+          calls.push({ parentId, options });
+          return new Promise((resolve) => {
+            resolveArchive = resolve;
+          });
+        },
+      },
+      supportsProviderSubagentArchive: true,
+      serverId: SERVER_ID,
+      parentAgentId: PARENT_ID,
+      subagentIds: ["child-a", "child-b"],
+      parentSubagentId: "nested-parent",
+    });
+
+    expect(
+      useProviderSubagentStore
+        .getState()
+        .pendingArchivedIds.has(providerSubagentKey(SERVER_ID, PARENT_ID, "child-a")),
+    ).toBe(true);
+    expect(
+      useProviderSubagentStore
+        .getState()
+        .pendingArchivedIds.has(providerSubagentKey(SERVER_ID, PARENT_ID, "child-b")),
+    ).toBe(true);
+    expect(calls).toEqual([
+      {
+        parentId: PARENT_ID,
+        options: { subagentIds: ["child-a", "child-b"], parentSubagentId: "nested-parent" },
+      },
+    ]);
+
+    resolveArchive({
+      requestId: "r-1",
+      parentAgentId: PARENT_ID,
+      archived: [{ subagentId: "child-a", archivedAt: "2026-12-16T10:10:00.000Z" }],
+      skippedIds: ["child-b"],
+      error: null,
+    });
+    expect(await capablePromise).toEqual({
+      archivedIds: ["child-a"],
+      skippedIds: ["child-b"],
+      dismissedIds: [],
+      failures: [],
+    });
+    expect(
+      useProviderSubagentStore
+        .getState()
+        .descriptors.get(providerSubagentKey(SERVER_ID, PARENT_ID, "child-a"))?.archivedAt,
+    ).toBe("2026-12-16T10:10:00.000Z");
+    expect(
+      useProviderSubagentStore
+        .getState()
+        .pendingArchivedIds.has(providerSubagentKey(SERVER_ID, PARENT_ID, "child-b")),
+    ).toBe(false);
+
+    // Server error rolls back only the failed subagentIds.
+    const error = new Error("archive rejected");
+    const failed = await archiveProviderSubagentsOptimistic({
+      client: {
+        archiveProviderSubagents: async () => {
+          throw error;
+        },
+      },
+      supportsProviderSubagentArchive: true,
+      serverId: SERVER_ID,
+      parentAgentId: PARENT_ID,
+      subagentIds: ["child-b"],
+    });
+    expect(failed.failures).toEqual([{ id: "child-b", error }]);
+    expect(
+      useProviderSubagentStore
+        .getState()
+        .pendingArchivedIds.has(providerSubagentKey(SERVER_ID, PARENT_ID, "child-b")),
+    ).toBe(false);
+    expect(
+      useProviderSubagentStore
+        .getState()
+        .descriptors.get(providerSubagentKey(SERVER_ID, PARENT_ID, "child-a"))?.archivedAt,
+    ).toBe("2026-12-16T10:10:00.000Z");
   });
 });

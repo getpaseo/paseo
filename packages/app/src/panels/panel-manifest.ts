@@ -280,10 +280,14 @@ const manifests = {
     singleton: false,
     oneTabPerInstance: false,
     compactSheet: null,
-    resourceKey: (target) =>
-      target.context === "agent"
+    resourceKey: (target) => {
+      if (target.identityKey !== undefined) {
+        return `${target.pluginId}:${target.panelId}:keyed:${target.context}:${target.identityKey}`;
+      }
+      return target.context === "agent"
         ? `${target.pluginId}:${target.panelId}:agent:${target.agentId}`
-        : `${target.pluginId}:${target.panelId}:workspace`,
+        : `${target.pluginId}:${target.panelId}:workspace`;
+    },
     // Plugin panels are named by their registration, not by this kind.
     public: null,
   },

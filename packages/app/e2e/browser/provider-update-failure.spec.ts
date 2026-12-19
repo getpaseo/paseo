@@ -13,7 +13,7 @@ import {
 test("a refresh clears a failed update from the provider's page and its row", async ({
   providerUpdateFailure: { page, otherClient },
 }) => {
-  await openProviderInstallation(page);
+  await openProviderInstallation(page, { approvePlugin: true });
 
   await test.step("Refresh on the page clears the failure", async () => {
     await runFailingUpdate(page);

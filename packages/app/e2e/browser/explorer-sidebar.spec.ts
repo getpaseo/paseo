@@ -12,12 +12,14 @@ import {
   expectTabTitleFits,
 } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import {
   ensureExplorerSidebar,
   openFilesPanel,
   waitForWorkspaceTabsVisible,
   dragTabIntoExplorer,
 } from "../support/helpers/workspace-tabs";
+import { expectComposerText } from "../support/helpers/composer";
 
 function explorerSidebar(page: Parameters<typeof ensureExplorerSidebar>[0]) {
   return page.getByTestId("workspace-explorer-sidebar").filter({ visible: true });
@@ -436,13 +438,12 @@ test("retains populated Explorer chat and terminal attachments through appearanc
   const attaches: string[] = [];
   page.on("websocket", (socket) =>
     socket.on("framesent", (frame) => {
-      if (typeof frame.payload !== "string") return;
-      try {
-        const message = JSON.parse(frame.payload).message;
-        if (message?.type === "subscribe_terminal_request") attaches.push(message.terminalId);
-      } catch {
-        /* Binary terminal traffic is not a JSON request. */
-      }
+      const parsed = parseWsJsonFrame<{
+        message?: { type?: unknown; terminalId?: string };
+      }>(frame.payload);
+      const message = parsed?.message;
+      if (message?.type === "subscribe_terminal_request" && typeof message.terminalId === "string")
+        attaches.push(message.terminalId);
     }),
   );
   try {
@@ -462,7 +463,7 @@ test("retains populated Explorer chat and terminal attachments through appearanc
     await clickSettingsBackToWorkspace(page);
     await expect(paragraph).toHaveCSS("font-size", "20px");
     expect(await composerNode!.evaluate((node) => node.isConnected)).toBe(true);
-    await expect(composer).toHaveValue("Unsubmitted Explorer draft");
+    await expectComposerText(composer, "Unsubmitted Explorer draft");
     const previousColor = await paragraph.evaluate((node) => getComputedStyle(node).color);
     await cycleWorkspaceTheme(page);
     await expect
@@ -487,7 +488,7 @@ test("retains populated Explorer chat and terminal attachments through appearanc
     expect(attaches).toHaveLength(1);
     await explorer.getByTestId(`workspace-tab-agent_${workspace.agentId}`).click();
     expect(await composerNode!.evaluate((node) => node.isConnected)).toBe(true);
-    await expect(composer).toHaveValue("Unsubmitted Explorer draft");
+    await expectComposerText(composer, "Unsubmitted Explorer draft");
     await expect(paragraph).toHaveCSS("font-size", "20px");
   } finally {
     await workspace.cleanup();

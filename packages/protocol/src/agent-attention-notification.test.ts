@@ -43,6 +43,42 @@ describe("buildAgentAttentionNotificationPayload", () => {
     });
   });
 
+  it("keeps underscores that sit inside a word", () => {
+    const body = (assistantMessage: string) =>
+      buildAgentAttentionNotificationPayload({
+        reason: "finished",
+        serverId: "srv-1",
+        workspaceId: "workspace-1",
+        agentId: "agent-1",
+        assistantMessage,
+      }).body;
+
+    expect(body("SECOND_REPLY_TOKEN")).toBe("SECOND_REPLY_TOKEN");
+    expect(body("Updated agent_manager.ts.")).toBe("Updated agent_manager.ts.");
+    expect(body("snake_case_name and other_identifiers")).toBe(
+      "snake_case_name and other_identifiers",
+    );
+    // Underscore emphasis outside a word is still stripped.
+    expect(body("see _italic_ here")).toBe("see italic here");
+  });
+
+  it.each([
+    ["Updated _snake_case_name_ today.", "Updated snake_case_name today."],
+    ["_Use agent_manager.ts here._", "Use agent_manager.ts here."],
+    ["Updated _test__agent_manager.py_.", "Updated test__agent_manager.py."],
+    ["[_README_](docs/README.md)を確認しました。", "READMEを確認しました。"],
+  ])("removes outer emphasis from %s", (assistantMessage, expected) => {
+    const payload = buildAgentAttentionNotificationPayload({
+      reason: "finished",
+      serverId: "srv-1",
+      workspaceId: "workspace-1",
+      agentId: "agent-1",
+      assistantMessage,
+    });
+
+    expect(payload.body).toBe(expected);
+  });
+
   it("builds permission notifications from request details", () => {
     const payload = buildAgentAttentionNotificationPayload({
       reason: "permission",

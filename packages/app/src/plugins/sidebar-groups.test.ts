@@ -7,7 +7,12 @@ import {
   pluginScreensHostKey,
   rememberPluginContributionHost,
 } from "./contribution-host";
-import { groupPluginSidebarItems, selectPluginSidebarTarget } from "./sidebar-groups";
+import {
+  groupPluginSidebarItems,
+  isPluginSidebarFooterIcon,
+  scopePluginSidebarFooterGroup,
+  selectPluginSidebarTarget,
+} from "./sidebar-groups";
 
 function installed(
   serverId: string,
@@ -40,8 +45,11 @@ function installed(
     workspaceRowBadgeItems: [],
     filePanels: [],
     composerItems: [],
+    composerPillItems: [],
     newWorkspaceItems: [],
     workspacePanels: [],
+    actions: [],
+    keybindings: [],
     commandCenterItems: [],
     clientSlashCommands: [],
     attachmentSources: [],
@@ -49,6 +57,7 @@ function installed(
     timelineTransformers: [],
     timelineRenderers: [],
     notificationOpenHandlers: [],
+    chatFooterItems: [],
   };
 }
 
@@ -93,6 +102,7 @@ describe("groupPluginSidebarItems", () => {
     const groups = groupPluginSidebarItems([installed("host-a")], "footer");
 
     expect(groups.map((group) => group.key)).toEqual(["example/sidebar-footer/status"]);
+    expect(isPluginSidebarFooterIcon(scopePluginSidebarFooterGroup(groups[0]!, null))).toBe(false);
   });
 });
 
@@ -111,6 +121,22 @@ describe("selectPluginSidebarTarget", () => {
   it("prefers the current route's host", () => {
     const [group] = groupPluginSidebarItems([installed("host-a"), installed("host-b")], "footer");
     expect(selectPluginSidebarTarget(group!, "host-b").plugin.serverId).toBe("host-b");
+  });
+
+  it("scopes footer presentation and rendering to the route host before the remembered host", () => {
+    const rowHost = installed("row-host", "main", [], "mixed-footer");
+    const iconHost = installed("icon-host", "main", [], "mixed-footer");
+    iconHost.sidebarItems.footer[0].presentation = "icon";
+    const [group] = groupPluginSidebarItems([iconHost, rowHost], "footer");
+    rememberPluginContributionHost(pluginScreensHostKey("mixed-footer"), "icon-host");
+
+    const routed = scopePluginSidebarFooterGroup(group, "row-host");
+    expect(isPluginSidebarFooterIcon(routed)).toBe(false);
+    expect(routed.target.plugin.serverId).toBe("row-host");
+
+    const remembered = scopePluginSidebarFooterGroup(group, null);
+    expect(isPluginSidebarFooterIcon(remembered)).toBe(true);
+    expect(remembered.target.plugin.serverId).toBe("icon-host");
   });
 
   it("carries the host picked on any of a plugin's screens to all its items, but not legacy rows", () => {

@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { router } from "expo-router";
-import { Download } from "lucide-react-native";
+import Download from "lucide-react-native/icons/download";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Image, ScrollView, Text, View, useWindowDimensions } from "react-native";
@@ -32,6 +32,7 @@ import {
 } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-api-context";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
+import { pluginExecutionApprovals, usePluginExecutionDecision } from "@/plugins/execution-approval";
 import { pluginDisplayName } from "@/plugins/plugin-list";
 import {
   useInstalledPlugin,
@@ -54,6 +55,7 @@ import {
   listingAuthor,
   listingAuthorAvatar,
   listingImages,
+  listingOverview,
   listingText,
 } from "./listing";
 import { PluginActionsMenu } from "./menus";
@@ -308,10 +310,6 @@ function subjectId(subject: PluginPageSubject): string {
   return subject.kind === "listing" ? subject.listingId : subject.pluginId;
 }
 
-function listingOverview(listing: PluginListingDetail, language: string): string {
-  return (listing.overviewTranslations?.[language] ?? listing.readme).trim();
-}
-
 function failedError(operation: PluginOperation | undefined): string | undefined {
   return operation?.status === "failed" ? operation.error : undefined;
 }
@@ -385,6 +383,9 @@ function PluginIdentityHeader({
           <Text style={styles.name} numberOfLines={2} testID="plugin-page-name">
             {model.name}
           </Text>
+          {plugin?.required ? (
+            <StatusBadge label={t("settings.plugins.status.required")} variant="muted" size="xs" />
+          ) : null}
           {plugin && model.error ? (
             <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
           ) : null}
@@ -508,6 +509,41 @@ function PluginTabPanel({
   );
 }
 
+function PluginClientBlockedAlert({
+  serverId,
+  plugin,
+}: {
+  serverId: string;
+  plugin: PluginListItem;
+}) {
+  const { t } = useTranslation();
+  const toast = useToast();
+  const decision = usePluginExecutionDecision(serverId, plugin.id);
+  const allow = useCallback(() => {
+    pluginExecutionApprovals.setDecision(serverId, plugin.id, "approved");
+    toast.show(
+      t("settings.plugins.clientExecution.allowedToast", { name: pluginDisplayName(plugin) }),
+      { variant: "success" },
+    );
+  }, [plugin, serverId, t, toast]);
+  if (!plugin.enabled || decision !== "declined") return null;
+  return (
+    <View style={styles.block}>
+      <Alert
+        size="sm"
+        variant="warning"
+        title={t("settings.plugins.clientExecution.blockedTitle")}
+        description={t("settings.plugins.clientExecution.blockedDescription")}
+        testID="plugin-client-blocked-alert"
+      >
+        <Button variant="outline" onPress={allow} testID="plugin-client-execution-allow">
+          {t("settings.plugins.clientExecution.allowAction")}
+        </Button>
+      </Alert>
+    </View>
+  );
+}
+
 function UnlistedPluginView({
   compact,
   onBack,
@@ -540,6 +576,13 @@ function UnlistedPluginView({
             <Text style={styles.name} numberOfLines={1} testID="plugin-page-name">
               {model.name}
             </Text>
+            {plugin?.required ? (
+              <StatusBadge
+                label={t("settings.plugins.status.required")}
+                variant="muted"
+                size="xs"
+              />
+            ) : null}
             {plugin && model.error ? (
               <StatusBadge label={t("settings.plugins.status.failed")} variant="error" size="xs" />
             ) : null}
@@ -555,6 +598,7 @@ function UnlistedPluginView({
         ) : null}
       </View>
       {plugin ? <PluginsOffAlert serverId={serverId} /> : null}
+      {plugin ? <PluginClientBlockedAlert serverId={serverId} plugin={plugin} /> : null}
       {model.description ? <Text style={styles.description}>{model.description}</Text> : null}
       {model.error ? (
         <View style={styles.block}>
@@ -673,6 +717,7 @@ function ListedPluginLayout({
   categoryLabels: readonly string[];
   authorPluginCount: number;
 }) {
+  const { i18n } = useTranslation();
   const hero = (
     <>
       <View style={styles.heroHeader}>
@@ -690,6 +735,7 @@ function ListedPluginLayout({
         />
       </View>
       {plugin ? <PluginsOffAlert serverId={serverId} /> : null}
+      {plugin ? <PluginClientBlockedAlert serverId={serverId} plugin={plugin} /> : null}
       {model.description ? <Text style={styles.description}>{model.description}</Text> : null}
       {model.error ? (
         <View style={styles.block}>
@@ -701,7 +747,7 @@ function ListedPluginLayout({
           <Alert size="sm" variant="error" title={model.updateError} />
         </View>
       ) : null}
-      <MediaStrip urls={listingImages(listing)} />
+      <MediaStrip urls={listingImages(listing, i18n.language)} />
     </>
   );
 
@@ -758,15 +804,14 @@ function ListedPluginLayout({
       {hero}
       <View style={styles.twoCol}>
         <View style={styles.main}>
-          <View style={styles.tabBar}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabBar}>
             <SegmentedControl
               options={tabs}
               value={activeTab}
               onValueChange={onTabChange}
-              wrap
               testID="plugin-page-tabs"
             />
-          </View>
+          </ScrollView>
           {panel}
         </View>
 
@@ -1048,7 +1093,12 @@ const styles = StyleSheet.create((theme) => ({
   },
   controls: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
   installRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  tabBar: { marginBottom: theme.spacing[4], alignSelf: "flex-start", maxWidth: "100%" },
+  tabBar: {
+    flexGrow: 0,
+    marginBottom: theme.spacing[4],
+    alignSelf: "flex-start",
+    maxWidth: "100%",
+  },
   compactTabScroll: { flexGrow: 0 },
   description: {
     color: theme.colors.foreground,

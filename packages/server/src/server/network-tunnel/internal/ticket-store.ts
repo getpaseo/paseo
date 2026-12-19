@@ -4,9 +4,38 @@ import type { DaemonPermission } from "../../authorization/index.js";
 export const DEFAULT_TUNNEL_TICKET_TTL_MS = 30_000;
 export const DEFAULT_MAX_TUNNEL_TICKETS = 1024;
 
+/**
+ * How the issuer was admitted. A tunnel keeps it for as long as it lives, so a revocation can
+ * find the tunnel after the session that issued its ticket is gone.
+ */
+export interface TunnelAdmission {
+  credentialId: string | null;
+  /** Admitted by an open policy, with no credential. */
+  unprotected: boolean;
+  viaRelay: boolean;
+}
+
+/**
+ * What a session's open-mode admission becomes once the session holds a device credential: the
+ * credential now answers for it, so revoking the credential reaches it.
+ */
+export function admissionBoundToCredential(
+  admission: TunnelAdmission,
+  credentialId: string,
+): TunnelAdmission {
+  return { ...admission, credentialId, unprotected: false };
+}
+
 export interface TunnelTicketIdentity {
   principalId: string;
   permissions: readonly DaemonPermission[];
+  sessionId?: string;
+  admission?: TunnelAdmission;
+}
+
+export interface TunnelHolder {
+  sessionId: string | null;
+  admission: TunnelAdmission | null;
 }
 
 export interface IssuedTunnelTicket {
@@ -57,6 +86,8 @@ export class NetworkTunnelTicketStore {
     this.tickets.set(ticket, {
       principalId: identity.principalId,
       permissions: [...identity.permissions],
+      ...(identity.sessionId ? { sessionId: identity.sessionId } : {}),
+      ...(identity.admission ? { admission: identity.admission } : {}),
       expiresAtMs,
     });
     return { ticket, expiresAtMs };
@@ -73,12 +104,38 @@ export class NetworkTunnelTicketStore {
     return {
       principalId: stored.principalId,
       permissions: stored.permissions,
+      ...(stored.sessionId ? { sessionId: stored.sessionId } : {}),
+      ...(stored.admission ? { admission: stored.admission } : {}),
     };
   }
 
   revokePrincipal(principalId: string): void {
     for (const [ticket, stored] of this.tickets) {
       if (stored.principalId === principalId) {
+        this.tickets.delete(ticket);
+      }
+    }
+  }
+
+  revokeSession(sessionId: string): void {
+    for (const [ticket, stored] of this.tickets) {
+      if (stored.sessionId === sessionId) {
+        this.tickets.delete(ticket);
+      }
+    }
+  }
+
+  bindSessionToCredential(sessionId: string, credentialId: string): void {
+    for (const stored of this.tickets.values()) {
+      if (stored.sessionId === sessionId && stored.admission?.unprotected) {
+        stored.admission = admissionBoundToCredential(stored.admission, credentialId);
+      }
+    }
+  }
+
+  revokeWhere(matches: (holder: TunnelHolder) => boolean): void {
+    for (const [ticket, stored] of this.tickets) {
+      if (matches({ sessionId: stored.sessionId ?? null, admission: stored.admission ?? null })) {
         this.tickets.delete(ticket);
       }
     }

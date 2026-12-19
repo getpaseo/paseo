@@ -32,13 +32,11 @@ test.afterAll(async () => {
   await workspace?.cleanup();
 });
 
-test.describe("File explorer collapse", () => {
-  test("collapses an opened image file parent folder and still expands other folders", async ({
-    page,
-  }) => {
-    await gotoWorkspace(page, workspace.workspaceId);
-    await openFileExplorer(page);
+test("collapses an image folder and refreshes neighboring folder contents", async ({ page }) => {
+  await gotoWorkspace(page, workspace.workspaceId);
+  await openFileExplorer(page);
 
+  await test.step("Collapse the parent of an open image and expand another folder", async () => {
     await expandFolder(page, "assets");
     await expectExplorerEntryVisible(page, "logo.png");
 
@@ -51,26 +49,22 @@ test.describe("File explorer collapse", () => {
     await expandFolder(page, "docs");
     await expectExplorerEntryVisible(page, "guide.md");
   });
-});
 
-test("Files Refresh reveals new files when a cached collapsed folder is reopened", async ({
-  page,
-}) => {
-  await gotoWorkspace(page, workspace.workspaceId);
-  await openFileExplorer(page);
-  await expandFolder(page, "docs");
-  await expectExplorerEntryVisible(page, "guide.md");
-  await collapseFolder(page, "docs");
-  await expectExplorerEntryHidden(page, "guide.md");
-  await createFileOutsidePaseo("docs/NEW.md");
-  await refreshFiles(page);
-  await expandFolder(page, "docs");
-  await expectExplorerEntryVisible(page, "guide.md");
-  await expectExplorerEntryVisible(page, "NEW.md");
+  await test.step("Refresh and reopen the cached folder after a file is created", async () => {
+    await collapseFolder(page, "docs");
+    await expectExplorerEntryHidden(page, "guide.md");
+    await createFileOutsidePaseo("docs/NEW.md");
+    await refreshFiles(page);
+    await expandFolder(page, "docs");
+    await expectExplorerEntryVisible(page, "guide.md");
+    await expectExplorerEntryVisible(page, "NEW.md");
+  });
 
-  await createFileOutsidePaseo("docs/NEXT.md");
-  await refreshFiles(page);
-  await expectExplorerEntryVisible(page, "NEXT.md");
+  await test.step("Refresh the expanded folder after another file is created", async () => {
+    await createFileOutsidePaseo("docs/NEXT.md");
+    await refreshFiles(page);
+    await expectExplorerEntryVisible(page, "NEXT.md");
+  });
 });
 
 async function refreshFiles(page: import("@playwright/test").Page): Promise<void> {

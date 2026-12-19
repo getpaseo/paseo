@@ -59,11 +59,11 @@ export const Route = createFileRoute("/{-$locale}/hub")({
 
 const HOSTED_HUB_URL = "https://hub.paseo.sh";
 
-const LINK_CLASS = "underline hover:text-white/80";
+const LINK_CLASS = "underline hover:text-foreground";
 const PRIMARY_CTA_CLASS =
   "inline-flex items-center justify-center gap-2 rounded-lg bg-foreground px-4 py-2.5 text-sm font-medium text-background transition-colors hover:bg-foreground/90";
 const SECONDARY_CTA_CLASS =
-  "inline-flex items-center justify-center gap-2 rounded-lg border border-white/12 px-4 py-2.5 text-sm text-white/85 transition-colors hover:bg-white/10 hover:text-white";
+  "inline-flex items-center justify-center gap-2 rounded-lg border border-hairline-strong px-4 py-2.5 text-sm text-foreground/90 transition-colors hover:bg-surface-hover hover:text-foreground";
 
 function Hub() {
   const { plans } = Route.useLoaderData();
@@ -113,7 +113,7 @@ function HubHero() {
         <PaseoHubLockup size="display" className="h-10 w-auto text-foreground md:h-12" />
         <span className="sr-only">{t("hub.title")}</span>
       </h1>
-      <p className="max-w-2xl text-lg leading-relaxed text-white/70">{t("hub.intro")}</p>
+      <p className="max-w-2xl text-lg leading-relaxed text-muted-foreground">{t("hub.intro")}</p>
       <div className="flex flex-wrap items-center gap-3 pt-1">
         <a href={HOSTED_HUB_URL} className={PRIMARY_CTA_CLASS}>
           {t("hub.hero.getStarted")}
@@ -123,7 +123,7 @@ function HubHero() {
           {t("hub.hero.selfHost")}
         </a>
       </div>
-      <p className="text-sm text-white/45">{t("hub.runIt")}</p>
+      <p className="text-sm text-extra-muted-foreground">{t("hub.runIt")}</p>
     </header>
   );
 }
@@ -170,20 +170,22 @@ function AuthoringDashboardCard({ docsHref }: { docsHref: string }) {
       <div className="space-y-5">
         <div className="flex items-center gap-2.5">
           <SlidersHorizontal className="h-4 w-4 text-accent-text" strokeWidth={1.5} />
-          <h3 className="text-base font-medium text-white/90">
+          <h3 className="text-base font-medium text-foreground">
             {t("hub.authoring.dashboardTitle")}
           </h3>
         </div>
-        <p className="text-sm leading-relaxed text-white/65">
+        <p className="text-sm leading-relaxed text-muted-foreground">
           {t("hub.authoring.dashboardDescription")}
         </p>
-        <ul className="space-y-3 border-t border-white/[0.08] pt-4">
+        <ul className="space-y-3 border-t border-hairline pt-4">
           {DASHBOARD_ITEMS.map((item) => (
             <li key={item} className="flex items-start gap-2.5 text-sm">
               <Check aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-accent-text" />
-              <span className="text-white/75">
-                <span className="font-medium text-white/90">{t(`hub.authoring.${item}Label`)}</span>{" "}
-                <span className="text-white/55">{t(`hub.authoring.${item}Text`)}</span>
+              <span className="text-muted-foreground">
+                <span className="font-medium text-foreground">
+                  {t(`hub.authoring.${item}Label`)}
+                </span>{" "}
+                <span className="text-muted-foreground">{t(`hub.authoring.${item}Text`)}</span>
               </span>
             </li>
           ))}
@@ -192,7 +194,7 @@ function AuthoringDashboardCard({ docsHref }: { docsHref: string }) {
       <div>
         <a
           href={docsHref}
-          className="inline-flex items-center gap-1.5 text-sm text-white/75 transition-colors hover:text-accent-text"
+          className="inline-flex items-center gap-1.5 text-sm text-muted-foreground transition-colors hover:text-accent-text"
         >
           {t("hub.authoring.docsLink")}
           <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -204,14 +206,16 @@ function AuthoringDashboardCard({ docsHref }: { docsHref: string }) {
 
 function AuthoringYamlCard() {
   return (
-    <div className="flex flex-col bg-[#0c1110]">
-      <div className="flex items-center justify-between border-b border-white/[0.08] bg-white/[0.02] px-5 py-3">
-        <span className="font-mono text-xs text-white/70">.paseo/triggers/slack-help.yml</span>
-        <span className="rounded border border-white/10 px-1.5 py-0.5 font-mono text-[10px] text-white/40">
+    <div className="flex flex-col bg-surface-code">
+      <div className="flex items-center justify-between border-b border-hairline bg-surface-code-header px-5 py-3">
+        <span className="font-mono text-xs text-muted-foreground">
+          .paseo/triggers/slack-help.yml
+        </span>
+        <span className="rounded border border-hairline px-1.5 py-0.5 font-mono text-[10px] text-extra-muted-foreground">
           YAML
         </span>
       </div>
-      <pre className="flex-1 overflow-x-auto p-5 font-mono text-[12px] leading-6 text-white/75">
+      <pre className="flex-1 overflow-x-auto p-5 font-mono text-[12px] leading-6 text-foreground/85">
         <YamlLine k="name" v="slack-help" />
         <YamlKey k="on" />
         <YamlKey k="slack.mention" indent={2} />
@@ -227,26 +231,26 @@ function AuthoringYamlCard() {
         <YamlLine k="mode" v="full-access" indent={4} />
         <YamlLine k="continuation" v="{ mode: conversation }" indent={2} />
         <YamlLine k="prompt" v="|" indent={2} />
-        <span className="block text-emerald-300/80">
+        <span className="block text-syn-tag">
           {"    Answer with hub.reply, then call hub.finish_execution."}
         </span>
-        <span className="block text-emerald-300/80">{"    <user-prompt>"}</span>
-        <span className="block text-emerald-300/80">{"    ${{ paseo.prompt }}"}</span>
-        <span className="block text-emerald-300/80">{"    </user-prompt>"}</span>
+        <span className="block text-syn-tag">{"    <user-prompt>"}</span>
+        <span className="block text-syn-tag">{"    ${{ paseo.prompt }}"}</span>
+        <span className="block text-syn-tag">{"    </user-prompt>"}</span>
         <YamlKey k="outputs" indent={2} />
         <YamlKey k="slack.reply" indent={4} />
         <YamlLine k="max" v="1" indent={6} />
         <YamlLine k="required" v="true" indent={6} />
       </pre>
-      <div className="space-y-1 border-t border-white/[0.08] bg-white/[0.02] px-5 py-3.5 font-mono text-xs text-white/65">
+      <div className="space-y-1 border-t border-hairline bg-surface-code-header px-5 py-3.5 font-mono text-xs text-muted-foreground">
         <div>
-          <span className="select-none text-white/30">$ </span>
-          <span className="text-white/90">paseo hub deploy</span>{" "}
-          <span className="text-sky-300/80">--dry-run</span>
+          <span className="select-none text-extra-muted-foreground">$ </span>
+          <span className="text-foreground">paseo hub deploy</span>{" "}
+          <span className="text-syn-property">--dry-run</span>
         </div>
         <div>
-          <span className="select-none text-white/30">$ </span>
-          <span className="text-white/90">paseo hub deploy</span>
+          <span className="select-none text-extra-muted-foreground">$ </span>
+          <span className="text-foreground">paseo hub deploy</span>
         </div>
       </div>
     </div>
@@ -257,8 +261,8 @@ function YamlKey({ k, indent = 0 }: { k: string; indent?: number }) {
   return (
     <span className="block">
       {" ".repeat(indent)}
-      <span className="text-sky-300/80">{k}</span>
-      <span className="text-white/35">:</span>
+      <span className="text-syn-property">{k}</span>
+      <span className="text-extra-muted-foreground">:</span>
     </span>
   );
 }
@@ -267,9 +271,9 @@ function YamlLine({ k, v, indent = 0 }: { k: string; v: string; indent?: number 
   return (
     <span className="block">
       {" ".repeat(indent)}
-      <span className="text-sky-300/80">{k}</span>
-      <span className="text-white/35">: </span>
-      <span className="text-emerald-300/80">{v}</span>
+      <span className="text-syn-property">{k}</span>
+      <span className="text-extra-muted-foreground">: </span>
+      <span className="text-syn-tag">{v}</span>
     </span>
   );
 }
@@ -281,7 +285,7 @@ const GUARDRAILS = [
 ] as const;
 
 const GUARDRAIL_CODE_COMPONENTS = {
-  code: <code className="font-mono text-xs text-white/80" />,
+  code: <code className="font-mono text-xs text-foreground" />,
 };
 
 function InfrastructureSection() {
@@ -303,11 +307,11 @@ function InfrastructureSection() {
             <div key={key} className="space-y-2.5 bg-background p-6">
               <div className="flex items-center gap-2.5">
                 <Icon className="h-4 w-4 shrink-0 text-accent-text" strokeWidth={1.5} />
-                <h3 className="text-sm font-medium text-white/90">
+                <h3 className="text-sm font-medium text-foreground">
                   {t(`hub.guardrails.${key}Title`)}
                 </h3>
               </div>
-              <p className="text-sm leading-relaxed text-white/60">
+              <p className="text-sm leading-relaxed text-muted-foreground">
                 <Trans
                   i18nKey={`hub.guardrails.${key}Description`}
                   components={GUARDRAIL_CODE_COMPONENTS}
@@ -333,10 +337,10 @@ function AgentsSection() {
       <HairlineGrid columns="3">
         {HUB_AGENT_HARNESSES.map(({ name, Icon }) => (
           <div key={name} className="flex items-center gap-3 bg-background px-5 py-4">
-            <span className="text-white/80">
+            <span className="text-foreground/80">
               <Icon className="h-5 w-5" />
             </span>
-            <span className="text-sm font-medium text-white/90">{name}</span>
+            <span className="text-sm font-medium text-foreground">{name}</span>
           </div>
         ))}
       </HairlineGrid>
@@ -351,7 +355,7 @@ interface PlanFeature {
 }
 
 const PRICING_CODE_COMPONENTS = {
-  code: <code className="font-mono text-xs text-white/85" />,
+  code: <code className="font-mono text-xs text-foreground" />,
 };
 
 function PricingSection({ plans }: { plans: HubPlans | null }) {
@@ -502,16 +506,16 @@ function PlanCard({
     <article
       className={`flex flex-col p-6 first:rounded-t-[inherit] last:rounded-b-[inherit] md:p-7 md:first:rounded-tr-none md:first:rounded-bl-[inherit] md:last:rounded-tr-[inherit] md:last:rounded-bl-none ${featured ? "bg-brand-green/[0.08]" : "bg-background"}`}
     >
-      <h3 className="text-lg font-medium text-white/90">{name}</h3>
+      <h3 className="text-lg font-medium text-foreground">{name}</h3>
       <div className="relative mt-5 flex items-end gap-2">
         <span className="text-4xl font-medium tracking-tight">{price}</span>
-        <span className="mb-1 inline-flex items-center gap-1 text-sm text-white/45">
+        <span className="mb-1 inline-flex items-center gap-1 text-sm text-muted-foreground">
           {priceQualifier}
           {priceTooltip !== null ? <InfoTip text={priceTooltip} /> : null}
         </span>
       </div>
       {features.length > 0 ? (
-        <ul className="mt-6 grid flex-1 content-start gap-3 text-sm text-white/70">
+        <ul className="mt-6 grid flex-1 content-start gap-3 text-sm text-prose-strong">
           {features.map((feature) => (
             <li key={feature.key} className="relative flex items-start gap-2.5">
               <Check aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-accent-text" />
@@ -526,7 +530,7 @@ function PlanCard({
         className={`mt-8 rounded-lg px-4 py-2.5 text-center text-sm font-medium transition-colors ${
           featured
             ? "bg-foreground text-background hover:bg-foreground/90"
-            : "border border-white/15 text-white/85 hover:border-white/25 hover:bg-white/[0.04] hover:text-white"
+            : "border border-hairline-strong text-foreground/90 hover:border-tick hover:bg-surface-hover hover:text-foreground"
         }`}
       >
         {actionLabel}
@@ -538,10 +542,10 @@ function PlanCard({
 function InfoTip({ text }: { text: string }) {
   return (
     <span className="group inline-flex shrink-0" tabIndex={0}>
-      <CircleHelp aria-label={text} className="size-3.5 text-white/35" />
+      <CircleHelp aria-label={text} className="size-3.5 text-extra-muted-foreground" />
       <span
         role="tooltip"
-        className="pointer-events-none absolute bottom-full left-0 z-10 mb-2 hidden w-full max-w-56 rounded-md border border-white/10 bg-[#17201f] px-3 py-2 text-xs leading-relaxed text-white/75 shadow-xl group-hover:block group-focus:block"
+        className="pointer-events-none absolute bottom-full left-0 z-10 mb-2 hidden w-full max-w-56 rounded-md border border-hairline-strong bg-popover px-3 py-2 text-xs leading-relaxed text-prose-strong shadow-xl group-hover:block group-focus:block"
       >
         {text}
       </span>
@@ -557,7 +561,7 @@ function FaqSection() {
   const localize = useLocalizePath();
   const links = React.useMemo(
     () => ({
-      code: <code className="font-mono text-xs text-white/80" />,
+      code: <code className="font-mono text-xs text-foreground" />,
       github: <a href="https://github.com/getpaseo/hub" className={LINK_CLASS} />,
       guide: <a href={localize("/docs/hub/self-hosting")} className={LINK_CLASS} />,
       hosted: <a href={HOSTED_HUB_URL} className={LINK_CLASS} />,
@@ -574,7 +578,7 @@ function FaqSection() {
         title={t("hub.faq.title")}
         className="mb-0 self-start"
       />
-      <div className="divide-y divide-white/[0.08] border-y border-white/[0.08]">
+      <div className="divide-y divide-hairline border-y border-hairline">
         <FAQItem question={t("hub.faq.whatQuestion")}>{t("hub.faq.whatAnswer")}</FAQItem>
         <FAQItem question={t("hub.faq.separateQuestion")}>
           <p>{t("hub.faq.separateAnswer1")}</p>

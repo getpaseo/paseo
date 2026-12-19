@@ -108,6 +108,46 @@ describe("Claude session request journal replay", () => {
     },
   );
 
+  test("restores the goal acknowledgement before the reply that meets the goal", async () => {
+    const condition = "Your latest reply is exactly the word DONE";
+    const items = await replay([
+      {
+        type: "user",
+        message: { role: "user", content: `/goal ${condition}` },
+      },
+      {
+        type: "system",
+        subtype: "local_command",
+        uuid: "goal-confirmation",
+        commandRun: { command: "goal", args: condition },
+        content: `<local-command-stdout>Goal set: ${condition}</local-command-stdout>`,
+      },
+      {
+        type: "assistant",
+        uuid: "goal-reply",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "DONE" }],
+        },
+      },
+      {
+        type: "system",
+        subtype: "local_command",
+        commandRun: { command: "model" },
+        content: "<local-command-stdout>Set model to opus</local-command-stdout>",
+      },
+    ]);
+    expect(items).toEqual([
+      { type: "user_message", text: `/goal ${condition}` },
+      {
+        type: "assistant_message",
+        messageId: "goal-confirmation",
+        text: `Goal set: ${condition}`,
+      },
+      { type: "assistant_message", messageId: "goal-reply", text: "DONE" },
+    ]);
+  });
+
   test("preserves system compaction and background task notifications", async () => {
     const items = await replay([
       {

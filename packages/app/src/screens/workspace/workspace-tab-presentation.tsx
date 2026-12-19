@@ -2,7 +2,7 @@ import type { Theme } from "@/styles/theme";
 import { StatusIcon } from "@/components/status-icon";
 import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
-import { Check } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import invariant from "tiny-invariant";
@@ -13,6 +13,7 @@ import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { hasUnsavedDraft, useDraftStore } from "@/stores/draft-store";
 import { usePanelInstanceAttributes } from "@/panels/panel-instance-attributes";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 export interface WorkspaceTabPresentation {
   key: string;
@@ -29,8 +30,7 @@ export interface WorkspaceTabPresentation {
 
 interface WorkspaceTabPresentationResolverProps {
   tab: WorkspaceTabDescriptor;
-  serverId: string;
-  workspaceId: string;
+  workspace: WorkspaceRef;
   children: (presentation: WorkspaceTabPresentation) => ReactNode;
 }
 
@@ -40,8 +40,7 @@ type WorkspaceTabPresentationResolverInnerProps = WorkspaceTabPresentationResolv
 
 export function WorkspaceTabPresentationResolver({
   tab,
-  serverId,
-  workspaceId,
+  workspace,
   children,
 }: WorkspaceTabPresentationResolverProps): ReactElement {
   const registration = getPanelRegistration(tab.kind);
@@ -52,8 +51,7 @@ export function WorkspaceTabPresentationResolver({
       key={`${tab.key}:${tab.kind}`}
       registration={registration}
       tab={tab}
-      serverId={serverId}
-      workspaceId={workspaceId}
+      workspace={workspace}
     >
       {children}
     </WorkspaceTabPresentationResolverInner>
@@ -63,16 +61,16 @@ export function WorkspaceTabPresentationResolver({
 function WorkspaceTabPresentationResolverInner({
   registration,
   tab,
-  serverId,
-  workspaceId,
+  workspace,
   children,
 }: WorkspaceTabPresentationResolverInnerProps): ReactElement {
+  const { serverId, workspaceId } = workspace;
   const descriptor = registration.useDescriptor(tab.target as never, {
     serverId,
     workspaceId,
     tabId: tab.tabId,
   });
-  const attributes = usePanelInstanceAttributes({ serverId, workspaceId, tabId: tab.tabId });
+  const attributes = usePanelInstanceAttributes({ workspace, tabId: tab.tabId });
 
   const draftKey =
     tab.target.kind === "draft"
@@ -82,14 +80,16 @@ function WorkspaceTabPresentationResolverInner({
     (state) => draftKey !== null && hasUnsavedDraft(state, draftKey),
   );
   const modified = attributes.modified || draftModified;
+  const label = attributes.title ?? descriptor.label;
+  const tooltip = attributes.title ?? descriptor.tooltip;
 
   const presentation = useMemo(
     () => ({
       key: tab.key,
       kind: tab.kind,
-      label: descriptor.label,
+      label,
       subtitle: descriptor.subtitle,
-      tooltip: descriptor.tooltip,
+      tooltip,
       modified,
       showCloseButton: registration.showCloseButton,
       titleState: descriptor.titleState,
@@ -98,8 +98,8 @@ function WorkspaceTabPresentationResolverInner({
     }),
     [
       descriptor.icon,
-      descriptor.label,
-      descriptor.tooltip,
+      label,
+      tooltip,
       descriptor.statusBucket,
       descriptor.subtitle,
       descriptor.titleState,
@@ -195,7 +195,7 @@ export function WorkspaceTabOptionRow({
                 <WorkspaceTabIcon
                   presentation={presentation}
                   active={selected || active}
-                  backdrop={optionActive ? "surface1" : "surface0"}
+                  backdrop={optionActive ? "surfaceSelected" : "surface0"}
                 />
               </View>
               <View style={styles.optionContent}>
@@ -252,7 +252,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[2],
   },
   optionRowActive: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surfaceSelected,
   },
   optionLeadingSlot: {
     width: 16,
