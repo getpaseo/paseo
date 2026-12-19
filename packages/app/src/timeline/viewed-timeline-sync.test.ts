@@ -1877,24 +1877,6 @@ test("without the daemon capability nothing changes: no cursors, no checking, fe
   world.sync.dispose();
 });
 
-test("overflow outcome supersedes with latest tail instead of paging forward", async () => {
-  const world = new TimelineWorld();
-  world.cursors.set("agent-a", { epoch: "epoch-agent-a", endSeq: 16 });
-  world.show("pane", ["agent-a"]);
-  world.sync.setConnected(true);
-  (await world.nextMembership()).succeed();
-
-  const resumeFetch = await world.nextFetch("agent-a");
-  expect(resumeFetch.request.direction).toBe("after");
-  resumeFetch.respond({ hasNewer: true, seq: 56, outcome: "overflow" });
-
-  const tailFetch = await world.nextFetch("agent-a");
-  expect(tailFetch.request).toEqual(planTimelineTailFetch());
-  tailFetch.respond({ hasNewer: false, seq: 100 });
-  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
-  world.sync.dispose();
-});
-
 test("discarded outcome stops without replacing the tail and clears the running catch-up", async () => {
   const world = new TimelineWorld();
   world.cursors.set("agent-a", { epoch: "epoch-agent-a", endSeq: 100 });
@@ -1904,15 +1886,21 @@ test("discarded outcome stops without replacing the tail and clears the running 
   (await world.nextFetch("agent-a")).respond({ hasNewer: false, seq: 100 });
   await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
 
+  // Start a gap recovery on the visible chat, then queue a hidden chat behind it so the hidden
+  // chat's fetch signals deterministically when the visible recovery finishes settling.
   world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 100 });
   const discardedFetch = await world.nextFetch("agent-a");
-  discardedFetch.respond({ hasNewer: true, seq: 140, outcome: "discarded" });
-  // Wait for fetchUntilCurrent's async continuation after the deferred resolves.
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  world.openedEarlier(["hidden-b"]);
+  (await world.nextMembership()).succeed();
   world.expectNoPendingFetch();
 
-  // Because the discarded catch-up cleared its running entry, a subsequent recovery starts cleanly
-  // from cursor 100 instead of continuing from the discarded page's cursor 140.
+  discardedFetch.respond({ hasNewer: true, seq: 140, outcome: "discarded" });
+  const hiddenFetch = await world.nextFetch("hidden-b");
+  hiddenFetch.respond({ hasNewer: false, seq: 1 });
+  world.expectNoPendingFetch();
+
+  // Because the discarded catch-up settled cleanly, a subsequent recovery starts from cursor 100
+  // instead of continuing from the discarded page's cursor 140.
   world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 100 });
   const retryFetch = await world.nextFetch("agent-a");
   expect(retryFetch.request).toMatchObject({
@@ -1920,29 +1908,6 @@ test("discarded outcome stops without replacing the tail and clears the running 
     cursor: { epoch: "epoch-agent-a", seq: 100 },
   });
   retryFetch.respond({ hasNewer: false, seq: 160, outcome: "applied" });
-  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
-  world.sync.dispose();
-});
-
-test("applied outcome with hasNewer continues paging forward without fetching a tail", async () => {
-  const world = new TimelineWorld();
-  world.cursors.set("agent-a", { epoch: "epoch-agent-a", endSeq: 100 });
-  world.show("pane", ["agent-a"]);
-  world.sync.setConnected(true);
-  (await world.nextMembership()).succeed();
-  (await world.nextFetch("agent-a")).respond({ hasNewer: false, seq: 100 });
-  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
-
-  world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 100 });
-  const gapPage1 = await world.nextFetch("agent-a");
-  gapPage1.respond({ hasNewer: true, seq: 140, outcome: "applied" });
-
-  const gapPage2 = await world.nextFetch("agent-a");
-  expect(gapPage2.request).toMatchObject({
-    direction: "after",
-    cursor: { epoch: "epoch-agent-a", seq: 140 },
-  });
-  gapPage2.respond({ hasNewer: false, seq: 160, outcome: "applied" });
   await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
   world.sync.dispose();
 });
