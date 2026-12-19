@@ -22,7 +22,11 @@ function rejectSubmission(state: AddProjectFlowState, message: string): AddProje
 }
 
 export interface AddProjectActions {
-  openFolder: (path: string, resolvePath?: () => Promise<string>) => void;
+  /**
+   * Adds the folder at `path`. `resolvePath`, when given, runs first and names the folder to add
+   * instead, as when a typed path turns out to name a file.
+   */
+  openFolder: (input: { path: string; resolvePath?: () => Promise<string> }) => void;
   browse: () => void;
   clone: (repository: GithubRepositoryChoice, location: string) => void;
   /** Expects a name that passed `validateNewFolderName`; the New folder tab only offers those. */
@@ -101,7 +105,7 @@ export function useAddProjectActions(input: {
   );
 
   const openFolder = useCallback(
-    (path: string, resolvePath?: () => Promise<string>) => {
+    ({ path, resolvePath }: { path: string; resolvePath?: () => Promise<string> }) => {
       if (!hostId) return;
       void run(
         hostId,
@@ -127,7 +131,7 @@ export function useAddProjectActions(input: {
     void (async () => {
       try {
         const path = await pickDirectory();
-        if (path) openFolder(path);
+        if (path) openFolder({ path });
       } catch {
         setState((state) => rejectSubmission(state, "Unable to browse for a folder"));
       }

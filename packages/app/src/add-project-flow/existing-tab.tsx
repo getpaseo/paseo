@@ -111,12 +111,13 @@ export function useExistingTab(input: {
         submit: activeOption
           ? () => {
               const { path } = activeOption;
-              actions.openFolder(
+              actions.openFolder({
                 path,
-                activeOption.kind === "path" && canFindTypedFiles
-                  ? async () => (await resolveTypedFile(path))?.parent ?? path
-                  : undefined,
-              );
+                resolvePath:
+                  activeOption.kind === "path" && canFindTypedFiles
+                    ? async () => (await resolveTypedFile(path))?.parent ?? path
+                    : undefined,
+              });
             }
           : null,
       },
