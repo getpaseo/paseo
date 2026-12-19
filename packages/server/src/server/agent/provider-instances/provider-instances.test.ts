@@ -36,7 +36,7 @@ import {
   type AgentSessionConfig,
 } from "../agent-sdk-types.js";
 import { ResolvedInstanceSchema, WorkerInstanceRequestSchema } from "./worker.js";
-import { createIdleAgentSession } from "../test-utils/idle-agent-session.js";
+import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
 import { createInstanceDirectories } from "./internal/directories.js";
 import { type InstanceSecrets } from "./internal/secrets.js";
 
@@ -1440,10 +1440,8 @@ describe("an instance runtime client", () => {
     let available = true;
 
     function fakeClient(runtime: ProviderInstanceRuntime | undefined): AgentClient {
-      const session = createIdleAgentSession({
-        provider: "plugin",
-        capabilities: STATIC_CAPABILITIES,
-      });
+      // The tests only record which client handled each open; the sessions are the shared fake's.
+      const sessions = createTestAgentClient("plugin");
       const client: AgentClient = {
         provider: "plugin",
         // Like a plugin client, only one that launched has negotiated anything.
@@ -1463,13 +1461,13 @@ describe("an instance runtime client", () => {
             return { status: "installed" };
           },
         },
-        async createSession() {
+        async createSession(...args) {
           launches.push({ client, runtime });
-          return session;
+          return sessions.createSession(...args);
         },
-        async resumeSession() {
+        async resumeSession(...args) {
           launches.push({ client, runtime });
-          return session;
+          return sessions.resumeSession(...args);
         },
         async shutdown() {
           shutdowns.push(client);
