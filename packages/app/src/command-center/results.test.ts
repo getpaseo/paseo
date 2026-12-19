@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { CommandCenterContribution } from "./contributions";
-import { COMMAND_CENTER_LIST_METRICS } from "./list-metrics";
+import { getCommandCenterListMetrics } from "./list-metrics";
 import {
   buildContributionSections,
   joinSubtitleParts,
@@ -140,7 +140,7 @@ function sectionResultIds(sections: ReturnType<typeof buildContributionSections>
   return ids;
 }
 
-const metrics = COMMAND_CENTER_LIST_METRICS.desktop;
+const metrics = getCommandCenterListMetrics(14, false);
 
 describe("Command Center result projection", () => {
   it("query-gates model choices and creates one flat row index", () => {

@@ -1,7 +1,6 @@
 import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
-import { clearUnarchiveAgentPendingForServer } from "./unarchive-agent-store";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
@@ -38,7 +37,6 @@ import type {
   AgentPersistenceHandle,
 } from "@getpaseo/protocol/agent-types";
 import type {
-  ActiveTurnBehavior,
   AgentBackgroundWorkSummary,
   ServerInfoStatusPayload,
   ProjectPlacementPayload,
@@ -141,6 +139,7 @@ export interface WorkspaceDescriptor {
   background?: boolean;
   name: string;
   title?: string | null;
+  branch?: string | null;
   pinnedAt?: string | null;
   labels?: string[];
   metadata?: Record<string, JsonValue>;
@@ -158,6 +157,26 @@ export interface WorkspaceDescriptor {
   forge?: WorkspaceDescriptorPayload["forge"];
   forgeWeb?: WorkspaceDescriptorPayload["forgeWeb"];
   project?: ProjectPlacementPayload;
+}
+
+/**
+ * Resolves the display branch for a workspace descriptor.
+ * When live `gitRuntime.currentBranch` is present (including `null` or `"HEAD"` for a detached
+ * HEAD), it is authoritative; when `gitRuntime` has not been hydrated yet (cold-started idle
+ * workspace), falls back to the persisted `workspace.branch`.
+ */
+export function resolveWorkspaceBranch(
+  workspace: Pick<WorkspaceDescriptor, "gitRuntime" | "branch">,
+): string | null {
+  const raw =
+    workspace.gitRuntime?.currentBranch !== undefined
+      ? workspace.gitRuntime.currentBranch
+      : workspace.branch;
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length === 0 || trimmed === "HEAD" ? null : trimmed;
 }
 
 function parseOptionalIsoDate(raw: string | null | undefined): Date | null {
@@ -190,6 +209,7 @@ export function normalizeWorkspaceDescriptor(
     parentWorkspaceId: normalizeWorkspaceOpaqueId(payload.parentWorkspaceId) ?? undefined,
     name: payload.name,
     title: payload.title ?? null,
+    branch: payload.branch ?? null,
     pinnedAt: payload.pinnedAt ?? null,
     // COMPAT(workspaceLabels): old daemons omit assignments.
     labels: payload.labels ?? [],
@@ -551,20 +571,6 @@ export function selectAgentTurnPresentation(
       TURN_LIVENESS_IDLE,
     hasActiveMessageSubmission(session?.messageSubmissions.get(agentId)),
   );
-}
-
-/** Active turn and steering capability for optimistic turn membership on direct steer sends. */
-export function selectAgentOptimisticSteerContext(
-  session: SessionState | undefined,
-  agentId: string,
-  activeTurnBehavior: ActiveTurnBehavior | undefined,
-): { activeTurnId?: string; supportsActiveTurnSteering?: boolean } {
-  if (activeTurnBehavior !== "steer") return {};
-  const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-  return {
-    activeTurnId: selectAgentTurnPresentation(session, agentId).turnId ?? undefined,
-    supportsActiveTurnSteering: agent?.capabilities.supportsActiveTurnSteering,
-  };
 }
 
 /** Turn state for the chat's own timeline. Every other surface reads the true status above. */
@@ -1118,7 +1124,6 @@ export const useSessionStore = create<SessionStore>()(
       },
 
       clearSession: (serverId) => {
-        clearUnarchiveAgentPendingForServer(serverId);
         agentLastActivityCoalescer.flushNow();
         set((prev) => {
           const session = prev.sessions[serverId];

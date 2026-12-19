@@ -1,9 +1,15 @@
-import { useCallback, useMemo } from "react";
+import { usePathname } from "expo-router";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useAppSettings } from "@/hooks/use-settings";
 import type { AppSettings } from "@/hooks/use-settings/storage";
 import { useInstalledPlugins } from "@/plugins/registry";
-import { groupPluginSidebarItems } from "@/plugins/sidebar-groups";
+import {
+  getPluginContributionHosts,
+  subscribePluginContributionHosts,
+} from "@/plugins/contribution-host";
+import { hostIdFromPathname } from "@/plugins/routes";
+import { groupPluginSidebarItems, scopePluginSidebarFooterGroup } from "@/plugins/sidebar-groups";
 import {
   arrangeSidebarItems,
   moveSidebarItem,
@@ -17,6 +23,7 @@ import {
 import {
   resolveSidebarNavItems,
   setSidebarNavItemVisible,
+  type SectionPluginGroups,
   type SidebarNavItem,
   type SidebarSection,
 } from "./model";
@@ -29,14 +36,26 @@ const PREFERENCE_FIELDS = {
 type PluginGroups = SidebarItemSources["pluginGroups"];
 type StoredLists = Pick<AppSettings, (typeof PREFERENCE_FIELDS)[SidebarSection]>;
 
-function usePluginGroups(): PluginGroups {
+function usePluginGroups(): {
+  [Section in SidebarSection]: readonly SectionPluginGroups[Section][];
+} {
   const plugins = useInstalledPlugins();
+  const currentHostId = hostIdFromPathname(usePathname());
+  const preferredHosts = useSyncExternalStore(
+    subscribePluginContributionHosts,
+    getPluginContributionHosts,
+    getPluginContributionHosts,
+  );
+  const header = useMemo(() => groupPluginSidebarItems(plugins, "header"), [plugins]);
+  const footer = useMemo(() => groupPluginSidebarItems(plugins, "footer"), [plugins]);
   return useMemo(
     () => ({
-      header: groupPluginSidebarItems(plugins, "header"),
-      footer: groupPluginSidebarItems(plugins, "footer"),
+      header,
+      footer: footer.map((group) =>
+        scopePluginSidebarFooterGroup(group, currentHostId, preferredHosts),
+      ),
     }),
-    [plugins],
+    [currentHostId, footer, header, preferredHosts],
   );
 }
 

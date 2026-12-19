@@ -1,0 +1,1064 @@
+import { randomBytes } from "node:crypto";
+import { readdirSync } from "node:fs";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
+import path from "node:path";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import pino from "pino";
+import { afterEach, describe, expect, test } from "vitest";
+import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/messages";
+import { hashDaemonPasswordAsync } from "../auth.js";
+import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
+import { OWNER_PERMISSIONS, type DaemonPermission } from "../authorization/index.js";
+import { openDaemonDatabase, type DaemonDatabase } from "../database/index.js";
+import {
+  AccessService,
+  type AccessChangeEvent,
+  accessSchema,
+  buildDeviceAuthTranscript,
+  isValidEd25519PublicKeyB64,
+} from "./index.js";
+import { avatarFilePath } from "./internal/avatars.js";
+import { AccessError } from "./internal/errors.js";
+
+const PNG_1X1 = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
+]);
+
+function thrown(fn: () => unknown): unknown {
+  try {
+    fn();
+  } catch (error) {
+    return error;
+  }
+  return undefined;
+}
+
+function makeDeviceKeyPair() {
+  const { secretKey, publicKey } = ed25519.keygen();
+  return {
+    secretKey,
+    publicKeyB64: Buffer.from(publicKey).toString("base64"),
+  };
+}
+
+function signChallenge(input: {
+  secretKey: Uint8Array;
+  serverId: string;
+  daemonPublicKeyB64: string;
+  nonce: string;
+}): string {
+  const transcript = buildDeviceAuthTranscript({
+    serverId: input.serverId,
+    daemonPublicKeyB64: input.daemonPublicKeyB64,
+    nonce: input.nonce,
+  });
+  return Buffer.from(ed25519.sign(transcript, input.secretKey)).toString("base64");
+}
+
+function makeWebp(width: number, height: number): Buffer {
+  const buf = Buffer.alloc(30);
+  buf.write("RIFF", 0, "ascii");
+  buf.writeUInt32LE(22, 4);
+  buf.write("WEBP", 8, "ascii");
+  buf.write("VP8 ", 12, "ascii");
+  buf.writeUInt32LE(10, 16);
+  buf.writeUInt16LE(width & 0x3fff, 26);
+  buf.writeUInt16LE(height & 0x3fff, 28);
+  return buf;
+}
+
+describe("AccessService", () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.();
+    }
+  });
+
+  async function createHarness(options?: {
+    serverId?: string;
+    daemonPublicKeyB64?: string;
+    password?: string;
+    now?: () => Date;
+  }) {
+    const dir = await createTempDir("paseo-access-test-", { cleanup: "manual" });
+    const realDatabase: DaemonDatabase = openDaemonDatabase({
+      path: path.join(dir, "paseo.db"),
+      modules: [accessSchema],
+      logger: pino({ level: "silent" }),
+    });
+    // Wraps the real database so a test can make commits fail on demand.
+    const writes = { fail: false };
+    const database: DaemonDatabase = {
+      read: (fn) => realDatabase.read(fn),
+      write: (fn) => {
+        if (writes.fail) {
+          throw new Error("injected write failure");
+        }
+        return realDatabase.write(fn);
+      },
+      close: () => realDatabase.close(),
+    };
+    const passwordStore = new DaemonPasswordStore({
+      initialHash: options?.password ? await hashDaemonPasswordAsync(options.password) : undefined,
+    });
+    const serverId = options?.serverId ?? `srv_${randomBytes(6).toString("hex")}`;
+    const daemonPublicKeyB64 = options?.daemonPublicKeyB64 ?? makeDeviceKeyPair().publicKeyB64;
+    const service = new AccessService({
+      database,
+      paseoHome: dir,
+      serverId,
+      daemonPublicKeyB64,
+      passwordStore,
+      now: options?.now,
+    });
+    cleanups.push(async () => {
+      realDatabase.close();
+      await removeTempDir(dir);
+    });
+    return { dir, database, writes, passwordStore, serverId, daemonPublicKeyB64, service };
+  }
+
+  async function admitNewAccount(
+    service: AccessService,
+    label: string,
+    permissions: readonly DaemonPermission[],
+  ) {
+    const { token } = service.createInvitation(
+      { accountId: "owner", permissions: OWNER_PERMISSIONS },
+      { targetKind: "new_account", targetLabel: label, targetPermissions: permissions },
+    );
+    const key = makeDeviceKeyPair();
+    const provenDevice = {
+      alg: "ed25519" as const,
+      publicKeyB64: key.publicKeyB64,
+      label,
+      clientType: "browser",
+    };
+    const resolution = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: `cid-${label}`,
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        invite: token,
+      },
+      provenDevice,
+    });
+    if (resolution.kind !== "admitted") {
+      throw new Error(`expected ${label} to be admitted, got ${resolution.kind}`);
+    }
+    const { admission } = resolution;
+    return {
+      accountId: admission.accountId!,
+      credentialId: admission.credentialId!,
+      provenDevice,
+      caller: {
+        accountId: admission.accountId!,
+        permissions: admission.permissions,
+        provenDevice,
+      },
+    };
+  }
+
+  async function listAvatarFiles(dir: string): Promise<string[]> {
+    return readdir(path.join(dir, "accounts", "avatars")).catch(() => []);
+  }
+
+  test("runs two independent AccessService instances side-by-side without shared state", async () => {
+    const a = await createHarness({ serverId: "srv-a" });
+    const b = await createHarness({ serverId: "srv-b" });
+
+    const alice = makeDeviceKeyPair();
+    a.service.setPolicy(
+      { accountId: "owner", permissions: OWNER_PERMISSIONS, isLocalIpc: true },
+      { mode: "protected", relayRequiresAuth: true },
+    );
+    const { token } = a.service.createInvitation(
+      { accountId: "owner", permissions: OWNER_PERMISSIONS },
+      {
+        targetKind: "new_account",
+        targetLabel: "Alice",
+        targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+      },
+    );
+
+    const redeemedA = await a.service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-a",
+        clientType: "mobile",
+        capabilities: { device_auth: true },
+        invite: token,
+        device: { alg: "ed25519", publicKeyB64: alice.publicKeyB64, label: "Alice Phone" },
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: alice.publicKeyB64,
+        label: "Alice Phone",
+        clientType: "mobile",
+      },
+    });
+    expect(redeemedA.kind).toBe("admitted");
+
+    // Instance B remains open and knows nothing about A's accounts, policy, or invites.
+    expect(b.service.getPolicy().mode).toBe("open");
+    expect(
+      b.service.listAccounts({ accountId: "owner", permissions: OWNER_PERMISSIONS }).accounts,
+    ).toHaveLength(1);
+    const rejectedB = await b.service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-b",
+        clientType: "mobile",
+        capabilities: { device_auth: true },
+        invite: token,
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: alice.publicKeyB64,
+        label: "Alice Phone",
+        clientType: "mobile",
+      },
+    });
+    expect(rejectedB).toEqual({
+      kind: "rejected",
+      reason: "invalid_invite",
+      message: expect.any(String),
+    });
+  });
+
+  test("seeds built-in owner account with live OWNER_PERMISSIONS and blocks revoking owner or changing owner permissions", async () => {
+    const { service } = await createHarness();
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+
+    expect(service.getStatus("owner").currentAccount).toMatchObject({
+      id: "owner",
+      kind: "owner",
+      label: "Owner",
+      avatarRevision: null,
+      permissions: OWNER_PERMISSIONS,
+    });
+
+    await expect(service.revokeAccount(ownerCaller, "owner")).rejects.toMatchObject({
+      name: "AccessError",
+      code: "cannot_revoke_owner",
+    });
+
+    expect(() =>
+      service.updateAccount(ownerCaller, { accountId: "owner", permissions: ["daemon.read"] }),
+    ).toThrow(AccessError);
+
+    const renamed = service.updateAccount(ownerCaller, { accountId: "owner", label: "Mo" });
+    expect(renamed.account.label).toBe("Mo");
+  });
+
+  test("verifies Ed25519 transcript proofs and rejects MitM, wrong keys, non-canonical base64, and tampered nonces", async () => {
+    const { service, serverId, daemonPublicKeyB64 } = await createHarness();
+    const device = makeDeviceKeyPair();
+    const attacker = makeDeviceKeyPair();
+    const challenge = service.createChallenge();
+
+    expect(isValidEd25519PublicKeyB64(device.publicKeyB64)).toBe(true);
+    expect(isValidEd25519PublicKeyB64(` ${device.publicKeyB64}`)).toBe(false);
+    expect(isValidEd25519PublicKeyB64(Buffer.alloc(32).toString("base64url"))).toBe(false);
+
+    const validSig = signChallenge({
+      secretKey: device.secretKey,
+      serverId,
+      daemonPublicKeyB64,
+      nonce: challenge.nonce,
+    });
+    expect(
+      service.verifyChallengeProof({
+        challenge,
+        publicKeyB64: device.publicKeyB64,
+        signatureB64: validSig,
+      }),
+    ).toBe(true);
+
+    // Wrong signing key
+    expect(
+      service.verifyChallengeProof({
+        challenge,
+        publicKeyB64: attacker.publicKeyB64,
+        signatureB64: validSig,
+      }),
+    ).toBe(false);
+
+    // MitM daemonPublicKeyB64 mismatch
+    expect(
+      service.verifyChallengeProof({
+        challenge,
+        publicKeyB64: device.publicKeyB64,
+        signatureB64: signChallenge({
+          secretKey: device.secretKey,
+          serverId,
+          daemonPublicKeyB64: attacker.publicKeyB64,
+          nonce: challenge.nonce,
+        }),
+      }),
+    ).toBe(false);
+
+    // Tampered serverId
+    expect(
+      service.verifyChallengeProof({
+        challenge,
+        publicKeyB64: device.publicKeyB64,
+        signatureB64: signChallenge({
+          secretKey: device.secretKey,
+          serverId: "other-server",
+          daemonPublicKeyB64,
+          nonce: challenge.nonce,
+        }),
+      }),
+    ).toBe(false);
+
+    // Replayed signature with a new nonce
+    const freshChallenge = service.createChallenge();
+    expect(freshChallenge.nonce).not.toBe(challenge.nonce);
+    expect(
+      service.verifyChallengeProof({
+        challenge: freshChallenge,
+        publicKeyB64: device.publicKeyB64,
+        signatureB64: validSig,
+      }),
+    ).toBe(false);
+  });
+
+  test("enforces single-use atomic invitation redemption, expiry, permission ceiling, and rollback on key conflict", async () => {
+    let currentTime = new Date("2026-12-18T10:00:00.000Z");
+    const { service } = await createHarness({ now: () => currentTime });
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+
+    // Permission ceiling check for restricted manager
+    expect(() =>
+      service.createInvitation(
+        {
+          accountId: "acc_mgr",
+          permissions: ["access.manage", "daemon.read"],
+        },
+        {
+          targetKind: "new_account",
+          targetLabel: "Escalated",
+          targetPermissions: ["daemon.manage"],
+        },
+      ),
+    ).toThrow(AccessError);
+
+    const { invitation, token } = service.createInvitation(ownerCaller, {
+      targetKind: "new_account",
+      targetLabel: "Bob",
+      targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+      expiresInMs: 60_000,
+    });
+    expect(service.listInvitations(ownerCaller)).toHaveLength(1);
+    expect(invitation.targetLabel).toBe("Bob");
+
+    // Redeem with device 1 succeeds once
+    const bob1 = makeDeviceKeyPair();
+    const first = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-bob1",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        invite: token,
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: bob1.publicKeyB64,
+        label: "Bob Laptop",
+        clientType: "browser",
+      },
+    });
+    expect(first.kind).toBe("admitted");
+    if (first.kind !== "admitted") throw new Error("expected Bob to be admitted");
+    expect(first.admission.accountLabel).toBe("Bob");
+    expect(first.admission.permissions).toEqual(ACCESS_PERMISSION_PRESETS.collaborator);
+    expect(service.listInvitations(ownerCaller)).toHaveLength(0);
+
+    // Replay same invite fails
+    const bob2 = makeDeviceKeyPair();
+    const replay = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-bob2",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        invite: token,
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: bob2.publicKeyB64,
+        label: "Replay",
+        clientType: "browser",
+      },
+    });
+    expect(replay).toMatchObject({ kind: "rejected", reason: "invalid_invite" });
+
+    // Expired invite fails cleanly
+    const { token: expToken } = service.createInvitation(ownerCaller, {
+      targetKind: "new_account",
+      targetLabel: "Expired",
+      targetPermissions: ["daemon.read"],
+      expiresInMs: 5_000,
+    });
+    currentTime = new Date(currentTime.getTime() + 5_001);
+    const expiredResult = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-exp",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        invite: expToken,
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: bob2.publicKeyB64,
+        label: "Too Late",
+        clientType: "browser",
+      },
+    });
+    expect(expiredResult).toMatchObject({ kind: "rejected", reason: "invite_expired" });
+
+    // Trying to redeem a valid invite with a device already enrolled to another account rolls back cleanly
+    const { token: aliceInviteToken } = service.createInvitation(ownerCaller, {
+      targetKind: "new_account",
+      targetLabel: "Alice",
+      targetPermissions: ["daemon.read"],
+      expiresInMs: 60_000,
+    });
+    const conflictResult = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-conflict",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        invite: aliceInviteToken,
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: bob1.publicKeyB64,
+        label: "Duplicate Key",
+        clientType: "browser",
+      },
+    });
+    expect(conflictResult).toMatchObject({ kind: "rejected", reason: "invalid_credential" });
+    // Invite remained unconsumed after rollback and still works for bob2
+    expect(service.listInvitations(ownerCaller)).toHaveLength(1);
+    const afterRollback = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-alice",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        invite: aliceInviteToken,
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: bob2.publicKeyB64,
+        label: "Alice Phone",
+        clientType: "browser",
+      },
+    });
+    expect(afterRollback.kind).toBe("admitted");
+  });
+
+  test("enforces admission matrix: no silent open enrollment, protected promotion enrolls caller, password fallback enrolls proven key", async () => {
+    const ownerDevice = makeDeviceKeyPair();
+    const { service } = await createHarness();
+    const events: string[] = [];
+    service.subscribe((event) => events.push(event.kind));
+
+    // Open mode with proven device does NOT persist credential in DB
+    const openProven = {
+      alg: "ed25519" as const,
+      publicKeyB64: ownerDevice.publicKeyB64,
+      label: "Owner Mac",
+      clientType: "browser",
+    };
+    const openRes = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-open",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+      },
+      provenDevice: openProven,
+    });
+    expect(openRes.kind).toBe("admitted");
+    if (openRes.kind !== "admitted")
+      throw new Error("expected the open-mode device to be admitted");
+    expect(openRes.admission.authMethod).toBe("unprotected");
+    expect(openRes.admission.credentialId).toBeNull();
+    const beforeProtected = service.listAccounts({
+      accountId: "owner",
+      permissions: OWNER_PERMISSIONS,
+    });
+    expect(beforeProtected.accounts[0]?.credentials).toEqual([]);
+
+    // Enabling protected mode atomically enrolls the proven caller device and emits policy_changed
+    const policyRes = service.setPolicy(
+      { accountId: "owner", permissions: OWNER_PERMISSIONS, provenDevice: openProven },
+      { mode: "protected" },
+    );
+    expect(policyRes.enrolledCredential?.publicKeyB64).toBe(ownerDevice.publicKeyB64);
+    expect(events).toContain("policy_changed");
+
+    // Same device is now recognized as owner in protected mode
+    const repeatOwner = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-owner",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+      },
+      provenDevice: openProven,
+    });
+    expect(repeatOwner).toMatchObject({
+      kind: "admitted",
+      admission: {
+        accountId: "owner",
+        authMethod: "device_key",
+        credentialId: policyRes.enrolledCredential?.id,
+      },
+    });
+
+    // Unrecognized device is rejected with auth_required when no password is set
+    const stranger = makeDeviceKeyPair();
+    const strangerRejected = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-stranger",
+        clientType: "mobile",
+        capabilities: { device_auth: true },
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: stranger.publicKeyB64,
+        label: "Stranger",
+        clientType: "mobile",
+      },
+    });
+    expect(strangerRejected).toMatchObject({ kind: "rejected", reason: "auth_required" });
+
+    // Password-enabled daemon enrolls proven device on password fallback
+    const pwHarness = await createHarness({ password: "secret-pass" });
+    pwHarness.service.setPolicy(
+      { accountId: "owner", permissions: OWNER_PERMISSIONS },
+      { mode: "protected" },
+    );
+    const pwDevice = makeDeviceKeyPair();
+    const needPw = await pwHarness.service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-needpw",
+        clientType: "mobile",
+        capabilities: { device_auth: true },
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: pwDevice.publicKeyB64,
+        label: "Owner iPhone",
+        clientType: "mobile",
+      },
+    });
+    expect(needPw).toMatchObject({ kind: "rejected", reason: "password_required" });
+
+    const pwLogin = await pwHarness.service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-pwlogin",
+        clientType: "mobile",
+        capabilities: { device_auth: true },
+        auth: { kind: "password", password: "secret-pass" },
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: pwDevice.publicKeyB64,
+        label: "Owner iPhone",
+        clientType: "mobile",
+      },
+    });
+    expect(pwLogin.kind).toBe("admitted");
+    if (pwLogin.kind !== "admitted") throw new Error("expected the password login to be admitted");
+    expect(pwLogin.admission.credentialId).toMatch(/^cred_/);
+    expect(pwLogin.admission.authMethod).toBe("password");
+
+    // Subsequent connection with same device no longer needs password
+    const followup = await pwHarness.service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-followup",
+        clientType: "mobile",
+        capabilities: { device_auth: true },
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: pwDevice.publicKeyB64,
+        label: "Owner iPhone",
+        clientType: "mobile",
+      },
+    });
+    expect(followup).toMatchObject({
+      kind: "admitted",
+      admission: { accountId: "owner", authMethod: "device_key" },
+    });
+  });
+
+  test("manages account avatars on disk, rejects unsafe inputs, and enforces self vs access.manage", async () => {
+    const { dir, service } = await createHarness();
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const { token } = service.createInvitation(ownerCaller, {
+      targetKind: "new_account",
+      targetLabel: "Alice",
+      targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+    });
+    const aliceKey = makeDeviceKeyPair();
+    const admitted = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-alice-admit",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+        invite: token,
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: aliceKey.publicKeyB64,
+        label: "Alice",
+        clientType: "browser",
+      },
+    });
+    if (admitted.kind !== "admitted") throw new Error("expected admitted");
+    const aliceId = admitted.admission.accountId!;
+    const aliceCaller = { accountId: aliceId, permissions: admitted.admission.permissions };
+
+    // Non-access.manage caller receives redacted directory without credentials or invitations
+    const redacted = service.listAccounts(aliceCaller);
+    expect(redacted.invitations).toBeUndefined();
+    expect(redacted.accounts).toHaveLength(2);
+    expect(redacted.accounts[1]).toEqual({
+      id: aliceId,
+      kind: "user",
+      label: "Alice",
+      avatarRevision: null,
+    });
+
+    // Reject SVG, non-square, and > 512 KB avatars
+    await expect(
+      service.setAccountAvatar(aliceCaller, {
+        source: { type: "upload", data: Buffer.from("<svg></svg>").toString("base64") },
+      }),
+    ).rejects.toMatchObject({ code: "invalid_avatar" });
+
+    await expect(
+      service.setAccountAvatar(aliceCaller, {
+        source: { type: "upload", data: makeWebp(128, 64).toString("base64") },
+      }),
+    ).rejects.toMatchObject({ code: "invalid_avatar" });
+
+    await expect(
+      service.setAccountAvatar(aliceCaller, {
+        source: { type: "upload", data: Buffer.alloc(512 * 1024 + 1).toString("base64") },
+      }),
+    ).rejects.toMatchObject({ code: "invalid_avatar" });
+
+    // Collaborator can update own label and own avatar, but not owner's
+    const selfLabel = service.updateAccount(aliceCaller, { label: "Alice M." });
+    expect(selfLabel.account.label).toBe("Alice M.");
+
+    expect(() =>
+      service.updateAccount(aliceCaller, { accountId: "owner", label: "Hijack" }),
+    ).toThrow(AccessError);
+    await expect(
+      service.setAccountAvatar(aliceCaller, {
+        accountId: "owner",
+        source: { type: "upload", data: PNG_1X1.toString("base64") },
+      }),
+    ).rejects.toMatchObject({ code: "permission_denied" });
+
+    const uploaded = await service.setAccountAvatar(aliceCaller, {
+      source: { type: "upload", data: PNG_1X1.toString("base64") },
+    });
+    expect(uploaded.avatarRevision).toMatch(/^custom:[0-9a-f]{64}$/);
+    const fetched = await service.getAccountAvatar(aliceId);
+    expect(fetched.avatar).toEqual({
+      data: PNG_1X1.toString("base64"),
+      mimeType: "image/png",
+    });
+
+    // Reset to default removes disk file
+    const reset = await service.setAccountAvatar(aliceCaller, { source: { type: "default" } });
+    expect(reset.avatarRevision).toBeNull();
+    expect(await listAvatarFiles(dir)).toEqual([]);
+
+    // Upload again, then revoke account removes avatar file and blocks auth
+    await service.setAccountAvatar(aliceCaller, {
+      source: { type: "upload", data: PNG_1X1.toString("base64") },
+    });
+    const rev = await service.revokeAccount(ownerCaller, aliceId);
+    expect(rev).toEqual({ accountId: aliceId, revoked: true });
+    expect(await listAvatarFiles(dir)).toEqual([]);
+    await expect(service.getAccountAvatar(aliceId)).resolves.toMatchObject({ avatar: null });
+
+    const afterRevoke = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-alice-after",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+      },
+      provenDevice: {
+        alg: "ed25519",
+        publicKeyB64: aliceKey.publicKeyB64,
+        label: "Alice",
+        clientType: "browser",
+      },
+    });
+    expect(afterRevoke).toMatchObject({ kind: "rejected", reason: "account_revoked" });
+  });
+  test("emits account_revoked as soon as the revocation commits, before avatar cleanup, and survives cleanup failure", async () => {
+    const { dir, service } = await createHarness();
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+    await service.setAccountAvatar(alice.caller, {
+      source: { type: "upload", data: PNG_1X1.toString("base64") },
+    });
+
+    const avatarFilesWhenRevoked: string[][] = [];
+    service.subscribe((event) => {
+      if (event.kind === "account_revoked") {
+        avatarFilesWhenRevoked.push(readdirSync(path.join(dir, "accounts", "avatars")));
+      }
+    });
+    await service.revokeAccount(ownerCaller, alice.accountId);
+    expect(avatarFilesWhenRevoked).toHaveLength(1);
+    expect(avatarFilesWhenRevoked[0]).toHaveLength(1);
+    expect(await listAvatarFiles(dir)).toEqual([]);
+
+    // A cleanup failure never blocks the revocation event that evicts live sockets.
+    const bob = await admitNewAccount(service, "Bob", ACCESS_PERMISSION_PRESETS.collaborator);
+    await service.setAccountAvatar(bob.caller, {
+      source: { type: "upload", data: PNG_1X1.toString("base64") },
+    });
+    // A directory where the file belongs makes a non-recursive removal fail on every platform,
+    // including for a privileged test runner.
+    const bobAvatarPath = avatarFilePath(dir, bob.accountId);
+    await rm(bobAvatarPath);
+    await mkdir(bobAvatarPath);
+    const kinds: string[] = [];
+    service.subscribe((event) => kinds.push(event.kind));
+    await expect(service.revokeAccount(ownerCaller, bob.accountId)).resolves.toEqual({
+      accountId: bob.accountId,
+      revoked: true,
+    });
+    expect(kinds).toContain("account_revoked");
+    expect((await stat(bobAvatarPath)).isDirectory()).toBe(true);
+  });
+
+  test("refuses protected mode for a remote caller that has no device key or password to get back in", async () => {
+    const open = await createHarness();
+    const remoteOwner = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+
+    expect(thrown(() => open.service.setPolicy(remoteOwner, { mode: "protected" }))).toMatchObject({
+      name: "AccessError",
+      code: "permission_denied",
+    });
+    expect(open.service.isProtected()).toBe(false);
+
+    // A proven device is enrolled atomically, so the caller can reconnect.
+    const device = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Laptop",
+      clientType: "browser",
+    };
+    open.service.setPolicy({ ...remoteOwner, provenDevice: device }, { mode: "protected" });
+    expect(open.service.isProtected()).toBe(true);
+
+    const local = await createHarness();
+    local.service.setPolicy({ ...remoteOwner, isLocalIpc: true }, { mode: "protected" });
+    expect(local.service.isProtected()).toBe(true);
+
+    const withPassword = await createHarness({ password: "secret-pass" });
+    withPassword.service.setPolicy(remoteOwner, { mode: "protected" });
+    expect(withPassword.service.isProtected()).toBe(true);
+  });
+
+  test("invitations do not outlive an issuer that was revoked or lost the permissions they grant", async () => {
+    const { service } = await createHarness();
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const redeem = (token: string, label: string) =>
+      service.resolveHello({
+        hello: {
+          type: "hello",
+          protocolVersion: 1,
+          clientId: `cid-${label}`,
+          clientType: "browser",
+          capabilities: { device_auth: true },
+          invite: token,
+        },
+        provenDevice: {
+          alg: "ed25519",
+          publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+          label,
+          clientType: "browser",
+        },
+      });
+
+    const revokedIssuer = await admitNewAccount(service, "Revoked Issuer", [
+      "access.manage",
+      "daemon.read",
+    ]);
+    const fromRevoked = service.createInvitation(revokedIssuer.caller, {
+      targetKind: "new_account",
+      targetLabel: "Guest A",
+      targetPermissions: ["daemon.read"],
+    });
+    await service.revokeAccount(ownerCaller, revokedIssuer.accountId);
+    expect(service.listInvitations(ownerCaller)).toEqual([]);
+    expect(await redeem(fromRevoked.token, "guest-a")).toMatchObject({
+      kind: "rejected",
+      reason: "invalid_invite",
+    });
+
+    const downgraded = await admitNewAccount(service, "Downgraded Issuer", [
+      "access.manage",
+      "daemon.read",
+      "workspace.read",
+    ]);
+    const fromDowngraded = service.createInvitation(downgraded.caller, {
+      targetKind: "new_account",
+      targetLabel: "Guest B",
+      targetPermissions: ["workspace.read"],
+    });
+    service.updateAccount(ownerCaller, {
+      accountId: downgraded.accountId,
+      permissions: ["access.manage", "daemon.read"],
+    });
+    expect(await redeem(fromDowngraded.token, "guest-b")).toMatchObject({
+      kind: "rejected",
+      reason: "invalid_invite",
+    });
+    expect(service.listAccounts(ownerCaller).accounts.map((account) => account.label)).toEqual([
+      "Owner",
+      "Downgraded Issuer",
+    ]);
+  });
+
+  test("only the owner can relabel the owner, revoke its credentials, or invite onto its account", async () => {
+    const { service } = await createHarness();
+    const ownerDevice = {
+      alg: "ed25519" as const,
+      publicKeyB64: makeDeviceKeyPair().publicKeyB64,
+      label: "Owner Laptop",
+      clientType: "browser",
+    };
+    const enrolled = service.setPolicy(
+      { accountId: "owner", permissions: OWNER_PERMISSIONS, provenDevice: ownerDevice },
+      { mode: "protected" },
+    ).enrolledCredential!;
+    const delegate = await admitNewAccount(service, "Delegate", OWNER_PERMISSIONS);
+
+    expect(
+      thrown(() => service.updateAccount(delegate.caller, { accountId: "owner", label: "Pwned" })),
+    ).toMatchObject({ code: "permission_denied" });
+    expect(service.getStatus("owner").currentAccount.label).toBe("Owner");
+
+    expect(thrown(() => service.revokeCredential(delegate.caller, enrolled.id))).toMatchObject({
+      code: "permission_denied",
+    });
+    expect(
+      thrown(() =>
+        service.createInvitation(delegate.caller, {
+          targetKind: "existing_account",
+          targetAccountId: "owner",
+        }),
+      ),
+    ).toMatchObject({ code: "permission_denied" });
+    await expect(
+      service.setAccountAvatar(delegate.caller, {
+        accountId: "owner",
+        source: { type: "upload", data: PNG_1X1.toString("base64") },
+      }),
+    ).rejects.toMatchObject({ code: "permission_denied" });
+
+    const stillEnrolled = await service.resolveHello({
+      hello: {
+        type: "hello",
+        protocolVersion: 1,
+        clientId: "cid-owner",
+        clientType: "browser",
+        capabilities: { device_auth: true },
+      },
+      provenDevice: ownerDevice,
+    });
+    expect(stillEnrolled).toMatchObject({ kind: "admitted", admission: { accountId: "owner" } });
+
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    expect(service.revokeCredential(ownerCaller, enrolled.id).revoked).toBe(true);
+  });
+
+  test("a delegated manager cannot relax the policy to one that admits unauthenticated clients as owner", async () => {
+    const { service } = await createHarness();
+    const localOwner = { accountId: "owner", permissions: OWNER_PERMISSIONS, isLocalIpc: true };
+    service.setPolicy(localOwner, { mode: "protected", relayRequiresAuth: true });
+    const manager = await admitNewAccount(service, "Manager", ["access.manage", "daemon.read"]);
+
+    expect(thrown(() => service.setPolicy(manager.caller, { mode: "open" }))).toMatchObject({
+      name: "AccessError",
+      code: "permission_denied",
+    });
+    expect(
+      thrown(() => service.setPolicy(manager.caller, { relayRequiresAuth: false })),
+    ).toMatchObject({ name: "AccessError", code: "permission_denied" });
+    expect(service.getPolicy()).toMatchObject({ mode: "protected", relayRequiresAuth: true });
+
+    // Holding every owner permission is the same authority as the owner's.
+    const delegate = await admitNewAccount(service, "Delegate", OWNER_PERMISSIONS);
+    service.setPolicy(delegate.caller, { relayRequiresAuth: false });
+    expect(service.getPolicy().relayRequiresAuth).toBe(false);
+    service.setPolicy(localOwner, { mode: "open" });
+    expect(service.getPolicy().mode).toBe("open");
+
+    // Tightening needs no more than access.manage.
+    service.setPolicy(manager.caller, { relayRequiresAuth: true });
+    expect(service.getPolicy().relayRequiresAuth).toBe(true);
+    service.setPolicy(manager.caller, { mode: "protected" });
+    expect(service.getPolicy().mode).toBe("protected");
+  });
+
+  test("an avatar download that overlaps an upload returns the image with its own revision", async () => {
+    const { service } = await createHarness();
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+
+    const upload = service.setAccountAvatar(alice.caller, {
+      source: { type: "upload", data: PNG_1X1.toString("base64") },
+    });
+    const download = service.getAccountAvatar(alice.accountId);
+    const uploaded = await upload;
+
+    await expect(download).resolves.toEqual({
+      accountId: alice.accountId,
+      avatarRevision: uploaded.avatarRevision,
+      avatar: { data: PNG_1X1.toString("base64"), mimeType: "image/png" },
+    });
+  });
+
+  test("an account edit answers with the entry the caller is allowed to see in the directory", async () => {
+    const { service } = await createHarness();
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+
+    const selfEdit = service.updateAccount(alice.caller, { label: "Alice M." });
+    expect(selfEdit.account).toEqual(
+      service.listAccounts(alice.caller).accounts.find((entry) => entry.id === alice.accountId),
+    );
+    expect(selfEdit.account.credentials).toBeUndefined();
+
+    const managed = service.updateAccount(ownerCaller, {
+      accountId: alice.accountId,
+      label: "Alice Dev",
+    });
+    expect(managed.account.credentials).toHaveLength(1);
+  });
+
+  test("a throwing listener never fails an already-committed operation or starves other listeners", async () => {
+    const { service } = await createHarness();
+    const localOwner = { accountId: "owner", permissions: OWNER_PERMISSIONS, isLocalIpc: true };
+    const seen: string[] = [];
+    service.subscribe(() => {
+      throw new Error("listener boom");
+    });
+    service.subscribe((event) => seen.push(event.kind));
+
+    expect(() => service.setPolicy(localOwner, { mode: "protected" })).not.toThrow();
+    expect(service.isProtected()).toBe(true);
+    expect(seen).toContain("policy_changed");
+
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+    await expect(service.revokeAccount(localOwner, alice.accountId)).resolves.toMatchObject({
+      revoked: true,
+    });
+    expect(seen).toContain("account_revoked");
+  });
+
+  test("tags policy changes with the session that made them", async () => {
+    const { service } = await createHarness();
+    const events: AccessChangeEvent[] = [];
+    service.subscribe((event) => events.push(event));
+
+    service.setPolicy(
+      { accountId: "owner", permissions: OWNER_PERMISSIONS, isLocalIpc: true, sessionId: "s-1" },
+      { mode: "protected" },
+    );
+    expect(events.find((event) => event.kind === "policy_changed")).toMatchObject({
+      originSessionId: "s-1",
+    });
+  });
+
+  test("keeps the previous avatar when the database update fails after the file was written", async () => {
+    const { service, writes } = await createHarness();
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+    await service.setAccountAvatar(alice.caller, {
+      source: { type: "upload", data: PNG_1X1.toString("base64") },
+    });
+    const expectedAvatar = { data: PNG_1X1.toString("base64"), mimeType: "image/png" };
+
+    writes.fail = true;
+    await expect(
+      service.setAccountAvatar(alice.caller, {
+        source: { type: "upload", data: makeWebp(64, 64).toString("base64") },
+      }),
+    ).rejects.toThrow("injected write failure");
+    await expect(
+      service.setAccountAvatar(alice.caller, { source: { type: "default" } }),
+    ).rejects.toThrow("injected write failure");
+    writes.fail = false;
+
+    const fetched = await service.getAccountAvatar(alice.accountId);
+    expect(fetched.avatar).toEqual(expectedAvatar);
+  });
+
+  test("rejects avatar uploads that are not strict base64 before decoding them", async () => {
+    const { service } = await createHarness();
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+    const valid = PNG_1X1.toString("base64");
+    const upload = (data: string) =>
+      service.setAccountAvatar(alice.caller, { source: { type: "upload", data } });
+
+    for (const data of [
+      `!!${valid}`,
+      ` ${valid}`,
+      `${valid}\n`,
+      `${valid.slice(0, 4)}-_${valid.slice(6)}`,
+      valid.slice(0, -1),
+    ]) {
+      await expect(upload(data), JSON.stringify(data)).rejects.toMatchObject({
+        code: "invalid_avatar",
+      });
+    }
+    await expect(upload(valid)).resolves.toMatchObject({ accountId: alice.accountId });
+  });
+});

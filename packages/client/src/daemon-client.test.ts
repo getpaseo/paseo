@@ -114,6 +114,7 @@ function createMockTransport() {
       preserveSent?: boolean;
       features?: Record<string, boolean>;
       skipServerInfo?: boolean;
+      serverId?: string;
     }) => {
       onOpen();
       if (!options?.preserveSent) {
@@ -130,7 +131,7 @@ function createMockTransport() {
             type: "status",
             payload: {
               status: "server_info",
-              serverId: `srv_test_${serverInfoOrdinal++}`,
+              serverId: options?.serverId ?? `srv_test_${serverInfoOrdinal++}`,
               hostname: null,
               version: null,
               features: options?.features ?? { ownedSubscriptions: true },
@@ -979,6 +980,31 @@ test("keeps relay upgrade credentials out of the socket request", async () => {
   expect(requests[0]).toEqual({ url: "ws://relay.test/ws?role=client&serverId=srv_test&v=2" });
   await client.close();
   await expect(connecting).rejects.toThrow("Daemon client closed");
+});
+
+test("omits rt-* routeId from client transition logs", async () => {
+  const mock = createMockTransport();
+  const routeId = "rt-2nrmx77olntinarpfhkhs7win5pheswrd3tjcup6foc3uqkiz4dq";
+  const logged: string[] = [];
+  const logger = {
+    debug: (obj: object, msg?: string) => logged.push(JSON.stringify({ obj, msg })),
+    info: (obj: object, msg?: string) => logged.push(JSON.stringify({ obj, msg })),
+    warn: (obj: object, msg?: string) => logged.push(JSON.stringify({ obj, msg })),
+    error: (obj: object, msg?: string) => logged.push(JSON.stringify({ obj, msg })),
+  };
+  const client = new DaemonClient({
+    url: `wss://relay.test:443/ws?role=client&serverId=${routeId}&v=2`,
+    clientId: "clsk_relay_route_log_test",
+    reconnect: { enabled: false },
+    logger: logger as unknown as ConstructorParameters<typeof DaemonClient>[0]["logger"],
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  void connecting.catch(() => {});
+  await client.close();
+  await expect(connecting).rejects.toThrow("Daemon client closed");
+  expect(logged.join("\n")).not.toContain(routeId);
 });
 
 test("keeps relay upgrade credentials out of the socket request without E2EE", async () => {
@@ -6037,7 +6063,7 @@ test("reconnects after relay close with replaced-by-new-connection reason", asyn
     clients.push(client);
 
     const connectPromise = client.connect();
-    first.triggerOpen();
+    first.triggerOpen({ serverId: "srv_test" });
     await connectPromise;
     expect(client.getConnectionState().status).toBe("connected");
 
@@ -6047,7 +6073,7 @@ test("reconnects after relay close with replaced-by-new-connection reason", asyn
     await vi.advanceTimersByTimeAsync(10);
     expect(client.getConnectionState().status).toBe("connecting");
 
-    second.triggerOpen();
+    second.triggerOpen({ serverId: "srv_test" });
     expect(client.getConnectionState().status).toBe("connected");
   } finally {
     vi.useRealTimers();
@@ -6196,6 +6222,38 @@ test("closing a client while subscription releases are in flight reports only th
   expect(statuses).toEqual(["disposed"]);
   expect(client.lastError).toBeNull();
   expect(transportsCreated).toBe(1);
+});
+
+test("transitions out of connected synchronously when close() starts", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+  expect(client.isConnected).toBe(true);
+
+  const closePromise = client.close();
+
+  // Synchronously — before awaiting close() — connectionState must no longer report "connected"
+  // while the transport is already disposed.
+  expect(client.isConnected).toBe(false);
+  expect(client.getConnectionState()).toEqual({ status: "disposed" });
+
+  const observed: string[] = [];
+  client.subscribeConnectionStatus((state) => observed.push(state.status));
+  expect(observed).toEqual(["disposed"]);
+
+  await closePromise;
 });
 
 test("subscribes to checkout diff updates via RPC handshake", async () => {
@@ -9085,6 +9143,71 @@ test("sends close_items_request and resolves close_items_response", async () => 
     terminals: [{ terminalId: "term-1", success: true }],
     requestId: "req-close-items",
   });
+});
+
+test("closeItems scales timeout proportionally and preserves failedAgents", async () => {
+  vi.useFakeTimers();
+  try {
+    const logger = createMockLogger();
+    const mock = createMockTransport();
+
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_close_items_timeout",
+      logger,
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+
+    const connectPromise = client.connect();
+    mock.triggerOpen();
+    await connectPromise;
+
+    // 20 agents -> 15_000 + 20 * 5_000 = 115_000 ms (does not time out at 60_000 ms).
+    const agentIds = Array.from({ length: 20 }, (_, i) => `agent-${i}`);
+    let settled = false;
+    const batchPromise = client.closeItems({ agentIds }, "req-scaled-batch").then((result) => {
+      settled = true;
+      return result;
+    });
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(settled).toBe(false);
+
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "close_items_response",
+        payload: {
+          agents: [{ agentId: "agent-0", archivedAt: "2026-04-01T00:00:00.000Z" }],
+          failedAgents: [{ agentId: "agent-1", error: "archive failed" }],
+          terminals: [],
+          requestId: "req-scaled-batch",
+        },
+      }),
+    );
+
+    await expect(batchPromise).resolves.toEqual({
+      agents: [{ agentId: "agent-0", archivedAt: "2026-04-01T00:00:00.000Z" }],
+      failedAgents: [{ agentId: "agent-1", error: "archive failed" }],
+      terminals: [],
+      requestId: "req-scaled-batch",
+    });
+
+    // Large batch caps timeout at 300_000 ms.
+    const hugeBatch = client.closeItems(
+      { agentIds: Array.from({ length: 100 }, (_, i) => `huge-${i}`) },
+      "req-huge-batch",
+    );
+    const rejection = expect(hugeBatch).rejects.toThrow(
+      "No response to close_items_request after 300000ms",
+    );
+    await vi.advanceTimersByTimeAsync(299_999);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejection;
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("waitForFinish with timeout=0 omits timeoutMs and has no client deadline", async () => {
@@ -12526,3 +12649,217 @@ test.each([
   ).rejects.toThrow("createAgent requires provider and cwd");
   expect(mock.sent.length).toBe(sentBeforeCreate);
 });
+
+test("unarchiveAgent gates on serverInfo.features.unarchiveAgent, sends request, and handles error", async () => {
+  const mockUnsupported = createMockTransport();
+  const oldClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_old_unarchive",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mockUnsupported.transport,
+  });
+  clients.push(oldClient);
+  const oldConnecting = oldClient.connect();
+  mockUnsupported.triggerOpen({ features: {} });
+  await oldConnecting;
+  await expect(oldClient.unarchiveAgent("agent-1")).rejects.toThrow(
+    "Update the host to unarchive an agent without reloading.",
+  );
+
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_unarchive",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ preserveSent: true, features: { unarchiveAgent: true } });
+  await connecting;
+
+  const sentBefore = mock.sent.length;
+  const pendingOk = client.unarchiveAgent("agent-1", { requestId: "req-unarchive-ok" });
+  await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBefore));
+  expect(parseSentFrame(mock.sent[sentBefore])).toEqual({
+    type: "agent.unarchive.request",
+    agentId: "agent-1",
+    requestId: "req-unarchive-ok",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.unarchive.response",
+      payload: { requestId: "req-unarchive-ok", agentId: "agent-1", error: null },
+    }),
+  );
+  await expect(pendingOk).resolves.toBeUndefined();
+
+  const pendingErr = client.unarchiveAgent("missing-agent", { requestId: "req-unarchive-err" });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.unarchive.response",
+      payload: {
+        requestId: "req-unarchive-err",
+        agentId: "missing-agent",
+        error: "Agent not found: missing-agent",
+      },
+    }),
+  );
+  await expect(pendingErr).rejects.toThrow("Agent not found: missing-agent");
+});
+
+test("listProviderSubagents passes includeArchived and archiveProviderSubagents gates on feature", async () => {
+  const mockUnsupported = createMockTransport();
+  const oldClient = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_old_subagent_archive",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mockUnsupported.transport,
+  });
+  clients.push(oldClient);
+  const oldConnecting = oldClient.connect();
+  mockUnsupported.triggerOpen({ features: {} });
+  await oldConnecting;
+  await expect(oldClient.archiveProviderSubagents("parent-1")).rejects.toThrow(
+    "Update the host to archive provider subagents.",
+  );
+
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_subagent_archive",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  mock.triggerOpen({ preserveSent: true, features: { providerSubagentArchive: true } });
+  await connecting;
+
+  const sentBeforeList = mock.sent.length;
+  const listPromise = client.listProviderSubagents("parent-1", {
+    includeArchived: true,
+    requestId: "req-list-archived",
+  });
+  await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeList));
+  expect(parseSentFrame(mock.sent[sentBeforeList])).toEqual({
+    type: "agent.provider_subagents.list.request",
+    parentAgentId: "parent-1",
+    includeArchived: true,
+    requestId: "req-list-archived",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.provider_subagents.list.response",
+      payload: {
+        requestId: "req-list-archived",
+        parentAgentId: "parent-1",
+        subagents: [],
+        error: null,
+      },
+    }),
+  );
+  await expect(listPromise).resolves.toMatchObject({ subagents: [], error: null });
+
+  const sentBeforeArchive = mock.sent.length;
+  const archivePromise = client.archiveProviderSubagents("parent-1", {
+    subagentIds: ["child-1"],
+    parentSubagentId: null,
+    requestId: "req-archive-subagents",
+  });
+  await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeArchive));
+  expect(parseSentFrame(mock.sent[sentBeforeArchive])).toEqual({
+    type: "agent.provider_subagents.archive.request",
+    parentAgentId: "parent-1",
+    subagentIds: ["child-1"],
+    parentSubagentId: null,
+    requestId: "req-archive-subagents",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.provider_subagents.archive.response",
+      payload: {
+        requestId: "req-archive-subagents",
+        parentAgentId: "parent-1",
+        archived: [{ subagentId: "child-1", archivedAt: "2026-12-16T00:00:00.000Z" }],
+        skippedIds: [],
+        error: null,
+      },
+    }),
+  );
+  await expect(archivePromise).resolves.toEqual({
+    requestId: "req-archive-subagents",
+    parentAgentId: "parent-1",
+    archived: [{ subagentId: "child-1", archivedAt: "2026-12-16T00:00:00.000Z" }],
+    skippedIds: [],
+    error: null,
+  });
+});
+
+test.each([
+  {
+    local: false,
+    expectedDefault: {
+      type: "authentication.start.request",
+      sourceId: "demo-source",
+      methodId: "default",
+      isLocalClient: false,
+    },
+    expectDefaultHasKey: true,
+    expectedForced: { isLocalClient: false },
+  },
+  {
+    local: true,
+    expectedDefault: {
+      type: "authentication.start.request",
+      sourceId: "demo-source",
+      methodId: "default",
+    },
+    expectDefaultHasKey: false,
+    expectedForced: { isLocalClient: true },
+  },
+])(
+  "authentication.start forwards locality correctly when transport.local=$local",
+  async ({ local, expectedDefault, expectDefaultHasKey, expectedForced }) => {
+    const mock = createMockTransport();
+    mock.transport.local = local;
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: `clsk_unit_auth_local_${String(local)}`,
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    mock.triggerOpen({ preserveSent: true, features: { pluginAuthentication: true } });
+    await connecting;
+
+    const sentBeforeDefault = mock.sent.length;
+    void client.authentication.start("demo-source", "default").catch(() => undefined);
+    await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeDefault));
+    const defaultPayload = parseSentFrame(mock.sent[sentBeforeDefault]) as {
+      type?: string;
+      sourceId?: string;
+      methodId?: string;
+      isLocalClient?: boolean;
+    };
+    expect(defaultPayload).toMatchObject(expectedDefault);
+    expect("isLocalClient" in defaultPayload).toBe(expectDefaultHasKey);
+
+    // Even if a caller passes { isLocalClient: true } on a non-local transport, client still sends false.
+    const sentBeforeForced = mock.sent.length;
+    void client.authentication
+      .start("demo-source", "default", { isLocalClient: true })
+      .catch(() => undefined);
+    await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeForced));
+    const forcedPayload = parseSentFrame(mock.sent[sentBeforeForced]) as {
+      isLocalClient?: boolean;
+    };
+    expect(forcedPayload).toMatchObject(expectedForced);
+  },
+);

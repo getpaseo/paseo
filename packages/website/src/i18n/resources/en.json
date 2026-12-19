@@ -65,6 +65,8 @@
   },
   "docs": {
     "headingAnchor": "Link to this section",
+    "linkCopied": "Link copied",
+    "copyLinkFailed": "Could not copy link. Copy it from the address bar.",
     "onThisPage": "On this page",
     "copyMarkdown": "Copy as markdown",
     "copied": "Copied",
@@ -83,34 +85,26 @@
     "productMenu": "Products",
     "products": {
       "core": {
-        "name": "Core",
-        "description": "App, daemon and CLI"
+        "name": "Paseo",
+        "description": "App, daemon, CLI, SDK, and plugins"
       },
       "hub": {
         "name": "Hub",
         "description": "Agents triggered by events"
-      },
-      "plugins": {
-        "name": "Plugins",
-        "description": "Extend the app"
-      },
-      "sdk": {
-        "name": "TypeScript SDK",
-        "description": "Drive Paseo from code"
       }
     },
     "categories": {
+      "Features": "Features",
+      "Automate": "Automate",
+      "Extend": "Extend",
+      "Server": "Server",
+      "References": "References",
+      "Security & Privacy": "Security & Privacy",
+      "Community": "Community",
       "Getting started": "Getting started",
-      "Workspaces": "Workspaces",
-      "Providers": "Providers",
-      "Orchestration": "Orchestration",
-      "Browser": "Browser",
-      "Schedules": "Schedules",
-      "Configuration": "Configuration",
-      "Troubleshooting": "Troubleshooting",
       "Triggers": "Triggers",
+      "Configuration": "Configuration",
       "Operations": "Operations",
-      "Guides": "Guides",
       "Reference": "Reference"
     }
   },

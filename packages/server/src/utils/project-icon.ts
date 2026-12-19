@@ -195,15 +195,18 @@ const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0
  * render regardless — but native clients key off the reported mime type, so
  * mislabelling them image/x-icon needlessly drops the icon there.
  */
-function sniffMimeType(buffer: Buffer): string | null {
+export function sniffMimeType(buffer: Buffer): string | null {
   if (buffer.length >= 8 && buffer.subarray(0, 8).equals(PNG_SIGNATURE)) {
     return "image/png";
   }
   if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     return "image/jpeg";
   }
-  if (buffer.length >= 6 && buffer.toString("ascii", 0, 3) === "GIF") {
-    return "image/gif";
+  if (buffer.length >= 6) {
+    const gifHeader = buffer.toString("ascii", 0, 6);
+    if (gifHeader === "GIF87a" || gifHeader === "GIF89a") {
+      return "image/gif";
+    }
   }
   if (
     buffer.length >= 12 &&
@@ -213,7 +216,7 @@ function sniffMimeType(buffer: Buffer): string | null {
     return "image/webp";
   }
   if (
-    buffer.length >= 6 &&
+    buffer.length >= 22 &&
     buffer.readUInt16LE(0) === 0 &&
     buffer.readUInt16LE(2) === 1 &&
     buffer.readUInt16LE(4) > 0
@@ -319,11 +322,17 @@ async function isExistingDirectory(
   return !isBlockedByDaemonState(fullPath, daemonState);
 }
 
-async function findIconInDir(input: {
+/**
+ * Decides whether a candidate path is usable. Returning null rejects it and
+ * the search moves on to the next candidate in priority order.
+ */
+type CandidateCheck<T> = (fullPath: string) => Promise<T | null>;
+
+async function findIconInDir<T>(input: {
   dir: string;
   patterns: string[];
-  daemonState?: DaemonStateGuard;
-}): Promise<string | null> {
+  check: CandidateCheck<T>;
+}): Promise<T | null> {
   let entries: string[];
   try {
     entries = await readdir(input.dir);
@@ -331,29 +340,23 @@ async function findIconInDir(input: {
     return null;
   }
 
-  // Collect candidate paths in priority order (pattern, then entry)
-  const candidatePaths: string[] = [];
   for (const pattern of input.patterns) {
     for (const entry of entries) {
-      if (matchesPattern(entry, pattern)) {
-        candidatePaths.push(join(input.dir, entry));
-      }
+      if (!matchesPattern(entry, pattern)) continue;
+      const result = await input.check(join(input.dir, entry));
+      if (result !== null) return result;
     }
   }
-
-  const existsResults = await Promise.all(
-    candidatePaths.map((p) => isExistingFile(p, input.daemonState)),
-  );
-  const foundIndex = existsResults.findIndex((exists) => exists);
-  return foundIndex === -1 ? null : (candidatePaths[foundIndex] ?? null);
+  return null;
 }
 
-async function searchPriorityDirs(input: {
+async function searchPriorityDirs<T>(input: {
   basePath: string;
   ignoredDirsSet: Set<string>;
   remainingDepth: number;
   daemonState?: DaemonStateGuard;
-}): Promise<string | null> {
+  check: CandidateCheck<T>;
+}): Promise<T | null> {
   const priorityPaths = PRIORITY_DIRS.map((priorityDir) => join(input.basePath, priorityDir));
   const existenceResults = await Promise.all(
     priorityPaths.map((priorityPath) => isExistingDirectory(priorityPath, input.daemonState)),
@@ -368,21 +371,23 @@ async function searchPriorityDirs(input: {
             maxDepth: input.remainingDepth,
             currentDepth: 0,
             daemonState: input.daemonState,
+            check: input.check,
           })
         : Promise.resolve(null),
     ),
   );
-  return searchResults.find((result): result is string => result !== null) ?? null;
+  return searchResults.find((result): result is Awaited<T> => result !== null) ?? null;
 }
 
-async function searchDirRecursively(input: {
+async function searchDirRecursively<T>(input: {
   dir: string;
   patterns: string[];
   ignoredDirs: Set<string>;
   maxDepth: number;
   currentDepth?: number;
   daemonState?: DaemonStateGuard;
-}): Promise<string | null> {
+  check: CandidateCheck<T>;
+}): Promise<T | null> {
   const currentDepth = input.currentDepth ?? 0;
   if (currentDepth > input.maxDepth) {
     return null;
@@ -392,7 +397,7 @@ async function searchDirRecursively(input: {
   const found = await findIconInDir({
     dir: input.dir,
     patterns: input.patterns,
-    daemonState: input.daemonState,
+    check: input.check,
   });
   if (found) {
     return found;
@@ -422,11 +427,12 @@ async function searchDirRecursively(input: {
             maxDepth: input.maxDepth,
             currentDepth: currentDepth + 1,
             daemonState: input.daemonState,
+            check: input.check,
           })
         : Promise.resolve(null),
     ),
   );
-  return recursionResults.find((result): result is string => result !== null) ?? null;
+  return recursionResults.find((result): result is Awaited<T> => result !== null) ?? null;
 }
 
 /**
@@ -441,8 +447,22 @@ export async function findProjectIcon(
   projectDir: string,
   options?: FindProjectIconOptions,
 ): Promise<string | null> {
-  const maxDepth = options?.maxDepth ?? 3;
   const daemonState = options?.daemonState;
+  return searchProjectIcon({
+    projectDir,
+    maxDepth: options?.maxDepth ?? 3,
+    daemonState,
+    check: async (fullPath) => ((await isExistingFile(fullPath, daemonState)) ? fullPath : null),
+  });
+}
+
+async function searchProjectIcon<T>(input: {
+  projectDir: string;
+  maxDepth: number;
+  daemonState?: DaemonStateGuard;
+  check: CandidateCheck<T>;
+}): Promise<T | null> {
+  const { projectDir, maxDepth, daemonState, check } = input;
   if (isBlockedByDaemonState(projectDir, daemonState)) {
     return null;
   }
@@ -455,6 +475,7 @@ export async function findProjectIcon(
     ignoredDirsSet,
     remainingDepth: maxDepth - 1,
     daemonState,
+    check,
   });
   if (priorityResult) {
     return priorityResult;
@@ -476,7 +497,7 @@ export async function findProjectIcon(
     }),
   );
   const monoResults = await Promise.all(
-    monoPaths.map(async (monoPath, monoIdx): Promise<string | null> => {
+    monoPaths.map(async (monoPath, monoIdx): Promise<T | null> => {
       const packageEntries = monoEntries[monoIdx];
       if (!packageEntries) return null;
       const packagePaths = packageEntries.map((packageName) => join(monoPath, packageName));
@@ -484,32 +505,33 @@ export async function findProjectIcon(
         packagePaths.map((packagePath) => isExistingDirectory(packagePath, daemonState)),
       );
       const packageResults = await Promise.all(
-        packagePaths.map(async (packagePath, idx): Promise<string | null> => {
+        packagePaths.map(async (packagePath, idx): Promise<T | null> => {
           if (!isDirResults[idx]) return null;
           const packagePriorityResult = await searchPriorityDirs({
             basePath: packagePath,
             ignoredDirsSet,
             remainingDepth: maxDepth - 1,
             daemonState,
+            check,
           });
           if (packagePriorityResult) return packagePriorityResult;
           return await findIconInDir({
             dir: packagePath,
             patterns: ICON_PATTERNS,
-            daemonState,
+            check,
           });
         }),
       );
-      return packageResults.find((result): result is string => result !== null) ?? null;
+      return packageResults.find((result): result is Awaited<T> => result !== null) ?? null;
     }),
   );
-  const monoMatch = monoResults.find((result): result is string => result !== null);
+  const monoMatch = monoResults.find((result): result is Awaited<T> => result !== null);
   if (monoMatch) {
     return monoMatch;
   }
 
   // Then search root and any other non-priority directories
-  const found = await findDirRecursively({ dir: projectDir, daemonState });
+  const found = await findDirRecursively({ dir: projectDir, daemonState, check });
   if (found) {
     return found;
   }
@@ -517,12 +539,13 @@ export async function findProjectIcon(
   return null;
 }
 
-async function findDirRecursively(input: {
+async function findDirRecursively<T>(input: {
   dir: string;
   maxDepth?: number;
   currentDepth?: number;
   daemonState?: DaemonStateGuard;
-}): Promise<string | null> {
+  check: CandidateCheck<T>;
+}): Promise<T | null> {
   const maxDepth = input.maxDepth ?? 2;
   const currentDepth = input.currentDepth ?? 0;
   const ignoredDirsSet = new Set(IGNORED_DIRS);
@@ -536,7 +559,7 @@ async function findDirRecursively(input: {
   const found = await findIconInDir({
     dir: input.dir,
     patterns: ICON_PATTERNS,
-    daemonState: input.daemonState,
+    check: input.check,
   });
   if (found) {
     return found;
@@ -568,16 +591,18 @@ async function findDirRecursively(input: {
             maxDepth,
             currentDepth: currentDepth + 1,
             daemonState: input.daemonState,
+            check: input.check,
           })
         : Promise.resolve(null),
     ),
   );
-  return recursionResults.find((result): result is string => result !== null) ?? null;
+  return recursionResults.find((result): result is Awaited<T> => result !== null) ?? null;
 }
 
 /**
  * Find and read a project icon/favicon, returning it as base64.
- * Only returns square icons smaller than MAX_ICON_SIZE (32KB).
+ * Only returns square icons smaller than MAX_ICON_SIZE (32KB). A candidate that
+ * fails these checks is skipped and the search moves on to the next one.
  *
  * @param projectDir - The root directory of the project to search
  * @param options - Optional search configuration including daemon-state guarding
@@ -587,11 +612,17 @@ export async function getProjectIcon(
   projectDir: string,
   options?: ProjectIconSearchOptions,
 ): Promise<ProjectIcon | null> {
-  const iconPath = await findProjectIcon(projectDir, options);
-  if (!iconPath || isBlockedByDaemonState(iconPath, options?.daemonState)) {
-    return null;
-  }
+  const daemonState = options?.daemonState;
+  return searchProjectIcon({
+    projectDir,
+    maxDepth: 3,
+    daemonState,
+    check: async (iconPath) =>
+      (await isExistingFile(iconPath, daemonState)) ? loadIcon(iconPath) : null,
+  });
+}
 
+async function loadIcon(iconPath: string): Promise<ProjectIcon | null> {
   try {
     const stats = await stat(iconPath);
     if (stats.size > MAX_ICON_SIZE) {
