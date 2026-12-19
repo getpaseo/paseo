@@ -3037,6 +3037,11 @@ export const ko: TranslationResources = {
         description: "이 기기에서 에이전트, 터미널, 플러그인 알림을 받습니다",
         pausedDescription: "플러그인을 포함한 모든 알림이 이 기기에서 일시 중지되었습니다",
       },
+      hidePreviews: {
+        label: "알림 미리보기 숨기기",
+        description: "메시지나 명령 텍스트 없이 일반 푸시 알림을 보냅니다",
+        info: "모바일 푸시 알림은 Expo와 Google 또는 Apple 푸시 서버를 암호화 없이 거칩니다. 코드, 프롬프트, 경로, 플러그인 세부 정보를 기기에만 남기려면 이 옵션을 켜세요.",
+      },
       events: {
         title: "이벤트",
         agentPermission: {
@@ -3070,6 +3075,9 @@ export const ko: TranslationResources = {
       },
       legacyHostTitle: "푸시 설정을 위해 호스트 업데이트 필요",
       legacyHostHint: "이 기기의 맞춤 푸시 알림 설정을 동기화하려면 연결된 호스트를 업데이트하세요",
+      legacyHidePreviewsHostTitle: "미리보기를 숨기려면 호스트 업데이트 필요",
+      legacyHidePreviewsHostHint:
+        "푸시 알림이 기기를 떠나기 전에 미리보기를 제거하도록 연결된 호스트를 업데이트하세요",
       desktop: {
         title: "시스템",
       },
