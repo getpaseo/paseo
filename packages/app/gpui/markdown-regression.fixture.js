@@ -166,9 +166,9 @@ const MARKDOWN_STYLE = {
   },
 };
 
-function ImageCase({ id, markdown, onImagePress }) {
+function ImageCase({ id, markdown, onImagePress, width = 320 }) {
   return (
-    <View testID={id} style={{ width: 320, backgroundColor: "#ffffff" }}>
+    <View testID={id} style={{ width, backgroundColor: "#ffffff" }}>
       <EnrichedMarkdownText
         flavor="github"
         markdown={markdown}
@@ -211,6 +211,13 @@ function MarkdownImages() {
       <ImageCase
         id="image-inline"
         markdown={`Inline ![dot](${MAGENTA_PNG_DATA_URI}) badge in a sentence`}
+      />
+      <ImageCase
+        id="image-press-inline"
+        // A narrow node puts the picture under the centre of the node, where a click lands.
+        markdown={`x ![Inline press alt](${MAGENTA_PNG_DATA_URI})`}
+        width={34}
+        onImagePress={handleImagePress}
       />
       <ImageCase
         id="image-press"

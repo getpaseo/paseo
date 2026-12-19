@@ -296,12 +296,12 @@ impl<'a> InlineBuilder<'a> {
     /// Reserves room for the image in the flow. Returns false when the image
     /// cannot be shown inline, so the caller keeps its alt text.
     fn reserve_inline_image(&mut self, node: &AstNode, ctx: &InlineCtx) -> bool {
-        let Some(source) = node.attr("url").and_then(resolve_image_source) else {
-            return false;
-        };
         if self.inline_images.is_none() {
             return false;
         }
+        let Some(source) = node.attr("url").and_then(resolve_image_source) else {
+            return false;
+        };
         let configured = self.style.inline_image.size;
         let mut side = if configured > 0.0 {
             configured
@@ -2262,8 +2262,8 @@ mod tests {
         assert_eq!(block_image_source("/etc/passwd"), None);
     }
 
-    fn inline_image_paragraph(url: &str) -> LaidOutParagraph {
-        let doc = layout_document(
+    fn inline_image_document(url: &str) -> LaidOutDocument {
+        layout_document(
             &image_snapshot(serde_json::json!([
                 {
                     "type": "Paragraph",
@@ -2278,8 +2278,12 @@ mod tests {
                 }
             ])),
             Some(320.0),
-        );
-        doc.items
+        )
+    }
+
+    fn inline_image_paragraph(url: &str) -> LaidOutParagraph {
+        inline_image_document(url)
+            .items
             .into_iter()
             .find_map(|item| match item {
                 LaidOutItem::Paragraph(p) => Some(p),
@@ -2293,12 +2297,7 @@ mod tests {
         let para = inline_image_paragraph("data:image/png;base64,iVBORw0KGgo=");
         assert!(!para.plain_text.contains("badge"));
         assert!(!para.plain_text.contains("[image]"));
-        let reserved: String = para.plain_text.chars().filter(|c| *c == '\u{a0}').collect();
-        assert!(
-            !reserved.is_empty(),
-            "no space reserved: {:?}",
-            para.plain_text
-        );
+        assert!(para.plain_text.contains('\u{a0}'), "no room reserved");
         assert!(para.plain_text.starts_with("before "));
         assert!(para.plain_text.ends_with(" after"));
     }

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import sharp from "sharp";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -300,7 +300,7 @@ function pixelBounds(img: Raw, pred: (r: number, g: number, b: number) => boolea
       maxY = Math.max(maxY, y);
     }
   }
-  return maxX < 0 ? null : { width: maxX - minX + 1, height: maxY - minY + 1 };
+  return maxX < 0 ? null : { width: maxX - minX + 1, height: maxY - minY + 1, minX, maxX };
 }
 
 const isRed = (r: number, g: number, b: number) => r > 190 && g < 80 && b < 80;
@@ -309,6 +309,7 @@ const isBlue = (r: number, g: number, b: number) => b > 200 && r < 80 && g < 130
 const isMagenta = (r: number, g: number, b: number) => r > 160 && b > 180 && g < 90;
 const anyImage = (r: number, g: number, b: number) =>
   isRed(r, g, b) || isGreen(r, g, b) || isBlue(r, g, b) || isMagenta(r, g, b);
+const isTextInk = (r: number, g: number, b: number) => r < 90 && g < 90 && b < 110;
 const isAltLabelInk = (r: number, g: number, b: number) => r < 140 && g < 150 && b < 170;
 
 async function solidPng(width: number, height: number, color: { r: number; g: number; b: number }) {
@@ -321,16 +322,19 @@ test.skipIf(!endpoint || !markdownFixture)(
   "EnrichedMarkdown paints images from data, file and https URLs and falls back to alt text",
   async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "paseo-gpui-markdown-images-"));
-    const filePath = path.join(directory, "green.png");
-    writeFileSync(filePath, await solidPng(80, 20, { r: 22, g: 163, b: 74 }));
-    const bluePng = await solidPng(80, 20, { r: 37, g: 99, b: 235 });
-    const server: Server = createServer((_request, response) => {
-      response.writeHead(200, { "content-type": "image/png" });
-      response.end(bluePng);
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    let server: Server | undefined;
 
     try {
+      const filePath = path.join(directory, "green.png");
+      writeFileSync(filePath, await solidPng(80, 20, { r: 22, g: 163, b: 74 }));
+      const bluePng = await solidPng(80, 20, { r: 37, g: 99, b: 235 });
+      const imageServer = createServer((_request, response) => {
+        response.writeHead(200, { "content-type": "image/png" });
+        response.end(bluePng);
+      });
+      server = imageServer;
+      await new Promise<void>((resolve) => imageServer.listen(0, "127.0.0.1", resolve));
+
       // The fixture's image frame is 320x120 and the pictures are 4:1, so contain letterboxes them top and bottom instead of stretching them.
       const expectContainedWideImage = async (
         testID: string,
@@ -355,7 +359,7 @@ test.skipIf(!endpoint || !markdownFixture)(
       const sources = await nodeWithId("image-sources");
       await driver.replaceText(
         sources.tag,
-        `http://127.0.0.1:${(server.address() as AddressInfo).port}/blue.png ${pathToFileURL(filePath).href}`,
+        `http://127.0.0.1:${(imageServer.address() as AddressInfo).port}/blue.png ${pathToFileURL(filePath).href}`,
       );
       await expectContainedWideImage("image-file", isGreen);
       await expectContainedWideImage("image-https", isBlue);
@@ -373,15 +377,35 @@ test.skipIf(!endpoint || !markdownFixture)(
       expect(dot).not.toBeNull();
       expect(Math.abs(dot!.width - dot!.height)).toBeLessThanOrEqual(2);
       expect(dot!.height).toBeLessThanOrEqual(inlineFrame.height);
-      expect(countMatchingPixels(inlineFrame, isAltLabelInk)).toBeGreaterThan(100);
+      // The words before and after the picture are both there, and none of their ink
+      // sits in the picture's columns.
+      const dotColumns = pixelBounds(inlineFrame, isMagenta)!;
+      const inkInPictureColumns = countMatchingPixels(
+        inlineFrame,
+        (r, g, b, x) => x >= dotColumns.minX && x <= dotColumns.maxX && isTextInk(r, g, b),
+      );
+      expect(inkInPictureColumns).toBe(0);
+      expect(
+        countMatchingPixels(inlineFrame, (r, g, b, x) => x < dotColumns.minX && isTextInk(r, g, b)),
+      ).toBeGreaterThan(50);
+      expect(
+        countMatchingPixels(inlineFrame, (r, g, b, x) => x > dotColumns.maxX && isTextInk(r, g, b)),
+      ).toBeGreaterThan(50);
 
-      // Pressing an image reports its URL and alt text.
+      // Pressing an inline image reports its URL and alt text.
+      await driver.click((await nodeWithId("image-press-inline")).tag);
+      await expect
+        .poll(async () => (await nodeWithId("image-event")).text)
+        .toBe("Inline press alt:data:image/png;base64,");
+
+      // Pressing a block image reports its URL and alt text.
       await driver.click((await nodeWithId("image-press")).tag);
       await expect
         .poll(async () => (await nodeWithId("image-event")).text)
         .toBe("Press alt:data:image/png;base64,");
     } finally {
-      server.close();
+      server?.close();
+      rmSync(directory, { recursive: true, force: true });
     }
   },
   60_000,
