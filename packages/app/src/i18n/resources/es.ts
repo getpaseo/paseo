@@ -495,6 +495,10 @@ export const es: TranslationResources = {
       insertAndSend: "Insertar transcripción y enviar",
       failed: "Fallo en el dictado:{{error}}",
       failedRetry: "El dictado falló. Toca reintentar.",
+      empty: {
+        noAudio: "No se grabó audio. ¿Otra app está usando el micrófono?",
+        noTranscript: "No se devolvió ninguna transcripción. Toca reintentar.",
+      },
     },
     question: {
       responseFailed: "No se pudo enviar tu respuesta. Inténtalo de nuevo.",
@@ -2155,6 +2159,19 @@ export const es: TranslationResources = {
       hostDisconnected: "Hostno está conectado",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Editar",
+      title: "Editar perfil",
+      name: "Nombre",
+      avatar: "Avatar",
+      chooseImage: "Elegir imagen",
+      useInitials: "Usar iniciales",
+      save: "Guardar cambios",
+      saved: "Perfil actualizado",
+      imageTooLarge: "La imagen es demasiado grande",
+    },
+  },
   devices: {
     title: "Dispositivos",
     waysToConnect: "Formas de conectarse",
@@ -2185,6 +2202,40 @@ export const es: TranslationResources = {
         "Este dispositivo está conectado mediante Tailscale y perderá la conexión con el host.",
       confirmAction: "Desactivar",
     },
+    invite: {
+      title: "Vincular o invitar",
+      addDeviceTitle: "Añadir dispositivo para {{name}}",
+      shareTitle: "Invitar a {{name}}",
+      myDevice: "Mi dispositivo",
+      someoneElse: "Otra persona",
+      name: "Nombre",
+      role: "Rol",
+      roleHint: "Los propietarios pueden invitar a personas y gestionar el acceso",
+      openRouteWarning:
+        "La protección está desactivada. Cualquiera con esta dirección puede conectarse como propietario hasta que la actives.",
+      connection: "Conexión",
+      direct: "Directa",
+      create: "Crear invitación",
+      creating: "Creando...",
+      done: "Listo",
+      nameRequired: "Introduce un nombre",
+      nameTooLong: "Usa {{max}} caracteres o menos",
+      relayOff: "El relay está desactivado en este host",
+      noAddress: "Este host no tiene ninguna dirección para compartir",
+      connectionLost: "{{connection}} ya no está disponible. Elige otra conexión.",
+      shareHint: "Escanéalo con Paseo o abre el enlace",
+      shareHintNamed: "{{name}} puede escanearlo con Paseo o abrir el enlace",
+      shareHintAddress: "Escanéalo con Paseo o pega el enlace en Agregar anfitrión",
+      shareHintAddressNamed:
+        "{{name}} puede escanearlo con Paseo o pegar el enlace en Agregar anfitrión",
+      expiresMinutes: "Un solo uso · Caduca en {{count}} min",
+      expiresHours: "Un solo uso · Caduca en {{count}} h",
+      expiresDays: "Un solo uso · Caduca en {{count}} d",
+      expired: "Invitación caducada",
+      createNew: "Crear invitación nueva",
+      createFailed: "No se pudo crear la invitación",
+      noLink: "La dirección del host cambió mientras se creaba la invitación. Inténtalo de nuevo.",
+    },
     access: {
       title: "Acceso",
       passwordLabel: "Contraseña",
@@ -2194,6 +2245,60 @@ export const es: TranslationResources = {
       passwordSetHint: "Obligatoria para conexiones remotas",
       passwordEnvSummary: "Definida por el entorno",
       passwordEnvHint: "Controlada por PASEO_PASSWORD en este host",
+      yourAccountTitle: "Tu cuenta",
+      sharedTitle: "Acceso compartido",
+      protectionLabel: "Protección",
+      protectionHint: "Solo las cuentas invitadas pueden conectarse",
+      relayOnlyLabel: "Solo con invitación por relay",
+      relayOnlyHint: "Directo y Tailscale siguen abiertos",
+      protectionHintPassword: "Las cuentas invitadas y quien tenga la contraseña pueden conectarse",
+      relayOnlyHintPassword: "El relay requiere una invitación o la contraseña",
+      roleOwner: "Propietario",
+      roleCollaborator: "Colaborador",
+      deviceCountNone: "Sin dispositivos",
+      deviceCount_one: "{{count}} dispositivo",
+      deviceCount_other: "{{count}} dispositivos",
+      online: "En línea",
+      revoke: "Revocar",
+      revokeAccess: "Revocar acceso",
+      addDevice: "Añadir dispositivo",
+      inviteExpiresMinutes: "La invitación caduca en {{count}} min",
+      inviteExpiresHours: "La invitación caduca en {{count}} h",
+      inviteExpiresDays: "La invitación caduca en {{count}} d",
+      inviteeUnnamed: "Cuenta invitada",
+      loading: "Cargando acceso...",
+      loadError: "No se pudo cargar el acceso",
+      turnOffProtectionTitle: "¿Desactivar la protección?",
+      turnOffProtectionMessage:
+        "Cualquiera con un enlace o acceso a la red podrá conectarse sin invitación.",
+      turnOffProtectionConfirm: "Desactivar",
+      turnOffProtectionMessagePassword:
+        "Cualquiera con la contraseña puede conectarse sin invitación.",
+      turnOffProtectionRelayNote: "Solo con invitación por relay sigue activado.",
+      otherConnectionsTitle: "Otras conexiones",
+      revokeDeviceTitle: "¿Revocar {{name}}?",
+      revokeDeviceMessage: "Este dispositivo se desconecta y pierde su acceso.",
+      revokeAccountTitle: "¿Revocar el acceso de {{name}}?",
+      revokeAccountMessage: "Todos sus dispositivos se desconectan y pierden su acceso.",
+      revokeInviteTitle: "¿Revocar la invitación de {{name}}?",
+      revokeInviteMessage: "El enlace de invitación deja de funcionar.",
+      revokePasswordNote: "Cualquiera con la contraseña del host puede seguir conectándose.",
+      protectionError: "No se pudo cambiar la protección",
+      revokeError: "No se pudo revocar",
+    },
+    protection: {
+      title: "Activar la protección",
+      intro:
+        "Solo las cuentas invitadas pueden conectarse. Las demás pueden volver a conectarse con una invitación.",
+      staysConnected: "Siguen conectados",
+      disconnects: "Se desconectan",
+      confirm: "Activar la protección",
+      confirming: "Activando...",
+      introPassword:
+        "Las cuentas invitadas y quien tenga la contraseña pueden conectarse. Los demás pueden reconectarse con una invitación o la contraseña.",
+      clientsLoading: "Comprobando quién está conectado...",
+      clientsUnavailable:
+        "No se pudo comprobar quién está conectado. Algunas conexiones podrían desconectarse.",
     },
     password: {
       setTitle: "Establecer contraseña",
@@ -2336,6 +2441,29 @@ export const es: TranslationResources = {
       title: "Emparejamiento requerido",
       description: "Vuelve a emparejar este dispositivo con el host para conectar.",
     },
+    inviteRequired: {
+      title: "Invitación requerida",
+      description:
+        "{{hostName}} solo acepta cuentas invitadas. Pide una invitación a un propietario.",
+    },
+    accessRevoked: {
+      title: "Acceso revocado",
+      description: "Un propietario eliminó tu acceso a este host. Pídele una nueva invitación.",
+    },
+    deviceNotRecognized: {
+      title: "Dispositivo no reconocido",
+      description:
+        "{{hostName}} no reconoce este dispositivo. Pide una nueva invitación a un propietario.",
+    },
+    inviteExpired: {
+      title: "Invitación caducada",
+      description: "Esta invitación ya no es válida. Pide una nueva invitación a un propietario.",
+    },
+    invalidInvite: {
+      title: "Enlace de invitación no válido",
+      description:
+        "Este enlace de invitación no se puede usar. Pide una nueva invitación a un propietario.",
+    },
     refusedByHost: {
       title: "Conexión rechazada por {{hostName}}",
       description: "Revisa la configuración de este host e inténtalo de nuevo.",
@@ -2345,11 +2473,13 @@ export const es: TranslationResources = {
       passwordRequired: "Contraseña requerida",
       updateRequired: "Actualización requerida",
       pairingRequired: "Emparejamiento requerido",
+      inviteRequired: "Invitación requerida",
+      accessRevoked: "Acceso revocado",
       refused: "Rechazado",
     },
     actions: {
       enterPassword: "Introducir contraseña",
-      pairLink: "Pegar enlace de emparejamiento",
+      pairLink: "Pegar enlace de invitación",
       scanQr: "Escanear código QR",
       checkForUpdates: "Buscar actualizaciones",
     },
@@ -2436,6 +2566,7 @@ export const es: TranslationResources = {
         hostRequired: "Se requiereHost",
         invalidPort: "El puerto debe estar entre 1 y 65535",
         invalidConnection: "Conexión no válida",
+        emptyInvite: "El enlace de invitación no contiene ninguna invitación",
         failedTitle: "La conexión falló",
         failedToConnect: "No pudimos conectarnos a{{endpoint}}.",
         noAdditionalDetails: "{{detail}}(no se proporcionan detalles adicionales)",
@@ -2553,6 +2684,7 @@ export const es: TranslationResources = {
       both: "Rebobinar conversaciones y archivos",
     },
     errors: {
+      missingImages: "No se pudieron restaurar algunas imágenes.",
       failed: "No se pudo rebobinar el agente",
     },
   },
@@ -2848,6 +2980,7 @@ export const es: TranslationResources = {
   settings: {
     title: "Ajustes",
     loading: "Cargando configuración...",
+    loadFailed: "No se pueden cargar los ajustes",
     groups: {
       app: "Este dispositivo",
       host: "Host",
@@ -2916,6 +3049,11 @@ export const es: TranslationResources = {
         pausedDescription:
           "Todas las notificaciones, incluidas las de plugins, están en pausa en este dispositivo",
       },
+      hidePreviews: {
+        label: "Ocultar vistas previas de notificaciones",
+        description: "Enviar alertas push genéricas sin texto de mensajes ni comandos",
+        info: "Las notificaciones push móviles pasan sin cifrar por los servidores de Expo y Google o Apple. Activa esto para mantener el código, los prompts, las rutas y los detalles de plugins en tu dispositivo.",
+      },
       events: {
         title: "Eventos",
         agentPermission: {
@@ -2950,6 +3088,9 @@ export const es: TranslationResources = {
       legacyHostTitle: "Actualiza el host para preferencias push",
       legacyHostHint:
         "Actualiza los hosts conectados para sincronizar preferencias de notificaciones push desde este dispositivo",
+      legacyHidePreviewsHostTitle: "Actualiza el host para ocultar vistas previas",
+      legacyHidePreviewsHostHint:
+        "Actualiza los hosts conectados para quitar las vistas previas de las notificaciones push antes de salir de tu equipo",
       desktop: {
         title: "Sistema",
       },
@@ -3657,8 +3798,10 @@ export const es: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Connect to this host to manage workspaces",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
         sectionTitle: "Terminal profiles",

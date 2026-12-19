@@ -17,7 +17,7 @@ import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 export type OpenInSidePaneSource = keyof OpenInSidePanePreferences;
 export type WorkspaceTargetOpenLocation = "main" | "side";
 
-interface OpenWorkspaceTargetInput {
+export interface OpenWorkspaceTargetInput {
   workspaceKey: string;
   target: WorkspaceTabTarget;
   parentTabId?: string | null;

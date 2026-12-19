@@ -156,6 +156,8 @@ export interface BinaryDiagnosticVersionCommand {
   command: string;
   args: string[];
   env?: Record<string, string>;
+  /** Inherited environment variables to remove before `env` applies. */
+  unsetEnv?: readonly string[];
 }
 
 export interface BinaryDiagnosticRowsOptions {
@@ -394,7 +396,12 @@ export async function readCommandVersionOutput(
   invocation: BinaryDiagnosticVersionCommand & { signal?: AbortSignal },
 ): Promise<string> {
   const { stdout, stderr } = await execCommand(invocation.command, invocation.args, {
-    ...createProviderEnvSpec({ runtimeSettings: { env: invocation.env } }),
+    ...createProviderEnvSpec({
+      runtimeSettings: {
+        env: invocation.env,
+        unsetEnv: invocation.unsetEnv ? [...invocation.unsetEnv] : undefined,
+      },
+    }),
     timeout: 5_000,
     signal: invocation.signal,
   });

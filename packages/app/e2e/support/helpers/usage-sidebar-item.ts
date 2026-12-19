@@ -67,7 +67,10 @@ function inOneDay(): string {
 }
 
 /** Claude and Codex reports shaped like the built-in sources report them. */
-export function claudeAndCodexReports(): UsageReportEntry[] {
+export function claudeAndCodexReports(): [
+  claude: UsageReportEntry & { sourceId: "claude" },
+  codex: UsageReportEntry & { sourceId: "codex" },
+] {
   const fetchedAt = new Date().toISOString();
   return [
     {
@@ -141,7 +144,7 @@ export function usageReportsWithBalances(): UsageReportEntry[] {
   const [claude, codex] = claudeAndCodexReports();
   const fetchedAt = new Date().toISOString();
   return [
-    withNumberedFields(claude!, {
+    withNumberedFields(claude, {
       balances: [
         {
           id: "extra_usage_monthly",
@@ -155,7 +158,7 @@ export function usageReportsWithBalances(): UsageReportEntry[] {
       ],
       details: [{ id: "extra_usage", label: "Extra usage", value: "Enabled" }],
     }),
-    withNumberedFields(codex!, {
+    withNumberedFields(codex, {
       balances: [
         { id: "credits", label: "Credits", shortLabel: "cr", remaining: 420, unit: "credits" },
       ],
@@ -557,6 +560,7 @@ export async function refreshAllUsage(page: Page): Promise<void> {
 /** Opens the compact sidebar drawer. */
 export async function openCompactSidebar(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Open menu", exact: true }).first().click();
+  await expect(page.getByTestId("agent-list-panel")).toBeInViewport({ ratio: 1 });
 }
 
 export async function expectCompactSidebarOpen(page: Page): Promise<void> {
@@ -695,19 +699,24 @@ export async function openUsageFromEntryRow(page: Page): Promise<void> {
 }
 
 /**
- * Starts the drag from the last pixel inside the handle, next to the workspace. A drag from the
- * handle center cannot catch a handle that is clipped at the sidebar edge, because the center
- * already sits inside the sidebar.
+ * Presses the last pixel inside the sidebar handle, next to the workspace. A drag from the handle
+ * center cannot catch a handle that is clipped at the sidebar edge, because the center already
+ * sits inside the sidebar. Returns the pointer position to move from, and releases with
+ * `page.mouse.up()`.
  */
-export async function dragSidebarOuterEdgeTo(page: Page, targetX: number): Promise<void> {
+export async function pressSidebarOuterEdge(page: Page): Promise<{ x: number; y: number }> {
   const handle = page.getByTestId("left-sidebar-resize-handle");
   await expect(handle).toBeVisible();
   const box = await handle.boundingBox();
   if (!box) throw new Error("Sidebar resize handle is not laid out");
-  const y = box.y + box.height / 2;
-
-  await page.mouse.move(Math.ceil(box.x + box.width) - 1, y);
+  const start = { x: Math.ceil(box.x + box.width) - 1, y: box.y + box.height / 2 };
+  await page.mouse.move(start.x, start.y);
   await page.mouse.down();
-  await page.mouse.move(targetX, y, { steps: 10 });
+  return start;
+}
+
+export async function dragSidebarOuterEdgeTo(page: Page, targetX: number): Promise<void> {
+  const start = await pressSidebarOuterEdge(page);
+  await page.mouse.move(targetX, start.y, { steps: 10 });
   await page.mouse.up();
 }

@@ -1,4 +1,5 @@
 import {
+  chmod,
   mkdir as makeDir,
   mkdtemp,
   readFile as readFsFile,
@@ -6,8 +7,9 @@ import {
   rm,
   writeFile as writeFsFile,
 } from "node:fs/promises";
+import { z } from "zod";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { AgentStorage } from "./agent-storage.js";
 import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
@@ -22,6 +24,7 @@ import type {
   ProviderEvent,
   ProviderInput,
   ProviderRegistration,
+  ProviderStatus,
 } from "@getpaseo/plugin/server/provider";
 import { sendPreparedPromptToAgent, startAgentRun } from "./agent-prompt.js";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
@@ -36,6 +39,8 @@ import {
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
+import { createProviderInstanceStorage } from "./provider-instances/index.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
 import { runProviderRefreshWithDeadline } from "./provider-refresh-deadline.js";
@@ -294,6 +299,145 @@ function createProviderHarness(options: ProviderHarnessOptions = {}) {
 function eventsOfType(events: AgentStreamEvent[], type: AgentStreamEvent["type"]) {
   return events.filter((event) => event.type === type);
 }
+
+test("a replaced instance client keeps running its sessions and is shut down when the last one ends", async () => {
+  const harness = createProviderHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const session = await replaced.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  const closedBefore = harness.closeCount();
+
+  definition.retireClient!(replaced);
+  expect(harness.closeCount()).toBe(closedBefore);
+
+  await session.close();
+
+  await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("a replaced instance client with no sessions is shut down at once", async () => {
+  const harness = createProviderHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  await replaced.isAvailable();
+  const closedBefore = harness.closeCount();
+
+  definition.retireClient!(replaced);
+
+  await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("a replaced instance client is shut down when its only session fails to open", async () => {
+  let retireWhileOpening: () => void = () => {};
+  const harness = createProviderHarness({
+    async handleInput(input) {
+      if (input.type !== "session.open") return false;
+      retireWhileOpening();
+      throw new Error("open failed");
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  await replaced.isAvailable();
+  const closedBefore = harness.closeCount();
+  retireWhileOpening = () => definition.retireClient!(replaced);
+
+  await expect(
+    replaced.createSession({ provider: harness.registration.id, cwd: tmpdir() }),
+  ).rejects.toThrow("open failed");
+
+  await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("an instance of a plugin provider reports the capabilities its launching client negotiated", async () => {
+  const paseoHome = createTempDirSync("plugin-instance-capabilities-");
+  const logger = createTestLogger();
+  const plugins = new PluginAgentClientRegistry(logger);
+  try {
+    const harness = createProviderHarness();
+    plugins.replace([harness.registration]);
+    const providers = buildProviderRegistry(logger, {
+      pluginProviders: plugins.definitions(),
+      providerOverrides: {
+        work: { extends: harness.registration.id, label: "Work", instanceDir: true },
+      },
+      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+    });
+    const client = providers.work.createClient(logger);
+    expect(client.capabilities.supportsDynamicModes).toBe(false);
+
+    const session = await client.createSession({
+      provider: "work",
+      cwd: tmpdir(),
+    });
+    try {
+      expect(client.capabilities.supportsDynamicModes).toBe(true);
+    } finally {
+      await session.close();
+    }
+  } finally {
+    await plugins.shutdown();
+  }
+});
+
+test("a rotated key of an instance keeps the old plugin connection until its session ends, then shuts it down", async () => {
+  const paseoHome = createTempDirSync("plugin-instance-rotation-");
+  const logger = createTestLogger();
+  const plugins = new PluginAgentClientRegistry(logger);
+  // Each client the registry builds connects on its own, so each gets its own provider process.
+  const connections: ReturnType<typeof createProviderHarness>[] = [];
+  const template = createProviderHarness().registration;
+  try {
+    plugins.replace([
+      {
+        ...template,
+        command: [process.execPath],
+        instance: {
+          instanceSettings: {
+            schema: z.object({}),
+            fields: [{ type: "secret", key: "apiKey", label: "API key", required: true }],
+          },
+          resolveInstance: (ctx) => ({ env: { KEY: ctx.secrets.apiKey ?? "" } }),
+        },
+        async connect(request) {
+          const harness = createProviderHarness();
+          connections.push(harness);
+          return harness.registration.connect(request);
+        },
+      },
+    ]);
+    const providers = buildProviderRegistry(logger, {
+      pluginProviders: plugins.definitions(),
+      providerOverrides: { work: { extends: template.id, label: "Work" } },
+      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+    });
+    const { instancePort, createClient } = providers.work;
+    const client = createClient(logger);
+    await instancePort!.setSecrets({ apiKey: "one" });
+    const first = await client.createSession({ provider: "work", cwd: tmpdir() });
+
+    await instancePort!.setSecrets({ apiKey: "two" });
+    const second = await client.createSession({ provider: "work", cwd: tmpdir() });
+    expect(connections).toHaveLength(2);
+    expect(connections[0]!.closeCount()).toBe(0);
+
+    await first.close();
+    await expect.poll(() => connections[0]!.closeCount()).toBeGreaterThan(0);
+    expect(connections[1]!.closeCount()).toBe(0);
+    await second.close();
+  } finally {
+    await plugins.shutdown();
+  }
+});
 
 test("forwards the MCP identity on a plugin's tool call and permission request", async () => {
   const harness = createProviderHarness();
@@ -1039,6 +1183,44 @@ test("closing during plugin rewind replay closes each native binding once", asyn
       expect(new Set(closes).size).toBe(2);
     },
   );
+});
+
+test("a replaced instance client keeps its connection while a rewind of its only session reopens", async () => {
+  const replayStarted = Promise.withResolvers<void>();
+  const replayAllowed = Promise.withResolvers<void>();
+  const harness = createRewindProviderHarness({
+    handleInput: async (input) => {
+      if (input.type === "session.open" && input.history === "replay") {
+        replayStarted.resolve();
+        await replayAllowed.promise;
+      }
+      return false;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const client = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const session = await client.createSession({ provider: harness.registration.id, cwd: tmpdir() });
+  try {
+    await session.run("A");
+    await session.run("B");
+    const closedBefore = harness.closeCount();
+
+    const rewind = session.revertConversation!({ messageId: "user-B" });
+    await replayStarted.promise;
+    // A key change replaces the client while the rewound session is between native bindings.
+    definition.retireClient!(client);
+    replayAllowed.resolve();
+    await rewind;
+
+    expect(harness.closeCount()).toBe(closedBefore);
+    await session.close();
+    await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+  } finally {
+    replayAllowed.resolve();
+    await registry.shutdown();
+  }
 });
 
 test("plugin rewind retries a failed close before reopening the native writer", async () => {
@@ -3224,6 +3406,105 @@ describe("plugin provider launch and status", () => {
     }
   });
 
+  test("falls back to ~/.local/bin and %USERPROFILE%\\.local\\bin when PATH misses a default command", async () => {
+    const originalPath = process.env.PATH;
+    const originalHome = process.env.HOME;
+    const originalUserProfile = process.env.USERPROFILE;
+    const originalXdgBinHome = process.env.XDG_BIN_HOME;
+    const logger = createTestLogger();
+    const registry = new PluginAgentClientRegistry(logger);
+
+    try {
+      // Canonicalize mkdtemp so Windows 8.3 short temp paths (RUNNER~1) match realpath().
+      const home = await realpath(await mkdtemp(join(tmpdir(), "paseo-plugin-local-bin-")));
+      try {
+        const emptyPathDir = join(home, "empty-path");
+        const localBinDir = join(home, ".local", "bin");
+        const commandName = "paseo-test-local-bin-cli";
+        const binFile = join(
+          localBinDir,
+          process.platform === "win32" ? `${commandName}.cmd` : commandName,
+        );
+        await makeDir(emptyPathDir, { recursive: true });
+        await makeDir(localBinDir, { recursive: true });
+        await writeFsFile(
+          binFile,
+          process.platform === "win32" ? "@echo off\r\necho 1.0.0\r\n" : "#!/bin/sh\necho 1.0.0\n",
+        );
+        if (process.platform !== "win32") await chmod(binFile, 0o755);
+
+        process.env.PATH = emptyPathDir;
+        process.env.HOME = home;
+        process.env.USERPROFILE = home;
+        delete process.env.XDG_BIN_HOME;
+
+        const harness = createProviderHarness();
+        const registration: ProviderRegistration = {
+          ...harness.registration,
+          command: [commandName],
+        };
+        registry.replace([registration]);
+
+        const definition = registry.definitions()[registration.id]!;
+        const defaultClient = definition.createClient(logger);
+        expect(await defaultClient.isAvailable()).toBe(true);
+        const report = (await defaultClient.getDiagnostic!(NO_INSTALLATION)).diagnostic.split("\n");
+        expect(report).toContain(`  Resolved path: ${await realpath(binFile)}`);
+
+        // Empty XDG_BIN_HOME override ignores daemon XDG_BIN_HOME and uses provider HOME.
+        const daemonXdgDir = join(home, "daemon-xdg-bin");
+        const providerHome = join(home, "provider-home");
+        const providerBinFile = join(providerHome, ".local", "bin", basename(binFile));
+        await makeDir(daemonXdgDir, { recursive: true });
+        await makeDir(join(providerHome, ".local", "bin"), { recursive: true });
+        await writeFsFile(
+          join(daemonXdgDir, basename(binFile)),
+          process.platform === "win32"
+            ? "@echo off\r\necho daemon\r\n"
+            : "#!/bin/sh\necho daemon\n",
+        );
+        await writeFsFile(
+          providerBinFile,
+          process.platform === "win32"
+            ? "@echo off\r\necho provider\r\n"
+            : "#!/bin/sh\necho provider\n",
+        );
+        if (process.platform !== "win32") {
+          await chmod(join(daemonXdgDir, basename(binFile)), 0o755);
+          await chmod(providerBinFile, 0o755);
+        }
+        process.env.XDG_BIN_HOME = daemonXdgDir;
+        const overriddenHomeClient = definition.createClient(logger, {
+          env: {
+            XDG_BIN_HOME: "",
+            HOME: providerHome,
+            USERPROFILE: providerHome,
+          },
+        });
+        expect(await overriddenHomeClient.isAvailable()).toBe(true);
+        const overriddenReport = (
+          await overriddenHomeClient.getDiagnostic!(NO_INSTALLATION)
+        ).diagnostic.split("\n");
+        expect(overriddenReport).toContain(`  Resolved path: ${await realpath(providerBinFile)}`);
+
+        // Explicit PATH override disables user-local bin fallback.
+        const restrictedClient = definition.createClient(logger, { env: { PATH: emptyPathDir } });
+        expect(await restrictedClient.isAvailable()).toBe(false);
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    } finally {
+      process.env.PATH = originalPath;
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = originalUserProfile;
+      if (originalXdgBinHome === undefined) delete process.env.XDG_BIN_HOME;
+      else process.env.XDG_BIN_HOME = originalXdgBinHome;
+      await registry.shutdown();
+    }
+  });
+
   test("strips parent-session and daemon-control variables from session env overlays", async () => {
     const harness = createProviderHarness();
     const registry = new PluginAgentClientRegistry(createTestLogger());
@@ -3636,7 +3917,7 @@ test("plugin provider import keeps the stats the plugin reported with its histor
   }
 });
 
-test.each(["goose", "hermes"])(
+test.each(["goose", "hermes", "mistral-vibe"])(
   "resumes a %s session saved by the generic ACP provider",
   async (provider) => {
     const logger = createTestLogger();
@@ -4850,7 +5131,7 @@ lines.on("line", (line) => {
               sessionId: "child-1",
               parentSessionId: context.sessionId,
               toolCallId: "spawn-1",
-              capabilities: [],
+              capabilities: ["session.subsession"],
               restoration: "parent",
               title: "Researcher",
               description: "Find docs",
@@ -5014,6 +5295,56 @@ lines.on("line", (line) => {
     );
   } finally {
     await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("extending a plugin provider launches the plugin command with the override env", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "paseo-plugin-extends-")));
+  const logger = createTestLogger();
+  const recordedLaunches: Array<ProviderLaunch | undefined> = [];
+  const baseHarness = createProviderHarness();
+  const executablePath = join(dir, "plugin-agent-bin");
+  await writeFsFile(executablePath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([
+    {
+      ...baseHarness.registration,
+      id: "acme-plugin",
+      label: "Acme Plugin",
+      command: [executablePath, "--plugin-flag"],
+      async connect(context) {
+        recordedLaunches.push(context.launch);
+        return await baseHarness.registration.connect(context);
+      },
+    },
+  ]);
+
+  try {
+    const registry = buildProviderRegistry(logger, {
+      pluginProviders: plugins.definitions(),
+      providerOverrides: {
+        "acme-work": {
+          extends: "acme-plugin",
+          label: "Acme Work",
+          env: { ACME_ACCOUNT: "work" },
+        },
+      },
+    });
+
+    const client = registry["acme-work"].createClient(logger);
+    const session = await client.createSession({ provider: "acme-work", cwd: dir });
+    expect(session.provider).toBe("acme-work");
+    expect(recordedLaunches).toHaveLength(1);
+    expect(recordedLaunches[0]).toMatchObject({
+      command: await realpath(executablePath),
+      args: ["--plugin-flag"],
+      env: expect.objectContaining({ ACME_ACCOUNT: "work" }),
+    });
+    await session.close();
+  } finally {
     await plugins.shutdown();
     await rm(dir, { recursive: true, force: true });
   }
@@ -5308,4 +5639,348 @@ test("deferred ACP (AGY-shaped) mid-turn send: non-deferred replaces with prompt
     await storage.flush();
     await rm(home, { recursive: true, force: true });
   }
+});
+
+test("lazily connects command-backed plugin providers for session listing", async () => {
+  const logger = createTestLogger();
+  const cwd = tmpdir();
+  let listableStatusCalls = 0;
+  let listableConnects = 0;
+  let missingConnects = 0;
+  let noListConnects = 0;
+  let gatedAvailable = false;
+  let gatedConnects = 0;
+
+  const listableHarness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list"],
+    handleInput: async (input, emit) => {
+      if (input.type !== "sessions") return false;
+      emit({
+        type: "sessions",
+        requestId: input.requestId,
+        sessions: [
+          {
+            persistence: { version: 1, data: { sessionId: "native-lazy-1" } },
+            cwd,
+            title: "Lazy listed session",
+            updatedAt: "2026-04-01T00:00:00.000Z",
+          },
+        ],
+      });
+      return true;
+    },
+  });
+  const noListHarness = createProviderHarness({
+    capabilities: ["prompt.message"],
+  });
+  const gatedHarness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list"],
+    handleInput: async (input, emit) => {
+      if (input.type !== "sessions") return false;
+      emit({
+        type: "sessions",
+        requestId: input.requestId,
+        sessions: [
+          {
+            persistence: { version: 1, data: { sessionId: "native-gated-1" } },
+            cwd,
+            title: "Gated session",
+            updatedAt: "2026-04-02T00:00:00.000Z",
+          },
+        ],
+      });
+      return true;
+    },
+  });
+
+  const listableRegistration: ProviderRegistration = {
+    ...listableHarness.registration,
+    id: "lazy-listable",
+    label: "Lazy Listable",
+    command: [process.execPath, "-e", ""],
+    async status() {
+      listableStatusCalls += 1;
+      await nextTurn();
+      return { available: true };
+    },
+    async connect(request) {
+      listableConnects += 1;
+      return listableHarness.registration.connect(request);
+    },
+  };
+  const missingRegistration: ProviderRegistration = {
+    id: "lazy-missing",
+    label: "Lazy Missing",
+    command: [join(cwd, `paseo-missing-binary-${process.pid}`)],
+    async connect() {
+      missingConnects += 1;
+      throw new Error("should not connect when executable is missing");
+    },
+  };
+  const noListRegistration: ProviderRegistration = {
+    ...noListHarness.registration,
+    id: "lazy-no-list",
+    label: "Lazy No List",
+    command: [process.execPath, "-e", ""],
+    async connect(request) {
+      noListConnects += 1;
+      return noListHarness.registration.connect(request);
+    },
+  };
+  const gatedRegistration: ProviderRegistration = {
+    ...gatedHarness.registration,
+    id: "lazy-gated",
+    label: "Lazy Gated",
+    command: [process.execPath, "-e", ""],
+    async status() {
+      return gatedAvailable
+        ? { available: true }
+        : { available: false, diagnostic: "Sign in first" };
+    },
+    async connect(request) {
+      gatedConnects += 1;
+      return gatedHarness.registration.connect(request);
+    },
+  };
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([
+    listableRegistration,
+    missingRegistration,
+    noListRegistration,
+    gatedRegistration,
+  ]);
+  const registry = buildProviderRegistry(logger, { pluginProviders: plugins.definitions() });
+  const clients = {
+    "lazy-listable": registry["lazy-listable"].createClient(logger),
+    "lazy-missing": registry["lazy-missing"].createClient(logger),
+    "lazy-no-list": registry["lazy-no-list"].createClient(logger),
+    "lazy-gated": registry["lazy-gated"].createClient(logger),
+  };
+  const manager = new AgentManager({
+    logger,
+    clients,
+    providerDefinitions: {
+      "lazy-listable": registry["lazy-listable"],
+      "lazy-missing": registry["lazy-missing"],
+      "lazy-no-list": registry["lazy-no-list"],
+      "lazy-gated": registry["lazy-gated"],
+    },
+  });
+
+  try {
+    expect(listableConnects).toBe(0);
+    expect(noListConnects).toBe(0);
+
+    // Concurrent cold listings share one availability probe and connection attempt.
+    const [listing, concurrentListing] = await Promise.all([
+      manager.listImportableSessions({ limit: 20 }),
+      manager.listImportableSessions({ limit: 20 }),
+    ]);
+    for (const result of [listing, concurrentListing]) {
+      expect(result.providerErrors).toEqual([]);
+      expect(result.sessions).toEqual([
+        expect.objectContaining({
+          provider: "lazy-listable",
+          cwd,
+          title: "Lazy listed session",
+        }),
+      ]);
+    }
+    expect(listableStatusCalls).toBe(1);
+    expect(listableConnects).toBe(1);
+    expect(missingConnects).toBe(0);
+    expect(noListConnects).toBe(1);
+    expect(gatedConnects).toBe(0);
+    expect(clients["lazy-listable"].capabilities.supportsSessionListing).toBe(true);
+    expect(clients["lazy-no-list"].capabilities.supportsSessionListing).toBe(false);
+
+    // Once an unavailable provider becomes available, cold listing connects and returns its rows.
+    gatedAvailable = true;
+    const afterSignIn = await manager.listImportableSessions({ limit: 20 });
+    expect(afterSignIn.providerErrors).toEqual([]);
+    expect(afterSignIn.sessions).toEqual([
+      expect.objectContaining({
+        provider: "lazy-gated",
+        cwd,
+        title: "Gated session",
+      }),
+      expect.objectContaining({
+        provider: "lazy-listable",
+        cwd,
+        title: "Lazy listed session",
+      }),
+    ]);
+    expect(listableConnects).toBe(1);
+    expect(noListConnects).toBe(1);
+    expect(gatedConnects).toBe(1);
+    expect(noListHarness.inputs).toEqual([]);
+  } finally {
+    await plugins.shutdown();
+  }
+
+  expect(clients["lazy-listable"].capabilities.supportsSessionListing).toBe(false);
+  await expect(clients["lazy-missing"].listImportableSessions?.()).rejects.toThrow(
+    "Provider runtime is closed",
+  );
+});
+
+test("coalesces cold listings during a concurrent launch-wrap connection", async () => {
+  const statusStarted = Promise.withResolvers<void>();
+  const finishStatus = Promise.withResolvers<ProviderStatus>();
+  const connectionStarted = Promise.withResolvers<void>();
+  const finishConnection = Promise.withResolvers<void>();
+  const unavailable: ProviderStatus = { available: false, diagnostic: "Sign in first" };
+  const harness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list", "session.launch_wrap"],
+    async handleInput(input) {
+      throw new Error(`Unexpected provider input: ${input.type}`);
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([
+    {
+      ...harness.registration,
+      command: [process.execPath],
+      launchWrap: true,
+      status() {
+        statusStarted.resolve();
+        return finishStatus.promise;
+      },
+      async connect(request) {
+        connectionStarted.resolve();
+        await finishConnection.promise;
+        return harness.registration.connect(request);
+      },
+    },
+  ]);
+  const client = registry.clients()[harness.registration.id]!;
+  try {
+    const first = client.listImportableSessions!();
+    await statusStarted.promise;
+    const wrap = client.requireLaunchWrap!();
+    await connectionStarted.promise;
+    const second = client.listImportableSessions!();
+
+    finishStatus.resolve(unavailable);
+    finishConnection.resolve();
+    await Promise.all([
+      expect(Promise.all([first, second])).resolves.toEqual([[], []]),
+      expect(wrap).resolves.toBeUndefined(),
+    ]);
+    expect(harness.inputs).toEqual([]);
+  } finally {
+    finishStatus.resolve(unavailable);
+    finishConnection.resolve();
+    await registry.shutdown();
+  }
+});
+
+test("listing started after launch-wrap connects still waits for the pending status check", async () => {
+  const statusStarted = Promise.withResolvers<void>();
+  const finishStatus = Promise.withResolvers<ProviderStatus>();
+  const unavailable: ProviderStatus = { available: false, diagnostic: "Sign in first" };
+  const harness = createProviderHarness({
+    capabilities: ["prompt.message", "session.list", "session.launch_wrap"],
+    async handleInput(input) {
+      throw new Error(`Unexpected provider input: ${input.type}`);
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([
+    {
+      ...harness.registration,
+      command: [process.execPath],
+      launchWrap: true,
+      status() {
+        statusStarted.resolve();
+        return finishStatus.promise;
+      },
+    },
+  ]);
+  const client = registry.clients()[harness.registration.id]!;
+  try {
+    const first = client.listImportableSessions!();
+    await statusStarted.promise;
+    await client.requireLaunchWrap!();
+    const second = client.listImportableSessions!();
+
+    finishStatus.resolve(unavailable);
+    await expect(Promise.all([first, second])).resolves.toEqual([[], []]);
+    expect(harness.inputs).toEqual([]);
+  } finally {
+    finishStatus.resolve(unavailable);
+    await registry.shutdown();
+  }
+});
+
+test("cold listing surfaces status() failures and does not block shutdown", async () => {
+  const logger = createTestLogger();
+  const statusStarted = Promise.withResolvers<void>();
+  let resolveHangingStatus: ((value: { available: true }) => void) | undefined;
+  let hangingConnects = 0;
+
+  const failingRegistration: ProviderRegistration = {
+    id: "lazy-status-error",
+    label: "Lazy Status Error",
+    command: [process.execPath, "-e", ""],
+    async status() {
+      throw new Error("Plugin RPC timed out");
+    },
+    async connect() {
+      throw new Error("should not connect after status() failure");
+    },
+  };
+  const hangingRegistration: ProviderRegistration = {
+    id: "lazy-status-hang",
+    label: "Lazy Status Hang",
+    command: [process.execPath, "-e", ""],
+    status() {
+      return new Promise((resolve) => {
+        resolveHangingStatus = resolve;
+        statusStarted.resolve();
+      });
+    },
+    async connect() {
+      hangingConnects += 1;
+      throw new Error("should not connect after shutdown");
+    },
+  };
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([failingRegistration, hangingRegistration]);
+  const registry = buildProviderRegistry(logger, { pluginProviders: plugins.definitions() });
+  const clients = {
+    "lazy-status-error": registry["lazy-status-error"].createClient(logger),
+    "lazy-status-hang": registry["lazy-status-hang"].createClient(logger),
+  };
+  const manager = new AgentManager({
+    logger,
+    clients,
+    providerDefinitions: {
+      "lazy-status-error": registry["lazy-status-error"],
+      "lazy-status-hang": registry["lazy-status-hang"],
+    },
+  });
+
+  const errorListing = await manager.listImportableSessions({
+    limit: 20,
+    providerFilter: new Set(["lazy-status-error"]),
+  });
+  expect(errorListing.sessions).toEqual([]);
+  expect(errorListing.providerErrors).toEqual([
+    {
+      provider: "lazy-status-error",
+      message: "Plugin RPC timed out",
+    },
+  ]);
+
+  const hangingListing = clients["lazy-status-hang"].listImportableSessions?.();
+  await statusStarted.promise;
+
+  // Shutdown must complete without waiting on an in-flight cold status() probe.
+  await plugins.shutdown();
+  resolveHangingStatus?.({ available: true });
+  await expect(hangingListing).rejects.toThrow("Provider runtime is closed");
+  expect(hangingConnects).toBe(0);
 });
