@@ -3466,6 +3466,7 @@ async function getCheckoutCommitRecords({
   const args = [
     "log",
     revision,
+    "--root",
     "--diff-merges=first-parent",
     // Signature diagnostics would prefix the NUL-delimited commit header.
     "--no-show-signature",
