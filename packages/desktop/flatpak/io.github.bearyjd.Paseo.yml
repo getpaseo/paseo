@@ -1,0 +1,24 @@
+# Unofficial Flatpak of Paseo Desktop. See README.md before changing permissions.
+id: io.github.bearyjd.Paseo
+runtime: org.freedesktop.Platform
+runtime-version: "25.08"
+sdk: org.freedesktop.Sdk
+command: paseo-flatpak
+finish-args:
+  # Lets the launcher start Paseo on the host. This is a full sandbox escape.
+  - --talk-name=org.freedesktop.Flatpak
+build-options:
+  strip: false
+  no-debuginfo: true
+modules:
+  - name: paseo
+    buildsystem: simple
+    build-commands:
+      - mkdir -p /app/paseo
+      - cp -a app/. /app/paseo/
+      - install -Dm755 paseo-flatpak.sh /app/bin/paseo-flatpak
+      - install -Dm644 io.github.bearyjd.Paseo.desktop /app/share/applications/io.github.bearyjd.Paseo.desktop
+      - install -Dm644 icon.png /app/share/icons/hicolor/512x512/apps/io.github.bearyjd.Paseo.png
+    sources:
+      - type: dir
+        path: stage
