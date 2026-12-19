@@ -7,7 +7,7 @@ import { reloadPreservingHostRegistry } from "../../app/e2e/support/helpers/host
 import {
   cancelPairOrInviteSheet,
   closePairOrInviteSheet,
-  createInviteForMyDevice,
+  submitInvite,
   enableRelayInPairOrInvite,
   expectDaemonPidUnchanged,
   expectEnableRelayFailure,
@@ -83,7 +83,7 @@ test.describe("local device relay pairing", () => {
     ]);
     await selectDevicesHost(page, relayEnabledDaemon.serverId);
     await openPairOrInviteSheet(page);
-    await createInviteForMyDevice(page);
+    await submitInvite(page);
     await expectPairingOffer(page, relayEnabledDaemon);
     await closePairOrInviteSheet(page);
   });
@@ -93,13 +93,13 @@ test.describe("local device relay pairing", () => {
     await prepareLocalPairingHost(page, relayEnableDaemon);
     await openPairOrInviteSheet(page);
     await enableRelayInPairOrInvite(page);
-    await createInviteForMyDevice(page);
+    await submitInvite(page);
     await expectPairingOffer(page, relayEnableDaemon);
     expectDaemonPidUnchanged(daemonPid, relayEnableDaemon.getPid());
     await closePairOrInviteSheet(page);
     await reloadPreservingHostRegistry(page);
     await openPairOrInviteSheet(page);
-    await createInviteForMyDevice(page);
+    await submitInvite(page);
     await expectPairingOffer(page, relayEnableDaemon);
     await closePairOrInviteSheet(page);
   });
@@ -125,7 +125,7 @@ test.describe("local device relay pairing", () => {
   test("invites immediately when relay is already enabled", async ({ page }) => {
     await prepareLocalPairingHost(page, relayEnabledDaemon);
     await openPairOrInviteSheet(page);
-    await createInviteForMyDevice(page);
+    await submitInvite(page);
     await expectPairingOffer(page, relayEnabledDaemon);
     await closePairOrInviteSheet(page);
   });

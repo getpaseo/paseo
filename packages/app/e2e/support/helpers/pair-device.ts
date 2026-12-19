@@ -585,7 +585,7 @@ export async function expectNoAddressToShare(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeDisabled();
 }
 
-export async function createInviteForMyDevice(page: Page): Promise<void> {
+export async function submitInvite(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Create invite", exact: true }).click();
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
 }

@@ -33,7 +33,7 @@ import {
   expectOpenRouteWarning,
   expectPendingInviteFor,
   closePairOrInviteSheet,
-  createInviteForMyDevice,
+  submitInvite,
   enableRelayInPairOrInvite,
   expectRelayOffInPairOrInvite,
   openDevicesPage,
@@ -71,14 +71,14 @@ test("lists connected clients with scopes and creates a relay invite from Pair o
     await expect(card.getByText("workspace.read", { exact: true })).toBeVisible();
 
     await openPairOrInviteSheet(page);
-    await createInviteForMyDevice(page);
+    await submitInvite(page);
     await expectPairingOffer(page, daemon);
     await closePairOrInviteSheet(page);
 
     await test.step("keeps the pairing QR code inside its compact tile", async () => {
       await page.setViewportSize({ width: 320, height: 568 });
       await openPairOrInviteSheet(page);
-      await createInviteForMyDevice(page);
+      await submitInvite(page);
       await expectPairingOffer(page, daemon);
       await expectCompletePairingQr(page);
     });
@@ -99,7 +99,7 @@ test("warns before inviting a collaborator while Protection is off, then lists t
     await openPairOrInviteSheet(page);
     await chooseSomeoneElseAsCollaborator(page, "Alex");
     await expectOpenRouteWarning(page);
-    await createInviteForMyDevice(page);
+    await submitInvite(page);
     await closePairOrInviteSheet(page);
     await expectPendingInviteFor(page, "Alex", "Collaborator");
   } finally {
@@ -119,7 +119,7 @@ test("turns relay on from Pair or invite and creates an invite", async ({ page }
 
     await openPairOrInviteSheet(page);
     await enableRelayInPairOrInvite(page);
-    await createInviteForMyDevice(page);
+    await submitInvite(page);
     await expectPairingOffer(page, daemon);
     await closePairOrInviteSheet(page);
   } finally {

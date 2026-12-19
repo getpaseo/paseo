@@ -12,7 +12,7 @@ import { useSessionStore, type DaemonServerInfo } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { CopyableLink } from "./copyable-link";
 import { PairingQrTile } from "./pairing-qr-tile";
-import { useRelayPairing } from "./use-relay-pairing";
+import { useRelayPairing, type RelayOfferState } from "./use-relay-pairing";
 
 const RELAY_DOCS_URL = "https://paseo.sh/docs/security";
 export const CONNECTIVITY_DOCS_URL = "https://paseo.sh/docs/connectivity";
@@ -56,10 +56,8 @@ export function PairDeviceSection({ serverId, onClose, onOpenPassword }: PairDev
   return (
     <View testID="pair-device-content">
       <PairDeviceBody
-        isPending={offer.status === "loading" || offer.status === "idle"}
+        offer={offer}
         isDisconnected={isDisconnected}
-        error={offer.status === "error" ? offer.error : null}
-        offer={offer.status === "ready" ? offer : undefined}
         canConfigureRelay={canConfigureRelay}
         enablePending={enableRelay.isPending}
         enableError={enableRelay.error}
@@ -75,10 +73,8 @@ export function PairDeviceSection({ serverId, onClose, onOpenPassword }: PairDev
 }
 
 interface PairDeviceBodyProps {
-  isPending: boolean;
+  offer: RelayOfferState;
   isDisconnected: boolean;
-  error: Error | null;
-  offer: { relayEnabled: boolean; url: string } | undefined;
   canConfigureRelay: boolean;
   enablePending: boolean;
   enableError: Error | null;
@@ -97,19 +93,21 @@ function PairDeviceBody(props: PairDeviceBodyProps) {
       <OfferLoadError message={t("workspace.terminal.hostDisconnected")} onRetry={props.onRetry} />
     );
   }
-  if (props.isPending) {
-    return <Text style={styles.stateLine}>{t("pairing.device.loadingOffer")}</Text>;
+  const { offer } = props;
+  switch (offer.status) {
+    case "idle":
+    case "loading":
+      return <Text style={styles.stateLine}>{t("pairing.device.loadingOffer")}</Text>;
+    case "error":
+      return <OfferLoadError message={offer.error.message} onRetry={props.onRetry} />;
+    case "unsupported":
+      return <RelayConsent {...props} />;
+    case "ready":
+      if (!offer.relayEnabled) return <RelayConsent {...props} />;
+      if (!offer.url)
+        return <Text style={styles.stateLine}>{t("pairing.device.unavailable")}</Text>;
+      return <PairingOffer {...props} offer={offer} />;
   }
-  if (props.error) {
-    return <OfferLoadError message={props.error.message} onRetry={props.onRetry} />;
-  }
-  if (!props.offer?.relayEnabled) {
-    return <RelayConsent {...props} />;
-  }
-  if (!props.offer.url) {
-    return <Text style={styles.stateLine}>{t("pairing.device.unavailable")}</Text>;
-  }
-  return <PairingOffer {...props} offer={props.offer} />;
 }
 
 function OfferLoadError({ message, onRetry }: { message: string; onRetry: () => void }) {
