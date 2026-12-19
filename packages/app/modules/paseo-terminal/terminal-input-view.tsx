@@ -15,7 +15,17 @@ export interface PaseoTerminalInputKeyEvent {
   meta: boolean;
 }
 
+/** UIKit sends suffix edits to the confirmed prefix only, never its marked reading. */
+export interface PaseoTerminalInputEdit {
+  sequence: number;
+  composing: boolean;
+  kind: "edit" | "delete" | "return" | "reset" | "invalidate" | "composition";
+  removed: string;
+  inserted: string;
+}
+
 export interface PaseoTerminalInputViewProps extends ViewProps {
+  onTerminalEdit?: (edit: PaseoTerminalInputEdit) => void;
   onTerminalInput?: (data: string) => void;
   onTerminalKey?: (event: PaseoTerminalInputKeyEvent) => void;
   onFocusChange?: (focused: boolean) => void;

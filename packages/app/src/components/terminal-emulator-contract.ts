@@ -14,6 +14,7 @@ import type { TerminalClipboardWriter } from "../terminal/native-renderer/termin
 import type { TerminalFile } from "../terminal/file-paste";
 import type { TerminalCharacterWidths } from "../terminal/character-widths";
 import type { PendingTerminalModifiers, TerminalDataInput } from "../utils/terminal-keys";
+import type { TerminalEditHandler } from "../terminal/native-renderer/terminal-input-edits";
 import type { TerminalRendererReadyChange } from "../utils/terminal-renderer-readiness";
 
 export interface TerminalEmulatorHandle {
@@ -41,6 +42,8 @@ export interface TerminalEmulatorProps {
   fontSize?: number;
   keyboardInset?: number;
   isKeyboardVisible?: boolean;
+  inputEnabled?: boolean;
+  onInputEdit?: TerminalEditHandler;
   swipeGesturesEnabled?: boolean;
   onSwipeLeft?: () => void;
   onSwipeRight?: () => void;

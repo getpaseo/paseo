@@ -17,5 +17,12 @@ public class PaseoTerminalModule: Module {
 
       OnViewDidUpdateProps { (view: PaseoTerminalView) in view.commit() }
     }
+
+    View(PaseoTerminalInputView.self) {
+      Events("onTerminalEdit", "onFocusChange")
+      AsyncFunction("focusInput") { (view: PaseoTerminalInputView) in view.focusInput() }
+      AsyncFunction("showKeyboard") { (view: PaseoTerminalInputView) in view.showKeyboard() }
+      AsyncFunction("blurInput") { (view: PaseoTerminalInputView) in view.blurInput() }
+    }
   }
 }

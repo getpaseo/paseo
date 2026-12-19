@@ -1,4 +1,5 @@
 import type { StyleProp, TextStyle, ViewStyle } from "react-native";
+import type { TerminalEditHandler } from "./terminal-input-edits";
 import type { NativeTerminalKeyEvent } from "./terminal-key-events";
 
 export const TERMINAL_INPUT_HITBOX_SIZE = 1;
@@ -18,6 +19,7 @@ export interface TerminalInputHandle {
 export interface TerminalInputProps {
   isKeyboardVisible: boolean;
   onFocus?: () => void;
+  onEdit?: TerminalEditHandler;
   onInput?: (data: string) => void;
   onTerminalKey?: (event: NativeTerminalKeyEvent) => void;
   style?: StyleProp<ViewStyle & TextStyle>;

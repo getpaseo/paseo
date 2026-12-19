@@ -4,9 +4,10 @@ import type { TerminalFindResult } from "@/terminal/runtime/terminal-emulator-ru
 import type { TerminalCharacterWidths } from "@/terminal/character-widths";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import * as Clipboard from "expo-clipboard";
 import {
+  Platform,
   Pressable,
   Text,
   View,
@@ -27,6 +28,10 @@ import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-
 import { hasSoftwareKeyboard } from "@/keyboard";
 import { useKeyboardShiftStyle } from "@/keyboard/shift";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
+import {
+  createTerminalEditSession,
+  type TerminalEditHandler,
+} from "@/terminal/native-renderer/terminal-input-edits";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import {
   type TerminalDataInput,
@@ -266,6 +271,42 @@ function KeyboardToggleButton({
   );
 }
 
+interface TerminalEditOptions {
+  filePastes: TerminalFilePasteQueue;
+  clearModifiers: () => void;
+  streamKey: string;
+  presented: boolean;
+  connected: boolean;
+  focused: boolean;
+}
+
+function useTerminalEdits({
+  filePastes,
+  clearModifiers,
+  streamKey,
+  presented,
+  connected,
+  focused,
+}: TerminalEditOptions) {
+  const [edits] = useState(() => {
+    if (Platform.OS !== "ios") return null;
+    return createTerminalEditSession({
+      cancelFilePastes: () => filePastes.cancel(),
+      clearModifiers,
+    });
+  });
+  // A retained tab can remain mounted even when it loses the keyboard.
+  const active = presented && connected && focused;
+  const inputEnabled = !edits || active;
+  useLayoutEffect(() => {
+    if (!edits) return;
+    // The disconnect effect reports an interrupted upload to the user.
+    if (connected && !inputEnabled) filePastes.cancel();
+    return () => edits.reset();
+  }, [edits, streamKey, inputEnabled, connected, filePastes]);
+  return { edits, inputEnabled };
+}
+
 export function TerminalPane({
   serverId,
   cwd,
@@ -358,7 +399,16 @@ export function TerminalPane({
   const [isAttaching, setIsAttaching] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [rendererReadyStreamKey, setRendererReadyStreamKey] = useState<string | null>(null);
-  const [modifiers, setModifiers] = useState<ModifierState>(EMPTY_MODIFIERS);
+  const [visibleModifiers, setModifiers] = useState<ModifierState>(EMPTY_MODIFIERS);
+  // Multiple edits can arrive before React renders a consumed one-shot modifier.
+  const pendingModifiers = useRef(visibleModifiers);
+  const updateModifiers = useCallback((next: ModifierState) => {
+    pendingModifiers.current = next;
+    setModifiers(next);
+  }, []);
+  const clearPendingModifiers = useCallback(() => {
+    if (hasPendingTerminalModifiers(pendingModifiers.current)) updateModifiers(EMPTY_MODIFIERS);
+  }, [updateModifiers]);
   const [hasSelection, setHasSelection] = useState(false);
   const [hasClipboardText, setHasClipboardText] = useState(false);
   const [hasClipboardImage, setHasClipboardImage] = useState(false);
@@ -394,6 +444,14 @@ export function TerminalPane({
         onFailure: reportFilePasteFailure,
       }),
   );
+  const { edits, inputEnabled } = useTerminalEdits({
+    filePastes,
+    clearModifiers: clearPendingModifiers,
+    streamKey: terminalStreamKey,
+    presented: isTerminalPresented,
+    connected: isConnected,
+    focused: isPaneFocused,
+  });
   useEffect(() => () => void filePastes.cancel(), [filePastes, terminalStreamKey]);
   useEffect(() => {
     if (!isConnected && filePastes.cancel()) {
@@ -648,7 +706,8 @@ export function TerminalPane({
 
   const handleStreamExit = useStableEvent((exitedTerminalId: string) => {
     if (terminalIdRef.current === exitedTerminalId) emulatorRef.current?.clear();
-    setModifiers({ ...EMPTY_MODIFIERS });
+    edits?.reset();
+    updateModifiers({ ...EMPTY_MODIFIERS });
   });
 
   useEffect(() => {
@@ -832,10 +891,6 @@ export function TerminalPane({
     }
   }, [flushPendingTerminalInput, isAttaching, streamError]);
 
-  const clearPendingModifiers = useCallback(() => {
-    setModifiers({ ...EMPTY_MODIFIERS });
-  }, []);
-
   const sendTerminalKey = useCallback(
     (input: {
       key: string;
@@ -885,17 +940,18 @@ export function TerminalPane({
     [client, dispatchTerminalInputEntry, enqueuePendingTerminalInput, filePastes],
   );
 
-  const handleTerminalData = useCallback(
-    async (input: TerminalDataInput) => {
+  const dispatchTerminalData = useCallback(
+    (input: TerminalDataInput): boolean => {
       const { data } = input;
       if (data.length === 0) {
-        return;
+        return false;
       }
       // Ctrl+C abandons file pastes that have not landed yet.
       if (data.includes("\x03")) {
         filePastes.cancel();
       }
 
+      const modifiers = edits ? pendingModifiers.current : visibleModifiers;
       if (hasPendingTerminalModifiers(modifiers)) {
         const pendingResolution = resolvePendingModifierDataInput({
           ...input,
@@ -912,7 +968,7 @@ export function TerminalPane({
             })
           ) {
             clearPendingModifiers();
-            return;
+            return false;
           }
         }
 
@@ -926,7 +982,7 @@ export function TerminalPane({
           type: "data",
           data,
         });
-        return;
+        return false;
       }
       const pendingEntry: PendingTerminalInput = {
         type: "data",
@@ -934,20 +990,42 @@ export function TerminalPane({
       };
       if (!dispatchTerminalInputEntry(pendingEntry)) {
         enqueuePendingTerminalInput(pendingEntry);
+        return false;
       }
+      return isConnected;
     },
     [
       clearPendingModifiers,
       client,
       dispatchTerminalInputEntry,
+      edits,
       filePastes,
-      modifiers,
+      isConnected,
       sendTerminalKey,
       enqueuePendingTerminalInput,
+      visibleModifiers,
     ],
   );
 
+  const handleTerminalData = useCallback(
+    (input: TerminalDataInput) => {
+      if (edits && !edits.allowAction(null)) return;
+      dispatchTerminalData(input);
+    },
+    [dispatchTerminalData, edits],
+  );
+
+  const handleInputEdit = useStableEvent<Parameters<TerminalEditHandler>, void>((state, edit) => {
+    if (!inputEnabled || terminalIdRef.current !== terminalId) return;
+    edits?.receive({
+      state,
+      edit,
+      dispatch: (data) => dispatchTerminalData({ data, source: "terminal" }),
+    });
+  });
+
   const pasteTerminalText = useStableEvent((text: string) => {
+    if (edits && !edits.allowAction(null)) return;
     const entry: PendingTerminalInput = {
       type: "data",
       data: encodeTerminalPaste({
@@ -1059,9 +1137,10 @@ export function TerminalPane({
 
   const handleTerminalKey = useCallback(
     async (input: { key: string; ctrl: boolean; shift: boolean; alt: boolean; meta: boolean }) => {
+      if (edits && !edits.allowAction(input.key)) return;
       sendTerminalKey(input);
     },
-    [sendTerminalKey],
+    [edits, sendTerminalKey],
   );
 
   const handlePendingModifiersConsumed = useCallback(() => {
@@ -1069,16 +1148,27 @@ export function TerminalPane({
   }, [clearPendingModifiers]);
 
   const handleTerminalPaste = useCallback(() => {
+    const finishRead = edits?.beginPaste();
+    if (edits && !finishRead) return;
     requestTerminalReflow();
     const image = pasteTerminalClipboard({
       clipboard: { readText: () => Clipboard.getStringAsync() },
-      terminal: { paste: (text) => emulatorRef.current?.paste(text) },
+      terminal: {
+        paste: (text) => {
+          if (finishRead && !finishRead()) return;
+          emulatorRef.current?.paste(text);
+        },
+      },
     })
       .catch(() => false)
-      .then((pastedText) => (pastedText ? null : readNativeClipboardImage()));
+      .then((pastedText) => {
+        if (pastedText) return null;
+        if (finishRead && !finishRead()) return null;
+        return readNativeClipboardImage();
+      });
     handleFilePaste(image);
     void image.catch(() => null).then(() => refreshClipboardAvailability());
-  }, [handleFilePaste, requestTerminalReflow, refreshClipboardAvailability]);
+  }, [edits, handleFilePaste, requestTerminalReflow, refreshClipboardAvailability]);
 
   const handleTerminalCopy = useCallback(() => {
     void emulatorRef.current
@@ -1134,15 +1224,19 @@ export function TerminalPane({
   );
   const toggleModifier = useCallback(
     (modifier: keyof ModifierState) => {
-      setModifiers((current) => ({ ...current, [modifier]: !current[modifier] }));
+      if (edits && !edits.allowAction(null)) return;
+      const current = pendingModifiers.current;
+      updateModifiers({ ...current, [modifier]: !current[modifier] });
       requestTerminalFocus();
       requestTerminalReflow();
     },
-    [requestTerminalFocus, requestTerminalReflow],
+    [edits, requestTerminalFocus, requestTerminalReflow, updateModifiers],
   );
 
   const sendVirtualKey = useCallback(
     (key: string) => {
+      if (edits && !edits.allowAction(key)) return;
+      const modifiers = edits ? pendingModifiers.current : visibleModifiers;
       sendTerminalKey({
         key,
         ctrl: modifiers.ctrl,
@@ -1156,12 +1250,11 @@ export function TerminalPane({
     },
     [
       clearPendingModifiers,
-      modifiers.alt,
-      modifiers.ctrl,
-      modifiers.shift,
+      edits,
       requestTerminalFocus,
       requestTerminalReflow,
       sendTerminalKey,
+      visibleModifiers,
     ],
   );
 
@@ -1211,7 +1304,7 @@ export function TerminalPane({
           <ModifierButton
             key={controlId}
             modifier={control.modifier}
-            active={modifiers[control.modifier]}
+            active={visibleModifiers[control.modifier]}
             onToggle={toggleModifier}
           />
         );
@@ -1285,6 +1378,8 @@ export function TerminalPane({
             onSwipeLeft={handleSwipeLeft}
             onFindRequest={handleFindRequest}
             onFindResult={handleFindResult}
+            inputEnabled={inputEnabled}
+            onInputEdit={edits ? handleInputEdit : undefined}
             onInput={handleTerminalData}
             onFocus={handleTerminalFocus}
             onResize={handleTerminalResize}
@@ -1296,7 +1391,7 @@ export function TerminalPane({
             onOpenLocalFileLink={onOpenPath}
             onOpenExternalUrl={handleOpenExternalUrl}
             onPendingModifiersConsumed={handlePendingModifiersConsumed}
-            pendingModifiers={modifiers}
+            pendingModifiers={visibleModifiers}
             focusRequestToken={focusRequestToken}
             resizeRequestToken={resizeRequestToken}
           />
