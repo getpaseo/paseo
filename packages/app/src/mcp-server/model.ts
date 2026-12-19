@@ -36,7 +36,7 @@ export interface McpServerClient {
   getLastServerInfoMessage(): {
     features?: { mcpServer?: boolean; mcpServerOAuth?: boolean } | null;
     /** What this device may do on the host. Absent from hosts that grant everything. */
-    permissions?: readonly string[] | null;
+    permissions?: readonly DaemonPermission[] | null;
   } | null;
   observeMcpServerStatus(): McpServerObservation<{ status: McpServerStatus }>;
   observeMcpServerAccess(): McpServerObservation<McpServerAccessWire>;

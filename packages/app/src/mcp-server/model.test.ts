@@ -52,7 +52,6 @@ class FakeClient implements McpServerClient {
     },
     private readonly permissions?: DaemonPermission[],
   ) {}
-  accessObservations = 0;
   getLastServerInfoMessage() {
     return { features: this.features, permissions: this.permissions };
   }
@@ -60,7 +59,6 @@ class FakeClient implements McpServerClient {
     return this.status;
   }
   observeMcpServerAccess() {
-    this.accessObservations += 1;
     return this.access;
   }
   async configureMcpServer(patch: McpServerConfigPatch) {
@@ -133,7 +131,7 @@ describe("MCP Server model", () => {
     const model = createMcpServerModel(fakeHost(client));
     const stop = model.subscribe(() => {});
     client.status.snapshot({ status: fakeStatus() });
-    expect(client.accessObservations).toBe(0);
+    expect(client.access.observer).toBeNull();
     expect(model.getSnapshot()).toMatchObject({
       host: "online",
       status: { kind: "ready" },
@@ -146,7 +144,7 @@ describe("MCP Server model", () => {
     const client = new FakeClient({ mcpServer: true, mcpServerOAuth: true }, ["access.manage"]);
     const model = createMcpServerModel(fakeHost(client));
     const stop = model.subscribe(() => {});
-    expect(client.accessObservations).toBe(1);
+    expect(client.access.observer).not.toBeNull();
     expect(model.getSnapshot()).toMatchObject({ access: { kind: "loading" } });
     stop();
   });

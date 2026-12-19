@@ -1,6 +1,7 @@
 import { encodeConnectionOffer, parseConnectionOfferFromUrl } from "./connection-offer.js";
 import {
-  isLocalWebSocketUrl,
+  isLoopbackHostname,
+  normalizeHostname,
   parseHostPort,
   serializeConnectionUriForStorage,
   serializeRelayConnectionUri,
@@ -85,6 +86,6 @@ function composeDirectLink(token: string, endpoint: DirectEndpoint | null): Invi
 const UNSPECIFIED_HOSTS = new Set(["0.0.0.0", "::", "::ffff:0:0"]);
 
 function isUnreachableFromTeammate(url: URL): boolean {
-  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return UNSPECIFIED_HOSTS.has(host) || isLocalWebSocketUrl(url.href);
+  const host = normalizeHostname(url);
+  return UNSPECIFIED_HOSTS.has(host) || isLoopbackHostname(host);
 }

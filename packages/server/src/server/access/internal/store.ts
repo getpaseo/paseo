@@ -306,9 +306,7 @@ export class AccessStore {
       );
 
       let enrolledCredential: AccessCredentialSummary | null = null;
-      const turnsOnAuthentication =
-        nextMode === "protected" || (nextRelayRequiresAuth && !previousPolicy.relayRequiresAuth);
-      if (turnsOnAuthentication && input.enrollCallerDevice) {
+      if (input.enrollCallerDevice) {
         const account = sql.get<AccountRow>(
           "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = ? AND revoked_at IS NULL",
           input.enrollCallerDevice.accountId,

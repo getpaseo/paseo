@@ -246,6 +246,31 @@ function ownerDeviceLabels(accounts: AccessAccountEntry[]): string[] {
   return credentials.map((credential) => credential.label);
 }
 
+/** Connects the owner's browser, proving its device key during the handshake. */
+function connectOwnerDevice(options: {
+  wsUrl: string;
+  serverId: string;
+  clientId: string;
+  device: ReturnType<typeof makeDeviceKeyPair>;
+}) {
+  return openRawWsSession({
+    url: options.wsUrl,
+    hello: {
+      type: "hello",
+      protocolVersion: DAEMON_PROTOCOL_VERSION,
+      clientId: options.clientId,
+      clientType: "browser",
+      capabilities: {
+        [CLIENT_CAPS.deviceAuth]: true,
+        [CLIENT_CAPS.evolvableHelloRejection]: true,
+      },
+      device: { alg: "ed25519", publicKeyB64: options.device.publicKeyB64, label: "Owner Laptop" },
+    },
+    secretKey: options.device.secretKey,
+    expectedServerId: options.serverId,
+  });
+}
+
 /** Redeems an invitation from a mobile device that proves its key during the handshake. */
 function connectInvitedDevice(options: {
   wsUrl: string;
@@ -298,21 +323,11 @@ describe("daemon accounts & admission integration", () => {
 
     // 1. Connect owner remote device with device_auth in open mode -> verifies challenge/proof,
     // keeps credentials empty before protected mode is enabled.
-    const ownerRemote = await openRawWsSession({
-      url: wsUrl,
-      hello: {
-        type: "hello",
-        protocolVersion: DAEMON_PROTOCOL_VERSION,
-        clientId: "cid_owner_laptop",
-        clientType: "browser",
-        capabilities: {
-          [CLIENT_CAPS.deviceAuth]: true,
-          [CLIENT_CAPS.evolvableHelloRejection]: true,
-        },
-        device: { alg: "ed25519", publicKeyB64: ownerDevice.publicKeyB64, label: "Owner Laptop" },
-      },
-      secretKey: ownerDevice.secretKey,
-      expectedServerId: serverId,
+    const ownerRemote = await connectOwnerDevice({
+      wsUrl,
+      serverId,
+      clientId: "cid_owner_laptop",
+      device: ownerDevice,
     });
     expect(ownerRemote.serverInfo.features?.daemonAccounts).toBe(true);
     expect(ownerRemote.serverInfo.currentAccount).toEqual({
@@ -428,21 +443,11 @@ describe("daemon accounts & admission integration", () => {
     const serverId = daemon.daemon.getServerId();
     const device = makeDeviceKeyPair();
 
-    const owner = await openRawWsSession({
-      url: wsUrl,
-      hello: {
-        type: "hello",
-        protocolVersion: DAEMON_PROTOCOL_VERSION,
-        clientId: "cid_relay_owner",
-        clientType: "browser",
-        capabilities: {
-          [CLIENT_CAPS.deviceAuth]: true,
-          [CLIENT_CAPS.evolvableHelloRejection]: true,
-        },
-        device: { alg: "ed25519", publicKeyB64: device.publicKeyB64, label: "Owner Laptop" },
-      },
-      secretKey: device.secretKey,
-      expectedServerId: serverId,
+    const owner = await connectOwnerDevice({
+      wsUrl,
+      serverId,
+      clientId: "cid_relay_owner",
+      device,
     });
     const enabled = await owner.rpc({
       type: "access.policy.set.request",

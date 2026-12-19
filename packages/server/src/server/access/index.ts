@@ -106,14 +106,15 @@ interface AccountRevocation {
   revoked: boolean;
 }
 
+/** How a caller reached the daemon: its owner-only local socket, its own TCP address, or the relay. */
+export type AccessTransport = "local_ipc" | "direct" | "relay";
+
 export interface AccessCallerContext {
   accountId?: string;
   permissions: readonly DaemonPermission[];
   provenDevice?: ProvenDeviceIdentity;
-  /** The caller reached the daemon over its owner-only local socket. */
-  isLocalIpc?: boolean;
-  /** The caller reached the daemon through the relay. */
-  viaRelay?: boolean;
+  /** Absent means a plain TCP client. The daemon always sets it for a live session. */
+  transport?: AccessTransport;
   /** The caller's live session, so policy changes can leave it connected. */
   sessionId?: string;
 }
@@ -642,7 +643,7 @@ export class AccessService {
       mode: input.mode,
       relayRequiresAuth: input.relayRequiresAuth,
       enrollCallerDevice:
-        caller.provenDevice && caller.accountId
+        caller.provenDevice && caller.accountId && this.enrollsCallerDevice(input)
           ? {
               accountId: caller.accountId,
               alg: caller.provenDevice.alg,
@@ -943,18 +944,29 @@ export class AccessService {
     caller: AccessCallerContext,
     input: { mode?: AccessMode; relayRequiresAuth?: boolean },
   ): void {
-    if (this.policy.mode === "protected" || caller.isLocalIpc) {
+    if (this.policy.mode === "protected" || caller.transport === "local_ipc") {
       return;
     }
     const turnsOnProtected = input.mode === "protected";
-    const turnsOnRelayAuth = input.relayRequiresAuth === true && !this.policy.relayRequiresAuth;
-    const evictsCaller = turnsOnProtected || (turnsOnRelayAuth && caller.viaRelay === true);
+    const evictsCaller =
+      turnsOnProtected || (this.turnsOnRelayAuthentication(input) && caller.transport === "relay");
     if (!evictsCaller || caller.provenDevice || this.passwordStore?.getPasswordHash()) {
       return;
     }
     throw new AccessError(
       "permission_denied",
       "Turning on authentication from a remote connection requires a proven device key or a daemon password",
+    );
+  }
+
+  private turnsOnRelayAuthentication(input: { relayRequiresAuth?: boolean }): boolean {
+    return input.relayRequiresAuth === true && !this.policy.relayRequiresAuth;
+  }
+
+  // The caller's device is enrolled in the same write that makes the daemon ask for one.
+  private enrollsCallerDevice(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): boolean {
+    return (
+      (input.mode ?? this.policy.mode) === "protected" || this.turnsOnRelayAuthentication(input)
     );
   }
 

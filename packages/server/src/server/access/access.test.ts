@@ -175,7 +175,7 @@ describe("AccessService", () => {
 
     const alice = makeDeviceKeyPair();
     a.service.setPolicy(
-      { accountId: "owner", permissions: OWNER_PERMISSIONS, isLocalIpc: true },
+      { accountId: "owner", permissions: OWNER_PERMISSIONS, transport: "local_ipc" as const },
       { mode: "protected", relayRequiresAuth: true },
     );
     const { token } = a.service.createInvitation(
@@ -806,7 +806,10 @@ describe("AccessService", () => {
     expect(open.service.isProtected()).toBe(true);
 
     const local = await createHarness();
-    local.service.setPolicy({ ...remoteOwner, isLocalIpc: true }, { mode: "protected" });
+    local.service.setPolicy(
+      { ...remoteOwner, transport: "local_ipc" as const },
+      { mode: "protected" },
+    );
     expect(local.service.isProtected()).toBe(true);
 
     const withPassword = await createHarness({ password: "secret-pass" });
@@ -815,7 +818,11 @@ describe("AccessService", () => {
   });
 
   test("a passwordless remote caller that turns on Invite only over relay keeps a way back in", async () => {
-    const remoteOwner = { accountId: "owner", permissions: OWNER_PERMISSIONS, viaRelay: true };
+    const remoteOwner = {
+      accountId: "owner",
+      permissions: OWNER_PERMISSIONS,
+      transport: "relay" as const,
+    };
     const device = {
       alg: "ed25519" as const,
       publicKeyB64: makeDeviceKeyPair().publicKeyB64,
@@ -852,11 +859,17 @@ describe("AccessService", () => {
 
     // Relay authentication does not evict a caller that reached the daemon directly.
     const direct = await createHarness();
-    direct.service.setPolicy({ ...remoteOwner, viaRelay: false }, { relayRequiresAuth: true });
+    direct.service.setPolicy(
+      { ...remoteOwner, transport: "direct" as const },
+      { relayRequiresAuth: true },
+    );
     expect(direct.service.getPolicy().relayRequiresAuth).toBe(true);
 
     const local = await createHarness();
-    local.service.setPolicy({ ...remoteOwner, isLocalIpc: true }, { relayRequiresAuth: true });
+    local.service.setPolicy(
+      { ...remoteOwner, transport: "local_ipc" as const },
+      { relayRequiresAuth: true },
+    );
     expect(local.service.getPolicy().relayRequiresAuth).toBe(true);
 
     const withPassword = await createHarness({ password: "secret-pass" });
@@ -911,7 +924,11 @@ describe("AccessService", () => {
       label: "Laptop",
       clientType: "browser",
     };
-    const owner = { accountId: "owner", permissions: OWNER_PERMISSIONS, viaRelay: true };
+    const owner = {
+      accountId: "owner",
+      permissions: OWNER_PERMISSIONS,
+      transport: "relay" as const,
+    };
     service.setPolicy({ ...owner, provenDevice: device }, { relayRequiresAuth: true });
 
     const saved = service.setPolicy(
@@ -1086,7 +1103,11 @@ describe("AccessService", () => {
 
   test("a delegated manager cannot relax the policy to one that admits unauthenticated clients as owner", async () => {
     const { service } = await createHarness();
-    const localOwner = { accountId: "owner", permissions: OWNER_PERMISSIONS, isLocalIpc: true };
+    const localOwner = {
+      accountId: "owner",
+      permissions: OWNER_PERMISSIONS,
+      transport: "local_ipc" as const,
+    };
     service.setPolicy(localOwner, { mode: "protected", relayRequiresAuth: true });
     const manager = await admitNewAccount(service, "Manager", ["access.manage", "daemon.read"]);
 
@@ -1150,7 +1171,11 @@ describe("AccessService", () => {
 
   test("a throwing listener never fails an already-committed operation or starves other listeners", async () => {
     const { service } = await createHarness();
-    const localOwner = { accountId: "owner", permissions: OWNER_PERMISSIONS, isLocalIpc: true };
+    const localOwner = {
+      accountId: "owner",
+      permissions: OWNER_PERMISSIONS,
+      transport: "local_ipc" as const,
+    };
     const seen: string[] = [];
     service.subscribe(() => {
       throw new Error("listener boom");
@@ -1174,7 +1199,12 @@ describe("AccessService", () => {
     service.subscribe((event) => events.push(event));
 
     service.setPolicy(
-      { accountId: "owner", permissions: OWNER_PERMISSIONS, isLocalIpc: true, sessionId: "s-1" },
+      {
+        accountId: "owner",
+        permissions: OWNER_PERMISSIONS,
+        transport: "local_ipc" as const,
+        sessionId: "s-1",
+      },
       { mode: "protected" },
     );
     expect(events.find((event) => event.kind === "policy_changed")).toMatchObject({
