@@ -3283,6 +3283,95 @@ test("an empty offline discovery miss is retried once online discovery identifie
   });
 });
 
+test.each([false, true])(
+  "live Claude usage follows a login change in the same session (agent report previously listed: %s)",
+  async (listed) => {
+    const root = await mkdtemp(join(tmpdir(), "claude-observation-relogin-"));
+    try {
+      const configDir = join(root, "default");
+      const otherDir = join(root, "other");
+      const login = async (dir: string, token: string) => {
+        await mkdir(dir, { recursive: true });
+        await writeFile(
+          join(dir, ".credentials.json"),
+          JSON.stringify({ claudeAiOauth: { accessToken: token } }),
+        );
+      };
+      await login(configDir, "observation-account-a");
+      await login(otherDir, "observation-account-b");
+      const lookup = {
+        home: root,
+        env: { CLAUDE_CONFIG_DIR: configDir },
+        platform: "linux" as const,
+      };
+      const sessions = new Map(
+        [configDir, otherDir].map((dir) => [
+          dir,
+          { provider: "claude", env: { HOME: root, CLAUDE_CONFIG_DIR: dir }, sessionKey: dir },
+        ]),
+      );
+      const registry = new UsageSourceRegistry(
+        () => 1_000,
+        300_000,
+        undefined,
+        { hasAgent: (id) => sessions.has(id), usageSession: (id) => sessions.get(id) ?? null },
+        undefined,
+        60_000,
+      );
+      let apiCalls = 0;
+      const fetchApi: typeof fetch = async (url, init) => {
+        apiCalls++;
+        const token = new Headers(init?.headers).get("Authorization");
+        const isA = token === "Bearer observation-account-a";
+        if (String(url).endsWith("/profile")) {
+          return Response.json({
+            account: { uuid: isA ? "account-a" : "account-b" },
+            organization: { uuid: "org" },
+          });
+        }
+        return Response.json({ seven_day: { utilization: isA ? 80 : 24 } });
+      };
+      registry.register({
+        id: "claude",
+        label: "Claude",
+        discover: (scope) => discoverClaude(scope, lookup, fetchApi),
+        fetch: (input) => fetchClaudeUsage(claudeInputSchema.parse(input), fetchApi, lookup),
+      });
+      const announced: UsageReportEntry[] = [];
+      registry.subscribe((entry) => announced.push(entry));
+      await registry.listReports(listed ? { agentId: configDir } : {});
+      await registry.listReports({ agentId: otherDir });
+      const initialApiCalls = apiCalls;
+      const observe = (usedPct: number, resetsAt: string) =>
+        registry.observeUsage(configDir, {
+          sourceId: "claude",
+          windows: [{ id: "weekly", label: "Weekly", usedPct, resetsAt }],
+        });
+      const resetA = "2026-12-20T00:00:00.000Z";
+      const resetB = "2026-12-23T00:00:00.000Z";
+      await observe(88, resetA);
+      expect(announced).toMatchObject([
+        { id: "claude:account-a.org", report: { windows: [{ usedPct: 88, resetsAt: resetA }] } },
+      ]);
+
+      await login(configDir, "observation-account-b");
+      await observe(2, resetB);
+      expect(announced.slice(1)).toMatchObject([
+        { id: "claude:account-b.org", report: { windows: [{ usedPct: 2, resetsAt: resetB }] } },
+      ]);
+      expect(
+        await registry.listReports({ reportIds: ["claude:account-a.org", "claude:account-b.org"] }),
+      ).toMatchObject([
+        { id: "claude:account-a.org", report: { windows: [{ usedPct: 88, resetsAt: resetA }] } },
+        { id: "claude:account-b.org", report: { windows: [{ usedPct: 2, resetsAt: resetB }] } },
+      ]);
+      expect(apiCalls).toBe(initialApiCalls);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
 test("an agent login's promoted error does not broadcast over a healthy multi-login host report for the same account", async () => {
   vi.useFakeTimers();
   try {
