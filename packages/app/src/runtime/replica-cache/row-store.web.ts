@@ -1,3 +1,4 @@
+import { compareText } from "@/utils/collation";
 import { replicaPayloadBytes } from "./payload-bytes";
 import type {
   ReplicaHostIndex,
@@ -50,11 +51,98 @@ function toReplicaRow(row: IndexedDbReplicaRow): ReplicaRow {
   return { serverId: row.serverId, kind: row.kind, id: row.id, payload: row.payload };
 }
 
-function compareRowKeys(left: ReplicaRowSize, right: ReplicaRowSize): number {
-  if (left.serverId !== right.serverId) return left.serverId < right.serverId ? -1 : 1;
+function compareHostIndex(left: ReplicaHostIndex, right: ReplicaHostIndex): number {
+  if (left.serverId === right.serverId) return 0;
+  return left.serverId < right.serverId ? -1 : 1;
+}
+
+function compareHostRowKeys(left: ReplicaRowSize, right: ReplicaRowSize): number {
   if (left.kind !== right.kind) return left.kind < right.kind ? -1 : 1;
   if (left.id !== right.id) return left.id < right.id ? -1 : 1;
   return 0;
+}
+
+function compareReplicaRowId(left: ReplicaRow, right: ReplicaRow): number {
+  return compareText(left.id, right.id);
+}
+
+function isSortedById(rows: readonly ReplicaRow[]): boolean {
+  for (let i = 1; i < rows.length; i += 1) {
+    if (compareText(rows[i - 1]!.id, rows[i]!.id) > 0) return false;
+  }
+  return true;
+}
+
+/**
+ * Groups replica row sizes by `serverId`, sorting hosts by `serverId` and each host's rows
+ * by `(kind, id)` in code-unit order without sorting all rows globally first.
+ */
+export function groupAndSortRowSizes(rows: readonly ReplicaRowSize[]): ReplicaHostIndex[] {
+  if (rows.length === 0) return [];
+  const hosts = new Map<string, ReplicaRowSize[]>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    let hostRows = hosts.get(row.serverId);
+    if (hostRows === undefined) {
+      hostRows = [row];
+      hosts.set(row.serverId, hostRows);
+    } else {
+      hostRows.push(row);
+    }
+  }
+  const result: ReplicaHostIndex[] = [];
+  for (const [serverId, hostRows] of hosts) {
+    if (hostRows.length > 1) {
+      hostRows.sort(compareHostRowKeys);
+    }
+    result.push({ serverId, rows: hostRows });
+  }
+  if (result.length > 1) {
+    result.sort(compareHostIndex);
+  }
+  return result;
+}
+
+/**
+ * Sorts replica rows by `(kind, id)` using the shared `Intl.Collator` (`compareText`),
+ * bucketing by `kind` so per-comparison kind collation is avoided and skipping sorts for
+ * already-ordered IndexedDB range reads.
+ */
+export function sortReplicaRows(rows: readonly ReplicaRow[]): ReplicaRow[] {
+  const length = rows.length;
+  if (length === 0) return [];
+  if (length === 1) return [rows[0]!];
+
+  const byKind = new Map<ReplicaRowKind, ReplicaRow[]>();
+  for (let i = 0; i < length; i += 1) {
+    const row = rows[i]!;
+    let bucket = byKind.get(row.kind);
+    if (bucket === undefined) {
+      bucket = [row];
+      byKind.set(row.kind, bucket);
+    } else {
+      bucket.push(row);
+    }
+  }
+  if (byKind.size === 1) {
+    const onlyBucket = byKind.values().next().value!;
+    if (!isSortedById(onlyBucket)) {
+      onlyBucket.sort(compareReplicaRowId);
+    }
+    return onlyBucket;
+  }
+  const kinds = Array.from(byKind.keys()).sort(compareText);
+  const sorted: ReplicaRow[] = [];
+  for (let k = 0; k < kinds.length; k += 1) {
+    const bucket = byKind.get(kinds[k]!)!;
+    if (bucket.length > 1 && !isSortedById(bucket)) {
+      bucket.sort(compareReplicaRowId);
+    }
+    for (let i = 0; i < bucket.length; i += 1) {
+      sorted.push(bucket[i]!);
+    }
+  }
+  return sorted;
 }
 
 interface IndexedDbReplicaRowStoreOptions {
@@ -198,13 +286,7 @@ export function createIndexedDbReplicaRowStore(
       );
     });
     await completion;
-    const hosts = new Map<string, ReplicaRowSize[]>();
-    for (const row of rows.sort(compareRowKeys)) {
-      const hostRows = hosts.get(row.serverId) ?? [];
-      hostRows.push(row);
-      hosts.set(row.serverId, hostRows);
-    }
-    return Array.from(hosts, ([serverId, hostRows]) => ({ serverId, rows: hostRows }));
+    return groupAndSortRowSizes(rows);
   }
 
   async function read(
@@ -238,13 +320,7 @@ export function createIndexedDbReplicaRowStore(
       );
       observeDirectoryRevision(serverId, checkpoint?.directoryRevision);
     }
-    return rows
-      .map(toReplicaRow)
-      .sort((left, right) =>
-        left.kind === right.kind
-          ? left.id.localeCompare(right.id)
-          : left.kind.localeCompare(right.kind),
-      );
+    return sortReplicaRows(rows.map(toReplicaRow));
   }
 
   async function apply(
