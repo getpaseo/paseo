@@ -116,6 +116,8 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
         "video",
         "voice",
         "bots",
+        "botMemory",
+        "botSession",
         "plugin",
       ]).toContain(tool.group);
       expect(["agent", "top-level", "both"]).toContain(tool.scope);
@@ -408,37 +410,37 @@ describe("Paseo Tool Registry grouping, scope, and permission metadata", () => {
   });
 });
 
+function createBotStore(initial: MutableDaemonConfig["agentProfiles"]) {
+  let config: MutableDaemonConfig = {
+    relay: { enabled: true },
+    mcp: { injectIntoAgents: false },
+    browserTools: { enabled: false },
+    providers: {},
+    metadataGeneration: { providers: [] },
+    autoArchiveAfterMerge: false,
+    enableTerminalAgentHooks: false,
+    appendSystemPrompt: "",
+    agentProfiles: initial,
+  };
+  const store = {
+    get: () => config,
+    patch: async (patch: { agentProfiles?: MutableDaemonConfig["agentProfiles"] }) => {
+      config = { ...config, ...patch };
+      return config;
+    },
+  };
+  return store as unknown as Pick<DaemonConfigStore, "get" | "patch">;
+}
+
+const allGroups = {
+  orchestration: true,
+  schedules: true,
+  changeRequests: true,
+  browser: true,
+  video: true,
+} as const;
+
 describe("Bot management tools", () => {
-  function createBotStore(initial: MutableDaemonConfig["agentProfiles"]) {
-    let config: MutableDaemonConfig = {
-      relay: { enabled: true },
-      mcp: { injectIntoAgents: false },
-      browserTools: { enabled: false },
-      providers: {},
-      metadataGeneration: { providers: [] },
-      autoArchiveAfterMerge: false,
-      enableTerminalAgentHooks: false,
-      appendSystemPrompt: "",
-      agentProfiles: initial,
-    };
-    const store = {
-      get: () => config,
-      patch: async (patch: { agentProfiles?: MutableDaemonConfig["agentProfiles"] }) => {
-        config = { ...config, ...patch };
-        return config;
-      },
-    };
-    return store as unknown as Pick<DaemonConfigStore, "get" | "patch">;
-  }
-
-  const allGroups = {
-    orchestration: true,
-    schedules: true,
-    changeRequests: true,
-    browser: true,
-    video: true,
-  } as const;
-
   function botCatalog(store: ReturnType<typeof createBotStore>, isBotBuilder = true) {
     const profile: AgentProfile = isBotBuilder
       ? createBuiltinBotBuilderBot()
@@ -544,5 +546,227 @@ describe("Bot management tools", () => {
       /locked/,
     );
     await expect(catalog.executeTool("delete_bot", { id: "missing" })).rejects.toThrow(/No Bot/);
+  });
+});
+
+describe("Bot session tools", () => {
+  const docsBot: AgentProfile = {
+    id: "docs-bot",
+    name: "Docs Writer",
+    provider: "codex",
+    skillInstructions: "Current SOP.",
+    placeholder: "Describe the docs...",
+    notes: "Use for documentation.",
+    toolGroups: ["orchestration"],
+  };
+  const reviewBot: AgentProfile = {
+    id: "review-bot",
+    name: "Review",
+    provider: "codex",
+    toolGroups: ["orchestration"],
+  };
+  const recordedRevisions: { botId: string; source: string }[] = [];
+
+  function botSessionCatalog(
+    options: {
+      profile?: AgentProfile | null;
+      profiles?: AgentProfile[];
+      allowedPermissions?: ReadonlySet<string>;
+    } = {},
+  ) {
+    const store = createBotStore([...(options.profiles ?? [docsBot, reviewBot])]);
+    const memoryWrites: { botId: string; projectId: string | null; content: string }[] = [];
+    const catalog = createPaseoToolCatalog(
+      createMinimalDeps({
+        callerAgentId: "agent-1",
+        daemonConfigStore: store,
+        toolsConfig: { enabled: true, groups: { ...allGroups } },
+        paseoToolPolicy: applyBotToolGroupsPolicy({
+          basePolicy: undefined,
+          profile: options.profile === undefined ? docsBot : options.profile,
+        }),
+        resolveCallerBotProfile: () => (options.profile === undefined ? docsBot : options.profile),
+        botMemory: {
+          readMemory: async () => ({ content: "Saved notes.", projectId: "prj_1" }),
+          writeMemory: async (_agentId, content) => {
+            memoryWrites.push({ botId: docsBot.id, projectId: "prj_1", content });
+            return { projectId: "prj_1", updatedAt: "2026-12-19T00:00:00.000Z" };
+          },
+        },
+        botRevisions: {
+          record: async (bot: AgentProfile, source: string) => {
+            recordedRevisions.push({ botId: bot.id, source });
+            return {
+              revisionId: "rev_1",
+              botId: bot.id,
+              createdAt: "2026-12-19T00:00:00.000Z",
+              source,
+              snapshot: bot,
+            };
+          },
+        },
+      }),
+    );
+    return { catalog, store, memoryWrites };
+  }
+
+  test("exposes the memory and SOP tools to an active unlocked Bot session", () => {
+    const { catalog } = botSessionCatalog();
+    for (const name of [
+      "read_bot_project_memory",
+      "save_bot_project_memory",
+      "propose_bot_sop_update",
+    ]) {
+      expect(catalog.getTool(name)).toMatchObject({ scope: "agent" });
+    }
+    expect(catalog.getTool("spawn_bot_worker")).toMatchObject({
+      group: "orchestration",
+      scope: "agent",
+      permission: "workspace.write",
+    });
+  });
+
+  test("hides the memory tools when the Bot disables project memory", () => {
+    const { catalog } = botSessionCatalog({ profile: { ...docsBot, projectMemoryEnabled: false } });
+    expect(catalog.getTool("read_bot_project_memory")).toBeUndefined();
+    expect(catalog.getTool("save_bot_project_memory")).toBeUndefined();
+    expect(catalog.getTool("propose_bot_sop_update")).toBeDefined();
+  });
+
+  test("hides the SOP proposal tool from the locked Bot Builder and non-Bot sessions", () => {
+    const { catalog: builderCatalog } = botSessionCatalog({
+      profile: createBuiltinBotBuilderBot(),
+    });
+    expect(builderCatalog.getTool("propose_bot_sop_update")).toBeUndefined();
+
+    const { catalog: noBotCatalog } = botSessionCatalog({ profile: null });
+    expect(noBotCatalog.getTool("propose_bot_sop_update")).toBeUndefined();
+    expect(noBotCatalog.getTool("read_bot_project_memory")).toBeUndefined();
+  });
+
+  test("read_bot_project_memory returns the Bot's saved memory for this project", async () => {
+    const { catalog } = botSessionCatalog();
+    const result = await catalog.executeTool("read_bot_project_memory", {});
+    expect(result.structuredContent).toEqual({
+      content: "Saved notes.",
+      projectId: "prj_1",
+    });
+  });
+
+  test("save_bot_project_memory writes through the memory port", async () => {
+    const { catalog, memoryWrites } = botSessionCatalog();
+    const result = await catalog.executeTool("save_bot_project_memory", {
+      content: "# Style\nShort sentences.",
+    });
+    expect(result.structuredContent).toMatchObject({
+      saved: true,
+      projectId: "prj_1",
+      updatedAt: "2026-12-19T00:00:00.000Z",
+    });
+    expect(memoryWrites).toEqual([
+      { botId: "docs-bot", projectId: "prj_1", content: "# Style\nShort sentences." },
+    ]);
+  });
+
+  test("propose_bot_sop_update returns the structured proposal without mutating config", async () => {
+    const { catalog, store } = botSessionCatalog();
+    const result = await catalog.executeTool("propose_bot_sop_update", {
+      skillInstructions: "Proposed SOP v2.",
+      summary: "Tighten the docs SOP after review",
+    });
+
+    expect(result.structuredContent).toEqual({
+      botId: "docs-bot",
+      botName: "Docs Writer",
+      summary: "Tighten the docs SOP after review",
+      requiresUserApproval: true,
+      current: {
+        skillInstructions: "Current SOP.",
+        placeholder: "Describe the docs...",
+        notes: "Use for documentation.",
+      },
+      proposed: { skillInstructions: "Proposed SOP v2." },
+    });
+    expect(store.get().agentProfiles?.find((bot) => bot.id === "docs-bot")?.skillInstructions).toBe(
+      "Current SOP.",
+    );
+  });
+
+  test("propose_bot_sop_update requires a field and a summary", async () => {
+    const { catalog } = botSessionCatalog();
+    await expect(
+      catalog.executeTool("propose_bot_sop_update", { summary: "No fields" }),
+    ).rejects.toThrow(/at least one/);
+    await expect(
+      catalog.executeTool("propose_bot_sop_update", { skillInstructions: "x" }),
+    ).rejects.toThrow();
+  });
+
+  test("spawn_bot_worker delegates to the target Bot and stamps its profile metadata", async () => {
+    const { catalog } = botSessionCatalog();
+    await catalog.executeTool("spawn_bot_worker", {
+      botId: "review-bot",
+      prompt: "Review the diff in src/",
+      title: "Review worker",
+    });
+
+    expect(createAgentCommandMock).toHaveBeenCalledTimes(1);
+    const [, input] = createAgentCommandMock.mock.calls[0]!;
+    expect(input.kind).toBe("mcp");
+    if (input.kind !== "mcp") throw new Error("Expected mcp create");
+    expect(input.provider).toBe("codex");
+    expect(input.metadata).toEqual({ agentProfileId: "review-bot" });
+    expect(input.subscribe).toBe(true);
+    expect(input.title).toBe("Review worker");
+  });
+
+  test("spawn_bot_worker refuses a Bot the caller's allowlist does not name", async () => {
+    const { catalog } = botSessionCatalog({
+      profile: { ...docsBot, allowedWorkerBots: ["other-bot"] },
+    });
+    await expect(
+      catalog.executeTool("spawn_bot_worker", { botId: "review-bot", prompt: "Go" }),
+    ).rejects.toThrow(/may only delegate to/);
+    expect(createAgentCommandMock).not.toHaveBeenCalled();
+  });
+
+  test("spawn_bot_worker refuses an unknown target Bot and stays agent-scoped", async () => {
+    const { catalog } = botSessionCatalog();
+    await expect(
+      catalog.executeTool("spawn_bot_worker", { botId: "missing-bot", prompt: "Go" }),
+    ).rejects.toThrow(/No Bot/);
+
+    // A top-level catalog (no caller agent) never registers the agent-scoped tool.
+    const topLevel = createPaseoToolCatalog(
+      createMinimalDeps({
+        daemonConfigStore: createBotStore([docsBot]),
+        toolsConfig: { enabled: true, groups: { ...allGroups } },
+      }),
+    );
+    expect(topLevel.getTool("spawn_bot_worker")).toBeUndefined();
+    await expect(
+      topLevel.executeTool("spawn_bot_worker", { botId: "docs-bot", prompt: "Go" }),
+    ).rejects.toThrow(/not found/);
+  });
+
+  test("create_bot and update_bot record builder revisions", async () => {
+    recordedRevisions.length = 0;
+    const { catalog } = botSessionCatalog({
+      profile: createBuiltinBotBuilderBot(),
+      profiles: [createBuiltinBotBuilderBot()],
+    });
+
+    await catalog.executeTool("create_bot", {
+      id: "security-review",
+      name: "Security Review",
+      provider: "codex",
+    });
+    await catalog.executeTool("update_bot", { id: "security-review", name: "Security" });
+
+    expect(recordedRevisions.map((entry) => entry.source)).toEqual(["builder", "builder"]);
+    expect(recordedRevisions.map((entry) => entry.botId)).toEqual([
+      "security-review",
+      "security-review",
+    ]);
   });
 });

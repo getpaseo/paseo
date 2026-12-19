@@ -59,6 +59,19 @@ export const BUILTIN_TOOL_METADATA = {
   update_bot: { group: "bots", scope: "agent", permission: "daemon.manage" },
   delete_bot: { group: "bots", scope: "agent", permission: "daemon.manage" },
 
+  // Bot session tools (internal: an active Bot session earns these; see applyBotToolGroupsPolicy)
+  read_bot_project_memory: {
+    group: "botMemory",
+    scope: "agent",
+    permission: "workspace.read",
+  },
+  save_bot_project_memory: {
+    group: "botMemory",
+    scope: "agent",
+    permission: "workspace.write",
+  },
+  propose_bot_sop_update: { group: "botSession", scope: "agent", permission: "workspace.read" },
+
   // Video studio (deterministic HTML/CSS scene checks, keyframe extraction, MP4 rendering)
   video_check_scene: { group: "video", scope: "agent", permission: "workspace.read" },
   video_extract_keyframes: { group: "video", scope: "agent", permission: "workspace.write" },
@@ -76,6 +89,7 @@ export const BUILTIN_TOOL_METADATA = {
   rename_workspace: { group: "orchestration", scope: "both", permission: "workspace.manage" },
   update_workspace: { group: "orchestration", scope: "both", permission: "workspace.manage" },
   create_agent: { group: "orchestration", scope: "both", permission: "workspace.write" },
+  spawn_bot_worker: { group: "orchestration", scope: "agent", permission: "workspace.write" },
   send_agent_prompt: { group: "orchestration", scope: "both", permission: "workspace.write" },
   subscribe_agent: { group: "orchestration", scope: "agent", permission: "workspace.read" },
   unsubscribe_agent: { group: "orchestration", scope: "agent", permission: "workspace.read" },

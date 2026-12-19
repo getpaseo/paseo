@@ -164,10 +164,13 @@ import { isPaseoToolPolicyEnabled, mergePaseoToolPolicies } from "./paseo-tool-p
 import {
   appendBotSkillsPrompt,
   applyBotToolGroupsPolicy,
+  buildBotProjectMemoryPrompt,
   buildBotSkillsPrompt,
   buildDelegationGuidance,
+  filterBotMcpServers,
   resolveBundledSkillsDir,
   resolveSessionBotProfile,
+  stripMemoryStamp,
   withBotSkills,
 } from "./bot-runtime.js";
 import {
@@ -417,6 +420,28 @@ function formatProviderList(providers: readonly string[]): string {
   return providers.length > 0 ? providers.join(", ") : "none";
 }
 
+/**
+ * Applies a Bot's MCP allowlist to a config that still carries its external servers. The
+ * internal Paseo server is absent here (callers strip it first), so the filter only narrows
+ * the saved external set; `filterBotMcpServers` still guards the internal name.
+ */
+function withBotMcpAllowlist(
+  config: AgentSessionConfig,
+  botProfile: AgentProfile | null | undefined,
+): AgentSessionConfig {
+  if (!config.mcpServers) return config;
+  const filtered = filterBotMcpServers(config.mcpServers, botProfile, {
+    internalServerName: PASEO_MCP_SERVER_NAME,
+  });
+  const next = { ...config };
+  if (Object.keys(filtered).length > 0) {
+    next.mcpServers = filtered;
+  } else {
+    delete next.mcpServers;
+  }
+  return next;
+}
+
 function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   const config: AgentSessionConfig = {
     provider: record.provider,
@@ -657,6 +682,11 @@ export interface AgentManagerOptions {
   resolvePaseoToolPolicy?: (provider: AgentProvider) => ProviderPaseoToolsPolicy | undefined;
   /** Resolve project-resource trust by opaque workspace ID. Missing/error is untrusted. */
   resolveWorkspaceProjectResourceApproval?: (workspaceId: string, cwd: string) => Promise<boolean>;
+  /**
+   * Reads a Bot's project memory for the project a workspace belongs to. Missing means this
+   * daemon does not persist Bot memory; an empty string means the Bot has none yet.
+   */
+  resolveBotProjectMemory?: (botId: string, workspaceId: string | undefined) => Promise<string>;
   appendSystemPrompt?: string;
   agentStreamCoalesceWindowMs?: number;
   rescueTimeouts?: AgentManagerRescueTimeouts;
@@ -1462,6 +1492,7 @@ export class AgentManager {
   private readonly resolveWorkspaceProjectResourceApproval:
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
+  private resolveBotProjectMemory: AgentManagerOptions["resolveBotProjectMemory"] | undefined;
   private acceptingAgentRegistrations = true;
 
   constructor(options: AgentManagerOptions) {
@@ -1478,6 +1509,7 @@ export class AgentManager {
     this.configurePaseoTools(options);
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
+    this.resolveBotProjectMemory = options.resolveBotProjectMemory;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
     this.rescueTimeouts = {
@@ -1508,6 +1540,18 @@ export class AgentManager {
   /** Replaces the Bot lookup, which daemon config reads live so a reload reaches the next launch. */
   setAgentProfilesResolver(loadProfiles: () => readonly AgentProfile[] | undefined): void {
     this.agentProfilesResolver = loadProfiles;
+  }
+
+  /**
+   * Late-bound because bootstrap constructs the manager before the memory store and workspace
+   * registry exist. Without a resolver, Bot sessions open without project memory.
+   */
+  setResolveBotProjectMemory(
+    resolveMemory:
+      | ((botId: string, workspaceId: string | undefined) => Promise<string>)
+      | undefined,
+  ): void {
+    this.resolveBotProjectMemory = resolveMemory;
   }
 
   private configurePaseoTools(options: AgentManagerOptions): void {
@@ -9356,11 +9400,15 @@ export class AgentManager {
     agentId: string,
     options: NormalizeConfigOptions = {},
   ): Promise<PreparedSessionConfig> {
-    const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(config), {
-      env: options.env,
-      purpose: options.purpose,
-      resolveDefaultModel: options.resolveDefaultModel,
-    });
+    const storedConfig = await this.normalizeConfig(
+      // A Bot's MCP allowlist applies before the internal server is re-added.
+      withBotMcpAllowlist(stripInternalPaseoMcpServer(config), options.botProfile),
+      {
+        env: options.env,
+        purpose: options.purpose,
+        resolveDefaultModel: options.resolveDefaultModel,
+      },
+    );
     const voiceActive = this.hasActiveVoiceTools(agentId);
     const paseoToolPolicy = applyBotToolGroupsPolicy({
       basePolicy: this.paseoToolsEnabled
@@ -9389,14 +9437,18 @@ export class AgentManager {
   }
 
   /**
-   * Adds the Bot's own skills after what plugins appended, then the delegation rules its place in
-   * the agent tree earns. A plugin prompt that already names a playbook stays the only one that
-   * does, and a session re-opened with these prompts keeps them.
+   * Adds the Bot's own skills after what plugins appended, then its project memory, then the
+   * delegation rules its place in the agent tree earns. A plugin prompt that already names a
+   * playbook stays the only one that does, and a session re-opened with these prompts keeps them.
    */
   private async appendBotSkillsPrompt(
     pluginPrompts: readonly string[] | undefined,
     botProfile: AgentProfile | null,
-    delegation: { delegated: boolean; metadata: AgentMetadata | undefined },
+    delegation: {
+      labels: Record<string, string> | undefined;
+      metadata: AgentMetadata | undefined;
+      workspaceId: string | null | undefined;
+    },
   ): Promise<string[] | undefined> {
     let appended = pluginPrompts;
     if (botProfile) {
@@ -9411,17 +9463,43 @@ export class AgentManager {
           appendSystemPrompt: pluginPrompts,
         }),
       );
+      appended = appendBotSkillsPrompt(
+        appended,
+        await this.buildBotMemoryPrompt(botProfile, {
+          workspaceId: delegation.workspaceId,
+          appendSystemPrompt: appended,
+        }),
+      );
     }
     // Runs without a Bot too, so a delegated child of a non-Bot session still gets the rules.
     return appendBotSkillsPrompt(
       appended,
       buildDelegationGuidance({
         profile: botProfile,
-        delegated: delegation.delegated,
+        delegated: isDelegatedAgent({ labels: delegation.labels }),
         metadata: delegation.metadata,
         appendSystemPrompt: appended,
       }),
     );
+  }
+
+  /**
+   * The Bot's project memory for this session's workspace, or `null` when memory is disabled,
+   * no port resolves projects, or nothing was ever saved.
+   */
+  private async buildBotMemoryPrompt(
+    botProfile: AgentProfile,
+    input: { workspaceId?: string | null; appendSystemPrompt?: readonly string[] },
+  ): Promise<string | null> {
+    if (botProfile.projectMemoryEnabled === false || !this.resolveBotProjectMemory) return null;
+    const memory = await this.resolveBotProjectMemory(
+      botProfile.id,
+      input.workspaceId ?? undefined,
+    ).catch(() => "");
+    return buildBotProjectMemoryPrompt({
+      memory: stripMemoryStamp(memory),
+      appendSystemPrompt: input.appendSystemPrompt,
+    });
   }
 
   private isGeneralPaseoToolsEnabled(
@@ -9517,18 +9595,20 @@ export class AgentManager {
       purpose,
     });
     if (this.pluginSessions) {
+      const openingWorkspaceId = opening?.workspaceId ?? null;
+      const openingLabels = opening?.labels;
       const request: SessionOpenWireRequest = {
         agentId,
         provider: client.provider,
         cwd,
-        workspaceId: opening?.workspaceId ?? null,
+        workspaceId: openingWorkspaceId,
         reason: opening?.reason ?? "resume",
         purpose,
         env: { ...env },
         title: opening?.title ?? null,
         background: opening?.background === true,
         ...agentEntityData({
-          labels: opening?.labels,
+          labels: openingLabels,
           metadata: withBotSkills(botMetadata ?? {}, botProfile),
         }),
         capabilities: toolSupport.capabilities,
@@ -9542,7 +9622,11 @@ export class AgentManager {
         appendSystemPrompt = await this.appendBotSkillsPrompt(
           transformed.appendSystemPrompt,
           botProfile,
-          { delegated: isDelegatedAgent({ labels: opening?.labels }), metadata: botMetadata },
+          {
+            labels: openingLabels,
+            metadata: botMetadata,
+            workspaceId: openingWorkspaceId,
+          },
         );
         mcpServers = transformed.mcpServers;
         mcpServerOwners = transformed.mcpServerOwners;

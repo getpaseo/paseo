@@ -163,6 +163,7 @@ import {
   type ProviderPaseoToolsPolicy,
 } from "@getpaseo/protocol/provider-config";
 import { isPaseoToolEnabled } from "../paseo-tool-policy.js";
+import { AGENT_PROFILE_ID_METADATA_KEY } from "../bot-runtime.js";
 import { createAgentCallerPolicy } from "../agent-caller-policy.js";
 
 export interface PaseoToolHostDependencies {
@@ -250,6 +251,24 @@ export interface PaseoToolHostDependencies {
    */
   resolveSpeakHandler?: (callerAgentId: string) => VoiceSpeakHandler | null;
   resolveCallerContext?: (callerAgentId: string) => VoiceCallerContext | null;
+  /**
+   * The active Bot profile of the agent using this catalog, or null for a non-Bot session.
+   * Bot session tools (project memory, SOP proposal, worker delegation) resolve it per caller.
+   */
+  resolveCallerBotProfile?: (callerAgentId: string) => AgentProfile | null;
+  /**
+   * Bot project memory for the caller's session: the workspace's project scoped to the Bot.
+   * Absent means this daemon does not persist Bot memory.
+   */
+  botMemory?: {
+    readMemory: (callerAgentId: string) => Promise<{ content: string; projectId: string | null }>;
+    writeMemory: (
+      callerAgentId: string,
+      content: string,
+    ) => Promise<{ projectId: string | null; updatedAt: string }>;
+  };
+  /** Records Bot revision snapshots when the Bot tools create or update an unlocked Bot. */
+  botRevisions?: Pick<import("../bot-revisions.js").BotRevisionStore, "record">;
   enableVoiceTools?: boolean;
   voiceOnly?: boolean;
   logger: Logger;
@@ -4292,6 +4311,10 @@ function createToolCatalog(
       if (!input.name.trim()) throw new PaseoToolInputError("Bot name is required");
       if (!input.provider.trim()) throw new PaseoToolInputError("Bot provider is required");
       const bot = toSavedBot(input);
+      // The revision snapshot is taken before the write so a failed audit never lands a change.
+      await options.botRevisions?.record(bot, "builder", {
+        summary: "Created by the Bot Builder session",
+      });
       const next = [...bots, bot];
       await store.patch({ agentProfiles: next });
       const saved = store.get().agentProfiles?.find((profile) => profile.id === bot.id) ?? bot;
@@ -4326,6 +4349,10 @@ function createToolCatalog(
         isBuiltin: false,
         locked: false,
       };
+      // The revision snapshot is taken before the write so a failed audit never lands a change.
+      await options.botRevisions?.record(updated, "builder", {
+        summary: "Updated by the Bot Builder session",
+      });
       const next = bots.map((bot) => (bot.id === existing.id ? updated : bot));
       await store.patch({ agentProfiles: next });
       const saved =
@@ -4351,6 +4378,290 @@ function createToolCatalog(
       const next = bots.filter((bot) => bot.id !== existing.id);
       await store.patch({ agentProfiles: next });
       return { content: [], structuredContent: ensureValidJson({ deleted: existing.id }) };
+    },
+  );
+
+  function requireCallerBotProfile(): AgentProfile {
+    if (!callerAgentId) {
+      throw new PaseoToolInputError("This tool is only available to a Bot agent session");
+    }
+    const profile = options.resolveCallerBotProfile?.(callerAgentId) ?? null;
+    if (!profile) {
+      throw new PaseoToolInputError("Your session has no active Bot profile");
+    }
+    return profile;
+  }
+
+  function requireBotMemory() {
+    if (!options.botMemory) {
+      throw new PaseoToolInputError("Bot project memory is not available on this daemon");
+    }
+    return options.botMemory;
+  }
+
+  // The Bot session tools exist only for an agent running an active Bot; a non-Bot session
+  // never sees them, and applyBotToolGroupsPolicy narrows them per Bot (memory, lock state).
+  function registerBotSessionTools(): void {
+    if (!callerAgentId) return;
+    if (!options.resolveCallerBotProfile?.(callerAgentId)) return;
+    registerTool(
+      "read_bot_project_memory",
+      {
+        title: "Read bot project memory",
+        description:
+          "Read this Bot's saved memory for the current project. Returns the markdown notes this " +
+          "Bot accumulated while working here, or empty text when nothing was saved yet.",
+        inputSchema: {},
+        outputSchema: {
+          content: z.string(),
+          projectId: z.string().nullable(),
+        },
+      },
+      async () => {
+        requireCallerBotProfile();
+        if (!callerAgentId) throw new PaseoToolInputError("No caller agent");
+        const memory = requireBotMemory();
+        const { content, projectId } = await memory.readMemory(callerAgentId);
+        return {
+          content: [],
+          structuredContent: ensureValidJson({ content, projectId }),
+        };
+      },
+    );
+
+    registerTool(
+      "save_bot_project_memory",
+      {
+        title: "Save bot project memory",
+        description:
+          "Save or replace this Bot's memory for the current project with markdown notes for " +
+          "future sessions of this Bot in this project. Keep it short, factual, and specific; " +
+          "drop anything the next session does not need.",
+        inputSchema: {
+          content: z
+            .string()
+            .min(1, "content is required")
+            .max(64_000, "content must be 64000 characters or fewer"),
+        },
+        outputSchema: {
+          saved: z.boolean(),
+          projectId: z.string().nullable(),
+          updatedAt: z.string(),
+        },
+      },
+      async ({ content }: { content: string }) => {
+        requireCallerBotProfile();
+        if (!callerAgentId) throw new PaseoToolInputError("No caller agent");
+        const memory = requireBotMemory();
+        const { projectId, updatedAt } = await memory.writeMemory(callerAgentId, content);
+        return {
+          content: [],
+          structuredContent: ensureValidJson({ saved: true, projectId, updatedAt }),
+        };
+      },
+    );
+
+    registerTool(
+      "propose_bot_sop_update",
+      {
+        title: "Propose bot SOP update",
+        description:
+          "Propose an update to this Bot's own SOP (skill instructions), composer placeholder, or " +
+          "notes after finishing work in this session. Returns the structured proposal for the " +
+          "user to review and apply from the Bot settings; nothing is saved until they approve it.",
+        inputSchema: {
+          skillInstructions: z
+            .string()
+            .optional()
+            .describe("Complete replacement SOP markdown, or omit to keep the current one."),
+          placeholder: z
+            .string()
+            .optional()
+            .describe("One-sentence composer hint, or omit to keep the current one."),
+          notes: z
+            .string()
+            .optional()
+            .describe("One sentence on when to use this Bot, or omit to keep the current one."),
+          summary: z
+            .string()
+            .trim()
+            .min(1, "summary is required")
+            .describe("One sentence explaining what this proposal changes and why."),
+        },
+        outputSchema: {
+          botId: z.string(),
+          botName: z.string().optional(),
+          summary: z.string(),
+          requiresUserApproval: z.boolean(),
+          current: z.object({
+            skillInstructions: z.string().optional(),
+            placeholder: z.string().optional(),
+            notes: z.string().optional(),
+          }),
+          proposed: z.object({
+            skillInstructions: z.string().optional(),
+            placeholder: z.string().optional(),
+            notes: z.string().optional(),
+          }),
+        },
+      },
+      async ({
+        skillInstructions,
+        placeholder,
+        notes,
+        summary,
+      }: {
+        skillInstructions?: string;
+        placeholder?: string;
+        notes?: string;
+        summary: string;
+      }) => {
+        const profile = requireCallerBotProfile();
+        if (profile.locked === true) {
+          throw new PaseoToolInputError("A locked Bot cannot change its own SOP");
+        }
+        if (skillInstructions === undefined && placeholder === undefined && notes === undefined) {
+          throw new PaseoToolInputError(
+            "Propose at least one of skillInstructions, placeholder, or notes",
+          );
+        }
+        const pick = (value: string | undefined): string | undefined =>
+          value === undefined ? undefined : value.trim() || undefined;
+        const current = {
+          ...(profile.skillInstructions ? { skillInstructions: profile.skillInstructions } : {}),
+          ...(profile.placeholder ? { placeholder: profile.placeholder } : {}),
+          ...(profile.notes ? { notes: profile.notes } : {}),
+        };
+        const proposed = {
+          ...(pick(skillInstructions) !== undefined
+            ? { skillInstructions: pick(skillInstructions) }
+            : {}),
+          ...(pick(placeholder) !== undefined ? { placeholder: pick(placeholder) } : {}),
+          ...(pick(notes) !== undefined ? { notes: pick(notes) } : {}),
+        };
+        return {
+          content: [],
+          structuredContent: ensureValidJson({
+            botId: profile.id,
+            botName: profile.name,
+            summary,
+            requiresUserApproval: true,
+            current,
+            proposed,
+          }),
+        };
+      },
+    );
+  }
+
+  registerBotSessionTools();
+
+  registerTool(
+    "spawn_bot_worker",
+    {
+      title: "Spawn bot worker",
+      description:
+        "Delegate work to a saved Bot by launching a child agent that runs with that Bot's " +
+        "provider, model, SOP, and tools. Pass the target Bot id from list_bots and a " +
+        "self-contained worker prompt with the task, constraints, file scope, and required " +
+        "verification. Returns the new agent id; follow it with subscribe_agent.",
+      inputSchema: {
+        botId: z.string().trim().min(1).describe("Id of the target Bot from list_bots."),
+        prompt: z.string().trim().min(1).describe("The complete worker prompt."),
+        title: z.string().trim().min(1).optional().describe("Short title for the worker agent."),
+        cwd: z
+          .string()
+          .optional()
+          .describe("Working directory; defaults to your current workspace directory."),
+        workspaceId: z
+          .string()
+          .optional()
+          .describe("Existing workspace id; defaults to your current workspace."),
+      },
+      outputSchema: {
+        agentId: z.string(),
+        botId: z.string(),
+        status: AgentStatusEnum,
+        workspaceId: z.string().optional(),
+        cwd: z.string(),
+      },
+    },
+    async (input: {
+      botId: string;
+      prompt: string;
+      title?: string;
+      cwd?: string;
+      workspaceId?: string;
+    }) => {
+      if (!callerAgentId) {
+        throw new PaseoToolInputError("spawn_bot_worker is only available to agent sessions");
+      }
+      const callerBot = options.resolveCallerBotProfile?.(callerAgentId) ?? null;
+      requireConfigStore();
+      const targetBot = readBots().find((bot) => bot.id === input.botId);
+      if (!targetBot) {
+        throw new PaseoToolInputError("No Bot has that id. Call list_bots to see saved Bots.");
+      }
+      const allowedWorkers = callerBot?.allowedWorkerBots;
+      if (allowedWorkers && allowedWorkers.length > 0 && !allowedWorkers.includes(targetBot.id)) {
+        throw new PaseoToolInputError(
+          `Your Bot may only delegate to: ${allowedWorkers.join(", ")}.`,
+        );
+      }
+      // The child carries the target Bot's identity in metadata, so the launch applies the Bot's
+      // tool groups, skills, memory, and MCP allowlist the same as any session created from it.
+      const callerAgent = resolveCallerAgent();
+      const { snapshot } = await createAgentCommand(
+        {
+          agentManager,
+          agentStorage,
+          agentSubscriptions: options.agentSubscriptions?.(),
+          logger: childLogger,
+          paseoHome: options.paseoHome,
+          worktreesRoot: options.worktreesRoot,
+          terminalManager,
+          providerSnapshotManager,
+          createPaseoWorktree: options.createPaseoWorktree,
+          ...(options.ensureWorkspaceForCreate
+            ? { ensureWorkspaceForCreate: options.ensureWorkspaceForCreate }
+            : {}),
+        },
+        {
+          kind: "mcp",
+          provider: targetBot.provider,
+          title: input.title ?? `${targetBot.name} worker`,
+          initialPrompt: input.prompt,
+          config: {
+            model: targetBot.model,
+            systemPrompt: targetBot.systemPrompt,
+            ...(callerAgent?.config.mcpServers
+              ? { mcpServers: callerAgent.config.mcpServers }
+              : {}),
+            ...resolveInheritedProviderConfig(targetBot.provider),
+          },
+          cwd: input.cwd ? resolveScopedCwd(input.cwd) : undefined,
+          workspaceId: input.workspaceId,
+          thinking: targetBot.thinkingOptionId,
+          mode: targetBot.modeId,
+          labels: options.serverId ? { "paseo.parent-server-id": options.serverId } : {},
+          metadata: { [AGENT_PROFILE_ID_METADATA_KEY]: targetBot.id },
+          promptFailure: "throw",
+          subscribe: true,
+          callerAgentId,
+          callerContext,
+        },
+      );
+      const current = agentManager.getAgent(snapshot.id) ?? snapshot;
+      return {
+        content: [],
+        structuredContent: ensureValidJson({
+          agentId: snapshot.id,
+          botId: targetBot.id,
+          status: current.lifecycle,
+          ...(current.workspaceId ? { workspaceId: current.workspaceId } : {}),
+          cwd: current.cwd,
+        }),
+      };
     },
   );
 

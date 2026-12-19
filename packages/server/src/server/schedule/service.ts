@@ -27,7 +27,7 @@ import type {
   UpdateScheduleInput,
   UpdateScheduleNewAgentConfig,
 } from "@getpaseo/protocol/schedule/types";
-import type { FirstAgentContext } from "@getpaseo/protocol/messages";
+import type { AgentProfile, FirstAgentContext } from "@getpaseo/protocol/messages";
 
 const SCHEDULE_TICK_INTERVAL_MS = 1000;
 
@@ -283,6 +283,8 @@ export interface ScheduleServiceOptions {
     input: ScheduleWorkspaceCreateInput,
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
   archiveWorkspace: (workspaceId: string) => Promise<void>;
+  /** Resolves a Bot by id for scheduled new-agent launches; missing means no Bot support. */
+  resolveAgentProfile?: (agentProfileId: string) => AgentProfile | undefined;
   now?: () => Date;
   runner?: (schedule: StoredSchedule, runId: string) => Promise<ScheduleExecutionResult>;
 }
@@ -308,6 +310,9 @@ export class ScheduleService {
     input: ScheduleWorkspaceCreateInput,
   ) => Promise<CreatePaseoWorktreeWorkflowResult>;
   private readonly archiveWorkspace: (workspaceId: string) => Promise<void>;
+  private readonly resolveAgentProfile:
+    | ((agentProfileId: string) => AgentProfile | undefined)
+    | undefined;
   private readonly now: () => Date;
   private readonly runner: (
     schedule: StoredSchedule,
@@ -334,6 +339,7 @@ export class ScheduleService {
     this.createDirectoryWorkspace = options.createDirectoryWorkspace;
     this.createPaseoWorktreeWorkspace = options.createPaseoWorktreeWorkspace;
     this.archiveWorkspace = options.archiveWorkspace;
+    this.resolveAgentProfile = options.resolveAgentProfile;
     this.now = options.now ?? (() => new Date());
     this.runner = options.runner ?? ((schedule, runId) => this.executeSchedule(schedule, runId));
   }
@@ -1090,7 +1096,18 @@ export class ScheduleService {
     if (!config) {
       throw new Error(`Schedule ${schedule.id} target changed during execution`);
     }
+    return this.runNewAgentSchedule(schedule, config, runId);
+  }
+
+  /** Launches a scheduled new-agent run, applying the bound Bot's defaults and metadata. */
+  private async runNewAgentSchedule(
+    schedule: StoredSchedule,
+    config: Extract<ScheduleTarget, { type: "new-agent" }>["config"],
+    runId: string,
+  ): Promise<ScheduleExecutionResult> {
     await this.assertNewAgentCwdDirectory(config.cwd);
+    const bot = config.agentProfileId ? this.resolveScheduleBot(config.agentProfileId) : undefined;
+    const botConfig = bot ? ScheduleService.applyScheduleBotDefaults(config, bot) : config;
     let workspace: PersistedWorkspaceRecord | null = null;
     let agentId: string | null = null;
     try {
@@ -1101,7 +1118,7 @@ export class ScheduleService {
         workspaceId: workspace.workspaceId,
         agentId: null,
       });
-      const runConfig = { ...config, cwd: workspace.cwd };
+      const runConfig = { ...botConfig, cwd: workspace.cwd };
       const created = await this.createAgent({
         kind: "mcp",
         provider: formatScheduleProviderModel(runConfig),
@@ -1118,6 +1135,7 @@ export class ScheduleService {
         unattended: true,
         promptFailure: "return-error",
         subscribe: false,
+        ...(bot ? { metadata: { agentProfileId: bot.id } } : {}),
       });
       const agent = created.snapshot;
       agentId = agent.id;
@@ -1187,6 +1205,38 @@ export class ScheduleService {
         return (await this.createPaseoWorktreeWorkspace({ cwd: config.cwd, firstAgentContext }))
           .workspace;
     }
+  }
+
+  /**
+   * The Bot a schedule names, with its defaults folded into the run config: a field the schedule
+   * set explicitly wins, and the Bot fills in model, mode, thinking, and system prompt the
+   * schedule did not name. Tool groups, skills, memory, and the MCP allowlist apply at launch
+   * from the `agentProfileId` metadata the run stamps.
+   */
+  private resolveScheduleBot(agentProfileId: string): AgentProfile | undefined {
+    const bot = this.resolveAgentProfile?.(agentProfileId);
+    if (!bot) {
+      throw new Error(`Scheduled Bot '${agentProfileId}' no longer exists`);
+    }
+    return bot;
+  }
+
+  /** Bot defaults for the fields a new-agent schedule config left unset. */
+  static applyScheduleBotDefaults(
+    config: Extract<ScheduleTarget, { type: "new-agent" }>["config"],
+    bot: AgentProfile,
+  ): Extract<ScheduleTarget, { type: "new-agent" }>["config"] {
+    return {
+      ...config,
+      ...(config.model === undefined && bot.model ? { model: bot.model } : {}),
+      ...(config.modeId === undefined && bot.modeId ? { modeId: bot.modeId } : {}),
+      ...(config.thinkingOptionId === undefined && bot.thinkingOptionId
+        ? { thinkingOptionId: bot.thinkingOptionId }
+        : {}),
+      ...(config.systemPrompt === undefined && bot.systemPrompt
+        ? { systemPrompt: bot.systemPrompt }
+        : {}),
+    };
   }
 
   private async assertNewAgentCwdDirectory(cwd: string): Promise<void> {

@@ -101,6 +101,11 @@ export async function fanOutReconciledWorkspaceUpdates(input: {
 }
 
 import { VoiceAssistantWebSocketServer, isDaemonOriginAllowed } from "./websocket-server.js";
+import type { SessionOptions } from "./session.js";
+import { BotRevisionStore } from "./agent/bot-revisions.js";
+import { BotMemoryStore } from "./agent/bot-memory.js";
+import { BotTriggerService, type BotTriggerFireTarget } from "./agent/bot-triggers.js";
+import { AGENT_PROFILE_ID_METADATA_KEY, resolveSessionBotProfile } from "./agent/bot-runtime.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { createWorkspaceLabelService } from "./workspace-labels/index.js";
 import { createChangeRequestRouter } from "../services/change-request-router.js";
@@ -1593,9 +1598,57 @@ async function assemblePaseoDaemon({
     createDirectoryWorkspace: createScheduleLocalWorkspaceExternal,
     createPaseoWorktreeWorkspace: createSchedulePaseoWorktreeExternal,
     archiveWorkspace: archiveScheduleWorkspaceExternal,
-  });
-  // Only occurrences before recovery count as downtime. Later slots wait for plugin startup.
+    resolveAgentProfile: (agentProfileId) =>
+      daemonConfigStore.get().agentProfiles?.find((profile) => profile.id === agentProfileId),
+  }); // Only occurrences before recovery count as downtime. Later slots wait for plugin startup.
   await scheduleService.recover();
+
+  // Bot enhancement stores: revision history, per-project memory, and folder-watch triggers.
+  const botRevisionStore = new BotRevisionStore(config.paseoHome);
+  const botMemoryStore = new BotMemoryStore(config.paseoHome);
+  const fireBotTrigger = async (target: BotTriggerFireTarget): Promise<void> => {
+    const bot = daemonConfigStore
+      .get()
+      .agentProfiles?.find((profile) => profile.id === target.botId);
+    if (!bot) throw new Error(`Bot trigger target '${target.botId}' no longer exists`);
+    const workspace = await workspaceProvisioning.createWorkspaceForDirectory(
+      target.cwd,
+      null,
+      target.projectId,
+      { expectsInitialAgent: true },
+    );
+    await createAgent({
+      kind: "mcp",
+      provider: bot.provider,
+      title: `${bot.name} trigger`,
+      initialPrompt: target.prompt,
+      config: { cwd: target.cwd, model: bot.model, systemPrompt: bot.systemPrompt },
+      workspaceId: workspace.workspaceId,
+      thinking: bot.thinkingOptionId,
+      mode: bot.modeId,
+      labels: {},
+      metadata: { agentProfileId: bot.id },
+      promptFailure: "log",
+      subscribe: false,
+      unattended: true,
+    });
+  };
+  const botTriggerService = new BotTriggerService({
+    paseoHome: config.paseoHome,
+    logger,
+    fire: fireBotTrigger,
+  });
+  const botEnhancements: SessionOptions["botEnhancements"] = {
+    botRevisions: botRevisionStore,
+    botMemory: botMemoryStore,
+    botTriggers: botTriggerService,
+  };
+  agentManager.setResolveBotProjectMemory(async (botId, workspaceId) => {
+    const projectId = workspaceId
+      ? ((await workspaceRegistry.get(workspaceId))?.projectId ?? undefined)
+      : undefined;
+    return (await botMemoryStore.read(botId, projectId)).content;
+  });
 
   const changeRequestWatches = createChangeRequestWatches({
     router: createChangeRequestRouter({ forgeResolver }),
@@ -1770,6 +1823,34 @@ async function assemblePaseoDaemon({
     idleRuntimeCleanup,
   );
 
+  /** The caller agent's Bot and project, which scope its project-memory tools. */
+  const describeBotCaller = async (agentId: string) => {
+    const agent = agentManager.getAgent(agentId);
+    const record = agent ?? (await agentStorage.get(agentId));
+    const metadata = agent?.metadata ?? record?.metadata ?? {};
+    const botId =
+      typeof metadata[AGENT_PROFILE_ID_METADATA_KEY] === "string"
+        ? (metadata[AGENT_PROFILE_ID_METADATA_KEY] as string)
+        : null;
+    if (!botId) throw new Error("Your session has no active Bot profile");
+    const projectId =
+      (agent?.workspaceId ?? record?.workspaceId)
+        ? ((await workspaceRegistry.get(agent?.workspaceId ?? record?.workspaceId ?? ""))
+            ?.projectId ?? null)
+        : null;
+    return { botId, projectId };
+  };
+  const readBotCallerMemory = async (agentId: string) => {
+    const { botId, projectId } = await describeBotCaller(agentId);
+    const memory = await botMemoryStore.read(botId, projectId ?? undefined);
+    return { content: memory.content, projectId };
+  };
+  const writeBotCallerMemory = async (agentId: string, content: string) => {
+    const { botId, projectId } = await describeBotCaller(agentId);
+    const updatedAt = await botMemoryStore.write(botId, projectId ?? undefined, content);
+    return { projectId, updatedAt: updatedAt.toISOString() };
+  };
+
   const createAgentToolHostDependencies = (
     runtime: PaseoToolRuntimeContext,
   ): PaseoToolHostDependencies => ({
@@ -1869,6 +1950,16 @@ async function assemblePaseoDaemon({
     voiceOnly: runtime.voiceOnly,
     resolveSpeakHandler: (agentId) => wsServer?.resolveVoiceSpeakHandler(agentId) ?? null,
     resolveCallerContext: (agentId) => wsServer?.resolveVoiceCallerContext(agentId) ?? null,
+    resolveCallerBotProfile: (agentId) =>
+      resolveSessionBotProfile({
+        metadata: agentManager.getAgent(agentId)?.metadata,
+        profiles: daemonConfigStore.get().agentProfiles,
+      }),
+    botMemory: {
+      readMemory: readBotCallerMemory,
+      writeMemory: writeBotCallerMemory,
+    },
+    botRevisions: botRevisionStore,
     logger,
   });
   const createAgentToolCatalog = (runtime: PaseoToolRuntimeContext) =>
@@ -2244,6 +2335,7 @@ async function assemblePaseoDaemon({
               workspaceSetupRuntime,
               pluginRuntime,
               orchestrationSkills,
+              botEnhancements,
               workspaceLabelService,
               workspaceArchiveOperations,
               config.pushNotifications,
@@ -2255,6 +2347,8 @@ async function assemblePaseoDaemon({
             await pluginRuntime.start();
             // Scheduled runs open agents, so dispatch waits until plugins have started.
             await scheduleService.start();
+            // Trigger watches begin once agent creation is available to fire them.
+            await botTriggerService.start();
             providerSnapshotManager.settlePluginProviders();
             connectAgentMessageLifecycle(wsServer.agentMessages, wsServer.agentQueue, (agentId) =>
               wsServer?.evictAgentNotificationState(agentId),
@@ -2330,6 +2424,7 @@ async function assemblePaseoDaemon({
       scriptHealthMonitor.start();
     } catch (error) {
       await scheduleService.stop().catch(() => undefined);
+      await botTriggerService.dispose().catch(() => undefined);
       agentMcpTokens.clear();
       localCredential = null;
       await deleteLocalCredential(config.paseoHome);
@@ -2444,6 +2539,7 @@ async function assemblePaseoDaemon({
       await speechService.stop();
       await videoRenderPool.dispose().catch(() => undefined);
       await scheduleService.stop().catch(() => undefined);
+      await botTriggerService.dispose().catch(() => undefined);
       await relayRuntime?.stop().catch(() => undefined);
       await listeners.stop();
       if (wsServer) {

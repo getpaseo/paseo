@@ -3,10 +3,18 @@ import type { BuiltInToolGroup, DaemonPermission } from "@getpaseo/protocol/mess
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 
 /**
- * `bots` is internal like `voice`: it is not a `BUILTIN_TOOL_GROUPS` member, so only the locked
- * Bot Builder receives Bot management tools.
+ * `bots` and `voice` are internal like `botMemory`/`botSession`: they are not
+ * `BUILTIN_TOOL_GROUPS` members, so the daemon never hands them out wholesale.
+ * `botMemory` holds the Bot project-memory tools, `botSession` the in-chat Bot
+ * SOP proposal tool; `applyBotToolGroupsPolicy` admits them per active Bot.
  */
-export type PaseoToolGroup = BuiltInToolGroup | "voice" | "bots" | "plugin";
+export type PaseoToolGroup =
+  | BuiltInToolGroup
+  | "voice"
+  | "bots"
+  | "botMemory"
+  | "botSession"
+  | "plugin";
 export type PaseoToolScope = "agent" | "top-level" | "both";
 
 export class PaseoToolInputError extends Error {

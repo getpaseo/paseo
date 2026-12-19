@@ -8,9 +8,12 @@ import {
   BOT_SKILLS_METADATA_KEY,
   BOT_SKILLS_PROMPT_MARKER,
   botPromptMarker,
+  buildBotContextPreview,
+  buildBotProjectMemoryPrompt,
   buildBotSkillsPrompt,
   buildDelegationGuidance,
   COORDINATOR_DELEGATION_MARKER,
+  filterBotMcpServers,
   resolveBundledSkillsDir,
   resolveSessionBotProfile,
   withBotSkills,
@@ -157,10 +160,53 @@ describe("applyBotToolGroupsPolicy", () => {
     expect(isPaseoToolEnabled(policy, "video_assemble")).toBe(false);
   });
 
-  test("leaves the policy alone without a Bot or without tool groups", () => {
+  test("keeps built-in groups alone without a Bot or without tool groups", () => {
     const base = { allowedTools: ["video_assemble"] };
     expect(applyBotToolGroupsPolicy({ basePolicy: base, profile: null })).toBe(base);
-    expect(applyBotToolGroupsPolicy({ basePolicy: base, profile: customBot })).toBe(base);
+    // A Bot without toolGroups keeps the daemon's built-in catalog, but still closes the
+    // internal bots group to itself and earns the Bot session groups.
+    const policy = applyBotToolGroupsPolicy({ basePolicy: base, profile: customBot })!;
+    expect(policy.allowedTools).toEqual(["video_assemble"]);
+    expect(isPaseoToolEnabled(policy, "video_assemble")).toBe(true);
+    expect(isPaseoToolEnabled(policy, "create_agent")).toBe(false);
+    expect(isPaseoToolEnabled(policy, "list_bots")).toBe(false);
+
+    const open = applyBotToolGroupsPolicy({ basePolicy: undefined, profile: customBot })!;
+    expect(isPaseoToolEnabled(open, "create_agent")).toBe(true);
+    expect(isPaseoToolEnabled(open, "read_bot_project_memory")).toBe(true);
+    expect(isPaseoToolEnabled(open, "propose_bot_sop_update")).toBe(true);
+  });
+
+  test("admits the Bot memory and session tools per active Bot", () => {
+    const memoryBot: AgentProfile = { ...customBot, toolGroups: ["orchestration"] };
+    const enabled = applyBotToolGroupsPolicy({ basePolicy: undefined, profile: memoryBot })!;
+    expect(isPaseoToolEnabled(enabled, "read_bot_project_memory")).toBe(true);
+    expect(isPaseoToolEnabled(enabled, "save_bot_project_memory")).toBe(true);
+    expect(isPaseoToolEnabled(enabled, "propose_bot_sop_update")).toBe(true);
+    expect(isPaseoToolEnabled(enabled, "create_agent")).toBe(true);
+    expect(isPaseoToolEnabled(enabled, "list_bots")).toBe(false);
+
+    const memoryDisabled = applyBotToolGroupsPolicy({
+      basePolicy: undefined,
+      profile: { ...memoryBot, projectMemoryEnabled: false },
+    })!;
+    expect(isPaseoToolEnabled(memoryDisabled, "read_bot_project_memory")).toBe(false);
+    expect(isPaseoToolEnabled(memoryDisabled, "save_bot_project_memory")).toBe(false);
+    expect(isPaseoToolEnabled(memoryDisabled, "propose_bot_sop_update")).toBe(true);
+
+    const locked = applyBotToolGroupsPolicy({
+      basePolicy: undefined,
+      profile: { ...memoryBot, locked: true },
+    })!;
+    expect(isPaseoToolEnabled(locked, "propose_bot_sop_update")).toBe(false);
+    expect(isPaseoToolEnabled(locked, "read_bot_project_memory")).toBe(true);
+
+    const builder = applyBotToolGroupsPolicy({
+      basePolicy: undefined,
+      profile: createBuiltinBotBuilderBot(),
+    })!;
+    expect(isPaseoToolEnabled(builder, "propose_bot_sop_update")).toBe(false);
+    expect(isPaseoToolEnabled(builder, "read_bot_project_memory")).toBe(true);
   });
 });
 
@@ -370,5 +416,124 @@ describe("buildBotSkillsPrompt", () => {
       },
     );
     expect(found).toBe(unpackedSkills);
+  });
+
+  test("lists mounted local skills while the host rule still blocks unmounted ones", () => {
+    const bot: AgentProfile = {
+      ...customBot,
+      localSkillPaths: ["/home/me/skills/review", " /home/me/skills/lint "],
+    };
+    const prompt = buildBotSkillsPrompt({
+      profile: bot,
+      skillsDir: "/paseo/skills",
+      includeStudioSkill: true,
+    })!;
+
+    expect(prompt).toContain("This Bot's mounted local skills:");
+    expect(prompt).toContain("- /home/me/skills/review/SKILL.md");
+    expect(prompt).toContain("- /home/me/skills/lint/SKILL.md");
+    expect(prompt).toContain("~/.claude/skills");
+  });
+
+  test("renders a prompt for a Bot whose only skills are mounted local paths", () => {
+    const bot: AgentProfile = {
+      id: "local-only",
+      name: "Local Only",
+      provider: "claude",
+      localSkillPaths: ["/home/me/skills/review"],
+    };
+    const prompt = buildBotSkillsPrompt({
+      profile: bot,
+      skillsDir: null,
+      includeStudioSkill: true,
+    });
+    expect(prompt).toContain("- /home/me/skills/review/SKILL.md");
+    const bare = { ...bot, localSkillPaths: undefined };
+    expect(
+      buildBotSkillsPrompt({ profile: bare, skillsDir: null, includeStudioSkill: true }),
+    ).toBeNull();
+  });
+});
+
+describe("buildBotProjectMemoryPrompt", () => {
+  test("wraps non-empty memory with the marker", () => {
+    const prompt = buildBotProjectMemoryPrompt({ memory: "Prefer pnpm.\n" })!;
+    expect(prompt.startsWith("[Bot Project Memory]")).toBe(true);
+    expect(prompt).toContain("Prefer pnpm.");
+  });
+
+  test("returns null for empty memory or an already-injected session", () => {
+    expect(buildBotProjectMemoryPrompt({ memory: "   " })).toBeNull();
+    const first = buildBotProjectMemoryPrompt({ memory: "Notes" })!;
+    expect(
+      buildBotProjectMemoryPrompt({ memory: "Notes", appendSystemPrompt: [first] }),
+    ).toBeNull();
+  });
+});
+
+describe("filterBotMcpServers", () => {
+  const servers = {
+    filesystem: { type: "stdio", command: "npx" },
+    github: { type: "stdio", command: "npx" },
+    paseo: { type: "http", url: "http://127.0.0.1:6767/_internal/mcp/agents" },
+  };
+
+  test("keeps only allowlisted external servers plus Paseo's own", () => {
+    const bot: AgentProfile = { ...customBot, mcpServers: ["filesystem"] };
+    const filtered = filterBotMcpServers(servers, bot);
+    expect(Object.keys(filtered).sort()).toEqual(["filesystem", "paseo"]);
+  });
+
+  test("leaves the servers alone without an allowlist", () => {
+    expect(filterBotMcpServers(servers, null)).toBe(servers);
+    expect(filterBotMcpServers(servers, customBot)).toBe(servers);
+    expect(filterBotMcpServers(servers, { ...customBot, mcpServers: [] })).toBe(servers);
+  });
+});
+
+describe("buildBotContextPreview", () => {
+  const bot: AgentProfile = {
+    id: "review-bot",
+    name: "Review",
+    provider: "claude",
+    systemPrompt: "You review code.",
+    toolGroups: ["orchestration"],
+    localSkillPaths: ["/home/me/skills/review"],
+  };
+
+  test("returns the exact prompts and tool lists a Bot session opens with", () => {
+    const preview = buildBotContextPreview({
+      profile: bot,
+      skillsDir: "/paseo/skills",
+      projectMemory: "Prefer pnpm.",
+      delegated: false,
+    });
+
+    expect(preview.systemPromptPreview).toBe("You review code.");
+    expect(preview.skillsPromptPreview).toContain("/home/me/skills/review/SKILL.md");
+    expect(preview.projectMemoryPreview).toContain("Prefer pnpm.");
+    expect(preview.delegationPromptPreview).toContain(COORDINATOR_DELEGATION_MARKER);
+    expect(preview.localSkills).toEqual(["/home/me/skills/review"]);
+    expect(preview.enabledTools).toContain("create_agent");
+    expect(preview.enabledTools).toContain("spawn_bot_worker");
+    expect(preview.enabledTools).not.toContain("video_assemble");
+    expect(preview.disabledTools).toContain("video_assemble");
+    expect(preview.enabledTools.concat(preview.disabledTools).sort()).toEqual(
+      Object.keys(BUILTIN_TOOL_METADATA).sort(),
+    );
+  });
+
+  test("previews a draft profile override and the worker rules for a delegated session", () => {
+    const preview = buildBotContextPreview({
+      profile: { ...bot, systemPrompt: undefined, skillInstructions: "Draft SOP." },
+      skillsDir: null,
+      projectMemory: "",
+      delegated: true,
+    });
+
+    expect(preview.systemPromptPreview).toBe("");
+    expect(preview.skillsPromptPreview).toContain("Draft SOP.");
+    expect(preview.projectMemoryPreview).toBe("");
+    expect(preview.delegationPromptPreview).toContain(WORKER_EXECUTION_MARKER);
   });
 });

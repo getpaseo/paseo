@@ -229,6 +229,7 @@ class SessionRecordingAgentClient extends TestAgentClient {
   override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
     const session = new TestAgentSession(config);
     this.sessions.push(session);
+    this.createdConfigs.push(config);
     return session;
   }
 }
@@ -4865,6 +4866,7 @@ test("scopes a session's tools and skills to the Bot its metadata names", async 
     clients: { codex: client },
     registry: new AgentStorage(join(workdir, "agents"), logger),
     logger,
+    pluginSessions: instructionPluginSessions(() => []),
   });
   manager.setAgentProfilesResolver(() => [
     {
@@ -4885,40 +4887,89 @@ test("scopes a session's tools and skills to the Bot its metadata names", async 
     }
   };
 
-  try {
-    const bot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
-      metadata: { agentProfileId: "video-studio", studioRole: "worker" },
-    });
-    const plain = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
-      metadata: { agentProfileId: "my-bot" },
-    });
+  const bot = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    metadata: { agentProfileId: "video-studio", studioRole: "worker" },
+  });
+  const plain = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    metadata: { agentProfileId: "my-bot" },
+  });
 
-    expect(manager.getPaseoToolPolicy(bot.id)?.disabledTools).toEqual(
-      expect.arrayContaining(["browser_new_tab", "list_schedules"]),
-    );
-    expect(manager.getPaseoToolPolicy(bot.id)?.disabledTools).not.toContain("video_assemble");
-    expect(manager.getPaseoToolPolicy(plain.id)).toBeUndefined();
+  expect(manager.getPaseoToolPolicy(bot.id)?.disabledTools).toEqual(
+    expect.arrayContaining(["browser_new_tab", "list_schedules"]),
+  );
+  expect(manager.getPaseoToolPolicy(bot.id)?.disabledTools).not.toContain("video_assemble");
+  expect(manager.getPaseoToolPolicy(plain.id)).toBeUndefined();
 
-    const botPrompt = client.createdConfigs[0].daemonAppendSystemPrompt ?? "";
-    expect(botPrompt).toContain("[Paseo Bot Built-in Skills] Video Studio");
-    expect(botPrompt).toContain("/huashu-art-motion/SKILL.md");
-    expect(botPrompt).toContain(
-      "[Bot Built-in Skills: Video Studio]\nRender every scene before approving it.",
-    );
-    expect(client.createdConfigs[1].daemonAppendSystemPrompt).toBeUndefined();
-    expect(manager.getAgent(bot.id)?.metadata).toEqual({
-      agentProfileId: "video-studio",
-      studioRole: "worker",
-      botSkills: ["video-studio", "huashu-art-motion"],
-    });
+  const botPrompt = (client.createdConfigs[0]?.pluginAppendSystemPrompt ?? []).join("\n---\n");
+  expect(botPrompt).toContain("[Paseo Bot Built-in Skills] Video Studio");
+  expect(botPrompt).toContain("/huashu-art-motion/SKILL.md");
+  expect(botPrompt).toContain(
+    "[Bot Built-in Skills: Video Studio]\nRender every scene before approving it.",
+  );
+  expect(client.createdConfigs[1]?.pluginAppendSystemPrompt).toBeUndefined();
+  // `withBotSkills` feeds the plugin session open; the stored record keeps the request metadata.
+  expect(manager.getAgent(bot.id)?.metadata).toEqual({
+    agentProfileId: "video-studio",
+    studioRole: "worker",
+  });
 
-    // Resuming the Bot session rebuilds its instructions without a second copy.
-    await manager.closeAgent(bot.id);
-    await runTurn(bot.id);
-    expect(client.resumeOverrides.at(-1)?.daemonAppendSystemPrompt).toBe(botPrompt);
-  } finally {
-    await manager.close();
+  // Resuming the Bot session rebuilds its instructions without a second copy.
+  await manager.closeAgent(bot.id);
+  await runTurn(bot.id);
+  expect((client.resumeOverrides.at(-1)?.pluginAppendSystemPrompt ?? []).join("\n---\n")).toBe(
+    botPrompt,
+  );
+});
+
+test("injects a Bot's project memory into its session exactly once per open", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-bot-memory-"));
+  onTestFinished(() => rmSync(workdir, { recursive: true, force: true }));
+  const client = new SessionRecordingAgentClient();
+  const memoryByBot = new Map<string, string>([
+    ["docs-bot", "Prefer pnpm in this repo.\n<!-- paseo-updated-at:2026-12-19T00:00:00.000Z -->"],
+    ["memory-off-bot", "Never shown."],
+  ]);
+  const manager = new AgentManager({
+    clients: { codex: client },
+    registry: new AgentStorage(join(workdir, "agents"), logger),
+    logger,
+    pluginSessions: instructionPluginSessions(() => []),
+    resolveBotProjectMemory: async (botId) => memoryByBot.get(botId) ?? "",
+  });
+  manager.setAgentProfilesResolver(() => [
+    { id: "docs-bot", name: "Docs", provider: "codex", toolGroups: ["orchestration"] },
+    {
+      id: "memory-off-bot",
+      name: "Off",
+      provider: "codex",
+      toolGroups: ["orchestration"],
+      projectMemoryEnabled: false,
+    },
+  ]);
+
+  const docs = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    metadata: { agentProfileId: "docs-bot" },
+  });
+  const off = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    metadata: { agentProfileId: "memory-off-bot" },
+  });
+
+  const docsPrompt = (client.createdConfigs[0]?.pluginAppendSystemPrompt ?? []).join("\n");
+  expect(docsPrompt).toContain("[Bot Project Memory]");
+  expect(docsPrompt).toContain("Prefer pnpm in this repo.");
+  // The persisted update stamp never reaches the prompt.
+  expect(docsPrompt).not.toContain("paseo-updated-at");
+  expect((client.createdConfigs[1]?.pluginAppendSystemPrompt ?? []).join("\n")).not.toContain(
+    "[Bot Project Memory]",
+  );
+
+  // Re-opening the same Bot session rebuilds the prompt without a second memory block.
+  await manager.closeAgent(docs.id);
+  for await (const _event of manager.streamAgent(docs.id, "continue")) {
   }
+  const resumedPrompt = (client.resumeOverrides.at(-1)?.pluginAppendSystemPrompt ?? []).join("\n");
+  expect(resumedPrompt.match(/\[Bot Project Memory\]/g)).toHaveLength(1);
+  await manager.closeAgent(off.id);
 });
 
 test("reloadAgentSession preserves the live session when its replacement cannot honor external MCP", async () => {

@@ -88,6 +88,7 @@ export interface CreateAgentFromMcpInput {
   thinking?: string;
   providerOptions?: ProviderOptions;
   labels?: Record<string, string>;
+  metadata?: CreateAgentOptions["metadata"];
   mode?: string;
   unattended?: boolean;
   promptFailure?: CreateAgentPromptFailureMode;
@@ -362,6 +363,7 @@ async function resolveMcpCreateAgent(
     }),
     createOptions: {
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
+      ...(input.metadata ? { metadata: input.metadata } : {}),
       workspaceId: intent.workspaceId,
       owner: input.owner,
       background: inheritAgentBackground(input.background, parentAgent),

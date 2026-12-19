@@ -45,6 +45,7 @@ import type {
   ScheduleExecutionResult,
   StoredSchedule,
 } from "@getpaseo/protocol/schedule/types";
+import type { AgentProfile } from "@getpaseo/protocol/messages";
 
 interface ScheduleServiceInternals {
   executeSchedule(schedule: StoredSchedule, runId: string): Promise<ScheduleExecutionResult>;
@@ -4143,5 +4144,132 @@ describe("ScheduleService", () => {
     now = new Date("2026-01-01T00:01:00.000Z");
     expect(await service.completeForAgent(agentId)).toBe(1);
     expect(await service.completeForAgent(agentId)).toBe(0);
+  });
+
+  test("applies a bound Bot's defaults and stamps agentProfileId metadata on new-agent runs", async () => {
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const reviewBot: AgentProfile = {
+      id: "review-bot",
+      name: "Review",
+      provider: "claude",
+      model: "bot-model",
+      thinkingOptionId: "bot-thinking",
+      systemPrompt: "You review code.",
+    };
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      resolveAgentProfile: (id) => (id === "review-bot" ? reviewBot : undefined),
+    });
+
+    const created = await service.create({
+      prompt: "Review the latest changes",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: { provider: "claude", cwd: tempDir, agentProfileId: "review-bot" },
+      },
+      maxRuns: 1,
+    });
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    expect(inspected.runs[0]?.status).toBe("succeeded");
+    const agentId = inspected.runs[0]?.agentId;
+    const record = await agentStorage.get(agentId ?? "");
+    expect(record?.metadata?.agentProfileId).toBe("review-bot");
+    expect(record?.config?.model).toBe("bot-model");
+    expect(record?.config?.thinkingOptionId).toBe("bot-thinking");
+    expect(record?.config?.systemPrompt).toBe("You review code.");
+  });
+
+  test("keeps explicit schedule settings over the bound Bot's defaults", async () => {
+    const manager = new AgentManager({
+      logger: createTestLogger(),
+      clients: createTestAgentClients(),
+      registry: agentStorage,
+    });
+    const reviewBot: AgentProfile = {
+      id: "review-bot",
+      name: "Review",
+      provider: "claude",
+      model: "bot-model",
+      systemPrompt: "Bot default prompt.",
+    };
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: manager,
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      resolveAgentProfile: (id) => (id === "review-bot" ? reviewBot : undefined),
+    });
+
+    const created = await service.create({
+      prompt: "Review with the schedule's model",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: {
+          provider: "claude",
+          cwd: tempDir,
+          model: "schedule-model",
+          agentProfileId: "review-bot",
+        },
+      },
+      maxRuns: 1,
+    });
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    const record = await agentStorage.get(inspected.runs[0]?.agentId ?? "");
+    expect(record?.config?.model).toBe("schedule-model");
+    expect(record?.config?.systemPrompt).toBe("Bot default prompt.");
+  });
+
+  test("fails the run when a schedule names a Bot that no longer exists", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({
+        logger: createTestLogger(),
+        clients: createTestAgentClients(),
+        registry: agentStorage,
+      }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      resolveAgentProfile: () => undefined,
+    });
+
+    const created = await service.create({
+      prompt: "Run the deleted Bot",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: {
+        type: "new-agent",
+        config: { provider: "claude", cwd: tempDir, agentProfileId: "deleted-bot" },
+      },
+      maxRuns: 1,
+    });
+
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+
+    const inspected = await service.inspect(created.id);
+    expect(inspected.runs[0]?.status).toBe("failed");
+    expect(inspected.runs[0]?.error).toContain("deleted-bot");
   });
 });

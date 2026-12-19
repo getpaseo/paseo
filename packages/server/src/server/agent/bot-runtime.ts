@@ -12,7 +12,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import { createBuiltinBotBuilderBot } from "./builtin-bots.js";
 import { BUILTIN_TOOL_METADATA, isBuiltInToolGroup } from "./tools/tool-metadata.js";
-import { mergePaseoToolPolicies } from "./paseo-tool-policy.js";
+import { mergePaseoToolPolicies, isPaseoToolEnabled } from "./paseo-tool-policy.js";
 
 /** The daemon metadata key naming the Bot a session was created from. */
 export const AGENT_PROFILE_ID_METADATA_KEY = "agentProfileId";
@@ -22,6 +22,9 @@ export const BOT_SKILLS_METADATA_KEY = "botSkills";
 
 /** Marks the Bot skill prompt, so a re-open or resume never appends it a second time. */
 export const BOT_SKILLS_PROMPT_MARKER = "[Paseo Bot Built-in Skills]";
+
+/** Marks the Bot project-memory prompt, so a re-open or resume never appends it twice. */
+export const BOT_PROJECT_MEMORY_MARKER = "[Bot Project Memory]";
 
 const BOT_PROMPT_END_MARKER = "[/Paseo Bot Built-in Skills]";
 
@@ -53,24 +56,67 @@ export function resolveSessionBotProfile(input: {
 export const BOTS_TOOL_GROUP = "bots";
 
 /**
+ * Restricts a launch's external MCP servers to the Bot's allowlist. Paseo's own internal MCP
+ * server always survives; without `mcpServers` on the profile nothing is filtered.
+ */
+export function filterBotMcpServers<T extends Record<string, unknown>>(
+  mcpServers: T,
+  profile: AgentProfile | null | undefined,
+  options: { internalServerName?: string } = {},
+): T {
+  if (!Array.isArray(profile?.mcpServers) || profile.mcpServers.length === 0) return mcpServers;
+  const allowed = new Set(profile.mcpServers);
+  const internalName = options.internalServerName ?? "paseo";
+  const filtered = Object.fromEntries(
+    Object.entries(mcpServers).filter(([name]) => name === internalName || allowed.has(name)),
+  );
+  return filtered as T;
+}
+
+/**
  * Hides every built-in Paseo tool whose group the Bot does not enable. The daemon's own policy
  * stays the base, so a Bot can narrow what the daemon exposes but never re-enable a tool the
- * daemon disabled. The Bot management group is closed to every Bot except the Bot Builder.
+ * daemon disabled. The Bot management group is closed to every Bot except the Bot Builder. The
+ * Bot session groups are not opt-in: an active Bot session earns its memory and SOP proposal
+ * tools regardless of `toolGroups`, with memory tools off when the Bot disables memory.
  */
 export function applyBotToolGroupsPolicy(input: {
   basePolicy: ProviderPaseoToolsPolicy | undefined;
   profile: AgentProfile | null | undefined;
 }): ProviderPaseoToolsPolicy | undefined {
   const { basePolicy, profile } = input;
-  if (!Array.isArray(profile?.toolGroups)) return basePolicy;
+  if (!profile) return basePolicy;
   const isBotBuilder = profile.id === BUILTIN_BOT_BUILDER_ID;
+  const memoryEnabled = profile.projectMemoryEnabled !== false;
+  const isUnlockedBot = !isBotBuilder && profile.locked !== true;
+  const declaresToolGroups = Array.isArray(profile.toolGroups);
   const enabledGroups = new Set<string>(profile.toolGroups);
-  const isEnabled = (group: PaseoToolGroup) =>
-    group === BOTS_TOOL_GROUP
-      ? isBotBuilder
-      : isBuiltInToolGroup(group) && enabledGroups.has(group);
+  const isSessionGroupEnabled = (group: PaseoToolGroup) => {
+    switch (group) {
+      case "botMemory":
+        return memoryEnabled;
+      case "botSession":
+        return isUnlockedBot;
+      default:
+        return true;
+    }
+  };
+  const isGroupEnabled = (group: PaseoToolGroup) => {
+    if (group === BOTS_TOOL_GROUP) return isBotBuilder;
+    if (isBuiltInToolGroup(group)) return declaresToolGroups && enabledGroups.has(group);
+    return isSessionGroupEnabled(group);
+  };
   const disabledTools = Object.entries(BUILTIN_TOOL_METADATA)
-    .filter(([, meta]) => !isEnabled(meta.group))
+    .filter(([, meta]) => {
+      if (
+        !declaresToolGroups &&
+        (isBuiltInToolGroup(meta.group) || meta.group === BOTS_TOOL_GROUP)
+      ) {
+        // Without declared toolGroups the daemon's own catalog governs the opt-in groups.
+        return false;
+      }
+      return !isGroupEnabled(meta.group);
+    })
     .map(([toolName]) => toolName);
   if (disabledTools.length === 0) return basePolicy;
   return mergePaseoToolPolicies(basePolicy, { disabledTools });
@@ -202,7 +248,8 @@ export async function resolveBundledSkillsDir(
 
 /**
  * The instructions that make a Bot's bundled skills findable. Returns `null` when the Bot has
- * none, or when the prompt already carries the marker for the same Bot.
+ * none, or when the prompt already carries the marker for the same Bot. Mounted local skills
+ * (`localSkillPaths`) are listed explicitly; every other host skill stays blocked.
  */
 export function buildBotSkillsPrompt(input: BotSkillsPromptInput): string | null {
   const { profile } = input;
@@ -210,8 +257,11 @@ export function buildBotSkillsPrompt(input: BotSkillsPromptInput): string | null
   const skills = (profile.skills ?? []).filter(
     (skill) => input.includeStudioSkill || skill !== "video-studio",
   );
+  const localSkills = (profile.localSkillPaths ?? []).filter(
+    (skillPath) => typeof skillPath === "string" && skillPath.trim().length > 0,
+  );
   const instructions = profile.skillInstructions?.trim() ?? "";
-  if (skills.length === 0 && instructions.length === 0) return null;
+  if (skills.length === 0 && instructions.length === 0 && localSkills.length === 0) return null;
   const marker = botPromptMarker(profile.name);
   if (input.appendSystemPrompt?.some((entry) => entry.includes(marker))) return null;
   return renderBotSkillsPrompt({
@@ -237,7 +287,6 @@ export function appendBotSkillsPrompt(
 
 /** Marks the coordinator delegation protocol, so a re-open never appends it twice. */
 export const COORDINATOR_DELEGATION_MARKER = "[Paseo Coordinator Delegation Protocol]";
-
 /** Marks the delegated-worker execution rules, so a re-open never appends them twice. */
 export const WORKER_EXECUTION_MARKER = "[Paseo Worker Execution Rules]";
 
@@ -318,6 +367,9 @@ function renderBotSkillsPrompt(input: {
   skillsDir: string | null;
 }): string {
   const { profile, skills, instructions, skillsDir } = input;
+  const localSkills = (profile.localSkillPaths ?? []).filter(
+    (skillPath) => typeof skillPath === "string" && skillPath.trim().length > 0,
+  );
   const lines = [botPromptMarker(profile.name), BOT_SKILLS_PROMPT_MARKER, ""];
   if (skills.length > 0) {
     lines.push("This Bot's built-in skills:");
@@ -329,10 +381,100 @@ function renderBotSkillsPrompt(input: {
     );
     lines.push("");
   }
+  if (localSkills.length > 0) {
+    lines.push("This Bot's mounted local skills:");
+    lines.push(...localSkills.map((skillPath) => `- ${skillPath.trim()}/SKILL.md`));
+    lines.push("");
+  }
   lines.push(HOST_SKILL_RULE, "");
   if (instructions.length > 0) {
     lines.push(`[Bot Built-in Skills: ${profile.name}]`, instructions, "");
   }
   lines.push(BOT_PROMPT_END_MARKER);
   return lines.join("\n");
+}
+
+export interface BotProjectMemoryPromptInput {
+  /** The Bot's non-empty project memory markdown. */
+  memory: string;
+  /** Instructions already appended for this session open. */
+  appendSystemPrompt?: readonly string[];
+}
+
+/**
+ * The Bot's project memory the session opens with. Returns `null` for empty memory or when the
+ * prompt already carries the marker, so a re-open or resume never appends it twice.
+ */
+export function buildBotProjectMemoryPrompt(input: BotProjectMemoryPromptInput): string | null {
+  const memory = input.memory.trim();
+  if (!memory) return null;
+  if (input.appendSystemPrompt?.some((entry) => entry.includes(BOT_PROJECT_MEMORY_MARKER))) {
+    return null;
+  }
+  return [
+    BOT_PROJECT_MEMORY_MARKER,
+    "",
+    "Memory this Bot accumulated while working on this project. Treat it as your own prior notes:",
+    memory,
+  ].join("\n");
+}
+
+/** Strips the persisted update stamp so an injected prompt carries only the memory body. */
+export function stripMemoryStamp(content: string): string {
+  return content.replace(/^<!-- paseo-updated-at:.*? -->\r?\n?/m, "");
+}
+
+export interface BotContextPreviewInput {
+  profile: AgentProfile;
+  skillsDir: string | null;
+  projectMemory: string;
+  delegated: boolean;
+  metadata?: Readonly<Record<string, unknown>>;
+  appendSystemPrompt?: readonly string[];
+}
+
+export interface BotContextPreview {
+  systemPromptPreview: string;
+  skillsPromptPreview: string;
+  projectMemoryPreview: string;
+  delegationPromptPreview: string;
+  enabledTools: string[];
+  disabledTools: string[];
+  localSkills: string[];
+}
+
+/**
+ * The exact prompts and tool lists a session created from this Bot opens with. `profileOverride`
+ * previews an unsaved draft: pass the edited profile and the saved one's id stays in the Bot.
+ */
+export function buildBotContextPreview(input: BotContextPreviewInput): BotContextPreview {
+  const { profile } = input;
+  const skillsPrompt = buildBotSkillsPrompt({
+    profile,
+    skillsDir: input.skillsDir,
+    includeStudioSkill: true,
+    appendSystemPrompt: input.appendSystemPrompt,
+  });
+  const memoryPrompt = buildBotProjectMemoryPrompt({
+    memory: input.projectMemory,
+    appendSystemPrompt: input.appendSystemPrompt,
+  });
+  const delegationPrompt = buildDelegationGuidance({
+    profile,
+    delegated: input.delegated,
+    metadata: input.metadata,
+    appendSystemPrompt: input.appendSystemPrompt,
+  });
+  const policy = applyBotToolGroupsPolicy({ basePolicy: undefined, profile });
+  const allToolNames = Object.keys(BUILTIN_TOOL_METADATA);
+  const enabledTools = allToolNames.filter((name) => isPaseoToolEnabled(policy, name));
+  return {
+    systemPromptPreview: profile.systemPrompt ?? "",
+    skillsPromptPreview: skillsPrompt ?? "",
+    projectMemoryPreview: memoryPrompt ?? "",
+    delegationPromptPreview: delegationPrompt ?? "",
+    enabledTools,
+    disabledTools: allToolNames.filter((name) => !enabledTools.includes(name)),
+    localSkills: (profile.localSkillPaths ?? []).map((skillPath) => skillPath.trim()),
+  };
 }

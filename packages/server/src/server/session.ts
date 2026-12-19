@@ -38,6 +38,7 @@ import type {
   AgentActiveTurnBehavior,
   CreationSnapshot,
   AgentCreateRequest,
+  AgentProfile,
 } from "@getpaseo/protocol/messages";
 import { fingerprintRequest, type MessageReceipts } from "./message-receipts/index.js";
 import { startProviderSwitchTurn } from "./agent/provider-switch-turn.js";
@@ -177,7 +178,7 @@ import type {
   AgentTimelineFetchResult,
   ManagedAgent,
 } from "./agent/agent-manager.js";
-import { createAgentCommand } from "./agent/create-agent/create.js";
+import { createAgentCommand, type CreateAgentCommandResult } from "./agent/create-agent/create.js";
 import {
   inheritAgentBackground,
   inheritWorkspaceBackground,
@@ -199,7 +200,10 @@ import {
   assertPluginTimelineKind,
 } from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
-import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
+import {
+  buildAgentForkContextAttachment,
+  summarizeAgentActivity,
+} from "./agent/activity-curator.js";
 import {
   buildAgentPrompt,
   resolveAgentPrompt,
@@ -254,6 +258,11 @@ import {
   createGitMetadataGenerator,
 } from "./session/checkout/git-metadata-generator.js";
 import { ScheduleSession } from "./session/schedule/schedule-session.js";
+import { BotSession } from "./session/bot/bot-session.js";
+import { AGENT_PROFILE_ID_METADATA_KEY } from "./agent/bot-runtime.js";
+import type { BotRevisionStore } from "./agent/bot-revisions.js";
+import type { BotMemoryStore } from "./agent/bot-memory.js";
+import type { BotTriggerService } from "./agent/bot-triggers.js";
 import { ProviderCatalogSession } from "./session/provider/provider-catalog-session.js";
 import { UsageSession } from "./session/usage/usage-session.js";
 import {
@@ -604,6 +613,14 @@ export interface SessionOptions {
   workspaceLabelService?: WorkspaceLabelService;
   filesystem?: SessionFileSystem;
   scheduleService: ScheduleService;
+  /** The `bot.*` RPC surface; absent when this daemon runs without Bot enhancements. */
+  botSession?: BotSession;
+  /** Backing stores for the Bot enhancement RPCs; absent disables those features. */
+  botEnhancements?: {
+    botRevisions?: BotRevisionStore;
+    botMemory?: BotMemoryStore;
+    botTriggers?: BotTriggerService;
+  };
   checkoutDiffManager: CheckoutDiffManager;
   github?: ForgeService;
   createAgentMcpTransport?: AgentMcpTransportFactory;
@@ -1019,6 +1036,9 @@ export class Session {
   private readonly checkoutSession: CheckoutSession;
   private readonly diffSession: DiffSession;
   private readonly scheduleSession: ScheduleSession;
+  private readonly botSession: BotSession;
+  /** Bot enhancement stores; assigned by initBotSession during construction. */
+  private botEnhancements: SessionOptions["botEnhancements"];
   private readonly providerCatalogSession: ProviderCatalogSession;
   private readonly usageSession: UsageSession;
   private readonly speechModelsSession: SpeechModelsSession;
@@ -1292,6 +1312,7 @@ export class Session {
       scheduleService,
       logger: this.sessionLogger,
     });
+    this.botSession = this.initBotSession(options);
     this.providerCatalogSession = new ProviderCatalogSession({
       host: {
         emit: (msg) => this.emit(msg),
@@ -3133,7 +3154,8 @@ export class Session {
     return (
       this.connectedHostSession?.dispatch(msg) ??
       this.tunnelSession?.dispatch(msg) ??
-      this.mcpServerSession?.dispatch(msg)
+      this.mcpServerSession?.dispatch(msg) ??
+      this.botSession?.dispatch(msg)
     );
   }
 
@@ -3806,7 +3828,8 @@ export class Session {
             assertNoExternalRequiredPluginMutation(current.plugins, msg.config.plugins);
             return msg.config;
           })
-          .then((config) => {
+          .then(async (config) => {
+            await this.recordManualBotRevisions(msg.config.agentProfiles);
             return this.emit({
               type: "set_daemon_config_response",
               payload: {
@@ -5635,6 +5658,124 @@ export class Session {
       });
       throw error;
     }
+  }
+
+  /**
+   * The `bot.*` surface and its backing stores: injected in tests, built here against this
+   * session's services otherwise. The revision store used for manual config edits is kept
+   * separately so a `set_daemon_config_request` can snapshot Bots it changes.
+   */
+  private initBotSession(options: SessionOptions): BotSession {
+    const enhancements = options.botEnhancements;
+    this.botEnhancements = enhancements;
+    return (
+      options.botSession ??
+      new BotSession({
+        host: { emit: (msg) => this.emit(msg) },
+        daemonConfigStore: this.daemonConfigStore,
+        agentStorage: this.agentStorage,
+        projectRegistry: this.projectRegistry,
+        botRevisions: enhancements?.botRevisions,
+        botMemory: enhancements?.botMemory,
+        botTriggers: enhancements?.botTriggers,
+        operations: {
+          createHandoffAgent: (input) => this.createBotHandoffAgent(input),
+          describeAgentActivity: async (agentId) => {
+            const timeline = await this.agentManager.getTimeline(agentId);
+            return summarizeAgentActivity(timeline).content;
+          },
+        },
+        logger: this.sessionLogger,
+      })
+    );
+  }
+
+  /**
+   * A `set_daemon_config_request` can rewrite the whole profile list, so every unlocked Bot it
+   * changed gets one `manual` revision snapshot of its newly saved profile.
+   */
+  private async recordManualBotRevisions(next: AgentProfile[] | undefined): Promise<void> {
+    const revisions = this.botEnhancements?.botRevisions;
+    if (!revisions || !Array.isArray(next)) return;
+    const previous = new Map(
+      (this.daemonConfigStore.get().agentProfiles ?? []).map((profile) => [profile.id, profile]),
+    );
+    for (const profile of next) {
+      if (profile.locked === true) continue;
+      const before = previous.get(profile.id);
+      if (before && JSON.stringify(before) === JSON.stringify(profile)) continue;
+      await revisions
+        .record(profile, "manual", { summary: "Edited in daemon settings" })
+        .catch((error) =>
+          this.sessionLogger.warn(
+            { err: error, botId: profile.id },
+            "Failed to record Bot revision",
+          ),
+        );
+    }
+  }
+
+  /**
+   * A Bot handoff creates the target Bot's agent in the source agent's workspace, or in a fresh
+   * workspace rooted at the source's cwd when the caller asked for a new one.
+   */
+  private async createBotHandoffAgent(input: {
+    sourceAgentId: string;
+    targetBot: AgentProfile;
+    mode: "same_workspace" | "new_workspace";
+    prompt: string;
+  }): Promise<CreateAgentCommandResult & { workspaceId: string | null }> {
+    const source = await this.agentStorage.get(input.sourceAgentId);
+    if (!source) throw new Error(`Agent ${input.sourceAgentId} no longer exists`);
+    const workspaceId =
+      input.mode === "same_workspace"
+        ? source.workspaceId
+        : (
+            await this.workspaceProvisioning.createWorkspaceForDirectory(
+              source.cwd,
+              null,
+              undefined,
+              {
+                expectsInitialAgent: true,
+              },
+            )
+          ).workspaceId;
+    const { snapshot } = await createAgentCommand(
+      {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+        paseoHome: this.paseoHome,
+        worktreesRoot: this.worktreesRoot,
+        providerSnapshotManager: this.providerSnapshotManager,
+      },
+      {
+        kind: "mcp",
+        provider: input.targetBot.provider,
+        title: `${input.targetBot.name} handoff`,
+        initialPrompt: input.prompt,
+        config: {
+          cwd: source.cwd,
+          model: input.targetBot.model,
+          systemPrompt: input.targetBot.systemPrompt,
+        },
+        ...(workspaceId ? { workspaceId } : {}),
+        thinking: input.targetBot.thinkingOptionId,
+        mode: input.targetBot.modeId,
+        labels: {},
+        metadata: { [AGENT_PROFILE_ID_METADATA_KEY]: input.targetBot.id },
+        promptFailure: "throw",
+        subscribe: false,
+      },
+    );
+    const live = this.agentManager.getAgent(snapshot.id) ?? snapshot;
+    return {
+      snapshot,
+      liveSnapshot: live,
+      initialPromptStarted: true,
+      initialPromptError: null,
+      workspaceId: live.workspaceId ?? workspaceId ?? null,
+    };
   }
 
   private async resolveSessionCreateAgentIntent(input: {
