@@ -3727,26 +3727,36 @@ const CodexNotificationSchema = z.union([
 
 // config/read resolves the effective layered config, including a trusted project's
 // .codex/config.toml when given its cwd; getUserSavedConfig predates it.
-async function readCodexConfiguredDefaults(
+async function readResolvedCodexConfig(
   client: CodexAppServerClient,
   logger: Logger,
   cwd: string | null,
-): Promise<CodexConfiguredDefaults> {
-  let configReadDefaults: CodexConfiguredDefaults = {};
+) {
   try {
     const response = toObjectRecord(await client.request("config/read", { cwd }));
-    const config = toObjectRecord(response?.config);
-    const modelValue = typeof config?.model === "string" ? config.model : undefined;
-    const thinkingOptionValue =
-      typeof config?.model_reasoning_effort === "string" ? config.model_reasoning_effort : null;
-    configReadDefaults = {
-      model: normalizeCodexModelId(modelValue),
-      thinkingOptionId: normalizeCodexThinkingOptionId(thinkingOptionValue),
-    };
+    return toObjectRecord(response?.config);
   } catch (error) {
-    logger.debug({ error }, "Failed to read Codex config defaults");
+    logger.debug({ error }, "Failed to read resolved Codex config");
+    return null;
   }
+}
 
+function codexConfigDefaults(
+  config: Record<string, unknown> | null | undefined,
+): CodexConfiguredDefaults {
+  return {
+    model: normalizeCodexModelId(typeof config?.model === "string" ? config.model : undefined),
+    thinkingOptionId: normalizeCodexThinkingOptionId(
+      typeof config?.model_reasoning_effort === "string" ? config.model_reasoning_effort : null,
+    ),
+  };
+}
+
+async function readCodexConfiguredDefaults(
+  client: CodexAppServerClient,
+  logger: Logger,
+  configReadDefaults: CodexConfiguredDefaults,
+): Promise<CodexConfiguredDefaults> {
   if (configReadDefaults.model && configReadDefaults.thinkingOptionId) {
     return configReadDefaults;
   }
@@ -4003,6 +4013,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private resolvedWorkspaceWrite: NonNullable<
     CodexProviderOptions["sandbox_workspace_write"]
   > | null = null;
+  private configuredDefaults: CodexConfiguredDefaults = {};
   private configuredDeveloperInstructions: string | undefined;
   private resolvedSandboxPolicy: Record<string, unknown> | null = null;
   private currentThreadId: string | null = null;
@@ -4308,8 +4319,8 @@ export class CodexAppServerAgentSession implements AgentSession {
         CodexModelListResponseSchema.parse(
           await readCodexModelPages((params) => client.request("model/list", params)),
         ).data ?? [];
-      if (!this.readImportedSettings) this.normalizeSpeed();
       await this.loadResolvedConfig();
+      if (!this.readImportedSettings) this.normalizeSpeed();
       await this.loadCollaborationModes();
       await this.loadSkills();
 
@@ -4346,19 +4357,13 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private async loadResolvedConfig(): Promise<void> {
     if (!this.client) return;
-    try {
-      const response = toObjectRecord(
-        await this.client.request("config/read", { cwd: this.config.cwd ?? null }),
-      );
-      const config = toObjectRecord(response?.config);
-      this.resolvedWorkspaceWrite = readSandboxWorkspaceWrite(config?.sandbox_workspace_write);
-      this.configuredDeveloperInstructions =
-        typeof config?.developer_instructions === "string"
-          ? config.developer_instructions
-          : undefined;
-    } catch (error) {
-      this.logger.debug({ error }, "Failed to read resolved Codex config");
-    }
+    const config = await readResolvedCodexConfig(this.client, this.logger, this.config.cwd ?? null);
+    this.configuredDefaults = codexConfigDefaults(config);
+    this.resolvedWorkspaceWrite = readSandboxWorkspaceWrite(config?.sandbox_workspace_write);
+    this.configuredDeveloperInstructions =
+      typeof config?.developer_instructions === "string"
+        ? config.developer_instructions
+        : undefined;
   }
 
   /**
@@ -4585,10 +4590,9 @@ export class CodexAppServerAgentSession implements AgentSession {
    * below all read this, so what the control offers is what the session will run.
    */
   private offeredServiceTiers(): CodexServiceTier[] {
-    const selectedModel = this.config.model
-      ? this.speedModels.find(
-          (model) => model.id === this.config.model || model.model === this.config.model,
-        )
+    const modelId = this.config.model ?? this.configuredDefaults.model;
+    const selectedModel = modelId
+      ? this.speedModels.find((model) => model.id === modelId || model.model === modelId)
       : (this.speedModels.find((model) => model.isDefault) ?? this.speedModels[0]);
     return codexSpeedTiers(selectedModel?.serviceTiers ?? [], this.supportsUnadvertisedFlex);
   }
@@ -6617,23 +6621,17 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!this.client) {
       throw new Error("Codex client is not initialized");
     }
-    let configuredDefaults: CodexConfiguredDefaults = {};
     let model = this.config.model;
     let thinkingOptionId = normalizeCodexThinkingOptionId(this.config.thinkingOptionId);
     if (!model || !thinkingOptionId) {
-      configuredDefaults = await readCodexConfiguredDefaults(
+      const defaults = await readCodexConfiguredDefaults(
         this.client,
         this.logger,
-        this.config.cwd ?? null,
+        this.configuredDefaults,
       );
+      model ??= defaults.model;
+      thinkingOptionId ??= defaults.thinkingOptionId;
     }
-    if (!model) {
-      model = configuredDefaults.model;
-    }
-    if (!thinkingOptionId) {
-      thinkingOptionId = configuredDefaults.thinkingOptionId;
-    }
-
     if (!model || !thinkingOptionId) {
       const modelResponse = toObjectRecord(
         await readCodexModelPages((params) => this.client!.request("model/list", params)),
@@ -9444,8 +9442,15 @@ export class CodexAppServerAgentClient implements AgentClient {
       );
       const parsedResponse = CodexModelListResponseSchema.safeParse(rawResponse);
       const models = parsedResponse.success ? (parsedResponse.data.data ?? []) : [];
-      const configuredDefaults = await runProviderRefreshActivity(context, "config/read", () =>
-        readCodexConfiguredDefaults(client!, this.logger, null),
+      const configuredDefaults = await runProviderRefreshActivity(
+        context,
+        "config/read",
+        async () =>
+          readCodexConfiguredDefaults(
+            client!,
+            this.logger,
+            codexConfigDefaults(await readResolvedCodexConfig(client!, this.logger, null)),
+          ),
       );
       const configuredDefaultModelId = configuredDefaults.model;
       const configuredDefaultThinkingOptionId = configuredDefaults.thinkingOptionId;

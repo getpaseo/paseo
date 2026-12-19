@@ -7277,50 +7277,54 @@ describe("create_schedule MCP tool", () => {
     );
   });
 
-  it("inherits the caller provider, model, and features when provider is omitted", async () => {
-    const { agentManager, agentStorage, spies } = createTestDeps();
-    spies.agentManager.getAgent.mockReturnValue({
-      id: "parent-agent",
-      provider: "opencode",
-      cwd: REPO_CWD,
-      lifecycle: "idle",
-      currentModeId: "build",
-      availableModes: [],
-      config: {
-        title: "Parent agent",
-        model: "openai/gpt-5.5",
-        providerOptions: { auto_accept: true },
-      },
-    } as ManagedAgent);
-    const createOrReplace = vi.fn(async (input: CreateScheduleInput) =>
-      createStoredSchedule(input),
-    );
-    const server = await createAgentMcpServer({
-      agentManager,
-      agentStorage,
-      providerSnapshotManager: createOpenCodeManager().manager,
-      scheduleService: { createOrReplace } as unknown as ScheduleService,
-      callerAgentId: "parent-agent",
-      logger,
-    });
-    const tool = registeredTool(server, "create_schedule");
-
-    const response = await tool.handler({
-      prompt: "say hello",
-      cron: "*/5 * * * *",
-    });
-
-    expect(response.structuredContent.target).toEqual({
-      type: "new-agent",
-      config: {
+  it.each(["configured", "runtime"])(
+    "inherits the caller provider, model, and features when provider is omitted (%s)",
+    async (source) => {
+      const { agentManager, agentStorage, spies } = createTestDeps();
+      spies.agentManager.getAgent.mockReturnValue({
+        id: "parent-agent",
         provider: "opencode",
         cwd: REPO_CWD,
-        modeId: "build",
-        model: "openai/gpt-5.5",
-        providerOptions: { auto_accept: true },
-      },
-    });
-  });
+        lifecycle: "idle",
+        currentModeId: "build",
+        availableModes: [],
+        runtimeInfo: source === "runtime" ? { model: "openai/gpt-5.5" } : undefined,
+        config: {
+          title: "Parent agent",
+          model: source === "configured" ? "openai/gpt-5.5" : undefined,
+          providerOptions: { auto_accept: true },
+        },
+      } as ManagedAgent);
+      const createOrReplace = vi.fn(async (input: CreateScheduleInput) =>
+        createStoredSchedule(input),
+      );
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        scheduleService: { createOrReplace } as unknown as ScheduleService,
+        callerAgentId: "parent-agent",
+        logger,
+      });
+      const tool = registeredTool(server, "create_schedule");
+
+      const response = await tool.handler({
+        prompt: "say hello",
+        cron: "*/5 * * * *",
+      });
+
+      expect(response.structuredContent.target).toEqual({
+        type: "new-agent",
+        config: {
+          provider: "opencode",
+          cwd: REPO_CWD,
+          modeId: "build",
+          model: "openai/gpt-5.5",
+          providerOptions: { auto_accept: true },
+        },
+      });
+    },
+  );
 
   it("passes timezone through cron create_schedule input", async () => {
     const { agentManager, agentStorage } = createTestDeps();

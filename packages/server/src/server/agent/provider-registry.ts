@@ -537,7 +537,10 @@ function wrapClientProvider(
     },
     nativeSessionStoreKey: inner.nativeSessionStoreKey?.bind(inner),
     catalogRefresh: inner.catalogRefresh,
-    resolvesModelAtSessionStart: inner.resolvesModelAtSessionStart,
+    resolvesModelAtSessionStart:
+      inner.resolvesModelAtSessionStart &&
+      !(profileModels.length > 0 && !profileModelsAreAdditive) &&
+      ![...profileModels, ...additionalModels].some((model) => model.isDefault),
     supportsLaunchWrap,
     createSession: async (config, launchContext, options) =>
       wrapSessionProvider(

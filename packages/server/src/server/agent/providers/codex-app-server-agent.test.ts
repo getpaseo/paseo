@@ -2580,9 +2580,29 @@ describe("Codex app-server provider", () => {
     });
   });
 
+  test.each([
+    { models: [{ id: "custom-model", label: "Custom" }] },
+    { additionalModels: [{ id: "extra", label: "Extra", isDefault: true }] },
+  ])("keeps profile model defaults in the catalog for %o", (models) => {
+    const logger = createTestLogger();
+    const registry = buildProviderRegistry(logger, {
+      providerOverrides: { custom: { extends: "codex", label: "Custom", ...models } },
+    });
+    expect(registry.custom.createClient(logger).resolvesModelAtSessionStart).toBeFalsy();
+  });
+
   test("starts a session without a model on the project's Codex model and effort", async () => {
     const cwd = process.cwd();
     const appServer = createFakeCodexAppServer({
+      "model/list": () => ({
+        data: [
+          { id: "global-model", isDefault: true },
+          {
+            id: "project-model",
+            serviceTiers: [{ id: "priority", name: "Fast", description: "Fast processing" }],
+          },
+        ],
+      }),
       "config/read": (params) => ({
         config:
           (params as { cwd?: unknown }).cwd === cwd
@@ -2617,9 +2637,13 @@ describe("Codex app-server provider", () => {
       clients: { codex: client },
       logger: createTestLogger(),
     });
-    const agent = await manager.createAgent({ provider: "codex", cwd, modeId: "auto" }, undefined, {
-      workspaceId: undefined,
-    });
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd, modeId: "auto", providerOptions: { service_tier: "fast" } },
+      undefined,
+      {
+        workspaceId: undefined,
+      },
+    );
     try {
       await agent.session.startTurn("use project defaults");
 
@@ -2629,6 +2653,7 @@ describe("Codex app-server provider", () => {
       await expect(appServer.waitForTurnStart()).resolves.toMatchObject({
         model: "project-model",
         effort: "high",
+        serviceTier: "priority",
       });
       appServer.assertNoErrors();
     } finally {

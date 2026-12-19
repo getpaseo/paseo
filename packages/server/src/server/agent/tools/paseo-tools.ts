@@ -1216,8 +1216,8 @@ function createToolCatalog(
     let resolvedModel: string | undefined;
     if (resolvedProviderModel?.model) {
       resolvedModel = resolvedProviderModel.model;
-    } else if (!hasProviderOverride && callerAgent.config.model) {
-      resolvedModel = callerAgent.config.model;
+    } else if (!hasProviderOverride) {
+      resolvedModel = callerAgent.config.model ?? callerAgent.runtimeInfo?.model ?? undefined;
     }
     return {
       provider: resolvedProvider,
