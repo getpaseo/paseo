@@ -1,3 +1,4 @@
+import { parseSafeInteger } from "../../utils/integer.js";
 import { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
 import {
@@ -361,11 +362,7 @@ export function createFollowJsonWriter(
 
 function parseTailCount(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
-  const parsed = Number.parseInt(raw, 10);
-  if (Number.isNaN(parsed) || parsed < 0) {
-    return undefined;
-  }
-  return parsed;
+  return parseSafeInteger(raw);
 }
 
 function parseSinceTimestamp(raw: string | undefined): number | undefined {
