@@ -20,13 +20,28 @@ pub enum ImageSource {
 }
 
 pub fn resolve_image_source(url: &str) -> Option<ImageSource> {
-    let parsed = Url::parse(url.trim()).ok()?;
+    let url = url.trim();
+    let parsed = Url::parse(url).ok()?;
     match parsed.scheme() {
-        "http" | "https" if parsed.has_host() => Some(ImageSource::Remote(parsed.into())),
-        "file" => parsed.to_file_path().ok().map(ImageSource::File),
+        // The parser repairs `https:example.com`, so the slashes are checked on
+        // the authored text.
+        "http" | "https" if has_authority_slashes(url) && parsed.has_host() => {
+            Some(ImageSource::Remote(parsed.into()))
+        }
+        "file" if is_local_file_url(&parsed) => parsed.to_file_path().ok().map(ImageSource::File),
         "data" => embedded_image(parsed.as_str()),
         _ => None,
     }
+}
+
+fn has_authority_slashes(url: &str) -> bool {
+    url.split_once(':')
+        .is_some_and(|(_scheme, rest)| rest.starts_with("//"))
+}
+
+/// A `file:` URL on this machine. A named host is a network share on Windows.
+fn is_local_file_url(url: &Url) -> bool {
+    matches!(url.host_str(), None | Some("") | Some("localhost"))
 }
 
 /// A `data:` URL whose media type names a format GPUI decodes. Both the base64
@@ -91,6 +106,8 @@ mod tests {
             "C:\\Users\\a.png",
             "ftp://example.com/a.png",
             "file://remote-host/share/a.png",
+            "https:example.com/a.png",
+            "http:/example.com/a.png",
             "javascript:alert(1)",
         ] {
             assert_eq!(resolve_image_source(url), None, "{url:?} must not load");

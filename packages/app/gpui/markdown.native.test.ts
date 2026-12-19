@@ -333,7 +333,10 @@ test.skipIf(!endpoint || !markdownFixture)(
         response.end(bluePng);
       });
       server = imageServer;
-      await new Promise<void>((resolve) => imageServer.listen(0, "127.0.0.1", resolve));
+      await new Promise<void>((resolve, reject) => {
+        imageServer.once("error", reject);
+        imageServer.listen(0, "127.0.0.1", resolve);
+      });
 
       // The fixture's image frame is 320x120 and the pictures are 4:1, so contain letterboxes them top and bottom instead of stretching them.
       const expectContainedWideImage = async (
@@ -373,6 +376,8 @@ test.skipIf(!endpoint || !markdownFixture)(
 
       // An inline image sits inside the text line instead of collapsing to its alt text.
       const inlineFrame = await captureRaw((await nodeWithId("image-inline")).tag);
+      // One text line tall: the picture shares the sentence's line rather than wrapping below it.
+      expect(inlineFrame.height).toBeLessThan(45);
       const dot = pixelBounds(inlineFrame, isMagenta);
       expect(dot).not.toBeNull();
       expect(Math.abs(dot!.width - dot!.height)).toBeLessThanOrEqual(2);

@@ -749,6 +749,7 @@ impl<'a> LayoutEngine<'a> {
             }
         }
 
+        let label = text_with_image_alts(&plain_text, &inline_images);
         for image in inline_images {
             let rects = rich_text_range_rects(&paragraph, box_w.max(1.0), image.byte_range.clone());
             let Some(&(rx, ry, rw, rh)) = rects.first() else {
@@ -791,7 +792,7 @@ impl<'a> LayoutEngine<'a> {
                     links,
                 }));
         }
-        (w, h, plain_text)
+        (w, h, label)
     }
 
     fn layout_children(
@@ -1799,6 +1800,20 @@ fn collect_node_text(node: &AstNode, out: &mut String) {
     }
 }
 
+/// The paragraph's text as a reader would say it: each inline image's reserved
+/// room is replaced by its alt text, for events that report the text.
+fn text_with_image_alts(plain_text: &str, images: &[InlineImageSpan]) -> String {
+    let mut label = String::with_capacity(plain_text.len());
+    let mut cursor = 0;
+    for image in images {
+        label.push_str(&plain_text[cursor..image.byte_range.start]);
+        label.push_str(&image.alt_text);
+        cursor = image.byte_range.end;
+    }
+    label.push_str(&plain_text[cursor..]);
+    label
+}
+
 fn image_alt_text(node: &AstNode) -> String {
     if let Some(alt) = node.attr("alt").filter(|s| !s.is_empty()) {
         return alt.to_string();
@@ -2300,6 +2315,32 @@ mod tests {
         assert!(para.plain_text.contains('\u{a0}'), "no room reserved");
         assert!(para.plain_text.starts_with("before "));
         assert!(para.plain_text.ends_with(" after"));
+    }
+
+    #[test]
+    fn task_item_text_keeps_the_alt_text_of_an_inline_image() {
+        let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "ast": { "type": "Document", "children": [{
+                "type": "UnorderedList",
+                "children": [{
+                    "type": "ListItem",
+                    "attributes": { "isTask": "true", "taskChecked": "false" },
+                    "children": [{
+                        "type": "Paragraph",
+                        "children": [
+                            { "type": "Text", "content": "ship " },
+                            { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "badge" } }
+                        ]
+                    }]
+                }]
+            }]},
+            "enableTaskListItemToggle": true,
+            "style": { "paragraph": { "fontSize": 15, "lineHeight": 21 }, "inlineImage": { "size": 21 } }
+        }))
+        .unwrap();
+        let doc = layout_document(&snap, Some(320.0));
+        assert_eq!(doc.task_toggles.len(), 1, "one task item");
+        assert_eq!(doc.task_toggles[0].text, "ship badge");
     }
 
     #[test]
