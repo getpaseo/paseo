@@ -394,6 +394,7 @@ import { WorktreeRequestError } from "./worktree-errors.js";
 import { toWireError } from "./wire-error.js";
 import { parseGitRemoteLocation } from "@getpaseo/protocol/git-remote";
 import {
+  validateDirectoryName,
   createProjectDirectory,
   ProjectDirectoryRequestError,
 } from "./project-directory-service.js";
@@ -9674,7 +9675,8 @@ export class Session {
       });
       normalizedRepo = repo.displayName;
       const targetParent = resolve(expandTilde(request.targetDirectory.trim()));
-      checkoutPath = resolve(targetParent, repo.name);
+      if (request.folderName !== undefined) validateDirectoryName(request.folderName);
+      checkoutPath = resolve(targetParent, request.folderName ?? repo.name);
       if (!isPathInsideRoot(targetParent, checkoutPath)) {
         throw new Error("Resolved checkout path must stay inside the target directory");
       }
