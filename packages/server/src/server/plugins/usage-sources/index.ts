@@ -184,6 +184,8 @@ export class UsageSourceRegistry {
   >();
   private readonly discoveryEpochBySource = new Map<string, number>();
   private readonly discoveryKeyEpoch = new Map<string, number>();
+  /** Bumped per source when its cached reports are invalidated, so older in-flight fetches cannot write back. */
+  private readonly cacheEpochBySource = new Map<string, number>();
   private readonly cache = new Map<
     string,
     { at: number; staleAt: number; entry: UsageReportEntry }
@@ -275,6 +277,47 @@ export class UsageSourceRegistry {
     this.discoveryCache.clear();
     this.discoveryInFlight.clear();
     this.discoveryKeyEpoch.clear();
+  }
+
+  private cacheEpoch(sourceId: string): number {
+    return this.cacheEpochBySource.get(sourceId) ?? 0;
+  }
+
+  /**
+   * Drops cached reports, backoff and in-flight results for usage sources tied to any of the given
+   * providers (for example after their account changed). Other sources keep their last results,
+   * including manual ones that only refresh on request.
+   */
+  invalidateProviders(providers: readonly string[]): void {
+    const affected = [...this.sources.values()].filter(
+      (source) =>
+        (source.provider !== undefined && providers.includes(source.provider)) ||
+        (source.providers?.some((provider) => providers.includes(provider)) ?? false),
+    );
+    if (affected.length === 0) return;
+    for (const source of affected) {
+      const prefix = `${source.id}:`;
+      this.cacheEpochBySource.set(source.id, this.cacheEpoch(source.id) + 1);
+      this.invalidateDiscovery(source.id);
+      deletePrefixed(this.cache, prefix);
+      deletePrefixed(this.successful, prefix);
+      deletePrefixed(this.pending, prefix);
+      deletePrefixed(this.failures, prefix);
+      deletePrefixed(this.backoff, prefix);
+      this.clearPrefixedBackoffTimers(prefix);
+      // The old account's locators and fetch inputs must not serve a targeted refresh; the next
+      // listing rediscovers them.
+      deletePrefixed(this.defaults, prefix);
+      for (const reports of this.defaultsByScope.values()) deletePrefixed(reports, prefix);
+      for (const agent of this.byAgent.values()) deletePrefixed(agent.reports, prefix);
+      deletePrefixed(this.known, prefix);
+      for (const bySource of this.observedAgents.values()) bySource.delete(source.id);
+      for (const target of this.byTarget.values()) {
+        deletePrefixed(target.reports, prefix);
+        target.at = Number.NEGATIVE_INFINITY;
+      }
+    }
+    this.targetDiscovery.clear();
   }
 
   /** Called with each report the registry updates on its own, outside any list request. */
@@ -1224,6 +1267,19 @@ export class UsageSourceRegistry {
     return pending;
   }
 
+  /** Accounts discovered under the source's current epoch; a result that an invalidation overtook is dropped and discovery runs again. */
+  private async discoverCurrentAccounts(
+    source: UsageSource,
+    sourceScope: UsageScope,
+    forceRefresh: boolean,
+  ): Promise<DiscoveredAccount[]> {
+    for (;;) {
+      const epochAtStart = this.cacheEpoch(source.id);
+      const accounts = await this.resolveDiscoveredAccounts(source, sourceScope, forceRefresh);
+      if (epochAtStart === this.cacheEpoch(source.id)) return accounts;
+    }
+  }
+
   private async discoverSource(
     source: UsageSource,
     {
@@ -1251,7 +1307,7 @@ export class UsageSourceRegistry {
           }
         : scope;
     try {
-      const accounts = await this.resolveDiscoveredAccounts(source, sourceScope, forceRefresh);
+      const accounts = await this.discoverCurrentAccounts(source, sourceScope, forceRefresh);
       for (const account of accounts) {
         const id = `${source.id}:${account.key}`;
         const known = reports.get(id);
@@ -1383,6 +1439,7 @@ export class UsageSourceRegistry {
       }
       return Promise.resolve(promoted);
     }
+    const epochAtStart = this.cacheEpoch(known.source.id);
     const request = (async () => {
       const fetchedAt = new Date(this.now()).toISOString();
       const outcome = await this.fetchWithFallback(known, discoveredReports);
@@ -1431,6 +1488,7 @@ export class UsageSourceRegistry {
         }
       }
       if (
+        epochAtStart === this.cacheEpoch(known.source.id) &&
         this.sources.get(known.source.id) === known.source &&
         this.activeCacheKeys().has(cacheKey)
       ) {

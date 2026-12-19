@@ -1,17 +1,15 @@
 import { ComposerEditingScope } from "@/composer/editing-session";
 import React, { useMemo, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { RenderErrorBoundary } from "@/components/render-error-boundary";
+import { RenderErrorFallback } from "@/components/render-error-fallback";
 import {
   useSwitchDestination,
   useSwitchDestinationReport,
   type FirstContent,
 } from "@/mobile-panels/switch-cover";
-import { Alert } from "@/components/ui/alert";
-import { Button } from "@/components/ui/button";
 import {
   createPaneFocusContextValue,
   PaneFocusProvider,
@@ -111,13 +109,14 @@ function PanelRenderError({ error, onRetry }: { error: string; onRetry: () => vo
   const switchDestination = useSwitchDestination();
   useSwitchDestinationReport(switchDestination, PANEL_ERROR_CONTENT);
   return (
-    <View style={styles.renderError} testID="panel-render-error">
-      <Alert variant="error" title={t("panels.renderError.title")} description={error}>
-        <Button variant="outline" size="sm" onPress={onRetry} testID="panel-render-error-retry">
-          {t("common.actions.retry")}
-        </Button>
-      </Alert>
-    </View>
+    <RenderErrorFallback
+      title={t("panels.renderError.title")}
+      error={error}
+      onRetry={onRetry}
+      style={styles.renderError}
+      testID="panel-render-error"
+      retryTestID="panel-render-error-retry"
+    />
   );
 }
 

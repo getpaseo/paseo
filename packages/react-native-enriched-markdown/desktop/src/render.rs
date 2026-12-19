@@ -2,9 +2,9 @@ use crate::interaction::{release_table_scroll, InteractionState};
 use crate::layout::{BulletKind, LaidOutDocument, LaidOutItem};
 use crate::model::hs_color;
 use gpui::{
-    div, img, px, AnyElement, App, Bounds, CursorStyle, Element, ElementId, GlobalElementId,
-    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ObjectFit, ParentElement,
-    Pixels, SharedUri, StatefulInteractiveElement, Style, Styled, StyledImage, Window,
+    div, px, AnyElement, App, Bounds, CursorStyle, Element, ElementId, GlobalElementId,
+    InspectorElementId, InteractiveElement, IntoElement, LayoutId, ParentElement, Pixels,
+    StatefulInteractiveElement, Style, Styled, StyledImage, Window,
 };
 use react_native_gpui::host_component::{
     rich_text_element, RichParagraph, RichTextAlign, RichTextRun,
@@ -233,9 +233,10 @@ pub fn render_document(
                 y,
                 width,
                 height,
-                url,
                 alt_text,
                 border_radius,
+                source,
+                ..
             } => {
                 let mut frame = div()
                     .absolute()
@@ -248,31 +249,45 @@ pub fn render_document(
                 if *border_radius > 0.0 {
                     frame = frame.rounded(px(*border_radius));
                 }
-                if url.starts_with("http://") || url.starts_with("https://") {
-                    frame = frame.child(
-                        img(SharedUri::from(url.clone()))
-                            .w(px(width.max(0.0)))
-                            .h(px(height.max(0.0)))
-                            .object_fit(ObjectFit::Contain),
-                    );
-                } else if !alt_text.is_empty() {
-                    let alt_para = RichParagraph {
-                        runs: vec![RichTextRun {
-                            text: alt_text.clone(),
-                            size: 13.0,
-                            color: 0xFF64_748B,
-                            ..Default::default()
-                        }],
-                        text_align: RichTextAlign::Center,
-                        max_lines: 2,
-                    };
-                    frame = frame.p(px(8.0)).child(rich_text_element(
-                        &alt_para,
-                        (width - 16.0).max(1.0),
-                        32.0,
-                    ));
+                match source {
+                    Some(source) => {
+                        let alt = alt_text.clone();
+                        let (w, h) = (width.max(0.0), height.max(0.0));
+                        frame = frame.child(
+                            source
+                                .picture()
+                                .w(px(w))
+                                .h(px(h))
+                                .with_fallback(move || alt_label(&alt, w)),
+                        );
+                    }
+                    None => frame = frame.child(alt_label(alt_text, width.max(0.0))),
                 }
                 frame.into_any_element()
+            }
+            LaidOutItem::InlineImage {
+                x,
+                y,
+                width,
+                height,
+                source,
+            } => {
+                // A picture that cannot load leaves the gap empty: an alt label
+                // would not fit the line.
+                div()
+                    .absolute()
+                    .left(px(*x))
+                    .top(px(*y))
+                    .w(px(width.max(0.0)))
+                    .h(px(height.max(0.0)))
+                    .child(
+                        source
+                            .picture()
+                            .w(px(width.max(0.0)))
+                            .h(px(height.max(0.0)))
+                            .with_fallback(|| div().into_any_element()),
+                    )
+                    .into_any_element()
             }
         };
         root = root.child(element);
@@ -376,6 +391,26 @@ impl Element for TableScrollLifecycle {
         _cx: &mut App,
     ) {
     }
+}
+
+fn alt_label(alt_text: &str, width: f32) -> AnyElement {
+    if alt_text.is_empty() {
+        return div().into_any_element();
+    }
+    let alt_para = RichParagraph {
+        runs: vec![RichTextRun {
+            text: alt_text.to_string(),
+            size: 13.0,
+            color: 0xFF64_748B,
+            ..Default::default()
+        }],
+        text_align: RichTextAlign::Center,
+        max_lines: 2,
+    };
+    div()
+        .p(px(8.0))
+        .child(rich_text_element(&alt_para, (width - 16.0).max(1.0), 32.0))
+        .into_any_element()
 }
 
 fn render_bullet(x: f32, y: f32, width: f32, line_height: f32, kind: &BulletKind) -> AnyElement {

@@ -1,8 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "vitest";
 import sharp from "sharp";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { connectGpuiDriver, type GpuiDriver } from "./driver-client";
+import { MAGENTA_RING_PNG_DATA_URI, RED_PNG_DATA_URI } from "./markdown-image-fixtures";
 
 const endpoint = process.env.PASEO_GPUI_TEST_URL;
 const token = process.env.PASEO_GPUI_TEST_TOKEN;
@@ -23,28 +28,8 @@ async function nodeWithId(testID: string) {
   return driver.nodeWithId(testID, true);
 }
 
-async function captureRaw(tag: number) {
-  let png: string | undefined;
-  await expect
-    .poll(
-      async () => {
-        try {
-          const res = await driver.request<{ png: string }>("screenshot", { tag });
-          png = res.png;
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      { timeout: 10_000, interval: 100 },
-    )
-    .toBe(true);
-  const bytes = Buffer.from(png!, "base64");
-  const { data, info } = await sharp(bytes)
-    .removeAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  return { bytes, data, width: info.width, height: info.height, channels: info.channels };
+function captureRaw(tag: number) {
+  return driver.captureElement(tag);
 }
 
 function diffPixelCount(
@@ -71,20 +56,43 @@ function diffPixelCount(
   return diff;
 }
 
-function countMatchingPixels(
-  img: { data: Buffer; width: number; height: number; channels: number },
-  pred: (r: number, g: number, b: number, x: number, y: number) => boolean,
-) {
+type Raw = Awaited<ReturnType<typeof captureRaw>>;
+interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
+type PixelPredicate = (r: number, g: number, b: number, x: number, y: number) => boolean;
+
+/** Walks the frame once and reports how many pixels match and the box around them. */
+function scanPixels(img: Raw, pred: PixelPredicate) {
   let count = 0;
+  let minX = img.width;
+  let minY = img.height;
+  let maxX = -1;
+  let maxY = -1;
   for (let y = 0; y < img.height; y++) {
     for (let x = 0; x < img.width; x++) {
       const i = (y * img.width + x) * img.channels;
-      if (pred(img.data[i]!, img.data[i + 1]!, img.data[i + 2]!, x, y)) {
-        count++;
-      }
+      if (!pred(img.data[i]!, img.data[i + 1]!, img.data[i + 2]!, x, y)) continue;
+      count++;
+      minX = Math.min(minX, x);
+      minY = Math.min(minY, y);
+      maxX = Math.max(maxX, x);
+      maxY = Math.max(maxY, y);
     }
   }
-  return count;
+  const bounds =
+    count === 0 ? null : { width: maxX - minX + 1, height: maxY - minY + 1, minX, maxX };
+  return { count, bounds };
+}
+
+function countMatchingPixels(img: Raw, pred: PixelPredicate) {
+  return scanPixels(img, pred).count;
+}
+
+function pixelBounds(img: Raw, pred: PixelPredicate) {
+  return scanPixels(img, pred).bounds;
 }
 
 test.skipIf(!endpoint || !markdownFixture)(
@@ -277,4 +285,122 @@ test.skipIf(!endpoint || !markdownFixture)(
     }
   },
   30_000,
+);
+
+const isRed = (r: number, g: number, b: number) => r > 190 && g < 80 && b < 80;
+const isGreen = (r: number, g: number, b: number) => g > 140 && r < 80 && b < 110;
+const isBlue = (r: number, g: number, b: number) => b > 200 && r < 80 && g < 130;
+const isMagenta = (r: number, g: number, b: number) => r > 160 && b > 180 && g < 90;
+const anyImage = (r: number, g: number, b: number) =>
+  isRed(r, g, b) || isGreen(r, g, b) || isBlue(r, g, b) || isMagenta(r, g, b);
+const isTextInk = (r: number, g: number, b: number) => r < 90 && g < 90 && b < 110;
+const isAltLabelInk = (r: number, g: number, b: number) => r < 140 && g < 150 && b < 170;
+
+async function solidPng(width: number, height: number, color: Rgb) {
+  return sharp({ create: { width, height, channels: 3, background: color } })
+    .png()
+    .toBuffer();
+}
+
+test.skipIf(!endpoint || !markdownFixture)(
+  "EnrichedMarkdown paints images from data, file and local HTTP URLs and falls back to alt text",
+  async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "paseo-gpui-markdown-images-"));
+    let server: Server | undefined;
+
+    try {
+      const filePath = path.join(directory, "green.png");
+      writeFileSync(filePath, await solidPng(80, 20, { r: 22, g: 163, b: 74 }));
+      const bluePng = await solidPng(80, 20, { r: 37, g: 99, b: 235 });
+      const imageServer = createServer((_request, response) => {
+        response.writeHead(200, { "content-type": "image/png" });
+        response.end(bluePng);
+      });
+      server = imageServer;
+      await new Promise<void>((resolve, reject) => {
+        imageServer.once("error", reject);
+        imageServer.listen(0, "127.0.0.1", resolve);
+      });
+
+      // The fixture's image frame is 320x120 and the pictures are 4:1, so contain letterboxes them top and bottom instead of stretching them.
+      const expectContainedWideImage = async (
+        testID: string,
+        color: (r: number, g: number, b: number) => boolean,
+      ) => {
+        await expect
+          .poll(async () => {
+            const frame = await captureRaw((await nodeWithId(testID)).tag);
+            const bounds = pixelBounds(frame, color);
+            if (!bounds) return null;
+            return {
+              ratio: Math.round(bounds.width / bounds.height),
+              fillsFrameWidth: bounds.width > frame.width * 0.9,
+              letterboxedVertically: bounds.height < frame.height * 0.9,
+            };
+          })
+          .toEqual({ ratio: 4, fillsFrameWidth: true, letterboxedVertically: true });
+      };
+
+      await expectContainedWideImage("image-data", isRed);
+
+      const sources = await nodeWithId("image-sources");
+      await driver.replaceText(
+        sources.tag,
+        `http://127.0.0.1:${(imageServer.address() as AddressInfo).port}/blue.png ${pathToFileURL(filePath).href}`,
+      );
+      await expectContainedWideImage("image-file", isGreen);
+      await expectContainedWideImage("image-http", isBlue);
+
+      // An unreachable URL and a relative path both end on the alt text and never paint a
+      // picture. The unreachable load fails on its own schedule, so wait for its fallback.
+      for (const testID of ["image-unreachable", "image-relative"]) {
+        const { tag } = await nodeWithId(testID);
+        await expect
+          .poll(async () => countMatchingPixels(await captureRaw(tag), isAltLabelInk), {
+            message: testID,
+          })
+          .toBeGreaterThan(20);
+        expect(countMatchingPixels(await captureRaw(tag), anyImage), testID).toBe(0);
+      }
+
+      // An inline image sits inside the text line instead of collapsing to its alt text.
+      const inlineFrame = await captureRaw((await nodeWithId("image-inline")).tag);
+      // One text line tall: the picture shares the sentence's line rather than wrapping below it.
+      expect(inlineFrame.height).toBeLessThan(45);
+      const dot = pixelBounds(inlineFrame, isMagenta);
+      expect(dot).not.toBeNull();
+      expect(Math.abs(dot!.width - dot!.height)).toBeLessThanOrEqual(2);
+      expect(dot!.height).toBeLessThanOrEqual(inlineFrame.height);
+      // The words before and after the picture are both there, and none of their ink
+      // sits in the picture's columns. The picture is a ring, so a word sliding under it
+      // would show through the transparent middle.
+      const inkInPictureColumns = countMatchingPixels(
+        inlineFrame,
+        (r, g, b, x) => x >= dot!.minX && x <= dot!.maxX && isTextInk(r, g, b),
+      );
+      expect(inkInPictureColumns).toBe(0);
+      expect(
+        countMatchingPixels(inlineFrame, (r, g, b, x) => x < dot!.minX && isTextInk(r, g, b)),
+      ).toBeGreaterThan(50);
+      expect(
+        countMatchingPixels(inlineFrame, (r, g, b, x) => x > dot!.maxX && isTextInk(r, g, b)),
+      ).toBeGreaterThan(50);
+
+      // Pressing an inline image reports its URL and alt text.
+      await driver.click((await nodeWithId("image-press-inline")).tag);
+      await expect
+        .poll(async () => (await nodeWithId("image-event")).text)
+        .toBe(`Inline press alt:${MAGENTA_RING_PNG_DATA_URI}`);
+
+      // Pressing a block image reports its URL and alt text.
+      await driver.click((await nodeWithId("image-press")).tag);
+      await expect
+        .poll(async () => (await nodeWithId("image-event")).text)
+        .toBe(`Press alt:${RED_PNG_DATA_URI}`);
+    } finally {
+      server?.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+  60_000,
 );

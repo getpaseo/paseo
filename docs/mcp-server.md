@@ -2,7 +2,7 @@
 
 The MCP Server gives clients outside Paseo, such as Claude Code, Codex, or a script, Paseo's top-level tools over HTTP. It is off by default. A client sends a Bearer token the owner created, or signs in through OAuth and waits for the owner to approve it. With both turned off, every client gets the default permissions.
 
-Code lives in `packages/server/src/server/mcp-server/` (server), `packages/app/src/mcp-server/` (Settings and setup guides), and `packages/protocol/src/mcp-server.ts` (wire schemas and access presets). The public guide is [public-docs/mcp.md](../public-docs/mcp.md#connect-other-mcp-clients).
+Code lives in `packages/server/src/server/mcp-server/` (server), `packages/app/src/mcp-server/` (Settings and setup guides), and `packages/protocol/src/mcp-server.ts` (wire schemas and access presets). The public guide is [public-docs/mcp.md](../public-docs/mcp.md#external-mcp-server).
 
 ## Addresses and tunnel isolation
 

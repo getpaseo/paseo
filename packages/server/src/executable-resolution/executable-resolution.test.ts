@@ -386,6 +386,39 @@ describe("findExecutable", () => {
       Object.defineProperty(process, "platform", { value: originalPlatform, writable: true });
     }
   });
+
+  test("searches fallbackDirs only after PATH misses and keys cache by fallbackDirs", async () => {
+    const emptyPathDir = makeTempDir();
+    const primaryPathDir = makeTempDir();
+    const fallbackDir = makeTempDir();
+    const cmdName = "paseo-fallback-cmd";
+    const fallbackBin = writeExecutable(
+      path.join(fallbackDir, process.platform === "win32" ? `${cmdName}.cmd` : cmdName),
+      process.platform === "win32" ? "@echo off\r\nexit /b 0\r\n" : "#!/bin/sh\nexit 0\n",
+    );
+
+    await expect(
+      findExecutable(cmdName, { env: { PATH: emptyPathDir }, probe: false }),
+    ).resolves.toBeNull();
+
+    const resolvedFallback = await findExecutable(cmdName, {
+      env: { PATH: emptyPathDir },
+      fallbackDirs: [fallbackDir],
+      probe: false,
+    });
+    expect(resolvedFallback?.toLowerCase()).toBe(fallbackBin.toLowerCase());
+
+    const pathBin = writeExecutable(
+      path.join(primaryPathDir, process.platform === "win32" ? `${cmdName}.cmd` : cmdName),
+      process.platform === "win32" ? "@echo off\r\nexit /b 0\r\n" : "#!/bin/sh\nexit 0\n",
+    );
+    const resolvedPrimary = await findExecutable(cmdName, {
+      env: { PATH: primaryPathDir },
+      fallbackDirs: [fallbackDir],
+      probe: false,
+    });
+    expect(resolvedPrimary?.toLowerCase()).toBe(pathBin.toLowerCase());
+  });
 });
 
 describe("executableExists", () => {

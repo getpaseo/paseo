@@ -1,12 +1,15 @@
 import { useState, useCallback, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
-import { View, type LayoutChangeEvent, type ViewStyle } from "react-native";
+import { Text, View, type LayoutChangeEvent, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import { HostAccountAvatar } from "@/accounts";
 import { Button } from "@/components/ui/button";
+import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { useProviderIcon } from "@/components/provider-icons";
 import { useSessionStore } from "@/stores/session-store";
+import type { ResolvedAuthor } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { isNative } from "@/constants/platform";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
@@ -109,8 +112,52 @@ export function MessageSender({
   );
 }
 
+const AUTHOR_AVATAR_SIZE = 18;
+
+/**
+ * Who wrote a prompt, on the line above its bubble where `MessageSender` sits for an agent.
+ * Draws nothing without an author, which is how a solo thread stays as it was.
+ */
+export function MessageAuthor({
+  serverId,
+  author,
+}: {
+  serverId?: string;
+  author: ResolvedAuthor | null;
+}) {
+  if (!serverId || !author) {
+    return null;
+  }
+  return (
+    <View style={styles.author} testID="user-message-author">
+      <HostAccountAvatar
+        serverId={serverId}
+        accountId={author.accountId}
+        label={author.label}
+        avatarRevision={author.avatarRevision}
+        size={AUTHOR_AVATAR_SIZE}
+      />
+      <Text style={styles.authorName} numberOfLines={1}>
+        {author.label}
+      </Text>
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
   body: { flexShrink: 0 },
+  author: {
+    height: CONTROL_HEIGHTS.sm,
+    maxWidth: "100%",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+  },
+  authorName: {
+    flexShrink: 1,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
   sender: { paddingRight: 0, borderRightWidth: 0, maxWidth: "100%" },
   senderText: { flexShrink: 1 },
   toggle: { alignSelf: "flex-start", paddingHorizontal: 0, minHeight: 0, borderWidth: 0 },

@@ -25,6 +25,11 @@ export function resolveResizeHandleInteraction({
   return isWeb ? "web-pointer" : "native-pointer";
 }
 
+/** The cursor over a divider: the axis the divider resizes along. */
+export function resolveResizeHandleCursor(direction: "horizontal" | "vertical") {
+  return direction === "horizontal" ? "col-resize" : "row-resize";
+}
+
 export interface ResizeHandleDrag {
   move: (deltaRatio: number) => void;
   finish: () => void;

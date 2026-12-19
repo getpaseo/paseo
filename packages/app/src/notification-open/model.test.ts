@@ -72,6 +72,26 @@ describe("notification open", () => {
         data: { buildId: 42 },
       },
     ],
+    [
+      {
+        kind: "plugin",
+        serverId: "h",
+        pluginId: "ci",
+        notificationId: "n-redacted-agent",
+        open: { type: "agent", agentId: "a-1" },
+      },
+      {
+        kind: "plugin",
+        serverId: "h",
+        pluginId: "ci",
+        notificationId: "n-redacted-agent",
+        open: { type: "agent", agentId: "a-1" },
+      },
+    ],
+    [
+      { kind: "plugin", serverId: "h", pluginId: "ci", notificationId: "n-redacted-bare" },
+      { kind: "plugin", serverId: "h", pluginId: "ci", notificationId: "n-redacted-bare" },
+    ],
   ])("parses %j", (data, expected) => {
     expect(parseNotificationOpenTarget(data)).toEqual(expected);
   });

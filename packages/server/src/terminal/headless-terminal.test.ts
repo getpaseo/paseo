@@ -1,23 +1,13 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { createHeadlessTerminal } from "./headless-terminal.js";
+import { cursorColAfter } from "./test-utils/emulator-cursor.js";
 
 const EMOJI_ROW = "A😀👍❤️👋🏽🇰🇷👨‍👩‍👧B";
 // A, six two-column emoji clusters, B.
 const EMOJI_ROW_END_COL = 1 + 6 * 2 + 1;
 
-async function cursorColAfter(text: string): Promise<number> {
-  const terminal = createHeadlessTerminal({ rows: 2, cols: 40 });
-  try {
-    await new Promise<void>((resolve) => terminal.write(text, resolve));
-    return terminal.buffer.active.cursorX;
-  } finally {
-    terminal.dispose();
-  }
-}
-
-describe("createHeadlessTerminal", () => {
+describe("createHeadlessTerminalEmulator", () => {
   it("gives each emoji cluster one two-column cell", async () => {
     expect(await cursorColAfter(EMOJI_ROW)).toBe(EMOJI_ROW_END_COL);
   });
@@ -35,18 +25,15 @@ describe("createHeadlessTerminal", () => {
   // before the module loads. Zero bytes in front of the table make the
   // misread header deterministic.
   it("decodes widths correctly when Node's buffer pool offset is non-zero", () => {
-    const moduleUrl = new URL("./headless-terminal.ts", import.meta.url).href;
+    const helperUrl = new URL("./test-utils/emulator-cursor.ts", import.meta.url).href;
     const script = `
       Buffer.poolSize = 8 * 1024 * 1024;
       const occupied = Buffer.from(new Uint8Array(3 * 1024 * 1024));
       if (occupied.byteOffset !== 0 || occupied.buffer.byteLength !== Buffer.poolSize) {
         throw new Error("expected a fresh shared pool");
       }
-      const { createHeadlessTerminal } = await import(${JSON.stringify(moduleUrl)});
-      const terminal = createHeadlessTerminal({ rows: 2, cols: 40 });
-      await new Promise((resolve) => terminal.write(${JSON.stringify(EMOJI_ROW)}, resolve));
-      process.stdout.write(String(terminal.buffer.active.cursorX));
-      terminal.dispose();
+      const { cursorColAfter } = await import(${JSON.stringify(helperUrl)});
+      process.stdout.write(String(await cursorColAfter(${JSON.stringify(EMOJI_ROW)})));
     `;
     const result = spawnSync(
       process.execPath,
