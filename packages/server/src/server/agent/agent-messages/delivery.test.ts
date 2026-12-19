@@ -11,6 +11,7 @@ import { writeUploadedImage } from "../../file-upload/index.js";
 import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
+  formatAgentMessage,
   parseAgentMessages,
   type AgentMessageQueueStore,
 } from "./index.js";
@@ -2359,7 +2360,7 @@ test.each([undefined, { kind: "agent-message" as const, agentId: "worker" }])(
         return () => listeners.delete(listener);
       },
       dispatch: async (request) => {
-        sent.push(parseAgentMessages(String(request.prompt))?.[0]?.text ?? request.prompt);
+        sent.push(request.prompt);
         running = true;
         return "turn_started";
       },
@@ -2396,12 +2397,15 @@ test.each([undefined, { kind: "agent-message" as const, agentId: "worker" }])(
     running = false;
     for (const listener of listeners) listener("agent-1");
     await command.dispatched;
-    expect(sent).toEqual(["First note", "/goal ship"]);
+    const expected = source
+      ? formatAgentMessage({ id: "u2", source, text: "/goal ship" })
+      : "/goal ship";
+    expect(sent).toEqual(["First note", expected]);
 
     running = false;
     for (const listener of listeners) listener("agent-1");
     await third.dispatched;
-    expect(sent).toEqual(["First note", "/goal ship", "Third note"]);
+    expect(sent).toEqual(["First note", expected, "Third note"]);
     await delivery.close();
   },
 );
@@ -4353,4 +4357,44 @@ test("clearRecipient still announces in-memory removals without stale replay whe
   expect(delivery.hasPending("agent-a")).toBe(false);
   expect(dispatched).toEqual([]);
   await delivery.close();
+});
+
+test("a peer note starting with a slash stays with the interrupt", async () => {
+  const recipient = createRecipient();
+  try {
+    recipient.send("queue", "/README contains the instructions");
+    recipient.send("interrupt", "pause");
+    await recipient.settle();
+    expect(recipient.sent.map((entry) => entry.ids)).toEqual([
+      ["/README contains the instructions", "pause"],
+    ]);
+  } finally {
+    await recipient.delivery.close();
+  }
+});
+test("a queued client command retains its sender on restart", async () => {
+  const store = createMemoryAgentMessageQueueStore();
+  const senders: (boolean | undefined)[] = [];
+  const open = () =>
+    createAgentMessageDelivery({
+      store,
+      isRunning: () => false,
+      dispatch: async (request) => {
+        senders.push(request.userSubmitted);
+        return "turn_started";
+      },
+      onError: (error) => {
+        throw error;
+      },
+    });
+  const first = open();
+  await first.enqueue({ recipientId: "parent", text: "/goal pause", userSubmitted: true });
+  await first.close();
+  const second = open();
+  try {
+    await second.start();
+    await vi.waitFor(() => expect(senders).toEqual([true]), { timeout: 5000 });
+  } finally {
+    await second.close();
+  }
 });

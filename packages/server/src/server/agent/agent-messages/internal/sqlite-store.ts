@@ -57,7 +57,15 @@ CREATE TABLE agent_message_queue_items (
 /** The agent message queue store's schema in the daemon database. */
 export const agentMessageQueueSchema: SchemaModule = {
   name: "agent_message_queues",
-  migrations: [{ up: (sql) => sql.exec(SCHEMA_V1) }],
+  migrations: [
+    { up: (sql) => sql.exec(SCHEMA_V1) },
+    {
+      up: (sql) =>
+        sql.exec(
+          "ALTER TABLE agent_message_queue_items ADD COLUMN user_submitted INTEGER NOT NULL DEFAULT 0 CHECK (user_submitted IN (0, 1))",
+        ),
+    },
+  ],
 };
 
 interface QueueItemRow {
@@ -70,6 +78,7 @@ interface QueueItemRow {
   source_json: string | null;
   session_mode_json: string | null;
   provider_switch_json: string | null;
+  user_submitted: number;
   unarchive: number;
   clear_pending_permissions: number;
   urgency: QueuedMessageUrgency | null;
@@ -81,7 +90,7 @@ interface QueueItemRow {
 
 const ITEM_COLUMNS =
   "recipient_id, id_json, seq, enqueued_at, text_json, attachments_json, source_json, " +
-  "session_mode_json, provider_switch_json, unarchive, clear_pending_permissions, urgency, held, " +
+  "session_mode_json, provider_switch_json, user_submitted, unarchive, clear_pending_permissions, urgency, held, " +
   "state, dispatch_attempted_at, fingerprint_json";
 
 function encodeText(value: string): string {
@@ -101,6 +110,7 @@ function deserializeRow(row: QueueItemRow): PersistedQueuedMessage {
     text: decodeText(row.text_json),
     attachments: JSON.parse(row.attachments_json) as AgentAttachment[],
     source: row.source_json === null ? null : (JSON.parse(row.source_json) as AgentPromptSource),
+    ...(row.user_submitted === 1 ? { userSubmitted: true } : {}),
     unarchive: row.unarchive === 1,
     clearPendingPermissions: row.clear_pending_permissions === 1,
     urgency: row.urgency,
@@ -189,6 +199,7 @@ function buildInsertedRecord(input: {
     text: message.text,
     attachments: structuredClone(message.attachments),
     source: message.source ? structuredClone(message.source) : null,
+    ...(message.userSubmitted ? { userSubmitted: true } : {}),
     unarchive: message.unarchive,
     clearPendingPermissions: message.clearPendingPermissions,
     urgency: message.urgency,
@@ -211,7 +222,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
   const { sql, record } = input;
   sql.run(
     `INSERT INTO agent_message_queue_items (${ITEM_COLUMNS}) ` +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     record.recipientId,
     encodeText(record.id),
     record.seq,
@@ -221,6 +232,7 @@ function insertQueueRow(input: { sql: WriteSql; record: PersistedQueuedMessage }
     record.source === null ? null : JSON.stringify(record.source),
     record.sessionMode === undefined ? null : encodeText(record.sessionMode),
     record.providerSwitch === undefined ? null : JSON.stringify(record.providerSwitch),
+    record.userSubmitted ? 1 : 0,
     record.unarchive ? 1 : 0,
     record.clearPendingPermissions ? 1 : 0,
     record.urgency,

@@ -68,7 +68,6 @@ export type DirectSendResult<Result extends PromptDispatchResult> =
 /** What a queued message is. Urgency and the hold change while it waits. */
 type QueuedContent = Omit<EnqueueStoreInput, "urgency" | "held" | "insertBeforeId">;
 interface Admitted extends QueuedContent {
-  userSubmitted?: boolean;
   /** claimed: a dispatch has it. It leaves the queue when the provider admits the prompt. */
   state: "queued" | "claimed" | "withdrawn" | "rejected";
   /** A steer or interrupt that was not released yet. After a Stop it waits like any other message. */
@@ -388,14 +387,12 @@ function beforeSwitch(messages: Admitted[]): Admitted[] {
   return index < 0 ? messages : messages.slice(0, index);
 }
 
-interface DispatchBoundary {
-  readonly prompt: AgentPromptInput;
-  readonly sessionMode?: string;
-  readonly providerSwitch?: QueuedProviderSwitch;
-}
-
-function travelsAlone(entry: DispatchBoundary): boolean {
-  return Boolean(entry.providerSwitch) || isCommand(entry.prompt);
+function travelsAlone(message: Admitted, dispatch: "urgent" | "idle"): boolean {
+  if (message.providerSwitch) return true;
+  // Urgent commands have already been offered to the provider. A peer note like
+  // "/README contains instructions" must stay with the interrupt that releases it.
+  if (dispatch === "urgent" && message.source) return false;
+  return isCommand(message.text);
 }
 
 function hasConflictingSessionMode(input: {
@@ -411,16 +408,12 @@ function hasConflictingSessionMode(input: {
  * Provider switches, explicitly conflicting session modes and slash commands require
  * separate, ordered dispatches.
  */
-function dispatchGroups<Entry>(input: {
-  entries: readonly Entry[];
-  boundaryOf: (entry: Entry) => DispatchBoundary;
-}): Entry[][] {
-  const groups: Entry[][] = [];
-  let group: Entry[] = [];
+function modeGroups(messages: readonly Admitted[], dispatch: "urgent" | "idle"): Admitted[][] {
+  const groups: Admitted[][] = [];
+  let group: Admitted[] = [];
   let mode: string | undefined;
-  for (const entry of input.entries) {
-    const boundary = input.boundaryOf(entry);
-    if (travelsAlone(boundary)) {
+  for (const entry of messages) {
+    if (travelsAlone(entry, dispatch)) {
       if (group.length) {
         groups.push(group);
         group = [];
@@ -431,29 +424,17 @@ function dispatchGroups<Entry>(input: {
     }
     if (
       group.length > 0 &&
-      hasConflictingSessionMode({ groupMode: mode, nextMode: boundary.sessionMode })
+      hasConflictingSessionMode({ groupMode: mode, nextMode: entry.sessionMode })
     ) {
       groups.push(group);
       group = [];
       mode = undefined;
     }
     group.push(entry);
-    mode ??= boundary.sessionMode;
+    mode ??= entry.sessionMode;
   }
   if (group.length) groups.push(group);
   return groups;
-}
-
-function boundaryOfAdmitted(message: Admitted): DispatchBoundary {
-  return {
-    prompt: message.text,
-    sessionMode: message.sessionMode,
-    providerSwitch: message.providerSwitch,
-  };
-}
-
-function modeGroups(messages: readonly Admitted[]): Admitted[][] {
-  return dispatchGroups({ entries: messages, boundaryOf: boundaryOfAdmitted });
 }
 
 function toUploadedImageAttachments(
@@ -1010,7 +991,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         : segment.filter((message) => !isHumanQueued(message));
     const [head] = released;
     if (!head) return false;
-    const now = head.providerSwitch ? [head] : (modeGroups(released)[0] ?? []);
+    const now = head.providerSwitch ? [head] : (modeGroups(released, "urgent")[0] ?? []);
     // A non-steering provider keeps agent/finish steer messages queued until turn end rather
     // than interrupting it. Human promotions ("Send now") and interrupts still replace it.
     if (running && behavior === "steer" && !replaceActiveTurn && !canSteer(recipientId)) {
@@ -1058,7 +1039,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       await offerOutOfBand(recipientId, beforeSwitch(ahead), stopped, running, onDispatched);
     // Later mode groups stay queued for the turn ends that follow.
     if (waiting() && !isRunning(recipientId))
-      await deliver(recipientId, modeGroups(ahead.filter(isQueued))[0] ?? [], stopped, {
+      await deliver(recipientId, modeGroups(ahead.filter(isQueued), "idle")[0] ?? [], stopped, {
         idleOnly: true,
         onDispatched,
       });
@@ -1233,6 +1214,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         source: item.source,
         sessionMode: item.sessionMode,
         providerSwitch: item.providerSwitch,
+        userSubmitted: item.userSubmitted,
         unarchive: item.unarchive,
         clearPendingPermissions: item.clearPendingPermissions,
         fingerprint: item.fingerprint,
@@ -1426,6 +1408,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         source,
         sessionMode: message.sessionMode,
         providerSwitch: message.providerSwitch,
+        userSubmitted: message.userSubmitted,
         unarchive: message.unarchive !== false,
         clearPendingPermissions: message.clearPendingPermissions === true,
         fingerprint,
@@ -1433,7 +1416,6 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       { urgency: activeTurnBehavior === "queue" ? null : activeTurnBehavior, held: false },
       receiptFor(recipientId, activeTurnBehavior, source),
     );
-    item.userSubmitted = message.userSubmitted;
     item.beforeDispatch = message.beforeDispatch;
     item.onDispatch = message.onDispatch;
     if (item.state === "queued") admit(item, insertBeforeId);

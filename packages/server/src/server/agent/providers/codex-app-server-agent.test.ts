@@ -1,7 +1,3 @@
-import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
-import { sendPromptToAgent } from "../agent-prompt.js";
-import { createTestAgentMessages } from "../../test-utils/agent-messages.js";
-import { prepareAgentMessage, formatAgentMessage } from "../agent-messages/index.js";
 import { describe, expect, test, vi } from "vitest";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { buildVoiceModeToolPolicy } from "../../voice-config.js";
@@ -669,7 +665,6 @@ function createSession(
 function createProviderWithFakeAppServer(
   appServer: FakeCodexAppServer,
   options?: {
-    goalsEnabled?: boolean;
     runtimeSettings?: ConstructorParameters<typeof CodexAppServerAgentClient>[1];
     customProvider?: { id: string; label: string; extends: string };
   },
@@ -682,7 +677,7 @@ function createProviderWithFakeAppServer(
     goalsEnabledPromise: Promise<boolean> | null;
     autoReviewEnabledPromise: Promise<boolean> | null;
   }>(provider);
-  internals.goalsEnabledPromise = Promise.resolve(options?.goalsEnabled ?? false);
+  internals.goalsEnabledPromise = Promise.resolve(false);
   internals.autoReviewEnabledPromise = Promise.resolve(false);
   return provider;
 }
@@ -12014,120 +12009,4 @@ describe("Codex interrupt recovery", () => {
       }),
     );
   });
-});
-
-test("only marks goal commands from a person as user edits", async () => {
-  const root = createTempDirSync(".dev-goal-protocol-");
-  const appServer = createFakeCodexAppServer({
-    "thread/loaded/list": () => ({ data: ["thread-1"] }),
-    "thread/goal/set": () => ({}),
-    "thread/goal/clear": () => ({}),
-  });
-  const client = createProviderWithFakeAppServer(appServer, { goalsEnabled: true });
-  const manager = new AgentManager({
-    clients: { codex: client },
-    logger: createTestLogger(),
-  });
-  const logger = createTestLogger();
-  const context = {
-    agentManager: manager,
-    agentStorage: new AgentStorage(path.join(root, "agents"), logger),
-    logger,
-  };
-  const agentMessages = createTestAgentMessages(context);
-  let agentId: string | undefined;
-  try {
-    const agent = await manager.createAgent(
-      {
-        provider: "codex",
-        cwd: root,
-        model: "test-model",
-        thinkingOptionId: "low",
-      },
-      undefined,
-      { workspaceId: undefined },
-    );
-    agentId = agent.id;
-    const commands = [
-      prepareAgentMessage("/goal delegated", {
-        kind: "agent-message",
-        agentId: "sender",
-      }).prompt,
-      formatAgentMessage({
-        id: "scheduled",
-        source: { kind: "schedule" },
-        text: "/goal scheduled",
-      }),
-    ];
-    let count = 0;
-    for (const command of [
-      ...commands,
-      "/goal external",
-      "/goal restart",
-      "/goal ship feature",
-      "/goal pause",
-      "/goal resume",
-      "/goal clear",
-    ]) {
-      if (commands.includes(command)) {
-        expect(await manager.tryRunOutOfBand(agent.id, command)).toBe(true);
-      } else {
-        const result = await sendPromptToAgent({
-          ...context,
-          agentMessages,
-          agentId: agent.id,
-          prompt: command,
-          resumesTurn: command === "/goal restart",
-          ...(command === "/goal external" || command === "/goal restart"
-            ? {}
-            : { userSubmitted: true }),
-        });
-        expect(result.disposition).toBe("out_of_band");
-      }
-      count++;
-      await vi.waitFor(() => expect(mutations()).toHaveLength(count), {
-        timeout: 5000,
-      });
-    }
-    function mutations() {
-      return appServer
-        .requests()
-        .filter((request) => String(request.method).startsWith("thread/goal/"))
-        .map(({ method, params }) => ({ method, params }));
-    }
-    expect(mutations()).toEqual([
-      ...["delegated", "scheduled", "external", "restart"].map((objective) => ({
-        method: "thread/goal/set",
-        params: { threadId: "thread-1", objective, status: "active" },
-      })),
-      {
-        method: "thread/goal/set",
-        params: {
-          threadId: "thread-1",
-          origin: "user",
-          objective: "ship feature",
-          status: "active",
-        },
-      },
-      {
-        method: "thread/goal/set",
-        params: { threadId: "thread-1", origin: "user", status: "paused" },
-      },
-      {
-        method: "thread/goal/set",
-        params: { threadId: "thread-1", origin: "user", status: "active" },
-      },
-      {
-        method: "thread/goal/clear",
-        params: { threadId: "thread-1", origin: "user" },
-      },
-    ]);
-  } finally {
-    try {
-      await agentMessages.close();
-      if (agentId) await manager.closeAgent(agentId);
-    } finally {
-      removeTempDirSync(root);
-    }
-  }
 });

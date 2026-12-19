@@ -18,6 +18,7 @@ export interface PersistedQueuedMessage {
   sessionMode?: string;
   /** The recipient moves to this provider before the message runs there, alone. */
   providerSwitch?: QueuedProviderSwitch;
+  userSubmitted?: boolean;
   unarchive: boolean;
   clearPendingPermissions: boolean;
   urgency: QueuedMessageUrgency | null;

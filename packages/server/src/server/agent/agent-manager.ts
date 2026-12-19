@@ -151,7 +151,7 @@ import {
 } from "./rewind/rewind.js";
 import {
   getNotificationOnlySourceAgentIds,
-  parseAgentMessage,
+  parseAgentMessages,
   projectAgentMessages,
   type AgentPromptSource,
 } from "./agent-messages/index.js";
@@ -5214,7 +5214,9 @@ export class AgentManager {
     if (!agent) return false;
     // Providers parse slash commands from the raw text, so a command another agent sent
     // must reach them without its sender envelope.
-    const agentMessage = typeof prompt === "string" ? parseAgentMessage(prompt) : null;
+    const messages = typeof prompt === "string" ? parseAgentMessages(prompt) : null;
+    if (messages && messages.length > 1) return false;
+    const agentMessage = messages?.[0];
     const sender = options?.userSubmitted ? "user" : undefined;
     const handler = agent.session.tryHandleOutOfBand?.(
       agentMessage?.source ? agentMessage.text : prompt,
