@@ -882,26 +882,11 @@ describe("pending hold bound", () => {
   ): SyncUpdatePayload<FakeDelta>[] {
     const sizeOf = (frame: SyncUpdatePayload<FakeDelta>) => framedBytes(frame);
     const fillerBytes = new TextEncoder().encode(filler).byteLength;
-    const make = (
-      index: number,
-      repeatCount: number,
-      asciiPad = 0,
-    ): SyncUpdatePayload<FakeDelta> => ({
-      subscriptionId: "sub-1",
-      epoch: "e2",
-      prevSeq: index,
-      seq: index + 1,
-      event: {
-        upserts: [
-          {
-            seq: index + 1,
-            value: { id: String(index), text: filler.repeat(repeatCount) + "x".repeat(asciiPad) },
-          },
-        ],
-        removals: [],
-        meta: null,
-      },
-    });
+    const make = (index: number, repeatCount: number, asciiPad = 0): SyncUpdatePayload<FakeDelta> =>
+      liveItemsFrame("e2", index, index + 1, {
+        id: String(index),
+        text: filler.repeat(repeatCount) + "x".repeat(asciiPad),
+      });
     const frames: SyncUpdatePayload<FakeDelta>[] = [];
     const share = Math.floor(totalBytes / count);
     for (let index = 0; index < count; index += 1) {
@@ -1202,15 +1187,15 @@ describe("catch-up races against a deferred host", () => {
     expect(fake.requestCount).toBe(3);
 
     // The single flight answers with the newest head and settles the overlay against it.
+    // That read already confirmed the commit and the replay drained the held r5, so the
+    // refreshes joined during the read cost no extra RPC: the flight ends at request 3.
     gap.resolve(changesResponse("e1", 5, [row(2), row(3), row(4), row(5)]));
-    const refresh = await fake.request(4);
+    await expect.poll(ids).toEqual(["r1", "r2", "r3", "r4", "r5"]);
+    await fake.flush();
 
-    expect(ids()).toEqual(["r1", "r2", "r3", "r4", "r5"]);
     expect(store.getSnapshot().pending).toEqual(new Set());
     expect(store.getSnapshot().status).toBe("ready");
-    expect(fake.requestCount).toBe(4);
-    refresh.resolve(snapshotResponse("e-other", 1, [row(1, "new")]));
-    await expect.poll(ids).toEqual(["new"]);
+    expect(fake.requestCount).toBe(3);
   });
 
   test("drops only the stuck head frame when the producer keeps advancing, keeping valid frames behind it", async () => {

@@ -233,12 +233,25 @@ class PendingHoldQueue {
     return true;
   }
 
-  /** Drops the head frame, subtracting its stored bytes; returns the dropped head's `epoch:seq`, or null when empty. */
-  dropHead(): string | null {
+  private keyOf(frame: SyncUpdatePayload<unknown>): string {
+    return `${frame.epoch}:${frame.seq}`;
+  }
+
+  /**
+   * Removes the head frame, subtracting its stored bytes; returns the removed head's
+   * `epoch:seq`, or null when empty. The one head-removal operation, for frames consumed
+   * or proven obsolete during replay and for a stuck head dropped by catch-up alike.
+   */
+  consumeHead(): string | null {
     const head = this.held.shift();
     if (!head) return null;
     this.totalBytes -= head.bytes;
-    return `${head.frame.epoch}:${head.frame.seq}`;
+    return this.keyOf(head.frame);
+  }
+
+  /** The head frame without removing it, or null when empty. */
+  peekHead(): SyncUpdatePayload<unknown> | null {
+    return this.held[0]?.frame ?? null;
   }
 
   get length(): number {
@@ -251,17 +264,6 @@ class PendingHoldQueue {
 
   get isEmpty(): boolean {
     return this.held.length === 0;
-  }
-
-  /** `epoch:seq` of the head frame, or null when empty. */
-  get headKey(): string | null {
-    const head = this.held[0];
-    return head ? `${head.frame.epoch}:${head.frame.seq}` : null;
-  }
-
-  /** The held frames in queue order. */
-  snapshot(): SyncUpdatePayload<unknown>[] {
-    return this.held.map((entry) => entry.frame);
   }
 }
 
@@ -524,25 +526,59 @@ export class SyncedStoreRegistry {
     }
   }
 
-  private receiveFrame(entry: Entry, frame: SyncUpdatePayload<unknown>, replay = false): void {
+  /**
+   * Presents one frame. Live callers ignore the result; the replay loop reads it:
+   * `"consumed"` when the frame left the queue (applied in sync, or obsolete behind
+   * the cursor), `"blocked"` when it was queued or, during replay, stays at the head
+   * because the cursor has not reached it yet.
+   */
+  private receiveFrame(
+    entry: Entry,
+    frame: SyncUpdatePayload<unknown>,
+    replay = false,
+  ): "consumed" | "blocked" {
+    if (replay) {
+      // The queue stays in place during replay and its frames keep the sizes measured
+      // at admission: a replayed frame is never re-admitted. Only the head is presented;
+      // consuming it removes exactly that head, and a blocked head stops the pass with
+      // itself and everything behind it still queued.
+      const queue = entry.pending;
+      const view = entry.view;
+      if (!view) return "blocked";
+      const { cursor } = view;
+      if (frame.epoch === cursor.epoch && frame.seq <= cursor.afterSeq) {
+        queue?.consumeHead();
+        return "consumed";
+      }
+      if (frame.epoch !== cursor.epoch || frame.prevSeq > cursor.afterSeq) return "blocked";
+      this.commit(
+        entry,
+        {
+          ...view,
+          cursor: { epoch: cursor.epoch, afterSeq: frame.seq },
+          state: entry.reducer.applyLive(view.state, frame.event, frame),
+        },
+        {},
+      );
+      queue?.consumeHead();
+      return "consumed";
+    }
+    // A live frame arriving while a hold is open (including one arriving during a
+    // replay pass) joins the back of the hold through the normal admission path.
     if (entry.pending !== null) {
       this.admitToHold(entry, frame);
-      return;
+      return "blocked";
     }
     const view = entry.view;
-    if (!view) return;
+    if (!view) return "blocked";
     const { cursor } = view;
-    if (frame.epoch === cursor.epoch && frame.seq <= cursor.afterSeq) return;
+    if (frame.epoch === cursor.epoch && frame.seq <= cursor.afterSeq) return "consumed";
     const outOfSync = frame.epoch !== cursor.epoch || frame.prevSeq > cursor.afterSeq;
-    // Queue iff a hold is already open, or the frame is out of sync (a
-    // replayed out-of-sync frame re-queues itself), or a catch-up flight
-    // runs and this live frame is in sync so far (the flight's next page
-    // may replace the view under it). A replayed in-sync frame applies live
-    // even during the flight: the accepted trade-off that keeps replay
-    // from re-queueing the frames the flight just aligned.
-    if (outOfSync || (entry.catchUpInFlight !== null && !replay)) {
+    // Queue iff the frame is out of sync, or a catch-up flight runs and this live
+    // frame is in sync so far (the flight's next page may replace the view under it).
+    if (outOfSync || entry.catchUpInFlight !== null) {
       if (this.admitToHold(entry, frame) === "held") void this.catchUp(entry);
-      return;
+      return "blocked";
     }
     this.commit(
       entry,
@@ -553,6 +589,7 @@ export class SyncedStoreRegistry {
       },
       {},
     );
+    return "consumed";
   }
 
   /**
@@ -590,7 +627,7 @@ export class SyncedStoreRegistry {
     entry.catchUpInFlight = flight;
     const generation = entry.generation;
     try {
-      let stuckHead: string | null = null;
+      let stuckHeadFrame: SyncUpdatePayload<unknown> | null = null;
       let stuckPasses = 0;
       for (;;) {
         if (generation !== entry.generation) return;
@@ -598,25 +635,27 @@ export class SyncedStoreRegistry {
         if (!(await this.fetchCatchUpPages(entry, generation))) return;
         if (!this.replayHeldFrames(entry, generation)) return;
         if (generation !== entry.generation) return;
-        if (flight.refresh) continue;
+        if (this.refreshNeedsAnotherPass(entry, flight)) continue;
         const remaining = entry.pending;
         if (!remaining || remaining.isEmpty) {
+          // The replay consumed the whole queue; only catch-up releases the hold instance.
+          entry.pending = null;
           // An overlay committed during replay is reconciled by one more pass before returning.
           if (this.hasUnreconciledCommit(entry.key, entry.syncRequestSeq)) continue;
           break;
         }
-        const head = remaining.headKey!;
-        if (head === stuckHead) {
+        const headFrame = remaining.peekHead();
+        if (headFrame === stuckHeadFrame) {
           stuckPasses += 1;
         } else {
-          stuckHead = head;
+          stuckHeadFrame = headFrame;
           stuckPasses = 1;
         }
         if (stuckPasses >= MAX_CATCH_UP_STUCK_HEAD_PASSES) {
           // Drop only the stuck head; frames behind it may still resolve on the next pass.
-          remaining.dropHead();
+          remaining.consumeHead();
           if (remaining.isEmpty) entry.pending = null;
-          stuckHead = null;
+          stuckHeadFrame = null;
           stuckPasses = 0;
           if (!entry.pending && !this.hasUnreconciledCommit(entry.key, entry.syncRequestSeq)) {
             break;
@@ -631,19 +670,38 @@ export class SyncedStoreRegistry {
   }
 
   /**
-   * Replays every held frame through `receiveFrame`: a frame from another epoch (or with a
-   * gap) re-queues itself in `pending` and the next pass realigns the cursor first. Returns
-   * `false` when the flight died during the replay.
+   * Judges a refresh requested during the read (a committed overlay, a hasNewer
+   * response) against the post-replay state, not on sight: when the read already
+   * confirmed the commit and the replay drained the backlog, looping would spend
+   * one more RPC confirming what is already known. Clears the flag either way.
+   */
+  private refreshNeedsAnotherPass(entry: Entry, flight: { refresh: boolean }): boolean {
+    if (!flight.refresh) return false;
+    flight.refresh = false;
+    const remaining = entry.pending;
+    return (
+      (remaining !== null && !remaining.isEmpty) ||
+      this.hasUnreconciledCommit(entry.key, entry.syncRequestSeq)
+    );
+  }
+
+  /**
+   * Replays the held queue in place through `receiveFrame`: consumed frames leave the
+   * head, and the first frame the cursor has not reached stops the pass with itself and
+   * everything behind it still queued at its measured size, for the next pass to
+   * realign first. Returns `false` when the flight died during the replay.
    */
   private replayHeldFrames(entry: Entry, generation: number): boolean {
-    const held = entry.pending?.snapshot() ?? [];
-    entry.pending = null;
+    const queue = entry.pending;
     if (generation !== entry.generation) return false;
     this.setSnapshot(entry, { status: "ready", error: null });
     if (generation !== entry.generation) return false;
-    for (const frame of held) {
+    if (!queue) return true;
+    while (!queue.isEmpty) {
       if (generation !== entry.generation) return false;
-      this.receiveFrame(entry, frame, true);
+      const frame = queue.peekHead();
+      if (!frame) break;
+      if (this.receiveFrame(entry, frame, true) === "blocked") break;
     }
     return true;
   }
