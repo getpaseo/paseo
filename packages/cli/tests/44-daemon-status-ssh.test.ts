@@ -20,7 +20,13 @@ const root = await mkdtemp(join(tmpdir(), "paseo-status-ssh-"));
 let daemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
 
 try {
-  daemon = await startTestDaemon();
+  // Make the status request itself outlast the local probe budget too.
+  await writeFile(
+    join(root, "claude"),
+    `#!${process.execPath}\nsetTimeout(() => console.log("claude 1.0.0"), 1800);\n`,
+    { mode: 0o700 },
+  );
+  daemon = await startTestDaemon({ env: { PATH: root } });
   // Opens the -W stream only after the delay a real SSH handshake takes.
   await writeFile(
     join(root, "ssh"),
@@ -47,6 +53,7 @@ setTimeout(() => {
   assert.strictEqual(result.exitCode, 0, result.stderr);
   const status = JSON.parse(result.stdout);
   assert.strictEqual(status.connectedDaemon, "reachable", JSON.stringify(status));
+  assert.ok(status.providers);
   assert.strictEqual(typeof status.serverId, "string");
   console.log("✓ status waits for the SSH stream like other commands\n");
 } finally {
