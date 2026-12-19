@@ -113,6 +113,7 @@ function createDeferredRunner(): TestRunner {
 interface FakeGitHubCliFixture {
   cwd: string;
   logPath: string;
+  createRepository: (remoteUrl: string) => string;
   dispose: () => void;
 }
 
@@ -121,6 +122,7 @@ function createFakeGitHubCliFixture(input: {
   authStatusSucceeds?: boolean;
   authStatusMode?: "success" | "unauthenticated" | "transient-once";
   hostLogin?: "yes" | "no" | "unsupported";
+  sshHostname?: string;
 }): FakeGitHubCliFixture {
   const previousPath = process.env.PATH;
   const previousLog = process.env.GH_TEST_LOG;
@@ -197,11 +199,27 @@ exit 1
 `,
   );
   chmodSync(ghPath, 0o755);
+  if (input.sshHostname) {
+    const sshPath = join(binDir, "ssh");
+    writeFileSync(
+      sshPath,
+      `#!/bin/sh\nprintf 'hostname %s\\n' ${JSON.stringify(input.sshHostname)}\n`,
+    );
+    chmodSync(sshPath, 0o755);
+  }
   process.env.PATH = [binDir, previousPath].filter(Boolean).join(delimiter);
   process.env.GH_TEST_LOG = logPath;
   return {
     cwd: repoDir,
     logPath,
+    createRepository: (remoteUrl) => {
+      const cwd = mkdtempSync(join(tempDir, "repo-"));
+      execFileSync("git", ["init", cwd], { stdio: "pipe" });
+      execFileSync("git", ["-C", cwd, "remote", "add", "origin", remoteUrl], {
+        stdio: "pipe",
+      });
+      return cwd;
+    },
     dispose: () => {
       if (previousPath === undefined) {
         delete process.env.PATH;
@@ -1332,6 +1350,455 @@ describe("ForgeService", () => {
     subscriptionA?.unsubscribe();
     subscriptionB?.unsubscribe();
     service.dispose?.();
+  });
+
+  it.skipIf(isPlatform("win32")).each([
+    {
+      transport: "HTTPS",
+      remoteA: "https://code.acme.internal/acme/widgets.git",
+      remoteB: "https://code.acme.internal/acme/gadgets.git",
+      sshHostname: undefined,
+    },
+    {
+      transport: "SSH alias",
+      remoteA: "git@paseo-enterprise-batch-alias:acme/widgets.git",
+      remoteB: "ssh://git@paseo-enterprise-batch-alias/acme/gadgets.git",
+      sshHostname: "code.acme.internal",
+    },
+  ])(
+    "batches multiple $transport Enterprise targets with default repository resolvers",
+    async ({ remoteA, remoteB, sshHostname }) => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: remoteA,
+        authStatusSucceeds: true,
+        sshHostname,
+      });
+      const cwdB = fixture.createRepository(remoteB);
+      const runner = createScriptedRunner([
+        "", // Shared host authentication
+        batchPollStatusJson({
+          t0: batchPollRepositoryJson([
+            batchPollPrNodeJson({
+              number: 41,
+              url: "https://code.acme.internal/acme/widgets/pull/41",
+              headRefOid: "oid-a",
+            }),
+          ]),
+          t1: batchPollRepositoryJson([
+            batchPollPrNodeJson({
+              number: 52,
+              url: "https://code.acme.internal/acme/gadgets/pull/52",
+              headRefName: "feat-b",
+              headRefOid: "oid-b",
+            }),
+          ]),
+        }),
+        batchPollStatusJson({
+          t0: batchPollChecksAliasJson([]),
+          t1: batchPollChecksAliasJson([]),
+        }),
+      ]);
+      const service = createGitHubService({
+        runner: async (args, options) => {
+          if (args[1] !== "set-default") return runner.runner(args, options);
+          const repository = options.cwd === fixture.cwd ? "acme/widgets" : "acme/gadgets";
+          return { stdout: repository, stderr: "" };
+        },
+        resolveGhPath: async () => "/usr/bin/gh",
+      });
+      const statusesA: Array<CurrentPullRequestStatus | null> = [];
+      const statusesB: Array<CurrentPullRequestStatus | null> = [];
+      try {
+        // Resolve both origins and verify their hosts before starting the poll clock.
+        for (const cwd of [fixture.cwd, cwdB]) {
+          await expect(service.isAuthenticated({ cwd })).resolves.toBe(true);
+        }
+        vi.useFakeTimers();
+        vi.setSystemTime(0);
+        service.retainCurrentPullRequestStatusPoll?.({
+          cwd: fixture.cwd,
+          headRef: "feat-a",
+          headSha: "oid-a",
+          onStatus: (status) => statusesA.push(status),
+        });
+        service.retainCurrentPullRequestStatusPoll?.({
+          cwd: cwdB,
+          headRef: "feat-b",
+          headSha: "oid-b",
+          onStatus: (status) => statusesB.push(status),
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.waitFor(() => {
+          expect(statusesA).toHaveLength(1);
+          expect(statusesB).toHaveLength(1);
+        });
+
+        const batchCalls = runner.calls.filter((call) => call.args[1] === "graphql");
+        expect(currentPullRequestStatusCalls(runner.calls)).toHaveLength(0);
+        expect(batchCalls).toHaveLength(2);
+        expect(batchCalls[0]?.args[3]).toContain('repository(owner: "acme", name: "widgets")');
+        expect(batchCalls[0]?.args[3]).toContain('repository(owner: "acme", name: "gadgets")');
+        expect(batchCalls[1]?.args[3]).toContain("pullRequest(number: 41)");
+        expect(batchCalls[1]?.args[3]).toContain("pullRequest(number: 52)");
+        for (const call of batchCalls) {
+          expect(call.envOverlay?.GH_HOST).toBe("code.acme.internal");
+        }
+        expect(statusesA).toEqual([expect.objectContaining({ number: 41 })]);
+        expect(statusesB).toEqual([expect.objectContaining({ number: 52 })]);
+        expect(readFakeGitHubCliLog(fixture.logPath)).toContain(
+          "api --hostname code.acme.internal --silent user|",
+        );
+      } finally {
+        service.dispose?.();
+        fixture.dispose();
+      }
+    },
+    15_000,
+  );
+
+  it.skipIf(isPlatform("win32"))(
+    "rejects unauthenticated Enterprise reads before any API call",
+    async () => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://enterprise.example/acme/repo.git",
+        authStatusSucceeds: false,
+      });
+      const runner = createRunner([]);
+      const service = createGitHubService({ runner: runner.runner });
+      try {
+        await expect(
+          service.getCurrentPullRequestStatus({ cwd: fixture.cwd, headRef: "feature" }),
+        ).rejects.toBeInstanceOf(GitHubAuthenticationError);
+        expect(runner.calls).toEqual([]);
+      } finally {
+        service.dispose?.();
+        fixture.dispose();
+      }
+    },
+  );
+
+  it("isolates discovery and checks batches by explicit cloud and Enterprise host", async () => {
+    const repositories = [
+      { cwd: "/ws-cloud", host: null, name: "cloud-widgets", number: 41 },
+      { cwd: "/ws-a", host: "code.a.internal", name: "a-widgets", number: 52 },
+      { cwd: "/ws-b", host: "code.b.internal", name: "b-widgets", number: 63 },
+    ];
+    const calls: RunnerCall[] = [];
+    const statuses: Array<CurrentPullRequestStatus | null> = [];
+    const service = createGitHubService({
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async (cwd) => repositories.find((repo) => repo.cwd === cwd)?.host ?? null,
+      resolveRepoSlug: async (cwd) => {
+        const repository = repositories.find((repo) => repo.cwd === cwd);
+        return repository ? `acme/${repository.name}` : null;
+      },
+      now: () => 0,
+      runner: async (args, options) => {
+        calls.push({ args, cwd: options.cwd, envOverlay: options.envOverlay });
+        const repository = repositories.find((repo) => repo.cwd === options.cwd);
+        if (!repository) {
+          throw new Error(`Unexpected batch cwd: ${options.cwd}`);
+        }
+        if (args[3]?.includes("pullRequest(number:")) {
+          return { stdout: batchPollStatusJson({ t0: batchPollChecksAliasJson([]) }), stderr: "" };
+        }
+        const host = repository.host ?? "github.com";
+        return {
+          stdout: batchPollStatusJson({
+            t0: batchPollRepositoryJson([
+              batchPollPrNodeJson({
+                number: repository.number,
+                url: `https://${host}/acme/${repository.name}/pull/${repository.number}`,
+              }),
+            ]),
+          }),
+          stderr: "",
+        };
+      },
+    });
+    try {
+      for (const repository of repositories) {
+        service.retainCurrentPullRequestStatusPoll?.({
+          cwd: repository.cwd,
+          headRef: "feat-a",
+          headSha: "oid-42",
+          onStatus: (status) => statuses.push(status),
+        });
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(statuses).toHaveLength(3));
+
+      expect(currentPullRequestStatusCalls(calls)).toHaveLength(0);
+      expect(calls).toHaveLength(6);
+      expect(statuses).toHaveLength(3);
+      for (const repository of repositories) {
+        const host = repository.host ?? "github.com";
+        const hostCalls = calls.filter((call) => call.cwd === repository.cwd);
+        expect(hostCalls).toHaveLength(2);
+        for (const call of hostCalls) {
+          expect(call.envOverlay?.GH_HOST).toBe(host);
+          for (const other of repositories.filter((repo) => repo !== repository)) {
+            expect(call.args[3]).not.toContain(`name: "${other.name}"`);
+          }
+        }
+        expect(hostCalls[0]?.args[3]).toContain(
+          `repository(owner: "acme", name: "${repository.name}")`,
+        );
+        expect(hostCalls[1]?.args[3]).toContain(`pullRequest(number: ${repository.number})`);
+        expect(statuses).toContainEqual(
+          expect.objectContaining({
+            number: repository.number,
+            url: `https://${host}/acme/${repository.name}/pull/${repository.number}`,
+          }),
+        );
+      }
+    } finally {
+      service.dispose?.();
+    }
+  });
+
+  it.skipIf(isPlatform("win32")).each([
+    { initial: "timeout", ticks: [120000], expected: [77, 42], selected: "" },
+    { initial: "origin", ticks: [120000], expected: [42, 77], selected: "other/widgets" },
+    {
+      initial: "pending",
+      ticks: [20000, 40000, 60000],
+      expected: [42, 42, 42, 77],
+      selected: "other/widgets",
+    },
+  ])(
+    "rechecks the Enterprise default after $initial",
+    async ({ initial, ticks, expected, selected }) => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: "https://code.acme.internal/acme/widgets.git",
+        authStatusSucceeds: true,
+      });
+      let lookups = 0;
+      let now = 0;
+      const service = createGitHubService({
+        resolveGhPath: async () => "/usr/bin/gh",
+        now: () => now,
+        runner: async (args) => {
+          if (args[1] === "set-default") {
+            lookups++;
+            if (lookups === 1 && initial === "timeout")
+              throw new GitHubCommandError({
+                args,
+                cwd: fixture.cwd,
+                exitCode: null,
+                stderr: "timed out",
+              });
+            return { stdout: lookups === 1 ? "" : selected, stderr: "" };
+          }
+          let stdout = "";
+          if (args[1] === "view")
+            stdout = currentPullRequestJson({
+              headRefName: "feat-a",
+              headRefOid: "oid-42",
+              number: 77,
+            });
+          if (args[1] === "graphql") {
+            const query = args[3] ?? "";
+            if (query.includes("PaseoBatchPullRequestStatus")) {
+              stdout = batchPollStatusJson({
+                t0: batchPollRepositoryJson([batchPollPrNodeJson()]),
+              });
+            } else if (query.includes("t0:")) {
+              stdout = batchPollStatusJson({
+                t0: batchPollChecksAliasJson(
+                  initial === "pending"
+                    ? [{ __typename: "StatusContext", context: "ci", state: "PENDING" }]
+                    : [],
+                ),
+              });
+            } else {
+              stdout = currentPullRequestGithubFactsJson();
+            }
+          }
+          return { stdout, stderr: "" };
+        },
+      });
+      const statuses: Array<CurrentPullRequestStatus | null> = [];
+      try {
+        await service.isAuthenticated({ cwd: fixture.cwd });
+        vi.useFakeTimers();
+        vi.setSystemTime(0);
+        service.retainCurrentPullRequestStatusPoll?.({
+          cwd: fixture.cwd,
+          headRef: "feat-a",
+          headSha: "oid-42",
+          onStatus: (status) => statuses.push(status),
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        for (const tick of ticks) {
+          const elapsed = tick - now;
+          now = tick;
+          await vi.advanceTimersByTimeAsync(elapsed);
+        }
+        expect(lookups).toBe(2);
+        expect(statuses.map((status) => status?.number)).toEqual(expected);
+      } finally {
+        service.dispose?.();
+        fixture.dispose();
+      }
+    },
+  );
+
+  it("retries discovery without merge queue fields on older Enterprise servers", async () => {
+    const runner = createScriptedRunner([
+      {
+        error: new GitHubCommandError({
+          args: ["api", "graphql"],
+          cwd: "/ws",
+          exitCode: 1,
+          stderr: "GraphQL: Field 'isMergeQueueEnabled' doesn't exist on type 'PullRequest'",
+        }),
+      },
+      batchPollStatusJson({ t0: batchPollRepositoryJson([batchPollPrNodeJson()]) }),
+      batchPollStatusJson({ t0: batchPollChecksAliasJson([]) }),
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => "code.a.internal",
+      resolveRepoSlug: async () => "acme/widgets",
+    });
+    const statuses: Array<CurrentPullRequestStatus | null> = [];
+    try {
+      service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/ws",
+        headRef: "feat-a",
+        headSha: "oid-42",
+        onStatus: (status) => statuses.push(status),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runner.calls[0]?.args[3]).toContain("isMergeQueueEnabled");
+      expect(runner.calls[1]?.args[3]).not.toMatch(/isMergeQueueEnabled|isInMergeQueue/);
+      expect(statuses[0]?.number).toBe(42);
+    } finally {
+      service.dispose?.();
+    }
+  });
+
+  it("refreshes terminal checks after a rerun on an unchanged Enterprise head", async () => {
+    let now = 0;
+    const discovery = batchPollStatusJson({ t0: batchPollRepositoryJson([batchPollPrNodeJson()]) });
+    const checks = (state: string) =>
+      batchPollStatusJson({
+        t0: batchPollChecksAliasJson([{ __typename: "StatusContext", context: "ci", state }]),
+      });
+    const runner = createScriptedRunner([
+      discovery,
+      checks("FAILURE"),
+      discovery,
+      checks("SUCCESS"),
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => "code.a.internal",
+      resolveRepoSlug: async () => "acme/widgets",
+      now: () => now,
+    });
+    const statuses: Array<CurrentPullRequestStatus | null> = [];
+    try {
+      service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/ws",
+        headRef: "feat-a",
+        headSha: "oid-42",
+        onStatus: (status) => statuses.push(status),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(statuses[0]?.checksStatus).toBe("failure");
+      now = 10 * 60_000;
+      await vi.advanceTimersByTimeAsync(EXPECTED_GITHUB_SLOW_POLL_MS);
+      expect(statuses[1]?.checksStatus).toBe("success");
+    } finally {
+      service.dispose?.();
+    }
+  });
+
+  it("keeps frozen checks separate for identical PR identities on different Enterprise hosts", async () => {
+    let now = 0;
+    const discoveryA = batchPollStatusJson({
+      t0: batchPollRepositoryJson([
+        batchPollPrNodeJson({ url: "https://code.a.internal/acme/widgets/pull/42" }),
+      ]),
+    });
+    const discoveryB = batchPollStatusJson({
+      t0: batchPollRepositoryJson([
+        batchPollPrNodeJson({ url: "https://code.b.internal/acme/widgets/pull/42" }),
+      ]),
+    });
+    const runner = createScriptedRunner([
+      discoveryA,
+      batchPollStatusJson({
+        t0: batchPollChecksAliasJson([
+          { __typename: "StatusContext", context: "ci", state: "SUCCESS" },
+        ]),
+      }),
+      discoveryB,
+      batchPollStatusJson({
+        t0: batchPollChecksAliasJson([
+          { __typename: "StatusContext", context: "ci", state: "FAILURE" },
+        ]),
+      }),
+      discoveryA,
+      discoveryB,
+    ]);
+    const service = createGitHubService({
+      runner: runner.runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async (cwd) => (cwd === "/ws-a" ? "code.a.internal" : "code.b.internal"),
+      resolveRepoSlug: async () => "acme/widgets",
+      now: () => now,
+    });
+    const statusesA: Array<CurrentPullRequestStatus | null> = [];
+    const statusesB: Array<CurrentPullRequestStatus | null> = [];
+    try {
+      service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/ws-a",
+        headRef: "feat-a",
+        headSha: "oid-42",
+        onStatus: (status) => statusesA.push(status),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(statusesA).toHaveLength(1));
+      service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/ws-b",
+        headRef: "feat-a",
+        headSha: "oid-42",
+        onStatus: (status) => statusesB.push(status),
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect(statusesB).toHaveLength(1));
+
+      expect(runner.calls).toHaveLength(4);
+      expect(runner.calls[3]?.envOverlay?.GH_HOST).toBe("code.b.internal");
+      expect(statusesA).toEqual([expect.objectContaining({ checksStatus: "success" })]);
+      expect(statusesB).toEqual([expect.objectContaining({ checksStatus: "failure" })]);
+
+      now = EXPECTED_GITHUB_SLOW_POLL_MS;
+      await vi.advanceTimersByTimeAsync(EXPECTED_GITHUB_SLOW_POLL_MS);
+      await vi.waitFor(() => expect([...statusesA, ...statusesB]).toHaveLength(4));
+
+      expect(runner.calls).toHaveLength(6);
+      expect(runner.calls[4]?.args[3]).not.toContain("pullRequest(number:");
+      expect(runner.calls[5]?.args[3]).not.toContain("pullRequest(number:");
+      expect(statusesA).toEqual([
+        expect.objectContaining({ checksStatus: "success" }),
+        expect.objectContaining({ checksStatus: "success" }),
+      ]);
+      expect(statusesB).toEqual([
+        expect.objectContaining({ checksStatus: "failure" }),
+        expect.objectContaining({ checksStatus: "failure" }),
+      ]);
+    } finally {
+      service.dispose?.();
+    }
   });
 
   it("batches the first PR status poll after repository identity resolves", async () => {
@@ -5131,6 +5598,44 @@ describe("ForgeService", () => {
     },
   );
 
+  it.skipIf(isPlatform("win32")).each([
+    { path: "group/acme/repo", selected: null },
+    { path: "acme/repo", selected: "other/repo" },
+  ])(
+    "uses individual polling for $path with selected repository $selected",
+    async ({ path, selected }) => {
+      vi.useRealTimers();
+      const fixture = createFakeGitHubCliFixture({
+        remoteUrl: `https://code.acme.internal/${path}.git`,
+        authStatusSucceeds: true,
+      });
+      const runner = createScriptedRunner([
+        "",
+        ...(selected ? [selected] : []),
+        { error: noPullRequestError() },
+        "[]",
+      ]);
+      const service = createGitHubService({
+        runner: runner.runner,
+        resolveGhPath: async () => "/usr/bin/gh",
+      });
+      try {
+        await expect(service.isAuthenticated({ cwd: fixture.cwd })).resolves.toBe(true);
+        vi.useFakeTimers();
+        vi.setSystemTime(0);
+        service.retainCurrentPullRequestStatusPoll?.({ cwd: fixture.cwd, headRef: "feature" });
+        await vi.advanceTimersByTimeAsync(0);
+        await vi.waitFor(() =>
+          expect(currentPullRequestStatusCalls(runner.calls).length).toBeGreaterThan(0),
+        );
+        expect(runner.calls.some((call) => call.args[1] === "graphql")).toBe(false);
+      } finally {
+        service.dispose?.();
+        fixture.dispose();
+      }
+    },
+  );
+
   it.skipIf(isPlatform("win32"))(
     "retries GitHub Enterprise host probing after a transient auth-status failure",
     async () => {
@@ -6034,107 +6539,131 @@ describe("exact GitHub pull request observations", () => {
   });
 });
 
-it("batches co-due workspace discovery and exact PR reads with one check rollup", async () => {
-  vi.useFakeTimers();
-  let now = 0;
-  const pageInfo = { hasNextPage: false, endCursor: null };
-  const rollup = {
-    __typename: "StatusContext",
-    id: "context",
-    context: "ci",
-    state: "SUCCESS",
-  };
-  const checkUrl = "https://github.com/acme/widgets/actions/runs/7";
-  const check = {
-    __typename: "CheckRun",
-    id: "run",
-    name: "build",
-    status: "COMPLETED",
-    conclusion: "SUCCESS",
-    detailsUrl: checkUrl,
-  };
-  const targetUrl = "https://example.com/ci";
-  const runner = createRunner([
-    batchPollStatusJson({
-      t0: batchPollRepositoryJson([
-        batchPollPrNodeJson({
-          number: 41,
-          headRefName: "feature",
-          headRefOid: "abc",
-          state: "OPEN",
-        }),
-      ]),
-      rateLimit: {
-        limit: 5000,
-        remaining: 4900,
-        resetAt: new Date(Date.now() + 100_000).toISOString(),
-      },
-      request0: {
-        pullRequest: {
-          state: "OPEN",
-          headRefOid: "abc",
-          statusCheckRollup: {
-            state: "SUCCESS",
-            contexts: { nodes: [{ ...rollup, targetUrl }, check], pageInfo },
-          },
-          reviewDecision: null,
-          comments: { nodes: [], pageInfo },
-          reviews: { nodes: [], pageInfo },
-          reviewThreads: { nodes: [], pageInfo },
-          timelineItems: { nodes: [] },
+it.each([
+  { retry: false, calls: 1, queueFields: true },
+  { retry: true, calls: 2, queueFields: false },
+])(
+  "batches co-due workspace discovery and exact PR reads with one check rollup (schema retry $retry)",
+  async ({ retry, calls, queueFields }) => {
+    vi.useFakeTimers();
+    let now = 0;
+    const pageInfo = { hasNextPage: false, endCursor: null };
+    const rollup = {
+      __typename: "StatusContext",
+      id: "context",
+      context: "ci",
+      state: "SUCCESS",
+    };
+    const checkUrl = "https://github.com/acme/widgets/actions/runs/7";
+    const check = {
+      __typename: "CheckRun",
+      id: "run",
+      name: "build",
+      status: "COMPLETED",
+      conclusion: "SUCCESS",
+      detailsUrl: checkUrl,
+    };
+    const targetUrl = "https://example.com/ci";
+    const runner = createScriptedRunner([
+      ...(retry
+        ? [
+            {
+              error: new GitHubCommandError({
+                args: ["api", "graphql"],
+                cwd: "/repo",
+                exitCode: 1,
+                stderr: "GraphQL: Field 'isInMergeQueue' doesn't exist on type 'PullRequest'",
+              }),
+            },
+          ]
+        : []),
+      batchPollStatusJson({
+        t0: batchPollRepositoryJson([
+          batchPollPrNodeJson({
+            number: 41,
+            headRefName: "feature",
+            headRefOid: "abc",
+            state: "OPEN",
+          }),
+        ]),
+        rateLimit: {
+          limit: 5000,
+          remaining: 4900,
+          resetAt: new Date(Date.now() + 100_000).toISOString(),
         },
-      },
-    }),
-  ]);
-  const service = createGitHubService({
-    runner: runner.runner,
-    now: () => now,
-    resolveGhPath: async () => "gh",
-    resolveRepoHost: async () => null,
-    resolveRepoSlug: async () => "acme/widgets",
-  });
-  const statuses: unknown[] = [];
-  const snapshots: unknown[] = [];
-  const errors: unknown[] = [];
-  try {
-    service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
-      async snapshot(value) {
-        snapshots.push(value);
-      },
-      error(error) {
-        errors.push(error);
-      },
-    });
-    service.retainCurrentPullRequestStatusPoll?.({
-      cwd: "/repo",
-      headRef: "feature",
-      headSha: "abc",
-      onStatus: (status) => statuses.push(status),
-    });
-    now = 25;
-    await vi.advanceTimersByTimeAsync(25);
-    expect(errors).toEqual([]);
-    expect(runner.calls).toHaveLength(1);
-    expect(runner.calls[0]?.args.at(-1)).toMatch(/query PaseoMixedPullRequestPoll/);
-    expect(runner.calls[0]?.args.at(-1)).toContain('pullRequests(headRefName: "feature"');
-    expect(runner.calls[0]?.args.at(-1)).toContain("pullRequest(number: 41)");
-    expect(runner.calls[0]?.args.at(-1)?.match(/statusCheckRollup/g)).toHaveLength(1);
-    expect(snapshots).toEqual([
-      expect.objectContaining({
-        headSha: "abc",
-        checksState: "passed",
-        checks: [
-          expect.objectContaining({ id: "context", url: targetUrl }),
-          expect.objectContaining({ id: "run", url: checkUrl }),
-        ],
+        request0: {
+          pullRequest: {
+            state: "OPEN",
+            headRefOid: "abc",
+            statusCheckRollup: {
+              state: "SUCCESS",
+              contexts: { nodes: [{ ...rollup, targetUrl }, check], pageInfo },
+            },
+            reviewDecision: null,
+            comments: { nodes: [], pageInfo },
+            reviews: { nodes: [], pageInfo },
+            reviewThreads: { nodes: [], pageInfo },
+            timelineItems: { nodes: [] },
+          },
+        },
       }),
     ]);
-    expect(statuses).toEqual([expect.objectContaining({ number: 41, checksStatus: "success" })]);
-  } finally {
-    service.dispose?.();
-    vi.useRealTimers();
-  }
-});
+    const service = createGitHubService({
+      runner: runner.runner,
+      now: () => now,
+      resolveGhPath: async () => "gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async () => "acme/widgets",
+    });
+    const statuses: unknown[] = [];
+    const snapshots: unknown[] = [];
+    const errors: unknown[] = [];
+    try {
+      service.changeRequests.observe("https://github.com/acme/widgets/pull/41", {
+        async snapshot(value) {
+          snapshots.push(value);
+        },
+        error(error) {
+          errors.push(error);
+        },
+      });
+      service.retainCurrentPullRequestStatusPoll?.({
+        cwd: "/repo",
+        headRef: "feature",
+        headSha: "abc",
+        onStatus: (status) => statuses.push(status),
+      });
+      now = 25;
+      await vi.advanceTimersByTimeAsync(25);
+      expect(errors).toEqual([]);
+      expect(runner.calls).toHaveLength(calls);
+      expect(runner.calls.at(-1)?.args.at(-1)?.includes("isInMergeQueue")).toBe(queueFields);
+      expect(runner.calls.at(-1)?.args.at(-1)).toMatch(/query PaseoMixedPullRequestPoll/);
+      expect(runner.calls.at(-1)?.args.at(-1)).toContain('pullRequests(headRefName: "feature"');
+      expect(runner.calls.at(-1)?.args.at(-1)).toContain("pullRequest(number: 41)");
+      expect(
+        runner.calls
+          .at(-1)
+          ?.args.at(-1)
+          ?.match(/statusCheckRollup/g),
+      ).toHaveLength(1);
+      expect(snapshots).toEqual([
+        expect.objectContaining({
+          headSha: "abc",
+          checksState: "passed",
+          checks: [
+            expect.objectContaining({ id: "context", url: targetUrl }),
+            expect.objectContaining({ id: "run", url: checkUrl }),
+          ],
+        }),
+      ]);
+      expect(statuses).toEqual([expect.objectContaining({ number: 41, checksStatus: "success" })]);
+    } finally {
+      service.dispose?.();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("skips pagination after the last exact observer releases its PR", async () => {
   vi.useFakeTimers();

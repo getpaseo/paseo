@@ -1,3 +1,4 @@
+import { DAEMON_PERMISSIONS } from "@getpaseo/protocol/messages";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../messages.js";
 import type { DaemonPermission } from "./index.js";
 
@@ -9,7 +10,23 @@ export type PermissionRequirement =
   | { readonly all: readonly DaemonPermission[] }
   | null;
 
+// Every permission but the Hub's own, so a permission added later reaches these operations too.
+const NON_HUB_CLIENT_PERMISSIONS: readonly DaemonPermission[] = DAEMON_PERMISSIONS.filter(
+  (permission) => permission !== "hub.execute",
+);
+
 const INBOUND_PERMISSION = {
+  "access.status.get.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.policy.set.request": "access.manage",
+  "access.accounts.list.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.update.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.avatar.set.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.avatar.get.request": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.revoke.request": "access.manage",
+  "access.credential.revoke.request": "access.manage",
+  "access.invitation.create.request": "access.manage",
+  "access.invitation.list.request": "access.manage",
+  "access.invitation.revoke.request": "access.manage",
   "hosts.list.request": "daemon.read",
   "hosts.add.request": "tunnel.manage",
   "hosts.update.request": "tunnel.manage",
@@ -30,6 +47,13 @@ const INBOUND_PERMISSION = {
   "hosts.route.open.request": null,
   "hosts.route.frame.request": null,
   "hosts.route.close.request": null,
+  "authentication.list_sources.request": "daemon.read",
+  "authentication.start.request": "daemon.manage",
+  "authentication.observe_attempt.request": "daemon.manage",
+  "authentication.input.request": "daemon.manage",
+  "authentication.cancel.request": "daemon.manage",
+  "authentication.disconnect.request": "daemon.manage",
+  "authentication.revoke.request": "daemon.manage",
   abort_request: "workspace.write",
   "agent.config.apply.request": ["workspace.write", "hub.execute"],
   "agent.detach.request": "workspace.write",
@@ -280,6 +304,18 @@ const INBOUND_PERMISSION = {
 } as const satisfies Record<InboundOperation, PermissionRequirement>;
 
 const OUTBOUND_PERMISSION = {
+  "access.status.get.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.policy.set.response": "access.manage",
+  "access.accounts.list.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.accounts.changed": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.update.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.avatar.set.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.avatar.get.response": NON_HUB_CLIENT_PERMISSIONS,
+  "access.account.revoke.response": "access.manage",
+  "access.credential.revoke.response": "access.manage",
+  "access.invitation.create.response": "access.manage",
+  "access.invitation.list.response": "access.manage",
+  "access.invitation.revoke.response": "access.manage",
   "hosts.list.response": "daemon.read",
   "hosts.changed": "daemon.read",
   "hosts.add.response": "tunnel.manage",
@@ -303,6 +339,15 @@ const OUTBOUND_PERMISSION = {
   "hosts.route.open.response": null,
   "hosts.route.frame": null,
   "hosts.route.closed": null,
+  "authentication.list_sources.response": "daemon.read",
+  "authentication.start.response": "daemon.manage",
+  "authentication.observe_attempt.response": "daemon.manage",
+  "authentication.input.response": "daemon.manage",
+  "authentication.cancel.response": "daemon.manage",
+  "authentication.disconnect.response": "daemon.manage",
+  "authentication.revoke.response": "daemon.manage",
+  "authentication.sources.update": "daemon.read",
+  "authentication.attempt.update": "daemon.manage",
   "agent.create.response": ["workspace.write", "hub.execute"],
   "agent.create.update": ["workspace.write", "hub.execute"],
   "workspace.create.update": "workspace.manage",

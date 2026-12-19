@@ -51,7 +51,42 @@ import type {
   WorkspaceCreateRequest,
 } from "@getpaseo/protocol/messages";
 import { DaemonClient, type CreateAgentRequestOptions } from "./daemon-client.js";
-export { DaemonRpcError } from "./daemon-client.js";
+export {
+  DaemonRpcError,
+  buildDeviceAuthTranscript,
+  createMemoryDeviceKeyStore,
+  DEVICE_AUTH_TRANSCRIPT_PREFIX,
+  deriveEd25519PublicKeyB64,
+  generateDeviceKeypair,
+  parseDeviceKeypairJson,
+  serializeDeviceKeypairJson,
+  signDeviceAuthChallenge,
+  type AccessAccountsSnapshot,
+  type DeviceKeypair,
+  type DeviceKeyStore,
+} from "./daemon-client.js";
+export type {
+  AccessAccountAvatarGetResponse,
+  AccessAccountAvatarSetResponse,
+  AccessAccountEntry,
+  AccessAccountKind,
+  AccessAccountRevokeResponse,
+  AccessAccountSummary,
+  AccessAccountUpdateResponse,
+  AccessAvatarPayload,
+  AccessAvatarSource,
+  AccessCredentialRevokeResponse,
+  AccessCredentialSummary,
+  AccessInvitationCreateResponse,
+  AccessInvitationListResponse,
+  AccessInvitationRevokeResponse,
+  AccessInvitationSummary,
+  AccessInvitationTargetKind,
+  AccessMode,
+  AccessPolicy,
+  AccessPolicySetResponse,
+  AccessStatusGetResponse,
+} from "@getpaseo/protocol/access";
 export {
   AgentQueueCollection,
   ARCHIVE_HEAD_LIMIT,
@@ -144,6 +179,12 @@ export interface PaseoClientConfig {
   appVersion?: string;
   runtimeGeneration?: number | null;
   password?: string;
+  deviceKeyStore?: DaemonClientConfig["deviceKeyStore"];
+  deviceLabel?: DaemonClientConfig["deviceLabel"];
+  invite?: DaemonClientConfig["invite"];
+  onInviteConsumed?: DaemonClientConfig["onInviteConsumed"];
+  serverId?: DaemonClientConfig["serverId"];
+  pinnedDaemonPublicKeyB64?: DaemonClientConfig["pinnedDaemonPublicKeyB64"];
   authHeader?: string;
   suppressSendErrors?: boolean;
   logger?: PaseoLogger;
@@ -696,6 +737,7 @@ export interface PaseoConfigActions {
 
 export interface PaseoApi {
   readonly hosts: PaseoHostActions;
+  readonly authentication: DaemonClient["authentication"];
   dispose(): Promise<void>;
   observeEvents: DaemonClient["observeEvents"];
   readonly terminals: PaseoTerminalActions;
@@ -981,6 +1023,25 @@ export function createPaseoApi(
       ref: (agent) => createAgentHandle(agent),
       create: (options) => createAgent(options),
       subscribe: listenAgents,
+    },
+    authentication: {
+      ...daemonClient.authentication,
+      observeSources: (options) =>
+        own(() =>
+          daemonClient.authentication.observeSources({
+            signal: options?.signal
+              ? AbortSignal.any([lifetime.signal, options.signal])
+              : lifetime.signal,
+          }),
+        ),
+      observeAttempt: (id, options) =>
+        own(() =>
+          daemonClient.authentication.observeAttempt(id, {
+            signal: options?.signal
+              ? AbortSignal.any([lifetime.signal, options.signal])
+              : lifetime.signal,
+          }),
+        ),
     },
     providers: {
       listModels: (provider, options) => daemonClient.listProviderModels(provider, options),

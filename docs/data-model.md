@@ -51,6 +51,9 @@ $PASEO_HOME/
 ├── config.json                          # Daemon configuration
 ├── server-id                            # Stable daemon identifier (plain text, "srv_<base64url>")
 ├── daemon-keypair.json                  # E2EE keypair for relay (mode 0600)
+├── client-keypair.json                  # Device key the CLI and SDK present to a remote daemon
+├── accounts/
+│   └── avatars/{sha256(accountId)}.bin  # Uploaded account avatar images
 ├── paseo.pid                            # Daemon PID lock file (publishes listen + ownerEndpoint)
 ├── worker-owner-endpoint.json           # Worker's ownerEndpoint for supervisors up to v0.21.6, which drop it from paseo.pid (mode 0600)
 ├── paseo.db                             # Daemon database (SQLite, with -wal and -shm files)
@@ -224,8 +227,8 @@ every update. See [owned history](timeline-sync.md#owned-history).
 
 `AgentMessageQueueStore` stores undelivered per-recipient messages in `agent_message_queue_items`
 and monotonic per-recipient sequence counters in `agent_message_queue_recipients`. Message text and
-structured payloads are stored as JSON strings so NUL bytes and lone surrogates round-trip through
-`node:sqlite`. See [agent-lifecycle.md](agent-lifecycle.md).
+structured payloads, including the `author` of a person's message, are stored as JSON strings so NUL
+bytes and lone surrogates round-trip through `node:sqlite`. See [agent-lifecycle.md](agent-lifecycle.md).
 
 ### Agent subscriptions
 
@@ -234,6 +237,16 @@ structured payloads are stored as JSON strings so NUL bytes and lone surrogates 
 unique per `(subscriber_agent_id, target_agent_id, COALESCE(target_server_id, ''))`. Legacy
 `$PASEO_HOME/finish-subscriptions.json` files are migrated once on startup and renamed to
 `.migrated`. See [agent-lifecycle.md](agent-lifecycle.md#relationships).
+
+### Access
+
+The `access` module stores who may connect. `access_policy` holds the one policy row (open or
+protected, and whether relay connections require authentication). `accounts` holds the owner and
+invited accounts with their permissions and avatar revision. `device_credentials` holds each
+account's device public keys, never a secret, and `pairing_invitations` holds the SHA-256 hash of
+each single-use invitation token with its target and expiry. Revoking sets `revoked_at` and keeps
+the row. Avatar images live in `accounts/avatars/` because the database stores only their
+revision. See [permissions.md](permissions.md).
 
 ### MCP Server tokens
 
@@ -390,7 +403,7 @@ When `daemon.tools` is absent, the daemon reads the legacy `daemon.mcp.injectInt
 session is created, resumed, imported, or reloaded, so configuration changes affect the next
 session rather than an already-running one.
 
-`agents.metadataGeneration.providers` selects the models for daemon-side metadata tasks: commit messages, PR text, branch names, and generated titles. An empty list is Automatic; a non-empty list is Manual and only those models are tried. `agents.metadataGeneration.instructions` adds host-wide guidance to every metadata generation prompt alongside the built-in or per-project style. See [public-docs/metadata-generation.md](../public-docs/metadata-generation.md#how-a-model-is-chosen).
+`agents.metadataGeneration.providers` selects the models for daemon-side metadata tasks: commit messages, PR text, branch names, and generated titles. An empty list is Automatic; a non-empty list is Manual and only those models are tried. `agents.metadataGeneration.instructions` adds host-wide guidance to every metadata generation prompt alongside the built-in or per-project style. See [public-docs/configuration.md](../public-docs/configuration.md#model-selection).
 
 ### Git process limits
 

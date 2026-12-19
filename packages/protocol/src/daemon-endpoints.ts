@@ -16,11 +16,25 @@ export interface ConnectionUriParts extends HostPortParts {
 
 export interface ParsedConnectionUri extends ConnectionUriParts {
   password?: string;
+  invite?: string;
 }
 
+/** The pairing invitation, when present, travels on `offer.invite`. */
 export interface ParsedRelayConnectionUri {
   offer: ConnectionOffer;
   password?: string;
+}
+
+function readSingleOptionalInvite(
+  searchParams: URLSearchParams,
+  context: string,
+): string | undefined {
+  const invites = searchParams.getAll("invite");
+  if (invites.length > 1) {
+    throw new Error(`${context} has duplicate invite parameters`);
+  }
+  const invite = invites[0];
+  return invite && invite.length > 0 ? invite : undefined;
 }
 
 function readRelayRouteFromParams(searchParams: URLSearchParams): string | undefined {
@@ -63,6 +77,7 @@ export function parseRelayConnectionUri(input: string): ParsedRelayConnectionUri
     throw new Error("Relay connection URI has an unsupported security mode");
   }
   const routeId = readRelayRouteFromParams(url.searchParams);
+  const invite = readSingleOptionalInvite(url.searchParams, "Relay connection URI");
   const useTls = url.searchParams.get("ssl") === "true";
   const offer = buildConnectionOffer({
     serverId,
@@ -71,6 +86,7 @@ export function parseRelayConnectionUri(input: string): ParsedRelayConnectionUri
     useTls,
     routeId,
     ...(security === "protected" ? { minimumSecurityMode: "protected" as const } : {}),
+    ...(invite ? { invite } : {}),
   });
   return {
     offer,
@@ -96,6 +112,7 @@ export function serializeRelayConnectionUri(parts: ParsedRelayConnectionUri): st
     url.searchParams.set("security", parts.offer.minimumSecurityMode);
   }
   if (parts.password) url.searchParams.set("password", parts.password);
+  if (parts.offer.invite) url.searchParams.set("invite", parts.offer.invite);
   return url.toString();
 }
 
@@ -198,6 +215,7 @@ export function parseConnectionUri(input: string): ParsedConnectionUri {
   const isIpv6 = parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]");
   const host = isIpv6 ? parsed.hostname.slice(1, -1) : parsed.hostname;
   const password = parsed.searchParams.get("password") || undefined;
+  const invite = readSingleOptionalInvite(parsed.searchParams, "Connection URI");
 
   return {
     host,
@@ -205,6 +223,7 @@ export function parseConnectionUri(input: string): ParsedConnectionUri {
     isIpv6,
     useTls: parsed.searchParams.get("ssl") === "true",
     ...(password ? { password } : {}),
+    ...(invite ? { invite } : {}),
   };
 }
 
@@ -216,6 +235,9 @@ export function serializeConnectionUriForStorage(parts: ParsedConnectionUri): st
   const url = createConnectionUri(parts);
   if (parts.password) {
     url.searchParams.set("password", parts.password);
+  }
+  if (parts.invite) {
+    url.searchParams.set("invite", parts.invite);
   }
   return url.toString();
 }

@@ -140,6 +140,8 @@ Prefer a `@lezer/*` grammar. When a language only ships inside an editor extensi
 
 ### Desktop browser regression
 
+On Linux, install `xvfb` and `xauth`. The full suite also requires `xdotool`. The Ctrl+W test uses `xdotool` to send native keystrokes to Electron on a private Xvfb display.
+
 The desktop browser E2E launches an isolated real daemon, Metro, and Electron app. It forces workspace LRU eviction to reparent the original tab and replace its guest `WebContents`, then makes one MCP call each for tab listing, snapshot, and click against that original browser id. A final MCP wait proves the real target page received the click.
 
 Run it locally with the same command owned by the Ubuntu `desktop-tests` required check:

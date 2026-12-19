@@ -1,14 +1,16 @@
 import { expect, test, type Page } from "../support/fixtures";
 import {
   composerLocator,
-  expectComposerDraft,
+  expectComposerText,
   expectComposerVisible,
   fillComposerDraft,
   enterComposerFullscreen,
   exitComposerFullscreen,
+  readComposerSelection,
   selectComposerDraftRange,
   undoComposerEdit,
   redoComposerEdit,
+  type ComposerSelection,
 } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { expectVisibleAgentSurfacesIdle } from "../support/helpers/agent-stream";
@@ -23,7 +25,7 @@ async function selectReadmeMention(page: Page): Promise<void> {
   await expect(fileSuggestions(page).getByText("README.md", { exact: true })).toBeVisible();
   await expect(fileSuggestions(page).getByText("example.com", { exact: true })).toHaveCount(0);
   await composerLocator(page).press("Enter");
-  await expectComposerDraft(page, '"README.md"');
+  await expectComposerText(page, '"README.md"');
 }
 
 async function clickReadmeMention(page: Page): Promise<void> {
@@ -34,7 +36,7 @@ async function sendEmailIntact(page: Page, email: string): Promise<void> {
   await fillComposerDraft(page, email);
   await expect(fileSuggestions(page)).not.toBeVisible();
   await composerLocator(page).press("Enter");
-  await expectComposerDraft(page, "");
+  await expectComposerText(page, "");
   await expect(page.getByText(email, { exact: true })).toBeVisible();
 }
 
@@ -76,25 +78,24 @@ test("Undo and Redo restore a file mention picked with the mouse", async ({ page
     await expectComposerVisible(page);
     await fillComposerDraft(page, "Review @README");
     await clickReadmeMention(page);
-    await expectComposerDraft(page, 'Review "README.md"');
+    await expectComposerText(page, 'Review "README.md"');
 
     await undoComposerEdit(page);
-    await expectComposerDraft(page, "Review @README");
+    await expectComposerText(page, "Review @README");
     await redoComposerEdit(page);
-    await expectComposerDraft(page, 'Review "README.md"');
+    await expectComposerText(page, 'Review "README.md"');
 
     await undoComposerEdit(page);
     // The caret is back after the query, so typing continues the mention.
     await composerLocator(page).pressSequentially(".m");
-    await expectComposerDraft(page, "Review @README.m");
+    await expectComposerText(page, "Review @README.m");
   } finally {
     await agent.cleanup();
   }
 });
 
-function isCursorBeforeTail(element: Element): boolean {
-  const input = element as HTMLTextAreaElement;
-  return input.selectionStart === input.selectionEnd && input.selectionStart < 23;
+function isCursorBeforeTail(selection: ComposerSelection | null): boolean {
+  return selection !== null && selection.start === selection.end && selection.start < 23;
 }
 
 test.describe("touch mobile fullscreen mention keys", () => {
@@ -117,10 +118,12 @@ test.describe("touch mobile fullscreen mention keys", () => {
       await expect(fileSuggestions(page)).not.toBeVisible();
       await selectComposerDraftRange(page, draft.length, draft.length);
       await composerLocator(page).press("ArrowUp");
-      await expect.poll(() => composerLocator(page).evaluate(isCursorBeforeTail)).toBe(true);
+      await expect
+        .poll(async () => isCursorBeforeTail(await readComposerSelection(page)))
+        .toBe(true);
       await selectComposerDraftRange(page, draft.length, draft.length);
       await composerLocator(page).press("Enter");
-      await expectComposerDraft(page, `${draft}\n`);
+      await expectComposerText(page, `${draft}\n`);
       await exitComposerFullscreen(page);
       await selectReadmeMention(page);
       const commandDraft = "/cl\nSecond line\nThird line";
@@ -133,7 +136,7 @@ test.describe("touch mobile fullscreen mention keys", () => {
       await enterComposerFullscreen(page);
       await expect(fileSuggestions(page)).not.toBeVisible();
       await composerLocator(page).press("Enter");
-      await expectComposerDraft(page, "/cl\n\nSecond line\nThird line");
+      await expectComposerText(page, "/cl\n\nSecond line\nThird line");
     } finally {
       await agent.cleanup();
     }
