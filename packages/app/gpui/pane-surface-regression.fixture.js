@@ -4,10 +4,13 @@ import "../src/styles/unistyles";
 import React from "react";
 import { AppRegistry, View } from "react-native";
 import { Gesture, GestureHandlerRootView } from "react-native-gesture-handler";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
 import { UnistylesProvider } from "./adapters/unistyles";
 import { SidebarResizeHandle } from "../src/components/sidebar-resize-handle";
 import { WorkspacePaneSurface } from "../src/components/workspace-pane-surface";
+
+// The dark theme is where the launcher rows and the workspace colour are both `surface1`.
+UnistylesRuntime.setTheme("dark");
 
 // Daemon-free scene for the workspace pane page and the sidebar resize handle. The workspace
 // colour behind the pane is the one the single-pane desktop layout paints, and the launcher row
@@ -15,7 +18,7 @@ import { WorkspacePaneSurface } from "../src/components/workspace-pane-surface";
 function PaneSurfaceRegression() {
   const resizeGesture = React.useMemo(() => Gesture.Pan(), []);
   return (
-    <GestureHandlerRootView style={styles.root}>
+    <GestureHandlerRootView testID="scene" style={styles.root}>
       <View style={styles.workspace}>
         <View testID="sidebar" style={styles.sidebar}>
           <SidebarResizeHandle
@@ -50,12 +53,16 @@ const styles = StyleSheet.create((theme) => ({
   },
   surface0Reference: {
     position: "absolute",
+    top: 0,
+    left: 0,
     width: 8,
     height: 8,
     backgroundColor: theme.colors.surface0,
   },
   surface1Reference: {
     position: "absolute",
+    top: 0,
+    left: 16,
     width: 8,
     height: 8,
     backgroundColor: theme.colors.surface1,

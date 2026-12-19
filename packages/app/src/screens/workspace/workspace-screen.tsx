@@ -218,7 +218,12 @@ import {
 } from "@/workspace-tabs/close";
 import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import { useRegisterAppShellToastChrome } from "@/components/toast-host";
-import { BAR_HEIGHT, supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
+import {
+  BAR_HEIGHT,
+  shouldRenderDesktopPaneFallback,
+  supportsDesktopPaneSplits,
+  useIsCompactFormFactor,
+} from "@/constants/layout";
 import { getIsElectron, isNative, isWeb } from "@/constants/platform";
 import { buildHostRootRoute, buildSettingsHostRoute } from "@/utils/host-routes";
 import { useWorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
@@ -2490,10 +2495,10 @@ function WorkspaceScreenContent({
       }),
     [activeFileLineEnd, activeFileLineStart, activeFilePath],
   );
-  const shouldRenderDesktopPaneFallback = useMemo(
-    () => !isMobile && !canRenderDesktopPaneSplits,
-    [isMobile, canRenderDesktopPaneSplits],
-  );
+  const rendersDesktopPaneFallback = shouldRenderDesktopPaneFallback({
+    isCompact: isMobile,
+    supportsPaneSplits: canRenderDesktopPaneSplits,
+  });
   useEffect(() => {
     if (!isRouteFocused || isNative || typeof document === "undefined" || activeTabDescriptor) {
       return;
@@ -3060,8 +3065,8 @@ function WorkspaceScreenContent({
     commands.tabs.openNewTab({ paneId: focusedPaneIdOrUndefined });
   }, [commands, focusedPaneIdOrUndefined]);
   const ownsFallbackKeyboardShortcuts = useMemo(
-    () => shouldRenderDesktopPaneFallback && isRouteFocused,
-    [shouldRenderDesktopPaneFallback, isRouteFocused],
+    () => rendersDesktopPaneFallback && isRouteFocused,
+    [rendersDesktopPaneFallback, isRouteFocused],
   );
   useWorkspaceNewTabKeyboardAction({
     ownsKeyboardShortcuts: ownsFallbackKeyboardShortcuts,
@@ -3085,7 +3090,7 @@ function WorkspaceScreenContent({
         {fullWorkspaceActions}
         {workspaceScreenHeader}
 
-        {shouldRenderDesktopPaneFallback ? (
+        {rendersDesktopPaneFallback ? (
           <NewTabLauncherProvider value={newTabLauncher}>
             <WorkspaceDesktopTabsRow
               paneId={focusedPaneIdOrUndefined}
@@ -3120,7 +3125,7 @@ function WorkspaceScreenContent({
     centerColumnCompactHeader,
     fullWorkspaceActions,
     workspaceScreenHeader,
-    shouldRenderDesktopPaneFallback,
+    rendersDesktopPaneFallback,
     newTabLauncher,
     focusedPaneIdOrUndefined,
     isRouteFocused,
@@ -3148,7 +3153,7 @@ function WorkspaceScreenContent({
       floating={centerColumnChromeState.floating}
       headerHeight={centerChrome.headerHeight}
       sheets={compactSheets}
-      shouldPaintPaneSurface={shouldRenderDesktopPaneFallback}
+      shouldPaintPaneSurface={rendersDesktopPaneFallback}
     >
       {workspaceBody}
     </WorkspaceCenterColumn>
