@@ -1,7 +1,9 @@
+import { toErrorMessage } from "@/utils/error-messages";
 import { FOCUSED_PANE_PLACEMENT } from "@/stores/workspace-layout-store";
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceTabCommands } from "./commands";
 import type { WorkspaceHostPort, WorkspaceScript } from "./host";
+import { createObserverSlot } from "./observer-slot";
 import type { Readable } from "./readable";
 
 /** The part of a script that an operation addresses. Operations never look a script up later. */
@@ -92,10 +94,6 @@ function withoutError(
   return rest;
 }
 
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 /**
  * The script operations of one workspace. Each operation carries the host and workspace it
  * targets, so a restart, tunnel spinner or tunnel error of one workspace's "dev" never reaches
@@ -112,7 +110,7 @@ export function createScriptOperations(
   let state = INITIAL_STATE;
   // Terminal id to the `listedAt` of the list that did not contain it yet.
   let pendingTerminals: ReadonlyMap<string, number> = new Map();
-  let observer: { observation: ScriptObservation } | null = null;
+  const observer = createObserverSlot<ScriptObservation>();
   let isDisposed = false;
   let startsInFlight = 0;
   let stopsInFlight = 0;
@@ -134,16 +132,13 @@ export function createScriptOperations(
   }
 
   function recordStartedTerminal(terminalId: string): void {
-    if (observer) {
-      const { terminals } = observer.observation;
-      setPendingTerminals(new Map(pendingTerminals).set(terminalId, terminals.listedAt));
+    const observed = observer.current();
+    if (observed) {
+      setPendingTerminals(new Map(pendingTerminals).set(terminalId, observed.terminals.listedAt));
     }
     viewTerminal(terminalId);
-    if (observer) {
-      host.scripts.refreshTerminals({
-        ...target,
-        directory: observer.observation.terminals.directory,
-      });
+    if (observed) {
+      host.scripts.refreshTerminals({ ...target, directory: observed.terminals.directory });
     }
   }
 
@@ -156,7 +151,7 @@ export function createScriptOperations(
         recordStartedTerminal(terminalId);
       }
     } catch (error) {
-      host.scripts.notifyFailure(errorMessage(error));
+      host.scripts.notifyFailure(toErrorMessage(error));
     } finally {
       startsInFlight -= 1;
       update({ isStarting: startsInFlight > 0 });
@@ -174,7 +169,7 @@ export function createScriptOperations(
       });
     } catch (error) {
       update({ restarting: withoutMember(state.restarting, script.scriptName) });
-      host.scripts.notifyFailure(errorMessage(error));
+      host.scripts.notifyFailure(toErrorMessage(error));
     } finally {
       stopsInFlight -= 1;
       update({ isStopping: stopsInFlight > 0 });
@@ -194,7 +189,7 @@ export function createScriptOperations(
     try {
       await run();
     } catch (error) {
-      const message = errorMessage(error);
+      const message = toErrorMessage(error);
       update({ tunnelErrors: { ...state.tunnelErrors, [scriptName]: message } });
       host.scripts.notifyFailure(message);
     } finally {
@@ -295,20 +290,15 @@ export function createScriptOperations(
       if (isDisposed) {
         return () => {};
       }
-      const registration = { observation };
-      observer = registration;
+      const release = observer.observe(observation);
       reconcilePendingTerminals(observation.terminals);
       clearStaleTunnelErrors(observation.scripts);
       startRestartsThatStopped(observation.scripts);
-      return () => {
-        if (observer === registration) {
-          observer = null;
-        }
-      };
+      return release;
     },
     dispose() {
       isDisposed = true;
-      observer = null;
+      observer.clear();
       if (state.restarting.size > 0) {
         update({ restarting: new Set() });
       }

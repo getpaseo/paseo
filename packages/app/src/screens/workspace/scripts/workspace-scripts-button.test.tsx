@@ -216,8 +216,7 @@ function createActions(options: RenderScriptsOptions) {
     isOpeningTunnel: () => false,
     isClosingTunnel: () => false,
     getTunnelError: (scriptName) => options.tunnelErrors?.[scriptName] ?? null,
-    getTunnelProviderLabel: (providerId) =>
-      providers.find((provider) => provider.id === providerId)?.label ?? providerId,
+    getTunnelProviderLabel: () => "Tunnel provider",
   };
   return { actions, spies };
 }
