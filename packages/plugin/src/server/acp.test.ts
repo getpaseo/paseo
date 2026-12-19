@@ -12544,3 +12544,136 @@ describe("deferTurnOnRunningTools with steerPendingPrompt", () => {
     expect(t.ends()).toMatchObject([{ error: { message: "executor error" } }]);
   });
 });
+
+describe("runAcpProvider resolveLaunchArgs", () => {
+  it("computes spawn argv from merged provider and session env, isolates env mutations, and exposes resolved args to observers", async () => {
+    const executable = await fakeAcp(`
+const { appendFileSync } = require("node:fs");
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    appendFileSync(
+      process.env.CAPTURE,
+      JSON.stringify({ argv: process.argv.slice(2), leaked: process.env.LEAKED ?? null }) + "\\n",
+    );
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        sessionId: "native-" + process.argv.slice(2).join("|"),
+        configOptions: [{
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "m",
+          options: [{ value: "m", name: JSON.stringify(process.argv.slice(2)) }],
+        }],
+      },
+    });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});`);
+    const capturePath = path.join(path.dirname(executable), "capture.jsonl");
+    const observedLaunches: Array<{ sessionId: string; args?: readonly string[] }> = [];
+    const baseArgs = [executable, "acp"];
+    const registration = runAcpProvider({
+      id: "resolve-launch-args-acp",
+      label: "Resolve Launch Args ACP",
+      command: ["agent", "acp"],
+      acpOptions: {
+        resolveLaunchArgs(launch) {
+          // Mutating the env passed to the resolver must not leak to the child process.
+          (launch.env as Record<string, string>).LEAKED = "mutated";
+          const dir = launch.env.TARGET_DIR;
+          if (!dir) return launch.args;
+          const acpIndex = launch.args.indexOf("acp");
+          return [
+            ...launch.args.slice(0, acpIndex),
+            `--dir=${dir}`,
+            ...launch.args.slice(acpIndex),
+          ];
+        },
+      },
+      transformers: [
+        {
+          createSessionObserver(context) {
+            observedLaunches.push({ sessionId: context.sessionId, args: context.launch?.args });
+            return undefined;
+          },
+        },
+      ],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+      launch: {
+        command: process.execPath,
+        args: baseArgs,
+        env: { CAPTURE: capturePath, TARGET_DIR: "/provider/default" },
+      },
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      const first = openInput();
+      first.sessionId = "session-override";
+      first.requestId = "open-1";
+      first.config.cwd = path.dirname(executable);
+      first.config.env = { TARGET_DIR: "/session/override" };
+      await connection.send(first);
+      expect(
+        await waitForEvent(
+          events,
+          (event) => event.type === "session.config" && event.sessionId === "session-override",
+        ),
+      ).toMatchObject({
+        config: {
+          models: [{ id: "m", label: JSON.stringify(["--dir=/session/override", "acp"]) }],
+        },
+      });
+
+      const second = openInput();
+      second.sessionId = "session-inherited";
+      second.requestId = "open-2";
+      second.config.cwd = path.dirname(executable);
+      second.config.env = {};
+      await connection.send(second);
+      expect(
+        await waitForEvent(
+          events,
+          (event) => event.type === "session.config" && event.sessionId === "session-inherited",
+        ),
+      ).toMatchObject({
+        config: {
+          models: [{ id: "m", label: JSON.stringify(["--dir=/provider/default", "acp"]) }],
+        },
+      });
+
+      expect(baseArgs).toEqual([executable, "acp"]);
+      expect(observedLaunches).toEqual([
+        { sessionId: "session-override", args: [executable, "--dir=/session/override", "acp"] },
+        { sessionId: "session-inherited", args: [executable, "--dir=/provider/default", "acp"] },
+      ]);
+
+      const spawns = (await readFile(capturePath, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as { argv: string[]; leaked: string | null });
+      expect(spawns).toEqual([
+        // Capability probe runs with provider-level env only.
+        { argv: ["--dir=/provider/default", "acp"], leaked: null },
+        { argv: ["--dir=/session/override", "acp"], leaked: null },
+        { argv: ["--dir=/provider/default", "acp"], leaked: null },
+      ]);
+    } finally {
+      await connection.close();
+    }
+  });
+});

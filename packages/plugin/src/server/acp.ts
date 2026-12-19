@@ -80,6 +80,13 @@ export interface AcpOptions {
   /** Select agents that finish replay before returning the session/load response. */
   loadReplayEndsAtResponse?: (agentInfo: InitializeResponse["agentInfo"]) => boolean;
   /**
+   * Computes the CLI arguments for a command-backed ACP process after provider and per-session
+   * environment variables are merged. Receives a copy of the resolved launch (without `wrap` or
+   * `cwd`) and returns the argv passed to the executable. Probe launches (such as catalog or
+   * session discovery) only carry provider-level environment variables.
+   */
+  resolveLaunchArgs?: (launch: ProviderLaunch) => readonly string[];
+  /**
    * Predicate deciding whether a tool call belongs in the session's timeline, asked once per call
    * on its first update. An excluded call still backs permission requests, but adds no timeline
    * row, does not end the streamed message, does not clear `lastAssistantMessage`, and does not
