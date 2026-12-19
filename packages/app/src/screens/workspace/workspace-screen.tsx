@@ -1191,6 +1191,7 @@ function WorkspaceScreenContent({
   const handleScriptTerminalSelected = useWorkspaceScriptTerminalSelection(commands.tabs);
   const queryClient = useQueryClient();
   const {
+    canCreateNow: canCreateTerminalNow,
     handleScriptTerminalStarted,
     handleViewScriptTerminal,
     hasSettled: terminalsSettledForTabs,
@@ -1215,22 +1216,14 @@ function WorkspaceScreenContent({
   );
   const isTerminalCreateActive = terminalCreate.tag !== "idle";
   const terminalCreateDirectoryUnavailable = hasHydratedWorkspaces && isMissingWorkspaceDirectory;
+  const terminalCreateDirectory = canCreateTerminalNow ? workspaceDirectory : null;
   useEffect(
     () =>
       model.terminals.observe({
-        isFocused: isRouteFocused,
-        isConnected: Boolean(client) && isConnected,
-        directory: workspaceDirectory,
+        readyDirectory: terminalCreateDirectory,
         directoryUnavailable: terminalCreateDirectoryUnavailable,
       }),
-    [
-      model,
-      isRouteFocused,
-      client,
-      isConnected,
-      workspaceDirectory,
-      terminalCreateDirectoryUnavailable,
-    ],
+    [model, terminalCreateDirectory, terminalCreateDirectoryUnavailable],
   );
   const scriptActions = useWorkspaceScriptActions({
     client,

@@ -1015,11 +1015,11 @@ describe("WorkspaceScreenModel screen binding", () => {
 });
 
 const READY_TO_CREATE: TerminalCreateConditions = {
-  isFocused: true,
-  isConnected: true,
-  directory: "/repo/app",
+  readyDirectory: "/repo/app",
   directoryUnavailable: false,
 };
+const NOT_READY: TerminalCreateConditions = { readyDirectory: null, directoryUnavailable: false };
+const NO_DIRECTORY: TerminalCreateConditions = { readyDirectory: null, directoryUnavailable: true };
 
 describe("WorkspaceScreenModel terminals", () => {
   function createTerminalModel(workspaceId = "wks-1", layout = createTestLayoutStore()) {
@@ -1106,20 +1106,17 @@ describe("WorkspaceScreenModel terminals", () => {
       targetPaneId: DEFAULT_PANE_ID,
       position: "right",
     })!;
-    model.terminals.observe({ ...READY_TO_CREATE, isConnected: false });
+    model.terminals.observe(NOT_READY);
 
     model.commands.create.terminal({ paneId: rightPaneId });
     // Focus moves while the request waits; the terminal still opens where it was asked to.
     model.commands.panes.focus(DEFAULT_PANE_ID);
 
-    expect(model.terminals.getSnapshot()).toEqual({
-      tag: "queued",
-      request: { destination: { kind: "open", paneId: rightPaneId } },
-    });
+    expect(model.terminals.getSnapshot()).toEqual({ tag: "queued" });
     expect(fake.terminalNotices).toEqual([{ kind: "queued" }]);
 
-    model.terminals.observe({ ...READY_TO_CREATE, isFocused: false });
-    model.terminals.observe({ ...READY_TO_CREATE, directory: null });
+    model.terminals.observe(NOT_READY);
+    model.terminals.observe(NOT_READY);
     expect(fake.terminalCreates).toEqual([]);
 
     model.terminals.observe(READY_TO_CREATE);
@@ -1140,7 +1137,7 @@ describe("WorkspaceScreenModel terminals", () => {
     model.commands.create.terminal();
     expect(fake.terminalCreates).toEqual([]);
 
-    const stopObserving = model.terminals.observe({ ...READY_TO_CREATE, isConnected: false });
+    const stopObserving = model.terminals.observe(NOT_READY);
     stopObserving();
     model.terminals.observe(READY_TO_CREATE);
 
@@ -1171,10 +1168,10 @@ describe("WorkspaceScreenModel terminals", () => {
 
   it("drops the queue and tells the user when the workspace has no directory", () => {
     const { fake, model } = createTerminalModel();
-    model.terminals.observe({ ...READY_TO_CREATE, directory: null });
+    model.terminals.observe(NOT_READY);
     model.commands.create.terminal();
 
-    model.terminals.observe({ ...READY_TO_CREATE, directory: null, directoryUnavailable: true });
+    model.terminals.observe(NO_DIRECTORY);
 
     expect(model.terminals.getSnapshot().tag).toBe("idle");
     expect(fake.terminalNotices).toEqual([{ kind: "queued" }, { kind: "directoryUnavailable" }]);
@@ -1185,7 +1182,7 @@ describe("WorkspaceScreenModel terminals", () => {
 
   it("tells the user at once when a request can never run", () => {
     const { fake, model } = createTerminalModel();
-    model.terminals.observe({ ...READY_TO_CREATE, directory: null, directoryUnavailable: true });
+    model.terminals.observe(NO_DIRECTORY);
 
     model.commands.create.terminal();
 
@@ -1198,7 +1195,7 @@ describe("WorkspaceScreenModel terminals", () => {
     model.terminals.observe(READY_TO_CREATE);
     model.commands.create.terminal();
 
-    model.terminals.observe({ ...READY_TO_CREATE, directory: "/repo/moved" });
+    model.terminals.observe({ ...READY_TO_CREATE, readyDirectory: "/repo/moved" });
     await finish({ terminalId: "term-1" });
 
     expect(fake.terminalCreates.map((create) => create.directory)).toEqual(["/repo/app"]);
@@ -1239,7 +1236,7 @@ describe("WorkspaceScreenModel terminals", () => {
 
   it("drops a queued request on dispose and ignores later ones, but lets a running create finish", async () => {
     const queued = createTerminalModel("wks-queued");
-    queued.model.terminals.observe({ ...READY_TO_CREATE, isConnected: false });
+    queued.model.terminals.observe(NOT_READY);
     queued.model.commands.create.terminal();
 
     queued.model.dispose();
@@ -1267,7 +1264,7 @@ describe("WorkspaceScreenModel terminals", () => {
     const a = createTerminalModel("wks-a", sharedLayout);
     const b = createTerminalModel("wks-b", sharedLayout);
     a.model.terminals.observe(READY_TO_CREATE);
-    b.model.terminals.observe({ ...READY_TO_CREATE, directory: "/repo/b" });
+    b.model.terminals.observe({ ...READY_TO_CREATE, readyDirectory: "/repo/b" });
 
     a.model.commands.create.terminal();
     expect(a.model.terminals.getSnapshot().tag).toBe("creating");

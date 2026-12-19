@@ -123,6 +123,7 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
   );
 
   return {
+    canCreateNow,
     handleScriptTerminalStarted,
     handleViewScriptTerminal,
     hasSettled: query.isSuccess || query.isError,

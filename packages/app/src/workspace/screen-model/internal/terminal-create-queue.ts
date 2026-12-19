@@ -6,18 +6,17 @@ import type { Readable } from "./readable";
 
 /** What the mounted screen knows that decides whether a terminal can be created now. */
 export interface TerminalCreateConditions {
-  isFocused: boolean;
-  /** A daemon client exists for the host and it is connected. */
-  isConnected: boolean;
-  directory: string | null;
+  /**
+   * The directory to create in, when the screen can create a terminal now: the route is focused,
+   * the host is connected and the workspace has a directory. Null otherwise.
+   */
+  readyDirectory: string | null;
   /** Workspaces are hydrated and this one has no directory, so a queued create can never run. */
   directoryUnavailable: boolean;
 }
 
-export type TerminalCreateState =
-  | { tag: "idle" }
-  | { tag: "queued"; request: WorkspaceTerminalCreateRequest }
-  | { tag: "creating"; request: WorkspaceTerminalCreateRequest };
+/** Where terminal creation stands. The request itself stays inside the queue. */
+export type TerminalCreateState = { tag: "idle" } | { tag: "queued" } | { tag: "creating" };
 
 /** What the mounted screen sees of the queue: its state, and the conditions it reports. */
 export interface TerminalCreateView extends Readable<TerminalCreateState> {
@@ -40,13 +39,15 @@ export interface TerminalCreateQueue extends TerminalCreateView {
 }
 
 const IDLE: TerminalCreateState = { tag: "idle" };
+const QUEUED: TerminalCreateState = { tag: "queued" };
+const CREATING: TerminalCreateState = { tag: "creating" };
 
 type CreateDecision = { kind: "start"; directory: string } | { kind: "wait" } | { kind: "drop" };
 
 /** Whether a request can start in `conditions`, must keep waiting, or can never run. */
 function decide(conditions: TerminalCreateConditions | null): CreateDecision {
-  if (conditions?.isFocused && conditions.isConnected && conditions.directory !== null) {
-    return { kind: "start", directory: conditions.directory };
+  if (conditions?.readyDirectory) {
+    return { kind: "start", directory: conditions.readyDirectory };
   }
   return conditions?.directoryUnavailable ? { kind: "drop" } : { kind: "wait" };
 }
@@ -64,6 +65,7 @@ export function createTerminalCreateQueue(
   const { serverId, workspaceId } = workspace;
   const listeners = new Set<() => void>();
   let state: TerminalCreateState = IDLE;
+  let queuedRequest: WorkspaceTerminalCreateRequest | null = null;
   let conditions: TerminalCreateConditions | null = null;
   let isDisposed = false;
 
@@ -85,7 +87,7 @@ export function createTerminalCreateQueue(
 
   async function create(request: WorkspaceTerminalCreateRequest, directory: string): Promise<void> {
     const target = { serverId, workspaceId, directory };
-    setState({ tag: "creating", request });
+    setState(CREATING);
     try {
       const terminal = await host.terminals.create({
         ...target,
@@ -106,13 +108,16 @@ export function createTerminalCreateQueue(
   }
 
   function drain(): void {
-    if (state.tag !== "queued") {
+    if (!queuedRequest) {
       return;
     }
     const decision = decide(conditions);
     if (decision.kind === "start") {
-      void create(state.request, decision.directory);
+      const request = queuedRequest;
+      queuedRequest = null;
+      void create(request, decision.directory);
     } else if (decision.kind === "drop") {
+      queuedRequest = null;
       setState(IDLE);
       host.terminals.notify({ kind: "directoryUnavailable" });
     }
@@ -136,7 +141,8 @@ export function createTerminalCreateQueue(
       } else if (decision.kind === "drop") {
         host.terminals.notify({ kind: "directoryUnavailable" });
       } else {
-        setState({ tag: "queued", request });
+        queuedRequest = request;
+        setState(QUEUED);
         host.terminals.notify({ kind: "queued" });
       }
     },
@@ -155,7 +161,8 @@ export function createTerminalCreateQueue(
     dispose() {
       isDisposed = true;
       conditions = null;
-      if (state.tag === "queued") {
+      if (queuedRequest) {
+        queuedRequest = null;
         setState(IDLE);
       }
     },
