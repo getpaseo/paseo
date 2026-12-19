@@ -306,15 +306,51 @@ describe("createTerminal", () => {
     },
   );
 
-  it("keeps the original command when it cannot be resolved on Windows", async () => {
-    const resolved = await resolveTerminalSpawnCommand("claude", [], {
-      platform: "win32",
-      resolveExecutable: async () => null,
-    });
-
-    // Falls back to the bare command so the terminal surfaces the error itself.
-    expect(resolved).toEqual({ command: "claude", args: [] });
+  it("reports the missing command instead of retrying it on the worker PATH", async () => {
+    await expect(
+      resolveTerminalSpawnCommand("missing-profile", [], {
+        platform: "win32",
+        resolveExecutable: async () => null,
+      }),
+    ).rejects.toThrow("missing-profile: command not found");
   });
+
+  it("resolves an explicit Windows path relative to the terminal cwd", async () => {
+    const result = await resolveTerminalSpawnCommand(".\\bin\\tool.exe", ["hello"], {
+      platform: "win32",
+      cwd: "C:\\work dir",
+      resolveExecutable: async (name) => name,
+    });
+    expect(result).toEqual({ command: "C:\\work dir\\bin\\tool.exe", args: ["hello"] });
+  });
+
+  it.runIf(isPlatform("win32")).each(["Path", "PATH"])(
+    "launches a Windows profile from the terminal's %s without probing it",
+    async (key) => {
+      const cwd = createManagedTempDir("terminal profile ");
+      const bin = join(cwd, "profile bin");
+      mkdirSync(bin);
+      writeFileSync(
+        join(bin, "paseo-terminal-fixture.cmd"),
+        '@echo off\r\necho %1>>"%~dp0calls.txt"\r\n',
+      );
+      const session = await createTerminal({
+        workspaceId: "ws-test",
+        cwd,
+        baseEnv: { ...process.env, Path: cwd, PATHEXT: ".EXE" },
+        env: { [key]: bin, PathExt: ".CMD;.EXE" },
+        paseoCliPath: null,
+        command: "paseo-terminal-fixture",
+        args: ["expected"],
+      });
+      try {
+        await new Promise<void>((resolve) => session.onExit(() => resolve()));
+        expect(readFileSync(join(bin, "calls.txt"), "utf8").trim()).toBe("expected");
+      } finally {
+        await session.killAndWait();
+      }
+    },
+  );
 
   it("routes resolved .cmd shims through cmd.exe on Windows", async () => {
     const resolved = await resolveTerminalSpawnCommand("claude", ["--foo"], {
@@ -843,8 +879,7 @@ describe("createTerminal", () => {
   });
 
   it("leaves the command check to the terminal itself on Windows", async () => {
-    // Windows resolves inside resolveTerminalSpawnCommand, which has its own
-    // shim handling and its own fallback for an unresolved command.
+    // Windows checks the target once in resolveTerminalSpawnCommand.
     await expect(
       assertTerminalCommandCanStart({
         command: "paseo-qa-absent-codex",
