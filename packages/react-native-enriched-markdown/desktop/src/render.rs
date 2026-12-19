@@ -271,7 +271,6 @@ pub fn render_document(
                 width,
                 height,
                 source,
-                ..
             } => {
                 // A picture that cannot load leaves the gap empty: an alt label
                 // would not fit the line.

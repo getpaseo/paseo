@@ -183,7 +183,6 @@ pub enum LaidOutItem {
         y: f32,
         width: f32,
         height: f32,
-        alt_text: String,
         source: ImageSource,
     },
 }
@@ -787,7 +786,6 @@ impl<'a> LayoutEngine<'a> {
                 y: rect_y,
                 width,
                 height,
-                alt_text: image.alt_text,
                 source: image.source,
             });
         }
