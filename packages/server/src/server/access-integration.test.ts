@@ -276,7 +276,7 @@ function connectInvitedDevice(options: {
   wsUrl: string;
   serverId: string;
   clientId: string;
-  token: unknown;
+  token: string;
   label: string;
   device?: ReturnType<typeof makeDeviceKeyPair>;
 }) {
@@ -300,25 +300,34 @@ function connectInvitedDevice(options: {
   });
 }
 
+/** Creates an invitation and returns the token a device redeems, failing on an RPC error. */
+async function createInvitationToken(
+  owner: RawWsSession,
+  request: Record<string, unknown>,
+): Promise<string> {
+  const created = await owner.rpc({ type: "access.invitation.create.request", ...request });
+  const token = created.payload.token;
+  if (created.type !== "access.invitation.create.response" || typeof token !== "string") {
+    throw new Error(`Invitation was not created: ${JSON.stringify(created.payload)}`);
+  }
+  return token;
+}
+
 /** Invites a new collaborator account and returns the token its first device redeems. */
-async function inviteNewAccount(owner: RawWsSession, label: string): Promise<unknown> {
-  const created = await owner.rpc({
-    type: "access.invitation.create.request",
+function inviteNewAccount(owner: RawWsSession, label: string): Promise<string> {
+  return createInvitationToken(owner, {
     targetKind: "new_account",
     targetLabel: label,
     targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
   });
-  return created.payload.token;
 }
 
 /** Invites another device onto an existing account and returns the token it redeems. */
-async function inviteExistingAccount(owner: RawWsSession, accountId: string): Promise<unknown> {
-  const created = await owner.rpc({
-    type: "access.invitation.create.request",
+function inviteExistingAccount(owner: RawWsSession, accountId: string): Promise<string> {
+  return createInvitationToken(owner, {
     targetKind: "existing_account",
     targetAccountId: accountId,
   });
-  return created.payload.token;
 }
 
 describe("daemon accounts & admission integration", () => {
@@ -888,16 +897,11 @@ describe("daemon accounts & admission integration", () => {
     });
     await ownerIpc.rpc({ type: "access.policy.set.request", mode: "protected" });
     const connectDevice = async (device: ReturnType<typeof makeDeviceKeyPair>, label: string) => {
-      const invitation = await ownerIpc.rpc({
-        type: "access.invitation.create.request",
-        targetKind: "existing_account",
-        targetAccountId: "owner",
-      });
       return connectInvitedDevice({
         wsUrl,
         serverId,
         clientId: "cid_shared_between_devices",
-        token: invitation.payload.token,
+        token: await inviteExistingAccount(ownerIpc, "owner"),
         label,
         device,
       });
@@ -947,7 +951,7 @@ describe("daemon accounts & admission integration", () => {
       },
     });
     await ownerIpc.rpc({ type: "access.policy.set.request", mode: "protected" });
-    const connectDevice = (token: unknown, label: string) =>
+    const connectDevice = (token: string, label: string) =>
       connectInvitedDevice({ wsUrl, serverId, clientId: `cid_${label}`, token, label });
 
     const phone = await connectDevice(await inviteNewAccount(ownerIpc, "Alice"), "Phone");

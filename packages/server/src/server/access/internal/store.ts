@@ -631,15 +631,13 @@ export class AccessStore {
   }
 
   /**
-   * Revokes an unconsumed invitation, expired or not. `authorize` sees the row this call is about
-   * to revoke, so the check and the write cannot disagree about which invitation is meant.
+   * Revokes an unconsumed invitation, expired or not. `authorizeExistingAccountTarget` runs for
+   * the account an existing-account invitation points at, using the row this call is about to
+   * revoke, so the check and the write cannot disagree about which invitation is meant.
    */
   revokeInvitation(
     invitationId: string,
-    authorize: (target: {
-      targetKind: AccessInvitationTargetKind;
-      targetAccountId: string | null;
-    }) => void,
+    authorizeExistingAccountTarget: (accountId: string) => void,
   ): boolean {
     const nowIso = this.now().toISOString();
     return this.database.write((sql) => {
@@ -653,7 +651,12 @@ export class AccessStore {
       if (!row) {
         return false;
       }
-      authorize({ targetKind: row.target_kind, targetAccountId: row.target_account_id });
+      if (row.target_kind === "existing_account") {
+        if (!row.target_account_id) {
+          throw new Error(`Invitation ${invitationId} targets an existing account but names none`);
+        }
+        authorizeExistingAccountTarget(row.target_account_id);
+      }
       const result = sql.run(
         "UPDATE pairing_invitations SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL",
         nowIso,

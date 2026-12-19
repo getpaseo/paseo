@@ -883,10 +883,8 @@ export class AccessService {
     invitationId: string,
   ): { invitationId: string; revoked: boolean } {
     this.requireManagePermission(caller);
-    const revoked = this.store.revokeInvitation(invitationId, (target) => {
-      if (target.targetKind === "existing_account" && target.targetAccountId) {
-        this.requireOwnerToTouchOwner(caller, target.targetAccountId);
-      }
+    const revoked = this.store.revokeInvitation(invitationId, (accountId) => {
+      this.requireOwnerToTouchOwner(caller, accountId);
     });
     if (revoked) {
       this.emit({ kind: "accounts_changed" });
