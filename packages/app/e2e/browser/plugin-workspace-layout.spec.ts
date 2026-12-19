@@ -718,9 +718,7 @@ async function expectExplorerWidthAtMost(page: Page, max: number): Promise<void>
 }
 
 async function dragExplorerHandle(page: Page, deltaX: number): Promise<void> {
-  const handle = page
-    .getByTestId("workspace-explorer-sidebar-resize-handle")
-    .getByRole("separator");
+  const handle = page.getByTestId("workspace-explorer-sidebar-resize-handle-separator");
   const bounds = await handle.boundingBox();
   if (!bounds) throw new Error("Explorer resize handle is missing");
   const startX = bounds.x + bounds.width / 2;

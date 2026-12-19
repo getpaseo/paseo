@@ -1,5 +1,6 @@
-import { useCallback, useMemo, useRef, useState } from "react";
-import { View, type PointerEvent as RNPointerEvent } from "react-native";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { View, type PointerEvent as RNPointerEvent, type ViewStyle } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import {
@@ -13,6 +14,8 @@ import {
   SIDEBAR_RESIZE_ACTIVATION_OFFSET,
   SIDEBAR_RESIZE_FAIL_OFFSET,
 } from "@/components/sidebar-resize-handle-layout";
+import { getOverlayRoot } from "@/lib/overlay-root";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 
 export interface ResizeHandleProps {
   testID?: string;
@@ -30,6 +33,31 @@ interface PointerState {
   containerSize: number;
   pointerStart: number;
   drag: ResizeHandleDrag;
+}
+
+// A browser page paints above the app root and takes the presses over it, so the wider hit area
+// moves to the overlay plane: above browser surfaces, below menus.
+function overlayHitAreaStyle(
+  bounds: DOMRect,
+  direction: ResizeHandleProps["direction"],
+  hitAreaAlignment: NonNullable<ResizeHandleProps["hitAreaAlignment"]>,
+) {
+  const vertical = direction === "horizontal";
+  // Keep the same side as the in-row hit area: centred on the line, or flush to its trailing edge.
+  const leading = hitAreaAlignment === "end" ? 0 : -5;
+  // Measured on every bounds change: keep it in the inline lane so a moving divider restyles
+  // only this element instead of churning rules in the shared stylesheet.
+  return inlineUnistylesStyle({
+    position: "absolute",
+    left: vertical ? bounds.left + leading : bounds.left,
+    top: vertical ? bounds.top : bounds.top + leading,
+    width: vertical ? 10 : bounds.width,
+    height: vertical ? bounds.height : 10,
+    zIndex: 0,
+    touchAction: "none",
+    pointerEvents: "auto",
+    cursor: vertical ? "col-resize" : "row-resize",
+  }) as unknown as ViewStyle;
 }
 
 function resetWindowHorizontalScroll() {
@@ -54,6 +82,50 @@ export function ResizeHandle({
   const { theme } = useUnistyles();
   const { finePointer } = usePointerCapabilities();
   const interaction = resolveResizeHandleInteraction({ finePointer, isWeb });
+  const trackOverlayHitArea = isWeb && interaction === "web-pointer";
+  const [handleAnchor, setHandleAnchor] = useState<HTMLElement | null>(null);
+  const [handleBounds, setHandleBounds] = useState<DOMRect | null>(null);
+  // Panes resize without resizing their divider: the flex lives in an animated style, so follow
+  // every sibling box instead of only this one-pixel element.
+  const handleAnchorRef = useRef<HTMLElement | null>(null);
+  const setHandleAnchorRef = useCallback((node: HTMLElement | null) => {
+    handleAnchorRef.current = node;
+    setHandleAnchor(node);
+  }, []);
+  const dragActiveRef = useRef(false);
+  const measureHandleBounds = useCallback((force = false) => {
+    // Mid-drag the pointer is captured, so the hit area may lag the divider until release:
+    // remeasuring on every preview move would restyle it per frame for no benefit.
+    if (!force && dragActiveRef.current) return;
+    const anchor = handleAnchorRef.current;
+    if (!anchor) return;
+    const rect = anchor.getBoundingClientRect();
+    setHandleBounds((previous) =>
+      previous &&
+      previous.left === rect.left &&
+      previous.top === rect.top &&
+      previous.width === rect.width &&
+      previous.height === rect.height
+        ? previous
+        : rect,
+    );
+  }, []);
+  useLayoutEffect(() => {
+    if (!trackOverlayHitArea || !handleAnchor) return;
+    const observer = new ResizeObserver(() => measureHandleBounds());
+    observer.observe(document.documentElement);
+    for (const node of handleAnchor.parentElement?.children ?? []) observer.observe(node);
+    measureHandleBounds();
+    return () => observer.disconnect();
+  }, [trackOverlayHitArea, handleAnchor, containerSize, measureHandleBounds]);
+  // Some callers move the divider by resizing an ancestor through React (a dock width change)
+  // while this element, its siblings, the window and the container all stay put, so the sibling
+  // observer never fires. Remeasure after such a render commits — but not mid-drag, where the
+  // pointer is already captured and remeasuring on every preview move only churns styles.
+  const overlayHitArea =
+    trackOverlayHitArea && handleBounds
+      ? overlayHitAreaStyle(handleBounds, direction, hitAreaAlignment)
+      : null;
   const pointerStatesRef = useRef(new Map<number, PointerState>());
   const touchStateRef = useRef<PointerState | null>(null);
   const cursorBeforeDragRef = useRef<string | null>(null);
@@ -61,6 +133,9 @@ export function ResizeHandle({
   const [active, setActive] = useState(false);
   const [dragging, setDragging] = useState(false);
   const highlighted = active || dragging;
+  useLayoutEffect(() => {
+    if (trackOverlayHitArea && !dragging) measureHandleBounds();
+  });
 
   const handlePointerDown = useCallback(
     (event: RNPointerEvent) => {
@@ -79,6 +154,7 @@ export function ResizeHandle({
       }
 
       setDragging(true);
+      dragActiveRef.current = true;
 
       pointerStatesRef.current.set(pointerId, {
         containerSize,
@@ -105,6 +181,10 @@ export function ResizeHandle({
 
       function cleanup() {
         pointerStatesRef.current.delete(pointerId);
+        if (pointerStatesRef.current.size === 0) {
+          dragActiveRef.current = false;
+          measureHandleBounds(true);
+        }
         setDragging(pointerStatesRef.current.size > 0);
         if (pointerStatesRef.current.size === 0) {
           document.body.style.cursor = cursorBeforeDragRef.current ?? "";
@@ -151,7 +231,16 @@ export function ResizeHandle({
       window.addEventListener("pointerup", handlePointerUp);
       window.addEventListener("pointercancel", handlePointerUp);
     },
-    [containerSize, direction, groupId, index, onPreviewResizeSplit, onResizeSplit, sizes],
+    [
+      containerSize,
+      direction,
+      groupId,
+      index,
+      measureHandleBounds,
+      onPreviewResizeSplit,
+      onResizeSplit,
+      sizes,
+    ],
   );
 
   const touchGesture = useMemo(() => {
@@ -159,6 +248,7 @@ export function ResizeHandle({
       .runOnJS(true)
       .onBegin((event) => {
         setDragging(true);
+        dragActiveRef.current = true;
         touchStateRef.current = {
           containerSize,
           pointerStart: direction === "horizontal" ? event.absoluteX : event.absoluteY,
@@ -181,6 +271,8 @@ export function ResizeHandle({
       .onEnd(() => touchStateRef.current?.drag.finish())
       .onFinalize(() => {
         touchStateRef.current = null;
+        dragActiveRef.current = false;
+        measureHandleBounds(true);
         setDragging(false);
       });
 
@@ -191,7 +283,16 @@ export function ResizeHandle({
       : gesture
           .activeOffsetY([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
           .failOffsetX([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET]);
-  }, [containerSize, direction, groupId, index, onPreviewResizeSplit, onResizeSplit, sizes]);
+  }, [
+    containerSize,
+    direction,
+    groupId,
+    index,
+    measureHandleBounds,
+    onPreviewResizeSplit,
+    onResizeSplit,
+    sizes,
+  ]);
 
   const handlePointerEnter = useCallback(() => {
     hoverTimerRef.current = setTimeout(() => {
@@ -265,12 +366,14 @@ export function ResizeHandle({
   );
 
   const ariaOrientation = direction === "horizontal" ? "vertical" : "horizontal";
+  const separatorTestID = testID ? `${testID}-separator` : undefined;
   const separatorHitArea =
     interaction === "web-pointer" ? (
       <View
         role="separator"
+        testID={separatorTestID}
         aria-orientation={ariaOrientation}
-        style={hitAreaStyle}
+        style={overlayHitArea ?? hitAreaStyle}
         onPointerDown={handlePointerDown}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
@@ -279,6 +382,7 @@ export function ResizeHandle({
       <GestureDetector gesture={touchGesture}>
         <View
           role="separator"
+          testID={separatorTestID}
           aria-orientation={ariaOrientation}
           collapsable={false}
           style={interaction === "native-pointer" ? hitAreaStyle : touchHitAreaStyle}
@@ -291,7 +395,7 @@ export function ResizeHandle({
     );
 
   return (
-    <View style={handleStyle} testID={testID}>
+    <View ref={setHandleAnchorRef as never} style={handleStyle} testID={testID}>
       {highlighted && (
         <View
           pointerEvents="none"
@@ -299,7 +403,7 @@ export function ResizeHandle({
           testID={testID ? `${testID}-highlight` : undefined}
         />
       )}
-      {separatorHitArea}
+      {overlayHitArea ? createPortal(separatorHitArea, getOverlayRoot()) : separatorHitArea}
     </View>
   );
 }
