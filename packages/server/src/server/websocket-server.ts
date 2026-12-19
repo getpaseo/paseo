@@ -1671,12 +1671,16 @@ export class VoiceAssistantWebSocketServer {
 
   public async close(): Promise<void> {
     this.prepareForShutdown();
+    const cleanupErrors: unknown[] = [];
+    const collectCleanupError = (error: unknown): void => {
+      cleanupErrors.push(error);
+    };
     this.networkTunnel.close();
     this.agentQueue.close();
     this.archiveHeads.close();
     this.connectedClientsNotifier.close();
-    await this.agentMessages.close();
-    await this.connectedHosts.close();
+    await this.agentMessages.close().catch(collectCleanupError);
+    await this.connectedHosts.close().catch(collectCleanupError);
     this.unsubscribeSpeechReadiness?.();
     this.unsubscribeSpeechReadiness = null;
     this.unsubscribeDaemonConfigChange?.();
@@ -1724,7 +1728,7 @@ export class VoiceAssistantWebSocketServer {
         connection.externalDisconnectCleanupTimeout = null;
       }
 
-      cleanupPromises.push(Promise.resolve(connection.session.cleanup()));
+      cleanupPromises.push(Promise.resolve().then(() => connection.session.cleanup()));
       for (const ws of connection.sockets) {
         cleanupPromises.push(this.closeSocketForShutdown(ws));
       }
@@ -1734,15 +1738,53 @@ export class VoiceAssistantWebSocketServer {
       cleanupPromises.push(this.closeSocketForShutdown(ws));
     }
 
-    await Promise.all(cleanupPromises);
-    this.providerSnapshotManager.destroy();
-    await this.checkoutDiffManager.dispose();
-    await this.workspaceGitService.dispose();
+    await this.finishClose(cleanupPromises, cleanupErrors);
+    if (cleanupErrors.length > 0) {
+      this.logger.error(
+        { err: cleanupErrors.length === 1 ? cleanupErrors[0] : cleanupErrors },
+        "WebSocket server close finished with errors",
+      );
+    }
+  }
+
+  // Shutdown is best-effort: a rejecting session cleanup must not skip the
+  // remaining disposes or leave the maps and socket server dirty. Errors are
+  // collected into `cleanupErrors` for the caller to log, because daemon stop
+  // does not retry close().
+  private async finishClose(
+    cleanupPromises: Promise<void>[],
+    cleanupErrors: unknown[],
+  ): Promise<void> {
+    const cleanupResults = await Promise.allSettled(cleanupPromises);
+    for (const result of cleanupResults) {
+      if (result.status === "rejected") {
+        cleanupErrors.push(result.reason);
+      }
+    }
+    try {
+      this.providerSnapshotManager.destroy();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+    try {
+      await this.checkoutDiffManager.dispose();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
+    try {
+      await this.workspaceGitService.dispose();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
     this.pendingConnections.clear();
     this.sessions.clear();
     this.socketIdentities.clear();
     this.externalSessionsByKey.clear();
-    this.wss.close();
+    try {
+      this.wss.close();
+    } catch (error) {
+      cleanupErrors.push(error);
+    }
   }
 
   private async closeSocketForShutdown(ws: WebSocketLike): Promise<void> {
@@ -2533,6 +2575,8 @@ export class VoiceAssistantWebSocketServer {
       }
     }
 
+    if (this.rejectHelloIfServerShuttingDown(ws, pending)) return;
+
     await this.finalizeHello({ ws, message, pending });
   }
 
@@ -2554,11 +2598,7 @@ export class VoiceAssistantWebSocketServer {
     }
 
     const pluginId = this.pluginSocketIds.get(ws);
-    const expectedPluginClientId = pluginId ? createPluginClientId(pluginId) : null;
-    if (
-      (expectedPluginClientId !== null && clientId !== expectedPluginClientId) ||
-      (expectedPluginClientId === null && isPluginClientId(clientId))
-    ) {
+    if (isReservedPluginClientId(clientId, pluginId)) {
       this.clearPendingConnection(ws);
       pending.connectionLogger.warn({ clientId }, "Rejected reserved plugin clientId");
       ws.close(WS_CLOSE_INVALID_HELLO, "Invalid plugin clientId");
@@ -2629,6 +2669,26 @@ export class VoiceAssistantWebSocketServer {
       },
       "Client connected via hello",
     );
+  }
+
+  // Admission may have been in flight while close() ran: never attach a session
+  // after shutdown started, or it would miss the cleanup snapshot entirely.
+  // Plugin sockets admitted during startup keep the handleRawMessage exemption.
+  private rejectHelloIfServerShuttingDown(ws: WebSocketLike, pending: PendingConnection): boolean {
+    if (
+      this.connectionLifecycle !== "stopping" &&
+      !(this.connectionLifecycle === "starting" && !this.pluginSocketIds.has(ws))
+    ) {
+      return false;
+    }
+    this.clearPendingConnection(ws);
+    pending.connectionLogger.warn("Rejected hello after admission because server is shutting down");
+    try {
+      ws.close(WS_CLOSE_SERVER_SHUTDOWN, "Server shutting down");
+    } catch {
+      // ignore close errors
+    }
+    return true;
   }
 
   private handleHelloSafely(params: {
@@ -2900,6 +2960,7 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
     pending.admission = resolution.admission;
+    if (this.rejectHelloIfServerShuttingDown(ws, pending)) return;
     await this.finalizeHello({ ws, message: challengeState.hello, pending });
   }
 
@@ -4884,6 +4945,14 @@ interface SocketRequestMetadata {
   userAgent?: string;
   remoteAddress?: string;
   proxyForwarded?: boolean;
+}
+
+function isReservedPluginClientId(clientId: string, pluginId: string | undefined): boolean {
+  const expectedPluginClientId = pluginId ? createPluginClientId(pluginId) : null;
+  return (
+    (expectedPluginClientId !== null && clientId !== expectedPluginClientId) ||
+    (expectedPluginClientId === null && isPluginClientId(clientId))
+  );
 }
 
 function createWebSocketConnectionIdentity(

@@ -12076,46 +12076,81 @@ export class Session {
   public async cleanup(): Promise<void> {
     this.sessionLogger.trace({}, "agent.session.lifecycle.cleanup");
     this.isCleanedUp = true;
-    this.unsubscribeSetupObservation();
-    await this.delivery.close();
+    // Best-effort: every dispose step runs even if an earlier one fails, so a
+    // rejecting delivery.close() cannot leak the subscriptions and controllers
+    // below. Failures are reported only after all steps have run.
+    const errors: unknown[] = [];
+    const runStep = async (step: () => void | Promise<void>): Promise<void> => {
+      try {
+        await step();
+      } catch (error) {
+        errors.push(error);
+      }
+    };
 
-    if (this.unsubscribeAgentEvents) {
-      this.unsubscribeAgentEvents();
-      this.unsubscribeAgentEvents = null;
-    }
-    if (this.ownsAgentQueue) {
-      this.agentQueue.close();
-    }
-    if (this.ownsArchiveHeads) {
-      this.archiveHeads.close();
-    }
-    this.unsubscribeProjectMutations?.();
-    this.unsubscribeProjectMutations = null;
-    this.unsubscribePluginChanges?.();
-    this.unsubscribePluginChanges = null;
-    this.unsubscribeUsageReports?.();
-    this.unsubscribeUsageReports = null;
-    this.unsubscribeWorkspaceMutations?.();
-    this.unsubscribeWorkspaceMutations = null;
-    this.unsubscribeBeforeWorkspacePublish?.();
-    this.unsubscribeBeforeWorkspacePublish = null;
-    this.agentUpdates.dispose();
-    await this.hubExecutionController?.cleanup();
-    if (this.unsubscribeTerminalWorkspaceContributionEvents) {
-      this.unsubscribeTerminalWorkspaceContributionEvents();
-      this.unsubscribeTerminalWorkspaceContributionEvents = null;
-    }
-    if (this.unsubscribeProjectConfigChanges) {
-      this.unsubscribeProjectConfigChanges();
-      this.unsubscribeProjectConfigChanges = null;
-    }
-    this.providerCatalogSession.dispose();
+    await runStep(() => this.unsubscribeSetupObservation());
+    await runStep(() => this.delivery.close());
+    await runStep(() => {
+      if (this.unsubscribeAgentEvents) {
+        this.unsubscribeAgentEvents();
+        this.unsubscribeAgentEvents = null;
+      }
+    });
+    await runStep(() => {
+      if (this.ownsAgentQueue) {
+        this.agentQueue.close();
+      }
+    });
+    await runStep(() => {
+      if (this.ownsArchiveHeads) {
+        this.archiveHeads.close();
+      }
+    });
+    await runStep(() => {
+      this.unsubscribeProjectMutations?.();
+      this.unsubscribeProjectMutations = null;
+    });
+    await runStep(() => {
+      this.unsubscribePluginChanges?.();
+      this.unsubscribePluginChanges = null;
+    });
+    await runStep(() => {
+      this.unsubscribeUsageReports?.();
+      this.unsubscribeUsageReports = null;
+    });
+    await runStep(() => {
+      this.unsubscribeWorkspaceMutations?.();
+      this.unsubscribeWorkspaceMutations = null;
+    });
+    await runStep(() => {
+      this.unsubscribeBeforeWorkspacePublish?.();
+      this.unsubscribeBeforeWorkspacePublish = null;
+    });
+    await runStep(() => this.agentUpdates.dispose());
+    await runStep(() => this.hubExecutionController?.cleanup());
+    await runStep(() => {
+      if (this.unsubscribeTerminalWorkspaceContributionEvents) {
+        this.unsubscribeTerminalWorkspaceContributionEvents();
+        this.unsubscribeTerminalWorkspaceContributionEvents = null;
+      }
+    });
+    await runStep(() => {
+      if (this.unsubscribeProjectConfigChanges) {
+        this.unsubscribeProjectConfigChanges();
+        this.unsubscribeProjectConfigChanges = null;
+      }
+    });
+    await runStep(() => this.providerCatalogSession.dispose());
+    await runStep(() => this.terminalController.dispose());
+    await runStep(() => this.checkoutSession.cleanup());
+    await runStep(() => this.workspaceObservation.dispose());
 
-    this.terminalController.dispose();
-
-    this.checkoutSession.cleanup();
-
-    this.workspaceObservation.dispose();
+    if (errors.length === 1) {
+      throw errors[0];
+    }
+    if (errors.length > 1) {
+      throw new AggregateError(errors, "Session cleanup failed with multiple errors");
+    }
   }
 }
 
