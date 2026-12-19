@@ -3,7 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import { highlightCodeWithBudget, HIGHLIGHT_MAX_SOURCE_BYTES } from "../budgeted-highlighter.js";
 import type { HighlightToken } from "../types.js";
 import { highlightCode, highlightCodeInSteps, highlightLine } from "../highlighter.js";
-import { getParserForFile } from "../parsers.js";
+import { getGrammarForFile } from "../grammars.js";
 
 describe("highlightCode", () => {
   it("highlights JavaScript code with correct token styles", () => {
@@ -730,10 +730,10 @@ describe("Terraform", () => {
       "}",
     ].join("\n");
 
-    const parser = getParserForFile("main.tf");
-    if (!parser) throw new Error("Expected a parser for .tf files");
+    const grammar = getGrammarForFile("main.tf");
+    if (grammar?.kind !== "lezer") throw new Error("Expected a Lezer grammar for .tf files");
     const errors: number[] = [];
-    parser.parse(code).iterate({
+    grammar.parser.parse(code).iterate({
       enter(node) {
         if (node.type.isError) errors.push(node.from);
       },

@@ -134,6 +134,62 @@ function reachableImports(dir: string, manifest: Manifest): Map<string, string> 
   return bare;
 }
 
+/** The file a bare specifier enters its package through, by the package's `exports` map. */
+function resolveInPackage(specifier: string, dir: string, manifest: Manifest): string | null {
+  const subpath = `.${specifier.slice(packageNameOf(specifier).length)}`;
+  const exportsMap = manifest.exports as Record<string, unknown> | undefined;
+  if (exportsMap) {
+    for (const [key, target] of Object.entries(exportsMap)) {
+      const star = key.indexOf("*");
+      if (star === -1 ? key !== subpath : !subpath.startsWith(key.slice(0, star))) continue;
+      const wildcard = star === -1 ? "" : subpath.slice(star);
+      const file = importTarget(target)?.replace("*", wildcard);
+      if (file) return resolveFile(path.resolve(dir, file));
+    }
+    return null;
+  }
+  if (subpath !== ".") return resolveFile(path.resolve(dir, subpath));
+  return entryFiles(dir, manifest)[0] ?? null;
+}
+
+function importTarget(target: unknown): string | null {
+  if (typeof target === "string") return target;
+  if (!target || typeof target !== "object") return null;
+  const conditions = target as Record<string, unknown>;
+  return importTarget(conditions.import ?? conditions.default ?? conditions.require);
+}
+
+/** Every package whose code is reached by following imports from `entries` into dependencies. */
+function reachablePackages(entries: string[]): Set<string> {
+  const packages = new Set<string>();
+  const seen = new Set<string>();
+  const queue = [...entries];
+
+  while (queue.length > 0) {
+    const file = queue.shift() as string;
+    if (seen.has(file)) continue;
+    seen.add(file);
+
+    for (const match of fs.readFileSync(file, "utf8").matchAll(IMPORT_PATTERN)) {
+      const specifier = match[1];
+      if (specifier.startsWith(".")) {
+        const target = resolveFile(path.resolve(path.dirname(file), specifier));
+        if (target) queue.push(target);
+        continue;
+      }
+      if (specifier.startsWith("node:") || builtins.has(specifier)) continue;
+      const name = packageNameOf(specifier);
+      packages.add(name);
+      const dir = resolvePackageDir(name);
+      if (!dir) continue;
+      const target = resolveInPackage(specifier, dir, readManifest(dir));
+      if (target) queue.push(target);
+    }
+  }
+
+  return packages;
+}
+
 function collectSourceFiles(dir: string): string[] {
   const files: string[] = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -219,5 +275,28 @@ describe("@getpaseo/highlight/themes boundary", () => {
       "lightHighlightColors",
       "resolveSyntaxColors",
     ]);
+  });
+
+  // The web editor brings its own CodeMirror. Reaching it from here would put the editor's DOM
+  // runtime (`@codemirror/view`, `style-mod`'s `new Function`) into the daemon, the CLI and the
+  // mobile and desktop-native bundles.
+  it.each(["dist/index.js", "dist/themes.js", "dist/grammars.js"])(
+    "reaches no CodeMirror editor runtime from %s",
+    (entry) => {
+      const reached = reachablePackages([path.join(packageRoot, entry)]);
+
+      expect(
+        ["@codemirror/language", "@codemirror/view", "@codemirror/state", "style-mod"].filter(
+          (name) => reached.has(name),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("walks into dependencies, so the check above can fail", () => {
+    const reached = reachablePackages([path.join(packageRoot, "dist/index.js")]);
+
+    expect(reached).toContain("@lezer/javascript");
+    expect(reached).toContain("@codemirror/legacy-modes");
   });
 });

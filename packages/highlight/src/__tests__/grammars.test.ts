@@ -1,10 +1,5 @@
 import { describe, it, expect } from "vitest";
-import {
-  isLanguageSupported,
-  getSupportedExtensions,
-  getParserForFile,
-  getLanguageForFile,
-} from "../parsers.js";
+import { isLanguageSupported, getSupportedExtensions, getGrammarForFile } from "../grammars.js";
 
 describe("isLanguageSupported", () => {
   it("returns true for supported file extensions", () => {
@@ -81,7 +76,7 @@ describe("isLanguageSupported", () => {
       expect(isLanguageSupported(`app/${name}`)).toBe(true);
       expect(isLanguageSupported(`dir.with.dots/${name}`)).toBe(true);
     }
-    expect(getLanguageForFile("Gemfile")).toBe(getLanguageForFile("app.rb"));
+    expect(getGrammarForFile("Gemfile")).toBe(getGrammarForFile("app.rb"));
     // Names are case-sensitive, and a lockfile is not Ruby.
     expect(isLanguageSupported("gemfile")).toBe(false);
     expect(isLanguageSupported("Gemfile.lock")).toBe(false);
@@ -91,7 +86,7 @@ describe("isLanguageSupported", () => {
     expect(isLanguageSupported("CMakeLists.txt")).toBe(true);
     expect(isLanguageSupported("app/CMakeLists.txt")).toBe(true);
     expect(isLanguageSupported("dir.with.dots/CMakeLists.txt")).toBe(true);
-    expect(getLanguageForFile("CMakeLists.txt")).toBe(getLanguageForFile("toolchain.cmake"));
+    expect(getGrammarForFile("CMakeLists.txt")).toBe(getGrammarForFile("toolchain.cmake"));
     expect(isLanguageSupported("cmakelists.txt")).toBe(false);
   });
 
@@ -161,29 +156,51 @@ describe("getSupportedExtensions", () => {
   });
 });
 
-describe("getParserForFile", () => {
-  it("projects the parser retained by the editor language registry", () => {
-    for (const extension of getSupportedExtensions()) {
-      const filename = `source.${extension}`;
-      expect(getParserForFile(filename)).toBe(getLanguageForFile(filename)?.parser);
-    }
+describe("getGrammarForFile", () => {
+  it("returns a Lezer parser for Lezer languages", () => {
+    const grammar = getGrammarForFile("test.py");
+    expect(grammar?.kind).toBe("lezer");
+    expect(grammar?.kind === "lezer" && grammar.name).toBe("python");
   });
 
-  it("returns a parser for supported files", () => {
-    expect(getParserForFile("test.js")).not.toBeNull();
-    expect(getParserForFile("test.py")).not.toBeNull();
+  it("names the dialect, not only the parser", () => {
+    const names = ["a.js", "a.jsx", "a.ts", "a.tsx", "a.css", "a.scss", "a.md", "a.mdx"].map(
+      (file) => {
+        const grammar = getGrammarForFile(file);
+        return grammar?.kind === "lezer" ? grammar.name : null;
+      },
+    );
+    expect(names).toEqual([
+      "javascript",
+      "jsx",
+      "typescript",
+      "tsx",
+      "css",
+      "scss",
+      "markdown",
+      "mdx",
+    ]);
+  });
+
+  it("returns a streaming mode for legacy languages", () => {
+    expect(getGrammarForFile("a.rb")?.kind).toBe("stream");
+    expect(getGrammarForFile("Dockerfile")?.kind).toBe("stream");
+  });
+
+  it("builds one grammar per language, shared by all of its file names", () => {
+    expect(getGrammarForFile("a.yaml")).toBe(getGrammarForFile("b.yml"));
   });
 
   it("returns null for unsupported files", () => {
-    expect(getParserForFile("test.xyz")).toBeNull();
+    expect(getGrammarForFile("test.xyz")).toBeNull();
   });
 
   it("returns null for files without extension", () => {
-    expect(getParserForFile("noext")).toBeNull();
+    expect(getGrammarForFile("noext")).toBeNull();
   });
 
   it("is case-insensitive for extensions", () => {
-    expect(getParserForFile("test.JS")).not.toBeNull();
-    expect(getParserForFile("test.Py")).not.toBeNull();
+    expect(getGrammarForFile("test.JS")).not.toBeNull();
+    expect(getGrammarForFile("test.Py")).not.toBeNull();
   });
 });

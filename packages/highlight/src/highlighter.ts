@@ -1,8 +1,8 @@
 import type { Parser, Tree } from "@lezer/common";
 import { highlightTree } from "@lezer/highlight";
 import type { HighlightStyle, HighlightToken } from "./types.js";
-import { getParserForFile } from "./parsers.js";
-
+import { getGrammarForFile } from "./grammars.js";
+import { StreamModeHighlighter, type StreamMode } from "./stream-modes.js";
 import { staticSyntaxHighlighter } from "./syntax-roles.js";
 
 /** Parser steps per unit of work: one step shifts or reduces a token. */
@@ -42,10 +42,13 @@ export function* highlightCodeInSteps(
   options: HighlightStepsOptions = {},
 ): Generator<HighlightStep, HighlightToken[][], void> {
   const lines = code.split("\n");
-  const parser = getParserForFile(filename);
-  if (!parser) return lines.map(plainLine);
+  const grammar = getGrammarForFile(filename);
+  if (!grammar) return lines.map(plainLine);
 
   const firstLines = options.firstLines ?? 0;
+  if (grammar.kind === "stream")
+    return yield* highlightStreamInSteps(grammar.mode, lines, firstLines);
+  const parser = grammar.parser;
   // Highlighting the first lines first costs their parse twice; it pays only for a small share.
   if (firstLines > 0 && firstLines < lines.length / 2) {
     const firstTree = yield* parseInSteps(parser, code, lineOffset(lines, firstLines));
@@ -54,6 +57,28 @@ export function* highlightCodeInSteps(
   }
   const tree = yield* parseInSteps(parser, code);
   return yield* highlightLinesInSteps(code, lines, tree, lines.length);
+}
+
+/**
+ * A streaming mode reads line by line and carries its state forward, so the first lines come out
+ * of the same pass as the rest and nothing is parsed twice.
+ */
+function* highlightStreamInSteps(
+  mode: StreamMode,
+  lines: string[],
+  firstLines: number,
+): Generator<HighlightStep, HighlightToken[][], void> {
+  const highlighter = new StreamModeHighlighter(mode);
+  const result: HighlightToken[][] = [];
+  const yieldsFirstLines = firstLines > 0 && firstLines < lines.length / 2;
+  for (const line of lines) {
+    result.push(highlighter.highlightLine(line));
+    if (yieldsFirstLines && result.length === firstLines) {
+      yield [...result, ...lines.slice(firstLines).map(plainLine)];
+    }
+    if (result.length % LINES_PER_UNIT === 0) yield;
+  }
+  return result;
 }
 
 function* parseInSteps(
