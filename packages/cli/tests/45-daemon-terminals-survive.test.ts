@@ -13,7 +13,6 @@ import {
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, mkdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
@@ -25,7 +24,8 @@ if (process.platform === "win32") {
 
 console.log("=== Daemon terminals survive restart ===\n");
 
-const paseoHome = await mkdtemp(join(tmpdir(), "paseo-terms-"));
+// Keep daemon.sock within Unix socket path limits even when TMPDIR is long.
+const paseoHome = await mkdtemp("/tmp/paseo-terms-");
 const workDir = join(paseoHome, "work");
 await mkdir(workDir, { recursive: true });
 // --host reconnects to the same address after restart. Keep it private to this test.
