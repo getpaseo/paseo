@@ -850,6 +850,35 @@ function isUnicodePunctuation(ch: string | undefined): boolean {
   return /[\p{P}\p{S}]/u.test(ch);
 }
 
+// CJK punctuation that md4c also treats as a closer after an asterisk run
+// (md_is_cjk_punct__ in packages/react-native-enriched-markdown/cpp/md4c/md4c.c).
+const CJK_PUNCTUATION_RANGES: readonly (readonly [number, number])[] = [
+  [0x3001, 0x3003],
+  [0x3008, 0x3011],
+  [0x3014, 0x301f],
+  [0x3030, 0x3030],
+  [0x303d, 0x303d],
+  [0x30a0, 0x30a0],
+  [0x30fb, 0x30fb],
+  [0x31c0, 0x31e5],
+  [0xfe10, 0xfe19],
+  [0xfe30, 0xfe52],
+  [0xfe54, 0xfe66],
+  [0xfe68, 0xfe6b],
+  [0xff01, 0xff0f],
+  [0xff1a, 0xff20],
+  [0xff3b, 0xff40],
+  [0xff5b, 0xff65],
+  [0xffe0, 0xffe6],
+  [0xffe8, 0xffee],
+];
+
+function isCjkPunctuation(ch: string | undefined): boolean {
+  const codePoint = ch?.codePointAt(0);
+  if (codePoint === undefined) return false;
+  return CJK_PUNCTUATION_RANGES.some(([start, end]) => codePoint >= start && codePoint <= end);
+}
+
 function isAsciiWordChar(ch: string | undefined): boolean {
   if (!ch) return false;
   const code = ch.charCodeAt(0);
@@ -1182,9 +1211,10 @@ function computeDelimiterFlanking(
   if (ch === "*") {
     const intrawordSingleStar =
       runLen === 1 && isAsciiWordChar(charBefore) && isAsciiWordChar(charAfter);
+    const closesAfterCjkPunctuation = beforePunct && isCjkPunctuation(charBefore);
     return {
       canOpen: leftFlanking && !intrawordSingleStar,
-      canClose: rightFlanking,
+      canClose: rightFlanking || closesAfterCjkPunctuation,
       beforeSpace,
       beforePunct,
       charBefore,
