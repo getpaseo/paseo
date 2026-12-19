@@ -29,6 +29,15 @@ import {
   workspaceFolderExists,
 } from "./workspace-git-service.js";
 import { FileObservationLimitError } from "./file-observer/index.js";
+import type {
+  FileObserver,
+  FileObserverCallback,
+  FileObserverOptions,
+  FileObserverSubscription,
+} from "./file-observer/index.js";
+import { createLinuxBackend } from "./file-observer/internal/linux.js";
+import { createObserverPaths } from "./file-observer/internal/paths.js";
+import { FileObserverService } from "./file-observer/internal/service.js";
 
 const REPO_CWD = path.resolve("/tmp/repo");
 
@@ -4431,6 +4440,187 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
       pendingStatus.resolve(createCheckoutStatus(REPO_CWD));
       await service.dispose();
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("WorkspaceGitServiceImpl against a tree past the observer's directory limit", () => {
+  const temporaryFolders: string[] = [];
+
+  async function createTemporaryFolder(): Promise<string> {
+    const folder = await mkdtemp(join(os.tmpdir(), "paseo-directory-limit-"));
+    temporaryFolders.push(folder);
+    return folder;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await Promise.all(
+      temporaryFolders.splice(0).map((folder) => rm(folder, { recursive: true, force: true })),
+    );
+  });
+
+  // The real observer service, the real observation lifetime and the real Linux backend: only the
+  // directory limit is injected. A fake host that keeps a failed backend alive would hide the
+  // fail() -> close() teardown this retry schedule exists for.
+  // Paths follow the host. Forcing the Linux path API drops a Windows C:\ temp `.git` as outside
+  // the root, so the live-tree case counts four directories against a limit of three and never
+  // reaches two active observations. This file runs in the Windows server unit jobs.
+  function directoryLimitObserverPaths() {
+    return createObserverPaths(process.platform);
+  }
+
+  function createLimitedObserver(maxWatchedDirectories: number): FileObserver {
+    const paths = directoryLimitObserverPaths();
+    return new FileObserverService(
+      (host) => createLinuxBackend(host, paths, undefined, { maxWatchedDirectories }),
+      paths,
+    );
+  }
+
+  test("a Windows absolute .git stays inside its root under win32 path rules", () => {
+    const root = "C:\\Users\\runner\\AppData\\Local\\Temp\\paseo-directory-limit-abc";
+    const gitDir = `${root}\\.git`;
+    const resolved = path.win32.resolve(gitDir);
+    expect(createObserverPaths("win32").normalizeIgnoredRoots(root, [gitDir])).toEqual([resolved]);
+    expect(createObserverPaths("linux").normalizeIgnoredRoots(root, [gitDir])).toEqual([]);
+    expect(directoryLimitObserverPaths().normalizeIgnoredRoots(root, [gitDir])).toEqual(
+      process.platform === "win32" ? [resolved] : [],
+    );
+  });
+
+  function observeSubscribes(observer: FileObserver, watchPath: string) {
+    const attempts: number[] = [];
+    const rejections: Error[] = [];
+    const subscriptions = new Map<string, FileObserverSubscription>();
+    const subscribe = vi.fn(
+      async (
+        directory: string,
+        callback: FileObserverCallback,
+        options?: FileObserverOptions,
+      ): Promise<FileObserverSubscription> => {
+        if (directory === watchPath) attempts.push(Date.now());
+        try {
+          const subscription = await observer.subscribe(directory, callback, options);
+          subscriptions.set(directory, subscription);
+          return subscription;
+        } catch (error) {
+          if (directory === watchPath) rejections.push(error as Error);
+          throw error;
+        }
+      },
+    );
+    return { subscribe, attempts, rejections, subscriptions };
+  }
+
+  test("a tree past the directory limit waits on its own ladder instead of retrying every recovery tick", async () => {
+    const workspace = await createTemporaryFolder();
+    await mkdir(join(workspace, ".git"));
+    for (const name of ["one", "two", "three"]) await mkdir(join(workspace, name));
+    const observer = createLimitedObserver(3);
+    const { subscribe, attempts, rejections } = observeSubscribes(observer, workspace);
+    const git = createFolderBackedGit();
+    const service = createService({ ...git.deps, subscribe });
+    const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
+    try {
+      await waitForObservationToSettle(service, 1);
+      await settle(() => expect(rejections).toHaveLength(1));
+      expect(attempts).toHaveLength(1);
+      expect(rejections[0]?.message).toBe(
+        `Recursive file observation exceeded 3 directories under ${workspace}`,
+      );
+      // The refused observation closed instead of staying subscribed: only the .git one is left.
+      expect(observer.getDiagnostics().activeObservationCount).toBe(1);
+
+      // A transient watcher failure retries after 30 seconds. Retrying a tree this large that
+      // soon just walks it again, so nothing may be resubscribed inside the first ten minutes.
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(attempts).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(() => expect(rejections).toHaveLength(2));
+      expect(attempts[1]! - attempts[0]!).toBe(600_000);
+
+      await vi.advanceTimersByTimeAsync(19 * 60_000);
+      expect(attempts).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(() => expect(rejections).toHaveLength(3));
+      expect(attempts[2]! - attempts[1]!).toBe(1_200_000);
+
+      await vi.advanceTimersByTimeAsync(39 * 60_000);
+      expect(attempts).toHaveLength(3);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(() => expect(rejections).toHaveLength(4));
+      expect(attempts[3]! - attempts[2]!).toBe(2_400_000);
+
+      await vi.advanceTimersByTimeAsync(59 * 60_000);
+      expect(attempts).toHaveLength(4);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(() => expect(rejections).toHaveLength(5));
+      // Doubling from ten minutes would ask for eighty; the wait stops at an hour.
+      expect(attempts[4]! - attempts[3]!).toBe(3_600_000);
+
+      await vi.advanceTimersByTimeAsync(59 * 60_000);
+      expect(attempts).toHaveLength(5);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(() => expect(rejections).toHaveLength(6));
+      expect(attempts[5]! - attempts[4]!).toBe(3_600_000);
+    } finally {
+      subscription.unsubscribe();
+      await service.dispose();
+    }
+  });
+
+  test("a live tree that outgrows the directory limit fails closed and then waits on the same ladder", async () => {
+    const workspace = await createTemporaryFolder();
+    await mkdir(join(workspace, ".git"));
+    for (const name of ["one", "two"]) await mkdir(join(workspace, name));
+    const observer = createLimitedObserver(3);
+    const { subscribe, attempts, rejections, subscriptions } = observeSubscribes(
+      observer,
+      workspace,
+    );
+    const git = createFolderBackedGit();
+    const service = createService({ ...git.deps, subscribe });
+    const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
+    try {
+      await waitForObservationToSettle(service, 1);
+      await settle(() => expect(observer.getDiagnostics().activeObservationCount).toBe(2));
+
+      const workingTree = subscriptions.get(workspace);
+      expect(workingTree).toBeDefined();
+      await mkdir(join(workspace, "three"));
+      // Git reports a newly ignored directory; the observer rescans the whole tree, which is now
+      // past the limit, so the observation fails and closes itself.
+      await expect(
+        workingTree!.updateIgnore([join(workspace, ".git"), join(workspace, "cache")]),
+      ).rejects.toThrow(`Recursive file observation exceeded 3 directories under ${workspace}`);
+      await settle(() => expect(observer.getDiagnostics().activeObservationCount).toBe(1));
+
+      await vi.advanceTimersByTimeAsync(9 * 60_000);
+      expect(attempts).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(() => expect(rejections).toHaveLength(1));
+      expect(attempts[1]! - attempts[0]!).toBe(600_000);
+
+      await vi.advanceTimersByTimeAsync(19 * 60_000);
+      expect(attempts).toHaveLength(2);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await settle(() => expect(rejections).toHaveLength(2));
+      expect(attempts[2]! - attempts[1]!).toBe(1_200_000);
+    } finally {
+      subscription.unsubscribe();
+      await service.dispose();
     }
   });
 });

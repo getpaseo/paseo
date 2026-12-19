@@ -27,6 +27,21 @@ const MAX_QUEUED_CLASSIFICATIONS = 16_384;
 const MAX_WATCH_ATTACH_ATTEMPTS = 3;
 const MAX_DIRECTORY_RESCANS = 3;
 
+/**
+ * The tree needs more directory watches than this backend allows. Every retry of a tree this
+ * large costs a full walk and up to `limit` attached watches before it fails the same way, so the
+ * owner must slow its resubscribes down rather than treat this like a transient error.
+ */
+export class FileObservationDirectoryLimitError extends Error {
+  constructor(
+    readonly root: string,
+    readonly limit: number,
+  ) {
+    super(`Recursive file observation exceeded ${limit} directories under ${root}`);
+    this.name = "FileObservationDirectoryLimitError";
+  }
+}
+
 // "baseline" establishes coverage of what already exists when the subscription
 // starts, so it reports nothing. "changes" scans topology that appeared while
 // observed, so files found before their directory was covered are creates.
@@ -172,9 +187,7 @@ class LinuxBackend implements ObservationBackend {
     }
     if (this.watchers.size >= this.maxWatchedDirectories) {
       this.host.metrics.directoryLimitFailureCount += 1;
-      throw new Error(
-        `Recursive file observation exceeded ${this.maxWatchedDirectories} directories under ${this.host.root}`,
-      );
+      throw new FileObservationDirectoryLimitError(this.host.root, this.maxWatchedDirectories);
     }
     const watcher = this.observe(directory, (eventType, filename) => {
       if (!this.host.isActive()) return;
@@ -518,9 +531,7 @@ class LinuxBackend implements ObservationBackend {
       }
       if (directories.size + childDirectories.length + 1 > this.maxWatchedDirectories) {
         this.host.metrics.directoryLimitFailureCount += 1;
-        throw new Error(
-          `Recursive file observation exceeded ${this.maxWatchedDirectories} directories under ${this.host.root}`,
-        );
+        throw new FileObservationDirectoryLimitError(this.host.root, this.maxWatchedDirectories);
       }
       childDirectories.push(child);
     }
@@ -533,9 +544,7 @@ class LinuxBackend implements ObservationBackend {
       if (directories.has(child)) continue;
       if (directories.size >= this.maxWatchedDirectories) {
         this.host.metrics.directoryLimitFailureCount += 1;
-        throw new Error(
-          `Recursive file observation exceeded ${this.maxWatchedDirectories} directories under ${this.host.root}`,
-        );
+        throw new FileObservationDirectoryLimitError(this.host.root, this.maxWatchedDirectories);
       }
       directories.add(child);
       pending.push(child);

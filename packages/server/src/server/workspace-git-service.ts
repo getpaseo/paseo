@@ -120,6 +120,7 @@ import {
   type SubscribeToFileChanges,
   createFileObserver,
   FileObservationLimitError,
+  FileObservationDirectoryLimitError,
 } from "./file-observer/index.js";
 import {
   forgeWebForResolution,
@@ -178,6 +179,12 @@ const WATCH_RECOVERY_BASE_DELAY_MS = 30_000;
 // restart, which kills running agents. Back off, but keep trying.
 const WATCH_RECOVERY_MAX_DELAY_MS = 300_000;
 const WATCH_RECOVERY_MAX_BACKOFF_STEPS = 4;
+// A tree past the Linux directory limit fails every attempt the same way, and one attempt walks
+// the whole tree and attaches up to the cap in directory watches before it fails and tears them
+// down again. Degraded polling already covers edits at 5-60 seconds, so retry that tree on its
+// own, much slower ladder instead of the 30-second one for a transient error.
+const WATCH_RECOVERY_DIRECTORY_LIMIT_BASE_DELAY_MS = 600_000;
+const WATCH_RECOVERY_DIRECTORY_LIMIT_MAX_DELAY_MS = 3_600_000;
 // A startup scan that missed the subscribe deadline on a CPU-starved host misses it again on the
 // next attempt, and every attempt repeats the full scan. Consecutive setup timeouts therefore
 // keep doubling the recovery delay past the ladder cap, up to an hour.
@@ -936,6 +943,9 @@ interface WorkingTreeWatchTarget {
 
 interface WatchRecoveryState {
   attemptCount: number;
+  // Consecutive failures where the tree itself was past the observer's limit; drives the slow
+  // directory-limit ladder and resets with `attemptCount`.
+  directoryLimitAttempts: number;
   timer: NodeJS.Timeout | null;
   // Set when a subscription is accepted, cleared when it is scheduled for
   // recovery. `attemptCount` only resets to 0 once the subscription this
@@ -950,6 +960,11 @@ interface WatchRecoveryState {
 interface WatchSetupTimeout {
   delayMs: number;
   retryAtMs: number;
+}
+
+/** The observer refused the whole tree as too large, so a retry costs another full walk. */
+function isDirectoryLimitFailure(error: unknown): boolean {
+  return error instanceof FileObservationDirectoryLimitError;
 }
 
 function collectChangedRefNames(
@@ -2564,6 +2579,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       fallbackPollQuietTickCount: 0,
       recovery: {
         attemptCount: 0,
+        directoryLimitAttempts: 0,
         timer: null,
         establishedAt: null,
         setupKey: `working-tree:${paths.identity}`,
@@ -2710,11 +2726,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     let activeSubscription: FileObserverSubscription | null = null;
     let watcherError: Error | null = null;
     let retryAfterLimit = false;
+    let directoryLimited = false;
     let subscribeSettled = false;
     const markSubscribeSettled = () => {
       subscribeSettled = true;
       if (watcherError && !retryAfterLimit) {
-        this.scheduleWorkingTreeWatchRecovery(target);
+        this.scheduleWorkingTreeWatchRecovery(target, undefined, directoryLimited);
       }
     };
     try {
@@ -2734,6 +2751,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             }
             watcherError = error;
             this.watcherErrorCallbackCount += 1;
+            directoryLimited = isDirectoryLimitFailure(error);
             retryAfterLimit = this.adoptChangesPrecisionAfterLimit(target, error);
             if (retryAfterLimit) {
               if (activeSubscription) {
@@ -2747,7 +2765,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             );
             this.degradeWorkingTreeWatch(target, "watcher_error");
             if (subscribeSettled) {
-              this.scheduleWorkingTreeWatchRecovery(target);
+              this.scheduleWorkingTreeWatchRecovery(target, undefined, directoryLimited);
             }
             return;
           }
@@ -2823,7 +2841,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (!options?.replaceFallback) {
         this.startWorkingTreeWatchFallback(target, "watcher_setup_failed");
       }
-      this.scheduleWorkingTreeWatchRecovery(target);
+      this.scheduleWorkingTreeWatchRecovery(target, undefined, isDirectoryLimitFailure(error));
       return false;
     }
   }
@@ -3064,15 +3082,32 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
    * on every cycle and the backoff would never engage. Shared by the
    * working-tree and repo-metadata recovery paths so both apply the same
    * rule.
+   *
+   * `directoryLimited` selects the slow ladder for a tree the observer refused
+   * as too large: that failure repeats identically until directories go away,
+   * and every attempt is a full walk, so it starts at ten minutes instead of
+   * thirty seconds and doubles to an hour instead of stopping at five minutes.
    */
-  private advanceWatchRecoveryLadder(recovery: WatchRecoveryState): number {
+  private advanceWatchRecoveryLadder(
+    recovery: WatchRecoveryState,
+    directoryLimited = false,
+  ): number {
     if (
       recovery.establishedAt !== null &&
       this.deps.now().getTime() - recovery.establishedAt >= WATCH_RECOVERY_MAX_DELAY_MS
     ) {
       recovery.attemptCount = 0;
+      recovery.directoryLimitAttempts = 0;
     }
     recovery.establishedAt = null;
+    if (directoryLimited) {
+      recovery.directoryLimitAttempts += 1;
+      return Math.min(
+        WATCH_RECOVERY_DIRECTORY_LIMIT_BASE_DELAY_MS * 2 ** (recovery.directoryLimitAttempts - 1),
+        WATCH_RECOVERY_DIRECTORY_LIMIT_MAX_DELAY_MS,
+      );
+    }
+    recovery.directoryLimitAttempts = 0;
     recovery.attemptCount += 1;
     const ladderDelayMs = Math.min(
       WATCH_RECOVERY_BASE_DELAY_MS *
@@ -3128,11 +3163,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private scheduleWorkingTreeWatchRecovery(
     target: WorkingTreeWatchTarget,
     retryInMs?: number,
+    directoryLimited = false,
   ): void {
     if (target.closed || target.subscription || target.recovery.timer) {
       return;
     }
-    const delayMs = retryInMs ?? this.advanceWatchRecoveryLadder(target.recovery);
+    const delayMs = retryInMs ?? this.advanceWatchRecoveryLadder(target.recovery, directoryLimited);
     target.recovery.timer = setTimeout(() => {
       target.recovery.timer = null;
       void this.recoverWorkingTreeWatch(target).catch((error) => {
@@ -3600,6 +3636,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       fallbackPollQuietTickCount: 0,
       recovery: {
         attemptCount: 0,
+        directoryLimitAttempts: 0,
         timer: null,
         establishedAt: null,
         setupKey: `repository-metadata:${paths.identity}`,
@@ -3691,11 +3728,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     let abandoned = false;
     let activeSubscription: FileObserverSubscription | null = null;
     let watcherErrored = false;
+    let directoryLimited = false;
     let subscribeSettled = false;
     const markSubscribeSettled = () => {
       subscribeSettled = true;
       if (watcherErrored) {
-        this.scheduleRepoMetadataWatchRecovery(target);
+        this.scheduleRepoMetadataWatchRecovery(target, undefined, directoryLimited);
       }
     };
     try {
@@ -3718,13 +3756,14 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             }
             watcherErrored = true;
             this.watcherErrorCallbackCount += 1;
+            directoryLimited = isDirectoryLimitFailure(error);
             this.logger.warn(
               { err: error, repoGitRoot: target.repoGitRoot },
               "Repository metadata watcher error; using degraded polling",
             );
             this.degradeRepoMetadataWatch(target);
             if (subscribeSettled) {
-              this.scheduleRepoMetadataWatchRecovery(target);
+              this.scheduleRepoMetadataWatchRecovery(target, undefined, directoryLimited);
             }
             return;
           }
@@ -3824,7 +3863,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       if (!options?.replaceFallback) {
         this.startRepoMetadataFallback(target);
       }
-      this.scheduleRepoMetadataWatchRecovery(target);
+      this.scheduleRepoMetadataWatchRecovery(target, undefined, isDirectoryLimitFailure(error));
       return false;
     }
   }
@@ -3875,11 +3914,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.startRepoMetadataFallback(target);
   }
 
-  private scheduleRepoMetadataWatchRecovery(target: RepoGitTarget, retryInMs?: number): void {
+  private scheduleRepoMetadataWatchRecovery(
+    target: RepoGitTarget,
+    retryInMs?: number,
+    directoryLimited = false,
+  ): void {
     if (target.closed || target.subscription || target.recovery.timer) {
       return;
     }
-    const delayMs = retryInMs ?? this.advanceWatchRecoveryLadder(target.recovery);
+    const delayMs = retryInMs ?? this.advanceWatchRecoveryLadder(target.recovery, directoryLimited);
     target.recovery.timer = setTimeout(() => {
       target.recovery.timer = null;
       void this.recoverRepoMetadataWatch(target).catch((error) => {
