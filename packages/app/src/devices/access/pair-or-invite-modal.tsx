@@ -1,0 +1,382 @@
+import { useCallback, useMemo } from "react";
+import { Text, View } from "react-native";
+import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
+import { StyleSheet } from "react-native-unistyles";
+import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import { Alert } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { Field, FormTextInput } from "@/components/ui/form-field";
+import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
+import { CopyableLink } from "@/devices/copyable-link";
+import { PairingQrTile } from "@/devices/pairing-qr-tile";
+import type {
+  InviteAudience,
+  InviteConnection,
+  InviteFormModel,
+  InviteFormState,
+  InviteRole,
+  InviteTargetAccount,
+} from "./invite-form-model";
+import type { InviteExpiry } from "./model";
+import { useInviteForm, type InviteForm } from "./use-invite-form";
+
+const FOOTER_END_ALIGNED = { justifyContent: "flex-end" } as const;
+const SNAP_POINTS: string[] = ["72%", "92%"];
+// A product name, the same in every language.
+const TAILSCALE_LABEL = "Tailscale";
+
+export interface PairOrInviteModalProps {
+  serverId: string;
+  visible: boolean;
+  onClose: () => void;
+  /** Set when opened from `Add device` on a shared account. */
+  targetAccount?: InviteTargetAccount | null;
+}
+
+/**
+ * Pairs one of the owner's own devices or invites someone else, over a connection the host offers.
+ * Step one asks who and how; step two hands over the QR code and link.
+ */
+export function PairOrInviteModal({
+  visible,
+  targetAccount = null,
+  ...props
+}: PairOrInviteModalProps) {
+  if (!visible) return null;
+  return (
+    <PairOrInviteSheet key={targetAccount?.id ?? "self"} targetAccount={targetAccount} {...props} />
+  );
+}
+
+function PairOrInviteSheet({
+  serverId,
+  onClose,
+  targetAccount,
+}: Omit<PairOrInviteModalProps, "visible" | "targetAccount"> & {
+  targetAccount: InviteTargetAccount | null;
+}) {
+  const { t } = useTranslation();
+  const form = useInviteForm(serverId, targetAccount);
+  const { model, state } = form;
+  const sharing = state.step === "share";
+  const busy = state.step === "creating";
+
+  const header = useMemo<SheetHeader>(() => {
+    if (sharing) {
+      return {
+        title: state.recipient
+          ? t("devices.invite.shareTitle", { name: state.recipient })
+          : t("settings.host.pairDevices.rowTitle"),
+      };
+    }
+    return {
+      title: targetAccount
+        ? t("devices.invite.addDeviceTitle", { name: targetAccount.label })
+        : t("devices.invite.title"),
+    };
+  }, [sharing, state.recipient, t, targetAccount]);
+
+  const handleClose = useCallback(() => {
+    if (!busy) onClose();
+  }, [busy, onClose]);
+  const handleCreate = useCallback(() => {
+    void model.submit();
+  }, [model]);
+
+  let footer: React.ReactNode;
+  if (sharing) {
+    footer = (
+      <Button variant="secondary" onPress={onClose} testID="pair-or-invite-done">
+        {t("devices.invite.done")}
+      </Button>
+    );
+  } else {
+    footer = (
+      <>
+        <Button
+          variant="secondary"
+          onPress={handleClose}
+          disabled={busy}
+          testID="pair-or-invite-cancel"
+        >
+          {t("common.actions.cancel")}
+        </Button>
+        <Button
+          variant="default"
+          onPress={handleCreate}
+          disabled={!state.canSubmit}
+          loading={busy}
+          testID="pair-or-invite-create"
+        >
+          {busy ? t("devices.invite.creating") : t("devices.invite.create")}
+        </Button>
+      </>
+    );
+  }
+
+  return (
+    <AdaptiveModalSheet
+      visible
+      header={header}
+      onClose={handleClose}
+      footer={footer}
+      footerContainerStyle={FOOTER_END_ALIGNED}
+      snapPoints={SNAP_POINTS}
+      desktopMaxWidth={480}
+      testID="pair-or-invite-sheet"
+    >
+      {sharing ? <ShareStep state={state} /> : <FormStep form={form} onSubmit={handleCreate} />}
+    </AdaptiveModalSheet>
+  );
+}
+
+function FormStep({ form, onSubmit }: { form: InviteForm; onSubmit: () => void }) {
+  const { t } = useTranslation();
+  const { model, state, loadError, enableRelay } = form;
+
+  const audienceOptions = useMemo<SegmentedControlOption<InviteAudience>[]>(
+    () => [
+      {
+        value: "self",
+        label: t("devices.invite.myDevice"),
+        testID: "pair-or-invite-audience-self",
+      },
+      {
+        value: "other",
+        label: t("devices.invite.someoneElse"),
+        testID: "pair-or-invite-audience-other",
+      },
+    ],
+    [t],
+  );
+
+  if (loadError) {
+    return <Alert size="sm" variant="error" description={loadError} />;
+  }
+
+  return (
+    <View style={styles.form}>
+      {state.showAudience ? (
+        <SegmentedControl
+          variant="track"
+          fill
+          options={audienceOptions}
+          value={state.audience}
+          onValueChange={model.setAudience}
+          testID="pair-or-invite-audience"
+        />
+      ) : null}
+      {state.showNameAndRole ? (
+        <NameAndRoleFields model={model} state={state} onSubmit={onSubmit} />
+      ) : null}
+      <ConnectionField form={form} />
+      {state.submitError ? (
+        <Alert
+          size="sm"
+          variant="error"
+          description={state.submitError}
+          testID="pair-or-invite-error"
+        />
+      ) : null}
+      {state.relayIsOff ? <RelayOffAlert enableRelay={enableRelay} /> : null}
+    </View>
+  );
+}
+
+function RelayOffAlert({ enableRelay }: { enableRelay: InviteForm["enableRelay"] }) {
+  const { t } = useTranslation();
+  const { mutate, isPending, error } = enableRelay;
+  const handleEnable = useCallback(() => mutate(), [mutate]);
+  return (
+    <Alert
+      size="sm"
+      variant={error ? "error" : "info"}
+      description={error?.message ?? t("devices.invite.relayOff")}
+      testID="pair-or-invite-relay-off"
+    >
+      <Button
+        size="sm"
+        variant="outline"
+        loading={isPending}
+        onPress={handleEnable}
+        testID="pair-or-invite-enable-relay"
+      >
+        {isPending ? t("pairing.device.enablingRelay") : t("pairing.device.enableRelay")}
+      </Button>
+    </Alert>
+  );
+}
+
+function NameAndRoleFields({
+  model,
+  state,
+  onSubmit,
+}: {
+  model: InviteFormModel;
+  state: InviteFormState;
+  onSubmit: () => void;
+}) {
+  const { t } = useTranslation();
+  const roleOptions = useMemo<SegmentedControlOption<InviteRole>[]>(
+    () => [
+      {
+        value: "collaborator",
+        label: t("devices.access.roleCollaborator"),
+        testID: "pair-or-invite-role-collaborator",
+      },
+      { value: "owner", label: t("devices.access.roleOwner"), testID: "pair-or-invite-role-owner" },
+    ],
+    [t],
+  );
+  let nameError: string | null = null;
+  if (state.nameError === "required") nameError = t("devices.invite.nameRequired");
+  if (state.nameError === "tooLong") nameError = t("devices.invite.nameTooLong");
+
+  return (
+    <>
+      <Field label={t("devices.invite.name")} error={nameError} testID="pair-or-invite-name-field">
+        <FormTextInput
+          testID="pair-or-invite-name"
+          initialValue={state.name}
+          onChangeText={model.setName}
+          accessibilityLabel={t("devices.invite.name")}
+          autoFocus
+          autoCapitalize="words"
+          autoCorrect={false}
+          returnKeyType="done"
+          onSubmitEditing={onSubmit}
+          invalid={nameError !== null}
+        />
+      </Field>
+      <Field label={t("devices.invite.role")} hint={t("devices.invite.roleHint")}>
+        <SegmentedControl
+          variant="track"
+          options={roleOptions}
+          value={state.role}
+          onValueChange={model.setRole}
+          style={styles.hugging}
+          testID="pair-or-invite-role"
+        />
+      </Field>
+    </>
+  );
+}
+
+function ConnectionField({ form }: { form: InviteForm }) {
+  const { t } = useTranslation();
+  const { model, state } = form;
+  const options = useMemo<SegmentedControlOption<InviteConnection>[]>(
+    () =>
+      state.connections.map((connection) => ({
+        value: connection,
+        label: connectionLabel(connection, t),
+        testID: `pair-or-invite-connection-${connection}`,
+      })),
+    [state.connections, t],
+  );
+
+  if (state.loading) {
+    return (
+      <View style={styles.loading}>
+        <LoadingSpinner size="small" color={styles.spinnerColor.color} />
+      </View>
+    );
+  }
+  if (state.connections.length === 0) {
+    return (
+      <Alert
+        size="sm"
+        variant="warning"
+        description={t("devices.invite.noAddress")}
+        testID="pair-or-invite-no-address"
+      />
+    );
+  }
+  // One way to connect leaves nothing to choose.
+  if (state.connections.length === 1) return null;
+  return (
+    <Field label={t("devices.invite.connection")}>
+      <SegmentedControl
+        variant="track"
+        options={options}
+        value={state.connection}
+        onValueChange={model.setConnection}
+        style={styles.hugging}
+        testID="pair-or-invite-connection"
+      />
+    </Field>
+  );
+}
+
+function connectionLabel(connection: InviteConnection, t: TFunction): string {
+  switch (connection) {
+    case "relay":
+      return t("devices.relay.title");
+    case "direct":
+      return t("devices.invite.direct");
+    case "tailscale":
+      return TAILSCALE_LABEL;
+  }
+}
+
+function expiryLabel(expiry: InviteExpiry, t: TFunction): string {
+  switch (expiry.unit) {
+    case "minutes":
+      return t("devices.invite.expiresMinutes", { count: expiry.count });
+    case "hours":
+      return t("devices.invite.expiresHours", { count: expiry.count });
+    case "days":
+      return t("devices.invite.expiresDays", { count: expiry.count });
+  }
+}
+
+function ShareStep({ state }: { state: InviteFormState }) {
+  const { t } = useTranslation();
+  const { link, expiry, recipient } = state;
+  if (!link || !expiry) return null;
+  const hint = recipient
+    ? t("devices.invite.shareHintNamed", { name: recipient })
+    : t("devices.invite.shareHint");
+  const expires = expiryLabel(expiry, t);
+  return (
+    <View style={styles.share}>
+      <Text style={styles.hint}>{hint}</Text>
+      <PairingQrTile value={link} />
+      <CopyableLink value={link} testID="pair-or-invite-link" />
+      <Text style={styles.meta} testID="pair-or-invite-expiry">
+        {expires}
+      </Text>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  form: {
+    gap: theme.spacing[4],
+  },
+  hugging: {
+    alignSelf: "flex-start",
+  },
+  loading: {
+    alignItems: "center",
+    paddingVertical: theme.spacing[4],
+  },
+  spinnerColor: {
+    color: theme.colors.foregroundMuted,
+  },
+  share: {
+    gap: theme.spacing[3],
+  },
+  hint: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    textAlign: "center",
+  },
+  meta: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    textAlign: "center",
+  },
+}));

@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { AccessAccountsSnapshot } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { AccessMode } from "@getpaseo/protocol/access";
+import type { AccessInvitationRequest, AccessMode } from "@getpaseo/protocol/access";
 import { getAppDeviceKeyStore } from "@/devices/device-key-store";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
 
 type AccessStatusResult = Awaited<ReturnType<DaemonClient["getAccessStatus"]>>;
 type AccessPolicySetResult = Awaited<ReturnType<DaemonClient["setAccessPolicy"]>>;
+type AccessInvitationCreateResult = Awaited<ReturnType<DaemonClient["createAccessInvitation"]>>;
 
 export interface DaemonAccessData {
   policy: AccessStatusResult["policy"];
@@ -33,6 +34,8 @@ export interface DaemonAccess {
   revokeCredential(credentialId: string): Promise<void>;
   revokeAccount(accountId: string): Promise<void>;
   revokeInvitation(invitationId: string): Promise<void>;
+  /** The token comes back once; the daemon keeps only its hash. */
+  createInvitation(request: AccessInvitationRequest): Promise<AccessInvitationCreateResult>;
 }
 
 interface Loaded {
@@ -155,6 +158,11 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
     [requireClient],
   );
 
+  const createInvitation = useCallback<DaemonAccess["createInvitation"]>(
+    (request) => requireClient().createAccessInvitation(request),
+    [requireClient],
+  );
+
   const state = useMemo<DaemonAccessState>(() => {
     if (loaded.error !== null) return { status: "error", message: loaded.error };
     if (!loaded.status || !loaded.directory) return { status: "loading" };
@@ -174,5 +182,6 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
     revokeCredential,
     revokeAccount,
     revokeInvitation,
+    createInvitation,
   };
 }

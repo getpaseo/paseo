@@ -30,7 +30,7 @@ export function useHostRefusalAction(serverId: string): (action: HostRefusalActi
     (action: HostRefusalAction) => {
       switch (action.kind) {
         case "enter_password":
-          if (serverId) openHostRefusalSheet(serverId);
+          if (serverId) openHostRefusalSheet(serverId, { preferPassword: true });
           return;
         case "pair_link":
           openPairLink();

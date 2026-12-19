@@ -18,6 +18,11 @@ const PASSWORD_REJECTION: DaemonHelloRejection = {
   accepts: ["password"],
 };
 
+const INVITE_REJECTION: DaemonHelloRejection = {
+  reason: "auth_required",
+  accepts: ["invite", "password"],
+};
+
 const EMPTY_SNAPSHOT: HostRefusalSnapshotSummary = {
   rejection: null,
   episode: 0,
@@ -63,6 +68,7 @@ describe("host-refusal-sheet-state", () => {
       rejection: PASSWORD_REJECTION,
       episode: 1,
       isManual: false,
+      preferPassword: false,
       actionErrorMessage: null,
     });
   });
@@ -104,12 +110,13 @@ describe("host-refusal-sheet-state", () => {
       rejection: PASSWORD_REJECTION,
       episode: 2,
       isManual: false,
+      preferPassword: false,
       actionErrorMessage: null,
     });
   });
 
   it("never cross-contaminates an online active host when another host has a stale manualOpen and refuses in background", () => {
-    openHostRefusalSheet("srv_staging", 1);
+    openHostRefusalSheet("srv_staging", { episode: 1 });
     const state = useHostRefusalSheetStore.getState();
 
     expect(
@@ -130,7 +137,7 @@ describe("host-refusal-sheet-state", () => {
 
   it("reopens a dismissed episode when opened explicitly and keeps submitting mounted across transient clears", () => {
     dismissHostRefusalSheet("srv_active", 1);
-    openHostRefusalSheet("srv_active", 1);
+    openHostRefusalSheet("srv_active", { episode: 1 });
     const state = useHostRefusalSheetStore.getState();
 
     expect(
@@ -151,6 +158,7 @@ describe("host-refusal-sheet-state", () => {
       rejection: PASSWORD_REJECTION,
       episode: 1,
       isManual: true,
+      preferPassword: false,
       actionErrorMessage: null,
     });
 
@@ -173,6 +181,7 @@ describe("host-refusal-sheet-state", () => {
       rejection: null,
       episode: 1,
       isManual: false,
+      preferPassword: false,
       actionErrorMessage: null,
     });
   });
@@ -204,6 +213,7 @@ describe("host-refusal-sheet-state", () => {
       rejection: PASSWORD_REJECTION,
       episode: 1,
       isManual: true,
+      preferPassword: false,
       actionErrorMessage: "Unable to connect to host",
     });
 
@@ -243,11 +253,12 @@ describe("host-refusal-sheet-state", () => {
       rejection: PASSWORD_REJECTION,
       episode: 1,
       isManual: false,
+      preferPassword: false,
       actionErrorMessage: null,
     });
 
     // Explicitly opening another host's sheet also clears any prior failedAction immediately.
-    openHostRefusalSheet("srv_other", 1);
+    openHostRefusalSheet("srv_other", { episode: 1 });
     expect(useHostRefusalSheetStore.getState().failedAction).toBeNull();
   });
 
@@ -282,5 +293,34 @@ describe("host-refusal-sheet-state", () => {
     expect(
       getActiveRefusalHostServerId(useHostRefusalSheetStore.getState().activeScopes),
     ).toBeNull();
+  });
+
+  it("opens on the password form when asked to, and keeps that through a submit", () => {
+    const resolve = (preferPassword: boolean, submittingServerId: string | null) => {
+      const { manualOpen } = useHostRefusalSheetStore.getState();
+      return (
+        resolveHostRefusalSheetTarget({
+          activeServerId: null,
+          activeSnapshot: EMPTY_SNAPSHOT,
+          manualOpen,
+          manualSnapshot: { rejection: INVITE_REJECTION, episode: 1 },
+          submittingServerId,
+          submittingSnapshot: { rejection: INVITE_REJECTION, episode: 1 },
+          failedAction: null,
+          failedSnapshot: EMPTY_SNAPSHOT,
+          dismissedEpisodes: {},
+          hasPendingConfirmation: false,
+        })?.preferPassword === preferPassword
+      );
+    };
+
+    openHostRefusalSheet("srv_invite", { episode: 1, preferPassword: true });
+    expect(resolve(true, null)).toBe(true);
+    setHostRefusalSubmitting("srv_invite");
+    expect(resolve(true, "srv_invite")).toBe(true);
+    setHostRefusalSubmitting(null);
+
+    openHostRefusalSheet("srv_invite", { episode: 1 });
+    expect(resolve(false, null)).toBe(true);
   });
 });

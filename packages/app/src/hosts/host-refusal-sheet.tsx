@@ -103,6 +103,7 @@ export function HostRefusalSheetHost() {
       serverId={target.serverId}
       rejection={target.rejection}
       episode={target.episode}
+      preferPassword={target.preferPassword}
       actionErrorMessage={target.actionErrorMessage}
     />
   );
@@ -151,6 +152,7 @@ interface HostRefusalSheetProps {
   serverId: string;
   rejection: DaemonHelloRejection | null;
   episode: number;
+  preferPassword: boolean;
   actionErrorMessage: string | null;
 }
 
@@ -158,6 +160,7 @@ function HostRefusalSheet({
   serverId,
   rejection,
   episode,
+  preferPassword,
   actionErrorMessage,
 }: HostRefusalSheetProps) {
   const { t } = useTranslation();
@@ -199,11 +202,13 @@ function HostRefusalSheet({
     [effectiveRejection, hostName, t],
   );
 
-  // An invite refusal that also accepts a password starts on the invite, and the secondary
-  // "Enter password" action switches this sheet to the password form.
+  // An invite refusal that also accepts a password starts on the invite. The sheet's own secondary
+  // "Enter password" action and `preferPassword` (the same action tapped on an alert) both switch
+  // it to the password form.
   const [passwordChosen, setPasswordChosen] = useState(false);
   const showPasswordForm =
-    effectiveRejection !== null && (passwordChosen || isPasswordRefusal(effectiveRejection));
+    effectiveRejection !== null &&
+    (passwordChosen || preferPassword || isPasswordRefusal(effectiveRejection));
 
   const header = useMemo<SheetHeader>(
     () => ({
@@ -248,7 +253,7 @@ function HostRefusalSheet({
       if (result.status === "rejected") {
         clearHostRefusalFailed(serverId);
         if (useHostRefusalSheetStore.getState().manualOpen?.serverId === serverId) {
-          openHostRefusalSheet(serverId);
+          openHostRefusalSheet(serverId, { preferPassword: true });
         }
         if (result.rejection.reason === "incorrect_password") {
           setPassword("");
