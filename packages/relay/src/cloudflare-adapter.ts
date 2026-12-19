@@ -18,6 +18,7 @@
  */
 
 import { createCutoverProxy } from "./cutover-proxy.js";
+import { parseAndVerifyRelayPreimageAuth } from "./route-auth.js";
 import type { ConnectionRole, RelaySessionAttachment } from "./types.js";
 
 type RelayProtocolVersion = "1" | "2";
@@ -597,6 +598,19 @@ export default {
       const version = resolveRelayVersion(url.searchParams.get("v"));
       if (!version) {
         return new Response("Invalid v parameter (expected 1 or 2)", { status: 400 });
+      }
+
+      if (url.searchParams.get("role") === "server") {
+        const auth = parseAndVerifyRelayPreimageAuth(
+          serverId,
+          request.headers.get("authorization"),
+        );
+        if (!auth.ok) {
+          return new Response("Forbidden", {
+            status: 403,
+            headers: { "x-paseo-relay-error": auth.reason },
+          });
+        }
       }
 
       // Route to a version-isolated Durable Object instance.

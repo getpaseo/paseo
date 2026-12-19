@@ -21,7 +21,7 @@ import { useDOMImperativeHandle, type DOMImperativeFactory } from "expo/dom";
 import "@xterm/xterm/css/xterm.css";
 import type { ITheme } from "@xterm/xterm";
 import type { TerminalInputModeState } from "@getpaseo/protocol/terminal-input-mode";
-import type { PendingTerminalModifiers } from "../utils/terminal-keys";
+import type { PendingTerminalModifiers, TerminalDataInput } from "../utils/terminal-keys";
 import {
   TerminalEmulatorRuntime,
   type TerminalOutputData,
@@ -117,7 +117,7 @@ interface TerminalEmulatorProps {
   onSwipeRight?: () => void;
   onFindRequest?: () => void;
   onFindResult?: (result: TerminalFindResult) => void;
-  onInput?: (data: string) => Promise<void> | void;
+  onInput?: (input: TerminalDataInput) => Promise<void> | void;
   onFocus?: () => Promise<void> | void;
   onResize?: (input: {
     rows: number;
@@ -172,7 +172,7 @@ export default function TerminalEmulator({
   onSwipeRight,
   onFindRequest,
   onFindResult,
-  onInput,
+  onInput: onDataInput,
   onFocus,
   onResize,
   onTerminalKey,
@@ -187,6 +187,10 @@ export default function TerminalEmulator({
   focusRequestToken = 0,
   resizeRequestToken = 0,
 }: TerminalEmulatorProps) {
+  const onInput = useCallback(
+    (data: string) => onDataInput?.({ data, source: "terminal" }),
+    [onDataInput],
+  );
   const rootRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const runtimeRef = useRef<TerminalEmulatorRuntime | null>(null);

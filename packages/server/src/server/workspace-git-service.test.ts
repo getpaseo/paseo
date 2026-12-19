@@ -11,6 +11,7 @@ import { ForgeAuthenticationError, ForgeCliMissingError } from "../services/forg
 import type { ForgeService } from "../services/forge-service.js";
 import { createGitHubService } from "../services/github-service.js";
 import type {
+  CheckoutIdentity,
   CheckoutSnapshotFacts,
   CheckoutStatusGit,
   PullRequestStatusResult,
@@ -295,14 +296,17 @@ function buildDefaultTestServiceDeps() {
       upstreamStatus: facts.upstreamStatus,
     })),
     getCheckoutStatus: vi.fn(async (cwd: string) => createCheckoutStatus(cwd)),
-    getCheckoutIdentity: vi.fn(async (cwd: string) => ({
-      isGit: true as const,
-      repoRoot: cwd,
-      mainRepoRoot: null,
-      currentBranch: "main",
-      remoteUrl: "https://github.com/acme/repo.git",
-      isPaseoOwnedWorktree: false,
-    })),
+    getCheckoutIdentity: vi.fn(
+      async (cwd: string): Promise<CheckoutIdentity> => ({
+        isGit: true as const,
+        gitCommonDir: null,
+        repoRoot: cwd,
+        mainRepoRoot: null,
+        currentBranch: "main",
+        remoteUrl: "https://github.com/acme/repo.git",
+        isPaseoOwnedWorktree: false,
+      }),
+    ),
     readCheckoutCoverageState: vi.fn(async () => ({
       headOid: null,
       branchHead: "main",
@@ -392,17 +396,19 @@ function createFolderBackedGit(options?: FolderBackedGitOptions) {
   const getCheckoutStatus = vi.fn(async (cwd: string) =>
     existsSync(cwd) ? createCheckoutStatus(cwd) : ({ isGit: false } as const),
   );
-  const getCheckoutIdentity = vi.fn(async (cwd: string) =>
-    existsSync(cwd)
-      ? {
-          isGit: true as const,
-          repoRoot: cwd,
-          mainRepoRoot: null,
-          currentBranch: "main",
-          remoteUrl: "https://github.com/acme/repo.git",
-          isPaseoOwnedWorktree: false,
-        }
-      : ({ isGit: false } as const),
+  const getCheckoutIdentity = vi.fn(
+    async (cwd: string): Promise<CheckoutIdentity> =>
+      existsSync(cwd)
+        ? {
+            isGit: true as const,
+            gitCommonDir: null,
+            repoRoot: cwd,
+            mainRepoRoot: null,
+            currentBranch: "main",
+            remoteUrl: "https://github.com/acme/repo.git",
+            isPaseoOwnedWorktree: false,
+          }
+        : ({ isGit: false } as const),
   );
   const readCheckoutCoverageState = vi.fn(async (cwd: string) =>
     existsSync(cwd)

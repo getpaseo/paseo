@@ -34,3 +34,31 @@ test("browser bundles survive a fresh store and remain isolated by host", async 
     await second.replace([]);
   }
 });
+
+test("a returning open reuses verified bundles on a page without Web Crypto (plain http)", async () => {
+  const clientBundle = "insecure origin bundle ✓ ".repeat(40_000);
+  const entry = {
+    id: "plain-http-plugin",
+    clientBundle,
+    clientBundleHash: await sha256(clientBundle),
+  };
+  const tampered = {
+    id: "tampered-plugin",
+    clientBundle: "original",
+    clientBundleHash: await sha256("original"),
+  };
+  const store = createHostPluginClientBundleStore("bundle-test-host-insecure");
+  // `replace()` stores contents under the hash in the file name, so a changed body under the
+  // original hash is a stored bundle that no longer matches its hash.
+  await store.replace([entry, { ...tampered, clientBundle: "changed" }]);
+  // A page served over plain http is not a secure context: `crypto.subtle` is undefined there.
+  Object.defineProperty(globalThis.crypto, "subtle", { value: undefined, configurable: true });
+  try {
+    expect(await createHostPluginClientBundleStore("bundle-test-host-insecure").load()).toEqual([
+      entry,
+    ]);
+  } finally {
+    delete (globalThis.crypto as { subtle?: unknown }).subtle;
+    await store.replace([]);
+  }
+});
