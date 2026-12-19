@@ -171,12 +171,6 @@ interface OverlayBucket {
   unsubscribed: SyncSnapshot<unknown> | null;
 }
 
-/** One catch-up hold: the frames it retains and their serialized byte total. */
-interface PendingHold {
-  frames: SyncUpdatePayload<unknown>[];
-  bytes: number;
-}
-
 interface Entry extends Partition {
   listeners: Set<() => void>;
   snapshot: SyncSnapshot<unknown>;
@@ -184,12 +178,12 @@ interface Entry extends Partition {
   sub: OwnedSubscription<SubscribedResponse> | null;
   unobserve: (() => void) | null;
   /**
-   * Frames queued while out of sync, plus their serialized bytes. `null` is
-   * exactly "no frames queued" (frames apply live). Flight ownership is
-   * separate (`catchUpInFlight`): a hold is queued frames alone, never a
-   * claim on the catch-up loop.
+   * Frames queued while out of sync. `null` is exactly "no frames queued"
+   * (frames apply live); the hold is allocated only on admission of a frame
+   * and holds queued frames alone, never a claim on the catch-up loop.
+   * Flight ownership is separate (`catchUpInFlight`).
    */
-  pending: PendingHold | null;
+  pending: PendingHoldQueue | null;
   /** The single in-flight catch-up for this entry, when one runs. */
   catchUpInFlight: { refresh: boolean } | null;
   /** Bumped on disconnect and teardown so late results of older reads are dropped. */
@@ -216,9 +210,59 @@ export const MAX_PENDING_FRAMES = 1024;
 export const MAX_PENDING_BYTES = 4 * 1024 * 1024;
 const pendingEncoder = new TextEncoder();
 
-/** Retained size of one held frame: UTF-8 bytes of its JSON form, as measured in daemon-client-core. */
-function pendingFrameBytes(frame: SyncUpdatePayload<unknown>): number {
-  return pendingEncoder.encode(JSON.stringify(frame)).byteLength;
+/**
+ * The pending hold: queued frames alone, allocated only when a frame is
+ * admitted. This class is the one place that keeps the frame list and its
+ * serialized byte total in sync; the per-frame byte size is computed once
+ * at admission and stored beside the frame, so dropping the head subtracts
+ * the stored size instead of re-serializing it.
+ */
+class PendingHoldQueue {
+  private held: { frame: SyncUpdatePayload<unknown>; bytes: number }[] = [];
+  private totalBytes = 0;
+
+  /** Retains `frame` unless either budget would be exceeded; returns false on breach (caller fails the entry). */
+  admit(frame: SyncUpdatePayload<unknown>): boolean {
+    // Retained size of one held frame: UTF-8 bytes of its JSON form, as measured in daemon-client-core.
+    const bytes = pendingEncoder.encode(JSON.stringify(frame)).byteLength;
+    if (this.held.length >= MAX_PENDING_FRAMES || this.totalBytes + bytes > MAX_PENDING_BYTES) {
+      return false;
+    }
+    this.held.push({ frame, bytes });
+    this.totalBytes += bytes;
+    return true;
+  }
+
+  /** Drops the head frame, subtracting its stored bytes; returns the dropped head's `epoch:seq`, or null when empty. */
+  dropHead(): string | null {
+    const head = this.held.shift();
+    if (!head) return null;
+    this.totalBytes -= head.bytes;
+    return `${head.frame.epoch}:${head.frame.seq}`;
+  }
+
+  get length(): number {
+    return this.held.length;
+  }
+
+  get bytes(): number {
+    return this.totalBytes;
+  }
+
+  get isEmpty(): boolean {
+    return this.held.length === 0;
+  }
+
+  /** `epoch:seq` of the head frame, or null when empty. */
+  get headKey(): string | null {
+    const head = this.held[0];
+    return head ? `${head.frame.epoch}:${head.frame.seq}` : null;
+  }
+
+  /** The held frames in queue order. */
+  snapshot(): SyncUpdatePayload<unknown>[] {
+    return this.held.map((entry) => entry.frame);
+  }
 }
 
 function pendingHoldError(): Error {
@@ -490,10 +534,12 @@ export class SyncedStoreRegistry {
     const { cursor } = view;
     if (frame.epoch === cursor.epoch && frame.seq <= cursor.afterSeq) return;
     const outOfSync = frame.epoch !== cursor.epoch || frame.prevSeq > cursor.afterSeq;
-    // A frame queues while a catch-up flight runs even when it is not itself
-    // out of sync yet: the flight's next page may replace the view under it.
-    // Replay is the exception: frames the flight just aligned apply live,
-    // and only a still-out-of-sync replayed frame re-queues itself.
+    // Queue iff a hold is already open, or the frame is out of sync (a
+    // replayed out-of-sync frame re-queues itself), or a catch-up flight
+    // runs and this live frame is in sync so far (the flight's next page
+    // may replace the view under it). A replayed in-sync frame applies live
+    // even during the flight: the accepted trade-off that keeps replay
+    // from re-queueing the frames the flight just aligned.
     if (outOfSync || (entry.catchUpInFlight !== null && !replay)) {
       if (this.admitToHold(entry, frame) === "held") void this.catchUp(entry);
       return;
@@ -516,14 +562,11 @@ export class SyncedStoreRegistry {
    * entry into the normal backoff resubscribe.
    */
   private admitToHold(entry: Entry, frame: SyncUpdatePayload<unknown>): "held" | "failed" {
-    const bytes = pendingFrameBytes(frame);
-    const hold = (entry.pending ??= { frames: [], bytes: 0 });
-    if (hold.frames.length >= MAX_PENDING_FRAMES || hold.bytes + bytes > MAX_PENDING_BYTES) {
+    entry.pending ??= new PendingHoldQueue();
+    if (!entry.pending.admit(frame)) {
       this.fail(entry, pendingHoldError());
       return "failed";
     }
-    hold.frames.push(frame);
-    hold.bytes += bytes;
     return "held";
   }
 
@@ -532,7 +575,6 @@ export class SyncedStoreRegistry {
       entry.catchUpInFlight.refresh = true;
       return;
     }
-    entry.pending ??= { frames: [], bytes: 0 };
     void this.catchUp(entry);
   }
 
@@ -553,18 +595,17 @@ export class SyncedStoreRegistry {
       for (;;) {
         if (generation !== entry.generation) return;
         flight.refresh = false;
-        entry.pending ??= { frames: [], bytes: 0 };
         if (!(await this.fetchCatchUpPages(entry, generation))) return;
         if (!this.replayHeldFrames(entry, generation)) return;
         if (generation !== entry.generation) return;
         if (flight.refresh) continue;
         const remaining = entry.pending;
-        if (!remaining || remaining.frames.length === 0) {
+        if (!remaining || remaining.isEmpty) {
           // An overlay committed during replay is reconciled by one more pass before returning.
           if (this.hasUnreconciledCommit(entry.key, entry.syncRequestSeq)) continue;
           break;
         }
-        const head = `${remaining.frames[0]!.epoch}:${remaining.frames[0]!.seq}`;
+        const head = remaining.headKey!;
         if (head === stuckHead) {
           stuckPasses += 1;
         } else {
@@ -572,12 +613,9 @@ export class SyncedStoreRegistry {
           stuckPasses = 1;
         }
         if (stuckPasses >= MAX_CATCH_UP_STUCK_HEAD_PASSES) {
-          // Drop only the stuck head, subtracting its precomputed bytes once;
-          // frames behind it may still resolve on the next pass.
-          const headFrame = remaining.frames[0]!;
-          remaining.frames.shift();
-          remaining.bytes -= pendingFrameBytes(headFrame);
-          if (remaining.frames.length === 0) entry.pending = null;
+          // Drop only the stuck head; frames behind it may still resolve on the next pass.
+          remaining.dropHead();
+          if (remaining.isEmpty) entry.pending = null;
           stuckHead = null;
           stuckPasses = 0;
           if (!entry.pending && !this.hasUnreconciledCommit(entry.key, entry.syncRequestSeq)) {
@@ -598,7 +636,7 @@ export class SyncedStoreRegistry {
    * `false` when the flight died during the replay.
    */
   private replayHeldFrames(entry: Entry, generation: number): boolean {
-    const held = entry.pending?.frames ?? [];
+    const held = entry.pending?.snapshot() ?? [];
     entry.pending = null;
     if (generation !== entry.generation) return false;
     this.setSnapshot(entry, { status: "ready", error: null });

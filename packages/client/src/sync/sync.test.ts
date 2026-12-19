@@ -732,6 +732,12 @@ function createDeferredHost() {
       await expect.poll(() => requests.length).toBe(number);
       return requests[number - 1]!;
     },
+    /**
+     * Deterministic event-loop drain, not a sleep: a zero-timer turn runs
+     * only after every microtask scheduled before it (the resolve's
+     * continuation, generation checks, any commit) has drained.
+     */
+    flush: () => new Promise<void>((resolve) => setTimeout(resolve, 0)),
     emitLive(frame: SyncUpdatePayload<unknown>, updateType: string = TestTimeline.updateType) {
       subscriptions.receive({
         type: updateType,
@@ -862,19 +868,36 @@ describe("pending hold bound", () => {
 
   /**
    * Builds `count` frames whose framed (UTF-8 JSON) sizes sum to exactly
-   * `totalBytes`: each frame is padded with a filler whose length is solved
-   * per-frame from the actual JSON, so digit growth in seq/id is accounted
-   * for rather than assumed away.
+   * `totalBytes`: each frame is padded with `filler` whose repeat count is
+   * solved per-frame from the actual JSON, so digit growth in seq/id is
+   * accounted for rather than assumed away. The exact and +1 cases pass a
+   * multibyte filler ("€", 3 UTF-8 bytes per JS char), so a budget counted
+   * in string length instead of TextEncoder bytes fails them: the ASCII
+   * remainder (0-2 chars) only absorbs the sub-filler remainder.
    */
-  function framesSummingToBytes(count: number, totalBytes: number): SyncUpdatePayload<FakeDelta>[] {
+  function framesSummingToBytes(
+    count: number,
+    totalBytes: number,
+    filler = "€",
+  ): SyncUpdatePayload<FakeDelta>[] {
     const sizeOf = (frame: SyncUpdatePayload<FakeDelta>) => framedBytes(frame);
-    const make = (index: number, textLength: number): SyncUpdatePayload<FakeDelta> => ({
+    const fillerBytes = new TextEncoder().encode(filler).byteLength;
+    const make = (
+      index: number,
+      repeatCount: number,
+      asciiPad = 0,
+    ): SyncUpdatePayload<FakeDelta> => ({
       subscriptionId: "sub-1",
       epoch: "e2",
       prevSeq: index,
       seq: index + 1,
       event: {
-        upserts: [{ seq: index + 1, value: { id: String(index), text: "x".repeat(textLength) } }],
+        upserts: [
+          {
+            seq: index + 1,
+            value: { id: String(index), text: filler.repeat(repeatCount) + "x".repeat(asciiPad) },
+          },
+        ],
         removals: [],
         meta: null,
       },
@@ -883,11 +906,14 @@ describe("pending hold bound", () => {
     const share = Math.floor(totalBytes / count);
     for (let index = 0; index < count; index += 1) {
       const target = index === count - 1 ? totalBytes - share * (count - 1) : share;
-      let textLength = Math.max(0, target - sizeOf(make(index, 0)));
-      let frame = make(index, textLength);
-      // textLength solves the size exactly (ASCII filler); guard anyway.
-      textLength += target - sizeOf(frame);
-      frame = make(index, Math.max(0, textLength));
+      const size0 = sizeOf(make(index, 0));
+      const remaining = target - size0;
+      expect(remaining).toBeGreaterThanOrEqual(0);
+      const repeatCount = Math.floor(remaining / fillerBytes);
+      const asciiPad = remaining - repeatCount * fillerBytes;
+      const frame = make(index, repeatCount, asciiPad);
+      // JSON.stringify does not escape the filler, so the solved size is exact.
+      expect(sizeOf(frame)).toBe(target);
       frames.push(frame);
     }
     return frames;
@@ -923,12 +949,20 @@ describe("pending hold bound", () => {
     return { fake, store, registry, ids };
   }
 
-  test("fails instead of holding live frames without bound while catch-up is in flight", async () => {
-    const { fake, store, ids } = await startPendingStore();
+  type PendingStoreContext = Awaited<ReturnType<typeof startPendingStore>>;
 
-    // One epoch-mismatched frame starts a catch-up whose request stays held.
+  /**
+   * Floods the hold with epoch-e2 frames 100.. until the (MAX_PENDING_FRAMES
+   * + 1)-th held frame crosses the count budget, asserting the synchronous
+   * error on the crossing frame. Returns the first frame's held catch-up
+   * request (request 2), still unresolved.
+   */
+  async function floodToError(
+    fake: PendingStoreContext["fake"],
+    store: PendingStoreContext["store"],
+  ): Promise<{ firstCatchUp: PendingRequest }> {
     fake.emitLive(liveItemsFrame("e2", 100, 101, { id: "flood-0" }), TestItems.updateType);
-    const heldCatchUp = await fake.request(2);
+    const firstCatchUp = await fake.request(2);
     for (let index = 1; index < MAX_PENDING_FRAMES; index += 1) {
       fake.emitLive(
         liveItemsFrame("e2", 100 + index, 101 + index, { id: `flood-${index}` }),
@@ -947,15 +981,43 @@ describe("pending hold bound", () => {
     );
     expect(store.getSnapshot().status).toBe("error");
     expect(store.getSnapshot().error?.message).toContain("pending");
+    return { firstCatchUp };
+  }
+
+  /**
+   * The shared retry tail after a pending-hold failure: the backoff
+   * resubscribes (subscribe count 2), the retry request (3, or 2 when no
+   * catch-up ever started) resolves with the base snapshot, and the store
+   * is ready again holding only [base].
+   */
+  async function recoverFromFlood(
+    fake: PendingStoreContext["fake"],
+    store: PendingStoreContext["store"],
+    ids: PendingStoreContext["ids"],
+    options: {
+      newSnapshotSeq?: number;
+      expectSubscribeCount?: number;
+      requestNumber?: number;
+    } = {},
+  ): Promise<void> {
+    await expect.poll(() => fake.subscribeCount).toBe(options.expectSubscribeCount ?? 2);
+    (await fake.request(options.requestNumber ?? 3)).resolve(
+      itemsSnapshotResponse("e2", options.newSnapshotSeq ?? 100, [{ id: "base" }]),
+    );
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+    expect(ids()).toEqual(["base"]);
+  }
+
+  test("fails instead of holding live frames without bound while catch-up is in flight", async () => {
+    const { fake, store, ids } = await startPendingStore();
+
+    const { firstCatchUp } = await floodToError(fake, store);
     expect(ids()).toEqual(["seed"]);
 
     // Releasing the held request must not resurrect the flood (generation guard in catchUp).
-    heldCatchUp.resolve(itemsSnapshotResponse("e2", 100, [{ id: "base" }]));
+    firstCatchUp.resolve(itemsSnapshotResponse("e2", 100, [{ id: "base" }]));
     // The backoff retry resubscribes and re-syncs from the cursor snapshot, without flood ids.
-    await expect.poll(() => fake.subscribeCount).toBe(2);
-    (await fake.request(3)).resolve(itemsSnapshotResponse("e2", 100, [{ id: "base" }]));
-    await expect.poll(() => store.getSnapshot().status).toBe("ready");
-    expect(ids()).toEqual(["base"]);
+    await recoverFromFlood(fake, store, ids);
   });
 
   test("fails instead of holding pending bytes without bound while catch-up is in flight", async () => {
@@ -973,17 +1035,15 @@ describe("pending hold bound", () => {
     expect(ids()).toEqual(["seed"]);
     expect(fake.requestCount).toBe(1);
 
-    await expect.poll(() => fake.subscribeCount).toBe(2);
-    (await fake.request(2)).resolve(itemsSnapshotResponse("e2", 100, [{ id: "base" }]));
-    await expect.poll(() => store.getSnapshot().status).toBe("ready");
-    expect(ids()).toEqual(["base"]);
+    // No catch-up ever started, so the retry is request 2.
+    await recoverFromFlood(fake, store, ids, { requestNumber: 2 });
   });
 
   test("pins the exact byte boundary: exactly-at-budget holds, one byte over fails", async () => {
     const { fake, store, ids } = await startPendingStore();
 
     // Frames whose serialized sizes sum to exactly MAX_PENDING_BYTES.
-    const frames = framesSummingToBytes(16, MAX_PENDING_BYTES);
+    const frames = framesSummingToBytes(16, MAX_PENDING_BYTES, "€");
     expect(frames.reduce((sum, frame) => sum + framedBytes(frame), 0)).toBe(MAX_PENDING_BYTES);
     for (const frame of frames) {
       fake.emitLive(frame, TestItems.updateType);
@@ -997,10 +1057,7 @@ describe("pending hold bound", () => {
     expect(store.getSnapshot().error?.message).toContain("pending");
     expect(ids()).toEqual(["seed"]);
 
-    await expect.poll(() => fake.subscribeCount).toBe(2);
-    (await fake.request(3)).resolve(itemsSnapshotResponse("e2", 100, [{ id: "base" }]));
-    await expect.poll(() => store.getSnapshot().status).toBe("ready");
-    expect(ids()).toEqual(["base"]);
+    await recoverFromFlood(fake, store, ids);
   });
 
   test("fails at the crossing frame when held bytes total one byte over budget", async () => {
@@ -1008,7 +1065,7 @@ describe("pending hold bound", () => {
 
     // Frames whose serialized sizes sum to MAX_PENDING_BYTES + 1: the
     // overshoot is carried by the whole envelope of the crossing frame.
-    const frames = framesSummingToBytes(16, MAX_PENDING_BYTES + 1);
+    const frames = framesSummingToBytes(16, MAX_PENDING_BYTES + 1, "€");
     expect(frames.reduce((sum, frame) => sum + framedBytes(frame), 0)).toBe(MAX_PENDING_BYTES + 1);
     for (const frame of frames.slice(0, -1)) {
       fake.emitLive(frame, TestItems.updateType);
@@ -1021,10 +1078,7 @@ describe("pending hold bound", () => {
     expect(store.getSnapshot().error?.message).toContain("pending");
     expect(ids()).toEqual(["seed"]);
 
-    await expect.poll(() => fake.subscribeCount).toBe(2);
-    (await fake.request(3)).resolve(itemsSnapshotResponse("e2", 100, [{ id: "base" }]));
-    await expect.poll(() => store.getSnapshot().status).toBe("ready");
-    expect(ids()).toEqual(["base"]);
+    await recoverFromFlood(fake, store, ids);
   });
 
   test("drops a stale late catch-up response after backoff resubscribes to a new snapshot", async () => {
@@ -1036,32 +1090,16 @@ describe("pending hold bound", () => {
     cleanups.push(unsubscribe);
 
     // Flood the hold past the frame budget; the first frame's catch-up stays held.
-    fake.emitLive(liveItemsFrame("e2", 100, 101, { id: "flood-0" }), TestItems.updateType);
-    const staleCatchUp = await fake.request(2);
-    for (let index = 1; index < MAX_PENDING_FRAMES; index += 1) {
-      fake.emitLive(
-        liveItemsFrame("e2", 100 + index, 101 + index, { id: `flood-${index}` }),
-        TestItems.updateType,
-      );
-    }
-    fake.emitLive(
-      liveItemsFrame("e2", 100 + MAX_PENDING_FRAMES, 101 + MAX_PENDING_FRAMES, {
-        id: `flood-${MAX_PENDING_FRAMES}`,
-      }),
-      TestItems.updateType,
-    );
-    expect(store.getSnapshot().status).toBe("error");
+    const { firstCatchUp: staleCatchUp } = await floodToError(fake, store);
 
     // Backoff resubscribes; the new snapshot lands and the store is ready again.
-    await expect.poll(() => fake.subscribeCount).toBe(2);
-    (await fake.request(3)).resolve(itemsSnapshotResponse("e2", 100, [{ id: "base" }]));
-    await expect.poll(() => store.getSnapshot().status).toBe("ready");
-    expect(ids()).toEqual(["base"]);
+    await recoverFromFlood(fake, store, ids);
 
     // The OLD held catch-up now resolves with a distinct stale snapshot.
     // The generation guard must drop it: ids stay [base], status stays ready.
+    // flush() drains the resolve's microtasks deterministically (see the host factory).
     staleCatchUp.resolve(itemsSnapshotResponse("e2", 999, [{ id: "stale-late" }]));
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await fake.flush();
     expect(ids()).toEqual(["base"]);
     expect(store.getSnapshot().status).toBe("ready");
     expect(observed.flat()).not.toContain("stale-late");
