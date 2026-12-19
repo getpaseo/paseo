@@ -70,6 +70,7 @@ class ImageSpan(
   private var sourceDrawable: Drawable? = null
   private var onBoxHeightChanged: (() -> Unit)? = null
   private var measuredIntrinsicSize: Pair<Int, Int>? = null
+  private var loadStarted: Boolean = !measureOnly
 
   private fun intrinsicImageSize(): Pair<Int, Int> {
     sourceDrawable?.let { return it.intrinsicWidth to it.intrinsicHeight }
@@ -234,6 +235,10 @@ class ImageSpan(
         val postWidth = getAvailableWidth(view)
         if (postWidth != cachedWidth) updateWidthAndRecreate(postWidth)
       }
+    }
+    if (!loadStarted) {
+      loadStarted = true
+      loadImage()
     }
   }
 

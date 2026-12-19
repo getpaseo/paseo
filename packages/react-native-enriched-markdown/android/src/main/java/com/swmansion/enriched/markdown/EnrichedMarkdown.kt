@@ -3,8 +3,6 @@ package com.swmansion.enriched.markdown
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
 import android.view.View
 import com.facebook.react.bridge.Arguments
@@ -40,8 +38,6 @@ import com.swmansion.enriched.markdown.utils.text.view.SelectionMenuConfig
 import com.swmansion.enriched.markdown.utils.text.view.applySelectionColors
 import com.swmansion.enriched.markdown.utils.text.view.emitImagePressEvent
 import java.util.EnumSet
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
 
 class EnrichedMarkdown(
   context: Context,
@@ -52,13 +48,11 @@ class EnrichedMarkdown(
     FORCE_HEIGHT,
   }
 
-  private val parser = Parser.shared
-  private val mainHandler = Handler(Looper.getMainLooper())
-  private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+  internal var parser: Parser = Parser.shared
+  internal var preparedStore: PreparedSegmentStore = PreparedSegmentStore.shared
   private val mathContainerClass: Class<*>? by lazy { SegmentViewCreators.mathContainerClass() }
   private val videoContainerClass: Class<*>? by lazy { SegmentViewCreators.videoContainerClass() }
 
-  private var currentRenderId = 0L
   private val dirtyFlags = EnumSet.noneOf(DirtyFlag::class.java)
   var streamingAnimation: Boolean = false
 
@@ -77,6 +71,7 @@ class EnrichedMarkdown(
     private set
 
   private var markdownStyleMap: ReadableMap? = null
+  private var markdownStyleValues: Map<String, Any?>? = null
   private var lastKnownFontScale: Float = context.resources.configuration.fontScale
 
   var md4cFlags: Md4cFlags = Md4cFlags.DEFAULT
@@ -153,6 +148,7 @@ class EnrichedMarkdown(
 
   fun setMarkdownStyle(style: ReadableMap?) {
     markdownStyleMap = style
+    markdownStyleValues = style?.toHashMap()
     val newConfig = style?.let { StyleConfig(it, context, allowFontScaling, maxFontSizeMultiplier) }
     newConfig?.imageRequestHeaders = imageRequestHeaders
     newConfig?.linkPillContent = linkPillContent
@@ -304,10 +300,16 @@ class EnrichedMarkdown(
 
   fun setOnLinkPressCallback(callback: (String, String) -> Unit) {
     onLinkPressCallback = callback
+    segmentViews.filterIsInstance<EnrichedMarkdownInternalText>().forEach {
+      it.onLinkPressCallback = callback
+    }
   }
 
   fun setOnLinkLongPressCallback(callback: (String) -> Unit) {
     onLinkLongPressCallback = callback
+    segmentViews.filterIsInstance<EnrichedMarkdownInternalText>().forEach {
+      it.onLinkLongPressCallback = callback
+    }
   }
 
   fun setOnLatexErrorCallback(callback: LatexErrorReporter) {
@@ -410,52 +412,80 @@ class EnrichedMarkdown(
   private fun scheduleRender() {
     val style = markdownStyle ?: return
     val markdown = currentMarkdown.takeIf { it.isNotEmpty() } ?: return
-    val isStreaming = streamingAnimation
-    val tableMode = tableStreamingMode
-    val codeBlockMode = codeBlockStreamingMode
+    val isFirstMount = segmentViews.isEmpty()
 
-    val textLinkRegex = linkRegex
-    val codeLinkRegex = inlineCodeLinkRegex
-    val renderId = ++currentRenderId
+    if (isFirstMount && !streamingAnimation && id != View.NO_ID) {
+      val styleValues = markdownStyleValues
+      val expectedWidthPx =
+        if (width > 0) {
+          (width - paddingLeft - paddingRight).toFloat()
+        } else {
+          MeasurementStore.contentBoxWidthPx(id) ?: 0f
+        }
+      if (styleValues != null) {
+        val preparedKey =
+          PreparedSegmentStore.Key(
+            markdown = markdown,
+            styleValues = styleValues,
+            md4cFlags = md4cFlags,
+            isGFM = isGFM,
+            linkRegex = linkRegex,
+            inlineCodeLinkRegex = inlineCodeLinkRegex,
+            imageRequestHeaders = imageRequestHeaders,
+            linkPillContent = linkPillContent,
+            allowFontScaling = allowFontScaling,
+            maxFontSizeMultiplier = maxFontSizeMultiplier,
+            effectiveFontScale = resolveEffectiveFontScale(context, allowFontScaling, maxFontSizeMultiplier),
+            layoutDirection = context.resources.configuration.layoutDirection,
+          )
+        val preparedSegments = preparedStore.take(id, preparedKey, expectedWidthPx)
+        if (preparedSegments != null) {
+          applyRenderedSegments(preparedSegments, false)
+          return
+        }
+      } else {
+        preparedStore.markMounted(id)
+      }
+    } else if (isFirstMount && id != View.NO_ID) {
+      preparedStore.markMounted(id)
+    }
 
-    dispatchMarkdownRender(segmentViews.isNotEmpty(), executor) {
-      try {
-        val filtered =
-          if (isStreaming) {
-            StreamingMarkdownFilter.renderableMarkdownForStreaming(markdown, tableMode, codeBlockMode)
-          } else {
-            null
-          }
-        val renderableMarkdown = filtered?.markdown ?: markdown
-        val hasPendingCodeBlock = filtered?.endsInsideOpenCodeFence ?: false
+    try {
+      val filtered =
+        if (streamingAnimation) {
+          StreamingMarkdownFilter.renderableMarkdownForStreaming(markdown, tableStreamingMode, codeBlockStreamingMode)
+        } else {
+          null
+        }
+      val renderableMarkdown = filtered?.markdown ?: markdown
+      val hasPendingCodeBlock = filtered?.endsInsideOpenCodeFence ?: false
 
-        if (renderableMarkdown.isEmpty()) {
-          postToMain(renderId) { applyRenderedSegments(emptyList(), false) }
-          return@dispatchMarkdownRender
+      if (renderableMarkdown.isEmpty()) {
+        applyRenderedSegments(emptyList(), false)
+        return
+      }
+
+      val ast =
+        parser.parseMarkdown(renderableMarkdown, md4cFlags, isGFM, linkRegex, inlineCodeLinkRegex) ?: run {
+          applyRenderedSegments(emptyList(), false)
+          return
         }
 
-        val ast =
-          parser.parseMarkdown(renderableMarkdown, md4cFlags, isGFM, textLinkRegex, codeLinkRegex) ?: run {
-            postToMain(renderId) { applyRenderedSegments(emptyList(), false) }
-            return@dispatchMarkdownRender
-          }
+      val segments = splitASTIntoSegments(ast)
+      val renderedSegments =
+        MarkdownSegmentRenderer.render(
+          segments,
+          style,
+          context,
+          onLinkPressCallback,
+          onLinkLongPressCallback,
+          onLatexError = latexErrorReporter,
+        )
 
-        val segments = splitASTIntoSegments(ast)
-        val renderedSegments =
-          MarkdownSegmentRenderer.render(
-            segments,
-            style,
-            context,
-            onLinkPressCallback,
-            onLinkLongPressCallback,
-            onLatexError = latexErrorReporter,
-          )
-
-        postToMain(renderId) { applyRenderedSegments(renderedSegments, hasPendingCodeBlock) }
-      } catch (e: Exception) {
-        Log.e(TAG, "Render failed", e)
-        postToMain(renderId) { applyRenderedSegments(emptyList(), false) }
-      }
+      applyRenderedSegments(renderedSegments, hasPendingCodeBlock)
+    } catch (e: Exception) {
+      Log.e(TAG, "Render failed", e)
+      applyRenderedSegments(emptyList(), false)
     }
   }
 
@@ -660,19 +690,6 @@ class EnrichedMarkdown(
       .start()
   }
 
-  private fun postToMain(
-    renderId: Long,
-    action: () -> Unit,
-  ) {
-    if (Looper.myLooper() == Looper.getMainLooper()) {
-      if (renderId == currentRenderId) action()
-    } else {
-      mainHandler.post {
-        if (renderId == currentRenderId) action()
-      }
-    }
-  }
-
   override fun onLayout(
     changed: Boolean,
     l: Int,
@@ -696,7 +713,9 @@ class EnrichedMarkdown(
   }
 
   fun cleanup() {
-    executor.shutdownNow()
+    if (id != View.NO_ID) {
+      preparedStore.release(id)
+    }
   }
 
   companion object {

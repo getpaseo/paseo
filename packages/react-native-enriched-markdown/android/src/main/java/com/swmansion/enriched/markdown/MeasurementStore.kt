@@ -44,6 +44,7 @@ import com.swmansion.enriched.markdown.utils.common.parseImageRequestHeaders
 import com.swmansion.enriched.markdown.utils.common.parseLinkPillContent
 import com.swmansion.enriched.markdown.utils.common.parseLinkRecognition
 import com.swmansion.enriched.markdown.utils.text.extensions.replaceMathSpansWithPlaceholders
+import com.swmansion.enriched.markdown.utils.text.extensions.withMathSpansReplacedForMeasurement
 import com.swmansion.enriched.markdown.utils.text.span.prepareWidthAwareSpans
 import com.swmansion.enriched.markdown.utils.text.view.wrapForInsertionOrderedLayout
 import java.util.concurrent.ConcurrentHashMap
@@ -109,6 +110,9 @@ object MeasurementStore {
     )
   }
 
+  internal var parser: Parser = Parser.shared
+  internal var preparedStore: PreparedSegmentStore = PreparedSegmentStore.shared
+
   private val measurePaint = TextPaint()
   private val measureRenderer = Renderer()
 
@@ -147,10 +151,12 @@ object MeasurementStore {
     data.remove(id)
     numberOfLinesByViewId.remove(id)
     ellipsizeModeByViewId.remove(id)
+    preparedStore.release(id)
   }
 
   fun invalidate(id: Int) {
     data.remove(id)?.sizeKey?.let { sizes.removeMatchingMarkdown(it.markdown) }
+    preparedStore.invalidate(id)
   }
 
   // Content-box width (px) the measure pass last wrapped at; the display view insets to match (#805).
@@ -396,25 +402,12 @@ object MeasurementStore {
     allowFontScaling: Boolean,
     maxFontSizeMultiplier: Float,
   ): Float {
-    if (!allowFontScaling) {
-      // Clear cache if we switched from scaling to non-scaling
-      if (lastKnownFontScale != 1.0f) {
-        lastKnownFontScale = 1.0f
-        data.clear()
-        sizes.clear()
-      }
-      return 1.0f
-    }
-
-    var currentFontScale = context.resources.configuration.fontScale
-
-    if (maxFontSizeMultiplier >= 1.0f && currentFontScale > maxFontSizeMultiplier) {
-      currentFontScale = maxFontSizeMultiplier
-    }
+    val currentFontScale = resolveEffectiveFontScale(context, allowFontScaling, maxFontSizeMultiplier)
     if (currentFontScale != lastKnownFontScale) {
       lastKnownFontScale = currentFontScale
       data.clear()
       sizes.clear()
+      preparedStore.clearPending()
     }
     return currentFontScale
   }
@@ -558,7 +551,7 @@ object MeasurementStore {
 
     return try {
       val ast =
-        Parser.shared.parseMarkdown(
+        parser.parseMarkdown(
           markdown,
           md4cFlags,
           isGFM,
@@ -608,9 +601,9 @@ object MeasurementStore {
 
         when (segment) {
           is RenderedSegment.Text -> {
-            segment.styledText.replaceMathSpansWithPlaceholders(context)
+            val measuredText = segment.styledText.withMathSpansReplacedForMeasurement(context)
 
-            val layout = createStaticLayout(segment.styledText, fontSize, widthPx, id)
+            val layout = createStaticLayout(measuredText, fontSize, widthPx, id)
             totalHeightPx += layout.height
 
             val segmentMaxLineWidth = (0 until layout.lineCount).maxOfOrNull { layout.getLineWidth(it) } ?: 0f
@@ -674,6 +667,24 @@ object MeasurementStore {
 
       if (id != null) {
         data[id] = MeasurementParams(width, result, null, PaintParams(Typeface.DEFAULT, fontSize), propsHash)
+        if (!isStreaming && !preparedStore.isMounted(id)) {
+          val preparedKey =
+            PreparedSegmentStore.Key(
+              markdown = markdown,
+              styleValues = styleMap.toHashMap(),
+              md4cFlags = md4cFlags,
+              isGFM = isGFM,
+              linkRegex = linkRecognition.text,
+              inlineCodeLinkRegex = linkRecognition.inlineCode,
+              imageRequestHeaders = style.imageRequestHeaders,
+              linkPillContent = style.linkPillContent,
+              allowFontScaling = allowFontScaling,
+              maxFontSizeMultiplier = maxFontSizeMultiplier,
+              effectiveFontScale = fontScale,
+              layoutDirection = context.resources.configuration.layoutDirection,
+            )
+          preparedStore.put(id, preparedKey, width, renderedSegments)
+        }
       }
       result
     } catch (e: Exception) {
@@ -722,7 +733,7 @@ object MeasurementStore {
     if (styleMap == null) return null
 
     return try {
-      val ast = Parser.shared.parseMarkdown(markdown, md4cFlags, isGFM, linkRegex, inlineCodeLinkRegex) ?: return null
+      val ast = parser.parseMarkdown(markdown, md4cFlags, isGFM, linkRegex, inlineCodeLinkRegex) ?: return null
       val style = StyleConfig(styleMap, context, allowFontScaling, maxFontSizeMultiplier)
       style.imageRequestHeaders = imageRequestHeaders
       style.linkPillContent = linkPillContent
