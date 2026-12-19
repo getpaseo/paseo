@@ -374,7 +374,7 @@ function ShareStep({
   state: Extract<InviteFormState, { step: "share" }>;
 }) {
   const { t } = useTranslation();
-  const { link, expiry, expired, recipient } = state;
+  const { link, linkKind, expiry, expired, recipient } = state;
   if (expired) {
     return (
       <View style={styles.share}>
@@ -396,11 +396,8 @@ function ShareStep({
       </View>
     );
   }
-  // Relay hands out a web link. Direct and Tailscale hand out a host address, which only Add host
-  // understands.
-  const opensAsLink = state.connection === "relay";
   let hint: string;
-  if (opensAsLink) {
+  if (linkKind === "open") {
     hint = recipient
       ? t("devices.invite.shareHintNamed", { name: recipient })
       : t("devices.invite.shareHint");

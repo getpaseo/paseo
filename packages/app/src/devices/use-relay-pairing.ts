@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { canManageDaemon } from "@/devices/can-manage-access";
@@ -78,28 +78,46 @@ export function useRelayPairing(serverId: string) {
   const { mutate, isPending, error } = enableRelay;
   const enable = useCallback(() => mutate(), [mutate]);
 
+  // A new object per render would make every reader that lists the offer as a dependency start over.
+  const { data, isPending: offerPending, fetchStatus, error: offerError } = pairingQuery;
+  const offer = useMemo(
+    () =>
+      offerStateOf({
+        supportsPairingRpc,
+        isPending: offerPending,
+        fetchStatus,
+        error: offerError,
+        relayEnabled: data?.relayEnabled,
+        url: data?.url,
+      }),
+    [supportsPairingRpc, offerPending, fetchStatus, offerError, data?.relayEnabled, data?.url],
+  );
+
   return {
     canConfigureRelay,
-    offer: offerStateOf(supportsPairingRpc, pairingQuery),
+    offer,
     retry,
     enableRelay: { enable, isPending, error } satisfies RelayEnabling,
   };
 }
 
-function offerStateOf(
-  supportsPairingRpc: boolean,
-  query: {
-    data: { relayEnabled: boolean; url: string } | undefined;
-    isPending: boolean;
-    fetchStatus: "fetching" | "paused" | "idle";
-    error: Error | null;
-  },
-): RelayOfferState {
-  if (!supportsPairingRpc) return { status: "unsupported" };
-  if (query.isPending)
-    return query.fetchStatus === "idle" ? { status: "idle" } : { status: "loading" };
-  if (query.error) return { status: "error", error: query.error };
-  if (query.data)
-    return { status: "ready", relayEnabled: query.data.relayEnabled, url: query.data.url };
+interface OfferFacts {
+  supportsPairingRpc: boolean;
+  isPending: boolean;
+  fetchStatus: "fetching" | "paused" | "idle";
+  error: Error | null;
+  /** Both are undefined until the host has answered. */
+  relayEnabled: boolean | undefined;
+  url: string | undefined;
+}
+
+function offerStateOf(facts: OfferFacts): RelayOfferState {
+  if (!facts.supportsPairingRpc) return { status: "unsupported" };
+  if (facts.isPending)
+    return facts.fetchStatus === "idle" ? { status: "idle" } : { status: "loading" };
+  if (facts.error) return { status: "error", error: facts.error };
+  if (facts.relayEnabled !== undefined && facts.url !== undefined) {
+    return { status: "ready", relayEnabled: facts.relayEnabled, url: facts.url };
+  }
   return { status: "idle" };
 }

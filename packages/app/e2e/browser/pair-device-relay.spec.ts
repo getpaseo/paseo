@@ -101,7 +101,7 @@ test("warns before inviting a collaborator while Protection is off, then lists t
     await expectOpenRouteWarning(page);
     await createInviteForMyDevice(page);
     await closePairOrInviteSheet(page);
-    await expectPendingInviteFor(page, "Alex");
+    await expectPendingInviteFor(page, "Alex", "Collaborator");
   } finally {
     await daemon.close();
   }

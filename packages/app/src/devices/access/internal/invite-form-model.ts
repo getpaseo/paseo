@@ -106,6 +106,8 @@ export type InviteFormState =
   | (InviteFormFields & {
       step: "share";
       link: string;
+      /** Whether the recipient opens the link or pastes it into Add host. */
+      linkKind: InviteLinkKind;
       /** Time left, counted from the clock as of the last `refresh`. */
       expiry: InviteExpiry;
       /** The invite can no longer be used. */
@@ -143,7 +145,12 @@ interface Submitted {
 type Phase =
   | { step: "form" }
   | { step: "creating"; submitted: Submitted }
-  | { step: "share"; submitted: Submitted; link: string; expiresAtMs: number };
+  | {
+      step: "share";
+      submitted: Submitted;
+      link: ShareableLink;
+      expiresAtMs: number;
+    };
 
 interface Inputs {
   audience: InviteAudience;
@@ -159,7 +166,18 @@ interface Inputs {
   submitError: InviteSubmitError | null;
 }
 
-type Links = Record<InviteConnection, string | undefined>;
+/**
+ * How the recipient uses a link: `open` is a web link that opens Paseo already paired, `paste` is a
+ * host address that only Add host understands.
+ */
+export type InviteLinkKind = "open" | "paste";
+
+interface ShareableLink {
+  url: string;
+  kind: InviteLinkKind;
+}
+
+type Links = Record<InviteConnection, ShareableLink | undefined>;
 
 /**
  * The links the host can offer over each connection, composed by the one shared composer so what
@@ -172,11 +190,12 @@ function linksFor(token: string, endpoints: InviteEndpoints): Links {
   const firstDirect = endpoints.directEndpoints
     .map((endpoint) => compose(null, endpoint).direct)
     .find((link) => link !== undefined);
+  const paste = (url: string | undefined): ShareableLink | undefined =>
+    url === undefined ? undefined : { url, kind: "paste" };
   return {
-    // The app link opens Paseo already paired.
-    relay: relay.app,
-    direct: firstDirect,
-    tailscale: compose(null, endpoints.tailscaleEndpoint).direct,
+    relay: relay.app === undefined ? undefined : { url: relay.app, kind: "open" },
+    direct: paste(firstDirect),
+    tailscale: paste(compose(null, endpoints.tailscaleEndpoint).direct),
   };
 }
 
@@ -228,6 +247,11 @@ function validateName(name: string): InviteNameError | null {
   if (trimmed.length === 0) return "required";
   if (trimmed.length > MAX_NAME_LENGTH) return "tooLong";
   return null;
+}
+
+/** Endpoints are plain data built in a fixed order, so the same answer serializes the same. */
+function sameEndpoints(a: InviteEndpoints | null, b: InviteEndpoints | null): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 function sameExpiry(a: InviteExpiry, b: InviteExpiry): boolean {
@@ -325,7 +349,8 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     return {
       ...fields,
       step: "share",
-      link: phase.link,
+      link: phase.link.url,
+      linkKind: phase.link.kind,
       expiry: describeInviteExpiry(timeLeftMs),
       expired: timeLeftMs <= 0,
     };
@@ -425,8 +450,12 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
         listeners.delete(listener);
       };
     },
-    applyCurrentAccount: (currentAccountId) => publish({ currentAccountId }),
-    applyEndpoints: (endpoints) => publish({ endpoints }),
+    applyCurrentAccount(currentAccountId) {
+      if (inputs.currentAccountId !== currentAccountId) publish({ currentAccountId });
+    },
+    applyEndpoints(endpoints) {
+      if (!sameEndpoints(inputs.endpoints, endpoints)) publish({ endpoints });
+    },
     setAudience: (audience) => editForm({ audience, nameError: null, submitError: null }),
     setName: (name) => editForm({ name, nameError: null, submitError: null }),
     setRole: (role) => editForm({ role }),

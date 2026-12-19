@@ -11,7 +11,7 @@ import {
 import { expectAppRoute } from "./route-assertions";
 import { wsRoutePatternForPort } from "./daemon-port";
 import { connectDaemonClient } from "./daemon-client-loader";
-import { decodeWsTextFrame } from "./ws-frames";
+import { decodeWsTextFrame, parseWsJsonFrame } from "./ws-frames";
 import { goToSetupStep, showSetupAgainFromSettings } from "./onboarding";
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
@@ -505,17 +505,32 @@ export async function enableRelayAndExpectOffer(page: Page): Promise<void> {
   await expect(page.getByText("Enable relay?", { exact: true })).toHaveCount(0);
 }
 
-export function observePairingOfferRequests(page: Page, daemon: OutdatedDaemon): () => void {
-  let requestCount = 0;
-  const port = daemon.endpoint.slice(daemon.endpoint.lastIndexOf(":") + 1);
+interface SentRequest {
+  type?: unknown;
+  message?: { type?: unknown };
+}
+
+/** Counts the requests of one type the app sends to the host on `port`, read from decoded frames. */
+export function observeRequestsSent(page: Page, port: number | string, type: string): () => number {
+  let sent = 0;
   page.on("websocket", (socket) => {
     if (!socket.url().includes(`:${port}`)) return;
     socket.on("framesent", ({ payload }) => {
-      const message = decodeWsTextFrame(payload);
-      if (message?.includes('"type":"daemon.get_pairing_offer.request"')) requestCount += 1;
+      const request = parseWsJsonFrame<SentRequest>(payload);
+      if (request?.type === type || request?.message?.type === type) sent += 1;
     });
   });
-  return () => expect(requestCount).toBe(0);
+  return () => sent;
+}
+
+/** The app must not ask a host that cannot answer for its pairing offer. */
+export function observePairingOfferRequests(page: Page, daemon: OutdatedDaemon): () => void {
+  const sent = observeRequestsSent(
+    page,
+    daemon.endpoint.slice(daemon.endpoint.lastIndexOf(":") + 1),
+    "daemon.get_pairing_offer.request",
+  );
+  return () => expect(sent()).toBe(0);
 }
 
 export async function openPairOrInviteSheet(page: Page): Promise<void> {
@@ -546,15 +561,7 @@ export async function enableRelayInPairOrInvite(page: Page): Promise<void> {
 
 /** Counts the daemon-config writes the app sends to the host, so a retry is seen on the wire. */
 export function observeDaemonConfigWrites(page: Page, daemon: { port: number }): () => number {
-  let writes = 0;
-  page.on("websocket", (socket) => {
-    if (!socket.url().includes(`:${daemon.port}`)) return;
-    socket.on("framesent", ({ payload }) => {
-      const message = decodeWsTextFrame(payload);
-      if (message?.includes('"type":"set_daemon_config_request"')) writes += 1;
-    });
-  });
-  return () => writes;
+  return observeRequestsSent(page, daemon.port, "set_daemon_config_request");
 }
 
 /** Clicking Enable relay sends one write, shows the host's reason, and leaves it clickable. */
@@ -607,9 +614,15 @@ export async function expectOpenRouteWarning(page: Page): Promise<void> {
 }
 
 /** A created invite waits under Shared access, by the name it was made for. */
-export async function expectPendingInviteFor(page: Page, name: string): Promise<void> {
+export async function expectPendingInviteFor(
+  page: Page,
+  name: string,
+  role: "Collaborator" | "Owner",
+): Promise<void> {
   await expect(page.getByText("Shared access", { exact: true })).toBeVisible();
-  await expect(page.getByText(name, { exact: true })).toBeVisible();
+  const invitation = page.locator('[data-testid^="devices-invitation-"]').filter({ hasText: name });
+  await expect(invitation).toHaveCount(1);
+  await expect(invitation.getByText(role, { exact: true })).toBeVisible();
 }
 
 export async function cancelPairOrInviteSheet(page: Page): Promise<void> {

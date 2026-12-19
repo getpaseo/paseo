@@ -44,6 +44,8 @@ function directEndpointsOf(
  */
 export function useInviteEndpoints(serverId: string): {
   endpoints: InviteEndpoints | null;
+  /** The account this connection signed in as; a reconnect can sign in as another one. */
+  currentAccountId: string | null;
   enableRelay: RelayEnabling;
 } {
   const { t } = useTranslation();
@@ -107,5 +109,8 @@ export function useInviteEndpoints(serverId: string): {
     waitingOnStatus,
   ]);
 
-  return { endpoints, enableRelay };
+  const currentAccountId =
+    isConnected && !accessQuery.isError ? (accessQuery.data?.currentAccount?.id ?? null) : null;
+
+  return { endpoints, currentAccountId, enableRelay };
 }

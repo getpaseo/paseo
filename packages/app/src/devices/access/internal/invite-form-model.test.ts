@@ -276,6 +276,21 @@ describe("a collaborator link over a route that is open", () => {
   });
 });
 
+describe("the host's answers arriving again unchanged", () => {
+  it("does not wake listeners when the same connections are applied again", () => {
+    const { model } = openForm();
+    let heard = 0;
+    model.subscribe(() => {
+      heard += 1;
+    });
+    model.applyEndpoints(structuredClone(EVERYTHING));
+    model.applyCurrentAccount("acct_me");
+    expect(heard).toBe(0);
+    model.applyEndpoints({ ...EVERYTHING, directEndpoints: [] });
+    expect(heard).toBe(1);
+  });
+});
+
 describe("loading", () => {
   it("waits for the host's connections and for who is signed in", async () => {
     const harness = openForm({ currentAccountId: null, endpoints: null });
@@ -336,6 +351,16 @@ describe("connections", () => {
     harness.model.setConnection("direct");
     await submitAndShare(harness);
     expect(harness.model.getState()).toMatchObject({ link: linkOver({ direct: LAN }) });
+  });
+
+  it("says whether the recipient opens the link or pastes it into Add host", async () => {
+    const relay = openForm({ endpoints: EVERYTHING });
+    await submitAndShare(relay);
+    expect(relay.model.getState()).toMatchObject({ linkKind: "open" });
+    const direct = openForm({ endpoints: EVERYTHING });
+    direct.model.setConnection("direct");
+    await submitAndShare(direct);
+    expect(direct.model.getState()).toMatchObject({ linkKind: "paste" });
   });
 
   it("hands out the link of the chosen connection", async () => {

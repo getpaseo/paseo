@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
-import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
-import { useSessionStore } from "@/stores/session-store";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import {
   openInviteForm,
   type InviteFormModel,
@@ -27,12 +26,7 @@ export function useInviteForm(
 ): InviteForm {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
-  const isConnected = useHostRuntimeSnapshot(serverId)?.connectionStatus === "online";
-  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
-  const { endpoints, enableRelay } = useInviteEndpoints(serverId);
-
-  // The account this connection signed in as; a reconnect can sign in as another one.
-  const currentAccountId = isConnected ? (serverInfo?.currentAccount?.id ?? null) : null;
+  const { endpoints, currentAccountId, enableRelay } = useInviteEndpoints(serverId);
 
   const latestClient = useRef(client);
   const latestDisconnectedMessage = useRef(t("workspace.terminal.hostDisconnected"));
