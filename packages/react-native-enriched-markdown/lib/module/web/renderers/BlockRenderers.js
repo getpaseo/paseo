@@ -10,6 +10,7 @@ function ParagraphRenderer({
   node,
   styles,
   parentType,
+  index,
   renderChildren
 }) {
   const isImageOnly = node.children?.length === 1 && node.children[0]?.type === 'Image';
@@ -23,6 +24,13 @@ function ParagraphRenderer({
     });
   }
   if (parentType === 'ListItem') {
+    // Only the paragraph that leads the item shares the marker's line; later ones are blocks.
+    if ((index ?? 0) > 0) {
+      return /*#__PURE__*/_jsx("p", {
+        style: styles.paragraphInListItem,
+        children: renderChildren(node)
+      });
+    }
     return /*#__PURE__*/_jsx("span", {
       children: renderChildren(node)
     });

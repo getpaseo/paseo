@@ -5,13 +5,28 @@ export type {
   SplitPaneCommandInput,
   SplitPaneEmptyCommandInput,
   WorkspaceCommands,
+  WorkspacePaneCommands,
+  WorkspaceTabCommands,
+} from "./internal/commands";
+export type {
   WorkspaceHostPort,
   WorkspaceLayoutStoreApi,
   WorkspaceLayoutStoreSnapshot,
-  WorkspacePaneCommands,
+  WorkspaceCopyOutcome,
+  WorkspaceCreatedTerminal,
+  WorkspaceScreenLive,
   WorkspaceTabCloseHost,
-  WorkspaceTabCommands,
-} from "./internal/commands";
+  WorkspaceTabLaunchDestination,
+  WorkspaceTerminalCreateRequest,
+  WorkspaceTerminalNotice,
+  WorkspaceTerminalTarget,
+} from "./internal/host";
+export type { Readable } from "./internal/readable";
+export type {
+  TerminalCreateConditions,
+  TerminalCreateState,
+  TerminalCreateView,
+} from "./internal/terminal-create-queue";
 export { createWorkspaceScreenModel, type WorkspaceScreenModel } from "./internal/model";
 export { createWorkspaceScreenModels, type WorkspaceScreenModels } from "./internal/models";
 export { createWorkspaceHostPort } from "./internal/production-host";

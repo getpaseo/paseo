@@ -55,6 +55,7 @@ const BOTTOM_OVERSCROLL_TOLERANCE_PX = 2;
 const AUTO_SCROLL_BOTTOM_THRESHOLD_PX = 64;
 const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1;
 const HISTORY_START_SETTLE_FRAMES = 2;
+const HISTORY_START_SETTLE_MAX_PASSES = 24;
 const HISTORY_START_SLOT_HEIGHT_PX = 32;
 const CONTENT_PADDING_TOP_PX = 16;
 const CONTENT_PADDING_BOTTOM_PX = 16;
@@ -742,20 +743,18 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   });
   useLayoutEffect(() => {
     reportInitialHistoryVisibility(historyStartPaginationState.visible);
-  }, [historyStartPaginationState.visible, reportInitialHistoryVisibility]);
+  }, [props.agentId, historyStartPaginationState.visible, reportInitialHistoryVisibility]);
   const rearmHistoryStartFromUserIntent = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartPrependSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
     if (!scheduler) {
       scheduler = createHistoryStartSettleScheduler({
         settleFrames: HISTORY_START_SETTLE_FRAMES,
+        maxPasses: HISTORY_START_SETTLE_MAX_PASSES,
         requestFrame: (callback) => window.requestAnimationFrame(callback),
         cancelFrame: (frame) => window.cancelAnimationFrame(frame),
         isSettling: () => isHistoryStartSettling(),
-        isLoading: () => {
-          const input = getHistoryStartPaginationInput();
-          return !input || input.isLoadingOlderHistory;
-        },
+        isLoading: () => getHistoryStartPaginationInput()?.isLoadingOlderHistory === true,
         onSettle: () => historyStartPagination.settle(),
       });
       historyStartSettleSchedulerRef.current = scheduler;
@@ -1377,7 +1376,16 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         reportReadingPosition();
         const previousGeometry = lastObservedViewportGeometryRef.current;
         lastObservedViewportGeometryRef.current = nextGeometry;
-        if (previousGeometry && observedViewportGeometriesEqual(previousGeometry, nextGeometry)) {
+        // Matching the pre-hide geometry only proves nothing moved while hidden. A sibling
+        // in the same frozen subtree (the composer editor) can still resize during the
+        // reveal commit, after the activation scroll measured the viewport.
+        const needsBottomCorrection =
+          followOutputRef.current && !isScrollContainerAtBottom(scrollContainer);
+        if (
+          previousGeometry &&
+          observedViewportGeometriesEqual(previousGeometry, nextGeometry) &&
+          !needsBottomCorrection
+        ) {
           return;
         }
       } else {

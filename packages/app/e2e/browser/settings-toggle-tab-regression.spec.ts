@@ -6,6 +6,7 @@ import { waitForTabBar, expectAgentTabActive } from "../support/helpers/launcher
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { openSettingsSection } from "../support/helpers/settings";
+import { expectComposerText } from "../support/helpers/composer";
 
 async function pressSettingsToggleShortcut(page: import("@playwright/test").Page) {
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
@@ -42,7 +43,7 @@ async function startComposerFrameCapture(page: import("@playwright/test").Page) 
       const root = Array.from(
         document.querySelectorAll<HTMLElement>('[data-testid="message-input-root"]'),
       ).find((candidate) => candidate.offsetParent !== null);
-      const input = root?.querySelector<HTMLTextAreaElement>("textarea");
+      const input = root?.querySelector<HTMLElement>("[data-prompt-editor]");
       if (root && input) {
         const style = getComputedStyle(input);
         capture.frames.push({
@@ -206,7 +207,7 @@ test.describe("Settings toggle tab regression", () => {
       await expect(page).toHaveURL(/\/settings\/general$/);
       await pressSettingsToggleShortcut(page);
       await expect(page).not.toHaveURL(/\/settings(\/|$)/);
-      await expect(input).toHaveValue("Keep this short draft in the composer");
+      await expectComposerText(input, "Keep this short draft in the composer");
       await page.waitForTimeout(250);
 
       const frames = await stopComposerFrameCapture(page);
@@ -298,7 +299,7 @@ async function sendDraftWithShortcut(
   const composer = page.getByRole("textbox", { name: "Message agent..." });
   await composer.fill(draft);
   await composer.press(shortcut);
-  await expect(composer).toHaveValue("");
+  await expectComposerText(composer, "");
   await expect(page.getByText(draft, { exact: true })).toBeVisible();
 }
 
@@ -346,9 +347,9 @@ test("send shortcut selection persists and controls the composer", async ({ page
     await test.step("Enter and Shift+Enter keep editing; modifier Enter sends", async () => {
       await composer.fill("First line");
       await composer.press("Enter");
-      await expect(composer).toHaveValue("First line\n");
+      await expectComposerText(composer, "First line\n");
       await composer.press("Shift+Enter");
-      await expect(composer).toHaveValue("First line\n\n");
+      await expectComposerText(composer, "First line\n\n");
       await sendDraftWithShortcut(page, "Sent with Control", "Control+Enter");
       await sendDraftWithShortcut(page, "Sent with Command", "Meta+Enter");
     });
@@ -359,7 +360,7 @@ test("send shortcut selection persists and controls the composer", async ({ page
       await pressSettingsToggleShortcut(page);
       await composer.fill("Shift still edits");
       await composer.press("Shift+Enter");
-      await expect(composer).toHaveValue("Shift still edits\n");
+      await expectComposerText(composer, "Shift still edits\n");
       await sendDraftWithShortcut(page, "Restored Enter submission", "Enter");
     });
   } finally {
@@ -388,9 +389,9 @@ for (const behavior of ["Steer", "Interrupt", "Queue"] as const) {
       const composer = page.getByRole("textbox", { name: "Message agent..." });
       await composer.fill("Follow-up");
       await composer.press("Enter");
-      await expect(composer).toHaveValue("Follow-up\n");
+      await expectComposerText(composer, "Follow-up\n");
       await composer.press("Control+Enter");
-      await expect(composer).toHaveValue("");
+      await expectComposerText(composer, "");
       await expect(page.getByText("Follow-up", { exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: "Send queued message" })).toHaveCount(
         behavior === "Queue" ? 1 : 0,

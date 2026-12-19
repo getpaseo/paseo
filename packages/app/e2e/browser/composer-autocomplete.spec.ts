@@ -3,6 +3,11 @@ import {
   attachFileFromMenu,
   composerLocator,
   expectComposerVisible,
+  expectComposerText,
+  selectComposerDraftRange,
+  moveComposerCaretAndPressBeforeRender,
+  readComposerSelection,
+  typeInComposerAndClickBeforeRender,
 } from "../support/helpers/composer";
 import {
   openAgentRoute,
@@ -103,6 +108,12 @@ const TEST_COMMANDS = [
     description: "Inspect host connection metadata",
     argumentHint: "",
   },
+  {
+    name: "review",
+    description: "Review the current change",
+    argumentHint: "",
+    kind: "skill",
+  },
 ] as const;
 
 interface PopoverFrame {
@@ -122,7 +133,7 @@ interface PopoverFrameRecorderWindow extends Window {
 }
 
 interface ListCommandsReply {
-  commands: readonly { name: string; description: string; argumentHint: string }[];
+  commands: readonly { name: string; description: string; argumentHint: string; kind?: string }[];
   error: string | null;
 }
 
@@ -433,7 +444,149 @@ function expectPopoverDoesNotDisappearAfterFirstVisible(frames: PopoverFrame[]):
   ).toBeUndefined();
 }
 
+function autocompletePopover(page: Page) {
+  return page.getByTestId("composer-autocomplete-popover").filter({ visible: true });
+}
+
+/**
+ * Opens the menu with `typed` and clicks the suggestion named `name`. The menu keeps the previous
+ * query's rows until the new ones arrive, so Tab could pick a row from the shorter query.
+ */
+async function pickSuggestion(page: Page, typed: string, name: string): Promise<void> {
+  await page.keyboard.type(typed, { delay: 40 });
+  const suggestion = autocompletePopover(page).getByText(name, { exact: true }).first();
+  await expect(suggestion).toBeVisible({ timeout: 30_000 });
+  await suggestion.click();
+}
+
+function composerPill(page: Page, label: string) {
+  return composerLocator(page).getByTestId("composer-token-pill").filter({ hasText: label });
+}
+
+const PLACEMENT_TOLERANCE = 4;
+
+/**
+ * How far the open menu's left edge or width sits from the composer's, or Infinity while either has
+ * no box, so a poll retries through a layout change.
+ */
+async function menuDeviationFromComposer(page: Page): Promise<number> {
+  const composer = await page.getByTestId("message-input-root").boundingBox();
+  const menu = await autocompletePopover(page).boundingBox();
+  if (!composer || !menu) return Infinity;
+  return Math.max(Math.abs(menu.x - composer.x), Math.abs(menu.width - composer.width));
+}
+
+/**
+ * Like `menuDeviationFromComposer`, but Infinity until the composer has moved right by more than the
+ * tolerance from `leftBefore`, so a menu that never followed a moving composer cannot pass.
+ */
+async function menuDeviationAfterComposerMoves(page: Page, leftBefore: number): Promise<number> {
+  const composer = await page.getByTestId("message-input-root").boundingBox();
+  if (!composer || composer.x <= leftBefore + PLACEMENT_TOLERANCE) return Infinity;
+  return menuDeviationFromComposer(page);
+}
+
 test.describe("Composer autocomplete", () => {
+  test("leaves a pill for a picked file and skill and sends their source text", async ({
+    page,
+  }) => {
+    await installListCommandsStub(page);
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "composer-pills-",
+      title: "Composer pills",
+      repo: { files: [{ path: "docs/release notes.md", content: "# Notes\n" }] },
+    });
+    try {
+      await openAgentRoute(page, session);
+      await expect(composerLocator(page)).toBeEditable({ timeout: 30_000 });
+      await composerLocator(page).click();
+
+      await test.step("a picked file becomes a pill that reads as its quoted path", async () => {
+        await pickSuggestion(page, "Read @release", "docs/release notes.md");
+        await expectComposerText(page, 'Read @"docs/release notes.md" ');
+        await expect(composerPill(page, "release notes.md")).toBeVisible();
+      });
+
+      await test.step("one Backspace removes the whole pill", async () => {
+        await page.keyboard.press("Backspace");
+        await expectComposerText(page, 'Read @"docs/release notes.md"');
+        await page.keyboard.press("Backspace");
+        await expectComposerText(page, "Read ");
+        await expect(composerLocator(page).getByTestId("composer-token-pill")).toHaveCount(0);
+        await pickSuggestion(page, "@release", "docs/release notes.md");
+        await expectComposerText(page, 'Read @"docs/release notes.md" ');
+      });
+
+      await test.step("a skill picked from the menu", async () => {
+        await page.keyboard.type("then /rev", { delay: 40 });
+        await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
+          timeout: 30_000,
+        });
+        await page.keyboard.press("Tab");
+      });
+
+      await test.step("a picked skill becomes a pill", async () => {
+        await expectComposerText(page, 'Read @"docs/release notes.md" then /review ');
+        await expect(composerPill(page, "/review")).toBeVisible();
+      });
+
+      await test.step("the agent receives the source text", async () => {
+        await page.keyboard.type("it");
+        await page.keyboard.press("Enter");
+        await expect(
+          page
+            .getByTestId("user-message")
+            .filter({ hasText: 'Read @"docs/release notes.md" then /review it' }),
+        ).toBeVisible({ timeout: 30_000 });
+        await expectComposerText(page, "");
+      });
+
+      await test.step("the host kept the same text", async () => {
+        await page.reload();
+        const message = page.getByTestId("user-message");
+        const timestamp = message.getByTestId("user-message-timestamp");
+        await expect(timestamp).toBeAttached({ timeout: 30_000 });
+        // The whole message is the sent source followed by its timestamp, nothing more.
+        await expect(message).toHaveText(
+          `Read @"docs/release notes.md" then /review it${await timestamp.textContent()}`,
+        );
+      });
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("keeps the caret after a file picked in the middle of a draft", async ({ page }) => {
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "composer-pick-middle-",
+      title: "Composer pick in the middle",
+      repo: { files: [{ path: "docs/release notes.md", content: "# Notes\n" }] },
+    });
+    try {
+      await openAgentRoute(page, session);
+      await expect(composerLocator(page)).toBeEditable({ timeout: 30_000 });
+      await composerLocator(page).click();
+      await page.keyboard.type("Read @re tomorrow", { delay: 40 });
+      for (let step = 0; step < " tomorrow".length; step += 1) {
+        await page.keyboard.press("ArrowLeft");
+      }
+
+      const suggestion = autocompletePopover(page)
+        .getByText("docs/release notes.md", { exact: true })
+        .first();
+      await expect(suggestion).toBeVisible({ timeout: 30_000 });
+      await suggestion.click();
+
+      const picked = 'Read @"docs/release notes.md" ';
+      await expectComposerText(page, `${picked}tomorrow`);
+      await expect
+        .poll(() => readComposerSelection(page))
+        .toEqual({ start: picked.length, end: picked.length });
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("inserts suggested commands from assistant messages without sending", async ({ page }) => {
     const requests = recordCommandRequestsByAgentId(page);
     const session = await seedMockAgentWorkspace({
@@ -455,25 +608,23 @@ test.describe("Composer autocomplete", () => {
       });
       await expect(page.getByTestId("composer-file-attachment-pill")).toContainText("note.txt");
       await message.getByRole("link", { name: "/mock", exact: true }).click();
-      await expect(composerLocator(page)).toHaveValue("/mock ");
+      await expectComposerText(page, "/mock ");
       await expect(
         page.getByTestId("composer-autocomplete-popover").filter({ visible: true }),
       ).toHaveCount(0);
       await expect(composerLocator(page)).toBeFocused();
       await message.getByRole("link", { name: "Run mock" }).click();
-      await expect(composerLocator(page)).toHaveValue("/mock /mock ");
+      await expectComposerText(page, "/mock /mock ");
       await expect(
         page.getByTestId("composer-autocomplete-popover").filter({ visible: true }),
       ).toHaveCount(0);
       await expect(composerLocator(page)).toBeFocused();
       await expect(page.getByTestId("composer-file-attachment-pill")).toContainText("note.txt");
       await composerLocator(page).fill("draft");
-      await composerLocator(page).evaluate((element: HTMLTextAreaElement) =>
-        element.setSelectionRange(0, 0),
-      );
+      await selectComposerDraftRange(page, 0, 0);
       await message.getByRole("link", { name: "/mock", exact: true }).click();
       await composerLocator(page).pressSequentially("argument");
-      await expect(composerLocator(page)).toHaveValue("draft /mock argument");
+      await expectComposerText(page, "draft /mock argument");
       await composerLocator(page).fill("/");
       await expect(
         page.getByTestId("composer-autocomplete-popover").filter({ visible: true }),
@@ -658,7 +809,7 @@ test.describe("Composer autocomplete", () => {
       const beforeDelete = await visiblePopoverBox(page);
 
       await input.press("Backspace");
-      await expect(input).toHaveValue("/he");
+      await expectComposerText(page, "/he");
       await expect(popover.getByText("/hello", { exact: true }).first()).toBeVisible({
         timeout: 30_000,
       });
@@ -736,7 +887,10 @@ test.describe("Composer autocomplete", () => {
     try {
       const input = composerLocator(page);
       await expect(input).toBeEditable({ timeout: 30_000 });
-      await input.fill("/tdd");
+      await input.fill("/");
+      // Type at a person's pace: the editor reads a caret jump to the start in the moment after
+      // focus as the browser's focus reset and keeps the caret where it was.
+      await page.keyboard.type("tdd", { delay: 100 });
       await expect(
         page
           .getByTestId("composer-autocomplete-popover")
@@ -744,26 +898,10 @@ test.describe("Composer autocomplete", () => {
           .first(),
       ).toBeVisible({ timeout: 30_000 });
 
-      await input.evaluate((element) => {
-        if (!(element instanceof HTMLTextAreaElement)) {
-          throw new Error("Composer input is not a textarea");
-        }
-        element.setSelectionRange(0, 0);
-        element.dispatchEvent(new Event("select", { bubbles: true }));
-        element.dispatchEvent(
-          new KeyboardEvent("keydown", {
-            key: "Tab",
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      });
+      await moveComposerCaretAndPressBeforeRender(page, { offset: 0, key: "Tab" });
 
-      await expect(input).toHaveValue("/tdd");
-      const selectionStart = await input.evaluate(
-        (element) => (element as HTMLTextAreaElement).selectionStart,
-      );
-      expect(selectionStart).toBe(0);
+      await expectComposerText(page, "/tdd");
+      expect(await readComposerSelection(page)).toEqual({ start: 0, end: 0 });
     } finally {
       await agent.cleanup();
     }
@@ -783,29 +921,12 @@ test.describe("Composer autocomplete", () => {
         .first();
       await expect(option).toBeVisible({ timeout: 30_000 });
 
-      await option.evaluate((element) => {
-        const textarea = document.querySelector('textarea[aria-label="Message agent..."]');
-        if (!(textarea instanceof HTMLTextAreaElement)) {
-          throw new Error("Composer input is not a textarea");
-        }
-        const valueSetter = Object.getOwnPropertyDescriptor(
-          HTMLTextAreaElement.prototype,
-          "value",
-        )?.set;
-        if (!valueSetter) throw new Error("Textarea value setter is unavailable");
-        valueSetter.call(textarea, "/tdd suffix");
-        textarea.setSelectionRange(4, 4);
-        textarea.dispatchEvent(
-          new InputEvent("input", {
-            bubbles: true,
-            data: "d suffix",
-            inputType: "insertText",
-          }),
-        );
-        (element as HTMLElement).click();
+      await typeInComposerAndClickBeforeRender(page, {
+        edit: { text: "/tdd suffix", caret: 4 },
+        click: option,
       });
 
-      await expect(input).toHaveValue("/tdd suffix");
+      await expectComposerText(page, "/tdd suffix");
     } finally {
       await agent.cleanup();
     }
@@ -821,18 +942,13 @@ test.describe("Composer autocomplete", () => {
       await expect(input).toBeEditable({ timeout: 30_000 });
 
       await input.fill("/");
-      const popover = page.getByTestId("composer-autocomplete-popover");
-      await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible({
-        timeout: 30_000,
-      });
+      await expect(
+        autocompletePopover(page).getByText("/help", { exact: true }).first(),
+      ).toBeVisible({ timeout: 30_000 });
 
-      const composerBox = await page.getByTestId("message-input-root").boundingBox();
-      const popoverBox = await popover.boundingBox();
-      expect(composerBox).not.toBeNull();
-      expect(popoverBox).not.toBeNull();
-
-      expect(Math.abs(popoverBox!.x - composerBox!.x)).toBeLessThanOrEqual(4);
-      expect(Math.abs(popoverBox!.width - composerBox!.width)).toBeLessThanOrEqual(4);
+      await expect
+        .poll(() => menuDeviationFromComposer(page))
+        .toBeLessThanOrEqual(PLACEMENT_TOLERANCE);
     } finally {
       await agent.cleanup();
     }
@@ -848,30 +964,20 @@ test.describe("Composer autocomplete", () => {
       const input = composerLocator(page);
       await expect(input).toBeEditable({ timeout: 30_000 });
       await input.fill("/");
-      const popover = page.getByTestId("composer-autocomplete-popover");
-      await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible({
-        timeout: 30_000,
-      });
+      await expect(
+        autocompletePopover(page).getByText("/help", { exact: true }).first(),
+      ).toBeVisible({ timeout: 30_000 });
 
-      const composer = page.getByTestId("message-input-root");
-      const composerBefore = await composer.boundingBox();
+      const composerBefore = await page.getByTestId("message-input-root").boundingBox();
+      expect(composerBefore).not.toBeNull();
 
       await ensureWorkspaceAgentPaneVisible(page);
 
+      // Explorer gives its width back to the agent pane, so the centred composer moves right and
+      // the menu has to match it at its new place.
       await expect
-        .poll(async () => (await composer.boundingBox())?.x, { timeout: 10_000 })
-        .not.toBe(composerBefore!.x);
-      // Give the Explorer animation time to settle before comparing positions.
-      await expect
-        .poll(
-          async () => {
-            const composerBox = await composer.boundingBox();
-            const popoverBox = await popover.boundingBox();
-            return Math.abs(popoverBox!.x - composerBox!.x);
-          },
-          { timeout: 5_000 },
-        )
-        .toBeLessThanOrEqual(4);
+        .poll(() => menuDeviationAfterComposerMoves(page, composerBefore!.x), { timeout: 15_000 })
+        .toBeLessThanOrEqual(PLACEMENT_TOLERANCE);
     } finally {
       await agent.cleanup();
     }
@@ -912,12 +1018,12 @@ test.describe("Composer autocomplete", () => {
         }),
       ).toBeVisible();
       await input.press("Backspace");
-      await expect(input).toHaveValue("/");
+      await expectComposerText(page, "/");
       // /tdd is back only once the search is "" again.
       await expect(popover.getByText("/tdd", { exact: true }).first()).toBeVisible();
       await input.press("Enter");
 
-      await expect(input).toHaveValue("/tdd ");
+      await expectComposerText(page, "/tdd ");
       await expectWorkspaceTabVisible(page, session.agentId);
     } finally {
       await session.cleanup();

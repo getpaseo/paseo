@@ -178,6 +178,7 @@ interface Snapshot {
 }
 
 interface WatchedRoot {
+  retry?: NodeJS.Timeout;
   status: "starting" | "ready" | "failed";
   listeners: Set<() => void>;
   unsubscribe: (() => void) | null;
@@ -219,6 +220,7 @@ export class ProjectConfigStore {
   private readonly pendingAliases = new Map<string, Promise<string>>();
   private readonly snapshots = new Map<string, Snapshot>();
   private readonly watches = new Map<string, WatchedRoot>();
+  private readonly changeListeners = new Set<(repoRoot: string) => void>();
   private readonly pending = new Map<
     string,
     { kind: "read" | "reload" | "write"; promise: Promise<unknown> }
@@ -266,6 +268,20 @@ export class ProjectConfigStore {
       if (entry.listeners.size === 0) {
         this.releaseWatch({ root, entry });
       }
+    };
+  }
+
+  /**
+   * Passive daemon-wide listener notified whenever any observed or edited `paseo.json`
+   * snapshot changes, without installing additional filesystem watches.
+   */
+  onChanged(listener: (repoRoot: string) => void): () => void {
+    if (this.disposed) {
+      return () => {};
+    }
+    this.changeListeners.add(listener);
+    return () => {
+      this.changeListeners.delete(listener);
     };
   }
 
@@ -331,11 +347,13 @@ export class ProjectConfigStore {
       this.releaseWatch({ root, entry });
     }
     this.watches.clear();
+    this.changeListeners.clear();
   }
 
   private releaseWatch(options: { root: string; entry: WatchedRoot }): void {
     const { root, entry } = options;
     entry.released = true;
+    clearTimeout(entry.retry);
     entry.listeners.clear();
     if (this.watches.get(root) === entry) {
       this.watches.delete(root);
@@ -345,7 +363,10 @@ export class ProjectConfigStore {
     unsubscribe?.();
   }
 
-  private async startWatch(options: { root: string; entry: WatchedRoot }): Promise<void> {
+  private async startWatch(
+    options: { root: string; entry: WatchedRoot },
+    delay = 1000,
+  ): Promise<void> {
     const { root, entry } = options;
     let subscription: { initial: FileVersion; unsubscribe: () => void };
     try {
@@ -359,7 +380,15 @@ export class ProjectConfigStore {
     } catch (error) {
       if (!entry.released && !this.disposed && this.watches.get(root) === entry) {
         entry.status = "failed";
-        this.logger?.warn({ err: error, cwd: root }, "Failed to observe paseo.json");
+        const missing = (error as NodeJS.ErrnoException)?.code === "ENOENT";
+        if (!missing || !entry.retry) {
+          this.logger?.warn({ err: error, cwd: root }, "Failed to observe paseo.json");
+        }
+        if (missing) {
+          entry.retry = setTimeout(() => {
+            void this.startWatch(options, Math.min(delay * 2, 30_000));
+          }, delay).unref();
+        }
       }
       return;
     }
@@ -369,6 +398,8 @@ export class ProjectConfigStore {
       return;
     }
 
+    entry.retry = undefined;
+    entry.status = "starting";
     entry.unsubscribe = subscription.unsubscribe;
     await this.reloadWatchedRoot({ root, entry });
 
@@ -477,13 +508,22 @@ export class ProjectConfigStore {
   private notifyObservers(root: string): void {
     if (this.disposed) return;
     const entry = this.watches.get(root);
-    if (!entry || entry.released || entry.listeners.size === 0) return;
-    for (const listener of Array.from(entry.listeners)) {
-      if (entry.released || this.disposed) break;
+    if (entry && !entry.released && entry.listeners.size > 0) {
+      for (const listener of Array.from(entry.listeners)) {
+        if (entry.released || this.disposed) break;
+        try {
+          listener();
+        } catch (error) {
+          this.logger?.warn({ err: error, cwd: root }, "paseo.json observer callback failed");
+        }
+      }
+    }
+    for (const listener of Array.from(this.changeListeners)) {
+      if (this.disposed) break;
       try {
-        listener();
+        listener(root);
       } catch (error) {
-        this.logger?.warn({ err: error, cwd: root }, "paseo.json observer callback failed");
+        this.logger?.warn({ err: error, cwd: root }, "paseo.json change listener failed");
       }
     }
   }

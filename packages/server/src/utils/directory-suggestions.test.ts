@@ -4,13 +4,13 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   realpathSync,
   rmSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -1369,7 +1369,9 @@ describe("stalled folder reads", () => {
           stalledReads.push(() => resolve([]));
         });
       if (delayMs) await sleep(delayMs);
-      const entries = await fsPromises.readdir(directory, { withFileTypes: true });
+      // Read healthy folders synchronously so they settle before the event loop can fire the
+      // short READ_TIMEOUT_MS timer under runner CPU or threadpool load.
+      const entries = readdirSync(directory, { withFileTypes: true });
       return entries.map((entry) => ({
         name: entry.name,
         kind: entry.isDirectory() ? "directory" : "file",
@@ -1423,8 +1425,8 @@ describe("stalled folder reads", () => {
     makeFolders(["home/a-stalled", "home/b-stalled", "home/c-match", "project/src-match"]);
     const readDirectory = readDirectoryStallingOn(["home/a-stalled", "home/b-stalled"]);
 
-    await search({ root: "home", readDirectory, deadlineMs: 1_000 });
-    const project = await search({ root: "project", readDirectory, deadlineMs: 1_000 });
+    await search({ root: "home", readDirectory });
+    const project = await search({ root: "project", readDirectory });
 
     expect(project).toEqual(["src-match", "src-match/inner-match"]);
   });

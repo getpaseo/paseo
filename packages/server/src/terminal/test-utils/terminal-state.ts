@@ -1,15 +1,19 @@
 import type { TerminalState } from "@getpaseo/protocol/messages";
-import { createHeadlessTerminal } from "../headless-terminal.js";
+import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
+import xterm from "@xterm/headless";
 import type { LocalTerminalSession } from "../terminal.js";
 
 /** Observe the public ANSI replay using a real receiver; no production cell extraction API. */
 export async function readTerminalState(session: LocalTerminalSession): Promise<TerminalState> {
   const { metadata, data } = session.serializeReplay();
-  const terminal = createHeadlessTerminal({
+  // Clients measure with the grapheme-cluster width table; the receiver must too.
+  const terminal = new xterm.Terminal({
     rows: metadata.rows,
     cols: metadata.cols,
     scrollback: 10000,
+    allowProposedApi: true,
   });
+  terminal.loadAddon(new UnicodeGraphemesAddon());
   try {
     await new Promise<void>((resolve) => terminal.write(data, resolve));
     const buffer = terminal.buffer.active;

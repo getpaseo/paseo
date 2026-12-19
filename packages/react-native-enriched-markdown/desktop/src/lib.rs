@@ -1,3 +1,4 @@
+pub mod image_source;
 pub mod interaction;
 pub mod layout;
 pub mod model;

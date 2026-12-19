@@ -7,10 +7,8 @@ import type { ProjectIconSource } from "@getpaseo/protocol/messages";
 import { writeFileAtomic } from "../server/atomic-file.js";
 import { DaemonStateGuard } from "../server/daemon-state-guard.js";
 import type { PersistedProjectRecord, ProjectRegistry } from "../server/workspace-registry.js";
-import { getImageDimensions, getProjectIcon, type ProjectIcon } from "./project-icon.js";
-
-const MAX_ICON_BYTES = 512 * 1024;
-const ICON_TOO_LARGE_ERROR = "Icon must be 512 KB or smaller";
+import { getProjectIcon, type ProjectIcon } from "./project-icon.js";
+import { InvalidSquareImageError, validateSquareImage } from "./square-image.js";
 
 export const DEFAULT_AUTOMATIC_ICON_TTL_MS = 5 * 60_000;
 
@@ -61,8 +59,6 @@ interface ProjectIconCacheBucket {
   automaticScoped?: CachedAutomaticEntry;
   automaticOwner?: CachedAutomaticEntry;
 }
-
-class InvalidProjectIconError extends Error {}
 
 function isEnoentError(error: unknown): boolean {
   return (
@@ -155,8 +151,9 @@ export class ProjectIconStore {
         await this.deleteCustomIconFile(input.projectId);
         this.invalidate(input.projectId);
       } else {
-        const bytes = Buffer.from(input.source.data, "base64");
-        const uploadedIcon = validateIcon(bytes);
+        const { bytes, icon: uploadedIcon } = validateIcon(
+          Buffer.from(input.source.data, "base64"),
+        );
         await writeFileAtomic(cachePath(this.paseoHome, input.projectId), bytes);
         customIconRevision = randomUUID();
         this.setCustomBucket({
@@ -241,7 +238,11 @@ export class ProjectIconStore {
     const existing = this.cache.get(input.projectId)?.[slot];
     if (
       existing &&
-      this.isReusableAutomaticEntry({ entry: existing, rootPath: input.rootPath, nowMs })
+      this.isReusableAutomaticEntry({
+        entry: existing,
+        rootPath: input.rootPath,
+        nowMs,
+      })
     ) {
       return existing.promise;
     }
@@ -288,10 +289,10 @@ export class ProjectIconStore {
   }): Promise<ProjectIconSnapshot> {
     try {
       const bytes = await this.readCustomIconFile(cachePath(this.paseoHome, input.projectId));
-      const icon = validateIcon(bytes);
+      const { icon } = validateIcon(bytes);
       return { icon, revision: iconRevision("custom", icon) };
     } catch (error) {
-      const isPermanentFailure = isEnoentError(error) || error instanceof InvalidProjectIconError;
+      const isPermanentFailure = isEnoentError(error) || error instanceof InvalidSquareImageError;
       if (!isPermanentFailure) {
         // Evict transient I/O errors (e.g. EMFILE, EIO, EACCES) so the next read recovers,
         // while degrading this call to no-icon rather than failing the whole project.list.
@@ -301,7 +302,10 @@ export class ProjectIconStore {
           expectedEntry: input.entry,
         });
       }
-      return { icon: null, revision: `custom:none:${input.customIconRevision}` };
+      return {
+        icon: null,
+        revision: `custom:none:${input.customIconRevision}`,
+      };
     }
   }
 
@@ -316,7 +320,9 @@ export class ProjectIconStore {
       const daemonState = input.allowDaemonState
         ? this.ownerDaemonState
         : this.restrictedDaemonState;
-      const icon = await this.loadAutomaticIcon(input.rootPath, { daemonState });
+      const icon = await this.loadAutomaticIcon(input.rootPath, {
+        daemonState,
+      });
       input.entry.loadedAtMs = this.now();
       if (this.automaticIconTtlMs <= 0) {
         this.clearBucketSlot({
@@ -452,36 +458,10 @@ function cachePath(paseoHome: string, projectId: string): string {
   return join(paseoHome, "projects", "icons", `${key}.bin`);
 }
 
-function detectMimeType(buffer: Buffer): string | null {
-  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-    return "image/png";
-  }
-  if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return "image/jpeg";
-  const header = buffer.toString("ascii", 0, 6);
-  if (header === "GIF87a" || header === "GIF89a") return "image/gif";
-  if (buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") {
-    return "image/webp";
-  }
-  if (
-    buffer.length >= 22 &&
-    buffer.readUInt16LE(0) === 0 &&
-    buffer.readUInt16LE(2) === 1 &&
-    buffer.readUInt16LE(4) > 0
-  ) {
-    return "image/x-icon";
-  }
-  return null;
-}
-
-function validateIcon(buffer: Buffer): ProjectIcon {
-  if (buffer.length === 0 || buffer.length > MAX_ICON_BYTES) {
-    throw new InvalidProjectIconError(ICON_TOO_LARGE_ERROR);
-  }
-  const mimeType = detectMimeType(buffer);
-  if (!mimeType) throw new InvalidProjectIconError("Unsupported or invalid icon file");
-  const size = getImageDimensions(buffer, mimeType);
-  if (!size || size.width <= 0 || size.width !== size.height || size.width > 1024) {
-    throw new InvalidProjectIconError("Icon must be a square image up to 1024×1024");
-  }
-  return { data: buffer.toString("base64"), mimeType };
+function validateIcon(buffer: Buffer): { bytes: Buffer; icon: ProjectIcon } {
+  const validated = validateSquareImage(buffer, { subject: "Icon" });
+  return {
+    bytes: validated.bytes,
+    icon: { data: validated.data, mimeType: validated.mimeType },
+  };
 }

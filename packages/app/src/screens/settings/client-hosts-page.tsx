@@ -1,7 +1,6 @@
 import Plus from "lucide-react-native/icons/plus";
 import Server from "lucide-react-native/icons/server";
 import Trash2 from "lucide-react-native/icons/trash";
-import type { TFunction } from "i18next";
 import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
@@ -25,7 +24,7 @@ import { useDaemonStatus } from "@/desktop/hooks/use-daemon-status";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { resolveHostIcon } from "@/hosts/appearance";
-import { describeActiveConnection, describeHostConnection } from "@/hosts/connection-display";
+import { describeDisplayedConnection, describeHostConnection } from "@/hosts/connection-display";
 import { HostIconGlyph } from "@/hosts/host-icon-glyph";
 import { resolveHostRefusal } from "@/hosts/host-refusal";
 import { useHostMutations, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
@@ -51,27 +50,6 @@ const destructiveColorMapping = (theme: Theme) => ({ color: theme.colors.destruc
 const addRouteIcon = <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedColorMapping} />;
 const enableDaemonIcon = <ThemedServer size={ICON_SIZE.md} uniProps={mutedColorMapping} />;
 const removeHostIcon = <ThemedTrash2 size={ICON_SIZE.sm} uniProps={destructiveColorMapping} />;
-
-function formatConnectionTitle(
-  connection: HostConnection,
-  isLocalHost: boolean,
-  t: TFunction,
-): string {
-  const described = describeHostConnection(connection, { isLocalHost });
-  return t(`settings.host.connectionKinds.${described.kind}`);
-}
-
-function formatConnectionEndpoint(
-  connection: HostConnection,
-  isLocalHost: boolean,
-  hosts: readonly HostProfile[],
-): string | undefined {
-  const described = describeHostConnection(connection, { isLocalHost });
-  if (described.kind === "routed" && described.endpoint) {
-    return hosts.find((host) => host.serverId === described.endpoint)?.label ?? described.endpoint;
-  }
-  return described.endpoint ?? undefined;
-}
 
 function formatDaemonVersion(version: string | null): string | undefined {
   const trimmed = version?.trim();
@@ -109,39 +87,25 @@ function ClientHostListRow({
   const latencyMs =
     status === "online" && activeProbe?.status === "available" ? activeProbe.latencyMs : null;
 
-  const fallbackConnection = useMemo(() => {
-    if (activeConnection || host.connections.length === 0) return null;
-    if (host.preferredConnectionId) {
-      const preferred = host.connections.find((c) => c.id === host.preferredConnectionId);
-      if (preferred) return preferred;
-    }
-    return host.connections[0] ?? null;
-  }, [activeConnection, host.connections, host.preferredConnectionId]);
-
   const hint = useMemo(() => {
-    let described: ReturnType<typeof describeHostConnection> | null = null;
-    if (activeConnection) {
-      described = describeActiveConnection(activeConnection, { isLocalHost });
-    } else if (fallbackConnection) {
-      described = describeHostConnection(fallbackConnection, { isLocalHost });
-    }
+    const described = describeDisplayedConnection({
+      host,
+      activeConnection,
+      isLocalHost,
+      hosts,
+    })?.compact;
     const parts: string[] = [];
     if (described) {
       parts.push(t(`settings.host.connectionKinds.${described.kind}`));
-      if (described.endpoint) {
-        const endpoint =
-          described.kind === "routed"
-            ? (hosts.find((candidate) => candidate.serverId === described.endpoint)?.label ??
-              described.endpoint)
-            : described.endpoint;
-        parts.push(endpoint);
+      if ("endpoint" in described) {
+        parts.push(described.endpoint);
       }
     }
     if (latencyMs !== null) {
       parts.push(formatLatency(latencyMs));
     }
     return parts.join(" · ") || undefined;
-  }, [activeConnection, fallbackConnection, hosts, isLocalHost, latencyMs, t]);
+  }, [activeConnection, host, hosts, isLocalHost, latencyMs, t]);
 
   let summary: string | undefined;
   if (status === "online") {
@@ -249,8 +213,8 @@ function ClientHostRouteRow({
   onRemove: (connection: HostConnection) => void;
 }) {
   const { t } = useTranslation();
-  const title = formatConnectionTitle(connection, isLocalHost, t);
-  const endpoint = formatConnectionEndpoint(connection, isLocalHost, hosts);
+  const { kind, endpoint } = describeHostConnection(connection, { isLocalHost, hosts }).detail;
+  const title = t(`settings.host.connectionKinds.${kind}`);
 
   const latencyText = (() => {
     if (latencyLoading) return "...";
@@ -311,11 +275,11 @@ function ClientHostRoutesSection({
 
   const handleRequestRemove = useCallback(
     (connection: HostConnection) => {
-      const kindLabel = formatConnectionTitle(connection, isLocalHost, t);
-      const endpoint = formatConnectionEndpoint(connection, isLocalHost, hosts);
+      const { kind, endpoint } = describeHostConnection(connection, { isLocalHost, hosts }).detail;
+      const kindLabel = t(`settings.host.connectionKinds.${kind}`);
       setPendingRemoveConnection({
         connectionId: connection.id,
-        title: endpoint ? `${kindLabel} (${endpoint})` : kindLabel,
+        title: `${kindLabel} (${endpoint})`,
       });
     },
     [hosts, isLocalHost, t],

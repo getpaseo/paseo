@@ -4,6 +4,8 @@ import {
   enterComposerFullscreen,
   exitComposerFullscreen,
   resizeComposerViewport,
+  expectComposerText,
+  typeInComposerAndClickBeforeRender,
 } from "../support/helpers/composer";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
@@ -112,31 +114,16 @@ test.describe("New workspace composer draft", () => {
       await expect(composer).toBeEditable({ timeout: 30_000 });
       await expect(createButton).toBeEnabled({ timeout: 30_000 });
 
-      await composer.evaluate((element, draft) => {
-        if (!(element instanceof HTMLTextAreaElement)) {
-          throw new Error("Composer input is not a textarea");
-        }
-        const valueSetter = Object.getOwnPropertyDescriptor(
-          HTMLTextAreaElement.prototype,
-          "value",
-        )?.set;
-        if (!valueSetter) throw new Error("Textarea value setter is unavailable");
-        valueSetter.call(element, draft);
-        element.dispatchEvent(
-          new InputEvent("input", {
-            bubbles: true,
-            data: draft,
-            inputType: "insertText",
-          }),
-        );
-        const button = document.querySelector('[data-testid="workspace-create-submit"]');
-        if (!(button instanceof HTMLElement)) {
-          throw new Error("Create button is unavailable");
-        }
-        button.click();
-      }, DRAFT);
+      await typeInComposerAndClickBeforeRender(composer, {
+        edit: { text: DRAFT },
+        click: createButton,
+      });
 
       await page.waitForURL((url) => url.pathname.includes("/workspace/"), { timeout: 30_000 });
+      // New workspace also creates with an empty prompt, so the agent must have received the draft.
+      await expect(
+        page.getByTestId("user-message").filter({ hasText: DRAFT.split("\n")[0] }),
+      ).toBeVisible({ timeout: 30_000 });
       await openGlobalNewWorkspaceComposer(page);
       await expectNewWorkspaceDraft(page, "");
     } finally {
@@ -162,7 +149,7 @@ test("fullscreen creation returns inline and keeps submission locked when reopen
 
     await test.step("submission returns inline with the original draft and spinner", async () => {
       await expect(page.getByTestId("composer-fullscreen")).toHaveCount(0);
-      await expect(composerLocator(page)).toHaveValue(DRAFT);
+      await expectComposerText(page, DRAFT);
       await expect(composerLocator(page)).not.toBeEditable();
       await expect(page.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
       await expect(page.getByRole("progressbar")).toBeVisible();
@@ -170,7 +157,7 @@ test("fullscreen creation returns inline and keeps submission locked when reopen
     await test.step("fullscreen can reopen while pending without unlocking or duplicating submission", async () => {
       await enterComposerFullscreen(page);
       await expect(page.getByTestId("composer-fullscreen")).toBeVisible();
-      await expect(composerLocator(page)).toHaveValue(DRAFT);
+      await expectComposerText(page, DRAFT);
       await expect(composerLocator(page)).not.toBeEditable();
       await expect(page.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
       await expect(page.getByRole("progressbar")).toBeVisible();
@@ -178,7 +165,7 @@ test("fullscreen creation returns inline and keeps submission locked when reopen
     });
     delay.release();
     await page.waitForURL((url) => url.pathname.includes("/workspace/"));
-    await expect(composerLocator(page)).toHaveValue("");
+    await expectComposerText(page, "");
     await expect(composerLocator(page)).toBeEditable();
     expect(delay.agentRequests).toHaveLength(1);
   } finally {
