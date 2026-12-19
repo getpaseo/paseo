@@ -181,7 +181,36 @@ import type {
   AgentSkillSelection,
   AgentSkillsStatus,
   AgentSkillsSaveResult,
+  AccessAccountAvatarGetResponse,
+  AccessAccountAvatarSetResponse,
+  AccessAccountEntry,
+  AccessAccountRevokeResponse,
+  AccessAccountUpdateResponse,
+  AccessAvatarSource,
+  AccessCredentialRevokeResponse,
+  AccessInvitationCreateResponse,
+  AccessInvitationListResponse,
+  AccessInvitationRevokeResponse,
+  AccessInvitationSummary,
+  AccessInvitationRequest,
+  AccessMode,
+  AccessPolicySetResponse,
+  AccessStatusGetResponse,
+  WSHelloChallengeMessage,
 } from "@getpaseo/protocol/messages";
+import { signDeviceAuthChallenge, type DeviceKeypair, type DeviceKeyStore } from "./device-auth.js";
+export {
+  buildDeviceAuthTranscript,
+  createMemoryDeviceKeyStore,
+  DEVICE_AUTH_TRANSCRIPT_PREFIX,
+  deriveEd25519PublicKeyB64,
+  generateDeviceKeypair,
+  parseDeviceKeypairJson,
+  serializeDeviceKeypairJson,
+  signDeviceAuthChallenge,
+  type DeviceKeypair,
+  type DeviceKeyStore,
+} from "./device-auth.js";
 import type {
   AgentOptionControl,
   AgentPermissionRequest,
@@ -421,10 +450,31 @@ function describeHelloRejection(rejection: DaemonHelloRejection): string {
       return "Incorrect password";
     case "incompatible_protocol":
       return "Incompatible protocol version";
+    case "auth_required":
+      return "Authentication required";
+    case "invalid_credential":
+      return "Device credential rejected";
+    case "invalid_invite":
+      return "Invalid invite";
+    case "invite_expired":
+      return "Invite expired";
+    case "account_revoked":
+      return "Account revoked";
     default:
       return `Connection refused (${rejection.reason})`;
   }
 }
+
+const NON_RETRYABLE_HELLO_REJECTION_REASONS = new Set<string>([
+  "password_required",
+  "incorrect_password",
+  "incompatible_protocol",
+  "auth_required",
+  "invalid_credential",
+  "invalid_invite",
+  "invite_expired",
+  "account_revoked",
+]);
 
 export class DaemonHelloRejectedError extends Error {
   readonly rejection: DaemonHelloRejection;
@@ -656,6 +706,18 @@ export interface DaemonClientConfig {
   hostLink?: boolean;
   runtimeGeneration?: number | null;
   password?: string;
+  /** Device key store for Ed25519 challenge/proof device authentication. */
+  deviceKeyStore?: DeviceKeyStore;
+  /** Human-readable device label sent during device authentication. */
+  deviceLabel?: string;
+  /** One-time pairing invitation token, cleared once redeemed. */
+  invite?: string;
+  /** Called once after a one-time invite token has been accepted by the daemon. */
+  onInviteConsumed?: () => void;
+  /** Expected daemon serverId; verified against hello.challenge and server_info when provided. */
+  serverId?: string;
+  /** Expected daemon public key; verified against hello.challenge before signing. */
+  pinnedDaemonPublicKeyB64?: string;
   // COMPAT(ownerIpc): added in v0.21.4, remove after 2027-06-15.
   // Client-only upgrade auth for already-running pre-IPC password-protected daemons.
   legacyLocalCredential?: string;
@@ -701,6 +763,29 @@ export interface DaemonClientConfig {
   /** Retry delays after a synced resource fails. Defaults to 1 s doubling up to 30 s. */
   syncBackoff?: Partial<SyncBackoff>;
 }
+
+export interface AccessAccountsSnapshot {
+  accounts: AccessAccountEntry[];
+  invitations?: AccessInvitationSummary[];
+}
+
+function toAccessAccountsSnapshot(payload: AccessAccountsSnapshot): AccessAccountsSnapshot {
+  return {
+    accounts: payload.accounts,
+    ...(payload.invitations !== undefined ? { invitations: payload.invitations } : {}),
+  };
+}
+
+export type AccessStatusResult = AccessStatusGetResponse["payload"];
+export type AccessPolicySetResult = AccessPolicySetResponse["payload"];
+export type AccessAccountUpdateResult = AccessAccountUpdateResponse["payload"];
+export type AccessAccountRevokeResult = AccessAccountRevokeResponse["payload"];
+export type AccessCredentialRevokeResult = AccessCredentialRevokeResponse["payload"];
+export type AccessAccountAvatarSetResult = AccessAccountAvatarSetResponse["payload"];
+export type AccessAccountAvatarGetResult = AccessAccountAvatarGetResponse["payload"];
+export type AccessInvitationCreateResult = AccessInvitationCreateResponse["payload"];
+export type AccessInvitationListResult = AccessInvitationListResponse["payload"];
+export type AccessInvitationRevokeResult = AccessInvitationRevokeResponse["payload"];
 
 export interface DaemonClientTrace {
   isEnabled(): boolean;
@@ -1818,6 +1903,11 @@ export class DaemonClientCore {
   private transport: DaemonTransport | null = null;
   private frameTransport: FrameTransport | null = null;
   private helloAuth: HelloAuth;
+  private pendingInvite: string | undefined;
+  private activeDeviceKeypair: DeviceKeypair | null = null;
+  private sentDeviceAuthHello = false;
+  private sentInviteInHello = false;
+  private signedChallengeServerId: string | null = null;
   private transportCleanup: Array<() => void> = [];
   private rawMessageListeners: Set<(message: SessionOutboundMessage) => void> = new Set();
   private messageHandlers: Map<
@@ -1910,6 +2000,7 @@ export class DaemonClientCore {
     this.sync = this.syncStores.store.bind(this.syncStores);
     this.readSync = this.syncStores.read.bind(this.syncStores);
     this.logger = config.logger ?? consoleLogger;
+    this.pendingInvite = normalizePassword(config.invite) ?? undefined;
     this.relaySecurityFloorValue = config.e2ee?.minimumMode;
     this.logConnectionPath = isRelayClientWebSocketUrl(this.config.url) ? "relay" : "direct";
     this.logServerId = resolveLogServerId(this.config.url);
@@ -2005,6 +2096,10 @@ export class DaemonClientCore {
     );
     this.lastServerInfoMessage = null;
     this.helloRejectionValue = null;
+    this.activeDeviceKeypair = null;
+    this.sentDeviceAuthHello = false;
+    this.sentInviteInHello = false;
+    this.signedChallengeServerId = null;
     const attempt: ConnectionAttempt = { startedAt: Date.now(), timeout: null };
     this.connectionAttempt = attempt;
     this.updateConnectionState(
@@ -3281,6 +3376,7 @@ export class DaemonClientCore {
         if (query.type === "workspace.setup.subscribe.request")
           this.requireWorkspaceSetupObservation();
         if (query.type === "plugin.rpc.subscribe.request") this.requirePluginSubscriptions();
+        if (query.type === "access.accounts.list.request") this.requireAccessObservation();
         const requestId = this.createRequestId(options?.requestId);
         const request = this.codec.parseInbound({ ...query, requestId });
         try {
@@ -7330,6 +7426,200 @@ export class DaemonClientCore {
     });
   }
 
+  // ============================================================================
+  // Daemon Access & Accounts
+  // ============================================================================
+
+  private requireDaemonAccounts(): void {
+    if (!this.isConnected) {
+      throw this.unavailableError();
+    }
+    // COMPAT(daemonAccounts): added in v0.24.0, remove after 2027-06-18.
+    if (this.getLastServerInfoMessage()?.features?.daemonAccounts !== true) {
+      throw Object.assign(new Error("Update the host to use daemon accounts and access control."), {
+        code: "unsupported_capability",
+      });
+    }
+  }
+
+  /**
+   * Account updates route by the host's subscription id. Without host-owned subscriptions the
+   * client substitutes a local id that never matches them, so observation is refused up front.
+   */
+  private requireAccessObservation(): void {
+    this.requireDaemonAccounts();
+    const info = this.getLastServerInfoMessage();
+    if (
+      info?.features?.ownedSubscriptions !== true ||
+      this.config.capabilities?.[CLIENT_CAPS.ownedSubscriptions] === false
+    ) {
+      throw Object.assign(new Error("Update the host to watch daemon accounts."), {
+        code: "unsupported_capability",
+      });
+    }
+  }
+
+  async getAccessStatus(requestId?: string): Promise<AccessStatusResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.status.get.response">({
+      requestId,
+      message: { type: "access.status.get.request" },
+    });
+  }
+
+  async setAccessPolicy(
+    input: { mode?: AccessMode; relayRequiresAuth?: boolean },
+    requestId?: string,
+  ): Promise<AccessPolicySetResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.policy.set.response">({
+      requestId,
+      message: {
+        type: "access.policy.set.request",
+        ...(input.mode !== undefined ? { mode: input.mode } : {}),
+        ...(input.relayRequiresAuth !== undefined
+          ? { relayRequiresAuth: input.relayRequiresAuth }
+          : {}),
+      },
+    });
+  }
+
+  async listAccessAccounts(requestId?: string): Promise<AccessAccountsSnapshot> {
+    this.requireDaemonAccounts();
+    const result =
+      await this.sendNamespacedCorrelatedSessionRequest<"access.accounts.list.response">({
+        requestId,
+        message: { type: "access.accounts.list.request" },
+      });
+    return {
+      accounts: result.accounts,
+      ...(result.invitations !== undefined ? { invitations: result.invitations } : {}),
+    };
+  }
+
+  observeAccessAccounts(
+    listener?: (snapshot: AccessAccountsSnapshot) => void,
+  ): OwnedSubscription<CorrelatedResponsePayload<"access.accounts.list.response">> {
+    const subscription = this.observe("access.accounts.list.response", {
+      type: "access.accounts.list.request",
+      observe: true,
+    });
+    if (listener) {
+      subscription.subscribe({
+        snapshot: (snap) => listener(toAccessAccountsSnapshot(snap)),
+        update: (message) => {
+          if (message.type === "access.accounts.changed") {
+            listener(toAccessAccountsSnapshot(message.payload));
+          }
+        },
+      });
+    }
+    return subscription;
+  }
+
+  async updateAccessAccount(
+    input: { accountId?: string; label?: string; permissions?: DaemonPermission[] },
+    requestId?: string,
+  ): Promise<AccessAccountUpdateResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.account.update.response">({
+      requestId,
+      message: {
+        type: "access.account.update.request",
+        ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
+        ...(input.label !== undefined ? { label: input.label } : {}),
+        ...(input.permissions !== undefined ? { permissions: input.permissions } : {}),
+      },
+    });
+  }
+
+  async revokeAccessAccount(
+    accountId: string,
+    requestId?: string,
+  ): Promise<AccessAccountRevokeResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.account.revoke.response">({
+      requestId,
+      message: { type: "access.account.revoke.request", accountId },
+    });
+  }
+
+  async revokeAccessCredential(
+    credentialId: string,
+    requestId?: string,
+  ): Promise<AccessCredentialRevokeResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.credential.revoke.response">({
+      requestId,
+      message: { type: "access.credential.revoke.request", credentialId },
+    });
+  }
+
+  async setAccessAccountAvatar(
+    input: { accountId?: string; source: AccessAvatarSource },
+    requestId?: string,
+  ): Promise<AccessAccountAvatarSetResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.account.avatar.set.response">({
+      requestId,
+      message: {
+        type: "access.account.avatar.set.request",
+        ...(input.accountId !== undefined ? { accountId: input.accountId } : {}),
+        source: input.source,
+      },
+    });
+  }
+
+  async getAccessAccountAvatar(
+    accountId: string,
+    requestId?: string,
+  ): Promise<AccessAccountAvatarGetResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.account.avatar.get.response">({
+      requestId,
+      message: { type: "access.account.avatar.get.request", accountId },
+    });
+  }
+
+  async createAccessInvitation(
+    input: AccessInvitationRequest,
+    requestId?: string,
+  ): Promise<AccessInvitationCreateResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.invitation.create.response">({
+      requestId,
+      message: {
+        type: "access.invitation.create.request",
+        targetKind: input.targetKind,
+        ...(input.targetAccountId !== undefined ? { targetAccountId: input.targetAccountId } : {}),
+        ...(input.targetLabel !== undefined ? { targetLabel: input.targetLabel } : {}),
+        ...(input.targetPermissions !== undefined
+          ? { targetPermissions: input.targetPermissions }
+          : {}),
+        ...(input.expiresInMs !== undefined ? { expiresInMs: input.expiresInMs } : {}),
+      },
+    });
+  }
+
+  async listAccessInvitations(requestId?: string): Promise<AccessInvitationListResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.invitation.list.response">({
+      requestId,
+      message: { type: "access.invitation.list.request" },
+    });
+  }
+
+  async revokeAccessInvitation(
+    invitationId: string,
+    requestId?: string,
+  ): Promise<AccessInvitationRevokeResult> {
+    this.requireDaemonAccounts();
+    return this.sendNamespacedCorrelatedSessionRequest<"access.invitation.revoke.response">({
+      requestId,
+      message: { type: "access.invitation.revoke.request", invitationId },
+    });
+  }
+
   async connectHub(
     hubUrl: string,
     token: string,
@@ -7867,6 +8157,96 @@ export class DaemonClientCore {
       responseType: "agent.skills.import_legacy_selection.response",
     });
   }
+
+  private requireAuthentication(): void {
+    if (this.lastServerInfoMessage?.features?.pluginAuthentication !== true)
+      throw new Error("Update the host to use plugin authentication.");
+  }
+
+  readonly authentication = {
+    listSources: async () => {
+      this.requireAuthentication();
+      const requestId = this.createRequestId();
+      return this.sendCorrelatedSessionRequest({
+        requestId,
+        message: { type: "authentication.list_sources.request", requestId },
+        responseType: "authentication.list_sources.response",
+      });
+    },
+    start: async (sourceId: string, methodId: string, options?: { isLocalClient?: boolean }) => {
+      this.requireAuthentication();
+      const requestId = this.createRequestId();
+      const effectiveIsLocalClient =
+        options?.isLocalClient === false || this.transport?.local === false
+          ? false
+          : options?.isLocalClient;
+      return this.sendCorrelatedSessionRequest({
+        requestId,
+        message: {
+          type: "authentication.start.request",
+          requestId,
+          sourceId,
+          methodId,
+          ...(effectiveIsLocalClient !== undefined
+            ? { isLocalClient: effectiveIsLocalClient }
+            : {}),
+        },
+        responseType: "authentication.start.response",
+      });
+    },
+    input: async (attemptId: string, promptId: string, value: string) => {
+      this.requireAuthentication();
+      const requestId = this.createRequestId();
+      return this.sendCorrelatedSessionRequest({
+        requestId,
+        message: { type: "authentication.input.request", requestId, attemptId, promptId, value },
+        responseType: "authentication.input.response",
+      });
+    },
+    cancel: async (attemptId: string) => {
+      this.requireAuthentication();
+      const requestId = this.createRequestId();
+      return this.sendCorrelatedSessionRequest({
+        requestId,
+        message: { type: "authentication.cancel.request", requestId, attemptId },
+        responseType: "authentication.cancel.response",
+      });
+    },
+    disconnect: async (sourceId: string) => {
+      this.requireAuthentication();
+      const requestId = this.createRequestId();
+      return this.sendCorrelatedSessionRequest({
+        requestId,
+        message: { type: "authentication.disconnect.request", requestId, sourceId },
+        responseType: "authentication.disconnect.response",
+      });
+    },
+    revoke: async (sourceId: string) => {
+      this.requireAuthentication();
+      const requestId = this.createRequestId();
+      return this.sendCorrelatedSessionRequest({
+        requestId,
+        message: { type: "authentication.revoke.request", requestId, sourceId },
+        responseType: "authentication.revoke.response",
+      });
+    },
+    observeSources: (options?: { signal?: AbortSignal }) => {
+      this.requireAuthentication();
+      return this.observe(
+        "authentication.list_sources.response",
+        { type: "authentication.list_sources.request", subscribe: true },
+        options,
+      );
+    },
+    observeAttempt: (attemptId: string, options?: { signal?: AbortSignal }) => {
+      this.requireAuthentication();
+      return this.observe(
+        "authentication.observe_attempt.response",
+        { type: "authentication.observe_attempt.request", attemptId },
+        options,
+      );
+    },
+  };
 
   async installDirectoryPlugin(path: string, id?: string): Promise<PluginListItem> {
     const requestId = this.createRequestId();
@@ -8694,6 +9074,163 @@ export class DaemonClientCore {
     return this.config.url;
   }
 
+  private resolvePinnedServerId(): string | null {
+    const explicit = normalizeClientId(this.config.serverId);
+    if (explicit) return explicit;
+    try {
+      const parsed = new URL(this.config.url);
+      if (!isRelayClientWebSocketUrl(this.config.url)) return null;
+      const rawServerId = normalizeClientId(parsed.searchParams.get("serverId"));
+      return rawServerId && !isReservedRelayRouteId(rawServerId) ? rawServerId : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private resolvePinnedDaemonPublicKeyB64(): string | null {
+    return (
+      normalizePassword(this.config.pinnedDaemonPublicKeyB64) ??
+      normalizePassword(this.config.e2ee?.daemonPublicKeyB64)
+    );
+  }
+
+  private failDeviceAuthHandshake(
+    message: string,
+    code: "DAEMON_IDENTITY_MISMATCH" | "DAEMON_CONNECTION_LOST" = "DAEMON_IDENTITY_MISMATCH",
+  ): void {
+    this.setReconnectEnabled(false);
+    this.lastErrorValue = message;
+    const failure = new DaemonConnectionError(message, code, {
+      serverId: this.resolvePinnedServerId() ?? undefined,
+    });
+    this.disposeTransport(4401, message);
+    this.scheduleReconnect({
+      failure,
+      reason: message,
+      event: code,
+      reasonCode: "auth_identity_mismatch",
+    });
+  }
+
+  /** The one decision behind loading the key, the hello `device` field and the capability. */
+  private resolveDeviceKeyStore(): DeviceKeyStore | null {
+    if (this.config.capabilities?.[CLIENT_CAPS.deviceAuth] === false) {
+      return null;
+    }
+    return this.config.deviceKeyStore ?? null;
+  }
+
+  private handleHelloChallenge(challenge: WSHelloChallengeMessage): void {
+    if (!this.sentDeviceAuthHello) {
+      return;
+    }
+    const keypair = this.activeDeviceKeypair;
+    if (!keypair) {
+      this.failDeviceAuthHandshake(
+        "Device keypair unavailable for challenge response",
+        "DAEMON_CONNECTION_LOST",
+      );
+      return;
+    }
+    if (!challenge.nonce || !challenge.daemonPublicKeyB64) {
+      this.failDeviceAuthHandshake(
+        "Invalid device authentication challenge",
+        "DAEMON_IDENTITY_MISMATCH",
+      );
+      return;
+    }
+
+    const pinnedDaemonPublicKeyB64 = this.resolvePinnedDaemonPublicKeyB64();
+    if (pinnedDaemonPublicKeyB64 && challenge.daemonPublicKeyB64 !== pinnedDaemonPublicKeyB64) {
+      this.failDeviceAuthHandshake("Daemon public key mismatch", "DAEMON_IDENTITY_MISMATCH");
+      return;
+    }
+
+    const pinnedServerId = this.resolvePinnedServerId();
+    const challengeServerId = normalizeClientId(challenge.serverId);
+    if (pinnedServerId && challengeServerId && challengeServerId !== pinnedServerId) {
+      this.failDeviceAuthHandshake("Daemon serverId mismatch", "DAEMON_IDENTITY_MISMATCH");
+      return;
+    }
+    const effectiveServerId = challengeServerId ?? pinnedServerId;
+    if (!effectiveServerId) {
+      this.failDeviceAuthHandshake(
+        "Daemon serverId is required for device authentication",
+        "DAEMON_IDENTITY_MISMATCH",
+      );
+      return;
+    }
+
+    const signatureB64 = signDeviceAuthChallenge({
+      privateKeyBytes: keypair.privateKeyBytes,
+      serverId: effectiveServerId,
+      daemonPublicKeyB64: challenge.daemonPublicKeyB64,
+      nonce: challenge.nonce,
+    });
+    this.signedChallengeServerId = effectiveServerId;
+    this.sendHandshakeFrame("hello.proof", "HELLO_PROOF_SEND_FAILED", {
+      type: "hello.proof",
+      alg: "ed25519",
+      signatureB64,
+    });
+  }
+
+  /** A failed handshake write ends this connection attempt through the normal reconnect path. */
+  private sendHandshakeFrame(
+    type: "hello" | "hello.proof",
+    failureEvent: "HELLO_SEND_FAILED" | "HELLO_PROOF_SEND_FAILED",
+    message: unknown,
+  ): void {
+    const transport = this.transport;
+    const failed = (error: unknown) => {
+      if (this.transport !== transport) return;
+      const reason = error instanceof Error ? error.message : `Failed to send ${type}`;
+      this.lastErrorValue = reason;
+      // A write failure leaves the socket open; close it before retrying or reporting failure.
+      this.disposeTransport(1011, reason);
+      this.scheduleReconnect({ reason, event: failureEvent, reasonCode: "transport_error" });
+    };
+    try {
+      this.sendJsonMessage(type, type, message).catch(failed);
+    } catch (error) {
+      failed(error);
+    }
+  }
+
+  private buildHelloCapabilities(hasDeviceKey: boolean): Record<string, unknown> {
+    const capabilities: Record<string, unknown> = {
+      ...DEFAULT_CLIENT_CAPABILITIES,
+      ...this.config.capabilities,
+    };
+    if (hasDeviceKey) {
+      capabilities[CLIENT_CAPS.deviceAuth] = true;
+    } else {
+      delete capabilities[CLIENT_CAPS.deviceAuth];
+    }
+    const frameOverride = this.config.capabilities?.[CLIENT_CAPS.frameCodecs];
+    if (frameOverride === false) {
+      delete capabilities[CLIENT_CAPS.frameCodecs];
+    } else {
+      const advertised = this.advertisedFrameCodecs();
+      if (Array.isArray(frameOverride) || advertised.length > 0) {
+        capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
+          new Set(advertised.map((codec) => codec.id)),
+        );
+      }
+    }
+    return capabilities;
+  }
+
+  private buildHelloDevicePayload(keypair: DeviceKeypair) {
+    const deviceLabel =
+      this.config.deviceLabel?.trim() || this.config.clientInfo?.name?.trim() || undefined;
+    return {
+      alg: keypair.alg,
+      publicKeyB64: keypair.publicKeyB64,
+      ...(deviceLabel ? { label: deviceLabel.slice(0, 128) } : {}),
+    };
+  }
+
   private async sendHelloMessage(): Promise<void> {
     const transport = this.transport;
     if (!transport) {
@@ -8706,25 +9243,15 @@ export class DaemonClientCore {
     }
 
     try {
+      const deviceKeyStore = this.resolveDeviceKeyStore();
+      const keypair = deviceKeyStore ? await deviceKeyStore.getOrCreateKeypair() : null;
       if (this.transport !== transport) return;
+      this.activeDeviceKeypair = keypair;
       const auth = this.helloAuth;
-      const capabilities: Record<string, unknown> = {
-        ...DEFAULT_CLIENT_CAPABILITIES,
-        ...this.config.capabilities,
-      };
-      const advertised = this.advertisedFrameCodecs();
-      if (this.config.capabilities?.[CLIENT_CAPS.frameCodecs] === false) {
-        delete capabilities[CLIENT_CAPS.frameCodecs];
-      } else if (Array.isArray(this.config.capabilities?.[CLIENT_CAPS.frameCodecs])) {
-        capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
-          new Set(advertised.map((codec) => codec.id)),
-        );
-      } else if (advertised.length > 0) {
-        capabilities[CLIENT_CAPS.frameCodecs] = Array.from(
-          new Set(advertised.map((codec) => codec.id)),
-        );
-      }
-      this.sendJsonMessage("hello", "hello", {
+      const invite = this.pendingInvite;
+      this.sentDeviceAuthHello = keypair !== null;
+      this.sentInviteInHello = invite !== undefined;
+      this.sendHandshakeFrame("hello", "HELLO_SEND_FAILED", {
         type: "hello",
         ...(this.config.sessionPermissions
           ? { sessionPermissions: this.config.sessionPermissions }
@@ -8733,7 +9260,9 @@ export class DaemonClientCore {
         clientType: this.config.clientType ?? "cli",
         protocolVersion: 1,
         ...(auth ? { auth } : {}),
-        capabilities,
+        ...(keypair ? { device: this.buildHelloDevicePayload(keypair) } : {}),
+        ...(invite ? { invite } : {}),
+        capabilities: this.buildHelloCapabilities(keypair !== null),
         ...(this.config.appVersion ? { appVersion: this.config.appVersion } : {}),
         ...(this.config.clientInfo ? { clientInfo: this.config.clientInfo } : {}),
         ...(this.config.hostLink ? { hostLink: true } : {}),
@@ -8750,6 +9279,10 @@ export class DaemonClientCore {
   }
 
   private disposeTransport(code = 1001, reason = "Reconnecting"): void {
+    this.activeDeviceKeypair = null;
+    this.sentDeviceAuthHello = false;
+    this.sentInviteInHello = false;
+    this.signedChallengeServerId = null;
     this.frameTransport?.close();
     this.frameTransport = null;
     this.owned.disconnected();
@@ -8921,6 +9454,14 @@ export class DaemonClientCore {
       this.traceInstant("paseo.connection.rejected", { reason: rejection.reason });
       this.helloRejectionValue = rejection;
       this.lastErrorValue = describeHelloRejection(rejection);
+      if (NON_RETRYABLE_HELLO_REJECTION_REASONS.has(rejection.reason)) {
+        this.setReconnectEnabled(false);
+      }
+      return;
+    }
+
+    if (parsed.data.type === "hello.challenge") {
+      this.handleHelloChallenge(parsed.data);
       return;
     }
 
@@ -9363,6 +9904,50 @@ export class DaemonClientCore {
     );
   }
 
+  private applyServerInfo(serverInfo: ServerInfoStatusPayload): boolean {
+    const expectedServerId = this.signedChallengeServerId ?? this.resolvePinnedServerId();
+    if (expectedServerId !== null && serverInfo.serverId !== expectedServerId) {
+      this.failDeviceAuthHandshake("Daemon serverId mismatch", "DAEMON_IDENTITY_MISMATCH");
+      return false;
+    }
+    this.signedChallengeServerId = null;
+    // Only an account in server_info shows the daemon redeemed the invitation; an older daemon
+    // ignores the field, and the token must stay usable.
+    if (
+      this.sentInviteInHello &&
+      this.pendingInvite !== undefined &&
+      serverInfo.currentAccount !== undefined
+    ) {
+      this.pendingInvite = undefined;
+      this.sentInviteInHello = false;
+      try {
+        this.config.onInviteConsumed?.();
+      } catch (error) {
+        this.logger.warn({ err: error }, "onInviteConsumed callback failed");
+      }
+    }
+    this.applyServerFrameNegotiation(serverInfo);
+    this.lastServerInfoMessage = serverInfo;
+    this.destinationServerId = serverInfo.serverId;
+    this.connectionFailure = undefined;
+    if (this.connectionState.status === "connecting") {
+      this.clearConnectionAttempt();
+      this.reconnectAttempt = 0;
+      this.updateConnectionState({ status: "connected" }, { event: "HELLO_SERVER_INFO" });
+      this.startLivenessHeartbeat();
+      this.diffStreams.connected(serverInfo.features?.diffSubscription === true);
+      this.owned.restore(serverInfo, {
+        ...DEFAULT_CLIENT_CAPABILITIES,
+        ...this.config.capabilities,
+      });
+      this.syncStores.connected();
+      this.creations.reconnect();
+      this.flushPendingSendQueue();
+      this.resolveConnect();
+    }
+    return true;
+  }
+
   private deliverSessionMessage(msg: SessionOutboundMessage): void {
     const consumerMessage = normalizeProviderSnapshotUpdateMessage(
       msg,
@@ -9371,26 +9956,8 @@ export class DaemonClientCore {
 
     if (consumerMessage.type === "status") {
       const serverInfo = this.codec.parseServerInfo(consumerMessage.payload);
-      if (serverInfo) {
-        this.applyServerFrameNegotiation(serverInfo);
-        this.lastServerInfoMessage = serverInfo;
-        this.destinationServerId = serverInfo.serverId;
-        this.connectionFailure = undefined;
-        if (this.connectionState.status === "connecting") {
-          this.clearConnectionAttempt();
-          this.reconnectAttempt = 0;
-          this.updateConnectionState({ status: "connected" }, { event: "HELLO_SERVER_INFO" });
-          this.startLivenessHeartbeat();
-          this.diffStreams.connected(serverInfo.features?.diffSubscription === true);
-          this.owned.restore(serverInfo, {
-            ...DEFAULT_CLIENT_CAPABILITIES,
-            ...this.config.capabilities,
-          });
-          this.syncStores.connected();
-          this.creations.reconnect();
-          this.flushPendingSendQueue();
-          this.resolveConnect();
-        }
+      if (serverInfo && !this.applyServerInfo(serverInfo)) {
+        return;
       }
     }
 

@@ -2777,6 +2777,69 @@ describe("PluginService required plugin concurrency", () => {
     expect(failures).toEqual([{ pluginId: "guard", reason: "disk full" }]);
     await service.stopAllPlugins();
   });
+
+  it("keeps already-running optional and required plugins enabled on repeated or concurrent enablePlugin calls", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-enable-idempotent-"));
+    roots.push(home);
+    const store = createStore(home, {
+      guard: { source: "directory", path: "/plugins/guard", enabled: true, required: true },
+      optional: { source: "directory", path: "/plugins/optional", enabled: true },
+      disabled: { source: "directory", path: "/plugins/disabled", enabled: false, required: true },
+    });
+    const { runtime, started, releaseStart, starts } =
+      createPluginSelectivePausedRuntime("disabled");
+
+    const service = bindTestSessionHost(
+      new PluginService(pino({ level: "silent" }), store, "0.4.0", { runtime }),
+    );
+    await service.start();
+    expect([...starts].sort()).toEqual(["guard", "optional"]);
+
+    const optionalItem = await service.enablePlugin("optional");
+    expect(optionalItem).toMatchObject({
+      id: "optional",
+      enabled: true,
+      required: false,
+      status: "running",
+    });
+    expect(optionalItem.error).toBeUndefined();
+
+    const guardItem = await service.enablePlugin("guard");
+    expect(guardItem).toMatchObject({
+      id: "guard",
+      enabled: true,
+      required: true,
+      status: "running",
+    });
+    expect(guardItem.error).toBeUndefined();
+    expect(store.get().plugins?.guard).toMatchObject({ enabled: true, required: true });
+
+    const enables = Promise.all([
+      service.enablePlugin("disabled"),
+      service.enablePlugin("disabled"),
+    ]);
+    await started;
+    releaseStart();
+    const [first, second] = await enables;
+    expect(first).toMatchObject({
+      id: "disabled",
+      enabled: true,
+      required: true,
+      status: "running",
+    });
+    expect(first.error).toBeUndefined();
+    expect(second).toMatchObject({
+      id: "disabled",
+      enabled: true,
+      required: true,
+      status: "running",
+    });
+    expect(second.error).toBeUndefined();
+    expect(store.get().plugins?.disabled).toMatchObject({ enabled: true, required: true });
+    expect([...starts].sort()).toEqual(["disabled", "guard", "optional"]);
+
+    await service.stopAllPlugins();
+  });
 });
 
 async function applyReviewedUpdate(service: PluginService, pluginId: string) {

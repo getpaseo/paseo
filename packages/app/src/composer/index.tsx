@@ -7,10 +7,11 @@ import type { ComposerTextSource } from "./text-source";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import type { PromptSelection } from "@/rich-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import type { ReplaceTextOptions } from "@/components/ui/text-input";
+import type { PromptReplaceOptions } from "@/rich-text";
 import {
   beginStagedProviderSwitch,
   clearStagedProviderSwitch,
@@ -123,7 +124,11 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/keyboard";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
-import { useAgentAutocomplete } from "@/hooks/use-agent-autocomplete";
+import {
+  hasCommandCandidate,
+  useAgentAutocomplete,
+  usePromptTokenizer,
+} from "@/hooks/use-agent-autocomplete";
 import {
   type PluginClientSlashCommand,
   usePluginClientSlashCommands,
@@ -464,11 +469,7 @@ function focusMessageInputWithPlatformStrategy(messageInputRef: {
   }
   focusWithRetries({
     focus: () => messageInputRef.current?.focus(),
-    isFocused: () => {
-      const el = messageInputRef.current?.getNativeElement?.() ?? null;
-      const active = typeof document !== "undefined" ? document.activeElement : null;
-      return Boolean(el) && active === el;
-    },
+    isFocused: () => messageInputRef.current?.isFocused() ?? false,
   });
 }
 
@@ -1123,9 +1124,25 @@ function ComposerContentImpl({
     ? installedPluginClientSlashCommands
     : NO_PLUGIN_CLIENT_SLASH_COMMANDS;
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
+  // Re-renders only when the draft gains or loses a `/` that could be a command.
+  const draftHasCommandCandidate = useSyncExternalStore(
+    textSource.subscribe,
+    () => hasCommandCandidate(textSource.getSnapshot()),
+    () => hasCommandCandidate(textSource.getSnapshot()),
+  );
+  const promptTokenizer = usePromptTokenizer({
+    serverId,
+    agentId,
+    draft: commandDraft,
+    pluginClientSlashCommands,
+    // Native shows no pills, so its menu loads the commands it needs on its own.
+    listCommands: !isNative && mode.showAutocomplete && draftHasCommandCandidate,
+  });
+  // Pills are part of the same affordance as the menu: a prompt sent as written shows none.
+  const tokenize = mode.showAutocomplete ? promptTokenizer : undefined;
 
   const replaceUserInput = useCallback(
-    (text: string, selection?: { start: number; end: number }, options?: ReplaceTextOptions) => {
+    (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
       if (messageInputRef.current) {
         messageInputRef.current.replaceText(text, selection, options);
         return;
@@ -1342,10 +1359,7 @@ function ComposerContentImpl({
     if (isNative) return;
     focusWithRetries({
       focus: () => messageInputRef.current?.focus(),
-      isFocused: () => {
-        const el = messageInputRef.current?.getNativeElement?.() ?? null;
-        return el != null && document.activeElement === el;
-      },
+      isFocused: () => messageInputRef.current?.isFocused() ?? false,
     });
   }, []);
 
@@ -1861,7 +1875,8 @@ function ComposerContentImpl({
       );
       if (recalledText === null) return false;
       event.preventDefault();
-      replaceUserInput(recalledText);
+      // Browsing history is an edit the user can undo, back to the empty draft too.
+      replaceUserInput(recalledText, undefined, { undoable: true });
       return true;
     },
     [agentId, recall, replaceUserInput, serverId],
@@ -2181,7 +2196,8 @@ function ComposerContentImpl({
   const autocompleteConfiguration = useMemo(
     () => ({
       // A picked suggestion joins the editor's Undo history.
-      setUserInput: (text: string) => replaceUserInput(text, undefined, { undoable: true }),
+      setUserInput: (text: string, selection?: PromptSelection) =>
+        replaceUserInput(text, selection, { undoable: true }),
       serverId,
       agentId,
       draft: commandDraft,
@@ -2311,7 +2327,7 @@ function ComposerContentImpl({
         submitIcon={submitIcon}
         isSubmitDisabled={isSubmitDisabled}
         isSubmitLoading={isSubmitLoadingVisible}
-        preserveHeightOnSubmit={submitBehavior === "preserve-and-lock"}
+        preserveTextOnSubmit={submitBehavior === "preserve-and-lock"}
         attachments={selectedAttachments}
         cwd={cwd}
         attachmentMenuItems={attachmentMenuItems}
@@ -2345,6 +2361,7 @@ function ComposerContentImpl({
         readOnly={readOnly}
         textReplacement={textReplacement}
         submitLabel={submitLabel}
+        tokenize={tokenize}
       />
     </RenderProfile>
   );

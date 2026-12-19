@@ -19,7 +19,7 @@ import {
   attachFileFromMenu,
   composerLocator,
   expectAttachmentPill,
-  expectComposerDraft,
+  expectComposerText,
   expectComposerFocused,
   expectComposerNotFocused,
   expectComposerVisible,
@@ -266,7 +266,7 @@ test.describe("Rewind sheet", () => {
       await expect(userMessage(page, secondPrompt)).toHaveCount(0);
       await expect(page.getByText("Cycle 1", { exact: true })).toHaveCount(0);
       await expectUserMessageCount(page, 0);
-      await expectComposerDraft(page, firstPrompt);
+      await expectComposerText(page, firstPrompt);
       await expectComposerFocused(page);
 
       await submitMessage(page, replacementPrompt);
@@ -282,7 +282,7 @@ test.describe("Rewind sheet", () => {
       await expect(page.getByTestId("rewind-menu-content")).toBeVisible();
       await selectRewindOption(page, "Rewind files");
       await expect(page.getByTestId("rewind-menu-content")).toHaveCount(0);
-      await expectComposerDraft(page, "");
+      await expectComposerText(page, "");
       await expectComposerNotFocused(page);
       await expectUserMessageCount(page, 1);
 
@@ -294,7 +294,7 @@ test.describe("Rewind sheet", () => {
       await expect(page.getByTestId("rewind-menu-content")).toBeVisible();
       await selectRewindOption(page, "Rewind files");
       await expect(page.getByTestId("rewind-menu-content")).toHaveCount(0);
-      await expectComposerDraft(page, preservedDraft);
+      await expectComposerText(page, preservedDraft);
       await expectComposerNotFocused(page);
       await expectUserMessageCount(page, 1);
 
@@ -305,7 +305,7 @@ test.describe("Rewind sheet", () => {
       await expect(page.getByTestId("rewind-menu-content")).toBeVisible();
       await selectRewindOption(page, "Rewind conversation and files");
       await expect(page.getByTestId("rewind-menu-content")).toHaveCount(0);
-      await expectComposerDraft(page, replacementPrompt);
+      await expectComposerText(page, replacementPrompt);
       await expectComposerFocused(page);
       await expectUserMessageCount(page, 0);
     } finally {
@@ -336,7 +336,7 @@ test.describe("Rewind sheet", () => {
 
       await expectUserMessageVisible(page, firstPrompt);
       await expect(userMessage(page, latestPrompt)).toHaveCount(0);
-      await expectComposerDraft(page, latestPrompt);
+      await expectComposerText(page, latestPrompt);
       await expectComposerFocused(page);
     } finally {
       await session.cleanup();
@@ -373,7 +373,7 @@ test.describe("Rewind sheet", () => {
       await rewindAction(palette, "Rewind conversation").click();
 
       await expectUserMessageVisible(page, cachedPrompt);
-      await expectComposerDraft(page, latestPrompt);
+      await expectComposerText(page, latestPrompt);
     } finally {
       gate.restore();
       await session.cleanup();
@@ -438,7 +438,7 @@ test.describe("Rewind sheet", () => {
         await page.getByTestId("rewind-menu-trigger").click();
         await selectRewindOption(page, "Rewind conversation");
         await expect(page.getByTestId("rewind-menu-content")).toHaveCount(0);
-        await expectComposerDraft(page, prompt);
+        await expectComposerText(page, prompt);
         await expect(page.getByTestId("composer-image-attachment-pill")).toBeVisible();
         await expect(page.getByTestId("composer-file-attachment-pill")).toContainText("notes.txt");
         await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -450,7 +450,7 @@ test.describe("Rewind sheet", () => {
             .getByRole("button", { name: "Open image attachment" }),
         ).toBeVisible();
         await expectAcceptedImage(page, session);
-        await expectComposerDraft(page, "");
+        await expectComposerText(page, "");
         await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
         await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(0);
       } finally {
@@ -482,7 +482,7 @@ test.describe("Rewind sheet", () => {
         "Some images could not be restored.",
       );
       await expectUserMessageCount(page, 0);
-      await expectComposerDraft(page, prompt);
+      await expectComposerText(page, prompt);
       await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
     } finally {
       await session.cleanup();
@@ -509,7 +509,7 @@ test.describe("Rewind sheet", () => {
       await page.reload();
       await expectComposerVisible(page);
       await rewindMessageWithImage(page, prompt);
-      await expectComposerDraft(page, prompt);
+      await expectComposerText(page, prompt);
       await expect(page.getByTestId("composer-image-attachment-pill")).toBeVisible();
 
       await submitMessageWithButton(page, prompt);
@@ -542,7 +542,7 @@ test.describe("Rewind sheet", () => {
       gate.releaseHeldClientRequest();
       await expectUserMessageCount(page, 0);
       await expect(send).toBeEnabled();
-      await expectComposerDraft(page, "Newer prompt");
+      await expectComposerText(page, "Newer prompt");
     } finally {
       gate.restore();
       await session.cleanup();
@@ -582,7 +582,7 @@ test.describe("Rewind sheet", () => {
       await expect(earlierRewind).toBeEnabled();
       gate.releaseHeldServerMessage("file.upload.response");
       await expectAttachmentPill(page, "composer-file-attachment-pill");
-      await expectComposerDraft(page, "");
+      await expectComposerText(page, "");
     } finally {
       gate.restore();
       await session.cleanup();
@@ -631,7 +631,7 @@ test.describe("Rewind sheet", () => {
 
         await rewindMessageWithImage(page, prompt);
         await expectUserMessageCount(page, 0);
-        await expectComposerDraft(page, draft.text);
+        await expectComposerText(page, draft.text);
         await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
         await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(
           draft.fileCount,

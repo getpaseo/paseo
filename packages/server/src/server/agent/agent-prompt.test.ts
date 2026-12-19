@@ -310,6 +310,50 @@ test("a provider's refusal of an unlisted session mode reaches delivery as Agent
   }
 });
 
+test("a withdrawn interrupt with a Stop check leaves the active turn running", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-withdraw-"));
+  const logger = createTestLogger();
+  const client = new SlowStartAgentClient(null);
+  const agentManager = new AgentManager({ clients: { codex: client }, logger });
+  const { id: agentId } = await agentManager.createAgent(
+    { provider: "codex", cwd: workdir },
+    undefined,
+    {
+      workspaceId: undefined,
+    },
+  );
+  try {
+    const session = client.sessions[0]!;
+    const turnId = "active-turn";
+    vi.spyOn(session, "startTurn").mockImplementationOnce(async () => {
+      setTimeout(() => session.pushEvent({ type: "turn_started", provider: "codex", turnId }), 0);
+      return { turnId };
+    });
+    const first = await startAgentRun(agentManager, agentId, "initial turn", logger);
+    if (first.disposition !== "turn_started") throw new Error("Expected an active turn");
+    await first.started;
+    expect(agentManager.getAgent(agentId)?.activeForegroundTurnId).toBe(turnId);
+
+    await expect(
+      sendPreparedPromptToAgent({
+        agentManager,
+        agentStorage: new AgentStorage(join(workdir, "agents"), logger),
+        agentId,
+        prompt: "withdrawn interrupt",
+        activeTurnBehavior: "interrupt",
+        idleOnly: false,
+        isCanceled: () => false,
+        admit: () => false,
+        logger,
+      }),
+    ).rejects.toThrow("Queued agent message was withdrawn");
+    expect(agentManager.getAgent(agentId)?.activeForegroundTurnId).toBe(turnId);
+  } finally {
+    await agentManager.closeAgent(agentId);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("steerOrReplaceActiveTurn aborts before steerActiveTurn when admission is canceled", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-prompt-steer-cancel-"));
   const logger = createTestLogger();

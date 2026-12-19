@@ -108,6 +108,7 @@ export type MessageInputKeyboardActionKind =
   | "effort-cycle";
 
 interface MessageInputKeyboardActions {
+  discardEmptyResult: (() => void) | null;
   focusInput: () => void;
   isDictationRecording: () => boolean;
   markTranscriptForSend: () => void;
@@ -193,6 +194,11 @@ export function runMessageInputKeyboardAction(
   action: MessageInputKeyboardActionKind,
   actions: MessageInputKeyboardActions,
 ): boolean {
+  if (actions.discardEmptyResult) {
+    if (action === "dictation-confirm") return false;
+    if (action === "dictation-cancel") actions.discardEmptyResult();
+    return true;
+  }
   if (action === "focus") {
     actions.focusInput();
     return true;
@@ -266,6 +272,14 @@ export function resolveComposerSurfaceText(
   appliedReplacementKey: string,
 ): string {
   return replacement.key === appliedReplacementKey ? liveText : replacement.text;
+}
+
+/**
+ * The prompt editor's reset key. A loaded draft starts a fresh undo history; a rewrite of the text
+ * the user is editing stays one undo step in it.
+ */
+export function resolvePromptResetKey(currentKey: string, replacement: TextReplacement): string {
+  return replacement.kind === "replace" ? currentKey : replacement.key;
 }
 
 /** A retained caret must fit the text the remounted editor shows. */

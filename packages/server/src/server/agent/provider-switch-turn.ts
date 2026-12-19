@@ -1,4 +1,4 @@
-import type { UploadedImage } from "@getpaseo/protocol/agent-types";
+import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type { Logger } from "pino";
 import {
@@ -25,6 +25,8 @@ export interface ProviderSwitchTurn {
   providerSwitch: QueuedProviderSwitch;
   prompt: AgentPromptInput;
   uploadedImages?: readonly UploadedImage[];
+  /** The account behind the prompt, keyed by its message id. */
+  authorsByMessageId?: ReadonlyMap<string, UserMessageAuthor>;
   messageId: string;
   /** Cut a running turn for the switch. Otherwise the switch is rejected while one runs. */
   interruptRunning?: boolean;
@@ -69,6 +71,7 @@ export async function startProviderSwitchTurn(
           switchReservationToken,
           admit: turn.admit,
           isCanceled: turn.isCanceled,
+          ...(turn.authorsByMessageId?.size ? { authorsByMessageId: turn.authorsByMessageId } : {}),
           runOptions: {
             clientMessageId: messageId,
             ...(turn.uploadedImages?.length ? { uploadedImages: turn.uploadedImages } : {}),
@@ -93,6 +96,7 @@ type QueuedSwitchDispatch = Pick<
   | "agentId"
   | "prompt"
   | "uploadedImages"
+  | "authorsByMessageId"
   | "activeTurnBehavior"
   | "clearPendingPermissions"
   | "unarchive"
@@ -122,6 +126,7 @@ export async function runQueuedProviderSwitch(
       providerSwitch,
       prompt: queued.prompt,
       uploadedImages: queued.uploadedImages,
+      authorsByMessageId: queued.authorsByMessageId,
       messageId,
       interruptRunning: !queued.idleOnly,
       admit: queued.admit,

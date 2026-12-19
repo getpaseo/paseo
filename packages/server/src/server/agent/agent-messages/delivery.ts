@@ -7,7 +7,7 @@ import {
   type PromptDispatchResult,
 } from "../agent-prompt.js";
 import { randomUUID } from "node:crypto";
-import type { UploadedImage } from "@getpaseo/protocol/agent-types";
+import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type {
   AgentAttachment,
   QueuedProviderSwitch,
@@ -19,7 +19,12 @@ import type {
   AgentTimelineItem,
 } from "../agent-sdk-types.js";
 import { resolveAgentPrompt, type ResolvedAgentPrompt } from "../prompt-attachments.js";
-import { envelopeMessage, prepareAgentMessage, type AgentPromptSource } from "./envelope.js";
+import {
+  envelopeMessage,
+  prepareAgentMessage,
+  prepareAuthoredMessage,
+  type AgentPromptSource,
+} from "./envelope.js";
 import { describeAgentMessage, type AgentMessageBehavior } from "./guidance.js";
 import { findSubmitted } from "./internal/submitted.js";
 import type {
@@ -39,6 +44,8 @@ interface Message {
   recipientId: string;
   messageId?: string;
   source?: AgentPromptSource;
+  /** The account that sent a person's message. Never set for agents or the daemon itself. */
+  author?: UserMessageAuthor;
   text: string;
   /** Uploaded images are references, read when the message is dispatched. */
   attachments?: readonly AgentAttachment[];
@@ -123,6 +130,8 @@ interface DispatchRequest {
   uploadedImages: readonly UploadedImage[];
   /** Per-message uploaded images so multi-row batches keep each image on the row that owns it. */
   uploadedImagesByMessageId: ReadonlyMap<string, readonly UploadedImage[]>;
+  /** The account behind each person's message in the batch, so every row keeps its own author. */
+  authorsByMessageId: ReadonlyMap<string, UserMessageAuthor>;
   activeTurnBehavior: "steer" | "interrupt";
   idleOnly: boolean;
   /** True when this batch may interrupt/replace an active turn if steering is unavailable. */
@@ -152,6 +161,8 @@ interface DirectPrompt {
   attachments?: readonly AgentAttachment[];
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
+  /** The account that sent a person's prompt. Never set for agents or the daemon itself. */
+  author?: UserMessageAuthor;
   messageId?: string;
   sessionMode?: string;
   providerSwitch?: QueuedProviderSwitch;
@@ -169,6 +180,8 @@ interface DirectPrompt {
 interface JoinedPrompt {
   prompt: AgentPromptInput;
   uploadedImages: readonly UploadedImage[];
+  /** Holds the prompt's author under its message id; empty without an author. */
+  authorsByMessageId: ReadonlyMap<string, UserMessageAuthor>;
   messageId?: string;
   sessionMode?: string;
   unarchive: boolean;
@@ -405,6 +418,13 @@ const uploadedImagesByMessageIdOf = (
   batch: Ready[],
 ): ReadonlyMap<string, readonly UploadedImage[]> =>
   new Map(batch.map(({ message, resolved }) => [message.id, resolved.uploadedImages]));
+const authorsByMessageIdOf = (batch: Ready[]): ReadonlyMap<string, UserMessageAuthor> =>
+  new Map(
+    batch.flatMap(({ message }) =>
+      // An agent's message never reads as a person's, whatever else it carries.
+      message.author && !message.source ? [[message.id, message.author] as const] : [],
+    ),
+  );
 const messagesOf = (batch: Ready[]): Admitted[] => batch.map(({ message }) => message);
 const idsOf = (messages: Admitted[]): string[] => messages.map((message) => message.id);
 
@@ -676,6 +696,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       prompt: formatBatch(batch),
       uploadedImages: uploadedImagesOf(batch),
       uploadedImagesByMessageId: uploadedImagesByMessageIdOf(batch),
+      authorsByMessageId: authorsByMessageIdOf(batch),
       // A batch that waited for the turn to end is dispatched idle-only, so it never steers.
       activeTurnBehavior: resolvedBehavior,
       replaceRunning: !idleOnly && (resolvedBehavior === "interrupt" || allowReplace),
@@ -1266,6 +1287,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         text: item.text,
         attachments: item.attachments,
         source: item.source,
+        ...(item.author ? { author: item.author } : {}),
         sessionMode: item.sessionMode,
         providerSwitch: item.providerSwitch,
         unarchive: item.unarchive,
@@ -1298,10 +1320,16 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     direct: DirectPrompt,
     controls: Pick<JoinedPrompt, "admit" | "isCanceled">,
   ): JoinedPrompt {
-    const own = prepareAgentMessage(direct.prompt, direct.source, direct.messageId);
+    const own = prepareAuthoredMessage({
+      prompt: direct.prompt,
+      source: direct.source,
+      id: direct.messageId,
+      author: direct.author,
+    });
     return {
       prompt: own.prompt,
       uploadedImages: direct.uploadedImages ?? [],
+      authorsByMessageId: own.authorsByMessageId,
       messageId: own.messageId,
       sessionMode: direct.sessionMode,
       unarchive: direct.unarchive !== false,
@@ -1507,6 +1535,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         text: message.text,
         attachments,
         source,
+        ...(message.author ? { author: message.author } : {}),
         sessionMode: message.sessionMode,
         providerSwitch: message.providerSwitch,
         unarchive: message.unarchive !== false,
@@ -1537,6 +1566,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
         recipientId: direct.recipientId,
         messageId: direct.messageId,
         source: direct.source,
+        author: direct.author,
         text,
         attachments,
         sessionMode: direct.sessionMode,

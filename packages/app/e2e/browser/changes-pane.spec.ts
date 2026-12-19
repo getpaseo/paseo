@@ -21,6 +21,7 @@ import {
   openChangesTreePanel,
   waitForWorkspaceTabsVisible,
 } from "../support/helpers/workspace-tabs";
+import { expectOneVisibleComposer, visibleComposerLocator } from "../support/helpers/composer";
 
 interface DirtyWorkspace {
   id: string;
@@ -969,10 +970,7 @@ test("changes folder actions and drag-to-chat resolve without doubling prefix in
     .filter({ hasText: "use-mounted-tab-set.ts" })
     .locator('[draggable="true"]')
     .first();
-  const composerDropTarget = page
-    .locator("textarea[data-composer-input]")
-    .filter({ visible: true })
-    .first();
+  const composerDropTarget = visibleComposerLocator(page);
   await fileDragSource.dragTo(composerDropTarget);
   const attachment = page.getByTestId("composer-workspace-file-attachment-pill");
   await expect(attachment).toContainText("use-mounted-tab-set.ts");
@@ -1073,9 +1071,7 @@ async function addTreeFileToChat(
   expectedTarget: string,
 ): Promise<void> {
   await createAgentTabFromMenu(page);
-  await expect(
-    page.locator("textarea[data-composer-input]").filter({ visible: true }),
-  ).toBeVisible();
+  await expectOneVisibleComposer(page);
   await openChangesTreePanel(page);
   const treeHeader = changesTree(page)
     .getByTestId(/^diff-tree-file-\d+$/)

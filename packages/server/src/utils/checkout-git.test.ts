@@ -2445,7 +2445,7 @@ const x = 1;
     startGitCommandMetrics();
     const diff = await getCheckoutDiff(repoDir, { mode: "uncommitted", includeStructured: true });
     const metrics = stopGitCommandMetrics();
-    const commands = metrics.commands.map((command) => command.args.join(" "));
+    const diffs = metrics.commands.filter(({ args }) => args.includes("diff"));
 
     expect(
       diff.structured?.map((file) => ({
@@ -2460,12 +2460,12 @@ const x = 1;
     expect(diff.diff).toContain("# generated.js: diff too large omitted");
     expect(diff.diff).toContain(`-export const value = "old";`);
     expect(diff.diff).toContain(`+export const value = "new";`);
-    expect(commands).toContain(
-      "diff --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ -z --numstat HEAD",
-    );
-    expect(commands).toContain(
-      "diff --no-ext-diff --no-color --src-prefix=a/ --dst-prefix=b/ HEAD -- :(literal)generated.js :(literal)small.ts",
-    );
+    expect(diffs.filter(({ args }) => args.includes("--numstat"))).toHaveLength(1);
+    expect(
+      diffs
+        .filter(({ args }) => args.includes("--"))
+        .map(({ args }) => args.slice(args.indexOf("--") + 1)),
+    ).toEqual([[":(literal)generated.js", ":(literal)small.ts"]]);
     expect(metrics.maxConcurrent).toBeLessThanOrEqual(8);
   });
 
@@ -2680,6 +2680,24 @@ const x = 1;
       "Cannot merge a branch into itself",
     );
   });
+
+  it.each(["merge", "squash"] as const)(
+    "uses the checked out branch over a same-named tag for %s to base",
+    async (mode) => {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+      git("checkout", "-b", "previous");
+      commitFile(repoDir, "file.txt", "tag\n", "old release");
+      git("tag", "release");
+      git("checkout", "-b", "release", "main");
+      commitFile(repoDir, "file.txt", "branch\n", "new release");
+
+      await mergeToBase(repoDir, { baseRef: "main", mode });
+
+      expect(git("show", "main:file.txt")).toBe("branch");
+      expect(git("symbolic-ref", "HEAD")).toBe("refs/heads/release");
+    },
+  );
 
   it("merges the current branch into base from a worktree checkout", async () => {
     const worktree = await createLegacyWorktreeForTest({

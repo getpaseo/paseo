@@ -7,4 +7,4 @@ that opens an anchored popover.
 On narrow sidebars, core controls stay inline and plugin icons move into the overflow menu; on
 phones, both items appear in the More sheet.
 
-See the [reference](../../public-docs/plugins/reference.md#sidebar-items).
+See the [reference](../../public-docs/reference/plugins.md#sidebar-items).
