@@ -3,7 +3,11 @@ import { FOCUSED_PANE_PLACEMENT, paneLocalPlacement } from "@/stores/workspace-l
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import type { NewTabSelection } from "@/workspace-tabs/new-tab";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
-import type { WorkspaceCommandContext, WorkspaceTabLaunchDestination } from "./host";
+import type {
+  WorkspaceCommandContext,
+  WorkspaceTabLaunchDestination,
+  WorkspaceTerminalCreateRequest,
+} from "./host";
 
 export interface WorkspaceCreateCommands {
   draft(input?: { paneId?: string }): void;
@@ -20,10 +24,7 @@ export function createWorkspaceCreateCommands(
 ): WorkspaceCreateCommands {
   const { host, commands, live } = context;
 
-  function createTerminal(input: {
-    profile?: TerminalProfile;
-    destination: WorkspaceTabLaunchDestination;
-  }): void {
+  function createTerminal(input: WorkspaceTerminalCreateRequest): void {
     live()?.createTerminal(input);
   }
 

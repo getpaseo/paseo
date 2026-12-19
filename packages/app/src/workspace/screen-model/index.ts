@@ -16,6 +16,7 @@ export type {
   WorkspaceScreenLive,
   WorkspaceTabCloseHost,
   WorkspaceTabLaunchDestination,
+  WorkspaceTerminalCreateRequest,
 } from "./internal/host";
 export { createWorkspaceScreenModel, type WorkspaceScreenModel } from "./internal/model";
 export { createWorkspaceScreenModels, type WorkspaceScreenModels } from "./internal/models";

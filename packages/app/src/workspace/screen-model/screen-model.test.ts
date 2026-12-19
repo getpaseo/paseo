@@ -58,7 +58,6 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
   const closePaneCalls: Array<{ workspaceKey: string; paneId: string }> = [];
   const revealCalls: Array<{ workspaceKey: string; tabId: string }> = [];
   const copyOutcomes: WorkspaceCopyOutcome[] = [];
-  const focusedPaneAtOpenTarget: Array<string | null> = [];
   const clipboardWrites: string[] = [];
   let clipboardFails = false;
   // Keyed `${serverId}/${agentId}` so a lookup on the wrong server finds nothing.
@@ -72,12 +71,13 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     workspaceKey: string;
     view?: string;
   }> = [];
-  const openTargetCalls: Array<{
-    kind: "preferred" | "beside";
-    workspaceKey: string;
-    target: WorkspaceTabTarget;
-    parentTabId?: string | null;
-  }> = [];
+  // Each open-target request with the pane that was focused when the host received it.
+  const openTargetCalls: Array<
+    (
+      | ({ kind: "preferred" } & Parameters<WorkspaceHostPort["openTarget"]["preferred"]>[0])
+      | ({ kind: "beside" } & Parameters<WorkspaceHostPort["openTarget"]["beside"]>[0])
+    ) & { focusedPaneId: string | null }
+  > = [];
   const scheduledFrames = new Map<number, () => void>();
   let nextFrameId = 1;
   let cancelledFrameCount = 0;
@@ -180,17 +180,21 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     },
     openTarget: {
       preferred(input) {
-        openTargetCalls.push({ kind: "preferred", ...input });
-        focusedPaneAtOpenTarget.push(
-          layout.getState().layoutByWorkspace[input.workspaceKey]?.focusedPaneId ?? null,
-        );
+        openTargetCalls.push({
+          kind: "preferred",
+          ...input,
+          focusedPaneId:
+            layout.getState().layoutByWorkspace[input.workspaceKey]?.focusedPaneId ?? null,
+        });
         return null;
       },
       beside(input) {
-        openTargetCalls.push({ kind: "beside", ...input });
-        focusedPaneAtOpenTarget.push(
-          layout.getState().layoutByWorkspace[input.workspaceKey]?.focusedPaneId ?? null,
-        );
+        openTargetCalls.push({
+          kind: "beside",
+          ...input,
+          focusedPaneId:
+            layout.getState().layoutByWorkspace[input.workspaceKey]?.focusedPaneId ?? null,
+        });
         return null;
       },
     },
@@ -221,7 +225,6 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     closePaneCalls,
     revealCalls,
     copyOutcomes,
-    focusedPaneAtOpenTarget,
     clipboardWrites,
     resumeSources,
     browserCreations,
@@ -603,7 +606,11 @@ describe("WorkspaceScreenModel tabs and panes commands", () => {
   });
 });
 
-function createBoundModel(workspaceId = "wks-1", layout = createTestLayoutStore()) {
+function createBoundModel(
+  workspaceId = "wks-1",
+  layout = createTestLayoutStore(),
+  liveOverrides: Partial<WorkspaceScreenLive> = {},
+) {
   const ws = workspaceRef("srv-1", workspaceId);
   const fake = createFakeWorkspaceHost(layout);
   const model = createWorkspaceScreenModel(ws, fake.host);
@@ -614,6 +621,7 @@ function createBoundModel(workspaceId = "wks-1", layout = createTestLayoutStore(
     providers: undefined,
     openInSidePane: { ...DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES, chatFiles: true },
     createTerminal: (input) => terminalRequests.push(input),
+    ...liveOverrides,
   };
   const unbind = model.bindScreen(live);
   return { ws, fake, model, live, terminalRequests, unbind };
@@ -782,6 +790,7 @@ describe("WorkspaceScreenModel files commands", () => {
         source: "chatFiles",
         preferences: live.openInSidePane,
         parentTabId: "tab-1",
+        focusedPaneId: null,
       },
     ]);
   });
@@ -810,12 +819,13 @@ describe("WorkspaceScreenModel files commands", () => {
       parentTabId: "tab-p",
     });
 
-    expect(fake.openTargetCalls.map((call) => [call.kind, call.parentTabId])).toEqual([
-      ["beside", "tab-p"],
-      ["preferred", "tab-p"],
-      ["beside", "tab-p"],
+    expect(
+      fake.openTargetCalls.map((call) => [call.kind, call.parentTabId, call.focusedPaneId]),
+    ).toEqual([
+      ["beside", "tab-p", rightPaneId],
+      ["preferred", "tab-p", rightPaneId],
+      ["beside", "tab-p", DEFAULT_PANE_ID],
     ]);
-    expect(fake.focusedPaneAtOpenTarget).toEqual([rightPaneId, rightPaneId, DEFAULT_PANE_ID]);
     expect(layout().focusedPaneId).toBe(DEFAULT_PANE_ID);
   });
 
@@ -899,10 +909,11 @@ describe("WorkspaceScreenModel copy commands", () => {
   });
 
   it("copies the resume command built from the bound provider config, or explains why it cannot", async () => {
-    const { ws, fake, model, live } = createBoundModel();
-    live.providers = {
-      "claude-work": { extends: "claude", env: { CLAUDE_CONFIG_DIR: "/work/claude" } },
-    };
+    const { ws, fake, model } = createBoundModel("wks-1", createTestLayoutStore(), {
+      providers: {
+        "claude-work": { extends: "claude", env: { CLAUDE_CONFIG_DIR: "/work/claude" } },
+      },
+    });
 
     await model.commands.copy.resumeCommand("agent-missing");
     fake.resumeSources.set(`${ws.serverId}/agent-unknown-provider`, {
@@ -922,7 +933,9 @@ describe("WorkspaceScreenModel copy commands", () => {
     });
     await model.commands.copy.resumeCommand("agent-1");
 
-    expect(fake.clipboardWrites).toEqual(["CLAUDE_CONFIG_DIR=/work/claude claude --resume session-42"]);
+    expect(fake.clipboardWrites).toEqual([
+      "CLAUDE_CONFIG_DIR=/work/claude claude --resume session-42",
+    ]);
     expect(fake.copyOutcomes).toEqual([
       { kind: "unavailable", subject: "resumeSession" },
       { kind: "unavailable", subject: "resumeCommand" },
@@ -937,8 +950,7 @@ describe("WorkspaceScreenModel screen binding", () => {
     // Production shares one layout store across every workspace model.
     const sharedLayout = createTestLayoutStore();
     const a = createBoundModel("wks-a", sharedLayout);
-    const b = createBoundModel("wks-b", sharedLayout);
-    b.live.directory = "/repo/b";
+    const b = createBoundModel("wks-b", sharedLayout, { directory: "/repo/b" });
 
     a.model.commands.create.terminal();
     a.model.commands.create.draft();

@@ -51,6 +51,12 @@ export type WorkspaceTabLaunchDestination =
   | { kind: "open"; paneId?: string }
   | { kind: "replace"; tabId: string };
 
+/** A request to create a terminal, from a command to the mounted screen's terminal queue. */
+export interface WorkspaceTerminalCreateRequest {
+  profile?: TerminalProfile;
+  destination: WorkspaceTabLaunchDestination;
+}
+
 export type WorkspaceExplorerView = "files" | "changes";
 
 export type WorkspaceCopySubject =
@@ -116,10 +122,7 @@ export interface WorkspaceScreenLive {
   branchName: string | null;
   providers: ProviderCommandProviders;
   openInSidePane: OpenInSidePanePreferences;
-  createTerminal(input: {
-    profile?: TerminalProfile;
-    destination: WorkspaceTabLaunchDestination;
-  }): void;
+  createTerminal(input: WorkspaceTerminalCreateRequest): void;
 }
 
 /** What a command group needs from the model that builds it. */
