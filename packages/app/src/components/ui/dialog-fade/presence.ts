@@ -12,7 +12,7 @@ export const DIALOG_FADE_MS = 160;
  *
  * Pass `enabled: false` for a presentation that animates itself, such as the compact sheet: the
  * hook then mirrors `visible` and never reports. A dialog that turns `enabled: false` mid-fade
- * finishes at once.
+ * finishes at once, and one that turns it while still open is never reported gone.
  */
 export function useIsDialogPresent({
   visible,
@@ -24,8 +24,10 @@ export function useIsDialogPresent({
   onFadedOut?: () => void;
 }): boolean {
   const [mounted, setMounted] = useState(enabled && visible);
-  if (enabled && visible && !mounted) {
-    setMounted(true);
+  // While the dialog is open, `mounted` follows `enabled`. A dialog that stops being one while open
+  // (the window narrows into a compact sheet) has no fade owed when it closes.
+  if (visible && mounted !== enabled) {
+    setMounted(enabled);
   }
 
   const onFadedOutRef = useRef(onFadedOut);

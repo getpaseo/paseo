@@ -208,22 +208,37 @@ describe("AdaptiveModalSheet wide dialog fade", () => {
   const overlay = () => document.querySelector<HTMLElement>('[data-testid="fading-sheet"]');
   const card = () => overlay()?.querySelector<HTMLElement>('[role="dialog"]');
 
+  /** Lets the browser compute the open dialog's style, as it has long since done for a real one. */
+  function paint() {
+    void overlay()!.offsetHeight;
+  }
+
+  /** The opacity values the element's running animations move through, in order. */
+  function opacityRamps(element: HTMLElement): string[][] {
+    return element.getAnimations().map((animation) => {
+      const effect = animation.effect as KeyframeEffect;
+      return effect.getKeyframes().map((frame) => String(frame.opacity));
+    });
+  }
+
   it("fades the card in", async () => {
     await page.viewport(1024, 768);
     mountSheet(dialogSheet(true, noop));
 
-    expect(getComputedStyle(card()!).animationName).toBe("paseo-modal-enter");
+    expect(opacityRamps(card()!)).toContainEqual(["0", "1"]);
   });
 
   it("fades the whole dialog out before it dismisses", async () => {
     await page.viewport(1024, 768);
     const onDismiss = vi.fn();
     mountSheet(dialogSheet(true, onDismiss));
+    paint();
 
     mountSheet(dialogSheet(false, onDismiss));
 
     expect(overlay()).not.toBeNull();
     expect(onDismiss).not.toHaveBeenCalled();
+    expect(opacityRamps(overlay()!)).toContainEqual(["1", "0"]);
 
     await vi.waitFor(() => expect(overlay()).toBeNull(), { timeout: FADE_MS * 5 });
     expect(onDismiss).toHaveBeenCalledTimes(1);
@@ -233,13 +248,26 @@ describe("AdaptiveModalSheet wide dialog fade", () => {
     await page.viewport(1024, 768);
     const onDismiss = vi.fn();
     mountSheet(dialogSheet(true, onDismiss));
+    paint();
 
     mountSheet(dialogSheet(false, onDismiss));
+    // Hold the fade halfway, so the reopen lands in the middle of it, not before or after.
+    const fading = overlay()!.getAnimations();
+    expect(fading).not.toHaveLength(0);
+    for (const animation of fading) {
+      animation.pause();
+      animation.currentTime = FADE_MS / 2;
+    }
     mountSheet(dialogSheet(true, onDismiss));
-    await new Promise((resolve) => setTimeout(resolve, FADE_MS * 2));
+    await Promise.all(
+      overlay()!
+        .getAnimations()
+        .map((animation) => animation.finished),
+    );
 
     expect(overlay()).not.toBeNull();
     expect(onDismiss).not.toHaveBeenCalled();
+    expect(getComputedStyle(overlay()!).opacity).toBe("1");
 
     mountSheet(dialogSheet(false, onDismiss));
     await vi.waitFor(() => expect(overlay()).toBeNull(), { timeout: FADE_MS * 5 });

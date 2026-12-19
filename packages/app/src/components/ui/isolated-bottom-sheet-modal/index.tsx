@@ -29,9 +29,11 @@ import {
 import { runOnJS, useAnimatedReaction, useSharedValue } from "react-native-reanimated";
 import { SheetBackdrop } from "./sheet-backdrop";
 
-// Gorhom animates every open, close and snap with `animationConfigs`, and plays an open animation
-// unless `animateOnMount` is off. Both go, or the sheet still travels on one of them.
-const NO_MOTION = { animateOnMount: false, animationConfigs: { duration: 0 } } as const;
+// Gorhom animates every open, close and snap with `animationConfigs`, so zero duration removes the
+// travel. `animateOnMount` stays on: a sheet that skips its open animation starts already at the
+// open index and never reports it, and the visibility tracker only holds Android Back once it has
+// heard that index.
+const NO_MOTION = { animationConfigs: { duration: 0 } } as const;
 
 type GorhomBottomSheetModalMethods = ElementRef<typeof GorhomBottomSheetModal>;
 

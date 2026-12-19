@@ -77,6 +77,18 @@ describe("useIsDialogPresent", () => {
     expect(onFadedOut).not.toHaveBeenCalled();
   });
 
+  it("does not report a dismissal for a dialog that turns into a self-animated presentation while open", () => {
+    const { result, rerender, onFadedOut } = renderPresence({ visible: true });
+
+    // The window narrows: the same open dialog is now a compact sheet that animates itself.
+    rerender({ visible: true, enabled: false });
+    rerender({ visible: false, enabled: false });
+    act(() => vi.advanceTimersByTime(DIALOG_FADE_MS * 2));
+
+    expect(result.current).toBe(false);
+    expect(onFadedOut).not.toHaveBeenCalled();
+  });
+
   it("finishes at once when the dialog turns into a self-animated presentation mid-fade", () => {
     const { result, rerender, onFadedOut } = renderPresence({ visible: true });
 
