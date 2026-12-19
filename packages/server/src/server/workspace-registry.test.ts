@@ -71,16 +71,15 @@ describe("resolveWorkspaceName", () => {
 
 describe("workspace registries", () => {
   let tmpDir: string;
+  let projectFilePath: string;
   let projectRegistry: FileBackedProjectRegistry;
   let workspaceRegistry: FileBackedWorkspaceRegistry;
   const logger = createTestLogger();
 
   beforeEach(() => {
     tmpDir = mkdtempSync(path.join(os.tmpdir(), "workspace-registry-"));
-    projectRegistry = new FileBackedProjectRegistry(
-      path.join(tmpDir, "projects", "projects.json"),
-      logger,
-    );
+    projectFilePath = path.join(tmpDir, "projects", "projects.json");
+    projectRegistry = new FileBackedProjectRegistry(projectFilePath, logger);
     workspaceRegistry = new FileBackedWorkspaceRegistry(
       path.join(tmpDir, "projects", "workspaces.v2.json"),
       logger,
@@ -131,7 +130,7 @@ describe("workspace registries", () => {
   ])(
     "a corrupt projects file that %s fails loudly and is never overwritten",
     async (_name, content) => {
-      const filePath = path.join(tmpDir, "projects", "projects.json");
+      const filePath = projectFilePath;
       mkdirSync(path.dirname(filePath), { recursive: true });
       writeFileSync(filePath, content);
       // projectRegistry was constructed in beforeEach for this path but has
@@ -161,7 +160,7 @@ describe("workspace registries", () => {
   );
 
   test("a missing projects file still loads empty and persists the first mutation", async () => {
-    const filePath = path.join(tmpDir, "projects", "projects.json");
+    const filePath = projectFilePath;
     expect(existsSync(filePath)).toBe(false);
 
     await projectRegistry.initialize();
