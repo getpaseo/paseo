@@ -25,7 +25,7 @@ import {
   openPreferredWorkspaceTarget,
   openWorkspaceTargetBeside,
 } from "@/workspace-tabs/open-beside";
-import type { WorkspaceHostPort } from "./host";
+import type { WorkspaceHostPort, WorkspaceTerminalListTarget } from "./host";
 
 const PRODUCTION_TAB_CLOSE_HOST = {
   closeTab: closeWorkspaceTab,
@@ -49,6 +49,24 @@ function createBrowser(input?: { url?: string; sourceBrowserId?: string }): stri
     ...(sourceRecord?.routingMode ? { routingMode: sourceRecord.routingMode } : {}),
   });
   return browserId;
+}
+
+function requireConnectedClient(serverId: string) {
+  const client = getHostRuntimeStore().getClient(serverId);
+  if (!client) {
+    throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
+  }
+  return client;
+}
+
+function refreshTerminalList({
+  serverId,
+  workspaceId,
+  directory,
+}: WorkspaceTerminalListTarget): void {
+  void queryClient.invalidateQueries({
+    queryKey: buildTerminalsQueryKey(serverId, directory, workspaceId),
+  });
 }
 
 function requireClient(serverId: string) {
@@ -92,19 +110,12 @@ const PRODUCTION_SCRIPTS: Omit<WorkspaceHostPort["scripts"], "notifyFailure"> = 
       throw new Error(result.error);
     }
   },
-  refreshTerminals({ serverId, workspaceId, directory }) {
-    void queryClient.invalidateQueries({
-      queryKey: buildTerminalsQueryKey(serverId, directory, workspaceId),
-    });
-  },
+  refreshTerminals: refreshTerminalList,
 };
 
 const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
   async create({ serverId, workspaceId, directory, profile }) {
-    const client = getHostRuntimeStore().getClient(serverId);
-    if (!client) {
-      throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
-    }
+    const client = requireConnectedClient(serverId);
     const launch = profile ? resolveTerminalProfileLaunch(profile, "") : undefined;
     const defaultColors = getActiveTerminalDefaultColors();
     const payload = launch
@@ -134,19 +145,11 @@ const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
   },
 };
 
-function requireConnectedClient(serverId: string) {
-  const client = getHostRuntimeStore().getClient(serverId);
-  if (!client) {
-    throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
-  }
-  return client;
-}
-
 const PRODUCTION_RENAMES: WorkspaceHostPort["renames"] = {
   currentTitle({ serverId, workspaceId, directory, subject }) {
     if (subject.kind === "terminal") {
       const payload = queryClient.getQueryData<ListTerminalsPayload>(
-        buildTerminalsQueryKey(serverId, directory, workspaceId || null),
+        buildTerminalsQueryKey(serverId, directory, workspaceId),
       );
       const terminal = payload?.terminals.find((entry) => entry.id === subject.terminalId);
       return terminal?.title ?? terminal?.name ?? "";
@@ -161,9 +164,7 @@ const PRODUCTION_RENAMES: WorkspaceHostPort["renames"] = {
       if (!result.success) {
         throw new Error(result.error ?? "Failed to rename terminal");
       }
-      void queryClient.invalidateQueries({
-        queryKey: buildTerminalsQueryKey(serverId, directory, workspaceId || null),
-      });
+      refreshTerminalList({ serverId, workspaceId, directory });
       return;
     }
     await client.updateAgent(subject.agentId, { name: title });

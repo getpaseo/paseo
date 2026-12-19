@@ -3,6 +3,7 @@ import type { OpenInSidePanePreferences } from "@/hooks/use-settings";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import type { WorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { BulkCloseScope } from "@/workspace-tabs/close";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type {
   ExplorerSidebarCommand,
   ExplorerSidebarQuery,
@@ -90,9 +91,7 @@ export interface WorkspaceTerminalListTarget extends WorkspaceScriptsTarget {
 }
 
 /** The tab a rename addresses: a terminal of the workspace, or an agent of the host. */
-export type WorkspaceRenameSubject =
-  | { kind: "terminal"; terminalId: string }
-  | { kind: "agent"; agentId: string };
+export type WorkspaceRenameSubject = Extract<WorkspaceTabTarget, { kind: "terminal" | "agent" }>;
 
 /** A rename, addressed by host and workspace so it never lands on another workspace's tab. */
 export type WorkspaceRenameTarget = WorkspaceTerminalListTarget & {

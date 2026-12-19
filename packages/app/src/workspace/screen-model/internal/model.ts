@@ -26,11 +26,10 @@ export function createWorkspaceScreenModel(
   workspace: WorkspaceRef,
   host: WorkspaceHostPort,
 ): WorkspaceScreenModel {
-  const { commands, terminals, live, bindScreen, dispose } = createWorkspaceCommands(
-    workspace,
-    host,
-  );
-  const dialogs = createWorkspaceDialogs(workspace, host, live);
+  let screenLive: WorkspaceScreenLive | null = null;
+  const live = () => screenLive;
+  const { commands, terminals, dispose } = createWorkspaceCommands(workspace, host, live);
+  const dialogs = createWorkspaceDialogs(workspace, host, () => screenLive?.directory ?? null);
   const scripts = createScriptOperations(workspace, host, commands.tabs);
   return {
     workspace,
@@ -60,8 +59,16 @@ export function createWorkspaceScreenModel(
       closeTunnel: scripts.closeTunnel,
       viewTerminal: scripts.viewTerminal,
     },
-    bindScreen,
+    bindScreen(next) {
+      screenLive = next;
+      return () => {
+        if (screenLive === next) {
+          screenLive = null;
+        }
+      };
+    },
     dispose() {
+      screenLive = null;
       dialogs.dispose();
       scripts.dispose();
       dispose();

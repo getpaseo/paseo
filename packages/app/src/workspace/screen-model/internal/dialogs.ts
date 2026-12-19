@@ -1,7 +1,7 @@
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import type { WorkspaceRef } from "@/workspace/ref";
-import type { WorkspaceHostPort, WorkspaceRenameTarget, WorkspaceScreenLive } from "./host";
-import type { Readable } from "./readable";
+import type { WorkspaceHostPort, WorkspaceRenameSubject, WorkspaceRenameTarget } from "./host";
+import { createSubscribers, type Readable } from "./readable";
 
 /** The tab the rename dialog is open for, and the title it starts with. */
 export interface RenamingTab {
@@ -37,55 +37,54 @@ export interface WorkspaceDialogsOwner extends WorkspaceDialogs {
 
 const INITIAL_STATE: WorkspaceDialogsState = { isImportSheetOpen: false, renamingTab: null };
 
+/** A rename the user opened: the target it will submit to, and what the dialog shows for it. */
+interface OpenRename {
+  target: WorkspaceRenameTarget;
+  view: RenamingTab;
+}
+
+function renameViewOf(subject: WorkspaceRenameSubject, currentTitle: string): RenamingTab {
+  return subject.kind === "terminal"
+    ? { kind: "terminal", id: subject.terminalId, currentTitle }
+    : { kind: "agent", id: subject.agentId, currentTitle };
+}
+
+function renameSubjectOf(
+  tab: Pick<WorkspaceTabDescriptor, "target">,
+): WorkspaceRenameSubject | null {
+  const { target } = tab;
+  return target.kind === "terminal" || target.kind === "agent" ? target : null;
+}
+
 /**
- * The dialogs of one workspace. A rename carries the host, workspace and tab it was opened for, so
- * workspace A's rename dialog can never submit against workspace B.
+ * The dialogs of one workspace. A rename carries the host, workspace, directory and tab it was
+ * opened for, so workspace A's rename dialog can never submit against workspace B.
  */
 export function createWorkspaceDialogs(
   workspace: WorkspaceRef,
   host: WorkspaceHostPort,
-  live: () => WorkspaceScreenLive | null,
+  /** The directory of the mounted screen, or null when none is bound. */
+  directory: () => string | null,
 ): WorkspaceDialogsOwner {
   const { serverId, workspaceId } = workspace;
-  const listeners = new Set<() => void>();
+  const subscribers = createSubscribers();
   let state = INITIAL_STATE;
-  let renameTarget: WorkspaceRenameTarget | null = null;
+  let rename: OpenRename | null = null;
   let isDisposed = false;
 
   function update(patch: Partial<WorkspaceDialogsState>): void {
     state = { ...state, ...patch };
-    for (const listener of Array.from(listeners)) {
-      listener();
-    }
+    subscribers.notify();
   }
 
-  function openRename(target: WorkspaceRenameTarget): void {
-    const { subject } = target;
-    const currentTitle = host.renames.currentTitle(target);
-    renameTarget = target;
-    update({
-      renamingTab:
-        subject.kind === "terminal"
-          ? { kind: "terminal", id: subject.terminalId, currentTitle }
-          : { kind: "agent", id: subject.agentId, currentTitle },
-    });
-  }
-
-  function closeRename(): void {
-    renameTarget = null;
-    if (state.renamingTab) {
-      update({ renamingTab: null });
-    }
+  function showRename(next: OpenRename | null): void {
+    rename = next;
+    update({ renamingTab: next?.view ?? null });
   }
 
   return {
     getSnapshot: () => state,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribe: subscribers.subscribe,
     openImportSheet() {
       if (!isDisposed && !state.isImportSheetOpen) {
         update({ isImportSheetOpen: true });
@@ -97,27 +96,32 @@ export function createWorkspaceDialogs(
       }
     },
     openRenameTab(tab) {
-      if (isDisposed) {
+      const subject = renameSubjectOf(tab);
+      if (isDisposed || !subject) {
         return;
       }
-      const { target } = tab;
-      const place = { serverId, workspaceId, directory: live()?.directory ?? null };
-      if (target.kind === "terminal") {
-        openRename({ ...place, subject: { kind: "terminal", terminalId: target.terminalId } });
-      } else if (target.kind === "agent") {
-        openRename({ ...place, subject: { kind: "agent", agentId: target.agentId } });
-      }
+      const target: WorkspaceRenameTarget = {
+        serverId,
+        workspaceId,
+        directory: directory(),
+        subject,
+      };
+      showRename({ target, view: renameViewOf(subject, host.renames.currentTitle(target)) });
     },
     async submitRenameTab(nextTitle) {
-      if (!renameTarget) {
+      if (!rename) {
         return;
       }
-      await host.renames.rename({ ...renameTarget, title: nextTitle.trim() });
+      await host.renames.rename({ ...rename.target, title: nextTitle.trim() });
     },
-    closeRenameTab: closeRename,
+    closeRenameTab() {
+      if (rename) {
+        showRename(null);
+      }
+    },
     dispose() {
       isDisposed = true;
-      renameTarget = null;
+      rename = null;
       if (state !== INITIAL_STATE) {
         update(INITIAL_STATE);
       }

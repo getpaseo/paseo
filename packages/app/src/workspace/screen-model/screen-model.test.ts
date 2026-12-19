@@ -1842,6 +1842,16 @@ describe("WorkspaceScreenModel dialogs", () => {
     expect(model.dialogs.getSnapshot().renamingTab).toMatchObject({ id: "term-1" });
   });
 
+  it("submits to the directory the dialog opened with, even after the screen rebinds", async () => {
+    const { fake, model, live } = createBoundModel("wks-1", undefined, { directory: "/repo/old" });
+    model.dialogs.openRenameTab(terminalTab("term-1"));
+
+    model.bindScreen({ ...live, directory: "/repo/new" });
+    await model.dialogs.submitRenameTab("next");
+
+    expect(fake.renameRequests[0]?.directory).toBe("/repo/old");
+  });
+
   it("looks up no directory when no screen is bound", async () => {
     const ws = workspaceRef("srv-1", "wks-1");
     const fake = createFakeWorkspaceHost();
