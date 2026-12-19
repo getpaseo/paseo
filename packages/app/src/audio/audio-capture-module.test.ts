@@ -288,6 +288,54 @@ test("destroy settles only after the device has closed, even while it was still 
 
   capture.finishStop();
   await destroying;
+  // The startup that outlived the engine gives its capture back with a second close.
+  await vi.waitFor(() => {
+    capture.finishStop();
+    expect(capture.log.filter((entry) => entry === "stop")).toHaveLength(2);
+  });
   await starting;
+  expect(capture.isCapturing()).toBe(false);
+});
+
+test("a dictation that outlives its destroyed engine does not leave the microphone open", async () => {
+  const capture = fakeAudioCapture({ holdStart: true });
+  const closed = dictationEngine(capture);
+  const starting = closed.startCapture().catch(() => undefined);
+  await vi.waitFor(() => expect(capture.log).toContain("start:begin"));
+  const destroying = closed.destroy();
+  capture.finishStart();
+  await starting;
+  await destroying;
+  expect(capture.isCapturing()).toBe(false);
+
+  const next = dictationEngine(capture);
+  const nextStart = next.startCapture();
+  await vi.waitFor(() => expect(capture.log.filter((e) => e === "start:begin")).toHaveLength(2));
+  capture.finishStart();
+  await nextStart;
+  expect(capture.isCapturing()).toBe(true);
+
+  await next.stopCapture();
+  expect(capture.isCapturing()).toBe(false);
+});
+
+test("a destroyed engine's late start does not take over a microphone another engine holds", async () => {
+  const capture = fakeAudioCapture({ holdStart: true });
+  const surviving = dictationEngine(capture);
+  const survivingStart = surviving.startCapture();
+  await vi.waitFor(() => expect(capture.log).toContain("start:begin"));
+  capture.finishStart();
+  await survivingStart;
+
+  const closed = dictationEngine(capture);
+  const closedStart = closed.startCapture().catch(() => undefined);
+  await vi.waitFor(() => expect(capture.log.filter((e) => e === "start:begin")).toHaveLength(2));
+  const destroying = closed.destroy();
+  capture.finishStart();
+  await closedStart;
+  await destroying;
+  expect(capture.isCapturing()).toBe(true);
+
+  await surviving.stopCapture();
   expect(capture.isCapturing()).toBe(false);
 });

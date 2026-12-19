@@ -70,11 +70,9 @@ function buildAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoWayAudio 
     deviceOperations = result.catch(() => undefined);
     return result;
   }
-  async function closeDevice(): Promise<void> {
-    await runOnDevice(() => capture.stop()).catch(() => undefined);
-  }
 
-  // Engines start and stop capture independently. The device closes with the last one.
+  // Engines start and stop capture independently. The device closes with the last one. The count
+  // changes only inside the device queue, so it always matches the order the device saw.
   let activeCaptures = 0;
 
   function addListener(
@@ -102,7 +100,9 @@ function buildAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoWayAudio 
       case "onAudioInterruption":
         // A device that fails while capturing has stopped; the engine treats that as blocked.
         return capture.onCaptureError(() => {
-          activeCaptures = 0;
+          void runOnDevice(async () => {
+            activeCaptures = 0;
+          });
           (listener as (event: { data: string }) => void)({ data: "blocked" });
         });
       default:
@@ -114,27 +114,33 @@ function buildAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoWayAudio 
     async initialize() {
       return true;
     },
-    async tearDown() {
-      activeCaptures = 0;
-      await closeDevice();
+    tearDown() {
+      return runOnDevice(async () => {
+        activeCaptures = 0;
+        await capture.stop();
+      }).catch(() => undefined);
     },
     async startDictation() {
       try {
-        await runOnDevice(() => capture.start());
+        await runOnDevice(async () => {
+          await capture.start();
+          activeCaptures += 1;
+        });
       } catch (error) {
         throw startFailureFor(error);
       }
-      activeCaptures += 1;
       return true;
     },
     async toggleRecording(value) {
       if (value) {
         throw new Error("Conversation capture is not available in the GPUI build yet.");
       }
-      activeCaptures = Math.max(0, activeCaptures - 1);
-      if (activeCaptures === 0) {
-        await closeDevice();
-      }
+      await runOnDevice(async () => {
+        activeCaptures = Math.max(0, activeCaptures - 1);
+        if (activeCaptures === 0) {
+          await capture.stop();
+        }
+      }).catch(() => undefined);
       return false;
     },
     releaseAudioSession() {},

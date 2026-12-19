@@ -23,7 +23,7 @@ export interface TwoWayAudioModule {
   initialize(): Promise<boolean>;
   /** May return a promise that settles once the device has closed; `destroy()` waits for it. */
   tearDown(): void | Promise<void>;
-  /** `false` may return a promise that settles once the device has closed; `stopCapture()` waits for it. */
+  /** May return a promise: `true` settles once the device is open, `false` once it has closed. */
   toggleRecording(value: boolean): boolean | Promise<boolean>;
   /** Rejects when the device cannot be opened; a rejection that is an `AudioCaptureStartError` keeps its reason. */
   startDictation(): boolean | Promise<boolean>;
@@ -254,11 +254,12 @@ export function createNativeAudioEngine(
       if (refs.captureActive) {
         return;
       }
-      const isRecording =
-        options?.captureMode === "dictation"
-          ? await native.startDictation()
-          : native.toggleRecording(true);
+      const isRecording = await (options?.captureMode === "dictation"
+        ? native.startDictation()
+        : native.toggleRecording(true));
       if (refs.destroyed) {
+        // The device opened for an engine that no longer exists; give its capture back.
+        await native.toggleRecording(false);
         throw new Error("Audio engine destroyed");
       }
       if (!isRecording) {

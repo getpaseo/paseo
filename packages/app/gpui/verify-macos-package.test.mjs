@@ -105,7 +105,18 @@ function createFakeMacosApp(
   return { appPath, info };
 }
 
-test("GPUI desktop config resolves canonical Paseo icons on macOS and Linux via CLI loader", async () => {
+// The CLI's own loader, so these tests read desktop.json the way packaging does.
+// Entitlement plists here are flat `<key>` / `<true/>` pairs; comments do not grant anything.
+function parseBooleanEntitlements(xml) {
+  const entitlements = {};
+  const uncommented = xml.replace(/<!--[\s\S]*?-->/g, "");
+  for (const [, key, value] of uncommented.matchAll(/<key>([^<]+)<\/key>\s*<(true|false)\s*\/>/g)) {
+    entitlements[key] = value === "true";
+  }
+  return entitlements;
+}
+
+async function loadGpuiDesktopConfig(platform) {
   const cliConfigModule = path.join(
     gpuiDir,
     "node_modules/@react-native-gpui/cli/src/desktop-config.js",
@@ -114,10 +125,13 @@ test("GPUI desktop config resolves canonical Paseo icons on macOS and Linux via 
     existsSync(cliConfigModule),
     `Missing ${cliConfigModule}; run npm run gpui:install before running GPUI packaging tests`,
   );
-
   const { loadDesktopConfig } = await import(pathToFileURL(cliConfigModule).href);
-  const macConfig = loadDesktopConfig(gpuiDir, "darwin");
-  const linuxConfig = loadDesktopConfig(gpuiDir, "linux");
+  return loadDesktopConfig(gpuiDir, platform);
+}
+
+test("GPUI desktop config resolves canonical Paseo icons on macOS and Linux via CLI loader", async () => {
+  const macConfig = await loadGpuiDesktopConfig("darwin");
+  const linuxConfig = await loadGpuiDesktopConfig("linux");
   assert.equal(
     path.resolve(gpuiDir, "desktop", macConfig.icon),
     path.join(repoRoot, "packages/desktop/assets/icon.icns"),
@@ -153,24 +167,18 @@ test("GPUI desktop config resolves canonical Paseo icons on macOS and Linux via 
   }
 });
 
-async function loadMacosDesktopConfig() {
-  const { loadDesktopConfig } = await import(
-    pathToFileURL(path.join(gpuiDir, "node_modules/@react-native-gpui/cli/src/desktop-config.js"))
-      .href
-  );
-  return loadDesktopConfig(gpuiDir, "darwin");
-}
-
 test("GPUI macOS config declares microphone access for the packaged app", async () => {
-  const macConfig = await loadMacosDesktopConfig();
+  const macConfig = await loadGpuiDesktopConfig("darwin");
   assert.match(macConfig.bundle.macos.infoPlist.NSMicrophoneUsageDescription, /\S/);
 
   // Developer ID signing (nightly) uses the first plist; the ad-hoc DMG uses the second.
   for (const name of ["entitlements.mac.plist", "entitlements.mac.adhoc.plist"]) {
-    const entitlements = readFileSync(path.join(gpuiDir, "desktop", name), "utf8");
-    assert.match(
-      entitlements,
-      /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/,
+    const entitlements = parseBooleanEntitlements(
+      readFileSync(path.join(gpuiDir, "desktop", name), "utf8"),
+    );
+    assert.equal(
+      entitlements["com.apple.security.device.audio-input"],
+      true,
       `${name} must grant the audio-input entitlement`,
     );
   }
@@ -208,7 +216,7 @@ test(
       await applyMacosInfoPlist(app.appPath);
 
       const info = readBundleInfoPlist(app.appPath);
-      const configured = (await loadMacosDesktopConfig()).bundle.macos.infoPlist;
+      const configured = (await loadGpuiDesktopConfig("darwin")).bundle.macos.infoPlist;
       assert.equal(info.NSMicrophoneUsageDescription, configured.NSMicrophoneUsageDescription);
       assert.equal(info.CFBundleIdentifier, "sh.paseo.gpui");
     } finally {
