@@ -114,8 +114,11 @@ export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
   readonly instanceDir?: string;
   /** Non-secret values, already validated by `instanceSettings.schema`. */
   readonly settings: S;
-  /** Stored secrets by field key. Only `secret` fields appear here. */
-  readonly secrets: Readonly<Record<string, string>>;
+  /**
+   * Stored secrets by field key. Only `secret` fields appear here, and only the ones that are
+   * visible and set, so check a key before using it.
+   */
+  readonly secrets: Readonly<Record<string, string | undefined>>;
   /** The environment the user configured explicitly for this instance. It wins over `resolveInstance`. */
   readonly env: Readonly<Record<string, string>>;
 }

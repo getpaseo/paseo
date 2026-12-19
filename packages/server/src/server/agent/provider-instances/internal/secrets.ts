@@ -9,28 +9,25 @@ const SecretsFileSchema = z.object({
   instances: z.record(z.string(), z.record(z.string(), z.string())),
   /** The provider each instance ID was last used with. Its secrets are only ever shown to it. */
   owners: z.record(z.string(), z.string()).default({}),
+  /** IDs whose directory could not be deleted: whoever claims one next removes it first. */
+  pendingDeletion: z.array(z.string()).optional(),
 });
 
 type SecretsFile = z.infer<typeof SecretsFileSchema>;
-
-/**
- * Recorded as the owner of an ID whose directory could not be deleted. No provider ID can match it
- * (IDs are lowercase letters, digits and dashes), so whichever provider claims the ID next removes
- * the leftover directory first, even after a daemon restart.
- */
-const FILES_REMAIN_OWNER = "(files remain)";
 
 export interface InstanceSecrets {
   get(id: string): Promise<Record<string, string>>;
   /** A string stores a secret, null clears it, and keys left out stay as they are. */
   set(id: string, updates: Readonly<Record<string, string | null>>): Promise<void>;
-  /** Drops the instance's secrets and its recorded owner. */
+  /** Drops the instance's secrets, its recorded owner and any pending deletion. */
   deleteInstance(id: string): Promise<void>;
   /**
-   * Drops the instance's secrets but keeps the ID claimed, so the next provider to claim it
-   * removes the directory a failed deletion left behind before using the ID.
+   * Drops the instance's secrets and owner and records that its directory still has to be
+   * deleted, so whoever claims the ID next removes it first, even after a daemon restart.
    */
   abandon(id: string): Promise<void>;
+  /** Whether a failed directory deletion is still waiting to be redone for this ID. */
+  hasPendingDeletion(id: string): Promise<boolean>;
   /** The base provider this ID was last used with, or undefined when it never was. */
   owner(id: string): Promise<string | undefined>;
   setOwner(id: string, baseProvider: string): Promise<void>;
@@ -74,7 +71,9 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
   }
 
   function write(file: SecretsFile): Promise<void> {
-    return writePrivateFileAtomic(filePath, `${JSON.stringify(file, null, 2)}\n`);
+    const { pendingDeletion, ...rest } = file;
+    const saved = pendingDeletion?.length ? file : rest;
+    return writePrivateFileAtomic(filePath, `${JSON.stringify(saved, null, 2)}\n`);
   }
 
   return {
@@ -99,21 +98,38 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
     deleteInstance: (id) =>
       serialized(async () => {
         const file = await read();
-        if (!Object.hasOwn(file.instances, id) && !Object.hasOwn(file.owners, id)) return;
+        const pending = file.pendingDeletion ?? [];
+        if (
+          !Object.hasOwn(file.instances, id) &&
+          !Object.hasOwn(file.owners, id) &&
+          !pending.includes(id)
+        ) {
+          return;
+        }
         const { [id]: _secrets, ...instances } = file.instances;
         const { [id]: _owner, ...owners } = file.owners;
-        await write({ version: 1, instances, owners });
+        await write({
+          version: 1,
+          instances,
+          owners,
+          pendingDeletion: pending.filter((pendingId) => pendingId !== id),
+        });
       }),
     abandon: (id) =>
       serialized(async () => {
         const file = await read();
         const { [id]: _secrets, ...instances } = file.instances;
+        const { [id]: _owner, ...owners } = file.owners;
+        const pending = file.pendingDeletion ?? [];
         await write({
           version: 1,
           instances,
-          owners: { ...file.owners, [id]: FILES_REMAIN_OWNER },
+          owners,
+          pendingDeletion: pending.includes(id) ? pending : [...pending, id],
         });
       }),
+    hasPendingDeletion: (id) =>
+      serialized(async () => ((await read()).pendingDeletion ?? []).includes(id)),
     owner: (id) =>
       serialized(async () => {
         const { owners } = await read();

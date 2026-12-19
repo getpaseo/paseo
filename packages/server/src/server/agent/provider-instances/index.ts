@@ -264,20 +264,17 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     async cleanup() {
       // Read before the retirement starts: a launch that begins later must not hold it up.
       const inFlight = pending;
-      let hookFailure: { error: unknown } | undefined;
       // Only the deletion blocks a replacement. A provider hook that fails leaves the daemon's
-      // files removed, so the failure is reported once they are.
+      // files removed, and the failure is reported once they are.
       await state.retire(async (owned) => {
-        // A launch already under way finishes first; nothing it wrote survives the deletion below.
-        await Promise.all(active);
         try {
+          // A launch already under way finishes first; nothing it wrote survives the deletion.
+          await Promise.all(active);
           await runCleanupHook(inFlight, owned);
-        } catch (error) {
-          hookFailure = { error };
+        } finally {
+          pending = undefined;
         }
-        pending = undefined;
       });
-      if (hookFailure) throw hookFailure.error;
     },
   };
 }

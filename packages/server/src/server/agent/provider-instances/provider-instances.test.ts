@@ -171,6 +171,28 @@ describe("instance secrets", () => {
     expect(storedSecrets("b")).toEqual({ k: "2" });
   });
 
+  test("a state for another provider replaces the earlier one, which can no longer read or retire", async () => {
+    const claude = storage.forInstance("work", "claude");
+    await claude.setSecrets({ apiKey: "claude-key" });
+    const codex = storage.forInstance("work", "codex");
+    await codex.setSecrets({ apiKey: "codex-key" });
+
+    await expect(claude.readSecrets()).rejects.toThrow(ProviderInstanceConfigurationError);
+    await expect(claude.setSecrets({ apiKey: "late" })).rejects.toThrow(/removed/);
+    await expect(claude.retire(async () => {})).rejects.toThrow(/replaced/);
+    expect(claude.isRetired()).toBe(true);
+    expect(storedSecrets("work")).toEqual({ apiKey: "codex-key" });
+  });
+
+  test("a newer state for the same provider also replaces the earlier one", async () => {
+    const first = storage.forInstance("work", "claude");
+    await first.setSecrets({ apiKey: "key" });
+    const second = storage.forInstance("work", "claude");
+
+    await expect(first.readSecrets()).rejects.toThrow(/removed/);
+    expect(await second.readSecrets()).toEqual({ apiKey: "key" });
+  });
+
   test("refuses to overwrite a file it cannot read", async () => {
     writeFileSync(secretsFile(), "{ not json");
 
@@ -624,9 +646,9 @@ describe("removing an instance", () => {
         await finishCleanup.promise;
       },
     };
+    await storage.forInstance("work", "claude").setSecrets({ apiKey: "old" });
     const options = { id: "work", baseProvider: "claude", override: {}, storage };
     const removed = createInProcessInstancePort({ ...options, hooks });
-    await storage.forInstance("work", "claude").setSecrets({ apiKey: "old" });
 
     const removing = removed.cleanup();
     await cleanupStarted.promise;
@@ -1022,18 +1044,20 @@ describe("removing an instance while it is in use", () => {
     // claude's state, and its first deletion is where it pauses.
     const removing = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
-    let pauseNext = true;
+    const removals: string[] = [];
     const restarted = createProviderInstanceStorage({
       paseoHome: home,
       directories: {
         ...createInstanceDirectories(home),
         remove: async (id) => {
-          if (pauseNext) {
-            pauseNext = false;
+          const call = removals.length / 2 + 1;
+          removals.push(`remove ${call} starts`);
+          if (call === 1) {
             removing.resolve();
             await resume.promise;
           }
           await createInstanceDirectories(home).remove(id);
+          removals.push(`remove ${call} ends`);
         },
       },
     });
@@ -1056,13 +1080,19 @@ describe("removing an instance while it is in use", () => {
       storage: restarted,
     });
     const saving = replacement.setSecrets({ apiKey: "new-key" });
-    // Without serialization the removal and the save finish now, while the claim is still paused.
-    await yieldUntil(() => storedSecrets("work").apiKey === "new-key");
+    // Without serialization the second removal starts now, while the first is still paused.
+    await yieldUntil(() => removals.length > 1);
     resume.resolve();
     await reading;
     await cleaning;
     await saving;
 
+    expect(removals).toEqual([
+      "remove 1 starts",
+      "remove 1 ends",
+      "remove 2 starts",
+      "remove 2 ends",
+    ]);
     expect(storedSecrets("work")).toEqual({ apiKey: "new-key" });
     expect(recordedOwner("work")).toBe("codex");
   });

@@ -12,12 +12,13 @@ export interface OwnedInstanceAccess {
 }
 
 /**
- * The saved state of one instance as one provider sees it. Every operation first waits for any
+ * The saved state of one instance as one provider sees it. Asking storage for the same ID again
+ * replaces the earlier state: only the newest one can be used or retired. Every operation first waits for any
  * removal of the ID, refuses after a failed one, and takes the ID over from another provider, so
  * a caller cannot read or write state that belongs to someone else.
  */
 export interface InstanceState {
-  /** Whether `retire` was called on this state. A retired state accepts no further use. */
+  /** Whether this state was retired or replaced by a newer one for the same ID. Neither accepts further use. */
   isRetired(): boolean;
   /** The instance's directory path, without creating it. */
   directoryPath(): string;
@@ -52,6 +53,8 @@ export function createProviderInstanceStorage(options: {
   directories?: InstanceDirectories;
 }): ProviderInstanceStorage {
   const queues = new Map<string, Promise<void>>();
+  // The one state per ID that may be used. Asking for another supersedes the earlier one.
+  const current = new Map<string, object>();
   const failed = new Map<string, unknown>();
   const directories = options.directories ?? createInstanceDirectories(options.paseoHome);
   const secrets = createInstanceSecrets(options.paseoHome);
@@ -98,19 +101,24 @@ export function createProviderInstanceStorage(options: {
     forInstance(id, baseProvider) {
       // An invalid ID never reaches the secrets file or the filesystem.
       const directoryPath = directories.pathFor(id);
+      const token = {};
+      current.set(id, token);
       let retired = false;
       let claimed: Promise<void> | undefined;
 
+      const isSuperseded = () => current.get(id) !== token;
+
       function assertNotRetired(): void {
-        if (retired) {
+        if (retired || isSuperseded()) {
           throw new ProviderInstanceConfigurationError(`Provider "${id}" was removed.`);
         }
       }
 
       async function claim(): Promise<void> {
         const owner = await secrets.owner(id);
-        if (owner === baseProvider) return;
-        if (owner !== undefined) {
+        const deletionPending = await secrets.hasPendingDeletion(id);
+        if (owner === baseProvider && !deletionPending) return;
+        if (owner !== undefined || deletionPending) {
           await directories.remove(id);
           await secrets.deleteInstance(id);
         }
@@ -139,7 +147,7 @@ export function createProviderInstanceStorage(options: {
       }
 
       return {
-        isRetired: () => retired,
+        isRetired: () => retired || isSuperseded(),
         directoryPath: () => directoryPath,
         async ensureDirectory() {
           await open();
@@ -158,6 +166,12 @@ export function createProviderInstanceStorage(options: {
           return secrets.secretStatus(id, keys);
         },
         retire(work) {
+          // A state that was replaced must not delete what its replacement saved.
+          if (isSuperseded()) {
+            return Promise.reject(
+              new ProviderInstanceConfigurationError(`Provider "${id}" was replaced.`),
+            );
+          }
           retired = true;
           return enqueue(id, async () => {
             let workFailure: { error: unknown } | undefined;

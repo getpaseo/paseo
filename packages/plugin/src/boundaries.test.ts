@@ -2179,6 +2179,9 @@ describe("provider instance SDK boundary", () => {
         resolveInstance(ctx: ProviderInstanceContext<Settings>): ResolvedProviderInstance {
           const dir: string | undefined = ctx.instanceDir;
           const key: string | undefined = ctx.secrets.apiKey;
+          // @ts-expect-error a secret may be missing
+          const unchecked: string = ctx.secrets.apiKey;
+          void unchecked;
           // @ts-expect-error contexts are read-only
           ctx.id = "other";
           return {
