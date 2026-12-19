@@ -278,6 +278,24 @@ describe("fetchAgentHistoryPage", () => {
     ]);
   });
 
+  it("passes History cancellation to every host and preserves its abort", async () => {
+    const client = createFailingClient();
+    const controller = new AbortController();
+    const pending = fetchAgentHistoryBatch({
+      hosts: [{ client, serverId: "server-a", serverLabel: "A" }],
+      cursorByServerId: null,
+      search: "old search",
+      searchGroup: "history-tab",
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(client.calls[0]).toMatchObject({
+      searchGroup: "history-tab",
+      signal: controller.signal,
+    });
+  });
+
   it("sends the query to the daemon rather than filtering the page locally", async () => {
     const client = createClient([
       historyPayload({

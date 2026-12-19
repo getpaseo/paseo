@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
@@ -978,6 +979,7 @@ export class Session {
   private readonly worktreesRoot: string | undefined;
   private readonly daemonState: DaemonStateGuard;
   private readonly rewindInitiators = new Map<string, object | undefined>();
+  private readonly historySearches = new WeakMap<object, Map<string, AbortController>>();
 
   private agentManager: AgentManager;
   private readonly agentStorage: AgentStorage;
@@ -7218,8 +7220,9 @@ export class Session {
     filter: AgentUpdatesFilter | undefined;
     includeProjectless: boolean;
     search?: string;
+    signal?: AbortSignal;
   }): Promise<FetchAgentsResponseEntry[]> {
-    const { candidates, limit, getPlacement, filter, includeProjectless, search } = params;
+    const { candidates, limit, getPlacement, filter, includeProjectless, search, signal } = params;
     const matchesSearch = search
       ? prepareAgentHistoryQuery(search, { oneWorkspace: Boolean(filter?.workspaceId) })
       : null;
@@ -7230,6 +7233,8 @@ export class Session {
       start < candidates.length && matchedEntries.length <= limit;
       start += batchSize
     ) {
+      if (signal && start > 0 && start % 8000 === 0) await yieldToEventLoop();
+      signal?.throwIfAborted();
       const batch = candidates.slice(start, start + batchSize);
       const batchEntries = await Promise.all(
         batch.map(async (agent) => {
@@ -7239,6 +7244,7 @@ export class Session {
           return { entry: { agent, project: resolved.project }, workspace };
         }),
       );
+      signal?.throwIfAborted();
       for (const candidate of batchEntries) {
         if (!candidate) {
           continue;
@@ -7278,12 +7284,14 @@ export class Session {
   private async listFetchAgentsEntries(
     request: AgentDirectoryRequestMessage,
     backgroundVisibility: BackgroundVisibility,
+    signal?: AbortSignal,
     options?: { includeProjectless?: boolean },
   ): Promise<{
     entries: FetchAgentsResponseEntry[];
     pageInfo: FetchAgentsResponsePageInfo;
     searchTruncated?: boolean;
   }> {
+    signal?.throwIfAborted();
     const includeProjectless =
       options?.includeProjectless ?? this.supports(CLIENT_CAPS.projectlessWorkspaces);
     const filter = this.resolveFetchAgentsFilter(request);
@@ -7317,6 +7325,7 @@ export class Session {
       sort,
       limit,
       cursorToken,
+      signal,
     });
   }
 
@@ -7529,8 +7538,10 @@ export class Session {
     backgroundVisibility: BackgroundVisibility;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
     sort: SortSpec<FetchAgentsRequestSort["key"]>[];
+    signal?: AbortSignal;
   }): Promise<AgentSnapshotPayload[]> {
-    const { request, filter, backgroundVisibility, activePlacementsByWorkspaceId, sort } = input;
+    const { request, filter, backgroundVisibility, activePlacementsByWorkspaceId, sort, signal } =
+      input;
     const workspaceIdFilter = filter?.workspaceId?.trim();
     let agents = await this.listAgentPayloads({
       workspaceIds: workspaceIdFilter ? [workspaceIdFilter] : undefined,
@@ -7539,6 +7550,7 @@ export class Session {
       includeBackground: backgroundVisibility,
       includeUnavailablePersisted: request.type === "fetch_agent_history_request",
     });
+    signal?.throwIfAborted();
     if (workspaceIdFilter) {
       agents = agents.filter((agent) => agent.workspaceId === workspaceIdFilter);
     }
@@ -7562,6 +7574,7 @@ export class Session {
     sort: SortSpec<FetchAgentsRequestSort["key"]>[];
     limit: number;
     cursorToken: string | undefined;
+    signal?: AbortSignal;
   }): Promise<{ entries: FetchAgentsResponseEntry[]; pageInfo: FetchAgentsResponsePageInfo }> {
     const {
       request,
@@ -7572,6 +7585,7 @@ export class Session {
       sort,
       limit,
       cursorToken,
+      signal,
     } = input;
     const decodedCursor = cursorToken ? this.decodeAgentCursor(cursorToken, sort) : null;
     let candidates = await this.loadSortedAgentCandidates({
@@ -7580,6 +7594,7 @@ export class Session {
       backgroundVisibility,
       activePlacementsByWorkspaceId,
       sort,
+      signal,
     });
     const getPlacement = this.createAgentPlacementLookup(activePlacementsByWorkspaceId);
 
@@ -7616,6 +7631,7 @@ export class Session {
       filter,
       includeProjectless,
       search: agentDirectorySearchQuery(request),
+      signal,
     });
     const pagedEntries = matchedEntries.slice(0, limit);
     const hasMore = matchedEntries.length > limit;
@@ -8574,11 +8590,30 @@ export class Session {
   private async handleFetchAgentHistory(
     request: Extract<SessionInboundMessage, { type: "fetch_agent_history_request" }>,
   ): Promise<void> {
+    const source = this.delivery.currentSource;
+    const sourceSignal = this.delivery.requestSignal;
+    const { searchGroup } = request;
+    let searches = source && this.historySearches.get(source);
+    let cancellation: AbortController | undefined;
+    if (source && searchGroup) {
+      if (!searches) {
+        searches = new Map();
+        this.historySearches.set(source, searches);
+      }
+      searches.get(searchGroup)?.abort();
+      cancellation = new AbortController();
+      searches.set(searchGroup, cancellation);
+    }
+    const signal = cancellation
+      ? AbortSignal.any([sourceSignal, cancellation.signal])
+      : sourceSignal;
     try {
       const payload = await this.listFetchAgentsEntries(
         request,
         this.resolveBackgroundVisibility(request.filter?.includeBackground),
+        signal,
       );
+      signal.throwIfAborted();
       this.emit({
         type: "fetch_agent_history_response",
         payload: {
@@ -8587,18 +8622,22 @@ export class Session {
         },
       });
     } catch (error) {
+      if (sourceSignal.aborted) return;
       const code = error instanceof SessionRequestError ? error.code : "fetch_agent_history_failed";
       const message = error instanceof Error ? error.message : "Failed to fetch agent history";
-      this.sessionLogger.error({ err: error }, "Failed to handle fetch_agent_history_request");
+      if (!signal.aborted)
+        this.sessionLogger.error({ err: error }, "Failed to handle fetch_agent_history_request");
       this.emit({
         type: "rpc_error",
         payload: {
           requestId: request.requestId,
           requestType: request.type,
           error: message,
-          code,
+          code: signal.aborted ? "fetch_agent_history_cancelled" : code,
         },
       });
+    } finally {
+      if (searchGroup && searches?.get(searchGroup) === cancellation) searches?.delete(searchGroup);
     }
   }
 
@@ -9008,6 +9047,7 @@ export class Session {
     const snapshot = await this.listFetchAgentsEntries(
       { ...request, page: { limit: Number.MAX_SAFE_INTEGER } },
       true,
+      undefined,
       { includeProjectless: true },
     );
     const result = this.directorySync.synchronizeAgents(
