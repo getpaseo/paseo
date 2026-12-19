@@ -8,7 +8,7 @@ import {
 } from "@/desktop/host";
 import {
   ensureResidentBrowserWebview as ensureResidentBrowserWebviewDefault,
-  getResidentBrowserWebview,
+  waitForGuestViewport,
   removeResidentBrowserWebview,
   resizeResidentBrowserWebview,
 } from "@/desktop/browser/resident-webviews";
@@ -357,27 +357,6 @@ async function resizeBrowserTabForRequest(params: {
       height: dimensions.height,
     },
   };
-}
-
-async function waitForGuestViewport(
-  browserId: string,
-  dimensions: { width: number; height: number },
-): Promise<boolean> {
-  const webview = getResidentBrowserWebview(browserId) as
-    | (HTMLElement & {
-        executeJavaScript?: (code: string) => Promise<unknown>;
-      })
-    | null;
-  if (!webview?.executeJavaScript) return true;
-
-  // Electron applies the host CSS size before the guest sees its new viewport.
-  const matches = `window.innerWidth === ${dimensions.width} && window.innerHeight === ${dimensions.height}`;
-  const deadline = Date.now() + 5_000;
-  while ((await webview.executeJavaScript(matches)) !== true) {
-    if (Date.now() >= deadline) return false;
-    await delay(16);
-  }
-  return true;
 }
 
 async function closeBrowserTabForRequest(params: {

@@ -22,6 +22,7 @@ const pointerSuspensions = new Set<symbol>();
 interface BrowserWebviewElement extends HTMLElement {
   src: string;
   getWebContentsId(): number;
+  executeJavaScript(code: string): Promise<unknown>;
 }
 
 interface BrowserWebviewIdentity {
@@ -547,4 +548,63 @@ export function clearResidentBrowserWebviewsForTests(): void {
   residentSurfacesByBrowserId.clear();
   residentWebviewSizesByBrowserId.clear();
   readDocument()?.getElementById(RESIDENT_BROWSER_HOST_ID)?.remove();
+}
+
+function hasGuestApi(element: HTMLElement): element is BrowserWebviewElement {
+  return (
+    "getWebContentsId" in element &&
+    typeof element.getWebContentsId === "function" &&
+    "executeJavaScript" in element &&
+    typeof element.executeJavaScript === "function"
+  );
+}
+
+function attachedGuestId(webview: BrowserWebviewElement): number | null {
+  try {
+    const id = webview.getWebContentsId();
+    return Number.isInteger(id) && id > 0 ? id : null;
+  } catch {
+    // Electron throws before the guest attaches.
+    return null;
+  }
+}
+
+async function guestViewportMatches(browserId: string, matches: string): Promise<boolean> {
+  const webview = getResidentBrowserWebview(browserId);
+  if (!webview || !hasGuestApi(webview)) return false;
+  const id = attachedGuestId(webview);
+  if (id === null) return false;
+  const matched = await webview.executeJavaScript(matches);
+  return (
+    matched === true &&
+    webview === getResidentBrowserWebview(browserId) &&
+    attachedGuestId(webview) === id
+  );
+}
+
+export async function waitForGuestViewport(
+  browserId: string,
+  dimensions: { width: number; height: number },
+): Promise<boolean> {
+  if (!getResidentBrowserWebview(browserId)) return true;
+
+  // Electron can defer evaluation until loading stops. Bound even the first read.
+  const timeoutMs = 5000;
+  const deadline = Date.now() + timeoutMs;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => resolve(false), timeoutMs);
+  });
+  const matches = `window.innerWidth === ${dimensions.width} && window.innerHeight === ${dimensions.height}`;
+  try {
+    while (Date.now() < deadline) {
+      const matched = await Promise.race([guestViewportMatches(browserId, matches), timeout]);
+      if (Date.now() >= deadline) return false;
+      if (matched) return true;
+      await Promise.race([new Promise((resolve) => setTimeout(resolve, 16)), timeout]);
+    }
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
 }

@@ -13,6 +13,7 @@ import {
   resizeResidentBrowserWebview,
   suspendBrowserSurfacePointerEvents,
   takeResidentBrowserWebview,
+  waitForGuestViewport,
 } from "./resident-webviews";
 import {
   setCommandCenterFocusRestoreElement,
@@ -198,6 +199,40 @@ describe("resident browser webviews", () => {
     });
     expect(webview.parentElement).toBe(permanentParent);
   });
+
+  it.each(["stalled", "mismatch", "attaching"])(
+    "bounds viewport checks for guest state %s",
+    async (state) => {
+      const browserId = "resizing";
+      const webview = ensureTestBrowser({
+        browserId,
+        workspaceId: "workspace",
+        url: "https://example.com",
+      });
+      if (!webview) throw new Error("Missing webview");
+      let attached = state !== "attaching";
+      Object.assign(webview, {
+        getWebContentsId: () => (attached ? 42 : 0),
+        executeJavaScript: async () => {
+          if (!attached) throw new Error("Guest not attached");
+          if (state === "stalled") return new Promise(() => {});
+          return state === "attaching";
+        },
+      });
+      vi.useFakeTimers();
+      try {
+        const result = waitForGuestViewport(browserId, { width: 1024, height: 768 });
+        if (!attached)
+          setTimeout(() => {
+            attached = true;
+          }, 50);
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(await Promise.race([result, "pending"])).toBe(state === "attaching");
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("clips an oversized fixed viewport to its pane without resizing the webview", () => {
     const webview = ensureTestBrowser({
