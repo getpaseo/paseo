@@ -1,12 +1,8 @@
 import { subscribeOverlays, hasFocusManagingOverlay, getFocusedEditor } from "@/keyboard";
-import { hasFocusInOverlayRoot } from "@/lib/overlay-root";
-
-function overlayOwnsFocus(): boolean {
-  return hasFocusManagingOverlay() || hasFocusInOverlayRoot();
-}
+import { getFocusedOverlaySurface } from "@/lib/overlay-root";
 
 function shouldDeferTerminalFocus(): boolean {
-  if (overlayOwnsFocus()) return true;
+  if (hasFocusManagingOverlay() || getFocusedOverlaySurface()) return true;
   const editor = getFocusedEditor();
   return editor !== null && editor.getClientRects().length > 0;
 }
@@ -19,6 +15,7 @@ export function requestTerminalAutofocus(requestTerminalFocus: () => void) {
   }
   if (tryAutoFocus()) return;
 
+  const originalSurface = getFocusedOverlaySurface();
   let retryFrame: number | null = null;
   function stopRetrying(): void {
     document.removeEventListener("focusout", scheduleRetry);
@@ -28,7 +25,11 @@ export function requestTerminalAutofocus(requestTerminalFocus: () => void) {
   }
   function handleFocusIn(): void {
     // Moving within the overlay does not replace the deferred workspace focus owner.
-    if (!overlayOwnsFocus()) stopRetrying();
+    if (originalSurface) {
+      if (!originalSurface.contains(document.activeElement)) stopRetrying();
+    } else if (!hasFocusManagingOverlay()) {
+      stopRetrying();
+    }
   }
   function scheduleRetry(): void {
     if (retryFrame !== null) return;
