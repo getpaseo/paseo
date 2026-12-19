@@ -285,6 +285,33 @@ describe("plugin timeline projection", () => {
     expect(filtered).toEqual([]);
   });
 
+  it("marks projected cards the transformer asked to keep visible", () => {
+    const source = thought("Which option?", "ready");
+    const split: TimelineItemTransform = ({ sourceId }) => [
+      {
+        type: "plugin",
+        id: `${sourceId}/question`,
+        pluginId: "forms",
+        kind: "question",
+        version: 1,
+        data: null,
+        keepVisible: true,
+      },
+      {
+        type: "plugin",
+        id: `${sourceId}/note`,
+        pluginId: "forms",
+        kind: "note",
+        version: 1,
+        data: null,
+      },
+    ];
+    const [question, note] = projectPluginTimelineItems([source], split);
+
+    expect(question).toMatchObject({ kind: "plugin", keepVisible: true });
+    expect(note).not.toHaveProperty("keepVisible");
+  });
+
   it("keeps the replaced reply on every card it was split into", () => {
     const source: StreamItem = {
       kind: "assistant_message",

@@ -157,6 +157,11 @@ export interface PluginTimelineItem {
   kind: string;
   version: number;
   data: PluginTimelineData;
+  /**
+   * Keeps the item in the chat when Collapse turns folds its finished turn. Set it while the item
+   * still needs the reader, such as an unanswered question. Applies to transformer output only.
+   */
+  keepVisible?: boolean;
 }
 
 export interface PluginTimelineTransformResult {
