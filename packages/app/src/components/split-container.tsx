@@ -407,7 +407,10 @@ function SplitNodeView({
   availableWidth,
 }: SplitNodeViewProps) {
   const { commands } = useWorkspaceScreenModel();
-  const [groupContainerSize, setGroupContainerSize] = useState(0);
+  // The group's size is read when a split drag starts. Held in state it would re-render the pane
+  // tree at every step of a sidebar resize, which changes the group's width continuously.
+  const groupContainerSize = useRef(0);
+  const readGroupContainerSize = useCallback(() => groupContainerSize.current, []);
   const workspaceKey = workspace.key;
   const groupId = node.kind === "group" ? node.group.id : null;
   const groupDirection = node.kind === "group" ? node.group.direction : null;
@@ -437,11 +440,10 @@ function SplitNodeView({
   );
   const handleGroupLayout = useCallback(
     (event: LayoutChangeEvent) => {
-      const nextSize =
+      groupContainerSize.current =
         groupDirection === "horizontal"
           ? event.nativeEvent.layout.width
           : event.nativeEvent.layout.height;
-      setGroupContainerSize((current) => (current === nextSize ? current : nextSize));
     },
     [groupDirection],
   );
@@ -570,7 +572,7 @@ function SplitNodeView({
                 groupId={node.group.id}
                 index={index}
                 sizes={groupSizes}
-                containerSize={groupContainerSize}
+                readContainerSize={readGroupContainerSize}
                 onPreviewResizeSplit={previewResizeSplit}
                 onResizeSplit={commands.panes.resize}
               />

@@ -5,7 +5,11 @@ import {
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from "react-native";
-import { OverlayScrollbar, type OverlayScrollbarMetrics } from "./overlay-scrollbar";
+import {
+  OverlayScrollbar,
+  updateOverlayScrollbarMetrics,
+  type OverlayScrollbarMetrics,
+} from "./overlay-scrollbar";
 import type { OverlayFlatListScrollbar } from "./use-overlay-flat-list-scrollbar";
 
 export function useOverlayFlatListScrollbar<ItemT>(
@@ -19,21 +23,26 @@ export function useOverlayFlatListScrollbar<ItemT>(
   });
 
   const onScroll = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
-    setMetrics((previous) => ({
-      ...previous,
-      offset: Math.max(0, event.nativeEvent.contentOffset.y),
-      viewportSize: Math.max(0, event.nativeEvent.layoutMeasurement.height),
-      contentSize: Math.max(0, event.nativeEvent.contentSize.height),
-    }));
+    setMetrics((previous) =>
+      updateOverlayScrollbarMetrics(previous, {
+        offset: Math.max(0, event.nativeEvent.contentOffset.y),
+        viewportSize: Math.max(0, event.nativeEvent.layoutMeasurement.height),
+        contentSize: Math.max(0, event.nativeEvent.contentSize.height),
+      }),
+    );
   }, []);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
-    setMetrics((previous) => ({
-      ...previous,
-      viewportSize: Math.max(0, event.nativeEvent.layout.height),
-    }));
+    setMetrics((previous) =>
+      updateOverlayScrollbarMetrics(previous, {
+        ...previous,
+        viewportSize: Math.max(0, event.nativeEvent.layout.height),
+      }),
+    );
   }, []);
   const onContentSizeChange = useCallback((_width: number, height: number) => {
-    setMetrics((previous) => ({ ...previous, contentSize: Math.max(0, height) }));
+    setMetrics((previous) =>
+      updateOverlayScrollbarMetrics(previous, { ...previous, contentSize: Math.max(0, height) }),
+    );
   }, []);
   const scrollToOffset = useCallback(
     (offset: number) => listRef.current?.scrollToOffset({ offset, animated: false }),

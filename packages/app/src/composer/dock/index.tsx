@@ -48,10 +48,22 @@ export function ComposerDock({
         : undefined,
     [surfaceSize?.height],
   );
-  const measureViewport = useCallback((event: import("react-native").LayoutChangeEvent) => {
-    const { width, height } = event.nativeEvent.layout;
-    if (height > 0) setSurfaceSize({ width, height });
-  }, []);
+  // The fullscreen frame re-measures when the surface's width changes. Inline, nothing reads the
+  // width, and holding it would re-render the dock at every step of a sidebar resize.
+  const followsWidth = fullscreen && panelActive;
+  const measureViewport = useCallback(
+    (event: import("react-native").LayoutChangeEvent) => {
+      const { width, height } = event.nativeEvent.layout;
+      if (height <= 0) return;
+      const followedWidth = followsWidth ? width : 0;
+      setSurfaceSize((current) =>
+        current?.width === followedWidth && current.height === height
+          ? current
+          : { width: followedWidth, height },
+      );
+    },
+    [followsWidth],
+  );
   const body = centered ? (
     <View ref={surfaceRef} style={styles.centered} onLayout={measureViewport}>
       <View style={styles.form}>
