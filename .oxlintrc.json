@@ -789,7 +789,6 @@
               "server/plugins/managed-update.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/manifest.test.ts": ["mkdtemp", "rm"],
               "server/plugins/plugin-notifications.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/plugins/plugin-paseo-api.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/plugin-subscriptions.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/plugin-subscriptions.perf.e2e.test.ts": ["mkdtemp", "rm"],
               "server/plugins/preparation.test.ts": ["mkdtemp", "rm"],
