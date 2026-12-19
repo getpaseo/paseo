@@ -57,20 +57,24 @@ function handleProfilerRender() {
   itemCommits += 1;
 }
 
-function mount(node: ReactNode): HTMLDivElement {
+/** Mounts a row in a padded box of the given width; `render` replaces what this row shows. */
+function mountRow(node: ReactNode, width: number) {
   const container = document.createElement("div");
-  container.style.cssText = "width:260px;padding:8px;";
+  container.style.cssText = `width:${width}px;padding:8px;`;
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
-    root.render(
-      <I18nextProvider i18n={i18n}>
-        <View style={WIDTH_244}>{node}</View>
-      </I18nextProvider>,
-    );
-  });
+  const render = (next: ReactNode) => {
+    act(() => {
+      root.render(<I18nextProvider i18n={i18n}>{next}</I18nextProvider>);
+    });
+  };
+  render(node);
   mounted.push({ root, container });
-  return container;
+  return { container, render };
+}
+
+function mount(node: ReactNode): HTMLDivElement {
+  return mountRow(<View style={WIDTH_244}>{node}</View>, 260).container;
 }
 
 afterEach(() => {
@@ -279,5 +283,138 @@ describe("UsageItemButton measurement and hover stability", () => {
     )!;
     expect(twoLineSkeleton.children.length).toBe(2);
     expect(trigger.getBoundingClientRect().height).toBeCloseTo(44, 0.5);
+  });
+});
+
+/** Resizes the row's box in the DOM, the way a sidebar drag does, with no React render involved. */
+function mountResizable(node: ReactNode, startWidth: number) {
+  const row = mountRow(node, startWidth);
+  return {
+    ...row,
+    resizeTo: async (width: number) => {
+      row.container.style.width = `${width}px`;
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    },
+  };
+}
+
+function summaryText(container: HTMLElement): string {
+  return Array.from(
+    container.querySelectorAll('[data-testid="sidebar-usage-pinned-value"]'),
+    (value) => value.textContent,
+  ).join("|");
+}
+
+function summaryMeterCount(container: HTMLElement): number {
+  return container.querySelectorAll('[data-testid="sidebar-usage-meter"]').length;
+}
+
+describe("UsageItemButton while its row resizes", () => {
+  function renderItem(state: UsageSidebarItemState) {
+    return (
+      <Profiler id="usage-item" onRender={handleProfilerRender}>
+        <UsageItemButton
+          label="Usage"
+          state={state}
+          errorLabel="Error"
+          onPress={NOOP}
+          typographyKey="14:system"
+        />
+      </Profiler>
+    );
+  }
+
+  async function settle(container: HTMLElement) {
+    await expect
+      .poll(() =>
+        container.querySelector('[data-testid="sidebar-usage"]')?.getAttribute("aria-busy"),
+      )
+      .toBe("false");
+    await expect
+      .poll(() => container.querySelectorAll('[data-testid="sidebar-usage-measure"]').length)
+      .toBe(0);
+  }
+
+  it("renders only when a width changes the layout, and ends on the layout the final width fits", async () => {
+    const { container, resizeTo } = mountResizable(renderItem(STATE_1), 260);
+    await settle(container);
+    const wideSummary = summaryText(container);
+    expect(wideSummary).toContain("31%");
+    expect(summaryMeterCount(container)).toBe(1);
+
+    // A drag from 260 down to 200 passes through many widths that fit the same layout.
+    itemCommits = 0;
+    for (let width = 256; width >= 200; width -= 4) {
+      await resizeTo(width);
+    }
+    const commitsWithinOneLayout = itemCommits;
+    expect(summaryText(container)).toBe(wideSummary);
+
+    // Down to a width that only fits the values: the layout changes once, at the width that does it.
+    itemCommits = 0;
+    for (let width = 196; width >= 40; width -= 4) {
+      await resizeTo(width);
+    }
+    const commitsAcrossLayouts = itemCommits;
+    await expect.poll(() => summaryText(container)).toBe("31%");
+
+    // The same width, reached by a fresh mount, shows the same summary.
+    const fresh = mountResizable(renderItem(STATE_1), 40);
+    await settle(fresh.container);
+    expect(summaryText(fresh.container)).toBe(summaryText(container));
+    expect(summaryMeterCount(container)).toBe(0);
+    expect(summaryMeterCount(fresh.container)).toBe(0);
+
+    // Back to a wide row: the item returns to the layout it started in.
+    await resizeTo(260);
+    await expect.poll(() => summaryText(container)).toBe(wideSummary);
+    expect(summaryMeterCount(container)).toBe(1);
+
+    // 15 four-pixel steps inside a layout, then 40 that cross a few: a commit per layout change,
+    // not one per step.
+    expect(commitsWithinOneLayout).toBeLessThanOrEqual(3);
+    expect(commitsAcrossLayouts).toBeLessThanOrEqual(12);
+  });
+
+  it("lays out new content for the row's width now, not the width it last changed a layout at", async () => {
+    const threeValues: PinnedUsageSource = {
+      ...makeSource("30%"),
+      values: ["30%", "31%", "32%"].map((percent, index) =>
+        Object.assign({}, makeSource(percent).values[0]!, { key: `claude:acct/${index}` }),
+      ),
+    };
+    const THREE_VALUES_STATE: UsageSidebarItemState = {
+      kind: "summary",
+      sources: [threeValues],
+      complete: true,
+    };
+    // Where three values stop fitting their labels depends on the font, so find it here: the widest
+    // row, in steps of 20, that shows only their values.
+    let narrowWidth = 260;
+    for (; narrowWidth > 60; narrowWidth -= 20) {
+      const probe = mountRow(renderItem(THREE_VALUES_STATE), narrowWidth);
+      await settle(probe.container);
+      if (!summaryText(probe.container).includes("5h")) break;
+    }
+    // The three labels fit the starting width, so staleness there and the width now differ.
+    expect(narrowWidth).toBeLessThan(260);
+    const fresh = mountRow(renderItem(THREE_VALUES_STATE), narrowWidth);
+    await settle(fresh.container);
+    expect(summaryText(fresh.container)).toBe("30%|31%|32%");
+
+    // One value fits its labels at that width as at 260, so the row's shrink changes nothing.
+    const { container, resizeTo, render } = mountResizable(renderItem(STATE_1), 260);
+    await settle(container);
+    expect(summaryMeterCount(container)).toBe(1);
+    await resizeTo(narrowWidth);
+    expect(summaryText(container)).toContain("31% 5h");
+    // Its meter is still there, so the row never changed layout and holds the width it had at 260.
+    expect(summaryMeterCount(container)).toBe(1);
+
+    // Three values do not fit their labels at that width: only their values do.
+    render(renderItem(THREE_VALUES_STATE));
+    await expect.poll(() => summaryText(container)).toContain("32%");
+    await settle(container);
+    expect(summaryText(container)).toBe(summaryText(fresh.container));
   });
 });
