@@ -154,10 +154,10 @@ export function formatAgentActivityTranscript(
   if (tailCount === 0) {
     return "";
   }
-  return curateAgentActivity(
-    timelineItems,
-    tailCount !== undefined ? { maxItems: tailCount } : undefined,
-  );
+  return curateAgentActivity(timelineItems, {
+    maxItems: tailCount,
+    includeErrorNotifications: true,
+  });
 }
 
 /**
@@ -236,7 +236,9 @@ export function createFollowTranscriptWriter(
     const projected = projectAgentActivityItems(history.items);
     historyItems = selectTailItems(projected, history.tailCount);
   }
-  const historyTranscript = curateProjectedActivityEntries(historyItems)
+  const historyTranscript = curateProjectedActivityEntries(historyItems, {
+    includeErrorNotifications: true,
+  })
     .map((entry) => entry.text)
     .join("\n");
   if (historyTranscript && historyTranscript !== NO_ACTIVITY_MESSAGE) {
