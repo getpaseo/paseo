@@ -1489,6 +1489,36 @@ describe("ACP transformer SDK boundary", () => {
     `),
     ).toEqual([]);
   });
+
+  it("types AcpOptions.resolveLaunchArgs accepting ProviderLaunch and returning readonly string[]", () => {
+    expect(
+      typeErrors(`
+      import { runAcpProvider, type AcpOptions } from "@getpaseo/plugin/server/acp";
+      import type { ProviderLaunch } from "@getpaseo/plugin/server/provider";
+
+      const valid: AcpOptions = {
+        resolveLaunchArgs(launch: ProviderLaunch): readonly string[] {
+          return launch.env.CUSTOM_DIR ? ["--dir", launch.env.CUSTOM_DIR, ...launch.args] : launch.args;
+        },
+      };
+
+      const invalidReturn: AcpOptions = {
+        // @ts-expect-error resolveLaunchArgs must return readonly string[]
+        resolveLaunchArgs() {
+          return "--dir";
+        },
+      };
+
+      void runAcpProvider({
+        id: "acp-launch-args",
+        label: "ACP Launch Args",
+        command: ["agent", "acp"],
+        acpOptions: valid,
+      });
+      void invalidReturn;
+    `),
+    ).toEqual([]);
+  });
 });
 
 describe("composer pill item SDK boundary", () => {

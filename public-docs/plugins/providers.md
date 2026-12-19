@@ -849,6 +849,12 @@ Set `acpOptions.perModelThinkingOptions` for an agent that lists `thought_level`
 the selected model. Catalog discovery selects each model in turn and gives it the thinking options
 the agent lists for it. A model without a `thought_level` option gets no thinking picker.
 
+Set `acpOptions.resolveLaunchArgs` when a command-backed CLI needs flags derived from the merged
+provider and per-session environment. Paseo calls it before spawning each probe or session process
+(without `wrap` or `cwd`) and passes the resolved launch to `spawnProcess` and session observers.
+Probe launches only carry provider-level environment variables, so catalog and session discovery use
+the provider-level configuration.
+
 Use `createSessionObserver` on an `AcpTransformer` to publish provider subsessions (`session.subsession`)
 or companion timeline updates alongside an ACP session. Paseo advertises `session.subsession` when a
 transformer implements this hook, passes the Paseo session ID, native ACP session ID, launch and
