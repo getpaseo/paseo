@@ -988,6 +988,7 @@ export class VoiceAssistantWebSocketServer {
           onAccepted,
         ),
       isRunning: (agentId) => agentManager.hasInFlightRun(agentId),
+      isProviderFailed: (agentId) => agentManager.getAgent(agentId)?.lifecycle === "error",
       canSteerDeferredTurn: (agentId) => agentManager.canSteerDeferredTurn(agentId),
       canSteer: (agentId) => agentManager.canSteer(agentId),
       isCompacting: (agentId) => agentManager.isCompacting(agentId),

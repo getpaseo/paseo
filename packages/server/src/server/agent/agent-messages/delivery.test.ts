@@ -4784,6 +4784,80 @@ test("promote resolves dispatched: [] and keeps the row queued and unheld when S
   await failDelivery.close();
 });
 
+test("retains dispatch failures and follow-ups until the provider recovers", async () => {
+  const clock = createClock();
+  const listeners = new Set<(id: string) => void>();
+  const attempts: string[][] = [];
+  const delivered: string[] = [];
+  let failed = false;
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isProviderFailed: () => failed,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    dispatch: async (request) => {
+      expect(request.admit()).toBe(true);
+      attempts.push([...request.messageIds]);
+      if (attempts.length === 1) {
+        failed = true;
+        for (const listener of listeners) listener("recipient");
+        throw new Error("usage_limit_exceeded");
+      }
+      return "turn_started";
+    },
+    onDelivered: async ({ id }) => {
+      delivered.push(id);
+    },
+    onError: (error) => {
+      throw error;
+    },
+  });
+  try {
+    const first = await delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "first",
+      text: "First prompt",
+      activeTurnBehavior: "interrupt",
+    });
+    await expect
+      .poll(async () => (await delivery.list("recipient")).items)
+      .toMatchObject([{ id: "first", state: "queued", urgency: null }]);
+    expect(attempts).toEqual([["first"]]);
+    expect(delivered).toEqual([]);
+
+    const followUp = await delivery.enqueue({
+      recipientId: "recipient",
+      messageId: "follow-up",
+      text: "Follow-up",
+      activeTurnBehavior: "interrupt",
+    });
+    clock.advance(120_000);
+    await delivery.waitForDispatch("recipient", new AbortController().signal);
+    expect(attempts).toEqual([["first"]]);
+    expect(delivery.hasReadyFollowUp("recipient")).toBe(false);
+    expect(await delivery.list("recipient")).toMatchObject({
+      held: false,
+      items: [
+        { id: "first", state: "queued", urgency: null },
+        { id: "follow-up", state: "queued", urgency: null },
+      ],
+    });
+
+    failed = false;
+    for (const listener of listeners) listener("recipient");
+    await expect(first.dispatched).resolves.toBe("turn_started");
+    await expect(followUp.dispatched).resolves.toBe("turn_started");
+    expect(attempts).toEqual([["first"], ["first", "follow-up"]]);
+    expect(delivered).toEqual(["first", "follow-up"]);
+    expect(await delivery.list("recipient")).toEqual({ held: false, items: [] });
+  } finally {
+    await delivery.close();
+  }
+});
+
 test("Stop leaves both human prompts and system-origin messages unheld and drains both in FIFO order on idle", async () => {
   const clock = createClock();
   let running = true;

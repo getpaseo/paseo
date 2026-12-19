@@ -228,6 +228,8 @@ interface Dependencies {
   ) => Promise<void>;
   /** Includes admitted starts and provider turns, including compaction. */
   isRunning?: (recipientId: string) => boolean;
+  /** A failed provider needs to recover before the automatic queue can run again. */
+  isProviderFailed?: (recipientId: string) => boolean;
   /** A running recipient that can accept a queued prompt without interrupting its turn. */
   canSteerDeferredTurn?: (recipientId: string) => boolean;
   /** The recipient's provider can take a message into a running turn. */
@@ -549,6 +551,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
 
   const isRunning = (recipientId: string): boolean =>
     Boolean(dependencies.isRunning?.(recipientId));
+  const isProviderFailed = (recipientId: string): boolean =>
+    Boolean(dependencies.isProviderFailed?.(recipientId));
   const isCompacting = (recipientId: string): boolean =>
     Boolean(dependencies.isCompacting?.(recipientId));
   const isBusy = (recipientId: string): boolean =>
@@ -714,7 +718,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       idleOnly,
       steerOnly: softSteer,
       admit() {
-        if (messages.some(isWithdrawn) || stopped()) return false;
+        if (messages.some(isWithdrawn) || stopped() || isProviderFailed(recipientId)) return false;
         for (const message of messages) message.state = "claimed";
         return true;
       },
@@ -972,6 +976,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   function hasReadyFollowUp(recipientId: string): boolean {
     const inbox = inboxes.get(recipientId);
     if (closed || !inbox || inbox.phase !== "waiting" || inbox.restoring) return false;
+    if (isProviderFailed(recipientId)) return false;
     if (dependencies.hasPendingPermission?.(recipientId) || isCompacting(recipientId)) return false;
     const group = headGroup(inbox.messages);
     return group.length > 0 && !group.some((message) => message.retryCoolingDown);
@@ -986,7 +991,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   /** After an operation, a waiting queue keeps polling for the turn to end. */
   function rest(recipientId: string): void {
     const inbox = inboxes.get(recipientId);
-    if (closed || !inbox || inbox.advancing) return;
+    if (closed || !inbox || inbox.advancing || isProviderFailed(recipientId)) return;
     if (inbox.phase !== "held" && !inbox.restoring) {
       scheduleSoftSteer(recipientId, inbox);
     }
@@ -1017,7 +1022,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     stopped: () => boolean,
   ): Promise<void> {
     await clearUrgency(recipientId, failedMessages);
-    if (closed || stopped()) return;
+    if (closed || stopped() || isProviderFailed(recipientId)) return;
     // Skip any message that was withdrawn while `clearUrgency` was in flight.
     const active = failedMessages.filter(isQueued);
     if (!active.length) {
@@ -1091,6 +1096,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       await handBack(recipientId, messages);
       return "done";
     }
+    if (isProviderFailed(recipientId)) {
+      await handBack(recipientId, messages);
+      await clearUrgency(recipientId, messages.filter(isQueued));
+      return "done";
+    }
     // A withdrawal invalidated this exact prompt, or a steer's turn ended first: try again.
     if (messages.some(isWithdrawn) || error instanceof AgentTurnChangedError) {
       await handBack(recipientId, messages);
@@ -1157,11 +1167,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   ): Promise<void> {
     for (;;) {
       const prepared = await prepare(recipientId, batch);
-      if (!prepared.length || stopped() || closed) return;
+      if (!prepared.length || stopped() || closed || isProviderFailed(recipientId)) return;
       const dispatching = await markDispatching(recipientId, prepared);
       if (!dispatching.length) return;
       const messages = messagesOf(dispatching);
-      if (stopped() || closed) return handBack(recipientId, messages);
+      if (stopped() || closed || isProviderFailed(recipientId)) {
+        return handBack(recipientId, messages);
+      }
       if (messages.some(isWithdrawn)) {
         await handBack(recipientId, messages);
         continue;
@@ -1198,7 +1210,8 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   ): Promise<void> {
     const tryRunOutOfBand = dependencies.tryRunOutOfBand;
     if (!tryRunOutOfBand) return;
-    const due = (): boolean => !closed && !stopped() && stillDue();
+    const due = (): boolean =>
+      !closed && !stopped() && !isProviderFailed(recipientId) && stillDue();
     for (const candidate of candidates) {
       if (!due()) return;
       if (!isOfferable(candidate)) continue;
@@ -1315,7 +1328,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     onDispatched?: (ids: readonly string[]) => void,
   ): Promise<void> {
     await Promise.allSettled(ahead.map((message) => message.saved));
-    if (stopped()) return;
+    if (stopped() || isProviderFailed(recipientId)) return;
     const urgent = ahead.filter(isUrgent);
     if (urgent.length && !isCompacting(recipientId)) {
       // A command the provider runs beside the turn replaces nothing, so it takes nothing along.
@@ -1430,6 +1443,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     clearCap(inbox);
     clearSoftSteerTimer(inbox);
     inbox.phase = "waiting";
+    if (isProviderFailed(recipientId)) return;
     const group = headGroup(inbox.messages);
     if (
       group.some((message) => message.retryCoolingDown) &&
@@ -1836,6 +1850,11 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   const unsubscribe = dependencies.subscribe?.((recipientId) => {
     const inbox = inboxes.get(recipientId);
     if (!inbox || inbox.phase === "held" || inbox.restoring) return;
+    if (isProviderFailed(recipientId)) {
+      attempt(recipientId);
+      notifyIfFollowUpCleared(recipientId);
+      return;
+    }
     if (isCompacting(recipientId)) return;
     if (inbox.phase === "waiting" && !isRunning(recipientId)) {
       attempt(recipientId);
@@ -1878,6 +1897,7 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
   }
 
   function resolveEnqueueBehavior(message: Message): AgentMessageBehavior {
+    if (isProviderFailed(message.recipientId)) return "queue";
     const requestedBehavior = message.activeTurnBehavior ?? "queue";
     if (requestedBehavior !== "steer") return requestedBehavior;
     // Any message carrying soft-steer policy metadata routes through the cooperative
@@ -2128,6 +2148,9 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
     },
     async promote(recipientId, messageId, urgency) {
       if (closed) throw new Error("Agent message delivery is closed");
+      if (isProviderFailed(recipientId)) {
+        throw new Error("The agent must recover before sending queued messages");
+      }
       const before = inboxes.get(recipientId);
       const stopped = before ? watchForStop(before) : () => false;
       const result = await store.promote(recipientId, messageId, urgency);
@@ -2239,7 +2262,13 @@ export function createAgentMessageDelivery(dependencies: Dependencies): AgentMes
       const checkpoint = new Promise<void>((resolve) => {
         const check = (agentId: string) => {
           if (agentId !== recipientId) return;
-          if (dependencies.hasPendingPermission?.(recipientId) || isHeld(recipientId)) resolve();
+          if (
+            dependencies.hasPendingPermission?.(recipientId) ||
+            isHeld(recipientId) ||
+            isProviderFailed(recipientId)
+          ) {
+            resolve();
+          }
         };
         unsubscribeCheckpoint = dependencies.subscribe?.(check);
         // Re-check checkpoint readiness on any queue change (e.g. pending permissions).
