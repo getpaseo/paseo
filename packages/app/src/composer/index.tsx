@@ -10,6 +10,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { MutableDaemonConfig } from "@getpaseo/protocol/messages";
 import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import type { PromptSelection } from "@/rich-text";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -1125,7 +1126,7 @@ function ComposerContentImpl({
   const isComposerLocked = resolveIsComposerLocked(submitBehavior, isSubmitLoading);
 
   const replaceUserInput = useCallback(
-    (text: string, selection?: { start: number; end: number }, options?: PromptReplaceOptions) => {
+    (text: string, selection?: PromptSelection, options?: PromptReplaceOptions) => {
       if (messageInputRef.current) {
         messageInputRef.current.replaceText(text, selection, options);
         return;
@@ -1885,7 +1886,8 @@ function ComposerContentImpl({
       );
       if (recalledText === null) return false;
       event.preventDefault();
-      replaceUserInput(recalledText);
+      // Browsing history is an edit the user can undo, back to the empty draft too.
+      replaceUserInput(recalledText, undefined, { undoable: true });
       return true;
     },
     [agentId, recall, replaceUserInput, serverId],

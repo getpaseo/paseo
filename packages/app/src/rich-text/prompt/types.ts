@@ -48,6 +48,10 @@ export interface PromptEditorAppearance {
   lineHeight: number;
   textColor: string;
   placeholderColor: string;
+  /** Applied on the web. The native text input keeps the caret in `textColor`. */
+  caretColor: string;
+  /** Applied on the web. The native text input keeps the platform's selection color. */
+  selectionColor: string;
 }
 
 /**
@@ -55,7 +59,10 @@ export interface PromptEditorAppearance {
  * `onSelectionChange`; the caller already knows what it asked for.
  */
 export interface PromptReplaceOptions {
-  /** Record the edit in the editor's Undo history instead of starting a fresh one. */
+  /**
+   * Whether the edit is one step in the editor's Undo history. The web editor records it unless
+   * this is `false`. The native text input keeps its own history out of it unless this is `true`.
+   */
   undoable?: boolean;
 }
 
@@ -66,9 +73,7 @@ export interface PromptEditorHandle {
   getText(): string;
   getSnapshot(): PromptSnapshot;
   /**
-   * Turns the current text into `text`. An editor that keeps its own undo history records this as
-   * one undo step. The plain platform input replaces its value, which drops the browser's history
-   * unless `options.undoable` asks it to record the edit.
+   * Turns the current text into `text`, as one undo step where `options.undoable` allows it.
    */
   replaceText(text: string, selection?: PromptSelection, options?: PromptReplaceOptions): void;
   setSelection(selection: PromptSelection): void;

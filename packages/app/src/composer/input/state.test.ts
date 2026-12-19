@@ -9,6 +9,7 @@ import {
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
+  resolvePromptResetKey,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
   resolveShouldSubmitOnEnter,
@@ -644,6 +645,18 @@ describe("composer surface text", () => {
     expect(resolveComposerSurfaceText("Live edited draft", replacement, "draft:0")).toBe(
       "Live edited draft",
     );
+  });
+});
+
+describe("prompt reset key", () => {
+  it("reloads the editor, dropping its undo history, when a draft loads", () => {
+    const hydrated = { kind: "hydrated" as const, key: "agent:1", text: "Saved draft" };
+    expect(resolvePromptResetKey("agent:0", hydrated)).toBe("agent:1");
+  });
+
+  it("keeps undo history when the composer rewrites the text being edited", () => {
+    const replaced = { kind: "replace" as const, key: "agent:2", text: "Rewritten" };
+    expect(resolvePromptResetKey("agent:1", replaced)).toBe("agent:1");
   });
 });
 
