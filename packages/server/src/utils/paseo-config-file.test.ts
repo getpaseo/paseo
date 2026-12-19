@@ -1020,6 +1020,28 @@ describe("ProjectConfigStore observation and projection", () => {
     });
   });
 
+  it("resumes reporting edits when a missing workspace returns", async () => {
+    const root = join(makeRoot(), "workspace");
+    const observer = new FileObserver();
+    const store = makeStore(observer);
+    let changes = 0;
+    const release = store.observe({ repoRoot: root, onChange: () => changes++ });
+    try {
+      expect(await store.readForProjection(root)).toEqual({ ok: true, config: null });
+      mkdirSync(root);
+      const path = join(root, "paseo.json");
+      writeFileSync(path, JSON.stringify({ scripts: { dev: { command: "first" } } }));
+      await vi.waitFor(() => expect(changes).toBeGreaterThan(0), { timeout: 4000 });
+      const beforeEdit = changes;
+      writeFileSync(path, JSON.stringify({ scripts: { dev: { command: "second" } } }));
+      await vi.waitFor(() => expect(changes).toBeGreaterThan(beforeEdit));
+      await waitUntilWatchedReady(store, root);
+    } finally {
+      release();
+      observer.dispose();
+    }
+  });
+
   it("works end-to-end with a real FileObserver on create, edit, and delete", async () => {
     const root = makeRoot();
     const configPath = join(root, "paseo.json");
