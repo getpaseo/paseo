@@ -602,7 +602,11 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         pathname,
       })}
     >
-      <SheetHostScope enabled={isCompactLayout}>{surface}</SheetHostScope>
+      <SheetHostScope enabled={isCompactLayout}>
+        {surface}
+        {/* Keep window actions above the workspace but below compact sheets and their backdrops. */}
+        <WindowLayoutActionsHost />
+      </SheetHostScope>
     </AppContainerLifetime>
   );
 }
@@ -945,7 +949,6 @@ function RootOverlayProviders({ children }: { children: ReactNode }) {
       <PortalProvider>
         <BottomSheetModalProvider>
           {children}
-          <WindowLayoutActionsHost />
           <WorkspaceTabCloseErrorToasts />
         </BottomSheetModalProvider>
       </PortalProvider>
