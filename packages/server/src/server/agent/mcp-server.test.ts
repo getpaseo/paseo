@@ -996,14 +996,23 @@ describe("bundled Paseo skill", () => {
     expect(createAgent).toContain("<provider>/<model>");
     expect(createAgent).not.toMatch(/[\w.-]+\/[\w.-]+/);
     const commands = lines.filter((line) => line.startsWith("paseo run "));
-    expect(commands).toContainEqual(expect.stringContaining("--workspace <workspace-id>"));
-    expect(commands).toContainEqual(expect.stringContaining("--new-workspace worktree"));
-    for (const command of commands) {
-      expect(command.match(/--provider(?:=|\s+)\S+/g)).toEqual([
-        expect.stringMatching(/^--provider(?:=|\s+)<provider>(?:\/<model>)?$/),
-      ]);
+    const launches = commands.map((command) => {
       expect(command).not.toMatch(/--(?:mode|model)(?:=|\s)/);
-    }
+      const providers = [...command.matchAll(/--provider(?:=|\s+)(\S+)/g)];
+      expect(providers).toHaveLength(1);
+      const provider = providers[0]?.[1];
+      expect(provider).toBeOneOf(["<provider>", "<provider>/<model>"]);
+      return { provider, command };
+    });
+    const existing = expect.stringContaining("--workspace <workspace-id>");
+    const worktree = expect.stringContaining("--new-workspace worktree");
+    expect(launches).toEqual(
+      expect.arrayContaining([
+        { provider: "<provider>/<model>", command: existing },
+        { provider: "<provider>/<model>", command: worktree },
+        { provider: "<provider>", command: existing },
+      ]),
+    );
   });
 
   it("documents only advertised create_workspace input names", async () => {
