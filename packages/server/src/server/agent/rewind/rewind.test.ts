@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { ensureAgentLoaded, loadAgentHistory } from "../agent-loading.js";
@@ -71,7 +71,7 @@ async function createFlakyStorage(): Promise<FlakyAgentStorage> {
 
 async function createRewindHarness(
   session = new FakeRewindSession(),
-  options: { registry?: AgentStorage } = {},
+  options: { interruptSessionMs?: number; registry?: AgentStorage } = {},
 ) {
   const backend = new DeferredTimelineBackend();
   const client = new FakeRewindClient(session);
@@ -81,6 +81,9 @@ async function createRewindHarness(
     idFactory: () => "00000000-0000-4000-8000-000000000901",
     timeline: new AgentTimeline(backend),
     registry: options.registry,
+    rescueTimeouts: options.interruptSessionMs
+      ? { interruptSessionMs: options.interruptSessionMs }
+      : undefined,
   });
   const agent = await manager.createAgent({ provider: "claude", cwd: process.cwd() }, undefined, {
     workspaceId: undefined,
@@ -95,8 +98,14 @@ async function reloadAgent(manager: AgentManager, agentId: string) {
 }
 
 /** A conversation the provider answers, with no history before Paseo's first prompt. */
-async function createConversationHarness(options: { registry?: AgentStorage } = {}) {
-  const session = new FakeRewindSession();
+async function createConversationHarness(
+  options: {
+    interruptSessionMs?: number;
+    registry?: AgentStorage;
+    session?: FakeRewindSession;
+  } = {},
+) {
+  const session = options.session ?? new FakeRewindSession();
   session.holdTurns = false;
   session.history = [];
   const harness = await createRewindHarness(session, options);
@@ -725,6 +734,101 @@ describe("AgentManager rewind run ownership", () => {
       lifecycle: "running",
       activeForegroundTurnId: "turn-1",
     });
+  });
+
+  async function startPublishingRewind() {
+    const publishing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    class PublishingSession extends FakeRewindSession {
+      override async revertConversation(input: { messageId: string }) {
+        publishing.resolve();
+        await finish.promise;
+        return super.revertConversation(input);
+      }
+    }
+    const { manager, agentId, prompt } = await createConversationHarness({
+      session: new PublishingSession(),
+      interruptSessionMs: 20,
+    });
+    await prompt("message-1");
+    const rewind = manager.rewind(agentId, "message-1", "conversation");
+    await publishing.promise;
+    return {
+      manager,
+      agentId,
+      prompt,
+      async commit() {
+        finish.resolve();
+        await rewind;
+      },
+    };
+  }
+
+  test("Stop refuses to release a conversation rewind still committing after interruption", async () => {
+    const { manager, agentId, commit } = await startPublishingRewind();
+    try {
+      expect(await manager.cancelAgentRun(agentId)).toEqual({ status: "refused" });
+      expect(() => manager.streamAgent(agentId, "too early")).toThrow("already has an active run");
+    } finally {
+      await commit();
+    }
+    expect(manager.hasInFlightRun(agentId)).toBe(false);
+  });
+
+  test("a replacement interrupts a cancellable rewind and starts after it settles", async () => {
+    const started = Promise.withResolvers<void>();
+    const interrupted = Promise.withResolvers<void>();
+    class CancellableSession extends FakeRewindSession {
+      override async revertConversation(): Promise<never> {
+        started.resolve();
+        await interrupted.promise;
+        throw new RewindNotAppliedError("Rewind stopped");
+      }
+      override async interrupt() {
+        interrupted.resolve();
+      }
+    }
+    const { manager, agentId, prompt, activeTexts } = await createConversationHarness({
+      session: new CancellableSession(),
+    });
+    await prompt("first");
+    const rewind = expect(manager.rewind(agentId, "first", "conversation")).rejects.toThrow(
+      "Rewind stopped",
+    );
+    await started.promise;
+    // Advance only the start wait. Timeline cleanup uses real immediates while the settlement clock stays paused.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const replacement = manager.replaceAgentRun(agentId, "replacement", {
+        clientMessageId: "replacement",
+      });
+      await vi.advanceTimersToNextTimerAsync();
+      await Array.fromAsync(await replacement);
+    } finally {
+      vi.useRealTimers();
+      interrupted.resolve();
+      await rewind;
+    }
+    await manager.flush();
+    expect(await activeTexts()).toEqual([
+      "first",
+      "reply to first",
+      "replacement",
+      "reply to replacement",
+    ]);
+  });
+
+  test("a refused replacement leaves the agent available after rewind commits", async () => {
+    const { manager, agentId, prompt, commit } = await startPublishingRewind();
+    try {
+      await expect(manager.replaceAgentRun(agentId, "replacement")).rejects.toThrow(
+        "Cannot replace agent",
+      );
+    } finally {
+      await commit();
+    }
+    expect(manager.hasInFlightRun(agentId)).toBe(false);
+    await prompt("next prompt");
   });
 
   test("blocks new prompts immediately and until the rewind settles", async () => {

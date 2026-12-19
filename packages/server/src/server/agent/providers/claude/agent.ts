@@ -106,6 +106,7 @@ import {
   realClaudeRewindSdk,
   revertClaudeConversation,
   revertClaudeFiles,
+  type ClaudeFork,
   type ClaudeRewindSdk,
 } from "./rewind.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
@@ -2809,6 +2810,7 @@ class ClaudeAgentSession implements AgentSession {
   private turnState: TurnState = "idle";
   private readonly turnNamespace = randomUUID();
   private nextTurnOrdinal = 1;
+  private currentRewind: AbortController | null = null;
   private cancelCurrentTurn: (() => void) | null = null;
   private cachedRuntimeInfo: AgentRuntimeInfo | null = null;
   private lastOptionsModel: string | null = null;
@@ -3173,6 +3175,10 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async interrupt(): Promise<void> {
+    if (this.currentRewind) {
+      this.currentRewind.abort();
+      return;
+    }
     if (this.cancelCurrentTurn) {
       this.cancelCurrentTurn();
       return;
@@ -3631,6 +3637,7 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async close(): Promise<void> {
+    this.currentRewind?.abort();
     this.logger.trace(
       {
         agentId: this.agentId,
@@ -3738,60 +3745,118 @@ class ClaudeAgentSession implements AgentSession {
   }
 
   async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
+    return this.rewindConversation({ ...input, restoreFiles: false });
+  }
+
+  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
+    return this.rewindConversation({ ...input, restoreFiles: true });
+  }
+
+  private async rewindConversation(input: {
+    messageId: string;
+    restoreFiles: boolean;
+  }): Promise<ConversationRewindCut> {
+    const rewind = new AbortController();
+    this.currentRewind = rewind;
+    try {
+      return await this.applyConversationRewind({ ...input, signal: rewind.signal });
+    } finally {
+      if (this.currentRewind === rewind) this.currentRewind = null;
+    }
+  }
+
+  private async applyConversationRewind({
+    messageId: targetId,
+    signal,
+    restoreFiles,
+  }: {
+    messageId: string;
+    signal: AbortSignal;
+    restoreFiles: boolean;
+  }): Promise<ConversationRewindCut> {
     let target: ClaudeConversationRewindTarget;
     try {
       await this.ensureHistoryReady();
-      target = await this.resolveConversationRewindTarget(input.messageId);
+      target = await this.resolveConversationRewindTarget(targetId);
+      signal.throwIfAborted();
     } catch (error) {
       throw RewindNotAppliedError.from(error);
     }
+    const restoreWorkspace = async () => {
+      signal.throwIfAborted();
+      if (!restoreFiles) return;
+      try {
+        await this.restoreFiles({ targetId, signal });
+      } catch (error) {
+        throw RewindNotAppliedError.from(error);
+      }
+      if (signal.aborted)
+        throw new RewindNotAppliedError(
+          "Workspace files were restored, but the conversation rewind was stopped.",
+        );
+    };
     if (target.kind === "fresh-session") {
+      await restoreWorkspace();
       this.startFreshConversationSession();
       return { kind: "after", retainedMessageId: null };
     }
     // A fork leaves the original session as it was; the rewind happened once this session
     // continues the fork instead.
     const currentSessionId = this.claudeSessionId;
-    let failure: unknown = null;
     try {
       await revertClaudeConversation({
         sdk: this.rewindSdk,
+        signal,
         sessionId: currentSessionId,
         transcriptPath: currentSessionId ? await this.resolveHistoryPath(currentSessionId) : null,
         messageId: target.messageId,
         resolveMessageId: (messageId) => this.resolveClaudeMessageId(messageId),
-        setSessionId: (sessionId) => this.rebindConversationSession(sessionId),
+        adoptFork: async (fork) => {
+          const { sessionId } = fork;
+          await restoreWorkspace();
+          try {
+            await this.rebindConversationSession(fork, signal);
+            if (this.claudeSessionId !== sessionId)
+              throw new Error("Claude did not switch to the rewound session");
+          } catch (error) {
+            if (this.claudeSessionId === sessionId) {
+              this.logger.warn(
+                { err: error },
+                "Claude rewound the conversation but failed afterwards",
+              );
+              return;
+            }
+            if (restoreFiles)
+              throw new RewindNotAppliedError(
+                "Workspace files were restored, but the conversation did not switch.",
+                { cause: error },
+              );
+            throw error;
+          }
+        },
       });
     } catch (error) {
-      failure = error;
-    }
-    if (this.claudeSessionId === currentSessionId) {
-      throw RewindNotAppliedError.from(
-        failure ?? new Error("Claude did not switch to the rewound session"),
-      );
-    }
-    if (failure) {
-      this.logger.warn({ err: failure }, "Claude rewound the conversation but failed afterwards");
+      throw RewindNotAppliedError.from(error);
     }
     return target.cut;
   }
 
   async revertFiles(input: { messageId: string }): Promise<void> {
-    await this.ensureHistoryReady();
-    const messageId = await this.resolveClaudeMessageId(input.messageId);
-    await revertClaudeFiles({
-      query: await this.ensureQuery(),
-      messageId,
-    });
+    return this.restoreFiles({ targetId: input.messageId });
   }
 
-  async revertBoth(input: { messageId: string }): Promise<ConversationRewindCut> {
-    try {
-      await this.revertFiles(input);
-    } catch (error) {
-      throw RewindNotAppliedError.from(error);
-    }
-    return this.revertConversation(input);
+  private async restoreFiles({
+    targetId,
+    signal,
+  }: {
+    targetId: string;
+    signal?: AbortSignal;
+  }): Promise<void> {
+    await this.ensureHistoryReady();
+    const messageId = await this.resolveClaudeMessageId(targetId);
+    const query = await this.ensureQuery();
+    signal?.throwIfAborted();
+    await revertClaudeFiles({ query, messageId });
   }
 
   private resolveSlashCommandInvocation(prompt: AgentPromptInput): SlashCommandInvocation | null {
@@ -3956,12 +4021,17 @@ class ClaudeAgentSession implements AgentSession {
     return candidates;
   }
 
-  private rebindConversationSession(sessionId: string): Promise<void> {
+  private rebindConversationSession(fork: ClaudeFork, signal: AbortSignal): Promise<void> {
+    const { sessionId } = fork;
     const previousReady = this.ensureHistoryReady();
     const rebind = (async () => {
       await previousReady;
+      signal.throwIfAborted();
       await this.retireQuery();
+      signal.throwIfAborted();
       if (this.closed) return;
+      // Publication commits the switch. An import can now refer to this transcript.
+      await fork.publish();
       const oldSessionId = this.claudeSessionId;
       this.claudeSessionId = sessionId;
       this.pendingFreshSessionId = null;
