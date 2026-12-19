@@ -1,4 +1,5 @@
 import {
+  chmod,
   mkdir as makeDir,
   mkdtemp,
   readFile as readFsFile,
@@ -7,7 +8,7 @@ import {
   writeFile as writeFsFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { AgentStorage } from "./agent-storage.js";
 import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
@@ -3225,6 +3226,105 @@ describe("plugin provider launch and status", () => {
     }
   });
 
+  test("falls back to ~/.local/bin and %USERPROFILE%\\.local\\bin when PATH misses a default command", async () => {
+    const originalPath = process.env.PATH;
+    const originalHome = process.env.HOME;
+    const originalUserProfile = process.env.USERPROFILE;
+    const originalXdgBinHome = process.env.XDG_BIN_HOME;
+    const logger = createTestLogger();
+    const registry = new PluginAgentClientRegistry(logger);
+
+    try {
+      // Canonicalize mkdtemp so Windows 8.3 short temp paths (RUNNER~1) match realpath().
+      const home = await realpath(await mkdtemp(join(tmpdir(), "paseo-plugin-local-bin-")));
+      try {
+        const emptyPathDir = join(home, "empty-path");
+        const localBinDir = join(home, ".local", "bin");
+        const commandName = "paseo-test-local-bin-cli";
+        const binFile = join(
+          localBinDir,
+          process.platform === "win32" ? `${commandName}.cmd` : commandName,
+        );
+        await makeDir(emptyPathDir, { recursive: true });
+        await makeDir(localBinDir, { recursive: true });
+        await writeFsFile(
+          binFile,
+          process.platform === "win32" ? "@echo off\r\necho 1.0.0\r\n" : "#!/bin/sh\necho 1.0.0\n",
+        );
+        if (process.platform !== "win32") await chmod(binFile, 0o755);
+
+        process.env.PATH = emptyPathDir;
+        process.env.HOME = home;
+        process.env.USERPROFILE = home;
+        delete process.env.XDG_BIN_HOME;
+
+        const harness = createProviderHarness();
+        const registration: ProviderRegistration = {
+          ...harness.registration,
+          command: [commandName],
+        };
+        registry.replace([registration]);
+
+        const definition = registry.definitions()[registration.id]!;
+        const defaultClient = definition.createClient(logger);
+        expect(await defaultClient.isAvailable()).toBe(true);
+        const report = (await defaultClient.getDiagnostic!(NO_INSTALLATION)).diagnostic.split("\n");
+        expect(report).toContain(`  Resolved path: ${await realpath(binFile)}`);
+
+        // Empty XDG_BIN_HOME override ignores daemon XDG_BIN_HOME and uses provider HOME.
+        const daemonXdgDir = join(home, "daemon-xdg-bin");
+        const providerHome = join(home, "provider-home");
+        const providerBinFile = join(providerHome, ".local", "bin", basename(binFile));
+        await makeDir(daemonXdgDir, { recursive: true });
+        await makeDir(join(providerHome, ".local", "bin"), { recursive: true });
+        await writeFsFile(
+          join(daemonXdgDir, basename(binFile)),
+          process.platform === "win32"
+            ? "@echo off\r\necho daemon\r\n"
+            : "#!/bin/sh\necho daemon\n",
+        );
+        await writeFsFile(
+          providerBinFile,
+          process.platform === "win32"
+            ? "@echo off\r\necho provider\r\n"
+            : "#!/bin/sh\necho provider\n",
+        );
+        if (process.platform !== "win32") {
+          await chmod(join(daemonXdgDir, basename(binFile)), 0o755);
+          await chmod(providerBinFile, 0o755);
+        }
+        process.env.XDG_BIN_HOME = daemonXdgDir;
+        const overriddenHomeClient = definition.createClient(logger, {
+          env: {
+            XDG_BIN_HOME: "",
+            HOME: providerHome,
+            USERPROFILE: providerHome,
+          },
+        });
+        expect(await overriddenHomeClient.isAvailable()).toBe(true);
+        const overriddenReport = (
+          await overriddenHomeClient.getDiagnostic!(NO_INSTALLATION)
+        ).diagnostic.split("\n");
+        expect(overriddenReport).toContain(`  Resolved path: ${await realpath(providerBinFile)}`);
+
+        // Explicit PATH override disables user-local bin fallback.
+        const restrictedClient = definition.createClient(logger, { env: { PATH: emptyPathDir } });
+        expect(await restrictedClient.isAvailable()).toBe(false);
+      } finally {
+        await rm(home, { recursive: true, force: true });
+      }
+    } finally {
+      process.env.PATH = originalPath;
+      if (originalHome === undefined) delete process.env.HOME;
+      else process.env.HOME = originalHome;
+      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = originalUserProfile;
+      if (originalXdgBinHome === undefined) delete process.env.XDG_BIN_HOME;
+      else process.env.XDG_BIN_HOME = originalXdgBinHome;
+      await registry.shutdown();
+    }
+  });
+
   test("strips parent-session and daemon-control variables from session env overlays", async () => {
     const harness = createProviderHarness();
     const registry = new PluginAgentClientRegistry(createTestLogger());
@@ -3637,7 +3737,7 @@ test("plugin provider import keeps the stats the plugin reported with its histor
   }
 });
 
-test.each(["goose", "hermes"])(
+test.each(["goose", "hermes", "mistral-vibe"])(
   "resumes a %s session saved by the generic ACP provider",
   async (provider) => {
     const logger = createTestLogger();

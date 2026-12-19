@@ -40,11 +40,13 @@ import type {
   AcpConfigAccess,
   AcpConfigChange,
   AcpConfigureContext,
+  AcpOptions,
   AcpRequest,
   AcpSessionObserver,
   AcpSessionObserverContext,
   AcpSessionObserverEvent,
   AcpStreamMessage,
+  AcpToolCallContext,
   AcpToolCallSnapshot,
   AcpToolCallTimelineResult,
   AcpTransformer,
@@ -71,6 +73,7 @@ import {
   type ProviderEvent,
   type ProviderInput,
   type ProviderLaunch,
+  type ProviderMode,
   type ProviderModel,
   type ProviderPermissionResponse,
   type ProviderToolCallDetail,
@@ -1073,15 +1076,16 @@ class AcpRuntime {
     this.modes = response.modes ?? null;
     this.configOptions = response.configOptions ?? [];
     let catalog = toProviderCatalog(this.modes, this.configOptions);
-    if (this.options.options.acpOptions?.perModelThinkingOptions) {
+    const acpOptions = this.options.options.acpOptions;
+    if (acpOptions?.perModelThinkingOptions) {
       catalog = { ...catalog, models: await this.modelsWithOwnThinkingOptions(catalog) };
     }
-    const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
-    if (!autoAcceptMode) return catalog;
     return {
       ...catalog,
-      modes: [...catalog.modes, { ...autoAcceptMode.mode, isUnattended: true }],
-      defaultMode: autoAcceptMode.default ? autoAcceptMode.mode.id : catalog.defaultMode,
+      modes: availableModes(catalog.modes, acpOptions),
+      defaultMode: acpOptions?.autoAcceptMode?.default
+        ? acpOptions.autoAcceptMode.mode.id
+        : catalog.defaultMode,
     };
   }
 
@@ -1816,15 +1820,16 @@ class AcpRuntime {
   }
 
   private emitConfigSnapshot(config: ProviderConfigState): void {
-    const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
-    if (autoAcceptMode) {
-      if (this.nativeModeId() !== autoAcceptMode.nativeMode) this.autoAccept = false;
-      config = {
-        ...config,
-        mode: this.autoAccept ? autoAcceptMode.mode.id : config.mode,
-        modes: [...config.modes, { ...autoAcceptMode.mode, isUnattended: true }],
-      };
+    const acpOptions = this.options.options.acpOptions;
+    const autoAcceptMode = acpOptions?.autoAcceptMode;
+    if (autoAcceptMode && this.nativeModeId() !== autoAcceptMode.nativeMode) {
+      this.autoAccept = false;
     }
+    config = {
+      ...config,
+      mode: autoAcceptMode && this.autoAccept ? autoAcceptMode.mode.id : config.mode,
+      modes: availableModes(config.modes, acpOptions),
+    };
     const context = { sessionId: this.options.boundarySessionId };
     for (const transformer of this.transformers) {
       config = transformer.config?.(config, context) ?? config;
@@ -2237,29 +2242,27 @@ class AcpRuntime {
   }
 
   /** Merges an update into the call's earlier updates and runs it through the transformers. */
-  private presentToolCall(update: ToolCall | ToolCallUpdate): AcpToolCallPresentation {
+  private presentToolCall(
+    update: ToolCall | ToolCallUpdate,
+  ): AcpToolCallPresentation & { context: AcpToolCallContext } {
     const tool = this.toolCalls.get(update.toolCallId);
     const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
-    const context = {
+    const context: AcpToolCallContext = {
       sessionId: this.options.boundarySessionId,
       mcpServerNames: this.mcpServerNames,
       previous: tool?.presentation,
+      contentUpdated: update.content !== undefined,
     };
     let presentation: AcpToolCallSnapshot = source;
     for (const transformer of this.transformers)
       presentation = transformer.toolCall?.(presentation, context) ?? presentation;
-    return { source, presentation };
+    return { source, presentation, context };
   }
 
   private transformToolCallTimeline(
     snapshot: AcpToolCallSnapshot,
-    previous: AcpToolCallSnapshot | undefined,
+    context: AcpToolCallContext,
   ): AcpToolCallTimelineResult | undefined {
-    const context = {
-      sessionId: this.options.boundarySessionId,
-      mcpServerNames: this.mcpServerNames,
-      previous,
-    };
     for (const transformer of this.transformers) {
       const transformed = transformer.toolCallTimeline?.(snapshot, context);
       if (transformed !== undefined) return transformed;
@@ -2289,7 +2292,7 @@ class AcpRuntime {
       current !== undefined &&
       this.liveOpenToolIds.has(current.id) &&
       this.toolKeepsTurnOpen(current);
-    const { source, presentation: snapshot } = this.presentToolCall(update);
+    const { source, presentation: snapshot, context } = this.presentToolCall(update);
     const included = tool?.included ?? this.includesToolCall(snapshot);
     if (!included) {
       this.toolCalls.set(snapshot.id, {
@@ -2300,7 +2303,7 @@ class AcpRuntime {
       });
       return;
     }
-    const replacement = this.transformToolCallTimeline(snapshot, current);
+    const replacement = this.transformToolCallTimeline(snapshot, context);
     if (replacement !== undefined) {
       this.applyToolCallReplacement(
         source,
@@ -3292,7 +3295,12 @@ function toProviderConfigState(
     model: selectedValue(model),
     mode: selectedValue(modeConfig) ?? modes?.currentModeId,
     thinkingOption: selectedValue(thinking),
-    models: selectOptions(model).map((option) => ({ id: option.value, label: option.label })),
+    models: selectOptions(model).map((option) => {
+      const mapped: ProviderModel = { id: option.value, label: option.label };
+      if (option.description !== undefined) mapped.description = option.description;
+      if (option.metadata !== undefined) mapped.metadata = option.metadata;
+      return mapped;
+    }),
     modes: modeConfig
       ? selectOptions(modeConfig).map((option) => ({
           id: option.value,
@@ -3363,25 +3371,31 @@ function toProviderSetting(option: SessionConfigOption): ProviderSetting {
   };
 }
 
-function selectOptions(
-  option: SessionConfigOption | undefined,
-): Array<{ label: string; value: string; description?: string }> {
+function optionalJsonRecord(
+  value: unknown,
+): Record<string, ReturnType<typeof jsonValue>> | undefined {
+  if (value == null) return undefined;
+  const parsed = jsonValue(value);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  return parsed;
+}
+
+function selectOptions(option: SessionConfigOption | undefined): Array<{
+  label: string;
+  value: string;
+  description?: string;
+  metadata?: Record<string, ReturnType<typeof jsonValue>>;
+}> {
   if (!option || option.type === "boolean") return [];
-  return option.options.flatMap((candidate) =>
-    "group" in candidate
-      ? candidate.options.map((nested) => ({
-          label: nested.name,
-          value: nested.value,
-          description: nested.description ?? undefined,
-        }))
-      : [
-          {
-            label: candidate.name,
-            value: candidate.value,
-            description: candidate.description ?? undefined,
-          },
-        ],
+  const entries = option.options.flatMap((candidate) =>
+    "group" in candidate ? candidate.options : [candidate],
   );
+  return entries.map((entry) => ({
+    label: entry.name,
+    value: entry.value,
+    description: entry.description ?? undefined,
+    metadata: optionalJsonRecord(entry._meta),
+  }));
 }
 
 function selectedValue(option: SessionConfigOption | undefined): string | undefined {
@@ -3437,10 +3451,24 @@ function jsonValue(value: unknown) {
 }
 
 function jsonRecord(value: unknown): Record<string, ReturnType<typeof jsonValue>> {
-  if (value === undefined) return {};
-  const parsed = jsonValue(value);
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-  return parsed;
+  return optionalJsonRecord(value) ?? {};
+}
+
+function availableModes(
+  nativeModes: readonly ProviderMode[],
+  acpOptions?: AcpOptions,
+): ProviderMode[] {
+  const modeMetadata = acpOptions?.modeMetadata;
+  const decorated = modeMetadata
+    ? nativeModes.map((mode) => {
+        const metadata = Object.hasOwn(modeMetadata, mode.id) ? modeMetadata[mode.id] : undefined;
+        return metadata ? { ...mode, ...metadata } : mode;
+      })
+    : [...nativeModes];
+  const autoAcceptMode = acpOptions?.autoAcceptMode;
+  return autoAcceptMode
+    ? [...decorated, { ...autoAcceptMode.mode, isUnattended: true }]
+    : decorated;
 }
 
 function describeError(error: unknown): string {
