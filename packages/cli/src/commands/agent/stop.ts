@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
+import { fetchAllAgents } from "../../utils/agent-directory.js";
 import { isSameOrDescendantPath } from "../../utils/paths.js";
 import type {
   CommandOptions,
@@ -54,19 +55,16 @@ export async function runStopCommand(
   const client = await connectToDaemon({ target: options.daemonTarget });
 
   try {
-    const fetchPayload = await client.fetchAgents({ filter: { includeArchived: true } });
-    let agents = fetchPayload.entries.map((entry) => entry.agent);
+    const runningIds: string[] = [];
     const stoppedIds: string[] = [];
 
-    if (options.all) {
-      // Stop all agents (not archived)
-      agents = agents.filter((a) => !a.archivedAt);
-    } else if (options.cwd) {
-      // Stop agents in directory
-      agents = agents.filter((a) => {
-        if (a.archivedAt) return false;
-        return isSameOrDescendantPath(options.cwd!, a.cwd);
-      });
+    if (options.all || options.cwd) {
+      const agents = await fetchAllAgents(client, { filter: { statuses: ["running"] } });
+      for (const agent of agents) {
+        if (options.all || isSameOrDescendantPath(options.cwd!, agent.cwd)) {
+          runningIds.push(agent.id);
+        }
+      }
     } else if (id) {
       // Stop specific agent
       const fetchResult = await client.fetchAgent({ agentId: id });
@@ -78,19 +76,18 @@ export async function runStopCommand(
         };
         throw error;
       }
-      agents = [fetchResult.agent];
+      if (fetchResult.agent.status === "running") runningIds.push(fetchResult.agent.id);
     }
 
     // Interrupt each running agent. Idle agents are a no-op.
     const stopResults = await Promise.all(
-      agents.map(async (agent) => {
-        if (agent.status !== "running") return { ok: true as const, id: agent.id, stopped: false };
+      runningIds.map(async (agentId) => {
         try {
-          await client.cancelAgent(agent.id);
-          return { ok: true as const, id: agent.id, stopped: true };
+          await client.cancelAgent(agentId);
+          return { ok: true as const, id: agentId };
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
-          return { ok: false as const, id: agent.id, message };
+          return { ok: false as const, id: agentId, message };
         }
       }),
     );
@@ -99,9 +96,7 @@ export async function runStopCommand(
         console.error(`Warning: Failed to stop agent ${result.id.slice(0, 7)}: ${result.message}`);
         continue;
       }
-      if (result.stopped) {
-        stoppedIds.push(result.id);
-      }
+      stoppedIds.push(result.id);
     }
 
     await client.close();
