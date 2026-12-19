@@ -4368,6 +4368,7 @@ const HELD_TURN_CAPABILITIES = {
 } as const;
 
 interface HeldTurnOptions {
+  runtimeDefaults?: { model: string; thinkingOptionId: string };
   finishDuringSteer?: boolean;
   rejectSteer?: boolean;
   steerResult?: "accepted" | "unavailable";
@@ -4571,7 +4572,13 @@ class HeldTurnAgentSession implements AgentSession {
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {}
 
   async getRuntimeInfo() {
-    return { provider: this.provider, sessionId: this.id, model: null, modeId: null };
+    return {
+      provider: this.provider,
+      sessionId: this.id,
+      model: null,
+      modeId: null,
+      ...this.options.runtimeDefaults,
+    };
   }
 
   async getAvailableModes() {
@@ -7275,6 +7282,43 @@ describe("create_schedule MCP tool", () => {
         },
       }),
     );
+  });
+
+  it("inherits the running session model and effort after replacing the client", async () => {
+    const runtimeDefaults = { model: "gpt-5.5", thinkingOptionId: "high" };
+    const client = Object.assign(new HeldTurnAgentClient("codex", false, { runtimeDefaults }), {
+      resolvesModelAtSessionStart: true,
+    });
+    const agentManager = new AgentManager({ clients: { codex: client }, logger });
+    const agent = await agentManager.createAgent(
+      { provider: "codex", cwd: process.cwd() },
+      undefined,
+      { workspaceId: undefined },
+    );
+    try {
+      agentManager.registerClient("codex", new HeldTurnAgentClient("codex", false));
+      const { agentStorage } = createTestDeps();
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        logger,
+        callerAgentId: agent.id,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        scheduleService: {
+          createOrReplace: async (input: CreateScheduleInput) => createStoredSchedule(input),
+        } as unknown as ScheduleService,
+      });
+      const result = await registeredTool(server, "create_schedule").handler({
+        prompt: "hello",
+        cron: "*/5 * * * *",
+      });
+      expect(result.structuredContent.target).toMatchObject({
+        type: "new-agent",
+        config: runtimeDefaults,
+      });
+    } finally {
+      await agentManager.closeAgent(agent.id);
+    }
   });
 
   it.each([

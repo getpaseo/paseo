@@ -2675,8 +2675,6 @@ describe("Codex app-server provider", () => {
     );
     try {
       await agent.session.startTurn("use project defaults");
-      manager.registerClient("codex", { ...client, resolvesModelAtSessionStart: false });
-      expect(manager.getAgent(agent.id)?.resolvesModelAtSessionStart).toBe(true);
 
       await expect(appServer.waitForRequest("thread/start")).resolves.toMatchObject({
         model: "project-model",
