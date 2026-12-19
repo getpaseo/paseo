@@ -458,6 +458,7 @@ export class TerminalSessionController {
           terminals: terminals.map((terminal) =>
             Object.assign(this.toTerminalInfo(terminal), { cwd: terminal.cwd }),
           ),
+          complete: true,
           requestId: msg.requestId,
         },
       });

@@ -1,6 +1,6 @@
-import type { RouteLeaveGuard } from "./index";
+import { registerActiveRouteLeaveGuard, type RouteLeaveGuard } from "./active-guard";
 
-export type { RouteLeaveGuard } from "./index";
+export { confirmRouteLeaveIfDirty, type RouteLeaveGuard } from "./active-guard";
 
 const HISTORY_STORAGE_KEY = "@paseo:route-leave-history:v1";
 const MAX_REVERT_STEPS = 20;
@@ -298,10 +298,12 @@ export function installRouteLeavePopStateGuard(): void {
 }
 
 export function registerRouteLeaveGuard(guard: RouteLeaveGuard | null): () => void {
+  const unregisterActive = registerActiveRouteLeaveGuard(guard);
   const controller = getSharedController();
-  if (!controller) {
-    return () => {};
-  }
-  controller.install();
-  return controller.register(guard);
+  controller?.install();
+  const unregisterBrowser = controller?.register(guard);
+  return () => {
+    unregisterActive();
+    unregisterBrowser?.();
+  };
 }

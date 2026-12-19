@@ -1,7 +1,8 @@
-export interface RouteLeaveGuard {
-  isDirty: () => boolean;
-  confirmDiscard: () => Promise<boolean>;
-}
+export {
+  type RouteLeaveGuard,
+  confirmRouteLeaveIfDirty,
+  registerActiveRouteLeaveGuard as registerRouteLeaveGuard,
+} from "./active-guard";
 
 /**
  * Installs the web browser history (`popstate`) guard before Expo Router mounts
@@ -10,9 +11,4 @@ export interface RouteLeaveGuard {
  */
 export function installRouteLeavePopStateGuard(): void {
   // Native platforms handle back navigation through React Navigation's beforeRemove event.
-}
-
-/** Registers the active screen's leave guard for browser Back/Forward interception. */
-export function registerRouteLeaveGuard(_guard: RouteLeaveGuard | null): () => void {
-  return () => {};
 }

@@ -3545,6 +3545,8 @@ export const es: TranslationResources = {
         switchRecentWorkspace: "Cambiar de espacio de trabajo reciente",
         switchRecentWorkspaceReverse: "Cambiar de espacio de trabajo reciente (inverso)",
         jumpToTab: "Saltar a la pestaña",
+        goBack: "Retroceder",
+        goForward: "Avanzar",
         previousWorkspace: "Espacio de trabajo anterior",
         nextWorkspace: "Siguiente espacio de trabajo",
         previousTab: "Pestaña anterior",

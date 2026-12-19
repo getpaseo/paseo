@@ -1,11 +1,16 @@
-import { useEffect, useLayoutEffect, useMemo } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useRecordWorkspaceVisit } from "@/navigation/app-visit-history-navigation";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
+import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
+import type { WorkspaceLayoutTabs } from "@/screens/workspace/workspace-selectors";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useHasHydratedWorkspaces, useWorkspace } from "@/stores/session-store-hooks";
 import {
   DEFAULT_PANE_ID,
+  type WorkspaceLayout,
   useConsumePendingWorkspaceOpen,
+  usePendingWorkspaceOpenTarget,
   useWorkspaceLayoutStore,
   useWorkspaceLayoutStoreHydrated,
 } from "@/stores/workspace-layout-store";
@@ -58,15 +63,17 @@ export function useReconcileWorkspaceTabs(
   workspace: WorkspaceRef,
   input: {
     isFocused: boolean;
-    uiTabs: WorkspaceTab[];
+    layoutTabs: WorkspaceLayoutTabs;
+    focusedPane: WorkspacePaneState;
     terminals: WorkspaceTerminals;
     isTerminalCreateActive: boolean;
     agentVisibility: WorkspaceAgentVisibility;
     agentsHydrated: boolean;
   },
 ): void {
-  const { serverId, key } = workspace;
-  const { isFocused, uiTabs, terminals, isTerminalCreateActive } = input;
+  const { serverId, workspaceId, key } = workspace;
+  const { isFocused, layoutTabs, focusedPane, terminals, isTerminalCreateActive } = input;
+  const { workspaceLayout, uiTabs } = layoutTabs;
   const { agentVisibility, agentsHydrated } = input;
   const {
     hasSettled,
@@ -77,6 +84,11 @@ export function useReconcileWorkspaceTabs(
   const hasHydratedLayoutStore = useWorkspaceLayoutStoreHydrated();
   const pendingByDraftId = useCreateFlowStore((state) => state.pendingByDraftId);
   const reconcileTabs = useWorkspaceLayoutStore((state) => state.reconcileTabs);
+  const reconciledSelectionLayout = useRef<WorkspaceLayout | undefined>(undefined);
+  const workspaceExists = Boolean(useWorkspace(serverId, workspaceId));
+  const hasPendingOpen = Boolean(usePendingWorkspaceOpenTarget(key));
+  const activeTabId = focusedPane.activeTabId;
+  const activeTabKind = focusedPane.activeTab?.descriptor.target.kind;
 
   useLayoutEffect(() => {
     if (!isFocused) {
@@ -94,6 +106,7 @@ export function useReconcileWorkspaceTabs(
       return pending?.serverId === serverId && pending.lifecycle === "active";
     });
 
+    const before = useWorkspaceLayoutStore.getState().layoutByWorkspace[key];
     reconcileTabs(
       key,
       buildWorkspaceTabSnapshot({
@@ -107,6 +120,18 @@ export function useReconcileWorkspaceTabs(
         hasActivePendingDraftCreate,
       }),
     );
+    const reconciled = useWorkspaceLayoutStore.getState();
+    const after = reconciled.layoutByWorkspace[key];
+    // Attribute the fallback to reconciliation only if it started from the rendered layout.
+    if (
+      (before ?? null) === workspaceLayout &&
+      after !== before &&
+      (!activeTabId ||
+        activeTabKind === "new_tab" ||
+        !reconciled.getTabDestination(key, activeTabId))
+    ) {
+      reconciledSelectionLayout.current = after;
+    }
   }, [
     agentsHydrated,
     hasHydratedLayoutStore,
@@ -122,7 +147,23 @@ export function useReconcileWorkspaceTabs(
     hasSettled,
     uiTabs,
     agentVisibility,
+    activeTabId,
+    activeTabKind,
+    workspaceLayout,
   ]);
+
+  useRecordWorkspaceVisit({
+    serverId,
+    workspaceId,
+    pane: focusedPane,
+    workspaceKey: key,
+    layout: workspaceLayout,
+    reconciledSelectionLayout,
+    routeFocused: isFocused,
+    workspaceExists,
+    layoutHydrated: hasHydratedLayoutStore,
+    hasPendingOpen,
+  });
 }
 
 /** Puts a failed setup's tab in the workspace once, without taking focus. */

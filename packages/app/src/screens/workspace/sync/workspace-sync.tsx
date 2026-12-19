@@ -95,7 +95,8 @@ export function WorkspaceSync({
   });
   useReconcileWorkspaceTabs(workspace, {
     isFocused,
-    uiTabs,
+    layoutTabs,
+    focusedPane,
     terminals,
     isTerminalCreateActive,
     agentVisibility,

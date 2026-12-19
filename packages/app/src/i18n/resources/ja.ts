@@ -3503,6 +3503,8 @@ export const ja: TranslationResources = {
         switchRecentWorkspace: "最近のワークスペースを切り替え",
         switchRecentWorkspaceReverse: "最近のワークスペースを切り替え（逆順）",
         jumpToTab: "タブにジャンプ",
+        goBack: "戻る",
+        goForward: "進む",
         previousWorkspace: "前のワークスペース",
         nextWorkspace: "次のワークスペース",
         previousTab: "前のタブ",

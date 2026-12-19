@@ -3476,6 +3476,8 @@ export const zhCN: TranslationResources = {
         switchRecentWorkspace: "切换最近工作区",
         switchRecentWorkspaceReverse: "反向切换最近工作区",
         jumpToTab: "跳转到标签",
+        goBack: "后退",
+        goForward: "前进",
         previousWorkspace: "上一个工作区",
         nextWorkspace: "下一个工作区",
         previousTab: "上一个标签",

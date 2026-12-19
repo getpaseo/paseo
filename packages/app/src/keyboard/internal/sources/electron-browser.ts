@@ -136,9 +136,14 @@ function editableGuard(binding: EffectiveKeybinding): false | undefined {
 }
 
 function canCrossBrowserBoundary(binding: EffectiveKeybinding, isMac: boolean): boolean {
+  const isWorkspaceHistory =
+    binding.actionId === "paseo/workspace.history.back" ||
+    binding.actionId === "paseo/workspace.history.forward";
   return binding.parsedChord.every((combo) => {
     const prefix = prefixFromCombo(combo, isMac, editableGuard(binding), binding.holdRelease);
-    return prefix !== null && !isBrowserNativeNavigationPrefix(prefix, isMac);
+    return (
+      prefix !== null && (isWorkspaceHistory || !isBrowserNativeNavigationPrefix(prefix, isMac))
+    );
   });
 }
 

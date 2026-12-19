@@ -9,6 +9,13 @@ import {
   switchWorkspaceViaSidebar,
 } from "../support/helpers/workspace-ui";
 
+const RELATIVE_NAVIGATION_OVERRIDES = {
+  "workspace-history-back-alt-web": null,
+  "workspace-history-forward-alt-web": null,
+  "workspace-navigate-relative-alt-left-web": "Alt+[",
+  "workspace-navigate-relative-alt-right-web": "Alt+]",
+};
+
 async function readVisibleWorkspaceOrder(page: Page): Promise<string[]> {
   const rows = page.getByRole("button", { name: /^Workspace \d{2}$/ });
   await expect(rows).toHaveCount(12);
@@ -46,6 +53,9 @@ test("previous and next traverse every visible workspace while digit shortcuts s
       expect(created.error).toBeNull();
     }
     await page.setViewportSize({ width: 1440, height: 1100 });
+    await page.addInitScript((overrides) => {
+      localStorage.setItem("@paseo:keyboard-shortcut-overrides", JSON.stringify(overrides));
+    }, RELATIVE_NAVIGATION_OVERRIDES);
     await gotoAppShell(page);
     await revealSidebarProjectWorkspaces(page, project.projectKey);
     const order = await readVisibleWorkspaceOrder(page);
