@@ -1088,6 +1088,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly pendingRefreshes = new Set<Promise<WorkspaceGitRuntimeSnapshot>>();
   private readonly pendingCoverageProbes = new Set<Promise<void>>();
   private readonly pendingForgeWebLookups = new Set<Promise<void>>();
+  private readonly pendingForgePrStatusPollErrorLogs = new Map<
+    unknown,
+    { fields: Record<string, unknown>; targetCount: number }
+  >();
   private readonly snapshotUpdatedListeners = new Set<WorkspaceGitSnapshotUpdatedListener>();
   private readonly snapshotInvalidatedListeners = new Set<(cwd: string) => void>();
   private readonly workspaceTargets = new Map<string, WorkspaceGitTarget>();
@@ -4523,17 +4527,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           );
         },
         onError: (error) => {
-          this.logger.warn(
-            {
-              err: error,
-              cwd: target.cwd,
-              forge: resolution.forge,
-              headRef: pollTarget.headRef,
-              headRepositoryOwner: pollTarget.headRepositoryOwner,
-              reason: "self-heal-forge-pr-status",
-            },
-            "Failed to run forge PR status self-heal refresh",
-          );
+          this.logForgePrStatusPollError(error, {
+            cwd: target.cwd,
+            forge: resolution.forge,
+            headRef: pollTarget.headRef,
+            headRepositoryOwner: pollTarget.headRepositoryOwner,
+            reason: "self-heal-forge-pr-status",
+          });
           if (this.isActiveForgeObservedWorkspaceTarget(target) && isForgeAuthError(error)) {
             this.rememberForgePrStatusSnapshot(
               target,
@@ -4766,6 +4766,29 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
 
     return { ignored, failed: false };
+  }
+
+  // A batched poll reports one failure to every target in the batch. Log it
+  // once, with how many targets it failed, instead of once per target.
+  private logForgePrStatusPollError(error: unknown, fields: Record<string, unknown>): void {
+    const pending = this.pendingForgePrStatusPollErrorLogs.get(error);
+    if (pending) {
+      pending.targetCount += 1;
+      return;
+    }
+    this.pendingForgePrStatusPollErrorLogs.set(error, {
+      fields,
+      targetCount: 1,
+    });
+    queueMicrotask(() => {
+      const entry = this.pendingForgePrStatusPollErrorLogs.get(error);
+      this.pendingForgePrStatusPollErrorLogs.delete(error);
+      if (!entry) return;
+      this.logger.warn(
+        { err: error, ...entry.fields, targetCount: entry.targetCount },
+        "Failed to run forge PR status self-heal refresh",
+      );
+    });
   }
 
   private async refreshWorkspaceTarget(
