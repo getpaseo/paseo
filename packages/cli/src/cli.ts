@@ -260,6 +260,12 @@ const COMMAND_MANIFEST: readonly CommandManifestEntry[] = [
     load: async () => (await import("./commands/heartbeat/index.js")).createHeartbeatCommand(),
   },
   {
+    name: "access",
+    args: [],
+    description: "Protect the daemon and manage accounts, devices, and invitations",
+    load: async () => (await import("./commands/access/index.js")).createAccessCommand(),
+  },
+  {
     name: "permit",
     args: [],
     description: "Manage permission requests",

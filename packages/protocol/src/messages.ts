@@ -70,6 +70,32 @@ import {
 } from "./mcp-server.js";
 export * from "./mcp-server.js";
 import {
+  AccessAccountAvatarGetRequestSchema,
+  AccessAccountAvatarGetResponseSchema,
+  AccessAccountAvatarSetRequestSchema,
+  AccessAccountAvatarSetResponseSchema,
+  AccessAccountRevokeRequestSchema,
+  AccessAccountRevokeResponseSchema,
+  AccessAccountsChangedSchema,
+  AccessAccountsListRequestSchema,
+  AccessAccountsListResponseSchema,
+  AccessAccountUpdateRequestSchema,
+  AccessAccountUpdateResponseSchema,
+  AccessCredentialRevokeRequestSchema,
+  AccessCredentialRevokeResponseSchema,
+  AccessInvitationCreateRequestSchema,
+  AccessInvitationCreateResponseSchema,
+  AccessInvitationListRequestSchema,
+  AccessInvitationListResponseSchema,
+  AccessInvitationRevokeRequestSchema,
+  AccessInvitationRevokeResponseSchema,
+  AccessPolicySetRequestSchema,
+  AccessPolicySetResponseSchema,
+  AccessStatusGetRequestSchema,
+  AccessStatusGetResponseSchema,
+} from "./access.js";
+export * from "./access.js";
+import {
   PluginRegistryIdSchema,
   PluginRegistryIdentitySchema,
   PluginListingDetailSchema,
@@ -893,6 +919,12 @@ export const UploadedImageSchema = z.object({
   path: z.string(),
 });
 
+export const UserMessageAuthorSchema = z.object({
+  accountId: z.string(),
+  label: z.string(),
+  avatarRevision: z.string().nullable().optional(),
+});
+
 // zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
 // the inner tool_call branch from the generated outer dispatch.
 export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknown> = z.union([
@@ -902,6 +934,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     messageId: z.string().optional(),
     clientMessageId: z.string().optional(),
     images: z.array(UploadedImageSchema).optional(),
+    author: UserMessageAuthorSchema.optional(),
   }),
   z.object({
     type: z.literal("assistant_message"),
@@ -4099,6 +4132,17 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   McpServerCredentialsRevokeRequestSchema,
   McpServerApprovalsDecideRequestSchema,
   McpServerApprovalCodesCreateRequestSchema,
+  AccessStatusGetRequestSchema,
+  AccessPolicySetRequestSchema,
+  AccessAccountsListRequestSchema,
+  AccessAccountUpdateRequestSchema,
+  AccessAccountAvatarSetRequestSchema,
+  AccessAccountAvatarGetRequestSchema,
+  AccessAccountRevokeRequestSchema,
+  AccessCredentialRevokeRequestSchema,
+  AccessInvitationCreateRequestSchema,
+  AccessInvitationListRequestSchema,
+  AccessInvitationRevokeRequestSchema,
   NetworkTunnelCreateTicketRequestSchema,
 
   BrowserHostRegisterRequestSchema,
@@ -4519,6 +4563,13 @@ export const ServerInfoStatusPayloadSchema = z
     passwordConfigured: z.boolean().optional(),
     passwordManagedByEnv: z.boolean().optional(),
     localCredentialAuth: z.boolean().optional(),
+    currentAccount: z
+      .object({
+        id: z.string(),
+        label: z.string(),
+        avatarRevision: z.string().nullable(),
+      })
+      .optional(),
     capabilities: ServerCapabilitiesFromUnknownSchema.optional(),
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
@@ -4835,6 +4886,7 @@ export const ServerInfoStatusPayloadSchema = z
         // Older hosts strip `role: "image"` from `uploaded_file` attachments and render them
         // as plain file-path text instead of vision blocks.
         uploadedImageAttachments: z.boolean().optional(),
+        daemonAccounts: z.boolean().optional(),
       })
       .optional(),
   })
@@ -8636,6 +8688,18 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   McpServerCredentialsRevokeResponseSchema,
   McpServerApprovalsDecideResponseSchema,
   McpServerApprovalCodesCreateResponseSchema,
+  AccessStatusGetResponseSchema,
+  AccessPolicySetResponseSchema,
+  AccessAccountsListResponseSchema,
+  AccessAccountsChangedSchema,
+  AccessAccountUpdateResponseSchema,
+  AccessAccountAvatarSetResponseSchema,
+  AccessAccountAvatarGetResponseSchema,
+  AccessAccountRevokeResponseSchema,
+  AccessCredentialRevokeResponseSchema,
+  AccessInvitationCreateResponseSchema,
+  AccessInvitationListResponseSchema,
+  AccessInvitationRevokeResponseSchema,
   NetworkTunnelCreateTicketResponseSchema,
 
   BrowserHostRegisterResponseSchema,
@@ -9472,6 +9536,14 @@ export const WSHelloMessageSchema = z.object({
       z.object({ kind: z.literal("localCredential"), token: z.string() }),
     ])
     .optional(),
+  device: z
+    .object({
+      alg: z.literal("ed25519"),
+      publicKeyB64: z.string(),
+      label: z.string().max(128).optional(),
+    })
+    .optional(),
+  invite: z.string().min(1).max(256).optional(),
   appVersion: z.string().optional(),
   // COMPAT(connectedClients): added in v0.19.0; older clients omit clientInfo and older daemons ignore it.
   clientInfo: HelloClientInfoSchema.optional(),
@@ -9480,6 +9552,7 @@ export const WSHelloMessageSchema = z.object({
       voice: z.boolean().optional(),
       [CLIENT_CAPS.helloRejection]: z.boolean().optional(),
       [CLIENT_CAPS.evolvableHelloRejection]: z.boolean().optional(),
+      [CLIENT_CAPS.deviceAuth]: z.boolean().optional(),
       pushNotifications: z.boolean().optional(),
       [CLIENT_CAPS.explicitEventSubscriptions]: z.boolean().optional(),
       [CLIENT_CAPS.allProviders]: z.boolean().optional(),
@@ -9527,8 +9600,28 @@ export const KNOWN_HELLO_REJECTED_REASONS = [
   "password_required",
   "incorrect_password",
   "incompatible_protocol",
+  "auth_required",
+  "invalid_credential",
+  "invalid_invite",
+  "invite_expired",
+  "account_revoked",
 ] as const;
 export type KnownHelloRejectedReason = (typeof KNOWN_HELLO_REJECTED_REASONS)[number];
+
+export const WSHelloChallengeMessageSchema = z.object({
+  type: z.literal("hello.challenge"),
+  nonce: z.string(),
+  daemonPublicKeyB64: z.string(),
+  serverId: z.string().optional(),
+});
+export type WSHelloChallengeMessage = z.infer<typeof WSHelloChallengeMessageSchema>;
+
+export const WSHelloProofMessageSchema = z.object({
+  type: z.literal("hello.proof"),
+  alg: z.literal("ed25519"),
+  signatureB64: z.string(),
+});
+export type WSHelloProofMessage = z.infer<typeof WSHelloProofMessageSchema>;
 
 export const WSHelloRejectedMessageSchema = z.object({
   type: z.literal("hello.rejected"),
@@ -9565,6 +9658,7 @@ export const WSTunnelHandshakeResponseSchema = z.discriminatedUnion("type", [
 export const WSInboundMessageSchema = z.discriminatedUnion("type", [
   WSPingMessageSchema,
   WSHelloMessageSchema,
+  WSHelloProofMessageSchema,
   WSTunnelHelloMessageSchema,
   WSRecordingStateMessageSchema,
   WSSessionInboundSchema,
@@ -9573,6 +9667,7 @@ export const WSInboundMessageSchema = z.discriminatedUnion("type", [
 export const WSOutboundMessageSchema = z.discriminatedUnion("type", [
   WSPongMessageSchema,
   WSSessionOutboundSchema,
+  WSHelloChallengeMessageSchema,
   WSHelloRejectedMessageSchema,
 ]);
 

@@ -130,6 +130,7 @@ import { openDaemonDatabase, type DaemonDatabase } from "./database/index.js";
 import { AgentStorage } from "./agent/agent-storage.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import { createAgentMcpServer, createPaseoMcpServer } from "./agent/mcp-server.js";
+import { AccessService, accessSchema } from "./access/index.js";
 import { mcpServerSchema, PaseoMcpServer } from "./mcp-server/index.js";
 import { OWNER_PERMISSIONS } from "./authorization/index.js";
 import {
@@ -666,7 +667,13 @@ export async function createPaseoDaemon(
     await mkdir(config.paseoHome, { recursive: true });
     database = openDaemonDatabase({
       path: path.join(config.paseoHome, "paseo.db"),
-      modules: [timelineSchema, agentMessageQueueSchema, agentSubscriptionsSchema, mcpServerSchema],
+      modules: [
+        timelineSchema,
+        agentMessageQueueSchema,
+        agentSubscriptionsSchema,
+        mcpServerSchema,
+        accessSchema,
+      ],
       logger: rootLogger.child({ module: "database" }),
     });
     timeline = createStoredAgentTimeline(database);
@@ -966,12 +973,21 @@ async function assemblePaseoDaemon({
       persistHash: (hash) => daemonConfigStore.persistAuthPasswordHash(hash),
     });
   daemonConfigStore.attachPasswordOwner(passwordStore);
+  const accessService = new AccessService({
+    database,
+    paseoHome: config.paseoHome,
+    serverId,
+    daemonPublicKeyB64: daemonKeyPair.publicKeyB64,
+    passwordStore,
+    logger: logger.child({ module: "access" }),
+  });
   const daemonAuth: DaemonAuthConfig = {
     getPasswordHash: () => passwordStore.getPasswordHash(),
     verifyPassword: (token) => passwordStore.verify(token),
 
     managedByEnv: passwordStore.getStatus().managedByEnv,
     passwordStore,
+    accessService,
   };
   app.use(
     createRequireBearerMiddleware(daemonAuth, (context) => {
@@ -2033,6 +2049,7 @@ async function assemblePaseoDaemon({
         localIpc: isOwnerSocket(req.socket),
         passwordHash: passwordStore.getPasswordHash(),
         verifyPassword: (token) => passwordStore.verify(token),
+        accessService,
       });
       if (caller.kind === "unauthorized") {
         res.status(401).json({ error: "Unauthorized" });

@@ -5,6 +5,7 @@ export {
   parseAgentMessage,
   parseAgentMessages,
   prepareAgentMessage,
+  prepareAuthoredMessage,
   projectAgentMessages,
   formatSystemNotificationPrompt,
   type AgentPromptSource,

@@ -64,6 +64,11 @@
       "source": "./src/server/auth.ts",
       "default": "./dist/server/server/auth.js"
     },
+    "./access-offline": {
+      "types": "./dist/server/server/access/offline.d.ts",
+      "source": "./src/server/access/offline.ts",
+      "default": "./dist/server/server/access/offline.js"
+    },
     "./pairing": {
       "types": "./dist/server/server/pairing-offer.d.ts",
       "source": "./src/server/pairing-offer.ts",
