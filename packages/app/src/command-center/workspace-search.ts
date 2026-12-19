@@ -1,3 +1,4 @@
+import { MAX_TYPO_RESULTS, type NameTypoMatcher } from "./name-typo";
 import { compareMatchClasses, type MatchClass } from "@getpaseo/protocol/search/text-match";
 import {
   compareByRecency,
@@ -147,11 +148,19 @@ function agentMatch(workspace: CommandCenterWorkspaceResult, query: string): Age
   return best;
 }
 
-export type WorkspaceRanker = (input: {
-  workspaces: readonly CommandCenterWorkspaceResult[];
-  query: string;
-  visitOrder?: WorkspaceVisitOrder;
-}) => readonly CommandCenterWorkspaceResult[];
+export interface WorkspaceRanker {
+  (input: {
+    workspaces: readonly CommandCenterWorkspaceResult[];
+    query: string;
+    visitOrder?: WorkspaceVisitOrder;
+  }): readonly CommandCenterWorkspaceResult[];
+  typos(
+    workspaces: readonly CommandCenterWorkspaceResult[],
+    strongIds: ReadonlySet<string>,
+    matchesName: NameTypoMatcher,
+    visitOrder?: WorkspaceVisitOrder,
+  ): readonly CommandCenterWorkspaceResult[];
+}
 
 /**
  * Rank workspaces for a query, best match first. A workspace matches on its own title, project,
@@ -193,22 +202,40 @@ export function createWorkspaceRanker(): WorkspaceRanker {
     return row;
   }
 
-  const rankings = new WeakMap<
-    readonly CommandCenterWorkspaceResult[],
-    {
-      query: string;
-      visitOrder: WorkspaceVisitOrder;
-      ranked: readonly CommandCenterWorkspaceResult[];
-    }
-  >();
+  interface Ranking {
+    query: string;
+    visitOrder: WorkspaceVisitOrder;
+    ranked: readonly CommandCenterWorkspaceResult[];
+  }
+  const searchRankings = new WeakMap<readonly CommandCenterWorkspaceResult[], Ranking>();
+  const recentRankings = new WeakMap<readonly CommandCenterWorkspaceResult[], Ranking>();
 
-  return ({ workspaces, query, visitOrder = NO_VISITS }) => {
+  const rankWorkspaces: WorkspaceRanker = ({ workspaces, query, visitOrder = NO_VISITS }) => {
+    const rankings = query.trim() ? searchRankings : recentRankings;
     const last = rankings.get(workspaces);
     if (last?.query === query && last.visitOrder === visitOrder) return last.ranked;
     const ranked = rank(workspaces, query, visitOrder);
     rankings.set(workspaces, { query, visitOrder, ranked });
     return ranked;
   };
+
+  rankWorkspaces.typos = (workspaces, strongIds, matchesName, visitOrder) => {
+    const rows: CommandCenterWorkspaceResult[] = [];
+    for (const workspace of rankWorkspaces({ workspaces, query: "", visitOrder })) {
+      if (strongIds.has(workspace.id)) continue;
+      if (matchesName(workspace.title)) {
+        rows.push(workspace);
+      } else {
+        const agent = workspace.agents.find((candidate) =>
+          matchesName(workspace.title, candidate.title),
+        );
+        if (agent) rows.push(matchedThrough(workspace, agent));
+      }
+      if (rows.length === MAX_TYPO_RESULTS) break;
+    }
+    return rows;
+  };
+  return rankWorkspaces;
 
   function rank(
     workspaces: readonly CommandCenterWorkspaceResult[],
