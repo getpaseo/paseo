@@ -92,7 +92,12 @@ import {
   type TerminalResizeRequest,
 } from "./terminal-resize-debouncer";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { hasActiveOverlay, subscribeOverlays, useKeyboardFocusSurface } from "@/keyboard";
+import {
+  hasActiveOverlay,
+  hasFocusedTextInput,
+  subscribeOverlays,
+  useKeyboardFocusSurface,
+} from "@/keyboard";
 import { isWeb } from "@/constants/platform";
 import {
   applyTerminalRendererReadyChange,
@@ -495,8 +500,7 @@ export function TerminalPane({
         const active = document.activeElement;
         const hasFocusedInput =
           active instanceof HTMLElement &&
-          active.matches('input, textarea, [contenteditable="true"]') &&
-          !active.matches(".xterm-helper-textarea") &&
+          hasFocusedTextInput() &&
           active.getClientRects().length > 0;
         if (hasActiveOverlay() || hasFocusedInput) {
           return false;

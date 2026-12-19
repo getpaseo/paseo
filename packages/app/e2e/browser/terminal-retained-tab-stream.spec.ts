@@ -9,7 +9,7 @@ import {
   waitForTerminalContent,
 } from "../support/helpers/terminal-perf";
 import { TerminalE2EHarness } from "../support/helpers/terminal-dsl";
-import { openCommandCenter, closeCommandCenter } from "../support/helpers/command-center";
+import { closeCommandCenter } from "../support/helpers/command-center";
 
 interface AttachOverlayProbeWindow extends Window {
   __terminalAttachOverlaySeen?: boolean;
@@ -174,17 +174,7 @@ test.describe("retained terminal tab streams", () => {
   test("closing an overlay after returning to a workspace refocuses its terminal", async ({
     page,
   }) => {
-    const first = await harness.createTerminal({ name: "overlay-first" });
-    const other = await harness.createOtherWorkspace();
-    const second = await other.createTerminal({ name: "overlay-second" });
-    await harness.openTerminal(page, { terminalId: first.id });
-    await other.openTerminal(page, { terminalId: second.id });
-    await harness.switchToWorkspaceByShortcut(page);
-    await harness.expectTerminalFocused(page);
-    await harness.rememberWorkspaceForHistoryReturn(page);
-    await other.switchToWorkspaceByShortcut(page);
-    const overlay = await openCommandCenter(page);
-    await harness.returnToWorkspaceThroughHistory(page);
+    const { first, overlay } = await harness.returnToTerminalUnderCommandCenter(page);
     await expect(overlay.getByTestId("command-center-input")).toBeFocused();
     await closeCommandCenter(page);
     await harness.expectTerminalFocused(page);
@@ -196,17 +186,7 @@ test.describe("retained terminal tab streams", () => {
   });
 
   test("moving focus inside an overlay preserves deferred terminal focus", async ({ page }) => {
-    const first = await harness.createTerminal({ name: "overlay-move-first" });
-    const other = await harness.createOtherWorkspace();
-    const second = await other.createTerminal({ name: "overlay-move-second" });
-    await harness.openTerminal(page, { terminalId: first.id });
-    await other.openTerminal(page, { terminalId: second.id });
-    await harness.switchToWorkspaceByShortcut(page);
-    await harness.expectTerminalFocused(page);
-    await harness.rememberWorkspaceForHistoryReturn(page);
-    await other.switchToWorkspaceByShortcut(page);
-    await openCommandCenter(page);
-    await harness.returnToWorkspaceThroughHistory(page);
+    const { first } = await harness.returnToTerminalUnderCommandCenter(page);
     await harness.moveFocusWithinCommandCenter(page);
     await closeCommandCenter(page);
     await harness.expectTerminalFocused(page);
@@ -218,17 +198,7 @@ test.describe("retained terminal tab streams", () => {
   });
 
   test("deferred terminal focus does not steal focus from a button", async ({ page }) => {
-    const first = await harness.createTerminal({ name: "button-first" });
-    const other = await harness.createOtherWorkspace();
-    const second = await other.createTerminal({ name: "button-second" });
-    await harness.openTerminal(page, { terminalId: first.id });
-    await other.openTerminal(page, { terminalId: second.id });
-    await harness.switchToWorkspaceByShortcut(page);
-    await harness.expectTerminalFocused(page);
-    await harness.rememberWorkspaceForHistoryReturn(page);
-    await other.switchToWorkspaceByShortcut(page);
-    const overlay = await openCommandCenter(page);
-    await harness.returnToWorkspaceThroughHistory(page);
+    const { overlay } = await harness.returnToTerminalUnderCommandCenter(page);
     await expect(overlay.getByTestId("command-center-input")).toBeFocused();
     await harness.closeOverlayAndFocusButtonBeforeRetry(page);
     await expect(page.getByTestId("sidebar-search")).toBeFocused();

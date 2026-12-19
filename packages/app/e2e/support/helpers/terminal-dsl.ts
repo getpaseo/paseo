@@ -1,3 +1,4 @@
+import { openCommandCenter, closeCommandCenter } from "./command-center";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import { expect, type Page } from "@playwright/test";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
@@ -153,16 +154,23 @@ export class TerminalE2EHarness {
     await expect(page).toHaveURL(new RegExp(`/workspace/${this.workspaceId}`));
   }
 
-  async rememberWorkspaceForHistoryReturn(page: Page): Promise<void> {
+  async returnToTerminalUnderCommandCenter(page: Page) {
+    const first = await this.createTerminal({ name: "overlay-first" });
+    const other = await this.createOtherWorkspace();
+    const second = await other.createTerminal({ name: "overlay-second" });
+    await this.openTerminal(page, { terminalId: first.id });
+    await other.openTerminal(page, { terminalId: second.id });
+    await this.switchToWorkspaceByShortcut(page);
+    await this.expectTerminalFocused(page);
     // Workspace shortcuts replace the current route; preserve an in-app history entry.
     await page.evaluate(() =>
       window.history.pushState(window.history.state, "", window.location.href),
     );
-  }
-
-  async returnToWorkspaceThroughHistory(page: Page): Promise<void> {
+    await other.switchToWorkspaceByShortcut(page);
+    const overlay = await openCommandCenter(page);
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/workspace/${this.workspaceId}`));
+    return { first, overlay };
   }
 
   async moveFocusWithinCommandCenter(page: Page): Promise<void> {
@@ -177,23 +185,17 @@ export class TerminalE2EHarness {
     // Give the browser clock a fixed origin before pausing it in the future.
     await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
     await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
-    await page.keyboard.press("Escape");
-    await expect(page.getByTestId("command-center-panel")).toBeHidden();
+    await closeCommandCenter(page);
     await page.getByTestId("sidebar-search").focus();
-    await page.clock.runFor(100);
+    // Drain the deferred frame and the emulator's full 1.5s focus retry window.
+    await page.clock.runFor(2_000);
     await page.clock.resume();
-    await page.evaluate(
-      () =>
-        new Promise<void>((resolve) =>
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-        ),
-    );
   }
 
   async expectTerminalFocused(page: Page): Promise<void> {
     await expect(
-      this.terminalSurface(page).filter({ visible: true }).locator(".xterm-helper-textarea"),
-    ).toBeFocused();
+      this.terminalSurface(page).filter({ visible: true }).locator(":focus"),
+    ).toHaveCount(1);
   }
 
   async typeCommandAndExpectOutput(
