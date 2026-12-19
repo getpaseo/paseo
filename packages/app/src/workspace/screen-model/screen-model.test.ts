@@ -5,6 +5,7 @@ import {
   createWorkspaceLayoutStore,
   DEFAULT_PANE_ID,
   findPaneById,
+  findPaneContainingTab,
 } from "@/stores/workspace-layout-store";
 import type { BulkCloseScope } from "@/workspace-tabs/close";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
@@ -634,7 +635,7 @@ function paneTargets(
   paneId = DEFAULT_PANE_ID,
 ) {
   const layout = fake.layout.getState().layoutByWorkspace[workspaceKey];
-  const pane = layout && collectAllPanes(layout.root).find((candidate) => candidate.id === paneId);
+  const pane = layout && findPaneById(layout.root, paneId);
   if (!layout || !pane) {
     return [];
   }
@@ -663,6 +664,8 @@ describe("WorkspaceScreenModel create commands", () => {
     model.commands.create.terminal();
     model.commands.create.terminal({ paneId: "pane-2" });
     model.commands.create.terminal({ profile, paneId: "pane-2" });
+    // Direct creation is the user action that relinquishes the cover; launching is not.
+    expect(fake.getUserActionCount()).toBe(3);
     model.commands.create.launch({ kind: "terminal", profile }, { kind: "replace", tabId: "t-1" });
 
     expect(fake.getUserActionCount()).toBe(3);
@@ -770,7 +773,7 @@ function createTwoPaneModel() {
     return fake.layout.getState().layoutByWorkspace[ws.key];
   }
   function paneOf(tabId: string) {
-    return collectAllPanes(layout().root).find((pane) => pane.tabIds.includes(tabId));
+    return findPaneContainingTab(layout().root, tabId);
   }
   return { ...bound, parentTabId, rightPaneId, layout, paneOf };
 }
