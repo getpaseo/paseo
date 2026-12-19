@@ -5457,6 +5457,61 @@ test("marks a workspace unread through the dotted RPC", async () => {
   await expect(markPromise).resolves.toBeUndefined();
 });
 
+test("marks an agent unread through the dotted RPC", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: { ownedSubscriptions: true, agentMarkUnread: true } });
+  await connectPromise;
+
+  const markPromise = client.markAgentUnread("agent-1", "req-mark-agent-unread");
+  expect(parseSentFrame(mock.sent[0])).toEqual({
+    type: "agent.mark_unread.request",
+    agentId: "agent-1",
+    requestId: "req-mark-agent-unread",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.mark_unread.response",
+      payload: {
+        requestId: "req-mark-agent-unread",
+        agentId: "agent-1",
+        success: false,
+        error: "Agent is no longer settled and read: agent-1",
+      },
+    }),
+  );
+
+  await expect(markPromise).rejects.toThrow("Agent is no longer settled and read: agent-1");
+});
+
+test("marking an agent unread needs a host that advertises agentMarkUnread", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connectPromise = client.connect();
+  mock.triggerOpen({ features: {} });
+  await connectPromise;
+
+  await expect(client.markAgentUnread("agent-1")).rejects.toThrow(
+    "Update the host to mark an agent unread.",
+  );
+  expect(mock.sent).toHaveLength(0);
+});
+
 test("searches GitHub repositories through the dotted RPC", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

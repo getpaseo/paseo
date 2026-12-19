@@ -2197,6 +2197,83 @@ test("workspace mark unread rejects workspaces without a read root agent", async
   });
 });
 
+test("agent mark unread marks the stored agent and answers", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const markedAgentIds: string[] = [];
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    agentManager: {
+      markAgentUnread: async (agentId: string) => {
+        markedAgentIds.push(agentId);
+      },
+    },
+    agentStorage: {
+      get: async (agentId: string) => (agentId === "stored-agent" ? { id: agentId } : null),
+    },
+  });
+
+  await session.handleMessage({
+    type: "agent.mark_unread.request",
+    agentId: "stored-agent",
+    requestId: "req-mark-agent-unread",
+  });
+
+  expect(markedAgentIds).toEqual(["stored-agent"]);
+  expect(findByType(emitted, "agent.mark_unread.response").payload).toEqual({
+    requestId: "req-mark-agent-unread",
+    agentId: "stored-agent",
+    success: true,
+    error: null,
+  });
+});
+
+test("agent mark unread reports an unknown agent and one the manager refuses", async () => {
+  const emitted: SessionOutboundMessage[] = [];
+  const markedAgentIds: string[] = [];
+  const session = createSessionForWorkspaceTests({
+    onMessage: (message) => emitted.push(message),
+    agentManager: {
+      markAgentUnread: async (agentId: string) => {
+        markedAgentIds.push(agentId);
+        throw new Error(`Agent is no longer settled and read: ${agentId}`);
+      },
+    },
+    agentStorage: {
+      get: async (agentId: string) => (agentId === "running-agent" ? { id: agentId } : null),
+    },
+  });
+
+  await session.handleMessage({
+    type: "agent.mark_unread.request",
+    agentId: "missing-agent",
+    requestId: "req-missing",
+  });
+  await session.handleMessage({
+    type: "agent.mark_unread.request",
+    agentId: "running-agent",
+    requestId: "req-running",
+  });
+
+  expect(markedAgentIds).toEqual(["running-agent"]);
+  const responses = emitted
+    .filter((message) => message.type === "agent.mark_unread.response")
+    .map((message) => message.payload);
+  expect(responses).toEqual([
+    {
+      requestId: "req-missing",
+      agentId: "missing-agent",
+      success: false,
+      error: "Agent not found: missing-agent",
+    },
+    {
+      requestId: "req-running",
+      agentId: "running-agent",
+      success: false,
+      error: "Agent is no longer settled and read: running-agent",
+    },
+  ]);
+});
+
 test("close_items_request archives agents and kills terminals in one batch", async () => {
   const emitted: SessionOutboundMessage[] = [];
   const archivedAt = "2026-04-01T00:00:00.000Z";
