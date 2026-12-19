@@ -1,7 +1,7 @@
 #!/usr/bin/env npx tsx
 
 import assert from "node:assert";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
@@ -20,10 +20,14 @@ const root = await mkdtemp(join(tmpdir(), "paseo-status-ssh-"));
 let daemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
 
 try {
+  const marker = join(root, "probe.json");
   // Make the status request itself outlast the local probe budget too.
   await writeFile(
     join(root, "claude"),
-    `#!${process.execPath}\nsetTimeout(() => console.log("claude 1.0.0"), 1800);\n`,
+    `#!${process.execPath}\nsetTimeout(() => {
+  require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));
+  console.log("claude 1.0.0");
+}, 1800);\n`,
     { mode: 0o700 },
   );
   daemon = await startTestDaemon({ env: { PATH: root } });
@@ -53,7 +57,13 @@ setTimeout(() => {
   assert.strictEqual(result.exitCode, 0, result.stderr);
   const status = JSON.parse(result.stdout);
   assert.strictEqual(status.connectedDaemon, "reachable", JSON.stringify(status));
-  assert.ok(status.providers);
+  assert.deepStrictEqual(JSON.parse(await readFile(marker, "utf8")), ["--version"]);
+  assert.ok(
+    status.providers.some(
+      (entry: { provider: string; available: boolean }) =>
+        entry.provider === "claude" && entry.available,
+    ),
+  );
   assert.strictEqual(typeof status.serverId, "string");
   console.log("✓ status waits for the SSH stream like other commands\n");
 } finally {

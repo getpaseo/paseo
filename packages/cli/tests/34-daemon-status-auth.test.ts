@@ -1,6 +1,8 @@
 #!/usr/bin/env npx tsx
 
-import { runStatusCommand } from "../src/commands/daemon/status.js";
+import { existsSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { once } from "node:events";
 import assert from "node:assert";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -10,6 +12,15 @@ import { runLocalPaseo } from "./helpers/local-cli.ts";
 import { startTestDaemon } from "./helpers/test-daemon.ts";
 
 console.log("=== Daemon Status Auth ===\n");
+
+// Overlap the real 15-second deadline with the other CLI checks.
+const remoteTimeout =
+  process.platform === "win32"
+    ? Promise.resolve({ serverId: "" })
+    : testRemoteTimeout().then(
+        (serverId) => ({ serverId }),
+        (error: unknown) => ({ error }),
+      );
 
 // Status probes every provider CLI on the daemon's PATH, and local status gives the probe 1.5 s.
 // Keep host-installed provider CLIs out so a slow runner cannot time out these checks.
@@ -169,52 +180,6 @@ try {
 
 // POSIX executable probing executes --version; Windows resolves executables differently.
 if (process.platform !== "win32") {
-  async function withSlowProviderDaemon(
-    prefix: string,
-    fn: (ctx: {
-      home: string;
-      marker: string;
-      daemon: Awaited<ReturnType<typeof startTestDaemon>>;
-    }) => Promise<void>,
-  ) {
-    const root = await mkdtemp(join(tmpdir(), prefix));
-    const home = join(root, "daemon");
-    const workDir = join(root, "work");
-    const provider = join(root, "slow-provider");
-    const marker = join(root, "availability.log");
-    let slowDaemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
-    try {
-      await mkdir(home);
-      await mkdir(workDir);
-      await writeFile(
-        provider,
-        `#!${process.execPath}
-import('node:fs').then(({appendFileSync}) => {
-  appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)) + "\\n");
-  setTimeout(() => console.log('provider 1.0.0'), 1800);
-});
-`,
-        { mode: 0o700 },
-      );
-      await writeFile(
-        join(home, "config.json"),
-        JSON.stringify({
-          version: 1,
-          agents: { providers: { claude: { command: { mode: "replace", argv: [provider] } } } },
-        }),
-      );
-      slowDaemon = await startTestDaemon({
-        paseoHome: home,
-        workDir,
-        env: { PASEO_PASSWORD: "shared-secret" },
-      });
-      await fn({ home, marker, daemon: slowDaemon });
-    } finally {
-      await slowDaemon?.stop();
-      await rm(root, { recursive: true, force: true });
-    }
-  }
-
   let localTimeoutServerId = "";
   await withSlowProviderDaemon("paseo status slow provider local ", async ({ home, marker }) => {
     console.log("Test 4: local status separates authenticated reachability from slow details");
@@ -239,32 +204,101 @@ import('node:fs').then(({appendFileSync}) => {
     console.log("✓ local authenticated connection remains reachable when details time out\n");
   });
 
-  await withSlowProviderDaemon(
-    "paseo status slow provider remote ",
-    async ({ daemon: remoteDaemon }) => {
-      console.log("Test 5: explicit endpoint status remains an error when details time out");
-      // Exercise the real request deadline without waiting 15 seconds for it.
-      const host = `ws://127.0.0.1:${remoteDaemon.port}?password=shared-secret`;
-      await assert.rejects(
-        runStatusCommand({ daemonTarget: { kind: "endpoint", host } }, 1_500),
-        (error: { code: string; message: string; details: Record<string, unknown> }) => {
-          assert.strictEqual(error.code, "DAEMON_REQUEST_TIMEOUT");
-          assert.match(error.message, /Status details unavailable/);
-          assert.strictEqual(error.details.connectedDaemon, "reachable");
-          assert.strictEqual(typeof error.details.serverId, "string");
-          assert.notStrictEqual(error.details.serverId, localTimeoutServerId);
-          assert(
-            !("home" in error.details),
-            "endpoint observation must not invent local ownership",
-          );
-          assert(!("workerPid" in error.details));
-          assert(!("providers" in error.details));
-          return true;
-        },
-      );
-      console.log("✓ failed remote query retains its error and authenticated connection fact\n");
-    },
-  );
+  const result = await remoteTimeout;
+  if ("error" in result) throw result.error;
+  assert.notStrictEqual(result.serverId, localTimeoutServerId);
 }
 
 console.log("=== Daemon Status Auth Tests Passed ===");
+
+async function withSlowProviderDaemon<T>(
+  prefix: string,
+  fn: (ctx: {
+    home: string;
+    marker: string;
+    daemon: Awaited<ReturnType<typeof startTestDaemon>>;
+  }) => Promise<T>,
+) {
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  const home = join(root, "daemon");
+  const workDir = join(root, "work");
+  const provider = join(root, "slow-provider");
+  const marker = join(root, "availability.log");
+  let slowDaemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
+  try {
+    await mkdir(home);
+    await mkdir(workDir);
+    await writeFile(
+      provider,
+      `#!${process.execPath}
+import('node:fs').then(({appendFileSync}) => {
+  appendFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+  setTimeout(() => console.log('provider 1.0.0'), 1800);
+});
+`,
+      { mode: 0o700 },
+    );
+    await writeFile(
+      join(home, "config.json"),
+      JSON.stringify({
+        version: 1,
+        agents: { providers: { claude: { command: { mode: "replace", argv: [provider] } } } },
+      }),
+    );
+    slowDaemon = await startTestDaemon({
+      paseoHome: home,
+      workDir,
+      env: { PASEO_PASSWORD: "shared-secret" },
+    });
+    return await fn({ home, marker, daemon: slowDaemon });
+  } finally {
+    await slowDaemon?.stop();
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+async function testRemoteTimeout() {
+  return withSlowProviderDaemon(
+    "paseo status slow provider remote ",
+    async ({ daemon: remoteDaemon, marker }) => {
+      console.log("Test 5: explicit endpoint status remains an error when details time out");
+      // Allow authentication through, then hold the reply once the provider probe starts.
+      // Provider probes have their own shorter deadline, so sleeping in the provider alone
+      // cannot keep the request pending for the full endpoint budget.
+      const proxy = createServer((client) => {
+        const upstream = connect(remoteDaemon.port, "127.0.0.1");
+        client.pipe(upstream);
+        upstream.on("data", (chunk) => {
+          if (existsSync(marker)) upstream.pause();
+          else client.write(chunk);
+        });
+        client.on("close", () => upstream.destroy());
+        upstream.on("close", () => client.destroy());
+      });
+      proxy.listen(0, "127.0.0.1");
+      await once(proxy, "listening");
+      try {
+        const address = proxy.address();
+        assert(address && typeof address === "object");
+        const remote = await runLocalPaseo(
+          ["daemon", "status", "--host", `127.0.0.1:${address.port}`, "--json"],
+          { PASEO_PASSWORD: "shared-secret" },
+        );
+        assert.notStrictEqual(remote.exitCode, 0);
+        const { error } = JSON.parse(remote.stderr);
+        assert.strictEqual(error.code, "DAEMON_REQUEST_TIMEOUT");
+        assert.match(error.message, /Status details unavailable/);
+        assert.strictEqual(error.details.connectedDaemon, "reachable");
+        assert.strictEqual(typeof error.details.serverId, "string");
+        assert.match(await readFile(marker, "utf8"), /\["--version"\]/);
+        assert(!("home" in error.details), "endpoint observation must not invent local ownership");
+        assert(!("workerPid" in error.details));
+        assert(!("providers" in error.details));
+        console.log("✓ failed remote query retains its error and authenticated connection fact\n");
+        return error.details.serverId;
+      } finally {
+        proxy.close();
+      }
+    },
+  );
+}

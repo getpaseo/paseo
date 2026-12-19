@@ -20,20 +20,17 @@ export function daemonStatusCommand(): Command {
     new Command("status").description("Observe the selected daemon and its published endpoint"),
   )
     .allowExcessArguments(false)
-    .action(withOutput((options: CommandOptions, _command: Command) => runStatusCommand(options)));
+    .action(withOutput(runStatusCommand));
 }
 
-export async function runStatusCommand(options: CommandOptions, endpointTimeout?: number) {
+export async function runStatusCommand(options: CommandOptions, _command: Command) {
   const target = options.daemonTarget;
   const instance = target.kind === "instance" ? await readDaemonInstance(target.home) : null;
   const local =
     target.kind === "instance"
       ? await localStatus(target.home, instance)
       : { host: describeDaemonTarget(target) };
-  const timeout = defaultConnectTimeout(
-    target,
-    target.kind === "endpoint" ? endpointTimeout : 1_500,
-  );
+  const timeout = defaultConnectTimeout(target, target.kind === "endpoint" ? undefined : 1_500);
   const observed =
     target.kind === "endpoint" || instance?.listen
       ? await probeDaemonStatus(target, instance, local, timeout)
