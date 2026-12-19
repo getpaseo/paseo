@@ -29,7 +29,12 @@ const PROJECT_ID = "project-app";
 const WORKSPACE_REF = workspaceRef(SERVER_ID, WORKSPACE_ID);
 const WORKSPACE_MODEL = createWorkspaceScreenModel(
   WORKSPACE_REF,
-  createWorkspaceHostPort({ onUserAction: () => {} }),
+  createWorkspaceHostPort({
+    workspace: WORKSPACE_REF,
+    onUserAction: () => {},
+    notify: { copied: () => {}, error: () => {} },
+    translate: (key) => key,
+  }),
 );
 // The track builds sheet pages for rows that open in a sheet. These rows open as tabs, so no pane
 // content is ever built.

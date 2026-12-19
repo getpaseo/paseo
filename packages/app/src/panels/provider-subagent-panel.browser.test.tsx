@@ -38,7 +38,12 @@ const WORKSPACE_ID = "ws-1";
 const WORKSPACE_REF = workspaceRef(SERVER_ID, WORKSPACE_ID);
 const WORKSPACE_MODEL = createWorkspaceScreenModel(
   WORKSPACE_REF,
-  createWorkspaceHostPort({ onUserAction: () => {} }),
+  createWorkspaceHostPort({
+    workspace: WORKSPACE_REF,
+    onUserAction: () => {},
+    notify: { copied: () => {}, error: () => {} },
+    translate: (key) => key,
+  }),
 );
 const SHEET_PANE_HOST: SheetPaneHost = {
   isWorkspaceFocused: true,

@@ -175,7 +175,12 @@ describe("workspace sheet environment", () => {
     const opened: Array<{ root: string; path: string }> = [];
     const workspaceModel = createWorkspaceScreenModel(
       WORKSPACE_REF,
-      createWorkspaceHostPort({ onUserAction: () => {} }),
+      createWorkspaceHostPort({
+        workspace: WORKSPACE_REF,
+        onUserAction: () => {},
+        notify: { copied: () => {}, error: () => {} },
+        translate: (key) => key,
+      }),
     );
     function useEnvironment() {
       return {

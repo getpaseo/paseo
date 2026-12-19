@@ -40,6 +40,9 @@ function renderTemplate(template: string, vars: Record<string, string>): string 
  * and `env` arrive untyped and are read defensively.
  */
 export type ProviderCommandConfig = Record<string, unknown>;
+export type ProviderCommandProviders =
+  | Record<string, ProviderCommandConfig | undefined>
+  | undefined;
 
 const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
