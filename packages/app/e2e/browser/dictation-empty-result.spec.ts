@@ -1,6 +1,7 @@
 import { expect, test } from "../support/fixtures";
 import {
   composerLocator,
+  expectComposerText,
   expectComposerVisible,
   fillComposerDraft,
 } from "../support/helpers/composer";
@@ -61,7 +62,7 @@ test.describe("Dictation empty result", () => {
       expect(observed.recordings[2]).toEqual(observed.recordings[0]);
       await page.getByRole("button", { name: "Cancel dictation" }).press("Enter");
       await expect(composerLocator(page)).toBeEditable();
-      await expect(composerLocator(page)).toHaveValue("Keep this draft");
+      await expectComposerText(page, "Keep this draft");
     } finally {
       await agent.cleanup();
     }
@@ -86,7 +87,7 @@ test.describe("Dictation empty result", () => {
         await page.keyboard.press("Escape");
         await expect(composerLocator(page)).toBeEditable();
         await expect(composerLocator(page)).toBeFocused();
-        await expect(composerLocator(page)).toHaveValue("");
+        await expectComposerText(page, "");
       } finally {
         await agent.cleanup();
       }

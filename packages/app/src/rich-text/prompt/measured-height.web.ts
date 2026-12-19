@@ -1,14 +1,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
-import type { ComposerHeightResult } from "./height.types";
 
-interface ComposerHeightArgs {
+interface MeasuredHeightArgs {
   getText: () => string;
   textareaRef: RefObject<HTMLElement | null>;
   minHeight: number;
   maxHeight: number;
-  onRenderedLinesChange?: (lines: number) => void;
-  presentationKey?: boolean;
+  onRenderedLinesChange: ((lines: number) => void) | undefined;
+  /** A change re-measures at the new presentation, such as entering fullscreen. */
+  presentationKey: boolean;
+}
+
+export interface MeasuredHeight {
+  style: { height: number; minHeight: number; maxHeight: number };
+  scrollEnabled: boolean;
+  /** Measures the text the textarea is about to show. */
+  measure: (text: string) => void;
 }
 
 const COPIED_STYLES = [
@@ -42,14 +49,18 @@ function prefixThroughHardLines(text: string, lines: number): string {
   return text.slice(0, lineEnd + 1);
 }
 
-export function useComposerHeight({
+/**
+ * Sizes a textarea to its text between the bounds by measuring a hidden mirror textarea, and
+ * reports how many lines the text renders.
+ */
+export function useMeasuredHeight({
   getText,
   textareaRef,
   minHeight,
   maxHeight,
   onRenderedLinesChange,
   presentationKey,
-}: ComposerHeightArgs): ComposerHeightResult {
+}: MeasuredHeightArgs): MeasuredHeight {
   const [height, setHeight] = useState(minHeight);
   const heightRef = useRef(minHeight);
   const paramsRef = useRef({ getText, minHeight, maxHeight, onRenderedLinesChange });
@@ -152,18 +163,7 @@ export function useComposerHeight({
     return () => observer.disconnect();
   }, [measure, textareaRef, presentationKey]);
 
-  const onTextChange = useCallback(
-    (_previousText: string, nextText: string) => measure(nextText),
-    [measure],
-  );
-  const reset = useCallback(() => setBoundedHeight(minHeight), [minHeight, setBoundedHeight]);
   const style = useMemo(() => ({ height, minHeight, maxHeight }), [height, maxHeight, minHeight]);
 
-  return {
-    mode: "measured",
-    style,
-    scrollEnabled: height >= maxHeight,
-    onTextChange,
-    reset,
-  };
+  return { style, scrollEnabled: height >= maxHeight, measure };
 }

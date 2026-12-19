@@ -1,5 +1,6 @@
 import { buildHostAgentDetailRoute } from "@/utils/host-routes";
 import { createIdleAgent } from "../support/helpers/archive-tab";
+import { expectComposerText } from "../support/helpers/composer";
 import { getServerId } from "../support/helpers/server-id";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
@@ -149,7 +150,7 @@ test.describe("retained terminal tab streams", () => {
       await harness.switchToWorkspaceByShortcut(page);
       await page.keyboard.type(word);
       draft += word;
-      await expect(composer).toHaveValue(draft);
+      await expectComposerText(composer, draft);
     }
   });
 

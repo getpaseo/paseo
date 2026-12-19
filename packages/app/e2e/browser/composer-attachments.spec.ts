@@ -13,7 +13,7 @@ import {
   closeImageLightbox,
   pressInterruptShortcut,
   blurComposerInput,
-  expectComposerDraft,
+  expectComposerText,
   expectComposerDisabled,
   expectComposerEditable,
   expectComposerFocused,
@@ -75,7 +75,7 @@ test.describe("Composer attachments", () => {
       png: MINIMAL_PNG,
     });
 
-    await expectComposerDraft(page, text);
+    await expectComposerText(page, text);
     await expectAttachmentPill(page, "composer-image-attachment-pill");
   });
 
@@ -91,7 +91,7 @@ test.describe("Composer attachments", () => {
     await pasteClipboardIntoComposer({ page, png: MINIMAL_PNG });
 
     await expectAttachmentPill(page, "composer-image-attachment-pill");
-    await expectComposerDraft(page, "");
+    await expectComposerText(page, "");
   });
 
   test("selected file shows a loading attachment until upload is acknowledged", async ({
@@ -233,7 +233,7 @@ test.describe("Composer attachments", () => {
       await expect(page.getByText(file.name, { exact: true })).toBeVisible();
       await expect(page.getByRole("button", { name: file.name, exact: true })).toBeVisible();
       expect(handled).toBe(true);
-      await expectComposerDraft(page, "");
+      await expectComposerText(page, "");
     });
 
     await test.step("dropping an image focuses the composer", async () => {
@@ -251,6 +251,15 @@ test.describe("Composer attachments", () => {
       await pasteFilesIntoComposer(page, [file, TEST_IMAGE]);
       await expect(page.getByRole("button", { name: file.name, exact: true })).toBeVisible();
       await expectAttachmentPill(page, "composer-image-attachment-pill");
+    });
+
+    await test.step("paste a file, an image and text together keeps the text out of the draft", async () => {
+      const file = { ...TEST_JSON, name: "mixed.json" };
+      const cancelled = await pasteFilesIntoComposer(page, [file, TEST_IMAGE], {
+        text: "copied text",
+      });
+      expect(cancelled).toBe(true);
+      await expectComposerText(page, "");
     });
   });
 
@@ -297,7 +306,7 @@ test.describe("Composer attachments", () => {
       await sendDraftToQueue(page);
 
       await expectQueuedMessageButton(page);
-      await expectComposerDraft(page, "");
+      await expectComposerText(page, "");
     } finally {
       await agent.cleanup();
     }
@@ -317,7 +326,7 @@ test.describe("Composer attachments", () => {
       await pressInterruptShortcut(page);
 
       await expectAgentIdle(page, 15_000);
-      await expectComposerDraft(page, "preserve me");
+      await expectComposerText(page, "preserve me");
     } finally {
       await agent.cleanup();
     }

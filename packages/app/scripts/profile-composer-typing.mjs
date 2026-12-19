@@ -129,7 +129,7 @@ async function openComposer(page) {
     timeout: 60_000,
   });
   await page.keyboard.press(`Meta+${workspaceDigit}`);
-  const input = page.locator("[data-composer-input]").filter({ visible: true }).first();
+  const input = page.locator("[data-prompt-editor]").filter({ visible: true }).first();
   await input.waitFor({ state: "visible", timeout: 60_000 });
   await input.focus();
   await input.evaluate((element) => {
@@ -166,7 +166,7 @@ async function installTypingProbe(page, target) {
     globalThis.__PASEO_TYPING_BENCHMARK_CLEANUP__?.();
     const element =
       probeTarget === "composer"
-        ? [...document.querySelectorAll("[data-composer-input]")].find(
+        ? [...document.querySelectorAll("[data-prompt-editor]")].find(
             (candidate) => candidate.getClientRects().length > 0,
           )
         : document.querySelector('textarea[aria-label="Plain textarea benchmark"]');
