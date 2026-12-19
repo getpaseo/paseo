@@ -328,7 +328,7 @@ function emitOperationFailure(
   emit: (event: ProviderEvent) => void,
   error: unknown,
 ): void {
-  const failure = { message: describeError(error) };
+  const failure = toProviderError(error);
   if (input.type === "session.prompt") {
     emit({
       type: "session.prompt_result",
@@ -1216,7 +1216,7 @@ class AcpRuntime {
         await this.drainNotifications();
         activePrompt.wirePromptsInFlight -= 1;
         if (activePrompt.retired) return undefined;
-        this.finishPromptTurn(turnId, "failed", { message: describeError(error) });
+        this.finishPromptTurn(turnId, "failed", toProviderError(error));
         return undefined;
       },
     );
@@ -1569,7 +1569,7 @@ class AcpRuntime {
         this.emit({
           type: "session.runtime_failed",
           sessionId: this.options.boundarySessionId,
-          error: { message: describeError(failure) },
+          error: toProviderError(failure),
         });
         await this.close();
         throw failure;
@@ -2739,7 +2739,7 @@ class AcpRuntime {
         if (this.processFailed) {
           this.finishDeferredTurn(active, {
             type: "fail",
-            error: { message: describeError(error) },
+            error: toProviderError(error),
           });
         } else {
           this.emitSteerFailure(input.prompt.clientMessageId, describeError(error));
@@ -3482,7 +3482,33 @@ function availableModes(
     : decorated;
 }
 
+interface AcpJsonRpcError {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
+function isAcpJsonRpcError(value: unknown): value is AcpJsonRpcError {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.code === "number" && typeof record.message === "string";
+}
+
+function toProviderError(error: unknown): ProviderError {
+  if (isAcpJsonRpcError(error)) {
+    const code = String(error.code);
+    const data = error.data === undefined ? "" : ` | data=${JSON.stringify(error.data)}`;
+    return {
+      message: error.message,
+      code,
+      diagnostic: `${error.message} | code=${code}${data}`,
+    };
+  }
+  return { message: describeError(error) };
+}
+
 function describeError(error: unknown): string {
+  if (isAcpJsonRpcError(error)) return error.message;
   return error instanceof Error ? error.message : String(error);
 }
 
