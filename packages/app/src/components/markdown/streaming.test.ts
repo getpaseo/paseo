@@ -286,6 +286,60 @@ describe("stabilizeStreamingMarkdown — emphasis, strong, and strikethrough", (
   });
 });
 
+describe("stabilizeStreamingMarkdown — emphasis beside fullwidth punctuation", () => {
+  const TAGS: Record<string, string> = { Strong: "strong", Emphasis: "em", Strikethrough: "del" };
+  const renderInline = (nodes: readonly ASTNode[]): string =>
+    nodes
+      .map((node) => {
+        if (node.type === "Text") return node.content ?? "";
+        const tag = TAGS[node.type] ?? node.type.toLowerCase();
+        return `<${tag}>${renderInline(node.children ?? [])}</${tag}>`;
+      })
+      .join("");
+  const parseStabilized = async (source: string) => {
+    const stabilized = stabilizeStreamingMarkdown(source);
+    const ast = await parseMarkdown(
+      prepareMarkdownSource(stabilized, "/repo").render(),
+      STREAM_FLAGS,
+    );
+    const text = collectNodes(ast)
+      .filter((node) => node.type === "Text")
+      .map((node) => node.content ?? "")
+      .join("");
+    const blocks = (ast.children ?? []).map((block) => renderInline(block.children ?? []));
+    return { stabilized, text, html: blocks.join("\n") };
+  };
+
+  it("leaves an asterisk run closed by fullwidth punctuation alone", () => {
+    for (const source of ["**Obsidian：**决定", "*重要：*です", "**「中文」**后"]) {
+      expect(stabilizeStreamingMarkdown(source), source).toBe(source);
+    }
+  });
+
+  it("parses stabilized emphasis beside fullwidth punctuation without literal asterisks", async () => {
+    const cases: [string, string][] = [
+      ["**Obsidian：**决定", "<strong>Obsidian：</strong>决定"],
+      ["*重要：*です", "<em>重要：</em>です"],
+      ["**「中文」**后", "<strong>「中文」</strong>后"],
+      ["说明：**重点**。", "说明：<strong>重点</strong>。"],
+    ];
+    for (const [source, expected] of cases) {
+      const { stabilized, text, html } = await parseStabilized(source);
+      expect(text, `${source} -> ${stabilized}`).not.toContain("*");
+      expect(html, `${source} -> ${stabilized}`).toBe(expected);
+    }
+  });
+
+  it("still opens and closes asterisk runs beside fullwidth punctuation", async () => {
+    expect(stabilizeStreamingMarkdown("说明：**重点")).toBe("说明：**重点**");
+    expect(stabilizeStreamingMarkdown("*x：*")).toBe("*x：*");
+    expect(stabilizeStreamingMarkdown("x：*「y」*")).toBe("x：*「y」*");
+    const { text, html } = await parseStabilized("说明：**重点");
+    expect(text).not.toContain("*");
+    expect(html).toBe("说明：<strong>重点</strong>");
+  });
+});
+
 describe("stabilizeStreamingMarkdown — links, images, and reference definitions", () => {
   it("stabilizes links across every streaming stage without leaking URLs", () => {
     expect(stabilizeStreamingMarkdown("See [")).toBe("See ");
