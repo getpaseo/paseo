@@ -13,26 +13,15 @@ set_target_properties(enriched_md_md4c PROPERTIES
   C_STANDARD_REQUIRED ON
   POSITION_INDEPENDENT_CODE ON)
 
-set(_enriched_md_resolve_script "${CMAKE_CURRENT_LIST_DIR}/resolve-highlight-config.mjs")
-set(_enriched_md_gen_registry "${_enriched_md_cpp}/highlight/gen-registry.mjs")
-set(_enriched_md_manifest "${_enriched_md_cpp}/highlight/grammar-versions.json")
+# The consumer app's "enriched-markdown" block picks the grammars, as on iOS and
+# Android. The resolver writes the language list and registry location here.
 set(_enriched_md_highlight_config "${CMAKE_CURRENT_BINARY_DIR}/highlight-config.cmake")
-set(_enriched_md_generated_out "${CMAKE_CURRENT_BINARY_DIR}/generated")
-
 find_program(NODE_EXECUTABLE node REQUIRED)
-set(_enriched_md_resolve_args
-  "${_enriched_md_resolve_script}"
-  "--manifest" "${_enriched_md_manifest}"
-  "--vendor-dir" "${_enriched_md_ts}"
-  "--gen-registry" "${_enriched_md_gen_registry}"
-  "--out" "${_enriched_md_generated_out}"
-  "--cmake-out" "${_enriched_md_highlight_config}")
-if(DEFINED RN_GPUI_PROJECT_ROOT AND NOT "${RN_GPUI_PROJECT_ROOT}" STREQUAL "")
-  list(APPEND _enriched_md_resolve_args "--project-root" "${RN_GPUI_PROJECT_ROOT}")
-endif()
-
 execute_process(
-  COMMAND "${NODE_EXECUTABLE}" ${_enriched_md_resolve_args}
+  COMMAND "${NODE_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/resolve-highlight-config.mjs"
+    "${RN_GPUI_PROJECT_ROOT}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    "${_enriched_md_highlight_config}"
   RESULT_VARIABLE _enriched_md_resolve_result
   OUTPUT_VARIABLE _enriched_md_resolve_stdout
   ERROR_VARIABLE _enriched_md_resolve_stderr)
@@ -42,9 +31,6 @@ endif()
 
 include("${_enriched_md_highlight_config}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${_enriched_md_resolve_script}"
-  "${_enriched_md_gen_registry}"
-  "${_enriched_md_manifest}"
   ${ENRICHED_MARKDOWN_HIGHLIGHT_CONFIGURE_DEPENDS})
 
 set(_enriched_md_cxx_sources

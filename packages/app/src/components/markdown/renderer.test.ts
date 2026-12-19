@@ -769,6 +769,33 @@ it.each(['""', "''", "()"])("preserves an authored empty link title: %s", (title
 });
 
 describe("shared Markdown theme colours", () => {
+  it.each([
+    ["dark", darkTheme],
+    ["light", lightTheme],
+  ] as const)("uses %s theme colours for tables and task labels", (_name, theme) => {
+    const { markdownStyle: style } = createMarkdownStyles(theme, { blockGap: 16 });
+    expect(style.table).toMatchObject({
+      color: theme.colors.foreground,
+      headerTextColor: theme.colors.foreground,
+      headerBackgroundColor: theme.colors.surface2,
+      rowEvenBackgroundColor: theme.colors.surface0,
+      rowOddBackgroundColor: theme.colors.surface1,
+      borderColor: theme.colors.border,
+    });
+    expect(style.list).toMatchObject({
+      color: theme.colors.foreground,
+      bulletColor: theme.colors.foregroundMuted,
+      markerColor: theme.colors.foregroundMuted,
+    });
+    expect(style.h6?.color).toBe(theme.colors.foregroundMuted);
+    expect(style.taskList).toMatchObject({
+      checkedTextColor: theme.colors.foregroundMuted,
+      checkedColor: theme.colors.accent,
+      checkmarkColor: theme.colors.accentForeground,
+      borderColor: theme.colors.foregroundMuted,
+    });
+  });
+
   function themedWith(baseTheme: Theme, syntaxThemeId: SyntaxThemeId): Theme {
     const syntax = resolveSyntaxColors(syntaxThemeId, baseTheme.colorScheme);
     return Object.assign({}, baseTheme, { colors: { ...baseTheme.colors, syntax } });

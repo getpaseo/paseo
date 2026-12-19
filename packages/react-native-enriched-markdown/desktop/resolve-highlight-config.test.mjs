@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -7,30 +7,9 @@ import { fileURLToPath } from "node:url";
 
 import { resolveDesktopHighlightConfig } from "./resolve-highlight-config.mjs";
 
-const desktopDir = path.dirname(fileURLToPath(import.meta.url));
-const pkgDir = path.resolve(desktopDir, "..");
+const pkgDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(pkgDir, "../..");
 const manifestPath = path.join(pkgDir, "cpp/highlight/grammar-versions.json");
-const genRegistryPath = path.join(pkgDir, "cpp/highlight/gen-registry.mjs");
-
-function makeTempDir(prefix) {
-  return mkdtempSync(path.join(tmpdir(), prefix));
-}
-
-// Grammars are downloaded at postinstall and git-ignored, so the tests build a
-// vendor dir holding only what the resolver and gen-registry read.
-function makeVendorDir(work, languages) {
-  const vendorDir = path.join(work, "vendor");
-  mkdirSync(path.join(vendorDir, "grammars"), { recursive: true });
-  writeFileSync(path.join(vendorDir, "grammars/.stamp"), "test");
-  for (const language of languages) {
-    mkdirSync(path.join(vendorDir, "grammars", language), { recursive: true });
-    writeFileSync(path.join(vendorDir, "grammars", language, "highlights.scm"), "(identifier) @variable\n");
-  }
-  mkdirSync(path.join(vendorDir, "generated"), { recursive: true });
-  writeFileSync(path.join(vendorDir, "generated/generated_registry.cpp"), "// committed defaults\n");
-  return vendorDir;
-}
 
 function readManifestDefaults() {
   const { grammars } = JSON.parse(readFileSync(manifestPath, "utf8"));
@@ -44,19 +23,24 @@ function readPaseoAppLanguages() {
   return appPackage["enriched-markdown"].codeHighlightLanguages;
 }
 
-function resolveWith({ work, projectRoot, languages, name = "out" }) {
-  const outDir = path.join(work, `${name}-generated`);
-  const cmakeOut = path.join(work, `${name}.cmake`);
-  const vendorDir = makeVendorDir(work, languages);
-  const result = resolveDesktopHighlightConfig({
-    projectRoot,
-    manifestPath,
-    vendorDir,
-    genRegistryPath,
-    outDir,
-    cmakeOut,
-  });
-  return { result, outDir, cmakeOut, vendorDir };
+// Grammars are downloaded at postinstall and git-ignored, so each test builds a
+// vendor dir holding only what the resolver and gen-registry read.
+function makeVendorDir(work, languages, { stamp = true } = {}) {
+  const vendorDir = path.join(work, "vendor");
+  mkdirSync(path.join(vendorDir, "generated"), { recursive: true });
+  writeFileSync(path.join(vendorDir, "generated/generated_registry.cpp"), "// committed defaults\n");
+  mkdirSync(path.join(vendorDir, "grammars"), { recursive: true });
+  if (stamp) {
+    writeFileSync(path.join(vendorDir, "grammars/.stamp"), "test");
+  }
+  for (const language of languages) {
+    mkdirSync(path.join(vendorDir, "grammars", language), { recursive: true });
+    writeFileSync(
+      path.join(vendorDir, "grammars", language, "highlights.scm"),
+      "(identifier) @variable\n",
+    );
+  }
+  return vendorDir;
 }
 
 function writeAppPackage(dir, enrichedMarkdown) {
@@ -64,82 +48,124 @@ function writeAppPackage(dir, enrichedMarkdown) {
   writeFileSync(path.join(dir, "package.json"), JSON.stringify({ "enriched-markdown": enrichedMarkdown }));
 }
 
-test("falls back to the manifest defaults when no app config is present", () => {
-  const work = makeTempDir("enriched-md-cmake-default-");
+// Reads back the file CMake includes, which is what the build actually consumes.
+function readEmittedConfig(cmakeOut) {
+  const text = readFileSync(cmakeOut, "utf8");
+  const value = (name) => text.match(new RegExp(`set\\(${name} "?([^"\\n)]*)"?\\)`))?.[1];
+  const languages = value("ENRICHED_MARKDOWN_HIGHLIGHT_LANGUAGES");
+  return {
+    enabled: value("ENRICHED_MARKDOWN_CODE_HIGHLIGHT") === "ON",
+    languages: languages ? languages.split(";") : [],
+    generatedDir: value("ENRICHED_MARKDOWN_HIGHLIGHT_GENERATED_DIR"),
+  };
+}
+
+function resolve({ work, projectRoot, vendorLanguages, vendorOptions }) {
+  const vendorDir = makeVendorDir(work, vendorLanguages, vendorOptions);
+  const outDir = path.join(work, "generated");
+  const cmakeOut = path.join(work, "highlight-config.cmake");
+  resolveDesktopHighlightConfig({ projectRoot, outDir, cmakeOut, manifestPath, vendorDir });
+  return { emitted: readEmittedConfig(cmakeOut), outDir, vendorDir };
+}
+
+function inTempDir(prefix, body) {
+  const work = mkdtempSync(path.join(tmpdir(), prefix));
   try {
+    body(work);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+test("compiles the manifest defaults with their committed registry when no app config exists", () => {
+  inTempDir("enriched-md-default-", (work) => {
     const defaults = readManifestDefaults();
-    const { result, outDir, cmakeOut, vendorDir } = resolveWith({
+    const { emitted, vendorDir } = resolve({
       work,
       projectRoot: path.join(work, "unconfigured-app"),
-      languages: defaults,
+      vendorLanguages: defaults,
     });
 
-    assert.deepEqual(result.languages, defaults);
-    assert.equal(result.languages.includes("cpp"), false);
-    assert.equal(result.generatedDir, path.join(vendorDir, "generated"));
-    assert.equal(existsSync(outDir), false);
-    assert.match(readFileSync(cmakeOut, "utf8"), /set\(ENRICHED_MARKDOWN_CODE_HIGHLIGHT ON\)/);
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
+    assert.deepEqual(emitted, {
+      enabled: true,
+      languages: defaults,
+      generatedDir: path.join(vendorDir, "generated").replace(/\\/g, "/"),
+    });
+  });
 });
 
-test("uses the grammar list Paseo configures for iOS and Android, found one directory above the GPUI project", () => {
-  const work = makeTempDir("enriched-md-cmake-paseo-");
-  try {
+test("compiles the grammars Paseo configures for iOS and Android, read from the GPUI project's parent", () => {
+  inTempDir("enriched-md-paseo-", (work) => {
     const configured = readPaseoAppLanguages();
-    const { result, outDir, cmakeOut } = resolveWith({
+    const { emitted, outDir } = resolve({
       work,
       projectRoot: path.join(repoRoot, "packages/app/gpui"),
-      languages: configured,
+      vendorLanguages: configured,
     });
 
-    assert.deepEqual(result.languages, configured);
-    assert.equal(configured.length, 19);
-    for (const extra of ["cpp", "swift", "php", "ruby", "c-sharp"]) {
-      assert.ok(result.languages.includes(extra), `expected ${extra} in resolved languages`);
+    assert.deepEqual(emitted, {
+      enabled: true,
+      languages: configured,
+      generatedDir: outDir.replace(/\\/g, "/"),
+    });
+    const registry = readFileSync(path.join(outDir, "generated_registry.cpp"), "utf8");
+    for (const language of configured) {
+      assert.ok(registry.includes(`{"${language}", tree_sitter_`), `registry lists ${language}`);
     }
-    assert.equal(result.generatedDir, outDir);
-
-    const registryCpp = readFileSync(path.join(outDir, "generated_registry.cpp"), "utf8");
-    assert.match(registryCpp, /\{"cpp", tree_sitter_cpp/);
-    assert.match(registryCpp, /\{"c-sharp", tree_sitter_c_sharp/);
-    assert.match(readFileSync(cmakeOut, "utf8"), /set\(ENRICHED_MARKDOWN_CODE_HIGHLIGHT ON\)/);
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
+  });
 });
 
-test("prefers projectRoot/package.json over the parent package.json", () => {
-  const work = makeTempDir("enriched-md-cmake-direct-");
-  try {
+test("maps each configured language to its grammar entry point", () => {
+  inTempDir("enriched-md-registry-", (work) => {
+    const appDir = path.join(work, "app");
+    writeAppPackage(appDir, { codeHighlightLanguages: ["cpp", "c-sharp"] });
+    const { outDir } = resolve({ work, projectRoot: appDir, vendorLanguages: ["cpp", "c-sharp"] });
+
+    const registry = readFileSync(path.join(outDir, "generated_registry.cpp"), "utf8");
+    assert.match(registry, /\{"cpp", tree_sitter_cpp,/);
+    assert.match(registry, /\{"c-sharp", tree_sitter_c_sharp,/);
+  });
+});
+
+test("prefers the project's own package.json over its parent and drops blank and repeated languages", () => {
+  inTempDir("enriched-md-precedence-", (work) => {
     const appDir = path.join(work, "parent/gpui");
     writeAppPackage(path.join(work, "parent"), { codeHighlightLanguages: ["json", "rust"] });
-    writeAppPackage(appDir, { codeHighlightLanguages: ["cpp", "cpp", " swift "] });
+    writeAppPackage(appDir, { codeHighlightLanguages: ["cpp", "cpp", " swift ", ""] });
 
-    const { result } = resolveWith({ work, projectRoot: appDir, languages: ["cpp", "swift"] });
+    const { emitted } = resolve({ work, projectRoot: appDir, vendorLanguages: ["cpp", "swift"] });
 
-    assert.deepEqual(result.languages, ["cpp", "swift"]);
-  } finally {
-    rmSync(work, { recursive: true, force: true });
+    assert.deepEqual(emitted.languages, ["cpp", "swift"]);
+  });
+});
+
+test("compiles no grammars when highlighting is disabled or the language list is empty", () => {
+  for (const [name, block] of [
+    ["disabled", { enableCodeHighlight: false }],
+    ["empty", { codeHighlightLanguages: [] }],
+  ]) {
+    inTempDir(`enriched-md-${name}-`, (work) => {
+      const appDir = path.join(work, "app");
+      writeAppPackage(appDir, block);
+
+      const { emitted } = resolve({ work, projectRoot: appDir, vendorLanguages: [] });
+
+      assert.deepEqual(emitted, { enabled: false, languages: [], generatedDir: "" });
+    });
   }
 });
 
-test("disables code highlighting when enableCodeHighlight is false or codeHighlightLanguages is empty", () => {
-  const work = makeTempDir("enriched-md-cmake-disabled-");
-  try {
-    const appA = path.join(work, "app-false");
-    writeAppPackage(appA, { enableCodeHighlight: false });
-    const a = resolveWith({ work, projectRoot: appA, languages: [], name: "a" });
-    assert.equal(a.result.enabled, false);
-    assert.match(readFileSync(a.cmakeOut, "utf8"), /set\(ENRICHED_MARKDOWN_CODE_HIGHLIGHT OFF\)/);
-
-    const appB = path.join(work, "app-empty");
-    writeAppPackage(appB, { codeHighlightLanguages: [] });
-    const b = resolveWith({ work, projectRoot: appB, languages: [], name: "b" });
-    assert.equal(b.result.enabled, false);
-    assert.match(readFileSync(b.cmakeOut, "utf8"), /set\(ENRICHED_MARKDOWN_CODE_HIGHLIGHT OFF\)/);
-  } finally {
-    rmSync(work, { recursive: true, force: true });
-  }
+test("fails loudly when highlighting is on and the grammars are not installed", () => {
+  inTempDir("enriched-md-missing-", (work) => {
+    assert.throws(
+      () =>
+        resolve({
+          work,
+          projectRoot: path.join(work, "unconfigured-app"),
+          vendorLanguages: [],
+          vendorOptions: { stamp: false },
+        }),
+      /grammars are not installed/,
+    );
+  });
 });

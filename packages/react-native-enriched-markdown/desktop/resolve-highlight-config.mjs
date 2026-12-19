@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// Build-time helper for desktop/CMakeLists.txt: resolves the consumer app's
-// "enriched-markdown" config (matching iOS code_highlight_podspec.rb and
-// android/build.gradle), invokes gen-registry.mjs when the language list
-// differs from the 14 manifest defaults, and emits highlight-config.cmake.
+// Configure-time helper for desktop/CMakeLists.txt. Reads the consumer app's
+// "enriched-markdown" block (the same one iOS and Android read), generates the
+// grammar registry for that language set, and writes highlight-config.cmake.
+//
+// Unlike the podspec and build.gradle it ignores the deprecated ENV and gradle
+// property fallbacks: the desktop client never had them.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -10,144 +12,89 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const LOG_PREFIX = "[react-native-enriched-markdown]";
+const here = path.dirname(fileURLToPath(import.meta.url));
 
-function toCmakePath(filePath) {
-  return filePath.replace(/\\/g, "/");
-}
-
-function escapeCmakeString(value) {
-  return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-}
+const PACKAGE_PATHS = {
+  manifestPath: path.join(here, "../cpp/highlight/grammar-versions.json"),
+  vendorDir: path.join(here, "../cpp/highlight/vendor"),
+  genRegistryPath: path.join(here, "../cpp/highlight/gen-registry.mjs"),
+};
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
 }
 
-function writeIfChanged(filePath, contents) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  if (fs.existsSync(filePath) && fs.readFileSync(filePath, "utf8") === contents) {
-    return;
-  }
-  fs.writeFileSync(filePath, contents, "utf8");
+function cmakeString(value) {
+  return `"${value.replace(/\\/g, "/").replace(/"/g, '\\"')}"`;
 }
 
 function loadDefaultLanguages(manifestPath) {
-  const manifest = readJson(manifestPath);
-  const grammars = manifest.grammars ?? {};
-  return Object.entries(grammars)
-    .filter(([, spec]) => Boolean(spec?.default))
+  return Object.entries(readJson(manifestPath).grammars ?? {})
+    .filter(([, spec]) => spec?.default)
     .map(([id]) => id);
 }
 
+// Paseo's GPUI project lives in packages/app/gpui, one directory below the app
+// package.json that iOS and Android read. A standalone project keeps its own.
 function findConsumerConfig(projectRoot) {
-  const watchedFiles = [];
-  if (!projectRoot) {
-    return { config: {}, watchedFiles };
-  }
-
-  // Check <projectRoot>/package.json first (standalone RN-GPUI app), then
-  // <projectRoot>/../package.json (Paseo's packages/app/gpui -> packages/app).
   const candidates = [
     path.resolve(projectRoot, "package.json"),
     path.resolve(projectRoot, "../package.json"),
-  ];
-
-  let selectedConfig = null;
+  ].filter((candidate) => fs.existsSync(candidate));
   for (const candidate of candidates) {
-    if (!fs.existsSync(candidate)) continue;
-    watchedFiles.push(candidate);
-    if (selectedConfig !== null) continue;
-    try {
-      const parsed = readJson(candidate);
-      const block = parsed?.["enriched-markdown"];
-      if (block && typeof block === "object" && !Array.isArray(block)) {
-        selectedConfig = block;
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.warn(
-        `${LOG_PREFIX} could not read ${candidate} (${message}); continuing fallback search.`,
-      );
+    const block = readJson(candidate)["enriched-markdown"];
+    if (block && typeof block === "object" && !Array.isArray(block)) {
+      return { config: block, watchedFiles: candidates };
     }
   }
-
-  return { config: selectedConfig ?? {}, watchedFiles };
+  return { config: {}, watchedFiles: candidates };
 }
 
-function sameLanguageSet(a, b) {
-  if (a.length !== b.length) return false;
-  const sortedA = [...a].sort();
-  const sortedB = [...b].sort();
-  return sortedA.every((value, index) => value === sortedB[index]);
+function normalizeLanguages(languages) {
+  return [...new Set(languages.map((language) => String(language).trim()).filter(Boolean))];
 }
 
-function dedupeLanguages(raw) {
-  const seen = new Set();
-  const result = [];
-  for (const item of raw) {
-    const trimmed = String(item).trim();
-    if (!trimmed || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    result.push(trimmed);
-  }
-  return result;
+function isDefaultSet(languages, defaults) {
+  return (
+    languages.length === defaults.length && defaults.every((language) => languages.includes(language))
+  );
 }
 
 /**
- * Resolves GPUI markdown syntax-highlighting settings and writes a CMake config
- * fragment for desktop/CMakeLists.txt.
+ * Resolves the grammars GPUI compiles and writes the CMake fragment that lists
+ * them. `generatedDir` is the committed registry for the default set, or a
+ * registry generated into `outDir` for any other set.
  */
 export function resolveDesktopHighlightConfig({
-  projectRoot = "",
-  manifestPath,
-  vendorDir,
-  genRegistryPath,
+  projectRoot,
   outDir,
   cmakeOut,
-  env = process.env,
+  manifestPath = PACKAGE_PATHS.manifestPath,
+  vendorDir = PACKAGE_PATHS.vendorDir,
+  genRegistryPath = PACKAGE_PATHS.genRegistryPath,
 }) {
   const defaults = loadDefaultLanguages(manifestPath);
   const { config, watchedFiles } = findConsumerConfig(projectRoot);
 
-  const envEnable = env.ENRICHED_MARKDOWN_ENABLE_CODE_HIGHLIGHT;
-  let requested = true;
-  let explicit = false;
-  if (Object.prototype.hasOwnProperty.call(config, "enableCodeHighlight")) {
-    requested = config.enableCodeHighlight !== false;
-    explicit = requested;
-  } else if (envEnable !== undefined && envEnable !== "") {
-    requested = envEnable !== "0";
-    explicit = requested;
-  }
-
-  const stampPath = path.join(vendorDir, "grammars/.stamp");
-  const stampPresent = fs.existsSync(stampPath);
-  if (requested && !stampPresent && explicit) {
-    throw new Error(
-      `${LOG_PREFIX} code highlighting is enabled but the tree-sitter grammars are not installed at ${stampPath}. Reinstall or rebuild react-native-enriched-markdown.`,
-    );
-  }
-
-  let languages = [];
-  if (requested && stampPresent) {
-    if (Array.isArray(config.codeHighlightLanguages)) {
-      languages = dedupeLanguages(config.codeHighlightLanguages);
-    } else if (env.ENRICHED_MARKDOWN_CODE_HIGHLIGHT_LANGUAGES) {
-      const envLangs = dedupeLanguages(env.ENRICHED_MARKDOWN_CODE_HIGHLIGHT_LANGUAGES.split(","));
-      languages = envLangs.length > 0 ? envLangs : [...defaults];
-    } else {
-      languages = [...defaults];
-    }
-  }
-
-  const enabled = requested && stampPresent && languages.length > 0;
-  const committedGeneratedDir = path.join(vendorDir, "generated");
-  const committedRegistry = path.join(committedGeneratedDir, "generated_registry.cpp");
+  const languages = Array.isArray(config.codeHighlightLanguages)
+    ? normalizeLanguages(config.codeHighlightLanguages)
+    : defaults;
+  const enabled = config.enableCodeHighlight !== false && languages.length > 0;
 
   let generatedDir = "";
   if (enabled) {
-    if (sameLanguageSet(languages, defaults) && fs.existsSync(committedRegistry)) {
-      generatedDir = committedGeneratedDir;
+    const stampPath = path.join(vendorDir, "grammars/.stamp");
+    if (!fs.existsSync(stampPath)) {
+      throw new Error(
+        `${LOG_PREFIX} code highlighting is enabled but the tree-sitter grammars are not installed at ${stampPath}. Run \`npm rebuild react-native-enriched-markdown\`, or set "enriched-markdown".enableCodeHighlight to false in the app package.json.`,
+      );
+    }
+    const committedDir = path.join(vendorDir, "generated");
+    if (
+      isDefaultSet(languages, defaults) &&
+      fs.existsSync(path.join(committedDir, "generated_registry.cpp"))
+    ) {
+      generatedDir = committedDir;
     } else {
       execFileSync(
         process.execPath,
@@ -168,44 +115,25 @@ export function resolveDesktopHighlightConfig({
     }
   }
 
-  const cmakeDeps = watchedFiles.map((filePath) => toCmakePath(filePath)).join(";");
-  const cmakeLines = [
-    `set(ENRICHED_MARKDOWN_CODE_HIGHLIGHT ${enabled ? "ON" : "OFF"})`,
-    `set(ENRICHED_MARKDOWN_HIGHLIGHT_LANGUAGES "${escapeCmakeString(languages.join(";"))}")`,
-    `set(ENRICHED_MARKDOWN_HIGHLIGHT_GENERATED_DIR "${escapeCmakeString(generatedDir ? toCmakePath(generatedDir) : "")}")`,
-    `set(ENRICHED_MARKDOWN_HIGHLIGHT_CONFIGURE_DEPENDS "${escapeCmakeString(cmakeDeps)}")`,
-    "",
-  ].join("\n");
-  writeIfChanged(cmakeOut, cmakeLines);
+  const configureDependencies = [
+    ...watchedFiles,
+    manifestPath,
+    genRegistryPath,
+    fileURLToPath(import.meta.url),
+  ];
+  fs.mkdirSync(path.dirname(cmakeOut), { recursive: true });
+  fs.writeFileSync(
+    cmakeOut,
+    [
+      `set(ENRICHED_MARKDOWN_CODE_HIGHLIGHT ${enabled ? "ON" : "OFF"})`,
+      `set(ENRICHED_MARKDOWN_HIGHLIGHT_LANGUAGES ${cmakeString(enabled ? languages.join(";") : "")})`,
+      `set(ENRICHED_MARKDOWN_HIGHLIGHT_GENERATED_DIR ${cmakeString(generatedDir)})`,
+      `set(ENRICHED_MARKDOWN_HIGHLIGHT_CONFIGURE_DEPENDS ${cmakeString(configureDependencies.join(";"))})`,
+      "",
+    ].join("\n"),
+  );
 
-  return { enabled, languages, generatedDir, watchedFiles };
-}
-
-function parseArgs(argv) {
-  const args = {
-    projectRoot: "",
-    manifestPath: "",
-    vendorDir: "",
-    genRegistryPath: "",
-    outDir: "",
-    cmakeOut: "",
-  };
-  for (let i = 0; i < argv.length; i += 1) {
-    const flag = argv[i];
-    if (flag === "--project-root") args.projectRoot = argv[++i] ?? "";
-    else if (flag === "--manifest") args.manifestPath = argv[++i] ?? "";
-    else if (flag === "--vendor-dir") args.vendorDir = argv[++i] ?? "";
-    else if (flag === "--gen-registry") args.genRegistryPath = argv[++i] ?? "";
-    else if (flag === "--out") args.outDir = argv[++i] ?? "";
-    else if (flag === "--cmake-out") args.cmakeOut = argv[++i] ?? "";
-    else throw new Error(`${LOG_PREFIX} unknown argument: ${flag}`);
-  }
-  for (const key of ["manifestPath", "vendorDir", "genRegistryPath", "outDir", "cmakeOut"]) {
-    if (!args[key]) {
-      throw new Error(`${LOG_PREFIX} missing required argument for ${key}`);
-    }
-  }
-  return args;
+  return { enabled, languages: enabled ? languages : [], generatedDir };
 }
 
 const isEntrypoint =
@@ -213,5 +141,9 @@ const isEntrypoint =
   fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
 
 if (isEntrypoint) {
-  resolveDesktopHighlightConfig(parseArgs(process.argv.slice(2)));
+  const [projectRoot, outDir, cmakeOut] = process.argv.slice(2);
+  if (!projectRoot || !outDir || !cmakeOut) {
+    throw new Error("usage: resolve-highlight-config.mjs <project-root> <generated-dir> <cmake-out>");
+  }
+  resolveDesktopHighlightConfig({ projectRoot, outDir, cmakeOut });
 }
