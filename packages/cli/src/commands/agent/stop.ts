@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import { validateAgentSelection } from "../../utils/agent-directory.js";
 import { connectToDaemon } from "../../utils/client.js";
 import { isSameOrDescendantPath } from "../../utils/paths.js";
 import type {
@@ -41,15 +42,7 @@ export async function runStopCommand(
   options: AgentStopOptions,
   _command: Command,
 ): Promise<AgentStopResult> {
-  // Validate arguments - need either an id, --all, or --cwd
-  if (!id && !options.all && !options.cwd) {
-    const error: CommandError = {
-      code: "MISSING_ARGUMENT",
-      message: "Agent ID required unless --all or --cwd is specified",
-      details: "Usage: paseo agent stop <id> | --all | --cwd <path>",
-    };
-    throw error;
-  }
+  validateAgentSelection("stop", id, options);
 
   const client = await connectToDaemon({ target: options.daemonTarget });
 
