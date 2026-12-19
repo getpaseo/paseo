@@ -3,6 +3,7 @@
 import { isStyleEqual, mergeSubStyle } from "./styleUtils.js";
 import { normalizeLinkVariantEntries, normalizeLinkPillStyle } from "./linkVariantUtils.js";
 import { resolveAdmonitionColors } from "./admonitionDefaults.js";
+import { DEFAULT_SYNTAX_COLORS, PUBLIC_SYNTAX_TOKEN_KEYS } from "./codeSyntaxDefaults.js";
 import { DEFAULT_HEADING_FONT_WEIGHT, HEADING_DEFAULTS } from "./headingDefaults.js";
 const SYSTEM_FONT = 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 const MONOSPACE_FONT = 'ui-monospace, "Cascadia Code", "Source Code Pro", Menlo, Consolas, "DejaVu Sans Mono", monospace';
@@ -108,28 +109,7 @@ const DEFAULT_NORMALIZED_STYLE = Object.freeze({
     borderWidth: 1,
     padding: 16,
     syntaxColors: {
-      keyword: '#FF7B72',
-      comment: '#8B949E',
-      string: '#A5D6FF',
-      number: '#79C0FF',
-      literal: '#79C0FF',
-      function: '#D2A8FF',
-      definition: '#D2A8FF',
-      classColor: '#FFA657',
-      type: '#FFA657',
-      tag: '#7EE787',
-      attribute: '#79C0FF',
-      property: '#79C0FF',
-      variable: '#F3F4F6',
-      operatorColor: '#F3F4F6',
-      punctuation: '#F3F4F6',
-      regexp: '#7EE787',
-      escape: '#79C0FF',
-      meta: '#79C0FF',
-      heading: '#79C0FF',
-      link: '#A5D6FF',
-      diffAddition: '#7EE787',
-      diffDeletion: '#FFA198'
+      ...DEFAULT_SYNTAX_COLORS
     }
   },
   link: {
@@ -307,12 +287,10 @@ export const normalizeMarkdownStyle = style => {
   // deeper than mergeSubStyle merges, so resolve the full per-type palette here.
   result.blockquote.admonitions = resolveAdmonitionColors(style.blockquote?.admonitions);
 
-  // The public API exposes `operator` and `class`, but the internal tokens are
-  // `operatorColor` and `classColor` (both are reserved in the generated C++
-  // structs). Remap them after merge.
+  // Public token names that differ from the internal ones. Remap them after merge.
   const syntaxColors = result.codeBlock.syntaxColors;
-  for (const [publicKey, token] of [['operator', 'operatorColor'], ['class', 'classColor']]) {
-    if (syntaxColors && publicKey in syntaxColors) {
+  for (const [token, publicKey] of Object.entries(PUBLIC_SYNTAX_TOKEN_KEYS)) {
+    if (syntaxColors && publicKey && publicKey in syntaxColors) {
       syntaxColors[token] = syntaxColors[publicKey];
       delete syntaxColors[publicKey];
     }

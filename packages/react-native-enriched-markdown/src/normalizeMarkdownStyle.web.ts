@@ -12,6 +12,10 @@ import {
 } from './linkVariantUtils';
 import { resolveAdmonitionColors } from './admonitionDefaults';
 import {
+  DEFAULT_SYNTAX_COLORS,
+  PUBLIC_SYNTAX_TOKEN_KEYS,
+} from './codeSyntaxDefaults';
+import {
   DEFAULT_HEADING_FONT_WEIGHT,
   HEADING_DEFAULTS,
 } from './headingDefaults';
@@ -130,30 +134,7 @@ const DEFAULT_NORMALIZED_STYLE: MarkdownStyleInternal = Object.freeze({
     borderRadius: 8,
     borderWidth: 1,
     padding: 16,
-    syntaxColors: {
-      keyword: '#FF7B72',
-      comment: '#8B949E',
-      string: '#A5D6FF',
-      number: '#79C0FF',
-      literal: '#79C0FF',
-      function: '#D2A8FF',
-      definition: '#D2A8FF',
-      classColor: '#FFA657',
-      type: '#FFA657',
-      tag: '#7EE787',
-      attribute: '#79C0FF',
-      property: '#79C0FF',
-      variable: '#F3F4F6',
-      operatorColor: '#F3F4F6',
-      punctuation: '#F3F4F6',
-      regexp: '#7EE787',
-      escape: '#79C0FF',
-      meta: '#79C0FF',
-      heading: '#79C0FF',
-      link: '#A5D6FF',
-      diffAddition: '#7EE787',
-      diffDeletion: '#FFA198',
-    },
+    syntaxColors: { ...DEFAULT_SYNTAX_COLORS },
   },
   link: {
     fontFamily: '',
@@ -340,17 +321,12 @@ export const normalizeMarkdownStyle = (
       style.blockquote?.admonitions
     ) as MarkdownStyleInternal['blockquote']['admonitions'];
 
-  // The public API exposes `operator` and `class`, but the internal tokens are
-  // `operatorColor` and `classColor` (both are reserved in the generated C++
-  // structs). Remap them after merge.
+  // Public token names that differ from the internal ones. Remap them after merge.
   const syntaxColors = (
     result.codeBlock as { syntaxColors?: Record<string, unknown> }
   ).syntaxColors;
-  for (const [publicKey, token] of [
-    ['operator', 'operatorColor'],
-    ['class', 'classColor'],
-  ] as const) {
-    if (syntaxColors && publicKey in syntaxColors) {
+  for (const [token, publicKey] of Object.entries(PUBLIC_SYNTAX_TOKEN_KEYS)) {
+    if (syntaxColors && publicKey && publicKey in syntaxColors) {
       syntaxColors[token] = syntaxColors[publicKey];
       delete syntaxColors[publicKey];
     }

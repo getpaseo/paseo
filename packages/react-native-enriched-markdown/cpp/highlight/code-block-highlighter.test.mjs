@@ -12,6 +12,7 @@ import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { rolesModule } from './gen-roles.mjs';
 
 const run = promisify(execFile);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -24,10 +25,28 @@ const ROLES = JSON.parse(
   fs.readFileSync(path.join(here, '../../src/codeHighlightRoles.json'), 'utf8'),
 );
 
-test('JavaScript decodes roles in the order native code is checked against', async () => {
-  const { CODE_HIGHLIGHT_ROLES } = await import('../../src/codeHighlightRoles.ts');
+test('JavaScript has the roles in the order native code is checked against', () => {
+  const generated = fs.readFileSync(path.join(here, '../../src/codeHighlightRoles.ts'), 'utf8');
 
-  assert.deepEqual([...CODE_HIGHLIGHT_ROLES], ROLES);
+  assert.equal(generated, rolesModule(ROLES), 'run cpp/highlight/gen-roles.mjs');
+});
+
+test('turns the triplets the module answers with into named spans', async () => {
+  const { createCodeHighlighter } = await import('../../lib/module/codeHighlighter.js');
+  const highlighter = createCodeHighlighter({
+    highlightCode: () => [0, 5, ROLES.indexOf('keyword'), 6, 9, ROLES.indexOf('class')],
+    highlightSource: async () => null,
+    isLanguageSupported: () => true,
+  });
+
+  assert.deepEqual(
+    [...highlighter.highlight('const Foo', 'ts')],
+    [
+      { from: 0, to: 5, role: 'keyword' },
+      { from: 6, to: 9, role: 'class' },
+    ],
+  );
+  assert.equal(await highlighter.highlightOffThread('x', 'kotlin'), null);
 });
 
 const DRIVER = `

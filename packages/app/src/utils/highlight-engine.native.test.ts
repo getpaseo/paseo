@@ -1,38 +1,31 @@
-import { createCodeHighlighter } from "react-native-enriched-markdown/src/codeHighlighter";
+import type { CodeHighlightRole, CodeHighlightSpan } from "react-native-enriched-markdown";
 import { describe, expect, it } from "vitest";
 import { createHighlightEngineLoader, type HighlightEngine } from "./highlight-cache";
 import { loadHighlightEngine } from "./highlight-engine.native";
 
-const KEYWORD = 0;
-const COMMENT = 1;
-const CLASS = 7;
-
-/**
- * Stands in for the Tree-sitter TurboModule, with its wire shape: flat
- * `[start, end, role]` UTF-16 triplets, or null for a language it lacks.
- */
-function fakeNative(languages: string[] = ["typescript", "python", "cpp", "ruby", "markdown"]) {
+/** Stands in for the compiled Tree-sitter highlighter, which needs a phone to run. */
+function fakeHighlighter(languages = ["typescript", "python", "cpp", "ruby", "markdown"]) {
   const parsed: string[] = [];
-  function spans(code: string, language: string): number[] | null {
+  function spans(code: string, language: string): CodeHighlightSpan[] | null {
     if (!languages.includes(language)) return null;
     parsed.push(language);
-    return [...code.matchAll(/\/\*[\s\S]*?\*\/|\bconst\b|\b[A-Z]\w*\b/g)].flatMap((match) => {
-      let role = CLASS;
-      if (match[0] === "const") role = KEYWORD;
-      if (match[0].startsWith("/*")) role = COMMENT;
-      return [match.index, match.index + match[0].length, role];
+    return [...code.matchAll(/\/\*[\s\S]*?\*\/|\bconst\b|\b[A-Z]\w*\b/g)].map((match) => {
+      let role: CodeHighlightRole = "class";
+      if (match[0] === "const") role = "keyword";
+      if (match[0].startsWith("/*")) role = "comment";
+      return { from: match.index, to: match.index + match[0].length, role };
     });
   }
   return {
     parsed,
-    highlightCode: spans,
-    highlightSource: async (code: string, language: string) => spans(code, language),
+    highlight: spans,
+    highlightOffThread: async (code: string, language: string) => spans(code, language),
     isLanguageSupported: (language: string) => languages.includes(language),
   };
 }
 
-function load(native = fakeNative()): Promise<HighlightEngine> {
-  return loadHighlightEngine(async () => createCodeHighlighter(native));
+function load(highlighter = fakeHighlighter()): Promise<HighlightEngine> {
+  return loadHighlightEngine(async () => highlighter);
 }
 
 function textOf(line: { text: string }[]): string {
@@ -95,17 +88,17 @@ describe("the native highlight engine", () => {
     ["dir\\Gemfile", "ruby"],
     ["a.podspec", "ruby"],
   ])("reads %s as %s", async (filename, language) => {
-    const native = fakeNative();
-    const engine = await load(native);
+    const highlighter = fakeHighlighter();
+    const engine = await load(highlighter);
 
     engine.highlightCode("x", filename);
 
     expect(engine.isLanguageSupported(filename)).toBe(true);
-    expect(native.parsed).toEqual([language]);
+    expect(highlighter.parsed).toEqual([language]);
   });
 
   it("leaves a file plain when no grammar in the build covers it", async () => {
-    const engine = await load(fakeNative(["typescript"]));
+    const engine = await load(fakeHighlighter(["typescript"]));
 
     for (const filename of ["a.py", "a.kt", "a.unknown", "Makefile"]) {
       expect(engine.isLanguageSupported(filename)).toBe(false);
@@ -158,13 +151,13 @@ describe("the native highlight engine", () => {
   });
 
   it("parses nothing on the JavaScript thread while stepping through a file", async () => {
-    const native = fakeNative();
+    const highlighter = fakeHighlighter();
     let blockingParses = 0;
-    native.highlightCode = () => {
+    highlighter.highlight = () => {
       blockingParses++;
       return [];
     };
-    const engine = await load(native);
+    const engine = await load(highlighter);
     const code = Array.from({ length: 500 }, (_, i) => `const a${i}`).join("\n");
 
     const { reports, waits } = await drive(
@@ -177,11 +170,11 @@ describe("the native highlight engine", () => {
   });
 
   it("finishes plain when the parse fails", async () => {
-    const native = fakeNative();
-    native.highlightSource = async () => {
+    const highlighter = fakeHighlighter();
+    highlighter.highlightOffThread = async () => {
       throw new Error("out of memory");
     };
-    const engine = await load(native);
+    const engine = await load(highlighter);
 
     const { lines } = await drive(engine.highlightCodeInSteps("const a", "a.ts"));
 

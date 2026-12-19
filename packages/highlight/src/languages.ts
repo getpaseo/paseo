@@ -1,4 +1,4 @@
-import { filenameAliases } from "./filename-aliases.js";
+import { FILENAME_ALIAS_NAMES } from "./filename-aliases.js";
 import { PIERRE_LANGUAGE_NAMES } from "./generated/pierre-assets.js";
 import { createLanguageRegistry } from "./language-registry.js";
 
@@ -12,24 +12,14 @@ const named = (name: string): Language => {
 };
 const makefile = named("makefile");
 
-const aliases = filenameAliases<string>({
-  cpp: named("cpp"),
-  ruby: named("ruby"),
-  ini: named("ini"),
-  diff: named("diff"),
-  latex: named("latex"),
-  cmake: named("cmake"),
-  dockerfile: named("dockerfile"),
-});
-
 const registry = createLanguageRegistry({
   byExtension: {
     ...Object.fromEntries(PIERRE_LANGUAGE_NAMES.map((name) => [name, named(name)])),
-    ...aliases.byExtension,
+    ...FILENAME_ALIAS_NAMES.byExtension,
   },
-  byFilename: aliases.byFilename,
+  byFilename: FILENAME_ALIAS_NAMES.byFilename,
   byFilenameIgnoringCase: {
-    ...aliases.byFilenameIgnoringCase,
+    ...FILENAME_ALIAS_NAMES.byFilenameIgnoringCase,
     makefile,
     gnumakefile: makefile,
     justfile: named("just"),

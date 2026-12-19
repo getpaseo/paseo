@@ -1,7 +1,7 @@
 import {
   createLanguageRegistry,
   diffLine,
-  filenameAliases,
+  FILENAME_ALIAS_NAMES,
   LineTokenWriter,
   plainLine,
   previewLineCount,
@@ -20,16 +20,6 @@ function named(language: string): () => string {
 }
 
 // A build may leave some of these grammars out, so the module has the last word.
-const aliases = filenameAliases<string>({
-  cpp: named("cpp"),
-  ruby: named("ruby"),
-  ini: named("ini"),
-  diff: named("diff"),
-  latex: named("latex"),
-  cmake: named("cmake"),
-  dockerfile: named("dockerfile"),
-});
-
 const registry = createLanguageRegistry({
   byExtension: {
     bash: named("bash"),
@@ -69,10 +59,10 @@ const registry = createLanguageRegistry({
     yaml: named("yaml"),
     yml: named("yaml"),
     zsh: named("bash"),
-    ...aliases.byExtension,
+    ...FILENAME_ALIAS_NAMES.byExtension,
   },
-  byFilename: aliases.byFilename,
-  byFilenameIgnoringCase: aliases.byFilenameIgnoringCase,
+  byFilename: FILENAME_ALIAS_NAMES.byFilename,
+  byFilenameIgnoringCase: FILENAME_ALIAS_NAMES.byFilenameIgnoringCase,
 });
 
 /** Spans turned into tokens per step, so a large file leaves frames free. */

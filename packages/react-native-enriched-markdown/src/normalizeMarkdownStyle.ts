@@ -13,6 +13,11 @@ import {
 } from './linkVariantUtils';
 import { resolveAdmonitionColors } from './admonitionDefaults';
 import {
+  DEFAULT_SYNTAX_COLORS,
+  PUBLIC_SYNTAX_TOKEN_KEYS,
+  type SyntaxColorKey,
+} from './codeSyntaxDefaults';
+import {
   DEFAULT_HEADING_FONT_WEIGHT,
   HEADING_DEFAULTS,
 } from './headingDefaults';
@@ -37,48 +42,19 @@ const defaultTextColor = normalizeColor('#1F2937')!;
 
 const codeBlockTextColor = normalizeColor('#F3F4F6')!;
 
-// GitHub-dark syntax palette (Primer prettylights), tuned for the dark code
-// block background (#1F2937). It is the single source of truth for per-token
-// code colors: native reads these resolved values and holds no default of its
-// own. The three inheriting tokens resolve to the code block base color.
-const DEFAULT_CODE_BLOCK_SYNTAX_COLORS = {
-  keyword: normalizeColor('#FF7B72')!,
-  comment: normalizeColor('#8B949E')!,
-  string: normalizeColor('#A5D6FF')!,
-  number: normalizeColor('#79C0FF')!,
-  literal: normalizeColor('#79C0FF')!,
-  function: normalizeColor('#D2A8FF')!,
-  definition: normalizeColor('#D2A8FF')!,
-  classColor: normalizeColor('#FFA657')!,
-  type: normalizeColor('#FFA657')!,
-  tag: normalizeColor('#7EE787')!,
-  attribute: normalizeColor('#79C0FF')!,
-  property: normalizeColor('#79C0FF')!,
-  variable: codeBlockTextColor,
-  operatorColor: codeBlockTextColor,
-  punctuation: codeBlockTextColor,
-  regexp: normalizeColor('#7EE787')!,
-  escape: normalizeColor('#79C0FF')!,
-  meta: normalizeColor('#79C0FF')!,
-  heading: normalizeColor('#79C0FF')!,
-  link: normalizeColor('#A5D6FF')!,
-  diffAddition: normalizeColor('#7EE787')!,
-  diffDeletion: normalizeColor('#FFA198')!,
-};
+// The three inheriting tokens resolve to the code block base color.
+const DEFAULT_CODE_BLOCK_SYNTAX_COLORS = Object.fromEntries(
+  Object.entries(DEFAULT_SYNTAX_COLORS).map(([token, color]) => [
+    token,
+    normalizeColor(color)!,
+  ])
+) as Record<SyntaxColorKey, NonNullable<ReturnType<typeof normalizeColor>>>;
 
 const INHERIT_SYNTAX_TOKENS = new Set([
   'operatorColor',
   'punctuation',
   'variable',
 ]);
-
-// `operator` and `class` are reserved words in the generated C++ structs, so the
-// internal/native tokens are named `operatorColor` and `classColor`. Map the
-// public keys onto them when reading user input.
-const PUBLIC_SYNTAX_TOKEN_KEYS: Record<string, string> = {
-  operatorColor: 'operator',
-  classColor: 'class',
-};
 
 // Explicit type annotation needed: Object.freeze breaks contextual typing, so
 // TypeScript widens literal 'auto' to `string` instead of `BlockTextAlign`.
