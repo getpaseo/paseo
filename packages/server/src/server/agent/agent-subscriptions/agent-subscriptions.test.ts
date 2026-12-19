@@ -1103,4 +1103,333 @@ describe("AgentSubscriptions durable lifecycle", () => {
     expect(h1.delivered[0]?.text).toContain("B finished local C");
     await vi.waitFor(() => expect(subs1.awaitedCount("a")).toBe(0));
   });
+
+  test("suppresses permission-required notifications for non-ancestor peers while still delivering finish notices", async () => {
+    const h = createHarness();
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+
+    h.localInfos.set("a", {
+      title: "a",
+      status: "running",
+      waitingOn: 0,
+      archived: false,
+      lastSettledTurnId: null,
+      labels: {},
+    });
+
+    await subs.subscribe({
+      subscriberAgentId: "peer",
+      targetAgentId: "a",
+      boundToParent: false,
+      initiallyActive: true,
+    });
+    const stream = h.streamFor("peer", "a");
+    h.localRootWork.set("a", true);
+
+    stream.push({
+      kind: "permission",
+      snapshot: makeSnapshot("a", {
+        status: "running",
+        pendingPermissions: [
+          {
+            id: "perm-ask-1",
+            provider: "claude",
+            name: "AskUserQuestion",
+            kind: "question",
+            title: "Which environment should I target?",
+            input: { question: "Staging or production?" },
+          },
+        ],
+      }),
+      lastMessage: "Waiting for operator input",
+    });
+
+    // Once the operator answers and the peer finishes, only the finish notice arrives
+    // (this also acts as a deterministic barrier proving the earlier permission event drained).
+    h.localRootWork.set("a", false);
+    h.localInfos.set("a", {
+      title: "a",
+      status: "idle",
+      waitingOn: 0,
+      archived: false,
+      lastSettledTurnId: "t-peer-1",
+      labels: {},
+    });
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("a", { status: "idle", pendingPermissions: [] }),
+      lastMessage: "Peer task completed",
+      error: null,
+      turnId: "t-peer-1",
+    });
+
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+    expect(h.delivered[0]?.source?.kind).toBe("agent-notification");
+    expect(h.delivered[0]?.text).toContain("finished.");
+    expect(h.delivered[0]?.text).toContain("Peer task completed");
+    expect(h.delivered[0]?.text).not.toContain("respond_to_permission");
+    expect(subs.awaitedCount("peer")).toBe(0);
+  });
+
+  test("suppresses delayed permission notifications after a grandchild is detached", async () => {
+    const h = createHarness();
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+
+    // Parent still belongs to grandparent, but grandchild has been detached (labels cleared).
+    h.localInfos.set("parent", {
+      title: "parent",
+      status: "idle",
+      waitingOn: 0,
+      archived: false,
+      lastSettledTurnId: null,
+      labels: { "paseo.parent-agent-id": "grandparent" },
+    });
+    h.localInfos.set("child", {
+      title: "child",
+      status: "running",
+      waitingOn: 0,
+      archived: false,
+      lastSettledTurnId: null,
+      labels: {},
+    });
+
+    await subs.subscribe({
+      subscriberAgentId: "grandparent",
+      targetAgentId: "child",
+      boundToParent: false,
+      initiallyActive: true,
+    });
+    const stream = h.streamFor("grandparent", "child");
+    h.localRootWork.set("child", true);
+
+    // Buffered permission event still carries stale pre-detach snapshot labels.
+    stream.push({
+      kind: "permission",
+      snapshot: makeChildSnapshot("child", "parent", {
+        status: "running",
+        pendingPermissions: [
+          {
+            id: "perm-stale-detach",
+            provider: "claude",
+            name: "AskUserQuestion",
+            kind: "question",
+            title: "Confirm?",
+            input: {},
+          },
+        ],
+      }),
+      lastMessage: null,
+    });
+
+    // Finish event deterministically drains the stream after the permission event.
+    h.localRootWork.set("child", false);
+    h.localInfos.set("child", {
+      title: "child",
+      status: "idle",
+      waitingOn: 0,
+      archived: false,
+      lastSettledTurnId: "t-detached-1",
+      labels: {},
+    });
+    stream.push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("child", { status: "idle", pendingPermissions: [] }),
+      lastMessage: "Done after detach",
+      error: null,
+      turnId: "t-detached-1",
+    });
+
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(1));
+    expect(h.delivered[0]?.text).toContain("Done after detach");
+    expect(h.delivered[0]?.text).not.toContain("needs permission");
+    expect(h.delivered[0]?.text).not.toContain("respond_to_permission");
+  });
+
+  test("delivers permission-required notifications to direct parents, grandparents, and remote parents, but not children or unrelated remote peers", async () => {
+    const h = createHarness();
+    h.activeCallers.add("remote-parent");
+    const subs = h.makeSubscriptions();
+    activeInstances.push(subs);
+    await subs.start();
+
+    // Local hierarchy: grandparent -> parent -> child
+    h.localRootWork.set("child", true);
+    h.localInfos.set("parent", {
+      title: "parent",
+      status: "idle",
+      waitingOn: 0,
+      archived: false,
+      lastSettledTurnId: null,
+      labels: { "paseo.parent-agent-id": "grandparent" },
+    });
+    h.localInfos.set("child", {
+      title: "child",
+      status: "running",
+      waitingOn: 0,
+      archived: false,
+      lastSettledTurnId: null,
+      labels: { "paseo.parent-agent-id": "parent" },
+    });
+
+    await subs.subscribe({
+      subscriberAgentId: "parent",
+      targetAgentId: "child",
+      boundToParent: true,
+      initiallyActive: true,
+    });
+    await subs.subscribe({
+      subscriberAgentId: "grandparent",
+      targetAgentId: "child",
+      boundToParent: false,
+      initiallyActive: true,
+    });
+    await subs.subscribe({
+      subscriberAgentId: "child",
+      targetAgentId: "parent",
+      boundToParent: false,
+      initiallyActive: true,
+    });
+    await subs.subscribe({
+      subscriberAgentId: "remote-parent",
+      targetAgentId: "remote-child",
+      targetServerId: "srv_remote",
+      boundToParent: true,
+      initiallyActive: true,
+    });
+    await subs.subscribe({
+      subscriberAgentId: "peer",
+      targetAgentId: "remote-peer",
+      targetServerId: "srv_remote",
+      boundToParent: false,
+      initiallyActive: true,
+    });
+    await subs.subscribe({
+      subscriberAgentId: "grandparent",
+      targetAgentId: "remote-grandchild",
+      targetServerId: "srv_remote",
+      boundToParent: false,
+      initiallyActive: true,
+    });
+
+    const permission = {
+      id: "perm-1",
+      provider: "claude" as const,
+      name: "Bash",
+      kind: "tool" as const,
+      title: "Run tests",
+      input: { command: "npm test" },
+    };
+
+    const childSnapshot = makeChildSnapshot("child", "parent", {
+      status: "running",
+      pendingPermissions: [permission],
+    });
+    h.streamFor("parent", "child").push({
+      kind: "permission",
+      snapshot: childSnapshot,
+      lastMessage: null,
+    });
+    h.streamFor("grandparent", "child").push({
+      kind: "permission",
+      snapshot: childSnapshot,
+      lastMessage: null,
+    });
+    h.streamFor("child", "parent").push({
+      kind: "permission",
+      snapshot: makeChildSnapshot("parent", "grandparent", {
+        status: "running",
+        pendingPermissions: [permission],
+      }),
+      lastMessage: null,
+    });
+    h.streamFor("remote-parent", "remote-child", "srv_remote").push({
+      kind: "permission",
+      snapshot: makeSnapshot("remote-child", {
+        status: "running",
+        labels: {
+          "paseo.parent-agent-id": "remote-parent",
+          "paseo.parent-server-id": "srv_local",
+        },
+        pendingPermissions: [permission],
+      }),
+      lastMessage: null,
+    });
+    h.streamFor("peer", "remote-peer", "srv_remote").push({
+      kind: "permission",
+      snapshot: makeSnapshot("remote-peer", {
+        status: "running",
+        labels: {},
+        pendingPermissions: [permission],
+      }),
+      lastMessage: null,
+    });
+    // Remote intermediate hop cannot be verified locally; must fail closed.
+    h.streamFor("grandparent", "remote-grandchild", "srv_remote").push({
+      kind: "permission",
+      snapshot: makeSnapshot("remote-grandchild", {
+        status: "running",
+        labels: {
+          "paseo.parent-agent-id": "remote-middle",
+          "paseo.parent-server-id": "srv_remote",
+        },
+        pendingPermissions: [permission],
+      }),
+      lastMessage: null,
+    });
+
+    // Push deterministic idle outcomes on the three unauthorized streams so we can await their drain.
+    h.streamFor("child", "parent").push({
+      kind: "outcome",
+      status: "idle",
+      final: makeChildSnapshot("parent", "grandparent", { status: "idle", pendingPermissions: [] }),
+      lastMessage: "parent done",
+      error: null,
+      turnId: "t-u1",
+    });
+    h.streamFor("peer", "remote-peer", "srv_remote").push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-peer", {
+        status: "idle",
+        pendingPermissions: [],
+        updatedAt: "2026-12-14T12:00:00.000Z",
+      }),
+      lastMessage: "remote peer done",
+      error: null,
+      turnId: "t-u2",
+    });
+    h.streamFor("grandparent", "remote-grandchild", "srv_remote").push({
+      kind: "outcome",
+      status: "idle",
+      final: makeSnapshot("remote-grandchild", {
+        status: "idle",
+        pendingPermissions: [],
+        updatedAt: "2026-12-14T12:00:00.000Z",
+      }),
+      lastMessage: "remote grandchild done",
+      error: null,
+      turnId: "t-u3",
+    });
+
+    // Expect 3 permission notices (parent->child, grandparent->child, remote-parent->remote-child)
+    // plus 3 finish notices on the unauthorized streams, and ZERO permission notices on unauthorized streams.
+    await vi.waitFor(() => expect(h.delivered).toHaveLength(6));
+
+    const permissionNotices = h.delivered.filter(
+      (notice) =>
+        notice.source?.kind === "agent-notification" &&
+        notice.source.event === "permission-required",
+    );
+    expect(permissionNotices.map((notice) => notice.recipientId).sort()).toEqual([
+      "grandparent",
+      "parent",
+      "remote-parent",
+    ]);
+  });
 });

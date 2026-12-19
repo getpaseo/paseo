@@ -2,6 +2,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import type { Logger } from "pino";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { getParentAddressFromLabels } from "@getpaseo/protocol/agent-labels";
+import { resolveAgentLineage } from "../agent-caller-policy.js";
 
 type AgentStatus = AgentSnapshotPayload["status"];
 import type {
@@ -53,6 +54,7 @@ export interface LocalTargetInfo {
   waitingOn: number;
   archived: boolean;
   lastSettledTurnId: string | null;
+  labels?: Record<string, string>;
 }
 
 export interface SubscriptionObservation {
@@ -479,6 +481,34 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       if (canWatchReachWork(childWatch, visited)) return false;
     }
     return true;
+  }
+
+  async function canSubscriberRespondToPermissions(
+    record: AgentSubscription,
+    snapshot: AgentSnapshotPayload,
+  ): Promise<boolean> {
+    let targetLabels: Record<string, string> | undefined = snapshot.labels;
+    if (record.targetServerId === null) {
+      // Re-read current local labels so a target detached during the permission grace window
+      // cannot leak permissions via stale buffered snapshot labels.
+      const info = await deps.getLocalTargetInfo(record.targetAgentId);
+      if (!info) return false;
+      if (info.labels !== undefined) targetLabels = info.labels;
+    }
+    const lineage = await resolveAgentLineage({
+      caller: { serverId: deps.serverId, agentId: record.subscriberAgentId },
+      target: {
+        serverId: record.targetServerId ?? deps.serverId,
+        agentId: record.targetAgentId,
+      },
+      targetLabels,
+      // Fail closed across remote intermediate hops where local label lookup cannot verify ancestry.
+      lookupLabels: async (address) => {
+        if (address.serverId !== deps.serverId) return undefined;
+        return (await deps.getLocalTargetInfo(address.agentId))?.labels;
+      },
+    });
+    return lineage === "descendant";
   }
 
   function isDetachedFromParent(
@@ -946,6 +976,9 @@ export function createAgentSubscriptions(deps: AgentSubscriptionsDependencies): 
       const requests = event.snapshot.pendingPermissions;
       for (const id of deliveredPermissions) {
         if (!requests.some((request) => request.id === id)) deliveredPermissions.delete(id);
+      }
+      if (!(await canSubscriberRespondToPermissions(watch.record, event.snapshot))) {
+        return;
       }
       for (const request of requests) {
         if (signal.aborted) return;
