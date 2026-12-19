@@ -1234,6 +1234,7 @@ function createPluginProviderDefinition(
     docsUrl: registration.docsUrl,
     requiresConfiguration: registration.requiresConfiguration,
     catalogRefresh: registration.catalogRefresh,
+    authentication: registration.authentication,
     defaultModeId: null,
     modes: [],
     supportsLaunchWrap: registration.launchWrap === true,

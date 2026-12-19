@@ -737,6 +737,7 @@ export interface PaseoConfigActions {
 
 export interface PaseoApi {
   readonly hosts: PaseoHostActions;
+  readonly authentication: DaemonClient["authentication"];
   dispose(): Promise<void>;
   observeEvents: DaemonClient["observeEvents"];
   readonly terminals: PaseoTerminalActions;
@@ -1022,6 +1023,25 @@ export function createPaseoApi(
       ref: (agent) => createAgentHandle(agent),
       create: (options) => createAgent(options),
       subscribe: listenAgents,
+    },
+    authentication: {
+      ...daemonClient.authentication,
+      observeSources: (options) =>
+        own(() =>
+          daemonClient.authentication.observeSources({
+            signal: options?.signal
+              ? AbortSignal.any([lifetime.signal, options.signal])
+              : lifetime.signal,
+          }),
+        ),
+      observeAttempt: (id, options) =>
+        own(() =>
+          daemonClient.authentication.observeAttempt(id, {
+            signal: options?.signal
+              ? AbortSignal.any([lifetime.signal, options.signal])
+              : lifetime.signal,
+          }),
+        ),
     },
     providers: {
       listModels: (provider, options) => daemonClient.listProviderModels(provider, options),

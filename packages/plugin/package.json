@@ -73,6 +73,11 @@
       "types": "./dist/server/process-internal/process-backend.d.ts",
       "source": "./src/server/process-internal/process-backend.ts",
       "default": "./dist/server/process-internal/process-backend.js"
+    },
+    "./server/authentication": {
+      "types": "./dist/server/authentication.d.ts",
+      "source": "./src/server/authentication.ts",
+      "default": "./dist/server/authentication.js"
     }
   },
   "publishConfig": {

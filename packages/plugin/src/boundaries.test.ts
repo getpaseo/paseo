@@ -12,6 +12,7 @@ const entries = {
   "./server": "server",
   "./server/provider": "server",
   "./server/usage": "server",
+  "./server/authentication": "server",
   "./server/acp": "server",
   "./internal/lifecycle": "server",
   "./internal/process-backend": "server",
@@ -105,8 +106,9 @@ function typeErrors(code: string): string[] {
     .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
 }
 describe("plugin SDK import boundaries", () => {
-  it("publishes process capabilities without their Windows implementation helpers", () => {
+  it("publishes server capabilities without their Windows implementation helpers", () => {
     expect(Object.keys(server).sort()).toEqual([
+      "AuthenticationError",
       "defineAgentTool",
       "execCommand",
       "spawnProcess",
@@ -2069,6 +2071,78 @@ describe("sidebar footer icon SDK boundary", () => {
           stopSvg();
           stopInbox();
         };
+      }
+    `),
+    ).toEqual([]);
+  });
+});
+
+describe("authentication SDK boundary (Phase 1B)", () => {
+  it("supports login-only sources, isLocalClient, env_override, copy_command, and credentialBindingKey", () => {
+    expect(
+      typeErrors(`
+      import type { PluginServerContext } from "@getpaseo/plugin/server";
+      import type { AuthenticationSource, AuthFlowContext, AuthStatus, AuthAction } from "@getpaseo/plugin/server/authentication";
+
+      export default function contribute(server: PluginServerContext) {
+        const loginOnly: AuthenticationSource = {
+          id: "login-only",
+          label: "Login only",
+          credentialBindingKey: "shared-store:/tmp/store",
+          methods: [{ id: "cli", label: "CLI" }],
+          async status(): Promise<AuthStatus> {
+            return { status: "connected", via: "env_override", envKey: "DEMO_TOKEN" };
+          },
+          async authenticate(_methodId: string, flow: AuthFlowContext) {
+            const local: boolean = flow.isLocalClient;
+            // @ts-expect-error isLocalClient is readonly
+            flow.isLocalClient = false;
+            const actions: AuthAction[] = [
+              { type: "copy_command", command: "demo login", label: "Run login command" },
+            ];
+            flow.publish({ message: local ? "Local" : "Remote", actions });
+            await flow.commit(async () => {});
+          },
+          async disconnect() {},
+        };
+        server.registerAuthenticationSource(loginOnly);
+        // @ts-expect-error credential requires acquire
+        const invalidCredentialOnly: AuthenticationSource<{ key: string }> = {
+          id: "bad-cred-only",
+          label: "Bad",
+          credential: { id: "demo.key", schema: { parseAsync: async (v: unknown) => v } as never },
+          methods: [{ id: "cli", label: "CLI" }],
+          async status() {
+            return { status: "sign_in_required", reason: "missing" };
+          },
+          async authenticate() {},
+          async disconnect() {},
+        };
+        // @ts-expect-error acquire requires credential
+        const invalidAcquireOnly: AuthenticationSource<{ key: string }> = {
+          id: "bad-acquire-only",
+          label: "Bad",
+          async acquire() {
+            return { status: "unavailable" as const, message: "missing" };
+          },
+          methods: [{ id: "cli", label: "CLI" }],
+          async status() {
+            return { status: "sign_in_required", reason: "missing" };
+          },
+          async authenticate() {},
+          async disconnect() {},
+        };
+        void invalidCredentialOnly;
+        void invalidAcquireOnly;
+        server.registerProvider({
+          id: "login-only-provider",
+          label: "Login-only provider",
+          authentication: { sourceId: "login-only" },
+          async connect() {
+            throw new Error("unused");
+          },
+        });
+        return () => {};
       }
     `),
     ).toEqual([]);

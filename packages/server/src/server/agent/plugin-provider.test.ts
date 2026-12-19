@@ -5020,6 +5020,56 @@ lines.on("line", (line) => {
   }
 });
 
+test("extending a plugin provider launches the plugin command with the override env", async () => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), "paseo-plugin-extends-")));
+  const logger = createTestLogger();
+  const recordedLaunches: Array<ProviderLaunch | undefined> = [];
+  const baseHarness = createProviderHarness();
+  const executablePath = join(dir, "plugin-agent-bin");
+  await writeFsFile(executablePath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+  const plugins = new PluginAgentClientRegistry(logger);
+  plugins.replace([
+    {
+      ...baseHarness.registration,
+      id: "acme-plugin",
+      label: "Acme Plugin",
+      command: [executablePath, "--plugin-flag"],
+      async connect(context) {
+        recordedLaunches.push(context.launch);
+        return await baseHarness.registration.connect(context);
+      },
+    },
+  ]);
+
+  try {
+    const registry = buildProviderRegistry(logger, {
+      pluginProviders: plugins.definitions(),
+      providerOverrides: {
+        "acme-work": {
+          extends: "acme-plugin",
+          label: "Acme Work",
+          env: { ACME_ACCOUNT: "work" },
+        },
+      },
+    });
+
+    const client = registry["acme-work"].createClient(logger);
+    const session = await client.createSession({ provider: "acme-work", cwd: dir });
+    expect(session.provider).toBe("acme-work");
+    expect(recordedLaunches).toHaveLength(1);
+    expect(recordedLaunches[0]).toMatchObject({
+      command: await realpath(executablePath),
+      args: ["--plugin-flag"],
+      env: expect.objectContaining({ ACME_ACCOUNT: "work" }),
+    });
+    await session.close();
+  } finally {
+    await plugins.shutdown();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("deferred ACP (AGY-shaped) mid-turn send: non-deferred replaces with prompt before turn_started, deferred steers T1, and expired deferred starts T2", async () => {
   const home = await mkdtemp(join(tmpdir(), "paseo-agy-midturn-"));
   const logger = createTestLogger();

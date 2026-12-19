@@ -101,6 +101,22 @@ import {
   PluginListingDetailSchema,
   PluginListingIndexSchema,
 } from "./plugin-registry.js";
+import { AuthSourceSchema, AuthAttemptSchema, AuthenticationLinkSchema } from "./authentication.js";
+export {
+  AuthStatusSchema,
+  AuthProblemSchema,
+  AuthStepSchema,
+  AuthSourceSchema,
+  AuthAttemptSchema,
+  AuthenticationLinkSchema,
+} from "./authentication.js";
+export type {
+  AuthStatus,
+  AuthProblem,
+  AuthStep,
+  AuthSource,
+  AuthAttempt,
+} from "./authentication.js";
 import { AgentProfileSchema, AgentSkillSelectionSchema } from "./agent-profile.js";
 export {
   AgentProfileSchema,
@@ -138,7 +154,11 @@ import { CLIENT_CAPS } from "./client-capabilities.js";
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
 import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "./agent-title-limits.js";
 import { AgentProviderSchema } from "./provider-manifest.js";
-import { ProviderPaseoToolsPolicySchema } from "./provider-config.js";
+import {
+  PROVIDER_ID_PATTERN,
+  ProviderOverrideSchema,
+  ProviderProfileModelSchema,
+} from "./provider-config.js";
 import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
 import {
@@ -245,23 +265,26 @@ export const HexColorSchema = z
   .string()
   .regex(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/, "Must be a hex color");
 
-const MutableDaemonProviderModelSchema = z
-  .object({
-    id: z.string().min(1),
-    label: z.string().min(1),
-    description: z.string().optional(),
-    isDefault: z.boolean().optional(),
-  })
-  .passthrough();
+const MutableDaemonProviderModelSchema = ProviderProfileModelSchema.passthrough();
 
-const MutableDaemonProviderConfigSchema = z
-  .object({
-    paseoTools: ProviderPaseoToolsPolicySchema.optional(),
-    enabled: z.boolean().optional(),
-    additionalModels: z.array(MutableDaemonProviderModelSchema).optional(),
-    shownModels: z.array(z.string()).optional(),
-  })
-  .passthrough();
+const MutableDaemonProviderConfigSchema = ProviderOverrideSchema.extend({
+  additionalModels: z.array(MutableDaemonProviderModelSchema).optional(),
+  models: z.array(MutableDaemonProviderModelSchema).optional(),
+}).passthrough();
+
+const MutableDaemonProviderPatchMapSchema = z
+  .record(z.string(), MutableDaemonProviderConfigSchema)
+  .superRefine((providers, ctx) => {
+    for (const providerId of Object.keys(providers)) {
+      if (!PROVIDER_ID_PATTERN.test(providerId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [providerId],
+          message: `Provider ID "${providerId}" must match ${PROVIDER_ID_PATTERN}.`,
+        });
+      }
+    }
+  });
 
 const MutableStructuredGenerationProviderSchema = z
   .object({
@@ -400,9 +423,7 @@ export const MutableDaemonConfigPatchSchema = z
     usage: z.object({ enabled: z.boolean() }).optional(),
     // COMPAT(legacyToolsConfig): added in v0.18.2, keep while older clients patch browserTools.enabled.
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
-    providers: z
-      .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())
-      .optional(),
+    providers: MutableDaemonProviderPatchMapSchema.optional(),
     removeProviders: z.array(z.string().min(1)).optional(),
     metadataGeneration: MutableMetadataGenerationConfigPatchSchema.optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
@@ -555,10 +576,12 @@ const AgentModelDefinitionSchema = z.object({
 }) satisfies z.ZodType<AgentModelDefinition>;
 
 export const ProviderSnapshotEntrySchema = z.object({
+  authentication: AuthenticationLinkSchema.optional(),
   provider: AgentProviderSchema,
   status: ProviderStatusSchema,
   enabled: z.boolean().optional().default(true),
   source: z.enum(["builtin", "custom"]).optional(),
+  extends: z.string().optional(),
   error: z.string().optional(),
   models: z.array(AgentModelDefinitionSchema).optional(),
   modes: z.array(AgentModeSchema).optional(),
@@ -4110,6 +4133,94 @@ export const SubscriptionReleaseResponseSchema = z.object({
   payload: z.object({ requestId: z.string(), subscriptionId: z.string() }),
 });
 
+export const AuthenticationListSourcesRequestSchema = z.object({
+  type: z.literal("authentication.list_sources.request"),
+  requestId: z.string(),
+  subscribe: z.boolean().optional(),
+});
+export const AuthenticationListSourcesResponseSchema = z.object({
+  type: z.literal("authentication.list_sources.response"),
+  payload: z.object({
+    requestId: z.string(),
+    sources: z.array(AuthSourceSchema),
+    subscriptionId: z.string().optional(),
+  }),
+});
+export const AuthenticationStartRequestSchema = z.object({
+  type: z.literal("authentication.start.request"),
+  requestId: z.string(),
+  sourceId: z.string(),
+  methodId: z.string(),
+  isLocalClient: z.boolean().optional(),
+});
+export const AuthenticationStartResponseSchema = z.object({
+  type: z.literal("authentication.start.response"),
+  payload: z.object({ requestId: z.string(), attempt: AuthAttemptSchema }),
+});
+export const AuthenticationObserveAttemptRequestSchema = z.object({
+  type: z.literal("authentication.observe_attempt.request"),
+  requestId: z.string(),
+  attemptId: z.string(),
+});
+export const AuthenticationObserveAttemptResponseSchema = z.object({
+  type: z.literal("authentication.observe_attempt.response"),
+  payload: z.object({
+    requestId: z.string(),
+    attempt: AuthAttemptSchema,
+    subscriptionId: z.string(),
+  }),
+});
+export const AuthenticationInputRequestSchema = z.object({
+  type: z.literal("authentication.input.request"),
+  requestId: z.string(),
+  attemptId: z.string(),
+  promptId: z.string(),
+  value: z.string().max(16384),
+});
+export const AuthenticationInputResponseSchema = z.object({
+  type: z.literal("authentication.input.response"),
+  payload: z.object({ requestId: z.string(), attempt: AuthAttemptSchema }),
+});
+export const AuthenticationCancelRequestSchema = z.object({
+  type: z.literal("authentication.cancel.request"),
+  requestId: z.string(),
+  attemptId: z.string(),
+});
+export const AuthenticationCancelResponseSchema = z.object({
+  type: z.literal("authentication.cancel.response"),
+  payload: z.object({
+    requestId: z.string(),
+    attempt: AuthAttemptSchema,
+    outcome: z.enum(["cancelled", "too_late", "terminal"]),
+  }),
+});
+export const AuthenticationDisconnectRequestSchema = z.object({
+  type: z.literal("authentication.disconnect.request"),
+  requestId: z.string(),
+  sourceId: z.string(),
+});
+export const AuthenticationDisconnectResponseSchema = z.object({
+  type: z.literal("authentication.disconnect.response"),
+  payload: z.object({ requestId: z.string() }),
+});
+export const AuthenticationRevokeRequestSchema = z.object({
+  type: z.literal("authentication.revoke.request"),
+  requestId: z.string(),
+  sourceId: z.string(),
+});
+export const AuthenticationRevokeResponseSchema = z.object({
+  type: z.literal("authentication.revoke.response"),
+  payload: z.object({ requestId: z.string() }),
+});
+export const AuthenticationSourcesUpdateSchema = z.object({
+  type: z.literal("authentication.sources.update"),
+  payload: z.object({ subscriptionId: z.string(), sources: z.array(AuthSourceSchema) }),
+});
+export const AuthenticationAttemptUpdateSchema = z.object({
+  type: z.literal("authentication.attempt.update"),
+  payload: z.object({ subscriptionId: z.string(), attempt: AuthAttemptSchema }),
+});
+
 export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonClientsListRequestSchema,
   HostsListRequestSchema,
@@ -4144,7 +4255,13 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AccessInvitationListRequestSchema,
   AccessInvitationRevokeRequestSchema,
   NetworkTunnelCreateTicketRequestSchema,
-
+  AuthenticationListSourcesRequestSchema,
+  AuthenticationStartRequestSchema,
+  AuthenticationObserveAttemptRequestSchema,
+  AuthenticationInputRequestSchema,
+  AuthenticationCancelRequestSchema,
+  AuthenticationDisconnectRequestSchema,
+  AuthenticationRevokeRequestSchema,
   BrowserHostRegisterRequestSchema,
   SubscriptionReleaseRequestSchema,
   SessionEventsSetSubscriptionRequestSchema,
@@ -4601,6 +4718,8 @@ export const ServerInfoStatusPayloadSchema = z
         daemonToolsConfig: z.boolean().optional(),
         // COMPAT(providerInstallation): added in v0.17.0, remove gate after 2027-05-13.
         providerInstallation: z.boolean().optional(),
+        // COMPAT(pluginAuthentication): added in v0.21.4, remove gate after 2027-06-15.
+        pluginAuthentication: z.boolean().optional(),
         // COMPAT(providersSnapshotCwd): added in v0.3.2, remove gate after 2027-02-10.
         providersSnapshotCwd: z.boolean().optional(),
         // COMPAT(directorySync): added in v0.3.x, remove gate after 2027-02-12.
@@ -8701,7 +8820,15 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AccessInvitationListResponseSchema,
   AccessInvitationRevokeResponseSchema,
   NetworkTunnelCreateTicketResponseSchema,
-
+  AuthenticationListSourcesResponseSchema,
+  AuthenticationStartResponseSchema,
+  AuthenticationObserveAttemptResponseSchema,
+  AuthenticationInputResponseSchema,
+  AuthenticationCancelResponseSchema,
+  AuthenticationDisconnectResponseSchema,
+  AuthenticationRevokeResponseSchema,
+  AuthenticationSourcesUpdateSchema,
+  AuthenticationAttemptUpdateSchema,
   BrowserHostRegisterResponseSchema,
   SubscriptionReleaseResponseSchema,
   SessionEventsSetSubscriptionResponseSchema,

@@ -49,6 +49,7 @@ interface PluginRuntimePort {
   sessionAttachments?: PluginRuntime["sessionAttachments"];
   isToolPluginAvailable?: PluginRuntime["isToolPluginAvailable"];
   callTool?: PluginRuntime["callTool"];
+  authentication?: PluginRuntime["authentication"];
   emit?: PluginLifecycle["emit"];
   hasHook?(name: Parameters<PluginLifecycle["emit"]>[0]): boolean;
   drainEvents?: PluginRuntime["drainEvents"];
@@ -88,6 +89,9 @@ interface PluginRuntimePort {
 }
 
 interface PluginServiceDependencies {
+  authenticationOptions?: ConstructorParameters<
+    typeof import("../authentication/index.js").AuthenticationService
+  >[0];
   usageAgents?: AgentUsageLookup;
   tunnelManager?: TunnelManager;
   settingsDirectory?: string;
@@ -161,6 +165,7 @@ export class PluginService {
     this.runtime =
       dependencies.runtime ??
       new PluginRuntime(logger, daemonVersion, {
+        authenticationOptions: dependencies.authenticationOptions,
         settingsDirectory: dependencies.settingsDirectory,
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();
@@ -289,6 +294,15 @@ export class PluginService {
   ) => {
     return (await this.runtime.restoreWorktree?.(request, options)) ?? null;
   };
+
+  /** Forgets cached usage for sources tied to these providers; others keep their last reports. */
+  invalidateUsageForProviders(providers: readonly string[]): void {
+    this.usageSources.invalidateProviders(providers);
+  }
+
+  get authentication(): PluginRuntime["authentication"] | undefined {
+    return this.runtime.authentication;
+  }
 
   subscribeSettings(listener: (pluginId: string, settingsId: string) => void): () => void {
     this.settingsListeners.add(listener);
@@ -1098,6 +1112,7 @@ export class PluginService {
           launchWrap: provider.launchWrap,
           requiresConfiguration: provider.requiresConfiguration,
           catalogRefresh: provider.catalogRefresh,
+          authentication: provider.authentication,
           status: provider.hasStatus
             ? (request) => {
                 if (!this.runtime.getProviderStatus)

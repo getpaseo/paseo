@@ -69,6 +69,8 @@ export function createProvider(): ProviderRegistration {
 
 把原生 SDK、进程和流保留在连接的实现内部。在发布之前，把它的输出转换为 `ProviderEvent` 对象。
 
+若要共享登录状态，请注册一个独立的[认证来源](/docs/plugins/reference#authentication-sources)，并在 Provider 上设置可选的 `authentication: { sourceId, credentialType? }` 关联。对于带凭据的来源，请在 Provider 后端为状态检查、目录和会话创建获取凭据；关联到仅登录来源时可省略 `credentialType`。
+
 ## 启动 Provider CLI {#launch-the-provider-cli}
 
 对于进程传输和 CLI 探测，请使用 `@getpaseo/plugin/server` 中的 `spawnProcess` 和 `execCommand`。两者都能处理 Windows 的 `.cmd`/`.bat` 启动器，并为 shell 参数加引号。原生的 Node `spawn` 和 `execFile` 在 Windows 上会拒绝这些启动器。
