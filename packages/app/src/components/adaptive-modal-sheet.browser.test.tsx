@@ -208,8 +208,14 @@ describe("AdaptiveModalSheet wide dialog fade", () => {
   const overlay = () => document.querySelector<HTMLElement>('[data-testid="fading-sheet"]');
   const card = () => overlay()?.querySelector<HTMLElement>('[role="dialog"]');
 
-  /** Lets the browser compute the open dialog's style, as it has long since done for a real one. */
-  function paint() {
+  /** Waits out the enter fade, as a dialog that has been open for a moment has long since done. */
+  async function settle() {
+    await Promise.all(
+      overlay()!
+        .getAnimations()
+        .map((animation) => animation.finished),
+    );
+    // Lets the browser compute the open dialog's style, so the next change starts a transition.
     void overlay()!.offsetHeight;
   }
 
@@ -221,18 +227,20 @@ describe("AdaptiveModalSheet wide dialog fade", () => {
     });
   }
 
-  it("fades the card in", async () => {
+  it("fades the backdrop and the card in together, as one layer", async () => {
     await page.viewport(1024, 768);
     mountSheet(dialogSheet(true, noop));
 
-    expect(opacityRamps(card()!)).toContainEqual(["0", "1"]);
+    expect(opacityRamps(overlay()!)).toContainEqual(["0", "1"]);
+    // The card rides the overlay's fade. Its own fade would multiply with it and lag behind.
+    expect(card()!.getAnimations()).toHaveLength(0);
   });
 
   it("fades the whole dialog out before it dismisses", async () => {
     await page.viewport(1024, 768);
     const onDismiss = vi.fn();
     mountSheet(dialogSheet(true, onDismiss));
-    paint();
+    await settle();
 
     mountSheet(dialogSheet(false, onDismiss));
 
@@ -248,7 +256,7 @@ describe("AdaptiveModalSheet wide dialog fade", () => {
     await page.viewport(1024, 768);
     const onDismiss = vi.fn();
     mountSheet(dialogSheet(true, onDismiss));
-    paint();
+    await settle();
 
     mountSheet(dialogSheet(false, onDismiss));
     // Hold the fade halfway, so the reopen lands in the middle of it, not before or after.

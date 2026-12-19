@@ -33,7 +33,7 @@ import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
-import { DialogFadeCard, DialogFadeOverlay, useIsDialogPresent } from "@/components/ui/dialog-fade";
+import { DialogFadeOverlay, useIsDialogPresent } from "@/components/ui/dialog-fade";
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
 import {
   IconButtonChromeProvider,
@@ -992,15 +992,9 @@ function AdaptiveModalSheetPresentation({
   const desktopContent = (
     <DialogFadeOverlay closing={!visible} style={desktopOverlayStyle} testID={testID}>
       <DismissBackdrop label={t("common.actions.dismiss")} onPress={onClose} />
-      <DialogFadeCard
-        ref={overlayHandle.ref}
-        style={desktopCardStyle}
-        role="dialog"
-        aria-modal
-        tabIndex={-1}
-      >
+      <View ref={overlayHandle.ref} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
         <ActionScope activation={overlayHandle.actionScope}>{cardInner}</ActionScope>
-      </DialogFadeCard>
+      </View>
     </DialogFadeOverlay>
   );
 

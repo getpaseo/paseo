@@ -1,14 +1,13 @@
-import { forwardRef } from "react";
 import type { ReactNode } from "react";
 import { View } from "react-native";
-import type { StyleProp, ViewProps, ViewStyle } from "react-native";
+import type { StyleProp, ViewStyle } from "react-native";
 import { DIALOG_FADE_MS } from "./presence";
 
 export { DIALOG_FADE_MS, useIsDialogPresent } from "./presence";
 
 const ENTER_ANIMATION_NAME = "paseo-modal-enter";
 
-// A CSS animation runs from the card's first paint, so a dialog that opens on its own, like
+// A CSS animation runs from the overlay's first paint, so a dialog that opens on its own, like
 // first-run setup, never pops in. With reduced motion the keyframes are never defined, so the card
 // appears at once.
 function ensureEnterKeyframes() {
@@ -35,8 +34,8 @@ const EXIT_TRANSITION = {
 } as unknown as ViewStyle;
 
 /**
- * The dialog's dimmed layer. It lands at once, so the screen behind is never seen undimmed while
- * the dialog arrives, and the whole layer fades out when `closing`.
+ * The dialog's dimmed layer, card included. The whole layer fades in on its first frame and out
+ * when `closing`, so the backdrop and the card move together and the card never fades twice.
  */
 export function DialogFadeOverlay({
   closing,
@@ -50,16 +49,11 @@ export function DialogFadeOverlay({
   children: ReactNode;
 }) {
   return (
-    <View style={[style, EXIT_TRANSITION, { opacity: closing ? 0 : 1 }]} testID={testID}>
+    <View
+      style={[style, ENTER_STYLE, EXIT_TRANSITION, { opacity: closing ? 0 : 1 }]}
+      testID={testID}
+    >
       {children}
     </View>
   );
 }
-
-/** The dialog card. It fades in on its first frame. */
-export const DialogFadeCard = forwardRef<View, ViewProps>(function DialogFadeCard(
-  { style, ...props },
-  ref,
-) {
-  return <View {...props} ref={ref} style={[style, ENTER_STYLE]} />;
-});
