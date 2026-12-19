@@ -33,6 +33,8 @@ export interface UseDictationResult {
   startError: AudioCaptureStartFailure | null;
   clearStartError: () => void;
   status: DictationStatus;
+  // True while recording and no audible audio has arrived in the last SILENCE_HOLD_MS.
+  isHearingSilence: boolean;
   startDictation: () => Promise<void>;
   cancelDictation: () => Promise<void>;
   confirmDictation: () => Promise<void>;

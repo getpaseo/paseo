@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
 import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
 import { completeDictation } from "@/dictation/result";
+import { SilenceMonitor, systemSilenceClock } from "@/dictation/silence-monitor";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
 import { generateMessageId } from "@/types/stream";
 import { AttemptGuard } from "@/utils/attempt-guard";
@@ -42,6 +43,14 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   const clearStartError = useCallback(() => setStartError(null), []);
   const [status, setStatus] = useState<DictationStatus>({ kind: "idle" });
   const latestPartialTranscriptRef = useRef("");
+  const [isHearingSilence, setIsHearingSilence] = useState(true);
+  const silenceMonitorRef = useRef<SilenceMonitor | null>(null);
+  if (!silenceMonitorRef.current) {
+    silenceMonitorRef.current = new SilenceMonitor({
+      clock: systemSilenceClock,
+      onChange: setIsHearingSilence,
+    });
+  }
 
   const onTranscriptRef = useRef(onTranscript);
   useEffect(() => {
@@ -243,6 +252,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   const audio = useDictationAudioSource({
     onPcmSegment: (audioData) => {
       senderRef.current?.enqueueSegment(audioData);
+      silenceMonitorRef.current?.observePcmSegment(audioData);
     },
     onError: (err) => {
       onErrorRef.current?.(err);
@@ -286,6 +296,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     setIsProcessing(false);
     setStatus({ kind: "recording" });
     clearStreamingState();
+    silenceMonitorRef.current?.reset();
 
     let captureStarted = false;
     try {
@@ -470,13 +481,18 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   useEffect(() => {
     const attemptGuard = attemptGuardRef.current;
     const audioStop = audioStopRef;
+    const silenceMonitor = silenceMonitorRef.current;
     return () => {
       attemptGuard.cancel();
       stopDurationTracking();
       void audioStop.current().catch(() => undefined);
       senderRef.current?.dispose();
+      silenceMonitor?.dispose();
     };
   }, [stopDurationTracking]);
+
+  const effectiveStatus: DictationStatus =
+    status.kind === "recording" && audio.isPaused ? { kind: "paused" } : status;
 
   return {
     isRecording,
@@ -488,7 +504,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     error,
     startError,
     clearStartError,
-    status: status.kind === "recording" && audio.isPaused ? { kind: "paused" } : status,
+    status: effectiveStatus,
+    isHearingSilence: isRecording && effectiveStatus.kind === "recording" && isHearingSilence,
     startDictation,
     cancelDictation,
     confirmDictation,

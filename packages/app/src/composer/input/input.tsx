@@ -613,6 +613,7 @@ function MessageInputOverlay({
   dictationDuration,
   isDictating,
   isDictationProcessing,
+  isDictationHearingSilence,
   dictationStatus,
   dictationError,
   onCancelRecording,
@@ -636,6 +637,7 @@ function MessageInputOverlay({
   dictationDuration: number;
   isDictating: boolean;
   isDictationProcessing: boolean;
+  isDictationHearingSilence: boolean;
   dictationStatus: React.ComponentProps<typeof DictationOverlay>["status"];
   dictationError: string | null;
   onCancelRecording: () => Promise<void>;
@@ -653,6 +655,7 @@ function MessageInputOverlay({
         duration={dictationDuration}
         isRecording={isDictating}
         isProcessing={isDictationProcessing}
+        isHearingSilence={isDictationHearingSilence}
         status={dictationStatus}
         errorText={dictationStatus.kind === "failed" ? (dictationError ?? undefined) : undefined}
         onCancel={onCancelRecording}
@@ -1592,6 +1595,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       startError: dictationStartError,
       clearStartError: clearDictationStartError,
       status: dictationStatus,
+      isHearingSilence: isDictationHearingSilence,
       startDictation,
       cancelDictation,
       confirmDictation,
@@ -2320,6 +2324,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             dictationDuration={dictationDuration}
             isDictating={isDictating}
             isDictationProcessing={isDictationProcessing}
+            isDictationHearingSilence={isDictationHearingSilence}
             dictationStatus={dictationStatus}
             dictationError={dictationError}
             onCancelRecording={handleCancelRecording}
@@ -2341,6 +2346,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         dictationDuration,
         isDictating,
         isDictationProcessing,
+        isDictationHearingSilence,
         dictationStatus,
         dictationError,
         handleCancelRecording,
