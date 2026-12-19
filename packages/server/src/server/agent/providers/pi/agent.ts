@@ -1489,7 +1489,7 @@ export class PiRpcAgentSession implements AgentSession {
           await this.completePromptIfHandledWithoutTurn(turnId);
         }
       } catch (error) {
-        if (this.activeTurnId !== turnId) {
+        if (this.closed || this.activeTurnId !== turnId) {
           return;
         }
         this.flushActiveAssistantContent(turnId);
@@ -2440,6 +2440,8 @@ export class PiRpcAgentSession implements AgentSession {
     this.pendingSettledMessages = null;
     this.pendingSteerSubmissions.length = 0;
     this.clearNoTurnBuffers();
+    // Shutdown preserves unfinished work, but a timed-out Stop still cancels it.
+    if (this.closed && !stopped) return;
     this.emit(
       stopped
         ? { type: "turn_canceled", provider: this.provider, turnId, reason: "interrupted" }
