@@ -177,6 +177,35 @@ function toRunResult(
   };
 }
 
+// An omitted --mode leaves the mode to the provider, whose launch fallback can
+// differ from the default mode Paseo shows in its pickers (the catalog default).
+// Keep both behaviors and warn when the launched mode is not that default.
+// Compare against the workspace catalog agent creation already warmed: the
+// global snapshot can still be loading entries with manifest defaults, which
+// need not match the real catalog (e.g. a mode this provider version lacks).
+async function warnOnModeFallback(
+  client: Pick<ConnectedDaemonClient, "getProvidersSnapshot">,
+  provider: string,
+  agent: AgentSnapshotPayload,
+): Promise<void> {
+  // The agent already started: any failure here (rejected query, missing
+  // fields) must only skip the warning, never fail the run.
+  try {
+    const launchedModeId = agent.currentModeId;
+    const snapshot = await client.getProvidersSnapshot({ cwd: agent.cwd });
+    const entry = snapshot.entries.find(
+      (candidate) => candidate.provider === provider && candidate.status === "ready",
+    );
+    const catalogDefaultModeId = entry?.defaultModeId;
+    if (!launchedModeId || !catalogDefaultModeId || catalogDefaultModeId === launchedModeId) return;
+    console.error(
+      `Warning: ${provider} started in mode '${launchedModeId}' (its launch fallback), not the catalog default '${catalogDefaultModeId}'. Pass --mode ${catalogDefaultModeId} to start in that mode.`,
+    );
+  } catch {
+    return;
+  }
+}
+
 function loadOutputSchema(value: string): Record<string, unknown> {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -652,6 +681,9 @@ export async function runRunCommand(
             env: requestEnv,
             labels: Object.keys(labels).length > 0 ? labels : undefined,
           });
+          if (options.mode === undefined) {
+            await warnOnModeFallback(client, resolvedProviderModel.provider, structuredAgent);
+          }
         } else {
           await client.sendMessage(structuredAgent.id, structuredPrompt);
         }
@@ -722,6 +754,10 @@ export async function runRunCommand(
       env: requestEnv,
       labels: Object.keys(labels).length > 0 ? labels : undefined,
     });
+
+    if (options.mode === undefined) {
+      await warnOnModeFallback(client, resolvedProviderModel.provider, agent);
+    }
 
     // Default run behavior is foreground: wait for completion unless --no-wait is set.
     if (waitsForFinish(options)) {
