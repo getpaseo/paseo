@@ -2786,3 +2786,260 @@ describe("worktree manager & tunnel output evolvability", () => {
     }
   });
 });
+
+it("resumes nested Antigravity subagents across the plugin runtime without closing the provider connection", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-agy-nested-"));
+  temporaryDirectories.push(directory);
+  const appDataDir = path.join(directory, "agy-data");
+  const writeTranscript = async (sessionId: string, steps: readonly unknown[]) => {
+    const transcriptPath = path.join(
+      appDataDir,
+      "brain",
+      sessionId,
+      ".system_generated",
+      "logs",
+      "transcript.jsonl",
+    );
+    await mkdir(path.dirname(transcriptPath), { recursive: true });
+    await writeFile(
+      transcriptPath,
+      `${steps.map((step) => JSON.stringify(step)).join("\n")}\n`,
+      "utf8",
+    );
+  };
+
+  await writeTranscript("agy-nested-1", [
+    {
+      step_index: 0,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [
+        {
+          name: "invoke_subagent",
+          args: {
+            TypeName: JSON.stringify("self"),
+            Role: JSON.stringify("Planner"),
+            Prompt: JSON.stringify("Coordinate nested work"),
+          },
+        },
+      ],
+    },
+    {
+      step_index: 1,
+      type: "GENERIC",
+      status: "DONE",
+      content:
+        'Created At: 2026-12-19T12:00:00Z\nCreated the following subagent:\n{"conversationId":"nest-1"}\n',
+    },
+  ]);
+  await writeTranscript("nest-1", [
+    {
+      step_index: 0,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [
+        {
+          name: "invoke_subagent",
+          args: {
+            TypeName: JSON.stringify("research"),
+            Role: JSON.stringify("Deep Worker"),
+            Prompt: JSON.stringify("Inspect nested file"),
+          },
+        },
+      ],
+    },
+    {
+      step_index: 1,
+      type: "GENERIC",
+      status: "DONE",
+      content:
+        'Created At: 2026-12-19T12:00:01Z\nCreated the following subagent:\n{"conversationId":"nest-2"}\n',
+    },
+  ]);
+  await writeTranscript("nest-2", [
+    {
+      step_index: 0,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      content: "Nested worker finished",
+    },
+  ]);
+
+  const agentPath = path.join(directory, "fake-agy.cjs");
+  await writeFile(
+    agentPath,
+    `const { createInterface } = require("node:readline");
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+let createdCount = 0;
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ id: message.id, result: { protocolVersion: message.params.protocolVersion, agentCapabilities: { loadSession: true } } });
+  } else if (message.method === "session/load") {
+    send({ id: message.id, result: { modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+    send({ method: "session/update", params: { sessionId: message.params.sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
+  } else if (message.method === "session/new") {
+    createdCount += 1;
+    const sessionId = "agy-fresh-" + createdCount;
+    send({ id: message.id, result: { sessionId, modes: { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] } } });
+    send({ method: "session/update", params: { sessionId, update: { sessionUpdate: "available_commands_update", availableCommands: [] } } });
+  } else if (message.method === "session/prompt") {
+    const text = message.params.prompt?.[0]?.text ?? "";
+    if (text === "wake-nested") {
+      send({
+        method: "session/update",
+        params: {
+          sessionId: message.params.sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "wake-call-1",
+            name: "send_message",
+            title: "Send message",
+            status: "completed",
+            rawInput: { Recipient: "nest-2", Message: "Continue nested work" },
+          },
+        },
+      });
+    }
+    send({ id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close" || message.method === "session/cancel") {
+    send({ id: message.id, result: {} });
+  }
+});`,
+    "utf8",
+  );
+
+  const antigravityDir = fileURLToPath(
+    new URL("../../../../../plugins/antigravity-provider", import.meta.url),
+  );
+  const runtime = createTestRuntime({}, pino({ level: "silent" }), resolveDaemonVersion());
+  const adapters = new PluginAgentClientRegistry(pino({ level: "silent" }));
+  try {
+    await runtime.startPlugin("antigravity-provider", antigravityDir);
+    const [metadata] = runtime.getProviderRegistrations("antigravity-provider");
+    expect(metadata?.id).toBe("antigravity");
+    adapters.replace([
+      {
+        ...adaptRuntimeProvider(runtime, "antigravity-provider", metadata!),
+        command: [process.execPath, agentPath, "acp", "--app-data-dir", appDataDir],
+      },
+    ]);
+    const client = adapters.clients().antigravity!;
+
+    const resumed = await client.resumeSession!(
+      {
+        provider: "antigravity",
+        sessionId: 'plugin:{"version":1,"data":{"sessionId":"agy-nested-1"}}',
+      },
+      { cwd: directory },
+    );
+    const historyEvents: AgentStreamEvent[] = [];
+    for await (const event of resumed.streamHistory!()) {
+      historyEvents.push(event);
+    }
+    expect(historyEvents).toContainEqual(
+      expect.objectContaining({
+        type: "provider_subagent",
+        provider: "antigravity",
+        event: expect.objectContaining({
+          type: "upsert",
+          id: "nest-1",
+          parentSubagentId: null,
+          title: "Planner",
+        }),
+      }),
+    );
+    expect(historyEvents).toContainEqual(
+      expect.objectContaining({
+        type: "provider_subagent",
+        provider: "antigravity",
+        event: expect.objectContaining({
+          type: "upsert",
+          id: "nest-2",
+          parentSubagentId: "nest-1",
+          title: "Deep Worker",
+        }),
+      }),
+    );
+    expect(historyEvents).toContainEqual(
+      expect.objectContaining({
+        type: "provider_subagent",
+        provider: "antigravity",
+        event: expect.objectContaining({
+          type: "timeline",
+          id: "nest-2",
+          item: expect.objectContaining({
+            type: "assistant_message",
+            text: "Nested worker finished",
+          }),
+        }),
+      }),
+    );
+
+    const liveEvents: AgentStreamEvent[] = [];
+    const unsubscribe = resumed.subscribe((event) => liveEvents.push(event));
+    await expect(
+      resumed.startTurn("Follow up after nested replay", { clientMessageId: "nested-follow-up" }),
+    ).resolves.toEqual({ turnId: "acp:nested-follow-up" });
+    await expect.poll(() => hasCompletedAgentTurn(liveEvents)).toBe(true);
+
+    const sibling = await client.createSession({ provider: "antigravity", cwd: directory });
+    await sibling.close();
+    unsubscribe();
+    await resumed.close();
+
+    const connection = await runtime.connectProvider("antigravity-provider", "antigravity", {
+      launch: {
+        command: process.execPath,
+        args: [agentPath, "acp", "--app-data-dir", appDataDir],
+        env: {},
+      },
+      versions: [1],
+      capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+    });
+    const rawEvents: ProviderEvent[] = [];
+    const unsubscribeRaw = connection.onEvent((event) => rawEvents.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-skip-nested",
+        sessionId: "skip-root",
+        persistence: { version: 1, data: { sessionId: "agy-nested-1" } },
+        history: "skip",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: true },
+      });
+      await expect.poll(() => hasReadyRequest(rawEvents, "open-skip-nested")).toBe(true);
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "skip-root",
+        prompt: {
+          clientMessageId: "wake-nested-turn",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "wake-nested" }] },
+        },
+      });
+      await expect
+        .poll(() =>
+          rawEvents.some(
+            (event) => event.type === "session.opened" && event.sessionId === "nest-2",
+          ),
+        )
+        .toBe(true);
+      expect(rawEvents).toContainEqual(
+        expect.objectContaining({
+          type: "session.opened",
+          sessionId: "nest-1",
+          parentSessionId: "skip-root",
+          capabilities: ["session.subsession"],
+        }),
+      );
+      expect(runtimeFailure(rawEvents)).toBeUndefined();
+    } finally {
+      unsubscribeRaw();
+      await connection.close();
+    }
+  } finally {
+    await adapters.shutdown();
+    await runtime.stopAll();
+  }
+});

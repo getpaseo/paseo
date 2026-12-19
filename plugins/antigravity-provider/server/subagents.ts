@@ -402,7 +402,10 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     await this.pollAll(false);
     const child = this.children.get(childId);
     if (!child || child.lifecycle.phase === "closed") return;
-    if (child.lifecycle.phase === "hidden") this.openChild(child);
+    if (child.lifecycle.phase === "hidden") {
+      this.openChildAncestors(child);
+      this.openChild(child);
+    }
     // The poll can consume the follow-up reply and finish its turn; starting another would leave
     // the child stuck running with no further transcript records to settle it.
     const unchanged =
@@ -1171,7 +1174,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       sessionId: child.id,
       parentSessionId: child.parentId,
       ...(child.toolCallId ? { toolCallId: child.toolCallId } : {}),
-      capabilities: [],
+      capabilities: child.depth < MAX_SUBAGENT_DEPTH ? ["session.subsession"] : [],
       restoration: "parent",
       ...(title ? { title } : {}),
       ...(child.prompt ? { description: child.prompt } : {}),
