@@ -23,6 +23,7 @@ export type BlankQueryBehavior = "none" | "children";
 export interface DirectorySuggestionEntry {
   path: string;
   kind: DirectorySuggestionKind;
+  exactMatch?: true;
 }
 
 export interface SearchDirectoryEntriesOptions {
@@ -229,6 +230,9 @@ async function runSearch({
     (input.plan.isPathQuery && (input.matchMode === "suffix" || resolvesTypedPath(input)))
       ? await findExactEntry(input)
       : null;
+  if (exact && canConfirmExactMatch({ query: options.query, kind: exact.kind })) {
+    exact.exactMatch = true;
+  }
   if (exact && input.limit === 1) return [exact];
   progress.exact = exact;
 
@@ -242,6 +246,21 @@ function collectResults({ input, exact }: SearchProgress): DirectorySuggestionEn
   return exact
     ? [exact, ...results.filter((entry) => !sameEntry(entry, exact))].slice(0, input.limit)
     : results;
+}
+
+function canConfirmExactMatch(input: { query: string; kind: DirectorySuggestionKind }): boolean {
+  const typed = input.query.trim();
+  const segments = typed.split(/[\\/]/);
+  const basename = segments.at(-1);
+  // Search accepts both separators. POSIX paths and tilde expansion have narrower syntax,
+  // and resolving a parent segment before looking up the path can skip a symlink or a missing name.
+  return (
+    !typed.startsWith("~\\") &&
+    !(process.platform === "win32" && /^~\/+[a-z]:/i.test(typed)) &&
+    (process.platform === "win32" || !typed.includes("\\")) &&
+    !segments.includes("..") &&
+    (input.kind === "directory" || (basename !== "" && basename !== "."))
+  );
 }
 
 async function searchCandidates(input: SearchInput): Promise<RankedEntry[]> {

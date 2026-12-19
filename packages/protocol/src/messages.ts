@@ -7576,6 +7576,7 @@ export const DirectorySuggestionsResponseSchema = z.object({
         z.object({
           path: z.string(),
           kind: z.enum(["file", "directory"]),
+          exactMatch: z.literal(true).optional(),
         }),
       )
       .optional()
