@@ -512,7 +512,7 @@ class EnrichedMarkdown internal constructor(
       val heightAfter = computeSegmentsTotalHeight()
 
       if (forceHeight || topologyChanged || heightBefore != heightAfter) {
-        MeasurementStore.invalidate(id)
+        MeasurementStore.invalidate(id, preparedStore)
         requestLayout()
         stateWrapper?.let {
           val state = Arguments.createMap()
@@ -698,7 +698,7 @@ class EnrichedMarkdown internal constructor(
       layoutSegments()
       requestLayout()
     }
-    MeasurementStore.invalidate(id)
+    MeasurementStore.invalidate(id, preparedStore)
     val wrapper = stateWrapper ?: return
     val state = Arguments.createMap()
     state.putInt("forceHeightRecalculationCounter", ++forceHeightRecalculationCounter)

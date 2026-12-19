@@ -156,9 +156,14 @@ object MeasurementStore {
     preparedStore.release(id)
   }
 
-  fun invalidate(id: Int) {
+  fun invalidate(id: Int) = invalidate(id, PreparedSegmentStore.shared)
+
+  internal fun invalidate(
+    id: Int,
+    preparedStore: PreparedSegmentStore,
+  ) {
     data.remove(id)?.sizeKey?.let { sizes.removeMatchingMarkdown(it.markdown) }
-    PreparedSegmentStore.shared.invalidate(id)
+    preparedStore.invalidate(id)
   }
 
   // Content-box width (px) the measure pass last wrapped at; the display view insets to match (#805).

@@ -45,7 +45,6 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.FileOutputStream
-import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -462,32 +461,29 @@ class EnrichedMarkdownPreparedRenderTest {
     val style = buildFullStyleMap()
     val markdown = "![Alt]($uri)"
 
-    // Run LocalImageLoader synchronously on a direct executor so decode & delivery are 100% deterministic.
-    val directExecutor = Executor { runnable -> runnable.run() }
-    LocalImageLoader.withDecodeExecutorForTest(directExecutor) {
-      measureView(h, 701, measureProps(markdown, style), widthPx = 360f)
-      assertEquals(1, h.parser.parseCount.get())
-      assertNull("Measure must not decode image bitmap into ImageCache", ImageCache.getOriginal(uri))
+    measureView(h, 701, measureProps(markdown, style), widthPx = 360f)
+    assertEquals(1, h.parser.parseCount.get())
+    assertNull("Measure must not decode image bitmap into ImageCache", ImageCache.getOriginal(uri))
 
-      val view = createView(h, 701, markdown, style)
-      view.commitProps()
-      assertEquals("Should reuse prepared image segment without re-parsing", 1, h.parser.parseCount.get())
-      assertEquals(1, view.childCount)
+    val view = createView(h, 701, markdown, style)
+    view.commitProps()
+    assertEquals("Should reuse prepared image segment without re-parsing", 1, h.parser.parseCount.get())
+    assertEquals(1, view.childCount)
 
-      // Deliver main-handler callback posted by LocalImageLoader.
-      Shadows.shadowOf(Looper.getMainLooper()).idle()
+    // Await this exact URI's decode latch (no executor swap or polling), then drain the posted main-thread callback.
+    assertTrue("Timed out awaiting local image decode for $uri", LocalImageLoader.awaitDecodeForTest(uri))
+    Shadows.shadowOf(Looper.getMainLooper()).idle()
 
-      assertNotNull("Attached handed-off ImageSpan must decode and cache original bitmap", ImageCache.getOriginal(uri))
-      val textView = view.getChildAt(0) as EnrichedMarkdownInternalText
-      val spanned = textView.text as Spanned
-      val imageSpans = spanned.getSpans(0, spanned.length, ImageSpan::class.java)
-      assertEquals(1, imageSpans.size)
-      assertFalse(
-        "Attached ImageSpan must replace transparent placeholder drawable with loaded image drawable",
-        imageSpans[0].drawable is ColorDrawable,
-      )
-      view.cleanup()
-    }
+    assertNotNull("Attached handed-off ImageSpan must decode and cache original bitmap", ImageCache.getOriginal(uri))
+    val textView = view.getChildAt(0) as EnrichedMarkdownInternalText
+    val spanned = textView.text as Spanned
+    val imageSpans = spanned.getSpans(0, spanned.length, ImageSpan::class.java)
+    assertEquals(1, imageSpans.size)
+    assertFalse(
+      "Attached ImageSpan must replace transparent placeholder drawable with loaded image drawable",
+      imageSpans[0].drawable is ColorDrawable,
+    )
+    view.cleanup()
   }
 
   companion object {
