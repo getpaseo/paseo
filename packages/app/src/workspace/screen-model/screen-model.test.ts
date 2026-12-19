@@ -15,7 +15,10 @@ import {
   createWorkspaceScreenModels,
   type WorkspaceHostPort,
   type WorkspaceCopyOutcome,
+  type WorkspaceCreatedTerminal,
   type WorkspaceScreenLive,
+  type WorkspaceTerminalNotice,
+  type TerminalCreateConditions,
 } from "@/workspace/screen-model";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import { DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES } from "@/hooks/use-settings/storage";
@@ -79,6 +82,24 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       | ({ kind: "beside" } & Parameters<WorkspaceHostPort["openTarget"]["beside"]>[0])
     ) & { focusedPaneId: string | null }
   > = [];
+  // Terminal creates are held until the test settles them, in request order.
+  const terminalCreates: Array<{
+    serverId: string;
+    workspaceId: string;
+    directory: string;
+    profile?: TerminalProfile;
+  }> = [];
+  const pendingTerminalCreates: Array<{
+    resolve: (terminal: WorkspaceCreatedTerminal | null) => void;
+    reject: (error: Error) => void;
+  }> = [];
+  const cachedTerminals: Array<{
+    serverId: string;
+    workspaceId: string;
+    directory: string;
+    terminalId: string;
+  }> = [];
+  const terminalNotices: WorkspaceTerminalNotice[] = [];
   const scheduledFrames = new Map<number, () => void>();
   let nextFrameId = 1;
   let cancelledFrameCount = 0;
@@ -168,6 +189,16 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     agents: {
       resumeSource: (serverId, agentId) => resumeSources.get(`${serverId}/${agentId}`) ?? null,
     },
+    terminals: {
+      create(input) {
+        terminalCreates.push(input);
+        return new Promise((resolve, reject) => pendingTerminalCreates.push({ resolve, reject }));
+      },
+      cacheCreated({ terminal, ...target }) {
+        cachedTerminals.push({ ...target, terminalId: terminal.id });
+      },
+      notify: (notice) => terminalNotices.push(notice),
+    },
     browsers: {
       isSupported: () => browserSupported,
       create(input) {
@@ -231,6 +262,23 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     browserCreations,
     explorerCalls,
     openTargetCalls,
+    terminalCreates,
+    cachedTerminals,
+    terminalNotices,
+    /** The daemon answers the oldest unanswered terminal create. */
+    async finishTerminalCreate(outcome: { terminalId: string } | { error: string }) {
+      const pending = pendingTerminalCreates.shift();
+      if (!pending) {
+        throw new Error("no terminal create is waiting for the daemon");
+      }
+      if ("error" in outcome) {
+        pending.reject(new Error(outcome.error));
+      } else {
+        const { terminalId } = outcome;
+        pending.resolve({ id: terminalId, name: terminalId, cwd: "/ignored" });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    },
     setClipboardFails(value: boolean) {
       clipboardFails = value;
     },
@@ -615,17 +663,15 @@ function createBoundModel(
   const ws = workspaceRef("srv-1", workspaceId);
   const fake = createFakeWorkspaceHost(layout);
   const model = createWorkspaceScreenModel(ws, fake.host);
-  const terminalRequests: Array<Parameters<WorkspaceScreenLive["createTerminal"]>[0]> = [];
   const live: WorkspaceScreenLive = {
     directory: "/repo/app",
     branchName: "feature/x",
     providers: undefined,
     openInSidePane: { ...DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES, chatFiles: true },
-    createTerminal: (input) => terminalRequests.push(input),
     ...liveOverrides,
   };
   const unbind = model.bindScreen(live);
-  return { ws, fake, model, live, terminalRequests, unbind };
+  return { ws, fake, model, live, unbind };
 }
 
 /** The targets of one pane's tabs, in tab order. Empty when the workspace or pane does not exist. */
@@ -655,35 +701,6 @@ describe("WorkspaceScreenModel create commands", () => {
     expect(draft?.target).toEqual({ kind: "draft", draftId: expect.stringMatching(/\S/) });
     expect(paneOf(draft!.tabId)?.id).toBe(rightPaneId);
     expect(fake.getUserActionCount()).toBe(1);
-  });
-
-  it("dispatches terminal creation to the bound screen with its profile and destination", () => {
-    const { fake, model, terminalRequests } = createBoundModel();
-    const profile: TerminalProfile = { id: "zsh", name: "zsh", command: "zsh", args: [] };
-
-    model.commands.create.terminal();
-    model.commands.create.terminal({ paneId: "pane-2" });
-    model.commands.create.terminal({ profile, paneId: "pane-2" });
-    // Direct creation is the user action that relinquishes the cover; launching is not.
-    expect(fake.getUserActionCount()).toBe(3);
-    model.commands.create.launch({ kind: "terminal", profile }, { kind: "replace", tabId: "t-1" });
-
-    expect(fake.getUserActionCount()).toBe(3);
-    expect(terminalRequests).toEqual([
-      { destination: { kind: "open" } },
-      { destination: { kind: "open", paneId: "pane-2" } },
-      { profile, destination: { kind: "open", paneId: "pane-2" } },
-      { profile, destination: { kind: "replace", tabId: "t-1" } },
-    ]);
-  });
-
-  it("drops terminal creation once the screen unbinds", () => {
-    const { model, terminalRequests, unbind } = createBoundModel();
-
-    unbind();
-    model.commands.create.terminal();
-
-    expect(terminalRequests).toEqual([]);
   });
 
   it("creates browser tabs only where the host supports them", () => {
@@ -908,7 +925,6 @@ describe("WorkspaceScreenModel copy commands", () => {
       branchName: null,
       providers: undefined,
       openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
-      createTerminal: () => undefined,
     });
     await model.commands.copy.branchName();
     unbind();
@@ -973,12 +989,9 @@ describe("WorkspaceScreenModel screen binding", () => {
     const a = createBoundModel("wks-a", sharedLayout);
     const b = createBoundModel("wks-b", sharedLayout, { directory: "/repo/b" });
 
-    a.model.commands.create.terminal();
     a.model.commands.create.draft();
     await b.model.commands.copy.workspacePath();
 
-    expect(a.terminalRequests).toHaveLength(1);
-    expect(b.terminalRequests).toHaveLength(0);
     expect(paneTargets(a.fake, a.ws.key)).toEqual([
       { kind: "draft", draftId: expect.stringMatching(/\S/) },
     ]);
@@ -988,7 +1001,7 @@ describe("WorkspaceScreenModel screen binding", () => {
   });
 
   it("unbinding a stale screen leaves the newer binding in place, and dispose clears it", async () => {
-    const { fake, model, live, terminalRequests, unbind } = createBoundModel();
+    const { fake, model, live, unbind } = createBoundModel();
     const next: WorkspaceScreenLive = { ...live, directory: "/repo/next" };
     model.bindScreen(next);
 
@@ -997,7 +1010,248 @@ describe("WorkspaceScreenModel screen binding", () => {
     expect(fake.clipboardWrites).toEqual(["/repo/next"]);
 
     model.dispose();
+    await model.commands.copy.workspacePath();
+    expect(fake.clipboardWrites).toEqual(["/repo/next"]);
+  });
+});
+
+const READY_TO_CREATE: TerminalCreateConditions = {
+  isFocused: true,
+  isConnected: true,
+  directory: "/repo/app",
+  directoryUnavailable: false,
+};
+
+describe("WorkspaceScreenModel terminals", () => {
+  function createTerminalModel(workspaceId = "wks-1", layout = createTestLayoutStore()) {
+    const ws = workspaceRef("srv-1", workspaceId);
+    const fake = createFakeWorkspaceHost(layout);
+    const model = createWorkspaceScreenModel(ws, fake.host);
+    return { ws, fake, model };
+  }
+
+  it("creates a terminal for the observed directory and opens it in the workspace", async () => {
+    const { ws, fake, model } = createTerminalModel();
+    const profile: TerminalProfile = { id: "zsh", name: "zsh", command: "zsh", args: [] };
+    model.terminals.observe(READY_TO_CREATE);
+
+    model.commands.create.terminal({ profile });
+
+    // Direct creation is the user action that relinquishes the cover; launching is not.
+    expect(fake.getUserActionCount()).toBe(1);
+    expect(model.terminals.getSnapshot().tag).toBe("creating");
+    expect(fake.terminalCreates).toEqual([
+      { serverId: "srv-1", workspaceId: "wks-1", directory: "/repo/app", profile },
+    ]);
+
+    await fake.finishTerminalCreate({ terminalId: "term-1" });
+
+    expect(fake.cachedTerminals).toEqual([
+      { serverId: "srv-1", workspaceId: "wks-1", directory: "/repo/app", terminalId: "term-1" },
+    ]);
+    expect(model.terminals.getSnapshot().tag).toBe("idle");
+    expect(paneTargets(fake, ws.key)).toEqual([{ kind: "terminal", terminalId: "term-1" }]);
+  });
+
+  it("replaces the launching tab when the terminal is launched from it", async () => {
+    const { ws, fake, model } = createTerminalModel();
+    model.terminals.observe(READY_TO_CREATE);
+    const newTabId = model.commands.tabs.openNewTab()!;
+    expect(fake.getUserActionCount()).toBe(1);
+
+    model.commands.create.launch({ kind: "terminal" }, { kind: "replace", tabId: newTabId });
+    await fake.finishTerminalCreate({ terminalId: "term-1" });
+
+    expect(fake.getUserActionCount()).toBe(1);
+    const launchingTab = collectAllTabs(fake.layout.getState().layoutByWorkspace[ws.key].root).find(
+      (tab) => tab.tabId === newTabId,
+    );
+    expect(launchingTab?.target).toEqual({ kind: "terminal", terminalId: "term-1" });
+  });
+
+  it("ignores a request while another is queued or running", async () => {
+    const { fake, model } = createTerminalModel();
+
     model.commands.create.terminal();
-    expect(terminalRequests).toEqual([]);
+    model.commands.create.terminal();
+    expect(fake.terminalNotices).toEqual([{ kind: "queued" }]);
+
+    model.terminals.observe(READY_TO_CREATE);
+    model.commands.create.terminal();
+    expect(fake.terminalCreates).toHaveLength(1);
+
+    await fake.finishTerminalCreate({ terminalId: "term-1" });
+    model.commands.create.terminal();
+    expect(fake.terminalCreates).toHaveLength(2);
+  });
+
+  it("queues while offline or unfocused and creates once the conditions allow it", async () => {
+    const { ws, fake, model } = createTerminalModel();
+    model.terminals.observe({ ...READY_TO_CREATE, isConnected: false });
+
+    model.commands.create.terminal({ paneId: "pane-2" });
+
+    expect(model.terminals.getSnapshot()).toEqual({
+      tag: "queued",
+      request: { destination: { kind: "open", paneId: "pane-2" } },
+    });
+    expect(fake.terminalNotices).toEqual([{ kind: "queued" }]);
+
+    model.terminals.observe({ ...READY_TO_CREATE, isFocused: false });
+    model.terminals.observe({ ...READY_TO_CREATE, directory: null });
+    expect(fake.terminalCreates).toEqual([]);
+
+    model.terminals.observe(READY_TO_CREATE);
+    expect(model.terminals.getSnapshot().tag).toBe("creating");
+    await fake.finishTerminalCreate({ terminalId: "term-1" });
+
+    expect(fake.terminalCreates).toHaveLength(1);
+    expect(paneTargets(fake, ws.key)).toEqual([{ kind: "terminal", terminalId: "term-1" }]);
+  });
+
+  it("waits for an observer when nothing is observing yet", () => {
+    const { fake, model } = createTerminalModel();
+
+    model.commands.create.terminal();
+    expect(fake.terminalCreates).toEqual([]);
+
+    const stopObserving = model.terminals.observe({ ...READY_TO_CREATE, isConnected: false });
+    stopObserving();
+    model.terminals.observe(READY_TO_CREATE);
+
+    expect(fake.terminalCreates).toHaveLength(1);
+  });
+
+  it("stops creating once the screen stops observing", () => {
+    const { fake, model } = createTerminalModel();
+    const stopObserving = model.terminals.observe({ ...READY_TO_CREATE, isConnected: false });
+    model.commands.create.terminal();
+
+    stopObserving();
+    // A stale observer's release leaves the newer observer in place.
+    const stopStale = model.terminals.observe({ ...READY_TO_CREATE, isConnected: false });
+    model.terminals.observe(READY_TO_CREATE);
+    stopStale();
+
+    expect(fake.terminalCreates).toHaveLength(1);
+  });
+
+  it("drops the queue and tells the user when the workspace has no directory", () => {
+    const { fake, model } = createTerminalModel();
+    model.terminals.observe({ ...READY_TO_CREATE, directory: null });
+    model.commands.create.terminal();
+
+    model.terminals.observe({ ...READY_TO_CREATE, directory: null, directoryUnavailable: true });
+
+    expect(model.terminals.getSnapshot().tag).toBe("idle");
+    expect(fake.terminalNotices).toEqual([{ kind: "queued" }, { kind: "directoryUnavailable" }]);
+
+    model.terminals.observe(READY_TO_CREATE);
+    expect(fake.terminalCreates).toEqual([]);
+  });
+
+  it("tells the user at once when a request can never run", () => {
+    const { fake, model } = createTerminalModel();
+    model.terminals.observe({ ...READY_TO_CREATE, directory: null, directoryUnavailable: true });
+
+    model.commands.create.terminal();
+
+    expect(model.terminals.getSnapshot().tag).toBe("idle");
+    expect(fake.terminalNotices).toEqual([{ kind: "directoryUnavailable" }]);
+  });
+
+  it("creates in the directory the request started with, even when the screen moves on", async () => {
+    const { ws, fake, model } = createTerminalModel();
+    model.terminals.observe(READY_TO_CREATE);
+    model.commands.create.terminal();
+
+    model.terminals.observe({ ...READY_TO_CREATE, directory: "/repo/moved" });
+    await fake.finishTerminalCreate({ terminalId: "term-1" });
+
+    expect(fake.terminalCreates.map((create) => create.directory)).toEqual(["/repo/app"]);
+    expect(fake.cachedTerminals.map((cached) => cached.directory)).toEqual(["/repo/app"]);
+    expect(paneTargets(fake, ws.key)).toEqual([{ kind: "terminal", terminalId: "term-1" }]);
+  });
+
+  it("tells the user why a create failed and accepts the next request", async () => {
+    const { fake, model } = createTerminalModel();
+    model.terminals.observe(READY_TO_CREATE);
+
+    model.commands.create.terminal();
+    await fake.finishTerminalCreate({ error: "spawn zsh ENOENT" });
+
+    expect(fake.terminalNotices).toEqual([{ kind: "failed", reason: "spawn zsh ENOENT" }]);
+    expect(fake.cachedTerminals).toEqual([]);
+    expect(model.terminals.getSnapshot().tag).toBe("idle");
+
+    model.commands.create.terminal();
+    expect(fake.terminalCreates).toHaveLength(2);
+  });
+
+  it("tells subscribers when a create starts and ends", async () => {
+    const { fake, model } = createTerminalModel();
+    const tags: string[] = [];
+    const unsubscribe = model.terminals.subscribe(() =>
+      tags.push(model.terminals.getSnapshot().tag),
+    );
+    model.terminals.observe(READY_TO_CREATE);
+
+    model.commands.create.terminal();
+    await fake.finishTerminalCreate({ terminalId: "term-1" });
+    unsubscribe();
+    model.commands.create.terminal();
+
+    expect(tags).toEqual(["creating", "idle"]);
+  });
+
+  it("drops a queued request on dispose and ignores later ones, but lets a running create finish", async () => {
+    const queued = createTerminalModel("wks-queued");
+    queued.model.terminals.observe({ ...READY_TO_CREATE, isConnected: false });
+    queued.model.commands.create.terminal();
+
+    queued.model.dispose();
+    queued.model.terminals.observe(READY_TO_CREATE);
+    queued.model.commands.create.terminal();
+
+    expect(queued.model.terminals.getSnapshot().tag).toBe("idle");
+    expect(queued.fake.terminalCreates).toEqual([]);
+
+    const running = createTerminalModel("wks-running");
+    running.model.terminals.observe(READY_TO_CREATE);
+    running.model.commands.create.terminal();
+    running.model.dispose();
+    await running.fake.finishTerminalCreate({ terminalId: "term-1" });
+
+    expect(running.fake.cachedTerminals).toHaveLength(1);
+    expect(paneTargets(running.fake, running.ws.key)).toEqual([
+      { kind: "terminal", terminalId: "term-1" },
+    ]);
+  });
+
+  it("keeps two workspaces' queues, terminals and layouts apart", async () => {
+    // Production shares one layout store across every workspace model.
+    const sharedLayout = createTestLayoutStore();
+    const a = createTerminalModel("wks-a", sharedLayout);
+    const b = createTerminalModel("wks-b", sharedLayout);
+    a.model.terminals.observe(READY_TO_CREATE);
+    b.model.terminals.observe({ ...READY_TO_CREATE, directory: "/repo/b" });
+
+    a.model.commands.create.terminal();
+    expect(a.model.terminals.getSnapshot().tag).toBe("creating");
+    expect(b.model.terminals.getSnapshot().tag).toBe("idle");
+    await a.fake.finishTerminalCreate({ terminalId: "term-a" });
+
+    expect(a.fake.cachedTerminals).toEqual([
+      { serverId: "srv-1", workspaceId: "wks-a", directory: "/repo/app", terminalId: "term-a" },
+    ]);
+    expect(b.fake.terminalCreates).toEqual([]);
+    expect(b.fake.cachedTerminals).toEqual([]);
+    expect(paneTargets(a.fake, a.ws.key)).toEqual([{ kind: "terminal", terminalId: "term-a" }]);
+    expect(sharedLayout.getState().layoutByWorkspace[b.ws.key]).toBeUndefined();
+
+    b.model.commands.create.terminal();
+    expect(b.fake.terminalCreates).toEqual([
+      { serverId: "srv-1", workspaceId: "wks-b", directory: "/repo/b" },
+    ]);
   });
 });
