@@ -221,7 +221,7 @@ describe("createMistralVibeProvider", () => {
       }),
     );
 
-    const provider = createMistralVibeProvider();
+    const provider = createMistralVibeProvider({ initialCommandsTimeoutMs: 10_000 });
     const connection = await provider.connect({
       launch: { ...launch, env: { ...launch.env } },
       versions: [1],

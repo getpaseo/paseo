@@ -99,7 +99,13 @@ const mistralVibe: AcpTransformer = {
   toolCall: mapToolCall,
 };
 
-export function createMistralVibeProvider(): ProviderRegistration {
+export interface MistralVibeProviderOptions {
+  initialCommandsTimeoutMs?: number;
+}
+
+export function createMistralVibeProvider(
+  options?: MistralVibeProviderOptions,
+): ProviderRegistration {
   return runAcpProvider({
     id: "mistral-vibe",
     label: "Mistral Vibe",
@@ -108,6 +114,7 @@ export function createMistralVibeProvider(): ProviderRegistration {
     command: ["vibe-acp"],
     acpOptions: {
       waitForInitialCommands: true,
+      initialCommandsTimeoutMs: options?.initialCommandsTimeoutMs,
       modeMetadata,
     },
     transformers: [mistralVibe],
