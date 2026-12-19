@@ -200,46 +200,6 @@ describe("resident browser webviews", () => {
     expect(webview.parentElement).toBe(permanentParent);
   });
 
-  it.each(["stalled", "mismatch", "attaching", "replaced"])(
-    "bounds viewport checks for guest state %s",
-    async (state) => {
-      const browserId = "resizing";
-      const webview = ensureTestBrowser({
-        browserId,
-        workspaceId: "workspace",
-        url: "https://example.com",
-      });
-      if (!webview) throw new Error("Missing webview");
-      let guestId = 42;
-      let attached = state !== "attaching";
-      Object.assign(webview, {
-        getWebContentsId: () => (attached ? guestId : 0),
-        executeJavaScript: async () => {
-          if (!attached) throw new Error("Guest not attached");
-          if (state === "stalled") return new Promise(() => {});
-          if (state === "replaced" && guestId === 42) {
-            await Promise.resolve();
-            guestId = 43;
-            return true;
-          }
-          return state === "attaching";
-        },
-      });
-      vi.useFakeTimers();
-      try {
-        const result = waitForGuestViewport(browserId, { width: 1024, height: 768 });
-        if (!attached)
-          setTimeout(() => {
-            attached = true;
-          }, 50);
-        await vi.advanceTimersByTimeAsync(5000);
-        expect(await Promise.race([result, "pending"])).toBe(state === "attaching");
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
-
   it("clips an oversized fixed viewport to its pane without resizing the webview", () => {
     const webview = ensureTestBrowser({
       browserId: "browser-oversized",
@@ -623,5 +583,75 @@ describe("resident browser webviews", () => {
 
     releaseSecond();
     expect(surface.style.pointerEvents).toBe("auto");
+  });
+});
+
+describe("guest viewport confirmation", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    clearResidentBrowserWebviewsForTests();
+  });
+
+  function startResize(read: () => Promise<boolean>, guestId = () => 42) {
+    const browserId = "resizing";
+    const webview = ensureTestBrowser({
+      browserId,
+      workspaceId: "workspace",
+      url: "https://example.com",
+    });
+    if (!webview) throw new Error("Missing webview");
+    Object.assign(webview, { getWebContentsId: guestId, executeJavaScript: read });
+    const results: boolean[] = [];
+    void waitForGuestViewport(browserId, { width: 1024, height: 768 }).then((value) =>
+      results.push(value),
+    );
+    return results;
+  }
+
+  async function expectTimeout(results: boolean[]) {
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(results).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(results).toEqual([false]);
+  }
+
+  it("times out at five seconds when the first read stalls", async () => {
+    const stalled = new Promise<boolean>(() => {});
+    await expectTimeout(startResize(() => stalled));
+  });
+
+  it("times out at five seconds when dimensions stay wrong", async () => {
+    await expectTimeout(startResize(async () => false));
+  });
+
+  it("waits for attachment before accepting a matching viewport", async () => {
+    let id = 0;
+    const results = startResize(
+      async () => true,
+      () => id,
+    );
+    await vi.advanceTimersByTimeAsync(50);
+    expect(results).toEqual([]);
+    id = 42;
+    await vi.advanceTimersByTimeAsync(16);
+    expect(results).toEqual([true]);
+  });
+
+  it("ignores a matching read from a guest replaced during evaluation", async () => {
+    let id = 42;
+    const results = startResize(
+      async () => {
+        const original = id === 42;
+        await Promise.resolve();
+        id = 43;
+        return original;
+      },
+      () => id,
+    );
+    await expectTimeout(results);
   });
 });
