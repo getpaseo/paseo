@@ -51,6 +51,32 @@ export class HostError extends Error {
   }
 }
 const SavedSchema = HostSummarySchema.extend({ connection: z.string() });
+// Live reachability belongs to the running process, not to saved configuration.
+// version/permissions/connectedAt also arrive with the remote hello (runtime Live only).
+const SavedFileSchema = SavedSchema.omit({
+  version: true,
+  permissions: true,
+  connectedAt: true,
+});
+// Read side tolerates rows written without the four live fields; the write
+// side below always supplies neutral placeholders for the preceding daemon.
+const SavedLoadSchema = SavedFileSchema.partial({
+  status: true,
+  lastOnlineAt: true,
+  nextRetryAt: true,
+  error: true,
+});
+// Neutral placeholders for the four persisted live fields: derived only from
+// enabled, never from runtime reachability, so a preceding daemon can parse
+// the file without presenting stale state as current.
+function neutralLiveFields(enabled: boolean) {
+  return {
+    status: enabled ? ("connecting" as const) : ("disabled" as const),
+    lastOnlineAt: null,
+    nextRetryAt: null,
+    error: null,
+  };
+}
 type Saved = z.infer<typeof SavedSchema>;
 export interface HostActor {
   sourceId: string;
@@ -96,13 +122,32 @@ export class ConnectedHosts {
     void this.ready.catch(() => {});
   }
   private async load(): Promise<void> {
+    let rewrite = false;
     try {
-      this.rows = z
-        .array(SavedSchema)
-        .parse(JSON.parse(await readFile(join(this.home, "hosts.json"), "utf8")));
+      const raw = JSON.parse(await readFile(join(this.home, "hosts.json"), "utf8")) as unknown;
+      const saved = z.array(SavedLoadSchema).parse(raw);
+      // Older builds saved the full live summary. Rewrite once at startup so
+      // those files stop presenting stale reachability as current: compare
+      // against what persist would write, not against the parsed rows.
+      const projected = saved.map((row) =>
+        SavedFileSchema.parse({ ...row, ...neutralLiveFields(row.enabled) }),
+      );
+      rewrite = JSON.stringify(raw) !== JSON.stringify(projected);
+      this.rows = [];
+      for (const row of saved) {
+        const loaded: Saved = Object.assign(row, neutralLiveFields(row.enabled));
+        this.rows.push(loaded);
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT")
         throw new Error("Cannot read saved connected hosts", { cause: error });
+    }
+    if (rewrite && !this.closed && this.rows.length > 0) {
+      try {
+        await this.persist(this.rows);
+      } catch {
+        // Cleanup is best-effort; a failed rewrite must not block startup.
+      }
     }
     if (this.closed) return;
     for (const row of this.rows) {
@@ -129,7 +174,12 @@ export class ConnectedHosts {
     await mkdir(this.home, { recursive: true });
     const temp = join(this.home, `.hosts-${randomUUID()}.tmp`);
     try {
-      await writeFile(temp, JSON.stringify(rows), { mode: 0o600 });
+      // The four fields are placeholders for a preceding daemon's reader,
+      // not saved state; runtime reachability stays in memory only.
+      const config = rows.map((row) =>
+        SavedFileSchema.parse({ ...row, ...neutralLiveFields(row.enabled) }),
+      );
+      await writeFile(temp, JSON.stringify(config), { mode: 0o600 });
       await rename(temp, join(this.home, "hosts.json"));
     } finally {
       await rm(temp, { force: true });

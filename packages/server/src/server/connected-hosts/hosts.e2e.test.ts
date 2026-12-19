@@ -18,7 +18,7 @@ import {
 } from "../agent/agent-subscriptions/index.js";
 import { openDaemonDatabase } from "../database/index.js";
 import { existsSync } from "node:fs";
-import type { HostDirectory } from "@getpaseo/protocol/hosts";
+import { HostSummarySchema, type HostDirectory } from "@getpaseo/protocol/hosts";
 import { createServer as createTcpServer, type AddressInfo } from "node:net";
 import {
   decodeNetworkTunnelFrame,
@@ -1120,6 +1120,161 @@ test("an unreachable saved target becomes online after its daemon starts without
     nextRetryAt: null,
     error: null,
   });
+});
+
+test("saved hosts do not persist live reachability after a disconnect", async () => {
+  const b = await daemon();
+  const a = await daemon();
+  const { paseo } = await api(a);
+  const saved = await paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
+  await online(paseo);
+  await b.close();
+  await expect
+    .poll(async () => (await paseo.hosts.list()).hosts[0]!.status, { timeout: 15000 })
+    .toBe("offline");
+  const stored = JSON.parse(await readFile(join(a.paseoHome, "hosts.json"), "utf8")) as Record<
+    string,
+    unknown
+  >[];
+  expect(stored).toHaveLength(1);
+  expect(stored[0]).toMatchObject({
+    registrationId: saved.registrationId,
+    connection: `127.0.0.1:${b.port}`,
+    enabled: true,
+  });
+  expect(stored[0]?.status).toBe("connecting");
+  expect(stored[0]?.lastOnlineAt).toBeNull();
+  expect(stored[0]?.nextRetryAt).toBeNull();
+  expect(stored[0]?.error).toBeNull();
+  expect(stored[0]?.version).toBeUndefined();
+  expect(stored[0]?.permissions).toBeUndefined();
+  expect(stored[0]?.connectedAt).toBeUndefined();
+});
+
+test("loading a file with old live fields rewrites live fields to neutral values", async () => {
+  const { ConnectedHosts } = await import("./index.js");
+  const home = await mkdtemp(join(tmpdir(), "hosts-legacy-"));
+  cleanup.push(() => rm(home, { recursive: true, force: true }));
+  const config = {
+    registrationId: "saved-legacy",
+    serverId: "srv_legacy",
+    label: "Legacy",
+    source: { id: "owner", key: "stable" },
+    metadata: { team: "infra" },
+    enabled: false,
+    targetDescription: "127.0.0.1:1",
+    connection: "127.0.0.1:1",
+  };
+  // Exact shape a preceding daemon persisted: twelve schema keys in schema
+  // order, live values present, no version/permissions/connectedAt.
+  const legacy = [
+    {
+      registrationId: "saved-legacy",
+      serverId: "srv_legacy",
+      label: "Legacy",
+      source: { id: "owner", key: "stable" },
+      metadata: { team: "infra" },
+      enabled: false,
+      status: "online",
+      targetDescription: "127.0.0.1:1",
+      lastOnlineAt: "2026-01-01T00:00:00.000Z",
+      nextRetryAt: "2026-01-01T00:01:00.000Z",
+      error: { code: "host_offline", message: "stale" },
+      connection: "127.0.0.1:1",
+    },
+  ];
+  await writeFile(join(home, "hosts.json"), JSON.stringify(legacy));
+  const registry = new ConnectedHosts(home, { serverId: "self", label: "self" });
+  cleanup.push(() => registry.close());
+  const directory = await registry.list();
+  expect(directory.hosts).toEqual([
+    expect.objectContaining({
+      registrationId: "saved-legacy",
+      serverId: "srv_legacy",
+      label: "Legacy",
+      source: { id: "owner", key: "stable" },
+      metadata: { team: "infra" },
+      enabled: false,
+      status: "disabled",
+      targetDescription: "127.0.0.1:1",
+    }),
+  ]);
+  expect(directory.hosts[0]?.lastOnlineAt).toBeNull();
+  expect(directory.hosts[0]?.error).toBeNull();
+  expect(JSON.parse(await readFile(join(home, "hosts.json"), "utf8"))).toEqual([
+    {
+      ...config,
+      status: "disabled",
+      lastOnlineAt: null,
+      nextRetryAt: null,
+      error: null,
+    },
+  ]);
+});
+
+// Preceding daemon's saved-row schema, derived from the protocol summary so
+// it cannot drift from the published shape silently.
+const PreviousSavedRowSchema = HostSummarySchema.extend({ connection: z.string() });
+
+test("saved hosts parse with the preceding daemon schema after a host comes online", async () => {
+  const b = await daemon();
+  const a = await daemon();
+  const { paseo } = await api(a);
+  const saved = await paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
+  await online(paseo);
+  const stored = JSON.parse(await readFile(join(a.paseoHome, "hosts.json"), "utf8")) as unknown;
+  const parsed = z.array(PreviousSavedRowSchema).parse(stored);
+  expect(parsed).toHaveLength(1);
+  expect(parsed[0]).toMatchObject({
+    registrationId: saved.registrationId,
+    connection: `127.0.0.1:${b.port}`,
+    enabled: true,
+    status: "connecting",
+    lastOnlineAt: null,
+    nextRetryAt: null,
+    error: null,
+  });
+});
+
+test("loading a file without the four live fields rewrites it with neutral placeholders", async () => {
+  const { ConnectedHosts } = await import("./index.js");
+  const home = await mkdtemp(join(tmpdir(), "hosts-sparse-"));
+  cleanup.push(() => rm(home, { recursive: true, force: true }));
+  const sparse = [
+    {
+      registrationId: "saved-sparse",
+      serverId: "srv_sparse",
+      label: "Sparse",
+      source: { id: "owner", key: "stable" },
+      metadata: { team: "infra" },
+      enabled: true,
+      targetDescription: "127.0.0.1:1",
+      connection: "127.0.0.1:1",
+    },
+  ];
+  await writeFile(join(home, "hosts.json"), JSON.stringify(sparse));
+  const registry = new ConnectedHosts(home, { serverId: "self", label: "self" });
+  cleanup.push(() => registry.close());
+  const directory = await registry.list();
+  expect(directory.hosts).toEqual([
+    expect.objectContaining({
+      registrationId: "saved-sparse",
+      enabled: true,
+      status: "connecting",
+      lastOnlineAt: null,
+      nextRetryAt: null,
+      error: null,
+    }),
+  ]);
+  expect(JSON.parse(await readFile(join(home, "hosts.json"), "utf8"))).toEqual([
+    {
+      ...sparse[0],
+      status: "connecting",
+      lastOnlineAt: null,
+      nextRetryAt: null,
+      error: null,
+    },
+  ]);
 });
 
 test("losing a sent mutation result retains ordinary errors, identifies the destination and never replays it", async () => {
