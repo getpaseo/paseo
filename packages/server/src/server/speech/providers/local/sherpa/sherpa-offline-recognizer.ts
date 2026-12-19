@@ -4,6 +4,16 @@ import { assertSherpaModelFileExists, joinSherpaModelPath } from "../worker-path
 import { engineFiles, type SttEngine } from "./model-catalog.js";
 import { loadSherpaOnnxNode } from "./sherpa-onnx-node-loader.js";
 
+// Dolphin's two unpadded 3x3 stride-2 subsampling convolutions require >= 7 10ms fbank frames
+// (1040 samples / 65ms at 16kHz) and abort ONNX Runtime below that; 80ms keeps >= 8 frames across rates.
+const MIN_DOLPHIN_AUDIO_MS = 80;
+
+function padSamples(samples: Float32Array, minSamples: number): Float32Array {
+  const padded = new Float32Array(minSamples);
+  padded.set(samples);
+  return padded;
+}
+
 // Each engine family takes its own block under sherpa's modelConfig.
 function buildModelConfig(modelDir: string, engine: SttEngine): Record<string, unknown> {
   const file = (name: string) => joinSherpaModelPath(modelDir, name);
@@ -69,6 +79,8 @@ interface SherpaOfflineStreamNative {
 export class SherpaOfflineRecognizerEngine {
   public readonly recognizer: SherpaOfflineRecognizerNative;
   public readonly sampleRate: number;
+  public readonly minDecodeSamples: number;
+  private readonly minAudioMs: number;
   private readonly logger: pino.Logger;
 
   constructor(config: SherpaOfflineRecognizerConfig, logger: pino.Logger) {
@@ -114,6 +126,8 @@ export class SherpaOfflineRecognizerEngine {
       typeof sr === "number" && Number.isFinite(sr) && sr > 0
         ? sr
         : recognizerConfig.featConfig.sampleRate;
+    this.minAudioMs = config.engine.family === "dolphin" ? MIN_DOLPHIN_AUDIO_MS : 0;
+    this.minDecodeSamples = this.minSamplesForSampleRate(this.sampleRate);
 
     this.logger.info(
       { sampleRate: this.sampleRate, numThreads: recognizerConfig.modelConfig.numThreads },
@@ -134,13 +148,25 @@ export class SherpaOfflineRecognizerEngine {
       throw new Error("Unexpected sherpa offline stream: missing acceptWaveform()");
     }
 
+    const minSamples = this.minSamplesForSampleRate(sampleRate);
+    const inputSamples =
+      minSamples > 0 && samples.length < minSamples ? padSamples(samples, minSamples) : samples;
+
     // sherpa-onnx-node expects: acceptWaveform({ samples, sampleRate })
     // sherpa-onnx (WASM) expects: acceptWaveform(sampleRate, samples)
     if (stream.acceptWaveform.length <= 1) {
-      stream.acceptWaveform({ samples, sampleRate });
+      stream.acceptWaveform({ samples: inputSamples, sampleRate });
     } else {
-      stream.acceptWaveform(sampleRate, samples);
+      stream.acceptWaveform(sampleRate, inputSamples);
     }
+  }
+
+  private minSamplesForSampleRate(sampleRate: number): number {
+    if (this.minAudioMs <= 0) {
+      return 0;
+    }
+    const rate = Number.isFinite(sampleRate) && sampleRate > 0 ? sampleRate : this.sampleRate;
+    return Math.ceil((rate * this.minAudioMs) / 1000);
   }
 
   free(): void {

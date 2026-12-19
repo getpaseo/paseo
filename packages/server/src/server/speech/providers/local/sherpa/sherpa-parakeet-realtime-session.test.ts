@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { SherpaParakeetRealtimeTranscriptionSession } from "./sherpa-parakeet-realtime-session.js";
+import { SherpaOnnxParakeetSTT } from "./sherpa-parakeet-stt.js";
 import pino from "pino";
-import { SHERPA_ONNX_MODEL_CATALOG } from "./model-catalog.js";
+import { SHERPA_ONNX_MODEL_CATALOG, type SttEngine } from "./model-catalog.js";
 import { SherpaOfflineRecognizerEngine } from "./sherpa-offline-recognizer.js";
 
 function pcm16(value: number): Buffer {
@@ -10,7 +11,16 @@ function pcm16(value: number): Buffer {
   return Buffer.from(samples.buffer);
 }
 
-function createEngine(onDecode = () => {}): SherpaOfflineRecognizerEngine {
+function pcm16Repeated(sampleCount: number, value = 12000): Buffer {
+  const samples = new Int16Array(sampleCount);
+  samples.fill(value);
+  return Buffer.from(samples.buffer);
+}
+
+function createEngine(
+  onDecode: (stream: { samples: Float32Array }) => void = () => {},
+  engine: SttEngine = SHERPA_ONNX_MODEL_CATALOG["parakeet-tdt-0.6b-v2-int8"].engine,
+): SherpaOfflineRecognizerEngine {
   class OfflineRecognizer {
     createStream() {
       return {
@@ -30,7 +40,7 @@ function createEngine(onDecode = () => {}): SherpaOfflineRecognizerEngine {
   return new SherpaOfflineRecognizerEngine(
     {
       modelDir: "models",
-      engine: SHERPA_ONNX_MODEL_CATALOG["parakeet-tdt-0.6b-v2-int8"].engine,
+      engine,
       fileExists: () => true,
       loadNative: () => ({ OfflineRecognizer }),
     },
@@ -115,5 +125,85 @@ describe("SherpaParakeetRealtimeTranscriptionSession", () => {
       { transcript: "first", isFinal: true },
       { transcript: "second", isFinal: true },
     ]);
+  });
+
+  it("buffers short Dolphin chunks until the buffer reaches a safe decode length", async () => {
+    const decodedLengths: number[] = [];
+    const dolphinEngine = createEngine((stream) => {
+      if (stream.samples.length < 1040) {
+        throw new Error(`Invalid input shape for ${stream.samples.length} samples`);
+      }
+      decodedLengths.push(stream.samples.length);
+    }, SHERPA_ONNX_MODEL_CATALOG["dolphin-base-int8"].engine);
+
+    const session = new SherpaParakeetRealtimeTranscriptionSession({
+      engine: dolphinEngine,
+      minDecodeIntervalMs: 350,
+    });
+    const errors: Error[] = [];
+    const partials: string[] = [];
+    session.on("error", (err) => errors.push(err));
+    session.on("transcript", ({ transcript, isFinal }) => {
+      if (!isFinal) partials.push(transcript);
+    });
+
+    await session.connect();
+    // 30 ms (480 samples) and 60 ms (960 samples) at 16 kHz must stay buffered without decoding.
+    session.appendPcm16(pcm16Repeated(480));
+    session.appendPcm16(pcm16Repeated(480));
+    await Promise.resolve();
+    expect(errors).toEqual([]);
+    expect(decodedLengths).toEqual([]);
+    expect(partials).toEqual([]);
+
+    // Adding a third 30 ms chunk reaches 90 ms (1440 samples) and decodes immediately.
+    session.appendPcm16(pcm16Repeated(480));
+    await expect.poll(() => partials.length, { timeout: 10_000 }).toBe(1);
+    expect(errors).toEqual([]);
+    expect(decodedLengths).toEqual([1440]);
+  });
+
+  it("pads a short final Dolphin clip on commit and offline transcription without crashing", async () => {
+    const decodedLengths: number[] = [];
+    const dolphinEngine = createEngine((stream) => {
+      if (stream.samples.length < 1040) {
+        throw new Error(`Invalid input shape for ${stream.samples.length} samples`);
+      }
+      decodedLengths.push(stream.samples.length);
+    }, SHERPA_ONNX_MODEL_CATALOG["dolphin-base-int8"].engine);
+
+    const session = new SherpaParakeetRealtimeTranscriptionSession({
+      engine: dolphinEngine,
+      minDecodeIntervalMs: 350,
+    });
+    const errors: Error[] = [];
+    const finals: string[] = [];
+    session.on("error", (err) => errors.push(err));
+    session.on("transcript", ({ transcript, isFinal }) => {
+      if (isFinal) finals.push(transcript);
+    });
+
+    await session.connect();
+    session.appendPcm16(pcm16Repeated(480));
+    session.commit();
+
+    await expect.poll(() => finals.length, { timeout: 10_000 }).toBe(1);
+    expect(errors).toEqual([]);
+    expect(decodedLengths).toEqual([1280]);
+
+    const stt = new SherpaOnnxParakeetSTT({ engine: dolphinEngine }, pino({ level: "silent" }));
+    const result = await stt.transcribeAudio(pcm16Repeated(480), "audio/pcm;rate=16000");
+    expect(result.text).toBe("second");
+    expect(decodedLengths).toEqual([1280, 1280]);
+
+    // Resampled input rates scale the minimum sample count proportionally (80 ms at 48 kHz = 3840).
+    const resampled = await stt.transcribeAudio(pcm16Repeated(480), "audio/pcm;rate=48000");
+    expect(resampled.text).toBe("second");
+    expect(decodedLengths).toEqual([1280, 1280, 1280]);
+
+    const directStream = dolphinEngine.createStream();
+    dolphinEngine.acceptWaveform(directStream, 48000, new Float32Array(480));
+    dolphinEngine.recognizer.decode(directStream);
+    expect(decodedLengths).toEqual([1280, 1280, 1280, 3840]);
   });
 });
