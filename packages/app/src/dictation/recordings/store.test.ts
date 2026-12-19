@@ -6,22 +6,64 @@ import type { DictationRecording, DictationRecordingBackend } from "./types";
 class MemoryBackend implements DictationRecordingBackend {
   metadata = new Map<string, DictationRecording>();
   audio = new Map<string, string[]>();
+  calls: string[] = [];
 
   async listMetadata() {
     return [...this.metadata.values()];
   }
-  async writeMetadata(recording: DictationRecording) {
+  async writeRecording(recording: DictationRecording, segments: string[]) {
+    this.audio.set(recording.id, segments);
     this.metadata.set(recording.id, recording);
   }
-  async writeSegments(id: string, segments: string[]) {
-    this.audio.set(id, segments);
+  async updateMetadata(id: string, update: (recording: DictationRecording) => DictationRecording) {
+    this.calls.push(`update:${id}`);
+    const current = this.metadata.get(id);
+    if (!current) {
+      return false;
+    }
+    this.metadata.set(id, update(current));
+    return true;
   }
   async readSegments(id: string) {
     return this.audio.get(id) ?? null;
   }
   async remove(id: string) {
+    this.calls.push(`remove:${id}`);
     this.metadata.delete(id);
     this.audio.delete(id);
+  }
+  async removeUnfinished() {
+    this.calls.push("removeUnfinished");
+    for (const id of this.audio.keys()) {
+      if (!this.metadata.has(id)) this.audio.delete(id);
+    }
+    for (const id of this.metadata.keys()) {
+      if (!this.audio.has(id)) this.metadata.delete(id);
+    }
+  }
+}
+
+/** Holds updateMetadata until released, to overlap it with other operations. */
+class GatedBackend extends MemoryBackend {
+  private release: (() => void) | null = null;
+  private onUpdateStarted: () => void = () => undefined;
+  readonly updateStarted = new Promise<void>((resolve) => {
+    this.onUpdateStarted = resolve;
+  });
+
+  override async updateMetadata(
+    id: string,
+    update: (recording: DictationRecording) => DictationRecording,
+  ) {
+    this.onUpdateStarted();
+    await new Promise<void>((resolve) => {
+      this.release = resolve;
+    });
+    return super.updateMetadata(id, update);
+  }
+
+  releaseUpdate() {
+    this.release?.();
   }
 }
 
@@ -75,6 +117,41 @@ describe("dictation recording store", () => {
     expect(await store.list()).toEqual([]);
   });
 
+  it("clears unfinished saves before its first operation", async () => {
+    const backend = new MemoryBackend();
+    backend.audio.set("orphan", [ONE_SECOND]);
+    backend.metadata.set("no-audio", {
+      id: "no-audio",
+      createdAt: 1,
+      durationMs: 0,
+      outcome: { kind: "pending" },
+    });
+    const store = createDictationRecordingStore(backend);
+
+    expect(await store.list()).toEqual([]);
+    expect(backend.audio.size).toBe(0);
+    await store.list();
+    expect(backend.calls.filter((call) => call === "removeUnfinished")).toHaveLength(1);
+  });
+
+  it("does not let a removal overlap an outcome update", async () => {
+    const backend = new GatedBackend();
+    const store = createDictationRecordingStore(backend);
+    await store.save({ id: "a", createdAt: 1, segments: [ONE_SECOND] });
+
+    const outcome = store.setOutcome("a", { kind: "transcribed", text: "late" });
+    await backend.updateStarted;
+    const removal = store.remove("a");
+    await Promise.resolve();
+    expect(backend.calls).not.toContain("remove:a");
+    backend.releaseUpdate();
+    await Promise.all([outcome, removal]);
+
+    expect(backend.calls.slice(-2)).toEqual(["update:a", "remove:a"]);
+    expect(await store.list()).toEqual([]);
+    expect(await store.loadSegments("a")).toBeNull();
+  });
+
   it("notifies subscribers after each change", async () => {
     const store = createDictationRecordingStore(new MemoryBackend());
     const listener = vi.fn();
@@ -83,6 +160,7 @@ describe("dictation recording store", () => {
     await store.save({ id: "a", createdAt: 1, segments: [ONE_SECOND] });
     await store.setOutcome("a", { kind: "failed", error: "offline" });
     await store.remove("a");
+    await store.setOutcome("a", { kind: "failed", error: "late" });
     unsubscribe();
     await store.save({ id: "b", createdAt: 2, segments: [ONE_SECOND] });
 

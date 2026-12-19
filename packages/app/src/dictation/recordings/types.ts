@@ -14,11 +14,27 @@ export interface DictationRecording {
   outcome: DictationRecordingOutcome;
 }
 
-/** Device storage for recordings. Metadata and audio are kept apart so listing never reads audio. */
+/**
+ * Device storage for recordings. Metadata and audio are kept apart so listing never
+ * reads audio. Every load validates what it read and skips malformed entries.
+ */
 export interface DictationRecordingBackend {
   listMetadata(): Promise<DictationRecording[]>;
-  writeMetadata(recording: DictationRecording): Promise<void>;
-  writeSegments(id: string, segments: string[]): Promise<void>;
+  /**
+   * Stores a recording's audio and metadata together. A backend without transactions
+   * writes the audio first and removes it again if the metadata write fails.
+   */
+  writeRecording(recording: DictationRecording, segments: string[]): Promise<void>;
+  /** Replaces a recording's metadata only if it still exists. Returns whether it did. */
+  updateMetadata(
+    id: string,
+    update: (recording: DictationRecording) => DictationRecording,
+  ): Promise<boolean>;
   readSegments(id: string): Promise<string[] | null>;
   remove(id: string): Promise<void>;
+  /**
+   * Removes what an interrupted save or a corrupt write left behind: audio without
+   * valid metadata and metadata without audio.
+   */
+  removeUnfinished(): Promise<void>;
 }

@@ -39,37 +39,53 @@ export function createDictationRecordingStore(
     }
   };
 
-  const list = async () => {
+  // Operations run one at a time, so a late outcome cannot interleave with a removal,
+  // and the first one clears whatever an interrupted save left behind.
+  let queue: Promise<unknown> = Promise.resolve();
+  let recovered = false;
+  const serialize = <T>(operation: () => Promise<T>): Promise<T> => {
+    const next = queue.then(async () => {
+      if (!recovered) {
+        await backend.removeUnfinished();
+        recovered = true;
+      }
+      return operation();
+    });
+    queue = next.catch(() => undefined);
+    return next;
+  };
+
+  const listNewestFirst = async () => {
     const recordings = await backend.listMetadata();
     return recordings.sort((a, b) => b.createdAt - a.createdAt);
   };
 
   return {
-    list,
+    list: () => serialize(listNewestFirst),
     async save({ id, createdAt, segments }) {
-      // Audio first: metadata without audio would list a recording that can't be retried.
-      await backend.writeSegments(id, segments);
-      await backend.writeMetadata({
-        id,
-        createdAt,
-        durationMs: pcmDurationMs(segments),
-        outcome: { kind: "pending" },
+      await serialize(async () => {
+        await backend.writeRecording(
+          { id, createdAt, durationMs: pcmDurationMs(segments), outcome: { kind: "pending" } },
+          segments,
+        );
+        const expired = (await listNewestFirst()).slice(maxRecordings);
+        for (const recording of expired) {
+          await backend.remove(recording.id);
+        }
       });
-      const expired = (await list()).slice(maxRecordings);
-      await Promise.all(expired.map((recording) => backend.remove(recording.id)));
       notify();
     },
     async setOutcome(id, outcome) {
-      const existing = (await backend.listMetadata()).find((recording) => recording.id === id);
-      if (!existing) {
-        return;
+      const updated = await serialize(() =>
+        backend.updateMetadata(id, (recording) => ({ ...recording, outcome })),
+      );
+      if (updated) {
+        notify();
       }
-      await backend.writeMetadata({ ...existing, outcome });
-      notify();
     },
-    loadSegments: (id) => backend.readSegments(id),
+    loadSegments: (id) => serialize(() => backend.readSegments(id)),
     async remove(id) {
-      await backend.remove(id);
+      await serialize(() => backend.remove(id));
       notify();
     },
     subscribe(listener) {
