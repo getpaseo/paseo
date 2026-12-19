@@ -84,8 +84,10 @@ export interface WorkspaceHostPort {
   /** Tells the user how a copy command ended. */
   reportCopy(outcome: WorkspaceCopyOutcome): void;
   clipboard: { copy(text: string): Promise<void> };
-  /** The provider session an agent can be resumed from, or null when it has none. */
-  agents: { resumeSource(agentId: string): { provider: string; sessionId: string } | null };
+  /** The provider session an agent on `serverId` can be resumed from, or null when it has none. */
+  agents: {
+    resumeSource(serverId: string, agentId: string): { provider: string; sessionId: string } | null;
+  };
   browsers: {
     /** Browser tabs exist only where the host embeds a browser. */
     isSupported(): boolean;
@@ -123,6 +125,7 @@ export interface WorkspaceScreenLive {
 /** What a command group needs from the model that builds it. */
 export interface WorkspaceCommandContext {
   workspaceKey: string;
+  serverId: string;
   host: WorkspaceHostPort;
   commands: Pick<WorkspaceCommands, "tabs" | "panes">;
   live(): WorkspaceScreenLive | null;

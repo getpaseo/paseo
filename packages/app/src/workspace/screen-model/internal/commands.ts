@@ -296,6 +296,7 @@ export function createWorkspaceCommands(
 
   const context = {
     workspaceKey,
+    serverId: workspace.serverId,
     host,
     commands: { tabs, panes },
     live: () => screenLive,

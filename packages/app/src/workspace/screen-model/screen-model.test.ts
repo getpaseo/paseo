@@ -61,6 +61,7 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
   const focusedPaneAtOpenTarget: Array<string | null> = [];
   const clipboardWrites: string[] = [];
   let clipboardFails = false;
+  // Keyed `${serverId}/${agentId}` so a lookup on the wrong server finds nothing.
   const resumeSources = new Map<string, { provider: string; sessionId: string }>();
   let browserSupported = true;
   let nextBrowserNumber = 1;
@@ -163,7 +164,9 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
         clipboardWrites.push(text);
       },
     },
-    agents: { resumeSource: (agentId) => resumeSources.get(agentId) ?? null },
+    agents: {
+      resumeSource: (serverId, agentId) => resumeSources.get(`${serverId}/${agentId}`) ?? null,
+    },
     browsers: {
       isSupported: () => browserSupported,
       create(input) {
@@ -629,15 +632,17 @@ function tabTargets(fake: ReturnType<typeof createFakeWorkspaceHost>, workspaceK
 }
 
 describe("WorkspaceScreenModel create commands", () => {
-  it("opens a draft tab in the requested pane and relinquishes the switch cover", () => {
-    const { ws, fake, model } = createBoundModel();
+  it("opens a draft tab in the requested pane, not the focused one, and relinquishes the switch cover", () => {
+    const { ws, fake, model, rightPaneId, paneOf } = createTwoPaneModel();
 
-    model.commands.create.draft({ paneId: DEFAULT_PANE_ID });
+    model.commands.create.draft({ paneId: rightPaneId });
 
+    const draft = collectAllTabs(fake.layout.getState().layoutByWorkspace[ws.key].root).find(
+      (tab) => tab.target.kind === "draft",
+    );
+    expect(draft?.target).toEqual({ kind: "draft", draftId: expect.stringMatching(/\S/) });
+    expect(paneOf(draft!.tabId)?.id).toBe(rightPaneId);
     expect(fake.getUserActionCount()).toBe(1);
-    expect(tabTargets(fake, ws.key)).toEqual([
-      { kind: "draft", draftId: expect.stringMatching(/\S/) },
-    ]);
   });
 
   it("dispatches terminal creation to the bound screen with its profile and destination", () => {
@@ -677,7 +682,7 @@ describe("WorkspaceScreenModel create commands", () => {
     expect(fake.browserCreations).toEqual([]);
 
     fake.setBrowserSupported(true);
-    model.commands.create.browser({ paneId: DEFAULT_PANE_ID });
+    model.commands.create.browser();
     model.commands.create.browserUrl("https://example.com", { sourceBrowserId: "browser-src" });
 
     expect(fake.getUserActionCount()).toBe(1);
@@ -689,6 +694,18 @@ describe("WorkspaceScreenModel create commands", () => {
       { kind: "browser", browserId: "browser-1" },
       { kind: "browser", browserId: "browser-2" },
     ]);
+  });
+
+  it("opens a browser tab in the requested pane, not the focused one", () => {
+    const { ws, fake, model, rightPaneId, paneOf } = createTwoPaneModel();
+
+    model.commands.create.browser({ paneId: rightPaneId });
+
+    const browser = collectAllTabs(fake.layout.getState().layoutByWorkspace[ws.key].root).find(
+      (tab) => tab.target.kind === "browser",
+    );
+    expect(browser?.target).toEqual({ kind: "browser", browserId: "browser-1" });
+    expect(paneOf(browser!.tabId)?.id).toBe(rightPaneId);
   });
 
   it("launches new-tab selections as targets, drafts, and browsers, or replaces a tab", () => {
@@ -831,7 +848,7 @@ describe("WorkspaceScreenModel explorer commands", () => {
 });
 
 describe("WorkspaceScreenModel copy commands", () => {
-  it("copies ids, path, and branch with a labeled toast", async () => {
+  it("reports a copied outcome for each id, path, and branch", async () => {
     const { fake, model } = createBoundModel();
 
     await model.commands.copy.agentId("agent-1");
@@ -872,7 +889,7 @@ describe("WorkspaceScreenModel copy commands", () => {
     ]);
   });
 
-  it("shows a copy-failed toast when the clipboard rejects", async () => {
+  it("reports a failed outcome when the clipboard rejects", async () => {
     const { fake, model } = createBoundModel();
     fake.setClipboardFails(true);
 
@@ -881,23 +898,35 @@ describe("WorkspaceScreenModel copy commands", () => {
     expect(fake.copyOutcomes).toEqual([{ kind: "failed" }]);
   });
 
-  it("copies the provider's resume command, or explains why it cannot", async () => {
-    const { fake, model } = createBoundModel();
+  it("copies the resume command built from the bound provider config, or explains why it cannot", async () => {
+    const { ws, fake, model, live } = createBoundModel();
+    live.providers = {
+      "claude-work": { extends: "claude", env: { CLAUDE_CONFIG_DIR: "/work/claude" } },
+    };
 
     await model.commands.copy.resumeCommand("agent-missing");
-    fake.resumeSources.set("agent-unknown-provider", {
+    fake.resumeSources.set(`${ws.serverId}/agent-unknown-provider`, {
       provider: "no-such-provider",
       sessionId: "s-0",
     });
     await model.commands.copy.resumeCommand("agent-unknown-provider");
-    fake.resumeSources.set("agent-1", { provider: "claude", sessionId: "session-42" });
+    // An agent known only to another server cannot be resumed from this workspace.
+    fake.resumeSources.set("srv-other/agent-elsewhere", {
+      provider: "claude",
+      sessionId: "session-other",
+    });
+    await model.commands.copy.resumeCommand("agent-elsewhere");
+    fake.resumeSources.set(`${ws.serverId}/agent-1`, {
+      provider: "claude-work",
+      sessionId: "session-42",
+    });
     await model.commands.copy.resumeCommand("agent-1");
 
-    expect(fake.clipboardWrites).toHaveLength(1);
-    expect(fake.clipboardWrites[0]).toContain("session-42");
+    expect(fake.clipboardWrites).toEqual(["CLAUDE_CONFIG_DIR=/work/claude claude --resume session-42"]);
     expect(fake.copyOutcomes).toEqual([
       { kind: "unavailable", subject: "resumeSession" },
       { kind: "unavailable", subject: "resumeCommand" },
+      { kind: "unavailable", subject: "resumeSession" },
       { kind: "copied", subject: "resumeCommand" },
     ]);
   });

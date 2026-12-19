@@ -1,7 +1,5 @@
-import invariant from "tiny-invariant";
 import { generateDraftId } from "@/stores/draft-keys";
 import { FOCUSED_PANE_PLACEMENT, paneLocalPlacement } from "@/stores/workspace-layout-store";
-import { normalizeWorkspaceTabTarget } from "@/workspace-tabs/identity";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import type { NewTabSelection } from "@/workspace-tabs/new-tab";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
@@ -32,9 +30,10 @@ export function createWorkspaceCreateCommands(
   return {
     draft(input) {
       host.onUserAction();
-      const target = normalizeWorkspaceTabTarget({ kind: "draft", draftId: generateDraftId() });
-      invariant(target?.kind === "draft", "Draft tab target must be valid");
-      commands.tabs.open(target, { placement: paneLocalPlacement(input?.paneId) });
+      commands.tabs.open(
+        { kind: "draft", draftId: generateDraftId() },
+        { placement: paneLocalPlacement(input?.paneId) },
+      );
     },
     terminal(input) {
       host.onUserAction();

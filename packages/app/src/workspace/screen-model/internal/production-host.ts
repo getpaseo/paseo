@@ -15,7 +15,6 @@ import {
   openPreferredWorkspaceTarget,
   openWorkspaceTargetBeside,
 } from "@/workspace-tabs/open-beside";
-import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceHostPort } from "./host";
 
 const PRODUCTION_TAB_CLOSE_HOST = {
@@ -43,7 +42,6 @@ function createBrowser(input?: { url?: string; sourceBrowserId?: string }): stri
 }
 
 export function createWorkspaceHostPort(input: {
-  workspace: WorkspaceRef;
   onUserAction: () => void;
   reportCopy: WorkspaceHostPort["reportCopy"];
 }): WorkspaceHostPort {
@@ -56,10 +54,8 @@ export function createWorkspaceHostPort(input: {
     reportCopy: input.reportCopy,
     clipboard: { copy: (text) => Clipboard.setStringAsync(text).then(() => undefined) },
     agents: {
-      resumeSource(agentId) {
-        const agent =
-          useSessionStore.getState().sessions[input.workspace.serverId]?.agents?.get(agentId) ??
-          null;
+      resumeSource(serverId, agentId) {
+        const agent = useSessionStore.getState().sessions[serverId]?.agents?.get(agentId) ?? null;
         const sessionId = agent?.runtimeInfo?.sessionId ?? agent?.persistence?.sessionId ?? null;
         return agent && sessionId ? { provider: agent.provider, sessionId } : null;
       },

@@ -10,6 +10,7 @@ export interface WorkspaceCopyCommands {
 }
 
 export function createWorkspaceCopyCommands({
+  serverId,
   host,
   live,
 }: WorkspaceCommandContext): WorkspaceCopyCommands {
@@ -45,7 +46,7 @@ export function createWorkspaceCopyCommands({
       if (!agentId) {
         return;
       }
-      const source = host.agents.resumeSource(agentId);
+      const source = host.agents.resumeSource(serverId, agentId);
       if (!source) {
         reportUnavailable("resumeSession");
         return;
