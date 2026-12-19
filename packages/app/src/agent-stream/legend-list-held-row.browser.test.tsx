@@ -122,16 +122,24 @@ function mountList(heldRowId: string) {
   };
   // Small steps: a large jump suspends LegendList's anchoring until the rows re-measure.
   const scrollTo = async (offset: number) => {
-    for (let step = 20; step <= offset; step += 20) {
-      scrollElement().scrollTop = step;
-      await expect
-        .poll(() => Math.abs((listRef.current?.getState().scroll ?? -1) - step))
-        .toBeLessThanOrEqual(1);
+    // react-native-web reports the offset again from a timer after the last scroll event. That report
+    // carries the DOM's offset, so if it arrives after a row grows it overwrites LegendList's
+    // adjustment. Hold the timer while scrolling and run it before returning.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (let step = 20; step <= offset; step += 20) {
+        scrollElement().scrollTop = step;
+        await expect
+          .poll(() => Math.abs((listRef.current?.getState().scroll ?? -1) - step))
+          .toBeLessThanOrEqual(1);
+      }
+      act(() => {
+        vi.runOnlyPendingTimers();
+      });
+    } finally {
+      vi.useRealTimers();
     }
     await expect.poll(() => listRef.current?.getState().scrollVelocity ?? 1).toBe(0);
-    // react-native-web reports the offset once more, 100ms after the last scroll event. Let that
-    // arrive first: it carries the DOM's offset, which would overwrite a later adjustment.
-    await wait(150);
   };
   const heldRowTop = () => {
     const state = listRef.current?.getState();
