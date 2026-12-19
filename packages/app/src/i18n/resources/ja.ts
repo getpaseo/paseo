@@ -3073,6 +3073,7 @@ export const ja: TranslationResources = {
       sendFailedTitle: "テスト通知を送信できません",
     },
     hostSections: {
+      storage: "ストレージ",
       projects: "プロジェクト",
       connections: "接続",
       agents: "エージェント",
