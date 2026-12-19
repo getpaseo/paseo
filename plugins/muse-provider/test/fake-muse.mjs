@@ -483,12 +483,9 @@ function parityDelivery(message) {
       method: "view/gap",
       params: { sessionId: message.params.sessionId, after: "", next: message.params.viewCursor },
     });
-  if (
-    process.env.MUSE_TEST_SILENT &&
-    ["item/started", "item/delta", "item/completed", "turn/completed"].includes(message.method) &&
-    message.params.item?.kind !== "userMessage"
-  )
-    return true;
+  // A silent host answers the command and then sends nothing on the live view. Any later
+  // notification would restart the plugin's silence timer at an arbitrary point of the test's clock.
+  if (process.env.MUSE_TEST_SILENT && message.method && message.id === undefined) return true;
   if (
     process.env.MUSE_TEST_GAP &&
     message.method === "item/completed" &&
