@@ -586,7 +586,7 @@ function usePasteEffect(args: PasteEffectArgs): void {
       }
       if (!isConnected || !onAddImages) return;
 
-      event.preventDefault();
+      if (!event.clipboardData?.getData("text/plain")) event.preventDefault();
 
       void filesToImageAttachments(imageFiles)
         .then((pastedAttachments) => {
