@@ -1,5 +1,5 @@
 import type {
-  PluginHostProps,
+  PluginNavigableHostProps,
   PluginOpenScreenInput,
   PluginPopoverProps,
   PluginScreenLocation,
@@ -45,6 +45,8 @@ import {
 } from "./frame";
 import { LegacyPluginSidebarRow } from "./legacy";
 import { resolvePluginPlatform } from "../platform";
+import { usePluginHostNavigation } from "../host-navigation";
+import { closingOnNavigate } from "../host-navigation-model";
 
 export { SidebarRow, SidebarSeparator } from "./kit";
 
@@ -196,7 +198,7 @@ function SidebarItemPopoverHost({
   environment: PluginEnvironment;
   occurrenceContext: { occurrenceKey: string; ephemeral?: boolean };
   Popover: PopoverContent;
-  hostProps: PluginHostProps;
+  hostProps: PluginNavigableHostProps;
   close: () => void;
   openScreen: (screen: PluginOpenScreenInput) => void;
 }) {
@@ -250,14 +252,24 @@ function SidebarItemContent({
   const compact = useIsCompactFormFactor();
   const hostLabel =
     hosts.find((host) => host.serverId === plugin.serverId)?.label ?? plugin.serverId;
+  const hostNavigation = usePluginHostNavigation(plugin.serverId);
+  const navigation = useMemo(
+    () =>
+      closingOnNavigate(hostNavigation, () => {
+        showPopover(null);
+        onBeforeNavigate?.();
+      }),
+    [hostNavigation, onBeforeNavigate, showPopover],
+  );
 
-  const hostProps = useMemo<PluginHostProps>(
+  const hostProps = useMemo<PluginNavigableHostProps>(
     () => ({
       theme,
       host: { id: plugin.serverId, label: hostLabel },
       layout: { compact, platform: resolvePluginPlatform() },
+      navigation,
     }),
-    [compact, hostLabel, plugin.serverId, theme],
+    [compact, hostLabel, navigation, plugin.serverId, theme],
   );
   const navigate = usePluginNavigate();
   const openScreen = useCallback(

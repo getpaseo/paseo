@@ -55,3 +55,33 @@ export function createPluginHostNavigation(
       : undefined,
   };
 }
+
+type PluginHostNavigation = NonNullable<PluginSurfaceProps["navigation"]>;
+
+/**
+ * Runs `onNavigate` (close the popover, dismiss the compact sidebar) after each navigation that
+ * succeeds. A rejected target throws before it, so the plugin can show the error where it is.
+ */
+export function closingOnNavigate(
+  navigation: PluginHostNavigation,
+  onNavigate: () => void,
+): PluginHostNavigation {
+  const { openBrowser } = navigation;
+  return {
+    supportsFocusHost: navigation.supportsFocusHost,
+    openAgent: (input) => {
+      navigation.openAgent(input);
+      onNavigate();
+    },
+    openWorkspace: (input) => {
+      navigation.openWorkspace(input);
+      onNavigate();
+    },
+    openBrowser: openBrowser
+      ? (input) => {
+          openBrowser(input);
+          onNavigate();
+        }
+      : undefined,
+  };
+}

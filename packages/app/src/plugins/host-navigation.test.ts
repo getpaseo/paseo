@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
-import { createPluginHostNavigation } from "./host-navigation-model";
+import { closingOnNavigate, createPluginHostNavigation } from "./host-navigation-model";
 import { useSidebarViewStore } from "../stores/sidebar-view-store";
 
 describe("plugin host navigation", () => {
@@ -223,5 +223,41 @@ describe("plugin host navigation", () => {
       "workspaceId",
     );
     expect(browsers).toEqual([]);
+  });
+
+  it("closes the calling surface after each navigation that succeeds", () => {
+    const { navigation, destinations, browsers } = setup();
+    let closed = 0;
+    const closing = closingOnNavigate(navigation, () => {
+      closed += 1;
+    });
+
+    closing.openAgent({ agentId: "agent-1" });
+    closing.openWorkspace({ workspaceId: "one" });
+    closing.openBrowser?.({ url: "https://example.com", workspaceId: "one" });
+
+    expect(closed).toBe(3);
+    expect(destinations).toHaveLength(3);
+    expect(browsers).toEqual(["https://example.com"]);
+    expect(closing.supportsFocusHost).toBe(true);
+  });
+
+  it("keeps the calling surface open when navigation rejects the target", () => {
+    const { navigation } = setup();
+    let closed = 0;
+    const closing = closingOnNavigate(navigation, () => {
+      closed += 1;
+    });
+
+    expect(() => closing.openBrowser?.({ url: "ftp://example.com", workspaceId: "one" })).toThrow();
+    expect(() =>
+      closing.openBrowser?.({ url: "https://example.com", workspaceId: "missing" }),
+    ).toThrow();
+    expect(closed).toBe(0);
+  });
+
+  it("exposes no browser capability when the wrapped navigation has none", () => {
+    const { navigation } = setup(false);
+    expect(closingOnNavigate(navigation, () => {}).openBrowser).toBeUndefined();
   });
 });
