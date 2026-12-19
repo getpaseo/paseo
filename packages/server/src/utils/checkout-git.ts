@@ -5332,7 +5332,7 @@ export async function pushCurrentBranch(
       });
       break;
     case "publish":
-      await runGitCommand(["push", "-u", target.remoteName, currentBranch], {
+      await runGitCommand(["push", "-u", target.remoteName, `refs/heads/${storedBranchName}`], {
         cwd,
         timeout: 120_000,
       });
@@ -5699,7 +5699,8 @@ export async function createPullRequest(
   // the forge resolver has already matched the origin remote to a forge. If the
   // adapter still fails after the push, retrying is safe — the non-force push
   // of the head branch is idempotent.
-  await runGitCommand(["push", "-u", "origin", head], { cwd, timeout: 120_000 });
+  const headRef = head.startsWith("refs/heads/") ? head : `refs/heads/${head}`;
+  await runGitCommand(["push", "-u", "origin", headRef], { cwd, timeout: 120_000 });
 
   const result = await forgeService.createPullRequest({
     cwd,

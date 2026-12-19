@@ -1247,6 +1247,34 @@ const x = 1;
   // With a tag of the same name, git spells the current branch "heads/release". Its settings and
   // its ref are still stored under "release".
   describe("a branch that shares its name with a tag", () => {
+    it.each(["Push", "Create PR"])("publishes only the branch on first %s", async (action) => {
+      const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
+      execFileSync("git", ["tag", "release"], { cwd: repoDir });
+      execFileSync("git", ["checkout", "-b", "release"], { cwd: repoDir });
+      commitFile(repoDir, "release.txt", "release\n", "release commit");
+
+      if (action === "Push") {
+        await pushCurrentBranch(repoDir);
+      } else {
+        await createPullRequest(
+          repoDir,
+          { title: "Release", base: "main" },
+          createGitHubServiceForStatus(null),
+        );
+      }
+
+      const head = execFileSync("git", ["rev-parse", "HEAD"], {
+        cwd: repoDir,
+        encoding: "utf8",
+      }).trim();
+      const refs = execFileSync("git", ["show-ref", "release"], {
+        cwd: remoteDir,
+        encoding: "utf8",
+      });
+      expect(refs.trim()).toBe(`${head} refs/heads/release`);
+      expect(getBranchUpstream(repoDir)).toBe("origin/release");
+    });
+
     it("does not publish to origin when the branch's pushRemote sends it to a fork", async () => {
       const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
       const forkDir = join(tempDir, "fork.git");
