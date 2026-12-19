@@ -1523,17 +1523,17 @@ describe("relay external socket reconnect behavior", () => {
       },
       async disconnect() {},
     });
-    const authSession = new AuthenticationSession(
-      authService,
-      "owner-spoof",
-      new SessionDelivery(() => {}),
-      () => {},
-      (source) =>
+    const authSession = new AuthenticationSession({
+      service: authService,
+      owner: "owner-spoof",
+      delivery: new SessionDelivery(() => {}),
+      emit: () => {},
+      isSourceLocalClient: (source) =>
         Boolean(
           relaySession?.args.isSourceLocalClient &&
           (relaySession.args.isSourceLocalClient as (s?: object) => boolean)(source),
         ),
-    );
+    });
     await authSession.handle(
       {
         type: "authentication.start.request",

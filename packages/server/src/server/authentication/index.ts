@@ -17,12 +17,13 @@ import {
   validateAuthenticationSource,
 } from "./internal/source-adapter.js";
 
+export interface AuthenticationSourceCall {
+  operation: "status" | "authenticate" | "acquire" | "disconnect" | "revoke";
+  input: unknown;
+  signal: AbortSignal;
+}
 export interface AuthenticationSourcePort {
-  call(
-    operation: "status" | "authenticate" | "acquire" | "disconnect" | "revoke",
-    input: unknown,
-    signal: AbortSignal,
-  ): Promise<unknown>;
+  call(request: AuthenticationSourceCall): Promise<unknown>;
   cancel(attemptId: string): void;
 }
 export interface AuthenticationSourceRegistration {
@@ -145,7 +146,7 @@ export class AuthenticationService {
     const ownerId = options?.ownerId ?? `in-process:${validated.metadata.id}:${randomUUID()}`;
     const inProcessAttempts = new Map<string, AbortController>();
     const port: AuthenticationSourcePort = {
-      call: async (operation, input, signal) => {
+      call: async ({ operation, input, signal }) => {
         const controller = new AbortController();
         const abort = () => controller.abort(signal.reason);
         if (signal.aborted) {
@@ -340,7 +341,11 @@ export class AuthenticationService {
       let status: AuthStatus;
       try {
         status = AuthStatusSchema.parse(
-          await source.port.call("status", {}, source.lifetime.signal),
+          await source.port.call({
+            operation: "status",
+            input: {},
+            signal: source.lifetime.signal,
+          }),
         );
       } catch {
         status = { status: "error", message: "Unable to check authentication" };
@@ -397,7 +402,11 @@ export class AuthenticationService {
       let result: z.infer<typeof problemSchema>;
       try {
         result = problemSchema.parse(
-          await source.port.call("acquire", { forceRefresh: request.forceRefresh }, lifetime),
+          await source.port.call({
+            operation: "acquire",
+            input: { forceRefresh: request.forceRefresh },
+            signal: lifetime,
+          }),
         );
       } catch {
         if (this.sources.get(request.sourceId) !== source)
@@ -483,7 +492,11 @@ export class AuthenticationService {
     };
     this.attempts.set(id, attempt);
     void source.port
-      .call("authenticate", { attemptId: id, methodId, isLocalClient }, source.lifetime.signal)
+      .call({
+        operation: "authenticate",
+        input: { attemptId: id, methodId, isLocalClient },
+        signal: source.lifetime.signal,
+      })
       .then(
         (output) => {
           if (source.saving === attempt) source.saving = undefined;
@@ -717,10 +730,14 @@ export class AuthenticationService {
     let revoked = false;
     try {
       if (revoke) {
-        await source.port.call("revoke", {}, source.lifetime.signal);
+        await source.port.call({ operation: "revoke", input: {}, signal: source.lifetime.signal });
         revoked = true;
       }
-      await source.port.call("disconnect", {}, source.lifetime.signal);
+      await source.port.call({
+        operation: "disconnect",
+        input: {},
+        signal: source.lifetime.signal,
+      });
     } catch {
       if (revoked)
         throw new Error(

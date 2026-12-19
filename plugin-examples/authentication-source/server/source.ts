@@ -36,8 +36,10 @@ export function createSyntheticSource(): AuthenticationSource<{
             : [
                 {
                   type: "copy_command" as const,
-                  command: "paseo auth login synthetic-auth --method demonstrate",
-                  label: "Copy local login command",
+                  // A command from the vendor's own tool. `paseo auth login` would start a second
+                  // attempt on this source while this one waits, and the daemon rejects it as busy.
+                  command: "synthetic-vendor login",
+                  label: "Copy vendor login command",
                 },
               ]),
           {
@@ -109,8 +111,10 @@ export function createLoginOnlySource(): AuthenticationSource {
         actions: [
           {
             type: "copy_command",
-            command: "paseo auth login synthetic-login-only --method command",
-            label: "Copy CLI login command",
+            // A command from the vendor's own tool, not `paseo auth login`, which would start a
+            // second attempt on this source while this one waits.
+            command: "synthetic-vendor login",
+            label: "Copy vendor login command",
           },
         ],
         input: { label: "Session label", secret: false },

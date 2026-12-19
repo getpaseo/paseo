@@ -28,12 +28,17 @@ export function createAuthenticationPluginBridge(
     void deliver({ type: "auth.changed", sourceId });
   });
 
-  function call(
-    operation: SourceCall["operation"],
-    sourceId: string,
-    input: unknown,
-    signal: AbortSignal,
-  ): Promise<unknown> {
+  function call({
+    operation,
+    sourceId,
+    input,
+    signal,
+  }: {
+    operation: SourceCall["operation"];
+    sourceId: string;
+    input: unknown;
+    signal: AbortSignal;
+  }): Promise<unknown> {
     if (closed) return Promise.reject(new Error("Authentication worker stopped"));
     signal.throwIfAborted();
     const requestId = randomUUID();
@@ -114,7 +119,8 @@ export function createAuthenticationPluginBridge(
             metadata: wireMetadata,
             credentialBindingKey,
             port: {
-              call: (operation, input, signal) => call(operation, source.id, input, signal),
+              call: ({ operation, input, signal }) =>
+                call({ operation, sourceId: source.id, input, signal }),
               cancel: (attemptId) => {
                 void deliver({ type: "auth.cancel", requestId: attemptId });
               },

@@ -15,7 +15,7 @@ test("a cancelled attempt never admits credential storage", async () => {
       supportsRevoke: false,
     },
     port: {
-      call: async (operation, input) => {
+      call: async ({ operation, input }) => {
         if (operation === "status") return { status: "sign_in_required", reason: "missing" };
         if (operation === "authenticate") {
           const { attemptId } = input as { attemptId: string };
@@ -43,7 +43,7 @@ test("unloading a source during acquisition returns unavailable", async () => {
   host.register({
     metadata,
     port: {
-      call: async (operation, _input, signal) =>
+      call: async ({ operation, signal }) =>
         operation === "status"
           ? missing
           : new Promise((_resolve, reject) => {
@@ -85,7 +85,7 @@ test("only the current prompt accepts input, and replacement rejects the previou
   host.register({
     metadata,
     port: {
-      call: async (operation) => (operation === "status" ? missing : new Promise(() => {})),
+      call: async ({ operation }) => (operation === "status" ? missing : new Promise(() => {})),
       cancel() {},
     },
     pluginId: "plugin",
@@ -157,7 +157,7 @@ test("expired attempt rejects late input even before its scheduled timer runs", 
   host.register({
     metadata,
     port: {
-      call: async (operation) => (operation === "status" ? missing : new Promise(() => {})),
+      call: async ({ operation }) => (operation === "status" ? missing : new Promise(() => {})),
       cancel() {},
     },
     pluginId: "plugin",
@@ -189,7 +189,7 @@ test("finalization is irrevocable; safe failure replaces raw source exceptions",
   host.register({
     metadata,
     port: {
-      call: async (operation) =>
+      call: async ({ operation }) =>
         operation === "status"
           ? missing
           : new Promise((_resolve, reject) => {
@@ -274,7 +274,7 @@ test("published expiry clears connected status without idle acquisition", async 
   host.register({
     metadata,
     port: {
-      call: async (operation) => {
+      call: async ({ operation }) => {
         if (operation === "acquire") acquisitions++;
         return { status: "connected", expiresAt };
       },
@@ -414,7 +414,7 @@ test("late save settlement after finalization timeout emits change even when sta
   host.register({
     metadata,
     port: {
-      call: async (operation) =>
+      call: async ({ operation }) =>
         operation === "status"
           ? sameStatus
           : new Promise<void>((resolve) => {
@@ -918,7 +918,7 @@ test("credentialBindingKey covers retired disconnects, revoke locks, acquire for
       supportsRevoke: true,
     },
     port: {
-      async call(operation, input) {
+      async call({ operation, input }) {
         if (operation === "status") {
           return sharedAccount
             ? { status: "connected", accountLabel: sharedAccount }

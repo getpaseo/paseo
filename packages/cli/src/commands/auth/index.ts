@@ -94,7 +94,15 @@ async function connect(options: CommandOptions) {
 function result(value: AttemptReceipt): SingleResult<AttemptReceipt> {
   return { type: "single", data: value, schema: attemptSchema };
 }
-async function begin(sourceId: string, options: CommandOptions, wait: boolean) {
+async function begin({
+  sourceId,
+  options,
+  wait,
+}: {
+  sourceId: string;
+  options: CommandOptions;
+  wait: boolean;
+}) {
   const client = await connect(options);
   try {
     const source = (await client.authentication.listSources()).sources.find(
@@ -227,7 +235,7 @@ export function createAuthCommand(): Command {
       .action(
         withOutput<AttemptReceipt | SourceReceipt, [string]>(
           async (sourceId: string, options: CommandOptions, _command: Command) =>
-            begin(sourceId, options, name === "login"),
+            begin({ sourceId, options, wait: name === "login" }),
         ),
       );
   }

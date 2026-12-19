@@ -7,13 +7,30 @@ export function isAuthenticationRequest(message: SessionInboundMessage): message
   return message.type.startsWith("authentication.");
 }
 export class AuthenticationSession {
-  constructor(
-    private readonly service: AuthenticationService | undefined,
-    private readonly owner: string,
-    private readonly delivery: SessionDelivery,
-    private readonly emit: (message: SessionOutboundMessage) => void,
-    private readonly isSourceLocalClient: (source?: object) => boolean = () => false,
-  ) {}
+  private readonly service: AuthenticationService | undefined;
+  private readonly owner: string;
+  private readonly delivery: SessionDelivery;
+  private readonly emit: (message: SessionOutboundMessage) => void;
+  private readonly isSourceLocalClient: (source?: object) => boolean;
+  constructor({
+    service,
+    owner,
+    delivery,
+    emit,
+    isSourceLocalClient = () => false,
+  }: {
+    service: AuthenticationService | undefined;
+    owner: string;
+    delivery: SessionDelivery;
+    emit: (message: SessionOutboundMessage) => void;
+    isSourceLocalClient?: (source?: object) => boolean;
+  }) {
+    this.service = service;
+    this.owner = owner;
+    this.delivery = delivery;
+    this.emit = emit;
+    this.isSourceLocalClient = isSourceLocalClient;
+  }
   async handle(message: Request, source?: object): Promise<void> {
     const host = this.service;
     if (!host) throw new Error("Authentication unavailable");
@@ -117,11 +134,11 @@ export function createAuthenticationSession(options: {
   emit(message: SessionOutboundMessage): void;
   isSourceLocalClient?: (source?: object) => boolean;
 }): AuthenticationSession {
-  return new AuthenticationSession(
-    options.runtime?.authentication,
-    JSON.stringify([options.principalId ?? "owner", options.clientId]),
-    options.delivery,
-    options.emit,
-    options.isSourceLocalClient,
-  );
+  return new AuthenticationSession({
+    service: options.runtime?.authentication,
+    owner: JSON.stringify([options.principalId ?? "owner", options.clientId]),
+    delivery: options.delivery,
+    emit: options.emit,
+    isSourceLocalClient: options.isSourceLocalClient,
+  });
 }
