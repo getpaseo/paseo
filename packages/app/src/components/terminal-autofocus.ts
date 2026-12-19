@@ -1,13 +1,46 @@
-import { hasFocusManagingOverlay, hasFocusedTextInput, isEditableElement } from "@/keyboard";
+import { subscribeOverlays, hasFocusManagingOverlay, getFocusedEditor } from "@/keyboard";
 import { hasFocusInOverlayRoot } from "@/lib/overlay-root";
 
-export function shouldDeferTerminalFocus(): boolean {
-  if (hasFocusManagingOverlay() || hasFocusInOverlayRoot()) return true;
-  const active = document.activeElement;
-  return (
-    active !== null &&
-    isEditableElement(active) &&
-    hasFocusedTextInput() &&
-    active.getClientRects().length > 0
-  );
+function overlayOwnsFocus(): boolean {
+  return hasFocusManagingOverlay() || hasFocusInOverlayRoot();
+}
+
+function shouldDeferTerminalFocus(): boolean {
+  if (overlayOwnsFocus()) return true;
+  const editor = getFocusedEditor();
+  return editor !== null && editor.getClientRects().length > 0;
+}
+
+export function requestTerminalAutofocus(requestTerminalFocus: () => void) {
+  function tryAutoFocus(): boolean {
+    if (shouldDeferTerminalFocus()) return false;
+    requestTerminalFocus();
+    return true;
+  }
+  if (tryAutoFocus()) return;
+
+  let retryFrame: number | null = null;
+  function stopRetrying(): void {
+    document.removeEventListener("focusout", scheduleRetry);
+    document.removeEventListener("focusin", handleFocusIn);
+    unsubscribeOverlayChanges();
+    if (retryFrame !== null) window.cancelAnimationFrame(retryFrame);
+  }
+  function handleFocusIn(): void {
+    // Moving within the overlay does not replace the deferred workspace focus owner.
+    if (!overlayOwnsFocus()) stopRetrying();
+  }
+  function scheduleRetry(): void {
+    if (retryFrame !== null) return;
+    // Let blur, overlay teardown, and focus restoration settle before checking ownership.
+    retryFrame = window.requestAnimationFrame(() => {
+      retryFrame = null;
+      if (tryAutoFocus()) stopRetrying();
+    });
+  }
+  const unsubscribeOverlayChanges = subscribeOverlays(scheduleRetry);
+  document.addEventListener("focusout", scheduleRetry);
+  // A new focus owner outside the overlay wins over deferred workspace autofocus.
+  document.addEventListener("focusin", handleFocusIn);
+  return stopRetrying;
 }

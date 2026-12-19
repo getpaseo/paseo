@@ -38,11 +38,7 @@ export function resolveKeyboardFocusScope(input: {
     return commandCenterOpen ? "command-center" : "other";
   }
 
-  if (
-    candidates.some((element) =>
-      Boolean(element.closest("[data-testid='terminal-surface']") || element.closest(".xterm")),
-    )
-  ) {
+  if (candidates.some(isTerminalElement)) {
     return "terminal";
   }
 
@@ -71,7 +67,7 @@ export function resolveKeyboardFocusScope(input: {
   return commandCenterOpen ? "command-center" : "other";
 }
 
-export function isEditableElement(element: Element): boolean {
+function isEditableElement(element: Element): boolean {
   const tag = element.tagName.toLowerCase();
   return (
     (element as HTMLElement).isContentEditable ||
@@ -79,4 +75,15 @@ export function isEditableElement(element: Element): boolean {
     tag === "textarea" ||
     tag === "select"
   );
+}
+
+function isTerminalElement(element: Element): boolean {
+  return Boolean(element.closest("[data-testid='terminal-surface']") || element.closest(".xterm"));
+}
+
+/** Shortcut scope includes composer controls. Only an editor owns text input. */
+export function getFocusedEditor(): Element | null {
+  const active = typeof document === "undefined" ? null : document.activeElement;
+  if (!active || isTerminalElement(active)) return null;
+  return isEditableElement(active) ? active : null;
 }

@@ -1,4 +1,4 @@
-import { shouldDeferTerminalFocus } from "./terminal-autofocus";
+import { requestTerminalAutofocus } from "./terminal-autofocus";
 import { TerminalFind, type TerminalPaneFindHandle } from "@/terminal/find";
 import type { TerminalFindResult } from "@/terminal/runtime/terminal-emulator-runtime";
 import type { TerminalCharacterWidths } from "@/terminal/character-widths";
@@ -93,7 +93,7 @@ import {
   type TerminalResizeRequest,
 } from "./terminal-resize-debouncer";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { hasFocusManagingOverlay, subscribeOverlays, useKeyboardFocusSurface } from "@/keyboard";
+import { useKeyboardFocusSurface } from "@/keyboard";
 import { isWeb } from "@/constants/platform";
 import {
   applyTerminalRendererReadyChange,
@@ -491,38 +491,12 @@ export function TerminalPane({
     }
     const focusKey = `${scopeKey}:${terminalId}`;
     if (lastAutoFocusKeyRef.current === focusKey) return;
-    function tryAutoFocus(): boolean {
-      if (isWeb && shouldDeferTerminalFocus()) return false;
+    function focus() {
       requestTerminalFocus();
       lastAutoFocusKeyRef.current = focusKey;
-      return true;
     }
-    if (tryAutoFocus() || !isWeb) return;
-
-    let retryFrame: number | null = null;
-    function stopRetrying(): void {
-      document.removeEventListener("focusout", scheduleRetry);
-      document.removeEventListener("focusin", handleFocusIn);
-      unsubscribeOverlayChanges();
-      if (retryFrame !== null) window.cancelAnimationFrame(retryFrame);
-    }
-    function handleFocusIn(): void {
-      // Moving within the overlay does not replace the deferred workspace focus owner.
-      if (!hasFocusManagingOverlay()) stopRetrying();
-    }
-    function scheduleRetry(): void {
-      if (retryFrame !== null) return;
-      // Let blur, overlay teardown, and focus restoration settle before checking ownership.
-      retryFrame = window.requestAnimationFrame(() => {
-        retryFrame = null;
-        if (tryAutoFocus()) stopRetrying();
-      });
-    }
-    const unsubscribeOverlayChanges = subscribeOverlays(scheduleRetry);
-    document.addEventListener("focusout", scheduleRetry);
-    // A new focus owner outside the overlay wins over deferred workspace autofocus.
-    document.addEventListener("focusin", handleFocusIn);
-    return stopRetrying;
+    if (isWeb) return requestTerminalAutofocus(focus);
+    focus();
   }, [
     isMobile,
     isPaneFocused,
