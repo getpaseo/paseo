@@ -13,6 +13,7 @@ import type {
   UpdateScheduleNewAgentConfig,
 } from "./types.js";
 import { parseDuration } from "../../utils/duration.js";
+import { resolveCallerPath } from "../../utils/paths.js";
 import { parseModelOption, resolveProviderAndModel } from "../../utils/provider-model.js";
 import { everyMsToFiveFieldCron } from "@getpaseo/protocol/schedule/cadence";
 
@@ -202,11 +203,12 @@ export function parseScheduleCreateInput(options: {
     const resolvedProviderModel = resolveProviderAndModel({
       provider: options.provider,
     });
+    const cwd = cwdInput && resolveCallerPath(cwdInput, options.daemonTarget);
     return {
       type: "new-agent",
       config: {
         provider: resolvedProviderModel.provider,
-        cwd: cwdInput ?? process.cwd(),
+        cwd: cwd ?? process.cwd(),
         ...(resolvedProviderModel.model ? { model: resolvedProviderModel.model } : {}),
         ...(modeId ? { modeId } : {}),
         ...(thinkingOptionId ? { thinkingOptionId } : {}),

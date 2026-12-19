@@ -1,5 +1,6 @@
 import type { Command } from "commander";
 import type { InspectRow, ListResult } from "../../output/index.js";
+import { resolveCallerPath } from "../../utils/paths.js";
 import { createScheduleInspectRows, createScheduleInspectSchema } from "./schema.js";
 import {
   connectScheduleClient,
@@ -46,6 +47,9 @@ export async function runUpdateCommand(
     clearMaxRuns: options.maxRuns === false,
     clearExpires: options.expiresIn === false,
   });
+  if (input.newAgentConfig?.cwd) {
+    input.newAgentConfig.cwd = resolveCallerPath(input.newAgentConfig.cwd, options.daemonTarget);
+  }
   const { client } = await connectScheduleClient(options.daemonTarget);
   try {
     await requireNewAgentSchedule(client, id);

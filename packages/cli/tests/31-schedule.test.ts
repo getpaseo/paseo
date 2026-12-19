@@ -1,7 +1,8 @@
 #!/usr/bin/env npx tsx
 
 import assert from "node:assert";
-import { rm } from "node:fs/promises";
+import { mkdir, realpath, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { createE2ETestContext } from "./helpers/test-daemon.ts";
 
 console.log("=== Schedule Command Tests ===\n");
@@ -85,7 +86,7 @@ try {
         "--thinking",
         "high",
         "--cwd",
-        ctx.workDir,
+        ".",
         "--json",
       ],
       { timeout: 30000 },
@@ -100,19 +101,25 @@ try {
     assert.strictEqual(inspectedJson.target.config.provider, "codex");
     assert.strictEqual(inspectedJson.target.config.model, "gpt-5.4");
     assert.strictEqual(inspectedJson.target.config.thinkingOptionId, "high");
+    const caller = await realpath(ctx.workDir);
+    assert.strictEqual(inspectedJson.target.config.cwd, caller);
 
+    await mkdir(join(caller, "project"));
     const updated = await ctx.paseo([
       "schedule",
       "update",
       createdJson.id,
       "--model",
       "gpt-5.4-mini",
+      "--cwd",
+      "./project",
       "--json",
     ]);
     assert.strictEqual(updated.exitCode, 0, updated.stderr);
     assert.deepStrictEqual(JSON.parse(updated.stdout).target.config, {
       ...inspectedJson.target.config,
       model: "gpt-5.4-mini",
+      cwd: join(caller, "project"),
     });
 
     const deleted = await ctx.paseo(["schedule", "delete", createdJson.id, "--json"]);
