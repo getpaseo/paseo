@@ -11,6 +11,7 @@ import type {
   ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
+import { resolveAntigravityLaunchArgs } from "./launch.js";
 import { mapToolCall, mapToolCallTimeline } from "./tool-calls.js";
 import { createAntigravitySubagentObserver } from "./subagents.js";
 
@@ -244,6 +245,7 @@ export function createAntigravityProvider(): ProviderRegistration {
       // COMPAT(antigravityLateLoadReplay): added in v0.18.0, remove once agy >=1.5.15 is required.
       loadReplayQuietPeriodMs: 200,
       loadReplayEndsAtResponse: antigravityLoadReplayEndsAtResponse,
+      resolveLaunchArgs: resolveAntigravityLaunchArgs,
       includeToolCall: (toolCall) => !relayedSubagentToolCallId.test(toolCall.id),
       // COMPAT(antigravityAcpV1DeferredTurn): added in v0.18.0, remove once Antigravity CLI supports ACP v2 state_update.
       deferTurnOnRunningTools: {
