@@ -22,7 +22,11 @@ function rejectSubmission(state: AddProjectFlowState, message: string): AddProje
 }
 
 export interface AddProjectActions {
-  openFolder: (path: string) => void;
+  /**
+   * Adds the folder at `path`. `resolvePath`, when given, runs first and names the folder to add
+   * instead, as when a typed path turns out to name a file.
+   */
+  openFolder: (input: { path: string; resolvePath?: () => Promise<string> }) => void;
   browse: () => void;
   clone: (repository: GithubRepositoryChoice, location: string) => void;
   /** Expects a name that passed `validateNewFolderName`; the New folder tab only offers those. */
@@ -62,21 +66,26 @@ export function useAddProjectActions(input: {
 
   /** Runs one submission at a time and opens a new workspace for the project it adds. */
   const run = useCallback(
-    async (serverId: string, work: () => Promise<SubmissionOutcome>, fallbackError: string) => {
+    async (
+      serverId: string,
+      work: (isCurrent: () => boolean) => Promise<SubmissionOutcome | null>,
+      fallbackError: string,
+    ) => {
       if (submissionRef.current) return;
       const submission = Symbol("add-project-submission");
       submissionRef.current = submission;
       const isCurrent = () => submissionRef.current === submission;
       setState(startAddProjectSubmission);
-      let outcome: SubmissionOutcome;
+      let outcome: SubmissionOutcome | null;
       try {
-        outcome = await work();
+        outcome = await work(isCurrent);
       } catch (error) {
         const message = error instanceof Error && error.message ? error.message : fallbackError;
         outcome = { ok: false, error: message };
       }
       if (!isCurrent()) return;
       submissionRef.current = null;
+      if (!outcome) return;
       if (!outcome.ok) {
         setState((state) => failAddProjectSubmission(state, outcome.error));
         return;
@@ -96,12 +105,14 @@ export function useAddProjectActions(input: {
   );
 
   const openFolder = useCallback(
-    (path: string) => {
+    ({ path, resolvePath }: { path: string; resolvePath?: () => Promise<string> }) => {
       if (!hostId) return;
       void run(
         hostId,
-        async () => {
-          const result = await openProject(path);
+        async (isCurrent) => {
+          const folder = resolvePath ? await resolvePath() : path;
+          if (!isCurrent()) return null;
+          const result = await openProject(folder);
           if (result.ok) return { ok: true, project: result.project };
           if (getOpenProjectFailureReason(result) === "directory_not_found") {
             return { ok: false, error: "Folder not found" };
@@ -120,7 +131,7 @@ export function useAddProjectActions(input: {
     void (async () => {
       try {
         const path = await pickDirectory();
-        if (path) openFolder(path);
+        if (path) openFolder({ path });
       } catch {
         setState((state) => rejectSubmission(state, "Unable to browse for a folder"));
       }

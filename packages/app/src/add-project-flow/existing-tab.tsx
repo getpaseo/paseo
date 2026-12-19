@@ -8,6 +8,9 @@ import { buildProjectPickerOptions } from "@/components/project-picker-options";
 import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { isWeb } from "@/constants/platform";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { useHostFeature } from "@/runtime/host-features";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { shortenPath } from "@/utils/shorten-path";
 import type { AddProjectActions } from "./use-add-project-actions";
@@ -17,6 +20,7 @@ import { ResultList, type ResultRow } from "./result-list";
 import { RESULTS_TEST_ID } from "./result-list-id";
 import { useDirectorySearch } from "./searches";
 import { resolveActiveIndex, type AddProjectTabView } from "./tab-view";
+import { useTypedFilePath } from "./typed-file-path";
 
 const ThemedSearch = withUnistyles(Search);
 const mutedColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -37,22 +41,43 @@ export function useExistingTab(input: {
     // The host answers a blank query with nothing, so only search once there is text.
     enabled: state.tab === "existing" && canAddProject && query.trim().length > 0,
   });
+  const debouncedQuery = useDebouncedValue(query, 250);
+  const client = useHostRuntimeClient(state.hostId ?? "");
+  // COMPAT(directorySuggestionsExactMatch): added after v0.16.0-beta.2, remove gate after 2027-05-13.
+  const canFindTypedFiles = useHostFeature(state.hostId, "directorySuggestionsExactMatch");
+  const { file, resolve: resolveTypedFile } = useTypedFilePath({
+    client,
+    hostId: state.hostId,
+    query: debouncedQuery,
+    enabled: state.tab === "existing" && canAddProject && canFindTypedFiles,
+  });
 
   const paths = useMemo(
     () =>
       canAddProject
-        ? buildProjectPickerOptions({ recommendedPaths, serverPaths: search.items, query })
+        ? buildProjectPickerOptions({
+            recommendedPaths,
+            serverPaths: search.items,
+            query,
+            typedFile: debouncedQuery === query ? file : null,
+          })
         : [],
-    [canAddProject, query, recommendedPaths, search.items],
+    [canAddProject, debouncedQuery, file, query, recommendedPaths, search.items],
   );
   const rows = useMemo<ResultRow[]>(
     () =>
       paths.map((option) => {
         const shortPath = shortenPath(option.path);
+        let subtitle = shortPath;
+        if (option.kind === "file-directory") {
+          subtitle = `Directory containing ${option.fileName}`;
+        } else if (option.kind === "path") {
+          subtitle = "Open this path";
+        }
         return {
           id: option.path,
           title: option.kind === "path" ? shortPath : pathBaseName(option.path),
-          subtitle: option.kind === "path" ? "Open this path" : shortPath,
+          subtitle,
           icon: Folder,
           testID: `add-project-flow-folder-${encodeURIComponent(option.path)}`,
         };
@@ -60,11 +85,14 @@ export function useExistingTab(input: {
     [paths],
   );
   // While the search for new text runs, the rows on screen answer the old text. None of them is
-  // picked until the new answer arrives or the user picks one, unless it is the typed path.
+  // picked until the new answer arrives or the user picks one, except for the typed path or its parent.
+  const firstPath = paths[0];
   const awaitingRows =
-    search.pending && state.existing.selectedId === null && paths[0]?.kind !== "path";
+    search.pending &&
+    state.existing.selectedId === null &&
+    (!firstPath || firstPath.kind === "suggestion");
   const activeIndex = awaitingRows ? -1 : resolveActiveIndex(rows, state.existing.selectedId);
-  const activePath = paths[activeIndex]?.path ?? null;
+  const activeOption = paths[activeIndex];
 
   return useMemo<AddProjectTabView>(() => {
     const unavailable = canAddProject ? null : "Update the host to add projects";
@@ -80,10 +108,32 @@ export function useExistingTab(input: {
       unavailable,
       primary: {
         label: "Open project",
-        submit: activePath ? () => actions.openFolder(activePath) : null,
+        submit: activeOption
+          ? () => {
+              const { path } = activeOption;
+              actions.openFolder({
+                path,
+                resolvePath:
+                  activeOption.kind === "path" && canFindTypedFiles
+                    ? async () => (await resolveTypedFile(path))?.parent ?? path
+                    : undefined,
+              });
+            }
+          : null,
       },
     };
-  }, [actions, activeIndex, activePath, canAddProject, query, rows, search.error, search.pending]);
+  }, [
+    actions,
+    activeIndex,
+    activeOption,
+    canAddProject,
+    canFindTypedFiles,
+    query,
+    resolveTypedFile,
+    rows,
+    search.error,
+    search.pending,
+  ]);
 }
 
 export function ExistingTab({
