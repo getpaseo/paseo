@@ -566,6 +566,41 @@ if (has("-g", "ls", "@getpaseo/cli", "--json", "--depth=0", "--long")) {
       await client.close();
     },
   );
+
+  test.skipIf(!POSIX)(
+    "POSIX: a stopped daemon resumes as the same process and keeps the terminal",
+    async () => {
+      const harness = await startSupervisor();
+      const client = await connect(harness);
+      const workspaceId = await createWorkspace(client, harness);
+      const terminal = await createMarkedTerminal(client, harness, workspaceId, "MARKER-STOPPED");
+      const daemonPid = await daemonWorkerPid(client);
+      const health = `http://127.0.0.1:${harness.port}/api/health`;
+      const answersHealth = async (timeoutMs: number) => {
+        const response = await fetch(health, { signal: AbortSignal.timeout(timeoutMs) });
+        await response.text();
+        return response.ok;
+      };
+
+      // SIGSTOP stands in for macOS's swap-exhaustion suspend: the socket stays open, so
+      // requests hang.
+      const stoppedAt = Date.now();
+      process.kill(daemonPid, "SIGSTOP");
+      let answered = false;
+      try {
+        await expect(answersHealth(1_000)).rejects.toMatchObject({ name: "TimeoutError" });
+        await waitFor(() => answersHealth(500), "the stopped daemon never answered again", 10_000);
+        answered = true;
+        expect(Date.now() - stoppedAt).toBeLessThan(10_000);
+      } finally {
+        // A daemon left stopped would hold up the teardown.
+        if (!answered && isAlive(daemonPid)) process.kill(daemonPid, "SIGCONT");
+      }
+      expect(await daemonWorkerPid(client)).toBe(daemonPid);
+      await expectKept(client, terminal, "MARKER-STOPPED", "resume");
+      await client.close();
+    },
+  );
 });
 
 describe("terminals when the daemon stops", { timeout: 240_000 }, () => {

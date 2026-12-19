@@ -344,6 +344,10 @@ async function main() {
       const type = (message as { type?: unknown }).type;
       if (type === "paseo:supervisor-heartbeat") {
         lastSupervisorHeartbeatAt = Date.now();
+        // The supervisor sends SIGCONT to a worker that stops answering, in case it is stopped.
+        process.send?.({ type: "paseo:supervisor-heartbeat-reply" }, () => {
+          // A reply fails only once the IPC channel closes, which the disconnect handler owns.
+        });
         return;
       }
       if (type === "paseo:graceful-shutdown") {
