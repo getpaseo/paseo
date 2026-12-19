@@ -344,7 +344,7 @@ describe("UsageItemButton while its row resizes", () => {
 
     // A drag from 260 down to 200 passes through many widths that fit the same layout.
     itemCommits = 0;
-    for (let width = 259; width >= 200; width -= 4) {
+    for (let width = 256; width >= 200; width -= 4) {
       await resizeTo(width);
     }
     const commitsWithinOneLayout = itemCommits;
@@ -352,7 +352,7 @@ describe("UsageItemButton while its row resizes", () => {
 
     // Down to a width that only fits the values: the layout changes once, at the width that does it.
     itemCommits = 0;
-    for (let width = 199; width >= 40; width -= 4) {
+    for (let width = 196; width >= 40; width -= 4) {
       await resizeTo(width);
     }
     const commitsAcrossLayouts = itemCommits;
