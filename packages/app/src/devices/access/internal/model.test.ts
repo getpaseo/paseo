@@ -248,7 +248,10 @@ describe("what the caller may change", () => {
           permissions: OWNER_PERMISSIONS,
         },
         accounts: [
-          account("owner", [credential("mac", "owner")], { permissions: OWNER_PERMISSIONS }),
+          // Not this device's key, so only the account restriction can hide Revoke.
+          account("owner", [credential("laptop", "owner", { publicKeyB64: "key-laptop" })], {
+            permissions: OWNER_PERMISSIONS,
+          }),
           account("sam", [], { permissions: OWNER_PERMISSIONS }),
         ],
         invitations: [
@@ -260,7 +263,7 @@ describe("what the caller may change", () => {
       id: "owner",
       canAddDevice: false,
       canRevokeAccount: false,
-      devices: [{ canRevoke: false }],
+      devices: [{ isThisDevice: false, canRevoke: false }],
     });
     expect(model.pendingInvitations[0].canRevoke).toBe(false);
   });
