@@ -60,6 +60,15 @@ export default function contribute(client: PluginClientContext) {
 
 视图同时展示所有已连接主机的数据。`active.workspace` 和 `active.agent` 是引用或 `null`。将引用传给 `navigation.openWorkspace`、`openAgent`、`openTerminal` 或 `openProject`；`openProject` 打开新建工作区流程。导航会关闭紧凑布局的侧边栏。如果插件自行执行导航，完成后调用 `dismiss()`。
 
+侧边栏折叠或手机抽屉关闭时，视图保持挂载，因此再次打开时无需重新加载。用户能看到侧边栏时 `visible` 为 `true`，隐藏时为 `false`。展示实时数据的视图可以在 `visible` 为 `false` 时保留上次的行，并在它变为 `true` 时一次性更新。在手机应用中，抽屉关闭不会改变布局，因此视图只能通过这个属性得知。在 Paseo 0.21.5 及更早的应用中它为 `undefined`。
+
+```tsx
+function Workspaces({ visible }: PluginSidebarViewProps) {
+  const paused = visible === false;
+  // ...
+}
+```
+
 ## 查询引用，逐行读取 {#query-refs-read-each-row}
 
 `useWorkspaces`、`useAgents`、`useProjects` 和 `useTerminals` 返回不可变的引用数组。引用包含 `kind`、`hostId`、`id` 和跨主机唯一的 `key`。在一次应用会话中，同一实体使用同一个冻结引用。在行组件内将它传给 `useWorkspace`、`useAgent`、`useProject` 或 `useTerminal`。实体删除后返回 `null`。

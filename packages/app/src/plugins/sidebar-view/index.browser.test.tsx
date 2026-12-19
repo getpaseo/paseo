@@ -5,6 +5,7 @@ import React, { act, useMemo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Text, View } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import { SidebarListBottomInsetsProvider } from "@/components/sidebar/sidebar-list-scroll";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastProvider } from "@/contexts/toast-context";
@@ -381,5 +382,79 @@ describe("SidebarViewSlot bottom inset", () => {
     expect(desktopFooterRect.bottom).toBeCloseTo(desktopSlotRect.bottom, 0.5);
 
     await defaultSidebarViewSelectionStore.setSelection("default");
+  });
+});
+
+describe("SidebarViewSlot visibility", () => {
+  it("tells the plugin view whether the sidebar is on screen, and keeps it mounted while hidden", async () => {
+    seedConfiguredHosts([HOST_ID]);
+    const client = createFakeClient();
+    setHostRuntimeSnapshot(HOST_ID, { client, connectionStatus: "online" });
+    pluginExecutionApprovals.setDecision(HOST_ID, PLUGIN_ID, "approved");
+    const events: string[] = [];
+    Object.assign(globalThis, { __sidebarViewVisibility: events });
+    pluginRegistry.installCatalog(
+      HOST_ID,
+      [
+        {
+          id: PLUGIN_ID,
+          requirements: { paseo: ">=0.8.0" },
+          clientBundle: `(function(require) {
+            const React = require("react");
+            const { Text } = require("react-native");
+            return { default: function(client) {
+              client.addSidebarView({
+                id: "live",
+                title: "Live View",
+                Component: function LiveView({ visible }) {
+                  React.useEffect(() => {
+                    globalThis.__sidebarViewVisibility.push("mount");
+                    return () => globalThis.__sidebarViewVisibility.push("unmount");
+                  }, []);
+                  globalThis.__sidebarViewVisibility.push(String(visible));
+                  return React.createElement(Text, { testID: "plugin-sidebar-visible" }, visible ? "visible" : "hidden");
+                },
+              });
+              return function() {};
+            }};
+          })`,
+        },
+      ],
+      { client, audio: { play: async () => 0 } },
+    );
+    pluginRegistry.setCatalogStatus(HOST_ID, "ready");
+    await defaultSidebarViewSelectionStore.setSelection(`${PLUGIN_ID}/live`);
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderOpen = async (open: boolean) => {
+      await act(async () => {
+        root?.render(
+          <QueryClientProvider client={queryClient}>
+            <CoreRegistriesProvider>
+              <ToastProvider>
+                <RetainedPanelActivity active={open}>
+                  <SidebarHarness />
+                </RetainedPanelActivity>
+              </ToastProvider>
+            </CoreRegistriesProvider>
+          </QueryClientProvider>,
+        );
+      });
+    };
+    const text = () =>
+      container?.querySelector('[data-testid="plugin-sidebar-visible"]')?.textContent ?? null;
+
+    await renderOpen(true);
+    expect(text()).toBe("visible");
+    events.length = 0;
+
+    await renderOpen(false);
+    expect(text()).toBe("hidden");
+    await renderOpen(true);
+    expect(text()).toBe("visible");
+    // One render per change, and the view is never remounted.
+    expect(events).toEqual(["false", "true"]);
   });
 });

@@ -156,6 +156,12 @@ export interface PluginSidebarViewProps extends Pick<PluginHostProps, "theme" | 
     openProject(ref: ProjectRef): void;
   };
   dismiss(): void;
+  /**
+   * The user can see the sidebar: it is shown on a wide layout, or the phone drawer is open. The view
+   * stays mounted while the sidebar is collapsed or the drawer is closed. Undefined on apps that
+   * predate it.
+   */
+  readonly visible?: boolean;
 }
 
 export interface PluginSidebarViewContribution<Text extends PluginText = string> {
@@ -272,6 +278,12 @@ export interface PluginPanelProps<Params> extends PluginNavigableHostProps {
   /** Per-tab handle for panel-owned persisted UI state and unsaved-work status. */
   tab: PluginTab;
   openScreen(input: PluginOpenScreenInput): void;
+  /**
+   * The user can see this tab: it is its pane's active tab, its pane is shown, and its workspace is
+   * on screen. Inactive tabs stay mounted. Sheets, dialogs and menus over the panel do not change
+   * it. Undefined on apps that predate it.
+   */
+  readonly visible?: boolean;
 }
 /** Zod schema accepted by `addWorkspacePanel` and `addAgentPanel` for flat primitive `params`. */
 export type PluginPanelParamsSchema = ZodType<PluginPanelTargetParams>;
