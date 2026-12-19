@@ -57,10 +57,13 @@ describe("NightlyDownloadContent mobile card", () => {
     expect(html).toContain(">iOS<");
 
     const expectedApkHref = thanksPageHref(
-      "https://github.com/getpaseo/paseo/releases/download/0.0.0-nightly/Paseo-0.21.5-nightly.20261215.1-android.apk",
+      "https://github.com/getpaseo/paseo/releases/download/v0.21.5-nightly.20261215.1/Paseo-0.21.5-nightly.20261215.1-android.apk",
       "en",
     ).replaceAll("&", "&amp;");
     expect(html).toContain(`href="${expectedApkHref}"`);
+    expect(html).toContain(
+      'href="https://github.com/getpaseo/paseo/releases/tag/v0.21.5-nightly.20261215.1"',
+    );
     expect(html).toContain(">APK<");
     expect(html).toContain("Paseo Nightly");
 

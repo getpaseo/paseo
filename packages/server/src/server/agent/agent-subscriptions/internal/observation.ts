@@ -3,7 +3,11 @@ import { countedBackgroundWork } from "@getpaseo/protocol/agent-state-bucket";
 import type { Logger } from "pino";
 import type { AgentManager } from "../../agent-manager.js";
 import type { AgentStorage } from "../../agent-storage.js";
-import { buildStoredAgentPayload, toAgentPayload } from "../../agent-projections.js";
+import {
+  buildStoredAgentPayload,
+  resolveAgentTitle,
+  toAgentPayload,
+} from "../../agent-projections.js";
 import type { AgentStreamEvent } from "../../agent-sdk-types.js";
 import { createHostObservationResolver, type ToolHosts } from "../../host-operations/index.js";
 import type { SubscriptionMessages, SubscriptionObservation } from "../index.js";
@@ -279,7 +283,7 @@ export function createSubscriptionObservation(input: {
       if (!live && !stored) return null;
       const status = live ? live.lifecycle : (stored!.lastStatus ?? "closed");
       return {
-        title: live?.config.title ?? stored?.title ?? undefined,
+        title: resolveAgentTitle(stored, live),
         status,
         waitingOn: agentManager.getAgentWaitingOn(agentId),
         archived: Boolean(stored?.archivedAt),

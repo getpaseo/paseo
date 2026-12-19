@@ -1,3 +1,5 @@
+import { MenuOverlay } from "./menu-overlay";
+import { requestTerminalAutofocus } from "@/components/terminal-autofocus";
 import React, { act, useCallback, useEffect, useState, type ReactNode } from "react";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalHost, PortalProvider } from "@gorhom/portal";
@@ -205,4 +207,49 @@ describe("lazy sheet & modal presentation mounting in Chromium", () => {
       .poll(() => document.querySelector('[data-testid="desktop-ctx-item"]') !== null)
       .toBe(true);
   });
+});
+
+it("returns focus to the terminal after a dialog opens and closes its menu", async () => {
+  await page.viewport(1280, 800);
+  await expect.poll(() => Dimensions.get("window").width).toBe(1280);
+  function DialogWithMenu() {
+    const [visible, setVisible] = useState(true);
+    const [menu, setMenu] = useState(false);
+    const openMenu = useCallback(() => setMenu(true), []);
+    const closeMenu = useCallback(() => setMenu(false), []);
+    const closeDialog = useCallback(() => setVisible(false), []);
+    return (
+      <AdaptiveModalSheet visible={visible} onClose={closeDialog} contextBridge={null}>
+        <button type="button" onClick={openMenu}>
+          Open menu
+        </button>
+        <MenuOverlay visible={menu} onClose={closeMenu}>
+          <button type="button" onClick={closeMenu}>
+            Close menu
+          </button>
+        </MenuOverlay>
+        <button type="button" onClick={closeDialog}>
+          Close dialog
+        </button>
+      </AdaptiveModalSheet>
+    );
+  }
+  mount(<DialogWithMenu />);
+  const trigger = page.getByRole("button", { name: "Open menu" });
+  await expect.element(trigger).toBeVisible();
+  trigger.element().focus();
+  let requests = 0;
+  const cancel = requestTerminalAutofocus(() => requests++);
+  try {
+    await trigger.click();
+    const item = page.getByRole("button", { name: "Close menu" });
+    await expect.element(item).toHaveFocus();
+    await item.click();
+    await expect.element(trigger).toHaveFocus();
+    expect(requests).toBe(0);
+    await page.getByRole("button", { name: "Close dialog" }).click();
+    await expect.poll(() => requests).toBe(1);
+  } finally {
+    cancel?.();
+  }
 });

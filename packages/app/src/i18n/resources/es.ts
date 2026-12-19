@@ -3,6 +3,73 @@ import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const es: TranslationResources = {
+  schedules: {
+    title: "Programaciones",
+    active: "Activas",
+    ended: "Finalizadas",
+    empty: "No hay programaciones activas",
+    emptyHint: "Ejecuta agentes de forma periódica.",
+    noEnded: "No hay programaciones finalizadas",
+    loadFailed: "No se pudieron cargar las programaciones",
+    connecting: "Conectando",
+    docs: "Ver documentación",
+    new: "Nueva programación",
+    edit: "Editar programación",
+    editHeartbeat: "Editar latido",
+    create: "Crear programación",
+    save: "Guardar cambios",
+    name: "Nombre",
+    nameLabel: "Nombre de la programación",
+    optional: "Opcional",
+    prompt: "Instrucción",
+    promptHint: "¿Qué debe hacer el agente en cada ejecución?",
+    maxRuns: "Máximo de ejecuciones",
+    unlimited: "Sin límite",
+    archive: "Archivar al finalizar",
+    cadence: "Frecuencia",
+    selectCadence: "Elegir frecuencia",
+    cron: "Expresión cron",
+    custom: "Cron personalizado",
+    minute: "Cada minuto",
+    hour: "Cada hora",
+    hourAt: "Cada hora a los {{minute}} minutos",
+    dailyAtNine: "Cada día a las 9:00",
+    weekdaysAtNine: "De lunes a viernes a las 9:00",
+    mondaysAtNine: "Los lunes a las 9:00",
+    at: "{{day}} a las {{time}} ({{timezone}})",
+    daily: "Cada día",
+    weekdays: "De lunes a viernes",
+    weekends: "Los fines de semana",
+    sunday: "Los domingos",
+    monday: "Los lunes",
+    tuesday: "Los martes",
+    wednesday: "Los miércoles",
+    thursday: "Los jueves",
+    friday: "Los viernes",
+    saturday: "Los sábados",
+    selectHost: "Seleccionar host",
+    selectProject: "Seleccionar proyecto",
+    hostFirst: "Elige primero un host.",
+    searchProjects: "Buscar proyectos...",
+    thinking: "Razonamiento",
+    selectThinking: "Seleccionar razonamiento",
+    mode: "Modo",
+    selectMode: "Seleccionar modo",
+    defaultMode: "Modo predeterminado",
+    noModes: "No hay modos disponibles para este modelo.",
+    selectIsolation: "Seleccionar aislamiento",
+    target: "Destino",
+    agentUnavailable: "Agente no disponible",
+    untitledAgent: "Agente sin título",
+    noHosts: "No se encontraron hosts",
+    noProjects: "No se encontraron proyectos",
+    noThinking: "No hay opciones de razonamiento",
+    noModeOptions: "No se encontraron modos",
+    noIsolation: "No hay opciones de aislamiento",
+    noCadences: "No se encontraron frecuencias",
+    retry: "Reintentar",
+    hostLoadFailed: "No se pudieron cargar las programaciones",
+  },
   pluginCombobox: {
     searching: "Buscando…",
     empty: "Sin resultados",
@@ -240,6 +307,8 @@ export const es: TranslationResources = {
     errors: {
       removePluginCommandAttachments: "Quita los archivos adjuntos para ejecutar /{{command}}.",
       failedToSend: "No se pudo enviar el mensaje",
+      sendConnectionLost:
+        "Se perdió la conexión. Paseo no pudo confirmar que se enviara tu mensaje.",
       failedToCreateAgent: "No se pudo crear el agente",
       noHostSelected: "Ningún anfitrión seleccionado",
       initialPromptRequired: "Se requiere aviso inicial",
@@ -426,6 +495,10 @@ export const es: TranslationResources = {
       insertAndSend: "Insertar transcripción y enviar",
       failed: "Fallo en el dictado:{{error}}",
       failedRetry: "El dictado falló. Toca reintentar.",
+      empty: {
+        noAudio: "No se grabó audio. ¿Otra app está usando el micrófono?",
+        noTranscript: "No se devolvió ninguna transcripción. Toca reintentar.",
+      },
     },
     question: {
       responseFailed: "No se pudo enviar tu respuesta. Inténtalo de nuevo.",
@@ -1454,6 +1527,9 @@ export const es: TranslationResources = {
     plugins: {
       title: "Plugins",
     },
+    workspaces: {
+      title: "Espacios de trabajo",
+    },
     host: {
       noHost: "Sin anfitrión",
       switchTitle: "Cambiar de anfitrión",
@@ -2264,6 +2340,29 @@ export const es: TranslationResources = {
       title: "Emparejamiento requerido",
       description: "Vuelve a emparejar este dispositivo con el host para conectar.",
     },
+    inviteRequired: {
+      title: "Invitación requerida",
+      description:
+        "{{hostName}} solo acepta cuentas invitadas. Pide una invitación a un propietario.",
+    },
+    accessRevoked: {
+      title: "Acceso revocado",
+      description: "Un propietario eliminó tu acceso a este host. Pídele una nueva invitación.",
+    },
+    deviceNotRecognized: {
+      title: "Dispositivo no reconocido",
+      description:
+        "{{hostName}} no reconoce este dispositivo. Pide una nueva invitación a un propietario.",
+    },
+    inviteExpired: {
+      title: "Invitación caducada",
+      description: "Esta invitación ya no es válida. Pide una nueva invitación a un propietario.",
+    },
+    invalidInvite: {
+      title: "Enlace de invitación no válido",
+      description:
+        "Este enlace de invitación no se puede usar. Pide una nueva invitación a un propietario.",
+    },
     refusedByHost: {
       title: "Conexión rechazada por {{hostName}}",
       description: "Revisa la configuración de este host e inténtalo de nuevo.",
@@ -2273,11 +2372,13 @@ export const es: TranslationResources = {
       passwordRequired: "Contraseña requerida",
       updateRequired: "Actualización requerida",
       pairingRequired: "Emparejamiento requerido",
+      inviteRequired: "Invitación requerida",
+      accessRevoked: "Acceso revocado",
       refused: "Rechazado",
     },
     actions: {
       enterPassword: "Introducir contraseña",
-      pairLink: "Pegar enlace de emparejamiento",
+      pairLink: "Pegar enlace de invitación",
       scanQr: "Escanear código QR",
       checkForUpdates: "Buscar actualizaciones",
     },
@@ -2364,6 +2465,7 @@ export const es: TranslationResources = {
         hostRequired: "Se requiereHost",
         invalidPort: "El puerto debe estar entre 1 y 65535",
         invalidConnection: "Conexión no válida",
+        emptyInvite: "El enlace de invitación no contiene ninguna invitación",
         failedTitle: "La conexión falló",
         failedToConnect: "No pudimos conectarnos a{{endpoint}}.",
         noAdditionalDetails: "{{detail}}(no se proporcionan detalles adicionales)",
@@ -2481,6 +2583,7 @@ export const es: TranslationResources = {
       both: "Rebobinar conversaciones y archivos",
     },
     errors: {
+      missingImages: "No se pudieron restaurar algunas imágenes.",
       failed: "No se pudo rebobinar el agente",
     },
   },
@@ -2776,6 +2879,7 @@ export const es: TranslationResources = {
   settings: {
     title: "Ajustes",
     loading: "Cargando configuración...",
+    loadFailed: "No se pueden cargar los ajustes",
     groups: {
       app: "Este dispositivo",
       host: "Host",
@@ -3459,9 +3563,13 @@ export const es: TranslationResources = {
         relay: "Relé",
         local: "Local",
         remoteSsh: "SSH remoto",
+        routedVia: "Vía {{origin}}",
       },
       connectionKinds: {
         local: "Local",
+        localSocket: "Socket local",
+        localPipe: "Canalización local",
+        localhost: "Localhost",
         relay: "Relé",
         tailscale: "Tailscale",
         ssh: "SSH",
@@ -3581,8 +3689,10 @@ export const es: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Connect to this host to manage workspaces",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
         sectionTitle: "Terminal profiles",

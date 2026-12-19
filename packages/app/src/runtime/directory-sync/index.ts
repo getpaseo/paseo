@@ -15,7 +15,7 @@ import {
   type WorkspaceDescriptor,
 } from "@/stores/session-store";
 import type { AgentDirectoryDelta } from "@/utils/agent-directory-sync";
-import { AgentDirectoryReplica } from "./agent-replica";
+import { AgentDirectoryReplica, type AgentArchiveOverlay } from "./agent-replica";
 import {
   WorkspaceDirectoryReplica,
   type WorkspaceDirectoryDelta,
@@ -234,10 +234,11 @@ export class DirectorySync {
       markAgentError: (error: string) => void;
     },
     private readonly checkpoints?: DirectoryCheckpointStorage,
+    onAgentsObservedChange?: (agentIds: readonly string[]) => void,
   ) {
     const persist = (mutations: readonly DirectoryReplicaMutation[]) =>
       this.checkpoints?.commitDirectoryMutations(this.serverId, mutations);
-    this.agents = new AgentDirectoryReplica(serverId, persist);
+    this.agents = new AgentDirectoryReplica(serverId, persist, onAgentsObservedChange);
     this.workspaces = new WorkspaceDirectoryReplica(serverId);
   }
 
@@ -327,7 +328,7 @@ export class DirectorySync {
     this.releaseScriptStatusEvents();
     this.fullDemandSources.clear();
     this.routeDemandIds.clear();
-    workspaceLabels.disconnect(this.serverId);
+    workspaceLabels.removeHost(this.serverId);
   }
 
   private releaseSubscriptions(): void {
@@ -536,6 +537,10 @@ export class DirectorySync {
 
   refreshDemand(): Promise<void> {
     return this.requestDemandRefresh(true);
+  }
+
+  waitForPendingDemandRefresh(): Promise<void> {
+    return this.demandRefresh ?? Promise.resolve();
   }
 
   async loadCachedAgent(agentId: string): Promise<void> {
@@ -840,6 +845,26 @@ export class DirectorySync {
 
   archiveAgent(agentId: string, archivedAt: string): void {
     this.agents.archive(agentId, archivedAt);
+  }
+
+  getObservedAgent(agentId: string): Agent | undefined {
+    return this.agents.getObservedAgent(agentId);
+  }
+
+  getObservedArchiveState(agentId: string): "active" | "archived" | undefined {
+    return this.agents.getObservedArchiveState(agentId);
+  }
+
+  setAgentArchiveOverlay(agentId: string, overlay: AgentArchiveOverlay | null): void {
+    this.agents.setArchiveOverlay(agentId, overlay);
+  }
+
+  commitObservedAgentArchived(agentId: string, archivedAt: string): void {
+    this.agents.commitObservedArchived(agentId, archivedAt);
+  }
+
+  commitObservedAgentActive(agentId: string, fallbackAgent?: Agent): void {
+    this.agents.commitObservedActive(agentId, fallbackAgent);
   }
 
   removeAgent(agentId: string): void {

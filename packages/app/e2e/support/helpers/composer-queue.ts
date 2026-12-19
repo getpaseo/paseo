@@ -3,7 +3,7 @@ import { hideDeveloperToasts } from "../developer-ui.mjs";
 import {
   agentStopButton,
   composerLocator,
-  expectComposerDraft,
+  expectComposerText,
   fillComposerDraft,
   sendDraftToQueue,
 } from "./composer";
@@ -50,7 +50,7 @@ export async function queueMessage(page: Page, text: string): Promise<void> {
   await fillComposerDraft(page, text);
   await sendDraftToQueue(page);
   await expect(queuedRow(page, text)).toBeVisible();
-  await expectComposerDraft(page, "");
+  await expectComposerText(page, "");
 }
 
 export async function editQueuedMessage(page: Page, text: string): Promise<void> {
