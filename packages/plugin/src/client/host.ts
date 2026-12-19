@@ -36,7 +36,7 @@ export async function searchPluginAttachments(
 
 export { callPluginRpc, subscribePluginRpc, PaseoApiProvider, PluginRpcProvider };
 export type { PluginSubscriptionObserver };
-export type { PluginSubscribe } from "./rpc-context.js";
+export type { PluginHostInvoke, PluginSubscribe } from "./rpc-context.js";
 
 export {
   PluginTranslationRuntime,
