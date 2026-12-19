@@ -202,7 +202,7 @@ export const zhCN: TranslationResources = {
       groupByStatus: "按状态分组",
       copyBrowserHostName: "复制浏览器宿主名称",
       profileGroupLabel: "配置文件",
-      profileSearchKeywords: "配置文件 应用配置文件 代理配置文件 预设",
+      profileSearchKeywords: "配置文件 应用配置文件 智能体配置文件 代理配置文件 预设",
       modelGroupLabel: "模型",
       modelSearchKeywords: "切换模型 更改模型 设置模型 选择模型",
       themeSearchKeywords: "主题 切换主题 更改主题 外观 颜色",
@@ -393,8 +393,8 @@ export const zhCN: TranslationResources = {
       failedToLoad: "加载智能体失败",
       reconnecting: "正在重新连接",
       updating: "正在更新消息",
-      loadingAgent: "正在加载代理",
-      loadingHistory: "正在加载代理历史记录",
+      loadingAgent: "正在加载智能体",
+      loadingHistory: "正在加载智能体历史记录",
       timelineSyncFailed: "无法刷新智能体历史记录。",
       timelineSyncRetrying: "正在重试…",
       archivingTitle: "正在归档智能体...",
@@ -1991,12 +1991,12 @@ export const zhCN: TranslationResources = {
         providers: {
           label: "提供方",
           title: "你的提供方",
-          description: "Paseo 使用这台电脑上已安装的代理 CLI",
+          description: "Paseo 使用这台电脑上已安装的智能体 CLI",
         },
         projects: {
           label: "项目",
           title: "添加项目",
-          description: "你希望代理在哪里工作",
+          description: "你希望智能体在哪里工作",
           addProject: "添加项目",
           added: "已添加",
           suggestions: {
@@ -2011,12 +2011,12 @@ export const zhCN: TranslationResources = {
         },
         orchestration: {
           label: "编排",
-          title: "让代理使用 Paseo",
-          description: "让你的代理创建工作区并与其他代理对话",
+          title: "让智能体使用 Paseo",
+          description: "让你的智能体创建工作区并与其他智能体对话",
         },
         phone: {
           label: "移动端",
-          title: "随身带上你的代理",
+          title: "随身带上你的智能体",
           description: "功能完整的原生移动应用让你可以在手机上控制任意一台 Paseo 电脑",
           appStore: "App Store",
           googlePlay: "Google Play",
@@ -2510,10 +2510,10 @@ export const zhCN: TranslationResources = {
   },
   subagents: {
     parent: {
-      backToParent: "返回父代理",
+      backToParent: "返回父智能体",
       backTo: "返回 {{label}}",
-      parentAgent: "父代理",
-      openParent: "打开父代理",
+      parentAgent: "父智能体",
+      openParent: "打开父智能体",
     },
     title: "子智能体",
     pillLabelOne: "1 个子智能体",
@@ -3547,7 +3547,7 @@ export const zhCN: TranslationResources = {
       },
       tools: {
         instructionsTitle: "指令",
-        toolsTitle: "代理工具",
+        toolsTitle: "智能体工具",
         pluginNote: "插件提供的工具同样受“启用工具”开关控制",
         updateHostForGroups: "更新此主机以单独配置各个工具组",
         groups: {
@@ -3561,7 +3561,7 @@ export const zhCN: TranslationResources = {
           },
           changeRequests: {
             title: "PR 监控",
-            hint: "监控 Pull Request 和 Merge Request 的更新",
+            hint: "监控拉取请求和合并请求的更新",
           },
           browser: {
             title: "浏览器",
@@ -3710,7 +3710,7 @@ export const zhCN: TranslationResources = {
         },
       },
       daemon: {
-        runtimeTitle: "代理运行时",
+        runtimeTitle: "智能体运行时",
         rename: {
           editLabel: "编辑标签",
           title: "重命名主机",

@@ -331,10 +331,18 @@ describe("translation resources", () => {
     }
   });
 
+  it("uses 智能体 in loading messages and parent agent navigation", () => {
+    const { loadingAgent, loadingHistory } = zhCN.agentPanel.states;
+    const { backToParent, parentAgent, openParent } = zhCN.subagents.parent;
+    for (const label of [loadingAgent, loadingHistory, backToParent, parentAgent, openParent]) {
+      expect(label).toContain("智能体");
+    }
+  });
+
   it("translates generic product terms inside Chinese sentences", () => {
     const untranslated = Object.entries(flattenStrings(zhCN))
       .filter(([, text]) =>
-        /\b(?:Agent|Host|Provider|Model|Workspace|Pull requests?|Merge requests?)\b| (?:workspace|host|project|push)\b/.test(
+        /(?<![-{])\b(?:agent|host|provider|model|workspace|project|push|(?:pull|merge) requests?)\b/i.test(
           text,
         ),
       )
