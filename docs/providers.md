@@ -17,17 +17,17 @@ executable resolution and applies `agents.providers.<provider-id>.command` and `
 connecting. Register the provider's icon with the plugin rather than adding it to the app's
 provider icon map. You do not need a core manifest entry or provider factory.
 
-| Provider    | Transport                                  | Setup and limitations                                            |
-| ----------- | ------------------------------------------ | ---------------------------------------------------------------- |
-| Antigravity | ACP over the installed `agy acp` CLI       | [Antigravity](../public-docs/supported-providers/antigravity.md) |
-| Muse Code   | MSP over one `muse serve` host per session | [Muse Code](../public-docs/supported-providers/muse-code.md)     |
+| Provider    | Transport                                  | Setup and limitations                                  |
+| ----------- | ------------------------------------------ | ------------------------------------------------------ |
+| Antigravity | ACP over the installed `agy acp` CLI       | [Antigravity](../public-docs/providers/antigravity.md) |
+| Muse Code   | MSP over one `muse serve` host per session | [Muse Code](../public-docs/providers/muse-code.md)     |
 
 ## Provider-native session options
 
 The provider owns validation and application of the opaque record in
 `AgentSessionConfig.providerOptions`. The registry supplies the effective options
 at session startup. See [provider configuration](custom-providers.md#provider-options)
-for defaults and merge rules, and the [SDK guide](../public-docs/sdk/provider-options.md)
+for defaults and merge rules, and the [SDK guide](../public-docs/reference/sdk.md#provider-options)
 for native keys and examples.
 
 ### Options flow
@@ -143,13 +143,13 @@ Keep the curated Claude catalog: `supportedModels()` has historically omitted ol
 
 Paseo tools are not implemented as MCP tools internally. They live in a shared tool catalog under `packages/server/src/server/agent/tools/`; MCP is only the fallback adapter. The daemon resolves `agents.providers.<provider>.paseoTools` by the exact provider ID. The catalog policy belongs to the caller: it filters the tools exposed to the current agent. When that agent calls `create_agent`, the child receives the policy for the child provider ID; the caller's policy is not inherited.
 
-A provider that can register runtime tools directly should set `supportsNativePaseoTools: true` and consume the already-filtered `launchContext.paseoTools` in `createSession`/`resumeSession`. When native tools are present, `AgentManager` strips the internal Paseo MCP server from the provider launch config so the provider does not receive the same tools twice. Providers that only know MCP should keep `supportsMcpServers: true` and let the daemon inject `/_internal/mcp/agents`; the MCP server builds the same policy-filtered catalog for that caller. Filtering is enforced at catalog registration in both paths. Browser tools remain subject to the daemon browser-tools setting and browser-host availability.
+A provider that can register runtime tools directly should set `supportsNativePaseoTools: true` and consume the already-filtered `launchContext.paseoTools` in `createSession`/`resumeSession`. When native tools are selected, `AgentManager` skips `/_internal/mcp/agents` injection and mints no per-agent MCP token. `internal: true` sessions and sessions with a user-configured `mcpServers.paseo` skip native Paseo tools, matching the HTTP MCP path. Providers that only know MCP should keep `supportsMcpServers: true` and let the daemon inject `/_internal/mcp/agents`; the MCP server builds the same policy-filtered catalog for that caller. Filtering is enforced at catalog registration in both paths. Browser tools remain subject to the daemon browser-tools setting and browser-host availability.
 
 Pi is a process-backed provider. Paseo requires the user to have the `pi` binary installed and talks to it through `pi --mode rpc`; the server package does not embed Pi's SDK/runtime packages.
 
 Pi extension adapters live under `packages/server/src/server/agent/providers/pi/extensions/<extension>/`. Each adapter turns Pi RPC facts into Paseo tool, timeline, subagent, or question mappings through the [extension contract](../packages/server/src/server/agent/providers/pi/extensions/contract.ts). To add one, create its directory, add one entry to `extensions/registry.ts`, and test it with fixtures captured from the real extension in Pi that record package, version, source commit, Pi version, and capture date. `agent.ts`, `history-mapper.ts`, and `tool-call-mapper.ts` never name an extension.
 
-Paseo's per-agent and daemon-wide system prompts are appended by its generated Pi integration extension. Paseo deliberately does not pass `--append-system-prompt`, because that flag replaces Pi's automatic `APPEND_SYSTEM.md` discovery instead of composing with it.
+Paseo's per-agent and daemon-wide system prompts are appended by its generated Pi integration extension. Paseo deliberately does not pass `--append-system-prompt`, because that flag replaces Pi's automatic `APPEND_SYSTEM.md` discovery instead of composing with it. The extension adds the prompt as a `paseo_system_prompt` section in `before_agent_start`, so sections that Pi's own `mcp` and `codemode` extensions and Pi packages write afterward stay in the prompt. It returns `systemPrompt` only for Pi releases without `systemPromptOptions`, because returning it makes Pi replace the whole prompt for the run.
 
 Pi model records expose input capabilities through `model.input`. Only send raw RPC `images` when the current model explicitly includes `"image"` in that list. Text-only Pi/OMP models reject image content and persist the rejected image in JSONL history, so image prompts for those models must be materialized to a local file and passed as a text path hint instead.
 
@@ -354,7 +354,7 @@ updater during development replaces the CLI on your machine.
 
 ## Usage sources
 
-See the [public usage source reference](../public-docs/plugins/reference.md#usage-sources) for the
+See the [public usage source reference](../public-docs/reference/plugins.md#usage-sources) for the
 contract, account and window identity, provider-derived period names, login fallback, and
 read-only credential rules. Usage adapters own the interpretation of provider fields; the app
 renders their names and resolves pins without provider-specific duration guesses.

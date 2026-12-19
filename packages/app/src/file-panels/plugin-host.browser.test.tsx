@@ -21,6 +21,7 @@ import {
 } from "@/panels/pane-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import type { InstalledPlugin } from "@/plugins/types";
+import { workspaceRef } from "@/workspace/ref";
 import type { PluginFilePanel } from "./panels";
 import { PluginFilePanelHost } from "./plugin-host";
 
@@ -60,8 +61,7 @@ const fakeFile: PluginFilePanelProps["file"] = {
 } as unknown as PluginFilePanelProps["file"];
 
 const PANE_CONTEXT_VALUE: PaneContextValue = {
-  serverId: SERVER_ID,
-  workspaceId: WORKSPACE_ID,
+  workspace: workspaceRef(SERVER_ID, WORKSPACE_ID),
   host: "main",
   tabId: "file-tab-1",
   target: { kind: "file", path: "/repo/notes.md" },

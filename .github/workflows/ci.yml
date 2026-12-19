@@ -91,7 +91,7 @@ jobs:
 
       - name: Lint lockfile
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.quality != 'false') }}
-        run: npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity
+        run: npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --allowed-urls https://github.com/getpaseo/zod-aot/releases/download/v0.21.9-paseo.1/zod-aot-0.21.9-paseo.1.tgz --validate-https --validate-integrity
 
       - name: Lint
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.quality != 'false') }}
@@ -162,6 +162,47 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.sdk != 'false') }}
     runs-on: windows-latest
     steps:
+      - &windows_defender_exclusions
+        name: Configure Windows Defender exclusions
+        if: ${{ runner.os == 'Windows' }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          [string[]]$paths = @(
+            $env:GITHUB_WORKSPACE,
+            $env:RUNNER_TEMP,
+            $env:TEMP,
+            $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Temp" })
+          ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+          $processes = @("node.exe", "git.exe", "sh.exe", "bash.exe", "gh.exe", "esbuild.exe")
+
+          Write-Host "Requested Defender ExclusionPath: $($paths -join '; ')"
+          Write-Host "Requested Defender ExclusionProcess: $($processes -join '; ')"
+
+          try {
+            if ($paths -and $paths.Count -gt 0) {
+              Add-MpPreference -ExclusionPath $paths
+              Write-Host "Add-MpPreference -ExclusionPath succeeded."
+            }
+          } catch {
+            Write-Warning "Add-MpPreference -ExclusionPath failed: $($_.Exception.Message)"
+          }
+
+          try {
+            Add-MpPreference -ExclusionProcess $processes
+            Write-Host "Add-MpPreference -ExclusionProcess succeeded."
+          } catch {
+            Write-Warning "Add-MpPreference -ExclusionProcess failed: $($_.Exception.Message)"
+          }
+
+          try {
+            $pref = Get-MpPreference
+            Write-Host "Effective Defender ExclusionPath: $($pref.ExclusionPath -join '; ')"
+            Write-Host "Effective Defender ExclusionProcess: $($pref.ExclusionProcess -join '; ')"
+          } catch {
+            Write-Warning "Get-MpPreference failed: $($_.Exception.Message)"
+          }
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -343,6 +384,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - *server_capacity
+      - *windows_defender_exclusions
       - *server_checkout
       - *server_node
       - *server_fetch
@@ -367,6 +409,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - *server_capacity
+      - *windows_defender_exclusions
       - *server_checkout
       - *server_node
       - *server_fetch
@@ -410,10 +453,12 @@ jobs:
             src/utils/watch-directory.test.ts \
             src/server/workspace-git-service.observation.test.ts \
             src/server/workspace-git-service.observation.integration.test.ts \
+            src/utils/run-git-command.isolation.test.ts \
             src/utils/run-git-command.posix.test.ts \
             src/utils/run-git-command.windows-shell.test.ts \
             src/server/agent/agent-storage.test.ts \
             src/utils/directory-suggestions.test.ts \
+            src/server/plugins/session-socket.test.ts \
             src/server/plugins/session-socket.posix.test.ts \
             --bail=1
 
@@ -432,6 +477,7 @@ jobs:
     permissions:
       contents: read
     steps: &desktop_test_steps
+      - *windows_defender_exclusions
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

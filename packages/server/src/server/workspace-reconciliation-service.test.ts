@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -2248,7 +2248,7 @@ describe("WorkspaceReconciliationService", () => {
     expect(workspaces.get("wks_3333333333333333")?.archivedAt).toEqual(expect.any(String));
   });
 
-  test("reconciling managed directories inside an enclosing Paseo worktree does not adopt it or delete it on archive, while detecting local git init", async () => {
+  test("reconciling managed directories inside an enclosing Paseo worktree does not adopt it or delete it on archive, which removes only the empty managed folder, while detecting local git init", async () => {
     const tempRoot = realpathSync(
       mkdtempSync(path.join(tmpdir(), "reconcile-enclosing-worktree-")),
     );
@@ -2359,7 +2359,10 @@ describe("WorkspaceReconciliationService", () => {
           requestId: "archive-first",
         },
       );
-      expect(archiveResult.removedDirectory).toBe(false);
+      expect(archiveResult.removedDirectory).toBe(true);
+      expect(existsSync(firstDir)).toBe(false);
+      expect(existsSync(siblingDir)).toBe(true);
+      expect(existsSync(path.join(enclosingWorktree.worktreePath, "README.md"))).toBe(true);
       expect(await workspaceRegistry.get("wks_4444444444444444")).toMatchObject({
         archivedAt: expect.any(String),
       });

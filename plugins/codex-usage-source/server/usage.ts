@@ -166,14 +166,19 @@ function sessionRoutes(
   const env = scope.env;
   const home = lookup.home ?? homedir();
   if (scope.provider === "codex") {
-    if (shouldSuppressLocalCodexAuth(env, scope.launch)) return [];
+    const codexEnv = scope.launch ? { ...env, ...scope.launch.env } : env;
+    const codexHome = scope.launch ? codexEnv.HOME || codexEnv.USERPROFILE || home : home;
+    if (shouldSuppressLocalCodexAuth(codexEnv, scope.launch)) return [];
     return [
       {
-        route: { store: "codex", path: join(env.CODEX_HOME || join(home, ".codex"), "auth.json") },
+        route: {
+          store: "codex",
+          path: join(codexEnv.CODEX_HOME || join(codexHome, ".codex"), "auth.json"),
+        },
       },
     ];
   }
-  if (!scope.model?.startsWith("openai/")) return [];
+  if (scope.model && !scope.model.startsWith("openai/")) return [];
   if (scope.provider === "pi") return [{ route: { store: "pi", path: piAuthPath(lookup) } }];
   if (scope.provider === "opencode")
     return opencodeRoutes(scope.env, lookup.home ?? homedir(), lookup);

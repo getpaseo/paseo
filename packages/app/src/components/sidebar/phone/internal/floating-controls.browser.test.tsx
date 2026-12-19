@@ -53,7 +53,7 @@ const NOOP_ACTIONS = {
   onManageHosts: NOOP,
   onOpenHostSettings: NOOP,
 };
-const EMPTY_MORE_PLACE: SidebarPlace<PluginSidebarNavItem> = {
+const EMPTY_MORE_PLACE: SidebarPlace<PluginSidebarNavItem<"footer">> = {
   id: "more",
   title: "More",
   info: undefined,
