@@ -241,11 +241,6 @@ async function expectHelloRejected(options: {
   return { frames, close };
 }
 
-function ownerDeviceLabels(accounts: AccessAccountEntry[]): string[] {
-  const credentials = accounts.find((entry) => entry.id === "owner")?.credentials ?? [];
-  return credentials.map((credential) => credential.label);
-}
-
 /** The accounts, and the devices on them, that this session is allowed to see. */
 async function directoryOf(session: RawWsSession): Promise<AccessAccountEntry[]> {
   const list = await session.rpc({ type: "access.accounts.list.request" });
@@ -1166,10 +1161,7 @@ describe("daemon accounts & admission integration", () => {
 
       await renamed.rpc({ type: "access.policy.set.request", mode: "protected" });
 
-      const directory = await renamed.rpc({ type: "access.accounts.list.request" });
-      expect(ownerDeviceLabels(directory.payload.accounts as AccessAccountEntry[])).toEqual([
-        "New Name",
-      ]);
+      expect(deviceLabelsOf(await directoryOf(renamed), "owner")).toEqual(["New Name"]);
       original.ws.close();
       renamed.ws.close();
     });
