@@ -20,11 +20,13 @@ export interface AgentLookupClient extends AgentDirectoryClient {
 
 const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
-export function validateAgentSelection(
+type AgentSelection = { kind: "id"; id: string } | { kind: "cwd"; cwd: string } | { kind: "all" };
+
+export function parseAgentSelection(
   command: "stop" | "delete",
   id: string | undefined,
   { all, cwd }: { all?: boolean; cwd?: string },
-): void {
+): AgentSelection {
   const details = `Usage: paseo agent ${command} <id> | --all | --cwd <path>`;
   if (!id && !all && !cwd) {
     throw {
@@ -40,6 +42,9 @@ export function validateAgentSelection(
       details,
     } satisfies CommandError;
   }
+  if (id) return { kind: "id", id };
+  if (cwd) return { kind: "cwd", cwd };
+  return { kind: "all" };
 }
 
 /** Read the complete directory without agents moving between pages as they update. */
