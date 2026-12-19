@@ -1668,7 +1668,30 @@ class AcpRuntime {
     for (const [id, value] of Object.entries(settings)) {
       requested.push({ target: "setting", id, value });
     }
-    for (const change of this.inAgentOrder(requested)) await this.applyConfigChange(change);
+    for (const change of this.inAgentOrder(requested)) await this.applyInitialConfigChange(change);
+  }
+
+  private async applyInitialConfigChange(change: AcpConfigChange): Promise<void> {
+    if (change.target !== "model" || change.value === null) {
+      await this.applyConfigChange(change);
+      return;
+    }
+    const advertisedModels = toProviderCatalog(this.modes, this.configOptions).models;
+    const isModelAdvertised = advertisedModels.some((model) => model.id === change.value);
+    if (isModelAdvertised || advertisedModels.length === 0) {
+      await this.applyConfigChange(change);
+      return;
+    }
+    try {
+      await this.applyConfigChange(change);
+    } catch (error) {
+      // A model removed by a provider update stays in saved chats; reopen on the provider's
+      // current model instead of failing every open, while live model switches stay strict.
+      if (!this.isUsable() || this.connection.signal.aborted) throw error;
+      console.warn(
+        `[acp:${this.options.options.id}] saved model '${change.value}' is not available; using the provider's current model`,
+      );
+    }
   }
 
   private offersMode(mode: string | undefined): boolean {

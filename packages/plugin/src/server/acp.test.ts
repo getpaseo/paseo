@@ -2537,6 +2537,74 @@ lines.on("line", (line) => {
     await connection.close();
   });
 
+  it("keeps the provider's current model when the saved model is rejected on open", async () => {
+    const configOptions = [
+      {
+        id: "model",
+        name: "Model",
+        category: "model",
+        type: "select",
+        currentValue: "gemini-4-neon",
+        options: [
+          { name: "Gemini 4 Neon", value: "gemini-4-neon" },
+          { name: "Gemini 4 Carbon", value: "gemini-4-carbon" },
+        ],
+      },
+    ];
+    const { connector, instances } = connectorHarness({
+      capabilities: { loadSession: true },
+      configOptions,
+      handleRequest(instance, request) {
+        if (request.method !== "session/set_config_option") return false;
+        const { value } = request.params as { value: string };
+        instance.reject(request, `Unknown model ID: ${value}`);
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "stale-model-acp",
+      label: "Stale model ACP",
+      connector,
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.configure", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const input = openInput();
+      await connection.send({
+        ...input,
+        persistence: { version: 1, data: { sessionId: "saved-session" } },
+        config: { ...input.config, model: "gemini-pro-orchestrator-argon" },
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      expect(
+        instances[1]!.requests.filter((request) => request.method === "session/set_config_option"),
+      ).toHaveLength(1);
+      expect(events.findLast((event) => event.type === "session.config")).toMatchObject({
+        config: { model: "gemini-4-neon" },
+      });
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("gemini-pro-orchestrator-argon"));
+
+      await connection.send({
+        type: "session.configure",
+        requestId: "configure-stale-model",
+        sessionId: "session-1",
+        changes: { model: "gemini-pro-orchestrator-argon" },
+      });
+      await waitForEvent(
+        events,
+        (event) => event.type === "request.failed" && event.requestId === "configure-stale-model",
+      );
+    } finally {
+      warn.mockRestore();
+      await connection.close();
+    }
+  });
+
   it("gives discovery transformers the discovered session configuration facade", async () => {
     const executable = await fakeAcp(`const readline = require("node:readline");
 const lines = readline.createInterface({ input: process.stdin });
