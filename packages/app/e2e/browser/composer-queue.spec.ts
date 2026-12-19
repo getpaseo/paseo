@@ -6,7 +6,7 @@ import {
   composerLocator,
   configureComposerQueueSend,
   expectAttachmentPill,
-  expectComposerDraft,
+  expectComposerText,
   expectComposerVisible,
   fillComposerDraft,
   sendDraftToQueue,
@@ -61,7 +61,7 @@ test.describe("Composer queue", () => {
       await test.step("Edit takes the text and image back into the composer", async () => {
         await editQueuedMessage(page, prompt);
         await expect(queuedRows(page)).toHaveCount(0);
-        await expectComposerDraft(page, prompt);
+        await expectComposerText(page, prompt);
         await expectAttachmentPill(page, "composer-image-attachment-pill");
         await expect(composerLocator(page)).toBeFocused();
       });
@@ -326,7 +326,7 @@ test.describe("Composer queue", () => {
 
       await page.setViewportSize({ width: 390, height: 500 });
       await editQueuedMessage(page, withImage);
-      await expectComposerDraft(page, withImage);
+      await expectComposerText(page, withImage);
       await expectAttachmentPill(page, "composer-image-attachment-pill");
       await expect(composerLocator(page)).toBeInViewport({ ratio: 1 });
       await expect(

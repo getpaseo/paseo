@@ -12,6 +12,8 @@ import {
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import { legacyAgentNotificationToolCall } from "@getpaseo/protocol/paseo-tool-presentation/index";
 import {
+  finalizeActiveThoughts,
+  getIncomingAgentMessage,
   isAgentToolCallItem,
   type AgentToolCallItem,
   type StreamItem,
@@ -32,6 +34,7 @@ interface PresentationInput {
   unfoldedTurnHostIds?: ReadonlySet<string>;
   isTurnActive: boolean;
   activeTurnId?: string | null;
+  hasPendingPermission?: boolean;
 }
 
 export interface StreamPresentation extends ToolCallDetailProjection {
@@ -80,6 +83,22 @@ function isLatestTurnOpenInStream(
   return isTurnActive && (last?.turnId === undefined || activeTurnId === last.turnId);
 }
 
+function resolveThoughtActivity(input: PresentationInput) {
+  const latest = input.head.at(-1) ?? input.tail.at(-1);
+  const thoughtTurn = latest?.kind === "thought" ? latest.turnId : undefined;
+  const identified = thoughtTurn !== undefined && input.activeTurnId !== undefined;
+  const replaced = identified && thoughtTurn !== input.activeTurnId;
+  const active = input.isTurnActive && !replaced;
+  const streaming = active && !input.hasPendingPermission;
+  // Cache restore puts the former live head in history. A directory-only
+  // completion still has to reach plugins before they project those rows.
+  const retained = input.tail.at(-1);
+  const cachedThinking = retained?.kind === "thought" && retained.status === "loading";
+  const historyIsLatest = input.head.length === 0;
+  const keepLatest = streaming && cachedThinking && historyIsLatest;
+  return { active, streaming, activeHistoryThought: keepLatest ? retained : undefined };
+}
+
 /** Source messages reach plugins before display projection. */
 export function createStreamPresentation() {
   const userMessageCache = new WeakMap<UserMessageItem, UserMessageItem>();
@@ -114,6 +133,7 @@ export function createStreamPresentation() {
   }
 
   let historySource: StreamItem[] | undefined;
+  let historyThought: StreamItem | undefined;
   let historyTransform: TimelineItemTransform | undefined;
   let historyRows: StreamItem[] = [];
   let preparedTail: StreamItem[] | undefined;
@@ -129,8 +149,8 @@ export function createStreamPresentation() {
 
   function presentRows(item: StreamItem): StreamItem[] {
     if (isAgentToolCallItem(item)) {
-      const message = item.payload.data.agentMessage;
-      if (message?.event === "message") {
+      const message = getIncomingAgentMessage(item);
+      if (message) {
         return [
           {
             kind: "user_message",
@@ -143,7 +163,8 @@ export function createStreamPresentation() {
           },
         ];
       }
-      if (message) return [presentLegacyNotification(item, message)];
+      const legacy = item.payload.data.agentMessage;
+      if (legacy) return [presentLegacyNotification(item, legacy)];
     }
     return [item.kind === "user_message" ? presentUserMessage(item) : item];
   }
@@ -201,16 +222,21 @@ export function createStreamPresentation() {
 
   return (input: PresentationInput): StreamPresentation => {
     const level: ToolCallDetailLevel = input.display === "full" ? "detailed" : "overview";
-    // Retained history is not reprojected or regrouped on each live text update.
-    if (historySource !== input.tail || historyTransform !== input.transform) {
-      historyRows = projectPluginTimelineItems(input.tail, input.transform).flatMap<StreamItem>(
+    const head: StreamItem[] = [];
+    const { active, streaming, activeHistoryThought } = resolveThoughtActivity(input);
+    const historyChanged = historySource !== input.tail || historyTransform !== input.transform;
+    if (historyChanged || historyThought !== activeHistoryThought) {
+      const history = finalizeActiveThoughts(input.tail, activeHistoryThought);
+      historyRows = projectPluginTimelineItems(history, input.transform).flatMap<StreamItem>(
         (item) => presentRows(item),
       );
       historySource = input.tail;
       historyTransform = input.transform;
+      historyThought = activeHistoryThought;
     }
-    const head: StreamItem[] = [];
-    for (const item of projectPluginTimelineItems(input.head, input.transform, "streaming")) {
+    let live = input.head;
+    if (!streaming) live = finalizeActiveThoughts(live);
+    for (const item of projectPluginTimelineItems(live, input.transform, "streaming")) {
       const blocks = presentRows(item);
       head.push(...blocks);
     }
@@ -232,7 +258,7 @@ export function createStreamPresentation() {
       tail: historyRows,
       head,
       preparedHistory,
-      isTurnActive: input.isTurnActive,
+      isTurnActive: active,
     });
     const result = collapse(projection, input);
     // Only the trailing retained group can absorb head rows. Reuse the retained

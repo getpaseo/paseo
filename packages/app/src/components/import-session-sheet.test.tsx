@@ -1287,6 +1287,40 @@ describe("ImportSessionSheet", () => {
     await screen.findByText("Could not load Codex sessions");
   });
 
+  it("keeps the current workspace and original Windows cwd when importing after Show all", async () => {
+    const importAgent = vi.fn(async () => createImportedAgentSnapshot("agent-imported"));
+    const onImportedAgent = vi.fn();
+    const onImported = vi.fn();
+    const entry = createProviderSessionEntry({ providerId: "pi", cwd: "c:/work/repo" });
+    const client = createRecentSessionsClient(
+      async (options) => ({
+        requestId: "recent-provider-sessions",
+        entries: options?.cwd ? [] : [entry],
+      }),
+      importAgent,
+    );
+    renderSheet(client, {
+      cwd: "C:\\Work\\Repo",
+      workspaceId: "ws-current",
+      projects: [{ iconWorkingDir: "C:\\Work\\Repo", projectName: "Demo" }],
+      onImportedAgent,
+      onImported,
+      snapshot: { supportsSnapshot: true, entries: [createSnapshotEntry("pi")] },
+    });
+
+    fireEvent.click(screen.getByTestId("import-session-show-all"));
+    fireEvent.click(await screen.findByTestId("import-session-session-pi-provider-thread-1"));
+
+    await waitFor(() => expect(onImportedAgent).toHaveBeenCalledWith("agent-imported"));
+    expect(importAgent).toHaveBeenCalledWith({
+      providerId: "pi",
+      providerHandleId: entry.providerHandleId,
+      cwd: entry.cwd,
+      workspaceId: "ws-current",
+    });
+    expect(onImported).not.toHaveBeenCalled();
+  });
+
   it("imports a foreign-directory row without the current workspace once Show all is on", async () => {
     const fetchRecentProviderSessions = vi.fn(async (options: { cwd?: string } | undefined) => ({
       requestId: "recent-provider-sessions",

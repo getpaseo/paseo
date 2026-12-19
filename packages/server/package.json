@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/server",
-  "version": "0.21.5",
+  "version": "0.22.0",
   "description": "Paseo backend server",
   "license": "Apache-2.0",
   "repository": {
@@ -64,6 +64,11 @@
       "source": "./src/server/auth.ts",
       "default": "./dist/server/server/auth.js"
     },
+    "./access-offline": {
+      "types": "./dist/server/server/access/offline.d.ts",
+      "source": "./src/server/access/offline.ts",
+      "default": "./dist/server/server/access/offline.js"
+    },
     "./pairing": {
       "types": "./dist/server/server/pairing-offer.d.ts",
       "source": "./src/server/pairing-offer.ts",
@@ -98,6 +103,7 @@
     "measure:agent-tools": "tsx scripts/measure-agent-tools-context.ts",
     "measure:git-observation": "tsx scripts/measure-git-observation.ts",
     "measure:file-observer": "tsx scripts/measure-file-observer.ts",
+    "measure:process-launcher": "tsx scripts/measure-process-launcher.ts",
     "analyze:observer-metrics": "tsx scripts/analyze-observer-metrics.ts",
     "repro:file-observer-teardown": "tsx scripts/reproduce-file-observer-teardown.ts",
     "speech:models": "tsx scripts/list-speech-models.ts",
@@ -105,7 +111,7 @@
     "speech:transcribe:local": "tsx scripts/transcribe-local-wav.ts",
     "test": "npm run test:unit && npm run test:integration",
     "test:unit": "vitest run --fileParallelism --exclude \"**/*.e2e.test.ts\"",
-    "test:integration": "vitest run --fileParallelism src/server/daemon-e2e/daemon-shutdown.e2e.test.ts src/server/daemon-e2e/agent-rpc-durability.e2e.test.ts src/server/git-filename-diffs.e2e.test.ts src/server/daemon-e2e/checkout-diff-content.e2e.test.ts src/server/daemon-e2e/concurrent-agent-refresh.e2e.test.ts src/server/daemon-e2e/agent-archive-overlap.e2e.test.ts src/server/daemon-e2e/create-agent-mode.e2e.test.ts src/server/daemon-e2e/filesystem.e2e.test.ts src/server/daemon-e2e/file-download.e2e.test.ts src/server/daemon-e2e/frame-compression.e2e.test.ts src/server/daemon-e2e/cli-logs-follow.e2e.test.ts src/server/creation/creation.e2e.test.ts src/server/daemon-e2e/creation-status.e2e.test.ts src/server/daemon-e2e/persisted-creation-caller.e2e.test.ts src/server/daemon-e2e/terminal-workspace-sdk.e2e.test.ts src/server/daemon-e2e/terminal-worker-lifecycle.e2e.test.ts src/server/workspace-create-worktree-source.e2e.test.ts src/server/daemon-e2e/models.e2e.test.ts src/server/daemon-e2e/acp-child-exit-recovery.e2e.test.ts src/server/daemon-e2e/live-preferences.e2e.test.ts src/server/daemon-e2e/oversized-message.e2e.test.ts src/server/agent/model-catalog.e2e.test.ts src/server/plugins/managed-update.e2e.test.ts src/server/plugins/plugin-paseo-api.e2e.test.ts src/server/plugins/plugin-subscriptions.e2e.test.ts src/server/plugins/usage-sources.e2e.test.ts src/server/plugins/lifecycle.e2e.test.ts src/server/plugins/closed-provider-session.e2e.test.ts src/server/plugins/agent-configuration.e2e.test.ts src/server/plugins/worktree-manager.e2e.test.ts src/server/connected-hosts/hosts.e2e.test.ts src/server/daemon-e2e/mcp-server.e2e.test.ts src/server/owned-subscriptions.e2e.test.ts && vitest run --fileParallelism src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t \"agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap|negotiates protected endpoint security\"",
+    "test:integration": "vitest run --fileParallelism src/server/daemon-e2e/daemon-shutdown.e2e.test.ts src/server/daemon-e2e/agent-rpc-durability.e2e.test.ts src/server/git-filename-diffs.e2e.test.ts src/server/daemon-e2e/checkout-diff-content.e2e.test.ts src/server/daemon-e2e/concurrent-agent-refresh.e2e.test.ts src/server/daemon-e2e/agent-archive-overlap.e2e.test.ts src/server/daemon-e2e/create-agent-mode.e2e.test.ts src/server/daemon-e2e/filesystem.e2e.test.ts src/server/daemon-e2e/file-download.e2e.test.ts src/server/daemon-e2e/frame-compression.e2e.test.ts src/server/daemon-e2e/cli-logs-follow.e2e.test.ts src/server/creation/creation.e2e.test.ts src/server/daemon-e2e/creation-status.e2e.test.ts src/server/daemon-e2e/persisted-creation-caller.e2e.test.ts src/server/daemon-e2e/terminal-workspace-sdk.e2e.test.ts src/server/schedule-run-lifecycle.e2e.test.ts src/server/daemon-e2e/terminal-worker-lifecycle.e2e.test.ts src/server/workspace-create-worktree-source.e2e.test.ts src/server/daemon-e2e/models.e2e.test.ts src/server/daemon-e2e/acp-child-exit-recovery.e2e.test.ts src/server/daemon-e2e/live-preferences.e2e.test.ts src/server/daemon-e2e/oversized-message.e2e.test.ts src/server/agent/model-catalog.e2e.test.ts src/server/plugins/managed-update.e2e.test.ts src/server/plugins/plugin-paseo-api.e2e.test.ts src/server/plugins/plugin-subscriptions.e2e.test.ts src/server/plugins/usage-sources.e2e.test.ts src/server/plugins/lifecycle.e2e.test.ts src/server/plugins/closed-provider-session.e2e.test.ts src/server/plugins/agent-configuration.e2e.test.ts src/server/plugins/worktree-manager.e2e.test.ts src/server/connected-hosts/hosts.e2e.test.ts src/server/daemon-e2e/mcp-server.e2e.test.ts src/server/owned-subscriptions.e2e.test.ts && vitest run --fileParallelism src/server/agent/providers/omp/history.e2e.test.ts src/server/daemon-e2e/git-operations.e2e.test.ts src/server/session.create-agent-worktree-autoarchive.e2e.test.ts src/server/agent/providers/opencode-bridge.local.e2e.test.ts src/server/daemon-e2e/relay-transport.e2e.test.ts src/server/agent/agent-mcp.e2e.test.ts src/server/plugins/agent-tools.e2e.test.ts -t \"agent MCP protocol negotiation|merges into|creates a worktree and auto-archives both|versioned runtime|oversized attachments|connected hosts|password-protected daemon refuses|replays selected OMP history|changes the launch wrap|negotiates protected endpoint security\"",
     "test:hub-cli-contract": "vitest run --maxWorkers=1 src/server/hub/hub-cli-contract.test.ts",
     "test:integration:all": "npm run test:e2e",
     "test:integration:real": "vitest run real.e2e.test.ts",
@@ -124,11 +130,11 @@
     "@agentclientprotocol/sdk": "0.17.1",
     "@anthropic-ai/claude-agent-sdk": "0.3.326",
     "@anthropic-ai/sdk": "0.104.2",
-    "@getpaseo/client": "0.21.5",
-    "@getpaseo/highlight": "0.21.5",
-    "@getpaseo/plugin": "0.21.5",
-    "@getpaseo/protocol": "0.21.5",
-    "@getpaseo/relay": "0.21.5",
+    "@getpaseo/client": "0.22.0",
+    "@getpaseo/highlight": "0.22.0",
+    "@getpaseo/plugin": "0.22.0",
+    "@getpaseo/protocol": "0.22.0",
+    "@getpaseo/relay": "0.22.0",
     "@isaacs/ttlcache": "2.1.4",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/sdk": "1.32.2",

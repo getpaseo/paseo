@@ -1,3 +1,4 @@
+import { createTerminalManager } from "../terminal/terminal-manager.js";
 import {
   createWorkspaceRuntimeStore,
   type WorkspaceRuntimeStore,
@@ -19,7 +20,7 @@ import {
   writeFileSync,
 } from "fs";
 import { tmpdir } from "os";
-import { join, resolve as resolvePath } from "path";
+import { join, parse, resolve as resolvePath } from "path";
 import pino from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -363,6 +364,7 @@ interface SessionForTestOptions {
   pluginRuntime?: SessionOptions["pluginRuntime"];
   orchestrationSkills?: SessionOptions["orchestrationSkills"];
   workspaceLabelService?: WorkspaceLabelService;
+  filesystem?: SessionOptions["filesystem"];
   agentMessages?: SessionOptions["agentMessages"];
   agentQueue?: AgentQueueBackend;
   messageReceipts?: SessionOptions["messageReceipts"];
@@ -456,10 +458,12 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
       ...options.projectRegistry,
     },
     workspaceRegistry: options.workspaceRegistry ?? {
+      listActive: async () => [],
       get: vi.fn(),
       list: vi.fn().mockResolvedValue([]),
     },
     workspaceLabelService: options.workspaceLabelService,
+    filesystem: options.filesystem,
     scheduleService: asScheduleService(),
     checkoutDiffManager: asCheckoutDiffManager(checkoutDiffManager),
     github: asGitHubService(github),
@@ -1080,6 +1084,40 @@ describe("session authorization permissions", () => {
 });
 
 describe("project command-center RPCs", () => {
+  test("clone into a filesystem root passes the containment check", async () => {
+    const targetDirectory = parse(resolvePath(tmpdir())).root;
+    const checkoutPath = resolvePath(targetDirectory, "repo");
+    const messages: SessionOutboundMessage[] = [];
+    const ensureDirectory = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("stop after containment check"));
+    const session = createSessionForTest({
+      messages,
+      filesystem: { isDirectory: async () => true, ensureDirectory },
+    });
+
+    await session.handleMessage({
+      type: "project.github.clone.request",
+      repo: "https://example.invalid/owner/repo.git",
+      targetDirectory,
+      requestId: "req-clone-root",
+    });
+
+    expect(ensureDirectory).toHaveBeenCalledWith(targetDirectory);
+    expect(messages).toEqual([
+      {
+        type: "project.github.clone.response",
+        payload: {
+          requestId: "req-clone-root",
+          repo: "owner/repo",
+          checkoutPath,
+          project: null,
+          error: "stop after containment check",
+        },
+      },
+    ]);
+  });
+
   test("returns normalized repositories from the host GitHub service", async () => {
     const messages: SessionOutboundMessage[] = [];
     const searchRepositories = vi.fn().mockResolvedValue([
@@ -1818,10 +1856,14 @@ describe("agent detach RPC", () => {
       updatedAt: "2026-01-01T00:00:00.000Z",
       archivedAt: null,
     };
-    const detachAgent = vi.fn().mockResolvedValue({
-      record: childAfter,
-      live: false,
-      previousParentAgentId: "parent-agent",
+    let storedChild = childBefore;
+    const detachAgent = vi.fn().mockImplementation(async () => {
+      storedChild = childAfter;
+      return {
+        record: childAfter,
+        live: false,
+        previousParentAgentId: "parent-agent",
+      };
     });
     const getAgent = vi.fn(() => null);
 
@@ -1833,7 +1875,7 @@ describe("agent detach RPC", () => {
       },
       agentStorage: {
         list: vi.fn().mockResolvedValue([]),
-        get: vi.fn().mockResolvedValue(null),
+        get: vi.fn(async () => storedChild),
       },
       workspaceRegistry: {
         get: vi.fn().mockResolvedValue(workspace),
@@ -4315,7 +4357,10 @@ describe("session checkout status handling", () => {
     });
 
     expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledTimes(1);
-    expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledWith("/tmp/service-worktree");
+    expect(workspaceGitService.getGitSnapshot).toHaveBeenCalledWith("/tmp/service-worktree", {
+      force: true,
+      reason: "checkout-status-catchup",
+    });
     expect(workspaceGitService.getSnapshot).not.toHaveBeenCalled();
     expect(checkoutGitMocks.getCheckoutStatus).not.toHaveBeenCalled();
     expect(messages).toContainEqual({
@@ -4877,6 +4922,89 @@ describe("session checkout rename branch handling", () => {
       },
     });
   });
+});
+
+describe("session terminal listing", () => {
+  const scopedRequests = [
+    {
+      label: "unscoped",
+      request: { type: "list_terminals_request" as const, requestId: "req-all" },
+    },
+    {
+      label: "cwd-scoped",
+      request: {
+        type: "list_terminals_request" as const,
+        cwd: "/work/repo",
+        requestId: "req-cwd",
+      },
+    },
+    {
+      label: "workspaceId-scoped",
+      request: {
+        type: "list_terminals_request" as const,
+        workspaceId: "ws-1",
+        requestId: "req-ws",
+      },
+    },
+  ];
+
+  describe.each([
+    {
+      failure: "manager missing",
+      manager: () => null,
+      error: "Terminal manager not available",
+    },
+    {
+      failure: "enumeration failed",
+      manager: () => ({
+        ...createTerminalManager(),
+        listDirectories: () => ["/work/repo"],
+        getTerminals: async () => {
+          throw new Error("worker IPC timeout");
+        },
+      }),
+      error: "worker IPC timeout",
+    },
+    {
+      failure: "worker unavailable",
+      manager: () => ({
+        ...createTerminalManager(),
+        getUnavailableError: () => new Error("worker unavailable"),
+      }),
+      error: "worker unavailable",
+    },
+  ])("$failure", ({ manager, error }) => {
+    test.each(scopedRequests)(
+      "reports a handler error for a $label request",
+      async ({ request }) => {
+        const messages: unknown[] = [];
+        const session = createSessionForTest({ terminalManager: manager(), messages });
+        await session.handleMessage(request);
+        expect(messages).toContainEqual({
+          type: "rpc_error",
+          payload: expect.objectContaining({
+            requestId: request.requestId,
+            requestType: request.type,
+            code: "handler_error",
+            error: `Request failed: ${error}`,
+          }),
+        });
+      },
+    );
+  });
+
+  test.each(scopedRequests)(
+    "returns an empty list for a healthy $label request",
+    async ({ request }) => {
+      const messages: unknown[] = [];
+      const session = createSessionForTest({ terminalManager: createTerminalManager(), messages });
+      await session.handleMessage(request);
+      expect(messages).toContainEqual({
+        type: "list_terminals_response",
+        payload: expect.objectContaining({ requestId: request.requestId, terminals: [] }),
+      });
+    },
+  );
 });
 
 describe("session terminal rename handling", () => {
@@ -8086,6 +8214,711 @@ describe("session agent_update and agent_stream ordering", () => {
       await session.cleanup();
       await agentMessages.close();
       rmSync(receiptDir, { recursive: true, force: true });
+    }
+  });
+
+  test("handleRefreshAgentRequest does not overwrite an intervening archive with a stale pre-archive snapshot", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const cwd = "/tmp/paseo-refresh-archive-race";
+    const workspaceId = "ws-refresh-race";
+    const project = createPersistedProjectRecord({
+      projectId: cwd,
+      rootPath: cwd,
+      kind: "non_git",
+      displayName: "repo",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+    });
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: cwd,
+      cwd,
+      kind: "directory",
+      displayName: "repo",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+    });
+
+    let storedRecord: StoredAgentRecord = {
+      id: "agent-refresh-race",
+      provider: "codex",
+      cwd,
+      workspaceId,
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      lastActivityAt: "2026-12-01T10:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Race Test",
+      labels: {},
+      lastStatus: "idle",
+      lastModeId: null,
+      config: { provider: "codex", cwd },
+      persistence: { provider: "codex", sessionId: "thread-race" },
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+      archivedAt: null,
+    };
+
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+
+    const preArchiveSnapshot = {
+      id: storedRecord.id,
+      provider: "codex",
+      cwd,
+      workspaceId,
+      session: null,
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+      },
+      config: { provider: "codex", cwd },
+      lifecycle: "idle",
+      createdAt: new Date(storedRecord.createdAt),
+      updatedAt: new Date("2026-12-01T10:00:01.000Z"),
+      availableModes: [],
+      currentModeId: null,
+      pendingPermissions: new Map(),
+      persistence: storedRecord.persistence,
+      lastUserMessageAt: null,
+      labels: {},
+      attention: { requiresAttention: false },
+      internal: false,
+      background: false,
+    };
+
+    let liveAgent: typeof preArchiveSnapshot | null = preArchiveSnapshot;
+    let releaseReconcile!: () => void;
+    const reconcileGate = new Promise<void>((resolve) => {
+      releaseReconcile = resolve;
+    });
+    let markEnteredReconcile!: () => void;
+    const enteredReconcile = new Promise<void>((resolve) => {
+      markEnteredReconcile = resolve;
+    });
+
+    const session = createSessionForTest({
+      messages,
+      providerSnapshotManager: providers.manager,
+      agentManager: {
+        effectiveOptionsFor: () => ({}),
+        waitForAgentClose: async () => undefined,
+        reconcilePendingProviderSwitch: async () => undefined,
+        resumeAgentFromPersistence: async () => preArchiveSnapshot,
+        getAgent: (id: string) => (id === storedRecord.id ? liveAgent : null),
+        hasStoredHistory: async () => true,
+        reloadAgentSession: async () => preArchiveSnapshot,
+        reconcileProviderHistory: async () => {
+          markEnteredReconcile();
+          await reconcileGate;
+          return { kind: "unchanged" };
+        },
+        getTimeline: async () => [],
+        archiveAgentForClient: async (_agentId: string) => {
+          const archivedAt = "2026-12-01T10:05:00.000Z";
+          liveAgent = null;
+          storedRecord = {
+            ...storedRecord,
+            lastStatus: "closed",
+            archivedAt,
+            updatedAt: archivedAt,
+          };
+          return { archivedAt };
+        },
+        unarchiveSnapshot: async () => false,
+        notifyAgentState: () => {},
+        cancelAgentRun: async () => ({ status: "not_running" }),
+        hasInFlightRun: () => false,
+        getRegisteredProviderIds: () => ["codex"],
+      },
+      agentStorage: {
+        get: async (id: string) => (id === storedRecord.id ? storedRecord : null),
+        upsert: async (record: StoredAgentRecord) => {
+          storedRecord = record;
+        },
+        listAll: async () => [storedRecord],
+      },
+      workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
+      projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
+    });
+
+    try {
+      session.updateClientCapabilities({ all_providers: true });
+      await session.handleMessage({
+        type: "fetch_agents_request",
+        requestId: "sub-all",
+        filter: { includeArchived: true },
+        subscribe: { subscriptionId: "sub-all" },
+      });
+      messages.length = 0;
+
+      const refreshPromise = session.handleMessage({
+        type: "refresh_agent_request",
+        agentId: storedRecord.id,
+        requestId: "req-refresh",
+      });
+
+      await enteredReconcile;
+      await session.handleMessage({
+        type: "archive_agent_request",
+        agentId: storedRecord.id,
+        requestId: "req-archive",
+      });
+
+      releaseReconcile();
+      await refreshPromise;
+
+      expect(findByType(messages, "rpc_error")).toBeUndefined();
+      expect(
+        messages.find((m) => m.type === "status" && m.payload.status === "agent_refreshed"),
+      ).toBeDefined();
+
+      const agentUpserts = messages
+        .filter((m) => m.type === "agent_update" && m.payload.kind === "upsert")
+        .map((m) => {
+          if (m.type !== "agent_update" || m.payload.kind !== "upsert")
+            throw new Error("unreachable");
+          return { status: m.payload.agent.status, archivedAt: m.payload.agent.archivedAt };
+        });
+
+      expect(agentUpserts).toEqual([{ status: "closed", archivedAt: "2026-12-01T10:05:00.000Z" }]);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  function makeRaceManagedAgent(record: StoredAgentRecord) {
+    return {
+      id: record.id,
+      provider: "codex" as const,
+      cwd: record.cwd,
+      workspaceId: record.workspaceId,
+      session: null,
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+      },
+      config: { provider: "codex" as const, cwd: record.cwd },
+      lifecycle: "closed" as const,
+      createdAt: new Date(record.createdAt),
+      updatedAt: new Date(record.updatedAt),
+      availableModes: [],
+      currentModeId: null,
+      pendingPermissions: new Map(),
+      persistence: record.persistence,
+      lastUserMessageAt: null,
+      labels: {},
+      attention: { requiresAttention: false },
+      internal: false,
+    };
+  }
+
+  test("archive_agent_request does not emit a stale remove when unarchive overtakes archiveAgentCommand before emitStoredRecord", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const cwd = "/tmp/paseo-archive-unarchive-race";
+    const workspaceId = cwd;
+    const project = createPersistedProjectRecord({
+      projectId: cwd,
+      rootPath: cwd,
+      kind: "non_git",
+      displayName: "repo",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+    });
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: cwd,
+      cwd,
+      kind: "directory",
+      displayName: "repo",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+    });
+
+    let storedRecord: StoredAgentRecord = {
+      id: "agent-archive-unarchive-race",
+      provider: "codex",
+      cwd,
+      workspaceId,
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      lastActivityAt: "2026-12-01T10:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Race Target",
+      labels: {},
+      lastStatus: "idle",
+      lastModeId: null,
+      config: { provider: "codex", cwd },
+      persistence: { provider: "codex", sessionId: "thread-race-1" },
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+      archivedAt: null,
+    };
+
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+    let releaseArchiveStorageRead!: () => void;
+    const blockArchiveStorageRead = new Promise<void>((resolve) => {
+      releaseArchiveStorageRead = resolve;
+    });
+    let markArchiveCommandPaused!: () => void;
+    const archiveCommandPaused = new Promise<void>((resolve) => {
+      markArchiveCommandPaused = resolve;
+    });
+    let archiveReadCount = 0;
+
+    let session!: ReturnType<typeof createSessionForTest>;
+    let emitManagerEvent!: (event: unknown) => void;
+    session = createSessionForTest({
+      messages,
+      providerSnapshotManager: providers.manager,
+      agentManager: {
+        subscribe: (listener: (event: unknown) => void) => {
+          emitManagerEvent = listener;
+          return () => {};
+        },
+        effectiveOptionsFor: () => ({}),
+        getAgent: () => null,
+        archiveAgentForClient: async () => {
+          const archivedAt = "2026-12-01T10:05:00.000Z";
+          storedRecord = {
+            ...storedRecord,
+            lastStatus: "closed",
+            archivedAt,
+            updatedAt: archivedAt,
+          };
+          return { archivedAt };
+        },
+        unarchiveSnapshot: async () => {
+          if (!storedRecord.archivedAt) return false;
+          storedRecord = {
+            ...storedRecord,
+            archivedAt: null,
+            updatedAt: "2026-12-01T10:06:00.000Z",
+          };
+          return true;
+        },
+        notifyAgentState: () => {
+          emitManagerEvent?.({
+            type: "agent_state",
+            agent: makeRaceManagedAgent(storedRecord),
+          });
+        },
+        getRegisteredProviderIds: () => ["codex"],
+      },
+      agentStorage: {
+        get: async (id: string) => {
+          if (id !== storedRecord.id) return null;
+          archiveReadCount += 1;
+          // Pause the stale post-archiveAgentForClient read inside archiveAgentCommand.
+          if (archiveReadCount === 1) {
+            const staleSnapshot = { ...storedRecord };
+            markArchiveCommandPaused();
+            await blockArchiveStorageRead;
+            return staleSnapshot;
+          }
+          return storedRecord;
+        },
+        upsert: async (record: StoredAgentRecord) => {
+          storedRecord = record;
+        },
+        listAll: async () => [storedRecord],
+      },
+      workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
+      projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
+    });
+
+    try {
+      session.updateClientCapabilities({ all_providers: true });
+      await session.handleMessage({
+        type: "fetch_agents_request",
+        requestId: "sub-active-only",
+        filter: { includeArchived: false },
+        subscribe: { subscriptionId: "sub-active-only" },
+      });
+      messages.length = 0;
+
+      const archivePromise = session.handleMessage({
+        type: "archive_agent_request",
+        agentId: storedRecord.id,
+        requestId: "req-archive",
+      });
+      await archiveCommandPaused;
+
+      // Concurrent unarchive runs before archiveAgentForClose calls emitStoredRecord.
+      await session.handleMessage({
+        type: "agent.unarchive.request",
+        agentId: storedRecord.id,
+        requestId: "req-unarchive",
+      });
+
+      releaseArchiveStorageRead();
+      await archivePromise;
+
+      const updates = messages
+        .filter((m) => m.type === "agent_update")
+        .map((m) => (m.type === "agent_update" ? m.payload.kind : null));
+      expect(updates.at(-1)).toBe("upsert");
+      expect(updates).not.toContain("remove");
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("handleRefreshAgentRequest fallback forwardStoredAgent does not emit stale unarchived upsert after intervening archive", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const cwd = "/tmp/paseo-refresh-stored-race";
+    const workspaceId = cwd;
+    const project = createPersistedProjectRecord({
+      projectId: cwd,
+      rootPath: cwd,
+      kind: "non_git",
+      displayName: "repo",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+    });
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: cwd,
+      cwd,
+      kind: "directory",
+      displayName: "repo",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+    });
+
+    let storedRecord: StoredAgentRecord = {
+      id: "agent-refresh-stored-race",
+      provider: "codex",
+      cwd,
+      workspaceId,
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      lastActivityAt: "2026-12-01T10:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Stored Refresh Race",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: null,
+      config: { provider: "codex", cwd },
+      persistence: { provider: "codex", sessionId: "thread-race-2" },
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+      archivedAt: null,
+    };
+
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+    let releaseSlowEnrich!: () => void;
+    const slowEnrichGate = new Promise<void>((resolve) => {
+      releaseSlowEnrich = resolve;
+    });
+    let markEnteredSlowEnrich!: () => void;
+    const enteredSlowEnrich = new Promise<void>((resolve) => {
+      markEnteredSlowEnrich = resolve;
+    });
+
+    let holdLiveUpdateStorageRead = false;
+    let reconciledOnce = false;
+    let markPostReconcileGet!: () => void;
+    const postReconcileGet = new Promise<void>((resolve) => {
+      markPostReconcileGet = resolve;
+    });
+    let emitManagerEvent!: (event: unknown) => void;
+
+    const session = createSessionForTest({
+      messages,
+      providerSnapshotManager: providers.manager,
+      agentManager: {
+        subscribe: (listener: (event: unknown) => void) => {
+          emitManagerEvent = listener;
+          return () => {};
+        },
+        effectiveOptionsFor: () => ({}),
+        waitForAgentClose: async () => undefined,
+        reconcilePendingProviderSwitch: async () => undefined,
+        resumeAgentFromPersistence: async () => makeRaceManagedAgent(storedRecord),
+        unarchiveSnapshot: async () => false,
+        notifyAgentState: () => {},
+        hasStoredHistory: async () => true,
+        getAgent: () => null,
+        reconcileProviderHistory: async () => {
+          reconciledOnce = true;
+          return { kind: "unchanged" };
+        },
+        getTimeline: async () => [],
+        getRegisteredProviderIds: () => ["codex"],
+      },
+      agentStorage: {
+        get: async (id: string) => {
+          if (id !== storedRecord.id) return null;
+          if (holdLiveUpdateStorageRead) {
+            holdLiveUpdateStorageRead = false;
+            markEnteredSlowEnrich();
+            await slowEnrichGate;
+          }
+          if (reconciledOnce) {
+            markPostReconcileGet();
+          }
+          return storedRecord;
+        },
+        upsert: async (record: StoredAgentRecord) => {
+          storedRecord = record;
+        },
+        listAll: async () => [storedRecord],
+      },
+      workspaceRegistry: { get: async (id: string) => (id === workspaceId ? workspace : null) },
+      projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
+    });
+
+    try {
+      session.updateClientCapabilities({ all_providers: true });
+      await session.handleMessage({
+        type: "fetch_agents_request",
+        requestId: "sub-all",
+        filter: { includeArchived: false },
+        subscribe: { subscriptionId: "sub-all" },
+      });
+      messages.length = 0;
+
+      // Drive an in-flight manager update via the public subscription so forwardStoredAgent queues behind it.
+      holdLiveUpdateStorageRead = true;
+      emitManagerEvent({
+        type: "agent_state",
+        agent: makeRaceManagedAgent(storedRecord),
+      });
+      await enteredSlowEnrich;
+
+      // Refresh reads unarchived storedRecord, queues forwardStoredAgent behind the in-flight event.
+      const refreshPromise = session.handleMessage({
+        type: "refresh_agent_request",
+        agentId: storedRecord.id,
+        requestId: "req-refresh",
+      });
+      await postReconcileGet;
+      // Drain microtask continuations past `await this.agentStorage.get(agentId)` so forwardStoredAgent queues before archiving.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+
+      // Intervening archive lands in storage before forwardStoredAgent executes in liveAgentUpdateTails.
+      const archivedAt = "2026-12-01T10:08:00.000Z";
+      storedRecord = { ...storedRecord, archivedAt, updatedAt: archivedAt };
+      releaseSlowEnrich();
+      await refreshPromise;
+
+      const updates = messages
+        .filter((m) => m.type === "agent_update")
+        .map((m) => (m.type === "agent_update" ? m.payload.kind : null));
+      expect(updates).toEqual(["remove"]);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("concurrent agent.unarchive.request waits for an in-flight unarchive agent_update flush before responding", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const cwd = "/tmp/paseo-concurrent-unarchive";
+    const workspaceId = cwd;
+    const project = createPersistedProjectRecord({
+      projectId: cwd,
+      rootPath: cwd,
+      kind: "non_git",
+      displayName: "repo",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+    });
+    const workspace = createPersistedWorkspaceRecord({
+      workspaceId,
+      projectId: cwd,
+      cwd,
+      kind: "directory",
+      displayName: "repo",
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T09:00:00.000Z",
+    });
+    let storedRecord: StoredAgentRecord = {
+      id: "agent-concurrent-unarchive",
+      provider: "codex",
+      cwd,
+      workspaceId,
+      createdAt: "2026-12-01T09:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      lastActivityAt: "2026-12-01T10:00:00.000Z",
+      lastUserMessageAt: null,
+      title: "Concurrent Unarchive",
+      labels: {},
+      lastStatus: "closed",
+      lastModeId: null,
+      config: { provider: "codex", cwd },
+      persistence: { provider: "codex", sessionId: "thread-conc" },
+      requiresAttention: false,
+      attentionReason: null,
+      attentionTimestamp: null,
+      archivedAt: "2026-12-01T10:01:00.000Z",
+    };
+
+    const providers = createProviderSnapshotManagerStub();
+    providers.listRegisteredProviderIds.mockReturnValue(["codex"]);
+    let releasePlacement!: () => void;
+    const blockPlacement = new Promise<void>((resolve) => {
+      releasePlacement = resolve;
+    });
+    let markEnteredPlacement!: () => void;
+    const enteredPlacement = new Promise<void>((resolve) => {
+      markEnteredPlacement = resolve;
+    });
+    let markReqBReachedFlush!: () => void;
+    const reqBReachedFlush = new Promise<void>((resolve) => {
+      markReqBReachedFlush = resolve;
+    });
+    let holdPlacementAfterSubscribe = false;
+    let unarchiveAttempts = 0;
+    let emitManagerEvent!: (event: unknown) => void;
+
+    const session = createSessionForTest({
+      messages,
+      providerSnapshotManager: providers.manager,
+      agentManager: {
+        subscribe: (listener: (event: unknown) => void) => {
+          emitManagerEvent = listener;
+          return () => {};
+        },
+        effectiveOptionsFor: () => ({}),
+        getAgent: () => null,
+        unarchiveSnapshot: async () => {
+          unarchiveAttempts += 1;
+          if (!storedRecord.archivedAt) return false;
+          storedRecord = {
+            ...storedRecord,
+            archivedAt: null,
+            updatedAt: "2026-12-01T10:02:00.000Z",
+          };
+          return true;
+        },
+        notifyAgentState: () => {
+          emitManagerEvent?.({
+            type: "agent_state",
+            agent: makeRaceManagedAgent(storedRecord),
+          });
+        },
+        getRegisteredProviderIds: () => ["codex"],
+      },
+      agentStorage: {
+        get: async (id: string) => {
+          if (id !== storedRecord.id) return null;
+          if (unarchiveAttempts >= 2) {
+            markReqBReachedFlush();
+          }
+          return storedRecord;
+        },
+        upsert: async (record: StoredAgentRecord) => {
+          storedRecord = record;
+        },
+        listAll: async () => [storedRecord],
+      },
+      workspaceRegistry: {
+        get: async (id: string) => {
+          if (id !== workspaceId) return null;
+          if (holdPlacementAfterSubscribe) {
+            holdPlacementAfterSubscribe = false;
+            markEnteredPlacement();
+            await blockPlacement;
+          }
+          return workspace;
+        },
+      },
+      projectRegistry: { get: async (id: string) => (id === cwd ? project : null) },
+    });
+
+    try {
+      session.updateClientCapabilities({ all_providers: true });
+      await session.handleMessage({
+        type: "fetch_agents_request",
+        requestId: "sub-all",
+        filter: { includeArchived: true },
+        subscribe: { subscriptionId: "sub-all" },
+      });
+      messages.length = 0;
+      holdPlacementAfterSubscribe = true;
+
+      const reqA = session.handleMessage({
+        type: "agent.unarchive.request",
+        agentId: storedRecord.id,
+        requestId: "req-unarchive-a",
+      });
+      await enteredPlacement;
+
+      // Second concurrent unarchive sees archivedAt already cleared while reqA's upsert is still queued.
+      let reqBSettled = false;
+      const reqB = (async () => {
+        await session.handleMessage({
+          type: "agent.unarchive.request",
+          agentId: storedRecord.id,
+          requestId: "req-unarchive-b",
+        });
+        reqBSettled = true;
+      })();
+      await reqBReachedFlush;
+      // Drain all runnable microtasks to prove reqB is waiting on the flush promise rather than merely mid-tick.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(reqBSettled).toBe(false);
+
+      releasePlacement();
+      await Promise.all([reqA, reqB]);
+
+      const eventOrder = messages
+        .filter((m) => m.type === "agent_update" || m.type === "agent.unarchive.response")
+        .map((m) => (m.type === "agent.unarchive.response" ? m.payload.requestId : "agent_update"));
+      expect(eventOrder[0]).toBe("agent_update");
+      expect(eventOrder.slice(1).sort()).toEqual(["req-unarchive-a", "req-unarchive-b"]);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("agent.unarchive.request rejects live internal agents with Unknown agent", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const unarchiveSnapshot = vi.fn(async () => true);
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        getAgent: (agentId: string) =>
+          agentId === "internal-live" ? { id: "internal-live", internal: true } : null,
+        unarchiveSnapshot,
+      },
+      agentStorage: {
+        get: async () => null,
+      },
+    });
+
+    try {
+      await session.handleMessage({
+        type: "agent.unarchive.request",
+        agentId: "internal-live",
+        requestId: "req-unarchive-internal",
+      });
+
+      expect(unarchiveSnapshot).not.toHaveBeenCalled();
+      expect(messages).toContainEqual({
+        type: "agent.unarchive.response",
+        payload: {
+          requestId: "req-unarchive-internal",
+          agentId: "internal-live",
+          error: "Unknown agent 'internal-live'",
+        },
+      });
+    } finally {
+      await session.cleanup();
     }
   });
 });

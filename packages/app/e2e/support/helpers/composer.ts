@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { createTempGitRepo } from "./workspace";
 import { connectSeedClient, type SeedDaemonClient } from "./seed-client";
@@ -9,6 +9,7 @@ import { getServerId } from "./server-id";
 import { waitForTabBar } from "./launcher";
 import { waitForSettledPosition } from "./sheet-layout";
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
+import { installComposerTextReader } from "../composer-text.mjs";
 
 export async function controlFileUploadCompletion(page: Page) {
   const gate = await installDaemonWebSocketGate(page);
@@ -23,8 +24,296 @@ function composerInput(page: Page) {
   return page.getByRole("textbox", { name: "Message agent..." }).first();
 }
 
-export function composerLocator(page: Page) {
+/** The agent composer's text box, found by its role and accessible name. */
+export function composerLocator(page: Page): Locator {
   return composerInput(page);
+}
+
+/**
+ * The agent composer the user can see. Hidden panes and retained tabs keep their composers
+ * mounted, so the first match in the page is not always on screen.
+ */
+export function visibleComposerLocator(page: Page): Locator {
+  return visibleComposers(page).first();
+}
+
+/** Exactly one agent composer is on screen. */
+export async function expectOneVisibleComposer(page: Page): Promise<void> {
+  await expect(visibleComposers(page)).toHaveCount(1);
+}
+
+function visibleComposers(page: Page): Locator {
+  return page.getByRole("textbox", { name: "Message agent..." }).filter({ visible: true });
+}
+
+/**
+ * A page means its agent composer. Pass a locator for any other composer text box, such as one
+ * inside a pane, a dialog or a plugin surface, or one with a different label.
+ */
+export type ComposerTarget = Page | Locator;
+
+function resolveComposer(target: ComposerTarget): Locator {
+  return "goto" in target ? composerInput(target) : target;
+}
+
+/** The composer holds exactly this text. */
+export async function expectComposerText(
+  target: ComposerTarget,
+  text: string | RegExp,
+  options?: { timeout?: number },
+): Promise<void> {
+  const current = expect.poll(
+    () => readComposerText(target),
+    options?.timeout === undefined ? undefined : { timeout: options.timeout },
+  );
+  if (typeof text === "string") await current.toBe(text);
+  else await current.toMatch(text);
+}
+
+/** The composer shows this placeholder while it is empty. */
+export async function expectComposerPlaceholder(
+  target: ComposerTarget,
+  placeholder: string,
+): Promise<void> {
+  await expect(resolveComposer(target)).toHaveAttribute("aria-placeholder", placeholder);
+}
+
+/** The composer's current text, for specs that compute with it. Prefer `expectComposerText`. */
+export async function readComposerText(target: ComposerTarget): Promise<string> {
+  const composer = resolveComposer(target);
+  await exposeComposerToPage(composer.page());
+  const text = await composer.evaluate((element) => window.__readComposerText?.(element) ?? null);
+  if (text === null) throw new Error("The composer target is not a composer text box");
+  return text;
+}
+
+declare global {
+  interface Window {
+    __composerTextOf?: (node: Node) => string;
+    __readComposerText?: (element: Element | null | undefined) => string | null;
+    __readComposerSelection?: (element: Element | null | undefined) => ComposerSelection | null;
+    __selectComposerRange?: (element: Element, selection: ComposerSelection) => void;
+    __typeInComposer?: (element: Element, edit: ComposerTypedEdit) => void;
+  }
+}
+
+/**
+ * Installs the composer access every helper uses: `window.__readComposerText(element)`,
+ * `window.__readComposerSelection(element)`, `window.__selectComposerRange(element, selection)` and
+ * `window.__typeInComposer(element, edit)`. They are the one place that knows how the editor lays
+ * out its text and selection: one paragraph per line, text offsets counting each line break as
+ * one, and each pill as the source text it stands for. Code that runs inside the browser, such as
+ * a frame recorder or a read in the same task as an action, calls them directly. Install them after the page has loaded and before that code
+ * runs.
+ */
+export async function exposeComposerToPage(page: Page): Promise<void> {
+  await page.evaluate(installComposerTextReader);
+  await page.evaluate(() => {
+    const editorOf = (element: Element | null | undefined): HTMLElement | null =>
+      element instanceof HTMLElement && element.matches("[data-prompt-editor]") ? element : null;
+    const linesOf = (editor: HTMLElement) => Array.from(editor.children);
+    // A pill reads as the exact source text it stands for, such as `@"src/app.ts"`.
+    const tokenSourceOf = (node: Node): string | null => {
+      if (!(node instanceof Element)) return null;
+      return node.getAttribute("data-token-source");
+    };
+    const textOf = (node: Node): string => {
+      if (!window.__composerTextOf) throw new Error("The composer text reader is not installed");
+      return window.__composerTextOf(node);
+    };
+    const offsetOf = (editor: HTMLElement, node: Node, offset: number): number => {
+      const lines = linesOf(editor);
+      if (node === editor) {
+        return (
+          lines
+            .slice(0, offset)
+            .reduce((total, line, index) => total + (index > 0 ? 1 : 0) + textOf(line).length, 0) +
+          (offset > 0 && offset < lines.length ? 1 : 0)
+        );
+      }
+      const lineIndex = lines.findIndex((line) => line.contains(node));
+      const line = lines[lineIndex];
+      if (!line) return 0;
+      const before = document.createRange();
+      before.setStart(line, 0);
+      before.setEnd(node, offset);
+      return (
+        lines
+          .slice(0, lineIndex)
+          .reduce((total, previous) => total + textOf(previous).length + 1, 0) +
+        textOf(before.cloneContents()).length
+      );
+    };
+    // The DOM point `remaining` characters into `parent`, stepping over each pill as a whole.
+    const pointIn = (parent: Node, remaining: number): [Node, number] | number => {
+      for (const [index, child] of Array.from(parent.childNodes).entries()) {
+        const source = tokenSourceOf(child);
+        if (source !== null) {
+          if (remaining === 0) return [parent, index];
+          if (remaining <= source.length) return [parent, index + 1];
+          remaining -= source.length;
+          continue;
+        }
+        if (child.nodeType === Node.TEXT_NODE) {
+          const length = (child.textContent ?? "").length;
+          if (remaining <= length) return [child, remaining];
+          remaining -= length;
+          continue;
+        }
+        const inner = pointIn(child, remaining);
+        if (typeof inner !== "number") return inner;
+        remaining = inner;
+      }
+      return remaining;
+    };
+    const pointAt = (editor: HTMLElement, offset: number): [Node, number] => {
+      let remaining = offset;
+      const lines = linesOf(editor);
+      for (const line of lines) {
+        const length = textOf(line).length;
+        if (remaining <= length) {
+          const point = pointIn(line, remaining);
+          return typeof point === "number" ? [line, 0] : point;
+        }
+        remaining -= length + 1;
+      }
+      const last = lines.at(-1) ?? editor;
+      return [last, last.childNodes.length];
+    };
+    // The editor reads a moved selection on the browser's next selection event. Announcing it now
+    // makes the editor, and the app, see the edit in the same task.
+    const announceSelection = () => document.dispatchEvent(new Event("selectionchange"));
+    const select = (editor: HTMLElement, selection: { start: number; end: number }) => {
+      const [anchorNode, anchorOffset] = pointAt(editor, selection.start);
+      const [focusNode, focusOffset] = pointAt(editor, selection.end);
+      document.getSelection()?.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset);
+      announceSelection();
+    };
+
+    window.__readComposerSelection = (element) => {
+      const editor = editorOf(element);
+      const selection = document.getSelection();
+      if (!editor || !selection?.anchorNode || !selection.focusNode) return null;
+      if (!editor.contains(selection.anchorNode) || !editor.contains(selection.focusNode))
+        return null;
+      const anchor = offsetOf(editor, selection.anchorNode, selection.anchorOffset);
+      const focus = offsetOf(editor, selection.focusNode, selection.focusOffset);
+      return { start: Math.min(anchor, focus), end: Math.max(anchor, focus) };
+    };
+    window.__selectComposerRange = (element, selection) => {
+      const editor = editorOf(element);
+      if (!editor) throw new Error("The composer target is not a composer text box");
+      select(editor, selection);
+    };
+    window.__typeInComposer = (element, edit) => {
+      const editor = editorOf(element);
+      if (!editor) throw new Error("The composer target is not a composer text box");
+      editor.focus();
+      document.getSelection()?.selectAllChildren(editor);
+      if (edit.text.includes("\n")) {
+        // Lines arrive as paragraphs together with their text, so no line reads as an Enter press.
+        const escape = (line: string) =>
+          line.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        const paragraphs = edit.text.split("\n").map((line) => `<p>${escape(line) || "<br>"}</p>`);
+        document.execCommand("insertHTML", false, paragraphs.join(""));
+      } else {
+        document.execCommand("insertText", false, edit.text);
+      }
+      const caret = edit.caret ?? edit.text.length;
+      select(editor, { start: caret, end: caret });
+    };
+  });
+}
+
+/** An edit applied as if typed: the resulting `text`. */
+export interface ComposerTypedEdit {
+  text: string;
+  /** Where the caret lands. Defaults to the end of the text. */
+  caret?: number;
+}
+
+/** An edit and the element to click before the app renders it. */
+export interface ComposerEditAndClick {
+  edit: ComposerTypedEdit;
+  click: Locator;
+}
+
+/** Text to type and the key to press before the app renders it. */
+export interface ComposerTextAndKey {
+  text: string;
+  key: string;
+}
+
+/** Where to move the caret and the key to press before the app renders the move. */
+export interface ComposerCaretAndKey {
+  offset: number;
+  key: string;
+}
+
+/**
+ * Replace the composer text and click `click` in the same task, so the click arrives before the
+ * app has rendered the edit.
+ */
+export async function typeInComposerAndClickBeforeRender(
+  target: ComposerTarget,
+  { edit, click }: ComposerEditAndClick,
+): Promise<void> {
+  const composer = await resolveComposer(target).elementHandle();
+  if (!composer) throw new Error("Composer input is not attached");
+  await exposeComposerToPage(click.page());
+  try {
+    await click.evaluate(
+      (clicked, { input, edit: change }) => {
+        window.__typeInComposer?.(input, change);
+        if (!(clicked instanceof HTMLElement)) {
+          throw new Error("Click target is not an HTML element");
+        }
+        clicked.click();
+      },
+      { input: composer, edit },
+    );
+  } finally {
+    await composer.dispose();
+  }
+}
+
+/**
+ * Replace the composer text with the caret at its end and press `key` one microtask later, before
+ * the app has rendered the edit or filtered its suggestions. Resolves after the next frame.
+ */
+export async function typeInComposerAndPressBeforeRender(
+  target: ComposerTarget,
+  input: ComposerTextAndKey,
+): Promise<void> {
+  const composer = resolveComposer(target);
+  await exposeComposerToPage(composer.page());
+  await composer.evaluate(async (element, { text, key }) => {
+    window.__typeInComposer?.(element, { text });
+    await Promise.resolve();
+    element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  }, input);
+}
+
+/**
+ * Move the caret to `offset` and press `key` in the same task, so the key arrives before the app
+ * has rendered the caret move.
+ */
+export async function moveComposerCaretAndPressBeforeRender(
+  target: ComposerTarget,
+  { offset, key }: ComposerCaretAndKey,
+): Promise<void> {
+  const composer = resolveComposer(target);
+  await exposeComposerToPage(composer.page());
+  await composer.evaluate(
+    (element, input) => {
+      window.__selectComposerRange?.(element, { start: input.offset, end: input.offset });
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", { key: input.key, bubbles: true, cancelable: true }),
+      );
+    },
+    { offset, key },
+  );
 }
 
 export async function expectComposerVisible(
@@ -37,13 +326,8 @@ export async function expectComposerVisible(
 }
 
 export async function expectComposerDisabled(page: Page): Promise<void> {
-  // React Native TextInput with editable={false} renders as <textarea readonly> on web,
-  // not <textarea disabled>. Use not.toBeEditable() to match either form.
+  // A disabled composer is a read-only text box, which not.toBeEditable() reads.
   await expect(composerInput(page)).not.toBeEditable({ timeout: 10_000 });
-}
-
-export async function expectComposerDraft(page: Page, text: string): Promise<void> {
-  await expect(composerInput(page)).toHaveValue(text, { timeout: 5_000 });
 }
 
 export async function expectComposerEditable(page: Page): Promise<void> {
@@ -93,7 +377,7 @@ export async function sendDraftToQueue(page: Page): Promise<void> {
 export async function holdSendButton(page: Page, label: string): Promise<void> {
   await page.getByRole("button", { name: label, exact: true }).hover();
   await page.mouse.down();
-  await expect(composerInput(page)).toHaveValue("", { timeout: 5_000 });
+  await expectComposerText(page, "");
   await page.mouse.up();
 }
 
@@ -184,26 +468,35 @@ interface TransferFile {
   buffer: Buffer;
 }
 
-function createFileTransfer(page: Page, files: TransferFile[]) {
+function createFileTransfer(page: Page, files: TransferFile[], text?: string) {
   return page.evaluateHandle(
-    (entries) => {
+    ({ entries, plainText }) => {
       const transfer = new DataTransfer();
+      if (plainText !== undefined) transfer.setData("text/plain", plainText);
       for (const { name, mimeType, base64 } of entries) {
         const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
         transfer.items.add(new File([bytes], name, { type: mimeType }));
       }
       return transfer;
     },
-    files.map(({ name, mimeType, buffer }) => ({
-      name,
-      mimeType,
-      base64: buffer.toString("base64"),
-    })),
+    {
+      entries: files.map(({ name, mimeType, buffer }) => ({
+        name,
+        mimeType,
+        base64: buffer.toString("base64"),
+      })),
+      plainText: text,
+    },
   );
 }
 
-export async function pasteFilesIntoComposer(page: Page, files: TransferFile[]): Promise<boolean> {
-  const clipboardData = await createFileTransfer(page, files);
+/** Paste files, with optional plain text, and report whether the composer cancelled the paste. */
+export async function pasteFilesIntoComposer(
+  page: Page,
+  files: TransferFile[],
+  options?: { text?: string },
+): Promise<boolean> {
+  const clipboardData = await createFileTransfer(page, files, options?.text);
   try {
     const input = composerInput(page);
     await input.focus();
@@ -375,7 +668,7 @@ export async function openGithubWorkspace(
   };
 }
 
-const COMPOSER_TEST_IMAGE_BASE64 =
+export const COMPOSER_TEST_IMAGE_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 export async function attachComposerTestImage(page: Page): Promise<void> {
@@ -431,28 +724,35 @@ export async function selectComposerDraftRange(
   end: number,
 ): Promise<void> {
   await composerInput(page).focus();
+  await exposeComposerToPage(page);
   await composerInput(page).evaluate(
-    (element, selection) => {
-      const input = element as HTMLTextAreaElement;
-      input.setSelectionRange(selection.start, selection.end);
-      input.dispatchEvent(new Event("select", { bubbles: true }));
-    },
+    (element, selection) => window.__selectComposerRange?.(element, selection),
     { start, end },
   );
 }
+export interface ComposerSelection {
+  start: number;
+  end: number;
+}
+
+/**
+ * The composer's selection as text offsets, or null while the page's selection is outside it, as
+ * when a replacement editor has not restored its caret yet. A caret has `start === end`.
+ */
+export async function readComposerSelection(
+  target: ComposerTarget,
+): Promise<ComposerSelection | null> {
+  const composer = resolveComposer(target);
+  await exposeComposerToPage(composer.page());
+  return composer.evaluate((element) => window.__readComposerSelection?.(element) ?? null);
+}
+
 export async function expectComposerDraftSelection(
-  page: Page,
+  target: ComposerTarget,
   start: number,
   end: number,
 ): Promise<void> {
-  await expect
-    .poll(() =>
-      composerInput(page).evaluate((element) => {
-        const input = element as HTMLTextAreaElement;
-        return [input.selectionStart, input.selectionEnd];
-      }),
-    )
-    .toEqual([start, end]);
+  await expect.poll(() => readComposerSelection(target)).toEqual({ start, end });
 }
 export async function expectComposerFullscreenControls(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Exit fullscreen", exact: true })).toBeVisible();
@@ -532,16 +832,21 @@ export async function activateRetainedComposerTab(page: Page, title: string): Pr
   await option.evaluate((element) => (element as HTMLElement).click());
 }
 
+interface ComposerGeometryFrame {
+  input: number;
+  root: number;
+}
+
 export async function recordVisibleComposerGeometry(page: Page): Promise<void> {
   await page.evaluate(() => {
-    const frames: { input: number; root: number }[] = [];
+    const frames: ComposerGeometryFrame[] = [];
     Reflect.set(window, "__composerGeometryFrames", frames);
     let running = true;
     const tick = () => {
       if (!running) return;
       for (const root of document.querySelectorAll('[data-testid="message-input-root"]')) {
         if (root.getClientRects().length === 0) continue;
-        const input = root.querySelector("textarea");
+        const input = root.querySelector("[data-prompt-editor]");
         if (input)
           frames.push({
             input: input.getBoundingClientRect().height,
@@ -557,12 +862,9 @@ export async function recordVisibleComposerGeometry(page: Page): Promise<void> {
   });
 }
 export async function expectNoCollapsedVisibleComposer(page: Page): Promise<void> {
-  const frames = await page.evaluate(() => {
+  const frames = await page.evaluate((): ComposerGeometryFrame[] => {
     Reflect.get(window, "__stopComposerGeometry")?.();
-    return Reflect.get(window, "__composerGeometryFrames") as {
-      input: number;
-      root: number;
-    }[];
+    return Reflect.get(window, "__composerGeometryFrames");
   });
   expect(frames.length).toBeGreaterThan(0);
   expect(frames.filter((frame) => frame.root < 42 || frame.input < 42)).toEqual([]);
@@ -630,27 +932,33 @@ export async function roundTripComposerTabBeforePaint(
   expect(result.focused, "returning on touch must leave the composer unfocused").toBe(false);
 }
 
-/** Paste both clipboard representations through the browser's normal paste command. */
-export async function pasteRichTextIntoComposer({
+/** Paste the supplied clipboard formats through the browser's normal paste command. */
+export async function pasteClipboardIntoComposer({
   page,
   html,
   text,
+  png,
 }: {
   page: Page;
-  html: string;
-  text: string;
+  html?: string;
+  text?: string;
+  png?: Buffer;
 }): Promise<void> {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.evaluate(
-    async ({ html: richHtml, text: plainText }) => {
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          "text/html": new Blob([richHtml], { type: "text/html" }),
-          "text/plain": new Blob([plainText], { type: "text/plain" }),
-        }),
-      ]);
+    async ({ text: plainText, html: richHtml, pngBase64 }) => {
+      const formats: Record<string, Blob> = {};
+      if (plainText !== undefined)
+        formats["text/plain"] = new Blob([plainText], { type: "text/plain" });
+      if (richHtml !== undefined)
+        formats["text/html"] = new Blob([richHtml], { type: "text/html" });
+      if (pngBase64 !== undefined) {
+        const bytes = Uint8Array.from(atob(pngBase64), (char) => char.charCodeAt(0));
+        formats["image/png"] = new Blob([bytes], { type: "image/png" });
+      }
+      await navigator.clipboard.write([new ClipboardItem(formats)]);
     },
-    { html, text },
+    { text, html, pngBase64: png?.toString("base64") },
   );
   await composerInput(page).press("ControlOrMeta+v");
 }

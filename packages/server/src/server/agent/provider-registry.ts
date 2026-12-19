@@ -12,8 +12,9 @@ import type {
   AgentSession,
   AgentStreamEvent,
   FetchCatalogOptions,
-  ProviderRefreshContext,
   ProviderCatalog,
+  ProviderInstanceIdentity,
+  ProviderRefreshContext,
   ResolveAgentCreateConfigInput,
   ResolveAgentCreateConfigResult,
   ResolveAgentDefaultModeInput,
@@ -47,8 +48,13 @@ import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { TraeACPAgentClient } from "./providers/trae-acp-agent.js";
 import { MockLoadTestAgentClient } from "./providers/mock-load-test-agent.js";
 import { MockSlowProviderClient } from "./providers/mock-slow-provider.js";
-import { convertLegacyOptions } from "./option-controls.js";
+import {
+  convertLegacyOptions,
+  MalformedLegacyOptionError,
+  resolveAdapter,
+} from "./option-controls.js";
 import { mergeProviderOptions } from "./provider-options.js";
+import { formatProviderDiagnostic } from "./providers/diagnostic-utils.js";
 import {
   AGENT_PROVIDER_DEFINITIONS,
   BUILTIN_PROVIDER_IDS,
@@ -65,19 +71,41 @@ export type { AgentProviderDefinition };
 
 export { AGENT_PROVIDER_DEFINITIONS, getAgentProviderDefinition };
 
+export interface ProviderPresentationConfig {
+  label: string;
+  description: string;
+  order?: number;
+}
+
+export interface ProviderRuntimeConfig {
+  definition: Omit<AgentProviderDefinition, "label" | "description">;
+  runtimeSettings?: ProviderRuntimeSettings;
+  profileModels: ProviderProfileModel[];
+  additionalModels: ProviderProfileModel[];
+  profileModelsAreAdditive: boolean;
+  enabled: boolean;
+  derivedFromProviderId: string | null;
+  providerOptions?: ProviderOptions;
+  configurationError?: string;
+}
+
 export interface ProviderDefinition extends AgentProviderDefinition {
   /** Allows ownership checks even when the profile has no active client. */
   nativeSessionStoreKey?: AgentClient["nativeSessionStoreKey"];
-  /** Effective inputs after overrides and inheritance; plugin registrations are owned separately. */
-  configuration: Omit<ResolvedProvider, "createBaseClient" | "contract"> | null;
+  /** Presentation fields whose edits update snapshots without reloading runtime or catalogs. */
+  presentation: ProviderPresentationConfig;
+  /** Runtime inputs after overrides and inheritance; plugin registrations are owned separately. */
+  configuration: ProviderRuntimeConfig | null;
   iconSvg?: string;
   enabled: boolean;
   /**
    * The id of another *registered* provider this one extends (e.g. a Z.AI
-   * profile that extends "claude"). null for built-in providers and for
-   * generic ACP providers (which only extend the literal "acp" sentinel).
+   * profile that extends "claude"). null for built-in providers, for generic
+   * ACP providers (which only extend the literal "acp" sentinel), and for
+   * unresolved extends targets in error state.
    */
   derivedFromProviderId: string | null;
+  configurationError?: string;
   supportsLaunchWrap: boolean;
   createClient: (logger: Logger) => AgentClient;
   resolveCreateConfig: (input: ResolveAgentCreateConfigInput) => ResolveAgentCreateConfigResult;
@@ -110,7 +138,11 @@ export interface RegisteredProviderDefinition extends AgentProviderDefinition {
   requiresConfiguration?: boolean;
   iconSvg?: string;
   supportsLaunchWrap: boolean;
-  createClient: (logger: Logger, runtimeSettings?: ProviderRuntimeSettings) => AgentClient;
+  createClient: (
+    logger: Logger,
+    runtimeSettings?: ProviderRuntimeSettings,
+    providerInstance?: ProviderInstanceIdentity,
+  ) => AgentClient;
 }
 
 export interface BuildProviderRegistryOptions {
@@ -129,11 +161,7 @@ interface ProviderClientFactoryOptions extends Pick<
   "workspaceGitService" | "managedProcesses" | "ompRuntime"
 > {
   openCodeBridge?: OpenCodeBridge;
-  customProvider?: {
-    id: string;
-    label: string;
-    extends: string;
-  };
+  providerInstance?: ProviderInstanceIdentity;
 }
 
 type ProviderClientFactory = (
@@ -142,8 +170,11 @@ type ProviderClientFactory = (
   options?: ProviderClientFactoryOptions,
 ) => AgentClient;
 
+type ResolvedProviderDefinition = AgentProviderDefinition & { iconSvg?: string };
+
 interface ResolvedProvider {
-  definition: AgentProviderDefinition;
+  definition: ResolvedProviderDefinition;
+  order?: number;
   runtimeSettings?: ProviderRuntimeSettings;
   profileModels: ProviderProfileModel[];
   additionalModels: ProviderProfileModel[];
@@ -151,6 +182,7 @@ interface ResolvedProvider {
   enabled: boolean;
   derivedFromProviderId: string | null;
   providerOptions?: ProviderOptions;
+  configurationError?: string;
   createBaseClient: (logger: Logger) => AgentClient;
   contract: ProviderContract;
 }
@@ -186,7 +218,7 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
   codex: (logger, runtimeSettings, options) =>
     new CodexAppServerAgentClient(logger, runtimeSettings, {
       workspaceGitService: options?.workspaceGitService,
-      customProvider: options?.customProvider,
+      providerInstance: options?.providerInstance,
     }),
   copilot: (logger, runtimeSettings) =>
     new CopilotACPAgentClient({
@@ -232,14 +264,6 @@ function getCursorACPCommand(
   return ["cursor-agent", "acp"];
 }
 
-function getProviderClientFactory(provider: string): ProviderClientFactory {
-  const factory = PROVIDER_CLIENT_FACTORIES[provider];
-  if (!factory) {
-    throw new Error(`No provider client factory registered for '${provider}'`);
-  }
-  return factory;
-}
-
 function toRuntimeSettings(override?: ProviderOverride): ProviderRuntimeSettings | undefined {
   if (!override?.command && !override?.env && !override?.disallowedTools) {
     return undefined;
@@ -282,9 +306,9 @@ function mergeRuntimeSettings(
 }
 
 function applyOverrideToDefinition(
-  definition: AgentProviderDefinition,
+  definition: ResolvedProviderDefinition,
   override?: ProviderOverride,
-): AgentProviderDefinition {
+): ResolvedProviderDefinition {
   if (!override) {
     return definition;
   }
@@ -298,9 +322,9 @@ function applyOverrideToDefinition(
 
 function createDerivedDefinition(
   providerId: string,
-  baseDefinition: AgentProviderDefinition,
+  baseDefinition: ResolvedProviderDefinition,
   override: ProviderOverride,
-): AgentProviderDefinition {
+): ResolvedProviderDefinition {
   if (!override.label) {
     throw new Error(`Custom provider '${providerId}' requires a label`);
   }
@@ -335,6 +359,9 @@ function mapRuntimeInfo(provider: AgentProvider, runtimeInfo: AgentRuntimeInfo):
 }
 
 function mapStreamEvent(provider: AgentProvider, event: AgentStreamEvent): AgentStreamEvent {
+  if (event.type === "model_changed") {
+    return { ...event, provider, runtimeInfo: mapRuntimeInfo(provider, event.runtimeInfo) };
+  }
   return {
     ...event,
     provider,
@@ -453,7 +480,11 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
     get steerActiveTurn() {
       return inner.steerActiveTurn?.bind(inner);
     },
-    subscribe: (callback) => inner.subscribe((event) => callback(mapStreamEvent(provider, event))),
+    subscribe: (callback, options) =>
+      inner.subscribe(
+        (event, delivery) => callback(mapStreamEvent(provider, event), delivery),
+        options,
+      ),
     async *streamHistory() {
       for await (const event of inner.streamHistory()) {
         yield mapStreamEvent(provider, event);
@@ -753,15 +784,33 @@ function createRegistryEntry(
     return { discovered: true, catalog };
   };
 
-  const { createBaseClient: _createBaseClient, contract: _contract, ...configuration } = resolved;
+  const { label, description, ...runtimeDefinition } = resolved.definition;
+  const presentation: ProviderPresentationConfig = {
+    label,
+    description,
+    ...(resolved.order !== undefined ? { order: resolved.order } : {}),
+  };
+  const configuration: ProviderRuntimeConfig = {
+    definition: runtimeDefinition,
+    runtimeSettings: resolved.runtimeSettings,
+    profileModels: resolved.profileModels,
+    additionalModels: resolved.additionalModels,
+    profileModelsAreAdditive: resolved.profileModelsAreAdditive,
+    enabled: resolved.enabled,
+    derivedFromProviderId: resolved.derivedFromProviderId,
+    providerOptions: resolved.providerOptions,
+    ...(resolved.configurationError ? { configurationError: resolved.configurationError } : {}),
+  };
   return {
     ...resolved.definition,
     nativeSessionStoreKey: modelClient.nativeSessionStoreKey,
     catalogRefresh:
       resolved.definition.catalogRefresh ?? modelClient.catalogRefresh ?? "background",
+    presentation,
     configuration,
     enabled: resolved.enabled,
     derivedFromProviderId: resolved.derivedFromProviderId,
+    ...(resolved.configurationError ? { configurationError: resolved.configurationError } : {}),
     supportsLaunchWrap: resolved.contract.supportsLaunchWrap === true,
     createClient: (providerLogger: Logger) =>
       createResolvedProviderClient(providerLogger, provider, resolved),
@@ -797,19 +846,101 @@ function createResolvedProviderClient(
   );
 }
 
-interface RegisteredProvider {
-  definition: AgentProviderDefinition;
-  createClient: ProviderClientFactory;
-  contract: ProviderContract;
-  runtimeSettings?: ProviderRuntimeSettings;
-  override?: ProviderOverride;
+function createConfigurationErrorClient(
+  provider: AgentProvider,
+  errorMessage: string,
+): AgentClient {
+  return {
+    provider,
+    capabilities: {
+      supportsStreaming: false,
+      supportsSessionPersistence: false,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsReasoningStream: false,
+      supportsToolInvocations: false,
+    },
+    createSession: async () => {
+      throw new Error(errorMessage);
+    },
+    resumeSession: async () => {
+      throw new Error(errorMessage);
+    },
+    isAvailable: async () => false,
+    checkAvailability: async () => ({ status: "error", message: errorMessage }),
+    fetchCatalog: async () => {
+      throw new Error(errorMessage);
+    },
+    getDiagnostic: async () => ({
+      diagnostic: formatProviderDiagnostic(provider, [{ label: "Error", value: errorMessage }]),
+    }),
+  };
 }
 
-function resolveRegisteredProvider(input: RegisteredProvider): ResolvedProvider {
-  const { definition, override, contract } = input;
+function registerBuiltinProviders(
+  options: Pick<
+    BuildProviderRegistryOptions,
+    "workspaceGitService" | "managedProcesses" | "ompRuntime" | "openCodeBridge" | "isDev"
+  >,
+): Map<string, RegisteredProviderDefinition> {
+  const registered = new Map<string, RegisteredProviderDefinition>();
+  const definitions = options.isDev
+    ? [...AGENT_PROVIDER_DEFINITIONS, ...DEV_AGENT_PROVIDER_DEFINITIONS]
+    : AGENT_PROVIDER_DEFINITIONS;
+
+  for (const definition of definitions) {
+    const factory = PROVIDER_CLIENT_FACTORIES[definition.id];
+    if (!factory) {
+      throw new Error(`No provider client factory registered for '${definition.id}'`);
+    }
+    registered.set(definition.id, {
+      ...definition,
+      supportsLaunchWrap: PROVIDER_CONTRACTS[definition.id]?.supportsLaunchWrap === true,
+      createClient: (logger, runtimeSettings, providerInstance) =>
+        factory(logger, runtimeSettings, {
+          workspaceGitService: options.workspaceGitService,
+          managedProcesses: options.managedProcesses,
+          ompRuntime: options.ompRuntime,
+          openCodeBridge: options.openCodeBridge,
+          providerInstance,
+        }),
+    });
+  }
+
+  return registered;
+}
+
+function pickAgentProviderDefinition(
+  definition: RegisteredProviderDefinition,
+): ResolvedProviderDefinition {
+  const {
+    createClient: _createClient,
+    supportsLaunchWrap: _supportsLaunchWrap,
+    requiresConfiguration: _requiresConfiguration,
+    ...providerDefinition
+  } = definition;
+  return providerDefinition;
+}
+
+function resolveRegisteredProvider(input: {
+  definition: RegisteredProviderDefinition;
+  runtimeSettings?: ProviderRuntimeSettings;
+  override?: ProviderOverride;
+}): ResolvedProvider {
+  const { definition, override } = input;
+  const resolvedDefinition = applyOverrideToDefinition(
+    pickAgentProviderDefinition(definition),
+    override,
+  );
   const runtimeSettings = mergeRuntimeSettings(input.runtimeSettings, toRuntimeSettings(override));
+  const instanceIdentity: ProviderInstanceIdentity = {
+    id: definition.id,
+    label: resolvedDefinition.label,
+    extends: null,
+  };
   return {
-    definition: applyOverrideToDefinition(definition, override),
+    definition: resolvedDefinition,
+    order: override?.order,
     runtimeSettings,
     profileModels: override?.models ?? [],
     additionalModels: override?.additionalModels ?? [],
@@ -817,54 +948,44 @@ function resolveRegisteredProvider(input: RegisteredProvider): ResolvedProvider 
     enabled: override?.enabled ?? definition.enabledByDefault ?? true,
     derivedFromProviderId: null,
     providerOptions: configuredProviderOptions(override),
-    createBaseClient: (logger) => input.createClient(logger, runtimeSettings),
-    contract,
+    createBaseClient: (logger) =>
+      definition.createClient(logger, runtimeSettings, instanceIdentity),
+    contract: { supportsLaunchWrap: definition.supportsLaunchWrap },
   };
 }
 
-function buildResolvedBuiltinProviders(
-  providerOverrides: Record<string, ProviderOverride>,
-  runtimeSettings: AgentProviderRuntimeSettingsMap | undefined,
-  options: Pick<
-    BuildProviderRegistryOptions,
-    "workspaceGitService" | "managedProcesses" | "ompRuntime" | "openCodeBridge"
-  >,
-  isDev: boolean,
-): Map<string, ResolvedProvider> {
-  const resolvedProviders = new Map<string, ResolvedProvider>();
-
-  const definitions = isDev
-    ? [...AGENT_PROVIDER_DEFINITIONS, ...DEV_AGENT_PROVIDER_DEFINITIONS]
-    : AGENT_PROVIDER_DEFINITIONS;
-
-  for (const definition of definitions) {
-    const override = providerOverrides[definition.id];
-    const factory = getProviderClientFactory(definition.id);
-    resolvedProviders.set(
-      definition.id,
-      resolveRegisteredProvider({
-        definition,
-        override,
-        runtimeSettings: runtimeSettings?.[definition.id],
-        createClient: (logger, settings) =>
-          factory(logger, settings, {
-            workspaceGitService: options.workspaceGitService,
-            managedProcesses: options.managedProcesses,
-            ompRuntime: options.ompRuntime,
-            openCodeBridge: options.openCodeBridge,
-          }),
-        contract: PROVIDER_CONTRACTS[definition.id] ?? NO_LAUNCH_WRAP_CONTRACT,
-      }),
-    );
+function createCustomAcpClient(
+  providerId: string,
+  override: ProviderOverride,
+  command: [string, ...string[]],
+  logger: Logger,
+): AgentClient {
+  const acpOptions = {
+    logger,
+    command,
+    env: override.env,
+    providerId,
+    label: override.label ?? providerId,
+  };
+  if (providerId === "cursor") {
+    return new CursorACPAgentClient(acpOptions);
   }
-
-  return resolvedProviders;
+  if (providerId === "kimi") {
+    return new KimiACPAgentClient(acpOptions);
+  }
+  if (providerId === "kiro") {
+    return new KiroACPAgentClient(acpOptions);
+  }
+  if (providerId === "traecli") {
+    return new TraeACPAgentClient(acpOptions);
+  }
+  return new GenericACPAgentClient(acpOptions);
 }
 
 function addDerivedProviders(
+  registeredBases: ReadonlyMap<string, RegisteredProviderDefinition>,
   resolvedProviders: Map<string, ResolvedProvider>,
   providerOverrides: Record<string, ProviderOverride>,
-  options: Pick<BuildProviderRegistryOptions, "managedProcesses" | "openCodeBridge">,
 ): void {
   for (const [providerId, override] of Object.entries(providerOverrides)) {
     if (resolvedProviders.has(providerId) || BUILTIN_PROVIDER_IDS.includes(providerId)) {
@@ -895,6 +1016,7 @@ function addDerivedProviders(
           },
           override,
         ),
+        order: override.order,
         runtimeSettings: toRuntimeSettings(override),
         profileModels: override.models ?? [],
         additionalModels: override.additionalModels ?? [],
@@ -902,51 +1024,65 @@ function addDerivedProviders(
         enabled: override.enabled !== false,
         derivedFromProviderId: null,
         providerOptions: configuredProviderOptions(override),
-        createBaseClient: (logger) => {
-          const acpOptions = {
-            logger,
-            command,
-            env: override.env,
-            providerId,
-            label: override.label ?? providerId,
-          };
-          if (providerId === "cursor") {
-            return new CursorACPAgentClient(acpOptions);
-          }
-          if (providerId === "kimi") {
-            return new KimiACPAgentClient(acpOptions);
-          }
-          if (providerId === "kiro") {
-            return new KiroACPAgentClient(acpOptions);
-          }
-          if (providerId === "traecli") {
-            return new TraeACPAgentClient(acpOptions);
-          }
-          return new GenericACPAgentClient(acpOptions);
-        },
+        createBaseClient: (logger) => createCustomAcpClient(providerId, override, command, logger),
         contract: CUSTOM_ACP_PROVIDER_CONTRACT,
       });
       continue;
     }
 
+    if (!override.label) {
+      throw new Error(`Custom provider '${providerId}' requires a label`);
+    }
+
     const baseProviderId = override.extends;
-    const baseProvider = resolvedProviders.get(baseProviderId);
-    if (!baseProvider) {
-      throw new Error(
-        `Custom provider '${providerId}' extends unknown provider '${baseProviderId}'`,
-      );
+    const baseRegistered = registeredBases.get(baseProviderId);
+    const baseResolved = resolvedProviders.get(baseProviderId);
+    if (!baseRegistered || !baseResolved) {
+      const errorMessage = `Custom provider '${providerId}' extends unknown provider '${baseProviderId}'`;
+      resolvedProviders.set(providerId, {
+        definition: {
+          id: providerId,
+          label: override.label,
+          description: override.description ?? "",
+          defaultModeId: null,
+          modes: [],
+        },
+        order: override.order,
+        runtimeSettings: toRuntimeSettings(override),
+        profileModels: override.models ?? [],
+        additionalModels: override.additionalModels ?? [],
+        profileModelsAreAdditive: false,
+        enabled: override.enabled !== false,
+        derivedFromProviderId: null,
+        providerOptions: configuredProviderOptions(override),
+        configurationError: errorMessage,
+        createBaseClient: () => createConfigurationErrorClient(providerId, errorMessage),
+        contract: NO_LAUNCH_WRAP_CONTRACT,
+      });
+      continue;
     }
 
     const mergedRuntimeSettings = mergeRuntimeSettings(
-      baseProvider.runtimeSettings,
+      baseResolved.runtimeSettings,
       toRuntimeSettings(override),
     );
-    const baseDefinition = baseProvider.definition;
-    const baseFactory = getProviderClientFactory(baseProviderId);
-    const providerOptions = configuredProviderOptions(override) ?? baseProvider.providerOptions;
+    const adapter = resolveAdapter({
+      provider: baseProviderId,
+      extendsOf: (id) => resolvedProviders.get(id)?.derivedFromProviderId,
+    });
+    const providerOptions = mergeProviderOptions(
+      convertLayerOptions(adapter, baseResolved.providerOptions),
+      convertLayerOptions(adapter, configuredProviderOptions(override)),
+    );
+    const instanceIdentity: ProviderInstanceIdentity = {
+      id: providerId,
+      label: override.label,
+      extends: baseProviderId,
+    };
 
     resolvedProviders.set(providerId, {
-      definition: createDerivedDefinition(providerId, baseDefinition, override),
+      definition: createDerivedDefinition(providerId, baseResolved.definition, override),
+      order: override.order,
       runtimeSettings: mergedRuntimeSettings,
       profileModels: override.models ?? [],
       additionalModels: override.additionalModels ?? [],
@@ -955,16 +1091,8 @@ function addDerivedProviders(
       derivedFromProviderId: baseProviderId,
       providerOptions,
       createBaseClient: (logger) =>
-        baseFactory(logger, mergedRuntimeSettings, {
-          managedProcesses: options.managedProcesses,
-          openCodeBridge: options.openCodeBridge,
-          customProvider: {
-            id: providerId,
-            label: override.label ?? providerId,
-            extends: baseProviderId,
-          },
-        }),
-      contract: baseProvider.contract,
+        baseRegistered.createClient(logger, mergedRuntimeSettings, instanceIdentity),
+      contract: baseResolved.contract,
     });
   }
 }
@@ -975,19 +1103,16 @@ export function buildProviderRegistry(
 ): Record<AgentProvider, ProviderDefinition> {
   const runtimeSettings = options?.runtimeSettings;
   const providerOverrides = options?.providerOverrides ?? {};
-  const resolvedProviders = buildResolvedBuiltinProviders(
-    providerOverrides,
-    runtimeSettings,
-    {
-      workspaceGitService: options?.workspaceGitService,
-      managedProcesses: options?.managedProcesses,
-      ompRuntime: options?.ompRuntime,
-      openCodeBridge: options?.openCodeBridge,
-    },
-    options?.isDev === true,
-  );
+  const registeredBases = registerBuiltinProviders({
+    workspaceGitService: options?.workspaceGitService,
+    managedProcesses: options?.managedProcesses,
+    ompRuntime: options?.ompRuntime,
+    openCodeBridge: options?.openCodeBridge,
+    isDev: options?.isDev === true,
+  });
+
   for (const [provider, definition] of Object.entries(options?.pluginProviders ?? {})) {
-    if (resolvedProviders.has(provider)) {
+    if (registeredBases.has(provider)) {
       throw new Error(`Plugin provider '${provider}' conflicts with a built-in provider`);
     }
     const override = providerOverrides[provider];
@@ -997,21 +1122,22 @@ export function buildProviderRegistry(
       logger.warn({ provider }, "Plugin provider shadowed by configured provider");
       continue;
     }
+    registeredBases.set(provider, definition);
+  }
+
+  const resolvedProviders = new Map<string, ResolvedProvider>();
+  for (const [provider, definition] of registeredBases) {
     resolvedProviders.set(
       provider,
       resolveRegisteredProvider({
         definition,
-        override,
+        override: providerOverrides[provider],
         runtimeSettings: runtimeSettings?.[provider],
-        createClient: definition.createClient,
-        contract: { supportsLaunchWrap: definition.supportsLaunchWrap },
       }),
     );
   }
-  addDerivedProviders(resolvedProviders, providerOverrides, {
-    managedProcesses: options?.managedProcesses,
-    openCodeBridge: options?.openCodeBridge,
-  });
+
+  addDerivedProviders(registeredBases, resolvedProviders, providerOverrides);
 
   return Object.fromEntries(
     [...resolvedProviders.entries()].map(([provider, resolved]) => [
@@ -1072,6 +1198,23 @@ export async function shutdownAgentClients(
       }
     }),
   );
+}
+
+/**
+ * Converts one layer's deprecated option spellings before layers merge, so an explicit value on
+ * a profile beats the base's current spelling of the same option. A malformed value stays as
+ * written and fails the call that reads it.
+ */
+function convertLayerOptions(
+  adapter: string,
+  options: ProviderOptions | undefined,
+): ProviderOptions | undefined {
+  try {
+    return convertLegacyOptions({ provider: adapter, options });
+  } catch (error) {
+    if (error instanceof MalformedLegacyOptionError) return options;
+    throw error;
+  }
 }
 
 function configuredProviderOptions(

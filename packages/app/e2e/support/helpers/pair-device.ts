@@ -10,8 +10,10 @@ import {
 } from "./settings";
 import { expectAppRoute } from "./route-assertions";
 import { wsRoutePatternForPort } from "./daemon-port";
-import { decodeWsTextFrame } from "./ws-frames";
+import { connectDaemonClient } from "./daemon-client-loader";
+import { decodeWsTextFrame, parseWsJsonFrame } from "./ws-frames";
 import { goToSetupStep, showSetupAgainFromSettings } from "./onboarding";
+import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
 interface PairingHostInput {
@@ -94,29 +96,10 @@ export async function expandConnectedClientRow(page: Page, title: string | RegEx
   await expect(card.getByText("Access", { exact: true }).first()).toBeVisible();
 }
 
-export async function returnFromRelayToWaysToConnect(page: Page): Promise<void> {
-  await page
-    .getByTestId("devices-relay-pairing")
-    .getByRole("button", { name: "Back", exact: true })
-    .click();
-  await expect(page.getByTestId("devices-relay")).toBeVisible();
-  await expect(page.getByRole("switch", { name: "Tailscale", exact: true })).toBeVisible();
-}
-
-export async function openPairDeviceWaysSheet(page: Page): Promise<void> {
-  await expect(page.getByTestId("devices-pair-button")).toBeVisible();
+/** Hosts without daemon accounts keep the `Pair a device` sheet of ways to connect. */
+async function openLegacyPairDeviceSheet(page: Page): Promise<void> {
   await page.getByTestId("devices-pair-button").click();
   await expect(page.getByTestId("devices-relay")).toBeVisible();
-}
-
-async function ensurePairDeviceWaysSheetOpen(page: Page): Promise<void> {
-  const relayRow = page.getByTestId("devices-relay");
-  const pairButton = page.getByTestId("devices-pair-button");
-  await relayRow.or(pairButton).first().waitFor({ state: "visible" });
-  if (!(await relayRow.isVisible())) {
-    await pairButton.click();
-    await expect(relayRow).toBeVisible();
-  }
 }
 
 export async function preparePairingHost(
@@ -129,7 +112,7 @@ export async function preparePairingHost(
   await openSettingsHost(page, daemon.serverId);
   await expect(page.getByTestId("devices-pair-button")).toHaveCount(0);
   await openSettingsHostSection(page, daemon.serverId, "devices");
-  await openPairDeviceWaysSheet(page);
+  await expect(page.getByTestId("devices-connectivity-card")).toBeVisible();
 }
 
 /** Loads the app afresh with `daemon` as its first host, then opens the setup's Mobile step. */
@@ -238,12 +221,10 @@ export async function cancelTailscaleTurnOff(page: Page, address: string): Promi
  */
 export async function confirmTailscaleTurnOff(page: Page, address: string): Promise<void> {
   const question = answerNextDialog(page, "accept");
-  const sheet = page.getByTestId("devices-pair-sheet");
-  const scope = (await sheet.isVisible()) ? sheet : page;
-  await scope.getByRole("switch", { name: "Tailscale", exact: true }).click();
+  await page.getByRole("switch", { name: "Tailscale", exact: true }).click();
   expect(await question).toBe(TURN_OFF_QUESTION);
-  await expect(scope.getByText("Host is not connected", { exact: true })).toBeVisible();
-  await expect(scope.getByRole("switch", { name: "Tailscale", exact: true })).toHaveCount(0);
+  await expect(page.getByText("Host is not connected", { exact: true })).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Tailscale", exact: true })).toHaveCount(0);
   await expectHostUnreachableAt(address);
 }
 
@@ -427,9 +408,8 @@ function deliverInOrderAfter(delay: () => number, deliver: (message: string | Bu
 }
 
 export async function expectTailscaleUpdateRequired(page: Page): Promise<void> {
-  await ensurePairDeviceWaysSheetOpen(page);
-  const sheet = page.getByTestId("devices-pair-sheet");
-  const scope = (await sheet.isVisible()) ? sheet : page;
+  await openLegacyPairDeviceSheet(page);
+  const scope = page.getByTestId("devices-pair-sheet");
   await expect(scope.getByRole("switch", { name: "Tailscale", exact: true })).toBeDisabled();
   await expect(scope.getByText("Update this host to use Tailscale", { exact: true })).toBeVisible();
   await expect(scope.getByRole("link", { name: "How to update", exact: true })).toBeVisible();
@@ -517,28 +497,6 @@ export function observeDaemonStatusPolling(page: Page, port: number) {
   };
 }
 
-export async function openPairDeviceModal(page: Page): Promise<void> {
-  await ensurePairDeviceWaysSheetOpen(page);
-  await page.getByRole("button", { name: "Relay", exact: true }).click();
-  await expect(page.getByTestId("devices-relay-pairing")).toBeVisible();
-}
-
-export async function expectRelayConsent(page: Page): Promise<void> {
-  const modal = page.getByTestId("devices-relay-pairing");
-  await expect(modal.getByText("Enable relay?", { exact: true })).toBeVisible();
-  await expect(modal.getByText(/end-to-end encrypted/)).toBeVisible();
-  await expect(modal.getByRole("link", { name: "Read how Paseo relay works" })).toBeVisible();
-  await expect(modal.getByText(/TCP, Tailscale, or another VPN/)).toBeVisible();
-  await expect(modal.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
-  await expect(modal.getByRole("textbox", { name: "Pairing link" })).toHaveCount(0);
-  await expect(modal.getByRole("button", { name: "Copy", exact: true })).toHaveCount(0);
-}
-
-export async function declineRelay(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "Not now", exact: true }).click();
-  await expect(page.getByTestId("devices-relay-pairing")).toHaveCount(0);
-}
-
 export async function enableRelayAndExpectOffer(page: Page): Promise<void> {
   const enableButton = page.getByRole("button", { name: "Enable relay", exact: true });
   await enableButton.click();
@@ -547,101 +505,153 @@ export async function enableRelayAndExpectOffer(page: Page): Promise<void> {
   await expect(page.getByText("Enable relay?", { exact: true })).toHaveCount(0);
 }
 
-export async function expectPairingOffer(page: Page): Promise<void> {
-  await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Pairing link" })).toHaveValue(/#offer=/);
-  await expect(
-    page.getByRole("alert").filter({
-      hasText: "Treat this pairing link like a password. Anyone with it can access this daemon.",
-    }),
-  ).toBeVisible();
-  await expect(page.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Enable relay", exact: true })).toHaveCount(0);
+interface SentRequest {
+  type?: unknown;
+  message?: { type?: unknown };
 }
 
-export async function closePairDeviceModal(page: Page): Promise<void> {
-  await page
-    .getByTestId("devices-relay-pairing")
-    .getByRole("button", { name: "Close", exact: true })
-    .click();
-  await expect(page.getByTestId("devices-relay-pairing")).toHaveCount(0);
-}
-
-export async function reloadAndOpenPairDevice(page: Page): Promise<void> {
-  await page.evaluate(() => {
-    const nonce = localStorage.getItem("@paseo:e2e-seed-nonce");
-    if (!nonce) throw new Error("Expected e2e seed nonce");
-    localStorage.setItem("@paseo:e2e-disable-default-seed-once", nonce);
-  });
-  await page.reload();
-  await openPairDeviceModal(page);
-}
-
-export async function enableRelayAndExpectFailure(
-  page: Page,
-  expectedError = "Relay is controlled by a daemon launch override",
-): Promise<void> {
-  await page.getByRole("button", { name: "Enable relay", exact: true }).click();
-  const modal = page.getByTestId("devices-relay-pairing");
-  await expect(modal.getByRole("alert")).toContainText(expectedError);
-  await expect(modal.getByRole("button", { name: "Retry", exact: true })).toBeEnabled();
-  await expect(modal.getByRole("textbox", { name: "Pairing link" })).toHaveCount(0);
-}
-
-export async function retryRelayAndExpectFailure(
-  page: Page,
-  expectedError = "Relay is controlled by a daemon launch override",
-): Promise<void> {
-  const modal = page.getByTestId("devices-relay-pairing");
-  await modal.getByRole("button", { name: "Retry", exact: true }).click();
-  await expect(modal.getByRole("alert")).toContainText(expectedError);
-  await expect(modal.getByRole("button", { name: "Retry", exact: true })).toBeEnabled();
-}
-
-export async function expectRelayUpdateRequired(page: Page): Promise<void> {
-  const modal = page.getByTestId("devices-relay-pairing");
-  await expect(
-    modal.getByText("Update the host to enable relay from Paseo Desktop."),
-  ).toBeVisible();
-  await expect(modal.getByRole("button", { name: "Enable relay", exact: true })).toHaveCount(0);
-  await expect(modal.getByRole("textbox", { name: "Pairing link" })).toHaveCount(0);
-}
-
-export function observePairingOfferRequests(page: Page, daemon: OutdatedDaemon): () => void {
-  let requestCount = 0;
-  const port = daemon.endpoint.slice(daemon.endpoint.lastIndexOf(":") + 1);
+/** Counts the requests of one type the app sends to the host on `port`, read from decoded frames. */
+export function observeRequestsSent(page: Page, port: number | string, type: string): () => number {
+  let sent = 0;
   page.on("websocket", (socket) => {
     if (!socket.url().includes(`:${port}`)) return;
     socket.on("framesent", ({ payload }) => {
-      const message = decodeWsTextFrame(payload);
-      if (message?.includes('"type":"daemon.get_pairing_offer.request"')) requestCount += 1;
+      const request = parseWsJsonFrame<SentRequest>(payload);
+      if (request?.type === type || request?.message?.type === type) sent += 1;
     });
   });
-  return () => expect(requestCount).toBe(0);
+  return () => sent;
 }
 
-export async function expectPairingDisconnected(page: Page): Promise<void> {
-  const modal = page.getByTestId("devices-relay-pairing");
-  await expect(modal.getByRole("alert")).toContainText("Host is not connected");
-  await expect(modal.getByRole("button", { name: "Retry", exact: true })).toBeVisible();
+/** The app must not ask a host that cannot answer for its pairing offer. */
+export function observePairingOfferRequests(page: Page, daemon: OutdatedDaemon): () => void {
+  const sent = observeRequestsSent(
+    page,
+    daemon.endpoint.slice(daemon.endpoint.lastIndexOf(":") + 1),
+    "daemon.get_pairing_offer.request",
+  );
+  return () => expect(sent()).toBe(0);
 }
 
-export async function switchPairDeviceToHost(page: Page, serverId: string): Promise<void> {
-  const sheet = page.getByTestId("devices-pair-sheet");
-  if (await sheet.isVisible()) {
-    await sheet.getByRole("button", { name: "Close", exact: true }).click();
-    await expect(sheet).toHaveCount(0);
-  }
+export async function openPairOrInviteSheet(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Pair or invite", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+}
+
+export async function selectDevicesHost(page: Page, serverId: string): Promise<void> {
   await selectSettingsHost(page, serverId);
   await expectAppRoute(page, buildSettingsHostSectionRoute(serverId, "devices"));
-  await openPairDeviceWaysSheet(page);
+  await expect(page.getByTestId("devices-connectivity-card")).toBeVisible();
 }
 
-export async function openRelaySecurityDocs(page: Page): Promise<void> {
-  await page.getByRole("link", { name: "Read how Paseo relay works" }).click();
-  await expect
-    .poll(() => page.evaluate(() => localStorage.getItem("@paseo:e2e-opened-url")))
-    .toBe("https://paseo.sh/docs/security");
+export async function expectRelayOffInPairOrInvite(page: Page): Promise<void> {
+  await expect(page.getByTestId("pair-or-invite-relay-off")).toContainText(
+    "Relay is off on this host",
+  );
+  await expect(page.getByRole("button", { name: "Enable relay", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeDisabled();
+  await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
+}
+
+export async function enableRelayInPairOrInvite(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Enable relay", exact: true }).click();
+  await expect(page.getByTestId("pair-or-invite-relay-off")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeEnabled();
+}
+
+/** Counts the daemon-config writes the app sends to the host, so a retry is seen on the wire. */
+export function observeDaemonConfigWrites(page: Page, daemon: { port: number }): () => number {
+  return observeRequestsSent(page, daemon.port, "set_daemon_config_request");
+}
+
+/** Clicking Enable relay sends one write, shows the host's reason, and leaves it clickable. */
+export async function expectEnableRelayFailure(
+  page: Page,
+  configWrites: () => number,
+  expectedError = "Relay is controlled by a daemon launch override",
+): Promise<void> {
+  const writesBefore = configWrites();
+  await page.getByRole("button", { name: "Enable relay", exact: true }).click();
+  await expect.poll(configWrites).toBe(writesBefore + 1);
+  await expect(page.getByTestId("pair-or-invite-relay-off")).toContainText(expectedError);
+  await expect(page.getByRole("button", { name: "Enable relay", exact: true })).toBeEnabled();
+  await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
+}
+
+export async function expectNoAddressToShare(page: Page): Promise<void> {
+  await expect(page.getByTestId("pair-or-invite-no-address")).toContainText(
+    "This host has no address to share",
+  );
+  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeDisabled();
+}
+
+export async function submitInvite(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Create invite", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
+}
+
+/** The shared link opens Paseo paired to this host and carries the invite the host just made. */
+export async function expectPairingOffer(page: Page, host: { serverId: string }): Promise<void> {
+  await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
+  const link = page.getByRole("textbox", { name: "Pairing link" });
+  await expect(link).toHaveValue(/#offer=/);
+  const offer = parseConnectionOfferFromUrl(await link.inputValue());
+  expect(offer?.serverId).toBe(host.serverId);
+  expect(offer?.invite).toBeTruthy();
+  await expect(page.getByTestId("pair-or-invite-expiry")).toHaveText(/Expires in \d+m/);
+  await expect(page.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
+}
+
+export async function chooseSomeoneElseAsCollaborator(page: Page, name: string): Promise<void> {
+  await page.getByRole("button", { name: "Someone else", exact: true }).click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+  await page.getByRole("button", { name: "Collaborator", exact: true }).click();
+}
+
+/** Protection is off on the host, so the address being shared admits anyone as an owner. */
+export async function expectOpenRouteWarning(page: Page): Promise<void> {
+  await expect(page.getByText(/^Protection is off\. Anyone with this address/)).toBeVisible();
+}
+
+/** A created invite waits under Shared access, by the name it was made for. */
+export async function expectPendingInviteFor(
+  page: Page,
+  name: string,
+  role: "Collaborator" | "Owner",
+): Promise<void> {
+  await expect(page.getByText("Shared access", { exact: true })).toBeVisible();
+  const invitation = page.locator('[data-testid^="devices-invitation-"]').filter({ hasText: name });
+  await expect(invitation).toHaveCount(1);
+  await expect(invitation.getByText(role, { exact: true })).toBeVisible();
+}
+
+export async function cancelPairOrInviteSheet(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Create invite", exact: true })).toHaveCount(0);
+}
+
+interface InvitationReader {
+  connect(): Promise<void>;
+  listAccessInvitations(): Promise<{ invitations: unknown[] }>;
+  close(): Promise<void>;
+}
+
+/** Cancelling must not leave an invite behind: the host itself lists no pending invitation. */
+export async function expectHostHasNoInvitations(daemon: { port: number }): Promise<void> {
+  const client = await connectDaemonClient<InvitationReader>({
+    clientIdPrefix: "pair-device-invitations",
+    port: daemon.port,
+  });
+  try {
+    expect((await client.listAccessInvitations()).invitations).toEqual([]);
+  } finally {
+    await client.close();
+  }
+}
+
+export async function closePairOrInviteSheet(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Done", exact: true })).toHaveCount(0);
 }
 
 export function expectDaemonPidUnchanged(

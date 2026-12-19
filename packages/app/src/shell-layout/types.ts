@@ -1,5 +1,4 @@
 import type { EdgeInsets } from "react-native-safe-area-context";
-import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
 import type {
   DesktopDivisionLayout,
   TopBand,
@@ -84,8 +83,7 @@ export interface LeadingRegionGeometry extends RegionGeometry {
   readonly resizable: boolean;
   /** Inner width available to the footer icon line after insets and divider border. */
   readonly footerRowWidth: number;
-  readonly footerInlineActions: readonly SidebarFooterAction[];
-  readonly footerOverflowActions: readonly SidebarFooterAction[];
+  readonly footerControlSize: number;
 }
 
 export interface CenterChromeGeometry {

@@ -367,16 +367,17 @@ export function Composer({
         {children}
         <div className="px-[14px] pt-[13px] pb-[12px]">
           <div className="flex items-start gap-[10px]">
+            {/* Keep text in its own element so browser translation cannot detach the caret’s sibling. */}
             {draft ? (
               <span className="min-w-0 flex-1 text-[13px] text-mock-fg">
-                {draft}
+                <span>{draft}</span>
                 <Caret className="ml-px" />
               </span>
             ) : (
               <span className="min-w-0 flex-1 text-[13px] text-mock-surface4">
                 {/* The caret takes no room, so the placeholder does not move when it appears. */}
                 {focused ? <Caret className="-mr-px" /> : null}
-                {t("landing.mockup.app.composerPlaceholder")}
+                <span>{t("landing.mockup.app.composerPlaceholder")}</span>
               </span>
             )}
           </div>

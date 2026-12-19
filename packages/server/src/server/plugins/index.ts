@@ -49,6 +49,7 @@ interface PluginRuntimePort {
   sessionAttachments?: PluginRuntime["sessionAttachments"];
   isToolPluginAvailable?: PluginRuntime["isToolPluginAvailable"];
   callTool?: PluginRuntime["callTool"];
+  authentication?: PluginRuntime["authentication"];
   emit?: PluginLifecycle["emit"];
   hasHook?(name: Parameters<PluginLifecycle["emit"]>[0]): boolean;
   drainEvents?: PluginRuntime["drainEvents"];
@@ -88,6 +89,9 @@ interface PluginRuntimePort {
 }
 
 interface PluginServiceDependencies {
+  authenticationOptions?: ConstructorParameters<
+    typeof import("../authentication/index.js").AuthenticationService
+  >[0];
   usageAgents?: AgentUsageLookup;
   tunnelManager?: TunnelManager;
   settingsDirectory?: string;
@@ -161,6 +165,7 @@ export class PluginService {
     this.runtime =
       dependencies.runtime ??
       new PluginRuntime(logger, daemonVersion, {
+        authenticationOptions: dependencies.authenticationOptions,
         settingsDirectory: dependencies.settingsDirectory,
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();
@@ -289,6 +294,15 @@ export class PluginService {
   ) => {
     return (await this.runtime.restoreWorktree?.(request, options)) ?? null;
   };
+
+  /** Forgets cached usage for sources tied to these providers; others keep their last reports. */
+  invalidateUsageForProviders(providers: readonly string[]): void {
+    this.usageSources.invalidateProviders(providers);
+  }
+
+  get authentication(): PluginRuntime["authentication"] | undefined {
+    return this.runtime.authentication;
+  }
 
   subscribeSettings(listener: (pluginId: string, settingsId: string) => void): () => void {
     this.settingsListeners.add(listener);
@@ -724,7 +738,11 @@ export class PluginService {
         // Cancellation persistence uses the store queue, so it never waits behind a blocked start.
         await this.waitForPendingOperations(pluginId);
         const current = this.requireSource(pluginId);
-        if (current.enabled !== false && this.configStore.get().pluginsEnabled === true) {
+        if (
+          current.enabled !== false &&
+          this.configStore.get().pluginsEnabled === true &&
+          !this.isPluginRunning(pluginId)
+        ) {
           try {
             await this.startExplicit(pluginId, current.path);
           } catch (error) {
@@ -834,7 +852,13 @@ export class PluginService {
 
   private async startConfigured(pluginId: string, publishTurn?: Promise<unknown>): Promise<void> {
     const source = this.configStore.get().plugins?.[pluginId];
-    if (!source || source.enabled === false || !this.canPublish(pluginId)) return;
+    if (
+      !source ||
+      source.enabled === false ||
+      !this.canPublish(pluginId) ||
+      this.isPluginRunning(pluginId)
+    )
+      return;
     this.errors.delete(pluginId);
     try {
       await this.startPlugin(pluginId, source.path, publishTurn);
@@ -1088,6 +1112,7 @@ export class PluginService {
           launchWrap: provider.launchWrap,
           requiresConfiguration: provider.requiresConfiguration,
           catalogRefresh: provider.catalogRefresh,
+          authentication: provider.authentication,
           status: provider.hasStatus
             ? (request) => {
                 if (!this.runtime.getProviderStatus)
@@ -1353,6 +1378,10 @@ export class PluginService {
 
   private notify(pluginId: string): void {
     for (const listener of this.listeners) listener(pluginId);
+  }
+
+  private isPluginRunning(pluginId: string): boolean {
+    return this.runtime.catalog().some((plugin) => plugin.id === pluginId);
   }
 
   private isEnabledRequired(pluginId: string): boolean {

@@ -13,8 +13,8 @@ import {
 } from "~/downloads";
 import { useLocale, useLocalizePath } from "~/i18n";
 import {
-  NIGHTLY_CHANGES_URL,
   NIGHTLY_ISSUE_URL,
+  nightlyChangesUrl,
   nightlyDownloadUrls,
   type NightlyRelease,
 } from "~/nightly-release";
@@ -52,7 +52,7 @@ export function NightlyDownloadContent({ nightly }: { nightly: NightlyRelease })
         <ChannelSwitch onNightly />
       </div>
 
-      <NightlyNotice />
+      <NightlyNotice version={nightly.newest} />
 
       {/* Desktop */}
       <section className="rounded-xl border border-border bg-card/40 p-6 md:p-8 mb-6">
@@ -213,7 +213,7 @@ const NIGHTLY_SETTINGS_COMPONENTS = { setting: <span className="text-foreground"
 const NOTICE_LINK_CLASS =
   "underline underline-offset-4 decoration-border hover:text-foreground hover:decoration-current transition-colors";
 
-function NightlyNotice() {
+function NightlyNotice({ version }: { version: string }) {
   const { t } = useTranslation();
   return (
     <div className="mb-6 rounded-xl border border-primary/25 bg-primary/5 p-5 md:px-8 md:py-6">
@@ -231,7 +231,7 @@ function NightlyNotice() {
           {t("download.reportIssue")}
         </a>
         <a
-          href={NIGHTLY_CHANGES_URL}
+          href={nightlyChangesUrl(version)}
           target="_blank"
           rel="noopener noreferrer"
           className={NOTICE_LINK_CLASS}
