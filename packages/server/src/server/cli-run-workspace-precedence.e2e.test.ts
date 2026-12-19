@@ -140,6 +140,7 @@ test("daemon resolves human and managed CLI workspace ownership", async () => {
 
 test("CLI run creates background agents and supports overriding inherited visibility", async () => {
   const daemon = await createTestPaseoDaemon();
+  const cwd = mkdtempSync(path.join(tmpdir(), "paseo-cli-run-background-cwd-"));
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   async function runCli(args: string[], callerAgentId = "") {
     const { stdout } = await promisify(execFile)(
@@ -158,7 +159,7 @@ test("CLI run creates background agents and supports overriding inherited visibi
         "--mode",
         "bypassPermissions",
         "--cwd",
-        daemon.staticDir,
+        cwd,
         ...args,
         "say done and stop",
       ],
@@ -206,5 +207,6 @@ test("CLI run creates background agents and supports overriding inherited visibi
   } finally {
     await client.close();
     await daemon.close();
+    rmSync(cwd, { recursive: true, force: true });
   }
 }, 60_000);
