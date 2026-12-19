@@ -3,10 +3,12 @@ import {
   openModelPicker,
   seedAgentProfiles,
 } from "../support/helpers/agent-profiles";
-import { expectComposerVisible } from "../support/helpers/composer";
+import { expectComposerVisible, submitMessage } from "../support/helpers/composer";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
-import { writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
@@ -40,7 +42,13 @@ interface ProviderCatalogDaemonClient {
   close(): Promise<void>;
   getDaemonConfig(): Promise<{ config: { providers?: Record<string, unknown> } }>;
   getProvidersSnapshot(): Promise<{ entries: Array<{ provider: string }> }>;
-  patchDaemonConfig(config: { removeProviders?: string[] }): Promise<unknown>;
+  patchDaemonConfig(config: {
+    removeProviders?: string[];
+    providers?: Record<
+      string,
+      { enabled: boolean; command: string[]; env: Record<string, string> }
+    >;
+  }): Promise<unknown>;
 }
 
 test.describe("ACP provider catalog", () => {
@@ -230,6 +238,85 @@ test("adds bundled goose from the catalog", async ({ page }) => {
   } finally {
     await client.patchDaemonConfig({ removeProviders: ["goose"] });
     await client.close();
+  }
+});
+
+test("refreshes Goose models on picker open after a backend changes", async ({ page }) => {
+  const client = await connectDaemonClient<ProviderCatalogDaemonClient>({
+    clientIdPrefix: "goose-picker-refresh",
+  });
+  const root = await mkdtemp(join(tmpdir(), "paseo-goose-picker-"));
+  const workspace = await seedWorkspace({ repoPrefix: "goose-picker-" });
+  const profiles = await seedAgentProfiles([
+    { id: "goose-picker-anchor", name: "Picker anchor", provider: "mock" },
+  ]);
+  const customProviders = join(root, "config", "custom_providers");
+  const customFile = join(customProviders, "custom_local.json");
+  const writeModel = (model: string) =>
+    writeFile(
+      customFile,
+      JSON.stringify({ display_name: "Local Goose", models: [{ name: model }] }),
+    );
+  const picker = page.getByTestId("combobox-desktop-container");
+  const firstModel = picker.getByTestId("model-row-goose-custom_local/local-first");
+  const editedModel = picker.getByTestId("model-row-goose-custom_local/local-revised");
+  async function openGooseModels() {
+    await openModelPicker(page);
+    await picker.getByTestId("model-provider-goose").click();
+  }
+
+  try {
+    await mkdir(customProviders, { recursive: true });
+    await client.patchDaemonConfig({
+      providers: {
+        goose: {
+          enabled: true,
+          command: [
+            process.execPath,
+            resolve(__dirname, "../../../server/src/server/daemon-e2e/goose-fixture.cjs"),
+            "--read-custom-provider",
+          ],
+          env: { GOOSE_PATH_ROOT: root },
+        },
+      },
+    });
+    await gotoWorkspace(page, workspace.workspaceId);
+    await clickNewChat(page);
+    await expectComposerVisible(page);
+
+    await openGooseModels();
+    await expect(picker.getByTestId("model-row-goose-openai/gpt-4o")).toBeVisible();
+    await expect(firstModel).toHaveCount(0);
+    await closeModelPicker(page);
+
+    await writeModel("local-first");
+    await openGooseModels();
+    await expect(firstModel).toBeVisible();
+    await closeModelPicker(page);
+
+    await writeModel("local-revised");
+    await openGooseModels();
+    await expect(editedModel).toBeVisible();
+    await expect(firstModel).toHaveCount(0);
+    await closeModelPicker(page);
+
+    await rm(customFile);
+    await openGooseModels();
+    await expect(editedModel).toHaveCount(0);
+    await expect(picker.getByTestId("model-row-goose-openai/gpt-4o")).toBeVisible();
+    await closeModelPicker(page);
+
+    await writeModel("local-revised");
+    await openGooseModels();
+    await editedModel.click();
+    await submitMessage(page, "Which model are you running?");
+    await expect(page.getByTestId("assistant-message")).toHaveText("custom_local/local-revised");
+  } finally {
+    await workspace.cleanup();
+    await profiles.restore();
+    await client.patchDaemonConfig({ removeProviders: ["goose"] });
+    await client.close();
+    await rm(root, { recursive: true, force: true });
   }
 });
 

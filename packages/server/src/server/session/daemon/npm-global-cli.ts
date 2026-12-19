@@ -51,8 +51,11 @@ export interface NpmGlobalPaseoInstall {
 
 export interface NpmGlobalPaseoCli {
   inspect(options?: NpmGlobalOptions): Promise<NpmGlobalPaseoInstall>;
-  installLatest(options?: NpmGlobalOptions): Promise<CommandResult>;
+  install(distTag: NpmDistTag, options?: NpmGlobalOptions): Promise<CommandResult>;
 }
+
+/** npm's `latest` dist-tag carries Stable releases and `nightly` carries Nightlies. */
+export type NpmDistTag = "latest" | "nightly";
 
 interface NpmGlobalOptions {
   prefix?: string;
@@ -143,12 +146,16 @@ export class DefaultNpmGlobalPaseoCli implements NpmGlobalPaseoCli {
     return install;
   }
 
-  installLatest(options: NpmGlobalOptions = {}): Promise<CommandResult> {
+  install(distTag: NpmDistTag, options: NpmGlobalOptions = {}): Promise<CommandResult> {
     const prefixArgs = options.prefix ? ["--prefix", options.prefix] : [];
-    return this.runCommand("npm", ["install", "-g", `${PASEO_CLI_PACKAGE}@latest`, ...prefixArgs], {
-      timeout: NPM_INSTALL_TIMEOUT_MS,
-      maxBuffer: NPM_MAX_BUFFER_BYTES,
-    });
+    return this.runCommand(
+      "npm",
+      ["install", "-g", `${PASEO_CLI_PACKAGE}@${distTag}`, ...prefixArgs],
+      {
+        timeout: NPM_INSTALL_TIMEOUT_MS,
+        maxBuffer: NPM_MAX_BUFFER_BYTES,
+      },
+    );
   }
 }
 

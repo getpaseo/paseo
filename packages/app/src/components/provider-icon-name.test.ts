@@ -33,6 +33,27 @@ describe("resolveProviderIconName", () => {
 
     expect(resolveProviderIconName("snapshot-provider", svg)).toEqual({ kind: "svg", svg });
   });
+
+  it("resolves base icons via extends and gives explicit iconSvg precedence over built-in ids", () => {
+    const customSvg = '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8" /></svg>';
+    const derivedBuiltin = { provider: "claude-work", extends: "claude" };
+    const derivedWithCustomIcon = {
+      provider: "claude-zai",
+      extends: "claude",
+      iconSvg: customSvg,
+    };
+
+    expect(resolveProviderIconName(derivedBuiltin.extends ?? derivedBuiltin.provider)).toEqual({
+      kind: "builtin",
+      id: "claude",
+    });
+    expect(
+      resolveProviderIconName(
+        derivedWithCustomIcon.extends ?? derivedWithCustomIcon.provider,
+        derivedWithCustomIcon.iconSvg,
+      ),
+    ).toEqual({ kind: "svg", svg: customSvg });
+  });
 });
 
 describe("known provider icon names", () => {

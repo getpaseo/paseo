@@ -46,10 +46,15 @@ function isExecutionEvent(event: { type: string }): event is ExecutionEvent {
   );
 }
 
+interface Failure {
+  error: string;
+  code?: string;
+}
+
 type TurnResolution =
   | { outcome: "succeeded" }
   | { outcome: "interrupted" }
-  | { outcome: "failed"; error: string };
+  | ({ outcome: "failed" } & Failure);
 
 /** OpenCode >= 2.2.2 stamps `time.busy` on execution start; `@opencode/client` 2.0.10 omits it. */
 function sessionBusyTime(info: SessionInfo): number | undefined {
@@ -69,10 +74,15 @@ function isTurnFinalized(info: SessionInfo, turn: Turn): boolean {
   return true;
 }
 
-function readErrorMessage(value: unknown): string | undefined {
+function readFailure(value: unknown): Failure | undefined {
   if (!value || typeof value !== "object") return undefined;
   const message: unknown = Reflect.get(value, "message");
-  return typeof message === "string" && message.length > 0 ? message : undefined;
+  if (typeof message !== "string" || !message) return undefined;
+  const status: unknown = Reflect.get(value, "status");
+  const type: unknown = Reflect.get(value, "type");
+  if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599)
+    return { error: message, code: String(status) };
+  return typeof type === "string" && type ? { error: message, code: type } : { error: message };
 }
 
 /**
@@ -80,24 +90,24 @@ function readErrorMessage(value: unknown): string | undefined {
  * checks `idle.error.message` (OpenCode 2.1+) first, then the latest assistant step's error
  * (OpenCode 2.0.10-2.0.x), stopping at the prior turn boundary.
  */
-function extractFailureMessage(tailDescending: readonly SessionMessageInfo[]): string {
+function extractFailure(tailDescending: readonly SessionMessageInfo[]): Failure {
   let seenIdle = false;
   for (const message of tailDescending) {
     if (message.type === "idle") {
       if (seenIdle) break;
       seenIdle = true;
-      const idleError = readErrorMessage(Reflect.get(message, "error"));
+      const idleError = readFailure(Reflect.get(message, "error"));
       if (idleError) return idleError;
       continue;
     }
     if (message.type === "assistant") {
-      const assistantError = readErrorMessage(message.error);
+      const assistantError = readFailure(message.error);
       if (assistantError) return assistantError;
       continue;
     }
     if (message.type === "user") break;
   }
-  return FALLBACK_EXECUTION_ERROR;
+  return { error: FALLBACK_EXECUTION_ERROR };
 }
 
 async function waitForTurnOrPoll(
@@ -330,7 +340,10 @@ export class SessionTurns {
     if (!execution) return null;
     if (execution.type === "session.execution.succeeded") return { outcome: "succeeded" };
     if (execution.type === "session.execution.failed")
-      return { outcome: "failed", error: execution.data.error.message };
+      return {
+        outcome: "failed",
+        ...(readFailure(execution.data.error) ?? { error: execution.data.error.message }),
+      };
     if (
       execution.type === "session.execution.interrupted" &&
       (execution.data.reason !== "shutdown" || turn.requestDenied || turn.interruptRequested)
@@ -338,14 +351,14 @@ export class SessionTurns {
       return { outcome: "interrupted" };
     return null;
   }
-  private async readFailureMessage(): Promise<string> {
+  private async readPersistedFailure(): Promise<Failure> {
     const page = await this.options
       .client()
       .message.list(
         { sessionID: this.options.id, order: "desc", limit: 5 },
         { signal: this.options.signal },
       );
-    return extractFailureMessage(page.data);
+    return extractFailure(page.data);
   }
   private async resolvePersistedOutcome(
     turn: Turn,
@@ -372,12 +385,12 @@ export class SessionTurns {
       return null;
     }
     if (info.outcome === "failed") {
-      const error = await this.readFailureMessage();
+      const failure = await this.readPersistedFailure();
       if (revision !== this.revision) {
         this.logReconcileReturn("revision_changed_after_failure_read", turn);
         return "stale";
       }
-      return { outcome: "failed", error };
+      return { outcome: "failed", ...failure };
     }
     if (info.outcome === "interrupted") return { outcome: "interrupted" };
     return { outcome: "succeeded" };
@@ -413,6 +426,7 @@ export class SessionTurns {
         provider: "opencode",
         turnId: turn.id,
         error: resolution.error,
+        ...(resolution.code ? { code: resolution.code } : {}),
       });
     }
     if (reconcileFailed) this.options.scheduleReconcile();

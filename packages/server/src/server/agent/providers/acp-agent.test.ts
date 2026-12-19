@@ -40,6 +40,7 @@ import {
 } from "./acp-agent.js";
 import { createIdleRuntimeCleanup } from "../idle-runtime-cleanup/index.js";
 import { AgentManager } from "../agent-manager.js";
+import { AgentStorage } from "../agent-storage.js";
 import { StaleProviderSessionError } from "../stale-provider-session-error.js";
 import type { ProcessTerminator, TreeKillTarget } from "../../../utils/tree-kill.js";
 import {
@@ -2162,6 +2163,33 @@ describe("ACPAgentSession options against an ACP agent", () => {
     return { session, optionEvents };
   }
 
+  test("Copilot keeps the chosen default on the first turn", async () => {
+    const scenario = {
+      options: [selectConfigOption("model", ["sonnet", "luna"])],
+      startupModel: "luna",
+    };
+    const client = new CopilotACPAgentClient({
+      logger: createTestLogger(),
+      runtimeSettings: {
+        command: {
+          mode: "replace",
+          argv: [process.execPath, fakeAgentPath, JSON.stringify(scenario)],
+        },
+      },
+    });
+    const session = await client.createSession({
+      provider: "copilot",
+      cwd: process.cwd(),
+      model: "sonnet",
+    });
+    try {
+      await session.run("hello");
+      expect((await session.getRuntimeInfo()).model).toBe("sonnet");
+    } finally {
+      await session.close();
+    }
+  });
+
   test("a select the agent opened differently from the options is the open patch, not an event", async () => {
     const { session, optionEvents } = await openSession({
       providerOptions: { agent: "Probe Agent" },
@@ -3861,7 +3889,7 @@ describe("ACPAgentSession", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           },
         },
       },
@@ -3929,7 +3957,10 @@ describe("ACPAgentSession", () => {
     }
 
     const mcpServers: AgentSessionConfig["mcpServers"] = {
-      paseo: { type: "http", url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1" },
+      paseo: {
+        type: "http",
+        url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
+      },
       local: { type: "stdio", command: "node", args: ["mcp.js"] },
     };
 
@@ -3962,7 +3993,7 @@ describe("ACPAgentSession", () => {
         {
           type: "http",
           name: "paseo",
-          url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
+          url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=agent-1",
           headers: [],
         },
         { name: "local", command: "node", args: ["mcp.js"], env: [] },
@@ -7008,4 +7039,573 @@ describe("ACPAgentSession MCP tool identity", () => {
 
     expect(identities(events)).toEqual([undefined, undefined, undefined]);
   });
+});
+
+describe("ACPAgentClient.resolveUsageLaunch", () => {
+  test("resolves default, append, and replace command configurations with provider env", async () => {
+    const defaultClient = new ACPAgentClient({
+      provider: "cursor",
+      logger: createTestLogger(),
+      defaultCommand: ["cursor-agent", "acp"],
+      runtimeSettings: { env: { CURSOR_HOME: "/tmp/cursor-default" } },
+    });
+    expect(await defaultClient.resolveUsageLaunch()).toMatchObject({
+      command: "cursor-agent",
+      args: ["acp"],
+      env: expect.objectContaining({ CURSOR_HOME: "/tmp/cursor-default" }),
+    });
+
+    const appendClient = new ACPAgentClient({
+      provider: "cursor",
+      logger: createTestLogger(),
+      defaultCommand: ["cursor-agent", "acp"],
+      runtimeSettings: {
+        command: { mode: "append", args: ["--profile", "work"] },
+        env: { CURSOR_HOME: "/tmp/cursor-append" },
+      },
+    });
+    expect(await appendClient.resolveUsageLaunch()).toMatchObject({
+      command: "cursor-agent",
+      args: ["--profile", "work", "acp"],
+      env: expect.objectContaining({ CURSOR_HOME: "/tmp/cursor-append" }),
+    });
+
+    const replaceClient = new ACPAgentClient({
+      provider: "cursor",
+      logger: createTestLogger(),
+      defaultCommand: ["cursor-agent", "acp"],
+      runtimeSettings: {
+        command: { mode: "replace", argv: ["/opt/bin/cursor-wrapper", "--custom"] },
+        env: { CURSOR_HOME: "/tmp/cursor-replace" },
+      },
+    });
+    expect(await replaceClient.resolveUsageLaunch()).toMatchObject({
+      command: "/opt/bin/cursor-wrapper",
+      args: ["--custom"],
+      env: expect.objectContaining({ CURSOR_HOME: "/tmp/cursor-replace" }),
+    });
+  });
+});
+
+describe("ACPAgentClient catalog discovery for agents that list levels on model config options", () => {
+  // Wire shape of Mistral Vibe 3.2: no `models` state, one `model` select whose options carry
+  // `_meta.thinking_levels` (string ids), and one `thought_level` select for the active model.
+  test("gives each model its own thinking levels from the model option's _meta.thinking_levels", async () => {
+    const response: NewSessionResponse = {
+      sessionId: "vibe-session",
+      configOptions: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          type: "select",
+          currentValue: "subq",
+          options: [
+            { value: "subq", name: "SubQ", _meta: { thinking_levels: ["low", "high", "max"] } },
+            {
+              value: "ember",
+              name: "Ember",
+              _meta: { thinking_levels: ["minimal", "low", "medium", "high", "xhigh", "max"] },
+            },
+            { value: "flash", name: "Flash", _meta: { thinking_levels: ["off", "high"] } },
+          ],
+        },
+        {
+          id: "thinking",
+          name: "Thinking",
+          category: "thought_level",
+          type: "select",
+          currentValue: "high",
+          options: [
+            { value: "low", name: "Low" },
+            { value: "high", name: "High" },
+            { value: "max", name: "Max" },
+          ],
+        },
+      ],
+    };
+    const clientToAgent = new TransformStream<Uint8Array, Uint8Array>();
+    const agentToClient = new TransformStream<Uint8Array, Uint8Array>();
+    const agent: Agent = {
+      async initialize() {
+        return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: {} };
+      },
+      async newSession() {
+        return response;
+      },
+      async setSessionConfigOption() {
+        throw new Error("Catalog discovery must not change the selected model");
+      },
+      async prompt() {
+        throw new Error("Catalog discovery must not send a prompt");
+      },
+      async authenticate() {},
+      async cancel() {},
+    };
+    const agentConnection = new AgentSideConnection(
+      () => agent,
+      ndJsonStream(agentToClient.writable, clientToAgent.readable),
+    );
+    const connection = new ClientSideConnection(
+      () => ({
+        async requestPermission() {
+          return { outcome: { outcome: "cancelled" } };
+        },
+        async sessionUpdate() {},
+      }),
+      ndJsonStream(clientToAgent.writable, agentToClient.readable),
+    );
+    const initialize = await connection.initialize({ protocolVersion: PROTOCOL_VERSION });
+    class CatalogClient extends GenericACPAgentClient {
+      protected override async spawnProcess(): Promise<SpawnedACPProcess> {
+        return { child: createProbeChildStub(), connection, initialize };
+      }
+      protected override async closeProbe(): Promise<void> {}
+    }
+    const client = new CatalogClient({
+      logger: createTestLogger(),
+      command: ["test-acp"],
+      providerId: "mistral-vibe",
+    });
+
+    const catalog = await client.fetchCatalog({ scope: "workspace", cwd: "/tmp/vibe" });
+
+    const thinkingByModel = [];
+    for (const model of catalog.models) {
+      thinkingByModel.push({
+        id: model.id,
+        thinking: model.thinkingOptions?.map((option) => option.id),
+        defaultThinking: model.defaultThinkingOptionId,
+      });
+    }
+    expect(thinkingByModel).toEqual([
+      { id: "subq", thinking: ["low", "high", "max"], defaultThinking: "high" },
+      {
+        id: "ember",
+        thinking: ["minimal", "low", "medium", "high", "xhigh", "max"],
+        defaultThinking: "high",
+      },
+      { id: "flash", thinking: ["off", "high"], defaultThinking: "high" },
+    ]);
+    expect(agentConnection.signal.aborted).toBe(false);
+  });
+});
+
+describe("deriveModelDefinitionsFromACP default thinking level", () => {
+  test("leaves a non-active model without a default when its reasoningEfforts name none", () => {
+    const models = deriveModelDefinitionsFromACP(
+      "acp",
+      {
+        currentModelId: "active",
+        availableModels: [
+          { modelId: "active", name: "Active" },
+          {
+            modelId: "other",
+            name: "Other",
+            _meta: {
+              reasoningEfforts: [
+                { id: "low", label: "Low" },
+                { id: "high", label: "High" },
+              ],
+            },
+          },
+        ],
+      },
+      [selectConfigOption("thought_level", ["low", "high"], "high")],
+    );
+
+    expect(models.find((model) => model.id === "other")?.defaultThinkingOptionId).toBeUndefined();
+  });
+
+  test("does not default a thinking_levels model to a level it does not list", () => {
+    const models = deriveModelDefinitionsFromACP(
+      "acp",
+      {
+        currentModelId: "active",
+        availableModels: [
+          { modelId: "active", name: "Active" },
+          { modelId: "flash", name: "Flash", _meta: { thinking_levels: ["off", "high"] } },
+        ],
+      },
+      [selectConfigOption("thought_level", ["low", "high", "max"], "max")],
+    );
+
+    expect(models.find((model) => model.id === "flash")?.defaultThinkingOptionId).toBeUndefined();
+  });
+});
+
+describe("ACPAgentClient.importSession native title preservation", () => {
+  async function writeImportTitleAcpScript(
+    dir: string,
+    options: {
+      sessionId: string;
+      sessionInfoTitle?: string | null;
+      firstPrompt: string;
+    },
+  ): Promise<string> {
+    const scriptPath = path.join(dir, "acp-import-title.mjs");
+    const script = `
+import readline from "node:readline";
+
+const SESSION_ID = ${JSON.stringify(options.sessionId)};
+const SESSION_INFO_TITLE = ${JSON.stringify(options.sessionInfoTitle)};
+const FIRST_PROMPT = ${JSON.stringify(options.firstPrompt)};
+
+function send(message) {
+  process.stdout.write(JSON.stringify(message) + "\\n");
+}
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true },
+      },
+    });
+    return;
+  }
+  if (msg.method === "session/load") {
+    if (SESSION_INFO_TITLE !== undefined) {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: SESSION_ID,
+          update: {
+            sessionUpdate: "session_info_update",
+            title: SESSION_INFO_TITLE,
+          },
+        },
+      });
+    }
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: SESSION_ID,
+        update: {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: FIRST_PROMPT },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: SESSION_ID,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: "Build is green." },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: {},
+    });
+    return;
+  }
+  if (msg.id !== undefined) {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+});
+`;
+    await writeFile(scriptPath, script, "utf8");
+    return scriptPath;
+  }
+
+  test.each([
+    {
+      label: "preserves native title from session_info_update",
+      sessionInfoTitle: "Release audit",
+      expectedTitle: "Release audit",
+    },
+    {
+      label: "trims surrounding whitespace on native title",
+      sessionInfoTitle: "  Release audit  ",
+      expectedTitle: "Release audit",
+    },
+    {
+      label: "falls back to first user prompt when native title is blank",
+      sessionInfoTitle: "   ",
+      expectedTitle: "Check the build",
+    },
+    {
+      label: "falls back to first user prompt when no session_info_update title is sent",
+      sessionInfoTitle: undefined,
+      expectedTitle: "Check the build",
+    },
+  ])("$label", async ({ sessionInfoTitle, expectedTitle }) => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-import-title-"));
+    const sessionId = "acp-session-import-title";
+    const scriptPath = await writeImportTitleAcpScript(dir, {
+      sessionId,
+      sessionInfoTitle,
+      firstPrompt: "Check the build",
+    });
+    const logger = createTestLogger();
+    const client = new ACPAgentClient({
+      provider: "acp-test",
+      logger,
+      defaultCommand: [process.execPath, scriptPath],
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+      },
+    });
+    const storage = new AgentStorage(path.join(dir, "agents"), logger);
+    const manager = new AgentManager({
+      clients: { "acp-test": client },
+      registry: storage,
+      logger,
+    });
+
+    try {
+      const imported = await manager.importProviderSession({
+        provider: "acp-test",
+        providerHandleId: sessionId,
+        cwd: dir,
+        workspaceId: "wks-acp-import-title",
+      });
+      expect((await storage.get(imported.id))?.title).toBe(expectedTitle);
+    } finally {
+      await Promise.all(manager.listAgents().map((item) => manager.closeAgent(item.id)));
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+});
+
+describe("ACPAgentSession model-dependent thought_level overrides", () => {
+  async function writeModelDependentThinkingAcpScript(dir: string): Promise<string> {
+    const scriptPath = path.join(dir, "fake-model-thinking-acp.mjs");
+    const script = `import { createInterface } from "node:readline";
+
+
+const MODELS = {
+  "reasoning-default": { levels: ["low", "medium", "high", "max"], defaultLevel: "max" },
+  "rejecting": { levels: ["low", "high"], defaultLevel: "high" },
+  "non-reasoning": { levels: [], defaultLevel: null },
+  "narrow-reasoning": { levels: ["low", "high"], defaultLevel: "high" },
+};
+
+let currentModel = "reasoning-default";
+let currentLevel = MODELS[currentModel].defaultLevel;
+
+function buildConfigOptions() {
+  const options = [
+    {
+      type: "select",
+      id: "model",
+      name: "Model",
+      category: "model",
+      currentValue: currentModel,
+      options: [...Object.keys(MODELS), "alias"].map((id) => ({ value: id, name: id })),
+    },
+  ];
+  const spec = MODELS[currentModel];
+  if (spec.levels.length > 0 && currentLevel) {
+    options.push({
+      type: "select",
+      id: "effort",
+      name: "Reasoning",
+      category: "thought_level",
+      currentValue: currentLevel,
+      options: spec.levels.map((level) => ({ value: level, name: level })),
+    });
+  }
+  return options;
+}
+
+const send = (payload) => process.stdout.write(JSON.stringify(payload) + "\\n");
+const rl = createInterface({ input: process.stdin });
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    currentLevel = MODELS[currentModel].defaultLevel;
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      result: { sessionId: "session-thinking-1", configOptions: buildConfigOptions() },
+    });
+    return;
+  }
+  if (msg.method === "session/set_config_option") {
+    const { configId, value } = msg.params ?? {};
+    if (configId === "model" && (value === "alias" || Object.prototype.hasOwnProperty.call(MODELS, value))) {
+      currentModel = value === "alias" ? "narrow-reasoning" : value;
+      currentLevel = MODELS[currentModel].defaultLevel;
+      send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: buildConfigOptions() } });
+      return;
+    }
+    if (configId === "effort") {
+      const spec = MODELS[currentModel];
+      if (currentModel === "narrow-reasoning" && !spec.levels.includes(value)) {
+        send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: "Unexpected write" } });
+        return;
+      }
+      if (currentModel === "rejecting" || !spec.levels.includes(value)) {
+        send({
+          jsonrpc: "2.0",
+          id: msg.id,
+          error: { code: -32602, message: "Invalid params" },
+        });
+        return;
+      }
+      currentLevel = value;
+      send({ jsonrpc: "2.0", id: msg.id, result: { configOptions: buildConfigOptions() } });
+      return;
+    }
+    send({
+      jsonrpc: "2.0",
+      id: msg.id,
+      error: { code: -32602, message: "Invalid params" },
+    });
+    return;
+  }
+  if (msg.id !== undefined) {
+    send({ jsonrpc: "2.0", id: msg.id, result: {} });
+  }
+});
+`;
+    await writeFile(scriptPath, script, "utf8");
+    return scriptPath;
+  }
+
+  function createModelThinkingClient(scriptPath: string, logger = createTestLogger()) {
+    return new ACPAgentClient({
+      provider: "acp",
+      logger,
+      defaultCommand: [process.execPath, scriptPath],
+      capabilities: {
+        supportsStreaming: true,
+        supportsSessionPersistence: false,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: false,
+      },
+    });
+  }
+
+  test("creates a session when switching to a model that omits thought_level even if thinkingOptionId is configured", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-"));
+    const scriptPath = await writeModelDependentThinkingAcpScript(dir);
+    const client = createModelThinkingClient(scriptPath);
+    let session: AgentSession | null = null;
+    try {
+      session = await client.createSession({
+        provider: "acp",
+        cwd: dir,
+        model: "non-reasoning",
+        thinkingOptionId: "low",
+      });
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+        model: "non-reasoning",
+        thinkingOptionId: null,
+      });
+    } finally {
+      await session?.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  test("clears startup thinkingOptionId when switching to a non-reasoning model even if requested matches startup default", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-same-"));
+    const scriptPath = await writeModelDependentThinkingAcpScript(dir);
+    const client = createModelThinkingClient(scriptPath);
+    let session: AgentSession | null = null;
+    try {
+      session = await client.createSession({
+        provider: "acp",
+        cwd: dir,
+        model: "non-reasoning",
+        thinkingOptionId: "max",
+      });
+      await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+        model: "non-reasoning",
+        thinkingOptionId: null,
+      });
+    } finally {
+      await session?.close();
+      await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+  });
+
+  test.each([
+    ["low", "narrow-reasoning", "low"],
+    ["medium", "narrow-reasoning", "high"],
+    ["max", "narrow-reasoning", "high"],
+    ["medium", "alias", "high"],
+  ])(
+    "starts with requested level %s on %s and reports %s",
+    async (requestedThinking, model, expected) => {
+      const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-narrow-"));
+      const scriptPath = await writeModelDependentThinkingAcpScript(dir);
+      const client = createModelThinkingClient(scriptPath);
+      let session: AgentSession | null = null;
+      try {
+        session = await client.createSession({
+          provider: "acp",
+          cwd: dir,
+          model,
+          thinkingOptionId: requestedThinking,
+        });
+        await expect(session.getRuntimeInfo()).resolves.toMatchObject({
+          model: "narrow-reasoning",
+          thinkingOptionId: expected,
+        });
+      } finally {
+        await session?.close();
+        await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      }
+    },
+  );
+
+  test.each([
+    ["reasoning-default", "bogus"],
+    ["unknown", "bogus"],
+    ["rejecting", "low"],
+  ])(
+    "fails startup when %s returns Invalid params for thinking level %s",
+    async (model, thinkingOptionId) => {
+      const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-model-thinking-invalid-"));
+      const scriptPath = await writeModelDependentThinkingAcpScript(dir);
+      const client = createModelThinkingClient(scriptPath);
+      try {
+        await expect(
+          client.createSession({
+            provider: "acp",
+            cwd: dir,
+            model,
+            thinkingOptionId,
+          }),
+        ).rejects.toThrow(/Invalid params/i);
+      } finally {
+        await rm(dir, {
+          recursive: true,
+          force: true,
+          maxRetries: 10,
+          retryDelay: 100,
+        });
+      }
+    },
+  );
 });

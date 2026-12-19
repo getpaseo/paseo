@@ -1,0 +1,439 @@
+import { ChildProcess, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import * as fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { discoverClaudeModels, killExitingClaudeModelDiscoveries } from "./model-discovery.js";
+
+class ControlledClaudeProcess extends ChildProcess {
+  readonly signals: string[] = [];
+  override exitCode: number | null = null;
+  override signalCode: NodeJS.Signals | null = null;
+  private readonly exitOnSignals: ReadonlySet<string>;
+
+  constructor(options: { exitOnSignals?: readonly string[] } = {}) {
+    super();
+    this.exitOnSignals = new Set(options.exitOnSignals ?? ["SIGTERM", "SIGKILL"]);
+  }
+
+  override kill(signal?: NodeJS.Signals | number): boolean {
+    const label = String(signal ?? "SIGTERM");
+    this.signals.push(label);
+    if (this.exitOnSignals.has(label)) {
+      const exitSignal: NodeJS.Signals = typeof signal === "string" ? signal : "SIGTERM";
+      this.signalCode = exitSignal;
+      this.emit("exit", null, exitSignal);
+    }
+    return true;
+  }
+
+  exitOnItsOwn(code = 0): void {
+    this.exitCode = code;
+    this.emit("exit", code, null);
+  }
+}
+
+interface ChildDiscoveryHandle {
+  child: ControlledClaudeProcess;
+  opened: Promise<void>;
+  result: Promise<ModelInfo[]>;
+  state: {
+    cwd: string | undefined;
+    closed: boolean;
+    inputEnded: boolean;
+  };
+}
+
+async function recordInputEnd(
+  prompt: AsyncIterable<unknown>,
+  state: ChildDiscoveryHandle["state"],
+): Promise<void> {
+  await prompt[Symbol.asyncIterator]().next();
+  state.inputEnded = true;
+}
+
+function readFirstLine(child: ChildProcess): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const stdout = child.stdout;
+    if (!stdout) {
+      reject(new Error("Expected child stdout stream"));
+      return;
+    }
+    let buffer = "";
+    stdout.setEncoding("utf8");
+    stdout.on("data", (chunk: string) => {
+      buffer += chunk;
+      const newline = buffer.indexOf("\n");
+      if (newline !== -1) {
+        resolve(buffer.slice(0, newline).trim());
+      }
+    });
+    child.once("error", reject);
+    child.once("exit", (code) => {
+      reject(new Error(`child exited prematurely with code ${code}`));
+    });
+  });
+}
+
+function startChildDiscovery(
+  options: {
+    exitOnSignals?: readonly string[];
+    signal?: AbortSignal;
+    supportedModels?: () => Promise<ModelInfo[]>;
+  } = {},
+): ChildDiscoveryHandle {
+  const child = new ControlledClaudeProcess({ exitOnSignals: options.exitOnSignals });
+  const state: ChildDiscoveryHandle["state"] = {
+    cwd: undefined,
+    closed: false,
+    inputEnded: false,
+  };
+  let markOpened!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    markOpened = resolve;
+  });
+  const result = discoverClaudeModels(
+    { resolveBinary: async () => "/claude", env: {}, signal: options.signal },
+    (input, context) => {
+      state.cwd = input.options.cwd;
+      markOpened();
+      if (typeof input.prompt === "string") throw new Error("unexpected inference prompt");
+      void recordInputEnd(input.prompt, state);
+      context.onChildProcess?.(child);
+      return {
+        supportedModels: options.supportedModels ?? (() => new Promise<ModelInfo[]>(() => {})),
+        close: () => {
+          state.closed = true;
+        },
+      };
+    },
+  );
+  return { child, opened, result, state };
+}
+
+async function pathExists(targetPath: string): Promise<boolean> {
+  try {
+    await fs.access(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function assertPrivateTempDiscoveryCwd(cwd: string | undefined): Promise<string> {
+  if (typeof cwd !== "string") {
+    throw new Error("Expected discovery query options.cwd to be set");
+  }
+  const resolvedCwd = path.resolve(cwd);
+  expect(resolvedCwd).not.toBe(path.resolve(os.homedir()));
+  expect(path.dirname(resolvedCwd)).toBe(path.resolve(os.tmpdir()));
+
+  const stats = await fs.stat(resolvedCwd);
+  expect(stats.isDirectory()).toBe(true);
+  if (process.platform !== "win32") {
+    expect(stats.mode & 0o777).toBe(0o700);
+  }
+  return resolvedCwd;
+}
+
+async function writeScrubArtifacts(dir: string): Promise<void> {
+  await fs.writeFile(path.join(dir, "package.json"), "");
+  await fs.writeFile(path.join(dir, "pnpm-lock.yaml"), "");
+  await fs.mkdir(path.join(dir, "node_modules", ".bin"), { recursive: true });
+}
+
+describe("discoverClaudeModels", () => {
+  afterEach(async () => {
+    vi.useRealTimers();
+    await killExitingClaudeModelDiscoveries();
+  });
+
+  it("uses a private temp directory instead of homedir and removes it after completion", async () => {
+    const advertised: ModelInfo[] = [
+      {
+        value: "sonnet",
+        resolvedModel: "claude-sonnet-4-6",
+        displayName: "Sonnet",
+        description: "",
+      },
+    ];
+    let safeCwd: string | undefined;
+    let closed = false;
+
+    const models = await discoverClaudeModels(
+      {
+        resolveBinary: async () => "/claude",
+        env: { CLAUDE_CONFIG_DIR: "/provider-config" },
+        runtimeSettings: { env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" } },
+      },
+      (input, context) => {
+        expect(input.options).toMatchObject({
+          pathToClaudeCodeExecutable: "/claude",
+          env: { CLAUDE_CONFIG_DIR: "/provider-config" },
+          persistSession: false,
+          tools: [],
+          mcpServers: {},
+          strictMcpConfig: true,
+          settingSources: ["user"],
+          settings: { disableAllHooks: true },
+        });
+        expect(context.runtimeSettings).toEqual({
+          env: { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" },
+        });
+        const cwd = input.options.cwd;
+        return {
+          supportedModels: async () => {
+            safeCwd = await assertPrivateTempDiscoveryCwd(cwd);
+            await writeScrubArtifacts(safeCwd);
+            return advertised;
+          },
+          close: () => {
+            closed = true;
+          },
+        };
+      },
+    );
+
+    expect(models).toEqual(advertised);
+    expect(closed).toBe(true);
+    if (!safeCwd) throw new Error("Expected safeCwd to be captured");
+    await expect(pathExists(safeCwd)).resolves.toBe(false);
+  });
+
+  it("keeps the temporary cwd alive while a child finishes after answering and removes it on exit", async () => {
+    vi.useFakeTimers();
+    const { child, result, state } = startChildDiscovery({
+      supportedModels: async () => [],
+    });
+
+    await expect(result).resolves.toEqual([]);
+    await vi.advanceTimersByTimeAsync(0);
+    const safeCwd = await assertPrivateTempDiscoveryCwd(state.cwd);
+    await writeScrubArtifacts(safeCwd);
+
+    expect(state.inputEnded).toBe(true);
+    expect(state.closed).toBe(false);
+    expect(child.signals).toEqual([]);
+    await expect(pathExists(safeCwd)).resolves.toBe(true);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(child.signals).toEqual([]);
+    await expect(pathExists(safeCwd)).resolves.toBe(true);
+
+    child.exitOnItsOwn();
+    expect(state.closed).toBe(true);
+    expect(child.signals).toEqual([]);
+
+    await killExitingClaudeModelDiscoveries();
+    await expect(pathExists(safeCwd)).resolves.toBe(false);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(child.signals).toEqual([]);
+  });
+
+  it("removes the temporary cwd only after the 60s grace timeout force-reaps a stalled child", async () => {
+    vi.useFakeTimers();
+    const { child, opened, result, state } = startChildDiscovery({ exitOnSignals: ["SIGKILL"] });
+    const settled = expect(result).rejects.toThrow("Claude model discovery timed out");
+    await opened;
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await settled;
+
+    const safeCwd = await assertPrivateTempDiscoveryCwd(state.cwd);
+    await writeScrubArtifacts(safeCwd);
+    expect(state.closed).toBe(false);
+    expect(child.signals).toEqual([]);
+    await expect(pathExists(safeCwd)).resolves.toBe(true);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(child.signals).toEqual([]);
+    await expect(pathExists(safeCwd)).resolves.toBe(true);
+
+    // SIGTERM is ignored by the child, so cleanup waits until SIGKILL reaps it.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(state.closed).toBe(true);
+    expect(child.signals).toEqual(["SIGTERM"]);
+    await expect(pathExists(safeCwd)).resolves.toBe(true);
+
+    await vi.advanceTimersByTimeAsync(199);
+    expect(child.signals).toEqual(["SIGTERM"]);
+    await expect(pathExists(safeCwd)).resolves.toBe(true);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(child.signals).toEqual(["SIGTERM", "SIGKILL"]);
+
+    await killExitingClaudeModelDiscoveries();
+    await expect(pathExists(safeCwd)).resolves.toBe(false);
+  });
+
+  it("removes the temporary cwd when daemon shutdown reaps a still-running discovery child", async () => {
+    vi.useFakeTimers();
+    const { child, opened, result, state } = startChildDiscovery();
+    const settled = expect(result).rejects.toThrow("Claude model discovery timed out");
+    await opened;
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    await settled;
+
+    const safeCwd = await assertPrivateTempDiscoveryCwd(state.cwd);
+    await writeScrubArtifacts(safeCwd);
+    await expect(pathExists(safeCwd)).resolves.toBe(true);
+
+    await killExitingClaudeModelDiscoveries();
+    expect(state.closed).toBe(true);
+    expect(child.signals).toEqual(["SIGTERM"]);
+    await expect(pathExists(safeCwd)).resolves.toBe(false);
+  });
+
+  it("cleans up the temporary cwd after cancellation and handles live children through grace exit", async () => {
+    vi.useFakeTimers();
+    const controller = new AbortController();
+    const failure = new Error("refresh canceled");
+    const { child, result, state } = startChildDiscovery({
+      signal: controller.signal,
+      supportedModels: () => {
+        controller.abort(failure);
+        return new Promise<ModelInfo[]>(() => {});
+      },
+    });
+
+    await expect(result).rejects.toBe(failure);
+    const safeCwd = await assertPrivateTempDiscoveryCwd(state.cwd);
+    await writeScrubArtifacts(safeCwd);
+    expect(state.closed).toBe(false);
+    expect(child.signals).toEqual([]);
+    await expect(pathExists(safeCwd)).resolves.toBe(true);
+
+    child.exitOnItsOwn();
+    expect(state.closed).toBe(true);
+    await killExitingClaudeModelDiscoveries();
+    await expect(pathExists(safeCwd)).resolves.toBe(false);
+  });
+
+  it("terminates a spawned child before removing the temporary cwd if opening the query throws", async () => {
+    const child = new ControlledClaudeProcess();
+    let capturedCwd: string | undefined;
+    let cwdExistedAtKill: boolean | undefined;
+
+    const originalKill = child.kill.bind(child);
+    child.kill = (signal?: NodeJS.Signals | number) => {
+      cwdExistedAtKill = capturedCwd !== undefined && existsSync(capturedCwd);
+      return originalKill(signal);
+    };
+
+    await expect(
+      discoverClaudeModels({ resolveBinary: async () => "/claude", env: {} }, (input, context) => {
+        capturedCwd = input.options.cwd;
+        context.onChildProcess?.(child);
+        throw new Error("Claude process was spawned without stdio streams");
+      }),
+    ).rejects.toThrow("Claude process was spawned without stdio streams");
+
+    expect(child.signals).toEqual(["SIGTERM"]);
+    expect(cwdExistedAtKill).toBe(true);
+    if (typeof capturedCwd !== "string") throw new Error("Expected capturedCwd to be a string");
+    const resolvedCwd = path.resolve(capturedCwd);
+    expect(resolvedCwd).not.toBe(path.resolve(os.homedir()));
+    expect(path.dirname(resolvedCwd)).toBe(path.resolve(os.tmpdir()));
+    await expect(pathExists(resolvedCwd)).resolves.toBe(false);
+  });
+
+  it("isolates concurrent discoveries in distinct private directories cleaned independently", async () => {
+    let resolveFirst!: (models: ModelInfo[]) => void;
+    let resolveSecond!: (models: ModelInfo[]) => void;
+
+    const first = startChildDiscovery({
+      supportedModels: () =>
+        new Promise<ModelInfo[]>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    });
+    const second = startChildDiscovery({
+      supportedModels: () =>
+        new Promise<ModelInfo[]>((resolve) => {
+          resolveSecond = resolve;
+        }),
+    });
+
+    await Promise.all([first.opened, second.opened]);
+
+    const safeCwd1 = await assertPrivateTempDiscoveryCwd(first.state.cwd);
+    const safeCwd2 = await assertPrivateTempDiscoveryCwd(second.state.cwd);
+    expect(safeCwd1).not.toBe(safeCwd2);
+
+    await writeScrubArtifacts(safeCwd1);
+    await writeScrubArtifacts(safeCwd2);
+
+    resolveFirst([]);
+    await expect(first.result).resolves.toEqual([]);
+    first.child.exitOnItsOwn();
+    await killExitingClaudeModelDiscoveries();
+
+    await expect(pathExists(safeCwd1)).resolves.toBe(false);
+    await expect(pathExists(safeCwd2)).resolves.toBe(true);
+    await expect(pathExists(path.join(safeCwd2, "package.json"))).resolves.toBe(true);
+    expect(second.child.signals).toEqual([]);
+
+    resolveSecond([]);
+    await expect(second.result).resolves.toEqual([]);
+    await expect(pathExists(safeCwd2)).resolves.toBe(true);
+
+    second.child.exitOnItsOwn();
+    await killExitingClaudeModelDiscoveries();
+    await expect(pathExists(safeCwd2)).resolves.toBe(false);
+  });
+
+  it("isolates a real child process writing package.json in cwd and cleans up after it exits", async () => {
+    let capturedCwd: string | undefined;
+    let realChild: ChildProcess | undefined;
+    let reportedChildCwd = "";
+
+    const models = await discoverClaudeModels(
+      { resolveBinary: async () => "/claude", env: {} },
+      (input, context) => {
+        capturedCwd = input.options.cwd;
+        return {
+          supportedModels: async () => {
+            const safeCwd = await assertPrivateTempDiscoveryCwd(capturedCwd);
+            const script = [
+              'const fs = require("node:fs");',
+              'fs.writeFileSync("package.json", "");',
+              'process.stdout.write(process.cwd() + "\\n");',
+              "process.stdin.resume();",
+              'process.stdin.on("end", () => process.exit(0));',
+            ].join(" ");
+            const child = spawn(process.execPath, ["-e", script], {
+              cwd: safeCwd,
+              stdio: ["pipe", "pipe", "pipe"],
+            });
+            realChild = child;
+            context.onChildProcess?.(child);
+            reportedChildCwd = await readFirstLine(child);
+            return [];
+          },
+          close: () => {},
+        };
+      },
+    );
+
+    expect(models).toEqual([]);
+    const safeCwd = await assertPrivateTempDiscoveryCwd(capturedCwd);
+    expect(await fs.realpath(reportedChildCwd)).toBe(await fs.realpath(safeCwd));
+    await expect(pathExists(path.join(safeCwd, "package.json"))).resolves.toBe(true);
+
+    if (!realChild || !realChild.stdin) {
+      throw new Error("Expected real child process with stdin");
+    }
+    const exited = new Promise<void>((resolve) => {
+      realChild?.once("exit", () => resolve());
+    });
+    realChild.stdin.end();
+    await exited;
+
+    await killExitingClaudeModelDiscoveries();
+    await expect(pathExists(safeCwd)).resolves.toBe(false);
+  });
+});
