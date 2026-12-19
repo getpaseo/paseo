@@ -479,3 +479,34 @@ test("queryAgents defaults to updated_at desc with cursor pagination without que
     await rm(sortHome, { recursive: true, force: true });
   }
 });
+
+test("memoized workspace ancestry keeps cycles unresolved", () => {
+  const first = {
+    id: "first",
+    workspaceId: "workspace",
+    labels: { "paseo.parent-agent-id": "second" },
+  } as Parameters<typeof resolveWorkspaceRootAgent>[0];
+  const second = { ...first, id: "second", labels: { "paseo.parent-agent-id": "first" } };
+  const descendant = { ...first, id: "descendant" };
+  const agents = new Map([first, second, descendant].map((agent) => [agent.id, agent]));
+  const roots = new Map();
+  expect(resolveWorkspaceRootAgent(first, agents, roots)).toBeNull();
+  expect(resolveWorkspaceRootAgent(second, agents, roots)).toBeNull();
+  expect(resolveWorkspaceRootAgent(descendant, agents, roots)).toBeNull();
+});
+
+test("resolving a deep workspace chain reads each parent once", () => {
+  type Agent = Parameters<typeof resolveWorkspaceRootAgent>[0];
+  const agents = Array.from({ length: 64 }, (_, index) => ({
+    id: String(index),
+    workspaceId: "workspace",
+    labels: index ? { "paseo.parent-agent-id": String(index - 1) } : {},
+  })) as Agent[];
+  const byId = new Map(agents.map((agent) => [agent.id, agent]));
+  const getParent = vi.spyOn(byId, "get");
+  const roots = new Map<string, Agent | null>();
+  for (const agent of agents.toReversed()) {
+    expect(resolveWorkspaceRootAgent(agent, byId, roots)).toBe(agents[0]);
+  }
+  expect(getParent).toHaveBeenCalledTimes(agents.length - 1);
+});
