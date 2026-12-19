@@ -9,6 +9,7 @@ import {
   ClaudeCodeIcon,
   CodexIcon,
   CursorIcon,
+  MistralVibeIcon,
   MuseCodeIcon,
   OmpIcon,
   OpenCodeIcon,
@@ -23,6 +24,7 @@ const AGENT_PAGE_ICONS: Record<string, React.ComponentType<{ className?: string 
   cursor: CursorIcon,
   "muse-code": MuseCodeIcon,
   antigravity: AntigravityIcon,
+  "mistral-vibe": MistralVibeIcon,
 };
 
 // Marks vendored from the app's ACP provider catalog, named by agent page slug.
