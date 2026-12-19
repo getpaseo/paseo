@@ -3148,7 +3148,7 @@ function WorkspaceScreenContent({
       floating={centerColumnChromeState.floating}
       headerHeight={centerChrome.headerHeight}
       sheets={compactSheets}
-      paneSurface={shouldRenderDesktopPaneFallback}
+      shouldPaintPaneSurface={shouldRenderDesktopPaneFallback}
     >
       {workspaceBody}
     </WorkspaceCenterColumn>

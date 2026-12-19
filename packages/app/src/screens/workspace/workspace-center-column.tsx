@@ -21,7 +21,7 @@ export interface WorkspaceCenterColumnProps {
    * True when no split container paints the pane page, so the column paints it. Tab chips in the
    * header assume that page behind them.
    */
-  paneSurface: boolean;
+  shouldPaintPaneSurface: boolean;
   /** Persistent workspace body (chat timeline, composer, terminal, or split container). */
   children: ReactNode;
 }
@@ -38,13 +38,13 @@ export function WorkspaceCenterColumn({
   floating,
   headerHeight,
   sheets,
-  paneSurface,
+  shouldPaintPaneSurface,
   children,
 }: WorkspaceCenterColumnProps) {
   return (
     <WorkspaceTabMeasurementScope>
       <WindowChromeRegion corners={corners}>
-        <WorkspacePaneSurface painted={paneSurface} style={styles.centerColumn}>
+        <WorkspacePaneSurface painted={shouldPaintPaneSurface} style={styles.centerColumn}>
           <FloatingHeaderLayout header={header} floating={floating} headerHeight={headerHeight}>
             {(topOverlayInset) => (
               <StreamTopOverlayProvider value={topOverlayInset}>
