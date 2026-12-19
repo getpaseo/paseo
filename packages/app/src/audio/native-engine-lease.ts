@@ -4,14 +4,14 @@
  */
 export interface NativeAudioEngineLifecycle {
   initialize(): Promise<boolean>;
-  tearDown(): void | Promise<void>;
+  tearDown(): void;
 }
 
 export interface NativeEngineLease {
   /** Ensure the native engine exists and count the caller as a holder. */
   acquire(): Promise<void>;
   /** Drop one holder; the native engine is torn down when the last holder releases. */
-  release(): void | Promise<void>;
+  release(): void;
 }
 
 /**
@@ -50,7 +50,7 @@ export function createNativeEngineLease(native: NativeAudioEngineLifecycle): Nat
       holders -= 1;
       if (holders === 0) {
         ready = null;
-        return native.tearDown();
+        native.tearDown();
       }
     },
   };

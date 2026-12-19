@@ -21,8 +21,7 @@ interface MicrophonePermission {
 /** The surface of `@getpaseo/expo-two-way-audio` the engine drives. */
 export interface TwoWayAudioModule {
   initialize(): Promise<boolean>;
-  /** May return a promise that settles once the device has closed; `destroy()` waits for it. */
-  tearDown(): void | Promise<void>;
+  tearDown(): void;
   /** May return a promise: `true` settles once the device is open, `false` once it has closed. */
   toggleRecording(value: boolean): boolean | Promise<boolean>;
   /** Rejects when the device cannot be opened; a rejection that is an `AudioCaptureStartError` keeps its reason. */
@@ -144,7 +143,7 @@ export function createNativeAudioEngine(
       try {
         await lease.acquire();
         if (refs.destroyed) {
-          await releaseNativeEngine();
+          releaseNativeEngine();
           throw new Error("Audio engine destroyed");
         }
         refs.initialized = true;
@@ -185,12 +184,12 @@ export function createNativeAudioEngine(
     throw microphonePermissionDenied(cause);
   }
 
-  async function releaseNativeEngine(): Promise<void> {
+  function releaseNativeEngine(): void {
     try {
       // Native keeps the session active while any wrapper is capturing or playing.
       native.releaseAudioSession();
     } finally {
-      await lease.release();
+      lease.release();
     }
   }
 
@@ -232,7 +231,7 @@ export function createNativeAudioEngine(
         interruptionSubscription.remove();
         if (refs.initialized) {
           refs.initialized = false;
-          await releaseNativeEngine();
+          releaseNativeEngine();
         }
       }
     },

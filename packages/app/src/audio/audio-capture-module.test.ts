@@ -47,6 +47,12 @@ function fakeAudioCapture({
     return { remove: () => void set.delete(listener) };
   }
 
+  function releaseNext(pending: Array<() => void>, operation: string) {
+    const release = pending.shift();
+    if (!release) throw new Error(`No ${operation} is waiting to be released`);
+    release();
+  }
+
   function hold(pending: Array<() => void>, began: Array<() => void>) {
     began.shift()?.();
     return new Promise<void>((resolve) => pending.push(resolve));
@@ -92,8 +98,8 @@ function fakeAudioCapture({
     nextStartBegins: () => new Promise<void>((resolve) => startBegan.push(resolve)),
     /** Settles when the module next begins closing the device. */
     nextStopBegins: () => new Promise<void>((resolve) => stopBegan.push(resolve)),
-    finishStart: () => pendingStarts.shift()?.(),
-    finishStop: () => pendingStops.shift()?.(),
+    finishStart: () => releaseNext(pendingStarts, "start"),
+    finishStop: () => releaseNext(pendingStops, "stop"),
     emitChunk: (pcm: Uint8Array) =>
       listeners.data.forEach((l) => l({ data: Buffer.from(pcm).toString("base64") })),
     emitVolume: (level: number) => listeners.volume.forEach((l) => l({ data: level })),
@@ -101,7 +107,8 @@ function fakeAudioCapture({
   };
 }
 
-// Lets every already-resolved promise continuation run, so a test knows where async work is parked.
+// The engine and adapter only chain promises, so one macrotask lets a request that was just made
+// run until it is parked on the device queue.
 function untilIdle(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -315,9 +322,11 @@ test("a destroyed engine's late start completion does not close the microphone a
   const newerStart = newer.startCapture();
   await untilIdle();
 
-  // Device calls run in order, so the older start gives its capture back after the newer start.
+  // Device calls run in order: the older start finishes, then the newer one opens, then the older
+  // engine gives its capture back.
+  const newerOpening = capture.nextStartBegins();
   capture.finishStart();
-  await untilIdle();
+  await newerOpening;
   capture.finishStart();
   await newerStart;
   await expect(olderStart).rejects.toThrow("Audio engine destroyed");
