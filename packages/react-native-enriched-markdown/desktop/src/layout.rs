@@ -256,8 +256,6 @@ impl InlineCtx {
 /// shaper cannot embed a picture, so the flow holds non-breaking spaces and the
 /// picture is painted over their measured rectangle.
 const INLINE_IMAGE_PLACEHOLDER: char = '\u{a0}';
-/// What an image without alt text is called where its text stands in for it.
-const UNNAMED_IMAGE_LABEL: &str = "[image]";
 
 #[derive(Clone, Debug)]
 struct InlineImageSpan {
@@ -575,12 +573,7 @@ impl<'a> InlineBuilder<'a> {
                     return;
                 }
                 let alt = image_alt_text(node);
-                let label = if alt.is_empty() {
-                    UNNAMED_IMAGE_LABEL
-                } else {
-                    alt.as_str()
-                };
-                self.push_text(label, ctx);
+                self.push_text(image_label(&alt), ctx);
             }
             "Spoiler" => {
                 for child in node.children_slice() {
@@ -1091,7 +1084,7 @@ impl<'a> LayoutEngine<'a> {
                     if is_task {
                         let task_idx = self.task_index;
                         self.task_index += 1;
-                        if self.snapshot.enable_task_list_item_toggle {
+                        if reports_text {
                             self.doc.task_toggles.push(InteractiveTaskRect {
                                 x: x + indent,
                                 y: item_start_y,
@@ -1813,15 +1806,21 @@ fn text_with_image_alts(plain_text: &str, images: &[InlineImageSpan]) -> String 
     let mut cursor = 0;
     for image in images {
         label.push_str(&plain_text[cursor..image.byte_range.start]);
-        label.push_str(if image.alt_text.is_empty() {
-            UNNAMED_IMAGE_LABEL
-        } else {
-            &image.alt_text
-        });
+        label.push_str(image_label(&image.alt_text));
         cursor = image.byte_range.end;
     }
     label.push_str(&plain_text[cursor..]);
     label
+}
+
+/// What an image is called where its text stands in for it. The raw alt text
+/// stays untouched for events that report it.
+fn image_label(alt_text: &str) -> &str {
+    if alt_text.is_empty() {
+        "[image]"
+    } else {
+        alt_text
+    }
 }
 
 fn image_alt_text(node: &AstNode) -> String {
