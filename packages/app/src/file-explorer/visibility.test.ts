@@ -38,6 +38,9 @@ describe("file explorer visibility", () => {
     expect(isHiddenExplorerPath("..")).toBe(false);
     expect(isHiddenExplorerPath("../sibling")).toBe(false);
     expect(isHiddenExplorerPath("src/components")).toBe(false);
+    expect(isHiddenExplorerPath("src/./../output.json")).toBe(false);
+    expect(isHiddenExplorerPath("/src//.../output.json")).toBe(true);
+    expect(isHiddenExplorerPath("src/..cache")).toBe(true);
     expect(isHiddenExplorerPath(".git")).toBe(true);
     expect(isHiddenExplorerPath("src/.cache/output.json")).toBe(true);
   });
