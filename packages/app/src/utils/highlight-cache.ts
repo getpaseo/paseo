@@ -2,10 +2,10 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
 import type { HighlightToken } from "@getpaseo/highlight/themes";
 
 // Shared, theme-independent tokenization + lazy engine loader for syntax highlighting.
-// Used by markdown code blocks, tool-call detail blocks (Edit diff / Write / Read),
-// and the settings syntax preview. The @getpaseo/highlight engine (CodeMirror/Lezer)
-// loads asynchronously on the first highlighted block of a session and is cached
-// synchronously afterwards so subsequent blocks highlight on their very first render.
+// Used by markdown code blocks and tool-call detail blocks (Edit diff / Write / Read).
+// The @getpaseo/highlight engine (Lezer) loads asynchronously on the first highlighted block of a
+// session and is cached synchronously afterwards so subsequent blocks highlight on their very
+// first render.
 
 export interface KeyedToken {
   key: string;
@@ -21,8 +21,6 @@ export interface HighlightEngine {
   highlightCode: typeof import("@getpaseo/highlight").highlightCode;
   highlightCodeInSteps: typeof import("@getpaseo/highlight").highlightCodeInSteps;
   isLanguageSupported: typeof import("@getpaseo/highlight").isLanguageSupported;
-  getLanguageForFile: typeof import("@getpaseo/highlight").getLanguageForFile;
-  createCodeMirrorHighlightStyle: typeof import("@getpaseo/highlight").createCodeMirrorHighlightStyle;
 }
 
 interface HighlightEngineLoader {
@@ -173,8 +171,6 @@ const defaultHighlightLoader = createHighlightEngineLoader(async () => {
     highlightCode: mod.highlightCode,
     highlightCodeInSteps: mod.highlightCodeInSteps,
     isLanguageSupported: mod.isLanguageSupported,
-    getLanguageForFile: mod.getLanguageForFile,
-    createCodeMirrorHighlightStyle: mod.createCodeMirrorHighlightStyle,
   };
 });
 

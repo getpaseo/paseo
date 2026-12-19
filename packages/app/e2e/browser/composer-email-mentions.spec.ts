@@ -25,7 +25,7 @@ async function selectReadmeMention(page: Page): Promise<void> {
   await expect(fileSuggestions(page).getByText("README.md", { exact: true })).toBeVisible();
   await expect(fileSuggestions(page).getByText("example.com", { exact: true })).toHaveCount(0);
   await composerLocator(page).press("Enter");
-  await expectComposerText(page, '"README.md"');
+  await expectComposerText(page, '@"README.md" ');
 }
 
 async function clickReadmeMention(page: Page): Promise<void> {
@@ -78,12 +78,12 @@ test("Undo and Redo restore a file mention picked with the mouse", async ({ page
     await expectComposerVisible(page);
     await fillComposerDraft(page, "Review @README");
     await clickReadmeMention(page);
-    await expectComposerText(page, 'Review "README.md"');
+    await expectComposerText(page, 'Review @"README.md" ');
 
     await undoComposerEdit(page);
     await expectComposerText(page, "Review @README");
     await redoComposerEdit(page);
-    await expectComposerText(page, 'Review "README.md"');
+    await expectComposerText(page, 'Review @"README.md" ');
 
     await undoComposerEdit(page);
     // The caret is back after the query, so typing continues the mention.

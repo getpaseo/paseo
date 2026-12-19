@@ -74,7 +74,7 @@ export async function openOfflineAccess(input: { paseoHome: string }): Promise<O
   const owner: AccessCallerContext = {
     accountId: "owner",
     permissions: OWNER_PERMISSIONS,
-    isLocalIpc: true,
+    transport: "local_ipc",
   };
   return {
     getStatus() {

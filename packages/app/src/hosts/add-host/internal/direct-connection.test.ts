@@ -17,7 +17,11 @@ import {
   type DirectConnectionInput,
 } from "./direct-connection";
 
-const LABELS = { hostRequired: "Host is required", invalidPort: "Port is invalid" };
+const LABELS = {
+  hostRequired: "Host is required",
+  invalidPort: "Port is invalid",
+  emptyInvite: "The invite link has no invite in it",
+};
 const RELAY_LINK = "relay://relay.paseo.test:443/srv_abc?key=daemon-key&ssl=true";
 // The link `paseo daemon pair` prints first, next to the relay:// URI.
 const OFFER_LINK = `https://app.paseo.sh/#offer=${Buffer.from(
@@ -581,14 +585,87 @@ describe("typing in Host", () => {
   });
 });
 
+describe("invited tcp:// links that cannot be redeemed", () => {
+  it("refuses an empty invite with the localized message instead of connecting without enrolling", () => {
+    expect(() => resolveConnection(uri("tcp://100.87.114.102:6767?invite="), LABELS)).toThrow(
+      LABELS.emptyInvite,
+    );
+  });
+
+  it.each([
+    ["has no port", "tcp://100.87.114.102?invite=paseo_inv_test"],
+    ["repeats the invite", "tcp://100.87.114.102:6767?invite=paseo_inv_a&invite=paseo_inv_b"],
+    ["has an empty invite", "tcp://100.87.114.102:6767?invite="],
+  ])("keeps a pasted link that %s in URI mode and refuses to connect", (_name, link) => {
+    const pasted = pasteDirectConnection(openDirectConnection(), link);
+    expect(pasted).toEqual({ mode: "uri", uri: link, prompt: null });
+    expect(() => resolveConnection(pasted ?? openDirectConnection(), LABELS)).toThrow();
+  });
+});
+
+describe("invited tcp:// links with an encoded query key", () => {
+  it("keeps the invite instead of converting the link to host and port fields", () => {
+    const link = "tcp://100.87.114.102:6767?%69nvite=paseo_inv_test";
+    const pasted = pasteDirectConnection(openDirectConnection(), link);
+    expect(pasted).toEqual({ mode: "uri", uri: link, prompt: null });
+    expect(resolveConnection(pasted ?? openDirectConnection(), LABELS)).toMatchObject({
+      kind: "direct",
+      invite: "paseo_inv_test",
+    });
+  });
+
+  it("does not read an invite out of the fragment", () => {
+    const link = "tcp://100.87.114.102:6767#notes?invite=abc";
+    expect(resolveConnection(uri(link), LABELS)).not.toHaveProperty("invite");
+  });
+});
+
 describe("password prompt", () => {
   it("asks for the host's password and keeps it while the target stays the same", () => {
     const prompted = editPromptPassword(promptForPassword(uri("tcp://h:7000")), "pw");
     expect(prompted).toMatchObject({ prompt: { host: "h:7000", password: "pw" } });
-    expect(editUri(prompted, "tcp://h:7000?ssl=true")).toMatchObject({
+    expect(editUri(prompted, "tcp://h:7000?foo=bar")).toMatchObject({
       prompt: { host: "h:7000", password: "pw" },
     });
     expect(editUri(prompted, "tcp://h:70")).toMatchObject({ prompt: null });
+  });
+
+  it("drops the password when the TLS setting changes, so it never goes over plaintext", () => {
+    const link = "tcp://h:7000?ssl=true&invite=inv_abc";
+    const prompted = editPromptPassword(promptForPassword(uri(link)), "pw");
+    const plaintext = editUri(prompted, "tcp://h:7000?invite=inv_abc");
+    expect(plaintext).toMatchObject({ prompt: null });
+    expect(resolveConnection(plaintext, LABELS)).not.toHaveProperty("password");
+    expect(editUri(prompted, "tcp://h:7000?ssl=true&invite=inv_other")).toMatchObject({
+      prompt: { password: "pw" },
+    });
+  });
+
+  it("drops the password when a relay link keeps its server but changes its key, as Paste does", () => {
+    const prompted = editPromptPassword(promptForPassword(uri(RELAY_LINK)), "pw");
+    expect(editUri(prompted, RELAY_LINK.replace("daemon-key", "other-key"))).toMatchObject({
+      prompt: null,
+    });
+    expect(editUri(prompted, `${RELAY_LINK}&password=typed`)).toMatchObject({
+      prompt: { password: "pw" },
+    });
+  });
+
+  it("reads an invited tcp:// link that carries a pairing fragment as the direct host it dials", () => {
+    const mixed = `tcp://h:7000?ssl=true&invite=inv_abc#${OFFER_LINK.split("#")[1]}`;
+    const prompted = editPromptPassword(promptForPassword(uri(mixed)), "pw");
+
+    expect(prompted).toMatchObject({ prompt: { host: "h:7000", password: "pw" } });
+    expect(resolveConnection(prompted, LABELS)).toMatchObject({
+      kind: "direct",
+      endpoint: "h:7000",
+      invite: "inv_abc",
+      password: "pw",
+    });
+    expect(editUri(prompted, mixed.replace("ssl=true&", ""))).toMatchObject({ prompt: null });
+    expect(editUri(prompted, mixed.replace("h:7000", "other:7000"))).toMatchObject({
+      prompt: null,
+    });
   });
 
   it("keeps the prompt while the URI is incomplete", () => {

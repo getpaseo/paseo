@@ -65,6 +65,16 @@ Paseo 在 daemon 用户上下文中封装本地 Agent [Provider](/docs/providers
 - 启动的 Agent 会继承该操作系统用户的权限，能够读取该用户可访问的任意文件和环境变量。需要更严格的文件系统边界时，请使用独立的操作系统用户、Docker 容器或虚拟机。
 - 对于 Git 托管平台，Paseo 仅与已知云端平台或相应 CLI 已完成认证的自托管端点通信。
 
+## 移动推送通知 {#mobile-push-notifications}
+
+移动推送通知会直接从你的 daemon 发送到 Expo (`exp.host`)，再由其通过 Apple APNs 或 Google FCM 转发。它们不经过端到端加密的[中继](/docs/security/relay-encryption)。
+
+默认情况下，推送负载包含简短预览，例如权限工具详情、终端名称与路径、插件通知文本，以及（在启用时）助手消息片段。桌面端和网页端通知则保留在端到端加密的 WebSocket 上本地送达，F-Droid 构建版本不包含推送服务。
+
+若希望将敏感文本和路径保留在本地设备，请在移动端开启 **设置 → 通知 → 隐藏通知预览**。开启后，daemon 会在发送前移除预览和路径，只保留通用提醒标题和路由标识符（插件通知还会保留 `pluginId` 与目标 `open` 标识符）。
+
+移除操作由 daemon 完成，因此你连接的每个 daemon 都必须升级到支持此设置的版本。旧版 daemon 会忽略该设置，仍会发送完整预览。当已连接的 daemon 版本过旧时，应用会显示警告。
+
 ## Docker 与 Hub {#docker-and-hub}
 
 ### Docker 隔离边界 {#docker-isolation-boundary}

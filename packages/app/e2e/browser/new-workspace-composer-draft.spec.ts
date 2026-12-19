@@ -120,6 +120,10 @@ test.describe("New workspace composer draft", () => {
       });
 
       await page.waitForURL((url) => url.pathname.includes("/workspace/"), { timeout: 30_000 });
+      // New workspace also creates with an empty prompt, so the agent must have received the draft.
+      await expect(
+        page.getByTestId("user-message").filter({ hasText: DRAFT.split("\n")[0] }),
+      ).toBeVisible({ timeout: 30_000 });
       await openGlobalNewWorkspaceComposer(page);
       await expectNewWorkspaceDraft(page, "");
     } finally {

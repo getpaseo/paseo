@@ -1207,6 +1207,7 @@ function CenterColumnWithDraft({ floating }: { floating: boolean }) {
       header={header}
       floating={!layout.canDockSidebars && floating}
       headerHeight={layout.center.chrome.headerHeight}
+      shouldPaintPaneSurface={false}
     >
       <EditingTextInput testID="center-draft-input" initialValue="unsent phase 3 draft" />
     </WorkspaceCenterColumn>

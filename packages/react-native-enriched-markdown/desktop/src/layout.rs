@@ -1,3 +1,4 @@
+use crate::image_source::{resolve_image_source, ImageSource};
 use crate::model::{
     argb_or, normalize_font_family, parse_font_weight, text_align_of, AstNode, BlockStyle,
     LinkVariantStyle, MarkdownSnapshot, MarkdownStyle,
@@ -175,6 +176,14 @@ pub enum LaidOutItem {
         url: String,
         alt_text: String,
         border_radius: f32,
+        source: Option<ImageSource>,
+    },
+    InlineImage {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        source: ImageSource,
     },
 }
 
@@ -242,11 +251,29 @@ impl InlineCtx {
     }
 }
 
+/// Text that reserves the room an inline image paints into. The paragraph
+/// shaper cannot embed a picture, so the flow holds non-breaking spaces and the
+/// picture is painted over their measured rectangle.
+const INLINE_IMAGE_PLACEHOLDER: char = '\u{a0}';
+
+#[derive(Clone, Debug)]
+struct InlineImageSpan {
+    byte_range: Range<usize>,
+    alt_text: String,
+    url: String,
+    source: ImageSource,
+    width: f32,
+    height: f32,
+}
+
 struct InlineBuilder<'a> {
     style: &'a MarkdownStyle,
     runs: Vec<RichTextRun>,
     links: Vec<LinkSpan>,
     plain_text: String,
+    /// `None` where the caller cannot paint over its text (table cells), so an
+    /// image there stays its alt text.
+    inline_images: Option<Vec<InlineImageSpan>>,
 }
 
 impl<'a> InlineBuilder<'a> {
@@ -256,7 +283,77 @@ impl<'a> InlineBuilder<'a> {
             runs: Vec::new(),
             links: Vec::new(),
             plain_text: String::new(),
+            inline_images: None,
         }
+    }
+
+    fn with_inline_images(mut self) -> Self {
+        self.inline_images = Some(Vec::new());
+        self
+    }
+
+    /// Reserves room for the image in the flow. Returns false when the image
+    /// cannot be shown inline, so the caller keeps its alt text.
+    fn reserve_inline_image(&mut self, node: &AstNode, ctx: &InlineCtx) -> bool {
+        if self.inline_images.is_none() {
+            return false;
+        }
+        let Some(url) = node.attr("url") else {
+            return false;
+        };
+        let Some(source) = resolve_image_source(url) else {
+            return false;
+        };
+        let configured = self.style.inline_image.size;
+        let mut side = if configured > 0.0 {
+            configured
+        } else if ctx.line_height > 0.0 {
+            ctx.line_height
+        } else {
+            ctx.size * 1.4
+        };
+        if ctx.line_height > 0.0 {
+            side = side.min(ctx.line_height);
+        }
+        let advance = measure_text(
+            &INLINE_IMAGE_PLACEHOLDER.to_string(),
+            &TextStyle {
+                family: ctx.family.clone(),
+                size: ctx.size,
+                weight: ctx.weight,
+                ..Default::default()
+            },
+            None,
+        )
+        .map(|extent| extent.width)
+        .filter(|width| *width > 0.0)
+        .unwrap_or(ctx.size * 0.25);
+        let count = (side / advance).ceil().max(1.0) as usize;
+
+        // Underline, strike and highlight would paint through the gap; a link
+        // around the image keeps its hit area.
+        let mut reserved = ctx.clone();
+        reserved.underline = false;
+        reserved.strikethrough = false;
+        reserved.background_color = 0;
+        let start = self.plain_text.len();
+        self.push_text(
+            &INLINE_IMAGE_PLACEHOLDER.to_string().repeat(count),
+            &reserved,
+        );
+        let byte_range = start..self.plain_text.len();
+        let span = InlineImageSpan {
+            byte_range,
+            alt_text: image_alt_text(node),
+            url: url.to_string(),
+            source,
+            width: side,
+            height: side,
+        };
+        if let Some(spans) = self.inline_images.as_mut() {
+            spans.push(span);
+        }
+        true
     }
 
     fn push_text(&mut self, text: &str, ctx: &InlineCtx) {
@@ -474,9 +571,11 @@ impl<'a> InlineBuilder<'a> {
                 }
             }
             "Image" => {
+                if self.reserve_inline_image(node, ctx) {
+                    return;
+                }
                 let alt = image_alt_text(node);
-                let label = if alt.is_empty() { "[image]" } else { alt.as_str() };
-                self.push_text(label, ctx);
+                self.push_text(image_label(&alt), ctx);
             }
             "Spoiler" => {
                 for child in node.children_slice() {
@@ -494,17 +593,25 @@ impl<'a> InlineBuilder<'a> {
         }
     }
 
-    fn finish(self, text_align: RichTextAlign) -> (RichParagraph, Vec<LinkSpan>, String) {
-        (
-            RichParagraph {
+    fn finish(self, text_align: RichTextAlign) -> BuiltParagraph {
+        BuiltParagraph {
+            paragraph: RichParagraph {
                 runs: self.runs,
                 text_align,
                 max_lines: 0,
             },
-            self.links,
-            self.plain_text,
-        )
+            links: self.links,
+            plain_text: self.plain_text,
+            inline_images: self.inline_images.unwrap_or_default(),
+        }
     }
+}
+
+struct BuiltParagraph {
+    paragraph: RichParagraph,
+    links: Vec<LinkSpan>,
+    plain_text: String,
+    inline_images: Vec<InlineImageSpan>,
 }
 
 struct LayoutEngine<'a> {
@@ -570,6 +677,29 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
+    /// Makes a painted image pressable when the snapshot asks for image presses.
+    fn register_image_press(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        url: &str,
+        alt_text: &str,
+    ) {
+        if !self.snapshot.enable_image_press || url.is_empty() {
+            return;
+        }
+        self.doc.images.push(InteractiveImageRect {
+            x,
+            y,
+            width,
+            height,
+            url: url.to_string(),
+            alt_text: alt_text.to_string(),
+        });
+    }
+
     fn push_paragraph(
         &mut self,
         node: &AstNode,
@@ -581,7 +711,8 @@ impl<'a> LayoutEngine<'a> {
         avail_width: Option<f32>,
         override_color: Option<u32>,
         strikethrough_all: bool,
-    ) -> (f32, f32, String) {
+        want_label: bool,
+    ) -> (f32, f32, Option<String>) {
         let mut ctx = InlineCtx::from_block(
             base,
             default_size,
@@ -594,7 +725,7 @@ impl<'a> LayoutEngine<'a> {
         if strikethrough_all {
             ctx.strikethrough = true;
         }
-        let mut builder = InlineBuilder::new(self.style());
+        let mut builder = InlineBuilder::new(self.style()).with_inline_images();
         if node.node_type == "LatexMathDisplay" {
             builder.walk(node, &ctx);
         } else {
@@ -602,7 +733,12 @@ impl<'a> LayoutEngine<'a> {
                 builder.walk(child, &ctx);
             }
         }
-        let (paragraph, links, plain_text) = builder.finish(text_align_of(&base.text_align));
+        let BuiltParagraph {
+            paragraph,
+            links,
+            plain_text,
+            inline_images,
+        } = builder.finish(text_align_of(&base.text_align));
         let (w, h) = self.measure_para(&paragraph, avail_width);
         let box_w = avail_width.map_or(w, |aw| {
             if paragraph.text_align == RichTextAlign::Natural
@@ -634,6 +770,26 @@ impl<'a> LayoutEngine<'a> {
             }
         }
 
+        let label = want_label.then(|| text_with_image_alts(&plain_text, &inline_images));
+        for image in inline_images {
+            let rects = rich_text_range_rects(&paragraph, box_w.max(1.0), image.byte_range.clone());
+            let Some(&(rx, ry, rw, rh)) = rects.first() else {
+                continue;
+            };
+            let width = rw.min(image.width);
+            let height = image.height.min(rh);
+            let rect_x = x + rx;
+            let rect_y = y + ry + (rh - height) * 0.5;
+            self.register_image_press(rect_x, rect_y, width, height, &image.url, &image.alt_text);
+            self.doc.items.push(LaidOutItem::InlineImage {
+                x: rect_x,
+                y: rect_y,
+                width,
+                height,
+                source: image.source,
+            });
+        }
+
         if h > 0.0 || !paragraph.runs.is_empty() {
             self.doc
                 .items
@@ -643,11 +799,11 @@ impl<'a> LayoutEngine<'a> {
                     width: box_w,
                     height: h,
                     paragraph,
-                    plain_text: plain_text.clone(),
+                    plain_text,
                     links,
                 }));
         }
-        (w, h, plain_text)
+        (w, h, label)
     }
 
     fn layout_children(
@@ -714,7 +870,7 @@ impl<'a> LayoutEngine<'a> {
                     y += p.margin_top.max(0.0);
                 }
                 let (w, h, _) =
-                    self.push_paragraph(node, p, 15.0, 400, x, y, avail_width, None, false);
+                    self.push_paragraph(node, p, 15.0, 400, x, y, avail_width, None, false, false);
                 y += h;
                 if keep_bottom_margin && !is_tight {
                     y += p.margin_bottom.max(0.0);
@@ -746,6 +902,7 @@ impl<'a> LayoutEngine<'a> {
                     y,
                     avail_width,
                     None,
+                    false,
                     false,
                 );
                 y += h;
@@ -878,6 +1035,7 @@ impl<'a> LayoutEngine<'a> {
 
                     let item_start_y = y;
                     let mut item_text = String::new();
+                    let reports_text = is_task && self.snapshot.enable_task_list_item_toggle;
                     let list_block_style = BlockStyle {
                         font_size,
                         font_family: ls.font_family.clone(),
@@ -901,7 +1059,7 @@ impl<'a> LayoutEngine<'a> {
                         let is_last_child = c_idx + 1 == children.len();
                         if child.node_type == "Paragraph" {
                             let is_tight = child.attr("tight") == Some("true");
-                            let (cw, ch, plain) = self.push_paragraph(
+                            let (cw, ch, label) = self.push_paragraph(
                                 child,
                                 &list_block_style,
                                 font_size,
@@ -911,9 +1069,10 @@ impl<'a> LayoutEngine<'a> {
                                 content_avail,
                                 None,
                                 is_task && checked && self.style().task_list.checked_strikethrough,
+                                reports_text && item_text.is_empty(),
                             );
-                            if item_text.is_empty() {
-                                item_text = plain;
+                            if let Some(label) = label {
+                                item_text = label;
                             }
                             max_w = max_w.max(indent + marker_w + gap + cw);
                             y += ch;
@@ -940,7 +1099,7 @@ impl<'a> LayoutEngine<'a> {
                     if is_task {
                         let task_idx = self.task_index;
                         self.task_index += 1;
-                        if self.snapshot.enable_task_list_item_toggle {
+                        if reports_text {
                             self.doc.task_toggles.push(InteractiveTaskRect {
                                 x: x + indent,
                                 y: item_start_y,
@@ -1394,7 +1553,11 @@ impl<'a> LayoutEngine<'a> {
                                 builder.walk(ch, &ctx);
                             }
                         }
-                        let (para, links, _) = builder.finish(align);
+                        let BuiltParagraph {
+                            paragraph: para,
+                            links,
+                            ..
+                        } = builder.finish(align);
                         let (nw, _) = self.measure_para(&para, None);
                         col_nat_widths[col_idx] =
                             col_nat_widths[col_idx].max(nw + pad_x * 2.0 + 4.0);
@@ -1556,6 +1719,7 @@ impl<'a> LayoutEngine<'a> {
                     y += im.margin_top.max(4.0);
                 }
                 let url = node.attr("url").unwrap_or("").to_string();
+                let source = resolve_image_source(&url);
                 let alt_text = image_alt_text(node);
                 let w = avail_width.unwrap_or(240.0).min(360.0);
                 let mut h = if im.height > 0.0 {
@@ -1568,16 +1732,7 @@ impl<'a> LayoutEngine<'a> {
                 if im.max_height > 0.0 {
                     h = h.min(im.max_height);
                 }
-                if self.snapshot.enable_image_press && !url.is_empty() {
-                    self.doc.images.push(InteractiveImageRect {
-                        x,
-                        y,
-                        width: w,
-                        height: h,
-                        url: url.clone(),
-                        alt_text: alt_text.clone(),
-                    });
-                }
+                self.register_image_press(x, y, w, h, &url, &alt_text);
                 self.doc.items.push(LaidOutItem::Image {
                     x,
                     y,
@@ -1586,6 +1741,7 @@ impl<'a> LayoutEngine<'a> {
                     url,
                     alt_text,
                     border_radius: im.border_radius,
+                    source,
                 });
                 y += h;
                 if keep_bottom_margin {
@@ -1616,7 +1772,8 @@ impl<'a> LayoutEngine<'a> {
                 LaidOutItem::Rect { y, height, .. } => y + height,
                 LaidOutItem::CodeBlock(c) => c.y + c.height,
                 LaidOutItem::Table(t) => t.y + t.height,
-                LaidOutItem::Image { y, height, .. } => y + height,
+                LaidOutItem::Image { y, height, .. }
+                | LaidOutItem::InlineImage { y, height, .. } => y + height,
             };
             max_y = max_y.max(bottom);
         }
@@ -1645,6 +1802,30 @@ fn collect_node_text(node: &AstNode, out: &mut String) {
     }
     for child in node.children_slice() {
         collect_node_text(child, out);
+    }
+}
+
+/// The paragraph's text as a reader would say it: each inline image's reserved
+/// room is replaced by its alt text, for events that report the text.
+fn text_with_image_alts(plain_text: &str, images: &[InlineImageSpan]) -> String {
+    let mut label = String::with_capacity(plain_text.len());
+    let mut cursor = 0;
+    for image in images {
+        label.push_str(&plain_text[cursor..image.byte_range.start]);
+        label.push_str(image_label(&image.alt_text));
+        cursor = image.byte_range.end;
+    }
+    label.push_str(&plain_text[cursor..]);
+    label
+}
+
+/// What an image is called where its text stands in for it. The raw alt text
+/// stays untouched for events that report it.
+fn image_label(alt_text: &str) -> &str {
+    if alt_text.is_empty() {
+        "[image]"
+    } else {
+        alt_text
     }
 }
 
@@ -1680,6 +1861,7 @@ pub fn layout_document(snapshot: &MarkdownSnapshot, max_width: Option<f32>) -> L
 #[cfg(test)]
 mod tests {
     use super::*;
+    use url::Url;
 
     fn sample_snapshot() -> MarkdownSnapshot {
         serde_json::from_value(serde_json::json!({
@@ -2065,5 +2247,177 @@ mod tests {
             .collect();
         assert_eq!(texts, vec!["E = mc^2", "a^2 + b^2 = c^2"]);
         assert!(doc.height > 0.0);
+    }
+
+    fn image_snapshot(children: serde_json::Value) -> MarkdownSnapshot {
+        serde_json::from_value(serde_json::json!({
+            "ast": { "type": "Document", "children": children },
+            "enableImagePress": true,
+            "style": {
+                "paragraph": { "fontSize": 15, "lineHeight": 21 },
+                "inlineImage": { "size": 21 },
+                "image": { "height": 320, "maxHeight": 320 }
+            }
+        }))
+        .unwrap()
+    }
+
+    fn block_image_source(url: &str) -> Option<ImageSource> {
+        let doc = layout_document(
+            &image_snapshot(serde_json::json!([
+                { "type": "Image", "attributes": { "url": url, "alt": "Chart" } }
+            ])),
+            Some(320.0),
+        );
+        doc.items.iter().find_map(|item| match item {
+            LaidOutItem::Image { source, .. } => Some(source.clone()),
+            _ => None,
+        })?
+    }
+
+    #[test]
+    fn block_image_loads_https_file_and_data_urls_but_never_a_relative_path() {
+        let attachment = Url::from_file_path(std::env::temp_dir().join("attachment.png")).unwrap();
+        for url in [
+            "https://example.com/a.png",
+            attachment.as_str(),
+            "data:image/png;base64,iVBORw0KGgo=",
+        ] {
+            assert!(block_image_source(url).is_some(), "{url} should load");
+        }
+        assert_eq!(block_image_source("local/missing.png"), None);
+        assert_eq!(block_image_source("/etc/passwd"), None);
+    }
+
+    fn inline_image_document(url: &str) -> LaidOutDocument {
+        layout_document(
+            &image_snapshot(serde_json::json!([
+                {
+                    "type": "Paragraph",
+                    "children": [
+                        { "type": "Text", "content": "before " },
+                        {
+                            "type": "Image",
+                            "attributes": { "url": url, "alt": "badge" }
+                        },
+                        { "type": "Text", "content": " after" }
+                    ]
+                }
+            ])),
+            Some(320.0),
+        )
+    }
+
+    fn inline_image_paragraph(url: &str) -> LaidOutParagraph {
+        inline_image_document(url)
+            .items
+            .into_iter()
+            .find_map(|item| match item {
+                LaidOutItem::Paragraph(p) => Some(p),
+                _ => None,
+            })
+            .expect("paragraph")
+    }
+
+    #[test]
+    fn inline_image_reserves_space_in_the_text_flow_instead_of_collapsing_to_alt_text() {
+        let para = inline_image_paragraph("data:image/png;base64,iVBORw0KGgo=");
+        assert!(!para.plain_text.contains("badge"));
+        assert!(!para.plain_text.contains("[image]"));
+        let reserved = para
+            .plain_text
+            .strip_prefix("before ")
+            .and_then(|rest| rest.strip_suffix(" after"))
+            .expect("the words around the image stay in place");
+        assert!(!reserved.is_empty(), "no room reserved for the image");
+    }
+
+    /// The text a task toggle reports for a single task item holding `paragraph_children`.
+    fn task_item_text(paragraph_children: serde_json::Value) -> String {
+        let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
+            "ast": { "type": "Document", "children": [{
+                "type": "UnorderedList",
+                "children": [{
+                    "type": "ListItem",
+                    "attributes": { "isTask": "true", "taskChecked": "false" },
+                    "children": [{ "type": "Paragraph", "children": paragraph_children }]
+                }]
+            }]},
+            "enableTaskListItemToggle": true,
+            "style": { "paragraph": { "fontSize": 15, "lineHeight": 21 }, "inlineImage": { "size": 21 } }
+        }))
+        .unwrap();
+        let doc = layout_document(&snap, Some(320.0));
+        assert_eq!(doc.task_toggles.len(), 1, "one task item");
+        doc.task_toggles[0].text.clone()
+    }
+
+    #[test]
+    fn task_item_text_keeps_the_alt_text_of_an_inline_image() {
+        let text = task_item_text(serde_json::json!([
+            { "type": "Text", "content": "ship " },
+            { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "badge" } }
+        ]));
+        assert_eq!(text, "ship badge");
+    }
+
+    #[test]
+    fn task_item_text_labels_an_inline_image_without_alt_text() {
+        let text = task_item_text(serde_json::json!([
+            { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=" } }
+        ]));
+        assert_eq!(text, "[image]");
+    }
+
+    #[test]
+    fn inline_image_that_cannot_load_keeps_its_alt_text() {
+        let para = inline_image_paragraph("local/badge.png");
+        assert_eq!(para.plain_text, "before badge after");
+    }
+
+    #[test]
+    fn image_in_a_table_cell_keeps_its_alt_text() {
+        let doc = layout_document(
+            &image_snapshot(serde_json::json!([
+                {
+                    "type": "Table",
+                    "children": [
+                        { "type": "TableHead", "children": [
+                            { "type": "TableRow", "children": [
+                                { "type": "TableCell", "children": [{ "type": "Text", "content": "h" }] }
+                            ]}
+                        ]},
+                        { "type": "TableBody", "children": [
+                            { "type": "TableRow", "children": [
+                                { "type": "TableCell", "children": [
+                                    { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "badge" } }
+                                ]}
+                            ]}
+                        ]}
+                    ]
+                }
+            ])),
+            Some(320.0),
+        );
+        let table = doc.items.iter().find_map(|item| match item {
+            LaidOutItem::Table(table) => Some(table),
+            _ => None,
+        });
+        let cell_text: Vec<String> = table
+            .expect("table")
+            .cells
+            .iter()
+            .map(|cell| {
+                cell.paragraph
+                    .runs
+                    .iter()
+                    .map(|r| r.text.as_str())
+                    .collect()
+            })
+            .collect();
+        assert!(
+            cell_text.iter().any(|text| text == "badge"),
+            "{cell_text:?}"
+        );
     }
 }

@@ -106,12 +106,15 @@ interface AccountRevocation {
   revoked: boolean;
 }
 
+/** How a caller reached the daemon: its owner-only local socket, its own TCP address, or the relay. */
+export type AccessTransport = "local_ipc" | "direct" | "relay";
+
 export interface AccessCallerContext {
   accountId?: string;
   permissions: readonly DaemonPermission[];
   provenDevice?: ProvenDeviceIdentity;
-  /** The caller reached the daemon over its owner-only local socket. */
-  isLocalIpc?: boolean;
+  /** Absent means a plain TCP client. The daemon always sets it for a live session. */
+  transport?: AccessTransport;
   /** The caller's live session, so policy changes can leave it connected. */
   sessionId?: string;
 }
@@ -632,9 +635,7 @@ export class AccessService {
     enrolledCredential: AccessCredentialSummary | null;
   } {
     this.requireManagePermission(caller);
-    if (input.mode === "protected") {
-      this.requireWayBackIn(caller);
-    }
+    this.requireWayBackIn(caller, input);
     if (this.relaxesPolicy(input)) {
       this.requireOwnerGradeAuthority(caller);
     }
@@ -642,7 +643,7 @@ export class AccessService {
       mode: input.mode,
       relayRequiresAuth: input.relayRequiresAuth,
       enrollCallerDevice:
-        caller.provenDevice && caller.accountId
+        caller.provenDevice && caller.accountId && this.enrollsCallerDevice(input)
           ? {
               accountId: caller.accountId,
               alg: caller.provenDevice.alg,
@@ -671,7 +672,7 @@ export class AccessService {
     invitations?: AccessInvitationSummary[];
   } {
     const includeSensitive = caller.permissions.includes("access.manage");
-    return this.store.listAccounts({ includeSensitive });
+    return this.store.listAccounts({ includeSensitive, selfAccountId: caller.accountId });
   }
 
   updateAccount(
@@ -700,7 +701,7 @@ export class AccessService {
     });
     const account = caller.permissions.includes("access.manage")
       ? result.account
-      : toPublicAccountEntry(result.account);
+      : toPublicAccountEntry(result.account, caller.accountId);
     this.emit({
       kind: "account_updated",
       accountId: targetAccountId,
@@ -793,10 +794,15 @@ export class AccessService {
     caller: AccessCallerContext,
     credentialId: string,
   ): { credentialId: string; revoked: boolean } {
-    this.requireManagePermission(caller);
     const credentialAccountId = this.store.getCredentialAccountId(credentialId);
-    if (credentialAccountId !== null) {
-      this.requireOwnerToTouchOwner(caller, credentialAccountId);
+    if (caller.permissions.includes("access.manage")) {
+      if (credentialAccountId !== null) {
+        this.requireOwnerToTouchOwner(caller, credentialAccountId);
+      }
+    } else if (!caller.accountId || credentialAccountId !== caller.accountId) {
+      // A device may revoke only its own account's credentials. A foreign or unknown id gets the
+      // same answer, so a caller cannot probe which credential ids exist.
+      throw new AccessError("permission_denied", "You can only revoke your own devices");
     }
     const revoked = this.store.revokeCredential(credentialId);
     if (revoked) {
@@ -877,7 +883,9 @@ export class AccessService {
     invitationId: string,
   ): { invitationId: string; revoked: boolean } {
     this.requireManagePermission(caller);
-    const revoked = this.store.revokeInvitation(invitationId);
+    const revoked = this.store.revokeInvitation(invitationId, (accountId) => {
+      this.requireOwnerToTouchOwner(caller, accountId);
+    });
     if (revoked) {
       this.emit({ kind: "accounts_changed" });
     }
@@ -927,18 +935,36 @@ export class AccessService {
     );
   }
 
-  // A remote caller that turns protection on is evicted on its next reconnect unless it can
+  // A remote caller that turns authentication on is evicted on its next reconnect unless it can
   // authenticate again: by the device key enrolled alongside the change, or by a daemon password.
-  private requireWayBackIn(caller: AccessCallerContext): void {
-    if (this.policy.mode === "protected") {
+  // Relay-only authentication evicts only callers that came through the relay.
+  private requireWayBackIn(
+    caller: AccessCallerContext,
+    input: { mode?: AccessMode; relayRequiresAuth?: boolean },
+  ): void {
+    if (this.policy.mode === "protected" || caller.transport === "local_ipc") {
       return;
     }
-    if (caller.isLocalIpc || caller.provenDevice || this.passwordStore?.getPasswordHash()) {
+    const turnsOnProtected = input.mode === "protected";
+    const evictsCaller =
+      turnsOnProtected || (this.turnsOnRelayAuthentication(input) && caller.transport === "relay");
+    if (!evictsCaller || caller.provenDevice || this.passwordStore?.getPasswordHash()) {
       return;
     }
     throw new AccessError(
       "permission_denied",
-      "Enabling protected mode from a remote connection requires a proven device key or a daemon password",
+      "Turning on authentication from a remote connection requires a proven device key or a daemon password",
+    );
+  }
+
+  private turnsOnRelayAuthentication(input: { relayRequiresAuth?: boolean }): boolean {
+    return input.relayRequiresAuth === true && !this.policy.relayRequiresAuth;
+  }
+
+  // The caller's device is enrolled in the same write that makes the daemon ask for one.
+  private enrollsCallerDevice(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): boolean {
+    return (
+      (input.mode ?? this.policy.mode) === "protected" || this.turnsOnRelayAuthentication(input)
     );
   }
 
