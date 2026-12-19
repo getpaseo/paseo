@@ -143,6 +143,7 @@ import {
 } from "./agent-stream-coalescer.js";
 import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
 import {
+  AgentPromptCanceledError,
   AgentRunState,
   type ForegroundPromptStart,
   type ForegroundTurnWaiter,
@@ -5457,6 +5458,21 @@ export class AgentManager {
     }
   }
 
+  private cancelPendingStartIfNeeded(params: {
+    agentId: string;
+    pendingRun: PendingForegroundRun;
+    promptStart?: ForegroundPromptStart;
+    checkSettled?: boolean;
+  }): boolean {
+    const { agentId, pendingRun, promptStart, checkSettled = false } = params;
+    if (!(checkSettled && pendingRun.settled) && promptStart?.admit?.() !== false) {
+      return false;
+    }
+    promptStart?.cancelBeforeStart();
+    this.runs.settleForegroundRun(agentId, pendingRun.token);
+    return true;
+  }
+
   private async startPendingForegroundTurn(params: {
     agent: ActiveManagedAgent;
     agentId: string;
@@ -5466,8 +5482,7 @@ export class AgentManager {
     promptStart?: ForegroundPromptStart;
   }): Promise<{ turnId: string; effectivePrompt: AgentPromptInput } | null> {
     const { agent, agentId, pendingRun, prompt, options, promptStart } = params;
-    if (promptStart?.admit?.() === false) {
-      this.runs.settleForegroundRun(agentId, pendingRun.token);
+    if (this.cancelPendingStartIfNeeded({ agentId, pendingRun, promptStart })) {
       return null;
     }
     let effectivePrompt = prompt;
@@ -5475,6 +5490,16 @@ export class AgentManager {
       // A rewind still open from an earlier failure must settle before the conversation moves on.
       await this.settleOpenRewind(agent, { judge: false });
       effectivePrompt = await this.maybeAttachEmptySegmentHandoff(agent, prompt);
+      if (
+        this.cancelPendingStartIfNeeded({
+          agentId,
+          pendingRun,
+          promptStart,
+          checkSettled: true,
+        })
+      ) {
+        return null;
+      }
       this.trackPendingSubmittedPrompt(agentId, options, effectivePrompt);
       const result = await agent.session.startTurn(effectivePrompt, toProviderRunOptions(options));
       if (pendingRun.settled) {
@@ -6054,6 +6079,9 @@ export class AgentManager {
 
     const result = agent.session.steerActiveTurn
       ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
+          if (promptStart?.admit?.() === false) {
+            throw new AgentPromptCanceledError(agentId);
+          }
           const admission = await agent.session.steerActiveTurn!(prompt, {
             ...toProviderSteerOptions(options),
             expectedTurnId,

@@ -11,7 +11,7 @@ import type { UploadedImage, UserMessageAuthor } from "@getpaseo/protocol/agent-
 import type { ActiveTurnBehavior, AgentAttachment } from "@getpaseo/protocol/messages";
 import type { AgentPromptInput, AgentRunOptions } from "./agent-sdk-types.js";
 import type { AgentManager, AgentPromptSubmissionOptions, ManagedAgent } from "./agent-manager.js";
-import { ForegroundPromptStart } from "./agent-run-state.js";
+import { AgentPromptCanceledError, ForegroundPromptStart } from "./agent-run-state.js";
 import type { AgentStorage } from "./agent-storage.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
@@ -42,11 +42,15 @@ export class AgentModeUnavailableError extends Error {}
 /** The provider took a queued prompt and then refused to start a turn with it. */
 export class AgentTurnStartRejectedError extends Error {}
 
+export { AgentPromptCanceledError };
+
 export interface StartAgentRunOptions {
   idleOnly?: boolean;
   /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
   skipPluginReload?: boolean;
   admit?: () => boolean;
+  /** Read-only check for whether Stop canceled this send before provider admission. */
+  isCanceled?: () => boolean;
   /** Called after selecting the run, before consuming its events. */
   onDispatch?: (disposition: PromptDispatchDisposition) => void;
   replaceRunning?: boolean;
@@ -187,6 +191,7 @@ async function startAgentRunWithPluginRecovery(
     // The live session belongs to a retired plugin runtime. Reload swaps in a
     // fresh session on the current runtime while preserving history and labels.
     await agentManager.reloadAgentSession(agentId);
+    assertPromptNotCanceled(agentId, options?.isCanceled);
     return await startAgentRunInner(agentManager, agentId, prompt, logger, options, promptStart);
   }
 }
@@ -217,7 +222,11 @@ export async function startAgentRun(
   const admit = options?.admit;
   const admitCommand = admit
     ? () => {
-        if (!admit()) throw new Error("Queued agent message was withdrawn");
+        if (!admit()) {
+          throw options?.isCanceled?.()
+            ? new AgentPromptCanceledError(agentId)
+            : new Error("Queued agent message was withdrawn");
+        }
       }
     : undefined;
   if (
@@ -295,6 +304,10 @@ async function startAgentRunInner(
           "Provider session went stale; reopening from persistence",
         );
         await agentManager.reloadAgentSession(agentId);
+        if (options?.isCanceled?.() || promptStart.admit?.() === false) {
+          promptStart.cancelBeforeStart();
+          return;
+        }
         const retry = await startOrReplaceRun(agentManager, agentId, prompt, options, promptStart);
         await drainAgentRunIterator(retry.iterator);
       }
@@ -344,6 +357,8 @@ export async function unarchiveAgentState(
 export interface SendPromptToAgentParams {
   idleOnly?: boolean;
   admit?: StartAgentRunOptions["admit"];
+  /** Read-only check for whether Stop canceled this send before provider admission. */
+  isCanceled?: () => boolean;
   /** Awaited after the agent is loaded and its mode is set, before the prompt is handed to a run. */
   beforeDispatch?: () => Promise<void>;
   onDispatch?: StartAgentRunOptions["onDispatch"];
@@ -529,11 +544,22 @@ export async function sendPromptToAgent(
       fingerprint,
       unarchive: params.unarchive,
       onDispatch: params.onDispatch,
+      isCanceled: params.isCanceled,
       resumesTurn,
     },
-    (joined) =>
-      sendPreparedPromptToAgent({
+    (joined) => {
+      const admit =
+        send.admit || joined.admit
+          ? () => (send.admit ? send.admit() : true) && (joined.admit ? joined.admit() : true)
+          : undefined;
+      const isCanceled =
+        send.isCanceled || joined.isCanceled
+          ? () => Boolean(send.isCanceled?.() || joined.isCanceled?.())
+          : undefined;
+      return sendPreparedPromptToAgent({
         ...send,
+        admit,
+        isCanceled,
         prompt: joined.prompt,
         uploadedImages: joined.uploadedImages,
         ...(joined.authorsByMessageId.size > 0
@@ -544,17 +570,26 @@ export async function sendPromptToAgent(
         runOptions: joined.messageId
           ? { ...send.runOptions, clientMessageId: joined.messageId }
           : send.runOptions,
-      }),
+      });
+    },
   );
+}
+
+function assertPromptNotCanceled(agentId: string, isCanceled: (() => boolean) | undefined): void {
+  if (isCanceled?.()) {
+    throw new AgentPromptCanceledError(agentId);
+  }
 }
 
 /** Dispatch daemon-prepared context without reclassifying it as human input. */
 export async function sendPreparedPromptToAgent(
   params: Omit<SendPromptToAgentParams, "source" | "messageId">,
 ): Promise<PromptDispatchResult> {
+  assertPromptNotCanceled(params.agentId, params.isCanceled);
   const unarchive = params.unarchive ?? true;
 
   const record = await params.agentStorage.get(params.agentId);
+  assertPromptNotCanceled(params.agentId, params.isCanceled);
   let archivedAtToRestore: string | null = null;
   if (record?.archivedAt) {
     if (!unarchive) {
@@ -580,6 +615,7 @@ export async function sendPreparedPromptToAgent(
     throw error;
   }
 
+  assertPromptNotCanceled(params.agentId, params.isCanceled);
   if (params.idleOnly && params.agentManager.hasInFlightRun(params.agentId)) {
     throw new AgentTurnBusyError(`Agent ${params.agentId} is running`);
   }
@@ -593,7 +629,10 @@ export async function sendPreparedPromptToAgent(
     }
   }
 
+  assertPromptNotCanceled(params.agentId, params.isCanceled);
   await params.beforeDispatch?.();
+  assertPromptNotCanceled(params.agentId, params.isCanceled);
+  // A replacement can interrupt the active turn before the provider checks admission.
   if (!params.idleOnly && params.admit?.() === false) {
     throw new Error("Queued agent message was withdrawn");
   }
@@ -601,6 +640,7 @@ export async function sendPreparedPromptToAgent(
     replaceRunning: params.replaceRunning ?? !params.idleOnly,
     idleOnly: params.idleOnly,
     admit: params.admit,
+    isCanceled: params.isCanceled,
     onDispatch: params.onDispatch,
     activeTurnBehavior: params.activeTurnBehavior,
     clearPendingPermissions: params.clearPendingPermissions,

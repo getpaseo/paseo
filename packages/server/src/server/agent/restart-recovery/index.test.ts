@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { AgentPromptCanceledError } from "../agent-prompt.js";
 import { AgentStorage, parseStoredAgentRecord } from "../agent-storage.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { readPersistedConfig } from "../../persisted-config.js";
@@ -284,6 +285,73 @@ test("seeding skips an existing home without reading invalid source config", asy
       },
     });
     expect(await readdir(target)).toEqual(["keep.json"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("cancelPending aborts startup recovery before dispatch and suppresses canceled dispatch errors", async () => {
+  const root = await mkdtemp(join(tmpdir(), "restart-recovery-cancel-"));
+  try {
+    const storage = new AgentStorage(root, createTestLogger());
+    for (const id of ["before-dispatch", "during-dispatch"]) {
+      await storage.upsert(
+        parseStoredAgentRecord({
+          id,
+          lastStatus: "running",
+          provider: "codex",
+          cwd: root,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }),
+      );
+    }
+    let releaseEligible!: () => void;
+    const eligibleGate = new Promise<void>((resolve) => {
+      releaseEligible = resolve;
+    });
+    let eligibleEntered!: () => void;
+    const eligibleStarted = new Promise<void>((resolve) => {
+      eligibleEntered = resolve;
+    });
+    const dispatched: string[] = [];
+    const reported: Array<{ agentId: string; error: unknown }> = [];
+    let prepareDone = false;
+    const recovery = createRestartRecovery({
+      storage,
+      settings: () => ({ enabled: true, prompt: "Resume working." }),
+      eligible: async (record) => {
+        if (prepareDone && record.id === "before-dispatch") {
+          eligibleEntered();
+          await eligibleGate;
+        }
+        return true;
+      },
+      dispatch: async (agentId) => {
+        dispatched.push(agentId);
+        if (agentId === "during-dispatch") {
+          throw new AgentPromptCanceledError(agentId);
+        }
+      },
+      report: (agentId, error) => reported.push({ agentId, error }),
+    });
+
+    await recovery.prepareStartup();
+    prepareDone = true;
+    recovery.resumePending();
+    await eligibleStarted;
+    expect(recovery.cancelPending("before-dispatch")).toBe(true);
+    expect(recovery.cancelPending("before-dispatch")).toBe(false);
+    expect(recovery.cancelPending("not-resuming")).toBe(false);
+    releaseEligible();
+
+    const signal = new AbortController().signal;
+    await recovery.waitForResume("before-dispatch", signal);
+    await recovery.waitForResume("during-dispatch", signal);
+    expect(dispatched).toEqual(["during-dispatch"]);
+    expect(reported).toEqual([]);
+    expect((await storage.get("before-dispatch"))?.resumeOnStartup).toBe(false);
+    expect((await storage.get("during-dispatch"))?.resumeOnStartup).toBe(false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

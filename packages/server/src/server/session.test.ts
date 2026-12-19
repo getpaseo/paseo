@@ -188,6 +188,147 @@ test("cancel_agent_request reports refusal only through its response", async () 
   ]);
 });
 
+test("cancel_agent_request cancels a direct send while identifier storage lookup is pending", async () => {
+  const agentId = "22222222-2222-4222-8222-222222222222";
+  const messages: SessionOutboundMessage[] = [];
+  let storageEntered!: () => void;
+  const storageStarted = new Promise<void>((resolve) => {
+    storageEntered = resolve;
+  });
+  let releaseStorage!: () => void;
+  const storageGate = new Promise<void>((resolve) => {
+    releaseStorage = resolve;
+  });
+  let resumeCalls = 0;
+
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      getAgent: vi.fn(() => null),
+      hasInFlightRun: vi.fn(() => false),
+      resumeAgentFromPersistence: vi.fn(async () => {
+        resumeCalls++;
+        throw new Error("should not resume canceled send");
+      }),
+    },
+    agentStorage: {
+      get: vi.fn(async (id: string) => {
+        if (id !== agentId) return null;
+        storageEntered();
+        await storageGate;
+        return {
+          id: agentId,
+          provider: "codex",
+          cwd: "/tmp",
+          lastStatus: "closed",
+          archivedAt: null,
+          persistence: { provider: "codex", sessionId: "session-lookup-cancel" },
+        } as never;
+      }),
+    },
+  });
+
+  const sending = session.handleMessage({
+    type: "send_agent_message_request",
+    requestId: "send-during-lookup",
+    agentId,
+    text: "Cancel during lookup",
+  });
+  await storageStarted;
+
+  await session.handleMessage({
+    type: "cancel_agent_request",
+    requestId: "cancel-during-lookup",
+    agentId,
+  });
+  releaseStorage();
+  await sending;
+
+  expect(resumeCalls).toBe(0);
+  expect(messages.find((m) => m.type === "cancel_agent_response")?.payload).toMatchObject({
+    requestId: "cancel-during-lookup",
+    agentId,
+    error: null,
+  });
+  expect(messages.find((m) => m.type === "send_agent_message_response")?.payload).toMatchObject({
+    requestId: "send-during-lookup",
+    agentId,
+    accepted: false,
+  });
+});
+
+test("cancel_agent_request with canonical ID cancels a direct send using a prefix while listAll lookup is pending", async () => {
+  const canonicalId = "33333333-3333-4333-8333-333333333333";
+  const prefixId = "33333333";
+  const messages: SessionOutboundMessage[] = [];
+  let listEntered!: () => void;
+  const listStarted = new Promise<void>((resolve) => {
+    listEntered = resolve;
+  });
+  let releaseList!: () => void;
+  const listGate = new Promise<void>((resolve) => {
+    releaseList = resolve;
+  });
+  let resumeCalls = 0;
+  const storedRecord = {
+    id: canonicalId,
+    provider: "codex",
+    cwd: "/tmp",
+    lastStatus: "closed",
+    archivedAt: null,
+    persistence: { provider: "codex", sessionId: "session-prefix-lookup-cancel" },
+  } as never;
+
+  const session = createSessionForTest({
+    messages,
+    agentManager: {
+      getAgent: vi.fn(() => null),
+      listAgents: vi.fn(() => []),
+      hasInFlightRun: vi.fn(() => false),
+      resumeAgentFromPersistence: vi.fn(async () => {
+        resumeCalls++;
+        throw new Error("should not resume canceled prefix send");
+      }),
+    },
+    agentStorage: {
+      get: vi.fn(async (id: string) => (id === canonicalId ? storedRecord : null)),
+      listAll: vi.fn(async () => {
+        listEntered();
+        await listGate;
+        return [storedRecord];
+      }),
+    },
+  });
+
+  const sending = session.handleMessage({
+    type: "send_agent_message_request",
+    requestId: "send-prefix-during-lookup",
+    agentId: prefixId,
+    text: "Cancel prefix send during lookup",
+  });
+  await listStarted;
+
+  await session.handleMessage({
+    type: "cancel_agent_request",
+    requestId: "cancel-canonical-during-prefix-lookup",
+    agentId: canonicalId,
+  });
+  releaseList();
+  await sending;
+
+  expect(resumeCalls).toBe(0);
+  expect(messages.find((m) => m.type === "cancel_agent_response")?.payload).toMatchObject({
+    requestId: "cancel-canonical-during-prefix-lookup",
+    agentId: canonicalId,
+    error: null,
+  });
+  expect(messages.find((m) => m.type === "send_agent_message_response")?.payload).toMatchObject({
+    requestId: "send-prefix-during-lookup",
+    agentId: canonicalId,
+    accepted: false,
+  });
+});
+
 test("legacy cancel_agent_request reports refusal through the activity log", async () => {
   const agentId = "11111111-1111-4111-8111-111111111111";
   const messages: SessionOutboundMessage[] = [];

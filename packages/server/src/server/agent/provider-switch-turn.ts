@@ -8,6 +8,7 @@ import {
   type ManagedAgent,
 } from "./agent-manager.js";
 import {
+  AgentPromptCanceledError,
   AgentTurnBusyError,
   AgentTurnStartRejectedError,
   sendPreparedPromptToAgent,
@@ -33,6 +34,8 @@ export interface ProviderSwitchTurn {
   beforeDispatch?: () => Promise<void>;
   /** Claims the prompt when the target provider admits it. */
   admit?: () => boolean;
+  /** Read-only check for whether Stop canceled this send before provider admission. */
+  isCanceled?: () => boolean;
 }
 
 /**
@@ -55,12 +58,19 @@ export async function startProviderSwitchTurn(
     interruptRunning: turn.interruptRunning,
     admitFirstTurn: async (result, switchReservationToken) => {
       try {
+        if (turn.isCanceled?.()) {
+          throw new AgentPromptCanceledError(agentId);
+        }
         await turn.beforeDispatch?.();
+        if (turn.isCanceled?.()) {
+          throw new AgentPromptCanceledError(agentId);
+        }
         dispatch = await startAgentRun(agentManager, agentId, result.handoffPrompt, turn.logger, {
           idleOnly: true,
           skipPluginReload: true,
           switchReservationToken,
           admit: turn.admit,
+          isCanceled: turn.isCanceled,
           ...(turn.authorsByMessageId?.size ? { authorsByMessageId: turn.authorsByMessageId } : {}),
           runOptions: {
             clientMessageId: messageId,

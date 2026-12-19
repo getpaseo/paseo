@@ -1,3 +1,4 @@
+import { AgentPromptCanceledError } from "../agent-prompt.js";
 import type { AgentStorage, StoredAgentRecord } from "../agent-storage.js";
 interface Dependencies {
   storage: AgentStorage;
@@ -9,13 +10,15 @@ interface Dependencies {
 export function createRestartRecovery(deps: Dependencies) {
   // Candidates are chosen at startup; each settles once its resume was sent or abandoned.
   const resuming = new Map<string, { promise: Promise<void>; resolve(): void }>();
+  const canceled = new Set<string>();
   const eligible = async (record: StoredAgentRecord) =>
     !record.archivedAt && !record.internal && !record.owner && (await deps.eligible(record));
   async function resume(agentId: string) {
     const record = await deps.storage.get(agentId);
     if (!record?.resumeOnStartup) return;
     await deps.storage.upsert({ ...record, resumeOnStartup: false });
-    if (!deps.settings().enabled || !(await eligible(record))) return;
+    if (canceled.has(agentId) || !deps.settings().enabled || !(await eligible(record))) return;
+    if (canceled.has(agentId)) return;
     await deps.dispatch(agentId, deps.settings().prompt);
   }
   return {
@@ -57,12 +60,22 @@ export function createRestartRecovery(deps: Dependencies) {
     resumePending() {
       for (const [agentId, settled] of resuming) {
         void resume(agentId)
-          .catch((error) => deps.report(agentId, error))
+          .catch((error) => {
+            if (canceled.has(agentId) || error instanceof AgentPromptCanceledError) return;
+            deps.report(agentId, error);
+          })
           .finally(() => {
             resuming.delete(agentId);
+            canceled.delete(agentId);
             settled.resolve();
           });
       }
+    },
+    /** Prevent a pending startup recovery for `agentId` from dispatching if Stop arrives first. */
+    cancelPending(agentId: string): boolean {
+      if (!resuming.has(agentId) || canceled.has(agentId)) return false;
+      canceled.add(agentId);
+      return true;
     },
     /** Wait until this agent's resume was sent or abandoned. Others return at once. */
     async waitForResume(agentId: string, signal: AbortSignal) {

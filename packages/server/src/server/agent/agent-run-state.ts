@@ -502,6 +502,16 @@ function settleTrackedRun(run: TrackedAgentRun): void {
  * prompt, including a stale-session retry, is bound here, so `started` settles for this
  * sender's prompt and never for another run the agent tracks.
  */
+/** A pending prompt was canceled by Stop before the provider received it. */
+export class AgentPromptCanceledError extends Error {
+  constructor(agentId: string) {
+    super(
+      `Agent ${agentId} run was canceled before its turn started; its prompt was not delivered`,
+    );
+    this.name = "AgentPromptCanceledError";
+  }
+}
+
 export class ForegroundPromptStart {
   readonly started: Promise<void>;
   private resolveStarted!: () => void;
@@ -537,6 +547,14 @@ export class ForegroundPromptStart {
   /** Hold `started` until canonical prompt and turn-start broadcast finish. */
   holdStartUntil(ready: Promise<void>): void {
     this.promptPublished = ready;
+  }
+
+  /** The prompt was canceled before reaching the provider; guarantees non-delivery. */
+  cancelBeforeStart(): void {
+    if (this.done) return;
+    this.settling = false;
+    this.done = true;
+    this.rejectStarted(new AgentPromptCanceledError(this.agentId));
   }
 
   /** The prompt's dispatch is over; no further run will be created for it. */
