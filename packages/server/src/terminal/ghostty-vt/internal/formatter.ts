@@ -59,6 +59,15 @@ export function countPrimaryHistory(
   );
 }
 
+// A program enters the alternate screen with 47, 1047 or 1049, and only the matching
+// reset clears that mode, so a replay that left through 1049l would still say 47 is set.
+function leaveAlternateScreen(runtime: GhosttyRuntime, terminal: number): string {
+  const entered = [MODE.ALT_SCREEN, MODE.ALT_SCREEN_CLEAR, MODE.ALT_SCREEN_SAVE_CURSOR].filter(
+    (mode) => runtime.getMode(terminal, mode),
+  );
+  return entered.map((mode) => `\x1b[?${mode}l`).join("");
+}
+
 // The library reports only the active screen, so the primary screen behind an alternate
 // one is read from a copy that has left the alternate screen. The live terminal is untouched.
 function withPrimaryScreen<T>(
@@ -70,7 +79,7 @@ function withPrimaryScreen<T>(
   const scratch = runtime.cloneTerminal(terminal);
   try {
     configureScratch(scratch);
-    runtime.write(scratch, "\x1b[?1049l");
+    runtime.write(scratch, leaveAlternateScreen(runtime, terminal));
     return body(scratch);
   } finally {
     runtime.freeTerminal(scratch);

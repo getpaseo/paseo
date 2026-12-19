@@ -3,7 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { readAbi } from "./internal/abi.js";
+import { describeGhosttyModule } from "./internal/runtime.js";
 import { loadGhosttyVtModule } from "./index.js";
 
 const moduleDirectory = fileURLToPath(new URL(".", import.meta.url));
@@ -47,18 +47,7 @@ describe("libghostty-vt ABI", () => {
     const module = new WebAssembly.Module(
       fs.readFileSync(`${moduleDirectory}wasm/ghostty-vt.wasm`),
     );
-    const instance = new WebAssembly.Instance(module, {});
-    const exports = instance.exports as unknown as {
-      memory: WebAssembly.Memory;
-      ghostty_type_json(): number;
-    };
-    const bytes = new Uint8Array(exports.memory.buffer);
-    const start = exports.ghostty_type_json();
-    let end = start;
-    while (bytes[end] !== 0) {
-      end += 1;
-    }
-    const abi = readAbi(JSON.parse(new TextDecoder().decode(bytes.subarray(start, end))));
+    const abi = describeGhosttyModule(module);
 
     expect(abi.version).toBe(pin.version);
     expect(abi.layout.point).toEqual({ size: 24, tag: 0, x: 8, y: 12 });

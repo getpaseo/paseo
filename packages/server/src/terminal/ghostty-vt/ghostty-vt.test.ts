@@ -1,4 +1,3 @@
-import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
   loadGhosttyVtModule,
@@ -8,7 +7,7 @@ import {
   type GhosttyVtTerminal,
   type GhosttyVtTerminalOptions,
 } from "./index.js";
-import { replayIntoXterm, snapshotXterm, textRows } from "./xterm-receiver.js";
+import { replayIntoXterm, snapshotXterm, textRows, writeAndWait } from "./xterm-receiver.js";
 
 const ESC = String.fromCharCode(0x1b);
 
@@ -247,9 +246,8 @@ describe("replay", () => {
     harness.terminal.write("12345678");
     const client = await replayIntoXterm(harness.terminal.serializeReplay(), { rows: 3, cols: 8 });
     expect(snapshotXterm(client).cursor.col).toBe(8);
-    client.write("X");
+    await writeAndWait(client, "X");
     harness.terminal.write("X");
-    await new Promise<void>((resolve) => client.write("", resolve));
     expect(textRows(snapshotXterm(client)).slice(0, 2)).toEqual(["12345678", "X"]);
     expect(harness.terminal.captureLines().lines.slice(0, 2)).toEqual(["12345678", "X"]);
   });
@@ -306,8 +304,7 @@ describe("alternate screen", () => {
     expect(alternate.alternateScreen).toBe(true);
     expect(textRows(alternate).slice(0, 2)).toEqual(["ALT-ONE", "ALT-TWO"]);
 
-    client.write("\x1b[?1049l");
-    await new Promise<void>((resolve) => client.write("", resolve));
+    await writeAndWait(client, "\x1b[?1049l");
     const primary = textRows(snapshotXterm(client)).filter(Boolean);
     expect(primary[0]).toBe("primary-0");
     expect(primary.at(-1)).toBe("primary-29");
@@ -320,8 +317,7 @@ describe("alternate screen", () => {
       rows: 4,
       cols: 16,
     });
-    client.write("\x1b[?1049l");
-    await new Promise<void>((resolve) => client.write("", resolve));
+    await writeAndWait(client, "\x1b[?1049l");
     const primary = textRows(snapshotXterm(client)).filter(Boolean);
     expect(primary[0]).toBe("primary-22");
     expect(primary.at(-1)).toBe("primary-29");
@@ -338,6 +334,22 @@ describe("alternate screen", () => {
     expect(bytes).toContain("history-2999\r\n");
     expect(bytes.match(/history-\d+/g)).toHaveLength(3_000);
   });
+
+  it.each([47, 1047, 1049])(
+    "replays the primary screen behind alternate screen mode %i",
+    async (mode) => {
+      const harness = open({ rows: 3, cols: 10 });
+      harness.terminal.write(`a\r\nb\r\nc\r\nd\x1b[?${mode}hALT`);
+      const client = await replayIntoXterm(harness.terminal.serializeReplay(), {
+        rows: 3,
+        cols: 10,
+      });
+      expect(textRows(snapshotXterm(client)).filter(Boolean)).toEqual([" ALT"]);
+      await writeAndWait(client, `\x1b[?${mode}l`);
+      expect(textRows(snapshotXterm(client)).filter(Boolean)).toEqual(["a", "b", "c", "d"]);
+      expect(harness.terminal.getRetainedHistoryLines()).toBe(1);
+    },
+  );
 
   it("counts primary history when the screen switches inside one write", () => {
     const harness = open({ rows: 3, cols: 10 });
@@ -548,27 +560,47 @@ describe("failures", () => {
 });
 
 describe("loading", () => {
-  it("accepts embedded binaries", async () => {
+  const wasmDirectory = new URL("./wasm/", import.meta.url);
+
+  async function readBinaries() {
     const { readFile } = await import("node:fs/promises");
-    const directory = new URL("./wasm/", import.meta.url);
+    return {
+      vtWasm: await readFile(new URL("ghostty-vt.wasm", wasmDirectory)),
+      callbacksWasm: await readFile(new URL("ghostty-callbacks.wasm", wasmDirectory)),
+    };
+  }
+
+  it("uses the binaries it is given and reads no directory", async () => {
     const embedded = await loadGhosttyVtModule({
-      vtWasm: await readFile(new URL("ghostty-vt.wasm", directory)),
-      callbacksWasm: await readFile(new URL("ghostty-callbacks.wasm", directory)),
+      ...(await readBinaries()),
+      wasmDirectory: "/nonexistent/ghostty-vt",
     });
     expect(embedded.version).toBe(ghostty.version);
   });
 
-  it("reads assets from an explicit directory", async () => {
-    const explicit = await loadGhosttyVtModule({
-      wasmDirectory: fileURLToPath(new URL("./wasm/", import.meta.url)),
-    });
-    expect(explicit.version).toBe(ghostty.version);
+  it("fails when the directory it is given has no assets", async () => {
+    await expect(loadGhosttyVtModule({ wasmDirectory: "/nonexistent/ghostty-vt" })).rejects.toThrow(
+      /ENOENT/,
+    );
   });
 
-  it("reads assets from a directory URL with or without a trailing slash", async () => {
-    for (const url of [new URL("./wasm/", import.meta.url), new URL("./wasm", import.meta.url)]) {
-      const loaded = await loadGhosttyVtModule({ wasmDirectory: url });
-      expect(loaded.version).toBe(ghostty.version);
+  it("reads assets from the directory it is given, as a path or a URL with or without a slash", async () => {
+    const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { pathToFileURL } = await import("node:url");
+    const directory = await mkdtemp(join(tmpdir(), "ghostty-vt-assets-"));
+    try {
+      const { vtWasm, callbacksWasm } = await readBinaries();
+      await writeFile(join(directory, "ghostty-vt.wasm"), vtWasm);
+      await writeFile(join(directory, "ghostty-callbacks.wasm"), callbacksWasm);
+      const sources = [directory, pathToFileURL(directory), pathToFileURL(`${directory}/`)];
+      for (const source of sources) {
+        const loaded = await loadGhosttyVtModule({ wasmDirectory: source });
+        expect(loaded.version).toBe(ghostty.version);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
   });
 });

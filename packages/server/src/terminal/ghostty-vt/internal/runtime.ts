@@ -1,4 +1,4 @@
-import { readAbi, type GhosttyAbi } from "./abi.js";
+import { PALETTE_SIZE, readAbi, type GhosttyAbi } from "./abi.js";
 
 type WasmFn = (...args: number[]) => number;
 
@@ -450,9 +450,16 @@ export class GhosttyRuntime {
   /** The 256 palette colors as packed r,g,b bytes. */
   getPalette(terminal: number, data: number): Uint8Array {
     const { rgb } = this.abi.layout;
-    return this.withBuffer(256 * rgb.size, (pointer) => {
+    return this.withBuffer(PALETTE_SIZE * rgb.size, (pointer) => {
       this.get(terminal, data, pointer, "palette");
-      return this.bytes.slice(pointer, pointer + 256 * rgb.size);
+      const packed = new Uint8Array(PALETTE_SIZE * 3);
+      for (let index = 0; index < PALETTE_SIZE; index++) {
+        const entry = pointer + index * rgb.size;
+        packed[index * 3] = this.bytes[entry + rgb.red];
+        packed[index * 3 + 1] = this.bytes[entry + rgb.green];
+        packed[index * 3 + 2] = this.bytes[entry + rgb.blue];
+      }
+      return packed;
     });
   }
 

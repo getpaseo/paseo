@@ -42,17 +42,19 @@ const types = [
   funcType([I32, I32, I32], [I32]), // 4: device_attributes, color_scheme
 ];
 
-// kind, type index, which parameters to forward as (a, b, c), whether cb's result is returned.
+// Type index, which parameters to forward as (a, b, c), and whether cb's result is returned.
+// A callback's kind is its position in this list, which is also its position in the export
+// section; the runtime reads the same order back from the binary.
 const callbacks = [
-  { export: "write_pty", type: 1, kind: 0, args: [2, 3, null], returns: false },
-  { export: "title_changed", type: 2, kind: 1, args: [null, null, null], returns: false },
-  { export: "unknown_sequence", type: 3, kind: 2, args: [2, null, null], returns: false },
-  { export: "device_attributes", type: 4, kind: 3, args: [2, null, null], returns: true },
-  { export: "color_scheme", type: 4, kind: 4, args: [2, null, null], returns: true },
-  { export: "reset", type: 2, kind: 5, args: [null, null, null], returns: false },
+  { export: "write_pty", type: 1, args: [2, 3, null], returns: false },
+  { export: "title_changed", type: 2, args: [null, null, null], returns: false },
+  { export: "unknown_sequence", type: 3, args: [2, null, null], returns: false },
+  { export: "device_attributes", type: 4, args: [2, null, null], returns: true },
+  { export: "color_scheme", type: 4, args: [2, null, null], returns: true },
+  { export: "reset", type: 2, args: [null, null, null], returns: false },
 ];
 
-function body({ kind, args, returns }) {
+function body({ args, returns }, kind) {
   const instructions = [OP.i32Const, kind];
   for (const param of args) {
     instructions.push(...(param === null ? [OP.i32Const, 0] : [OP.localGet, param]));
@@ -73,7 +75,7 @@ export function buildCallbacksWasm() {
     ...section(2, vec([[...name("env"), ...name("cb"), 0x00, 0]])),
     ...section(3, vec(callbacks.map((c) => [c.type]))),
     ...section(7, vec(callbacks.map((c, i) => [...name(c.export), 0x00, i + 1]))),
-    ...section(10, vec(callbacks.map(body))),
+    ...section(10, vec(callbacks.map((callback, kind) => body(callback, kind)))),
   ]);
 }
 
