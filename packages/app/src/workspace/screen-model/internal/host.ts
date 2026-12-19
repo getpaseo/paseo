@@ -1,5 +1,6 @@
 import type { CreateTerminalResponse, TerminalProfile } from "@getpaseo/protocol/messages";
 import type { OpenInSidePanePreferences } from "@/hooks/use-settings";
+import type { WorkspaceDescriptor } from "@/stores/session-store";
 import type { WorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { BulkCloseScope } from "@/workspace-tabs/close";
 import type {
@@ -74,6 +75,20 @@ export type WorkspaceTerminalNotice =
   | { kind: "directoryUnavailable" }
   | { kind: "failed"; reason: string };
 
+/** A script as the daemon reports it on the workspace descriptor. */
+export type WorkspaceScript = WorkspaceDescriptor["scripts"][number];
+
+/** The script list of a workspace, addressed by host and workspace. */
+export interface WorkspaceScriptsTarget {
+  serverId: string;
+  workspaceId: string;
+}
+
+/** The terminal list of a workspace as the screen cached it, so a script launch can refresh it. */
+export interface WorkspaceTerminalListTarget extends WorkspaceScriptsTarget {
+  directory: string | null;
+}
+
 export type WorkspaceExplorerView = "files" | "changes";
 
 export type WorkspaceCopySubject =
@@ -123,6 +138,26 @@ export interface WorkspaceHostPort {
     cacheCreated(input: WorkspaceTerminalTarget & { terminal: WorkspaceCreatedTerminal }): void;
     /** Tells the user how a terminal create is going. */
     notify(notice: WorkspaceTerminalNotice): void;
+  };
+  /**
+   * Script and tunnel operations on the daemon. Every method that returns a promise rejects with
+   * an Error whose message is ready to show the user.
+   */
+  scripts: {
+    /** Starts a script and returns the terminal it runs in, when the daemon reports one. */
+    start(input: WorkspaceScriptsTarget & { scriptName: string }): Promise<{
+      terminalId: string | null;
+    }>;
+    /** Stops a script by killing its terminal. A script without a terminal cannot be stopped. */
+    stop(input: { serverId: string; scriptName: string; terminalId: string | null }): Promise<void>;
+    openTunnel(
+      input: WorkspaceScriptsTarget & { scriptName: string; providerId: string },
+    ): Promise<void>;
+    closeTunnel(input: WorkspaceScriptsTarget & { scriptName: string }): Promise<void>;
+    /** Reloads the terminal list, which gains the terminal a script just started. */
+    refreshTerminals(target: WorkspaceTerminalListTarget): void;
+    /** Tells the user an operation failed. */
+    notifyFailure(message: string): void;
   };
   browsers: {
     /** Browser tabs exist only where the host embeds a browser. */

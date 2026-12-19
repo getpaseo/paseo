@@ -2,6 +2,7 @@ import { paneLocalPlacement } from "@/stores/workspace-layout-store";
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceTabCommands } from "./commands";
 import type { WorkspaceHostPort, WorkspaceTerminalCreateRequest } from "./host";
+import { createObserverSlot } from "./observer-slot";
 import type { Readable } from "./readable";
 
 /** What the mounted screen knows that decides whether a terminal can be created now. */
@@ -75,7 +76,7 @@ export function createTerminalCreateQueue(
   const { serverId, workspaceId } = workspace;
   const listeners = new Set<() => void>();
   let state: QueueState = IDLE;
-  let observer: { conditions: TerminalCreateConditions } | null = null;
+  const observer = createObserverSlot<TerminalCreateConditions>();
   let isDisposed = false;
 
   function setState(next: QueueState): void {
@@ -120,7 +121,7 @@ export function createTerminalCreateQueue(
     if (state.tag !== "queued") {
       return;
     }
-    const decision = decide(observer?.conditions ?? null);
+    const decision = decide(observer.current());
     if (decision.kind === "start") {
       void create(state.request, decision.directory);
     } else if (decision.kind === "drop") {
@@ -141,7 +142,7 @@ export function createTerminalCreateQueue(
       if (isDisposed || state.tag !== "idle") {
         return;
       }
-      const decision = decide(observer?.conditions ?? null);
+      const decision = decide(observer.current());
       if (decision.kind === "start") {
         void create(request, decision.directory);
       } else if (decision.kind === "drop") {
@@ -155,18 +156,13 @@ export function createTerminalCreateQueue(
       if (isDisposed) {
         return () => {};
       }
-      const registration = { conditions: next };
-      observer = registration;
+      const release = observer.observe(next);
       drain();
-      return () => {
-        if (observer === registration) {
-          observer = null;
-        }
-      };
+      return release;
     },
     dispose() {
       isDisposed = true;
-      observer = null;
+      observer.clear();
       if (state.tag === "queued") {
         setState(IDLE);
       }

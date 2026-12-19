@@ -187,7 +187,7 @@ import type { PaneHost } from "@/panels/panel-manifest";
 import { WorkspaceActions } from "@/workspace/actions";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
-import type { WorkspaceScreenModel, WorkspaceTabCommands } from "@/workspace/screen-model";
+import type { WorkspaceScreenModel } from "@/workspace/screen-model";
 import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
 import { useCanReopenClosedWorkspaceTab, useClosingWorkspaceTabIds } from "@/workspace-tabs/close";
@@ -1010,15 +1010,6 @@ function shouldShowWorkspaceScreenHeader(input: {
   return !input.isFocusModeEnabled || input.isMobile;
 }
 
-function useWorkspaceScriptTerminalSelection(tabCommands: Pick<WorkspaceTabCommands, "open">) {
-  return useCallback(
-    (terminalId: string) => {
-      tabCommands.open({ kind: "terminal", terminalId }, { placement: FOCUSED_PANE_PLACEMENT });
-    },
-    [tabCommands],
-  );
-}
-
 function useLastMainPane(input: {
   workspaceKey: string;
   layout: WorkspaceLayout | null;
@@ -1188,12 +1179,11 @@ function WorkspaceScreenContent({
     workspaceAgentVisibilityEqual,
   );
 
-  const handleScriptTerminalSelected = useWorkspaceScriptTerminalSelection(commands.tabs);
   const queryClient = useQueryClient();
+  const scriptOperations = useSyncExternalStore(model.scripts.subscribe, model.scripts.getSnapshot);
+  const viewScriptTerminal = model.scripts.viewTerminal;
   const {
     canCreateNow: canCreateTerminalNow,
-    handleScriptTerminalStarted,
-    handleViewScriptTerminal,
     hasSettled: terminalsSettledForTabs,
     knownTerminalIds,
     liveTerminalIds,
@@ -1208,7 +1198,7 @@ function WorkspaceScreenContent({
     normalizedWorkspaceId,
     workspaceDirectory,
     workspaceScripts,
-    onScriptTerminalSelected: handleScriptTerminalSelected,
+    pendingScriptTerminalIds: scriptOperations.pendingTerminalIds,
   });
   const terminalCreate = useSyncExternalStore(
     model.terminals.subscribe,
@@ -1225,12 +1215,24 @@ function WorkspaceScreenContent({
       }),
     [model, terminalCreateDirectory, terminalCreateDirectoryUnavailable],
   );
+  const terminalsListedAt = terminalsQuery.dataUpdatedAt;
+  useEffect(
+    () =>
+      model.scripts.observe({
+        scripts: workspaceScripts,
+        terminals: {
+          directory: workspaceDirectory,
+          liveIds: liveTerminalIds,
+          listedAt: terminalsListedAt,
+        },
+      }),
+    [model, workspaceScripts, workspaceDirectory, liveTerminalIds, terminalsListedAt],
+  );
   const scriptActions = useWorkspaceScriptActions({
+    operations: model.scripts,
+    operationsState: scriptOperations,
     client,
     serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
-    scripts: workspaceScripts,
-    onScriptTerminalStarted: handleScriptTerminalStarted,
   });
 
   const { checkoutQuery, isCheckoutStatusLoading } = useWorkspaceCheckoutStatus({
@@ -1945,7 +1947,7 @@ function WorkspaceScreenContent({
             actions={scriptActions}
             scripts={workspaceDescriptor.scripts}
             liveTerminalIds={liveTerminalIds}
-            onViewTerminal={handleViewScriptTerminal}
+            onViewTerminal={viewScriptTerminal}
             onOpenUrlInBrowserTab={commands.create.browserUrl}
             hideLabels
           />
@@ -1980,7 +1982,7 @@ function WorkspaceScreenContent({
       activeFileLocation,
       liveTerminalIds,
       scriptActions,
-      handleViewScriptTerminal,
+      viewScriptTerminal,
       explorerControls.headerAction,
       workspaceActionsInBar,
       isMobile,
@@ -2053,10 +2055,10 @@ function WorkspaceScreenContent({
       actions: scriptActions,
       scripts: workspaceScripts,
       liveTerminalIds,
-      onViewTerminal: handleViewScriptTerminal,
+      onViewTerminal: viewScriptTerminal,
       onOpenUrlInBrowserTab: commands.create.browserUrl,
     }),
-    [commands, workspaceScripts, liveTerminalIds, scriptActions, handleViewScriptTerminal],
+    [commands, workspaceScripts, liveTerminalIds, scriptActions, viewScriptTerminal],
   );
   const renderWorkspaceTabSwitcher = useCallback(
     ({
