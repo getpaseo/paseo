@@ -130,7 +130,10 @@ import { useWorkspaceArchiveUndoRunning } from "@/workspace/archive-undo";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
 import { getDesktopHost } from "@/desktop/host";
-import { buildProviderCommand } from "@/utils/provider-command-templates";
+import {
+  buildProviderCommand,
+  resolveProviderResumeSessionId,
+} from "@/utils/provider-command-templates";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { generateDraftId } from "@/stores/draft-keys";
 import { useOpenAgentTabLabels } from "@/subagents/use-open-agent-tab-labels";
@@ -1985,8 +1988,7 @@ function WorkspaceScreenContent({
       if (!agentId) return;
       const agent =
         useSessionStore.getState().sessions[normalizedServerId]?.agents?.get(agentId) ?? null;
-      const providerSessionId =
-        agent?.runtimeInfo?.sessionId ?? agent?.persistence?.sessionId ?? null;
+      const providerSessionId = agent ? resolveProviderResumeSessionId(agent) : null;
       if (!agent || !providerSessionId) {
         toast.error(t("workspace.tabs.toasts.resumeIdUnavailable"));
         return;
@@ -1998,6 +2000,7 @@ function WorkspaceScreenContent({
           id: "resume",
           sessionId: providerSessionId,
           providers: daemonConfig?.providers,
+          pluginPersistence: agent.persistence?.metadata?.pluginProviderPersistence,
         }) ?? null;
       if (!command) {
         toast.error(t("workspace.tabs.toasts.resumeCommandUnavailable"));

@@ -22,6 +22,46 @@ describe("buildProviderCommand", () => {
       }),
     ).toBe("opencode --session ses_abc123");
   });
+
+  const nativeId = "119830f6-909e-46d1-b58b-13a1726080ae";
+
+  test.each(["sessionId", "conversationId"])(
+    "builds an Antigravity resume command from a persisted %s",
+    (key) => {
+      expect(
+        buildProviderCommand({
+          provider: "antigravity",
+          id: "resume",
+          sessionId: `plugin:${JSON.stringify({ version: 1, data: { [key]: nativeId } })}`,
+        }),
+      ).toBe(`agy --conversation ${nativeId}`);
+    },
+  );
+
+  test("reads Antigravity's structured plugin persistence when available", () => {
+    expect(
+      buildProviderCommand({
+        provider: "antigravity",
+        id: "resume",
+        sessionId: 'plugin:{"version":1,"data":{"sessionId":"older-id"}}',
+        pluginPersistence: { version: 1, data: { sessionId: nativeId } },
+      }),
+    ).toBe(`agy --conversation ${nativeId}`);
+  });
+
+  test.each([
+    nativeId,
+    "plugin:malformed",
+    'plugin:{"version":2,"data":{"sessionId":"other"}}',
+    'plugin:{"version":1,"data":null}',
+    'plugin:{"version":1,"data":{"sessionId":42}}',
+    'plugin:{"version":1,"data":{"sessionId":""}}',
+    'plugin:{"version":1,"data":{"sessionId":"id; printf unsafe"}}',
+    'plugin:{"version":1,"data":{"sessionId":"--help"}}',
+    `plugin:${JSON.stringify({ version: 1, data: { sessionId: "id\n" } })}`,
+  ])("rejects an invalid Antigravity persistence handle: %s", (sessionId) => {
+    expect(buildProviderCommand({ provider: "antigravity", id: "resume", sessionId })).toBeNull();
+  });
 });
 
 describe("buildProviderCommand for derived providers", () => {
@@ -95,6 +135,52 @@ describe("buildProviderCommand for derived providers", () => {
         id: "resume",
         sessionId: "abc",
         providers: { a: { extends: "b" }, b: { extends: "a" } },
+      }),
+    ).toBeNull();
+  });
+
+  test("builds a resume command for a custom provider extending antigravity with env", () => {
+    expect(
+      buildProviderCommand({
+        provider: "antigravity-work",
+        id: "resume",
+        sessionId: 'plugin:{"version":1,"data":{"sessionId":"conv-123"}}',
+        providers: {
+          "antigravity-work": {
+            extends: "antigravity",
+            env: { AGY_PROFILE: "work" },
+          },
+        },
+      }),
+    ).toBe("AGY_PROFILE=work agy --conversation conv-123");
+  });
+
+  test("builds a resume command for an external ACP Antigravity provider", () => {
+    expect(
+      buildProviderCommand({
+        provider: "agy",
+        id: "resume",
+        sessionId: "119830f6-909e-46d1-b58b-13a1726080ae",
+        providers: {
+          agy: {
+            type: "acp",
+            command: ["/usr/local/bin/agy", "acp"],
+            env: { AGY_ENV: "dev" },
+          },
+        },
+      }),
+    ).toBe("AGY_ENV=dev agy --conversation 119830f6-909e-46d1-b58b-13a1726080ae");
+  });
+
+  test("rejects unsafe session ids on an external ACP Antigravity provider", () => {
+    expect(
+      buildProviderCommand({
+        provider: "agy",
+        id: "resume",
+        sessionId: "--help",
+        providers: {
+          agy: { type: "acp", command: ["agy", "acp"] },
+        },
       }),
     ).toBeNull();
   });
