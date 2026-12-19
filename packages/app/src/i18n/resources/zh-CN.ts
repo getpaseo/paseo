@@ -2103,6 +2103,19 @@ export const zhCN: TranslationResources = {
       hostDisconnected: "主机未连接",
     },
   },
+  accounts: {
+    profile: {
+      edit: "编辑",
+      title: "编辑个人资料",
+      name: "名称",
+      avatar: "头像",
+      chooseImage: "选择图片",
+      useInitials: "使用首字母",
+      save: "保存更改",
+      saved: "个人资料已更新",
+      imageTooLarge: "图片太大",
+    },
+  },
   devices: {
     title: "设备",
     waysToConnect: "连接方式",

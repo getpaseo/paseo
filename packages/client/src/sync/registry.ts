@@ -185,10 +185,12 @@ interface Entry extends Partition {
   unobserve: (() => void) | null;
   /**
    * Frames held while a catch-up read runs, plus their serialized bytes.
-   * `null` is exactly "no catch-up is running" (frames apply live) — there is
-   * no separate running flag to keep in sync with the buffer.
+   * `null` is exactly "no hold open" (frames apply live); the byte budget
+   * lives on the same object so frames and bytes are discarded together.
    */
   pending: PendingHold | null;
+  /** The single in-flight catch-up for this entry, when one runs. */
+  catchUpInFlight: { refresh: boolean } | null;
   /** Bumped on disconnect and teardown so late results of older reads are dropped. */
   generation: number;
   /** Monotonic counter incremented before every sync request sent for this entry. */
@@ -198,6 +200,8 @@ interface Entry extends Partition {
 }
 
 const DEFAULT_BACKOFF: SyncBackoff = { initialMs: 1_000, maxMs: 30_000 };
+/** Catch-up passes that may end with the same stuck head frame before dropping only that frame. */
+const MAX_CATCH_UP_STUCK_HEAD_PASSES = 2;
 const DEFAULT_CACHE_ENTRIES = 64;
 
 /**
@@ -324,6 +328,7 @@ export class SyncedStoreRegistry {
     for (const entry of this.entries.values()) {
       entry.generation += 1;
       entry.pending = null;
+      entry.catchUpInFlight = null;
       this.clearRetry(entry);
       if (entry.snapshot.status === "error" && !entry.sub) continue;
       this.setSnapshot(entry, { status: entry.view ? "stale" : "loading", loadingOlder: false });
@@ -393,6 +398,7 @@ export class SyncedStoreRegistry {
       sub: null,
       unobserve: null,
       pending: null,
+      catchUpInFlight: null,
       generation: 0,
       syncRequestSeq: 0,
       backoffMs: this.backoff.initialMs,
@@ -510,13 +516,12 @@ export class SyncedStoreRegistry {
     );
   }
 
-  /** Reads `after` pages until the host has nothing newer, then replays held live frames. */
   /**
    * Opens an empty hold if none is open and returns it; the caller that gets
    * a hold back owns the catch-up run, later callers get `null` because one
    * is already running. The non-null hold is the only "catch-up running"
-   * signal, so a late out-of-sync frame during a page keeps being held
-   * instead of starting a second read.
+   * signal for frame routing, so a late out-of-sync frame during a page keeps
+   * being held instead of starting a second read.
    */
   private beginHold(
     entry: Entry,
@@ -530,42 +535,108 @@ export class SyncedStoreRegistry {
   }
 
   private probeCatchUp(entry: Entry): void {
+    if (entry.catchUpInFlight) {
+      entry.catchUpInFlight.refresh = true;
+      return;
+    }
     const hold = this.beginHold(entry);
     if (hold) void this.catchUp(entry, hold);
   }
 
   /**
-   * Reads `after` pages until the host has nothing newer, then replays held
-   * live frames. `hold` is the buffer opened by {@link beginHold}; frames
-   * arriving during the read keep landing in it.
+   * Runs one catch-up for the entry over the hold opened by {@link beginHold}.
+   * Later triggers join the flight instead of issuing a competing read whose
+   * older response could commit over a newer cursor.
    */
-  private async catchUp(entry: Entry, hold: PendingHold): Promise<void> {
-    if (entry.pending !== hold) return;
+  private async catchUp(entry: Entry, _hold: PendingHold): Promise<void> {
+    if (entry.catchUpInFlight) return;
+    const flight = { refresh: false };
+    entry.catchUpInFlight = flight;
     const generation = entry.generation;
     try {
-      let view = entry.view;
-      let payload: SyncResponse;
-      let requestSeq = 0;
-      do {
-        requestSeq = ++entry.syncRequestSeq;
-        payload = await this.request(entry, view, {});
+      let stuckHead: string | null = null;
+      let stuckPasses = 0;
+      for (;;) {
         if (generation !== entry.generation) return;
-        view = fold(entry, view, payload);
-        this.commit(entry, view, {}, requestSeq);
-      } while (payload.sync?.hasNewer || this.hasUnreconciledCommit(entry.key, requestSeq));
-      // Fully caught up: close the hold (frames arriving from here apply
-      // live), then replay what was held through the live path.
-      const held = hold.frames;
-      if (entry.pending === hold) entry.pending = null;
-      this.setSnapshot(entry, { status: "ready", error: null });
-      for (const frame of held) {
-        if (frame.epoch === view.cursor.epoch) this.receiveFrame(entry, frame);
+        flight.refresh = false;
+        entry.pending ??= { frames: [], bytes: 0 };
+        if (!(await this.fetchCatchUpPages(entry, generation))) return;
+        if (!this.replayHeldFrames(entry, generation)) return;
+        if (generation !== entry.generation) return;
+        if (flight.refresh) continue;
+        const remaining = entry.pending;
+        if (!remaining || remaining.frames.length === 0) {
+          // An overlay committed during replay is reconciled by one more pass before returning.
+          if (this.hasUnreconciledCommit(entry.key, entry.syncRequestSeq)) continue;
+          break;
+        }
+        const head = `${remaining.frames[0]!.epoch}:${remaining.frames[0]!.seq}`;
+        if (head === stuckHead) {
+          stuckPasses += 1;
+        } else {
+          stuckHead = head;
+          stuckPasses = 1;
+        }
+        if (stuckPasses >= MAX_CATCH_UP_STUCK_HEAD_PASSES) {
+          // Drop only the stuck head; frames behind it may still resolve on the next pass.
+          const rest = remaining.frames.slice(1);
+          const restBytes = rest.reduce((sum, frame) => sum + pendingFrameBytes(frame), 0);
+          entry.pending = rest.length > 0 ? { frames: rest, bytes: restBytes } : null;
+          stuckHead = null;
+          stuckPasses = 0;
+          if (!entry.pending && !this.hasUnreconciledCommit(entry.key, entry.syncRequestSeq)) {
+            break;
+          }
+        }
       }
     } catch (error) {
       if (generation === entry.generation) this.fail(entry, error);
+    } finally {
+      if (entry.catchUpInFlight === flight) entry.catchUpInFlight = null;
     }
   }
 
+  /**
+   * Replays every held frame through `receiveFrame`: a frame from another epoch (or with a
+   * gap) re-queues itself in `pending` and the next pass realigns the cursor first. Returns
+   * `false` when the flight died during the replay.
+   */
+  private replayHeldFrames(entry: Entry, generation: number): boolean {
+    const held = entry.pending?.frames ?? [];
+    entry.pending = null;
+    if (generation !== entry.generation) return false;
+    this.setSnapshot(entry, { status: "ready", error: null });
+    if (generation !== entry.generation) return false;
+    for (const frame of held) {
+      if (generation !== entry.generation) return false;
+      this.receiveFrame(entry, frame);
+    }
+    return true;
+  }
+
+  /** Fetches `after` pages until the host has nothing newer; `false` when the flight is dead. */
+  private async fetchCatchUpPages(entry: Entry, generation: number): Promise<boolean> {
+    let view = entry.view;
+    for (;;) {
+      if (generation !== entry.generation) return false;
+      const requestBase = view;
+      const requestSeq = ++entry.syncRequestSeq;
+      const payload = await this.request(entry, requestBase, {});
+      if (generation !== entry.generation) return false;
+      if (entry.view !== null && entry.view !== requestBase) {
+        // A newer response committed while this request was in flight; re-ask from the
+        // current view rather than folding a delta read against an older base over it.
+        view = entry.view;
+        continue;
+      }
+      view = fold(entry, requestBase, payload);
+      this.commit(entry, view, {}, requestSeq);
+      if (generation !== entry.generation) return false;
+      if (!payload.sync?.hasNewer && !this.hasUnreconciledCommit(entry.key, requestSeq)) {
+        return true;
+      }
+    }
+  }
   private async loadOlder(entry: Entry): Promise<void> {
     const view = entry.view;
     const applyOlderPage = entry.reducer.applyOlderPage;
@@ -635,6 +706,7 @@ export class SyncedStoreRegistry {
     entry.unobserve?.();
     entry.unobserve = null;
     entry.pending = null;
+    entry.catchUpInFlight = null;
     entry.generation += 1;
     void sub?.release().catch(() => undefined);
     const failure = error instanceof Error ? error : new Error(String(error));
@@ -662,6 +734,7 @@ export class SyncedStoreRegistry {
     entry.generation += 1;
     entry.listeners.clear();
     entry.pending = null;
+    entry.catchUpInFlight = null;
     this.clearRetry(entry);
     entry.unobserve?.();
     entry.unobserve = null;

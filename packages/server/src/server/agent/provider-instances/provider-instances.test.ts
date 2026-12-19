@@ -18,14 +18,25 @@ import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import {
   createInProcessInstancePort,
   createInstancePort,
+  createInstanceRuntimeClient,
   createProviderInstanceStorage,
+  createWorkerInstancePort,
   linkStaticEntries,
   ProviderInstanceConfigurationError,
   SymlinkUnavailableError,
   type InstanceHookAdapter,
+  type ProviderInstanceRuntime,
   type ProviderInstanceStorage,
+  type WorkerInstanceCall,
 } from "./index.js";
-import { ResolvedInstanceSchema } from "./worker.js";
+import {
+  checkClientAvailability,
+  type AgentCapabilityFlags,
+  type AgentClient,
+  type AgentSessionConfig,
+} from "../agent-sdk-types.js";
+import { ResolvedInstanceSchema, WorkerInstanceRequestSchema } from "./worker.js";
+import { createTestAgentClient } from "../../test-utils/fake-agent-client.js";
 import { createInstanceDirectories } from "./internal/directories.js";
 import { type InstanceSecrets } from "./internal/secrets.js";
 
@@ -866,9 +877,6 @@ describe("an instance port over a custom hook adapter", () => {
         await Promise.resolve();
         return { settings, secrets: { ...stored } };
       },
-      assertLaunchable: async () => {
-        await Promise.resolve();
-      },
       resolve: async (ctx) => {
         calls.push(`resolve ${JSON.stringify(ctx.secrets)} ${JSON.stringify(ctx.settings)}`);
         return { env: { REMOTE: "1" } };
@@ -908,8 +916,7 @@ describe("an instance port over a custom hook adapter", () => {
       override: { instanceDir: true },
       storage,
       adapter: {
-        contextFor: ({ settings }) => ({ settings, secrets: {} }),
-        assertLaunchable: async () => {
+        contextFor: async () => {
           await Promise.resolve();
           throw new ProviderInstanceConfigurationError("not ready");
         },
@@ -1107,10 +1114,10 @@ describe("removing an instance while it is in use", () => {
       override: { instanceDir: true },
       storage,
       adapter: {
-        contextFor: ({ settings }) => ({ settings, secrets: {} }),
-        assertLaunchable: async () => {
+        contextFor: async ({ settings }) => {
           paused.resolve();
           await release.promise;
+          return { settings, secrets: {} };
         },
       },
     });
@@ -1274,3 +1281,330 @@ function makeSecretHooks(): ProviderInstanceHooks {
     },
   };
 }
+
+describe("an instance port over a worker adapter", () => {
+  type Call = Parameters<WorkerInstanceCall>[0];
+
+  const fields = [
+    { type: "select", key: "mode", label: "Mode", options: [{ value: "key", label: "Key" }] },
+    {
+      type: "secret",
+      key: "apiKey",
+      label: "Key",
+      required: true,
+      visibleWhen: { key: "mode", equals: "key" },
+    },
+  ] as const;
+
+  /** A worker that applies the schema default `mode: "key"` and rejects `mode: "bad"`. */
+  function fakeWorker() {
+    const calls: Call[] = [];
+    const call: WorkerInstanceCall = async (input) => {
+      calls.push(input);
+      if (input.operation === "context") {
+        const chosen = input.input.settings.mode ?? "key";
+        if (chosen === "bad") return { invalid: "mode must be key" };
+        return { settings: { ...input.input.settings, mode: chosen }, secrets: input.input.stored };
+      }
+      if (input.operation === "resolve") {
+        return { env: { KEY: input.context.secrets.apiKey ?? "" }, args: ["--home"] };
+      }
+      return undefined;
+    };
+    return { calls, call };
+  }
+
+  function workerPort(call: WorkerInstanceCall, override = {}) {
+    return createWorkerInstancePort({
+      id: "remote",
+      baseProvider: "plugin",
+      override,
+      storage,
+      metadata: { fields: [...fields], operations: ["context", "resolve", "cleanup"] },
+      call,
+    });
+  }
+
+  test("the worker's defaults decide which secrets are required, and the daemon fails closed", async () => {
+    const worker = fakeWorker();
+    const port = workerPort(worker.call);
+
+    await expect(port.resolveRuntime()).rejects.toThrow(/missing required secrets: apiKey/);
+
+    expect(worker.calls.map((call) => call.operation)).toEqual(["context"]);
+  });
+
+  test("settings the worker rejects are a configuration error and launch nothing", async () => {
+    const worker = fakeWorker();
+    const port = workerPort(worker.call, { instanceSettings: { mode: "bad" } });
+
+    await expect(port.resolveRuntime()).rejects.toBeInstanceOf(ProviderInstanceConfigurationError);
+
+    expect(worker.calls.map((call) => call.operation)).not.toContain("resolve");
+  });
+
+  test("a stored secret reaches resolve, and cleanup receives what resolve returned", async () => {
+    const worker = fakeWorker();
+    const port = workerPort(worker.call);
+    await port.setSecrets({ apiKey: "sk-1" });
+
+    await expect(port.resolveRuntime()).resolves.toMatchObject({
+      env: { KEY: "sk-1" },
+      args: ["--home"],
+    });
+    await port.cleanup();
+
+    const cleanup = worker.calls.find((call) => call.operation === "cleanup");
+    expect(cleanup).toMatchObject({ resolved: { env: { KEY: "sk-1" } } });
+  });
+
+  test("a resolve hook that answers nothing fails the launch, and an explicit empty answer does not", async () => {
+    let answer: unknown;
+    const port = workerPort(async (input) => {
+      if (input.operation === "context") return { settings: {}, secrets: { apiKey: "sk-1" } };
+      return input.operation === "resolve" ? answer : undefined;
+    });
+    await port.setSecrets({ apiKey: "sk-1" });
+
+    answer = undefined;
+    await expect(port.resolveRuntime()).rejects.toThrow();
+
+    answer = {};
+    await expect(port.resolveRuntime()).resolves.toEqual({ env: {}, unsetEnv: [], args: [] });
+  });
+
+  test("a hook the worker does not declare is never called", async () => {
+    const worker = fakeWorker();
+    const port = workerPort(worker.call);
+    await port.setSecrets({ apiKey: "sk-1" });
+    await port.resolveRuntime();
+
+    await expect(port.signInCommand()).resolves.toBeUndefined();
+
+    expect(worker.calls.map((call) => call.operation)).not.toContain("sign_in_command");
+  });
+});
+
+describe("a request to a plugin's worker", () => {
+  const context = {
+    id: "work",
+    baseProvider: "plugin",
+    settings: {},
+    secrets: {},
+    env: {},
+  };
+
+  test("carries what its operation needs, so a hook never runs on a missing payload", () => {
+    expect(WorkerInstanceRequestSchema.safeParse({ operation: "context" }).success).toBe(false);
+    expect(WorkerInstanceRequestSchema.safeParse({ operation: "resolve" }).success).toBe(false);
+    expect(WorkerInstanceRequestSchema.safeParse({ operation: "cleanup", context }).success).toBe(
+      false,
+    );
+    expect(
+      WorkerInstanceRequestSchema.safeParse({ operation: "cleanup", context, resolved: {} })
+        .success,
+    ).toBe(true);
+  });
+});
+
+describe("instance state is claimed on first use", () => {
+  test("a port that is never used does not displace the one in service", async () => {
+    const inService = createInProcessInstancePort({
+      id: "work",
+      baseProvider: "plugin",
+      override: { instanceDir: true },
+      storage,
+    });
+    await inService.resolveRuntime();
+
+    // A rebuilt registry creates a port for every provider, then keeps the old definition.
+    createInProcessInstancePort({
+      id: "work",
+      baseProvider: "plugin",
+      override: { instanceDir: true },
+      storage,
+    });
+
+    await expect(inService.resolveRuntime()).resolves.toBeDefined();
+  });
+});
+
+const STATIC_CAPABILITIES: AgentCapabilityFlags = {
+  supportsStreaming: false,
+  supportsSessionPersistence: false,
+  supportsDynamicModes: false,
+  supportsMcpServers: false,
+  supportsReasoningStream: false,
+  supportsToolInvocations: false,
+};
+
+describe("an instance runtime client", () => {
+  const config = { provider: "plugin", cwd: "/work" } satisfies AgentSessionConfig;
+
+  interface Launch {
+    client: AgentClient;
+    runtime: ProviderInstanceRuntime | undefined;
+  }
+
+  function setup() {
+    const retired: AgentClient[] = [];
+    const inspections: (ProviderInstanceRuntime | undefined)[] = [];
+    const shutdowns: AgentClient[] = [];
+    const launches: Launch[] = [];
+    let negotiated: AgentCapabilityFlags = { ...STATIC_CAPABILITIES };
+    let available = true;
+
+    function fakeClient(runtime: ProviderInstanceRuntime | undefined): AgentClient {
+      // The tests only record which client handled each open; the sessions are the shared fake's.
+      const sessions = createTestAgentClient("plugin");
+      const client: AgentClient = {
+        provider: "plugin",
+        // Like a plugin client, only one that launched has negotiated anything.
+        get capabilities() {
+          return runtime ? negotiated : STATIC_CAPABILITIES;
+        },
+        async isAvailable() {
+          return available;
+        },
+        async fetchCatalog() {
+          return { models: [], modes: [] };
+        },
+        installation: {
+          installUrl: "https://example.test/install",
+          async inspect() {
+            inspections.push(runtime);
+            return { status: "installed" };
+          },
+        },
+        async createSession(...args) {
+          launches.push({ client, runtime });
+          return sessions.createSession(...args);
+        },
+        async resumeSession(...args) {
+          launches.push({ client, runtime });
+          return sessions.resumeSession(...args);
+        },
+        async shutdown() {
+          shutdowns.push(client);
+        },
+      };
+      return client;
+    }
+
+    const port = createInProcessInstancePort({
+      id: "work",
+      baseProvider: "plugin",
+      override: {},
+      storage,
+      hooks: {
+        instanceSettings: {
+          schema: z.object({}),
+          fields: [{ type: "secret", key: "apiKey", label: "Key", required: true }],
+        },
+        resolveInstance: (ctx) => ({ env: { KEY: ctx.secrets.apiKey ?? "" } }),
+      },
+    });
+    const client = createInstanceRuntimeClient({
+      port,
+      createClient: fakeClient,
+      retire: (replaced) => retired.push(replaced),
+    });
+    return {
+      port,
+      client,
+      retired,
+      shutdowns,
+      launches,
+      inspections,
+      negotiate(flags: AgentCapabilityFlags) {
+        negotiated = flags;
+      },
+      setAvailable(next: boolean) {
+        available = next;
+      },
+    };
+  }
+
+  test("answers static questions without resolving, and launches nothing while a secret is missing", async () => {
+    const { client, launches } = setup();
+
+    expect(client.provider).toBe("plugin");
+    await expect(client.createSession(config)).rejects.toThrow(/apiKey/);
+    await expect(client.checkAvailability?.()).resolves.toMatchObject({ status: "error" });
+    await expect(client.isAvailable()).resolves.toBe(false);
+    expect(launches).toEqual([]);
+  });
+
+  test("launches on a client built with the resolved runtime", async () => {
+    const { client, port, launches } = setup();
+    await port.setSecrets({ apiKey: "sk-1" });
+
+    await client.createSession(config);
+
+    expect(launches).toHaveLength(1);
+    expect(launches[0]?.runtime?.env).toEqual({ KEY: "sk-1" });
+  });
+
+  test("a provider that only answers yes or no is as available with an instance as without one", async () => {
+    const { client, port, setAvailable } = setup();
+    await port.setSecrets({ apiKey: "sk-1" });
+
+    for (const available of [true, false]) {
+      setAvailable(available);
+      const withoutInstance = await checkClientAvailability({ isAvailable: async () => available });
+
+      expect(withoutInstance).toEqual({ status: available ? "available" : "unavailable" });
+      await expect(client.checkAvailability?.()).resolves.toEqual(withoutInstance);
+      await expect(client.isAvailable()).resolves.toBe(available);
+    }
+  });
+
+  test("reports the capabilities the launching client negotiated", async () => {
+    const { client, port, negotiate } = setup();
+    await port.setSecrets({ apiKey: "sk-1" });
+    expect(client.capabilities).toEqual(STATIC_CAPABILITIES);
+
+    await client.createSession(config);
+    negotiate({ ...STATIC_CAPABILITIES, supportsSessionListing: true });
+
+    expect(client.capabilities.supportsSessionListing).toBe(true);
+  });
+
+  test("inspecting the installation waits for the resolved runtime, like a launch", async () => {
+    const { client, port, inspections } = setup();
+    const installation = client.installation;
+    expect(installation?.installUrl).toBe("https://example.test/install");
+
+    await expect(installation?.inspect?.({ signal: AbortSignal.timeout(1000) })).rejects.toThrow(
+      /apiKey/,
+    );
+    expect(inspections).toEqual([]);
+
+    await port.setSecrets({ apiKey: "sk-1" });
+    await installation?.inspect?.({ signal: AbortSignal.timeout(1000) });
+
+    expect(inspections).toHaveLength(1);
+    expect(inspections[0]?.env).toEqual({ KEY: "sk-1" });
+  });
+
+  test("a rotated secret replaces the client once, and hands the old one to retire without shutting it down", async () => {
+    const { client, port, retired, shutdowns, launches } = setup();
+    await port.setSecrets({ apiKey: "one" });
+    await client.createSession(config);
+
+    await port.setSecrets({ apiKey: "two" });
+    await client.createSession(config);
+    await client.resumeSession({ provider: "plugin", sessionId: "native-1" });
+
+    expect(launches.map((launch) => launch.runtime?.env)).toEqual([
+      { KEY: "one" },
+      { KEY: "two" },
+      { KEY: "two" },
+    ]);
+    const [first, second, third] = launches.map((launch) => launch.client);
+    expect(second).not.toBe(first);
+    expect(third).toBe(second);
+    expect(retired).toEqual([first]);
+    expect(shutdowns).toEqual([]);
+  });
+});

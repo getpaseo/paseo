@@ -1,4 +1,4 @@
-import { messageOf } from "./message-of";
+import { messageOf } from "@/utils/message-of";
 
 /** One change to the host's access settings runs at a time; a second one is told, not queued. */
 export type Exclusive = <T>(

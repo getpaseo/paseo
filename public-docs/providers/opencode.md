@@ -2,7 +2,7 @@
 title: OpenCode
 description: Install OpenCode and run it in Paseo.
 nav: OpenCode
-order: 129
+order: 130
 category: Features
 ---
 
