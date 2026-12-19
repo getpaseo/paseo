@@ -786,6 +786,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       patchSnapshot((prev) => ({
         ...prev,
         isVoiceSwitching: true,
+        isVoiceMode: false,
         phase: "stopping",
       }));
 

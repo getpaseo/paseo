@@ -475,6 +475,21 @@ describe("voice runtime", () => {
     expect(vi.mocked(adapter.audioPlayed).mock.calls.flat()).not.toContain("chunk-1");
   });
 
+  it("keeps the thinking tone silent when events arrive during shutdown", async () => {
+    const { runtime, engine } = createRuntime();
+    runtime.registerSession(createSessionAdapter());
+    await runtime.startVoice("server-1", "agent-1");
+
+    const stopping = runtime.stopVoice();
+    runtime.onTranscriptionResult("server-1", "hello");
+    runtime.onTurnEvent("server-1", "agent-1", "turn_started");
+    await stopping;
+
+    expect(runtime.getSnapshot().phase).toBe("disabled");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(engine.play).not.toHaveBeenCalled();
+  });
+
   it("authoritatively stops and suppresses later voice audio", async () => {
     const adapter = createSessionAdapter();
     const { runtime, engine } = createRuntime();
