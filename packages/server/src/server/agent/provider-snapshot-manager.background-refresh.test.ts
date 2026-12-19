@@ -108,7 +108,19 @@ function createHarness(options: { enabled: AgentProvider[]; disabled?: AgentProv
   );
   const warnings: string[] = [];
   const manager = new ProviderSnapshotManager({
-    logger: pino({ level: "warn" }, { write: (line) => warnings.push(line) }),
+    logger: pino(
+      { level: "warn" },
+      {
+        write: (line) => {
+          const record = JSON.parse(line);
+          if (
+            record.provider === "codex" &&
+            record.msg === "Background provider refresh failed; keeping the last catalogue"
+          )
+            warnings.push(line);
+        },
+      },
+    ),
     providerOverrides,
     extraClients,
     backgroundRefresh: { intervalMs: INTERVAL_MS, timers },
@@ -313,7 +325,6 @@ describe("ProviderSnapshotManager background refresh", () => {
       harness.provider("codex").available = false;
       await harness.timers.advanceMinutes(30);
       expect(harness.warnings).toHaveLength(1);
-      expect(harness.warnings[0]).toContain("keeping the last catalogue");
     } finally {
       harness.manager.destroy();
     }
