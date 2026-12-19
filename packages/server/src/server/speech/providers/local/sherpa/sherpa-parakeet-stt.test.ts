@@ -90,4 +90,83 @@ describe("SherpaOnnxParakeetSTT session", () => {
       }),
     ]);
   });
+
+  it("produces exact byte-for-byte PCM16 buffers across 1, empty-interleaved, and 4,000 chunks", async () => {
+    const provider = new TestSherpaOnnxParakeetStt();
+    const session = provider.createSession({
+      logger: pino({ level: "silent" }),
+      language: "en",
+    });
+
+    await session.connect();
+
+    // 0 chunks / empty chunks only
+    session.appendPcm16(Buffer.alloc(0));
+    session.appendPcm16(Buffer.alloc(0));
+    session.commit();
+
+    // 1 non-empty chunk
+    const oneChunk = Buffer.from([11, 22, 33, 44]);
+    session.appendPcm16(oneChunk);
+    session.commit();
+
+    // Interleaved empty chunks
+    const mixed = [
+      Buffer.alloc(0),
+      Buffer.from([1, 2]),
+      Buffer.alloc(0),
+      Buffer.from([3, 4, 5, 6]),
+      Buffer.alloc(0),
+    ];
+    for (const chunk of mixed) {
+      session.appendPcm16(chunk);
+    }
+    session.commit();
+
+    // 4,000 x 640-byte chunks
+    const many: Buffer[] = [];
+    for (let i = 0; i < 4000; i++) {
+      const buf = Buffer.allocUnsafe(640);
+      buf.fill((i * 17 + 3) & 0xff);
+      buf.writeUInt16LE(i & 0xffff, 0);
+      many.push(buf);
+    }
+    for (const chunk of many) {
+      session.appendPcm16(chunk);
+    }
+    session.commit();
+
+    expect(provider.calls).toHaveLength(4);
+    expect(provider.calls[0]?.audio.equals(Buffer.alloc(0))).toBe(true);
+    expect(provider.calls[1]?.audio.equals(oneChunk)).toBe(true);
+    expect(provider.calls[2]?.audio.equals(Buffer.concat(mixed))).toBe(true);
+    expect(provider.calls[3]?.audio.equals(Buffer.concat(many))).toBe(true);
+  });
+
+  it("resets buffered chunks on clear/close and emits errors when disconnected", async () => {
+    const provider = new TestSherpaOnnxParakeetStt();
+    const session = provider.createSession({ logger: pino({ level: "silent" }) });
+
+    const errors: Error[] = [];
+    session.on("error", (err) => errors.push(err));
+
+    session.appendPcm16(Buffer.from([1, 2]));
+    session.commit();
+    expect(errors).toHaveLength(2);
+
+    await session.connect();
+
+    session.appendPcm16(Buffer.from([1, 2, 3, 4]));
+    session.clear();
+    session.commit();
+    expect(provider.calls).toHaveLength(1);
+    expect(provider.calls[0]?.audio.length).toBe(0);
+
+    session.appendPcm16(Buffer.from([5, 6, 7, 8]));
+    session.close();
+    session.appendPcm16(Buffer.from([9, 10]));
+    session.commit();
+    expect(errors).toHaveLength(4);
+    expect(provider.calls).toHaveLength(1);
+  });
 });
