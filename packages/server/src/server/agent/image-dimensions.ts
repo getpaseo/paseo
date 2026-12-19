@@ -4,6 +4,7 @@ export interface ImageDimensions {
 }
 
 export type SupportedRasterMimeType = "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+export type IsoBmffImageMimeType = "image/avif" | "image/heic" | "image/heif";
 
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const GIF_SIGNATURE = [0x47, 0x49, 0x46, 0x38];
@@ -176,14 +177,31 @@ export function isAnimatedContainer(bytes: Uint8Array): boolean {
   return startsWith(bytes, GIF_SIGNATURE) || isAnimatedWebp(bytes);
 }
 
-export function sniffRasterMimeType(bytes: Uint8Array): SupportedRasterMimeType | null {
+const AVIF_BRANDS = new Set(["avif", "avis"]);
+const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis"]);
+const HEIF_BRANDS = new Set(["mif1", "msf1"]);
+
+function sniffIsoBmffImageMimeType(bytes: Uint8Array): IsoBmffImageMimeType | null {
+  if (bytes.length < 12 || String.fromCharCode(...bytes.subarray(4, 8)) !== "ftyp") {
+    return null;
+  }
+  const brand = String.fromCharCode(...bytes.subarray(8, 12));
+  if (AVIF_BRANDS.has(brand)) return "image/avif";
+  if (HEIC_BRANDS.has(brand)) return "image/heic";
+  if (HEIF_BRANDS.has(brand)) return "image/heif";
+  return null;
+}
+
+export function sniffRasterMimeType(
+  bytes: Uint8Array,
+): SupportedRasterMimeType | IsoBmffImageMimeType | null {
   if (startsWith(bytes, PNG_SIGNATURE)) return "image/png";
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return "image/jpeg";
   }
   if (startsWith(bytes, GIF_SIGNATURE)) return "image/gif";
   if (isWebp(bytes)) return "image/webp";
-  return null;
+  return sniffIsoBmffImageMimeType(bytes);
 }
 
 export function readImageDimensions(bytes: Uint8Array): ImageDimensions | null {

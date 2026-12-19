@@ -180,6 +180,16 @@ describe("sniffRasterMimeType", () => {
     expect(sniffRasterMimeType(lossyWebp(8, 8))).toBe("image/webp");
     expect(sniffRasterMimeType(Buffer.from("not an image"))).toBeNull();
   });
+
+  test("sniffs AVIF and HEIF containers from the ftyp brand", () => {
+    const ftyp = (brand: string) =>
+      Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from(`ftyp${brand}`), Buffer.alloc(12)]);
+    expect(sniffRasterMimeType(ftyp("avif"))).toBe("image/avif");
+    expect(sniffRasterMimeType(ftyp("avis"))).toBe("image/avif");
+    expect(sniffRasterMimeType(ftyp("heic"))).toBe("image/heic");
+    expect(sniffRasterMimeType(ftyp("mif1"))).toBe("image/heif");
+    expect(sniffRasterMimeType(ftyp("mp42"))).toBeNull();
+  });
 });
 
 describe("readExifOrientation", () => {
