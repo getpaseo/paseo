@@ -10,6 +10,8 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 });
 
+const pageStyle = { backgroundColor: lightTheme.colors.surface0 };
+
 let root: Root | null = null;
 let container: HTMLElement | null = null;
 
@@ -35,7 +37,7 @@ describe("WorkspacePaneSurface", () => {
     const host = render(
       <>
         <WorkspacePaneSurface testID="surface" />
-        <View testID="page" style={{ backgroundColor: lightTheme.colors.surface0 }} />
+        <View testID="page" style={pageStyle} />
       </>,
     );
     const surface = getComputedStyle(host.querySelector('[data-testid="surface"]')!);
