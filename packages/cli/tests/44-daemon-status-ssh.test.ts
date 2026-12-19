@@ -24,10 +24,9 @@ try {
   // Make the status request itself outlast the local probe budget too.
   await writeFile(
     join(root, "claude"),
-    `#!${process.execPath}\nsetTimeout(() => {
-  require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));
-  console.log("claude 1.0.0");
-}, 1800);\n`,
+    `#!${process.execPath}
+require("node:fs").writeFileSync(${JSON.stringify(marker)}, JSON.stringify(process.argv.slice(2)));
+setTimeout(() => console.log("claude 1.0.0"), 1800);\n`,
     { mode: 0o700 },
   );
   daemon = await startTestDaemon({ env: { PATH: root } });
