@@ -45,6 +45,7 @@ class FakeClient implements McpServerClient {
   access = new FakeObservation<McpServerAccess>();
   configs: unknown[] = [];
   decisions: unknown[] = [];
+  accessRequested = false;
   constructor(
     private readonly features: { mcpServer?: boolean; mcpServerOAuth?: boolean } = {
       mcpServer: true,
@@ -59,6 +60,7 @@ class FakeClient implements McpServerClient {
     return this.status;
   }
   observeMcpServerAccess() {
+    this.accessRequested = true;
     return this.access;
   }
   async configureMcpServer(patch: McpServerConfigPatch) {
@@ -131,6 +133,7 @@ describe("MCP Server model", () => {
     const model = createMcpServerModel(fakeHost(client));
     const stop = model.subscribe(() => {});
     client.status.snapshot({ status: fakeStatus() });
+    expect(client.accessRequested).toBe(false);
     expect(client.access.observer).toBeNull();
     expect(model.getSnapshot()).toMatchObject({
       host: "online",
@@ -144,6 +147,7 @@ describe("MCP Server model", () => {
     const client = new FakeClient({ mcpServer: true, mcpServerOAuth: true }, ["access.manage"]);
     const model = createMcpServerModel(fakeHost(client));
     const stop = model.subscribe(() => {});
+    expect(client.accessRequested).toBe(true);
     expect(client.access.observer).not.toBeNull();
     expect(model.getSnapshot()).toMatchObject({ access: { kind: "loading" } });
     stop();

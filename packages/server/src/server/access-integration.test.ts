@@ -300,6 +300,27 @@ function connectInvitedDevice(options: {
   });
 }
 
+/** Invites a new collaborator account and returns the token its first device redeems. */
+async function inviteNewAccount(owner: RawWsSession, label: string): Promise<unknown> {
+  const created = await owner.rpc({
+    type: "access.invitation.create.request",
+    targetKind: "new_account",
+    targetLabel: label,
+    targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
+  });
+  return created.payload.token;
+}
+
+/** Invites another device onto an existing account and returns the token it redeems. */
+async function inviteExistingAccount(owner: RawWsSession, accountId: string): Promise<unknown> {
+  const created = await owner.rpc({
+    type: "access.invitation.create.request",
+    targetKind: "existing_account",
+    targetAccountId: accountId,
+  });
+  return created.payload.token;
+}
+
 describe("daemon accounts & admission integration", () => {
   const daemons: TestPaseoDaemon[] = [];
 
@@ -926,54 +947,40 @@ describe("daemon accounts & admission integration", () => {
       },
     });
     await ownerIpc.rpc({ type: "access.policy.set.request", mode: "protected" });
-    const connectDevice = async (
-      invitation: { targetKind: "new_account"; targetLabel: string } | { accountId: string },
-      label: string,
-    ) => {
-      const created = await ownerIpc.rpc(
-        "accountId" in invitation
-          ? {
-              type: "access.invitation.create.request",
-              targetKind: "existing_account",
-              targetAccountId: invitation.accountId,
-            }
-          : {
-              type: "access.invitation.create.request",
-              targetKind: "new_account",
-              targetLabel: invitation.targetLabel,
-              targetPermissions: ACCESS_PERMISSION_PRESETS.collaborator,
-            },
-      );
-      return connectInvitedDevice({
-        wsUrl,
-        serverId,
-        clientId: `cid_${label}`,
-        token: created.payload.token,
-        label,
-      });
-    };
+    const connectDevice = (token: unknown, label: string) =>
+      connectInvitedDevice({ wsUrl, serverId, clientId: `cid_${label}`, token, label });
 
-    const phone = await connectDevice({ targetKind: "new_account", targetLabel: "Alice" }, "Phone");
+    const phone = await connectDevice(await inviteNewAccount(ownerIpc, "Alice"), "Phone");
     const aliceId = phone.serverInfo.currentAccount!.id;
-    const tablet = await connectDevice({ accountId: aliceId }, "Tablet");
-    const bob = await connectDevice({ targetKind: "new_account", targetLabel: "Bob" }, "Bob Phone");
+    const tablet = await connectDevice(await inviteExistingAccount(ownerIpc, aliceId), "Tablet");
+    const bob = await connectDevice(await inviteNewAccount(ownerIpc, "Bob"), "Bob Phone");
     const bobId = bob.serverInfo.currentAccount!.id;
 
-    const ownDevices = async (session: typeof phone) => {
+    const directoryOf = async (session: typeof phone) => {
       const list = await session.rpc({ type: "access.accounts.list.request" });
-      return (list.payload.accounts as AccessAccountEntry[]).find((entry) => entry.id === aliceId)
-        ?.credentials;
+      return list.payload.accounts as AccessAccountEntry[];
     };
-    const aliceDevices = await ownDevices(phone);
-    expect(aliceDevices?.map((credential) => credential.label).sort()).toEqual(["Phone", "Tablet"]);
-    const tabletCredentialId = aliceDevices!.find(
-      (credential) => credential.label === "Tablet",
-    )!.id;
-
-    const ownerDirectory = await ownerIpc.rpc({ type: "access.accounts.list.request" });
-    const bobCredentialId = (ownerDirectory.payload.accounts as AccessAccountEntry[]).find(
-      (entry) => entry.id === bobId,
-    )!.credentials![0]!.id;
+    const deviceLabelsOf = (accounts: AccessAccountEntry[], accountId: string) =>
+      (accounts.find((entry) => entry.id === accountId)?.credentials ?? []).map(
+        (credential) => credential.label,
+      );
+    const credentialIdOf = (
+      accounts: AccessAccountEntry[] | undefined,
+      accountId: string,
+      label: string,
+    ) => {
+      const credential = accounts
+        ?.find((entry) => entry.id === accountId)
+        ?.credentials?.find((candidate) => candidate.label === label);
+      if (!credential) {
+        throw new Error(`Fixture has no device "${label}" on account ${accountId}`);
+      }
+      return credential.id;
+    };
+    const aliceDirectory = await directoryOf(phone);
+    expect(deviceLabelsOf(aliceDirectory, aliceId).sort()).toEqual(["Phone", "Tablet"]);
+    const tabletCredentialId = credentialIdOf(aliceDirectory, aliceId, "Tablet");
+    const bobCredentialId = credentialIdOf(await directoryOf(ownerIpc), bobId, "Bob Phone");
 
     for (const credentialId of [bobCredentialId, "cred_does_not_exist"]) {
       const denied = await phone.rpc({ type: "access.credential.revoke.request", credentialId });
@@ -992,7 +999,7 @@ describe("daemon accounts & admission integration", () => {
     expect(revoked.type).toBe("access.credential.revoke.response");
     expect(revoked.payload.revoked).toBe(true);
     expect((await tabletClosed).code).toBe(4401);
-    expect((await ownDevices(phone))?.map((credential) => credential.label)).toEqual(["Phone"]);
+    expect(deviceLabelsOf(await directoryOf(phone), aliceId)).toEqual(["Phone"]);
 
     phone.ws.close();
     bob.ws.close();
