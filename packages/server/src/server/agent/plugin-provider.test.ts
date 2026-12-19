@@ -379,9 +379,15 @@ test("an instance-enabled plugin client reports the capabilities its launching c
     });
     expect(client.capabilities.supportsDynamicModes).toBe(false);
 
-    await client.createSession({ provider: harness.registration.id, cwd: tmpdir() });
-
-    expect(client.capabilities.supportsDynamicModes).toBe(true);
+    const session = await client.createSession({
+      provider: harness.registration.id,
+      cwd: tmpdir(),
+    });
+    try {
+      expect(client.capabilities.supportsDynamicModes).toBe(true);
+    } finally {
+      await session.close();
+    }
   } finally {
     removeTempDirSync(paseoHome);
   }

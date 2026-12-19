@@ -8,12 +8,10 @@ import type {
 } from "@getpaseo/plugin/server";
 import { UsageScopeSchema, type UsageScope } from "@getpaseo/plugin/server/usage";
 import {
-  ResolvedInstanceSchema,
   WORKER_INSTANCE_OPERATIONS,
-  WorkerContextInputSchema,
-  WorkerInstanceContextSchema,
+  WorkerInstanceRequestSchema,
   type WorkerInstanceMetadata,
-  type WorkerInstanceWireRequest,
+  type WorkerInstanceRequest,
 } from "../agent/provider-instances/worker.js";
 import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
 import type {
@@ -186,11 +184,12 @@ export type PluginProcessRequest =
       providerId: string;
       request: ProviderStatusRequest;
     }
-  | ({
+  | {
       type: "provider.instance";
       requestId: string;
       providerId: string;
-    } & WorkerInstanceWireRequest)
+      request: WorkerInstanceRequest;
+    }
   | {
       type: "provider.installation.inspect" | "provider.installation.update";
       requestId: string;
@@ -500,11 +499,7 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         type: z.literal("provider.instance"),
         requestId: z.string().min(1),
         providerId: z.string().min(1),
-        operation: z.enum(WORKER_INSTANCE_OPERATIONS),
-        // Which of these an operation needs is checked by the worker (`WorkerInstanceRequestSchema`).
-        context: WorkerInstanceContextSchema.optional(),
-        input: WorkerContextInputSchema.optional(),
-        resolved: ResolvedInstanceSchema.optional(),
+        request: WorkerInstanceRequestSchema,
       })
       .strict(),
     z

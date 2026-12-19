@@ -41,10 +41,9 @@ import type { ZodType } from "zod";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
 import {
-  visibleSecrets,
-  type WorkerContextInput,
+  buildInstanceContext,
   type WorkerContextResult,
-  WorkerInstanceRequestSchema,
+  type WorkerInstanceRequest,
   type WorkerInstanceMetadata,
   type WorkerInstanceOperation,
 } from "../agent/provider-instances/worker.js";
@@ -957,7 +956,7 @@ export function createPluginWorker(options: {
   ): Promise<unknown> {
     const instanceHooks = providers.get(message.providerId)?.instance;
     if (!instanceHooks) throw new Error(`Provider has no instance hooks: ${message.providerId}`);
-    const request = WorkerInstanceRequestSchema.parse(message);
+    const { request } = message;
     switch (request.operation) {
       case "context":
         return instanceContext(instanceHooks, request.input);
@@ -972,16 +971,17 @@ export function createPluginWorker(options: {
     }
   }
 
-  /** Apply the settings schema and show hooks only the secrets of visible fields. */
+  /** The daemon asks for the settings the schema accepts; a rejection is an answer, not a failure. */
   function instanceContext(
     instanceHooks: ProviderInstanceHooks,
-    input: WorkerContextInput,
+    input: Extract<WorkerInstanceRequest, { operation: "context" }>["input"],
   ): WorkerContextResult {
-    const { schema, fields } = instanceHooks.instanceSettings ?? {};
-    const { settings: saved, stored } = input;
-    const parsed = schema ? schema.safeParse(saved) : { success: true as const, data: saved };
-    if (!parsed.success) return { invalid: parsed.error.message };
-    return { settings: parsed.data, secrets: visibleSecrets(fields ?? [], parsed.data, stored) };
+    const context = buildInstanceContext({
+      instanceSettings: instanceHooks.instanceSettings,
+      settings: input.settings,
+      stored: input.stored,
+    });
+    return "invalid" in context ? { invalid: context.invalid } : context;
   }
 
   function handleNotificationMessage(

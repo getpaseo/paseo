@@ -1163,9 +1163,14 @@ function normalizeConnection(connection: ProviderConnection): ProviderConnection
  * A plugin's registration as the daemon holds it. Instance hooks that run in the plugin's worker
  * process arrive as the metadata the worker declared and a way to call it, not as functions.
  */
-export type HostedProviderRegistration = ProviderRegistration & {
-  workerInstance?: { metadata: WorkerInstanceMetadata; call: WorkerInstanceCall };
-};
+export type HostedProviderRegistration =
+  | (ProviderRegistration & { workerInstance?: undefined })
+  | (Omit<ProviderRegistration, "command" | "instance"> & {
+      command: NonNullable<ProviderRegistration["command"]>;
+      /** The hooks run in the worker, so the registration holds no hook functions of its own. */
+      instance?: undefined;
+      workerInstance: { metadata: WorkerInstanceMetadata; call: WorkerInstanceCall };
+    });
 
 interface AdaptedPluginProvider {
   registration: HostedProviderRegistration;

@@ -1,4 +1,8 @@
-import type { AgentClient, AgentClientAvailability } from "../../agent-sdk-types.js";
+import type {
+  AgentClient,
+  AgentClientAvailability,
+  AgentClientInstallation,
+} from "../../agent-sdk-types.js";
 import type { ProviderCommand, ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import type { ProviderInstancePort, ProviderInstanceRuntime } from "../index.js";
 
@@ -129,7 +133,47 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     }
   }
 
+  /** The same callback on the client the resolved runtime built. */
+  async function resolvedInstallation<K extends "inspect" | "checkForUpdates" | "update">(
+    name: K,
+  ): Promise<NonNullable<AgentClientInstallation[K]>> {
+    const owner = (await resolvedClient()).installation;
+    const callback = owner?.[name];
+    if (!owner || !callback) {
+      throw new Error(`Provider "${staticClient.provider}" does not support installation ${name}.`);
+    }
+    return callback.bind(owner) as NonNullable<AgentClientInstallation[K]>;
+  }
+
+  /**
+   * The links answer without launching, but inspecting and updating run the provider's own
+   * tooling, so they wait for the resolved runtime like a launch does.
+   */
+  function installation(): AgentClientInstallation | undefined {
+    const links = staticClient.installation;
+    if (!links) return undefined;
+    return {
+      installUrl: links.installUrl,
+      updateUrl: links.updateUrl,
+      ...(links.inspect
+        ? { inspect: async (context) => (await resolvedInstallation("inspect"))(context) }
+        : {}),
+      ...(links.checkForUpdates
+        ? {
+            checkForUpdates: async (context) =>
+              (await resolvedInstallation("checkForUpdates"))(context),
+          }
+        : {}),
+      ...(links.update
+        ? { update: async (context) => (await resolvedInstallation("update"))(context) }
+        : {}),
+    };
+  }
+
   const members: Record<string, unknown> = {
+    get installation() {
+      return installation();
+    },
     checkAvailability,
     async isAvailable(...args: Parameters<AgentClient["isAvailable"]>) {
       return (await checkAvailability(...args)).status === "available";

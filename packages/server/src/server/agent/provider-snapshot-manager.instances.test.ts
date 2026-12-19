@@ -9,6 +9,7 @@ import type {
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
+import { selectProviderUsageEnv } from "../plugins/usage-sources/provider-env.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 
 describe("provider snapshot manager instances", () => {
@@ -132,6 +133,18 @@ describe("provider snapshot manager instances", () => {
     const [environment] = await manager.listProviderEnvironments();
 
     expect(environment).toMatchObject({ env: { INSTANCE_KEY: "sk-work" } });
+  });
+
+  test("a locator the instance hook sets reaches a usage source that reads that locator", async () => {
+    manager.replacePluginProviders([
+      plugin("inst", hooks({ resolveInstance: () => ({ env: { HOME: "/instance-home" } }) })),
+    ]);
+    manager.applyMutableProviderConfig({ work: { extends: "inst", label: "Work" } });
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+
+    const [environment] = await manager.listProviderEnvironments();
+
+    expect(selectProviderUsageEnv(environment)).toMatchObject({ HOME: "/instance-home" });
   });
 
   test("clearing a key stops usage discovery from reusing the scope the key produced", async () => {

@@ -1430,13 +1430,13 @@ describe("an instance runtime client", () => {
   const config = { provider: "plugin", cwd: "/work" } satisfies AgentSessionConfig;
 
   interface Launch {
+    client: AgentClient;
     runtime: ProviderInstanceRuntime | undefined;
-    call: "createSession" | "resumeSession";
   }
 
   function setup() {
-    const built: AgentClient[] = [];
     const retired: AgentClient[] = [];
+    const inspections: (ProviderInstanceRuntime | undefined)[] = [];
     const shutdowns: AgentClient[] = [];
     const launches: Launch[] = [];
     let negotiated: AgentCapabilityFlags = { ...STATIC_CAPABILITIES };
@@ -1456,19 +1456,25 @@ describe("an instance runtime client", () => {
         async fetchCatalog() {
           return { models: [], modes: [] };
         },
+        installation: {
+          installUrl: "https://example.test/install",
+          async inspect() {
+            inspections.push(runtime);
+            return { status: "installed" };
+          },
+        },
         async createSession() {
-          launches.push({ runtime, call: "createSession" });
+          launches.push({ client, runtime });
           return session;
         },
         async resumeSession() {
-          launches.push({ runtime, call: "resumeSession" });
+          launches.push({ client, runtime });
           return session;
         },
         async shutdown() {
           shutdowns.push(client);
         },
       };
-      built.push(client);
       return client;
     }
 
@@ -1493,10 +1499,10 @@ describe("an instance runtime client", () => {
     return {
       port,
       client,
-      built,
       retired,
       shutdowns,
       launches,
+      inspections,
       negotiate(flags: AgentCapabilityFlags) {
         negotiated = flags;
       },
@@ -1534,11 +1540,27 @@ describe("an instance runtime client", () => {
     expect(client.capabilities.supportsSessionListing).toBe(true);
   });
 
+  test("inspecting the installation waits for the resolved runtime, like a launch", async () => {
+    const { client, port, inspections } = setup();
+    const installation = client.installation;
+    expect(installation?.installUrl).toBe("https://example.test/install");
+
+    await expect(installation?.inspect?.({ signal: AbortSignal.timeout(1000) })).rejects.toThrow(
+      /apiKey/,
+    );
+    expect(inspections).toEqual([]);
+
+    await port.setSecrets({ apiKey: "sk-1" });
+    await installation?.inspect?.({ signal: AbortSignal.timeout(1000) });
+
+    expect(inspections).toHaveLength(1);
+    expect(inspections[0]?.env).toEqual({ KEY: "sk-1" });
+  });
+
   test("a rotated secret replaces the client once, and hands the old one to retire without shutting it down", async () => {
-    const { client, port, built, retired, shutdowns, launches } = setup();
+    const { client, port, retired, shutdowns, launches } = setup();
     await port.setSecrets({ apiKey: "one" });
     await client.createSession(config);
-    const first = built.at(-1);
 
     await port.setSecrets({ apiKey: "two" });
     await client.createSession(config);
@@ -1549,8 +1571,10 @@ describe("an instance runtime client", () => {
       { KEY: "two" },
       { KEY: "two" },
     ]);
+    const [first, second, third] = launches.map((launch) => launch.client);
+    expect(second).not.toBe(first);
+    expect(third).toBe(second);
     expect(retired).toEqual([first]);
     expect(shutdowns).toEqual([]);
-    expect(built).toHaveLength(3);
   });
 });

@@ -3,7 +3,7 @@ import type { PluginLifecycle } from "./lifecycle/index.js";
 import path from "node:path";
 import { stat, rm } from "node:fs/promises";
 import type pino from "pino";
-import type { ProviderInstallation } from "@getpaseo/plugin/server/provider";
+import type { ProviderInstallation, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import type { HostedProviderRegistration } from "../agent/plugin-provider.js";
 import {
   PluginIdSchema,
@@ -1125,24 +1125,11 @@ export class PluginService {
     pluginDirectory: string,
     provider: PluginProviderMetadata,
   ): Promise<HostedProviderRegistration> {
-    return {
+    const registration: Omit<ProviderRegistration, "command" | "instance"> = {
       id: provider.id,
       label: provider.label,
       description: provider.description,
       docsUrl: provider.docsUrl,
-      command: provider.command,
-      ...(provider.instance
-        ? {
-            workerInstance: {
-              metadata: provider.instance,
-              call: (request) => {
-                if (!this.runtime.callProviderInstance)
-                  throw new Error("Plugin runtime cannot run provider instance hooks");
-                return this.runtime.callProviderInstance(pluginId, provider.id, request);
-              },
-            },
-          }
-        : {}),
       launchWrap: provider.launchWrap,
       requiresConfiguration: provider.requiresConfiguration,
       catalogRefresh: provider.catalogRefresh,
@@ -1168,6 +1155,19 @@ export class PluginService {
         ? await readPluginProviderIcon(pluginDirectory, provider.iconPath)
         : undefined,
       connect: (request) => this.runtime.connectProvider(pluginId, provider.id, request),
+    };
+    if (!provider.instance) return { ...registration, command: provider.command };
+    return {
+      ...registration,
+      command: provider.command,
+      workerInstance: {
+        metadata: provider.instance,
+        call: (request) => {
+          if (!this.runtime.callProviderInstance)
+            throw new Error("Plugin runtime cannot run provider instance hooks");
+          return this.runtime.callProviderInstance(pluginId, provider.id, request);
+        },
+      },
     };
   }
 

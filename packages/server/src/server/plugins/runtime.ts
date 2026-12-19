@@ -687,7 +687,7 @@ export class PluginRuntime {
       type: "provider.instance",
       requestId: randomUUID(),
       providerId,
-      ...request,
+      request,
     });
   }
 

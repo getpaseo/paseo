@@ -614,7 +614,6 @@ export class ProviderSnapshotManager {
   ): Promise<ProviderUsageEnvironment | null> {
     const definition = this.generation.definitions[provider];
     if (!definition?.enabled || !this.configuresLaunch(definition)) return null;
-    const configuredSettings = definition.configuration?.runtimeSettings;
     const baseProvider = definition.derivedFromProviderId ?? provider;
     let runtimeSettings: ProviderRuntimeSettings | undefined;
     try {
@@ -637,7 +636,7 @@ export class ProviderSnapshotManager {
       provider: baseProvider,
       label: definition.label,
       env,
-      configuredEnvKeys: Object.keys(configuredSettings?.env ?? {}),
+      configuredEnvKeys: Object.keys(runtimeSettings?.env ?? {}),
       ...(launch ? { launch } : {}),
     };
   }

@@ -1,8 +1,5 @@
 import { z } from "zod";
-import type {
-  ProviderInstanceContext,
-  ResolvedProviderInstance,
-} from "@getpaseo/plugin/server/provider";
+import type { ResolvedProviderInstance } from "@getpaseo/plugin/server/provider";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { JsonWireValueSchema, type ProviderConfigField } from "@getpaseo/protocol/provider-config";
 
@@ -10,7 +7,7 @@ import { JsonWireValueSchema, type ProviderConfigField } from "@getpaseo/protoco
  * What a plugin worker process may import. It holds no storage or filesystem code, so the worker
  * never loads the daemon's instance state.
  */
-export { missingRequiredSecrets, visibleSecrets } from "./internal/fields.js";
+export { buildInstanceContext, missingRequiredSecrets } from "./internal/fields.js";
 
 /**
  * What the daemon asks of a plugin's worker, by the name it travels under. `context` is not a
@@ -38,9 +35,9 @@ export interface WorkerInstanceMetadata {
  * added there fails to compile here instead of being stripped on the worker path.
  */
 const resolvedInstanceShape = {
-  env: z.record(z.string(), z.string()).optional(),
-  unsetEnv: z.array(z.string()).optional(),
-  args: z.array(z.string()).optional(),
+  env: z.record(z.string(), z.string()).readonly().optional(),
+  unsetEnv: z.array(z.string()).readonly().optional(),
+  args: z.array(z.string()).readonly().optional(),
   credentialBindingKey: z.string().optional(),
 } satisfies {
   [K in keyof Required<ResolvedProviderInstance>]: z.ZodType<ResolvedProviderInstance[K]>;
@@ -48,18 +45,12 @@ const resolvedInstanceShape = {
 
 export const ResolvedInstanceSchema = z.object(resolvedInstanceShape);
 
-/** The saved settings and stored secrets the worker turns into what its hooks see. */
-export interface WorkerContextInput {
-  settings: Record<string, JsonValue>;
-  stored: Record<string, string>;
-}
-
 /** The worker's answer to `context`: the settings it accepts, or why it rejects them. */
 export type WorkerContextResult =
   | { settings: Record<string, JsonValue>; secrets: Record<string, string> }
   | { invalid: string };
 
-/** The saved settings and stored secrets the worker's `context` operation starts from. */
+/** The saved settings and stored secrets the worker turns into what its hooks see. */
 export const WorkerContextInputSchema = z
   .object({
     settings: z.record(z.string(), JsonWireValueSchema),
@@ -74,8 +65,8 @@ export const WorkerInstanceContextSchema = z
     baseProvider: z.string().min(1),
     instanceDir: z.string().min(1).optional(),
     settings: z.record(z.string(), JsonWireValueSchema),
-    secrets: z.record(z.string(), z.string()),
-    env: z.record(z.string(), z.string()),
+    secrets: z.record(z.string(), z.string().optional()).readonly(),
+    env: z.record(z.string(), z.string()).readonly(),
   })
   .strict();
 
@@ -96,22 +87,7 @@ export const WorkerInstanceRequestSchema = z.discriminatedUnion("operation", [
   }),
 ]);
 
-export type WorkerInstanceRequest =
-  | { operation: "context"; input: WorkerContextInput }
-  | { operation: "resolve" | "prepare"; context: ProviderInstanceContext }
-  | {
-      operation: "cleanup" | "sign_in_command";
-      context: ProviderInstanceContext;
-      resolved: ResolvedProviderInstance;
-    };
-
-/** The same request as it crosses the process boundary, where the operation selects the fields. */
-export interface WorkerInstanceWireRequest {
-  operation: WorkerInstanceOperation;
-  context?: ProviderInstanceContext;
-  input?: WorkerContextInput;
-  resolved?: ResolvedProviderInstance;
-}
+export type WorkerInstanceRequest = z.infer<typeof WorkerInstanceRequestSchema>;
 
 /** Sends a request to a plugin's worker and returns the hook's result. */
 export type WorkerInstanceCall = (request: WorkerInstanceRequest) => Promise<unknown>;
