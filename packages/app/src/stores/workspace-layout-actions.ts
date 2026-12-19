@@ -3,6 +3,7 @@ import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { WorkspaceTab, WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { MIN_SPLIT_SIZE } from "@/stores/workspace-layout-constants";
 import { panelResourceKey, panelSupportsHost } from "@/panels/panel-manifest";
+import { getWorkspacePanelAttributes } from "@/panels/panel-instance-attributes";
 import { allocateWorkspaceTabId, defaultWorkspaceLayoutIds } from "@/stores/workspace-layout-ids";
 import type { WorkspaceLayoutNodeIdPrefix } from "@/stores/workspace-layout-ids";
 import {
@@ -2469,6 +2470,12 @@ function isTerminalTab(
   return tab.target.kind === "terminal";
 }
 
+function isAgentPluginTab(
+  tab: WorkspaceTab,
+): tab is WorkspaceTab & { target: { kind: "plugin"; context: "agent"; agentId: string } } {
+  return tab.target.kind === "plugin" && tab.target.context === "agent";
+}
+
 function openEntityTabWithoutFocusing(input: {
   layout: WorkspaceLayout;
   target: WorkspaceTabTarget;
@@ -2537,11 +2544,22 @@ function collapseStaleEntityTabs(input: {
   visibleAgentIds: Set<string>;
   knownTerminalIds: Set<string>;
   explorerSidebarPaneId: string | null;
+  workspaceKey: string;
 }): WorkspaceLayout {
-  const { snapshot, visibleAgentIds, knownTerminalIds } = input;
+  const { snapshot, visibleAgentIds, knownTerminalIds, workspaceKey } = input;
   let nextLayout = input.layout;
   for (const tab of collectAllTabs(nextLayout.root)) {
-    if (isAgentTab(tab) && snapshot.agentsHydrated && !visibleAgentIds.has(tab.target.agentId)) {
+    // Agent-bound plugin panels follow their agent tab out of the layout. Keep one with
+    // unsaved work so the user can still decide what to discard.
+    const stalePluginAgentTab =
+      snapshot.agentsHydrated &&
+      isAgentPluginTab(tab) &&
+      !visibleAgentIds.has(tab.target.agentId) &&
+      !getWorkspacePanelAttributes(workspaceKey, tab.tabId).modified;
+    if (
+      stalePluginAgentTab ||
+      (isAgentTab(tab) && snapshot.agentsHydrated && !visibleAgentIds.has(tab.target.agentId))
+    ) {
       nextLayout =
         closeTabInLayout({
           layout: nextLayout,
@@ -2630,6 +2648,7 @@ function addMissingEntityTabs(input: {
 export function reconcileWorkspaceTabs(
   state: WorkspaceTabReconcileState,
   snapshot: WorkspaceTabSnapshot,
+  workspaceKey: string,
 ): WorkspaceTabReconcileState {
   let nextLayout = state.layout;
   const originalFocusedTabId =
@@ -2709,6 +2728,7 @@ export function reconcileWorkspaceTabs(
     visibleAgentIds,
     knownTerminalIds,
     explorerSidebarPaneId: state.explorerSidebarPaneId,
+    workspaceKey,
   });
 
   nextLayout = addMissingEntityTabs({

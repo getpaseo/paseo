@@ -4313,6 +4313,77 @@ describe("workspace-layout-store actions", () => {
     ).toEqual(["agent_parent-agent"]);
   });
 
+  it("reconcileTabs closes plugin agent tabs whose agent is gone, keeping modified and workspace panels", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    const cleanPluginTabId = store.openTab({
+      workspaceKey,
+      target: {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "details",
+        context: "agent",
+        agentId: "child-agent",
+      },
+      intent: "reveal",
+    })!;
+    const modifiedPluginTabId = store.openTab({
+      workspaceKey,
+      target: {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "notes",
+        context: "agent",
+        agentId: "child-agent",
+      },
+      intent: "reveal",
+    })!;
+    const activePluginTabId = store.openTab({
+      workspaceKey,
+      target: {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "details",
+        context: "agent",
+        agentId: "parent-agent",
+      },
+      intent: "reveal",
+    })!;
+    const workspacePluginTabId = store.openTab({
+      workspaceKey,
+      target: {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "summary",
+        context: "workspace",
+      },
+      intent: "reveal",
+    })!;
+    const workspace = workspaceRef(SERVER_ID, WORKSPACE_ID);
+    setPanelInstanceAttributes({ workspace, tabId: modifiedPluginTabId }, { modified: true });
+
+    try {
+      store.reconcileTabs(workspaceKey, {
+        agentsHydrated: true,
+        terminalsHydrated: true,
+        activeAgentIds: ["parent-agent"],
+        autoOpenAgentIds: ["parent-agent"],
+        standaloneTerminalIds: [],
+        hasActivePendingDraftCreate: false,
+      });
+
+      const tabIds = contentTabs(
+        workspaceLayoutStore.getState().getWorkspaceTabs(workspaceKey),
+      ).map((tab) => tab.tabId);
+      expect(tabIds).not.toContain(cleanPluginTabId);
+      expect(tabIds).toContain(modifiedPluginTabId);
+      expect(tabIds).toContain(activePluginTabId);
+      expect(tabIds).toContain(workspacePluginTabId);
+    } finally {
+      setPanelInstanceAttributes({ workspace, tabId: modifiedPluginTabId }, { modified: false });
+    }
+  });
+
   it("openTab reveal intent reopens hidden subagent tabs and clears hidden intent", () => {
     const workspaceKey = createWorkspaceKey();
     const store = workspaceLayoutStore.getState();
