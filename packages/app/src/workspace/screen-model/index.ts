@@ -8,12 +8,15 @@ export type {
   WorkspacePaneCommands,
   WorkspaceTabCommands,
 } from "./internal/commands";
+export type { RenamingTab, WorkspaceDialogs, WorkspaceDialogsState } from "./internal/dialogs";
 export type {
   WorkspaceHostPort,
   WorkspaceLayoutStoreApi,
   WorkspaceLayoutStoreSnapshot,
   WorkspaceCopyOutcome,
   WorkspaceCreatedTerminal,
+  WorkspaceRenameSubject,
+  WorkspaceRenameTarget,
   WorkspaceScreenLive,
   WorkspaceScript,
   WorkspaceScriptsTarget,

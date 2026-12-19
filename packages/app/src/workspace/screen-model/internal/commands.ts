@@ -83,14 +83,14 @@ export interface WorkspaceCommands {
 export function createWorkspaceCommands(
   workspace: WorkspaceRef,
   host: WorkspaceHostPort,
+  /** What the mounted screen last published, or null when none is bound. */
+  live: () => WorkspaceScreenLive | null,
 ): {
   commands: WorkspaceCommands;
   terminals: TerminalCreateQueue;
-  bindScreen: (live: WorkspaceScreenLive) => () => void;
   dispose: () => void;
 } {
   const workspaceKey = workspace.key;
-  let screenLive: WorkspaceScreenLive | null = null;
   let paneFocusSuppressed = false;
   let cancelScheduledFocusUnsuppress: (() => void) | null = null;
 
@@ -304,23 +304,13 @@ export function createWorkspaceCommands(
     host,
     commands: { tabs, panes },
     terminals,
-    live: () => screenLive,
+    live,
   };
-
-  function bindScreen(live: WorkspaceScreenLive): () => void {
-    screenLive = live;
-    return () => {
-      if (screenLive === live) {
-        screenLive = null;
-      }
-    };
-  }
 
   function dispose(): void {
     cancelScheduledFocusUnsuppress?.();
     cancelScheduledFocusUnsuppress = null;
     paneFocusSuppressed = false;
-    screenLive = null;
     terminals.dispose();
   }
 
@@ -334,7 +324,6 @@ export function createWorkspaceCommands(
       copy: createWorkspaceCopyCommands(context),
     },
     terminals,
-    bindScreen,
     dispose,
   };
 }

@@ -37,7 +37,6 @@ import {
 } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { BackHandler, Text, View, type LayoutChangeEvent, type ViewProps } from "react-native";
-import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -123,10 +122,7 @@ import { getDesktopHost } from "@/desktop/host";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useOpenAgentTabLabels } from "@/subagents/use-open-agent-tab-labels";
 import { WorkspaceTabPresentationResolver } from "@/screens/workspace/workspace-tab-presentation";
-import {
-  useWorkspaceTabRename,
-  WorkspaceTabRenameModal,
-} from "@/screens/workspace/use-workspace-tab-rename";
+import { WorkspaceTabRenameModal } from "@/screens/workspace/workspace-tab-rename-modal";
 import {
   WorkspaceDesktopTabsRow,
   useWorkspaceNewTabKeyboardAction,
@@ -1112,14 +1108,9 @@ function WorkspaceScreenContent({
   );
   const workspaceDirectory = workspaceDescriptor?.workspaceDirectory || null;
   const isMissingWorkspaceDirectory = Boolean(workspaceDescriptor) && !workspaceDirectory;
-  const [isImportSheetVisible, setIsImportSheetVisible] = useState(false);
+  const dialogs = useSyncExternalStore(model.dialogs.subscribe, model.dialogs.getSnapshot);
+  const { openImportSheet, closeImportSheet, openRenameTab } = model.dialogs;
   const canOpenImportSheet = [client, isConnected, workspaceDirectory].every(Boolean);
-  const openImportSheet = useCallback(() => {
-    setIsImportSheetVisible(true);
-  }, []);
-  const closeImportSheet = useCallback(() => {
-    setIsImportSheetVisible(false);
-  }, []);
 
   useEffect(() => {
     if (
@@ -1179,7 +1170,6 @@ function WorkspaceScreenContent({
     workspaceAgentVisibilityEqual,
   );
 
-  const queryClient = useQueryClient();
   const scriptOperations = useSyncExternalStore(model.scripts.subscribe, model.scripts.getSnapshot);
   const viewScriptTerminal = model.scripts.viewTerminal;
   const {
@@ -1188,7 +1178,6 @@ function WorkspaceScreenContent({
     knownTerminalIds,
     liveTerminalIds,
     query: terminalsQuery,
-    queryKey: terminalsQueryKey,
     standaloneTerminalIds,
   } = useWorkspaceTerminals({
     client,
@@ -1605,14 +1594,6 @@ function WorkspaceScreenContent({
   ]);
 
   const [effectiveHoveredCloseTabKey, setHoveredCloseTabKey] = useHoveredCloseTabKey(uiTabs);
-  const { handleRenameTab, renamingTab, handleRenameModalSubmit, handleRenameModalClose } =
-    useWorkspaceTabRename({
-      client,
-      normalizedServerId,
-      queryClient,
-      terminalsData: terminalsQuery.data,
-      terminalsQueryKey,
-    });
 
   const activeTabKey = useMemo(() => activeTabId ?? "", [activeTabId]);
   useDesktopBrowserNewTabRequests({
@@ -2080,7 +2061,7 @@ function WorkspaceScreenContent({
           onCopyAgentId={commands.copy.agentId}
           onCopyTerminalId={commands.copy.terminalId}
           onReloadAgent={handleReloadAgent}
-          onRenameTab={handleRenameTab}
+          onRenameTab={openRenameTab}
           onCloseTab={commands.tabs.close}
           onCloseTabsAbove={actions.closeAbove}
           onCloseTabsBelow={actions.closeBelow}
@@ -2088,7 +2069,7 @@ function WorkspaceScreenContent({
         />
       );
     },
-    [workspace, commands, isTerminalCreateActive, handleReloadAgent, handleRenameTab],
+    [workspace, commands, isTerminalCreateActive, handleReloadAgent, openRenameTab],
   );
   // Without a pane's tabs (above a split) the header carries workspace controls only: split panes
   // keep their tab rails.
@@ -2200,7 +2181,7 @@ function WorkspaceScreenContent({
         onCopyAgentId={commands.copy.agentId}
         onCopyTerminalId={commands.copy.terminalId}
         onReloadAgent={handleReloadAgent}
-        onRenameTab={handleRenameTab}
+        onRenameTab={openRenameTab}
         buildPaneContentModel={buildDesktopPaneContentModel}
       />
     );
@@ -2222,7 +2203,7 @@ function WorkspaceScreenContent({
     setHoveredCloseTabKey,
     closingTabIds,
     handleReloadAgent,
-    handleRenameTab,
+    openRenameTab,
     buildDesktopPaneContentModel,
   ]);
   const rendersDesktopSplitContent = desktopSplitContent !== null;
@@ -2276,7 +2257,7 @@ function WorkspaceScreenContent({
               onCopyAgentId={commands.copy.agentId}
               onCopyTerminalId={commands.copy.terminalId}
               onReloadAgent={handleReloadAgent}
-              onRenameTab={handleRenameTab}
+              onRenameTab={openRenameTab}
               onCloseTabsToLeft={commands.tabs.closeToLeft}
               onCloseTabsToRight={commands.tabs.closeToRight}
               onCloseOtherTabs={commands.tabs.closeOthers}
@@ -2305,7 +2286,7 @@ function WorkspaceScreenContent({
     setHoveredCloseTabKey,
     commands,
     handleReloadAgent,
-    handleRenameTab,
+    openRenameTab,
     handleReorderTabsInFocusedPane,
     desktopFocusModeEnabled,
     toggleFocusMode,
@@ -2351,7 +2332,7 @@ function WorkspaceScreenContent({
         onCopyAgentId={commands.copy.agentId}
         onCopyTerminalId={commands.copy.terminalId}
         onReloadAgent={handleReloadAgent}
-        onRenameTab={handleRenameTab}
+        onRenameTab={openRenameTab}
         onExitFocusMode={toggleFocusMode}
         buildPaneContentModel={buildDesktopPaneContentModel}
         headerAction={explorerControls.dockAction}
@@ -2375,7 +2356,7 @@ function WorkspaceScreenContent({
     effectiveHoveredCloseTabKey,
     setHoveredCloseTabKey,
     handleReloadAgent,
-    handleRenameTab,
+    openRenameTab,
     toggleFocusMode,
     buildDesktopPaneContentModel,
     explorerControls.dockAction,
@@ -2458,7 +2439,7 @@ function WorkspaceScreenContent({
           <FloatingPanelPortalHost name={workspaceFloatingPanelPortalHostName} />
         </WorkspacePanelSurface>
         <ImportSessionSheet
-          visible={isRouteFocused && isImportSheetVisible}
+          visible={isRouteFocused && dialogs.isImportSheetOpen}
           client={client}
           serverId={normalizedServerId}
           cwd={workspaceDirectory}
@@ -2468,9 +2449,9 @@ function WorkspaceScreenContent({
           onImported={navigateToImportedAgent}
         />
         <WorkspaceTabRenameModal
-          renamingTab={isRouteFocused ? renamingTab : null}
-          onSubmit={handleRenameModalSubmit}
-          onClose={handleRenameModalClose}
+          renamingTab={isRouteFocused ? dialogs.renamingTab : null}
+          onSubmit={model.dialogs.submitRenameTab}
+          onClose={model.dialogs.closeRenameTab}
         />
       </View>
     </RenderProfile>
@@ -2509,7 +2490,7 @@ function WorkspaceScreenContent({
         isGitCheckout={isGitCheckout}
         showWorkspaceSetup={showWorkspaceSetup}
         openSetupTab={handleOpenSetupTab}
-        renameTab={handleRenameTab}
+        renameTab={openRenameTab}
         reloadAgent={handleReloadAgent}
         copyFilePath={fileActions.copyPath}
         revealFileInFiles={fileActions.revealInFiles}

@@ -4,7 +4,7 @@ import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceTabCommands } from "./commands";
 import type { WorkspaceHostPort, WorkspaceScript } from "./host";
 import { createObserverSlot } from "./observer-slot";
-import type { Readable } from "./readable";
+import { createSubscribers, type Readable } from "./readable";
 
 /** The part of a script that an operation addresses. Operations never look a script up later. */
 export type ScriptTarget = Pick<WorkspaceScript, "scriptName" | "terminalId">;
@@ -106,7 +106,7 @@ export function createScriptOperations(
 ): ScriptOperationsOwner {
   const { serverId, workspaceId } = workspace;
   const target = { serverId, workspaceId };
-  const listeners = new Set<() => void>();
+  const subscribers = createSubscribers();
   let state = INITIAL_STATE;
   // Terminal id to the `listedAt` of the list that did not contain it yet.
   let pendingTerminals: ReadonlyMap<string, number> = new Map();
@@ -117,9 +117,7 @@ export function createScriptOperations(
 
   function update(patch: Partial<ScriptOperationsState>): void {
     state = { ...state, ...patch };
-    for (const listener of Array.from(listeners)) {
-      listener();
-    }
+    subscribers.notify();
   }
 
   function setPendingTerminals(next: ReadonlyMap<string, number>): void {
@@ -240,12 +238,7 @@ export function createScriptOperations(
 
   return {
     getSnapshot: () => state,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
+    subscribe: subscribers.subscribe,
     start(scriptName) {
       if (!isDisposed) {
         void runStart(scriptName);
