@@ -11635,3 +11635,71 @@ describe("runAcpProvider MCP tool identity", () => {
     expect(permission).toMatchObject({ request: { name: "vendor.ping", mcp: presented } });
   });
 });
+
+describe("runAcpProvider session_info_update title on session/load", () => {
+  it.each([
+    {
+      label: "emits trimmed title on session.ready when session_info_update provides a title",
+      sessionInfoTitle: "  Release audit  ",
+      expectedTitle: "Release audit",
+    },
+    {
+      label: "omits title on session.ready when session_info_update title is blank",
+      sessionInfoTitle: "   ",
+      expectedTitle: undefined,
+    },
+    {
+      label: "omits title on session.ready when no session_info_update is sent",
+      sessionInfoTitle: undefined,
+      expectedTitle: undefined,
+    },
+  ])("$label", async ({ sessionInfoTitle, expectedTitle }) => {
+    const harness = connectorHarness({
+      capabilities: { loadSession: true },
+      handleRequest: (instance, request) => {
+        if (request.method !== "session/load") return false;
+        const { sessionId } = request.params as { sessionId: string };
+        if (sessionInfoTitle !== undefined) {
+          instance.notify("session/update", {
+            sessionId,
+            update: { sessionUpdate: "session_info_update", title: sessionInfoTitle },
+          });
+        }
+        instance.notify("session/update", {
+          sessionId,
+          update: {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: "Check the build" },
+          },
+        });
+        instance.respond(request, { sessionId, modes: null, configOptions: [] });
+        return true;
+      },
+    });
+    const registration = runAcpProvider({
+      id: "sdk-acp",
+      label: "SDK ACP",
+      connector: harness.connector,
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.list", "session.persistence"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        ...openInput(),
+        history: "replay",
+        persistence: { version: 1, data: { sessionId: "loaded-session" } },
+      });
+      const ready = (await waitForEvent(
+        events,
+        (event) => event.type === "session.ready",
+      )) as Extract<ProviderEvent, { type: "session.ready" }>;
+      expect(ready.title).toBe(expectedTitle);
+    } finally {
+      await connection.close();
+    }
+  });
+});

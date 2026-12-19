@@ -539,7 +539,13 @@ async function openSession(
       capabilities,
       mutationLane: Promise.resolve(),
     });
-    state.emit({ type: "session.ready", requestId: input.requestId, sessionId: input.sessionId });
+    const title = runtime.nativeTitle;
+    state.emit({
+      type: "session.ready",
+      requestId: input.requestId,
+      sessionId: input.sessionId,
+      ...(title ? { title } : {}),
+    });
   } catch (error) {
     await runtime.close();
     throw error;
@@ -663,6 +669,7 @@ class AcpRuntime {
   nativeSessionId = "";
   private readonly child: ChildProcessWithoutNullStreams | null;
   private emit: (event: ProviderEvent) => void;
+  private currentTitle: string | null = null;
   private readonly messages = new Map<string, string>();
   private readonly toolCalls = new Map<string, AcpToolCallState>();
   private mcpServerNames: readonly string[] = [];
@@ -897,6 +904,10 @@ class AcpRuntime {
     child?.once("close", (code, signal) => {
       this.handleUnexpectedExit(`ACP process exited (${signal ?? code ?? "unknown"})`);
     });
+  }
+
+  get nativeTitle(): string | null {
+    return this.currentTitle;
   }
 
   isUsable(): boolean {
@@ -2108,6 +2119,14 @@ class AcpRuntime {
     return id;
   }
 
+  private recordSessionInfoUpdate(
+    update: Extract<SessionUpdate, { sessionUpdate: "session_info_update" }>,
+  ): void {
+    if (!("title" in update)) return;
+    this.currentTitle =
+      typeof update.title === "string" && update.title.trim() ? update.title.trim() : null;
+  }
+
   private reduceStateUpdate(update: SessionUpdate, wireSeq: number): void {
     if (update.sessionUpdate === "plan") {
       this.emit({
@@ -2158,6 +2177,10 @@ class AcpRuntime {
     if (update.sessionUpdate === "config_option_update") {
       this.configOptions = update.configOptions;
       this.emitConfig();
+      return;
+    }
+    if (update.sessionUpdate === "session_info_update") {
+      this.recordSessionInfoUpdate(update);
       return;
     }
     if (update.sessionUpdate === "usage_update") {
@@ -3080,6 +3103,7 @@ function isSessionStateUpdate(update: SessionUpdate): boolean {
     update.sessionUpdate === "available_commands_update" ||
     update.sessionUpdate === "config_option_update" ||
     update.sessionUpdate === "current_mode_update" ||
+    update.sessionUpdate === "session_info_update" ||
     update.sessionUpdate === "usage_update"
   );
 }

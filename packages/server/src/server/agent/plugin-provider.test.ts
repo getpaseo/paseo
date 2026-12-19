@@ -3637,6 +3637,75 @@ test("plugin provider import keeps the stats the plugin reported with its histor
   }
 });
 
+test.each([
+  {
+    label: "forwards trimmed session.ready title into imported.config.title",
+    openedTitle: undefined,
+    readyTitle: "  Release audit  ",
+    expectedTitle: "Release audit",
+  },
+  {
+    label: "forwards session.opened title when session.ready has no title",
+    openedTitle: "Opened session title",
+    readyTitle: undefined,
+    expectedTitle: "Opened session title",
+  },
+  {
+    label: "omits title when plugin reports only whitespace",
+    openedTitle: undefined,
+    readyTitle: "   ",
+    expectedTitle: undefined,
+  },
+  {
+    label: "omits title when plugin reports no title",
+    openedTitle: undefined,
+    readyTitle: undefined,
+    expectedTitle: undefined,
+  },
+])("plugin provider import $label", async ({ openedTitle, readyTitle, expectedTitle }) => {
+  const harness = createProviderHarness({
+    handleInput: async (input, emit) => {
+      if (input.type !== "session.open" || input.history !== "replay") return false;
+      emit({
+        type: "session.opened",
+        requestId: input.requestId,
+        sessionId: input.sessionId,
+        capabilities: CAPABILITIES,
+        restoration: "core",
+        persistence: input.persistence ?? { version: 1, data: { token: "root" } },
+        ...(openedTitle !== undefined ? { title: openedTitle } : {}),
+        cwd: input.config.cwd,
+      });
+      emit({
+        type: "timeline.item",
+        sessionId: input.sessionId,
+        item: { type: "user_message", id: "user-1", text: "Check the build" },
+      });
+      emit({
+        type: "session.ready",
+        requestId: input.requestId,
+        sessionId: input.sessionId,
+        ...(readyTitle !== undefined ? { title: readyTitle } : {}),
+      });
+      return true;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const client = registry.clients()[harness.registration.id]!;
+  const storedConfig = { provider: harness.registration.id, cwd: "/project" };
+  try {
+    const imported = await client.importSession!(
+      { providerHandleId: 'plugin:{"version":1,"data":{"token":"root"}}', cwd: "/project" },
+      { config: storedConfig, storedConfig },
+    );
+    expect(imported.config.title).toBe(expectedTitle);
+    await imported.session.close();
+  } finally {
+    await registry.shutdown();
+  }
+});
+
 test.each(["goose", "hermes"])(
   "resumes a %s session saved by the generic ACP provider",
   async (provider) => {
