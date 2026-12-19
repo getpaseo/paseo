@@ -73,6 +73,33 @@ describe("checkout-git-actions-store", () => {
     expect(store.getStatus({ serverId, cwd, actionId: "commit" })).toBe("idle");
   });
 
+  it("shares pending state and de-dupes in-flight calls across Windows path spellings", async () => {
+    const deferred = createDeferred<unknown>();
+    const client = {
+      checkoutRefresh: vi.fn(() => deferred.promise),
+    };
+
+    useSessionStore.setState((state) => ({
+      ...state,
+      sessions: {
+        ...state.sessions,
+        [serverId]: { client } as unknown as (typeof state.sessions)[string],
+      },
+    }));
+
+    const store = useCheckoutGitActionsStore.getState();
+    const first = store.refresh({ serverId, cwd: "f:\\repo" });
+    const second = store.refresh({ serverId, cwd: "F:/repo/" });
+
+    expect(store.getStatus({ serverId, cwd: "F:/repo", actionId: "refresh" })).toBe("pending");
+    expect(client.checkoutRefresh).toHaveBeenCalledTimes(1);
+
+    deferred.resolve({});
+    await Promise.all([first, second]);
+
+    expect(store.getStatus({ serverId, cwd: "F:\\repo\\", actionId: "refresh" })).toBe("success");
+  });
+
   it("runs pull then push sequentially for pull-and-push", async () => {
     const order: string[] = [];
     const client = {

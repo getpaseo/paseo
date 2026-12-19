@@ -3,7 +3,11 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, test } from "vitest";
 
-import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
+import {
+  daemonKeyFingerprint,
+  isDaemonKeyFingerprint,
+  loadOrCreateDaemonKeyPair,
+} from "./daemon-keypair.js";
 import { PRIVATE_FILE_MODE } from "./private-files.js";
 
 const MODE_MASK = 0o777;
@@ -42,6 +46,29 @@ describe.skipIf(process.platform === "win32")("daemon keypair file permissions",
       expect(modeOf(keypairPath)).toBe(PRIVATE_FILE_MODE);
     } finally {
       rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("daemonKeyFingerprint", () => {
+  test("computes a deterministic sha256 fingerprint distinct from the raw key", async () => {
+    const homeA = createTempHome();
+    const homeB = createTempHome();
+    try {
+      const a = await loadOrCreateDaemonKeyPair(homeA);
+      const b = await loadOrCreateDaemonKeyPair(homeB);
+      const fpA1 = daemonKeyFingerprint(a.publicKeyB64);
+      const fpA2 = daemonKeyFingerprint(a.publicKeyB64);
+      const fpB = daemonKeyFingerprint(b.publicKeyB64);
+
+      expect(fpA1).toBe(fpA2);
+      expect(fpA1).not.toBe(a.publicKeyB64);
+      expect(fpA1).not.toBe(fpB);
+      expect(isDaemonKeyFingerprint(fpA1)).toBe(true);
+      expect(isDaemonKeyFingerprint(a.publicKeyB64)).toBe(false);
+    } finally {
+      rmSync(homeA, { recursive: true, force: true });
+      rmSync(homeB, { recursive: true, force: true });
     }
   });
 });

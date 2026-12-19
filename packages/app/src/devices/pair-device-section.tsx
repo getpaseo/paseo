@@ -4,7 +4,11 @@ import * as Clipboard from "expo-clipboard";
 import * as QRCode from "qrcode";
 import { SvgXml } from "react-native-svg";
 import { useMutation } from "@tanstack/react-query";
-import { Check, Copy, Network, RotateCw, ShieldCheck } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import Copy from "lucide-react-native/icons/copy";
+import Network from "lucide-react-native/icons/network";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import ShieldCheck from "lucide-react-native/icons/shield-check";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { Alert } from "@/components/ui/alert";
@@ -15,11 +19,10 @@ import { useFetchQuery } from "@/data/query";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { useSessionStore, type DaemonServerInfo } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
-import {
-  EditingTextInput as TextInput,
-  type EditingTextInputHandle,
-} from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
 
 const RELAY_DOCS_URL = "https://paseo.sh/docs/security";
 export const CONNECTIVITY_DOCS_URL = "https://paseo.sh/docs/connectivity";
@@ -33,24 +36,42 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 });
 const accentBrightColorMapping = (theme: Theme) => ({ color: theme.colors.accentBright });
 
+function canOfferSetPassword(
+  serverInfo: DaemonServerInfo | null,
+  serverFeatures: DaemonServerInfo["features"] | undefined,
+  onOpenPassword: (() => void) | undefined,
+): boolean {
+  if (!onOpenPassword) return false;
+  // COMPAT(daemonPasswordManagement): added in v0.19.x, remove gate after 2027-06-15.
+  if (serverFeatures?.daemonPasswordManagement !== true) return false;
+  if (serverInfo?.passwordManagedByEnv === true) return false;
+  const permissions = serverInfo?.permissions;
+  if (!permissions) return true;
+  return permissions.includes("daemon.manage") && permissions.includes("access.manage");
+}
+
 export interface PairDeviceSectionProps {
   serverId: string;
   onClose: () => void;
+  onOpenPassword?: () => void;
 }
 
-export function PairDeviceSection({ serverId, onClose }: PairDeviceSectionProps) {
+export function PairDeviceSection({ serverId, onClose, onOpenPassword }: PairDeviceSectionProps) {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
+  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
   const isConnected = runtimeSnapshot?.connectionStatus === "online";
   const isDisconnected =
     runtimeSnapshot?.connectionStatus === "offline" ||
     runtimeSnapshot?.connectionStatus === "error";
   const { patchConfig } = useDaemonConfig(serverId);
   const [copied, setCopied] = useState(false);
-  const serverFeatures = client?.getLastServerInfoMessage()?.features;
+  const serverFeatures = serverInfo?.features ?? client?.getLastServerInfoMessage()?.features;
   const supportsPairingRpc = serverFeatures?.daemonStatusRpc === true;
   const canConfigureRelay = supportsPairingRpc && serverFeatures?.relayConfig === true;
+  const passwordConfigured = serverInfo?.passwordConfigured === true;
+  const canSetPassword = canOfferSetPassword(serverInfo, serverFeatures, onOpenPassword);
 
   const pairingQuery = useFetchQuery({
     queryKey: daemonPairingOfferQueryKey(serverId),
@@ -123,6 +144,9 @@ export function PairDeviceSection({ serverId, onClose }: PairDeviceSectionProps)
         onEnableRelay={handleEnableRelay}
         onClose={onClose}
         onCopy={handleCopyPress}
+        passwordConfigured={passwordConfigured}
+        canSetPassword={canSetPassword}
+        onOpenPassword={onOpenPassword}
       />
     </View>
   );
@@ -143,6 +167,9 @@ interface PairDeviceBodyProps {
   onEnableRelay: () => void;
   onClose: () => void;
   onCopy: () => void;
+  passwordConfigured: boolean;
+  canSetPassword: boolean;
+  onOpenPassword?: () => void;
 }
 
 function PairDeviceBody(props: PairDeviceBodyProps) {
@@ -253,21 +280,46 @@ function PairingOffer(props: PairDeviceBodyProps & { offer: { url: string } }) {
         <PairingQr svg={props.qrSvg} isError={props.qrError} />
       </View>
       <View style={styles.linkRow}>
-        <View style={styles.inputWrapper}>
-          <TextInput
-            ref={inputRef}
-            style={styles.linkInput}
-            initialValue={props.offer.url}
-            readOnly
-            selectTextOnFocus
-            accessibilityLabel={t("pairing.link.label")}
-          />
-        </View>
+        <FormTextInput
+          ref={inputRef}
+          frameStyle={styles.linkFrame}
+          inputStyle={styles.linkInput}
+          initialValue={props.offer.url}
+          readOnly
+          monospace
+          selectTextOnFocus
+          accessibilityLabel={t("pairing.link.label")}
+        />
         <Button variant="outline" leftIcon={props.copied ? Check : Copy} onPress={props.onCopy}>
           {props.copied ? t("pairing.device.copied") : t("pairing.device.copy")}
         </Button>
       </View>
-      <Alert size="sm" variant="warning" description={t("pairing.device.securityWarning")} />
+      {props.passwordConfigured ? (
+        <Alert
+          size="sm"
+          variant="info"
+          description={t("pairing.device.passwordProtected")}
+          testID="pairing-password-protected-alert"
+        />
+      ) : (
+        <Alert
+          size="sm"
+          variant="warning"
+          description={t("pairing.device.securityWarning")}
+          testID="pairing-no-password-alert"
+        >
+          {props.canSetPassword && props.onOpenPassword ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onPress={props.onOpenPassword}
+              testID="pairing-set-password-button"
+            >
+              {t("devices.password.setAction")}
+            </Button>
+          ) : null}
+        </Alert>
+      )}
     </View>
   );
 }
@@ -353,7 +405,7 @@ const styles = StyleSheet.create((theme) => ({
     lineHeight: theme.fontSize.sm * 1.5,
   },
   offer: {
-    gap: theme.spacing[4],
+    gap: theme.spacing[3],
   },
   offerHint: {
     color: theme.colors.foregroundMuted,
@@ -364,7 +416,7 @@ const styles = StyleSheet.create((theme) => ({
     alignSelf: "center",
     alignItems: "center",
     justifyContent: "center",
-    width: 304,
+    width: 224,
     maxWidth: "100%",
     aspectRatio: 1,
     padding: theme.spacing[3],
@@ -378,22 +430,14 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
-  inputWrapper: {
+  linkFrame: {
     flex: 1,
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
-    overflow: "hidden",
+    minWidth: 0,
   },
   linkInput: {
     color: theme.colors.foregroundMuted,
-    fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.sm,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    outlineStyle: "none",
-  } as object,
+  },
   hint: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,

@@ -54,30 +54,61 @@ interface GitActionRuntimeState {
   handler: () => void;
 }
 
-export function isCurrentBranchBase(
-  currentBranch: string | null | undefined,
-  baseRef: string | null | undefined,
-): boolean {
-  if (!currentBranch || !baseRef) return false;
+type CheckoutStatusPayload = CheckoutStatusResponse["payload"];
+
+export interface BaseBranchRelation {
+  /** The checkout is on its base branch, so it has no feature to merge, update, or open a PR for. */
+  isOnBaseBranch: boolean;
+  /** Merge can go into the local branch the base stands for. */
+  canMergeLocally: boolean;
+}
+
+/** `baseRef` is the exact base ref (`baseRefExact`) once the status cache has normalized it. */
+export function readBaseBranchRelation(
+  status: Pick<CheckoutStatusPayload, "currentBranch" | "baseRef" | "baseRefBranch">,
+): BaseBranchRelation {
+  const { currentBranch, baseRefBranch } = status;
+  if (baseRefBranch === undefined) {
+    return readLegacyBaseBranchRelation(currentBranch, status.baseRef);
+  }
+  if (!currentBranch || !baseRefBranch) return { isOnBaseBranch: false, canMergeLocally: false };
+  return {
+    isOnBaseBranch: baseRefBranch.isCurrent,
+    // The daemon merges into a local branch it infers only from a local base or origin's branch.
+    canMergeLocally:
+      (baseRefBranch.remote === null || baseRefBranch.remote === "origin") &&
+      baseRefBranch.branch !== currentBranch,
+  };
+}
+
+// COMPAT(checkoutBaseRefBranch): added in v0.19.2, remove after 2027-06-05 once the daemon floor
+// reports baseRefBranch. Older daemons send only the base ref, so its branch is read from the
+// ref's spelling and a remote is assumed to be origin.
+function readLegacyBaseBranchRelation(
+  currentBranch: string | null,
+  baseRef: string | null,
+): BaseBranchRelation {
+  if (!currentBranch || !baseRef) return { isOnBaseBranch: false, canMergeLocally: false };
+  return {
+    isOnBaseBranch: isLegacyCurrentBranchBase(currentBranch, baseRef),
+    canMergeLocally: canMergeIntoLegacyLocalBase(currentBranch, baseRef),
+  };
+}
+
+function isLegacyCurrentBranchBase(currentBranch: string, baseRef: string): boolean {
   if (baseRef.startsWith("refs/heads/")) return baseRef === `refs/heads/${currentBranch}`;
   if (baseRef.startsWith("refs/")) return false;
   // Older hosts send a display name, which cannot distinguish a local ref from its remote.
   return currentBranch === baseRef.replace(/^origin\//, "");
 }
 
-export function canMergeIntoLocalBase(
-  currentBranch: string | null | undefined,
-  baseRef: string | null | undefined,
-): boolean {
-  if (!currentBranch || !baseRef) return false;
+function canMergeIntoLegacyLocalBase(currentBranch: string, baseRef: string): boolean {
   if (baseRef.startsWith("refs/remotes/") && !baseRef.startsWith("refs/remotes/origin/")) {
     return false;
   }
   const localTarget = baseRef.replace(/^(?:refs\/heads\/|refs\/remotes\/origin\/|origin\/)/, "");
   return currentBranch !== localTarget;
 }
-
-type CheckoutStatusPayload = CheckoutStatusResponse["payload"];
 
 export type GitUpstreamState = NonNullable<CheckoutStatusPayload["upstreamState"]>;
 

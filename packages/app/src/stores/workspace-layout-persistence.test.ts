@@ -276,3 +276,119 @@ it.each([1, 2])(
     expect(visible).toEqual(["agent-a"]);
   },
 );
+
+it("hydrates legacy plugin tabs without params or identityKey and round-trips parameterized plugin tabs", async () => {
+  const workspaceKey = "server:workspace";
+  const values = new Map([
+    [
+      "workspace-layout-state",
+      JSON.stringify({
+        version: 2,
+        state: {
+          layoutByWorkspace: {
+            [workspaceKey]: {
+              root: {
+                kind: "pane",
+                pane: {
+                  id: "main",
+                  tabIds: ["plugin_workspace_6_review_8_overview"],
+                  focusedTabId: "plugin_workspace_6_review_8_overview",
+                  tabs: [
+                    {
+                      tabId: "plugin_workspace_6_review_8_overview",
+                      target: {
+                        kind: "plugin",
+                        pluginId: "review",
+                        panelId: "overview",
+                        context: "workspace",
+                      },
+                      createdAt: 1,
+                    },
+                  ],
+                },
+              },
+              focusedPaneId: "main",
+            },
+          },
+        },
+      }),
+    ],
+  ]);
+  const storage: StateStorage = {
+    getItem: (name) => values.get(name) ?? null,
+    setItem: (name, value) => {
+      values.set(name, value);
+    },
+    removeItem: (name) => {
+      values.delete(name);
+    },
+  };
+  const store = createWorkspaceLayoutStore(undefined, storage);
+  await store.persist.rehydrate();
+  expect(collectAllTabs(store.getState().layoutByWorkspace[workspaceKey].root)[0]?.target).toEqual({
+    kind: "plugin",
+    pluginId: "review",
+    panelId: "overview",
+    context: "workspace",
+  });
+
+  store.getState().openTab({
+    workspaceKey,
+    target: {
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "pr",
+      context: "workspace",
+      params: { prNumber: 42, commentId: "c1" },
+      identityKey: "42",
+    },
+    intent: "reveal",
+  });
+  store.getState().openTab({
+    workspaceKey,
+    target: {
+      kind: "plugin",
+      pluginId: "review",
+      panelId: "notes",
+      context: "agent",
+      agentId: "agent-1",
+      params: { line: 9 },
+      identityKey: "agent-1:9",
+    },
+    intent: "reveal",
+  });
+
+  const restored = createWorkspaceLayoutStore(undefined, storage);
+  await restored.persist.rehydrate();
+  expect(
+    collectAllTabs(restored.getState().layoutByWorkspace[workspaceKey].root).map(
+      (tab) => tab.target,
+    ),
+  ).toEqual(
+    expect.arrayContaining([
+      {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "overview",
+        context: "workspace",
+      },
+      {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "pr",
+        context: "workspace",
+        params: { prNumber: 42, commentId: "c1" },
+        identityKey: "42",
+      },
+      {
+        kind: "plugin",
+        pluginId: "review",
+        panelId: "notes",
+        context: "agent",
+        agentId: "agent-1",
+        params: { line: 9 },
+        identityKey: "agent-1:9",
+      },
+    ]),
+  );
+});

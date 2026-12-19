@@ -1,8 +1,12 @@
 import { useMemo } from "react";
-import { Animated, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { projectIconRadius } from "@/components/project-icon-view";
-import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
+import {
+  SkeletonPulse,
+  type SkeletonPulseHandle,
+  useSkeletonPulse,
+} from "@/components/ui/skeleton";
 
 const PROJECT_ICON_SIZE = 16;
 
@@ -16,14 +20,16 @@ function SkeletonSection({
   pulse,
   sectionOpacity,
   sectionIdx,
+  inset,
 }: {
-  pulse: Animated.Value;
+  pulse: SkeletonPulseHandle;
   sectionOpacity: number;
   sectionIdx: number;
+  inset: boolean;
 }) {
   const sectionStyle = useMemo(
-    () => [styles.section, { opacity: sectionOpacity }],
-    [sectionOpacity],
+    () => [styles.section, inset && styles.sectionInset, { opacity: sectionOpacity }],
+    [inset, sectionOpacity],
   );
   return (
     <View style={sectionStyle}>
@@ -46,17 +52,24 @@ function SkeletonSection({
   );
 }
 
-export function SidebarAgentListSkeleton() {
+export function SidebarAgentListSkeleton({
+  testID = "sidebar-agent-list-skeleton",
+  inset = true,
+}: {
+  testID?: string;
+  inset?: boolean;
+} = {}) {
   const pulse = useSkeletonPulse();
 
   return (
-    <View style={styles.container}>
+    <View style={styles.container} testID={testID}>
       {SECTION_OPACITIES.map((sectionOpacity, sectionIdx) => (
         <SkeletonSection
           key={SECTION_KEYS[sectionIdx]}
           pulse={pulse}
           sectionOpacity={sectionOpacity}
           sectionIdx={sectionIdx}
+          inset={inset}
         />
       ))}
     </View>
@@ -70,8 +83,10 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[4],
   },
   section: {
-    marginHorizontal: theme.spacing[2],
     marginBottom: theme.spacing[2],
+  },
+  sectionInset: {
+    marginHorizontal: theme.spacing[2],
   },
   sectionHeader: {
     flexDirection: "row",
@@ -86,20 +101,20 @@ const styles = StyleSheet.create((theme) => ({
     width: 14,
     height: 14,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   projectIcon: {
     width: PROJECT_ICON_SIZE,
     height: PROJECT_ICON_SIZE,
     // Matches the real icon it stands in for, so the skeleton doesn't change shape on load.
     borderRadius: projectIconRadius(PROJECT_ICON_SIZE),
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   sectionTitle: {
     width: "45%",
     height: 12,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   rows: {
     gap: theme.spacing[1],
@@ -116,18 +131,18 @@ const styles = StyleSheet.create((theme) => ({
     width: 8,
     height: 8,
     borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   rowTitle: {
     flex: 1,
     height: 12,
     borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
   rowBadge: {
     width: 40,
     height: 20,
     borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.surface2,
+    backgroundColor: theme.colors.surfaceSidebarSelected,
   },
 }));

@@ -2,6 +2,7 @@ import { writeFile, unlink } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import { gotoAppShell } from "../support/helpers/app";
 import {
   expectNoBranchSwitcherInWorkspaceHeader,
@@ -27,22 +28,18 @@ async function holdBranchSuggestions(page: Page) {
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message);
-        if (envelope.type === "session" && envelope.message?.type === "branch_suggestions_request")
-          requestCount++;
-      }
+      const envelope = parseWsJsonFrame<{ type?: unknown; message?: { type?: unknown } }>(message);
+      if (envelope?.type === "session" && envelope.message?.type === "branch_suggestions_request")
+        requestCount++;
       server.send(message);
     });
     server.onMessage(async (message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message);
-        if (
-          envelope.type === "session" &&
-          envelope.message?.type === "branch_suggestions_response"
-        ) {
-          await gate;
-        }
+      const envelope = parseWsJsonFrame<{ type?: unknown; message?: { type?: unknown } }>(message);
+      if (
+        envelope?.type === "session" &&
+        envelope.message?.type === "branch_suggestions_response"
+      ) {
+        await gate;
       }
       browser.send(message);
     });

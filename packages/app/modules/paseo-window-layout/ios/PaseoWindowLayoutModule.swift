@@ -29,8 +29,9 @@ final class WindowLayoutView: ExpoView {
     if #available(iOS 27.1, *) {
       registerForTraitChanges(UITraitCollection.systemTraitsAffectingVerticalBarEdge) {
         (view: WindowLayoutView, _) in
+        view.refreshSystemRegions()
         view.setNeedsUpdateConstraints()
-        view.scheduleUpdate()
+        view.setNeedsLayout()
       }
     }
     #endif
@@ -41,26 +42,39 @@ final class WindowLayoutView: ExpoView {
     previousPayload = nil
     bottomBarGuide = nil
     topBarGuide = nil
+    barGuide = nil
+    barEdge = "none"
+    guard window != nil else { return }
+    refreshSystemRegions()
     setNeedsUpdateConstraints()
-    scheduleUpdate()
+    setNeedsLayout()
   }
 
   override func safeAreaInsetsDidChange() {
     super.safeAreaInsetsDidChange()
     setNeedsUpdateConstraints()
-    scheduleUpdate()
+    setNeedsLayout()
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
     if bounds != measuredBounds {
       measuredBounds = bounds
+      refreshSystemRegions()
       setNeedsUpdateConstraints()
     }
-    scheduleUpdate()
+    // Emit synchronously with the current bounds and safeAreaInsets so JS receives one
+    // atomic snapshot during the same layout pass without a DispatchQueue.main.async lag (#8886).
+    publish()
   }
 
   override func updateConstraints() {
+    refreshSystemRegions()
+    super.updateConstraints()
+    scheduleUpdate()
+  }
+
+  private func refreshSystemRegions() {
     #if compiler(>=6.4)
     if #available(iOS 27.1, *) {
       // UIKit tracks these reads and invalidates constraints when regions change.
@@ -91,8 +105,6 @@ final class WindowLayoutView: ExpoView {
       }
     }
     #endif
-    super.updateConstraints()
-    scheduleUpdate()
   }
 
   private func scheduleUpdate() {
@@ -120,8 +132,15 @@ final class WindowLayoutView: ExpoView {
     if let frame = topBarGuide?.layoutFrame, frame.width > 0, frame.height > 0 {
       topBar = rect(frame)
     }
+    let insets = safeAreaInsets
     let payload: [String: Any] = [
       "bounds": rect(bounds),
+      "safeAreaInsets": [
+        "top": insets.top,
+        "right": insets.right,
+        "bottom": insets.bottom,
+        "left": insets.left
+      ],
       "verticalBarEdge": barEdge,
       "verticalBar": barPayload,
       "bottomClearance": bottomClearance,

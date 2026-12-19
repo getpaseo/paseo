@@ -94,6 +94,12 @@ if (consumerConfig.containsKey("enableMath")) {
 } else {
     enableMath = true
 }
+if (System.getenv("PASEO_FDROID_BUILD") == "1") {
+    if (enableMath) {
+        logger.lifecycle("[ReactNativeEnrichedMarkdown] F-Droid build (PASEO_FDROID_BUILD=1); disabling native RaTeX math.")
+    }
+    enableMath = false
+}
 
 // Default grammar set derived from the single source of truth,
 // vendor/grammar-versions.json (every grammar with default:true), so the compiled

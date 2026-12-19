@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { pluginRequirements } from "../support/helpers/plugin-fixture";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -26,7 +27,10 @@ import {
 } from "@getpaseo/plugin/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { DocumentFrame, Loading } from "@getpaseo/plugin/client/ui";
-function Pdf({ file, workspaceId }) {
+function FileDetailsScreen({ params }) {
+  return <View><Text>File screen: {params.file}</Text></View>;
+}
+function Pdf({ file, workspaceId, openScreen }) {
   usePaseo();
   useQueryClient();
   const workspace = useWorkspace(workspaceId, value => ({ id: value.id }));
@@ -43,6 +47,9 @@ function Pdf({ file, workspaceId }) {
     <Text>Path {file.path}</Text>
     <Text>Bytes {bytes.bytes.length}; URL bytes {urlBytes}</Text>
     <Text>Workspace {workspace?.id}</Text>
+    <Pressable accessibilityRole="button" onPress={() => openScreen({ screenId: "details", params: { file: file.name } })}>
+      <Text>Open screen from file panel</Text>
+    </Pressable>
     <DocumentFrame url={href} testID="plugin-pdf-frame" />
   </View>;
 }
@@ -68,6 +75,7 @@ function Markdown({ file, tab }) {
   </View>;
 }
 export default function contribute(client) {
+  client.addScreen({ id: "details", title: "File details", Component: FileDetailsScreen });
   client.addFilePanel({ id: "pdf", title: "PDF", icon: "FileText",
     files: { extensions: ["pdf", "txt"] }, Component: Pdf });
   client.addFilePanel({ id: "markdown", title: "Plugin Markdown", icon: "FileText",
@@ -91,6 +99,16 @@ async function associateMarkdownWithPlugin(page: Page) {
 async function editMarkdownThroughPlugin(page: Page) {
   await page.getByRole("button", { name: "Edit Markdown through plugin", exact: true }).click();
 }
+async function openFileDetailsScreenFromPanel(page: Page, name: string) {
+  await page.getByRole("button", { name: "Open screen from file panel", exact: true }).click();
+  await expect(page).toHaveURL(
+    new RegExp(`/plugin/${PLUGIN_ID}/surface/details\\?param\\.file=${encodeURIComponent(name)}$`),
+  );
+  await expect(page.getByText(`File screen: ${name}`, { exact: true })).toBeVisible();
+  await page.getByTestId("plugin-surface-close").click();
+  await expect(page.getByText(`PDF plugin: ${name}`, { exact: true })).toBeVisible();
+}
+
 /** Opens the tab with Paseo's Markdown panel from "Open with…" and shows its Source view. */
 async function openBuiltinMarkdownSource(page: Page, name: string) {
   await page.getByTestId(`workspace-tab-file_${name}`).first().click({ button: "right" });
@@ -131,6 +149,7 @@ test("directory plugins render PDF bytes and write Markdown through the file han
     await page.setViewportSize({ width: 1280, height: 900 });
     const gate = await installDaemonWebSocketGate(page);
     await gotoWorkspace(page, workspace.workspaceId);
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
     await openFileExplorer(page);
     await openWorkspaceFile(page, "report.pdf");
     await expect(page.getByText("PDF plugin: report.pdf", { exact: true })).toBeVisible();
@@ -150,6 +169,7 @@ test("directory plugins render PDF bytes and write Markdown through the file han
     const pdfScreenshot = testInfo.outputPath("plugin-pdf-web.png");
     await page.screenshot({ path: pdfScreenshot });
     await testInfo.attach("plugin-pdf-web", { path: pdfScreenshot, contentType: "image/png" });
+    await openFileDetailsScreenFromPanel(page, "report.pdf");
 
     // A plugin panel claiming a text file competes with Source, so Paseo asks over the plugin.
     await openWorkspaceFile(page, "bytes.txt");

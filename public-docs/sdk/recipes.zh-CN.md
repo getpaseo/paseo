@@ -1,16 +1,16 @@
 ---
-title: SDK 示例
-description: issue 集成、并行审查、常驻 Agent 以及安全清理临时 Agent 的完整模式。
+title: 示例
+description: 涵盖 issue 集成、并行审查、常驻 Agent 以及安全清理临时 Agent 的 TypeScript SDK 完整模式。
 nav: 示例
 ---
 
-# SDK 示例 {#sdk-recipes}
+# 示例 {#recipes}
 
-示例中使用的是一个已连接的 `client`，从公开包的根入口导入。
+每个示例都假定已通过 `@getpaseo/client` 的 `createPaseoClient()` 建立了已连接的 `client`。连接方式见 [TypeScript SDK](/docs/sdk)，完整签名见 [TypeScript SDK API](/docs/reference/sdk)。
 
 ## 把 issue 变成可见的工作 {#turn-an-issue-into-visible-work}
 
-选定一个 issue 之后：
+打开仓库对应的工作区，并启动一个带有追踪系统元数据的 Agent：
 
 ```ts
 type Issue = {
@@ -44,9 +44,11 @@ async function startIssue(issue: Issue) {
 }
 ```
 
-在你的集成中保存返回的 ID。在下一次 webhook 或页面加载时，用 `workspaces.ref()` 和 `agents.ref()` 找回句柄，而不是重复创建。
+在你的集成中保存返回的 ID。在下一次 webhook 或页面加载时，用 `workspaces.ref()` 和 `agents.ref()` 找回句柄，而不是重复创建。工作区复用与 worktree 隔离见 [Agent 与工作区](/docs/sdk/agents-and-workspaces)。
 
 ## 运行并行审查者 {#run-parallel-reviewers}
+
+跨 Provider 启动多个 Agent，并等待所有审查完成：
 
 ```ts
 const prompts = [
@@ -75,7 +77,11 @@ for (const result of results) {
 }
 ```
 
+如果需要流式查看每个审查者的进度而不是等待最终回复，请按照 [Provider 与事件](/docs/sdk/providers-and-events) 中的方式订阅它们的时间线。
+
 ## 在进程重启之间保留常驻角色 {#keep-a-resident-role-across-process-restarts}
+
+在创建新 Agent 之前，先用标签查找已有 Agent：
 
 ```ts
 async function getPlanner() {
@@ -105,6 +111,8 @@ const plan = await planner.run("Plan the next small, shippable improvement.");
 标签是由应用自己管理的元数据。当多个工具可能在同一个 daemon 上管理 Agent 时，请为键加上命名空间。
 
 ## 清理临时 Agent {#clean-up-temporary-agents}
+
+追踪短期 Agent，并在 `finally` 中归档它们：
 
 ```ts
 const temporaryAgents = [];

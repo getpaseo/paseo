@@ -4,12 +4,12 @@ import type { PrHint } from "@/git/pr-hint";
 import { selectPrHintFromStatus } from "@/git/pr-hint";
 import { type HostProjectListItem } from "@/projects/host-project-model";
 import type { PendingCreateAttempt } from "@/stores/create-flow-store";
-import type { WorkspaceDescriptor } from "@/stores/session-store";
+import { resolveWorkspaceBranch, type WorkspaceDescriptor } from "@/stores/session-store";
 import type {
   WorkspaceStructureHostPlacement,
   WorkspaceStructureProject,
 } from "@/projects/workspace-structure";
-import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
+import { projectNameForWorkspace } from "@/components/sidebar/workspace-meta-row/workspace-meta-facts";
 import { aggregateSidebarStateBuckets } from "@/utils/sidebar-agent-state";
 import { shortenPath } from "@/utils/shorten-path";
 import type { WorkspaceAgentActivity } from "@/utils/workspace-agent-activity";
@@ -23,11 +23,12 @@ export interface SidebarWorkspacePlacement {
   workspaceKey: string;
   serverId: string;
   workspaceId: string;
-  projectViewKey: string;
-  projectName: string;
+  /** Null, with the other project fields, when the workspace belongs to no project. */
+  projectViewKey: string | null;
+  projectName: string | null;
   projectRootPath?: string;
   workspaceDirectory?: string;
-  projectKind: WorkspaceStructureProject["projectKind"];
+  projectKind: WorkspaceStructureProject["projectKind"] | null;
   workspaceKind: WorkspaceDescriptor["workspaceKind"];
   background?: boolean;
   name: string;
@@ -36,9 +37,16 @@ export interface SidebarWorkspacePlacement {
 export interface SidebarStatusWorkspacePlacement extends SidebarWorkspacePlacement {
   statusBucket: SidebarStateBucket;
   statusEnteredAt: Date | null;
+  /** Everything the workspace's agents wait on, from the descriptor. 0 from an older daemon. */
+  waitingOn: number;
+  /** The workspace's active heartbeats, from the descriptor. 0 from an older daemon. */
+  heartbeatCount: number;
 }
 
 export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
+  // The times the Created and Last prompt sorts order by. Null from a host that predates them.
+  createdAt: Date | null;
+  lastUserMessageAt: Date | null;
   workspaceDirectory: string;
   workspaceDirectoryLabel: string;
   // Raw user-set title (null when the name is derived from branch/directory).
@@ -67,8 +75,11 @@ export interface SidebarProjectEntry {
 }
 
 export interface SidebarWorkspacePlacementModel {
+  /** Every placement: the projects' workspaces, then the ones that belong to no project. */
   workspaces: SidebarWorkspacePlacement[];
   projects: SidebarProjectEntry[];
+  /** Workspaces that belong to no project, across every host. */
+  unownedWorkspaces: SidebarWorkspacePlacement[];
   projectNamesByViewKey: Map<string, string>;
 }
 
@@ -125,30 +136,15 @@ export function areSidebarWorkspaceSessionsEqual(
   return true;
 }
 
-function projectNameForWorkspace(workspace: WorkspaceDescriptor): string {
-  return (
-    workspace.projectCustomName ??
-    workspace.projectDisplayName ??
-    projectDisplayNameFromProjectId(workspace.projectId)
-  );
-}
-
-function normalizeCurrentBranch(currentBranch: string | null | undefined): string | null {
-  if (!currentBranch) {
-    return null;
-  }
-  const trimmed = currentBranch.trim();
-  return trimmed.length === 0 || trimmed === "HEAD" ? null : trimmed;
-}
-
 export function createSidebarWorkspaceEntry(input: {
   serverId: string;
   workspace: WorkspaceDescriptor;
-  projectViewKey?: string;
+  projectViewKey?: string | null;
   pendingCreateAttempts?: Record<string, PendingCreateAttempt>;
   workspaceAgentActivity?: ReadonlyMap<string, WorkspaceAgentActivity>;
 }): SidebarWorkspaceEntry {
-  const projectViewKey = input.projectViewKey ?? input.workspace.projectId;
+  const projectViewKey =
+    input.projectViewKey === undefined ? input.workspace.projectId : input.projectViewKey;
   const effectiveStatus = deriveEffectiveWorkspaceStatus(input);
   return {
     workspaceKey: `${input.serverId}:${input.workspace.id}`,
@@ -156,7 +152,7 @@ export function createSidebarWorkspaceEntry(input: {
     workspaceId: input.workspace.id,
     projectViewKey,
     projectName: projectNameForWorkspace(input.workspace),
-    projectRootPath: input.workspace.projectRootPath,
+    projectRootPath: input.workspace.projectRootPath ?? undefined,
     workspaceDirectory: input.workspace.workspaceDirectory,
     workspaceDirectoryLabel:
       input.workspace.worktreeSlug ?? shortenPath(input.workspace.workspaceDirectory),
@@ -167,9 +163,13 @@ export function createSidebarWorkspaceEntry(input: {
     title: input.workspace.title ?? null,
     pinnedAt: input.workspace.pinnedAt,
     labels: input.workspace.labels ?? EMPTY_WORKSPACE_LABELS,
-    currentBranch: normalizeCurrentBranch(input.workspace.gitRuntime?.currentBranch),
+    currentBranch: resolveWorkspaceBranch(input.workspace),
     statusBucket: effectiveStatus.status,
     statusEnteredAt: effectiveStatus.enteredAt,
+    waitingOn: input.workspace.waitingOn ?? 0,
+    heartbeatCount: input.workspace.heartbeatCount ?? 0,
+    createdAt: input.workspace.createdAt,
+    lastUserMessageAt: input.workspace.lastUserMessageAt,
     archivingAt: input.workspace.archivingAt,
     diffStat: input.workspace.diffStat,
     prHint: selectPrHintFromStatus(
@@ -241,11 +241,11 @@ export function deriveProjectStatusBucket(input: {
 
 /** One bounded projection per sidebar; unchanged placements survive project reordering. */
 export function createSidebarWorkspacePlacementSelector(): (
-  projects: readonly HostProjectListItem[],
+  structure: SidebarPlacementStructure,
 ) => SidebarWorkspacePlacementModel {
   let previous: SidebarWorkspacePlacementModel | null = null;
-  return (projects) => {
-    const next = buildSidebarWorkspacePlacementModel({ projects });
+  return (structure) => {
+    const next = buildSidebarWorkspacePlacementModel(structure);
     const previousProjects = new Map(
       previous?.projects.map((project) => [project.viewKey, project]),
     );
@@ -261,22 +261,65 @@ export function createSidebarWorkspacePlacementSelector(): (
       });
       return project;
     });
-    next.workspaces = next.projects.flatMap((project) => project.workspaces);
+    const unownedWorkspaces = next.unownedWorkspaces.map((workspace) => {
+      const priorWorkspace = previousWorkspaces.get(workspace.workspaceKey);
+      return priorWorkspace && equal(priorWorkspace, workspace) ? priorWorkspace : workspace;
+    });
+    next.unownedWorkspaces =
+      previous && equal(previous.unownedWorkspaces, unownedWorkspaces)
+        ? previous.unownedWorkspaces
+        : unownedWorkspaces;
+    next.workspaces = [
+      ...next.projects.flatMap((project) => project.workspaces),
+      ...next.unownedWorkspaces,
+    ];
     previous = next;
     return next;
   };
 }
 
-export function buildSidebarWorkspacePlacementModel(input: {
+export interface SidebarPlacementStructure {
   projects: readonly HostProjectListItem[];
-}): SidebarWorkspacePlacementModel {
+  unownedWorkspaceKeys: readonly string[];
+  /** The hosts the keys come from, so a key splits into its host and workspace id. */
+  serverIds: readonly string[];
+}
+
+export function buildSidebarWorkspacePlacementModel(
+  input: SidebarPlacementStructure,
+): SidebarWorkspacePlacementModel {
   const projects = buildSidebarProjectsFromHostProjects({ projects: input.projects });
+  const unownedWorkspaces = input.unownedWorkspaceKeys.map((workspaceKey) =>
+    createUnownedWorkspacePlacement({ workspaceKey, serverIds: input.serverIds }),
+  );
   return {
     projects,
-    workspaces: projects.flatMap((project) => project.workspaces),
+    unownedWorkspaces,
+    workspaces: [...projects.flatMap((project) => project.workspaces), ...unownedWorkspaces],
     projectNamesByViewKey: new Map(
       projects.map((project) => [project.viewKey, project.projectName]),
     ),
+  };
+}
+
+function createUnownedWorkspacePlacement(input: {
+  workspaceKey: string;
+  serverIds: readonly string[];
+}): SidebarWorkspacePlacement {
+  const identity = resolveWorkspaceKeyIdentity({
+    serverIds: input.serverIds,
+    workspaceKey: input.workspaceKey,
+  });
+  return {
+    workspaceKey: identity.workspaceKey,
+    serverId: identity.serverId,
+    workspaceId: identity.workspaceId,
+    projectViewKey: null,
+    projectName: null,
+    workspaceDirectory: undefined,
+    projectKind: null,
+    workspaceKind: "directory",
+    name: identity.workspaceId,
   };
 }
 
@@ -284,8 +327,8 @@ function createStructuralWorkspaceEntry(input: {
   project: HostProjectListItem;
   workspaceKey: string;
 }): SidebarWorkspacePlacement {
-  const identity = resolveStructuralWorkspaceIdentity({
-    project: input.project,
+  const identity = resolveWorkspaceKeyIdentity({
+    serverIds: input.project.hosts.map((host) => host.serverId),
     workspaceKey: input.workspaceKey,
   });
 
@@ -303,26 +346,26 @@ function createStructuralWorkspaceEntry(input: {
   };
 }
 
-function resolveStructuralWorkspaceIdentity(input: {
-  project: HostProjectListItem;
+function resolveWorkspaceKeyIdentity(input: {
+  serverIds: readonly string[];
   workspaceKey: string;
 }): {
   workspaceKey: string;
   serverId: string;
   workspaceId: string;
 } {
-  const hostsByLongestPrefix = [...input.project.hosts].sort(
-    (left, right) => right.serverId.length - left.serverId.length,
+  const serverIdsByLongestPrefix = [...input.serverIds].sort(
+    (left, right) => right.length - left.length,
   );
 
-  for (const host of hostsByLongestPrefix) {
-    const prefix = `${host.serverId}:`;
+  for (const serverId of serverIdsByLongestPrefix) {
+    const prefix = `${serverId}:`;
     if (!input.workspaceKey.startsWith(prefix)) continue;
     const workspaceId = input.workspaceKey.slice(prefix.length);
     if (!workspaceId) continue;
     return {
       workspaceKey: input.workspaceKey,
-      serverId: host.serverId,
+      serverId,
       workspaceId,
     };
   }
@@ -336,7 +379,7 @@ function resolveStructuralWorkspaceIdentity(input: {
     };
   }
 
-  const serverId = input.project.hosts[0]?.serverId ?? input.workspaceKey;
+  const serverId = input.serverIds[0] ?? input.workspaceKey;
   return {
     workspaceKey: `${serverId}:${input.workspaceKey}`,
     serverId,
@@ -395,28 +438,11 @@ export function buildSidebarWorkspaceEntries(input: {
     : entries;
 }
 
-function areSidebarWorkspaceEntriesEqual(
+export function areSidebarWorkspaceEntriesEqual(
   left: SidebarWorkspaceEntry,
   right: SidebarWorkspaceEntry,
 ): boolean {
-  const keys = Object.keys(left) as Array<keyof SidebarWorkspaceEntry>;
-  if (keys.length !== Object.keys(right).length) return false;
-  return keys.every((key) => {
-    if (key !== "prHint") return Object.is(left[key], right[key]);
-    const leftHint = left.prHint;
-    const rightHint = right.prHint;
-    return (
-      leftHint === rightHint ||
-      (leftHint !== null &&
-        rightHint !== null &&
-        leftHint.url === rightHint.url &&
-        leftHint.number === rightHint.number &&
-        leftHint.state === rightHint.state &&
-        leftHint.checks === rightHint.checks &&
-        leftHint.checksStatus === rightHint.checksStatus &&
-        leftHint.reviewDecision === rightHint.reviewDecision)
-    );
-  });
+  return left === right || equal(left, right);
 }
 
 export function buildSidebarProjectsFromStructure(input: {
@@ -461,12 +487,18 @@ export function buildSidebarProjectsFromHostProjects(input: {
 // space once the visible sidebar spans more than one host. Counting distinct hosts
 // across the visible projects (not all connected hosts) keeps labels off when a host
 // filter pins the view to a single host.
-export function shouldShowSidebarHostLabels(projects: SidebarProjectEntry[]): boolean {
+export function shouldShowSidebarHostLabels(input: {
+  projects: readonly { hosts: readonly { serverId: string }[] }[];
+  unownedWorkspaces: readonly { serverId: string }[];
+}): boolean {
   const serverIds = new Set<string>();
-  for (const project of projects) {
+  for (const project of input.projects) {
     for (const host of project.hosts) {
       serverIds.add(host.serverId);
     }
+  }
+  for (const workspace of input.unownedWorkspaces) {
+    serverIds.add(workspace.serverId);
   }
   return serverIds.size >= 2;
 }
@@ -596,14 +628,17 @@ export interface SidebarLoadingState {
 
 export function deriveSidebarLoadingState(input: {
   isActive: boolean;
+  hostRegistryLoaded: boolean;
   serverIds: string[];
   hydratedServerIds: string[];
   hasProjects: boolean;
 }): SidebarLoadingState {
   const hasRegisteredHosts = input.serverIds.length > 0;
-  const allHydrated =
-    input.serverIds.length > 0 && input.serverIds.length === input.hydratedServerIds.length;
-  const isLoading = input.isActive && hasRegisteredHosts && !allHydrated;
+  const awaitingHostRegistry = !hasRegisteredHosts && !input.hostRegistryLoaded;
+  const hydratedSet = new Set(input.hydratedServerIds);
+  const hasPendingServer = input.serverIds.some((serverId) => !hydratedSet.has(serverId));
+
+  const isLoading = input.isActive && (awaitingHostRegistry || hasPendingServer);
   const isInitialLoad = isLoading && !input.hasProjects;
   return { isLoading, isInitialLoad, isRevalidating: false };
 }

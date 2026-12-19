@@ -14,6 +14,9 @@ interface Admission {
   immediateWhenIdle?: boolean;
 }
 
+export const TOP_LEVEL_QUEUED_PROMPT_GUIDANCE =
+  "Accepted into the queue. Ordinary prompts wait for an active turn to end. Some provider commands can run alongside an active turn. A separate steer or interrupt sends its own prompt and leaves this prompt queued.";
+
 const DO_NOT_REPEAT =
   "The follow-up carries this message ahead of it, so do not send this message again.";
 
@@ -32,7 +35,7 @@ export function describeAgentMessage(admission: Admission): string {
       "Queued, not delivered yet. The agent is working and reads your message when its current turn ends.";
     const followUp = canSteer
       ? 'If the message cannot wait, send a short follow-up with activeTurnBehavior "steer" (it joins the running turn) or "interrupt" (it stops the turn and starts a new one).'
-      : 'If the message cannot wait, send a short follow-up with activeTurnBehavior "interrupt" (it stops the turn and starts a new one). This agent\'s provider cannot steer, so "steer" also stops the turn.';
+      : 'If the message cannot wait, send a short follow-up with activeTurnBehavior "interrupt" (it stops the turn and starts a new one). This agent\'s provider cannot steer, so "steer" also waits until the current turn ends.';
     return `${waiting} ${followUp} ${DO_NOT_REPEAT}`;
   }
   if (!running) return "The agent is idle, so your message starts a turn now.";
@@ -40,5 +43,15 @@ export function describeAgentMessage(admission: Admission): string {
     return "Interrupting the running turn. A new turn starts with your message.";
   return canSteer
     ? "Steering the running turn. The agent reads your message at its next step and keeps working."
-    : "This agent's provider cannot steer, so your message interrupts the running turn. A new turn starts with your message.";
+    : "This agent's provider cannot steer, so your message is queued until the running turn ends.";
+}
+
+/**
+ * Tells a subscribed caller how to wait for updates. A caller whose provider cannot steer reads
+ * an update only when its current turn ends, so it must not be told to wait inside that turn.
+ */
+export function describeSubscribedUpdates(callerCanSteer: boolean): string {
+  return callerCanSteer
+    ? "Do not poll for status; continue with other work or end your turn until updates arrive."
+    : "Updates reach you when your current turn ends, not before. If you need one sooner, use get_agent_status or get_agent_activity.";
 }

@@ -1,74 +1,11 @@
-import type { Page } from "../fixtures";
-import { daemonWsRoutePattern } from "./daemon-port";
-
-export const dictationDaemonConfig = {
-  version: 1,
-  daemon: { usage: { enabled: false } },
-  agents: {
-    providers: Object.fromEntries(
-      [
-        "claude",
-        "codex",
-        "copilot",
-        "opencode",
-        "pi",
-        "omp",
-        "antigravity",
-        "fx",
-        "goose",
-        "hermes",
-        "hoplite",
-        "muse",
-      ].map((id) => [id, { enabled: false }]),
-    ),
-  },
-};
-
-type WebSocketMessage = string | Buffer;
-
-function parseEnvelope(message: WebSocketMessage): {
-  type?: unknown;
-  message?: Record<string, unknown>;
-} | null {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    return JSON.parse(raw) as { type?: unknown; message?: Record<string, unknown> };
-  } catch {
-    return null;
-  }
-}
-
-export function sessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
-  const envelope = parseEnvelope(message);
-  return envelope?.type === "session" && envelope.message ? envelope.message : null;
-}
-
-export function sendSessionMessage(
-  ws: { send(message: string): void },
-  message: Record<string, unknown>,
-): void {
-  ws.send(JSON.stringify({ type: "session", message }));
-}
-
-export function enableDictationCapability(message: WebSocketMessage): WebSocketMessage {
-  const envelope = parseEnvelope(message);
-  const payload = envelope?.message?.payload;
-  if (
-    envelope?.message?.type !== "status" ||
-    !payload ||
-    typeof payload !== "object" ||
-    (payload as { status?: unknown }).status !== "server_info"
-  ) {
-    return message;
-  }
-  (payload as Record<string, unknown>).capabilities = {
-    voice: {
-      dictation: { enabled: true, reason: "" },
-      voice: { enabled: false, reason: "Realtime voice is disabled in this test." },
-    },
-  };
-  return JSON.stringify(envelope);
-}
+import {
+  DictationStreamStartMessageSchema,
+  DictationStreamChunkMessageSchema,
+  DictationStreamFinishMessageSchema,
+  DictationStreamFinalMessageSchema,
+} from "@getpaseo/protocol/messages";
+import { expect, type Page } from "../fixtures";
+import { parseWsJsonFrame } from "./ws-frames";
 
 /**
  * Replaces the browser microphone with an oscillator. `silent` keeps the stream
@@ -97,58 +34,78 @@ export async function installSyntheticMicrophone(
   }, options.silent ?? false);
 }
 
-/**
- * Answers dictation stream requests in place of the daemon. Each finish is
- * answered with the next queued transcript; everything else reaches the daemon.
- */
-export async function installDictationTranscriptHarness(page: Page, transcripts: string[]) {
-  const queue = [...transcripts];
-  let resolveAudioChunk!: () => void;
-  const audioChunk = new Promise<void>((resolve) => {
-    resolveAudioChunk = resolve;
+/** Observe real browser/daemon traffic without intercepting or answering it. */
+export function observeDictation(page: Page) {
+  const streams = new Map<string, { audio: Map<number, string>; finalSeq: number }>();
+  const recordings: Array<{ audio: string[]; finalSeq: number; text: string }> = [];
+  function requireStream(id: string) {
+    const stream = streams.get(id);
+    if (!stream) throw new Error("Missing dictation stream start for " + id);
+    return stream;
+  }
+  let resolveAudio!: () => void;
+  const firstChunk = new Promise<void>((resolve) => {
+    resolveAudio = resolve;
   });
 
-  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
-
-    ws.onMessage((message) => {
-      const request = sessionMessage(message);
-      const type = request?.type;
-      const dictationId = typeof request?.dictationId === "string" ? request.dictationId : null;
-
-      if (type === "dictation_stream_start" && dictationId) {
-        sendSessionMessage(ws, {
-          type: "dictation_stream_ack",
-          payload: { dictationId, ackSeq: -1 },
-        });
-        return;
+  page.on("websocket", (socket) => {
+    socket.on("framesent", ({ payload }) => {
+      const request = sessionMessage(payload);
+      if (!request) return;
+      if (request.type === "dictation_stream_start") {
+        const { dictationId } = DictationStreamStartMessageSchema.parse(request);
+        streams.set(dictationId, { audio: new Map(), finalSeq: -1 });
       }
-      if (type === "dictation_stream_chunk" && dictationId) {
-        const seq = typeof request?.seq === "number" ? request.seq : 0;
-        sendSessionMessage(ws, {
-          type: "dictation_stream_ack",
-          payload: { dictationId, ackSeq: seq },
-        });
-        resolveAudioChunk();
-        return;
+      if (request.type === "dictation_stream_chunk") {
+        const { dictationId, seq, audio } = DictationStreamChunkMessageSchema.parse(request);
+        expect(audio.length).toBeGreaterThan(0);
+        requireStream(dictationId).audio.set(seq, audio);
+        resolveAudio();
       }
-      if (type === "dictation_stream_finish" && dictationId) {
-        sendSessionMessage(ws, {
-          type: "dictation_stream_finish_accepted",
-          payload: { dictationId, timeoutMs: 5_000 },
-        });
-        sendSessionMessage(ws, {
-          type: "dictation_stream_final",
-          payload: { dictationId, text: queue.shift() ?? "" },
-        });
-        return;
+      if (request.type === "dictation_stream_finish") {
+        const { dictationId, finalSeq } = DictationStreamFinishMessageSchema.parse(request);
+        requireStream(dictationId).finalSeq = finalSeq;
       }
-
-      server.send(message);
     });
-
-    server.onMessage((message) => ws.send(enableDictationCapability(message)));
+    socket.on("framereceived", ({ payload }) => {
+      const response = sessionMessage(payload);
+      if (response?.type !== "dictation_stream_final") return;
+      const final = DictationStreamFinalMessageSchema.parse(response).payload;
+      const stream = requireStream(final.dictationId);
+      recordings.push({
+        audio: [...stream.audio.entries()].sort(([a], [b]) => a - b).map(([, chunk]) => chunk),
+        finalSeq: stream.finalSeq,
+        text: final.text,
+      });
+    });
   });
+  return { waitForAudio: () => firstChunk, recordings };
+}
 
-  return { waitForAudio: () => audioChunk };
+export function sessionMessage(payload: string | Buffer): Record<string, unknown> | null {
+  const envelope = parseWsJsonFrame<{ type?: string; message?: Record<string, unknown> }>(payload);
+  return envelope?.type === "session" ? (envelope.message ?? null) : null;
+}
+
+export async function recordDictation(page: Page, observed: { waitForAudio(): Promise<void> }) {
+  await page.getByRole("button", { name: "Start dictation", exact: true }).click();
+  await observed.waitForAudio();
+  await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
+}
+
+export async function expectEmptyDictation(page: Page) {
+  const message = page.getByText("No transcription was returned. Tap retry to try again.", {
+    exact: true,
+  });
+  await expect(message).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cancel dictation" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Retry dictation" })).toBeVisible();
+}
+
+export async function retryDictation(page: Page) {
+  await page.getByRole("button", { name: "Retry dictation", exact: true }).click();
+}
+
+export async function discardDictation(page: Page) {
+  await page.getByRole("button", { name: "Cancel dictation", exact: true }).click();
 }

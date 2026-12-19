@@ -1,10 +1,13 @@
 import { afterEach, expect, it } from "vitest";
 import type express from "express";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import http from "node:http";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { gzipSync } from "node:zlib";
 import { createTerminalManager, type TerminalManager } from "../terminal/terminal-manager.js";
 import { createTerminalActivityRouteHandler } from "./bootstrap.js";
+import { createTestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 
 interface MockResponse {
   statusCode: number;
@@ -165,4 +168,91 @@ it("uses one rejection for unknown terminals and wrong tokens", async () => {
   expect(unknownResponse.statusCode).toBe(403);
   expect(invalidResponse.statusCode).toBe(403);
   expect(unknownResponse.body).toEqual(invalidResponse.body);
+});
+
+async function postTerminalActivityRaw(input: {
+  port: number;
+  body: Buffer;
+  contentEncoding?: string;
+}): Promise<number> {
+  return await new Promise<number>((resolve, reject) => {
+    const headers: Record<string, string | number> = {
+      "content-type": "application/json",
+      "content-length": input.body.byteLength,
+    };
+    if (input.contentEncoding) {
+      headers["content-encoding"] = input.contentEncoding;
+    }
+
+    const req = http.request(
+      {
+        host: "127.0.0.1",
+        port: input.port,
+        path: "/api/terminal-activity",
+        method: "POST",
+        headers,
+      },
+      (res) => {
+        res.resume();
+        res.once("end", () => resolve(res.statusCode ?? 0));
+      },
+    );
+    req.once("error", reject);
+    req.end(input.body);
+  });
+}
+
+it("rejects compressed request bodies on /api/terminal-activity with 415 without affecting daemon health", async () => {
+  const daemon = await createTestPaseoDaemon({
+    mcpEnabled: false,
+    relayEnabled: false,
+    lazyTerminalWorker: true,
+  });
+
+  try {
+    const payload = Buffer.from(
+      JSON.stringify({ terminalId: "unknown", token: "bad", state: "running" }),
+      "utf8",
+    );
+    const validGzip = gzipSync(payload);
+    const trailingBytesGzip = Buffer.concat([validGzip, Buffer.from("trailing-bytes", "utf8")]);
+    const malformedGzip = Buffer.from([0x1f, 0x8b, 0x08, 0x00, 0xff]);
+
+    expect(
+      await postTerminalActivityRaw({
+        port: daemon.port,
+        body: validGzip,
+        contentEncoding: "gzip",
+      }),
+    ).toBe(415);
+
+    expect(
+      await postTerminalActivityRaw({
+        port: daemon.port,
+        body: trailingBytesGzip,
+        contentEncoding: "gzip",
+      }),
+    ).toBe(415);
+
+    expect(
+      await postTerminalActivityRaw({
+        port: daemon.port,
+        body: malformedGzip,
+        contentEncoding: "gzip",
+      }),
+    ).toBe(415);
+
+    // Uncompressed JSON requests and health checks continue working normally.
+    expect(
+      await postTerminalActivityRaw({
+        port: daemon.port,
+        body: payload,
+      }),
+    ).toBe(403);
+
+    const healthResponse = await fetch(`http://127.0.0.1:${daemon.port}/api/health`);
+    expect(healthResponse.status).toBe(200);
+  } finally {
+    await daemon.close();
+  }
 });

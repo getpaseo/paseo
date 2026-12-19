@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getAlternativePages } from "~/data/alternative-pages";
-import { getDocs, parseHeadings } from "~/docs";
+import { getDocs, parseCollapsibles, parseHeadings } from "~/docs";
 import type { Locale } from "~/i18n";
 import { getLegalDocument, type LegalDocumentName } from "~/legal";
 import { getPosts } from "~/posts";
@@ -48,9 +48,12 @@ const CONTENT: ContentPair[] = [
 
 /** Sections in page order, with the anchor `#` links land on where the page renders one. */
 function sections(content: string, anchored: boolean): string[] {
-  return parseHeadings(content).map(
+  const headings = parseHeadings(content).map(
     (heading) => `h${heading.depth}${anchored ? ` #${heading.id}` : ""}`,
   );
+  if (!anchored) return headings;
+  const collapsibles = parseCollapsibles(content).map((entry) => `${entry.kind} #${entry.id}`);
+  return [...headings, ...collapsibles];
 }
 
 function untranslated(pair: ContentPair): boolean {

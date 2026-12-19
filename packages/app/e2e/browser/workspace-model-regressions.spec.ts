@@ -27,7 +27,14 @@ import { expectWorkspaceHeader, waitForSidebarHydration } from "../support/helpe
 import { getVisibleWorkspaceAgentTabIds } from "../support/helpers/workspace-tabs";
 
 type NewWorkspaceDaemonClient = Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>;
-type WorkspaceIndicator = "attention" | "done" | "failed" | "loading" | "needs_input" | "running";
+type WorkspaceIndicator =
+  | "attention"
+  | "done"
+  | "failed"
+  | "loading"
+  | "needs_input"
+  | "running"
+  | "waiting";
 
 interface CreatedAgentAssertion {
   workspaceId: string;
@@ -126,6 +133,7 @@ async function expectWorkspaceRowHasOnlyIndicator(
     "loading",
     "needs_input",
     "running",
+    "waiting",
   ] satisfies WorkspaceIndicator[]) {
     const locator = row.locator(`[data-testid="workspace-status-indicator-${indicator}"]`);
     if (indicator === input.indicator) {
