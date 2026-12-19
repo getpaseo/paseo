@@ -125,59 +125,37 @@ describe("workspace registries", () => {
     expect(await projectRegistry.list()).toEqual([]);
   });
 
-  test("a corrupt projects file fails loudly and is never overwritten", async () => {
-    const filePath = path.join(tmpDir, "projects", "projects.json");
-    mkdirSync(path.dirname(filePath), { recursive: true });
-    const content = "{not json";
-    writeFileSync(filePath, content);
-    const registry = new FileBackedProjectRegistry(filePath, logger);
+  test.each([
+    ["is not JSON", "{not json"],
+    ["fails validation", JSON.stringify([{ projectId: "proj-1" }])],
+  ])(
+    "a corrupt projects file that %s fails loudly and is never overwritten",
+    async (_name, content) => {
+      const filePath = path.join(tmpDir, "projects", "projects.json");
+      mkdirSync(path.dirname(filePath), { recursive: true });
+      writeFileSync(filePath, content);
+      const registry = new FileBackedProjectRegistry(filePath, logger);
 
-    await expect(registry.initialize()).rejects.toMatchObject({
-      name: "WorkspaceRegistryStorageError",
-      problem: "unreadable",
-    });
-    await expect(
-      registry.upsert(
-        createPersistedProjectRecord({
-          projectId: "proj-new",
-          rootPath: "/tmp/new",
-          kind: "non_git",
-          displayName: "new",
-          createdAt: "2026-03-01T00:00:00.000Z",
-          updatedAt: "2026-03-01T00:00:00.000Z",
-        }),
-      ),
-    ).rejects.toBeInstanceOf(WorkspaceRegistryStorageError);
+      await expect(registry.initialize()).rejects.toMatchObject({
+        name: "WorkspaceRegistryStorageError",
+        problem: "unreadable",
+      });
+      await expect(
+        registry.upsert(
+          createPersistedProjectRecord({
+            projectId: "proj-new",
+            rootPath: "/tmp/new",
+            kind: "non_git",
+            displayName: "new",
+            createdAt: "2026-03-01T00:00:00.000Z",
+            updatedAt: "2026-03-01T00:00:00.000Z",
+          }),
+        ),
+      ).rejects.toBeInstanceOf(WorkspaceRegistryStorageError);
 
-    expect(readFileSync(filePath, "utf8")).toBe(content);
-  });
-
-  test("a schema-mismatched projects file fails loudly and is never overwritten", async () => {
-    const filePath = path.join(tmpDir, "projects", "projects.json");
-    mkdirSync(path.dirname(filePath), { recursive: true });
-    const content = JSON.stringify([{ projectId: "proj-1" }]);
-    writeFileSync(filePath, content);
-    const registry = new FileBackedProjectRegistry(filePath, logger);
-
-    await expect(registry.initialize()).rejects.toMatchObject({
-      name: "WorkspaceRegistryStorageError",
-      problem: "unreadable",
-    });
-    await expect(
-      registry.upsert(
-        createPersistedProjectRecord({
-          projectId: "proj-new",
-          rootPath: "/tmp/new",
-          kind: "non_git",
-          displayName: "new",
-          createdAt: "2026-03-01T00:00:00.000Z",
-          updatedAt: "2026-03-01T00:00:00.000Z",
-        }),
-      ),
-    ).rejects.toBeInstanceOf(WorkspaceRegistryStorageError);
-
-    expect(readFileSync(filePath, "utf8")).toBe(content);
-  });
+      expect(readFileSync(filePath, "utf8")).toBe(content);
+    },
+  );
 
   test("a missing projects file still loads empty and persists the first mutation", async () => {
     const filePath = path.join(tmpDir, "projects", "projects.json");

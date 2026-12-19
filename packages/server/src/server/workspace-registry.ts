@@ -321,19 +321,18 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
   }
 
   /**
-   * The records on disk when the registry first loads. A subclass whose file needs stricter
-   * handling than "log and start empty" overrides this.
+   * The records on disk when the registry first loads. A missing file loads empty, but any
+   * other read, parse, or schema failure throws instead of loading empty, because the next
+   * write would replace what is on disk. A subclass whose file needs different handling
+   * (e.g. the legacy workspace migration) overrides this.
    */
   protected async readStoredRecords(): Promise<TRecord[]> {
     try {
       const raw = await fs.readFile(this.filePath, "utf8");
       return z.array(this.schema).parse(JSON.parse(raw));
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "ENOENT") {
-        this.logger.error({ err: error, filePath: this.filePath }, "Failed to load registry file");
-      }
-      return [];
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw new WorkspaceRegistryStorageError(this.filePath, "unreadable", { cause: error });
     }
   }
 
@@ -466,21 +465,6 @@ export class FileBackedProjectRegistry
       writeRecords: options?.writeRecords,
     });
     this.projectIdFactory = options?.projectIdFactory ?? generateProjectId;
-  }
-
-  /**
-   * Mirror the workspace registry contract: a missing file loads empty, but any other
-   * read, parse, or schema failure throws instead of loading empty, because the next
-   * write would replace what is on disk.
-   */
-  protected override async readStoredRecords(): Promise<PersistedProjectRecord[]> {
-    try {
-      const raw = await fs.readFile(this.filePath, "utf8");
-      return z.array(PersistedProjectRecordSchema).parse(JSON.parse(raw));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw new WorkspaceRegistryStorageError(this.filePath, "unreadable", { cause: error });
-    }
   }
 
   async getOrCreateActiveByRoot(input: {
