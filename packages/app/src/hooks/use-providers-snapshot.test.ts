@@ -649,16 +649,40 @@ describe("selectorOpenRefetchDecision", () => {
     const goose: ProviderSnapshotEntry = { provider: "goose", enabled: true, status: "ready" };
     const entries = [codexEntry("ready", [readyCodexModel]), goose];
     expect(
-      selectorOpenRefetchDecision({ entries, selectedProvider: "codex", checkGooseConfig: true }),
+      selectorOpenRefetchDecision({
+        entries,
+        selectedProvider: "codex",
+        supportsBundledGoose: true,
+      }),
     ).toBe("refetch-always");
-    expect(selectorOpenRefetchDecision({ entries, selectedProvider: "codex" })).toBe(
-      "refetch-stale",
-    );
+    expect(
+      selectorOpenRefetchDecision({
+        entries,
+        selectedProvider: "goose",
+        supportsBundledGoose: true,
+        fixedProvider: true,
+      }),
+    ).toBe("refetch-always");
+    expect(
+      selectorOpenRefetchDecision({
+        entries,
+        selectedProvider: "codex",
+        supportsBundledGoose: false,
+      }),
+    ).toBe("refetch-stale");
+    expect(
+      selectorOpenRefetchDecision({
+        entries,
+        selectedProvider: "codex",
+        supportsBundledGoose: true,
+        fixedProvider: true,
+      }),
+    ).toBe("refetch-stale");
     expect(
       selectorOpenRefetchDecision({
         entries: [entries[0], { ...goose, enabled: false }],
         selectedProvider: "codex",
-        checkGooseConfig: true,
+        supportsBundledGoose: true,
       }),
     ).toBe("refetch-stale");
   });

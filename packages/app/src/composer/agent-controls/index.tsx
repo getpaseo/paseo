@@ -1649,7 +1649,7 @@ export const AgentControls = memo(function AgentControls({
 
   const handleModelSelectorOpen = useCallback(() => {
     refetchSnapshotIfStale(supportsProviderSwitching ? undefined : effectiveProvider, {
-      checkGooseConfig: supportsProviderSwitching || effectiveProvider === "goose",
+      fixedProvider: !supportsProviderSwitching,
     });
   }, [effectiveProvider, refetchSnapshotIfStale, supportsProviderSwitching]);
 

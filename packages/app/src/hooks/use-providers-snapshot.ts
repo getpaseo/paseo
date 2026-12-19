@@ -34,11 +34,13 @@ export type SelectorOpenRefetchDecision = "refetch-stale" | "refetch-always";
 export function selectorOpenRefetchDecision(input: {
   entries: ProviderSnapshotEntry[] | undefined;
   selectedProvider: AgentProvider | null | undefined;
-  checkGooseConfig?: boolean;
+  supportsBundledGoose?: boolean;
+  fixedProvider?: boolean;
 }): SelectorOpenRefetchDecision {
   // A snapshot read lets the bundled adapter recheck Goose configuration on its host.
   if (
-    input.checkGooseConfig &&
+    input.supportsBundledGoose &&
+    (!input.fixedProvider || input.selectedProvider === "goose") &&
     input.entries?.some((entry) => entry.provider === "goose" && entry.enabled)
   ) {
     return "refetch-always";
@@ -63,7 +65,7 @@ interface UseProvidersSnapshotResult {
   refresh: (providers?: AgentProvider[]) => Promise<void>;
   refetchIfStale: (
     selectedProvider?: AgentProvider | null,
-    options?: { checkGooseConfig?: boolean },
+    options?: { fixedProvider?: boolean },
   ) => void;
 }
 
@@ -129,11 +131,12 @@ export function useProvidersSnapshot(
   );
 
   const refetchIfStale = useCallback(
-    (selectedProvider?: AgentProvider | null, refetchOptions?: { checkGooseConfig?: boolean }) => {
+    (selectedProvider?: AgentProvider | null, refetchOptions?: { fixedProvider?: boolean }) => {
       const decision = selectorOpenRefetchDecision({
         entries: snapshotQuery.data?.entries,
         selectedProvider,
-        checkGooseConfig: supportsBundledGoose && refetchOptions?.checkGooseConfig,
+        supportsBundledGoose,
+        fixedProvider: refetchOptions?.fixedProvider,
       });
       if (decision === "refetch-always") {
         void queryClient.refetchQueries({ queryKey, type: "active" });
