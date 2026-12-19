@@ -177,11 +177,21 @@ function resolveInPackage(specifier: string, dir: string, manifest: Manifest): s
   return entryFiles(dir, manifest)[0] ?? null;
 }
 
+/** The file Node's ESM loader takes from an export: the first condition it matches, in order. */
+const MATCHED_CONDITIONS = new Set(["node", "import", "default"]);
+
 function importTarget(target: unknown): string | null {
   if (typeof target === "string") return target;
+  if (Array.isArray(target)) {
+    return target.map(importTarget).find((file) => file !== null) ?? null;
+  }
   if (!target || typeof target !== "object") return null;
-  const conditions = target as Record<string, unknown>;
-  return importTarget(conditions.import ?? conditions.default ?? conditions.require);
+  for (const [condition, branch] of Object.entries(target)) {
+    if (!MATCHED_CONDITIONS.has(condition)) continue;
+    const file = importTarget(branch);
+    if (file) return file;
+  }
+  return null;
 }
 
 function collectSourceFiles(dir: string): string[] {
