@@ -233,6 +233,93 @@ describe("diff document model", () => {
     }
   });
 
+  it("produces identical wrapped fragments across ASCII and multi-byte/emoji lines for all measurer modes", () => {
+    const cases = [
+      {
+        text: "const result = computeValue(alpha, beta, gamma) + delta * epsilon;",
+        availableWidth: 90,
+      },
+      {
+        text: "\t\tindented\twith\ttabs\tand\tlong\tidentifiers_for_wrapping_checks",
+        availableWidth: 110,
+      },
+      {
+        text: "narrow",
+        availableWidth: 5,
+      },
+      {
+        text: "short line",
+        availableWidth: 500,
+      },
+      {
+        text: "prefix 中文字体 👨‍👩‍👧‍👦 e\u0301 combining\t🚀 suffix => a === b",
+        availableWidth: 80,
+      },
+    ];
+    const widthOf = (text: string) => {
+      let width = 0;
+      for (const ch of text) {
+        const cp = ch.codePointAt(0) ?? 0;
+        if (cp > 0x7e) width += 14;
+        else if (ch === "i" || ch === "l") width += 6;
+        else width += 10;
+      }
+      return width;
+    };
+    const simpleMeasurer: TextMeasurer = { measure: widthOf };
+    const fullMeasurer: TextMeasurer = {
+      measure: widthOf,
+      measureAdvances(graphemes) {
+        let sum = 0;
+        return graphemes.map((grapheme) => (sum += widthOf(grapheme)));
+      },
+      measureWidth(graphemes) {
+        let sum = 0;
+        for (const grapheme of graphemes) sum += widthOf(grapheme);
+        return sum;
+      },
+    };
+    const referenceMeasurer: TextMeasurer = {
+      measure: widthOf,
+      measureWidth(graphemes) {
+        let sum = 0;
+        for (const grapheme of graphemes) sum += widthOf(grapheme);
+        return sum;
+      },
+    };
+
+    for (const testCase of cases) {
+      const expected = measureFragments({
+        text: testCase.text,
+        availableWidth: testCase.availableWidth,
+        wrapLines: true,
+        lineHeight: 18,
+        measureText: referenceMeasurer,
+      });
+      const fromSimple = measureFragments({
+        text: testCase.text,
+        availableWidth: testCase.availableWidth,
+        wrapLines: true,
+        lineHeight: 18,
+        measureText: simpleMeasurer,
+      });
+      const fromFull = measureFragments({
+        text: testCase.text,
+        availableWidth: testCase.availableWidth,
+        wrapLines: true,
+        lineHeight: 18,
+        measureText: fullMeasurer,
+      });
+      expect(fromSimple).toEqual(expected);
+      expect(fromFull).toEqual(expected);
+      let joinedSimple = "";
+      for (const fragment of fromSimple) {
+        for (const grapheme of fragment.graphemes) joinedSimple += grapheme.text;
+      }
+      expect(joinedSimple).toBe(expected.map((fragment) => fragment.text).join(""));
+    }
+  });
+
   it("measures wrapped ligatures in the exact fragment shaping context", () => {
     const ligatureMeasurer = shapingMeasurer(ligatureWidth);
 
