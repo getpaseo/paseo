@@ -17,27 +17,27 @@ export interface TerminalBufferSnapshot {
   mounted: boolean;
   text: string;
   rows: number;
-  markerStyles: Array<{ marker: string; isRedPalette: boolean }>;
+  lineStyles: Array<{ prefix: string; isRedPalette: boolean }>;
 }
 
-/** Reads the active xterm buffer text, viewport row count, and SGR 31 red styling for any markers. */
+/** Reads the active xterm buffer text, viewport row count, and SGR 31 styling at column 0 for line prefixes. */
 export async function getTerminalBufferSnapshot(
   page: Page,
-  markers: readonly string[] = [],
+  linePrefixes: readonly string[] = [],
 ): Promise<TerminalBufferSnapshot> {
-  return page.evaluate((targetMarkers) => {
+  return page.evaluate((prefixes) => {
     const term = (window as Window & { __paseoTerminal?: Terminal }).__paseoTerminal;
     if (!term) {
       return {
         mounted: false,
         text: "",
         rows: 0,
-        markerStyles: targetMarkers.map((marker) => ({ marker, isRedPalette: false })),
+        lineStyles: prefixes.map((prefix) => ({ prefix, isRedPalette: false })),
       };
     }
     const buf = term.buffer.active;
     const lines: string[] = [];
-    const markerStylesByMarker = new Map<string, { isRedPalette: boolean }>();
+    const stylesByPrefix = new Map<string, { isRedPalette: boolean }>();
     for (let i = 0; i < buf.length; i++) {
       const line = buf.getLine(i);
       if (!line) {
@@ -45,10 +45,10 @@ export async function getTerminalBufferSnapshot(
       }
       const text = line.translateToString(true);
       lines.push(text);
-      for (const marker of targetMarkers) {
-        if (text.includes(marker)) {
+      for (const prefix of prefixes) {
+        if (text.startsWith(prefix)) {
           const cell = line.getCell(0);
-          markerStylesByMarker.set(marker, {
+          stylesByPrefix.set(prefix, {
             isRedPalette: Boolean(cell?.isFgPalette() && cell.getFgColor() === 1),
           });
         }
@@ -58,12 +58,12 @@ export async function getTerminalBufferSnapshot(
       mounted: true,
       text: lines.join("\n"),
       rows: term.rows,
-      markerStyles: targetMarkers.map((marker) => ({
-        marker,
-        isRedPalette: markerStylesByMarker.get(marker)?.isRedPalette ?? false,
+      lineStyles: prefixes.map((prefix) => ({
+        prefix,
+        isRedPalette: stylesByPrefix.get(prefix)?.isRedPalette ?? false,
       })),
     };
-  }, markers);
+  }, linePrefixes);
 }
 
 export async function getTerminalBufferText(page: Page): Promise<string> {

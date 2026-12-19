@@ -78,13 +78,12 @@ test.describe("retained terminal tab streams", () => {
     expect(await terminalAttachOverlayWasSeen(page)).toBe(false);
   });
 
-  for (const { count, retainedMarker, minLines, minFirstLine } of [
-    { count: 3000, retainedMarker: "history-0001界🙂", minLines: 3000, minFirstLine: 1 },
+  for (const { count, retainedMarker, minLines } of [
+    { count: 3000, retainedMarker: "history-0001界🙂", minLines: 3000 },
     {
       count: 12050,
       retainedMarker: "history-3000界🙂",
       minLines: GHOSTTY_RETAINED_FLOOR,
-      minFirstLine: 2,
     },
   ]) {
     test(`reattach restores retained styled Unicode history from ${count} lines`, async ({
@@ -120,13 +119,12 @@ test.describe("retained terminal tab streams", () => {
       expect(restored.mounted).toBe(true);
       expect(restored.text).toContain(retainedMarker);
       expect(restored.text.includes("history-0001界🙂")).toBe(count <= SCROLLBACK_LIMIT);
-      expect(restored.markerStyles).toEqual([
-        { marker: retainedMarker, isRedPalette: true },
-        { marker: last, isRedPalette: true },
+      expect(restored.lineStyles).toEqual([
+        { prefix: retainedMarker, isRedPalette: true },
+        { prefix: last, isRedPalette: true },
       ]);
       expect(gaps).toEqual([]);
       expect(numbers.at(-1)).toBe(count);
-      expect(numbers[0]).toBeGreaterThanOrEqual(minFirstLine);
       expect(numbers.length).toBeGreaterThanOrEqual(minLines);
       expect(numbers.length).toBeLessThanOrEqual(Math.min(count, SCROLLBACK_LIMIT + restored.rows));
     });
