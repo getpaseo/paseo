@@ -30,10 +30,12 @@ function appendArgs(
 
 /**
  * Where each client member runs. "runtime" members start a process or read the environment, so
- * they wait for the resolved runtime; "static" members answer without launching anything. The
- * record covers every member, so a new `AgentClient` member fails to compile until classified.
+ * they wait for the resolved runtime; "static" members answer without launching anything;
+ * "negotiated" members describe what a launched client learned, so they read from the client that
+ * launched last and fall back to the static one before anything has. The record covers every
+ * member, so a new `AgentClient` member fails to compile until classified.
  */
-const MEMBER_PHASE: Record<keyof AgentClient, "runtime" | "static"> = {
+const MEMBER_PHASE: Record<keyof AgentClient, "runtime" | "static" | "negotiated"> = {
   createSession: "runtime",
   resumeSession: "runtime",
   fetchCatalog: "runtime",
@@ -53,7 +55,7 @@ const MEMBER_PHASE: Record<keyof AgentClient, "runtime" | "static"> = {
   requireLaunchWrap: "runtime",
   shutdown: "static",
   provider: "static",
-  capabilities: "static",
+  capabilities: "negotiated",
   catalogRefresh: "static",
   supportsLaunchWrap: "static",
   installation: "static",
@@ -85,6 +87,7 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
   const { port, createClient, retire } = options;
   const staticClient = createClient(undefined);
   const launching = new Map<ProviderInstanceRuntime, AgentClient>();
+  let latest: AgentClient | undefined;
 
   async function resolvedClient(): Promise<AgentClient> {
     const runtime = await port.resolveRuntime();
@@ -99,6 +102,7 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
       client = createClient(runtime);
       launching.set(runtime, client);
     }
+    latest = client;
     return client;
   }
 
@@ -138,12 +142,13 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
   return new Proxy(staticClient, {
     get(target, member) {
       if (typeof member === "string" && Object.hasOwn(members, member)) return members[member];
-      const value = Reflect.get(target, member) as unknown;
+      const phase = Object.hasOwn(MEMBER_PHASE, member)
+        ? MEMBER_PHASE[member as keyof AgentClient]
+        : "static";
+      const source = phase === "negotiated" ? (latest ?? target) : target;
+      const value = Reflect.get(source, member) as unknown;
       if (typeof value !== "function") return value;
-      return Object.hasOwn(MEMBER_PHASE, member) &&
-        MEMBER_PHASE[member as keyof AgentClient] === "runtime"
-        ? resolved(member)
-        : value.bind(target);
+      return phase === "runtime" ? resolved(member) : value.bind(source);
     },
   });
 }

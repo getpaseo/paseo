@@ -13,6 +13,7 @@ import {
   type InstanceHookAdapter,
   type InstanceHookView,
 } from "./internal/hook-adapter.js";
+import { missingRequiredSecrets } from "./internal/fields.js";
 import { createInProcessAdapter } from "./internal/in-process-adapter.js";
 import { createWorkerInstanceAdapter } from "./internal/worker-adapter.js";
 import type { WorkerInstanceCall, WorkerInstanceMetadata } from "./worker.js";
@@ -166,9 +167,19 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     return override.instanceDir ? state().directoryPath() : undefined;
   }
 
+  async function assertLaunchable(view: InstanceHookView): Promise<void> {
+    const missing = missingRequiredSecrets(fields, view.settings, view.secrets);
+    if (missing.length > 0) {
+      throw new ProviderInstanceConfigurationError(
+        `Provider "${id}" is missing required secrets: ${missing.join(", ")}.`,
+      );
+    }
+    await adapter.assertLaunchable?.(view);
+  }
+
   async function resolve(): Promise<ResolvedRuntime> {
     const view = await readView();
-    await adapter.assertLaunchable(view);
+    await assertLaunchable(view);
     assertNotRemoved();
     const instanceDir = override.instanceDir ? await state().ensureDirectory() : undefined;
     const ctx = contextFrom(view, instanceDir);
@@ -228,7 +239,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   ): Promise<ResolvedProviderInstance> {
     try {
       if (inFlight) return (await inFlight).resolved;
-      await adapter.assertLaunchable(view);
+      await assertLaunchable(view);
       return (await adapter.resolve?.(ctx)) ?? {};
     } catch {
       return {};

@@ -4,7 +4,7 @@ import type {
   ResolvedProviderInstance,
 } from "@getpaseo/plugin/server/provider";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
+import { JsonWireValueSchema, type ProviderConfigField } from "@getpaseo/protocol/provider-config";
 
 /**
  * What a plugin worker process may import. It holds no storage or filesystem code, so the worker
@@ -59,20 +59,50 @@ export type WorkerContextResult =
   | { settings: Record<string, JsonValue>; secrets: Record<string, string> }
   | { invalid: string };
 
-/** One request to a plugin's worker; each operation carries what the worker needs to answer it. */
+/** The saved settings and stored secrets the worker's `context` operation starts from. */
+export const WorkerContextInputSchema = z
+  .object({
+    settings: z.record(z.string(), JsonWireValueSchema),
+    stored: z.record(z.string(), z.string()),
+  })
+  .strict();
+
+/** What the hooks receive; the daemon built it from the worker's own `context` answer. */
+export const WorkerInstanceContextSchema = z
+  .object({
+    id: z.string().min(1),
+    baseProvider: z.string().min(1),
+    instanceDir: z.string().min(1).optional(),
+    settings: z.record(z.string(), JsonWireValueSchema),
+    secrets: z.record(z.string(), z.string()),
+    env: z.record(z.string(), z.string()),
+  })
+  .strict();
+
+/**
+ * One request to a plugin's worker; each operation carries what the worker needs to answer it.
+ * The worker parses what arrives with this schema, so a hook never sees a missing payload.
+ */
+export const WorkerInstanceRequestSchema = z.discriminatedUnion("operation", [
+  z.object({ operation: z.literal("context"), input: WorkerContextInputSchema }),
+  z.object({
+    operation: z.enum(["resolve", "prepare"]),
+    context: WorkerInstanceContextSchema,
+  }),
+  z.object({
+    operation: z.enum(["cleanup", "sign_in_command"]),
+    context: WorkerInstanceContextSchema,
+    resolved: ResolvedInstanceSchema,
+  }),
+]);
+
 export type WorkerInstanceRequest =
-  | { operation: "context"; input: WorkerContextInput; context?: undefined; resolved?: undefined }
-  | {
-      operation: "resolve" | "prepare";
-      context: ProviderInstanceContext;
-      input?: undefined;
-      resolved?: undefined;
-    }
+  | { operation: "context"; input: WorkerContextInput }
+  | { operation: "resolve" | "prepare"; context: ProviderInstanceContext }
   | {
       operation: "cleanup" | "sign_in_command";
       context: ProviderInstanceContext;
       resolved: ResolvedProviderInstance;
-      input?: undefined;
     };
 
 /** The same request as it crosses the process boundary, where the operation selects the fields. */

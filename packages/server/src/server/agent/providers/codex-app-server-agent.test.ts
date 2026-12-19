@@ -2306,7 +2306,7 @@ describe("Codex app-server provider", () => {
   });
 
   test("reads the wrapped Codex version without the environment the instance unsets", async () => {
-    process.env.AMBIENT_CODEX_VERSION = "codex-cli 0.114.0";
+    vi.stubEnv("AMBIENT_CODEX_VERSION", "codex-cli 0.114.0");
     try {
       const client = new CodexAppServerAgentClient(createTestLogger(), {
         command: {
@@ -2324,7 +2324,7 @@ describe("Codex app-server provider", () => {
         "auto-review",
       );
     } finally {
-      delete process.env.AMBIENT_CODEX_VERSION;
+      vi.unstubAllEnvs();
     }
   });
 

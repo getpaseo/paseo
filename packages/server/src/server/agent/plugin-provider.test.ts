@@ -37,6 +37,12 @@ import {
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
+import {
+  createInProcessInstancePort,
+  createInstanceRuntimeClient,
+  createProviderInstanceStorage,
+} from "./provider-instances/index.js";
+import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
 import { runProviderRefreshWithDeadline } from "./provider-refresh-deadline.js";
@@ -328,6 +334,57 @@ test("a replaced instance client with no sessions is shut down at once", async (
   definition.retireClient!(replaced);
 
   await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("a replaced instance client is shut down when its only session fails to open", async () => {
+  let retireWhileOpening: () => void = () => {};
+  const harness = createProviderHarness({
+    handleInput(input) {
+      if (input.type !== "session.open") return false;
+      retireWhileOpening();
+      throw new Error("open failed");
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  await replaced.isAvailable();
+  const closedBefore = harness.closeCount();
+  retireWhileOpening = () => definition.retireClient!(replaced);
+
+  await expect(
+    replaced.createSession({ provider: harness.registration.id, cwd: tmpdir() }),
+  ).rejects.toThrow("open failed");
+
+  await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("an instance-enabled plugin client reports the capabilities its launching client negotiated", async () => {
+  const paseoHome = createTempDirSync("plugin-instance-capabilities-");
+  try {
+    const harness = createProviderHarness();
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const definition = registry.definitions()[harness.registration.id]!;
+    const client = createInstanceRuntimeClient({
+      port: createInProcessInstancePort({
+        id: "work",
+        baseProvider: harness.registration.id,
+        override: { env: { KEY: "one" } },
+        storage: createProviderInstanceStorage({ paseoHome }),
+      }),
+      createClient: (runtime) =>
+        definition.createClient(createTestLogger(), runtime ? { env: runtime.env } : undefined),
+    });
+    expect(client.capabilities.supportsDynamicModes).toBe(false);
+
+    await client.createSession({ provider: harness.registration.id, cwd: tmpdir() });
+
+    expect(client.capabilities.supportsDynamicModes).toBe(true);
+  } finally {
+    removeTempDirSync(paseoHome);
+  }
 });
 
 test("forwards the MCP identity on a plugin's tool call and permission request", async () => {

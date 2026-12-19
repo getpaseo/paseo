@@ -1,6 +1,6 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -140,9 +140,9 @@ test("a plugin provider's instance fails closed without its secret, then launche
   const root = await createTempDir("plugin-provider-instances-");
   const logPath = path.join(root, "calls.log");
   const pluginDirectory = await createInstanceFixturePlugin(root, logPath);
-  process.env.FIXTURE_AMBIENT = "ambient-login";
+  vi.stubEnv("FIXTURE_AMBIENT", "ambient-login");
   onTestFinished(() => {
-    delete process.env.FIXTURE_AMBIENT;
+    vi.unstubAllEnvs();
   });
 
   const daemon = await createTestPaseoDaemon({
@@ -263,8 +263,10 @@ test("a plugin provider's instance fails closed without its secret, then launche
 
   // Deleting the instance runs the provider's cleanup, then removes its directory and secrets,
   // even after the user cleared the key the instance needs to launch.
-  await client.setProviderInstanceSecrets(WORK_PROVIDER, { apiKey: null });
-  expect(await readFile(secretsPath, "utf8")).toContain("tok-test-secret");
+  expect(await client.setProviderInstanceSecrets(WORK_PROVIDER, { apiKey: null })).toMatchObject({
+    secretStatus: { apiKey: false, token: true },
+    error: null,
+  });
   await client.patchDaemonConfig({ removeProviders: [WORK_PROVIDER] });
   await expect
     .poll(async () => (await readLog(logPath)).find((entry) => entry.cleanup === WORK_PROVIDER), {

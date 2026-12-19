@@ -38,15 +38,13 @@ import {
 } from "./subscription-handlers.js";
 import { fileURLToPath } from "node:url";
 import type { ZodType } from "zod";
-import type {
-  ProviderInstanceContext,
-  ProviderInstanceHooks,
-} from "@getpaseo/plugin/server/provider";
+import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
 import {
   visibleSecrets,
   type WorkerContextInput,
   type WorkerContextResult,
+  WorkerInstanceRequestSchema,
   type WorkerInstanceMetadata,
   type WorkerInstanceOperation,
 } from "../agent/provider-instances/worker.js";
@@ -959,31 +957,28 @@ export function createPluginWorker(options: {
   ): Promise<unknown> {
     const instanceHooks = providers.get(message.providerId)?.instance;
     if (!instanceHooks) throw new Error(`Provider has no instance hooks: ${message.providerId}`);
-    if (message.operation === "context") {
-      return instanceContext(instanceHooks, message.input);
-    }
-    // The daemon sent what `context` returned, so the hooks see validated settings.
-    const context = message.context as ProviderInstanceContext;
-    const resolved = message.resolved ?? {};
-    switch (message.operation) {
+    const request = WorkerInstanceRequestSchema.parse(message);
+    switch (request.operation) {
+      case "context":
+        return instanceContext(instanceHooks, request.input);
       case "resolve":
-        return (await instanceHooks.resolveInstance?.(context)) ?? {};
+        return (await instanceHooks.resolveInstance?.(request.context)) ?? {};
       case "prepare":
-        return await instanceHooks.prepareInstance?.(context);
+        return await instanceHooks.prepareInstance?.(request.context);
       case "cleanup":
-        return await instanceHooks.cleanupInstance?.(context, resolved);
+        return await instanceHooks.cleanupInstance?.(request.context, request.resolved);
       case "sign_in_command":
-        return await instanceHooks.signInCommand?.(context, resolved);
+        return await instanceHooks.signInCommand?.(request.context, request.resolved);
     }
   }
 
   /** Apply the settings schema and show hooks only the secrets of visible fields. */
   function instanceContext(
     instanceHooks: ProviderInstanceHooks,
-    input: WorkerContextInput | undefined,
+    input: WorkerContextInput,
   ): WorkerContextResult {
     const { schema, fields } = instanceHooks.instanceSettings ?? {};
-    const { settings: saved, stored } = input ?? { settings: {}, stored: {} };
+    const { settings: saved, stored } = input;
     const parsed = schema ? schema.safeParse(saved) : { success: true as const, data: saved };
     if (!parsed.success) return { invalid: parsed.error.message };
     return { settings: parsed.data, secrets: visibleSecrets(fields ?? [], parsed.data, stored) };

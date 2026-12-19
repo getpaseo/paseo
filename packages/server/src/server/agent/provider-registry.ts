@@ -122,6 +122,12 @@ export interface ProviderDefinition extends AgentProviderDefinition {
   supportsLaunchWrap: boolean;
   /** Resolves how this instance launches and owns its secrets and files. */
   instancePort?: ProviderInstancePort;
+  /**
+   * The settings a launch of this provider uses: what the user configured plus what the instance
+   * adds. Rejects when the instance cannot resolve (a missing secret), so no caller falls back to
+   * the ambient environment. Clients and usage discovery launch from the same answer.
+   */
+  launchRuntimeSettings: () => Promise<ProviderRuntimeSettings | undefined>;
   createClient: (logger: Logger) => AgentClient;
   resolveCreateConfig: (input: ResolveAgentCreateConfigInput) => ResolveAgentCreateConfigResult;
   isCreateConfigUnattended: (input: AgentCreateConfigUnattendedInput) => boolean;
@@ -211,8 +217,8 @@ interface ResolvedProvider {
   configurationError?: string;
   instance?: ProviderInstanceOverride;
   instancePort?: ProviderInstancePort;
-  /** `instanceRuntime` carries what the instance resolved; absent for the static client. */
-  createBaseClient: (logger: Logger, instanceRuntime?: ProviderInstanceRuntime) => AgentClient;
+  /** `settings` are the effective launch settings: configured ones plus what the instance added. */
+  createBaseClient: (logger: Logger, settings: ProviderRuntimeSettings | undefined) => AgentClient;
   retireBaseClient?: (client: AgentClient) => void;
   contract: ProviderContract;
 }
@@ -844,6 +850,8 @@ function createRegistryEntry(
     derivedFromProviderId: resolved.derivedFromProviderId,
     ...(resolved.configurationError ? { configurationError: resolved.configurationError } : {}),
     supportsLaunchWrap: resolved.contract.supportsLaunchWrap === true,
+    launchRuntimeSettings: async () =>
+      launchSettings(resolved, await resolved.instancePort?.resolveRuntime()),
     createClient: (providerLogger: Logger) =>
       createResolvedProviderClient(providerLogger, provider, resolved),
     resolveCreateConfig: modelClient.resolveCreateConfig ?? resolveDefaultAgentCreateConfig,
@@ -867,10 +875,11 @@ function createResolvedProviderClient(
   const inner = resolved.instancePort
     ? createInstanceRuntimeClient({
         port: resolved.instancePort,
-        createClient: (runtime) => resolved.createBaseClient(logger, runtime),
+        createClient: (runtime) =>
+          resolved.createBaseClient(logger, launchSettings(resolved, runtime)),
         retire: resolved.retireBaseClient,
       })
-    : resolved.createBaseClient(logger);
+    : resolved.createBaseClient(logger, resolved.runtimeSettings);
   const profileModels = resolveConfiguredModels(provider, inner, resolved.profileModels);
   const additionalModels = resolveConfiguredModels(provider, inner, resolved.additionalModels);
   return wrapClientProvider(
@@ -882,6 +891,16 @@ function createResolvedProviderClient(
     resolved.providerOptions,
     resolved.contract.supportsLaunchWrap === true,
   );
+}
+
+/** What a launch uses: the configured settings, plus the instance's contribution once resolved. */
+function launchSettings(
+  resolved: ResolvedProvider,
+  runtime: ProviderInstanceRuntime | undefined,
+): ProviderRuntimeSettings | undefined {
+  return runtime
+    ? applyInstanceRuntime(resolved.runtimeSettings, runtime)
+    : resolved.runtimeSettings;
 }
 
 function createConfigurationErrorClient(
@@ -974,7 +993,9 @@ function pickAgentProviderDefinition(
 /**
  * The port for one configured instance. A provider that declares instance hooks always has one;
  * any other gets one only when the user configured an instance, so its files and secrets can be
- * cleaned up when the instance is deleted.
+ * cleaned up when the instance is deleted. An instance whose base provider is not registered (its
+ * plugin is offline) always has one: the base may hold secrets for it, and deleting the instance
+ * must still remove them.
  */
 function resolveInstance(input: {
   id: string;
@@ -985,7 +1006,7 @@ function resolveInstance(input: {
 }): { instance: ProviderInstanceOverride; instancePort: ProviderInstancePort } | undefined {
   const { id, baseProvider, base, override, storage } = input;
   const configured = override?.instanceDir === true || override?.instanceSettings !== undefined;
-  if (!storage || (!base?.createInstancePort && !configured)) return undefined;
+  if (!storage || (base && !base.createInstancePort && !configured)) return undefined;
   const instance: ProviderInstanceOverride = {
     ...(override?.instanceDir ? { instanceDir: true } : {}),
     ...(override?.instanceSettings ? { instanceSettings: override.instanceSettings } : {}),
@@ -1034,12 +1055,8 @@ function resolveRegisteredProvider(input: {
       override,
       storage: input.instanceStorage,
     }),
-    createBaseClient: (logger, instanceRuntime) =>
-      definition.createClient(
-        logger,
-        instanceRuntime ? applyInstanceRuntime(runtimeSettings, instanceRuntime) : runtimeSettings,
-        instanceIdentity,
-      ),
+    createBaseClient: (logger, settings) =>
+      definition.createClient(logger, settings, instanceIdentity),
     retireBaseClient: definition.retireClient,
     contract: { supportsLaunchWrap: definition.supportsLaunchWrap },
   };
@@ -1196,14 +1213,8 @@ function addDerivedProviders(
         override,
         storage: instanceStorage,
       }),
-      createBaseClient: (logger, instanceRuntime) =>
-        baseRegistered.createClient(
-          logger,
-          instanceRuntime
-            ? applyInstanceRuntime(mergedRuntimeSettings, instanceRuntime)
-            : mergedRuntimeSettings,
-          instanceIdentity,
-        ),
+      createBaseClient: (logger, settings) =>
+        baseRegistered.createClient(logger, settings, instanceIdentity),
       retireBaseClient: baseRegistered.retireClient,
       contract: baseResolved.contract,
     });
@@ -1244,6 +1255,7 @@ export function applyPresentationEdit(
   return {
     ...after,
     ...(before.instancePort ? { instancePort: before.instancePort } : {}),
+    launchRuntimeSettings: before.launchRuntimeSettings,
     createClient: before.createClient,
   };
 }

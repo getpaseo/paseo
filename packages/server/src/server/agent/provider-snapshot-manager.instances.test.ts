@@ -1,6 +1,4 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import type {
   ProviderEvent,
@@ -78,20 +76,11 @@ describe("provider snapshot manager instances", () => {
     });
   }
 
-  const storedSecrets = (id: string): Record<string, string> => {
-    const file = path.join(home, "provider-secrets.json");
-    try {
-      return (JSON.parse(readFileSync(file, "utf8")).instances as Record<string, never>)[id] ?? {};
-    } catch {
-      return {};
-    }
-  };
-
   const workEntry = async () =>
     (await manager.listProviders({ wait: true })).find((entry) => entry.provider === "work");
 
   beforeEach(async () => {
-    process.env.INSTANCE_AMBIENT = "ambient-login";
+    vi.stubEnv("INSTANCE_AMBIENT", "ambient-login");
     home = await createTempDir("snapshot-instances-");
     cleaned = [];
     manager = new ProviderSnapshotManager({
@@ -101,7 +90,7 @@ describe("provider snapshot manager instances", () => {
   });
 
   afterEach(() => {
-    delete process.env.INSTANCE_AMBIENT;
+    vi.unstubAllEnvs();
     manager.destroy();
   });
 
@@ -198,7 +187,9 @@ describe("provider snapshot manager instances", () => {
     finishCleanup.resolve();
 
     await expect(saved).resolves.toEqual({ apiKey: true });
-    expect(storedSecrets("work")).toEqual({ apiKey: "new" });
+    expect(await manager.resolveTargetUsageScope({ provider: "work" })).toMatchObject({
+      env: { INSTANCE_KEY: "new" },
+    });
   });
 
   test("moving an instance to another base provider cleans up the old one and does not hand it the old secret", async () => {
@@ -241,6 +232,25 @@ describe("provider snapshot manager instances", () => {
     manager.replacePluginProviders([plugin("inst", hooks())]);
 
     expect(cleaned).toEqual([]);
-    expect(storedSecrets("work")).toEqual({ apiKey: "sk" });
+    expect(await manager.resolveTargetUsageScope({ provider: "work" })).toMatchObject({
+      env: { INSTANCE_KEY: "sk" },
+    });
+  });
+
+  test("deleting a hook-only instance while its plugin is offline still removes its secret", async () => {
+    const hookOnly = { extends: "inst", label: "Work" };
+    manager.replacePluginProviders([plugin("inst", hooks())]);
+    manager.applyMutableProviderConfig({ work: hookOnly });
+    await manager.setInstanceSecrets("work", { apiKey: "sk" });
+
+    manager.replacePluginProviders([]);
+    manager.applyMutableProviderConfig({}, { removeProviders: ["work"] });
+    manager.replacePluginProviders([plugin("inst", hooks())]);
+    manager.applyMutableProviderConfig({ work: hookOnly });
+
+    expect(await workEntry()).toMatchObject({
+      status: "error",
+      instanceSettings: { secretStatus: { apiKey: false } },
+    });
   });
 });

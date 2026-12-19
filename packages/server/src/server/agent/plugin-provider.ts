@@ -1513,9 +1513,13 @@ class PluginAgentClient implements AgentClient {
         persistence: input.persistence,
         history: input.history,
       });
-    } finally {
+    } catch (error) {
+      // No session will close to signal idleness, so a replaced client must be released here.
       this.openingSessions -= 1;
+      this.runWhenIdle();
+      throw error;
     }
+    this.openingSessions -= 1;
     const forget = () => {
       for (const [id, owner] of this.rootsBySession) {
         if (owner === session) this.rootsBySession.delete(id);

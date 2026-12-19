@@ -1,6 +1,6 @@
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { missingRequiredSecrets, visibleSecrets } from "./fields.js";
+import { visibleSecrets } from "./fields.js";
 import { ProviderInstanceConfigurationError, type InstanceHookAdapter } from "./hook-adapter.js";
 
 /**
@@ -19,14 +19,6 @@ export function createInProcessAdapter(options: {
     contextFor({ settings, stored }) {
       const parsed = schema ? parseSettings(id, schema, settings) : settings;
       return { settings: parsed, secrets: visibleSecrets(fields ?? [], parsed, stored) };
-    },
-    assertLaunchable({ settings, secrets }) {
-      const missing = missingRequiredSecrets(fields ?? [], settings, secrets);
-      if (missing.length > 0) {
-        throw new ProviderInstanceConfigurationError(
-          `Provider "${id}" is missing required secrets: ${missing.join(", ")}.`,
-        );
-      }
     },
     resolve: hooks?.resolveInstance?.bind(hooks),
     prepare: hooks?.prepareInstance?.bind(hooks),

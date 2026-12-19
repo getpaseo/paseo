@@ -10,10 +10,12 @@ import { UsageScopeSchema, type UsageScope } from "@getpaseo/plugin/server/usage
 import {
   ResolvedInstanceSchema,
   WORKER_INSTANCE_OPERATIONS,
+  WorkerContextInputSchema,
+  WorkerInstanceContextSchema,
   type WorkerInstanceMetadata,
   type WorkerInstanceWireRequest,
 } from "../agent/provider-instances/worker.js";
-import { JsonWireValueSchema, ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
+import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
 import type {
   ProviderCatalogOptions,
   ProviderCatalogRefreshMode,
@@ -499,25 +501,9 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         requestId: z.string().min(1),
         providerId: z.string().min(1),
         operation: z.enum(WORKER_INSTANCE_OPERATIONS),
-        // `context` for the hooks, `input` for the worker's own `context` operation.
-        context: z
-          .object({
-            id: z.string().min(1),
-            baseProvider: z.string().min(1),
-            instanceDir: z.string().min(1).optional(),
-            settings: z.record(z.string(), JsonWireValueSchema),
-            secrets: z.record(z.string(), z.string()),
-            env: z.record(z.string(), z.string()),
-          })
-          .strict()
-          .optional(),
-        input: z
-          .object({
-            settings: z.record(z.string(), JsonWireValueSchema),
-            stored: z.record(z.string(), z.string()),
-          })
-          .strict()
-          .optional(),
+        // Which of these an operation needs is checked by the worker (`WorkerInstanceRequestSchema`).
+        context: WorkerInstanceContextSchema.optional(),
+        input: WorkerContextInputSchema.optional(),
         resolved: ResolvedInstanceSchema.optional(),
       })
       .strict(),

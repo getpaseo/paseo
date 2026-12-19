@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { JsonWireValueSchema } from "@getpaseo/protocol/provider-config";
-import { missingRequiredSecrets } from "./fields.js";
 import { ProviderInstanceConfigurationError, type InstanceHookAdapter } from "./hook-adapter.js";
 import {
   ResolvedInstanceSchema,
@@ -20,7 +19,7 @@ const WorkerContextResultSchema = z.union([
 
 /**
  * Adapts hooks that run in a plugin's worker. The worker owns the settings schema, so settings
- * are validated there and the daemon only checks the required secrets of the fields it was given.
+ * are validated there.
  */
 export function createWorkerInstanceAdapter(options: {
   id: string;
@@ -28,7 +27,6 @@ export function createWorkerInstanceAdapter(options: {
   call: WorkerInstanceCall;
 }): InstanceHookAdapter {
   const { id, metadata, call } = options;
-  const fields = metadata.fields ?? [];
   const declares = (operation: WorkerInstanceMetadata["operations"][number]) =>
     metadata.operations.includes(operation);
   return {
@@ -42,14 +40,6 @@ export function createWorkerInstanceAdapter(options: {
         );
       }
       return result;
-    },
-    assertLaunchable({ settings, secrets }) {
-      const missing = missingRequiredSecrets(fields, settings, secrets);
-      if (missing.length > 0) {
-        throw new ProviderInstanceConfigurationError(
-          `Provider "${id}" is missing required secrets: ${missing.join(", ")}.`,
-        );
-      }
     },
     ...(declares("resolve")
       ? {

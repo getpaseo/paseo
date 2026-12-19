@@ -29,8 +29,13 @@ import {
   type ProviderInstanceStorage,
   type WorkerInstanceCall,
 } from "./index.js";
-import type { AgentClient } from "../agent-sdk-types.js";
-import { ResolvedInstanceSchema } from "./worker.js";
+import type {
+  AgentCapabilityFlags,
+  AgentClient,
+  AgentSession,
+  AgentSessionConfig,
+} from "../agent-sdk-types.js";
+import { ResolvedInstanceSchema, WorkerInstanceRequestSchema } from "./worker.js";
 import { createInstanceDirectories } from "./internal/directories.js";
 import { type InstanceSecrets } from "./internal/secrets.js";
 
@@ -1368,6 +1373,28 @@ describe("an instance port over a worker adapter", () => {
   });
 });
 
+describe("a request to a plugin's worker", () => {
+  const context = {
+    id: "work",
+    baseProvider: "plugin",
+    settings: {},
+    secrets: {},
+    env: {},
+  };
+
+  test("carries what its operation needs, so a hook never runs on a missing payload", () => {
+    expect(WorkerInstanceRequestSchema.safeParse({ operation: "context" }).success).toBe(false);
+    expect(WorkerInstanceRequestSchema.safeParse({ operation: "resolve" }).success).toBe(false);
+    expect(WorkerInstanceRequestSchema.safeParse({ operation: "cleanup", context }).success).toBe(
+      false,
+    );
+    expect(
+      WorkerInstanceRequestSchema.safeParse({ operation: "cleanup", context, resolved: {} })
+        .success,
+    ).toBe(true);
+  });
+});
+
 describe("instance state is claimed on first use", () => {
   test("a port that is never used does not displace the one in service", async () => {
     const inService = createInProcessInstancePort({
@@ -1390,33 +1417,61 @@ describe("instance state is claimed on first use", () => {
   });
 });
 
+const STATIC_CAPABILITIES: AgentCapabilityFlags = {
+  supportsStreaming: false,
+  supportsSessionPersistence: false,
+  supportsDynamicModes: false,
+  supportsMcpServers: false,
+  supportsReasoningStream: false,
+  supportsToolInvocations: false,
+};
+
 describe("an instance runtime client", () => {
-  function fakeClient(runtime: ProviderInstanceRuntime | undefined, built: unknown[]) {
-    const client = {
-      provider: "plugin",
-      capabilities: {},
-      runtime,
-      async isAvailable() {
-        return true;
-      },
-      async fetchCatalog() {
-        return { models: [], modes: [] };
-      },
-      async createSession() {
-        return { runtime } as never;
-      },
-      async resumeSession() {
-        return { runtime } as never;
-      },
-      async shutdown() {},
-    } satisfies AgentClient & { runtime: unknown };
-    built.push(client);
-    return client;
+  const config = { provider: "plugin", cwd: "/work" } satisfies AgentSessionConfig;
+
+  interface Launch {
+    runtime: ProviderInstanceRuntime | undefined;
+    call: "createSession" | "resumeSession";
   }
 
   function setup() {
-    const built: unknown[] = [];
-    const retired: unknown[] = [];
+    const built: AgentClient[] = [];
+    const retired: AgentClient[] = [];
+    const shutdowns: AgentClient[] = [];
+    const launches: Launch[] = [];
+    let negotiated: AgentCapabilityFlags = { ...STATIC_CAPABILITIES };
+
+    function fakeClient(runtime: ProviderInstanceRuntime | undefined): AgentClient {
+      // The session is never read: the tests assert on what was launched, through `launches`.
+      const session = {} as AgentSession;
+      const client: AgentClient = {
+        provider: "plugin",
+        // Like a plugin client, only one that launched has negotiated anything.
+        get capabilities() {
+          return runtime ? negotiated : STATIC_CAPABILITIES;
+        },
+        async isAvailable() {
+          return true;
+        },
+        async fetchCatalog() {
+          return { models: [], modes: [] };
+        },
+        async createSession() {
+          launches.push({ runtime, call: "createSession" });
+          return session;
+        },
+        async resumeSession() {
+          launches.push({ runtime, call: "resumeSession" });
+          return session;
+        },
+        async shutdown() {
+          shutdowns.push(client);
+        },
+      };
+      built.push(client);
+      return client;
+    }
+
     const port = createInProcessInstancePort({
       id: "work",
       baseProvider: "plugin",
@@ -1432,43 +1487,70 @@ describe("an instance runtime client", () => {
     });
     const client = createInstanceRuntimeClient({
       port,
-      createClient: (runtime) => fakeClient(runtime, built),
+      createClient: fakeClient,
       retire: (replaced) => retired.push(replaced),
     });
-    return { port, client, built, retired };
+    return {
+      port,
+      client,
+      built,
+      retired,
+      shutdowns,
+      launches,
+      negotiate(flags: AgentCapabilityFlags) {
+        negotiated = flags;
+      },
+    };
   }
 
   test("answers static questions without resolving, and launches nothing while a secret is missing", async () => {
-    const { client } = setup();
+    const { client, launches } = setup();
 
     expect(client.provider).toBe("plugin");
-    await expect(client.createSession({} as never)).rejects.toThrow(/apiKey/);
+    await expect(client.createSession(config)).rejects.toThrow(/apiKey/);
     await expect(client.checkAvailability?.()).resolves.toMatchObject({ status: "error" });
     await expect(client.isAvailable()).resolves.toBe(false);
+    expect(launches).toEqual([]);
   });
 
   test("launches on a client built with the resolved runtime", async () => {
-    const { client, port } = setup();
+    const { client, port, launches } = setup();
     await port.setSecrets({ apiKey: "sk-1" });
 
-    const session = (await client.createSession({} as never)) as unknown as {
-      runtime: ProviderInstanceRuntime;
-    };
+    await client.createSession(config);
 
-    expect(session.runtime.env).toEqual({ KEY: "sk-1" });
+    expect(launches).toHaveLength(1);
+    expect(launches[0]?.runtime?.env).toEqual({ KEY: "sk-1" });
+  });
+
+  test("reports the capabilities the launching client negotiated", async () => {
+    const { client, port, negotiate } = setup();
+    await port.setSecrets({ apiKey: "sk-1" });
+    expect(client.capabilities).toEqual(STATIC_CAPABILITIES);
+
+    await client.createSession(config);
+    negotiate({ ...STATIC_CAPABILITIES, supportsSessionListing: true });
+
+    expect(client.capabilities.supportsSessionListing).toBe(true);
   });
 
   test("a rotated secret replaces the client once, and hands the old one to retire without shutting it down", async () => {
-    const { client, port, built, retired } = setup();
+    const { client, port, built, retired, shutdowns, launches } = setup();
     await port.setSecrets({ apiKey: "one" });
-    await client.createSession({} as never);
+    await client.createSession(config);
     const first = built.at(-1);
 
     await port.setSecrets({ apiKey: "two" });
-    await client.createSession({} as never);
-    await client.resumeSession({} as never);
+    await client.createSession(config);
+    await client.resumeSession({ provider: "plugin", sessionId: "native-1" });
 
+    expect(launches.map((launch) => launch.runtime?.env)).toEqual([
+      { KEY: "one" },
+      { KEY: "two" },
+      { KEY: "two" },
+    ]);
     expect(retired).toEqual([first]);
+    expect(shutdowns).toEqual([]);
     expect(built).toHaveLength(3);
   });
 });

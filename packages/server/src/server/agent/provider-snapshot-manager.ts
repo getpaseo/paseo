@@ -71,7 +71,6 @@ import {
 import { PluginAgentClientRegistry, type HostedProviderRegistration } from "./plugin-provider.js";
 import { convertLegacyClaudeUltracode, resolveAdapter } from "./option-controls.js";
 import {
-  applyInstanceRuntime,
   type ProviderInstancePort,
   type ProviderInstanceStorage,
 } from "./provider-instances/index.js";
@@ -584,21 +583,6 @@ export class ProviderSnapshotManager {
     return this.createAgentManagerState(this.generation.definitions, this.providerClients);
   }
 
-  /**
-   * The settings a launch of this provider uses: what the user configured, plus what the instance
-   * adds. Rejects when the instance cannot resolve (a missing secret), so no caller falls back to
-   * the ambient environment.
-   */
-  private async launchRuntimeSettings(
-    definition: ProviderDefinition,
-  ): Promise<ProviderRuntimeSettings | undefined> {
-    const configured = definition.configuration?.runtimeSettings;
-    if (!definition.instancePort || definition.configuration?.instance === undefined) {
-      return configured;
-    }
-    return applyInstanceRuntime(configured, await definition.instancePort.resolveRuntime());
-  }
-
   /** Enabled providers that configure their own env or command, for host usage discovery. */
   async listProviderEnvironments(): Promise<ProviderUsageEnvironment[]> {
     const environments = await Promise.all(
@@ -634,7 +618,7 @@ export class ProviderSnapshotManager {
     const baseProvider = definition.derivedFromProviderId ?? provider;
     let runtimeSettings: ProviderRuntimeSettings | undefined;
     try {
-      runtimeSettings = await this.launchRuntimeSettings(definition);
+      runtimeSettings = await definition.launchRuntimeSettings();
     } catch (error) {
       // An instance that cannot resolve must not be discovered under the ambient environment.
       this.logger.warn({ provider, err: error }, "Skipping provider instance for usage discovery");
@@ -799,7 +783,7 @@ export class ProviderSnapshotManager {
     if (!cached || Date.now() - cached.at >= 60_000) {
       if (!definition?.enabled) return null;
       const scope = (async () => {
-        const runtimeSettings = await this.launchRuntimeSettings(definition);
+        const runtimeSettings = await definition.launchRuntimeSettings();
         const env = createProviderEnv({ baseEnv: process.env, runtimeSettings });
         const launch = await this.resolveUsageLaunch(target.provider);
         return {

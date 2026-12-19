@@ -1,5 +1,5 @@
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 
@@ -33,11 +33,11 @@ describe.each(["claude", "codex"] as const)("%s instances", (base) => {
   beforeEach(async () => {
     home = await createTempDir(`builtin-instances-${base}-`);
     storage = createProviderInstanceStorage({ paseoHome: home });
-    process.env.INSTANCE_AMBIENT = "ambient";
+    vi.stubEnv("INSTANCE_AMBIENT", "ambient");
   });
 
-  afterEach(async () => {
-    delete process.env.INSTANCE_AMBIENT;
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   function instanceClient(): AgentClient {
