@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { createPaseoApi } from "@getpaseo/client";
 import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { OpenCodeBridge } from "../agent/providers/opencode/bridge.js";
@@ -500,7 +500,7 @@ test("agent steer falls back to queue on a non-steering provider without interru
 });
 
 test("only marks goal commands from a person as user edits", async () => {
-  const { client, appServer } = createGoalTestProvider(createTestLogger());
+  const { client, waitForGoalMutations } = createGoalTestProvider(createTestLogger());
   const daemon = await createTestPaseoDaemon({
     agentClients: {
       ...createTestAgentClients(),
@@ -530,25 +530,19 @@ test("only marks goal commands from a person as user edits", async () => {
     });
     const goal = "/goal ship feature";
     await api.sendAgentMessage(agent.id, goal, { sourceAgentId: sender.id });
-    await vi.waitFor(() => expect(mutations()).toHaveLength(1), { timeout: 8000 });
+    await waitForGoalMutations(1);
     for (const command of [goal, "/goal pause", "/goal resume", "/goal clear"]) {
       await api.sendAgentMessage(agent.id, command);
     }
-    await vi.waitFor(() => expect(mutations()).toHaveLength(5));
+    await waitForGoalMutations(5);
     await api.switchAgentProvider(agent.id, {
       provider: "codex",
       text: "/goal switched",
       messageId: "queued-switch",
       activeTurnBehavior: "queue",
     });
-    await vi.waitFor(() => expect(mutations()).toHaveLength(6), { timeout: 8000 });
-    function mutations() {
-      return appServer
-        .requests()
-        .filter((request) => String(request.method).startsWith("thread/goal/"))
-        .map(({ method, params }) => ({ method, params }));
-    }
-    expect(mutations()).toEqual([
+    const mutations = await waitForGoalMutations(6);
+    expect(mutations).toEqual([
       {
         method: "thread/goal/set",
         params: { threadId: "thread-1", objective: "ship feature", status: "active" },

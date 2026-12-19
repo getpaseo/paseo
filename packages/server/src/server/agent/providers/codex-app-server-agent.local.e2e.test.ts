@@ -23,13 +23,13 @@ function isCodexInstalled(): boolean {
   }
 }
 
-function supportsInstructionSnapshots(): boolean {
+function installedCodexAtLeast(minor: number): boolean {
   try {
     const match = execFileSync("codex", ["--version"], { encoding: "utf8" }).match(
       /(\d+)\.(\d+)\.(\d+)/,
     );
     if (!match) return false;
-    return Number(match[1]) > 0 || Number(match[2]) >= 121;
+    return Number(match[1]) > 0 || Number(match[2]) >= minor;
   } catch {
     return false;
   }
@@ -245,7 +245,7 @@ function waitForEvent<TEvent extends AgentStreamEvent>(params: {
 }
 
 describe("Codex app-server provider (local e2e)", () => {
-  test.runIf(supportsInstructionSnapshots())(
+  test.runIf(installedCodexAtLeast(121))(
     "delivers changed and removed instructions to the model across process restarts",
     async () => {
       const artifactDir = path.resolve(process.cwd(), "../../.artifacts");
@@ -728,7 +728,7 @@ describe("Codex app-server provider (local e2e)", () => {
   );
 });
 
-test.skipIf(!isCodexInstalled())(
+test.runIf(installedCodexAtLeast(128))(
   "records all four /goal commands as user edits in the next model request",
   async () => {
     const server = await startMockResponsesServer([]);

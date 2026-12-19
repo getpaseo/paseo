@@ -4379,27 +4379,32 @@ test("a peer note starting with a slash stays with the interrupt", async () => {
 
 test("a queued client command retains its sender on restart", async () => {
   const store = createMemoryAgentMessageQueueStore();
-  const dispatched = Promise.withResolvers<boolean | undefined>();
-  const open = () =>
+  const sends: Array<{ running: boolean; userSubmitted?: boolean }> = [];
+  const open = (running: boolean) =>
     createAgentMessageDelivery({
       store,
-      isRunning: () => false,
+      isRunning: () => running,
       dispatch: async (request) => {
-        dispatched.resolve(request.userSubmitted);
+        sends.push({ running, userSubmitted: request.userSubmitted });
         return "turn_started";
       },
       onError: (error) => {
         throw error;
       },
     });
-  const first = open();
-  await first.enqueue({ recipientId: "parent", text: "/goal pause", userSubmitted: true });
-  await first.close();
-  const second = open();
+  const first = open(true);
+  try {
+    await first.enqueue({ recipientId: "parent", text: "/goal pause", userSubmitted: true });
+  } finally {
+    await first.close();
+  }
+  expect(sends).toEqual([]);
+  const second = open(false);
   try {
     await second.start();
-    await expect(dispatched.promise).resolves.toBe(true);
+    await second.waitForDispatch("parent", AbortSignal.timeout(5000));
   } finally {
     await second.close();
   }
+  expect(sends).toEqual([{ running: false, userSubmitted: true }]);
 });

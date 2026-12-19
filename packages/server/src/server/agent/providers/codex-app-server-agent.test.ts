@@ -12018,7 +12018,7 @@ describe("Codex interrupt recovery", () => {
 
 test("external MCP, startup recovery and schedules omit user origin on goal edits", async () => {
   const logger = createTestLogger();
-  const { client, appServer } = createGoalTestProvider(logger);
+  const { client, waitForGoalMutations } = createGoalTestProvider(logger);
   const agentManager = new AgentManager({ clients: { codex: client }, logger });
   const root = createTempDirSync("goal-origin-");
   const context = {
@@ -12048,19 +12048,12 @@ test("external MCP, startup recovery and schedules omit user origin on goal edit
         text: "/goal scheduled",
       });
       await startAgentRun(agentManager, agent.id, scheduled, logger);
-      await vi.waitFor(() =>
-        expect(
-          appServer
-            .requests()
-            .filter((request) => request.method === "thread/goal/set")
-            .map((request) => request.params),
-        ).toEqual(
-          ["external", "restart", "scheduled"].map((objective) => ({
-            threadId: "thread-1",
-            objective,
-            status: "active",
-          })),
-        ),
+      const mutations = await waitForGoalMutations(3);
+      expect(mutations).toEqual(
+        ["external", "restart", "scheduled"].map((objective) => ({
+          method: "thread/goal/set",
+          params: { threadId: "thread-1", objective, status: "active" },
+        })),
       );
     } finally {
       await agentManager.closeAgent(agent.id);

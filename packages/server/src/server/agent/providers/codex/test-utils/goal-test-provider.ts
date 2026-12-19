@@ -1,3 +1,4 @@
+import { expect, vi } from "vitest";
 import type { Logger } from "pino";
 import { CodexAppServerAgentClient } from "../../codex-app-server-agent.js";
 import { createFakeCodexAppServer } from "./fake-app-server.js";
@@ -23,5 +24,14 @@ export function createGoalTestProvider(logger: Logger) {
       },
     },
   );
-  return { client, appServer };
+  async function waitForGoalMutations(count: number) {
+    const mutations = () =>
+      appServer
+        .requests()
+        .filter((request) => String(request.method).startsWith("thread/goal/"))
+        .map(({ method, params }) => ({ method, params }));
+    await vi.waitFor(() => expect(mutations()).toHaveLength(count), { timeout: 8000 });
+    return mutations();
+  }
+  return { client, waitForGoalMutations };
 }
