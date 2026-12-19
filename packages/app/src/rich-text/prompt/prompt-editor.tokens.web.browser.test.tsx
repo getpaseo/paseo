@@ -267,11 +267,28 @@ describe("PromptEditor pills under the keyboard", () => {
 
     await composeText("世");
     await commitComposition("世界");
-    await expectText(mounted, "keep 世界 end");
+    // The composition settles into history before the caller hears of its result.
+    await expect.poll(() => mounted.recorded.changes.at(-1)).toBe("keep 世界 end");
+    expect(mounted.recorded.changes).not.toContain(draft);
     undoAsBrowser(mounted.editor());
 
     await expectText(mounted, draft);
     await expectPills(mounted, ["file:a.ts", "file:b.ts"]);
+  });
+
+  it("keeps an edit the caller made during a composition over pills undoable", async () => {
+    const draft = 'keep @"a.ts" @"b.ts" end';
+    const mounted = mountWithPills(draft);
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: 5, end: 20 });
+
+    await composeText("世");
+    mounted.handle().replaceText("fresh");
+    await commitComposition("世界");
+    await expectText(mounted, "fresh");
+    undoAsBrowser(mounted.editor());
+
+    await expectText(mounted, "keep 世界 end");
   });
 
   it("keeps a selection holding pills when its composition is cancelled", async () => {

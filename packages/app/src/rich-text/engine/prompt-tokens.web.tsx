@@ -38,6 +38,12 @@ export interface TokenHost {
   textOf(doc: Node): string;
   /** An open IME composition is never rewritten; the host reads tokens again once it ends. */
   isComposing(): boolean;
+  /**
+   * Runs `settle` once the composition that just ended has been applied, before the host reports
+   * its result or runs the edits that waited for it. The host runs it once, without reporting
+   * the document it passes through.
+   */
+  afterComposition(settle: (view: EditorView) => void): void;
 }
 
 interface TokenNodeOptions {
@@ -392,12 +398,12 @@ export const TokenBehavior = Extension.create<TokenBehaviorOptions, TokenBehavio
               // An empty composition committed nothing, so what it cleared is still the draft.
               if (event.data === "") restoreClearedSelection(view, finished);
               // The engine applies what the browser changed after this event.
-              setTimeout(() => {
+              host?.afterComposition((settled) => {
                 if (event.data !== "") {
-                  commitOverClearedSelection(view, finished, event.data, releaseHistory);
+                  commitOverClearedSelection(settled, finished, event.data, releaseHistory);
                 }
                 releaseHistory();
-              }, 0);
+              });
               return false;
             },
           },

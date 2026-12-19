@@ -161,6 +161,10 @@ export class PromptSession {
   /** The last Enter key press, kept for when the engine replays it after the browser's own edit. */
   private pendingEnter: PendingEnter | null = null;
   private textCache: TextCache | null = null;
+  /** What the token extensions asked to run once the composition that just ended is applied. */
+  private settlement: ((view: EditorView) => void) | null = null;
+  /** True while a settlement runs: its documents are not reported, only the one it leaves. */
+  private settling = false;
   private readonly tokenHost: TokenHost;
 
   constructor(props: PromptEditorProps) {
@@ -174,6 +178,9 @@ export class PromptSession {
       renderToken: () => this.props.renderToken,
       textOf: (doc) => this.textOf(doc),
       isComposing: () => this.view?.composing ?? false,
+      afterComposition: (settle) => {
+        this.settlement = settle;
+      },
     };
     this.tokenHost = tokenHost;
     const initialText = normalizeLineBreaks(props.initialText);
@@ -369,6 +376,7 @@ export class PromptSession {
     const view = this.view;
     if (!view) return;
     if (transaction.docChanged) this.measureLines();
+    if (this.settling) return;
     if (transaction.getMeta(PROGRAMMATIC_META)) {
       this.reported = this.snapshot(view.state);
       return;
@@ -390,12 +398,26 @@ export class PromptSession {
   private finishComposition = () => {
     const view = this.view;
     if (!view || view.composing) return;
+    this.settleComposition(view);
     // The caller already holds the text of a held replacement, so the composed text it replaces
     // is never reported.
     if (!this.held.some((work) => work.replacesText)) this.report(view);
     this.runHeld(view);
     this.readTokens(view);
   };
+
+  /** Runs what the token extensions asked to settle, reporting only the document it leaves. */
+  private settleComposition(view: EditorView): void {
+    const settle = this.settlement;
+    this.settlement = null;
+    if (!settle) return;
+    this.settling = true;
+    try {
+      settle(view);
+    } finally {
+      this.settling = false;
+    }
+  }
 
   private takeFocus(view: EditorView): void {
     view.focus();
