@@ -1,0 +1,964 @@
+import { randomBytes as nodeCryptoRandomBytes } from "node:crypto";
+import type { Logger } from "pino";
+import type {
+  AccessAccountEntry,
+  AccessAccountSummary,
+  AccessAvatarPayload,
+  AccessAvatarSource,
+  AccessCredentialSummary,
+  AccessInvitationSummary,
+  AccessInvitationTargetKind,
+  AccessMode,
+  AccessPolicy,
+  DaemonPermission,
+  KnownHelloRejectedReason,
+  WSHelloMessage,
+} from "@getpaseo/protocol/messages";
+import type { DaemonPasswordStore } from "../auth/daemon-password-store.js";
+import {
+  assertPermissionsWithinCeiling,
+  OWNER_PERMISSIONS,
+  PermissionCeilingError,
+} from "../authorization/index.js";
+import type { DaemonDatabase } from "../database/index.js";
+import { AccountAvatarStore } from "./internal/avatars.js";
+import {
+  buildDeviceAuthTranscript,
+  isValidEd25519PublicKeyB64,
+  verifyEd25519DeviceSignature,
+} from "./internal/crypto.js";
+import { AccessError } from "./internal/errors.js";
+import { accessSchema } from "./internal/schema.js";
+import { AccessStore, toPublicAccountEntry } from "./internal/store.js";
+
+// Only what code outside access/ needs. Everything else stays behind AccessService.
+export { accessSchema, buildDeviceAuthTranscript, isValidEd25519PublicKeyB64 };
+
+export const DEFAULT_INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
+export const MAX_INVITATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const CHALLENGE_NONCE_BYTES = 32;
+
+export type AccessAuthMethod =
+  | "local_credential"
+  | "password"
+  | "unprotected"
+  | "header_bearer"
+  | "hub"
+  | "plugin"
+  | "device_key";
+
+export interface ProvenDeviceIdentity {
+  alg: "ed25519";
+  publicKeyB64: string;
+  label: string;
+  clientType: string;
+}
+
+export interface AccessChallenge {
+  nonce: string;
+  daemonPublicKeyB64: string;
+}
+
+export interface AccessAdmission {
+  principalId: string;
+  accountId?: string;
+  accountLabel?: string;
+  credentialId?: string | null;
+  permissions: readonly DaemonPermission[];
+  authMethod: AccessAuthMethod;
+  provenDevice?: ProvenDeviceIdentity;
+}
+
+export type AccessHttpAdmissionResult =
+  | { ok: true; accountId: "owner" }
+  | { ok: false; status: 401 | 429; throttled: boolean };
+
+export type AccessWsUpgradeResult =
+  | { kind: "none" }
+  | { kind: "admitted"; admission: AccessAdmission }
+  | { kind: "rejected"; closeCode: number; reason: string; throttled: boolean };
+
+export type AccessHelloResolution =
+  | { kind: "admitted"; admission: AccessAdmission }
+  | { kind: "rejected"; reason: KnownHelloRejectedReason | "throttled"; message: string };
+
+type PasswordAdmissionCheck =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: "password_required" | "incorrect_password" | "throttled";
+      message: string;
+    };
+
+type AgentMcpBearerAdmission = { ok: true } | { ok: false; throttled: boolean };
+
+interface AccountAvatarRevision {
+  accountId: string;
+  avatarRevision: string | null;
+}
+
+interface AccountAvatarSnapshot extends AccountAvatarRevision {
+  avatar: AccessAvatarPayload | null;
+}
+
+interface AccountRevocation {
+  accountId: string;
+  revoked: boolean;
+}
+
+export interface AccessCallerContext {
+  accountId?: string;
+  permissions: readonly DaemonPermission[];
+  provenDevice?: ProvenDeviceIdentity;
+  /** The caller reached the daemon over its owner-only local socket. */
+  isLocalIpc?: boolean;
+  /** The caller's live session, so policy changes can leave it connected. */
+  sessionId?: string;
+}
+
+export type AccessChangeEvent =
+  | { kind: "accounts_changed" }
+  | {
+      kind: "policy_changed";
+      previousPolicy: AccessPolicy;
+      policy: AccessPolicy;
+      enrolledCredential: AccessCredentialSummary | null;
+      /** The session that made the change; it stays connected while others are re-evaluated. */
+      originSessionId?: string;
+    }
+  | {
+      kind: "account_updated";
+      accountId: string;
+      labelChanged: boolean;
+      permissionsChanged: boolean;
+    }
+  | { kind: "account_revoked"; accountId: string }
+  | { kind: "credential_revoked"; credentialId: string };
+
+export interface AccessServiceOptions {
+  database: DaemonDatabase;
+  paseoHome: string;
+  serverId: string;
+  daemonPublicKeyB64: string;
+  passwordStore?: DaemonPasswordStore;
+  logger?: Logger;
+  now?: () => Date;
+  randomBytes?: (size: number) => Buffer;
+}
+
+export class AccessService {
+  private readonly store: AccessStore;
+  private readonly avatars: AccountAvatarStore;
+  private readonly serverId: string;
+  private readonly daemonPublicKeyB64: string;
+  private readonly passwordStore: DaemonPasswordStore | undefined;
+  private readonly randomBytes: (size: number) => Buffer;
+  private readonly logger: Logger | undefined;
+  private readonly listeners = new Set<(event: AccessChangeEvent) => void>();
+  // Read on every HTTP request, so it lives in memory; `setPolicy` is the only writer.
+  private policy: AccessPolicy;
+
+  constructor(options: AccessServiceOptions) {
+    const now = options.now ?? (() => new Date());
+    this.randomBytes = options.randomBytes ?? ((size) => nodeCryptoRandomBytes(size));
+    this.store = new AccessStore(options.database, now, this.randomBytes);
+    this.avatars = new AccountAvatarStore(options.paseoHome);
+    this.serverId = options.serverId;
+    this.daemonPublicKeyB64 = options.daemonPublicKeyB64;
+    this.passwordStore = options.passwordStore;
+    this.logger = options.logger;
+    this.policy = this.store.getPolicy();
+  }
+
+  subscribe(listener: (event: AccessChangeEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  // Listeners react to changes that already committed; one failing must not undo the RPC
+  // or starve the others.
+  private emit(event: AccessChangeEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        this.logger?.error({ err: error, event: event.kind }, "Access change listener failed");
+      }
+    }
+  }
+
+  getPolicy(): AccessPolicy {
+    return this.policy;
+  }
+
+  isProtected(): boolean {
+    return this.policy.mode === "protected";
+  }
+
+  /** The credential kinds a client may retry with after a hello rejection. */
+  acceptedAuthMethods(rejectionReason: string): string[] {
+    const passwordConfigured = Boolean(this.passwordStore?.getPasswordHash());
+    switch (rejectionReason) {
+      case "password_required":
+      case "incorrect_password":
+        return ["password"];
+      case "auth_required":
+      case "invalid_credential":
+        return passwordConfigured
+          ? ["password", "device_auth", "invite"]
+          : ["device_auth", "invite"];
+      case "invalid_invite":
+      case "invite_expired":
+        return ["invite"];
+      case "account_revoked":
+        return ["device_auth", "invite"];
+      default:
+        return [];
+    }
+  }
+
+  getAccountSummary(accountId: string): AccessAccountSummary | null {
+    return this.store.getActiveAccountSummary(accountId);
+  }
+
+  getAccountPermissions(accountId: string): DaemonPermission[] | null {
+    const account = this.store.getAccount(accountId);
+    if (!account || account.revokedAt !== null) {
+      return null;
+    }
+    return account.permissions;
+  }
+
+  createChallenge(): AccessChallenge {
+    return {
+      nonce: this.randomBytes(CHALLENGE_NONCE_BYTES).toString("base64"),
+      daemonPublicKeyB64: this.daemonPublicKeyB64,
+    };
+  }
+
+  verifyChallengeProof(input: {
+    challenge: AccessChallenge;
+    publicKeyB64: string;
+    signatureB64: string;
+  }): boolean {
+    const transcript = buildDeviceAuthTranscript({
+      serverId: this.serverId,
+      daemonPublicKeyB64: input.challenge.daemonPublicKeyB64,
+      nonce: input.challenge.nonce,
+    });
+    return verifyEd25519DeviceSignature({
+      publicKeyB64: input.publicKeyB64,
+      signatureB64: input.signatureB64,
+      transcript,
+    });
+  }
+
+  private buildOwnerAdmission(input: {
+    authMethod: AccessAuthMethod;
+    credentialId?: string;
+    provenDevice?: ProvenDeviceIdentity;
+  }): AccessAdmission {
+    const { authMethod, credentialId = null, provenDevice } = input;
+    const owner = this.store.getActiveAccountSummary("owner");
+    return {
+      principalId: "owner",
+      accountId: "owner",
+      accountLabel: owner?.label ?? "Owner",
+      credentialId,
+      permissions: OWNER_PERMISSIONS,
+      authMethod,
+      ...(provenDevice ? { provenDevice } : {}),
+    };
+  }
+
+  private async verifyPasswordForAdmission(
+    auth: WSHelloMessage["auth"],
+    versionBefore: number,
+  ): Promise<PasswordAdmissionCheck> {
+    const passwordStore = this.passwordStore;
+    if (!passwordStore || !passwordStore.getPasswordHash()) {
+      return { ok: true };
+    }
+    if (!auth) {
+      return { ok: false, reason: "password_required", message: "Daemon password required" };
+    }
+    if (auth.kind !== "password") {
+      return { ok: false, reason: "incorrect_password", message: "Incorrect password" };
+    }
+    const verification = await passwordStore.verify(auth.password);
+    if (verification.throttled) {
+      return { ok: false, reason: "throttled", message: "Too many password attempts" };
+    }
+    if (
+      !verification.ok ||
+      (passwordStore.getVersion() !== versionBefore && passwordStore.getPasswordHash())
+    ) {
+      return { ok: false, reason: "incorrect_password", message: "Incorrect password" };
+    }
+    return { ok: true };
+  }
+
+  async admitWsUpgrade(input: {
+    localIpc: boolean;
+    bearerToken: string | null;
+  }): Promise<AccessWsUpgradeResult> {
+    if (input.localIpc) {
+      return {
+        kind: "admitted",
+        admission: this.buildOwnerAdmission({ authMethod: "local_credential" }),
+      };
+    }
+    if (input.bearerToken === null) {
+      return { kind: "none" };
+    }
+
+    const passwordStore = this.passwordStore;
+    const passwordHash = passwordStore?.getPasswordHash();
+    if (!passwordHash || !passwordStore) {
+      if (this.policy.mode === "protected") {
+        return {
+          kind: "rejected",
+          closeCode: 4401,
+          reason: "Authentication failed",
+          throttled: false,
+        };
+      }
+      return { kind: "none" };
+    }
+
+    const versionBefore = passwordStore.getVersion();
+    const verification = await passwordStore.verify(input.bearerToken);
+    if (!verification.ok) {
+      return {
+        kind: "rejected",
+        closeCode: verification.throttled ? 4408 : 4401,
+        reason: verification.throttled ? "Too many password attempts" : "Incorrect password",
+        throttled: verification.throttled,
+      };
+    }
+    if (passwordStore.getVersion() !== versionBefore && passwordStore.getPasswordHash()) {
+      return {
+        kind: "rejected",
+        closeCode: 4401,
+        reason: "Incorrect password",
+        throttled: false,
+      };
+    }
+
+    return {
+      kind: "admitted",
+      admission: this.buildOwnerAdmission({ authMethod: "header_bearer" }),
+    };
+  }
+
+  async admitHttpRequest(input: {
+    localIpc: boolean;
+    bearerToken: string | null;
+  }): Promise<AccessHttpAdmissionResult> {
+    if (input.localIpc) {
+      return { ok: true, accountId: "owner" };
+    }
+
+    const passwordStore = this.passwordStore;
+    const passwordHash = passwordStore?.getPasswordHash();
+    if (!passwordHash || !passwordStore) {
+      if (this.policy.mode === "protected") {
+        return { ok: false, status: 401, throttled: false };
+      }
+      return { ok: true, accountId: "owner" };
+    }
+
+    if (input.bearerToken === null) {
+      return { ok: false, status: 401, throttled: false };
+    }
+    const verification = await passwordStore.verify(input.bearerToken);
+    if (!verification.ok) {
+      return {
+        ok: false,
+        status: verification.throttled ? 429 : 401,
+        throttled: verification.throttled,
+      };
+    }
+    return { ok: true, accountId: "owner" };
+  }
+
+  async admitAgentMcpBearer(input: {
+    localIpc: boolean;
+    bearerToken: string | null;
+    hasAuthorizationHeader: boolean;
+  }): Promise<AgentMcpBearerAdmission> {
+    if (input.bearerToken === null) {
+      return input.localIpc && !input.hasAuthorizationHeader
+        ? { ok: true }
+        : { ok: false, throttled: false };
+    }
+    const passwordStore = this.passwordStore;
+    if (!passwordStore || !passwordStore.getPasswordHash()) {
+      return { ok: false, throttled: false };
+    }
+    const verification = await passwordStore.verify(input.bearerToken);
+    if (verification.ok) {
+      return { ok: true };
+    }
+    return { ok: false, throttled: verification.throttled };
+  }
+
+  async resolveHello(input: {
+    hello: WSHelloMessage;
+    transport?: "direct" | "relay";
+    provenDevice?: ProvenDeviceIdentity;
+  }): Promise<AccessHelloResolution> {
+    const policy = this.policy;
+    const transport = input.transport ?? "direct";
+    const authRequired =
+      policy.mode === "protected" || (policy.relayRequiresAuth && transport === "relay");
+    const passwordStore = this.passwordStore;
+    const passwordConfigured = Boolean(passwordStore?.getPasswordHash());
+    const versionBefore = passwordStore?.getVersion() ?? 0;
+
+    if (input.hello.invite !== undefined) {
+      return this.resolveInviteHello(input.hello, input.provenDevice);
+    }
+
+    if (input.provenDevice) {
+      const deviceResolution = await this.resolveProvenDeviceHello({
+        hello: input.hello,
+        provenDevice: input.provenDevice,
+        passwordConfigured,
+        versionBefore,
+      });
+      if (deviceResolution) {
+        return deviceResolution;
+      }
+    }
+
+    return this.resolvePasswordOrOpenHello({
+      hello: input.hello,
+      provenDevice: input.provenDevice,
+      passwordConfigured,
+      versionBefore,
+      authRequired,
+    });
+  }
+
+  private resolveInviteHello(
+    hello: WSHelloMessage,
+    provenDevice: ProvenDeviceIdentity | undefined,
+  ): AccessHelloResolution {
+    if (!provenDevice || hello.invite === undefined) {
+      return {
+        kind: "rejected",
+        reason: "invalid_invite",
+        message: "Device authentication is required to redeem an invitation",
+      };
+    }
+    const redemption = this.store.redeemInvitation({
+      token: hello.invite,
+      alg: provenDevice.alg,
+      publicKeyB64: provenDevice.publicKeyB64,
+      label: provenDevice.label,
+      clientType: hello.clientType,
+    });
+    if (redemption.kind === "rejected") {
+      return {
+        kind: "rejected",
+        reason: redemption.reason,
+        message: redemption.message,
+      };
+    }
+    this.emit({ kind: "accounts_changed" });
+    return {
+      kind: "admitted",
+      admission: {
+        principalId: redemption.account.id,
+        accountId: redemption.account.id,
+        accountLabel: redemption.account.label,
+        credentialId: redemption.credential.id,
+        permissions: redemption.account.permissions,
+        authMethod: "device_key",
+        provenDevice,
+      },
+    };
+  }
+
+  private async resolveProvenDeviceHello(input: {
+    hello: WSHelloMessage;
+    provenDevice: ProvenDeviceIdentity;
+    passwordConfigured: boolean;
+    versionBefore: number;
+  }): Promise<AccessHelloResolution | null> {
+    const resolved = this.store.resolveCredentialByPublicKey(input.provenDevice.publicKeyB64);
+    if (!resolved) {
+      return null;
+    }
+    if (resolved.account.revokedAt === null && resolved.credential.revokedAt === null) {
+      if (input.passwordConfigured && input.hello.auth !== undefined) {
+        const passwordCheck = await this.verifyPasswordForAdmission(
+          input.hello.auth,
+          input.versionBefore,
+        );
+        if (!passwordCheck.ok) {
+          return {
+            kind: "rejected",
+            reason: passwordCheck.reason,
+            message: passwordCheck.message,
+          };
+        }
+      }
+      return {
+        kind: "admitted",
+        admission: {
+          principalId: resolved.account.id,
+          accountId: resolved.account.id,
+          accountLabel: resolved.account.label,
+          credentialId: resolved.credential.id,
+          permissions: resolved.account.permissions,
+          authMethod: "device_key",
+          provenDevice: input.provenDevice,
+        },
+      };
+    }
+    if (input.passwordConfigured && input.hello.auth !== undefined) {
+      return this.resolvePasswordEnrollmentHello({
+        auth: input.hello.auth,
+        versionBefore: input.versionBefore,
+        provenDevice: input.provenDevice,
+      });
+    }
+    return resolved.account.revokedAt !== null
+      ? { kind: "rejected", reason: "account_revoked", message: "Account has been revoked" }
+      : {
+          kind: "rejected",
+          reason: "invalid_credential",
+          message: "Device credential has been revoked",
+        };
+  }
+
+  private async resolvePasswordOrOpenHello(input: {
+    hello: WSHelloMessage;
+    provenDevice?: ProvenDeviceIdentity;
+    passwordConfigured: boolean;
+    versionBefore: number;
+    authRequired: boolean;
+  }): Promise<AccessHelloResolution> {
+    if (input.passwordConfigured) {
+      return this.resolvePasswordEnrollmentHello({
+        auth: input.hello.auth,
+        versionBefore: input.versionBefore,
+        provenDevice: input.provenDevice,
+      });
+    }
+    if (input.authRequired) {
+      return {
+        kind: "rejected",
+        reason: "auth_required",
+        message: "Daemon requires authentication",
+      };
+    }
+    return {
+      kind: "admitted",
+      admission: this.buildOwnerAdmission({
+        authMethod: "unprotected",
+        provenDevice: input.provenDevice,
+      }),
+    };
+  }
+
+  private async resolvePasswordEnrollmentHello(input: {
+    auth: WSHelloMessage["auth"];
+    versionBefore: number;
+    provenDevice?: ProvenDeviceIdentity;
+  }): Promise<AccessHelloResolution> {
+    const { auth, versionBefore, provenDevice } = input;
+    const passwordCheck = await this.verifyPasswordForAdmission(auth, versionBefore);
+    if (!passwordCheck.ok) {
+      return {
+        kind: "rejected",
+        reason: passwordCheck.reason,
+        message: passwordCheck.message,
+      };
+    }
+    if (provenDevice) {
+      const enrolled = this.store.enrollPasswordDevice({
+        alg: provenDevice.alg,
+        publicKeyB64: provenDevice.publicKeyB64,
+        label: provenDevice.label,
+        clientType: provenDevice.clientType,
+      });
+      this.emit({ kind: "accounts_changed" });
+      return {
+        kind: "admitted",
+        admission: this.buildOwnerAdmission({
+          authMethod: "password",
+          credentialId: enrolled.credential.id,
+          provenDevice,
+        }),
+      };
+    }
+    return {
+      kind: "admitted",
+      admission: this.buildOwnerAdmission({ authMethod: "password" }),
+    };
+  }
+
+  getStatus(callerAccountId: string): {
+    policy: AccessPolicy;
+    currentAccount: AccessAccountSummary & { permissions: DaemonPermission[] };
+  } {
+    const account = this.store.getAccount(callerAccountId);
+    if (!account || account.revokedAt !== null) {
+      throw new AccessError("account_revoked", "Account is revoked or unavailable");
+    }
+    return {
+      policy: this.policy,
+      currentAccount: {
+        id: account.id,
+        kind: account.kind,
+        label: account.label,
+        avatarRevision: account.avatarRevision,
+        permissions: account.permissions,
+      },
+    };
+  }
+
+  setPolicy(
+    caller: AccessCallerContext,
+    input: { mode?: AccessMode; relayRequiresAuth?: boolean },
+  ): {
+    previousPolicy: AccessPolicy;
+    policy: AccessPolicy;
+    enrolledCredential: AccessCredentialSummary | null;
+  } {
+    this.requireManagePermission(caller);
+    if (input.mode === "protected") {
+      this.requireWayBackIn(caller);
+    }
+    if (this.relaxesPolicy(input)) {
+      this.requireOwnerGradeAuthority(caller);
+    }
+    const result = this.store.setPolicy({
+      mode: input.mode,
+      relayRequiresAuth: input.relayRequiresAuth,
+      enrollCallerDevice:
+        caller.provenDevice && caller.accountId
+          ? {
+              accountId: caller.accountId,
+              alg: caller.provenDevice.alg,
+              publicKeyB64: caller.provenDevice.publicKeyB64,
+              label: caller.provenDevice.label,
+              clientType: caller.provenDevice.clientType,
+            }
+          : undefined,
+    });
+    this.policy = result.policy;
+    if (result.enrolledCredential) {
+      this.emit({ kind: "accounts_changed" });
+    }
+    this.emit({
+      kind: "policy_changed",
+      previousPolicy: result.previousPolicy,
+      policy: result.policy,
+      enrolledCredential: result.enrolledCredential,
+      ...(caller.sessionId ? { originSessionId: caller.sessionId } : {}),
+    });
+    return result;
+  }
+
+  listAccounts(caller: AccessCallerContext): {
+    accounts: AccessAccountEntry[];
+    invitations?: AccessInvitationSummary[];
+  } {
+    const includeSensitive = caller.permissions.includes("access.manage");
+    return this.store.listAccounts({ includeSensitive });
+  }
+
+  updateAccount(
+    caller: AccessCallerContext,
+    input: {
+      accountId?: string;
+      label?: string;
+      permissions?: readonly DaemonPermission[];
+    },
+  ): { account: AccessAccountEntry; permissionsChanged: boolean } {
+    const targetAccountId = this.authorizeAccountEdit(caller, input.accountId);
+    if (input.permissions !== undefined) {
+      if (!caller.permissions.includes("access.manage")) {
+        throw new AccessError(
+          "permission_denied",
+          "Updating account permissions requires access.manage permission",
+        );
+      }
+      this.enforcePermissionCeiling(caller.permissions, input.permissions);
+    }
+
+    const result = this.store.updateAccount({
+      targetAccountId,
+      label: input.label,
+      permissions: input.permissions,
+    });
+    const account = caller.permissions.includes("access.manage")
+      ? result.account
+      : toPublicAccountEntry(result.account);
+    this.emit({
+      kind: "account_updated",
+      accountId: targetAccountId,
+      labelChanged: input.label !== undefined,
+      permissionsChanged: result.permissionsChanged,
+    });
+    this.emit({ kind: "accounts_changed" });
+    return { account, permissionsChanged: result.permissionsChanged };
+  }
+
+  async setAccountAvatar(
+    caller: AccessCallerContext,
+    input: { accountId?: string; source: AccessAvatarSource },
+  ): Promise<AccountAvatarRevision> {
+    const targetAccountId = this.authorizeAccountEdit(caller, input.accountId);
+
+    return this.avatars.serialize(targetAccountId, async () => {
+      const existing = this.store.getAccount(targetAccountId);
+      if (!existing) {
+        throw new AccessError("account_not_found", "Account not found");
+      }
+      if (existing.revokedAt !== null) {
+        throw new AccessError("account_revoked", "Account is revoked");
+      }
+
+      const { avatarRevision, rollback } = await this.avatars.applySource(
+        targetAccountId,
+        input.source,
+      );
+      try {
+        this.store.setAvatarRevision(targetAccountId, avatarRevision);
+      } catch (error) {
+        await rollback().catch((rollbackError: unknown) => {
+          this.logger?.warn(
+            { err: rollbackError, accountId: targetAccountId },
+            "Failed to restore previous account avatar",
+          );
+        });
+        throw error;
+      }
+
+      this.emit({
+        kind: "account_updated",
+        accountId: targetAccountId,
+        labelChanged: false,
+        permissionsChanged: false,
+      });
+      this.emit({ kind: "accounts_changed" });
+      return { accountId: targetAccountId, avatarRevision };
+    });
+  }
+
+  // Read under the account's write lock, so the image and the revision come from one state.
+  getAccountAvatar(accountId: string): Promise<AccountAvatarSnapshot> {
+    return this.avatars.serialize(accountId, async () => {
+      const account = this.store.getAccount(accountId);
+      if (!account) {
+        throw new AccessError("account_not_found", "Account not found");
+      }
+      if (account.avatarRevision === null) {
+        return { accountId, avatarRevision: null, avatar: null };
+      }
+      const avatar = await this.avatars.read(accountId);
+      return {
+        accountId,
+        avatarRevision: avatar ? account.avatarRevision : null,
+        avatar,
+      };
+    });
+  }
+
+  async revokeAccount(caller: AccessCallerContext, accountId: string): Promise<AccountRevocation> {
+    this.requireManagePermission(caller);
+    const revoked = this.store.revokeAccount(accountId);
+    if (!revoked) {
+      return { accountId, revoked };
+    }
+    // Live sockets are evicted from these events, so they go out before any file cleanup.
+    this.emit({ kind: "account_revoked", accountId });
+    this.emit({ kind: "accounts_changed" });
+    await this.avatars
+      .serialize(accountId, () => this.avatars.remove(accountId))
+      .catch((error: unknown) => {
+        this.logger?.warn({ err: error, accountId }, "Failed to remove revoked account avatar");
+      });
+    return { accountId, revoked };
+  }
+
+  revokeCredential(
+    caller: AccessCallerContext,
+    credentialId: string,
+  ): { credentialId: string; revoked: boolean } {
+    this.requireManagePermission(caller);
+    const credentialAccountId = this.store.getCredentialAccountId(credentialId);
+    if (credentialAccountId !== null) {
+      this.requireOwnerToTouchOwner(caller, credentialAccountId);
+    }
+    const revoked = this.store.revokeCredential(credentialId);
+    if (revoked) {
+      this.emit({ kind: "credential_revoked", credentialId });
+      this.emit({ kind: "accounts_changed" });
+    }
+    return { credentialId, revoked };
+  }
+
+  createInvitation(
+    caller: AccessCallerContext,
+    input: {
+      targetKind: AccessInvitationTargetKind;
+      targetAccountId?: string;
+      targetLabel?: string;
+      targetPermissions?: readonly DaemonPermission[];
+      expiresInMs?: number;
+    },
+  ): { invitation: AccessInvitationSummary; token: string } {
+    this.requireManagePermission(caller);
+    if (!caller.accountId) {
+      throw new AccessError("permission_denied", "Authenticated daemon account is required");
+    }
+
+    const expiresInMs = input.expiresInMs ?? DEFAULT_INVITATION_TTL_MS;
+    if (!Number.isFinite(expiresInMs) || expiresInMs <= 0 || expiresInMs > MAX_INVITATION_TTL_MS) {
+      throw new AccessError(
+        "invalid_input",
+        `expiresInMs must be between 1 and ${MAX_INVITATION_TTL_MS}`,
+      );
+    }
+
+    if (input.targetKind === "existing_account") {
+      if (!input.targetAccountId) {
+        throw new AccessError(
+          "invalid_input",
+          "targetAccountId is required for existing_account invitations",
+        );
+      }
+      const targetAccount = this.store.getAccount(input.targetAccountId);
+      if (!targetAccount) {
+        throw new AccessError("account_not_found", "Target account not found");
+      }
+      if (targetAccount.revokedAt !== null) {
+        throw new AccessError("account_revoked", "Target account is revoked");
+      }
+      this.requireOwnerToTouchOwner(caller, targetAccount.id);
+      this.enforcePermissionCeiling(caller.permissions, targetAccount.permissions);
+    } else {
+      if (!input.targetPermissions || input.targetPermissions.length === 0) {
+        throw new AccessError(
+          "invalid_input",
+          "targetPermissions is required for new_account invitations",
+        );
+      }
+      this.enforcePermissionCeiling(caller.permissions, input.targetPermissions);
+    }
+
+    const created = this.store.createInvitation({
+      createdByAccountId: caller.accountId,
+      targetKind: input.targetKind,
+      targetAccountId: input.targetAccountId,
+      targetLabel: input.targetLabel,
+      targetPermissions: input.targetPermissions,
+      expiresInMs,
+    });
+    this.emit({ kind: "accounts_changed" });
+    return created;
+  }
+
+  listInvitations(caller: AccessCallerContext): AccessInvitationSummary[] {
+    this.requireManagePermission(caller);
+    return this.store.listInvitations();
+  }
+
+  revokeInvitation(
+    caller: AccessCallerContext,
+    invitationId: string,
+  ): { invitationId: string; revoked: boolean } {
+    this.requireManagePermission(caller);
+    const revoked = this.store.revokeInvitation(invitationId);
+    if (revoked) {
+      this.emit({ kind: "accounts_changed" });
+    }
+    return { invitationId, revoked };
+  }
+
+  /**
+   * A caller may edit their own account, or any account when they hold `access.manage`.
+   * Returns the resolved target account id.
+   */
+  private authorizeAccountEdit(caller: AccessCallerContext, requestedAccountId?: string): string {
+    const targetAccountId = requestedAccountId ?? caller.accountId;
+    if (!targetAccountId) {
+      throw new AccessError("invalid_input", "Target accountId is required");
+    }
+    if (caller.accountId !== targetAccountId) {
+      this.requireManagePermission(caller);
+      this.requireOwnerToTouchOwner(caller, targetAccountId);
+    }
+    return targetAccountId;
+  }
+
+  // Delegated managers administer other accounts, but the owner is the root of trust.
+  private requireOwnerToTouchOwner(caller: AccessCallerContext, targetAccountId: string): void {
+    if (targetAccountId === "owner" && caller.accountId !== "owner") {
+      throw new AccessError("permission_denied", "Only the owner can modify the owner account");
+    }
+  }
+
+  // Open mode, and relay clients without authentication, admit unauthenticated clients as owner.
+  private relaxesPolicy(input: { mode?: AccessMode; relayRequiresAuth?: boolean }): boolean {
+    return (
+      (input.mode === "open" && this.policy.mode === "protected") ||
+      (input.relayRequiresAuth === false && this.policy.relayRequiresAuth)
+    );
+  }
+
+  // A manager can only hand out what they hold, so they cannot hand out the owner's authority
+  // by relaxing the policy either.
+  private requireOwnerGradeAuthority(caller: AccessCallerContext): void {
+    if (OWNER_PERMISSIONS.every((permission) => caller.permissions.includes(permission))) {
+      return;
+    }
+    throw new AccessError(
+      "permission_denied",
+      "Relaxing the access policy requires every owner permission",
+    );
+  }
+
+  // A remote caller that turns protection on is evicted on its next reconnect unless it can
+  // authenticate again: by the device key enrolled alongside the change, or by a daemon password.
+  private requireWayBackIn(caller: AccessCallerContext): void {
+    if (this.policy.mode === "protected") {
+      return;
+    }
+    if (caller.isLocalIpc || caller.provenDevice || this.passwordStore?.getPasswordHash()) {
+      return;
+    }
+    throw new AccessError(
+      "permission_denied",
+      "Enabling protected mode from a remote connection requires a proven device key or a daemon password",
+    );
+  }
+
+  private requireManagePermission(caller: AccessCallerContext): void {
+    if (!caller.permissions.includes("access.manage")) {
+      throw new AccessError("permission_denied", "Operation requires access.manage permission");
+    }
+  }
+
+  private enforcePermissionCeiling(
+    ceiling: readonly DaemonPermission[],
+    requested: readonly DaemonPermission[],
+  ): void {
+    try {
+      assertPermissionsWithinCeiling(requested, ceiling);
+    } catch (error) {
+      if (error instanceof PermissionCeilingError) {
+        throw new AccessError("permission_denied", error.message);
+      }
+      throw error;
+    }
+  }
+}

@@ -50,7 +50,7 @@ export const FLOATING_ACTION_BUTTON_CLEARANCE = FLOATING_CONTROL_SIZE + FLOATING
 /** The fill, hairline, and corners of every floating control. For use inside a stylesheet. */
 export function floatingChrome(theme: Theme) {
   return {
-    backgroundColor: theme.colors.surface3,
+    backgroundColor: theme.colors.surface2,
     borderWidth: FLOATING_CHROME_BORDER_WIDTH,
     borderColor: theme.colors.borderAccent,
     borderRadius: theme.borderRadius.full,

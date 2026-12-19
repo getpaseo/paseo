@@ -20,9 +20,10 @@ export interface OverlayHandle {
  * nothing.
  */
 export function useOverlayRegistration(input: OverlayRegistration): OverlayHandle {
-  const ref = useOverlayKeys(input);
+  const manageFocus = input.manageFocus ?? true;
+  const ref = useOverlayKeys({ ...input, manageFocus });
   const actionScope = useActionScope(input.name ?? "paseo/overlay", {
-    active: input.active && (input.manageFocus ?? true),
+    active: input.active && manageFocus,
     covers: true,
   });
   return useMemo(() => ({ ref, actionScope }), [ref, actionScope]);

@@ -60,6 +60,7 @@ interface SendActionContext {
 }
 
 interface DictationTranscriptContext {
+  isSubmitDisabled: boolean;
   value: string;
   defaultSendBehavior: SendBehavior;
   isAgentRunning: boolean;
@@ -76,12 +77,8 @@ export function applyDictationTranscript(text: string, ctx: DictationTranscriptC
   const shouldPad = ctx.value.length > 0 && !/\s$/.test(ctx.value);
   const nextValue = `${ctx.value}${shouldPad ? " " : ""}${text}`;
 
-  if (!ctx.autoSend) {
-    ctx.replaceText(nextValue);
-    return;
-  }
-
   ctx.replaceText(nextValue);
+  if (!ctx.autoSend || ctx.isSubmitDisabled) return;
 
   if (ctx.defaultSendBehavior === "queue" && ctx.isAgentRunning && ctx.onQueue) {
     ctx.onQueue({ text: nextValue, attachments: ctx.attachments, cwd: ctx.cwd });
@@ -111,6 +108,7 @@ export type MessageInputKeyboardActionKind =
   | "effort-cycle";
 
 interface MessageInputKeyboardActions {
+  discardEmptyResult: (() => void) | null;
   focusInput: () => void;
   isDictationRecording: () => boolean;
   markTranscriptForSend: () => void;
@@ -196,6 +194,11 @@ export function runMessageInputKeyboardAction(
   action: MessageInputKeyboardActionKind,
   actions: MessageInputKeyboardActions,
 ): boolean {
+  if (actions.discardEmptyResult) {
+    if (action === "dictation-confirm") return false;
+    if (action === "dictation-cancel") actions.discardEmptyResult();
+    return true;
+  }
   if (action === "focus") {
     actions.focusInput();
     return true;
@@ -271,6 +274,14 @@ export function resolveComposerSurfaceText(
   return replacement.key === appliedReplacementKey ? liveText : replacement.text;
 }
 
+/**
+ * The prompt editor's reset key. A loaded draft starts a fresh undo history; a rewrite of the text
+ * the user is editing stays one undo step in it.
+ */
+export function resolvePromptResetKey(currentKey: string, replacement: TextReplacement): string {
+  return replacement.kind === "replace" ? currentKey : replacement.key;
+}
+
 /** A retained caret must fit the text the remounted editor shows. */
 export function resolveRetainedSelection(
   retained: { start: number; end: number },
@@ -279,6 +290,21 @@ export function resolveRetainedSelection(
   const end = Math.min(Math.max(retained.end, 0), textLength);
   const start = Math.min(Math.max(retained.start, 0), end);
   return { start, end };
+}
+
+/**
+ * Whether plain Enter (or Mod+Enter) submits from the composer. Requires a runtime
+ * with configurable desktop send keys plus a hardware keyboard or Electron host,
+ * regardless of window width.
+ */
+export function resolveShouldSubmitOnEnter(input: {
+  supportsConfigurableComposerSendKeys: boolean;
+  hasHardwareKeyboard: boolean;
+  isElectron: boolean;
+}): boolean {
+  return (
+    input.supportsConfigurableComposerSendKeys && (input.hasHardwareKeyboard || input.isElectron)
+  );
 }
 
 /**

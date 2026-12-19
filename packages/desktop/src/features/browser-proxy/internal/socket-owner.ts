@@ -329,7 +329,7 @@ export function createOsSocketOwnerVerifier(
       if (expectedUid === null) return false;
       try {
         const { stdout } = await execFile(
-          "lsof",
+          "/usr/sbin/lsof",
           ["-nP", "-F", "pun", `-iTCP@127.0.0.1:${clientPort}`],
           { timeout: LOOKUP_TIMEOUT_MS },
         );

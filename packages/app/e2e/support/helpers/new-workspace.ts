@@ -8,6 +8,7 @@ import { parseWsJsonFrame } from "./ws-frames";
 import { projectEquivalenceViewKey } from "./project-view-key";
 import { expectWorkspaceHeader } from "./workspace-ui";
 import { withProjectOwnership } from "./project-ownership";
+import { expectComposerText } from "./composer";
 
 type NewWorkspaceDaemonClient = Pick<
   InternalDaemonClient,
@@ -69,7 +70,7 @@ async function openedProjectFromWorkspace(
 ): Promise<OpenedProject> {
   const payload = await client.listProjects();
   const project = payload.projects.find((candidate) => candidate.projectId === workspace.projectId);
-  if (!project?.projectKey) {
+  if (!project?.projectKey || !workspace.projectId || !workspace.projectDisplayName) {
     throw new Error(`Project ${workspace.projectId} has no project key`);
   }
   return {
@@ -295,7 +296,7 @@ export async function fillNewWorkspaceDraft(page: Page, draft: string): Promise<
 }
 
 export async function expectNewWorkspaceDraft(page: Page, draft: string): Promise<void> {
-  await expect(page.getByRole("textbox", { name: "Message agent..." })).toHaveValue(draft);
+  await expectComposerText(page.getByRole("textbox", { name: "Message agent..." }), draft);
 }
 
 export async function selectNewWorkspaceHost(page: Page, hostLabel: string): Promise<void> {

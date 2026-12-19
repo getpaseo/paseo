@@ -11,11 +11,48 @@ const it = test.runIf(process.platform === "linux");
 const require = createRequire(import.meta.url);
 const afterPack = require("../../scripts/after-pack.js").default;
 
+function installStatusGrep(commands: string, noNewPrivs: boolean) {
+  writeFileSync(join(commands, "status"), `NoNewPrivs:\t${noNewPrivs ? 1 : 0}\n`);
+  writeFileSync(
+    join(commands, "grep"),
+    `#!/bin/sh
+for arg do
+  shift
+  if [ "$arg" = /proc/self/status ]; then
+    arg="$(dirname "$0")/status"
+  fi
+  set -- "$@" "$arg"
+done
+command -p grep "$@"
+`,
+  );
+  chmodSync(join(commands, "grep"), 0o755);
+}
+
+it("reads the fixture status with an explicit grep pattern argument", () => {
+  const commands = mkdtempSync(join(tmpdir(), "paseo-grep-"));
+  try {
+    for (const restricted of [false, true]) {
+      installStatusGrep(commands, restricted);
+      const result = spawnSync(join(commands, "grep"), [
+        "-q",
+        "-e",
+        "^NoNewPrivs:[[:space:]]*0$",
+        "/proc/self/status",
+      ]);
+      expect(result.status).toBe(restricted ? 1 : 0);
+    }
+  } finally {
+    rmSync(commands, { recursive: true, force: true });
+  }
+});
+
 async function launch(
   options: {
     namespaces?: boolean;
     helper?: string;
     mount?: string;
+    noNewPrivs?: boolean;
     env?: NodeJS.ProcessEnv;
     args?: string[];
     symlink?: boolean;
@@ -36,6 +73,7 @@ async function launch(
     // The command interface represents the host's userns policy, independent of CI's host.
     writeFileSync(join(commands, "unshare"), `#!/bin/sh\nexit ${options.namespaces ? 0 : 1}\n`);
     chmodSync(join(commands, "unshare"), 0o755);
+    installStatusGrep(commands, options.noNewPrivs ?? false);
     for (const [name, output] of Object.entries({
       stat: options.helper ?? "1000:755",
       findmnt: options.mount ?? "rw",
@@ -84,6 +122,16 @@ it("keeps sandboxing via the installed root-owned helper when userns is denied",
   const result = await launch({ helper: "0:4755", env: { APPIMAGE: "" } });
   expect(result.args).toEqual(result.input);
   expect(result.stderr).toContain("[linux-sandbox] enabled: root-owned SUID helper available");
+});
+
+it("rejects the root-owned helper when NoNewPrivs prevents gaining privileges", async () => {
+  const result = await launch({
+    helper: "0:4755",
+    noNewPrivs: true,
+    env: { APPIMAGE: "" },
+  });
+  expect(result.args).toEqual(["--no-sandbox", ...result.input]);
+  expect(result.stderr).toContain("no usable SUID helper");
 });
 
 it("does not trust 4755 on a nosuid mount", async () => {

@@ -137,6 +137,39 @@ describe("buildProjects", () => {
       project,
     );
   });
+
+  test("lists workspaces with no project on their host, apart from every project", () => {
+    const scratch: WorkspaceDescriptor = {
+      ...workspace("ws-scratch", "prj_a", "/home/me/.paseo/workspaces/ws-scratch"),
+      projectId: null,
+      projectDisplayName: null,
+      projectCustomName: null,
+      projectRootPath: null,
+      projectKind: null,
+      workspaceKind: "directory",
+      name: "scratch",
+    };
+    const result = buildProjects({
+      hosts: [
+        {
+          serverId: "host-a",
+          serverName: "Host A",
+          isOnline: true,
+          projects: [descriptor("prj_a", "local-a", "/a/app")],
+          workspaces: [workspace("ws-a", "prj_a", "/a/app"), scratch],
+        },
+      ],
+    });
+
+    expect(result.projects.map((project) => project.totalWorkspaceCount)).toEqual([1]);
+    expect(result.unownedWorkspaces).toEqual([
+      {
+        serverId: "host-a",
+        serverName: "Host A",
+        workspace: expect.objectContaining({ id: "ws-scratch", name: "scratch" }),
+      },
+    ]);
+  });
 });
 
 describe("workspace change request number", () => {
@@ -205,6 +238,50 @@ describe("workspace change request number", () => {
       summarize({
         githubRuntime: { pullRequest: { ...pullRequest, url: "not-a-url" } },
         forge: "github",
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("workspace branch summary", () => {
+  function summarizeBranch(overrides: Partial<WorkspaceDescriptor>) {
+    const result = buildProjects({
+      hosts: [
+        {
+          serverId: "host-a",
+          serverName: "Host A",
+          isOnline: true,
+          projects: [descriptor("prj_a", "shared", "/a/app")],
+          workspaces: [{ ...workspace("ws-a", "prj_a", "/a/app"), ...overrides }],
+        },
+      ],
+    });
+    return result.projects[0]?.hosts[0]?.workspaces[0]?.currentBranch;
+  }
+
+  test("falls back to persisted workspace.branch when live gitRuntime is absent", () => {
+    expect(summarizeBranch({ branch: " feat/cold-start ", gitRuntime: undefined })).toBe(
+      "feat/cold-start",
+    );
+  });
+
+  test("prefers live gitRuntime.currentBranch and respects detached HEAD", () => {
+    expect(
+      summarizeBranch({
+        branch: "feat/old",
+        gitRuntime: { currentBranch: "feat/live" },
+      }),
+    ).toBe("feat/live");
+    expect(
+      summarizeBranch({
+        branch: "feat/old",
+        gitRuntime: { currentBranch: null },
+      }),
+    ).toBeNull();
+    expect(
+      summarizeBranch({
+        branch: "feat/old",
+        gitRuntime: { currentBranch: "HEAD" },
       }),
     ).toBeNull();
   });

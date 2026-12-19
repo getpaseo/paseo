@@ -9,6 +9,15 @@ const CANONICAL_SVG = readFileSync(
   "utf8",
 );
 const CANONICAL_PATH = CANONICAL_SVG.match(/d="([^"]+)"/)?.[1] ?? "";
+const CANONICAL_LOCKUP_SVG = readFileSync(
+  path.resolve(import.meta.dirname, "../../../../../assets/brand/lockups/paseo-white.svg"),
+  "utf8",
+);
+const CANONICAL_LOCKUP_PATHS = [...CANONICAL_LOCKUP_SVG.matchAll(/<path d="([^"]+)"/g)].map(
+  (match) => match[1],
+);
+const CANONICAL_LOCKUP_MARK_PATH = CANONICAL_LOCKUP_PATHS[0] ?? "";
+const CANONICAL_LOCKUP_WORDMARK_PATH = CANONICAL_LOCKUP_PATHS[1] ?? "";
 
 async function renderWebProbe(contents: string) {
   const { outputFiles } = await build({
@@ -78,5 +87,50 @@ describe("PaseoLogo", () => {
     expect(rendered.light).toContain('width="32"');
     expect(rendered.light).toContain('stroke="#111111"');
     expect(rendered.dark).toContain('stroke="#eeeeee"');
+  });
+
+  it("renders the canonical Paseo lockup (mark + outlined wordmark) and tracks theme foreground color", async () => {
+    const result = await renderWebProbe(`
+      import React from "react";
+      import { renderToStaticMarkup } from "react-dom/server";
+      import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
+      import { PaseoLockup } from "./src/components/icons/paseo-logo";
+
+      StyleSheet.configure({
+        themes: {
+          light: { colors: { foreground: "#111111" } },
+          dark: { colors: { foreground: "#eeeeee" } },
+        },
+        settings: { initialTheme: "light" },
+      });
+
+      const explicit = renderToStaticMarkup(<PaseoLockup height={22} color="#123456" />);
+      const light = renderToStaticMarkup(<PaseoLockup height={22} />);
+      UnistylesRuntime.setTheme("dark");
+      const dark = renderToStaticMarkup(<PaseoLockup height={22} />);
+      console.log(JSON.stringify({ explicit, light, dark }));
+    `);
+
+    expect(result.status, result.stderr).toBe(0);
+    const rendered = JSON.parse(result.stdout) as {
+      explicit: string;
+      light: string;
+      dark: string;
+    };
+
+    expect(CANONICAL_LOCKUP_MARK_PATH.length).toBeGreaterThan(0);
+    expect(CANONICAL_LOCKUP_WORDMARK_PATH.length).toBeGreaterThan(0);
+    expect(rendered.explicit).toContain('height="22"');
+    expect(rendered.explicit).toContain('viewBox="0 0 580 144"');
+    expect(rendered.explicit).toContain(`d="${CANONICAL_LOCKUP_MARK_PATH}"`);
+    expect(rendered.explicit).toContain(`d="${CANONICAL_LOCKUP_WORDMARK_PATH}"`);
+    expect(rendered.explicit).toContain('stroke="#123456"');
+    expect(rendered.explicit).toContain('stroke-width="12.49"');
+    expect(rendered.explicit).toContain('fill="#123456"');
+
+    expect(rendered.light).toContain('stroke="#111111"');
+    expect(rendered.light).toContain('fill="#111111"');
+    expect(rendered.dark).toContain('stroke="#eeeeee"');
+    expect(rendered.dark).toContain('fill="#eeeeee"');
   });
 });

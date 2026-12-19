@@ -1,24 +1,7 @@
+import type { WorkspaceLabelProjection } from "@/workspace-labels";
 import { workspaceLabelKey } from "@getpaseo/protocol/workspace-labels";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { SIDEBAR_UNLABELLED_LABEL_KEY, type SidebarLabelFilter } from "@/stores/sidebar-view-store";
-import type { StatusBucket, StatusGroup } from "@/hooks/sidebar-status-view-model";
-
-export interface SidebarWorkspaceGroup {
-  key: string;
-  label: string;
-  rows: SidebarWorkspaceEntry[];
-  /** The header's icon. Null is a group with no header, whose rows cannot be collapsed. */
-  leading: { kind: "status"; bucket: StatusBucket } | null;
-}
-
-export function statusWorkspaceGroups(groups: readonly StatusGroup[]): SidebarWorkspaceGroup[] {
-  return groups.map((group) => ({
-    key: group.bucket,
-    label: group.label,
-    rows: group.rows,
-    leading: { kind: "status", bucket: group.bucket },
-  }));
-}
 
 /**
  * Applies the Labels page's selection to the sidebar.
@@ -41,3 +24,26 @@ export function filterWorkspacesByLabels(
     return labels.some(matches);
   });
 }
+
+export function resolveActiveLabelFilter(input: {
+  filter: SidebarLabelFilter;
+  projection: WorkspaceLabelProjection;
+  workspaces: Iterable<SidebarWorkspaceEntry>;
+}): SidebarLabelFilter {
+  const { filter, projection, workspaces } = input;
+  if (filter.labels.length === 0) return filter;
+  const known = new Set<string>();
+  for (const host of projection.hosts) {
+    for (const label of host.labels) known.add(workspaceLabelKey(label.name));
+  }
+  for (const workspace of workspaces) {
+    for (const name of workspace.labels ?? []) known.add(workspaceLabelKey(name));
+  }
+  const labels = filter.labels.filter(
+    (key) => key === SIDEBAR_UNLABELLED_LABEL_KEY || known.has(key),
+  );
+  if (labels.length === filter.labels.length) return filter;
+  return labels.length > 0 ? { labels } : EMPTY_LABEL_FILTER;
+}
+
+const EMPTY_LABEL_FILTER: SidebarLabelFilter = { labels: [] };

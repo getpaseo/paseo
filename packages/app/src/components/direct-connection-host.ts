@@ -32,6 +32,8 @@ export interface ParsedDirectConnectionAddress {
   password: string | null;
   /** Explicit `ssl` query flag (`"true"` / `"false"`), or null when omitted. */
   sslParam: boolean | null;
+  /** True when the query carries a non-empty `invite`. */
+  hasInvite: boolean;
 }
 
 export interface DirectConnectionPasteFields {
@@ -146,6 +148,7 @@ export function parseDirectConnectionAddress(input: string): ParsedDirectConnect
       path: "",
       password: null,
       sslParam: null,
+      hasInvite: false,
     };
   }
 
@@ -174,6 +177,7 @@ export function parseDirectConnectionAddress(input: string): ParsedDirectConnect
     path,
     password: query.get("password") || userinfoPassword || null,
     sslParam: parseSslParam(query.get("ssl")),
+    hasInvite: query.getAll("invite").some((value) => value.length > 0),
   };
 }
 

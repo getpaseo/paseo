@@ -19,7 +19,7 @@ const daemon = await createTestPaseoDaemon({
   ...(paseoHomeRoot
     ? {
         paseoHomeRoot,
-        staticDir: path.join(paseoHomeRoot, "static"),
+        workDir: path.join(paseoHomeRoot, "static"),
         // The caller removes the home so a replacement daemon keeps the same serverId.
         cleanup: false,
       }
