@@ -93,7 +93,7 @@ import {
 } from "./terminal-resize-debouncer";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import {
-  hasActiveOverlay,
+  hasFocusManagingOverlay,
   hasFocusedTextInput,
   subscribeOverlays,
   useKeyboardFocusSurface,
@@ -502,7 +502,7 @@ export function TerminalPane({
           active instanceof HTMLElement &&
           hasFocusedTextInput() &&
           active.getClientRects().length > 0;
-        if (hasActiveOverlay() || hasFocusedInput) {
+        if (hasFocusManagingOverlay() || hasFocusedInput) {
           return false;
         }
       }
@@ -521,7 +521,7 @@ export function TerminalPane({
     }
     function handleFocusIn(): void {
       // Moving within the overlay does not replace the deferred workspace focus owner.
-      if (!hasActiveOverlay()) stopRetrying();
+      if (!hasFocusManagingOverlay()) stopRetrying();
     }
     function scheduleRetry(): void {
       if (retryFrame !== null) return;

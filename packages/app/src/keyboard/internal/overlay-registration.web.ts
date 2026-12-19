@@ -295,6 +295,7 @@ function detachWebOverlayListeners(): void {
 
 function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptions) => void {
   const registration: OverlayEntry = {
+    manageFocus: entry.manageFocus,
     getLayer: entry.getLayer,
     getKeys: entry.getKeys,
     onKeyDown: (event) => dispatchOverlayEntry(entry, event),

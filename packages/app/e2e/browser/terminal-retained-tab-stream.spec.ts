@@ -145,7 +145,7 @@ test.describe("retained terminal tab streams", () => {
     let draft = "";
     for (const word of ["first", "second", "third"]) {
       await other.switchToWorkspaceByShortcut(page);
-      await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toHaveCount(1);
+      await other.expectTerminalFocused(page);
       await harness.switchToWorkspaceByShortcut(page);
       await page.keyboard.type(word);
       draft += word;
@@ -169,6 +169,21 @@ test.describe("retained terminal tab streams", () => {
       command: "printf 'WORKSPACE_FOCUS_OK\\n'",
       output: "WORKSPACE_FOCUS_OK",
     });
+  });
+
+  test("workspace selection allows terminal focus after a shortcut", async ({ page }) => {
+    const first = await harness.createTerminal({ name: "selection-first" });
+    const other = await harness.createOtherWorkspace();
+    const second = await other.createTerminal({ name: "selection-second" });
+    await harness.openTerminal(page, { terminalId: first.id });
+    await other.openTerminal(page, { terminalId: second.id });
+    await page
+      .getByTestId(`sidebar-workspace-row-${getServerId()}:${harness.workspaceId}`)
+      .click({ modifiers: ["Shift"] });
+    await expect(page.getByTestId("workspace-selection-count")).toHaveText("1 selected");
+    await harness.switchToWorkspaceByShortcut(page);
+    await harness.expectTerminalFocused(page);
+    await expect(page.getByTestId("workspace-selection-count")).toHaveText("1 selected");
   });
 
   test("closing an overlay after returning to a workspace refocuses its terminal", async ({
@@ -201,8 +216,8 @@ test.describe("retained terminal tab streams", () => {
     const { overlay } = await harness.returnToTerminalUnderCommandCenter(page);
     await expect(overlay.getByTestId("command-center-input")).toBeFocused();
     await harness.closeOverlayAndFocusButtonBeforeRetry(page);
-    await expect(page.getByTestId("sidebar-search")).toBeFocused();
+    await expect(page.getByTestId("sidebar-settings")).toBeFocused();
     await page.keyboard.press("Enter");
-    await expect(overlay).toBeVisible();
+    await expect(page).toHaveURL(/\/settings/);
   });
 });

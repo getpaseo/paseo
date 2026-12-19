@@ -3,6 +3,7 @@ export type { KeyboardInputEvent } from "./internal/overlays";
 export {
   dispatchTopOverlayKeyDown,
   hasActiveOverlay,
+  hasFocusManagingOverlay,
   getTopOverlayKeys,
   getTopOverlayLayer,
   subscribeOverlays,

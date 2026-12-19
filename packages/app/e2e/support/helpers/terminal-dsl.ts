@@ -1,4 +1,4 @@
-import { openCommandCenter, closeCommandCenter } from "./command-center";
+import { closeCommandCenter } from "./command-center";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
 import { expect, type Page } from "@playwright/test";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
@@ -167,7 +167,9 @@ export class TerminalE2EHarness {
       window.history.pushState(window.history.state, "", window.location.href),
     );
     await other.switchToWorkspaceByShortcut(page);
-    const overlay = await openCommandCenter(page);
+    await page.getByTestId("sidebar-search").press("Enter");
+    const overlay = page.getByTestId("command-center-panel");
+    await expect(overlay.getByTestId("command-center-input")).toBeFocused();
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/workspace/${this.workspaceId}`));
     return { first, overlay };
@@ -186,7 +188,7 @@ export class TerminalE2EHarness {
     await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
     await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
     await closeCommandCenter(page);
-    await page.getByTestId("sidebar-search").focus();
+    await page.getByTestId("sidebar-settings").focus();
     // Drain the deferred frame and the emulator's full 1.5s focus retry window.
     await page.clock.runFor(2_000);
     await page.clock.resume();
