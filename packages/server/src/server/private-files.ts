@@ -20,6 +20,12 @@ export function ensurePrivateDirectory(directoryPath: string): void {
   applyPrivateMode(directoryPath, PRIVATE_DIRECTORY_MODE);
 }
 
+export async function ensurePrivateDirectoryAsync(directoryPath: string): Promise<void> {
+  await mkdir(directoryPath, { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
+  if (process.platform !== "win32")
+    await chmod(directoryPath, PRIVATE_DIRECTORY_MODE).catch(() => {});
+}
+
 export function ensurePrivateFile(filePath: string): void {
   applyPrivateMode(filePath, PRIVATE_FILE_MODE);
 }

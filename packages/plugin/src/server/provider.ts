@@ -4,10 +4,13 @@ import {
   type JsonValue,
   type McpToolIdentity,
 } from "@getpaseo/protocol/agent-types";
-import { z } from "zod";
+import { z, type ZodType } from "zod";
+import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 
-export type { McpToolIdentity };
+import type { AuthenticationSource } from "./authentication.js";
+
+export type { McpToolIdentity, ProviderConfigField };
 
 export const PROVIDER_PROTOCOL_VERSION = 1 as const;
 
@@ -61,6 +64,11 @@ export interface ProviderRegistration {
    */
   catalogRefresh?: ProviderCatalogRefreshMode;
   authentication?: { sourceId: string; credentialType?: string };
+  /**
+   * Make this provider configurable per instance. Users can add more instances of it, each with its
+   * own settings, secrets and (when it opts in) directory.
+   */
+  instance?: ProviderInstanceHooks;
   /** Equal keys share discovery within this provider. Include effective configuration and execution environment. */
   getCatalogCacheKey?(options: ProviderCatalogOptions): Promise<string | undefined>;
   /** Default executable and arguments; the daemon resolves overrides before status/connect. */
@@ -83,6 +91,87 @@ export interface ProviderRegistration {
   installation?: ProviderInstallation;
   connect(request: ProviderConnectRequest): Promise<ProviderConnection>;
 }
+
+/** What Paseo hands every instance hook. One instance is one configured copy of a provider. */
+export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
+  /** The ID the user's configuration gives this instance. */
+  readonly id: string;
+  /** The ID of the registered provider this instance extends. */
+  readonly baseProvider: string;
+  /**
+   * The instance's own directory: absolute, NFC-normalized, no trailing slash, mode 0700.
+   * Absent unless the user's configuration turns it on.
+   */
+  readonly instanceDir?: string;
+  /** Non-secret values, already validated by `instanceSettings.schema`. */
+  readonly settings: S;
+  /** Stored secrets by field key. Only `secret` fields appear here. */
+  readonly secrets: Readonly<Record<string, string>>;
+  /** The environment the user configured explicitly for this instance. It wins over `resolveInstance`. */
+  readonly env: Readonly<Record<string, string>>;
+}
+
+/** How one instance launches, layered over the daemon's environment. */
+export interface ResolvedProviderInstance {
+  /** Added to the environment. The user's explicit `env` still wins. */
+  env?: Readonly<Record<string, string>>;
+  /** Removed from the environment first, so an ambient login cannot leak into this instance. */
+  unsetEnv?: readonly string[];
+  /** Arguments added to the provider's launch command. */
+  args?: readonly string[];
+  /** Instances that report the same key share one stored login and are signed in one at a time. */
+  credentialBindingKey?: string;
+}
+
+export interface ProviderInstanceHooks<
+  S extends Record<string, JsonValue> = Record<string, JsonValue>,
+> {
+  /** The settings users can edit. Secret fields are stored apart from the configuration. */
+  instanceSettings?: {
+    fields: readonly ProviderConfigField[];
+    schema: ZodType<S>;
+  };
+  /**
+   * Decide how the instance launches. Runs lazily, once per configuration. A required, visible
+   * `secret` field with no stored value stops the launch before this runs.
+   */
+  resolveInstance?(
+    ctx: ProviderInstanceContext<S>,
+  ): Promise<ResolvedProviderInstance> | ResolvedProviderInstance;
+  /** Create whatever the instance needs on disk. Runs after `resolveInstance`, before first use. */
+  prepareInstance?(ctx: ProviderInstanceContext<S>): Promise<void>;
+  /** Remove what the instance left outside `instanceDir`. Paseo then removes the directory and secrets. */
+  cleanupInstance?(
+    ctx: ProviderInstanceContext<S>,
+    resolved: ResolvedProviderInstance,
+  ): Promise<void>;
+  /** The command a user runs in a terminal to sign this instance in. */
+  signInCommand?(
+    ctx: ProviderInstanceContext<S>,
+    resolved: ResolvedProviderInstance,
+  ): readonly string[] | undefined;
+  /** How users sign this instance in. Absent when the instance needs no sign-in. */
+  createAuthentication?(
+    ctx: ProviderInstanceContext<S>,
+    resolved: ResolvedProviderInstance,
+  ): ProviderAuthBinding | undefined;
+}
+
+export type ProviderAuthBinding =
+  /** Sign-in is a shared source that another plugin or the host already registered. */
+  | { kind: "external"; sourceId: string; credentialType?: string }
+  /**
+   * Sign-in belongs to this instance. Paseo gives the source its ID and label. Instance sources do
+   * not vend credentials; `credentialBindingKey` is the one place that names the shared login.
+   */
+  | {
+      kind: "instance";
+      source: Omit<
+        AuthenticationSource,
+        "id" | "label" | "credential" | "acquire" | "credentialBindingKey"
+      >;
+      credentialBindingKey?: string;
+    };
 
 export interface ProviderInstallation {
   /** http(s) page that explains how to install the provider. Paseo opens it; it never installs. */

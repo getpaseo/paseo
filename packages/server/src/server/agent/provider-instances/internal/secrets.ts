@@ -1,0 +1,87 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { z } from "zod";
+import { writePrivateFileAtomic } from "../../../private-files.js";
+
+const SecretsFileSchema = z.object({
+  version: z.literal(1),
+  instances: z.record(z.string(), z.record(z.string(), z.string())),
+});
+
+type SecretsFile = z.infer<typeof SecretsFileSchema>;
+
+export interface InstanceSecrets {
+  get(id: string): Promise<Record<string, string>>;
+  /** A string stores a secret, null clears it, and keys left out stay as they are. */
+  set(id: string, updates: Readonly<Record<string, string | null>>): Promise<void>;
+  deleteInstance(id: string): Promise<void>;
+  /** Whether each of `keys` has a stored value. Never returns a value. */
+  secretStatus(id: string, keys: readonly string[]): Promise<Record<string, boolean>>;
+}
+
+export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
+  const filePath = path.join(paseoHome, "provider-secrets.json");
+  // Updates read the whole file and write it back, so they run one at a time.
+  let queue: Promise<unknown> = Promise.resolve();
+
+  function serialized<T>(task: () => Promise<T>): Promise<T> {
+    const run = queue.then(task, task);
+    queue = run.catch(() => {});
+    return run;
+  }
+
+  async function read(): Promise<SecretsFile> {
+    let raw: string;
+    try {
+      raw = await readFile(filePath, "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, instances: {} };
+      throw error;
+    }
+    // A file we cannot read is never replaced: writing over it would destroy the user's secrets.
+    try {
+      return SecretsFileSchema.parse(JSON.parse(raw));
+    } catch (error) {
+      throw new Error(`Cannot read ${filePath} (provider-secrets): ${(error as Error).message}`, {
+        cause: error,
+      });
+    }
+  }
+
+  function write(file: SecretsFile): Promise<void> {
+    return writePrivateFileAtomic(filePath, `${JSON.stringify(file, null, 2)}\n`);
+  }
+
+  return {
+    get: (id) => serialized(async () => ({ ...(await read()).instances[id] })),
+    set: (id, updates) =>
+      serialized(async () => {
+        const file = await read();
+        const next = { ...file.instances[id] };
+        for (const [key, value] of Object.entries(updates)) {
+          if (value === null) {
+            delete next[key];
+          } else {
+            next[key] = value;
+          }
+        }
+        const { [id]: _previous, ...others } = file.instances;
+        await write({
+          version: 1,
+          instances: Object.keys(next).length > 0 ? { ...others, [id]: next } : others,
+        });
+      }),
+    deleteInstance: (id) =>
+      serialized(async () => {
+        const file = await read();
+        if (!(id in file.instances)) return;
+        const { [id]: _removed, ...others } = file.instances;
+        await write({ version: 1, instances: others });
+      }),
+    secretStatus: (id, keys) =>
+      serialized(async () => {
+        const stored = (await read()).instances[id] ?? {};
+        return Object.fromEntries(keys.map((key) => [key, key in stored]));
+      }),
+  };
+}
