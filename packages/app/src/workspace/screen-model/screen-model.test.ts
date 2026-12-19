@@ -1158,7 +1158,7 @@ describe("WorkspaceScreenModel terminals", () => {
   it("keeps creating for the newer observer when an older one stops observing", () => {
     const { fake, model } = createTerminalModel();
     const stopOlder = model.terminals.observe(READY_TO_CREATE);
-    model.terminals.observe({ ...READY_TO_CREATE });
+    model.terminals.observe(READY_TO_CREATE);
 
     stopOlder();
     model.commands.create.terminal();

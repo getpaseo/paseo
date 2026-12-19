@@ -38,9 +38,19 @@ export interface TerminalCreateQueue extends TerminalCreateView {
   dispose(): void;
 }
 
-const IDLE: TerminalCreateState = { tag: "idle" };
-const QUEUED: TerminalCreateState = { tag: "queued" };
-const CREATING: TerminalCreateState = { tag: "creating" };
+/** The queue's own state: the queued variant keeps the request that the published phase hides. */
+type QueueState =
+  | { tag: "idle" }
+  | { tag: "queued"; request: WorkspaceTerminalCreateRequest }
+  | { tag: "creating" };
+
+const IDLE: QueueState = { tag: "idle" };
+const CREATING: QueueState = { tag: "creating" };
+const PHASES = {
+  idle: { tag: "idle" },
+  queued: { tag: "queued" },
+  creating: { tag: "creating" },
+} as const satisfies Record<TerminalCreateState["tag"], TerminalCreateState>;
 
 type CreateDecision = { kind: "start"; directory: string } | { kind: "wait" } | { kind: "drop" };
 
@@ -64,12 +74,11 @@ export function createTerminalCreateQueue(
 ): TerminalCreateQueue {
   const { serverId, workspaceId } = workspace;
   const listeners = new Set<() => void>();
-  let state: TerminalCreateState = IDLE;
-  let queuedRequest: WorkspaceTerminalCreateRequest | null = null;
-  let conditions: TerminalCreateConditions | null = null;
+  let state: QueueState = IDLE;
+  let observer: { conditions: TerminalCreateConditions } | null = null;
   let isDisposed = false;
 
-  function setState(next: TerminalCreateState): void {
+  function setState(next: QueueState): void {
     state = next;
     for (const listener of Array.from(listeners)) {
       listener();
@@ -108,23 +117,20 @@ export function createTerminalCreateQueue(
   }
 
   function drain(): void {
-    if (!queuedRequest) {
+    if (state.tag !== "queued") {
       return;
     }
-    const decision = decide(conditions);
+    const decision = decide(observer?.conditions ?? null);
     if (decision.kind === "start") {
-      const request = queuedRequest;
-      queuedRequest = null;
-      void create(request, decision.directory);
+      void create(state.request, decision.directory);
     } else if (decision.kind === "drop") {
-      queuedRequest = null;
       setState(IDLE);
       host.terminals.notify({ kind: "directoryUnavailable" });
     }
   }
 
   return {
-    getSnapshot: () => state,
+    getSnapshot: () => PHASES[state.tag],
     subscribe(listener) {
       listeners.add(listener);
       return () => {
@@ -135,14 +141,13 @@ export function createTerminalCreateQueue(
       if (isDisposed || state.tag !== "idle") {
         return;
       }
-      const decision = decide(conditions);
+      const decision = decide(observer?.conditions ?? null);
       if (decision.kind === "start") {
         void create(request, decision.directory);
       } else if (decision.kind === "drop") {
         host.terminals.notify({ kind: "directoryUnavailable" });
       } else {
-        queuedRequest = request;
-        setState(QUEUED);
+        setState({ tag: "queued", request });
         host.terminals.notify({ kind: "queued" });
       }
     },
@@ -150,19 +155,19 @@ export function createTerminalCreateQueue(
       if (isDisposed) {
         return () => {};
       }
-      conditions = next;
+      const registration = { conditions: next };
+      observer = registration;
       drain();
       return () => {
-        if (conditions === next) {
-          conditions = null;
+        if (observer === registration) {
+          observer = null;
         }
       };
     },
     dispose() {
       isDisposed = true;
-      conditions = null;
-      if (queuedRequest) {
-        queuedRequest = null;
+      observer = null;
+      if (state.tag === "queued") {
         setState(IDLE);
       }
     },
