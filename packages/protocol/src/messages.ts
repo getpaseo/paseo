@@ -138,7 +138,11 @@ import { CLIENT_CAPS } from "./client-capabilities.js";
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
 import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "./agent-title-limits.js";
 import { AgentProviderSchema } from "./provider-manifest.js";
-import { ProviderPaseoToolsPolicySchema } from "./provider-config.js";
+import {
+  PROVIDER_ID_PATTERN,
+  ProviderOverrideSchema,
+  ProviderProfileModelSchema,
+} from "./provider-config.js";
 import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
 import {
@@ -245,23 +249,26 @@ export const HexColorSchema = z
   .string()
   .regex(/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/, "Must be a hex color");
 
-const MutableDaemonProviderModelSchema = z
-  .object({
-    id: z.string().min(1),
-    label: z.string().min(1),
-    description: z.string().optional(),
-    isDefault: z.boolean().optional(),
-  })
-  .passthrough();
+const MutableDaemonProviderModelSchema = ProviderProfileModelSchema.passthrough();
 
-const MutableDaemonProviderConfigSchema = z
-  .object({
-    paseoTools: ProviderPaseoToolsPolicySchema.optional(),
-    enabled: z.boolean().optional(),
-    additionalModels: z.array(MutableDaemonProviderModelSchema).optional(),
-    shownModels: z.array(z.string()).optional(),
-  })
-  .passthrough();
+const MutableDaemonProviderConfigSchema = ProviderOverrideSchema.extend({
+  additionalModels: z.array(MutableDaemonProviderModelSchema).optional(),
+  models: z.array(MutableDaemonProviderModelSchema).optional(),
+}).passthrough();
+
+const MutableDaemonProviderPatchMapSchema = z
+  .record(z.string(), MutableDaemonProviderConfigSchema)
+  .superRefine((providers, ctx) => {
+    for (const providerId of Object.keys(providers)) {
+      if (!PROVIDER_ID_PATTERN.test(providerId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [providerId],
+          message: `Provider ID "${providerId}" must match ${PROVIDER_ID_PATTERN}.`,
+        });
+      }
+    }
+  });
 
 const MutableStructuredGenerationProviderSchema = z
   .object({
@@ -400,9 +407,7 @@ export const MutableDaemonConfigPatchSchema = z
     usage: z.object({ enabled: z.boolean() }).optional(),
     // COMPAT(legacyToolsConfig): added in v0.18.2, keep while older clients patch browserTools.enabled.
     browserTools: MutableBrowserToolsConfigSchema.partial().optional(),
-    providers: z
-      .record(z.string(), MutableDaemonProviderConfigSchema.partial().passthrough())
-      .optional(),
+    providers: MutableDaemonProviderPatchMapSchema.optional(),
     removeProviders: z.array(z.string().min(1)).optional(),
     metadataGeneration: MutableMetadataGenerationConfigPatchSchema.optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
@@ -559,6 +564,7 @@ export const ProviderSnapshotEntrySchema = z.object({
   status: ProviderStatusSchema,
   enabled: z.boolean().optional().default(true),
   source: z.enum(["builtin", "custom"]).optional(),
+  extends: z.string().optional(),
   error: z.string().optional(),
   models: z.array(AgentModelDefinitionSchema).optional(),
   modes: z.array(AgentModeSchema).optional(),

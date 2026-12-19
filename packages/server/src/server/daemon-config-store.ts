@@ -6,7 +6,7 @@ import {
   type DaemonMcpServerConfig,
   type PersistedConfig,
 } from "./persisted-config.js";
-import { ProviderOverrideSchema } from "./agent/provider-launch-config.js";
+import { ProviderOverrideSchema, ProviderOverridesSchema } from "./agent/provider-launch-config.js";
 import {
   convertLegacyClaudeUltracode,
   convertLegacyOptions,
@@ -679,25 +679,26 @@ export class DaemonConfigStore {
     return foldConfigProfiles({
       config: submittedPatch,
       // The provider graph this request will commit, so `extends` survives a partial edit.
-      providers: deepMerge(this.current.providers ?? {}, submittedPatch.providers ?? {}),
+      providers: applyMutableProviderConfigToOverrides(
+        this.current.providers,
+        submittedPatch.providers,
+      ),
       source: "client write",
       held: this.current.agentProfiles,
     });
   }
 
-  private async applySupportedPatch(
-    parsedPatch: SupportedMutableConfigPatch,
-  ): Promise<MutableDaemonConfig> {
-    if (parsedPatch.relay?.enabled !== undefined && !this.relayEnabledMutable) {
-      throw new Error(
-        "Relay is controlled by a daemon launch override. Remove PASEO_RELAY_ENABLED or the relay CLI flag before changing it here.",
-      );
-    }
-    const { removeProviders = [], ...submittedPatch } = parsedPatch;
-    const patch = this.foldPatchProfiles(submittedPatch);
-    const { features: speechPatch, ...configPatch } = patch;
-    const removedProviders = Array.from(new Set(removeProviders));
+  private buildPatchedDaemonConfig(input: {
+    parsedPatch: SupportedMutableConfigPatch;
+    patch: SupportedMutableConfigPatch;
+    removedProviders: readonly string[];
+  }): MutableDaemonConfig {
+    const { parsedPatch, patch, removedProviders } = input;
+    const { features: speechPatch, providers: providersPatch, ...configPatch } = patch;
     const merged = deepMerge(this.current, configPatch);
+    if (providersPatch !== undefined) {
+      merged.providers = mergePatchedProviderOverrides(this.current.providers, providersPatch);
+    }
     merged.providers = withNormalizedProvidersShownModels(merged.providers);
     syncToolsConfigOnMerged(merged, this.current, patch);
     if (speechPatch !== undefined) Object.assign(merged, this.readPatchedSpeech(speechPatch));
@@ -714,6 +715,21 @@ export class DaemonConfigStore {
       ),
     );
     assertPluginsDisableAllowed(next);
+    return next;
+  }
+
+  private async applySupportedPatch(
+    parsedPatch: SupportedMutableConfigPatch,
+  ): Promise<MutableDaemonConfig> {
+    if (parsedPatch.relay?.enabled !== undefined && !this.relayEnabledMutable) {
+      throw new Error(
+        "Relay is controlled by a daemon launch override. Remove PASEO_RELAY_ENABLED or the relay CLI flag before changing it here.",
+      );
+    }
+    const { removeProviders = [], ...submittedPatch } = parsedPatch;
+    const patch = this.foldPatchProfiles(submittedPatch);
+    const removedProviders = Array.from(new Set(removeProviders));
+    const next = this.buildPatchedDaemonConfig({ parsedPatch, patch, removedProviders });
 
     const configChanged = !isEqualValue(this.current, next);
 
@@ -725,7 +741,7 @@ export class DaemonConfigStore {
     if (
       !configChanged &&
       removedProviders.length === 0 &&
-      speechPatch === undefined &&
+      patch.features === undefined &&
       !profilesStaleOnDisk
     ) {
       return this.current;
@@ -1278,4 +1294,24 @@ function restartRecoveryPatch(patch: SupportedMutableConfigPatch) {
     ...(patch.resumeOnStartup !== undefined ? { resumeOnStartup: patch.resumeOnStartup } : {}),
     ...(patch.resumePrompt !== undefined ? { resumePrompt: patch.resumePrompt } : {}),
   };
+}
+
+function mergePatchedProviderOverrides(
+  currentProviders: MutableDaemonConfig["providers"] | undefined,
+  providersPatch: NonNullable<SupportedMutableConfigPatch["providers"]>,
+): Record<string, ProviderOverride> {
+  const mergedProviders =
+    applyMutableProviderConfigToOverrides(currentProviders, providersPatch) ?? {};
+  // The wire patch is partial, so completeness rules apply to the merged entries. They are the
+  // same rules config.json is loaded with.
+  const patchedProviders: Record<string, ProviderOverride> = {};
+  for (const providerId of Object.keys(providersPatch)) {
+    const merged = mergedProviders[providerId];
+    if (merged) patchedProviders[providerId] = merged;
+  }
+  const validation = ProviderOverridesSchema.safeParse(patchedProviders);
+  if (!validation.success) {
+    throw new Error(validation.error.issues[0]?.message ?? "Invalid provider configuration.");
+  }
+  return mergedProviders;
 }

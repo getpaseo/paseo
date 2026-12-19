@@ -666,11 +666,11 @@ function createProviderWithFakeAppServer(
   appServer: FakeCodexAppServer,
   options?: {
     runtimeSettings?: ConstructorParameters<typeof CodexAppServerAgentClient>[1];
-    customProvider?: { id: string; label: string; extends: string };
+    providerInstance?: { id: string; label: string; extends: string | null };
   },
 ): CodexAppServerAgentClient {
   const provider = new CodexAppServerAgentClient(createTestLogger(), options?.runtimeSettings, {
-    customProvider: options?.customProvider,
+    providerInstance: options?.providerInstance,
     appServerProcess: createFakeCodexAppServerProcess(() => appServer.child),
   });
   const internals = castInternals<{
@@ -5268,6 +5268,77 @@ describe("Codex app-server provider", () => {
         kind: "skill",
       });
       expect(workspaceGitService.resolveRepoRoot).toHaveBeenCalledWith(cwd);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  test("a derived codex profile discovers repo skills through the registry's WorkspaceGitService", async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "codex-derived-skills-"));
+    const repoRoot = path.join(tempDir, "repo");
+    const cwd = path.join(repoRoot, "packages", "app");
+    const skillDir = path.join(repoRoot, ".codex", "skills", "derived-shipper");
+    const fakeAppServerPath = path.join(tempDir, "fake-codex-app-server.cjs");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: derived-shipper\ndescription: Ship from a derived profile.\n---\n",
+    );
+    // Codex's own skills/list fails, so the client falls back to filesystem discovery.
+    writeFileSync(
+      fakeAppServerPath,
+      `
+if (process.argv.includes("--version")) {
+  console.log("codex-cli 0.128.0");
+  process.exit(0);
+}
+let buffer = "";
+process.stdin.on("data", (chunk) => {
+  buffer += chunk.toString();
+  for (;;) {
+    const newlineIndex = buffer.indexOf("\\n");
+    if (newlineIndex === -1) break;
+    const line = buffer.slice(0, newlineIndex).trim();
+    buffer = buffer.slice(newlineIndex + 1);
+    if (!line) continue;
+    const message = JSON.parse(line);
+    const reply =
+      message.method === "skills/list"
+        ? { id: message.id, error: { message: "skills unavailable" } }
+        : { id: message.id, result: message.method === "model/list" || message.method === "collaborationMode/list" ? { data: [] } : {} };
+    process.stdout.write(JSON.stringify(reply) + "\\n");
+  }
+});
+`,
+    );
+
+    try {
+      const registry = buildProviderRegistry(createTestLogger(), {
+        workspaceGitService: { resolveRepoRoot: async () => repoRoot },
+        providerOverrides: {
+          "codex-work": {
+            extends: "codex",
+            label: "Codex Work",
+            command: [process.execPath, fakeAppServerPath],
+            env: { CODEX_HOME: path.join(tempDir, "codex-home") },
+          },
+        },
+      });
+      const session = await registry["codex-work"]
+        .createClient(createTestLogger())
+        .createSession(createConfig({ cwd, provider: "codex-work" }));
+
+      try {
+        await expect(session.listCommands!()).resolves.toContainEqual({
+          name: "derived-shipper",
+          description: "Ship from a derived profile.",
+          argumentHint: "",
+          kind: "skill",
+        });
+      } finally {
+        await session.close();
+      }
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
@@ -10901,7 +10972,7 @@ describe("Codex importable sessions", () => {
       runtimeSettings: {
         env: { OPENAI_BASE_URL: "https://llm.example.test/v1", OPENAI_API_KEY: "test-key" },
       },
-      customProvider: { id: "my-codex", label: "My Codex", extends: "codex" },
+      providerInstance: { id: "my-codex", label: "My Codex", extends: "codex" },
     });
 
     const sessions = await provider.listImportableSessions({ cwd: "/workspace/project-a" });
@@ -10930,7 +11001,7 @@ describe("Codex importable sessions", () => {
         runtimeSettings: {
           env: { OPENAI_BASE_URL: "https://llm.example.test/v1", OPENAI_API_KEY: "test-key" },
         },
-        customProvider: { id: providerId, label: "Custom Codex", extends: "codex" },
+        providerInstance: { id: providerId, label: "Custom Codex", extends: "codex" },
       });
 
       const sessions = await provider.listImportableSessions({ cwd: "/workspace/project-a" });

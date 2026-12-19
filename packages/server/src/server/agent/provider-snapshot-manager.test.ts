@@ -522,7 +522,65 @@ describe("ProviderSnapshotManager public surface", () => {
     try {
       expect(manager.hasProvider("claude")).toBe(true);
       expect(manager.hasProvider("zai-claude")).toBe(true);
+      const entries = manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry);
+      expect(entries).toContainEqual(
+        expect.objectContaining({ provider: "zai-claude", extends: "claude", source: "custom" }),
+      );
+      expect(entries.find((entry) => entry.provider === "claude")).not.toHaveProperty("extends");
       expect(manager.hasProvider("not-a-provider" as AgentProvider)).toBe(false);
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test("derived plugin providers emit extends and inherit base iconSvg while non-derived entries omit extends", () => {
+    const iconSvg = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z" /></svg>';
+    const registration: ProviderRegistration = {
+      id: "icon-provider",
+      label: "Icon Provider",
+      icon: iconSvg,
+      async connect() {
+        throw new Error("not opened by this test");
+      },
+    };
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      providerOverrides: {
+        "icon-work": { extends: "icon-provider", label: "Icon Work", enabled: true },
+        "custom-acp": {
+          extends: "acp",
+          label: "Custom ACP",
+          command: ["custom-acp", "--acp"],
+          enabled: true,
+        },
+        "missing-base": {
+          extends: "missing-plugin",
+          label: "Missing Base",
+          enabled: true,
+        },
+      },
+    });
+
+    try {
+      manager.replacePluginProviders([registration]);
+      const entries = manager.getSnapshot("/tmp/project").records.map(({ entry }) => entry);
+      const byId = new Map(entries.map((entry) => [entry.provider, entry]));
+
+      expect(byId.get("icon-provider")).toMatchObject({
+        provider: "icon-provider",
+        iconSvg,
+      });
+      expect(byId.get("icon-provider")).not.toHaveProperty("extends");
+
+      expect(byId.get("icon-work")).toMatchObject({
+        provider: "icon-work",
+        extends: "icon-provider",
+        iconSvg,
+        source: "custom",
+      });
+
+      expect(byId.get("custom-acp")).not.toHaveProperty("extends");
+      expect(byId.get("missing-base")).not.toHaveProperty("extends");
     } finally {
       manager.destroy();
     }
@@ -1930,7 +1988,7 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
       const before = cwds.map(getCodexEntry);
       const definition = manager.getAgentManagerProviderState().providerDefinitions.codex;
       manager.applyMutableProviderConfig(
-        { ...config, claude: { enabled: true, label: "Renamed" } },
+        { ...config, claude: { enabled: true, env: { CLAUDE_RELOAD: "1" } } },
         { replace: true },
       );
       expect(cwds.map(getCodexEntry)).toEqual(before);
@@ -1940,7 +1998,7 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
       const listener = vi.fn();
       manager.on("change", listener);
       manager.applyMutableProviderConfig(
-        { ...config, claude: { label: "Renamed", enabled: true } },
+        { ...config, claude: { env: { CLAUDE_RELOAD: "1" }, enabled: true } },
         { replace: true },
       );
       for (const cwd of cwds) await manager.warmUpSnapshotForCwd({ cwd });
@@ -2214,9 +2272,9 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
 
 describe("ProviderSnapshotManager lifecycle", () => {
   test("owns every materialized client generation until daemon shutdown", async () => {
-    const providerConfig = (label: string) => ({
+    const providerConfig = (generation: string) => ({
       claude: { enabled: false },
-      codex: { enabled: true, label },
+      codex: { enabled: true, env: { CODEX_GEN: generation } },
       copilot: { enabled: false },
       omp: { enabled: false },
       opencode: { enabled: false },
@@ -3325,7 +3383,7 @@ test.each(["configuration", "shutdown", "destroy"])(
       if (action === "configuration") {
         manager.applyMutableProviderConfig({
           ...PUBLICATION_PROVIDERS,
-          pi: { enabled: true, label: "Updated" },
+          pi: { enabled: true, env: { PI_RELOAD: "1" } },
         });
         await expect.poll(() => queuedSettled).toBe(true);
         // Replacing configuration must not reset the budget for still-active probes.
@@ -4558,5 +4616,274 @@ test("listProviderEnvironments isolates per-provider resolveUsageLaunch failures
     warn.mockRestore();
     await manager.shutdown();
     manager.destroy();
+  }
+});
+
+test("unknown extends target reports error on that instance while all other providers load normally", async () => {
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      ...PUBLICATION_PROVIDERS,
+      "broken-derived": {
+        extends: "unregistered-plugin",
+        label: "Broken Derived",
+        enabled: true,
+      },
+    },
+    extraClients: {
+      codex: createExtraClient("codex", {
+        isAvailable: async () => true,
+        fetchCatalog: async () => ({
+          models: [{ provider: "codex", id: "gpt-5", label: "GPT-5" }],
+          modes: [],
+        }),
+      }),
+    },
+  });
+
+  try {
+    const broken = await manager.getProvider({ provider: "broken-derived", wait: true });
+    expect(broken).toMatchObject({
+      provider: "broken-derived",
+      status: "error",
+      enabled: true,
+      label: "Broken Derived",
+      error: expect.stringContaining("unregistered-plugin"),
+    });
+
+    const codex = await manager.getProvider({ provider: "codex", wait: true });
+    expect(codex).toMatchObject({
+      provider: "codex",
+      status: "ready",
+      models: [{ id: "gpt-5", label: "GPT-5" }],
+    });
+
+    manager.replacePluginProviders([
+      {
+        id: "unregistered-plugin",
+        label: "Registered Later",
+        async connect() {
+          let emit: ((event: ProviderEvent) => void) | undefined;
+          return {
+            version: 1,
+            capabilities: ["prompt.message"],
+            async send(input) {
+              if (input.type === "catalog") {
+                emit?.({
+                  type: "catalog",
+                  requestId: input.requestId,
+                  catalog: { models: [], modes: [] },
+                });
+              }
+            },
+            onEvent: (listener) => {
+              emit = listener;
+              return () => {
+                emit = undefined;
+              };
+            },
+            async close() {},
+          };
+        },
+      },
+    ]);
+    const recovered = await manager.getProvider({ provider: "broken-derived", wait: true });
+    expect(recovered).toMatchObject({
+      provider: "broken-derived",
+      status: "ready",
+      label: "Broken Derived",
+    });
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
+test("renaming a provider label preserves its model catalog and does not re-run discovery", async () => {
+  let fetches = 0;
+  const models: AgentModelDefinition[] = [
+    { provider: "codex", id: "gpt-5", label: "GPT-5" },
+    { provider: "codex", id: "gpt-5-mini", label: "GPT-5 Mini" },
+  ];
+  const baseOverrides = {
+    claude: { enabled: false },
+    codex: { enabled: true, label: "Codex Initial" },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+    omp: { enabled: false },
+  };
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: baseOverrides,
+    extraClients: {
+      codex: createExtraClient("codex", {
+        async isAvailable() {
+          return true;
+        },
+        async fetchCatalog() {
+          fetches++;
+          return { models, modes: [] };
+        },
+      }),
+    },
+  });
+
+  try {
+    const cwd = resolve("/tmp/rename-preserves-catalog");
+    await manager.warmUpSnapshotForCwd({ cwd, providers: ["codex"] });
+    const beforeEntry = await manager.getProvider({ cwd, provider: "codex", wait: false });
+    const beforeClient = manager.getAgentManagerProviderState().clients.codex;
+    expect(fetches).toBe(1);
+    expect(beforeEntry).toMatchObject({ status: "ready", label: "Codex Initial", models });
+
+    manager.applyMutableProviderConfig(
+      { ...baseOverrides, codex: { enabled: true, label: "Codex Renamed" } },
+      { replace: true },
+    );
+
+    const afterEntry = await manager.getProvider({ cwd, provider: "codex", wait: true });
+    expect(afterEntry).toMatchObject({
+      status: "ready",
+      label: "Codex Renamed",
+      models,
+      fetchedAt: beforeEntry.fetchedAt,
+    });
+    expect(fetches).toBe(1);
+    expect(manager.getAgentManagerProviderState().clients.codex).toBe(beforeClient);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
+/** An on-demand plugin whose catalog is one model, so persistence and reloads can be observed. */
+function createOnDemandCatalogPlugin(input: {
+  id: string;
+  modelId: string;
+  onCatalogRequest?: () => void;
+  onClose?: () => void;
+}): ProviderRegistration {
+  return {
+    id: input.id,
+    label: input.id,
+    catalogRefresh: "on_demand",
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        async send(request) {
+          if (request.type !== "catalog") return;
+          input.onCatalogRequest?.();
+          listener?.({
+            type: "catalog",
+            requestId: request.requestId,
+            catalog: { models: [{ id: input.modelId, label: input.modelId }], modes: [] },
+          });
+        },
+        onEvent(next) {
+          listener = next;
+          return () => {
+            listener = undefined;
+          };
+        },
+        async close() {
+          input.onClose?.();
+        },
+      };
+    },
+  };
+}
+
+test("a plugin registered after a restart hydrates its saved catalog instead of fetching again", async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-plugin-restart-catalog-"));
+  let catalogRequests = 0;
+  const registration = createOnDemandCatalogPlugin({
+    id: "restart-plugin",
+    modelId: "saved-model",
+    onCatalogRequest: () => (catalogRequests += 1),
+  });
+  // Each run is one daemon lifetime: it shuts down once, which also flushes the saved catalog.
+  const runDaemon = async (run: (manager: ProviderSnapshotManager) => Promise<void>) => {
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      catalogCachePath: join(cacheDir, "catalog.json"),
+      providerOverrides: PUBLICATION_PROVIDERS,
+    });
+    try {
+      manager.replacePluginProviders([registration]);
+      await run(manager);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  };
+  const cwd = resolve("/tmp/plugin-restart-catalog");
+
+  try {
+    await runDaemon(async (firstRun) => {
+      await firstRun.warmUpSnapshotForCwd({ cwd });
+      expect(catalogRequests).toBe(1);
+    });
+    await runDaemon(async (secondRun) => {
+      await secondRun.warmUpSnapshotForCwd({ cwd });
+      const entry = await secondRun.getProvider({ cwd, provider: "restart-plugin", wait: false });
+      expect(entry.models?.map((model) => model.id)).toEqual(["saved-model"]);
+      expect(catalogRequests).toBe(1);
+    });
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("replacing a plugin registration replaces clients and refreshes catalogs for derived providers", async () => {
+  const closed: string[] = [];
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-derived-plugin-catalog-"));
+  const createPluginRegistration = (generation: string): ProviderRegistration =>
+    createOnDemandCatalogPlugin({
+      id: "base-plugin",
+      modelId: `${generation}-model`,
+      onClose: () => closed.push(generation),
+    });
+
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    catalogCachePath: join(cacheDir, "catalog.json"),
+    providerOverrides: {
+      claude: { enabled: false },
+      codex: { enabled: false },
+      copilot: { enabled: false },
+      opencode: { enabled: false },
+      pi: { enabled: false },
+      omp: { enabled: false },
+      "derived-plugin": {
+        extends: "base-plugin",
+        label: "Derived Plugin",
+      },
+    },
+  });
+
+  try {
+    const cwd = resolve("/tmp/derived-plugin-replace");
+    manager.replacePluginProviders([createPluginRegistration("v1")]);
+    await manager.warmUpSnapshotForCwd({ cwd });
+    const firstClient = manager.getAgentManagerProviderState().clients["derived-plugin"];
+    const firstEntry = await manager.getProvider({ cwd, provider: "derived-plugin", wait: false });
+    expect(firstEntry.models?.map((m) => m.id)).toEqual(["v1-model"]);
+
+    const state = manager.replacePluginProviders([createPluginRegistration("v2")]);
+    expect(state.retiredProviders).toContain("base-plugin");
+    expect(state.retiredProviders).toContain("derived-plugin");
+    expect(manager.getAgentManagerProviderState().clients["derived-plugin"]).not.toBe(firstClient);
+
+    await manager.warmUpSnapshotForCwd({ cwd });
+    const nextEntry = await manager.getProvider({ cwd, provider: "derived-plugin", wait: false });
+    expect(nextEntry.models?.map((m) => m.id)).toEqual(["v2-model"]);
+    expect(closed).toContain("v1");
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+    rmSync(cacheDir, { recursive: true, force: true });
   }
 });

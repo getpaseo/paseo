@@ -628,19 +628,35 @@ export class ProviderSnapshotManager {
     this.createAgentManagerState(this.generation.definitions, clients);
     this.pluginProviders.replace(registrations);
     const plugins = this.pluginProviders.definitions();
-    const retiredProviders = Object.keys(previousPlugins).filter(
-      (provider) =>
-        previousPlugins[provider] !== plugins[provider] &&
-        !this.providerOverrides?.[provider]?.extends,
-    );
+    const pluginRegistrationChanged = (providerId: string | null | undefined): boolean =>
+      Boolean(
+        providerId &&
+        previousPlugins[providerId] !== plugins[providerId] &&
+        !this.providerOverrides?.[providerId]?.extends,
+      );
+    // The first registration after startup has no previous one, and its saved catalog is valid.
+    const pluginRegistrationReplaced = (providerId: string | null | undefined): boolean =>
+      Boolean(providerId && previousPlugins[providerId]) && pluginRegistrationChanged(providerId);
+    const anyRegistrationChanged = (...ids: Array<string | null | undefined>) =>
+      ids.some(pluginRegistrationChanged);
+    const anyRegistrationReplaced = (...ids: Array<string | null | undefined>) =>
+      ids.some(pluginRegistrationReplaced);
+    const retiredProviders = Array.from(
+      new Set([...Object.keys(previousPlugins), ...this.generation.order]),
+    ).filter((provider) => {
+      const baseId = this.generation.definitions[provider]?.derivedFromProviderId;
+      return anyRegistrationChanged(provider, baseId);
+    });
     const definitions = this.buildRegistry(this.runtimeSettings, this.providerOverrides);
     const changed = new Set<AgentProvider>();
     for (const provider of new Set([...this.generation.order, ...Object.keys(definitions)])) {
       const before = this.generation.definitions[provider];
       const after = definitions[provider];
-      const registrationChanged =
-        previousPlugins[provider] !== plugins[provider] &&
-        !this.providerOverrides?.[provider]?.extends;
+      const registrationChanged = anyRegistrationChanged(
+        provider,
+        before?.derivedFromProviderId,
+        after?.derivedFromProviderId,
+      );
       if (
         registrationChanged ||
         !before ||
@@ -649,7 +665,17 @@ export class ProviderSnapshotManager {
       ) {
         changed.add(provider);
         delete clients[provider];
-      } else {
+        // A replaced plugin can serve different models under an unchanged cache key.
+        if (
+          anyRegistrationReplaced(
+            provider,
+            before?.derivedFromProviderId,
+            after?.derivedFromProviderId,
+          )
+        ) {
+          this.catalogCache?.deleteProvider(provider);
+        }
+      } else if (isDeepStrictEqual(before.presentation, after.presentation)) {
         definitions[provider] = before;
       }
     }
@@ -1020,7 +1046,7 @@ export class ProviderSnapshotManager {
       if (!before || !after || !isDeepStrictEqual(before.configuration, after.configuration)) {
         changed.add(provider);
         delete clients[provider];
-      } else {
+      } else if (isDeepStrictEqual(before.presentation, after.presentation)) {
         definitions[provider] = before;
       }
     }
@@ -1288,9 +1314,15 @@ export class ProviderSnapshotManager {
         discoveryLimit: previous?.discoveryLimit ?? pLimit({ concurrency: 4, rejectOnClear: true }),
         initial: identifyEntry({
           provider,
-          status: definition.enabled ? "loading" : "unavailable",
+          status: initialProviderStatus(definition),
           enabled: definition.enabled,
+          ...(definition.enabled && definition.configurationError
+            ? { error: definition.configurationError }
+            : {}),
           source: custom ? "custom" : "builtin",
+          ...(definition.derivedFromProviderId
+            ? { extends: definition.derivedFromProviderId }
+            : {}),
           label: definition.label,
           description: definition.description,
           iconSvg: definition.iconSvg,
@@ -1303,16 +1335,26 @@ export class ProviderSnapshotManager {
     return { definitions, order, providerStates, shownModels: collectShownModels(overrides) };
   }
 
-  /** The record a snapshot publishes: the provider's result with the current shown models. */
+  /** The record a snapshot publishes: the provider's result with current presentation and shown models. */
   private publishedRecord(record: ProviderSnapshotRecord): ProviderSnapshotRecord {
     const shownModels = this.generation.shownModels.get(record.entry.provider);
-    if (isDeepStrictEqual(record.entry.shownModels, shownModels)) return record;
+    const definition = this.generation.definitions[record.entry.provider];
+    const label = definition?.label ?? record.entry.label;
+    const description = definition?.description ?? record.entry.description;
+    const matchesPublished = (entry: ProviderSnapshotEntry) =>
+      isDeepStrictEqual(entry.shownModels, shownModels) &&
+      entry.label === label &&
+      entry.description === description;
+    if (matchesPublished(record.entry)) return record;
     const cached = this.shownModelRecords.get(record);
-    if (cached && isDeepStrictEqual(cached.entry.shownModels, shownModels)) return cached;
+    if (cached && matchesPublished(cached.entry)) return cached;
     const { shownModels: _previous, ...entry } = record.entry;
-    const published = identifyEntry(
-      shownModels ? { ...entry, shownModels: [...shownModels] } : entry,
-    );
+    const published = identifyEntry({
+      ...entry,
+      ...(label !== undefined ? { label } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(shownModels ? { shownModels: [...shownModels] } : {}),
+    });
     this.shownModelRecords.set(record, published);
     return published;
   }
@@ -1664,7 +1706,7 @@ export class ProviderSnapshotManager {
         );
       }
       const fetchedAt = new Date().toISOString();
-      setEntry(
+      const published = setEntry(
         {
           ...base,
           defaultModeId:
@@ -1679,7 +1721,9 @@ export class ProviderSnapshotManager {
         },
         { incomplete: configuredCatalog.incomplete === true },
       );
+      // A catalog from a retired generation must not become the saved one.
       if (
+        published &&
         this.catalogCache &&
         discovered &&
         rawCatalog.incomplete !== true &&
@@ -1878,6 +1922,12 @@ function collectShownModels(
     if (unique.length > 0) shownModels.set(provider, unique);
   }
   return shownModels;
+}
+
+function initialProviderStatus(definition: ProviderDefinition): ProviderSnapshotEntry["status"] {
+  if (!definition.enabled) return "unavailable";
+  if (definition.configurationError) return "error";
+  return "loading";
 }
 
 function identifyEntry(entry: ProviderSnapshotEntry): ProviderSnapshotRecord {
