@@ -321,17 +321,88 @@ function combosEqual(left: KeyCombo, right: KeyCombo): boolean {
   );
 }
 
-// --- Static conflicts ---
+// --- Static conflicts & index helpers ---
 
-function acceptedKeys(combo: KeyCombo): Set<string> | null {
-  if (combo.key === undefined) {
-    return null;
+const DIGIT_1_TO_9_CODES = [
+  "Digit1",
+  "Digit2",
+  "Digit3",
+  "Digit4",
+  "Digit5",
+  "Digit6",
+  "Digit7",
+  "Digit8",
+  "Digit9",
+] as const;
+
+const MOD_MASK_COUNT = 16;
+const SCOPE_PARTITION_THRESHOLD = 16;
+const UNICODE_LETTER_RE = /^\p{Letter}$/u;
+
+function comboModMask(combo: KeyCombo, mac: boolean): number {
+  const meta = Boolean(combo.meta || (mac && combo.mod));
+  const ctrl = Boolean(combo.ctrl || (!mac && combo.mod));
+  return (meta ? 8 : 0) | (ctrl ? 4 : 0) | (combo.alt ? 2 : 0) | (combo.shift ? 1 : 0);
+}
+
+function eventModMask(event: KeyboardShortcutInput): number {
+  return (
+    (event.metaKey ? 8 : 0) |
+    (event.ctrlKey ? 4 : 0) |
+    (event.altKey ? 2 : 0) |
+    (event.shiftKey ? 1 : 0)
+  );
+}
+
+function isDigit1To9Code(code: string): boolean {
+  if (code.length !== 6 || !code.startsWith("Digit")) return false;
+  const ch = code.charCodeAt(5);
+  return ch >= 49 && ch <= 57;
+}
+
+function isAsciiLowerLetter(value: string): boolean {
+  if (value.length !== 1) return false;
+  const ch = value.charCodeAt(0);
+  return ch >= 97 && ch <= 122;
+}
+
+function isNonAsciiLetter(rawKey: string, lowerKey: string): boolean {
+  if (rawKey.length === 0) return false;
+  if (rawKey.length === 1 && rawKey.charCodeAt(0) < 128) return false;
+  return !isAsciiLowerLetter(lowerKey) && UNICODE_LETTER_RE.test(rawKey);
+}
+
+function comboMatchesByKey(combo: KeyCombo, eventKey: string): boolean {
+  return (
+    eventKey === combo.key ||
+    (combo.shift === true && combo.shiftedKey !== undefined && eventKey === combo.shiftedKey)
+  );
+}
+
+function whenCanMatchMac(when: When | undefined, mac: boolean): boolean {
+  if (when === undefined) return true;
+  if (!isClauseList(when)) {
+    return when.mac === undefined || when.mac === mac;
   }
-  const keys = new Set<string>([combo.key.toLowerCase()]);
-  if (combo.shift === true && combo.shiftedKey !== undefined) {
-    keys.add(combo.shiftedKey.toLowerCase());
+  for (let i = 0; i < when.length; i += 1) {
+    const clause = when[i];
+    if (clause.mac === undefined || clause.mac === mac) return true;
   }
-  return keys;
+  return false;
+}
+
+function singleScopeOf(when: When | undefined): string | null {
+  if (when === undefined || isClauseList(when)) return null;
+  return typeof when.scope === "string" ? when.scope : null;
+}
+
+function pushToMapList<K, V>(map: Map<K, V[]>, key: K, value: V): void {
+  const existing = map.get(key);
+  if (existing === undefined) {
+    map.set(key, [value]);
+  } else {
+    existing.push(value);
+  }
 }
 
 function usesCodeFallback(combo: KeyCombo): boolean {
@@ -339,34 +410,35 @@ function usesCodeFallback(combo: KeyCombo): boolean {
 }
 
 function modifiersMatchOnPlatform(left: KeyCombo, right: KeyCombo, mac: boolean): boolean {
-  const leftMeta = Boolean(left.meta || (mac && left.mod));
-  const rightMeta = Boolean(right.meta || (mac && right.mod));
-  const leftCtrl = Boolean(left.ctrl || (!mac && left.mod));
-  const rightCtrl = Boolean(right.ctrl || (!mac && right.mod));
-  return (
-    leftMeta === rightMeta &&
-    leftCtrl === rightCtrl &&
-    Boolean(left.alt) === Boolean(right.alt) &&
-    Boolean(left.shift) === Boolean(right.shift)
-  );
+  return comboModMask(left, mac) === comboModMask(right, mac);
 }
 
 function isDigitWildcardOverlap(leftCode: string, rightCode: string): boolean {
-  if (leftCode === "Digit" && rightCode === "Digit") return true;
-  if (leftCode === "Digit" && /^Digit[1-9]$/.test(rightCode)) return true;
-  return rightCode === "Digit" && /^Digit[1-9]$/.test(leftCode);
+  if (leftCode === "Digit") {
+    return rightCode === "Digit" || isDigit1To9Code(rightCode);
+  }
+  return rightCode === "Digit" && isDigit1To9Code(leftCode);
 }
 
 function keysOverlap(left: KeyCombo, right: KeyCombo): boolean {
   if (usesCodeFallback(left) || usesCodeFallback(right)) {
     return true;
   }
-  const leftKeys = acceptedKeys(left);
-  const rightKeys = acceptedKeys(right);
-  if (!leftKeys || !rightKeys) {
+  const leftKey = left.key;
+  const rightKey = right.key;
+  if (leftKey === undefined || rightKey === undefined) {
     return true;
   }
-  return [...leftKeys].some((key) => rightKeys.has(key));
+  const l1 = leftKey.toLowerCase();
+  const r1 = rightKey.toLowerCase();
+  if (l1 === r1) return true;
+  const l2 =
+    left.shift === true && left.shiftedKey !== undefined ? left.shiftedKey.toLowerCase() : null;
+  const r2 =
+    right.shift === true && right.shiftedKey !== undefined ? right.shiftedKey.toLowerCase() : null;
+  if (l2 !== null && l2 === r1) return true;
+  if (r2 !== null && (l1 === r2 || (l2 !== null && l2 === r2))) return true;
+  return false;
 }
 
 function combosOverlap(left: KeyCombo, right: KeyCombo, mac: boolean): boolean {
@@ -404,6 +476,32 @@ function whenOnPlatform(when: When | undefined, mac: boolean, desktop: boolean |
   return clauses;
 }
 
+function detectConflictForPlatform(
+  left: EffectiveKeybinding,
+  right: EffectiveKeybinding,
+  mac: boolean,
+  desktop: boolean | undefined,
+): KeybindingConflict | null {
+  if (left.id === right.id) {
+    return null;
+  }
+  const leftScope = singleScopeOf(left.when);
+  if (leftScope !== null) {
+    const rightScope = singleScopeOf(right.when);
+    if (rightScope !== null && leftScope !== rightScope) {
+      return null;
+    }
+  }
+  const kind = chordConflictKind(left.parsedChord, right.parsedChord, mac);
+  if (!kind) return null;
+  const leftWhen = whenOnPlatform(left.when, mac, desktop);
+  const rightWhen = whenOnPlatform(right.when, mac, desktop);
+  if (whenClausesOverlap(leftWhen, rightWhen)) {
+    return { binding: left, conflictingBinding: right, combo: left.combo, kind };
+  }
+  return null;
+}
+
 function detectConflict(
   left: EffectiveKeybinding,
   right: EffectiveKeybinding,
@@ -412,16 +510,13 @@ function detectConflict(
   if (left.id === right.id) {
     return null;
   }
-  for (const mac of options?.mac !== undefined ? [options.mac] : [true, false]) {
-    const kind = chordConflictKind(left.parsedChord, right.parsedChord, mac);
-    if (!kind) continue;
-    const leftWhen = whenOnPlatform(left.when, mac, options?.desktop);
-    const rightWhen = whenOnPlatform(right.when, mac, options?.desktop);
-    if (whenClausesOverlap(leftWhen, rightWhen)) {
-      return { binding: left, conflictingBinding: right, combo: left.combo, kind };
-    }
+  if (options?.mac !== undefined) {
+    return detectConflictForPlatform(left, right, options.mac, options.desktop);
   }
-  return null;
+  return (
+    detectConflictForPlatform(left, right, true, options?.desktop) ??
+    detectConflictForPlatform(left, right, false, options?.desktop)
+  );
 }
 
 export interface RankedBinding {
@@ -442,6 +537,188 @@ export function byPrecedence(left: RankedBinding, right: RankedBinding): number 
 }
 
 // --- Registry ---
+
+interface ModMaskDispatchBucket {
+  byKey: Map<string, EffectiveKeybinding[]> | null;
+  codeOnly: Map<string, EffectiveKeybinding[]> | null;
+  codeFallback: Map<string, EffectiveKeybinding[]> | null;
+  letterByCode: Map<string, EffectiveKeybinding[]> | null;
+  digit: EffectiveKeybinding[] | null;
+}
+
+type DispatchIndex = readonly [
+  Array<ModMaskDispatchBucket | null>,
+  Array<ModMaskDispatchBucket | null>,
+];
+
+type ConflictIndex = readonly [
+  Array<Map<string, EffectiveKeybinding[]> | null>,
+  Array<Map<string, EffectiveKeybinding[]> | null>,
+];
+
+function createEmptyDispatchIndex(): DispatchIndex {
+  return [
+    Array.from({ length: MOD_MASK_COUNT }, () => null),
+    Array.from({ length: MOD_MASK_COUNT }, () => null),
+  ];
+}
+
+function createEmptyConflictIndex(): ConflictIndex {
+  return [
+    Array.from({ length: MOD_MASK_COUNT }, () => null),
+    Array.from({ length: MOD_MASK_COUNT }, () => null),
+  ];
+}
+
+function createDispatchBucket(): ModMaskDispatchBucket {
+  return {
+    byKey: null,
+    codeOnly: null,
+    codeFallback: null,
+    letterByCode: null,
+    digit: null,
+  };
+}
+
+function collectBucketConflicts(
+  list: readonly EffectiveKeybinding[],
+  mac: boolean,
+  desktop: boolean | undefined,
+  conflicts: KeybindingConflict[],
+  seenPairs: Set<string> | null,
+  recordPairs: boolean,
+): void {
+  const checkPair = (left: EffectiveKeybinding, right: EffectiveKeybinding) => {
+    if (seenPairs !== null && !recordPairs) {
+      if (seenPairs.has(`${left.registeredAt}:${right.registeredAt}`)) return;
+    }
+    const conflict = detectConflictForPlatform(left, right, mac, desktop);
+    if (conflict) {
+      if (recordPairs && seenPairs !== null) {
+        seenPairs.add(`${left.registeredAt}:${right.registeredAt}`);
+      }
+      conflicts.push(conflict);
+    }
+  };
+
+  if (list.length <= SCOPE_PARTITION_THRESHOLD) {
+    for (let i = 0; i < list.length; i += 1) {
+      const left = list[i];
+      for (let j = i + 1; j < list.length; j += 1) {
+        checkPair(left, list[j]);
+      }
+    }
+    return;
+  }
+
+  const unscoped: EffectiveKeybinding[] = [];
+  const byScope = new Map<string, EffectiveKeybinding[]>();
+  for (let i = 0; i < list.length; i += 1) {
+    const binding = list[i];
+    const scope = singleScopeOf(binding.when);
+    if (scope === null) {
+      unscoped.push(binding);
+    } else {
+      pushToMapList(byScope, scope, binding);
+    }
+  }
+
+  for (let i = 0; i < unscoped.length; i += 1) {
+    const left = unscoped[i];
+    for (let j = i + 1; j < unscoped.length; j += 1) {
+      checkPair(left, unscoped[j]);
+    }
+  }
+
+  for (const group of byScope.values()) {
+    for (let i = 0; i < group.length; i += 1) {
+      const left = group[i];
+      for (let j = i + 1; j < group.length; j += 1) {
+        checkPair(left, group[j]);
+      }
+    }
+    for (let i = 0; i < unscoped.length; i += 1) {
+      const u = unscoped[i];
+      for (let j = 0; j < group.length; j += 1) {
+        const s = group[j];
+        if (u.registeredAt < s.registeredAt) {
+          checkPair(u, s);
+        } else {
+          checkPair(s, u);
+        }
+      }
+    }
+  }
+}
+
+function recordConflictPair(
+  left: EffectiveKeybinding,
+  right: EffectiveKeybinding,
+  mac: boolean,
+  desktop: boolean | undefined,
+  conflicts: KeybindingConflict[],
+  seenPairs: Set<string> | null,
+  recordPairs: boolean,
+): void {
+  if (seenPairs !== null && !recordPairs) {
+    if (seenPairs.has(`${left.registeredAt}:${right.registeredAt}`)) return;
+  }
+  const conflict = detectConflictForPlatform(left, right, mac, desktop);
+  if (!conflict) return;
+  if (recordPairs && seenPairs !== null) {
+    seenPairs.add(`${left.registeredAt}:${right.registeredAt}`);
+  }
+  conflicts.push(conflict);
+}
+
+function collectCrossBucketConflicts(
+  wildcardBucket: readonly EffectiveKeybinding[],
+  digitBucket: readonly EffectiveKeybinding[],
+  mac: boolean,
+  desktop: boolean | undefined,
+  conflicts: KeybindingConflict[],
+  seenPairs: Set<string> | null,
+  recordPairs: boolean,
+): void {
+  for (let i = 0; i < wildcardBucket.length; i += 1) {
+    const d = wildcardBucket[i];
+    for (let j = 0; j < digitBucket.length; j += 1) {
+      const n = digitBucket[j];
+      const left = d.registeredAt < n.registeredAt ? d : n;
+      const right = d.registeredAt < n.registeredAt ? n : d;
+      recordConflictPair(left, right, mac, desktop, conflicts, seenPairs, recordPairs);
+    }
+  }
+}
+
+function collectMaskConflicts(
+  byCode: Map<string, EffectiveKeybinding[]>,
+  mac: boolean,
+  desktop: boolean | undefined,
+  conflicts: KeybindingConflict[],
+  seenPairs: Set<string> | null,
+  recordPairs: boolean,
+): void {
+  for (const [code, bucket] of byCode) {
+    if (bucket.length > 1) {
+      collectBucketConflicts(bucket, mac, desktop, conflicts, seenPairs, recordPairs);
+    }
+    if (code !== "Digit") continue;
+    for (let dIdx = 0; dIdx < DIGIT_1_TO_9_CODES.length; dIdx += 1) {
+      const digitBucket = byCode.get(DIGIT_1_TO_9_CODES[dIdx]);
+      if (!digitBucket) continue;
+      collectCrossBucketConflicts(
+        bucket,
+        digitBucket,
+        mac,
+        desktop,
+        conflicts,
+        seenPairs,
+        recordPairs,
+      );
+    }
+  }
+}
 
 /**
  * Runtime keybindings merged with user overrides. A key press goes to the
@@ -467,6 +744,209 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
   let chordState: RegistryChordState = IDLE_CHORD_STATE;
   let chordTimer: ReturnType<typeof setTimeout> | null = null;
   let nextOrder = 1;
+
+  // Lazy indexes invalidated by rebuild().
+  let dispatchIndex: DispatchIndex | null = null;
+  let conflictIndex: ConflictIndex | null = null;
+  let displayByActionId: Map<string, EffectiveKeybinding[]> | null = null;
+  let displayBindingCache:
+    | [
+        Map<string, EffectiveKeybinding | null>,
+        Map<string, EffectiveKeybinding | null>,
+        Map<string, EffectiveKeybinding | null>,
+        Map<string, EffectiveKeybinding | null>,
+      ]
+    | null = null;
+
+  function invalidateIndexes(): void {
+    dispatchIndex = null;
+    conflictIndex = null;
+    displayByActionId = null;
+    displayBindingCache = null;
+  }
+
+  function indexStep0Binding(
+    bucket: ModMaskDispatchBucket,
+    step0: KeyCombo,
+    binding: EffectiveKeybinding,
+  ): void {
+    if (step0.code === "Digit") {
+      if (bucket.digit === null) {
+        bucket.digit = [binding];
+      } else {
+        bucket.digit.push(binding);
+      }
+      return;
+    }
+    if (step0.key === undefined) {
+      bucket.codeOnly ??= new Map();
+      pushToMapList(bucket.codeOnly, step0.code, binding);
+      return;
+    }
+    bucket.byKey ??= new Map();
+    pushToMapList(bucket.byKey, step0.key, binding);
+    if (step0.shift === true && step0.shiftedKey !== undefined && step0.shiftedKey !== step0.key) {
+      pushToMapList(bucket.byKey, step0.shiftedKey, binding);
+    }
+    if (step0.alt === true || step0.codeFallback === true) {
+      bucket.codeFallback ??= new Map();
+      pushToMapList(bucket.codeFallback, step0.code, binding);
+    } else if (isAsciiLowerLetter(step0.key)) {
+      bucket.letterByCode ??= new Map();
+      pushToMapList(bucket.letterByCode, step0.code, binding);
+    }
+  }
+
+  function ensureDispatchIndex(): DispatchIndex {
+    if (dispatchIndex !== null) return dispatchIndex;
+    const index = createEmptyDispatchIndex();
+    for (let i = 0; i < effectiveList.length; i += 1) {
+      const binding = effectiveList[i];
+      const step0 = binding.parsedChord[0];
+      if (!step0) continue;
+      for (let p = 0; p < 2; p += 1) {
+        const mac = p === 1;
+        if (!whenCanMatchMac(binding.when, mac)) continue;
+        const mask = comboModMask(step0, mac);
+        let bucket = index[p][mask];
+        if (bucket === null) {
+          bucket = createDispatchBucket();
+          index[p][mask] = bucket;
+        }
+        indexStep0Binding(bucket, step0, binding);
+      }
+    }
+    dispatchIndex = index;
+    return index;
+  }
+
+  function ensureConflictIndex(): ConflictIndex {
+    if (conflictIndex !== null) return conflictIndex;
+    const index = createEmptyConflictIndex();
+    for (let i = 0; i < effectiveList.length; i += 1) {
+      const binding = effectiveList[i];
+      const step0 = binding.parsedChord[0];
+      if (!step0) continue;
+      for (let p = 0; p < 2; p += 1) {
+        const mac = p === 1;
+        if (!whenCanMatchMac(binding.when, mac)) continue;
+        const mask = comboModMask(step0, mac);
+        let byCode = index[p][mask];
+        if (byCode === null) {
+          byCode = new Map();
+          index[p][mask] = byCode;
+        }
+        pushToMapList(byCode, step0.code, binding);
+      }
+    }
+    conflictIndex = index;
+    return index;
+  }
+
+  function ensureDisplayIndex(): void {
+    if (displayByActionId !== null) return;
+    const map = new Map<string, EffectiveKeybinding[]>();
+    for (let i = 0; i < effectiveList.length; i += 1) {
+      const binding = effectiveList[i];
+      if (binding.parsedChord.length === 0) continue;
+      pushToMapList(map, binding.actionId, binding);
+    }
+    displayByActionId = map;
+    displayBindingCache = [new Map(), new Map(), new Map(), new Map()];
+  }
+
+  function findConflictsForSubject(
+    subject: EffectiveKeybinding,
+    queryOptions: ConflictQueryOptions | undefined,
+  ): KeybindingConflict[] {
+    const step0 = subject.parsedChord[0];
+    if (!step0) return [];
+    const index = ensureConflictIndex();
+
+    const collectCandidates = (
+      mac: boolean,
+    ): { list: readonly EffectiveKeybinding[]; multiBucket: boolean } | null => {
+      if (!whenCanMatchMac(subject.when, mac)) return null;
+      const byCode = index[mac ? 1 : 0][comboModMask(step0, mac)];
+      if (byCode === null) return null;
+      if (step0.code === "Digit") {
+        const merged: EffectiveKeybinding[] = [];
+        let bucketCount = 0;
+        const exact = byCode.get("Digit");
+        if (exact) {
+          merged.push(...exact);
+          bucketCount += 1;
+        }
+        for (let i = 0; i < DIGIT_1_TO_9_CODES.length; i += 1) {
+          const list = byCode.get(DIGIT_1_TO_9_CODES[i]);
+          if (list) {
+            merged.push(...list);
+            bucketCount += 1;
+          }
+        }
+        return merged.length > 0 ? { list: merged, multiBucket: bucketCount > 1 } : null;
+      }
+      if (isDigit1To9Code(step0.code)) {
+        const exact = byCode.get(step0.code);
+        const wildcard = byCode.get("Digit");
+        if (!exact && !wildcard) return null;
+        if (!exact) return { list: wildcard!, multiBucket: false };
+        if (!wildcard) return { list: exact, multiBucket: false };
+        return { list: [...exact, ...wildcard], multiBucket: true };
+      }
+      const list = byCode.get(step0.code);
+      return list ? { list, multiBucket: false } : null;
+    };
+
+    if (queryOptions?.mac !== undefined) {
+      const collected = collectCandidates(queryOptions.mac);
+      if (collected === null) return [];
+      const conflicts: KeybindingConflict[] = [];
+      const { list, multiBucket } = collected;
+      for (let i = 0; i < list.length; i += 1) {
+        const conflict = detectConflictForPlatform(
+          subject,
+          list[i],
+          queryOptions.mac,
+          queryOptions.desktop,
+        );
+        if (conflict) conflicts.push(conflict);
+      }
+      if (multiBucket && conflicts.length > 1) {
+        conflicts.sort(
+          (left, right) =>
+            left.conflictingBinding.registeredAt - right.conflictingBinding.registeredAt,
+        );
+      }
+      return conflicts;
+    }
+
+    const macCollected = collectCandidates(true);
+    const nonMacCollected = collectCandidates(false);
+    if (macCollected === null && nonMacCollected === null) return [];
+
+    const seen = new Set<EffectiveKeybinding>();
+    const conflicts: KeybindingConflict[] = [];
+    const visit = (list: readonly EffectiveKeybinding[] | undefined) => {
+      if (!list) return;
+      for (let i = 0; i < list.length; i += 1) {
+        const candidate = list[i];
+        if (seen.has(candidate)) continue;
+        seen.add(candidate);
+        const conflict = detectConflict(subject, candidate, queryOptions);
+        if (conflict) conflicts.push(conflict);
+      }
+    };
+    visit(macCollected?.list);
+    visit(nonMacCollected?.list);
+    if (conflicts.length > 1) {
+      conflicts.sort(
+        (left, right) =>
+          left.conflictingBinding.registeredAt - right.conflictingBinding.registeredAt,
+      );
+    }
+    return conflicts;
+  }
 
   function notify(): void {
     for (const listener of listeners) {
@@ -507,7 +987,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
   }
 
   function rebuild(): void {
-    const previousById = new Map(effectiveById);
+    const previousById = chordState.step > 0 ? new Map(effectiveById) : null;
     effectiveById.clear();
     const next: EffectiveKeybinding[] = [];
     for (const registrations of registrationsById.values()) {
@@ -518,8 +998,9 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
       next.push(effective);
     }
     effectiveList = next.sort((left, right) => left.registeredAt - right.registeredAt);
+    invalidateIndexes();
 
-    if (chordState.step > 0) {
+    if (previousById !== null) {
       const remaining = chordState.candidateIds.filter((id) =>
         keepsPendingPrefix(previousById.get(id), id),
       );
@@ -644,6 +1125,138 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     };
   }
 
+  function appendStep0Candidates(
+    list: readonly EffectiveKeybinding[] | undefined,
+    skipKeyMatches: boolean,
+    eventKey: string,
+    event: KeyboardShortcutInput,
+    context: KeyboardShortcutContext,
+    activeScopes: readonly string[],
+    hasActiveScopes: boolean,
+    candidates: Array<RankedBinding & { completes: boolean }>,
+  ): void {
+    if (list === undefined) return;
+    for (let i = 0; i < list.length; i += 1) {
+      const binding = list[i];
+      const combo = binding.parsedChord[0];
+      if (skipKeyMatches && comboMatchesByKey(combo, eventKey)) continue;
+      if (combo.repeat === false && event.repeat) continue;
+      if (!hasActiveScopes && singleScopeOf(binding.when) !== null) continue;
+      const rank = rankWhen(binding.when, context, activeScopes);
+      if (rank === null) continue;
+      const completes = binding.parsedChord.length === 1;
+      if (completes || actions.canDispatch(binding.actionId)) {
+        candidates.push({ binding, rank, completes });
+      }
+    }
+  }
+
+  function collectStep0Candidates(
+    event: KeyboardShortcutInput,
+    context: KeyboardShortcutContext,
+  ): Array<RankedBinding & { completes: boolean }> {
+    const index = ensureDispatchIndex();
+    const bucket = index[context.isMac ? 1 : 0][eventModMask(event)];
+    if (bucket === null) {
+      return [];
+    }
+    const eventKey = event.key.toLowerCase();
+    const byKeyList = bucket.byKey?.get(eventKey);
+    const codeOnlyList = bucket.codeOnly?.get(event.code);
+    const codeFallbackList = bucket.codeFallback?.get(event.code);
+    const letterByCodeList =
+      bucket.letterByCode !== null && isNonAsciiLetter(event.key, eventKey)
+        ? bucket.letterByCode.get(event.code)
+        : undefined;
+    const digitList =
+      bucket.digit !== null && parseDigit(event) !== null ? bucket.digit : undefined;
+
+    if (
+      byKeyList === undefined &&
+      codeOnlyList === undefined &&
+      codeFallbackList === undefined &&
+      letterByCodeList === undefined &&
+      digitList === undefined
+    ) {
+      return [];
+    }
+
+    const activeScopes = scopes.getActiveScopes();
+    const hasActiveScopes = activeScopes.length > 0;
+    const candidates: Array<RankedBinding & { completes: boolean }> = [];
+    appendStep0Candidates(
+      byKeyList,
+      false,
+      eventKey,
+      event,
+      context,
+      activeScopes,
+      hasActiveScopes,
+      candidates,
+    );
+    appendStep0Candidates(
+      codeOnlyList,
+      false,
+      eventKey,
+      event,
+      context,
+      activeScopes,
+      hasActiveScopes,
+      candidates,
+    );
+    appendStep0Candidates(
+      codeFallbackList,
+      true,
+      eventKey,
+      event,
+      context,
+      activeScopes,
+      hasActiveScopes,
+      candidates,
+    );
+    appendStep0Candidates(
+      letterByCodeList,
+      false,
+      eventKey,
+      event,
+      context,
+      activeScopes,
+      hasActiveScopes,
+      candidates,
+    );
+    appendStep0Candidates(
+      digitList,
+      false,
+      eventKey,
+      event,
+      context,
+      activeScopes,
+      hasActiveScopes,
+      candidates,
+    );
+    return candidates;
+  }
+
+  function collectChordCandidates(
+    step: number,
+    event: KeyboardShortcutInput,
+    context: KeyboardShortcutContext,
+  ): Array<RankedBinding & { completes: boolean }> {
+    const activeScopes = scopes.getActiveScopes();
+    const candidates: Array<RankedBinding & { completes: boolean }> = [];
+    for (let i = 0; i < chordState.candidateIds.length; i += 1) {
+      const binding = effectiveById.get(chordState.candidateIds[i]);
+      if (!binding) continue;
+      const combo = binding.parsedChord[step];
+      if (!combo || !matchesCombo(combo, event, context.isMac)) continue;
+      const rank = rankWhen(binding.when, context, activeScopes);
+      if (rank === null) continue;
+      const completes = binding.parsedChord.length === step + 1;
+      candidates.push({ binding, rank, completes });
+    }
+    return candidates;
+  }
+
   return {
     registerBinding(binding) {
       return register([binding]);
@@ -672,7 +1285,24 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     },
 
     getDisplayKeys(actionId, platform) {
-      return displayKeysFor(effectiveList, actionId, platform);
+      ensureDisplayIndex();
+      const platformKey = (platform.isMac ? 2 : 0) | (platform.usesDesktopBindings ? 1 : 0);
+      const cache = displayBindingCache![platformKey];
+      let binding = cache.get(actionId);
+      if (binding === undefined) {
+        const list = displayByActionId!.get(actionId);
+        binding = null;
+        if (list !== undefined) {
+          for (let i = 0; i < list.length; i += 1) {
+            if (whenMatchesPlatform(list[i].when, platform)) {
+              binding = list[i];
+              break;
+            }
+          }
+        }
+        cache.set(actionId, binding);
+      }
+      return binding ? chordStringToShortcutKeys(binding.combo) : null;
     },
 
     getChordState() {
@@ -687,28 +1317,24 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
       if (isModifierKeyCode(event.code)) {
         return chordState.step > 0 ? CHORD_PENDING : UNHANDLED;
       }
-      const activeScopes = scopes.getActiveScopes();
       const step = chordState.step;
-      const pool =
+      const candidates =
         step === 0
-          ? effectiveList
-          : chordState.candidateIds.flatMap((id) => effectiveById.get(id) ?? []);
+          ? collectStep0Candidates(event, context)
+          : collectChordCandidates(step, event, context);
 
-      const candidates: Array<RankedBinding & { completes: boolean }> = [];
-      for (const binding of pool) {
-        const combo = binding.parsedChord[step];
-        if (!combo || !matchesCombo(combo, event, context.isMac)) continue;
-        const rank = rankWhen(binding.when, context, activeScopes);
-        if (rank === null) continue;
-        const completes = binding.parsedChord.length === step + 1;
-        if (completes || step > 0 || actions.canDispatch(binding.actionId)) {
-          candidates.push({ binding, rank, completes });
-        }
+      if (candidates.length === 0) {
+        if (clearChord()) notify();
+        return UNHANDLED;
+      }
+      if (candidates.length > 1) {
+        candidates.sort(byPrecedence);
       }
 
       // One order for every press: a binding the key completes runs, unless a chord the key
       // advances ranks ahead of it; a completing binding whose action declines passes the key on.
-      for (const candidate of candidates.sort(byPrecedence)) {
+      for (let i = 0; i < candidates.length; i += 1) {
+        const candidate = candidates[i];
         if (!candidate.completes) {
           setChord(
             step + 1,
@@ -726,12 +1352,29 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     },
 
     getConflicts(queryOptions) {
+      const index = ensureConflictIndex();
+      const platforms = queryOptions?.mac !== undefined ? [queryOptions.mac] : [true, false];
+      const desktop = queryOptions?.desktop;
+      const seenPairs = platforms.length > 1 ? new Set<string>() : null;
       const conflicts: KeybindingConflict[] = [];
-      for (let i = 0; i < effectiveList.length; i += 1) {
-        for (let j = i + 1; j < effectiveList.length; j += 1) {
-          const conflict = detectConflict(effectiveList[i], effectiveList[j], queryOptions);
-          if (conflict) conflicts.push(conflict);
+
+      for (let pIndex = 0; pIndex < platforms.length; pIndex += 1) {
+        const mac = platforms[pIndex];
+        const recordPairs = seenPairs !== null && pIndex === 0;
+        const platformBuckets = index[mac ? 1 : 0];
+        for (let mask = 0; mask < MOD_MASK_COUNT; mask += 1) {
+          const byCode = platformBuckets[mask];
+          if (byCode === null) continue;
+          collectMaskConflicts(byCode, mac, desktop, conflicts, seenPairs, recordPairs);
         }
+      }
+
+      if (conflicts.length > 1) {
+        conflicts.sort(
+          (left, right) =>
+            left.binding.registeredAt - right.binding.registeredAt ||
+            left.conflictingBinding.registeredAt - right.conflictingBinding.registeredAt,
+        );
       }
       return conflicts;
     },
@@ -739,9 +1382,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
     findConflictsForBinding(target, queryOptions) {
       const subject = subjectFor(target);
       if (subject === null) return [];
-      return effectiveList.flatMap(
-        (candidate) => detectConflict(subject, candidate, queryOptions) ?? [],
-      );
+      return findConflictsForSubject(subject, queryOptions);
     },
 
     checkCapture(bindingId, combo, queryOptions) {
@@ -751,11 +1392,7 @@ export function createKeybindingRegistry(options: KeybindingRegistryOptions): Ke
       const canFire = platforms.some((mac) =>
         whenCanHold(whenOnPlatform(subject.when, mac, queryOptions?.desktop)),
       );
-      const conflicts = canFire
-        ? effectiveList.flatMap(
-            (candidate) => detectConflict(subject, candidate, queryOptions) ?? [],
-          )
-        : [];
+      const conflicts = canFire ? findConflictsForSubject(subject, queryOptions) : [];
       return { canFire, conflicts };
     },
 
