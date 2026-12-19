@@ -13,20 +13,22 @@ set_target_properties(enriched_md_md4c PROPERTIES
   C_STANDARD_REQUIRED ON
   POSITION_INDEPENDENT_CODE ON)
 
-# The consumer app's "enriched-markdown" block picks the grammars, as on iOS and
-# Android. The resolver writes the language list and registry location here.
+# The consumer app's "enriched-markdown" block picks the grammars, resolved by the
+# same module iOS and Android use. Paseo's GPUI project sits one directory below
+# the app package.json, so both locations are passed.
 set(_enriched_md_highlight_config "${CMAKE_CURRENT_BINARY_DIR}/highlight-config.cmake")
 find_program(NODE_EXECUTABLE node REQUIRED)
 execute_process(
-  COMMAND "${NODE_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/resolve-highlight-config.mjs"
-    "${RN_GPUI_PROJECT_ROOT}"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated"
-    "${_enriched_md_highlight_config}"
+  COMMAND "${NODE_EXECUTABLE}" "${_enriched_md_cpp}/highlight/resolve-highlight-config.mjs"
+    --app-package-json "${RN_GPUI_PROJECT_ROOT}/package.json"
+    --app-package-json "${RN_GPUI_PROJECT_ROOT}/../package.json"
+    --custom-registry-dir "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    --cmake-out "${_enriched_md_highlight_config}"
   RESULT_VARIABLE _enriched_md_resolve_result
-  OUTPUT_VARIABLE _enriched_md_resolve_stdout
+  OUTPUT_QUIET
   ERROR_VARIABLE _enriched_md_resolve_stderr)
 if(NOT _enriched_md_resolve_result EQUAL 0)
-  message(FATAL_ERROR "[react-native-enriched-markdown] Failed to resolve code highlight config:\n${_enriched_md_resolve_stdout}\n${_enriched_md_resolve_stderr}")
+  message(FATAL_ERROR "${_enriched_md_resolve_stderr}")
 endif()
 
 include("${_enriched_md_highlight_config}")
