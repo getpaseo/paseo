@@ -76,13 +76,16 @@ function diffPixelCount(
   return diff;
 }
 
+type Raw = Awaited<ReturnType<typeof captureRaw>>;
+interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
 type PixelPredicate = (r: number, g: number, b: number, x: number, y: number) => boolean;
 
 /** Walks the frame once and reports how many pixels match and the box around them. */
-function scanPixels(
-  img: { data: Buffer; width: number; height: number; channels: number },
-  pred: PixelPredicate,
-) {
+function scanPixels(img: Raw, pred: PixelPredicate) {
   let count = 0;
   let minX = img.width;
   let minY = img.height;
@@ -304,8 +307,6 @@ test.skipIf(!endpoint || !markdownFixture)(
   30_000,
 );
 
-type Raw = Awaited<ReturnType<typeof captureRaw>>;
-
 const isRed = (r: number, g: number, b: number) => r > 190 && g < 80 && b < 80;
 const isGreen = (r: number, g: number, b: number) => g > 140 && r < 80 && b < 110;
 const isBlue = (r: number, g: number, b: number) => b > 200 && r < 80 && g < 130;
@@ -315,7 +316,7 @@ const anyImage = (r: number, g: number, b: number) =>
 const isTextInk = (r: number, g: number, b: number) => r < 90 && g < 90 && b < 110;
 const isAltLabelInk = (r: number, g: number, b: number) => r < 140 && g < 150 && b < 170;
 
-async function solidPng(width: number, height: number, color: { r: number; g: number; b: number }) {
+async function solidPng(width: number, height: number, color: Rgb) {
   return sharp({ create: { width, height, channels: 3, background: color } })
     .png()
     .toBuffer();

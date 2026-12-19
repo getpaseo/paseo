@@ -299,7 +299,10 @@ impl<'a> InlineBuilder<'a> {
         if self.inline_images.is_none() {
             return false;
         }
-        let Some(source) = node.attr("url").and_then(resolve_image_source) else {
+        let Some(url) = node.attr("url") else {
+            return false;
+        };
+        let Some(source) = resolve_image_source(url) else {
             return false;
         };
         let configured = self.style.inline_image.size;
@@ -343,7 +346,7 @@ impl<'a> InlineBuilder<'a> {
         let span = InlineImageSpan {
             byte_range,
             alt_text: image_alt_text(node),
-            url: node.attr("url").unwrap_or("").to_string(),
+            url: url.to_string(),
             source,
             width: side,
             height: side,
