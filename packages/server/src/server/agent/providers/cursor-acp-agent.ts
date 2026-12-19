@@ -1,8 +1,9 @@
+import { listCommandsInTemporarySession } from "../draft-commands.js";
 import { zSessionConfigOption } from "@agentclientprotocol/sdk/dist/schema/zod.gen.js";
 import type { Logger } from "pino";
 import { z } from "zod";
 
-import type { AgentModelDefinition } from "../agent-sdk-types.js";
+import type { AgentModelDefinition, AgentSessionConfig } from "../agent-sdk-types.js";
 import {
   deriveSelectorOptions,
   type ACPCatalogModelResolverContext,
@@ -100,5 +101,10 @@ export class CursorACPAgentClient extends GenericACPAgentClient {
       configFeatureOptions: [CURSOR_FAST_FEATURE_OPTION],
       catalogModelResolver: resolveCursorCatalogModels,
     });
+  }
+
+  async listCommands(config: AgentSessionConfig) {
+    // Cursor persists model switches even for a throwaway command probe.
+    return listCommandsInTemporarySession(this, { ...config, model: undefined }, this.logger);
   }
 }
