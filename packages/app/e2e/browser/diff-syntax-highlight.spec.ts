@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { resolveSyntaxColors } from "@getpaseo/highlight/themes";
 import { expect, test, type Page } from "../support/fixtures";
 import {
   openFileExplorer,
@@ -9,6 +10,12 @@ import {
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 
 const APP_SETTINGS_KEY = "@paseo:app-settings";
+
+/** A `#rrggbb` theme color in the form the browser reports a computed color. */
+function cssColor(hex: string): string {
+  const [red, green, blue] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  return `rgb(${red}, ${green}, ${blue})`;
+}
 
 const DIFF_FIXTURE = [
   "Here is a diff block:",
@@ -159,7 +166,8 @@ test.describe("diff and patch syntax highlighting", () => {
 
         const zigKeyword = message.getByText("comptime", { exact: true });
         const jsxComponent = message.getByText("HeaderBadge", { exact: true });
-        const expectedClass = theme === "dark" ? "rgb(229, 192, 123)" : "rgb(193, 132, 1)";
+        // "one" is the syntax theme a new install uses.
+        const expectedClass = cssColor(resolveSyntaxColors("one", theme).class);
         await expect(zigKeyword).toHaveCSS("color", expectedKeyword);
         await expect(jsxComponent).toHaveCSS("color", expectedClass);
 

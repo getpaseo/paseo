@@ -1,52 +1,41 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
-const RealModule = WebAssembly.Module;
-const realCompile = WebAssembly.compile;
-let compiles = 0;
-
-// Each case starts with an engine that nothing has set up.
-beforeEach(() => {
-  vi.resetModules();
-  compiles = 0;
-  WebAssembly.compile = (bytes) => {
-    compiles += 1;
-    return realCompile(bytes);
-  };
-});
-
-afterEach(() => {
-  WebAssembly.Module = RealModule;
-  WebAssembly.compile = realCompile;
-});
+import { describe, expect, it } from "vitest";
+import { createEngine } from "../engine.js";
 
 // A browser's main thread refuses to compile a module this large synchronously.
-function refuseSyncCompile(): void {
-  WebAssembly.Module = function refuse() {
-    throw new RangeError("WebAssembly.Compile is disallowed on the main thread");
-  } as unknown as typeof WebAssembly.Module;
+function browserCompiler() {
+  const compiler = {
+    asyncCompiles: 0,
+    compileSync(): never {
+      throw new RangeError("WebAssembly.Compile is disallowed on the main thread");
+    },
+    compile(bytes: Uint8Array<ArrayBuffer>) {
+      compiler.asyncCompiles++;
+      return WebAssembly.compile(bytes);
+    },
+  };
+  return compiler;
 }
 
-describe("ensureHighlightReady", () => {
-  it("compiles asynchronously once, then highlights synchronously", async () => {
-    refuseSyncCompile();
-    const { ensureHighlightReady, highlightCode } = await import("../index.js");
+describe("starting the engine", () => {
+  it("compiles asynchronously once, then starts without compiling", async () => {
+    const compiler = browserCompiler();
+    const engine = createEngine(compiler);
 
-    await ensureHighlightReady();
-    await ensureHighlightReady();
+    await engine.ensureReady();
+    await engine.ensureReady();
+    engine.start();
 
-    expect(compiles).toBe(1);
-    expect(highlightCode("const a = 1;", "a.ts")[0][0]).toEqual({
-      text: "const",
-      style: "keyword",
-    });
+    expect(compiler.asyncCompiles).toBe(1);
   });
 
-  it("does not compile again once a highlight has set the engine up", async () => {
-    const { ensureHighlightReady, highlightCode } = await import("../index.js");
-    highlightCode("const a = 1;", "a.ts");
+  it("does not compile again once a highlight has started it", async () => {
+    const engine = createEngine({
+      compileSync: (bytes) => new WebAssembly.Module(bytes),
+      compile: () => Promise.reject(new Error("compiled a second time")),
+    });
 
-    await ensureHighlightReady();
+    engine.start();
 
-    expect(compiles).toBe(0);
+    await expect(engine.ensureReady()).resolves.toBeUndefined();
   });
 });

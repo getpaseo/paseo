@@ -3,8 +3,12 @@ import { PIERRE_WASM_BASE64 } from "./generated/pierre-assets.js";
 
 // The engine is one WebAssembly module, set up once per process.
 
-let ready = false;
-let compiling: Promise<void> | null = null;
+/** What the engine needs from its host to compile that module. */
+export interface WasmCompiler {
+  /** Compiles on the calling thread. */
+  compileSync: (bytes: Uint8Array<ArrayBuffer>) => WebAssembly.Module;
+  compile: (bytes: Uint8Array<ArrayBuffer>) => Promise<WebAssembly.Module>;
+}
 
 function wasmBytes(): Uint8Array<ArrayBuffer> {
   const binary = atob(PIERRE_WASM_BASE64);
@@ -13,28 +17,44 @@ function wasmBytes(): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-function start(module: WebAssembly.Module): void {
-  if (ready) return;
-  init(module);
-  ready = true;
+export function createEngine(compiler: WasmCompiler) {
+  let ready = false;
+  let compiling: Promise<void> | null = null;
+
+  function load(module: WebAssembly.Module): void {
+    if (ready) return;
+    init(module);
+    ready = true;
+  }
+
+  /** Compiles the engine if nothing has yet. Node and Bun allow this to happen synchronously. */
+  function start(): void {
+    if (!ready) load(compiler.compileSync(wasmBytes()));
+  }
+
+  /**
+   * Resolves once highlighting can run synchronously. A browser's main thread only compiles a
+   * module of this size asynchronously, so await this there before the first highlight.
+   */
+  function ensureReady(): Promise<void> {
+    if (ready) return Promise.resolve();
+    compiling ??= compiler
+      .compile(wasmBytes())
+      .then(load)
+      .catch((error: unknown) => {
+        compiling = null;
+        throw error;
+      });
+    return compiling;
+  }
+
+  return { start, ensureReady };
 }
 
-/** Compiles the engine if nothing has yet. Node and Bun allow this to happen synchronously. */
-export function startEngine(): void {
-  if (!ready) start(new WebAssembly.Module(wasmBytes()));
-}
+const engine = createEngine({
+  compileSync: (bytes) => new WebAssembly.Module(bytes),
+  compile: (bytes) => WebAssembly.compile(bytes),
+});
 
-/**
- * Resolves once highlighting can run synchronously. A browser's main thread only compiles a module
- * of this size asynchronously, so await this there before the first highlight.
- */
-export function ensureHighlightReady(): Promise<void> {
-  if (ready) return Promise.resolve();
-  compiling ??= WebAssembly.compile(wasmBytes())
-    .then(start)
-    .catch((error: unknown) => {
-      compiling = null;
-      throw error;
-    });
-  return compiling;
-}
+export const startEngine = engine.start;
+export const ensureHighlightReady = engine.ensureReady;

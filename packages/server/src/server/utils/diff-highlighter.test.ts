@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { setImmediate } from "node:timers/promises";
 import { measureMainThreadWork } from "../../test-utils/main-thread-work.js";
 import { SessionDelivery } from "../session/owned-subscriptions/index.js";
@@ -892,23 +892,15 @@ it("disconnecting the requesting source stops a parser between highlight steps",
   delivery.attach(source, true);
   const yielded = Promise.withResolvers<void>();
   let result: Awaited<ReturnType<typeof highlightCodeWithBudget>> = [];
-  // Every cancellation check passes a whole time slice, so the parser yields however fast it is.
-  vi.useFakeTimers({ toFake: ["Date"] });
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
+  // Every reading of this clock is a whole time slice later, so the parser yields however fast it is.
+  let time = 0;
   const pending = delivery.request(source, { type: "ping", requestId: "highlight" }, async () => {
-    const requestSignal = delivery.requestSignal!;
     result = await highlightCodeWithBudget(
-      "const value = Math.max(42, 7);\n".repeat(1_000),
+      "const value = Math.max(42, 7);\n".repeat(3_000),
       "file.ts",
       {
-        signal: {
-          get aborted() {
-            vi.setSystemTime(Date.now() + 1000);
-            return requestSignal.aborted;
-          },
-        },
+        signal: delivery.requestSignal,
+        now: () => (time += 1000),
         yieldToEventLoop: () => {
           yielded.resolve();
           return setImmediate();

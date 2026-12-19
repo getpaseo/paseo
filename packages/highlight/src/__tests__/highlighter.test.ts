@@ -1,5 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   highlightCodeWithBudget,
   highlightCode,
@@ -263,34 +263,22 @@ describe("highlightCodeInSteps", () => {
   });
 });
 
-/** A cancellation signal whose every check passes a whole time slice on the fake clock. */
-function sliceSpentOnEveryCheck(isAborted = () => false) {
-  return {
-    get aborted() {
-      vi.setSystemTime(Date.now() + 1000);
-      return isAborted();
-    },
-  };
+/** A clock on which every reading is a whole time slice later than the one before. */
+function clockSpendingASlicePerReading() {
+  let time = 0;
+  return () => (time += 1000);
 }
 
 describe("highlightCodeWithBudget", () => {
   // Several bounded steps, so there is work left after the first one.
   const source = "const value = Math.max(42, 7);\n".repeat(1000);
 
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["Date"] });
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
   it("yields to the event loop while producing identical output", async () => {
     const expected = JSON.stringify(highlightCode(source, "file.ts"));
     let turns = 0;
 
     const actual = await highlightCodeWithBudget(source, "file.ts", {
-      signal: sliceSpentOnEveryCheck(),
+      now: clockSpendingASlicePerReading(),
       yieldToEventLoop: async () => {
         turns++;
         await setImmediate();
@@ -322,7 +310,8 @@ describe("highlightCodeWithBudget", () => {
         turns++;
         controller.abort();
       },
-      signal: sliceSpentOnEveryCheck(() => controller.signal.aborted),
+      signal: controller.signal,
+      now: clockSpendingASlicePerReading(),
     });
 
     expect(turns).toBe(1);
