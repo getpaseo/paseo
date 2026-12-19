@@ -15,6 +15,8 @@ export type SurfaceBackdrop =
   | "surface0"
   | "surface1"
   | "surface2"
+  | "surfaceHover"
+  | "surfaceSelected"
   | "surfaceSidebar"
   | "surfaceSidebarHover"
   | "surfaceSidebarSelected";

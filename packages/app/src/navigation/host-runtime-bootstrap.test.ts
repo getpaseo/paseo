@@ -369,14 +369,14 @@ describe("resolveStartupRoute", () => {
     ).toEqual({ kind: "render" });
   });
 
-  it("sends removed host routes to global project selection instead of welcome", () => {
+  it("sends removed host routes to the new workspace screen for a saved host instead of welcome", () => {
     expect(
       resolveStartupRoute({
         ...baseHostInput,
         route: { kind: "host", serverId: "server-removed" },
         hosts: [{ serverId: "server-next" }],
       }),
-    ).toEqual({ kind: "redirect", href: "/open-project" });
+    ).toEqual({ kind: "redirect", href: "/new?serverId=server-next" });
   });
 
   it("shows welcome from a host route only after the registry proves no hosts exist", () => {
@@ -410,34 +410,34 @@ describe("resolveHostIndexRoute", () => {
     ).toEqual("/h/server-saved/workspace/workspace-a");
   });
 
-  it("opens global project selection when the remembered workspace is proven missing", () => {
+  it("opens new workspace for the host when the remembered workspace is proven missing", () => {
     expect(
       resolveHostIndexRoute({
         serverId: "server-saved",
         workspaceSelection: { serverId: "server-saved", workspaceId: "workspace-a" },
         workspaceSelectionStatus: "missing",
       }),
-    ).toEqual("/open-project");
+    ).toEqual("/new?serverId=server-saved");
   });
 
-  it("opens global project selection when the remembered workspace belongs to another host", () => {
+  it("opens new workspace for the host when the remembered workspace belongs to another host", () => {
     expect(
       resolveHostIndexRoute({
         serverId: "server-saved",
         workspaceSelection: { serverId: "server-other", workspaceId: "workspace-a" },
         workspaceSelectionStatus: "exists",
       }),
-    ).toEqual("/open-project");
+    ).toEqual("/new?serverId=server-saved");
   });
 
-  it("opens global project selection when no workspace is remembered", () => {
+  it("opens new workspace for the host when no workspace is remembered", () => {
     expect(
       resolveHostIndexRoute({
         serverId: "server-saved",
         workspaceSelection: null,
         workspaceSelectionStatus: "unknown",
       }),
-    ).toEqual("/open-project");
+    ).toEqual("/new?serverId=server-saved");
   });
 });
 

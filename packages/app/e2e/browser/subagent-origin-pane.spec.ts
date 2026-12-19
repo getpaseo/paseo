@@ -6,6 +6,7 @@ import { expect, test, type Page } from "../support/fixtures";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { decodeWsTextFrame } from "../support/helpers/ws-frames";
 import {
   delegateFleetThroughMcp,
   expectManagedSubagentArchived,
@@ -199,9 +200,10 @@ test("MCP delegates to self and B and opens both qualified children in ordinary 
       socket.on("close", () => activeDaemonSockets.delete(socket));
     }
     socket.on("framesent", ({ payload }) => {
-      if (typeof payload !== "string" || !payload.startsWith("{")) return;
-      if (String(payload).includes('"hosts.route.open.request"')) routeOpens++;
-      const outer = JSON.parse(String(payload));
+      const text = decodeWsTextFrame(payload);
+      if (text === null || !text.startsWith("{")) return;
+      if (text.includes('"hosts.route.open.request"')) routeOpens++;
+      const outer = JSON.parse(text);
       const request = outer.type === "session" ? outer.message : null;
       if (
         request?.type &&
@@ -248,10 +250,10 @@ test("MCP delegates to self and B and opens both qualified children in ordinary 
       agentId: fleet.parent.id,
     });
     await expect(
-      page.getByRole("button", { name: /Agent finished.*MCP child on A/ }),
+      page.getByRole("button", { name: /Agent finished.*MCP child on A/ }).first(),
     ).toBeVisible();
     await expect(
-      page.getByRole("button", { name: /Agent finished.*MCP child on B/ }),
+      page.getByRole("button", { name: /Agent finished.*MCP child on B/ }).first(),
     ).toBeVisible();
     const owners = await page.evaluate(() => {
       const runtime = Reflect.get(globalThis, "__paseoHostRuntimeStore") as {

@@ -67,13 +67,12 @@ export const ProviderOverrideSchema = z.object({
 });
 
 const BUILTIN_PROVIDER_IDS = ["claude", "codex", "copilot", "opencode", "pi", "omp"] as const;
-const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
+export const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 export const ProviderOverridesSchema = z
   .record(z.string(), ProviderOverrideSchema)
   .superRefine((providers, ctx) => {
     const builtinProviderIdSet = new Set<string>(BUILTIN_PROVIDER_IDS);
-    const validExtendsValues = new Set<string>([...BUILTIN_PROVIDER_IDS, "acp"]);
 
     for (const [providerId, provider] of Object.entries(providers)) {
       if (!PROVIDER_ID_PATTERN.test(providerId)) {
@@ -85,22 +84,15 @@ export const ProviderOverridesSchema = z
       }
 
       const isBuiltinProvider = builtinProviderIdSet.has(providerId);
-      // Config loads before plugin registration. An entry without extends is an override;
-      // registry construction decides whether its provider exists. Configurable plugin IDs
-      // use this existing config alphabet; dots/underscores remain registration-only.
-      if (!isBuiltinProvider && provider.extends && !provider.label) {
+      // Config loads before plugin registration. An entry without extends is an override,
+      // and an extending entry's base provider is validated once the registry is built.
+      // Configurable plugin IDs use this existing config alphabet; dots/underscores remain
+      // registration-only.
+      if (!isBuiltinProvider && provider.extends && !provider.label?.trim()) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: [providerId, "label"],
           message: `Custom provider "${providerId}" must declare label.`,
-        });
-      }
-
-      if (provider.extends && !validExtendsValues.has(provider.extends)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: [providerId, "extends"],
-          message: `Provider "${providerId}" extends unknown provider "${provider.extends}".`,
         });
       }
 

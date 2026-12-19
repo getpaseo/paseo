@@ -1,7 +1,9 @@
 import { useLoaderData } from "@tanstack/react-router";
 import { useTranslation } from "react-i18next";
 import { LandingPage } from "~/components/landing-page";
+import type { Contributors } from "~/contributors";
 import { type AgentPageSlug, getAgentPage } from "~/data/agent-pages";
+import { getContributors } from "~/get-contributors";
 import { getTranslator, routeLocale } from "~/i18n";
 import { pageMeta } from "~/meta";
 import { getPluginCount } from "~/plugins";
@@ -18,14 +20,25 @@ export function agentRouteOptions(slug: AgentPageSlug) {
         locale,
       });
     },
-    loader: () => ({ pluginCount: getPluginCount().catch(() => null) }),
+    loader: () => ({
+      pluginCount: getPluginCount().catch(() => null),
+      contributors: getContributors().catch(() => null),
+    }),
     component: function AgentLandingPage() {
       const { t } = useTranslation();
-      const { pluginCount } = useLoaderData({ strict: false }) as {
+      const { pluginCount, contributors } = useLoaderData({ strict: false }) as {
         pluginCount: Promise<number | null>;
+        contributors: Promise<Contributors | null>;
       };
       const page = getAgentPage(slug, t);
-      return <LandingPage title={page.title} subtitle={page.subtitle} pluginCount={pluginCount} />;
+      return (
+        <LandingPage
+          title={page.title}
+          subtitle={page.subtitle}
+          pluginCount={pluginCount}
+          contributors={contributors}
+        />
+      );
     },
   };
 }

@@ -1,22 +1,21 @@
-import { usePaneContext } from "@/panels/pane-context";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { PluginFile, PluginTab } from "@getpaseo/plugin/client";
+import { useCallback, useMemo } from "react";
 import { Text, View } from "react-native";
-import { Download } from "lucide-react-native";
+import Download from "lucide-react-native/icons/download";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useFileHandle, useFileHandleSnapshot } from "@/file-panels/file";
 import { FilePanelLoading } from "@/file-panels/loading";
-import { FilePanelPicker, FilePanelView, useFilePanelChoice, type FilePanel } from "@/file-panels";
+import { FilePanelPicker, useFilePanelChoice } from "@/file-panels";
+import { FilePanelView } from "@/file-panels/view";
 import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import { useFileDownload } from "@/hooks/use-file-download";
 import { useAppActivelyVisible } from "@/hooks/use-app-visible";
-import { usePublishPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
+import { usePaneContext } from "@/panels/pane-context";
+import { getComponentMountKey } from "@/panels/panel-instance-attributes";
 import { useHostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { buildWorkspaceTabPersistenceKey } from "@/workspace-tabs/model";
 import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import { formatFileSize } from "@/utils/format-file-size";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
@@ -58,6 +57,11 @@ export function FilePane({
       downloadFile({ fileName: path.split(/[\\/]/).pop() ?? path, path: target.path });
     }
   }, [downloadFile, path, target]);
+  // Saving a file another client closed while it had unsaved changes finishes that close.
+  const { workspace, tabId } = usePaneContext();
+  const handleSaved = useCallback(() => {
+    useWorkspaceLayoutStore.getState().closeSavedRetainedFile(workspace.key, tabId);
+  }, [tabId, workspace.key]);
   const absolutePath = useMemo(
     () => buildAbsoluteExplorerPath({ workspaceRoot: root, entryPath: path }),
     [path, root],
@@ -81,8 +85,6 @@ export function FilePane({
     presentable: isActive,
     lineNavigation: location.lineStart ? navigationRevision : null,
   });
-  const [modified, setModified] = useState(false);
-  usePublishPanelInstanceAttributes({ modified, suspendPendingSave: handle?.holdWrites });
   const panelLocation = useMemo(
     () => ({
       lineStart: location.lineStart,
@@ -123,16 +125,20 @@ export function FilePane({
       </>
     );
   } else {
+    const panelMountKey = panel.builtin
+      ? `${panel.id}:${targetKey}`
+      : `${panel.id}:${targetKey}:${getComponentMountKey(panel.contribution.Component)}`;
     return (
       <View style={styles.container} testID="workspace-file-pane">
         <FilePanelPicker choice={choice} />
-        <MountedFilePanel
-          key={`${panel.id}:${targetKey}`}
+        <FilePanelView
+          key={panelMountKey}
           panel={panel}
           file={handle.file}
           params={panelLocation}
           revision={navigationRevision}
-          onModifiedChange={setModified}
+          suspendPendingSave={handle.holdWrites}
+          onSaved={handleSaved}
         />
       </View>
     );
@@ -142,48 +148,6 @@ export function FilePane({
       <View style={styles.centerState}>{body}</View>
     </View>
   );
-}
-
-/** One panel mount. Its tab reports unsaved changes until the panel unmounts. */
-function MountedFilePanel({
-  panel,
-  file,
-  params,
-  revision,
-  onModifiedChange,
-}: {
-  panel: FilePanel;
-  file: PluginFile;
-  params: { path: string; lineStart?: number; lineEnd?: number };
-  revision: number;
-  onModifiedChange: (modified: boolean) => void;
-}) {
-  const { serverId, workspaceId, tabId, state, setCurrentTabState } = usePaneContext();
-  const wasModified = useRef(false);
-  const setModified = useCallback(
-    (modified: boolean) => {
-      const cleared = wasModified.current && !modified;
-      wasModified.current = modified;
-      onModifiedChange(modified);
-      if (cleared) {
-        const workspaceKey = buildWorkspaceTabPersistenceKey({ serverId, workspaceId });
-        if (workspaceKey)
-          useWorkspaceLayoutStore.getState().closeSavedRetainedFile(workspaceKey, tabId);
-      }
-    },
-    [onModifiedChange, serverId, workspaceId, tabId],
-  );
-  const tab = useMemo<PluginTab>(
-    () => ({
-      id: tabId,
-      setModified,
-      state,
-      setState: setCurrentTabState,
-    }),
-    [tabId, setModified, state, setCurrentTabState],
-  );
-  useEffect(() => () => onModifiedChange(false), [onModifiedChange]);
-  return <FilePanelView panel={panel} file={file} tab={tab} params={params} revision={revision} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

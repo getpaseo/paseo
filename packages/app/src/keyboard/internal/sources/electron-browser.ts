@@ -1,10 +1,7 @@
-import {
-  type ChordState,
-  matchesKeyboardShortcutContext,
-  type KeyboardShortcutInput,
-  type ParsedShortcutBinding,
-} from "../../keyboard-shortcuts";
 import type { KeyCombo } from "../../shortcut-string";
+import type { KeyboardShortcutInput } from "../key-event";
+import type { EffectiveKeybinding, RegistryChordState } from "../keybinding-registry";
+import { evaluateWhen, toWhenClauses } from "../when";
 
 export interface BrowserShortcutPrefix {
   alt: boolean;
@@ -12,6 +9,7 @@ export interface BrowserShortcutPrefix {
   codeFallback?: true;
   control: boolean;
   editable?: false;
+  holdRelease?: true;
   key?: string;
   meta: boolean;
   repeat?: false;
@@ -21,6 +19,7 @@ export interface BrowserShortcutPrefix {
 
 export interface BrowserShortcutInput extends KeyboardShortcutInput {
   browserId: string;
+  phase?: "up";
 }
 
 export interface BrowserKeyboardPolicy {
@@ -29,16 +28,16 @@ export interface BrowserKeyboardPolicy {
 }
 
 interface BrowserShortcutPolicyInput {
-  bindings: readonly ParsedShortcutBinding[];
-  chordState?: ChordState;
+  bindings: readonly EffectiveKeybinding[];
+  chordState?: RegistryChordState;
   isMac: boolean;
   usesDesktopBindings: boolean;
 }
 
 export function shouldPublishBrowserShortcutPolicy(input: {
   isBrowserInput: boolean;
-  nextChordState: ChordState;
-  previousChordState: ChordState;
+  nextChordState: RegistryChordState;
+  previousChordState: RegistryChordState;
 }): boolean {
   return (
     input.isBrowserInput || (input.previousChordState.step > 0 && input.nextChordState.step === 0)
@@ -65,7 +64,8 @@ export function parseBrowserShortcutInput(value: unknown): BrowserShortcutInput 
     typeof value.control !== "boolean" ||
     typeof value.meta !== "boolean" ||
     typeof value.shift !== "boolean" ||
-    (value.repeat !== undefined && typeof value.repeat !== "boolean")
+    (value.repeat !== undefined && typeof value.repeat !== "boolean") ||
+    (value.phase !== undefined && value.phase !== "down" && value.phase !== "up")
   ) {
     return null;
   }
@@ -79,6 +79,7 @@ export function parseBrowserShortcutInput(value: unknown): BrowserShortcutInput 
     metaKey: value.meta,
     shiftKey: value.shift,
     repeat: value.repeat ?? false,
+    ...(value.phase === "up" ? { phase: "up" as const } : {}),
   };
 }
 
@@ -86,6 +87,7 @@ function prefixFromCombo(
   combo: KeyCombo,
   isMac: boolean,
   editable: false | undefined,
+  holdRelease: boolean,
 ): BrowserShortcutPrefix | null {
   const prefix: BrowserShortcutPrefix = {
     alt: combo.alt === true,
@@ -99,6 +101,9 @@ function prefixFromCombo(
   }
   if (editable === false) {
     prefix.editable = false;
+  }
+  if (holdRelease) {
+    prefix.holdRelease = true;
   }
   if (combo.key) {
     prefix.key = combo.key;
@@ -123,9 +128,16 @@ function isBrowserNativeNavigationPrefix(prefix: BrowserShortcutPrefix, isMac: b
   );
 }
 
-function canCrossBrowserBoundary(binding: ParsedShortcutBinding, isMac: boolean): boolean {
+/** `false` when the binding never fires in a text field, so the pane forwards it only outside one. */
+function editableGuard(binding: EffectiveKeybinding): false | undefined {
+  return toWhenClauses(binding.when).every((clause) => clause.editable === false)
+    ? false
+    : undefined;
+}
+
+function canCrossBrowserBoundary(binding: EffectiveKeybinding, isMac: boolean): boolean {
   return binding.parsedChord.every((combo) => {
-    const prefix = prefixFromCombo(combo, isMac, binding.when?.editable);
+    const prefix = prefixFromCombo(combo, isMac, editableGuard(binding), binding.holdRelease);
     return prefix !== null && !isBrowserNativeNavigationPrefix(prefix, isMac);
   });
 }
@@ -154,18 +166,13 @@ function buildBrowserShortcutPrefixes(input: BrowserShortcutPolicyInput): Browse
     commandCenterOpen: false,
   };
 
-  const candidates =
-    input.chordState && input.chordState.step > 0
-      ? input.chordState.candidateIndices
-      : input.bindings.map((_, index) => index);
   const step = input.chordState?.step ?? 0;
+  const candidateIds = new Set(input.chordState?.candidateIds ?? []);
+  const candidates =
+    step > 0 ? input.bindings.filter((binding) => candidateIds.has(binding.id)) : input.bindings;
 
-  for (const index of candidates) {
-    const binding = input.bindings[index];
-    if (!binding) {
-      continue;
-    }
-    if (!matchesKeyboardShortcutContext(binding.when, context)) {
+  for (const binding of candidates) {
+    if (!evaluateWhen(binding.when, context, [])) {
       continue;
     }
     if (!canCrossBrowserBoundary(binding, input.isMac)) {
@@ -175,11 +182,16 @@ function buildBrowserShortcutPrefixes(input: BrowserShortcutPolicyInput): Browse
     if (!combo) {
       continue;
     }
-    const prefix = prefixFromCombo(combo, input.isMac, binding.when?.editable);
+    const prefix = prefixFromCombo(combo, input.isMac, editableGuard(binding), binding.holdRelease);
     if (!prefix) {
       continue;
     }
-    prefixes.set(prefixKey(prefix), prefix);
+    const key = prefixKey(prefix);
+    const existing = prefixes.get(key);
+    if (existing?.holdRelease) {
+      prefix.holdRelease = true;
+    }
+    prefixes.set(key, prefix);
   }
 
   return [...prefixes.values()];
@@ -221,8 +233,13 @@ export function attachElectronBrowserSource(
   const subscription = source.subscribe((payload) => {
     const input = parseBrowserShortcutInput(payload);
     if (!input) return;
+    const event = { ...input, preventDefault() {}, stopPropagation() {} };
+    if (input.phase === "up") {
+      handlers.keyUp(event);
+      return;
+    }
     handlers.keyDown({
-      event: { ...input, preventDefault() {}, stopPropagation() {} },
+      event,
       focusScope: "browser",
       captureFocusRestore: () => source.captureFocusRestore(input.browserId),
     });

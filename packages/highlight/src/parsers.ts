@@ -1,4 +1,11 @@
-import { defineLanguageFacet, Language, StreamLanguage } from "@codemirror/language";
+import {
+  defineLanguageFacet,
+  Language,
+  languageDataProp,
+  StreamLanguage,
+  sublanguageProp,
+} from "@codemirror/language";
+import type { StreamParser, Sublanguage } from "@codemirror/language";
 import { dart, kotlin, scala } from "@codemirror/legacy-modes/mode/clike";
 import { cmake } from "@codemirror/legacy-modes/mode/cmake";
 import { diff } from "@codemirror/legacy-modes/mode/diff";
@@ -25,12 +32,15 @@ import { parser as htmlParser } from "@lezer/html";
 import { parser as javaParser } from "@lezer/java";
 import { parser as pythonParser } from "@lezer/python";
 import { parser as markdownParser } from "@lezer/markdown";
+import type { MarkdownParser } from "@lezer/markdown";
 import { parser as phpParser } from "@lezer/php";
 import { parser as rustParser } from "@lezer/rust";
 import { parser as xmlParser } from "@lezer/xml";
 import { parser as yamlParser } from "@lezer/yaml";
 import { parser as elixirParser } from "lezer-elixir";
-import type { Parser } from "@lezer/common";
+import type { EditorState, Text } from "@codemirror/state";
+import type { Parser, SyntaxNode } from "@lezer/common";
+import type { LRParser } from "@lezer/lr";
 import { csharpLanguage } from "./csharp/language.js";
 import { astroParser } from "./astro/parser.js";
 import { vueParser } from "./vue/parser.js";
@@ -38,14 +48,156 @@ import { nixLanguage } from "./nix/language.js";
 import { hclLanguage } from "./hcl/language.js";
 import { parser as svelteBaseParser } from "./svelte/parser.js";
 import { configureNesting, defaultNesting } from "./svelte/nesting.js";
+import { createLanguageRegistry, once } from "./language-registry.js";
 
-function language(parser: Parser): Language {
-  return new Language(defineLanguageFacet(), parser);
+/**
+ * Every grammar is built on first use. The imports above stay static, but nothing at module scope
+ * touches them: a bundler that inlines requires (Metro with `inlineRequires`) then evaluates a
+ * grammar package only when a file of that language is first highlighted. Node evaluates all of
+ * them at import, as before.
+ */
+type LazyLanguage = () => Language;
+
+type LanguageData = Parameters<typeof defineLanguageFacet>[0];
+
+function lezer(
+  parser: () => LRParser | MarkdownParser,
+  languageData: LanguageData = {},
+  sublanguages: Sublanguage[] = [],
+): LazyLanguage {
+  return once(() => {
+    const data = defineLanguageFacet(languageData);
+    return new Language(
+      data,
+      parser().configure({
+        props: [
+          languageDataProp.add((node) => (node.isTop ? data : undefined)),
+          sublanguageProp.add((node) =>
+            node.isTop && sublanguages.length ? sublanguages : undefined,
+          ),
+        ],
+      }),
+    );
+  });
 }
 
-const shellLanguage = StreamLanguage.define(shell);
-const dockerfileLanguage = StreamLanguage.define(dockerFile);
-const diffLanguage = StreamLanguage.define({
+function plain(parser: () => Parser): LazyLanguage {
+  return once(() => new Language(defineLanguageFacet(), parser()));
+}
+
+const cStyleComments = {
+  commentTokens: { line: "//", block: { open: "/*", close: "*/" } },
+};
+const hashComments = { commentTokens: { line: "#" } };
+const cssComments = { commentTokens: { block: { open: "/*", close: "*/" } } };
+const markupComments = {
+  commentTokens: { block: { open: "<!--", close: "-->" } },
+};
+const jsxChildComments = {
+  commentTokens: { block: { open: "{/*", close: "*/}" } },
+};
+
+// JSX children are text, so a `//` there renders on the page instead of commenting the line out.
+// Attribute lines of a multi-line tag are not children and keep `//`.
+const jsxComments: Sublanguage = {
+  test: isJsxChild,
+  facet: defineLanguageFacet(jsxChildComments),
+};
+
+// No marker comments out one line and keeps the file parsing in these places.
+const noComments = defineLanguageFacet({ commentTokens: {} });
+
+// A child element that spans lines cannot be commented one line at a time: `{/* <span> */}` or
+// `{/* </span> */}` leaves the other half of the element live and the file no longer compiles.
+const jsxMultiLineElementComments: Sublanguage = {
+  test: (node, state) => {
+    const element = elementStartingLine(node, state);
+    return !!element && spansLines(element, state.doc);
+  },
+  facet: noComments,
+};
+
+// `<script>` and `<style>` bodies are not markup, so `<!-- -->` there is not a comment.
+const htmlEmbeddedCodeComments: Sublanguage = {
+  test: (node) => ["ScriptText", "StyleText", "TextareaText"].includes(node.name),
+  facet: noComments,
+};
+
+// A line starts on a child as text, as the `{` of an escape, as the `<` of a nested element, or as
+// the `</` of a closing tag.
+function isJsxChild(node: SyntaxNode): boolean {
+  return childAt(node)?.parent?.name === "JSXElement";
+}
+
+function childAt(node: SyntaxNode): SyntaxNode | null {
+  if (node.name === "JSXText") return node;
+  if (node.name === "{") return node.parent;
+  if (node.name === "JSXStartTag") return node.parent?.parent ?? null;
+  if (node.name === "JSXStartCloseTag") return node.parent;
+  return null;
+}
+
+// The child element whose open or close tag begins the cursor's line, seen from the tag's `<` or
+// from the indentation before it.
+function elementStartingLine(node: SyntaxNode, state: EditorState): SyntaxNode | null {
+  if (node.name === "JSXStartTag") return isJsxChild(node) ? (node.parent?.parent ?? null) : null;
+  if (node.name === "JSXStartCloseTag")
+    return isJsxChild(node) ? (node.parent?.parent ?? null) : null;
+  if (node.name !== "JSXText") return null;
+  const element = node.nextSibling;
+  if (element?.name !== "JSXElement") return null;
+  const line = state.doc.lineAt(state.selection.main.head);
+  const onElementLine = line.from <= element.from && element.from <= line.to;
+  const indentation = state.doc.sliceString(line.from, element.from);
+  return onElementLine && indentation.trim() === "" ? element : null;
+}
+
+function spansLines(node: SyntaxNode, doc: Text): boolean {
+  return doc.lineAt(node.from).number !== doc.lineAt(node.to).number;
+}
+
+function legacy(mode: () => StreamParser<unknown>): LazyLanguage {
+  return once(() => StreamLanguage.define(mode()));
+}
+
+const javascript = lezer(() => jsParser, cStyleComments);
+const jsx = lezer(() => jsParser.configure({ dialect: "jsx" }), cStyleComments, [
+  jsxMultiLineElementComments,
+  jsxComments,
+]);
+const typescript = lezer(() => jsParser.configure({ dialect: "ts" }), cStyleComments);
+const tsx = lezer(() => jsParser.configure({ dialect: "ts jsx" }), cStyleComments, [
+  jsxMultiLineElementComments,
+  jsxComments,
+]);
+const cpp = lezer(() => cppParser, cStyleComments);
+const json = lezer(() => jsonParser);
+const css = lezer(() => cssParser, cssComments);
+const scss = lezer(() => cssParser, cStyleComments);
+const html = lezer(() => htmlParser, markupComments, [htmlEmbeddedCodeComments]);
+const svelte = lezer(
+  () => svelteBaseParser.configure({ wrap: configureNesting(defaultNesting) }),
+  markupComments,
+);
+const astro = plain(() => astroParser);
+const vue = plain(() => vueParser);
+const xml = lezer(() => xmlParser, markupComments);
+const java = lezer(() => javaParser, cStyleComments);
+const python = lezer(() => pythonParser, hashComments);
+const go = lezer(() => goParser, cStyleComments);
+const php = lezer(() => phpParser, cStyleComments);
+const yaml = lezer(() => yamlParser, hashComments);
+const rust = lezer(() => rustParser, cStyleComments);
+const elixir = lezer(() => elixirParser, hashComments);
+const markdown = lezer(() => markdownParser, markupComments);
+const mdx = lezer(() => markdownParser, jsxChildComments);
+const csharp = once(() => csharpLanguage);
+const nix = once(() => nixLanguage);
+const hcl = once(() => hclLanguage);
+
+const shellLanguage = legacy(() => shell);
+const dockerfileLanguage = legacy(() => dockerFile);
+const diffLanguage = legacy(() => ({
   ...diff,
   token(stream, state) {
     const token = diff.token?.(stream, state) ?? null;
@@ -54,64 +206,71 @@ const diffLanguage = StreamLanguage.define({
     // CodeMirror's "Unknown highlighting tag error" warning on compound tokens.
     return token.startsWith("error ") ? token.slice("error ".length) : token;
   },
-});
-const rubyLanguage = StreamLanguage.define(ruby);
-const kotlinLanguage = StreamLanguage.define(kotlin);
-const scalaLanguage = StreamLanguage.define(scala);
-const powerShellLanguage = StreamLanguage.define(powerShell);
-const groovyLanguage = StreamLanguage.define(groovy);
-const cmakeLanguage = StreamLanguage.define(cmake);
-const propertiesLanguage = StreamLanguage.define(properties);
-const perlLanguage = StreamLanguage.define(perl);
-const stexLanguage = StreamLanguage.define(stex);
+}));
+const rubyLanguage = legacy(() => ruby);
+const kotlinLanguage = legacy(() => kotlin);
+const scalaLanguage = legacy(() => scala);
+const powerShellLanguage = legacy(() => powerShell);
+const groovyLanguage = legacy(() => groovy);
+const cmakeLanguage = legacy(() => cmake);
+const propertiesLanguage = legacy(() => properties);
+const perlLanguage = legacy(() => perl);
+const stexLanguage = legacy(() => stex);
+const swiftLanguage = legacy(() => swift);
+const dartLanguage = legacy(() => dart);
+const tomlLanguage = legacy(() => toml);
+const sqlLanguage = legacy(() => standardSQL);
+const luaLanguage = legacy(() => lua);
+const protobufLanguage = legacy(() => protobuf);
+const rLanguage = legacy(() => r);
 
-const languagesByExtension: Record<string, Language> = {
+const byExtension: Record<string, LazyLanguage> = {
   // JavaScript/TypeScript
-  js: language(jsParser),
-  jsx: language(jsParser.configure({ dialect: "jsx" })),
-  ts: language(jsParser.configure({ dialect: "ts" })),
-  tsx: language(jsParser.configure({ dialect: "ts jsx" })),
-  mjs: language(jsParser),
-  cjs: language(jsParser),
+  js: javascript,
+  jsx: jsx,
+  ts: typescript,
+  tsx: tsx,
+  mjs: javascript,
+  cjs: javascript,
   // C / C++ / Objective-C
-  c: language(cppParser),
-  h: language(cppParser),
-  cc: language(cppParser),
-  cpp: language(cppParser),
-  cxx: language(cppParser),
-  hpp: language(cppParser),
-  hxx: language(cppParser),
-  m: language(cppParser),
-  mm: language(cppParser),
+  c: cpp,
+  h: cpp,
+  cc: cpp,
+  cpp: cpp,
+  cxx: cpp,
+  hpp: cpp,
+  hxx: cpp,
+  m: cpp,
+  mm: cpp,
   // JSON
-  json: language(jsonParser),
+  json: json,
   // CSS
-  css: language(cssParser),
-  scss: language(cssParser),
+  css: css,
+  scss: scss,
   // HTML
-  html: language(htmlParser),
-  htm: language(htmlParser),
+  html: html,
+  htm: html,
   // Svelte
-  svelte: language(svelteBaseParser.configure({ wrap: configureNesting(defaultNesting) })),
+  svelte: svelte,
   // Astro
-  astro: language(astroParser),
+  astro: astro,
   // Vue
-  vue: language(vueParser),
+  vue: vue,
   // XML
-  xml: language(xmlParser),
+  xml: xml,
   // Java
-  java: language(javaParser),
+  java: java,
   // Python
-  py: language(pythonParser),
+  py: python,
   // Go
-  go: language(goParser),
+  go: go,
   // PHP
-  php: language(phpParser),
+  php: php,
   // YAML
-  yaml: language(yamlParser),
-  yml: language(yamlParser),
+  yaml: yaml,
+  yml: yaml,
   // Rust
-  rs: language(rustParser),
+  rs: rust,
   // Shell
   sh: shellLanguage,
   bash: shellLanguage,
@@ -119,9 +278,9 @@ const languagesByExtension: Record<string, Language> = {
   // Docker
   dockerfile: dockerfileLanguage,
   // Swift
-  swift: StreamLanguage.define(swift),
+  swift: swiftLanguage,
   // Dart
-  dart: StreamLanguage.define(dart),
+  dart: dartLanguage,
   // Diff / patch (unified diff format)
   diff: diffLanguage,
   patch: diffLanguage,
@@ -141,13 +300,13 @@ const languagesByExtension: Record<string, Language> = {
   scala: scalaLanguage,
   sc: scalaLanguage,
   // TOML
-  toml: StreamLanguage.define(toml),
+  toml: tomlLanguage,
   // SQL
-  sql: StreamLanguage.define(standardSQL),
+  sql: sqlLanguage,
   // Lua
-  lua: StreamLanguage.define(lua),
+  lua: luaLanguage,
   // Protobuf
-  proto: StreamLanguage.define(protobuf),
+  proto: protobufLanguage,
   // PowerShell
   ps1: powerShellLanguage,
   psm1: powerShellLanguage,
@@ -162,7 +321,7 @@ const languagesByExtension: Record<string, Language> = {
   ini: propertiesLanguage,
   conf: propertiesLanguage,
   // R
-  r: StreamLanguage.define(r),
+  r: rLanguage,
   // Perl
   pl: perlLanguage,
   pm: perlLanguage,
@@ -171,55 +330,45 @@ const languagesByExtension: Record<string, Language> = {
   sty: stexLanguage,
   cls: stexLanguage,
   // C#
-  cs: csharpLanguage,
+  cs: csharp,
   // Nix
-  nix: nixLanguage,
+  nix: nix,
   // Terraform / HCL
-  tf: hclLanguage,
-  tfvars: hclLanguage,
-  hcl: hclLanguage,
+  tf: hcl,
+  tfvars: hcl,
+  hcl: hcl,
   // Elixir
-  ex: language(elixirParser),
-  exs: language(elixirParser),
+  ex: elixir,
+  exs: elixir,
   // Markdown
-  md: language(markdownParser),
-  mdx: language(markdownParser),
+  md: markdown,
+  mdx: mdx,
 };
 
-/** Exact-basename files whose whole name identifies the language, matched case-sensitively. */
-const languagesByFilename = new Map<string, Language>([
-  // Ruby
-  ["Gemfile", rubyLanguage],
-  ["Rakefile", rubyLanguage],
-  ["Guardfile", rubyLanguage],
-  ["Capfile", rubyLanguage],
-  ["Podfile", rubyLanguage],
-  ["Vagrantfile", rubyLanguage],
-  ["Brewfile", rubyLanguage],
-  ["Berksfile", rubyLanguage],
-  ["Thorfile", rubyLanguage],
-  ["Fastfile", rubyLanguage],
-  ["Appfile", rubyLanguage],
-  ["Dangerfile", rubyLanguage],
-  // CMake
-  ["CMakeLists.txt", cmakeLanguage],
-]);
+const registry = createLanguageRegistry({
+  byExtension,
+  byFilename: {
+    // Ruby
+    Gemfile: rubyLanguage,
+    Rakefile: rubyLanguage,
+    Guardfile: rubyLanguage,
+    Capfile: rubyLanguage,
+    Podfile: rubyLanguage,
+    Vagrantfile: rubyLanguage,
+    Brewfile: rubyLanguage,
+    Berksfile: rubyLanguage,
+    Thorfile: rubyLanguage,
+    Fastfile: rubyLanguage,
+    Appfile: rubyLanguage,
+    Dangerfile: rubyLanguage,
+    // CMake
+    "CMakeLists.txt": cmakeLanguage,
+  },
+  byFilenameIgnoringCase: { dockerfile: dockerfileLanguage },
+});
 
 export function getLanguageForFile(filename: string): Language | null {
-  const basename = filename.slice(
-    Math.max(filename.lastIndexOf("/"), filename.lastIndexOf("\\")) + 1,
-  );
-  if (basename.toLowerCase() === "dockerfile") return dockerfileLanguage;
-  const byFilename = languagesByFilename.get(basename);
-  if (byFilename) return byFilename;
-
-  const dot = basename.lastIndexOf(".");
-  // Callers also pass bare language keys for code fences.
-  if (dot === -1 && basename !== filename) return null;
-
-  const ext = basename.slice(dot + 1).toLowerCase();
-  if (!ext) return null;
-  return languagesByExtension[ext] ?? null;
+  return registry.find(filename);
 }
 
 export function getParserForFile(filename: string): Parser | null {
@@ -227,9 +376,9 @@ export function getParserForFile(filename: string): Parser | null {
 }
 
 export function isLanguageSupported(filename: string): boolean {
-  return getParserForFile(filename) !== null;
+  return registry.supports(filename);
 }
 
 export function getSupportedExtensions(): string[] {
-  return Object.keys(languagesByExtension);
+  return registry.extensions();
 }

@@ -72,7 +72,7 @@ export class V2Harness {
   finishExecution(
     outcome: "succeeded" | "interrupted" | "failed" = "succeeded",
     publish = true,
-    error?: { type?: string; message: string },
+    error?: { type?: string; message: string; status?: number },
   ) {
     this.active = false;
     const now = this.tick();
@@ -86,7 +86,7 @@ export class V2Harness {
         outcome,
         time: { created: now },
         ...(outcome === "failed" && error
-          ? { error: { type: error.type ?? "provider", message: error.message } }
+          ? { error: { ...error, type: error.type ?? "provider" } }
           : {}),
       } as SessionMessageInfo);
     }
@@ -106,6 +106,7 @@ export class V2Harness {
           sessionID: this.info.id,
           error: {
             type: error?.type ?? "provider",
+            status: error?.status,
             message: error?.message ?? "OpenCode execution failed",
           },
         },

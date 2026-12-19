@@ -45,7 +45,7 @@ interface FirstLaunchRecord {
 
 /**
  * Watches the page from its first paint: whether the app's sidebar or home showed before setup,
- * and how opaque setup was when it arrived. Call before `openAppAsNewUser`.
+ * and how opaque setup looked when it arrived, counting the fade of the layer that holds it. Call before `openAppAsNewUser`.
  */
 export async function recordFirstLaunch(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -54,13 +54,19 @@ export async function recordFirstLaunch(page: Page): Promise<void> {
     const observer = new MutationObserver(() => {
       const setup = document.querySelector('[data-testid="onboarding-modal"] [role="dialog"]');
       if (setup) {
-        record.setupOpacityOnArrival = Number(getComputedStyle(setup).opacity);
+        // The card rides its dialog layer's fade, so what the user sees is every ancestor's opacity
+        // multiplied together.
+        let shown = 1;
+        for (let node: Element | null = setup; node; node = node.parentElement) {
+          shown *= Number(getComputedStyle(node).opacity);
+        }
+        record.setupOpacityOnArrival = shown;
         observer.disconnect();
         return;
       }
       if (
         document.querySelector(
-          '[data-testid="open-project-submit"], [data-testid="sidebar-settings"]',
+          '[data-testid="new-workspace-project-picker-trigger"], [data-testid="sidebar-settings"]',
         )
       ) {
         record.appBeforeSetup = true;
@@ -83,7 +89,7 @@ export function loadingScreen(page: Page): Locator {
 
 /** The empty home a host with no projects lands on. */
 export function emptyHome(page: Page): Locator {
-  return page.getByTestId("open-project-submit");
+  return page.getByTestId("new-workspace-project-picker-trigger");
 }
 
 export function setupModal(page: Page): Locator {
@@ -134,7 +140,7 @@ export async function addProjectFromSetup(page: Page, projectPath: string): Prom
 
 export async function showSetupAgainFromSettings(page: Page): Promise<void> {
   await page.locator('[data-testid="sidebar-settings"]:visible').first().click();
-  await page.getByRole("button", { name: "Show setup again", exact: true }).click();
+  await page.getByRole("button", { name: "Show", exact: true }).click();
 }
 
 export async function goToSetupStep(page: Page, label: string): Promise<void> {

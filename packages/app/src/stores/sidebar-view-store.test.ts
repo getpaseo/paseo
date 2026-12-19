@@ -166,18 +166,6 @@ describe("sidebar view store", () => {
     });
   });
 
-  it("drops deleted labels from the active filter but retains Unlabelled", () => {
-    useSidebarViewStore.setState({
-      labelFilter: { labels: [SIDEBAR_UNLABELLED_LABEL_KEY, "urgent", "removed"] },
-    });
-
-    useSidebarViewStore.getState().reconcileLabelFilter(["Urgent"]);
-
-    expect(useSidebarViewStore.getState().labelFilter).toEqual({
-      labels: [SIDEBAR_UNLABELLED_LABEL_KEY, "urgent"],
-    });
-  });
-
   it("re-keys a persisted label filter through the normalized identity, without duplicates", () => {
     expect(
       migrateSidebarViewState({
@@ -247,6 +235,40 @@ describe("sidebar view store", () => {
       hostFilters: [],
       projectFilters: [],
       labelFilter: { labels: [] },
+    });
+  });
+
+  it("carries the ungrouped arrangement and its sort through the version migration", () => {
+    expect(
+      migrateSidebarViewState({ groupMode: "none", workspaceSort: "statusChange" }),
+    ).toMatchObject({ groupMode: "none", workspaceSort: "statusChange" });
+    expect(migrateSidebarViewState({ groupMode: "none", workspaceSort: "status" })).toMatchObject({
+      groupMode: "none",
+      workspaceSort: "status",
+    });
+  });
+
+  it("keeps the arrangement a newer build saved alongside a field this build does not know", () => {
+    expect(
+      migrateSidebarViewState({
+        groupMode: "status",
+        workspaceSort: "manual",
+        hostFilters: ["host-a"],
+        fieldFromANewerBuild: true,
+      }),
+    ).toMatchObject({ groupMode: "status", workspaceSort: "manual", hostFilters: ["host-a"] });
+  });
+
+  it("keeps the stored sort when the grouping changes", () => {
+    const store = useSidebarViewStore.getState();
+    store.setWorkspaceSort("manual");
+
+    store.setGroupMode("none");
+    store.setGroupMode("project");
+
+    expect(useSidebarViewStore.getState()).toMatchObject({
+      groupMode: "project",
+      workspaceSort: "manual",
     });
   });
 

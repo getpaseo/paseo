@@ -1,9 +1,11 @@
 import { describe, expect, test } from "vitest";
 import {
+  GetProvidersSnapshotRequestMessageSchema,
   GetProvidersSnapshotResponseMessageSchema,
   ProviderSnapshotEntrySchema,
   ProvidersSnapshotUpdateMessageSchema,
 } from "./messages.js";
+import { validateWSOutboundMessage } from "./validation/ws-outbound.js";
 
 describe("provider snapshot message schemas", () => {
   test("defaults missing provider snapshot entry enabled state to true", () => {
@@ -56,6 +58,14 @@ describe("provider snapshot message schemas", () => {
     expect(ProviderSnapshotEntrySchema.parse(entry)).not.toHaveProperty("launchWrap");
   });
 
+  test("preserves optional extends and leaves it absent when omitted", () => {
+    const entry = { provider: "claude-work", status: "loading", label: "Claude (Work)" };
+    expect(ProviderSnapshotEntrySchema.parse({ ...entry, extends: "claude" }).extends).toBe(
+      "claude",
+    );
+    expect(ProviderSnapshotEntrySchema.parse(entry)).not.toHaveProperty("extends");
+  });
+
   test("defaults missing enabled state in providers snapshot response entries", () => {
     const parsed = GetProvidersSnapshotResponseMessageSchema.parse({
       type: "get_providers_snapshot_response",
@@ -101,8 +111,7 @@ describe("provider snapshot message schemas", () => {
   });
 });
 
-test("accepts a bodyless announcement with separate discovery freshness", async () => {
-  const { validateWSOutboundMessage } = await import("./validation/ws-outbound.js");
+test("accepts a bodyless announcement with separate discovery freshness", () => {
   const message = {
     type: "providers_snapshot_update",
     payload: {
@@ -116,4 +125,19 @@ test("accepts a bodyless announcement with separate discovery freshness", async 
   expect(ProvidersSnapshotUpdateMessageSchema.parse(message)).toEqual(message);
   const result = validateWSOutboundMessage({ type: "session", message });
   expect(result.success).toBe(true);
+});
+
+test("a snapshot request names held hashes, and stays valid for peers that never send them", () => {
+  const legacy = {
+    type: "get_providers_snapshot_request",
+    cwd: "/project",
+    ifNoneMatch: "directory-hash",
+    requestId: "request-1",
+  };
+  const current = { ...legacy, knownHashes: ["directory-hash", "another-directory-hash"] };
+  expect(GetProvidersSnapshotRequestMessageSchema.parse(legacy)).toEqual(legacy);
+  expect(GetProvidersSnapshotRequestMessageSchema.parse(current)).toEqual(current);
+  // A daemon from before knownHashes reads the request it always read.
+  const BeforeKnownHashes = GetProvidersSnapshotRequestMessageSchema.omit({ knownHashes: true });
+  expect(BeforeKnownHashes.parse(current)).toEqual(legacy);
 });

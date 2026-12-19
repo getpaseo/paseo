@@ -3,6 +3,9 @@ import {
   createWorkspaceFileTabTarget,
   normalizeWorkspaceFileLocation,
   resolveWorkspaceFilePaths,
+  resolveWorktreeDiffFilePaths,
+  resolveWorktreeRepoRelativeFilePath,
+  resolveWorktreeScope,
   workspaceFileLocationsEqual,
 } from ".";
 
@@ -199,5 +202,219 @@ describe("resolveWorkspaceFilePaths", () => {
     expect(
       resolveWorkspaceFilePaths({ path: "/Users/me/repo", workspaceRoot: "/Users/me/repo" }),
     ).toBeNull();
+  });
+});
+
+describe("resolveWorktreeScope", () => {
+  it("normalizes non-git checkout status consistently and computes fileRoot once", () => {
+    expect(
+      resolveWorktreeScope({
+        cwd: " /repo/packages/app ",
+        checkoutStatus: {
+          isGit: false,
+          repoRoot: "/repo",
+          worktreeRelativeCwd: "packages/app",
+        },
+      }),
+    ).toEqual({
+      cwd: "/repo/packages/app",
+      repoRoot: null,
+      fileRoot: "/repo/packages/app",
+      worktreeRelativeCwd: undefined,
+    });
+
+    expect(
+      resolveWorktreeScope({
+        cwd: "/symlink/packages/app",
+        checkoutStatus: {
+          isGit: true,
+          repoRoot: " /real-repo ",
+          worktreeRelativeCwd: "packages/app",
+        },
+      }),
+    ).toEqual({
+      cwd: "/symlink/packages/app",
+      repoRoot: "/real-repo",
+      fileRoot: "/real-repo",
+      worktreeRelativeCwd: "packages/app",
+    });
+  });
+});
+
+describe("resolveWorktreeDiffFilePaths", () => {
+  it("resolves files at the worktree root including through a directory symlink", () => {
+    expect(
+      resolveWorktreeDiffFilePaths({
+        diffPath: "note.txt",
+        cwd: "/tmp/symlink-repo",
+        repoRoot: "/tmp/real-repo",
+        worktreeRelativeCwd: "",
+      }),
+    ).toEqual({
+      repoRelativePath: "note.txt",
+      copyRelativePath: "note.txt",
+      workspaceTarget: "note.txt",
+    });
+  });
+
+  it("strips the project prefix for inside-project targets and copies project-relative inside, repo-relative outside", () => {
+    const scope = {
+      cwd: "/tmp/symlink-repo/packages/app",
+      repoRoot: "/tmp/real-repo",
+      worktreeRelativeCwd: "packages/app",
+    };
+
+    expect(
+      resolveWorktreeDiffFilePaths({
+        diffPath: "packages/app/src/index.ts",
+        ...scope,
+      }),
+    ).toEqual({
+      repoRelativePath: "packages/app/src/index.ts",
+      copyRelativePath: "src/index.ts",
+      workspaceTarget: "src/index.ts",
+    });
+
+    expect(
+      resolveWorktreeDiffFilePaths({
+        diffPath: "packages/app-legacy/index.ts",
+        ...scope,
+      }),
+    ).toEqual({
+      repoRelativePath: "packages/app-legacy/index.ts",
+      copyRelativePath: "packages/app-legacy/index.ts",
+      workspaceTarget: "/tmp/real-repo/packages/app-legacy/index.ts",
+    });
+
+    expect(
+      resolveWorktreeDiffFilePaths({
+        diffPath: "README.md",
+        ...scope,
+      }),
+    ).toEqual({
+      repoRelativePath: "README.md",
+      copyRelativePath: "README.md",
+      workspaceTarget: "/tmp/real-repo/README.md",
+    });
+  });
+
+  it("handles outside-worktree cwd (null) and Windows case variations", () => {
+    expect(
+      resolveWorktreeDiffFilePaths({
+        diffPath: "src/index.ts",
+        cwd: "/other/dir",
+        repoRoot: "/real/repo",
+        worktreeRelativeCwd: null,
+      }),
+    ).toEqual({
+      repoRelativePath: "src/index.ts",
+      copyRelativePath: "src/index.ts",
+      workspaceTarget: "/real/repo/src/index.ts",
+    });
+
+    expect(
+      resolveWorktreeDiffFilePaths({
+        diffPath: "Packages/App/src/index.ts",
+        cwd: "c:\\repo\\packages\\app",
+        repoRoot: "C:\\Repo",
+        worktreeRelativeCwd: "packages/app",
+      }),
+    ).toEqual({
+      repoRelativePath: "Packages/App/src/index.ts",
+      copyRelativePath: "src/index.ts",
+      workspaceTarget: "src/index.ts",
+    });
+  });
+
+  it("falls back gracefully when worktreeRelativeCwd is undefined on older daemons, including symlinked roots", () => {
+    expect(
+      resolveWorktreeDiffFilePaths({
+        diffPath: "packages/app/src/index.ts",
+        cwd: "/repo/packages/app",
+        repoRoot: "/repo",
+        worktreeRelativeCwd: undefined,
+      }),
+    ).toEqual({
+      repoRelativePath: "packages/app/src/index.ts",
+      copyRelativePath: "src/index.ts",
+      workspaceTarget: "src/index.ts",
+    });
+
+    expect(
+      resolveWorktreeDiffFilePaths({
+        diffPath: "note.txt",
+        cwd: "/symlink/repo",
+        repoRoot: "/real/repo",
+        worktreeRelativeCwd: undefined,
+      }),
+    ).toEqual({
+      repoRelativePath: "note.txt",
+      copyRelativePath: "note.txt",
+      workspaceTarget: "note.txt",
+    });
+
+    expect(
+      resolveWorktreeDiffFilePaths({
+        diffPath: "src/index.ts",
+        cwd: "/repo",
+        repoRoot: null,
+        worktreeRelativeCwd: undefined,
+      }),
+    ).toEqual({
+      repoRelativePath: "src/index.ts",
+      copyRelativePath: "src/index.ts",
+      workspaceTarget: "src/index.ts",
+    });
+  });
+});
+
+describe("resolveWorktreeRepoRelativeFilePath", () => {
+  it("prepends worktreeRelativeCwd for workspace-relative files and resolves outside files inside repoRoot", () => {
+    const scope = {
+      cwd: "/tmp/symlink-repo/packages/app",
+      repoRoot: "/tmp/real-repo",
+      worktreeRelativeCwd: "packages/app",
+    };
+
+    expect(
+      resolveWorktreeRepoRelativeFilePath({
+        path: "src/index.ts",
+        ...scope,
+      }),
+    ).toBe("packages/app/src/index.ts");
+
+    expect(
+      resolveWorktreeRepoRelativeFilePath({
+        path: "/tmp/real-repo/README.md",
+        ...scope,
+      }),
+    ).toBe("README.md");
+
+    expect(
+      resolveWorktreeRepoRelativeFilePath({
+        path: "/tmp/outside.txt",
+        ...scope,
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps repo-root paths unchanged through a directory symlink with current and legacy daemons", () => {
+    expect(
+      resolveWorktreeRepoRelativeFilePath({
+        path: "note.txt",
+        cwd: "/tmp/symlink-repo",
+        repoRoot: "/tmp/real-repo",
+        worktreeRelativeCwd: "",
+      }),
+    ).toBe("note.txt");
+
+    expect(
+      resolveWorktreeRepoRelativeFilePath({
+        path: "note.txt",
+        cwd: "/symlink/repo",
+        repoRoot: "/real/repo",
+        worktreeRelativeCwd: undefined,
+      }),
+    ).toBe("note.txt");
   });
 });

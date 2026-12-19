@@ -122,3 +122,26 @@ it("keeps text around nested plugin blocks in separate occurrences", () => {
   expect(findRenderedMatches(row, "details").map((range) => range.toString())).toEqual(["details"]);
   expect(findRenderedMatches(row, "beta").map((range) => range.toString())).toEqual(["beta"]);
 });
+
+it("ignores KaTeX MathML and annotations while keeping block math as a boundary", () => {
+  const row = content(
+    [
+      "<p>Before ",
+      '<span role="math" aria-label="alpha" data-display="inline" data-math-source="$alpha$">',
+      '<span class="katex">',
+      '<span class="katex-mathml"><math><semantics><mrow><mi>alpha</mi></mrow><annotation encoding="application/x-tex">alpha</annotation><annotation-xml encoding="MathML-Content"><ci>alpha</ci></annotation-xml></semantics></math></span>',
+      '<span class="katex-html" aria-hidden="true"><span>alpha</span></span>',
+      "</span>",
+      "</span>",
+      " after</p>",
+      '<span role="math" aria-label="x^2" data-display="block" data-math-source="$$\nx^2\n$$">block fallback</span>',
+      "<p>next</p>",
+    ].join(""),
+  );
+
+  expect(findRenderedMatches(row, "alpha")).toEqual([]);
+  expect(findRenderedMatches(row, "Before").map((range) => range.toString())).toEqual(["Before"]);
+  expect(findRenderedMatches(row, "after").map((range) => range.toString())).toEqual(["after"]);
+  expect(findRenderedMatches(row, "fallbacknext")).toEqual([]);
+  expect(findRenderedMatches(row, "after fallbacknext")).toEqual([]);
+});

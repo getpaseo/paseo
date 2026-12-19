@@ -4,7 +4,10 @@ import type { AgentTimelineFetchOptions } from "../agent-timeline-store-types.js
 import type { ProviderSubagentDescriptor } from "../provider-subagents/store.js";
 import type { DaemonDatabase, ReadSql, WriteSql } from "../../database/index.js";
 import { MemoryTimelineBackend } from "./internal/memory-backend.js";
-import { SqliteTimelineBackend } from "./internal/sqlite-backend.js";
+import {
+  FIND_SUBMITTED_PROMPT_RECORD_SQL,
+  SqliteTimelineBackend,
+} from "./internal/sqlite-backend.js";
 import { nextTestDatabasePath } from "../../test-utils/test-database-path.js";
 import { DeferredTimelineBackend, openTestTimelineDatabase } from "./testing.js";
 import {
@@ -118,22 +121,26 @@ class CountingDatabase implements DaemonDatabase {
 describe("SQLite timeline backend against the memory backend", () => {
   it("stores the same history and serves the same pages on seeded randomized timelines", () => {
     const random = seededRandom(0x5eed_0001);
+    const memory = new MemoryTimelineBackend();
+    // Use an in-memory SQLite DB so 4,800 differential transactions do not contend on NTFS fsync;
+    // file durability is covered separately in "SQLite timeline durability" below.
+    const sqlite = new SqliteTimelineBackend(openTestTimelineDatabase(":memory:"));
+    const backends = [memory, sqlite] as const;
     for (let scenario = 0; scenario < 40; scenario++) {
-      const memory = new MemoryTimelineBackend();
-      const sqlite = new SqliteTimelineBackend(openTestTimelineDatabase());
-      const backends = [memory, sqlite] as const;
-      for (const backend of backends) backend.create(scope, { epoch: "e" });
+      const scenarioScope: TimelineScope = { agentId: `agent-${scenario}` };
+      const seededScope: TimelineScope = { agentId: `seeded-${scenario}` };
+      for (const backend of backends) backend.create(scenarioScope, { epoch: "e" });
       let turn = 0;
       for (let step = 0; step < 120; step++) {
         const roll = random(20);
         const identity = String(random(6));
         const text = `${scenario}-${step}`;
         if (roll === 0) {
-          const prompts = memory.promptRows(scope);
+          const prompts = memory.promptRows(scenarioScope);
           if (prompts.length > 0) {
             const retireFromSeq = prompts[random(prompts.length)].seqStart;
             const results = backends.map((backend) =>
-              backend.retire(scope, { retireFromSeq, selectChildren: () => [] }),
+              backend.retire(scenarioScope, { retireFromSeq, selectChildren: () => [] }),
             );
             expect(results[1]).toEqual(results[0]);
           }
@@ -143,7 +150,11 @@ describe("SQLite timeline backend against the memory backend", () => {
           const turnId = random(2) === 0 ? String(turn) : undefined;
           const metrics = [{ name: "tokens", value: step }] as never;
           const results = backends.map((backend) =>
-            backend.stampTurnMetrics(scope, metrics, turnId === undefined ? {} : { turnId }),
+            backend.stampTurnMetrics(
+              scenarioScope,
+              metrics,
+              turnId === undefined ? {} : { turnId },
+            ),
           );
           expect(results[1]).toEqual(results[0]);
           continue;
@@ -151,7 +162,7 @@ describe("SQLite timeline backend against the memory backend", () => {
         if (roll === 2) {
           const clientMessageId = `client-${random(step + 1)}`;
           const results = backends.map((backend) =>
-            backend.attachProviderMessageId(scope, clientMessageId, `provider-${step}`),
+            backend.attachProviderMessageId(scenarioScope, clientMessageId, `provider-${step}`),
           );
           expect(results[1]).toEqual(results[0]);
           continue;
@@ -174,16 +185,16 @@ describe("SQLite timeline backend against the memory backend", () => {
           },
         ];
         const next = entry(items[random(items.length)], { turnId: String(turn) });
-        const retired = backends.map((backend) => backend.isRetired(scope, next));
+        const retired = backends.map((backend) => backend.isRetired(scenarioScope, next));
         expect(retired[1]).toBe(retired[0]);
-        const results = backends.map((backend) => backend.append(scope, [next]));
+        const results = backends.map((backend) => backend.append(scenarioScope, [next]));
         expect(results[1]).toEqual(results[0]);
       }
-      expectSameHistory(memory, sqlite);
+      expectSameHistory(memory, sqlite, scenarioScope);
       // Seeding from projected rows, as an import does, keeps both in step too.
-      const rows = memory.readRows(scope);
-      for (const backend of backends) backend.create({ agentId: "seeded" }, { rows, epoch: "e" });
-      expectSameHistory(memory, sqlite, { agentId: "seeded" });
+      const rows = memory.readRows(scenarioScope);
+      for (const backend of backends) backend.create(seededScope, { rows, epoch: "e" });
+      expectSameHistory(memory, sqlite, seededScope);
     }
   });
 });
@@ -493,6 +504,65 @@ describe("SQLite timeline reads", () => {
     expect(outline.rows.map((row) => row.item)).toEqual([entries[0]!.item]);
     expect(database.rowsRead).toBeLessThan(5);
     await timeline.close();
+    database.close();
+  });
+
+  it("uses timeline_rows_client_message in EXPLAIN QUERY PLAN for FIND_SUBMITTED_PROMPT_RECORD_SQL", () => {
+    const database = openTestTimelineDatabase();
+    void new SqliteTimelineBackend(database);
+    const plan = database.read((sql) =>
+      sql.all<{ detail: string }>(
+        `EXPLAIN QUERY PLAN ${FIND_SUBMITTED_PROMPT_RECORD_SQL}`,
+        1,
+        "m1",
+      ),
+    );
+    const details = plan.map((row) => row.detail).join("\n");
+    expect(details).toContain("timeline_rows_client_message");
+    expect(details).not.toContain("timeline_rows_active");
+    database.close();
+  });
+
+  it("finds active submitted prompt records by client_message_id, ignores retired rows, and isolates scopes", () => {
+    const database = openTestTimelineDatabase();
+    const backend = new SqliteTimelineBackend(database);
+    const otherScope: TimelineScope = { agentId: "other-agent" };
+    backend.create(scope, { epoch: "e" });
+    backend.create(otherScope, { epoch: "e" });
+
+    // No match yet.
+    expect(backend.findSubmittedPrompt(scope, "c1")).toBeNull();
+
+    backend.append(scope, [
+      entry({ type: "user_message", text: "first", messageId: "m1", clientMessageId: "c1" }),
+      entry({ type: "user_message", text: "second", messageId: "m2", clientMessageId: "c1" }),
+    ]);
+    backend.append(otherScope, [
+      entry({ type: "user_message", text: "other", messageId: "m-other", clientMessageId: "c1" }),
+    ]);
+
+    // Earliest active row in scope is matched.
+    const matched = backend.findSubmittedPrompt(scope, "c1");
+    expect(matched?.item).toEqual({
+      type: "user_message",
+      text: "first",
+      messageId: "m1",
+      clientMessageId: "c1",
+    });
+
+    // Other scope is unaffected.
+    const otherMatched = backend.findSubmittedPrompt(otherScope, "c1");
+    expect(otherMatched?.item).toEqual({
+      type: "user_message",
+      text: "other",
+      messageId: "m-other",
+      clientMessageId: "c1",
+    });
+
+    // Retire all rows in scope, then verify no active match exists.
+    database.write((sql) => sql.run("UPDATE timeline_rows SET retired_by = 1"));
+    expect(backend.findSubmittedPrompt(scope, "c1")).toBeNull();
+
     database.close();
   });
 });

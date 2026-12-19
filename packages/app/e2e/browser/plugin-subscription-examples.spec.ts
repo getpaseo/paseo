@@ -4,6 +4,7 @@ import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { openCommandCenter } from "../support/helpers/command-center";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
@@ -34,6 +35,7 @@ async function withExample(
     await client.installDirectoryPlugin(copy.directory);
     await page.setViewportSize({ width: 1280, height: 800 });
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [example.id]);
     const target = { serverId: getServerId(), workspaceId: workspace.workspaceId };
     await waitForWorkspaceInSidebar(page, target);
     await switchWorkspaceViaSidebar({ page, ...target });

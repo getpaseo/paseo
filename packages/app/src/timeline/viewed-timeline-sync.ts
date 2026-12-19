@@ -30,7 +30,7 @@ import {
   processTimelineResponse,
 } from "./session-stream-reducers";
 import { isTimelineResumeSnapshotAuthoritative } from "./timeline-sync-plan";
-import { replaceWithCanonicalStream } from "@/types/stream";
+import { flushHeadToTail, replaceWithCanonicalStream } from "@/types/stream";
 import type { TurnLivenessTransition } from "./turn-liveness";
 
 export interface TimelineReplicaStorage {
@@ -204,9 +204,20 @@ export function createTimelineReplica(input: {
   return new TimelineReplicaOwner(input.serverId, input.storage, input.prepareAgent);
 }
 
+export type TimelineSettledOutcome = Exclude<TimelineResponseOutcome, "stale">;
+
 export interface TimelinePageResult {
   hasNewer: boolean;
   endCursor: { epoch: string; seq: number } | null;
+  outcome: TimelineSettledOutcome;
+}
+
+export interface TimelineResponseApplyOptions {
+  /**
+   * Discard an overflowing `after` page instead of committing it, returning `"overflow"` so the
+   * caller immediately supersedes it with a fresh tail fetch.
+   */
+  discardOnOverflow?: boolean;
 }
 
 export type TimelineResponsePayload = Extract<
@@ -297,6 +308,47 @@ function finalizeProcessedTimeline(input: {
   if (input.result.initResolution === "resolve") resolveInitDeferred(input.initKey);
 }
 
+function settleRecoveredTurn(input: {
+  session: SessionState | undefined;
+  payload: TimelineResponsePayload;
+  result: ProcessTimelineResponseOutput;
+  synchronized: boolean;
+}): ProcessTimelineResponseOutput {
+  const { session, payload, result, synchronized } = input;
+  if (!synchronized || result.head.length === 0) return result;
+
+  const agentId = payload.agentId;
+  const turn = (session?.agents.get(agentId) ?? session?.agentDetails.get(agentId))?.turn;
+  const heldTurn = session?.agentTimelineUnsettledTurn.get(agentId);
+  if (turn?.phase !== "idle" || !heldTurn) return result;
+  if (result.sideEffects.some(({ type }) => type === "catch_up")) return result;
+
+  // A turn end that happened offline is not a timeline row. Commit the live rows
+  // from that turn if the response covers all of them.
+  const covered = result.head.every(
+    ({ timelineCursor, turnId }) =>
+      (turnId ?? null) === heldTurn.turnId &&
+      timelineCursor?.epoch === payload.epoch &&
+      timelineCursor.seq <= payload.window.maxSeq,
+  );
+  if (!covered) return result;
+  return { ...result, commit: "apply", tail: flushHeadToTail(result.tail, result.head), head: [] };
+}
+
+function streamingTurnId(
+  session: SessionState | undefined,
+  agentId: string,
+): string | null | undefined {
+  if (!session) return undefined;
+  const agent = session.agents.get(agentId) ?? session.agentDetails.get(agentId);
+  if (agent?.turn.phase !== "open") return undefined;
+  // Permission events update the chat before the next directory snapshot.
+  for (const permission of session.pendingPermissions.values()) {
+    if (permission.agentId === agentId) return undefined;
+  }
+  return agent.turn.turnId;
+}
+
 function applyAuthoritativeTimelineResponse(input: {
   serverId: string;
   payload: TimelineResponsePayload;
@@ -312,6 +364,7 @@ function applyAuthoritativeTimelineResponse(input: {
   const currentCursor =
     timeline.status === "synced" ? (timeline.range ?? undefined) : input.cachedCursor;
   const result = processTimelineResponse({
+    openTurnId: streamingTurnId(session, agentId),
     payload,
     currentTail: timeline.status === "cold" ? [] : timeline.items,
     currentHead: session?.agentStreamHead.get(agentId) ?? [],
@@ -333,12 +386,20 @@ function applyAuthoritativeTimelineResponse(input: {
     hasNewer: payload.hasNewer,
     error: payload.error,
   });
-  commitProcessedTimeline({ serverId, payload, result, timeline, currentCursor, synchronized });
+  const settledResult = settleRecoveredTurn({ session, payload, result, synchronized });
+  commitProcessedTimeline({
+    serverId,
+    payload,
+    result: settledResult,
+    timeline,
+    currentCursor,
+    synchronized,
+  });
   finalizeProcessedTimeline({
     serverId,
     agentId,
     initKey,
-    result,
+    result: settledResult,
     recoverGap: input.recoverGap,
   });
   return true;
@@ -403,8 +464,9 @@ export interface ViewedTimelineSyncPorts {
   fetchPage(
     agentId: string,
     request: ProjectedTimelineForwardFetchPlan,
+    options?: TimelineResponseApplyOptions,
   ): Promise<TimelinePageResult>;
-  fetchLatestTail(agentId: string): Promise<TimelinePageResult>;
+  fetchLatestTail(agentId: string): Promise<void>;
   /**
    * The sync no longer owes this chat a catch-up: it reached current, or it left the
    * demanded set. Disconnect and backgrounding keep the obligation and do not report here.
@@ -478,11 +540,16 @@ export type ViewedTimelineOwnerPorts = Omit<
  * `stale`: the page was served before a rewind this client already applied, so it can hold rows
  * that rewind retired. Nothing was applied; request the page again.
  * `discarded`: the archived chat was released while the page was in flight. Nothing was applied.
+ * `overflow`: an overflowing resume `after` page was skipped so the sync loop immediately
+ * supersedes it with `fetchLatestTail`. Nothing was applied.
  */
-export type TimelineResponseOutcome = "applied" | "stale" | "discarded";
+export type TimelineResponseOutcome = "applied" | "stale" | "discarded" | "overflow";
 
 export interface ViewedTimelineOwner extends ViewedTimelineSync {
-  applyTimelineResponse(payload: TimelineResponsePayload): TimelineResponseOutcome;
+  applyTimelineResponse(
+    payload: TimelineResponsePayload,
+    options?: TimelineResponseApplyOptions,
+  ): TimelineResponseOutcome;
   /**
    * Accepts one live stream event. Content is coalesced to the next frame; a turn boundary
    * commits the turn's queued content before its liveness changes, so the view never shows
@@ -543,7 +610,7 @@ export function createViewedTimelineOwner(input: {
     fetchLatestTail: async (agentId) => {
       forcedTailReplacements.add(agentId);
       try {
-        return await input.ports.fetchLatestTail(agentId);
+        await input.ports.fetchLatestTail(agentId);
       } finally {
         forcedTailReplacements.delete(agentId);
       }
@@ -609,11 +676,22 @@ export function createViewedTimelineOwner(input: {
       sync.replaceVisibleAgentIds(sourceId, agentIds);
       releaseHiddenArchivedTimelines();
     },
-    applyTimelineResponse(receivedPayload) {
+    applyTimelineResponse(receivedPayload, options) {
       // A read that answers after its archived chat was released must not bring it back.
       if (!isResident(receivedPayload.agentId)) return "discarded";
       if (retirements.servedBefore(receivedPayload)) return "stale";
       retirements.notePage(receivedPayload);
+      // An overflowing resume after-page is immediately superseded by fetchLatestTail.
+      // Signaling "overflow" keeps the cached timeline stable until the authoritative tail lands.
+      if (
+        options?.discardOnOverflow &&
+        receivedPayload.direction === "after" &&
+        receivedPayload.hasNewer &&
+        receivedPayload.endCursor !== null &&
+        !receivedPayload.error
+      ) {
+        return "overflow";
+      }
       const payload = consumeForcedTimelineTailReplacement(receivedPayload, forcedTailReplacements);
       const accepted = applyAuthoritativeTimelineResponse({
         serverId: input.serverId,
@@ -631,9 +709,11 @@ export function createViewedTimelineOwner(input: {
       }
       streamQueue.enqueue(agentId, event);
       const turnLiveness = deriveAgentStreamTurnLiveness([event]);
-      if (turnLiveness.length === 0) return;
+      if (turnLiveness.length === 0 && !isImmediateCommitStreamEvent(event.event)) return;
       streamQueue.flushAgent(agentId);
-      input.applyTurnLiveness(agentId, turnLiveness);
+      if (turnLiveness.length > 0) {
+        input.applyTurnLiveness(agentId, turnLiveness);
+      }
       input.replica.timelineUpdated(agentId);
     },
     flushStreamAgent(agentId) {
@@ -645,6 +725,22 @@ export function createViewedTimelineOwner(input: {
       sync.dispose();
     },
   };
+}
+
+/**
+ * Queued-message handoff events commit synchronously so timeline insertion lands in the same
+ * render frame as queue-tray collapse rather than waiting for the next animation frame.
+ */
+function isImmediateCommitStreamEvent(event: AgentStreamReducerEvent["event"]): boolean {
+  if (event.type !== "timeline") return false;
+  if (event.item.type === "user_message" || event.item.type === "provider_switch") return true;
+  if (event.item.type === "tool_call") {
+    return (
+      event.item.callId.startsWith("paseo-agent-message:") ||
+      event.item.callId.startsWith("paseo-change-request:")
+    );
+  }
+  return false;
 }
 
 /**
@@ -899,16 +995,26 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     if (!ownsCatchUp(agentId, generation)) return;
 
     try {
-      const page = await ports.fetchPage(agentId, request.page);
+      const discardOnOverflow =
+        request.page.direction === "after" && fallbackToLatestTailOnOverflow;
+      const page = await ports.fetchPage(
+        agentId,
+        request.page,
+        discardOnOverflow ? { discardOnOverflow: true } : undefined,
+      );
       if (!ownsCatchUp(agentId, generation)) return;
+      if (page.outcome === "overflow") {
+        await ports.fetchLatestTail(agentId);
+        if (!ownsCatchUp(agentId, generation)) return;
+        catchUps.set(agentId, { generation, status: "complete" });
+        setVisibilityCatchUpReady(agentId);
+        return;
+      }
+      if (page.outcome === "discarded") {
+        catchUps.set(agentId, { generation, status: "complete" });
+        return;
+      }
       if (page.hasNewer && page.endCursor) {
-        if (request.page.direction === "after" && fallbackToLatestTailOnOverflow) {
-          await ports.fetchLatestTail(agentId);
-          if (!ownsCatchUp(agentId, generation)) return;
-          catchUps.set(agentId, { generation, status: "complete" });
-          setVisibilityCatchUpReady(agentId);
-          return;
-        }
         await fetchUntilCurrent(
           agentId,
           generation,

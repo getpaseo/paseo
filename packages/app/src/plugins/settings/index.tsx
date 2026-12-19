@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/segmented-control";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHostRuntimeClient, useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
+import { useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import { PluginIconView } from "../icons";
 import { useInstalledPlugin } from "../registry";
@@ -86,7 +86,6 @@ function SettingsContent({
 }: SettingsIdentity & { theme: PluginHostProps["theme"] }) {
   const { t } = useTranslation();
   const plugin = useInstalledPlugin(serverId, pluginId);
-  const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "pluginSettings");
   const compact = useIsCompactFormFactor();
@@ -117,12 +116,15 @@ function SettingsContent({
     () => ({ compact, platform }),
     [compact, platform],
   );
-  if (!connected)
-    return <Text style={styles.message}>{t("settings.plugins.screens.offline")}</Text>;
   // COMPAT(pluginSettings): added in v0.8, remove after 2027-03-05.
-  if (!supported) return <Text style={styles.message}>{t("settings.plugins.screens.update")}</Text>;
-  if (!plugin || !screen || !client)
+  if (!plugin || !screen) {
+    if (!connected)
+      return <Text style={styles.message}>{t("settings.plugins.screens.offline")}</Text>;
+    if (!supported)
+      return <Text style={styles.message}>{t("settings.plugins.screens.update")}</Text>;
     return <Text style={styles.message}>{t("settings.plugins.screens.unavailable")}</Text>;
+  }
+  if (!supported) return <Text style={styles.message}>{t("settings.plugins.screens.update")}</Text>;
   const Component = screen.Component;
   return (
     <PluginInstallationProvider plugin={plugin}>

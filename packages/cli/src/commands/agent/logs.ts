@@ -1,8 +1,15 @@
+import { parseSafeInteger } from "../../utils/integer.js";
 import { Command } from "commander";
 import { connectToDaemon } from "../../utils/client.js";
-import { waitForStop } from "../../utils/wait-for-stop.js";
-import type { CommandError, CommandOptions } from "../../output/index.js";
 import {
+  awaitSubscriptionReadyOrStop,
+  createStopWatcher,
+  rethrowCommandOrDisconnectError,
+} from "../../utils/wait-for-stop.js";
+import type { CommandError, CommandOptions } from "../../output/index.js";
+import { createJsonLineWriter, usesJsonOutput } from "../../output/json-lines.js";
+import {
+  fetchLiveTimelineHistory,
   fetchProjectedTimelineItems,
   LIVE_HISTORY_FETCH_TIMEOUT_MS,
 } from "../../utils/timeline.js";
@@ -12,7 +19,11 @@ import type {
   FetchAgentTimelinePayload,
 } from "@getpaseo/client/internal/daemon-client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import { curateAgentActivity } from "@getpaseo/server/agent-activity";
+import {
+  curateAgentActivity,
+  curateProjectedActivityEntries,
+  projectAgentActivityItems,
+} from "@getpaseo/server/agent-activity";
 
 export function addLogsOptions(cmd: Command): Command {
   return cmd
@@ -41,11 +52,17 @@ interface FetchAgentTimelineItemsOptions {
   sinceTimestampMs?: number;
 }
 
-interface FollowModeInput {
-  client: DaemonClient;
+export type FollowLogsClient = Pick<
+  DaemonClient,
+  "subscribeConnectionStatus" | "fetchAgentTimeline" | "subscribeAgentTimeline" | "close"
+>;
+
+export interface FollowModeInput {
+  client: FollowLogsClient;
   agentId: string;
   options: AgentLogsOptions;
   sinceTimestampMs: number | undefined;
+  signal?: AbortSignal;
 }
 
 export async function fetchAgentTimelineItems(
@@ -138,10 +155,10 @@ export function formatAgentActivityTranscript(
   if (tailCount === 0) {
     return "";
   }
-  return curateAgentActivity(
-    timelineItems,
-    tailCount !== undefined ? { maxItems: tailCount } : undefined,
-  );
+  return curateAgentActivity(timelineItems, {
+    maxItems: tailCount,
+    includeErrorNotifications: true,
+  });
 }
 
 /**
@@ -169,10 +186,6 @@ function formatAgentLogsJson(
   return JSON.stringify({ agentId, items: selectTailItems(timelineItems, tailCount) }, null, 2);
 }
 
-function usesJsonOutput(options: AgentLogsOptions): boolean {
-  return options.json === true || options.format?.trim().toLowerCase() === "json";
-}
-
 type StreamingTextType = "assistant_message" | "reasoning";
 
 const THOUGHT_PREFIX = "[Thought] ";
@@ -188,6 +201,11 @@ interface PendingStreamingText {
 export interface FollowTranscriptWriter {
   push(item: AgentTimelineItem, turnId?: string): void;
   end(): void;
+}
+
+interface FollowTranscriptHistory {
+  items: readonly AgentTimelineItem[];
+  tailCount: number;
 }
 
 function lastNonWhitespaceIndex(text: string): number {
@@ -211,7 +229,29 @@ function lastNonWhitespaceIndex(text: string): number {
 export function createFollowTranscriptWriter(
   write: (chunk: string) => void = (chunk) => void process.stdout.write(chunk),
   filter?: string,
+  history?: FollowTranscriptHistory,
 ): FollowTranscriptWriter {
+  let historyItems: AgentTimelineItem[] = [];
+  // Limit the transcript after projection, so deduplication remembers the tool rows it printed.
+  if (history && history.tailCount > 0) {
+    const projected = projectAgentActivityItems(history.items);
+    historyItems = selectTailItems(projected, history.tailCount);
+  }
+  const historyTranscript = curateProjectedActivityEntries(historyItems, {
+    includeErrorNotifications: true,
+  })
+    .map((entry) => entry.text)
+    .join("\n");
+  if (historyTranscript && historyTranscript !== NO_ACTIVITY_MESSAGE) {
+    write(`${historyTranscript}\n`);
+  }
+
+  const toolRows = new Map<string, string>();
+  for (const item of historyItems) {
+    if (item.type === "tool_call") {
+      toolRows.set(item.callId, formatAgentActivityTranscript([item]));
+    }
+  }
   let pending: PendingStreamingText | null = null;
 
   const emit = (chain: PendingStreamingText, text: string): void => {
@@ -292,10 +332,15 @@ export function createFollowTranscriptWriter(
       closePending();
       const transcript = formatAgentActivityTranscript([item]);
       if (transcript && transcript !== NO_ACTIVITY_MESSAGE) {
+        if (item.type === "tool_call") {
+          if (toolRows.get(item.callId) === transcript) return;
+          toolRows.set(item.callId, transcript);
+        }
         write(`${transcript}\n`);
       }
     },
     end() {
+      toolRows.clear();
       closePending();
     },
   };
@@ -306,11 +351,10 @@ export function createFollowJsonWriter(
   filter?: string,
   write: (chunk: string) => void = (chunk) => void process.stdout.write(chunk),
 ): FollowTranscriptWriter {
+  const lines = createJsonLineWriter(write);
   return {
     push(item) {
-      if (matchesFilter(item, filter)) {
-        write(`${JSON.stringify(item)}\n`);
-      }
+      if (matchesFilter(item, filter)) lines.push(item);
     },
     end() {},
   };
@@ -318,11 +362,7 @@ export function createFollowJsonWriter(
 
 function parseTailCount(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
-  const parsed = Number.parseInt(raw, 10);
-  if (Number.isNaN(parsed) || parsed < 0) {
-    return undefined;
-  }
-  return parsed;
+  return parseSafeInteger(raw);
 }
 
 function parseSinceTimestamp(raw: string | undefined): number | undefined {
@@ -386,15 +426,16 @@ export async function runLogsCommand(
       process.exit(1);
     }
     const resolvedId = fetchResult.agent.id;
+    const tailCount = parseTailCount(options.tail);
+    if (options.tail !== undefined && tailCount === undefined) {
+      console.error(`Error: Invalid --tail value: ${options.tail}`);
+      console.error("Usage: --tail <n> (where n is >= 0)");
+      await client.close().catch(() => {});
+      process.exit(1);
+    }
 
     // For follow mode, we stream events continuously
     if (options.follow) {
-      if (options.tail !== undefined && parseTailCount(options.tail) === undefined) {
-        console.error(`Error: Invalid --tail value: ${options.tail}`);
-        console.error("Usage: --tail <n> (where n is >= 0)");
-        await client.close().catch(() => {});
-        process.exit(1);
-      }
       await runFollowMode({
         client,
         agentId: resolvedId,
@@ -402,14 +443,6 @@ export async function runLogsCommand(
         sinceTimestampMs,
       });
       return;
-    }
-
-    const tailCount = parseTailCount(options.tail);
-    if (options.tail !== undefined && tailCount === undefined) {
-      console.error(`Error: Invalid --tail value: ${options.tail}`);
-      console.error("Usage: --tail <n> (where n is >= 0)");
-      await client.close().catch(() => {});
-      process.exit(1);
     }
 
     // Filtered output must inspect every page: timestamps can be non-monotonic,
@@ -447,7 +480,7 @@ export async function runLogsCommand(
     console.log(transcript);
   } catch (err) {
     await client.close().catch(() => {});
-    if (err && typeof err === "object" && "code" in err) throw err;
+    rethrowCommandOrDisconnectError(err);
     const message = err instanceof Error ? err.message : String(err);
     console.error(`Error: Failed to get logs: ${message}`);
     process.exit(1);
@@ -457,54 +490,57 @@ export async function runLogsCommand(
 /**
  * Follow mode: stream logs in real-time until interrupted
  */
-async function runFollowMode({
+export async function runFollowMode({
   client,
   agentId,
   options,
   sinceTimestampMs,
+  signal,
 }: FollowModeInput): Promise<void> {
   // Observe shutdown before history writes can encounter a closed reader.
   // Keep an early stop resolved while subscription setup is in flight.
-  const stopController = new AbortController();
-  const stopped = waitForStop(stopController.signal);
+  const stopWatcher = createStopWatcher({ signal, client });
+  const { stopped } = stopWatcher;
   let unsubscribe: (() => void) | undefined;
   const json = usesJsonOutput(options);
-  const writer = json
-    ? createFollowJsonWriter(options.filter)
-    : createFollowTranscriptWriter(undefined, options.filter);
+  let finishTranscript: (() => void) | undefined;
   try {
+    if (stopWatcher.isSettled()) {
+      await stopped;
+      return;
+    }
+
     const DEFAULT_FOLLOW_TAIL = 10;
     const tailCount = parseTailCount(options.tail) ?? DEFAULT_FOLLOW_TAIL;
 
     // First, get existing timeline.
-    let existingItems: AgentTimelineItem[] = [];
-    try {
-      const history = await Promise.race([
-        fetchAgentTimelineItems(client, agentId, {
-          timeoutMs: LIVE_HISTORY_FETCH_TIMEOUT_MS,
-          sinceTimestampMs,
-        }),
-        stopped,
-      ]);
-      if (!history) return;
-      existingItems = history;
-    } catch (error) {
-      console.warn("Warning: failed to fetch existing timeline", error);
-    }
+    const history = await fetchLiveTimelineHistory(
+      {
+        client,
+        agentId,
+        timeoutMs: LIVE_HISTORY_FETCH_TIMEOUT_MS,
+        sinceTimestampMs,
+      },
+      stopped,
+    );
+    if (history === null) return;
+    let existingItems = history;
     // Apply filter to existing items
     if (options.filter) {
       existingItems = existingItems.filter((item) => matchesFilter(item, options.filter));
     }
 
-    // Print existing transcript (tail-like behavior)
+    const writer = json
+      ? createFollowJsonWriter(options.filter)
+      : createFollowTranscriptWriter(undefined, options.filter, {
+          items: existingItems,
+          tailCount,
+        });
+    finishTranscript = writer.end;
+
     if (json) {
       for (const item of selectTailItems(existingItems, tailCount)) {
         console.log(JSON.stringify(item));
-      }
-    } else if (tailCount > 0) {
-      const existingTranscript = formatAgentActivityTranscript(existingItems, tailCount);
-      if (existingTranscript !== NO_ACTIVITY_MESSAGE) {
-        console.log(existingTranscript);
       }
     }
 
@@ -556,15 +592,15 @@ async function runFollowMode({
     });
 
     unsubscribe = subscription;
-    const ready = await Promise.race([subscription.ready.then(() => true), stopped]);
+    const ready = await awaitSubscriptionReadyOrStop(subscription.ready, stopped);
     if (!ready) return;
     notice(`\n--- Following logs (${tailLabel}; Ctrl+C to stop) ---\n`);
 
     await stopped;
   } finally {
-    stopController.abort();
-    writer.end();
+    stopWatcher.dispose();
+    finishTranscript?.();
     unsubscribe?.();
-    await client.close();
+    await client.close().catch(() => {});
   }
 }

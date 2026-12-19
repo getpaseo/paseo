@@ -15,6 +15,7 @@ function ParagraphRenderer({
   node,
   styles,
   parentType,
+  index,
   renderChildren,
 }: RendererProps) {
   const isImageOnly =
@@ -26,6 +27,10 @@ function ParagraphRenderer({
   }
 
   if (parentType === 'ListItem') {
+    // Only the paragraph that leads the item shares the marker's line; later ones are blocks.
+    if ((index ?? 0) > 0) {
+      return <p style={styles.paragraphInListItem}>{renderChildren(node)}</p>;
+    }
     return <span>{renderChildren(node)}</span>;
   }
 
@@ -204,10 +209,7 @@ function ImageRenderer({ node, styles, parentType, callbacks }: RendererProps) {
     : styles.image;
 
   const interactive =
-    callbacks.onImagePress != null &&
-    parentType !== 'Link' &&
-    parentType !== 'TableCell' &&
-    parentType !== 'TableHeaderCell';
+    callbacks.onImagePress != null && parentType !== 'Link';
   if (!interactive) {
     return <img src={url} alt={alt} title={title} style={imgStyle} />;
   }

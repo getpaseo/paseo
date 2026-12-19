@@ -1,8 +1,62 @@
-import { highlightCodeInSteps, type HighlightToken } from "@getpaseo/highlight";
+import type { HighlightToken } from "@getpaseo/highlight/themes";
+import {
+  ensureHighlightEngineLoaded,
+  getHighlightEngine,
+  type HighlightEngine,
+} from "@/utils/highlight-cache";
 
 /** JavaScript time per slice; the rest of the frame stays free for input and rendering. */
 const SLICE_BUDGET_MS = 12;
 const PLAIN_LINES_PER_UNIT = 2000;
+// Android has 256 span-priority slots. A colored source fragment uses five:
+// color, size, font family, line height, and the fragment marker. At most 51
+// tokens fit even when every token has a color.
+const MAX_HIGHLIGHTED_TOKENS_PER_LINE = 51;
+
+type SourceLineSteps = Generator<HighlightToken[][] | undefined, HighlightToken[][], void>;
+
+function limitRowTokens(tokens: HighlightToken[]): HighlightToken[] {
+  if (tokens.length <= MAX_HIGHLIGHTED_TOKENS_PER_LINE) return tokens;
+  return [{ text: tokens.map((token) => token.text).join(""), style: null }];
+}
+
+function advanceSliceBudget(
+  steps: SourceLineSteps,
+  onLines: (lines: HighlightToken[][]) => void,
+): boolean {
+  const deadline = performance.now() + SLICE_BUDGET_MS;
+  do {
+    const step = steps.next();
+    if (step.done) {
+      onLines(step.value.map(limitRowTokens));
+      return true;
+    }
+    if (step.value) onLines(step.value.map(limitRowTokens));
+  } while (performance.now() < deadline);
+  return false;
+}
+
+function scheduleSourceLineSlices({
+  steps,
+  onLines,
+  isCancelled,
+}: {
+  steps: SourceLineSteps;
+  onLines: (lines: HighlightToken[][]) => void;
+  isCancelled: () => boolean;
+}): () => void {
+  let cancelSlice: (() => void) | null = null;
+
+  function runSlice() {
+    if (isCancelled()) return;
+    if (!advanceSliceBudget(steps, onLines)) {
+      cancelSlice = scheduleSlice(runSlice);
+    }
+  }
+
+  cancelSlice = scheduleSlice(runSlice);
+  return () => cancelSlice?.();
+}
 
 /**
  * Splits `content` into source lines, highlighted or plain, a time slice per task so a large file
@@ -18,24 +72,53 @@ export function buildSourceLines(
   },
   onLines: (lines: HighlightToken[][]) => void,
 ): () => void {
-  const steps =
-    input.presentation === "highlighted"
-      ? highlightCodeInSteps(input.content, input.filename, { firstLines: input.firstLines })
-      : plainLinesInSteps(input.content);
-  let cancelSlice = scheduleSlice(runSlice);
-  function runSlice() {
-    const deadline = performance.now() + SLICE_BUDGET_MS;
-    do {
-      const step = steps.next();
-      if (step.done) {
-        onLines(step.value);
-        return;
-      }
-      if (step.value) onLines(step.value);
-    } while (performance.now() < deadline);
-    cancelSlice = scheduleSlice(runSlice);
+  let cancelled = false;
+  let cancelScheduled: (() => void) | null = null;
+
+  function startSteps(steps: SourceLineSteps) {
+    if (cancelled) return;
+    cancelScheduled = scheduleSourceLineSlices({
+      steps,
+      onLines,
+      isCancelled: () => cancelled,
+    });
   }
-  return () => cancelSlice();
+
+  function startHighlighted(engine: HighlightEngine) {
+    startSteps(
+      engine.highlightCodeInSteps(input.content, input.filename, {
+        firstLines: input.firstLines,
+      }),
+    );
+  }
+
+  function cancel() {
+    cancelled = true;
+    cancelScheduled?.();
+  }
+
+  if (input.presentation === "plain") {
+    startSteps(plainLinesInSteps(input.content));
+    return cancel;
+  }
+
+  const engine = getHighlightEngine();
+  if (engine) {
+    startHighlighted(engine);
+    return cancel;
+  }
+
+  void ensureHighlightEngineLoaded().then((loaded) => {
+    if (cancelled) return undefined;
+    if (loaded) {
+      startHighlighted(loaded);
+    } else {
+      startSteps(plainLinesInSteps(input.content));
+    }
+    return undefined;
+  });
+
+  return cancel;
 }
 
 /**

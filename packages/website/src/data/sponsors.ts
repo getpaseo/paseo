@@ -1,14 +1,15 @@
 /**
- * Company sponsors. This file is the inventory: every page of the site shows
- * these logos above the footer, and the open spots invite the next sponsor.
+ * Company sponsors. This file is the inventory: the homepage, the docs and every
+ * page footer show these logos, and the open spots invite the next sponsor.
  *
  * Approving a sponsor means three edits, or the site promises something it does
  * not deliver:
  *
  * 1. Add the entry below and drop both logo inks in `public/sponsors/`.
  * 2. In the sponsors table after the intro of `README.md`, `README.zh-CN.md`,
- *    `README.ja.md` and `README.ko.md`, replace a "become a sponsor" cell with
- *    the logo and its description, in this same order, linked to `sponsorHref(sponsor, "readme")`
+ *    `README.ja.md` and `README.ko.md`, put the logo and its description in
+ *    a "become a sponsor" cell, or a new cell once none is left, two cells to a
+ *    row and in this same order. Link it to `sponsorHref(sponsor, "readme")`
  *    with both inks referenced from `packages/website/public`, so the README
  *    renders from the repository and never waits on a site deploy.
  *    `sponsors.test.ts` fails until they match.
@@ -48,26 +49,54 @@ export const SPONSORS: ReadonlyArray<Sponsor> = [
     },
     description: "Encore lets AI agents ship to production safely, at scale, in your own cloud.",
   },
+  {
+    name: "Logits",
+    url: "https://logits.com",
+    logo: {
+      onDark: "/sponsors/logits-on-dark.svg",
+      onLight: "/sponsors/logits-on-light.svg",
+    },
+    description:
+      "Logits is a neolab that trains custom models and offers optimized inference for enterprises.",
+  },
+  {
+    name: "my.host",
+    url: "https://my.host/",
+    logo: {
+      onDark: "/sponsors/myhost-on-dark.svg",
+      onLight: "/sponsors/myhost-on-light.svg",
+    },
+    description: "my.host offers fast, affordable VPS servers, ready for your AI agents via MCP.",
+  },
 ];
 
-/** Where a sponsor link is shown. Becomes the link's `utm_medium`. */
-export type SponsorPlacement = "website" | "readme" | "discord" | "x";
+/** Where on the website a sponsor link is shown. Becomes the link's `utm_content`. */
+export type SponsorSurface = "home" | "docs-footer" | "footer" | "sponsor-page";
 
-export function sponsorHref(sponsor: Sponsor, placement: SponsorPlacement): string {
+/** A sponsor's URL, tagged with the channel (`utm_medium`) and, on the website, the surface. */
+export function sponsorHref(sponsor: Sponsor, medium: "website", surface: SponsorSurface): string;
+export function sponsorHref(sponsor: Sponsor, medium: "readme" | "discord" | "x"): string;
+export function sponsorHref(sponsor: Sponsor, medium: string, surface?: SponsorSurface): string {
   const url = new URL(sponsor.url);
   url.searchParams.set("utm_source", "paseo");
-  url.searchParams.set("utm_medium", placement);
+  url.searchParams.set("utm_medium", medium);
   url.searchParams.set("utm_campaign", "sponsor");
+  if (surface) url.searchParams.set("utm_content", surface);
   return url.toString();
 }
 
-export const SPONSOR_SPOT_COUNT = 4;
+export function sponsorDomain(sponsor: Sponsor): string {
+  return new URL(sponsor.url).hostname;
+}
+
+export const SPONSOR_SPOT_COUNT = 8;
 export const SPONSOR_SPOT_PRICE = "$500";
 
 /** Stripe Payment Link for the monthly spot subscription. */
 export const SPONSOR_SPOT_CHECKOUT_URL = "https://buy.stripe.com/8x24gBczR7LNaokcve2sM00";
 
-export const SPONSOR_CONTACT_EMAIL = "hello@paseo.sh";
+export const SPONSOR_CONTACT_EMAIL = "mo@paseo.sh";
+export const SPONSOR_CONTACT_HREF = `mailto:${SPONSOR_CONTACT_EMAIL}?subject=Paseo%20sponsorship`;
 
 export const GITHUB_SPONSORS_URL = "https://github.com/sponsors/boudra";
 export const OPEN_COLLECTIVE_URL =

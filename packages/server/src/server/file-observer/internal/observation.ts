@@ -40,6 +40,7 @@ export function createManagedObservation(input: {
 
 class Observation implements ManagedObservation, ObservationHost {
   readonly root: string;
+  readonly precision: "exact" | "changes";
   readonly metrics: ObserverMetrics;
   private ignoredRoots: string[];
   private ignoreMatcher: PathContainmentMatcher;
@@ -61,6 +62,7 @@ class Observation implements ManagedObservation, ObservationHost {
     },
   ) {
     this.root = input.root;
+    this.precision = input.options.precision ?? "exact";
     this.metrics = input.metrics;
     this.ignoredRoots = input.paths.normalizeIgnoredRoots(input.root, input.options.ignore ?? []);
     this.ignoreMatcher = input.paths.createIgnoreMatcher(this.ignoredRoots);

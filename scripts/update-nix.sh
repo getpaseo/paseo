@@ -19,8 +19,10 @@ fi
 
 # 1. Fix lockfile (add resolved/integrity for workspace-local entries)
 #    Workaround for https://github.com/npm/cli/issues/4460
-echo "Fixing lockfile..."
-node "$SCRIPT_DIR/fix-lockfile.mjs" "$LOCK_FILE"
+if ! $CHECK_MODE; then
+  echo "Fixing lockfile..."
+  node "$SCRIPT_DIR/fix-lockfile.mjs" "$LOCK_FILE"
+fi
 
 # 2. Prefetch deps and compute hash
 echo "Prefetching npm dependencies..."
@@ -49,10 +51,14 @@ if [[ "$NEW_HASH" == "$CURRENT_HASH" ]]; then
   echo "Hash is already up to date."
 else
   if $CHECK_MODE; then
-    echo "ERROR: npmDepsHash is stale."
-    echo "  current: $CURRENT_HASH"
-    echo "  correct: $NEW_HASH"
-    echo "Run ./scripts/update-nix.sh to fix."
+    echo "ERROR: nix/npm-deps.hash is stale."
+    echo "  current (nix/npm-deps.hash): $CURRENT_HASH"
+    echo "  expected:                    $NEW_HASH"
+    echo ""
+    echo "To fix without Nix, run:"
+    echo "  printf '%s\n' '$NEW_HASH' > nix/npm-deps.hash"
+    echo "Or with Nix installed, run:"
+    echo "  ./scripts/update-nix.sh"
     exit 1
   fi
 

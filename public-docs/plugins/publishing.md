@@ -1,12 +1,12 @@
 ---
-title: Publish a plugin
-description: Prepare, publish and submit a Paseo plugin to the reviewed registry.
+title: Publishing plugins
+description: Prepare, publish, and submit a Paseo plugin to the reviewed registry.
 nav: Publishing
-order: 45
-category: Plugins
+order: 53
+category: Extend
 ---
 
-# Publish a plugin
+# Publishing plugins
 
 Start with a working [plugin project](/docs/plugins). Prepare its listing, publish it on npm
 or push it to GitHub, then submit it to the registry. After approval, users install the reviewed
@@ -52,23 +52,50 @@ Also supply a one-sentence description: use `package.json`'s `description` for n
 ### Other languages
 
 Listings show in English and Simplified Chinese. English is required and translations are optional.
-Add a translated `name` and `description` to `paseo-plugin.json`, keyed by language tag:
+Capture default `media` screenshots with Paseo set to **Settings → Language → English**. Put
+translated `name`, `description`, and `media` entries in `translations` in `paseo-plugin.json`,
+keyed by language tag.
+
+Before (English default only):
 
 ```json
 {
   "id": "review-tools",
   "name": "Review tools",
   "description": "Reviews changes before merge",
+  "media": ["assets/screenshot-en.png"]
+}
+```
+
+After (English default with localized Simplified Chinese text and screenshots):
+
+```json
+{
+  "id": "review-tools",
+  "name": "Review tools",
+  "description": "Reviews changes before merge",
+  "media": ["assets/screenshot-en.png"],
   "translations": {
-    "zh-CN": { "name": "审查工具", "description": "在合并前审查改动" }
+    "zh-CN": {
+      "name": "审查工具",
+      "description": "在合并前审查改动",
+      "media": ["assets/screenshot-zh-CN.png"]
+    }
   }
 }
 ```
 
-Each field is optional, and a missing one shows the English text. The registry checks
-`translations` when it publishes the plugin: keys are canonical language tags other than `en`, and
-each value sets only `name` or `description`, as non-empty strings. Paseo itself does not read
-`translations`, so a mistake there fails publication, not installation.
+Each field is optional. English visitors always see the default fields. For other locales, each
+field checks the exact language tag first, then the base language tag, then the English default. An
+explicit empty `media` list (`[]`) stops fallback and uses the English default `media`. If
+`translations.<locale>.media` lists only videos, cards and link previews use the first image from
+the default `media`.
+
+The registry checks `translations` when it publishes the plugin. Keys must be canonical language tags
+other than `en`. Each entry sets only `name`, `description`, or `media`. `name` and `description`
+must be non-empty strings, and `media` follows the same asset-path and URL rules as top-level
+`media`. Paseo itself does not read `translations`, so a mistake there fails publication, not
+installation.
 
 To translate the overview, publish a complete copy named for the language next to `OVERVIEW.md`,
 such as `OVERVIEW.zh-CN.md`. The scaffold's `files` list already includes `OVERVIEW.*.md`. The
@@ -83,8 +110,10 @@ in the registry.
 ## Icons and screenshots
 
 Themes, panels and other visual plugin interfaces need at least one image showing the current
-interface. Use sample data and hide private details. An icon alone does not meet this requirement;
-plugins without their own visual interface do not need screenshots.
+interface. Use sample data and hide private details. Capture default `media` screenshots in English
+under **Settings → Language → English**, and put localized screenshots in
+`translations.<locale>.media` as described in [other languages](#other-languages). An icon alone does
+not meet this requirement. Plugins without their own visual interface do not need screenshots.
 
 Declare local images in `paseo-plugin.json` before publishing:
 
@@ -106,7 +135,7 @@ These metadata fields require Paseo 0.11.0 or later.
 | Field   | Listing behavior                                                                                                                                                    |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `name`  | Optional display name; defaults to a humanized plugin ID.                                                                                                           |
-| `icon`  | Optional package-relative PNG. Provider registration icons have a separate [SVG contract](/docs/plugins/reference#providers).                                       |
+| `icon`  | Optional package-relative PNG. Provider registration icons have a separate [SVG contract](/docs/reference/plugins#providers).                                       |
 | `media` | Package-relative paths or public HTTPS URLs. Images: PNG, JPG, JPEG, WebP or GIF. Videos: MP4 or WebM. The first image is the card thumbnail; videos supplement it. |
 
 Public media URLs need a supported file extension, matched case-insensitively, and must return
@@ -265,7 +294,7 @@ paseo plugin add git:acme/monorepo:plugins/review
 
 Use `--ref` to select a branch, tag or commit for the initial installation. Direct installation
 also supports private repositories and other Git hosts when the daemon has access; see
-[plugin sources](/docs/plugins/reference#plugin-sources). Registry submission accepts public
+[plugin sources](/docs/reference/plugins#plugin-sources). Registry submission accepts public
 GitHub sources and public npm packages.
 
 ## Plugin registry
@@ -296,7 +325,7 @@ paseo plugin add owner/slug
 
 npm releases receive automatic update PRs. Submit Git updates manually with the desired revision.
 Existing registry installations use approved pins; direct npm/Git installs follow their own update
-rules in the [source reference](/docs/plugins/reference#plugin-sources).
+rules in the [source reference](/docs/reference/plugins#plugin-sources).
 
 ## Plugins with a build step
 
