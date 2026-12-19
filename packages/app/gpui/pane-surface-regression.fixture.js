@@ -9,7 +9,10 @@ import { UnistylesProvider } from "./adapters/unistyles";
 import { SidebarResizeHandle } from "../src/components/sidebar-resize-handle";
 import { WorkspacePaneSurface } from "../src/components/workspace-pane-surface";
 
-// The dark theme is where the launcher rows and the workspace colour are both `surface1`.
+// The dark theme is where the launcher rows and the workspace colour are both `surface1`. Adaptive
+// themes stay off so an appearance event cannot switch to light, where the workspace colour is
+// already `surface0` and the scene could not tell whether the pane painted.
+UnistylesRuntime.setAdaptiveThemes(false);
 UnistylesRuntime.setTheme("dark");
 
 // Daemon-free scene for the workspace pane page and the sidebar resize handle. The workspace

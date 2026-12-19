@@ -34,8 +34,22 @@ afterAll(() => driver?.close());
 
 async function capture(testID: string) {
   const node = await driver.nodeWithId(testID, true);
-  const { png } = await driver.request<{ png: string }>("screenshot", { tag: node.tag });
-  const bytes = Buffer.from(png, "base64");
+  // Layout can exist before the renderer has a frame it can capture, so retry until one is ready.
+  let png: string | undefined;
+  await expect
+    .poll(
+      async () => {
+        try {
+          png = (await driver.request<{ png: string }>("screenshot", { tag: node.tag })).png;
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      { timeout: 10_000, interval: 100 },
+    )
+    .toBe(true);
+  const bytes = Buffer.from(png as string, "base64");
   const { data, info } = await sharp(bytes)
     .removeAlpha()
     .raw()
