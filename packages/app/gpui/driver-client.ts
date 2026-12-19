@@ -134,20 +134,22 @@ export async function connectGpuiDriver(options: {
   }
 
   async function captureElement(tag: number): Promise<ElementCapture> {
+    // The renderer rejects a capture until it has drawn a frame, so the request is retried. The poll
+    // value is the rejection, so a timeout reports the driver's last reason.
     let png: string | undefined;
     await expect
       .poll(
         async () => {
           try {
             png = (await request<{ png: string }>("screenshot", { tag })).png;
-            return true;
-          } catch {
-            return false;
+            return undefined;
+          } catch (error) {
+            return String(error);
           }
         },
-        { timeout: 10_000, interval: 100 },
+        { timeout: 10_000, interval: 100, message: `screenshot of tag ${tag} failed` },
       )
-      .toBe(true);
+      .toBeUndefined();
     const bytes = Buffer.from(png as string, "base64");
     const { data, info } = await sharp(bytes)
       .removeAlpha()
