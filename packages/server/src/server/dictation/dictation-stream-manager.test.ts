@@ -138,6 +138,90 @@ describe("DictationStreamManager (finish buffer-too-small tolerance)", () => {
     expect((final?.payload as { text?: string } | undefined)?.text).toBe("hello world");
     expect(session.closed).toBe(true);
   });
+
+  it("restarts the finish timeout whenever a pending segment's final text arrives", async () => {
+    const session = new FakeRealtimeSession();
+    const emitted: Array<{ type: string; payload: unknown }> = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "s1",
+      stt: new FakeSttProvider(session),
+      finalTimeoutMs: 5000,
+    });
+
+    await manager.handleStart("d-slow", "audio/pcm;rate=24000;bits=16");
+    await manager.handleChunk({
+      dictationId: "d-slow",
+      seq: 0,
+      audioBase64: buildPcmBase64(2000, 2400),
+      format: "audio/pcm;rate=24000;bits=16",
+    });
+    // Three committed segments are still waiting for their text, as on a busy machine.
+    session.emitCommitted("seg-1");
+    session.emitCommitted("seg-2");
+    session.emitCommitted("seg-3");
+
+    await manager.handleFinish("d-slow", 0);
+    const accepted = emitted.find((msg) => msg.type === "dictation_stream_finish_accepted");
+    if (!accepted) {
+      throw new Error("Expected dictation_stream_finish_accepted");
+    }
+    const { timeoutMs } = accepted.payload as { timeoutMs: number };
+
+    // Each segment takes 30 s, twice its 15 s share, so the whole recording
+    // takes longer than the first deadline while still making steady progress.
+    const perSegmentMs = 30_000;
+    expect(perSegmentMs * 3).toBeGreaterThan(timeoutMs);
+    for (const segmentId of ["seg-1", "seg-2", "seg-3"]) {
+      await vi.advanceTimersByTimeAsync(perSegmentMs);
+      session.emitTranscript(segmentId, segmentId, true);
+      await tick();
+    }
+    // Finishing committed the tail audio as one more segment.
+    session.emitCommitted("seg-tail");
+    session.emitTranscript("seg-tail", "tail", true);
+    await tick();
+
+    expect(emitted.filter((msg) => msg.type === "dictation_stream_error")).toEqual([]);
+    expect(emitted.find((msg) => msg.type === "dictation_stream_final")?.payload).toMatchObject({
+      dictationId: "d-slow",
+      text: "seg-1 seg-2 seg-3 tail",
+    });
+  });
+
+  it("still fails the finish when transcription stops making progress", async () => {
+    const session = new FakeRealtimeSession();
+    const emitted: Array<{ type: string; payload: unknown }> = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg),
+      sessionId: "s1",
+      stt: new FakeSttProvider(session),
+      finalTimeoutMs: 5000,
+    });
+
+    await manager.handleStart("d-stalled", "audio/pcm;rate=24000;bits=16");
+    await manager.handleChunk({
+      dictationId: "d-stalled",
+      seq: 0,
+      audioBase64: buildPcmBase64(2000, 2400),
+      format: "audio/pcm;rate=24000;bits=16",
+    });
+    session.emitCommitted("seg-1");
+    session.emitCommitted("seg-2");
+
+    await manager.handleFinish("d-stalled", 0);
+    session.emitTranscript("seg-1", "first", true);
+    await tick();
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+
+    expect(emitted.find((msg) => msg.type === "dictation_stream_error")?.payload).toMatchObject({
+      dictationId: "d-stalled",
+      error: "Timed out waiting for final transcription",
+      retryable: true,
+    });
+  });
 });
 
 describe("DictationStreamManager (provider-agnostic provider)", () => {

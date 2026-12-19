@@ -7606,6 +7606,58 @@ test("uses server-provided dictation finish timeout budget", async () => {
   vi.useRealTimers();
 });
 
+test("restarts the dictation finish deadline while partial text keeps arriving", async () => {
+  useHeartbeatClock();
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const finishPromise = client.finishDictationStream("dict-slow", 0);
+  const outcome = finishPromise.then(
+    (result) => result,
+    (error: unknown) => error,
+  );
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "dictation_stream_finish_accepted",
+      payload: { dictationId: "dict-slow", timeoutMs: 100 },
+    }),
+  );
+
+  // The deadline is 5.1 s; each segment's text takes 4 s, 12 s in all.
+  for (const text of ["one", "one two", "one two three"]) {
+    await vi.advanceTimersByTimeAsync(4_000);
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "dictation_stream_partial",
+        payload: { dictationId: "dict-slow", text },
+      }),
+    );
+  }
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "dictation_stream_final",
+      payload: { dictationId: "dict-slow", text: "one two three" },
+    }),
+  );
+
+  await expect(outcome).resolves.toEqual({ dictationId: "dict-slow", text: "one two three" });
+
+  vi.useRealTimers();
+});
+
 test("resolves dictation finish when final arrives after finish accepted", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

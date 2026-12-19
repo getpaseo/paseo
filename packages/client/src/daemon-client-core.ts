@@ -5849,19 +5849,26 @@ export class DaemonClientCore {
         return outcome.payload;
       }
 
+      // The deadline restarts whenever the daemon reports new text for this dictation, so a
+      // long recording on a busy machine fails only when transcription stops progressing.
       let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
       const timeoutPromise = new Promise<{ kind: "timeout" }>((resolve) => {
         timeoutHandle = setTimeout(() => resolve({ kind: "timeout" }), timeoutMs);
       });
+      const unsubscribeProgress = this.on("dictation_stream_partial", (msg) => {
+        if (msg.payload.dictationId === dictationId) {
+          timeoutHandle?.refresh();
+        }
+      });
 
-      const outcome = await Promise.race([
-        finalOutcomePromise,
-        errorOutcomePromise,
-        timeoutPromise,
-      ]);
-
-      if (timeoutHandle) {
-        clearTimeout(timeoutHandle);
+      let outcome;
+      try {
+        outcome = await Promise.race([finalOutcomePromise, errorOutcomePromise, timeoutPromise]);
+      } finally {
+        unsubscribeProgress();
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle);
+        }
       }
 
       if (outcome.kind === "timeout") {
