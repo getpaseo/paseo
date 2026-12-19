@@ -5048,6 +5048,20 @@ describe("subagents", () => {
         .toBe(true);
       expect(events).toContainEqual(
         expect.objectContaining({
+          type: "session.opened",
+          sessionId: "depth-child-7",
+          capabilities: ["session.subsession"],
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: "session.opened",
+          sessionId: "depth-child-8",
+          capabilities: [],
+        }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({
           type: "timeline.item",
           sessionId: "depth-child-8",
           item: expect.objectContaining({
