@@ -16,6 +16,16 @@ afterEach(async () => {
 
 interface FakeVibeScriptOptions {
   sessionId?: string;
+  versionOutput?: string;
+  authStatus?: {
+    authenticated: boolean;
+    authState?: string;
+    signOutAvailable?: boolean;
+    customDomain?: string | null;
+    customDomainLocked?: boolean;
+    configError?: string | null;
+  };
+  sessionNewError?: { code: number; message: string; data?: unknown };
   modes?: unknown;
   configOptions?: unknown;
   logRequests?: boolean;
@@ -25,7 +35,20 @@ interface FakeVibeScriptOptions {
 
 function createFakeVibeScript(options: FakeVibeScriptOptions = {}): string {
   const sessionId = options.sessionId ?? "vibe-session-1";
+  const versionOutput = options.versionOutput ?? "vibe-acp 3.2.7";
+  const authStatus = options.authStatus ?? {
+    authenticated: true,
+    authState: "process_env",
+    signOutAvailable: false,
+    customDomain: null,
+    customDomainLocked: false,
+    configError: null,
+  };
   return `
+    if (process.argv.includes("--version")) {
+      process.stdout.write(${JSON.stringify(versionOutput)} + "\\n");
+      process.exit(0);
+    }
     const fs = require("node:fs");
     const path = require("node:path");
     const { createInterface } = require("node:readline");
@@ -33,6 +56,7 @@ function createFakeVibeScript(options: FakeVibeScriptOptions = {}): string {
     const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
     const modes = ${JSON.stringify(options.modes ?? null)};
     const configOptions = ${JSON.stringify(options.configOptions ?? [])};
+    const sessionNewError = ${JSON.stringify(options.sessionNewError ?? null)};
     createInterface({ input: process.stdin }).on("line", (line) => {
       const message = JSON.parse(line);
       if (${JSON.stringify(Boolean(options.logRequests))}) {
@@ -47,7 +71,17 @@ function createFakeVibeScript(options: FakeVibeScriptOptions = {}): string {
             agentCapabilities: { loadSession: true },
           },
         });
+      } else if (message.method === "_auth/status") {
+        send({
+          jsonrpc: "2.0",
+          id: message.id,
+          result: ${JSON.stringify(authStatus)},
+        });
       } else if (message.method === "session/new") {
+        if (sessionNewError) {
+          send({ jsonrpc: "2.0", id: message.id, error: sessionNewError });
+          return;
+        }
         send({
           jsonrpc: "2.0",
           id: message.id,
@@ -100,6 +134,16 @@ function isSessionReady(event: ProviderEvent): boolean {
 
 function isTurnCompleted(event: ProviderEvent): boolean {
   return event.type === "session.turn" && event.state === "completed";
+}
+
+function findFailedRequest(
+  events: readonly ProviderEvent[],
+  requestId: string,
+): Extract<ProviderEvent, { type: "request.failed" }> | undefined {
+  return events.find(
+    (event): event is Extract<ProviderEvent, { type: "request.failed" }> =>
+      event.type === "request.failed" && event.requestId === requestId,
+  );
 }
 
 describe("createMistralVibeProvider", () => {
@@ -497,6 +541,145 @@ describe("createMistralVibeProvider", () => {
         { status: "running", output: "line1\nline2\n" },
         { status: "completed", output: "final transcript\n" },
       ]);
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("exposes docsUrl and inspects installed, outdated, and missing binaries", async () => {
+    const provider = createMistralVibeProvider();
+    expect(provider.docsUrl).toBe("https://paseo.sh/docs/supported-providers/mistral-vibe");
+    expect(provider.installation?.installUrl).toBe(
+      "https://docs.mistral.ai/mistral-vibe/introduction/install",
+    );
+
+    const { signal } = new AbortController();
+    const { launch: currentLaunch } = await launchAgent(
+      createFakeVibeScript({ versionOutput: "vibe-acp 3.2.7" }),
+    );
+    await expect(
+      provider.installation!.inspect!({ launch: { ...currentLaunch, resolved: true }, signal }),
+    ).resolves.toEqual({ status: "installed", version: "3.2.7" });
+
+    const { launch: oldLaunch } = await launchAgent(
+      createFakeVibeScript({ versionOutput: "vibe-acp 2.9.3" }),
+    );
+    await expect(
+      provider.installation!.inspect!({ launch: { ...oldLaunch, resolved: true }, signal }),
+    ).resolves.toEqual({ status: "installed", version: "2.9.3" });
+
+    await expect(
+      provider.installation!.inspect!({
+        launch: { command: "vibe-acp", args: [], env: {}, resolved: false },
+        signal,
+      }),
+    ).resolves.toEqual({ status: "not_installed" });
+  });
+
+  it("reports missing binary, outdated (< 3.2.5), signed-out, and signed-in / OpenRouter health in status()", async () => {
+    const provider = createMistralVibeProvider();
+
+    const missing = await provider.status!({});
+    expect(missing.available).toBe(false);
+    expect(missing.diagnostic).toContain("3.2.5");
+    expect(missing.diagnostic).toContain("https://mistral.ai/vibe/install.sh");
+    expect(missing.diagnostic).toContain("uv tool install mistral-vibe");
+    expect(missing.diagnostic).toContain("brew install mistral-vibe");
+    expect(missing.diagnostic).toContain("~/.local/bin");
+
+    const { launch: outdatedLaunch } = await launchAgent(
+      createFakeVibeScript({ versionOutput: "vibe-acp 2.9.3" }),
+    );
+    const outdated = await provider.status!({ launch: outdatedLaunch });
+    expect(outdated.available).toBe(false);
+    expect(outdated.diagnostic).toContain("2.9.3");
+    expect(outdated.diagnostic).toContain("3.2.5");
+
+    const { launch: signedOutLaunch } = await launchAgent(
+      createFakeVibeScript({
+        versionOutput: "vibe-acp 3.2.7",
+        authStatus: { authenticated: false, authState: "signed_out" },
+      }),
+    );
+    const signedOut = await provider.status!({ launch: signedOutLaunch });
+    expect(signedOut.available).toBe(false);
+    expect(signedOut.diagnostic).toContain("vibe --setup");
+    expect(signedOut.diagnostic).toContain("MISTRAL_API_KEY");
+    expect(signedOut.diagnostic).toContain("~/.vibe/config.toml");
+
+    const { launch: configErrorLaunch } = await launchAgent(
+      createFakeVibeScript({
+        versionOutput: "vibe-acp 3.2.7",
+        authStatus: {
+          authenticated: false,
+          authState: "signed_out",
+          configError: "Invalid config.toml",
+        },
+      }),
+    );
+    const configError = await provider.status!({ launch: configErrorLaunch });
+    expect(configError.available).toBe(false);
+    expect(configError.diagnostic).toContain("Invalid config.toml");
+
+    const { launch: signedInLaunch } = await launchAgent(
+      createFakeVibeScript({
+        versionOutput: "vibe-acp 3.2.7",
+        authStatus: { authenticated: true, authState: "process_env" },
+      }),
+    );
+    await expect(provider.status!({ launch: signedInLaunch })).resolves.toMatchObject({
+      available: true,
+    });
+
+    const { launch: openRouterLaunch } = await launchAgent(
+      createFakeVibeScript({
+        versionOutput: "vibe-acp 3.2.7",
+        authStatus: { authenticated: true, authState: "unsupported_provider" },
+      }),
+    );
+    await expect(provider.status!({ launch: openRouterLaunch })).resolves.toMatchObject({
+      available: true,
+    });
+  });
+
+  it("maps -32000 unauthenticated errors on session/new to an actionable setup message", async () => {
+    const { directory, launch } = await launchAgent(
+      createFakeVibeScript({
+        sessionNewError: {
+          code: -32000,
+          message: "Sign in to Mistral to continue.",
+          data: null,
+        },
+      }),
+    );
+    const provider = createMistralVibeProvider();
+    const connection = await provider.connect({
+      launch,
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-unauth",
+        sessionId: "paseo-unauth-1",
+        config: { cwd: directory, env: {}, mcpServers: {}, settings: {}, persist: false },
+        history: "skip",
+      });
+      await expect
+        .poll(() => findFailedRequest(events, "open-unauth"), { timeout: 5_000 })
+        .toBeDefined();
+
+      const failed = findFailedRequest(events, "open-unauth")!;
+      expect(failed.error.code).toBe("-32000");
+      expect(failed.error.message).toContain("vibe --setup");
+      expect(failed.error.message).toContain("MISTRAL_API_KEY");
+      expect(failed.error.message).toContain("~/.vibe/config.toml");
+      expect(failed.error.message).not.toContain("-32000");
+      expect(failed.error.message).not.toContain("[object Object]");
     } finally {
       await connection.close();
     }

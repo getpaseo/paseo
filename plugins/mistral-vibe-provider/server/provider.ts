@@ -4,11 +4,19 @@ import {
   type AcpTransformer,
 } from "@getpaseo/plugin/server/acp";
 import type {
+  ProviderEvent,
   ProviderModel,
   ProviderRegistration,
   ProviderThinkingOption,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
+import {
+  VIBE_DOCS_URL,
+  VIBE_INSTALL_URL,
+  checkVibeStatus,
+  inspectVibeInstallation,
+  mapVibeProviderError,
+} from "./health.js";
 import { mapToolCall } from "./tool-calls.js";
 
 // Built-in commands from vibe.core.commands.builtin_registry; everything else in
@@ -103,10 +111,26 @@ export interface MistralVibeProviderOptions {
   initialCommandsTimeoutMs?: number;
 }
 
+function mapProviderEventError(event: ProviderEvent): ProviderEvent {
+  if (event.type === "request.failed" || event.type === "session.runtime_failed") {
+    return { ...event, error: mapVibeProviderError(event.error) };
+  }
+  if (event.type === "session.closed" && event.error) {
+    return { ...event, error: mapVibeProviderError(event.error) };
+  }
+  if (event.type === "session.prompt_result" && event.result.type === "failed") {
+    return {
+      ...event,
+      result: { type: "failed", error: mapVibeProviderError(event.result.error) },
+    };
+  }
+  return event;
+}
+
 export function createMistralVibeProvider(
   options?: MistralVibeProviderOptions,
 ): ProviderRegistration {
-  return runAcpProvider({
+  const provider = runAcpProvider({
     id: "mistral-vibe",
     label: "Mistral Vibe",
     description: "Mistral's open-source coding assistant",
@@ -119,4 +143,25 @@ export function createMistralVibeProvider(
     },
     transformers: [mistralVibe],
   });
+  return {
+    ...provider,
+    docsUrl: VIBE_DOCS_URL,
+    installation: {
+      installUrl: VIBE_INSTALL_URL,
+      inspect: inspectVibeInstallation,
+    },
+    status: checkVibeStatus,
+    async connect(request) {
+      const connection = await provider.connect(request);
+      return {
+        version: connection.version,
+        capabilities: connection.capabilities,
+        send: (input) => connection.send(input),
+        onEvent(listener) {
+          return connection.onEvent((event) => listener(mapProviderEventError(event)));
+        },
+        close: () => connection.close(),
+      };
+    },
+  };
 }

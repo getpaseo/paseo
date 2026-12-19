@@ -11861,4 +11861,70 @@ describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
       await connection.close();
     }
   });
+
+  it("preserves JSON-RPC error code and message on request.failed", async () => {
+    const findFailed = (requestId: string) =>
+      events.find(
+        (event): event is Extract<ProviderEvent, { type: "request.failed" }> =>
+          event.type === "request.failed" && event.requestId === requestId,
+      );
+    let controller!: ReadableStreamDefaultController<AcpStreamMessage>;
+    const provider = runAcpProvider({
+      id: "rpc-err",
+      label: "RPC Err",
+      connector: () => ({
+        readable: new ReadableStream<AcpStreamMessage>({
+          start(value) {
+            controller = value;
+          },
+        }),
+        writable: new WritableStream<AcpStreamMessage>({
+          write(message) {
+            if (!("method" in message) || !("id" in message)) return;
+            if (message.method === "initialize") {
+              controller.enqueue({
+                jsonrpc: "2.0",
+                id: message.id,
+                result: { protocolVersion: 1 },
+              });
+            } else if (message.method === "session/new") {
+              controller.enqueue({
+                jsonrpc: "2.0",
+                id: message.id,
+                error: {
+                  code: -32000,
+                  message: "Authentication required",
+                  data: { reason: "signed_out" },
+                },
+              });
+            }
+          },
+        }),
+      }),
+    });
+    const connection = await provider.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-err",
+        sessionId: "s-err",
+        config: { cwd: "/tmp", env: {}, mcpServers: {}, settings: {}, persist: false },
+        history: "skip",
+      });
+      await expect.poll(() => findFailed("open-err")).toBeDefined();
+      const failed = findFailed("open-err")!;
+      expect(failed.error).toEqual({
+        message: "Authentication required",
+        code: "-32000",
+        diagnostic: 'Authentication required | code=-32000 | data={"reason":"signed_out"}',
+      });
+    } finally {
+      await connection.close();
+    }
+  });
 });
