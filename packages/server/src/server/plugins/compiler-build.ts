@@ -13,6 +13,7 @@ import {
 } from "./plugin-sdk-specifiers.js";
 
 import { loadEsbuild, SERVER_HOST_MODULES } from "./compiler-esbuild.js";
+import { escapeWideCharacters } from "./compiler-latin1.js";
 
 type PluginBuildTarget = "client" | "server";
 
@@ -401,8 +402,9 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
   const output = result.outputFiles[0]?.text;
   if (!output) throw new Error(`Plugin ${target} compilation produced no output`);
   const hermesSafe = fixHermesInteropLoopBinding(output);
-  let prepared = hermesSafe;
-  if (target === "client") prepared = await minifyClientBundle(hermesSafe);
+  // The client is minified with an ASCII charset; the server keeps its lines for stack traces.
+  const prepared =
+    target === "client" ? await minifyClientBundle(hermesSafe) : escapeWideCharacters(hermesSafe);
   return wrapCommonJsBundle(prepared);
 }
 
