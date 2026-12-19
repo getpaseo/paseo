@@ -1,3 +1,4 @@
+import type { WorkerInstanceRequest } from "../agent/provider-instances/worker.js";
 import { validateWorktreePath } from "../../utils/worktree-path.js";
 import type { PluginHookPayload } from "@getpaseo/plugin/server";
 import type { PluginLifecycleBeforeName, PluginWireBeforeRequests } from "./lifecycle/index.js";
@@ -671,6 +672,22 @@ export class PluginRuntime {
       requestId: randomUUID(),
       sourceId,
       scope,
+    });
+  }
+
+  /** Run one of a provider's instance hooks in its plugin's worker. */
+  async callProviderInstance(
+    pluginId: string,
+    providerId: string,
+    request: WorkerInstanceRequest,
+  ): Promise<unknown> {
+    const loaded = this.plugins.get(pluginId);
+    if (!loaded) throw new Error(`Plugin is not available: ${pluginId}`);
+    return await this.request(loaded, {
+      type: "provider.instance",
+      requestId: randomUUID(),
+      providerId,
+      request,
     });
   }
 
