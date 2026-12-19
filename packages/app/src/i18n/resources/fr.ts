@@ -3931,6 +3931,15 @@ export const fr: TranslationResources = {
         systemPromptPlaceholder:
           "Concentre-toi sur la mise en page, l’accessibilité et les jetons de design.",
         systemPromptHint: "S’applique uniquement aux nouveaux agents",
+        systemPromptImport: "Importer depuis un fichier",
+        systemPromptImportTooLarge:
+          "Ce fichier est trop volumineux pour être importé comme prompt système (max {{size}}).",
+        systemPromptImportInvalid: "Impossible de lire ce fichier comme texte UTF-8.",
+        systemPromptImportEmpty: "Ce fichier est vide.",
+        systemPromptImportFailed: "Impossible d’importer ce fichier.",
+        systemPromptImportReplaceTitle: "Remplacer le prompt système ?",
+        systemPromptImportReplaceMessage: "Le texte importé remplacera le prompt système actuel.",
+        systemPromptImportReplaceConfirm: "Remplacer",
         notesLabel: "Quand l’utiliser",
         notesPlaceholder:
           "À utiliser pour le travail sur l’UI : composants, mise en page et design tokens.",

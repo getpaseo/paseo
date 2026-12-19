@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { type PickedFileAccess, selectedFileFromPickerAsset } from "./use-file-picker";
+import type { SelectedFile } from "@/attachments/selected-file";
+import {
+  firstPickedFile,
+  type PickedFileAccess,
+  selectedFileFromPickerAsset,
+} from "./use-file-picker";
 
 const LIMIT = 50 * 1024 * 1024;
 
@@ -65,5 +70,23 @@ describe("native document picker files", () => {
       new Uint8Array([1, 2, 3]),
     );
     expect(files.reads).toEqual(["file:///cache/video.mp4"]);
+  });
+});
+
+describe("firstPickedFile", () => {
+  const file = (fileName: string): SelectedFile => ({
+    fileName,
+    mimeType: "text/plain",
+    readBytes: async () => new Uint8Array([0x61]),
+  });
+
+  it("returns the first picked file", () => {
+    const first = file("prompt.md");
+    expect(firstPickedFile([first, file("other.md")])).toBe(first);
+  });
+
+  it("returns null when the picker is cancelled or returns nothing", () => {
+    expect(firstPickedFile(null)).toBeNull();
+    expect(firstPickedFile([])).toBeNull();
   });
 });

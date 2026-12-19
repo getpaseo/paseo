@@ -3,7 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   buildControlsRequestKey,
   buildInstantAgentProfile,
+  decodeSystemPromptImport,
   openAgentProfileForm,
+  resolveSystemPromptImport,
+  SYSTEM_PROMPT_IMPORT_MAX_BYTES,
   type AgentProfileFormModel,
 } from "./profile-form-model";
 
@@ -824,5 +827,49 @@ describe("buildInstantAgentProfile", () => {
       thinkingOptionId: "think",
       options: {},
     });
+  });
+});
+
+describe("system prompt file import", () => {
+  const encoder = new TextEncoder();
+
+  it("decodes valid UTF-8 markdown verbatim, including trailing newline and unicode", () => {
+    const text = "# Title\n\nCafé — こんにちは世界 🎉\n";
+    expect(decodeSystemPromptImport(encoder.encode(text))).toEqual({ ok: true, text });
+  });
+
+  it("rejects bytes that are not valid UTF-8 instead of loading replacement characters", () => {
+    expect(decodeSystemPromptImport(new Uint8Array([0xff, 0xfe, 0x41]))).toEqual({
+      ok: false,
+      reason: "invalid-utf8",
+    });
+  });
+
+  it("accepts a file exactly at the import cap and rejects one byte over it", () => {
+    const atCap = new Uint8Array(SYSTEM_PROMPT_IMPORT_MAX_BYTES).fill(0x61);
+    expect(decodeSystemPromptImport(atCap)).toEqual({
+      ok: true,
+      text: "a".repeat(SYSTEM_PROMPT_IMPORT_MAX_BYTES),
+    });
+    const overCap = new Uint8Array(SYSTEM_PROMPT_IMPORT_MAX_BYTES + 1).fill(0x61);
+    expect(decodeSystemPromptImport(overCap)).toEqual({ ok: false, reason: "too-large" });
+  });
+
+  it("rejects an empty file so an import never silently clears the prompt", () => {
+    expect(decodeSystemPromptImport(new Uint8Array(0))).toEqual({ ok: false, reason: "empty" });
+  });
+
+  it("applies without confirmation when the current prompt is empty or whitespace-only", () => {
+    expect(resolveSystemPromptImport("", "Imported")).toBe("apply");
+    expect(resolveSystemPromptImport("  \n\t", "Imported")).toBe("apply");
+  });
+
+  it("confirms before replacing a non-empty prompt with different text", () => {
+    expect(resolveSystemPromptImport("Current prompt", "Imported")).toBe("confirm");
+    expect(resolveSystemPromptImport("Current prompt", "Current prompt\n")).toBe("confirm");
+  });
+
+  it("treats an import identical to the current raw prompt as a no-op", () => {
+    expect(resolveSystemPromptImport("Same prompt\n", "Same prompt\n")).toBe("noop");
   });
 });
