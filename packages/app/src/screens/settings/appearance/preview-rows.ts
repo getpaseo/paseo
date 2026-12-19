@@ -1,12 +1,10 @@
 import type { HighlightToken } from "@getpaseo/highlight/themes";
-import { CHANGED_LINE_INDICES, PREVIEW_AFTER, PREVIEW_BEFORE } from "./preview-snippet";
+import { PREVIEW_LINES } from "./preview-snippet";
 
 export type PreviewRowType = "context" | "add" | "remove";
 
-export interface PreviewToken {
+export interface PreviewToken extends HighlightToken {
   key: string;
-  style: string | null;
-  text: string;
 }
 
 export interface PreviewRow {
@@ -28,25 +26,21 @@ function makeRow(
     marker,
     tokens: line.map((token, index) => ({
       key: `${key}-${index}`,
-      style: token.style,
       text: token.text,
+      style: token.style,
     })),
   };
 }
 
-// Interleave the before/after snippet into a single unified diff: unchanged lines
-// appear once as context; a changed line emits a "-" removed row (from BEFORE)
-// followed by a "+" added row (from AFTER). Tokens carry stable keys so the
+// Lay the snippet out as a unified diff: a line that stays the same appears once as context; a
+// changed line emits a "-" removed row followed by a "+" added row. Tokens carry stable keys so the
 // renderer never keys off an array index.
 export function buildPreviewRows(): PreviewRow[] {
-  const rows: PreviewRow[] = [];
-  for (let index = 0; index < PREVIEW_BEFORE.length; index += 1) {
-    if (CHANGED_LINE_INDICES.has(index)) {
-      rows.push(makeRow(`r-${index}`, "remove", "- ", PREVIEW_BEFORE[index]));
-      rows.push(makeRow(`a-${index}`, "add", "+ ", PREVIEW_AFTER[index]));
-    } else {
-      rows.push(makeRow(`c-${index}`, "context", "  ", PREVIEW_BEFORE[index]));
-    }
-  }
-  return rows;
+  return PREVIEW_LINES.flatMap((line, index) => {
+    if (line.kind === "context") return [makeRow(`c-${index}`, "context", "  ", line.tokens)];
+    return [
+      makeRow(`r-${index}`, "remove", "- ", line.before),
+      makeRow(`a-${index}`, "add", "+ ", line.after),
+    ];
+  });
 }

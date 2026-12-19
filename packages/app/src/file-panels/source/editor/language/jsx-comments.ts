@@ -3,7 +3,8 @@ import type { Sublanguage } from "@codemirror/language";
 import type { EditorState, Text } from "@codemirror/state";
 import type { SyntaxNode } from "@lezer/common";
 
-const jsxChildComments = {
+/** The block markers for a comment among JSX children, shared by JSX and MDX. */
+export const jsxChildComments = {
   commentTokens: { block: { open: "{/*", close: "*/}" } },
 };
 

@@ -1,4 +1,5 @@
 import { tags as lezerTags, type Tag } from "@lezer/highlight";
+import { appendToken } from "./line-tokens.js";
 import { staticSyntaxHighlighter } from "./syntax-roles.js";
 import type { HighlightStyle, HighlightToken } from "./types.js";
 
@@ -77,10 +78,10 @@ export class StreamModeHighlighter {
     const stream = new LineStream(line);
     while (!stream.eol()) {
       const name = this.readToken(stream);
-      append(tokens, line.slice(stream.start, stream.pos), name ? resolveStyle(name) : null);
+      appendToken(tokens, line.slice(stream.start, stream.pos), name ? resolveStyle(name) : null);
       if (stream.start > MAX_STYLED_LINE_LENGTH) break;
     }
-    append(tokens, line.slice(stream.pos), null);
+    appendToken(tokens, line.slice(stream.pos), null);
     return tokens;
   }
 
@@ -92,13 +93,6 @@ export class StreamModeHighlighter {
     }
     throw new Error("Stream parser failed to advance stream.");
   }
-}
-
-function append(tokens: HighlightToken[], text: string, style: HighlightStyle | null): void {
-  if (text.length === 0) return;
-  const last = tokens[tokens.length - 1];
-  if (last && last.style === style) last.text += text;
-  else tokens.push({ text, style });
 }
 
 class LineStream implements StringStream {

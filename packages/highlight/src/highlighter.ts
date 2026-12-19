@@ -2,6 +2,7 @@ import type { Parser, Tree } from "@lezer/common";
 import { highlightTree } from "@lezer/highlight";
 import type { HighlightStyle, HighlightToken } from "./types.js";
 import { getGrammarForFile } from "./grammars.js";
+import { appendToken, plainLine, previewLineCount, previewOf } from "./line-tokens.js";
 import { StreamModeHighlighter, type StreamMode } from "./stream-modes.js";
 import { staticSyntaxHighlighter } from "./syntax-roles.js";
 
@@ -45,15 +46,14 @@ export function* highlightCodeInSteps(
   const grammar = getGrammarForFile(filename);
   if (!grammar) return lines.map(plainLine);
 
-  const firstLines = options.firstLines ?? 0;
+  const previewLines = previewLineCount(options.firstLines, lines.length);
   if (grammar.kind === "stream")
-    return yield* highlightStreamInSteps(grammar.mode, lines, firstLines);
+    return yield* highlightStreamInSteps(grammar.mode, lines, previewLines);
   const parser = grammar.parser;
-  // Highlighting the first lines first costs their parse twice; it pays only for a small share.
-  if (firstLines > 0 && firstLines < lines.length / 2) {
-    const firstTree = yield* parseInSteps(parser, code, lineOffset(lines, firstLines));
-    const first = yield* highlightLinesInSteps(code, lines, firstTree, firstLines);
-    yield [...first, ...lines.slice(firstLines).map(plainLine)];
+  if (previewLines > 0) {
+    const firstTree = yield* parseInSteps(parser, code, lineOffset(lines, previewLines));
+    const first = yield* highlightLinesInSteps(code, lines, firstTree, previewLines);
+    yield previewOf(first, lines);
   }
   const tree = yield* parseInSteps(parser, code);
   return yield* highlightLinesInSteps(code, lines, tree, lines.length);
@@ -66,16 +66,13 @@ export function* highlightCodeInSteps(
 function* highlightStreamInSteps(
   mode: StreamMode,
   lines: string[],
-  firstLines: number,
+  previewLines: number,
 ): Generator<HighlightStep, HighlightToken[][], void> {
   const highlighter = new StreamModeHighlighter(mode);
   const result: HighlightToken[][] = [];
-  const yieldsFirstLines = firstLines > 0 && firstLines < lines.length / 2;
   for (const line of lines) {
     result.push(highlighter.highlightLine(line));
-    if (yieldsFirstLines && result.length === firstLines) {
-      yield [...result, ...lines.slice(firstLines).map(plainLine)];
-    }
+    if (result.length === previewLines) yield previewOf(result, lines);
     if (result.length % LINES_PER_UNIT === 0) yield;
   }
   return result;
@@ -141,10 +138,6 @@ function lineOffset(lines: string[], lineIndex: number): number {
   return offset;
 }
 
-function plainLine(line: string): HighlightToken[] {
-  return [{ text: line, style: null }];
-}
-
 /** Splits styled ranges of the code into per-line tokens, written in order. */
 class LineTokenWriter {
   private line = 0;
@@ -165,16 +158,9 @@ class LineTokenWriter {
         lineEnd = this.lineFrom + this.lines[this.line].length;
       }
       const end = Math.min(to, lineEnd);
-      if (end > from) this.append(this.code.slice(from, end), style);
+      if (end > from) appendToken(this.result[this.line], this.code.slice(from, end), style);
       from = end === lineEnd ? lineEnd + 1 : end;
     }
-  }
-
-  private append(text: string, style: HighlightStyle | null): void {
-    const tokens = this.result[this.line];
-    const last = tokens[tokens.length - 1];
-    if (last && last.style === style) last.text += text;
-    else tokens.push({ text, style });
   }
 }
 

@@ -30,6 +30,8 @@ import { parser as xmlParser } from "@lezer/xml";
 import { parser as yamlParser } from "@lezer/yaml";
 import { parser as elixirParser } from "lezer-elixir";
 import type { Parser } from "@lezer/common";
+import type { LRParser } from "@lezer/lr";
+import type { MarkdownParser } from "@lezer/markdown";
 import { parser as csharpParser } from "./csharp/parser.js";
 import { astroParser } from "./astro/parser.js";
 import { vueParser } from "./vue/parser.js";
@@ -43,41 +45,58 @@ import type { StreamMode } from "./stream-modes.js";
 export { syntaxRoleTags } from "./syntax-roles.js";
 export type { StreamMode, StringStream } from "./stream-modes.js";
 
-/** The Lezer grammars, each named after the language the file is edited as. */
-export type LezerGrammarName =
-  | "javascript"
-  | "jsx"
-  | "typescript"
-  | "tsx"
-  | "cpp"
-  | "json"
-  | "css"
-  | "scss"
-  | "html"
-  | "svelte"
-  | "astro"
-  | "vue"
-  | "xml"
-  | "java"
-  | "python"
-  | "go"
-  | "php"
-  | "yaml"
-  | "rust"
-  | "elixir"
-  | "markdown"
-  | "mdx"
-  | "csharp"
-  | "nix"
-  | "hcl";
+/**
+ * The parser each Lezer grammar is built on, by the language a file is edited as. Most are LR
+ * parsers; Astro has its own, and Markdown is a Markdown parser. The editor needs the exact type
+ * to configure them, so a registration with the wrong kind of parser fails to compile.
+ */
+interface GrammarParsers {
+  javascript: LRParser;
+  jsx: LRParser;
+  typescript: LRParser;
+  tsx: LRParser;
+  cpp: LRParser;
+  json: LRParser;
+  css: LRParser;
+  scss: LRParser;
+  html: LRParser;
+  svelte: LRParser;
+  astro: Parser;
+  vue: LRParser;
+  xml: LRParser;
+  java: LRParser;
+  python: LRParser;
+  go: LRParser;
+  php: LRParser;
+  yaml: LRParser;
+  rust: LRParser;
+  elixir: LRParser;
+  markdown: MarkdownParser;
+  mdx: MarkdownParser;
+  csharp: LRParser;
+  nix: LRParser;
+  hcl: LRParser;
+}
+
+export type LezerGrammarName = keyof GrammarParsers;
+
+/** A parser that takes extra node props, which is how the editor adds its language data. */
+export type ConfigurableParser = LRParser | MarkdownParser;
+
+export interface LezerGrammarOf<Name extends LezerGrammarName> {
+  kind: "lezer";
+  name: Name;
+  parser: GrammarParsers[Name];
+}
+
+/** Any Lezer grammar. Narrowing on `name` narrows `parser` to its parser type. */
+export type LezerGrammar = { [Name in LezerGrammarName]: LezerGrammarOf<Name> }[LezerGrammarName];
 
 /**
  * How a file is parsed: a Lezer parser, or a CodeMirror 5 style streaming mode. The same grammar
  * highlights the file here and drives the web editor.
  */
-export type Grammar =
-  | { kind: "lezer"; name: LezerGrammarName; parser: Parser }
-  | { kind: "stream"; mode: StreamMode };
+export type Grammar = LezerGrammar | { kind: "stream"; mode: StreamMode };
 
 /**
  * Every grammar is built on first use. The imports above stay static, but nothing at module scope
@@ -87,7 +106,10 @@ export type Grammar =
  */
 type LazyGrammar = () => Grammar;
 
-function lezer(name: LezerGrammarName, parser: () => Parser): LazyGrammar {
+function lezer<Name extends LezerGrammarName>(
+  name: Name,
+  parser: () => GrammarParsers[Name],
+): () => LezerGrammarOf<Name> {
   return once(() => ({ kind: "lezer", name, parser: parser() }));
 }
 

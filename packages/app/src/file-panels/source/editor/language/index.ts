@@ -7,36 +7,30 @@ import {
 } from "@codemirror/language";
 import type { Sublanguage } from "@codemirror/language";
 import type { NodePropSource, Parser } from "@lezer/common";
-import { LRParser } from "@lezer/lr";
 import {
   getGrammarForFile,
+  type ConfigurableParser,
   type Grammar,
   type LezerGrammarName,
+  type LezerGrammarOf,
 } from "@getpaseo/highlight/grammars";
 import { csharpLanguage, hclLanguage, nixLanguage } from "./custom-languages";
-import { htmlEmbeddedCodeSublanguage, jsxSublanguages } from "./jsx-comments";
+import { htmlEmbeddedCodeSublanguage, jsxChildComments, jsxSublanguages } from "./jsx-comments";
 
 // The CodeMirror side of `@getpaseo/highlight`'s grammars. The grammar says how a file parses; this
 // adds what the editor does with it: comment tokens, JSX-aware commenting, indent and fold rules.
 
 type LanguageData = Parameters<typeof defineLanguageFacet>[0];
-type BuildLanguage = (parser: Parser) => Language;
-
-/** Parsers that take extra node props, such as the language data and the sublanguages. */
-interface ConfigurableParser extends Parser {
-  configure(config: { props: readonly NodePropSource[] }): Parser;
-}
-
-function isConfigurable(parser: Parser): parser is ConfigurableParser {
-  return "configure" in parser && typeof parser.configure === "function";
-}
+/** Each grammar's builder takes the parser type that grammar is registered with. */
+type LanguageBuilders = {
+  [Name in LezerGrammarName]: (parser: LezerGrammarOf<Name>["parser"]) => Language;
+};
 
 function withData(
   languageData: LanguageData = {},
   sublanguages: Sublanguage[] = [],
-): BuildLanguage {
+): (parser: ConfigurableParser) => Language {
   return (parser) => {
-    if (!isConfigurable(parser)) throw new Error("This grammar cannot carry language data");
     const data = defineLanguageFacet(languageData);
     return new Language(
       data,
@@ -57,13 +51,8 @@ function languageSublanguages(sublanguages: Sublanguage[]): NodePropSource {
 }
 
 /** A parser the editor uses as it is. */
-const plain: BuildLanguage = (parser) => new Language(defineLanguageFacet(), parser);
-
-function lrLanguage(build: (parser: LRParser) => Language): BuildLanguage {
-  return (parser) => {
-    if (!(parser instanceof LRParser)) throw new Error("This grammar is not an LR parser");
-    return build(parser);
-  };
+function plain(parser: Parser): Language {
+  return new Language(defineLanguageFacet(), parser);
 }
 
 const cStyleComments = {
@@ -74,11 +63,8 @@ const cssComments = { commentTokens: { block: { open: "/*", close: "*/" } } };
 const markupComments = {
   commentTokens: { block: { open: "<!--", close: "-->" } },
 };
-const jsxChildComments = {
-  commentTokens: { block: { open: "{/*", close: "*/}" } },
-};
 
-const LEZER_LANGUAGES: Record<LezerGrammarName, BuildLanguage> = {
+const LEZER_LANGUAGES: LanguageBuilders = {
   javascript: withData(cStyleComments),
   jsx: withData(cStyleComments, jsxSublanguages),
   typescript: withData(cStyleComments),
@@ -101,10 +87,14 @@ const LEZER_LANGUAGES: Record<LezerGrammarName, BuildLanguage> = {
   elixir: withData(hashComments),
   markdown: withData(markupComments),
   mdx: withData(jsxChildComments),
-  csharp: lrLanguage(csharpLanguage),
-  nix: lrLanguage(nixLanguage),
-  hcl: lrLanguage(hclLanguage),
+  csharp: csharpLanguage,
+  nix: nixLanguage,
+  hcl: hclLanguage,
 };
+
+function buildLezerLanguage<Name extends LezerGrammarName>(grammar: LezerGrammarOf<Name>) {
+  return LEZER_LANGUAGES[grammar.name](grammar.parser);
+}
 
 const languages = new WeakMap<Grammar, Language>();
 
@@ -115,9 +105,7 @@ export function getLanguageForFile(filename: string): Language | null {
   let language = languages.get(grammar);
   if (!language) {
     language =
-      grammar.kind === "stream"
-        ? StreamLanguage.define(grammar.mode)
-        : LEZER_LANGUAGES[grammar.name](grammar.parser);
+      grammar.kind === "stream" ? StreamLanguage.define(grammar.mode) : buildLezerLanguage(grammar);
     languages.set(grammar, language);
   }
   return language;

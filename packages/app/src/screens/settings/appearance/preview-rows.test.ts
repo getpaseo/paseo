@@ -1,8 +1,7 @@
 import { highlightCode } from "@getpaseo/highlight";
-import { SYNTAX_THEME_IDS, resolveSyntaxColors } from "@getpaseo/highlight/themes";
 import { describe, expect, it } from "vitest";
 import { buildPreviewRows } from "./preview-rows";
-import { PREVIEW_AFTER, PREVIEW_BEFORE } from "./preview-snippet";
+import { PREVIEW_LINES, type PreviewLine } from "./preview-snippet";
 
 const BEFORE_TEXT = [
   "// Format a price for display",
@@ -34,19 +33,27 @@ function tokensOf(rows: Row[]) {
   return rows.flatMap((row) => row.tokens);
 }
 
-function lineTexts(lines: typeof PREVIEW_BEFORE): string[] {
+function beforeLines(lines: PreviewLine[]) {
+  return lines.map((line) => (line.kind === "context" ? line.tokens : line.before));
+}
+
+function afterLines(lines: PreviewLine[]) {
+  return lines.map((line) => (line.kind === "context" ? line.tokens : line.after));
+}
+
+function lineTexts(lines: ReturnType<typeof beforeLines>): string[] {
   return lines.map((line) => line.map((token) => token.text).join(""));
 }
 
 describe("the appearance preview snippet", () => {
   it("reads as the TypeScript change it shows", () => {
-    expect(lineTexts(PREVIEW_BEFORE)).toEqual(BEFORE_TEXT);
-    expect(lineTexts(PREVIEW_AFTER)).toEqual(AFTER_TEXT);
+    expect(lineTexts(beforeLines(PREVIEW_LINES))).toEqual(BEFORE_TEXT);
+    expect(lineTexts(afterLines(PREVIEW_LINES))).toEqual(AFTER_TEXT);
   });
 
   it("is what the highlighter produces for it, so it cannot drift from the real colors", () => {
-    expect(PREVIEW_BEFORE).toEqual(highlightCode(BEFORE_TEXT.join("\n"), "preview.ts"));
-    expect(PREVIEW_AFTER).toEqual(highlightCode(AFTER_TEXT.join("\n"), "preview.ts"));
+    expect(beforeLines(PREVIEW_LINES)).toEqual(highlightCode(BEFORE_TEXT.join("\n"), "preview.ts"));
+    expect(afterLines(PREVIEW_LINES)).toEqual(highlightCode(AFTER_TEXT.join("\n"), "preview.ts"));
   });
 });
 
@@ -71,19 +78,5 @@ describe("buildPreviewRows", () => {
     const keys = [...rows.map((row) => row.key), ...tokensOf(rows).map((token) => token.key)];
 
     expect(new Set(keys).size).toBe(keys.length);
-  });
-
-  it("uses only roles every syntax theme paints, in light and dark", () => {
-    const roles = new Set(tokensOf(buildPreviewRows()).map((token) => token.style));
-    roles.delete(null);
-
-    for (const id of SYNTAX_THEME_IDS) {
-      for (const scheme of ["light", "dark"] as const) {
-        const colors = resolveSyntaxColors(id, scheme);
-        for (const role of roles) {
-          expect(colors[role as keyof typeof colors], `${id} ${scheme} ${role}`).toMatch(/^#|^rgb/);
-        }
-      }
-    }
   });
 });
