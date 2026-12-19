@@ -6,6 +6,7 @@ import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import {
   expectTerminalCursor,
+  getTerminalBufferSnapshot,
   getTerminalBufferText,
   waitForTerminalContent,
 } from "../support/helpers/terminal-perf";
@@ -48,69 +49,6 @@ const SCROLLBACK_LIMIT = 10_000;
 const GHOSTTY_RETAINED_FLOOR = 9_500;
 const HISTORY_PAYLOAD_PATTERN =
   /history-(\d{4,5})界🙂 payload-abcdefghijklmnopqrstuvwxyz0123456789/g;
-
-async function readRestoredHistory(
-  page: Page,
-  markers: readonly string[],
-): Promise<{
-  text: string;
-  rows: number;
-  markerStyles: Array<{ marker: string; isRedPalette: boolean }>;
-}> {
-  return page.evaluate((targetMarkers) => {
-    const term = (
-      window as Window & {
-        __paseoTerminal?: {
-          rows: number;
-          buffer: {
-            active: {
-              length: number;
-              getLine: (index: number) => {
-                translateToString: (trim: boolean) => string;
-                getCell: (col: number) =>
-                  | {
-                      isFgPalette: () => boolean;
-                      getFgColor: () => number;
-                    }
-                  | undefined;
-              } | null;
-            };
-          };
-        };
-      }
-    ).__paseoTerminal;
-    if (!term) {
-      throw new Error("__paseoTerminal not available");
-    }
-    const buffer = term.buffer.active;
-    const lines: string[] = [];
-    const markerStylesByMarker = new Map<string, { isRedPalette: boolean }>();
-    for (let i = 0; i < buffer.length; i++) {
-      const line = buffer.getLine(i);
-      if (!line) {
-        continue;
-      }
-      const text = line.translateToString(true);
-      lines.push(text);
-      for (const marker of targetMarkers) {
-        if (text.includes(marker)) {
-          const cell = line.getCell(0);
-          markerStylesByMarker.set(marker, {
-            isRedPalette: Boolean(cell?.isFgPalette() && cell.getFgColor() === 1),
-          });
-        }
-      }
-    }
-    return {
-      text: lines.join("\n"),
-      rows: term.rows,
-      markerStyles: targetMarkers.map((marker) => ({
-        marker,
-        isRedPalette: markerStylesByMarker.get(marker)?.isRedPalette ?? false,
-      })),
-    };
-  }, markers);
-}
 
 test.describe("retained terminal tab streams", () => {
   let harness: TerminalE2EHarness;
@@ -173,12 +111,13 @@ test.describe("retained terminal tab streams", () => {
       await page.reload();
       await waitForTerminalContent(page, (text) => text.includes(last), 10000);
 
-      const restored = await readRestoredHistory(page, [retainedMarker, last]);
+      const restored = await getTerminalBufferSnapshot(page, [retainedMarker, last]);
       const numbers = Array.from(restored.text.matchAll(HISTORY_PAYLOAD_PATTERN), (m) =>
         Number(m[1]),
       );
       const gaps = numbers.filter((value, index) => index > 0 && value !== numbers[index - 1]! + 1);
 
+      expect(restored.mounted).toBe(true);
       expect(restored.text).toContain(retainedMarker);
       expect(restored.text.includes("history-0001界🙂")).toBe(count <= SCROLLBACK_LIMIT);
       expect(restored.markerStyles).toEqual([
@@ -188,7 +127,6 @@ test.describe("retained terminal tab streams", () => {
       expect(gaps).toEqual([]);
       expect(numbers.at(-1)).toBe(count);
       expect(numbers[0]).toBeGreaterThanOrEqual(minFirstLine);
-      expect(numbers[0]).toBeLessThanOrEqual(count - minLines + 1);
       expect(numbers.length).toBeGreaterThanOrEqual(minLines);
       expect(numbers.length).toBeLessThanOrEqual(Math.min(count, SCROLLBACK_LIMIT + restored.rows));
     });

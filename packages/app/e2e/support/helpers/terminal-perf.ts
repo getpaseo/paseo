@@ -13,34 +13,61 @@ function buildWorkspaceUrl(workspaceId: string): string {
   return buildHostWorkspaceRoute(getServerId(), workspaceId);
 }
 
-export async function getTerminalBufferText(page: Page): Promise<string> {
-  return page.evaluate(() => {
-    const term = (
-      window as Window & {
-        __paseoTerminal?: {
-          buffer: {
-            active: {
-              length: number;
-              getLine: (i: number) => { translateToString: (trim: boolean) => string } | null;
-            };
-          };
-          onWriteParsed: (cb: () => void) => { dispose: () => void };
-        };
-      }
-    ).__paseoTerminal;
+export interface TerminalBufferSnapshot {
+  mounted: boolean;
+  text: string;
+  rows: number;
+  markerStyles: Array<{ marker: string; isRedPalette: boolean }>;
+}
+
+/** Reads the active xterm buffer text, viewport row count, and SGR 31 red styling for any markers. */
+export async function getTerminalBufferSnapshot(
+  page: Page,
+  markers: readonly string[] = [],
+): Promise<TerminalBufferSnapshot> {
+  return page.evaluate((targetMarkers) => {
+    const term = (window as Window & { __paseoTerminal?: Terminal }).__paseoTerminal;
     if (!term) {
-      return "";
+      return {
+        mounted: false,
+        text: "",
+        rows: 0,
+        markerStyles: targetMarkers.map((marker) => ({ marker, isRedPalette: false })),
+      };
     }
     const buf = term.buffer.active;
     const lines: string[] = [];
+    const markerStylesByMarker = new Map<string, { isRedPalette: boolean }>();
     for (let i = 0; i < buf.length; i++) {
       const line = buf.getLine(i);
-      if (line) {
-        lines.push(line.translateToString(true));
+      if (!line) {
+        continue;
+      }
+      const text = line.translateToString(true);
+      lines.push(text);
+      for (const marker of targetMarkers) {
+        if (text.includes(marker)) {
+          const cell = line.getCell(0);
+          markerStylesByMarker.set(marker, {
+            isRedPalette: Boolean(cell?.isFgPalette() && cell.getFgColor() === 1),
+          });
+        }
       }
     }
-    return lines.join("\n");
-  });
+    return {
+      mounted: true,
+      text: lines.join("\n"),
+      rows: term.rows,
+      markerStyles: targetMarkers.map((marker) => ({
+        marker,
+        isRedPalette: markerStylesByMarker.get(marker)?.isRedPalette ?? false,
+      })),
+    };
+  }, markers);
+}
+
+export async function getTerminalBufferText(page: Page): Promise<string> {
+  return (await getTerminalBufferSnapshot(page)).text;
 }
 
 export async function waitForTerminalContent(
