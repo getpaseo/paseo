@@ -992,3 +992,68 @@ describe("web virtualizer reconcile stability", () => {
     expect(host.querySelector('[data-history-row-id="message-109"]')).not.toBeNull();
   });
 });
+
+describe("web virtualizer ResizeObserver errors", () => {
+  it("keeps observing mounted rows after the viewport layout effect re-runs", async () => {
+    const mounted = Array.from({ length: 5 }, (_, index) => row(index + 1, 40));
+    const timeline = mountTimeline(mounted, {
+      isMobileBreakpoint: false,
+      viewportHeight: 200,
+    });
+    await timeline.settle(8);
+
+    // Force the viewport layout effect to re-run without remounting rows.
+    timeline.render({}, { onNearBottomChange: () => {} });
+    await timeline.settle(8);
+
+    // Late growth of a mounted row with no React commit and no child mutation:
+    // only a ResizeObserver on that row can notice it.
+    const target = host.querySelector<HTMLElement>('[data-history-row-id="message-2"]');
+    if (!target) throw new Error("Expected mounted row message-2");
+    const content = target.firstElementChild as HTMLElement;
+    content.style.height = "400px";
+    await timeline.settle(6);
+
+    expect(timeline.distanceFromEnd()).toBeLessThanOrEqual(1);
+  });
+
+  it("does not raise 'ResizeObserver loop completed with undelivered notifications' when a mounted virtualized row grows outside a React commit", async () => {
+    const errors: string[] = [];
+    const onError = (event: ErrorEvent) => {
+      if (event.message.includes("ResizeObserver loop")) {
+        errors.push(event.message);
+        event.preventDefault();
+      }
+    };
+    window.addEventListener("error", onError);
+    try {
+      const virtualized = Array.from({ length: 60 }, (_, index) => thoughtRow(index, 40));
+      const mounted = Array.from({ length: 5 }, (_, index) => row(100 + index));
+      const timeline = mountTimeline(mounted, {
+        historyVirtualized: virtualized,
+        isMobileBreakpoint: false,
+        viewportHeight: 200,
+      });
+      await timeline.settle(8);
+      timeline.scrollUp(3000);
+      await timeline.settle(8);
+
+      const virtualizedRow = host.querySelector<HTMLElement>(
+        "[data-history-row-id^='thought-'][data-index]",
+      );
+      if (!virtualizedRow) throw new Error("Expected a mounted virtualized row");
+      const content = virtualizedRow.firstElementChild as HTMLElement;
+      const before = virtualizedRow.getBoundingClientRect().height;
+      errors.length = 0;
+
+      // Late layout (image, font, markdown) changes the row's height without a React commit.
+      content.style.height = "180px";
+      await timeline.settle(6);
+
+      expect(virtualizedRow.getBoundingClientRect().height).toBeGreaterThan(before);
+      expect(errors).toEqual([]);
+    } finally {
+      window.removeEventListener("error", onError);
+    }
+  });
+});
