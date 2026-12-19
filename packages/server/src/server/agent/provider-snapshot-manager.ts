@@ -48,7 +48,6 @@ import {
   createProviderEnv,
   type AgentProviderRuntimeSettingsMap,
   type ProviderOverride,
-  type ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
 import {
   applyPresentationEdit,
@@ -594,26 +593,38 @@ export class ProviderSnapshotManager {
     return Boolean(settings?.env || settings?.command || definition.configuration?.instance);
   }
 
+  /**
+   * The settings and launch of one provider configuration, for usage lookups. The client is taken
+   * with the definition, before any hook is awaited: a config change while a hook runs installs a
+   * new generation, and the new client must not answer for the old settings.
+   */
+  private async resolveUsageConfiguration(provider: AgentProvider, definition: ProviderDefinition) {
+    const client = this.ensureClient(provider, definition);
+    const runtimeSettings = await definition.launchRuntimeSettings();
+    return { client, runtimeSettings, resolveLaunch: () => client.resolveUsageLaunch?.() };
+  }
+
   private async describeUsageEnvironment(
     provider: AgentProvider,
   ): Promise<ProviderUsageEnvironment | null> {
     const definition = this.generation.definitions[provider];
     if (!definition?.enabled || !this.configuresLaunch(definition)) return null;
     const baseProvider = definition.derivedFromProviderId ?? provider;
-    // Taken with the definition, before any hook is awaited: a config change while a hook runs
-    // installs a new generation, and the new client must not answer for the old settings.
-    const client = this.ensureClient(provider, definition);
-    let runtimeSettings: ProviderRuntimeSettings | undefined;
+    const usage = await this.resolveUsageConfiguration(provider, definition).catch(
+      (error: unknown) => {
+        // An instance that cannot resolve must not be discovered under the ambient environment.
+        this.logger.warn(
+          { provider, err: error },
+          "Skipping provider instance for usage discovery",
+        );
+        return null;
+      },
+    );
+    if (!usage) return null;
+    const { client, runtimeSettings } = usage;
+    let resolvedLaunch: Awaited<ReturnType<typeof usage.resolveLaunch>>;
     try {
-      runtimeSettings = await definition.launchRuntimeSettings();
-    } catch (error) {
-      // An instance that cannot resolve must not be discovered under the ambient environment.
-      this.logger.warn({ provider, err: error }, "Skipping provider instance for usage discovery");
-      return null;
-    }
-    let resolvedLaunch: Awaited<ReturnType<NonNullable<AgentClient["resolveUsageLaunch"]>>>;
-    try {
-      resolvedLaunch = await client.resolveUsageLaunch?.();
+      resolvedLaunch = await usage.resolveLaunch();
     } catch (error) {
       this.logger.warn(
         { provider, err: error },
@@ -775,11 +786,9 @@ export class ProviderSnapshotManager {
 
   /** The usage scope of one provider configuration: its env and launch come from the same definition. */
   private async buildTargetUsageScope(provider: AgentProvider, definition: ProviderDefinition) {
-    // Taken before the first await: a config change while a hook runs installs a new generation.
-    const client = this.ensureClient(provider, definition);
-    const runtimeSettings = await definition.launchRuntimeSettings();
-    const env = createProviderEnv({ baseEnv: process.env, runtimeSettings });
-    const launch = await client.resolveUsageLaunch?.();
+    const usage = await this.resolveUsageConfiguration(provider, definition);
+    const env = createProviderEnv({ baseEnv: process.env, runtimeSettings: usage.runtimeSettings });
+    const launch = await usage.resolveLaunch();
     return {
       kind: "session" as const,
       provider: definition.derivedFromProviderId ?? provider,
