@@ -4804,36 +4804,35 @@ test("a plugin registered after a restart hydrates its saved catalog instead of 
     modelId: "saved-model",
     onCatalogRequest: () => (catalogRequests += 1),
   });
-  const managers: ProviderSnapshotManager[] = [];
-  const startDaemon = () => {
+  // Each run is one daemon lifetime: it shuts down once, which also flushes the saved catalog.
+  const runDaemon = async (run: (manager: ProviderSnapshotManager) => Promise<void>) => {
     const manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
       catalogCachePath: join(cacheDir, "catalog.json"),
       providerOverrides: PUBLICATION_PROVIDERS,
     });
-    managers.push(manager);
-    return manager;
+    try {
+      manager.replacePluginProviders([registration]);
+      await run(manager);
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
   };
   const cwd = resolve("/tmp/plugin-restart-catalog");
 
   try {
-    const firstRun = startDaemon();
-    firstRun.replacePluginProviders([registration]);
-    await firstRun.warmUpSnapshotForCwd({ cwd });
-    expect(catalogRequests).toBe(1);
-    await firstRun.shutdown();
-
-    const secondRun = startDaemon();
-    secondRun.replacePluginProviders([registration]);
-    await secondRun.warmUpSnapshotForCwd({ cwd });
-    const entry = await secondRun.getProvider({ cwd, provider: "restart-plugin", wait: false });
-    expect(entry.models?.map((model) => model.id)).toEqual(["saved-model"]);
-    expect(catalogRequests).toBe(1);
+    await runDaemon(async (firstRun) => {
+      await firstRun.warmUpSnapshotForCwd({ cwd });
+      expect(catalogRequests).toBe(1);
+    });
+    await runDaemon(async (secondRun) => {
+      await secondRun.warmUpSnapshotForCwd({ cwd });
+      const entry = await secondRun.getProvider({ cwd, provider: "restart-plugin", wait: false });
+      expect(entry.models?.map((model) => model.id)).toEqual(["saved-model"]);
+      expect(catalogRequests).toBe(1);
+    });
   } finally {
-    for (const manager of managers) {
-      await manager.shutdown();
-      manager.destroy();
-    }
     rmSync(cacheDir, { recursive: true, force: true });
   }
 });

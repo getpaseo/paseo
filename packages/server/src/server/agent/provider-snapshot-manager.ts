@@ -1341,22 +1341,13 @@ export class ProviderSnapshotManager {
     const definition = this.generation.definitions[record.entry.provider];
     const label = definition?.label ?? record.entry.label;
     const description = definition?.description ?? record.entry.description;
-    if (
-      isDeepStrictEqual(record.entry.shownModels, shownModels) &&
-      record.entry.label === label &&
-      record.entry.description === description
-    ) {
-      return record;
-    }
+    const matchesPublished = (entry: ProviderSnapshotEntry) =>
+      isDeepStrictEqual(entry.shownModels, shownModels) &&
+      entry.label === label &&
+      entry.description === description;
+    if (matchesPublished(record.entry)) return record;
     const cached = this.shownModelRecords.get(record);
-    if (
-      cached &&
-      isDeepStrictEqual(cached.entry.shownModels, shownModels) &&
-      cached.entry.label === label &&
-      cached.entry.description === description
-    ) {
-      return cached;
-    }
+    if (cached && matchesPublished(cached.entry)) return cached;
     const { shownModels: _previous, ...entry } = record.entry;
     const published = identifyEntry({
       ...entry,
