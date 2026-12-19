@@ -59,12 +59,20 @@ const sleepyWorkflow = defineWorkflow({
   steps: { nap: step.sleep({ duration: "10m", on: { done: terminal.done() } }) },
 });
 
+const agentWorkflow = defineWorkflow({
+  id: "agentic",
+  on: { "acme.ping": {} },
+  initial: "work",
+  steps: { work: step.agent({ prompt: "do the work", on: { ok: terminal.done() } }) },
+});
+
 function createHarness(workflows: readonly WorkflowIR[]) {
   const clock = createFakeClock();
   const store = createMemoryWorkflowStore();
+  const runner = createFakeAgentRunner();
   const engine = createWorkflowEngine({
     store,
-    runner: createFakeAgentRunner(),
+    runner,
     gates: createFakeGateSink(),
     integrations: [acme],
     clock,
@@ -87,7 +95,7 @@ function createHarness(workflows: readonly WorkflowIR[]) {
     }
     return accepted.run;
   };
-  return { engine, accept };
+  return { engine, accept, runner };
 }
 
 describe("engine.advance", () => {
@@ -123,6 +131,20 @@ describe("engine.advance", () => {
 
     expect(again?.status).toBe("waiting");
     expect(again?.attempts).toEqual(waiting?.attempts);
+  });
+
+  it("does not dispatch an agent step that is already in flight", async () => {
+    const { engine, accept, runner } = createHarness([agentWorkflow]);
+    runner.setHandler(() => ({ status: "running" }));
+    const run = await accept("agentic", "work");
+    const inFlight = await engine.advance(run.id);
+    expect(inFlight?.status).toBe("running");
+    expect(runner.requests).toHaveLength(1);
+
+    const again = await engine.advance(run.id);
+
+    expect(runner.requests).toHaveLength(1);
+    expect(again?.attempts).toEqual(inFlight?.attempts);
   });
 
   it("leaves paused and cancelled runs untouched", async () => {
