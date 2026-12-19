@@ -141,7 +141,6 @@ describe("sending an OS notification", () => {
     expect(sent).toBe(true);
     expect(module.shown).toHaveLength(1);
     expect(module.shown[0].request).toMatchObject({ title: "Agent finished", body: "Done" });
-    expect(module.shown[0].request.data).toEqual({ payload: JSON.stringify(agentData) });
   });
 
   it("sends a notification without data", async () => {
@@ -196,17 +195,17 @@ describe("opening from an OS notification", () => {
     expect(taps).toEqual([]);
   });
 
-  it("reports a tap whose data is gone with the id alone", () => {
+  it("reports a tap whose data is gone or unreadable with the id alone", async () => {
     const module = new FakeNotificationsModule("granted");
     const gpui = createGpuiNotifications(module);
+    await gpui.sendNotification({ title: "Agent finished", data: agentData });
+    const sentData = module.shown[0].request.data ?? {};
+    const corrupted = Object.fromEntries(Object.keys(sentData).map((key) => [key, "{not json"]));
     const taps: unknown[] = [];
 
     gpui.createOpenSource().subscribe((tap) => taps.push(tap));
     module.emit({ type: "press", notification: { id: "from-an-earlier-run" } });
-    module.emit({
-      type: "press",
-      notification: { id: "garbled", data: { payload: "{not json" } },
-    });
+    module.emit({ type: "press", notification: { id: "garbled", data: corrupted } });
 
     expect(taps).toEqual([
       { id: "from-an-earlier-run", data: undefined },
@@ -230,13 +229,12 @@ describe("opening from an OS notification", () => {
 
   it("hands over the tap that launched the app once", async () => {
     const module = new FakeNotificationsModule("granted");
-    module.initialEvent = {
-      type: "press",
-      notification: { id: "launch", data: { payload: JSON.stringify(agentData) } },
-    };
-    const source = createGpuiNotifications(module).createOpenSource();
+    const gpui = createGpuiNotifications(module);
+    await gpui.sendNotification({ title: "Agent finished", data: agentData });
+    module.initialEvent = module.tapShown(0);
+    const source = gpui.createOpenSource();
 
-    expect(await source.takeLaunchTap()).toEqual({ id: "launch", data: agentData });
+    expect(await source.takeLaunchTap()).toEqual({ id: "generated-1", data: agentData });
     expect(await source.takeLaunchTap()).toBeNull();
   });
 

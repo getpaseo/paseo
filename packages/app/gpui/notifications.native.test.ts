@@ -15,8 +15,12 @@ test.skipIf(!binary)(
       timeoutMs: 60_000,
     });
 
-    // A notification is shown exactly when the system grants permission.
     const permission = output.match(/NOTIFICATIONS_REGRESSION_PERMISSION (true|false)/)?.[1];
+    // Linux and Windows always grant permission, so a send there must reach the system. On macOS
+    // the user controls permission, and a notification is shown exactly when it is granted.
+    if (process.platform !== "darwin") {
+      expect(output).toContain("NOTIFICATIONS_REGRESSION_PERMISSION true");
+    }
     expect(permission).toBeDefined();
     expect(output).toContain("NOTIFICATIONS_REGRESSION_LISTENING");
     expect(output).toContain(`NOTIFICATIONS_REGRESSION_SENT ${permission}`);
