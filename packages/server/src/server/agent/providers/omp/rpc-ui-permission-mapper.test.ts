@@ -115,7 +115,33 @@ describe("OMP rpc-ui permission mapper", () => {
     });
   });
 
-  test("rejects approval lookalikes and unknown tools", () => {
+  test("maps approvals of tools it has no parser for, such as OMP's own MCP tools", () => {
+    // OMP's approval prompt for any tool outside bash/edit/write: the arguments follow the tool name.
+    const classification = classifyOmpRpcUiPermissionRequest({
+      type: "extension_ui_request",
+      id: "omp-mcp",
+      method: "select",
+      title: 'Allow tool: mcp__deploy_rw_start\nArguments:\n{\n  "STATE": "base"\n}',
+      options: ["Approve", "Approve mcp__deploy_rw_start for this session", "Deny"],
+    });
+    if (classification.kind !== "tool")
+      throw new Error("Expected an unparsed tool to map as a tool");
+    expect(classification.request).toMatchObject({
+      kind: "tool",
+      name: "mcp__deploy_rw_start",
+      title: "Allow tool: mcp__deploy_rw_start",
+      description: 'Arguments:\n{\n  "STATE": "base"\n}',
+    });
+    expect(classification.request.mcp).toBeUndefined();
+    expect(buildOmpRpcUiPermissionResponse(classification.request, { behavior: "allow" })).toEqual({
+      value: "Approve",
+    });
+    expect(buildOmpRpcUiPermissionResponse(classification.request, { behavior: "deny" })).toEqual({
+      value: "Deny",
+    });
+  });
+
+  test("rejects approval lookalikes", () => {
     expect(
       classifyOmpRpcUiPermissionRequest({
         type: "extension_ui_request",
@@ -131,6 +157,15 @@ describe("OMP rpc-ui permission mapper", () => {
         id: "unknown-tool",
         method: "select",
         title: "Allow tool: custom_tool\nReason: needs approval",
+        options: ["Approve", "Edit", "Deny"],
+      }),
+    ).toEqual({ kind: "passthrough" });
+    expect(
+      classifyOmpRpcUiPermissionRequest({
+        type: "extension_ui_request",
+        id: "no-tool-name",
+        method: "select",
+        title: "Allow tool: \nReason: needs approval",
         options: ["Approve", "Deny"],
       }),
     ).toEqual({ kind: "passthrough" });
@@ -248,7 +283,11 @@ describe("OMP rpc-ui permission mapper", () => {
     expect(buildOmpRpcUiPermissionResponse(classification.request, { behavior: "allow" })).toEqual({
       value: "Approve",
     });
-    expect(classifyOmpRpcUiPermissionRequest(event)).toEqual({ kind: "passthrough" });
+    // Without the bridge it is still a tool approval, under OMP's own name and without an MCP identity.
+    const unbridged = classifyOmpRpcUiPermissionRequest(event);
+    if (unbridged.kind !== "tool") throw new Error("Expected an unbridged tool approval");
+    expect(unbridged.request.name).toBe("mcp_test_mcp__echo_ping_219decd1e1b5");
+    expect(unbridged.request.mcp).toBeUndefined();
   });
 
   test("responds to tool approvals with exact select values", () => {

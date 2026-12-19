@@ -175,8 +175,24 @@ function parseToolApprovalBody(
     case "write":
       return parseWriteApproval(bodyLines);
     default:
-      return null;
+      return parseOtherToolApproval(rawToolName, body);
   }
+}
+
+// Any other tool (OMP's own MCP tools, eval, ...): OMP prints its arguments after the name. They
+// stay readable as the description; there is no structured detail to derive.
+function parseOtherToolApproval(
+  rawToolName: string,
+  body: string,
+): Omit<ToolApprovalDescriptor, "choices"> | null {
+  if (!/^\S+$/.test(rawToolName)) {
+    return null;
+  }
+  return {
+    toolName: rawToolName,
+    args: {},
+    ...(body.trim() ? { description: body.trim() } : {}),
+  };
 }
 
 function parseBridgedToolApproval(
