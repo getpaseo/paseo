@@ -1,0 +1,199 @@
+/*
+ * The Understory: engraved foliage and two line butterflies behind the homepage hero.
+ *
+ * Each spray and butterfly moves as its own compositor layer, so everything else here is kept off
+ * the compositor: it would redo that work on every frame anything in the hero moves, which a
+ * browser rendering without a GPU cannot afford.
+ */
+
+.understory {
+  --understory-ground: #131a19;
+  --understory-ink: #26322e;
+  --understory-far: #151c1b;
+  --understory-near: #161f1d;
+  --understory-near-opacity: 0.5;
+  --understory-butterfly: #c3d0c8;
+  --understory-butterfly-opacity: 0.72;
+  --understory-fade-solid: 44px;
+  --understory-fade-end: 176px;
+  --understory-fade-opacity: 0.9;
+
+  /* Behind the page by coming first, not by a negative z-index: under one, the browser composites
+     the whole page as a layer above the scene. */
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 820px;
+  overflow: hidden;
+  pointer-events: none;
+  animation: understory-enter 0.9s ease-out both;
+}
+
+:root[data-theme="light"] .understory {
+  --understory-ground: #f8faf9;
+  --understory-ink: #d2ddd7;
+  --understory-far: #f4f7f5;
+  --understory-near: #f0f4f2;
+  --understory-near-opacity: 0.45;
+  --understory-butterfly: #3f544a;
+  --understory-butterfly-opacity: 0.66;
+  --understory-fade-solid: 78px;
+  --understory-fade-end: 210px;
+  --understory-fade-opacity: 1;
+}
+
+@keyframes understory-enter {
+  from {
+    opacity: 0;
+  }
+}
+
+.understory-foliage {
+  position: absolute;
+  inset: 0;
+}
+
+/* The foliage frames the edges: it fades out around the headline and toward the mockup. The page
+   background is painted over it, which costs one flat layer where a mask costs a pass over all
+   the sprays. The clearing's size comes from the scene, which keeps perches out of it. */
+.understory-foliage::after {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(
+      ellipse var(--clearing-rx) var(--clearing-ry) at 50% var(--clearing-cy),
+      var(--color-background) 0,
+      var(--color-background) 66%,
+      transparent 100%
+    ),
+    linear-gradient(to bottom, transparent 0, transparent 66%, var(--color-background) 96%);
+  content: "";
+}
+
+.understory-layer {
+  position: absolute;
+  inset: 0;
+}
+
+.understory-layer svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  stroke: currentColor;
+}
+
+.understory-far {
+  color: var(--understory-far);
+}
+
+.understory-mid {
+  color: var(--understory-ink);
+}
+
+.understory-near {
+  color: var(--understory-near);
+  opacity: var(--understory-near-opacity);
+}
+
+.understory-mid .leaf-ground {
+  fill: var(--understory-ground);
+}
+
+.understory-spray {
+  position: absolute;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+  animation:
+    understory-sway var(--sway-duration) ease-in-out var(--sway-delay) infinite alternate,
+    understory-drift var(--drift-duration) ease-in-out var(--sway-delay) infinite alternate;
+}
+
+/* Depth of field. The blur is on the drawing, so it is painted into the spray's layer once; on the
+   spray itself the compositor would blur the layer again on every frame. */
+.understory-far svg {
+  filter: blur(3.5px);
+}
+
+.understory-mid svg {
+  filter: blur(0.35px);
+}
+
+.understory-near svg {
+  filter: blur(13px);
+}
+
+@keyframes understory-sway {
+  from {
+    rotate: calc(var(--sway) * -1);
+  }
+  to {
+    rotate: var(--sway);
+  }
+}
+
+@keyframes understory-drift {
+  from {
+    translate: 0 -0.5px;
+  }
+  to {
+    translate: 0 0.8px;
+  }
+}
+
+.understory-perch {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+
+/* Calm ground under the logo and navigation, dissolving into the scene below. */
+.understory-top-fade {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--understory-fade-end);
+  background: var(--color-background);
+  opacity: var(--understory-fade-opacity);
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0,
+    #000 var(--understory-fade-solid),
+    rgb(0 0 0 / 0.42) 62%,
+    transparent 100%
+  );
+}
+
+.understory-butterfly {
+  position: absolute;
+  top: 0;
+  left: 0;
+  color: var(--understory-butterfly);
+  opacity: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+  transition: opacity 0.8s ease;
+}
+
+.understory-butterfly[data-visible] {
+  opacity: var(--understory-butterfly-opacity);
+}
+
+.understory-butterfly svg {
+  display: block;
+  overflow: visible;
+  translate: -50% -50%;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .understory,
+  .understory-spray {
+    animation: none;
+  }
+
+  .understory-butterfly {
+    transition: none;
+  }
+}

@@ -1,4 +1,5 @@
 import { PluginAgentTools } from "./agent-tools.js";
+import { createAuthenticationWorker } from "../authentication/worker.js";
 import { PluginHookHandlers } from "./lifecycle/index.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
@@ -50,6 +51,7 @@ import {
 } from "@getpaseo/plugin/server/provider";
 import { createPaseoApi, type PaseoApi } from "@getpaseo/client";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { CLIENT_CAPS } from "@getpaseo/protocol/client-capabilities";
 import { createPluginDaemonTransportFactory } from "./daemon-transport.js";
 import { createPluginClientId } from "./plugin-session-identity.js";
 
@@ -122,6 +124,7 @@ export function createPluginWorker(options: {
   }
 
   const agentTools = new PluginAgentTools();
+  const auth = createAuthenticationWorker({ send: (message) => channel.send(message) });
   const hooks = new PluginHookHandlers(() => {
     send({ type: "hooks.changed", hooks: hooks.catalog() });
   }, agentTools);
@@ -427,6 +430,7 @@ export function createPluginWorker(options: {
         : undefined,
       command: provider.command,
       launchWrap: provider.launchWrap,
+      authentication: provider.authentication,
     };
   }
 
@@ -600,6 +604,8 @@ export function createPluginWorker(options: {
       // The runtime re-attaches a session when the daemon drops this socket.
       reconnect: { enabled: true },
       transportFactory,
+      // Plugins archiving through the SDK get the daemon's archive warnings and `force`.
+      capabilities: { [CLIENT_CAPS.workspaceArchiveWarnings]: true },
       // The channel is a pipe to the daemon (or an in-process queue for built-in plugins); its
       // loss is reported directly, so a 10 s ping would only wake both sides.
       livenessHeartbeat: false,
@@ -617,6 +623,8 @@ export function createPluginWorker(options: {
       registerUsageSource,
       registerWorktreeManager,
       registerTunnelProvider,
+      registerAuthenticationSource: auth.register,
+      authentication: auth.authentication,
       registerSettings,
       notifications,
       addHook: hooks.addHook,
@@ -654,12 +662,23 @@ export function createPluginWorker(options: {
         .sort((left, right) => left.id.localeCompare(right.id))
         .map(providerMetadata),
       usageSources: usageSourceMetadata,
+      authenticationSources: await Promise.all(
+        auth.catalog().map(async (source) => {
+          if (source.icon)
+            source.icon = await readPluginProviderIcon(message.pluginDirectory, source.icon);
+          return source;
+        }),
+      ),
     });
     readySent = true;
   }
 
-  async function shutdown(): Promise<void> {
-    if (stopping) return;
+  let shutdownPromise: Promise<void> | null = null;
+  function shutdown(): Promise<void> {
+    shutdownPromise ??= stop();
+    return shutdownPromise;
+  }
+  async function stop(): Promise<void> {
     stopping = true;
     const releaseApi = paseo
       ?.dispose()
@@ -667,6 +686,7 @@ export function createPluginWorker(options: {
     hooks.close();
     agentTools.close();
     const releaseSubscriptions = subscriptions.releaseAll();
+    const authenticationClosed = auth.close();
     for (const pending of pendingProviderConnections.values()) pending.tombstoned = true;
     for (const request of installationRequests.values())
       request.abort(new Error("Plugin is stopping"));
@@ -693,6 +713,7 @@ export function createPluginWorker(options: {
       console.error("Plugin cleanup failed", error);
     }
     await Promise.all([...providerConnections.keys()].map(closeProviderConnection));
+    await authenticationClosed;
     await releaseSubscriptions;
     await releaseApi;
     await daemonClient?.close().catch(() => undefined);
@@ -907,26 +928,26 @@ export function createPluginWorker(options: {
     return false;
   }
 
+  function rejectInvalidProcessRequest(rawMessage: unknown, errorMessage: string): void {
+    const value = rawMessage as { connectionId?: unknown; acceptanceId?: unknown } | null;
+    if (value && typeof value.connectionId === "string" && typeof value.acceptanceId === "string") {
+      send({
+        type: "provider.rejected",
+        connectionId: value.connectionId,
+        acceptanceId: value.acceptanceId,
+        error: `Invalid provider input: ${errorMessage}`,
+      });
+      void closeProviderConnection(value.connectionId);
+      return;
+    }
+    send({ type: "fatal", error: `Invalid plugin process request: ${errorMessage}` });
+    void shutdown();
+  }
+
   function handleMessage(rawMessage: unknown): void {
     const parsed = PluginProcessRequestSchema.safeParse(rawMessage);
     if (!parsed.success) {
-      const value = rawMessage as { connectionId?: unknown; acceptanceId?: unknown } | null;
-      if (
-        value &&
-        typeof value.connectionId === "string" &&
-        typeof value.acceptanceId === "string"
-      ) {
-        send({
-          type: "provider.rejected",
-          connectionId: value.connectionId,
-          acceptanceId: value.acceptanceId,
-          error: `Invalid provider input: ${parsed.error.message}`,
-        });
-        void closeProviderConnection(value.connectionId);
-        return;
-      }
-      send({ type: "fatal", error: `Invalid plugin process request: ${parsed.error.message}` });
-      void shutdown();
+      rejectInvalidProcessRequest(rawMessage, parsed.error.message);
       return;
     }
     const message = parsed.data;
@@ -945,6 +966,7 @@ export function createPluginWorker(options: {
       return;
     }
     if (handleNotificationMessage(message)) return;
+    if (auth.receive(message)) return;
     if (stopping) {
       rejectWhileStopping(message);
       return;

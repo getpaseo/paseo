@@ -893,6 +893,7 @@ describe("ReplicaCache", () => {
     const pluginItem: StreamItem = {
       kind: "plugin",
       id: "reports/test-report/1",
+      turnMetrics: [{ label: "Tokens", value: "42" }],
       pluginId: "reports",
       pluginItemId: "test-report/1",
       itemKind: "test-report",
@@ -1692,20 +1693,34 @@ it("discards the agent cursor when a pre-metadata agent row is restored", async 
   expect(restored.agents.size).toBe(0);
 });
 
-it("preserves supportsActiveTurnSteering across replica cache reload", async () => {
+it("omits supportsActiveTurnSteering on write while still restoring legacy cached rows containing it", async () => {
   const storage = new MemoryStorage();
   const writer = createCache(storage);
   const baseline = directory();
-  const steerable = agent("agent-steer");
-  steerable.capabilities = { ...steerable.capabilities, supportsActiveTurnSteering: true };
-  const nonSteerable = agent("agent-no-steer");
-  nonSteerable.capabilities = { ...nonSteerable.capabilities, supportsActiveTurnSteering: false };
-  baseline.agents.set(steerable.id, steerable);
-  baseline.agents.set(nonSteerable.id, nonSteerable);
+  const legacyAgent = agent("agent-steer");
+  legacyAgent.capabilities = { ...legacyAgent.capabilities, supportsActiveTurnSteering: true };
+  baseline.agents.set(legacyAgent.id, legacyAgent);
   commitDirectory(writer, SERVER_ID, baseline);
   await writer.flush();
 
   const restored = await createCache(storage).readDirectory(SERVER_ID);
-  expect(restored.agents.get(steerable.id)?.capabilities.supportsActiveTurnSteering).toBe(true);
-  expect(restored.agents.get(nonSteerable.id)?.capabilities.supportsActiveTurnSteering).toBe(false);
+  expect(
+    restored.agents.get(legacyAgent.id)?.capabilities.supportsActiveTurnSteering,
+  ).toBeUndefined();
+
+  // Inject a legacy cached agent row that still includes supportsActiveTurnSteering on disk.
+  const agentEntry = [...storage.rows.entries()].find(
+    ([, row]) => row.kind === "agent" && row.id === legacyAgent.id,
+  );
+  expect(agentEntry).toBeDefined();
+  const [agentKey, agentRow] = agentEntry!;
+  const raw = JSON.parse(agentRow.payload) as {
+    snapshot: { capabilities: Record<string, unknown> };
+  };
+  expect(raw.snapshot.capabilities).not.toHaveProperty("supportsActiveTurnSteering");
+  raw.snapshot.capabilities.supportsActiveTurnSteering = false;
+  storage.rows.set(agentKey, { ...agentRow, payload: JSON.stringify(raw) });
+
+  const restoredLegacy = await createCache(storage).readDirectory(SERVER_ID);
+  expect(restoredLegacy.agents.get(legacyAgent.id)?.id).toBe(legacyAgent.id);
 });
