@@ -23,9 +23,14 @@ void i18n;
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 const WORKSPACE = workspaceRef("srv-header", "ws-header");
+let headerRenders = 0;
 const FIELDS: WorkspaceHeaderFields = {
   isLoading: false,
-  title: "Fix login",
+  // The header reads its title on every render, so this counts the header's own renders.
+  get title() {
+    headerRenders++;
+    return "Fix login";
+  },
   subtitle: "Project",
   isSubtitleDistinct: true,
   isGitCheckout: false,
@@ -67,35 +72,6 @@ afterEach(async () => {
   usePanelStore.setState(initialPanel, true);
 });
 
-let ownerRenders = 0;
-
-function WorkspaceOwner({
-  isFocused,
-  headerVariant,
-  paneTabs,
-}: {
-  isFocused: boolean;
-  headerVariant: "compact" | "full";
-  paneTabs: WorkspaceCompactHeaderTabs | null;
-}) {
-  ownerRenders++;
-  return (
-    <WorkspaceCompactHeader
-      headerVariant={headerVariant}
-      isFocused={isFocused}
-      fields={FIELDS}
-      paneTabs={paneTabs}
-      liveTerminalIds={NO_TERMINAL_IDS}
-      createTerminalDisabled={false}
-      explorerAction={null}
-      inDesktopTitlebar={false}
-      showWorkspaceSetup={false}
-      onOpenSetupTab={noop}
-      onReloadAgent={noop}
-    />
-  );
-}
-
 /** Mirrors the app: the window action host sits above the workspace providers. */
 function App({ children }: { children: ReactNode }) {
   return (
@@ -131,42 +107,52 @@ async function renderHeader({
   await act(async () =>
     root.render(
       <App>
-        <WorkspaceOwner isFocused={isFocused} headerVariant={headerVariant} paneTabs={paneTabs} />
+        <WorkspaceCompactHeader
+          headerVariant={headerVariant}
+          isFocused={isFocused}
+          fields={FIELDS}
+          paneTabs={paneTabs}
+          liveTerminalIds={NO_TERMINAL_IDS}
+          createTerminalDisabled={false}
+          explorerAction={null}
+          inDesktopTitlebar={false}
+          showWorkspaceSetup={false}
+          onOpenSetupTab={noop}
+          onReloadAgent={noop}
+        />
       </App>,
     ),
   );
 }
 
-async function showPanel(target: "agent" | "agent-list" | "file-explorer") {
-  await act(async () =>
-    usePanelStore.setState((state) => ({
-      mobilePanel: { ...state.mobilePanel, target, revision: state.mobilePanel.revision + 1 },
-    })),
-  );
+type PanelCommand = "showMobileAgent" | "showMobileAgentList" | "showMobileFileExplorer";
+
+async function showPanel(command: PanelCommand) {
+  await act(async () => usePanelStore.getState()[command]());
 }
 
 it("draws the tab switcher in the window bar, outside the workspace providers", async () => {
-  await showPanel("agent");
+  await showPanel("showMobileAgent");
   await renderHeader({ paneTabs: PANE_TABS });
 
   const bar = page.getByTestId("workspace-vertical-actions");
   await expect.element(bar.getByTestId("workspace-tab-switcher-trigger")).toBeVisible();
 });
 
-it("updates window actions on panel changes without rendering the workspace owner", async () => {
+it("updates window actions on panel changes without rendering the header", async () => {
   const menu = page.getByTestId("workspace-header-menu-trigger");
-  await showPanel("agent");
+  await showPanel("showMobileAgent");
   await renderHeader({ headerVariant: "full" });
   await expect.element(menu).toBeVisible();
-  const rendersBeforePanelChanges = ownerRenders;
-  await showPanel("agent-list");
+  const rendersBeforePanelChanges = headerRenders;
+  await showPanel("showMobileAgentList");
   await expect.element(menu).not.toBeVisible();
-  await showPanel("agent");
+  await showPanel("showMobileAgent");
   await expect.element(menu).toBeVisible();
-  await showPanel("file-explorer");
+  await showPanel("showMobileFileExplorer");
   await expect.element(menu).not.toBeVisible();
-  expect(ownerRenders).toBe(rendersBeforePanelChanges);
-  await showPanel("agent");
+  expect(headerRenders).toBe(rendersBeforePanelChanges);
+  await showPanel("showMobileAgent");
   await renderHeader({ headerVariant: "full", isFocused: false });
   await expect.element(menu).not.toBeVisible();
 });

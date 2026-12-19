@@ -11,7 +11,6 @@ import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-
 import { useCenterChromeLayout } from "@/shell-layout/provider";
 import { usePanelStore } from "@/stores/panel-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
-import { resolveWorkspaceActionPlacement, useWindowLayout } from "@/window-layout";
 import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
 import { WorkspaceOpenInEditorButton } from "@/workspace/open-in-editor/button";
@@ -45,7 +44,6 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   const isCompact = useIsCompactFormFactor();
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const actionsInBar = useCenterChromeLayout().actionsPlacement === "vertical-bar";
-  const menuInBar = resolveWorkspaceActionPlacement(useWindowLayout()) === "vertical-bar";
   const descriptor = useWorkspace(serverId, workspaceId);
   const workspaceDirectory = getWorkspaceDirectory(descriptor);
   const activeFile = useActiveFileLocation(activeTab);
@@ -58,8 +56,8 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
   const subtitle = useHeaderProjectRow(fields);
   const menu = useMemo(
     () =>
-      menuInBar ? null : <WorkspaceHeaderMenuDesktop workspace={workspace} {...menuActions} />,
-    [menuInBar, workspace, menuActions],
+      actionsInBar ? null : <WorkspaceHeaderMenuDesktop workspace={workspace} {...menuActions} />,
+    [actionsInBar, workspace, menuActions],
   );
   const trailing = useMemo(
     () => (
