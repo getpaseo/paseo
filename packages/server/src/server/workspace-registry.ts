@@ -8,6 +8,7 @@ import { writeJsonFileAtomic } from "./atomic-file.js";
 import {
   existsWorkspaceRegistryOnDisk,
   loadWorkspaceRecords,
+  WorkspaceRegistryStorageError,
 } from "./workspace-registry-storage.js";
 import { applyRecordPatch } from "./record-patch.js";
 import { areEquivalentPaths } from "../utils/path.js";
@@ -465,6 +466,21 @@ export class FileBackedProjectRegistry
       writeRecords: options?.writeRecords,
     });
     this.projectIdFactory = options?.projectIdFactory ?? generateProjectId;
+  }
+
+  /**
+   * Mirror the workspace registry contract: a missing file loads empty, but any other
+   * read, parse, or schema failure throws instead of loading empty, because the next
+   * write would replace what is on disk.
+   */
+  protected override async readStoredRecords(): Promise<PersistedProjectRecord[]> {
+    try {
+      const raw = await fs.readFile(this.filePath, "utf8");
+      return z.array(PersistedProjectRecordSchema).parse(JSON.parse(raw));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw new WorkspaceRegistryStorageError(this.filePath, "unreadable", { cause: error });
+    }
   }
 
   async getOrCreateActiveByRoot(input: {
