@@ -2,19 +2,24 @@ import { describe, expect, test } from "vitest";
 
 import { deriveClaudeToolDetail } from "./tool-call-detail-parser.js";
 
-const CALLS_PER_ROUND = 2_000;
-const ROUNDS = 3;
-
-function fastestRoundMs(name: string, input: unknown, output: unknown): number {
-  let fastest = Infinity;
-  for (let round = 0; round < ROUNDS; round++) {
-    const start = performance.now();
-    for (let call = 0; call < CALLS_PER_ROUND; call++) {
-      deriveClaudeToolDetail({ name, input, output, toolUseResult: undefined });
-    }
-    fastest = Math.min(fastest, performance.now() - start);
-  }
-  return fastest;
+function deriveRecordingInputReads({
+  name,
+  input,
+  output,
+}: {
+  name: string;
+  input: object;
+  output: unknown;
+}): string[] {
+  const reads: string[] = [];
+  const recorded = new Proxy(input, {
+    get(target, key, receiver) {
+      reads.push(String(key));
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  deriveClaudeToolDetail({ name, input: recorded, output, toolUseResult: undefined });
+  return reads;
 }
 
 describe("deriveClaudeToolDetail", () => {
@@ -30,16 +35,20 @@ describe("deriveClaudeToolDetail", () => {
   });
 
   // Reloading a long session derives a detail for every tool call in the transcript. A tool no
-  // branch handles must not cost much more than a plain shell call. With a union that tries every
-  // branch in turn it costs 40 to 100 times as much; picking the branch by name costs 1 to 8 times.
+  // branch handles must not run any branch: trying each in turn made it 40 to 100 times as slow as a
+  // shell call. A branch that runs reads the input, so the reads show whether one did.
   test.each([
-    ["an MCP tool with a result", "mcp__docs__search", { query: "zod" }, { hits: 3 }],
-    ["an MCP tool still awaiting its result", "mcp__docs__search", { query: "zod" }, null],
-  ])("derives %s about as fast as a shell call", (_label, name, input, output) => {
-    const shell = fastestRoundMs("Bash", { command: "ls" }, { output: "a", exitCode: 0 });
+    ["with a result", { hits: 3 }],
+    ["still awaiting its result", null],
+  ])("tries no known tool's schema on an MCP tool %s", (_label, output) => {
+    expect(
+      deriveRecordingInputReads({ name: "mcp__docs__search", input: { query: "zod" }, output }),
+    ).toEqual([]);
+  });
 
-    const other = fastestRoundMs(name, input, output);
-
-    expect(other / shell).toBeLessThan(20);
+  test("reads the input of a tool a branch handles", () => {
+    expect(
+      deriveRecordingInputReads({ name: "Bash", input: { command: "ls" }, output: null }),
+    ).toContain("command");
   });
 });

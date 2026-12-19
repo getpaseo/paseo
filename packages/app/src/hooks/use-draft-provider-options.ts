@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { useTranslation } from "react-i18next";
 import type { AgentProvider, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import {
+  type DraftOptionsModel,
   draftControlsRequest,
   openDraftOptions,
   ownDraftOptions,
@@ -27,6 +28,8 @@ export function useDraftProviderOptions(input: {
   modelId: string | null | undefined;
   thinkingOptionId: string | null | undefined;
   initialOptions?: ProviderOptions;
+  /** A staged switch owns its model, including its initial selection and remembered values. */
+  model?: DraftOptionsModel;
 }) {
   const { t } = useTranslation();
   const {
@@ -39,9 +42,10 @@ export function useDraftProviderOptions(input: {
     thinkingOptionId,
     initialOptions,
   } = input;
-  const [model] = useState(() =>
+  const [formModel] = useState(() =>
     openDraftOptions({ provider, seed: initialOptions, currentProvider: getProvider }),
   );
+  const model = input.model ?? formModel;
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
   const client = useHostRuntimeClient(serverId ?? "");
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
@@ -49,8 +53,12 @@ export function useDraftProviderOptions(input: {
   const normalizedCwd = cwd?.trim() || "";
   const persisted = preferences.providerPreferences?.[provider ?? ""]?.options;
 
-  useEffect(() => model.observeProvider(provider), [model, provider]);
-  useEffect(() => model.setRemembered(persisted ?? {}), [model, persisted]);
+  useEffect(() => {
+    if (model === formModel) model.observeProvider(provider);
+  }, [formModel, model, provider]);
+  useEffect(() => {
+    if (model === formModel) model.setRemembered(persisted ?? {});
+  }, [formModel, model, persisted]);
 
   const ownOptions = ownDraftOptions(state);
   const draftConfig = useMemo(

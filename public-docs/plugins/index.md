@@ -1,28 +1,30 @@
 ---
 title: Plugin quickstart
-description: Build, install, share, and update a trusted Paseo plugin.
-nav: Quickstart
-order: 44
-category: Plugins
+description: Scaffold, install, reload, share, and debug a trusted Paseo plugin.
+nav: Plugin quickstart
+order: 50
+category: Extend
 ---
 
 # Plugin quickstart
 
 A plugin is a TypeScript project installed into one Paseo daemon. It can add
-[screens and sidebar items](/docs/plugins/reference#screens-and-sidebar-items),
-[workspace panels](/docs/plugins/reference#workspace-panels),
-[file panels](/docs/plugins/reference#file-panels),
-[Command Center items](/docs/plugins/reference#command-center-items),
-[slash commands](/docs/plugins/reference#slash-commands),
-[composer items](/docs/plugins/reference#composer-items),
-[New workspace items](/docs/plugins/reference#new-workspace-items),
-[composer pills](/docs/plugins/reference#composer-pills),
-[timeline items](/docs/plugins/reference#timeline-items),
-[themes](/docs/plugins/reference#contribute-a-theme),
-[attachment sources](/docs/plugins/reference#add-a-composer-attachment-source), and
-[daemon-side RPCs](/docs/plugins/reference#add-plugin-specific-backend-behavior). It can also
-[connect a coding agent as a provider](/docs/plugins/providers). Client
-contributions run on every Paseo client connected to that daemon, including mobile.
+[screens and sidebar items](/docs/reference/plugins#screens-and-sidebar-items),
+[workspace panels](/docs/reference/plugins#workspace-panels),
+[file panels](/docs/reference/plugins#file-panels),
+[Command Center items](/docs/reference/plugins#command-center-items),
+[slash commands](/docs/reference/plugins#slash-commands),
+[composer items](/docs/reference/plugins#composer-items),
+[New workspace items](/docs/reference/plugins#new-workspace-items),
+[composer pills](/docs/reference/plugins#composer-pills),
+[timeline items](/docs/reference/plugins#timeline-items),
+[themes](/docs/reference/plugins#contribute-a-theme),
+[attachment sources](/docs/reference/plugins#add-a-composer-attachment-source),
+[lifecycle hooks](/docs/reference/plugins#hooks), and
+[daemon-side RPCs](/docs/reference/plugins#add-plugin-specific-backend-behavior). It can also
+[connect a coding agent as a provider](/docs/plugins/providers) or replace the sidebar with a
+[custom sidebar view](/docs/plugins/sidebar-views). Client contributions run on every Paseo client
+connected to that daemon, including mobile.
 
 Browse [published plugins](https://paseo.sh/plugins), then install one on your daemon:
 
@@ -33,8 +35,6 @@ paseo plugin add owner/slug
 Or paste `owner/slug` into **Settings → Plugins → Plugin source** and select **Install plugin**.
 Paseo installs the registry's reviewed artifact. Use `git:owner/repository` or a full Git URL
 when you want to install directly from a Git repository.
-
-This guide scaffolds a plugin, runs it, and adds a workspace panel to it.
 
 ## Create a plugin
 
@@ -50,8 +50,8 @@ npm install
 development dependencies for typechecking and tests only; Paseo supplies the plugin SDK, React,
 React Native, TanStack Query, and Zod at runtime.
 
-The scaffold is a working plugin: a screen, opened from the sidebar, with a button that asks the daemon for a
-greeting through an RPC.
+The scaffold is a working plugin: a screen, opened from the sidebar, with a button that asks the
+daemon for a greeting through an RPC.
 
 ```text
 workspace-plugin/
@@ -113,7 +113,7 @@ plugin with no daemon-side work can omit `index.server.ts`; a plugin with no UI 
 Client code runs on phones as well as in browsers. The project typechecks without the DOM library,
 so `document` and `window` are errors outside `client/web.ts`, which shows how to gate a browser
 API behind `Platform.OS` with a native fallback. See
-[Cross-platform rules](/docs/plugins/reference#cross-platform-rules) before writing UI.
+[Cross-platform rules](/docs/reference/plugins#cross-platform-rules) before writing UI.
 
 ## Install and try it
 
@@ -141,7 +141,7 @@ Or install the directory from the app:
 3. Select **Install plugin**. The app uses the plugin ID from `paseo-plugin.json`.
 
 The source field also accepts Git repositories, npm packages, and plugin subdirectories. See
-[Plugin sources](/docs/plugins/reference#plugin-sources) for the accepted syntax and resolution
+[Plugin sources](/docs/reference/plugins#plugin-sources) for the accepted syntax and resolution
 rules. If the form asks you to update the host, update that host before installing; the existing
 management actions remain available.
 
@@ -198,7 +198,7 @@ export function WorkspaceOverview({ theme, layout, workspaceId }: PluginWorkspac
 `useWorkspace` reads the fields the panel renders from the app's cached state, without an RPC and
 without re-rendering when unrelated fields change. Every `Text` takes its color from
 `theme.colors`, and `layout.compact` drives spacing, so the panel works in every Paseo theme and on
-phones. See [Theme and layout](/docs/plugins/reference#theme-and-layout) for the token list.
+phones. See [Theme and layout](/docs/reference/plugins#theme-and-layout) for the token list.
 
 Register the panel and a Command Center item that opens it by adding to `index.client.tsx`:
 
@@ -226,7 +226,7 @@ client.addCommandCenterItem({
 ```
 
 `icon` is a [Lucide](https://lucide.dev/icons/) icon name, inline SVG, or a component. See
-[Icons](/docs/plugins/reference#icons).
+[Icons](/docs/reference/plugins#icons).
 
 ## Edit and reload
 
@@ -257,8 +257,8 @@ plugin**. The installed row uses the manifest ID and provides the same enable sw
 and Remove actions as a directory plugin. npm is needed for acquisition; subsequent loading and
 reload use the installed files.
 
-See [plugin sources](/docs/plugins/reference#plugin-sources) for identifier syntax. To share your own plugin, follow
-[Publish a plugin](/docs/plugins/publishing).
+See [Plugin sources](/docs/reference/plugins#plugin-sources) for identifier syntax. To share your
+own plugin, follow [Publishing plugins](/docs/plugins/publishing).
 
 Plugins published in a Git repository install by explicit Git shorthand or URL:
 
@@ -270,7 +270,8 @@ paseo plugin add git:owner/repository --ref main
 ```
 
 Append `:relative/path` when the plugin lives below the repository root. `--ref` selects the initial
-Git content once; omitting it installs the default HEAD. See the [source reference](/docs/plugins/reference#plugin-sources) for exact syntax.
+Git content once; omitting it installs the default HEAD. See the
+[source reference](/docs/reference/plugins#plugin-sources) for exact syntax.
 
 ```bash
 paseo plugin ls
@@ -282,7 +283,8 @@ paseo plugin update --all
 `update` shows a proposed npm or Git revision and asks for approval. npm offers a newer latest
 release; Git offers the current default HEAD, regardless of the initial install selector.
 Use `--check` to preview only or `--yes` to approve without a prompt.
-See the [CLI reference](/docs/plugins/reference#cli-reference) for explicit targets and bulk updates.
+See the [CLI reference](/docs/reference/plugins#cli-reference) for explicit targets and bulk
+updates.
 
 ## Read backend logs
 
@@ -303,17 +305,18 @@ paseo plugin logs workspace-plugin --json
 
 The tail includes `[paseo]` loading, ready, stopping, and stopped entries, plus compilation and load
 failures, and it survives reloads and crashes. Client-side output stays in the app. See
-[Debug backend output](/docs/plugins/reference#debug-backend-output) for retention and what not to
+[Debug backend output](/docs/reference/plugins#debug-backend-output) for retention and what not to
 log.
 
 ## Next
 
-- [Publish a plugin](/docs/plugins/publishing): share through npm, a private registry, or Git.
-- [Build a provider plugin](/docs/plugins/providers): connect an agent directly or through ACP,
-  render provider-owned timeline items, test it, and publish it.
-- [Plugin reference](/docs/plugins/reference): every contribution type, its fields, the runtime
-  modules, hosts, and the CLI.
-- [Migrate a plugin to runtime entries](/docs/plugins/migration): move a plugin written against the
-  single `index.ts` entry, step by step.
-- [TypeScript SDK](/docs/sdk): the workspace, agent, provider, and config API available as `paseo`
-  in client and server code.
+- [Provider plugins](/docs/plugins/providers): connect an agent directly or through ACP, render
+  provider-owned timeline items, test it, and publish it.
+- [Sidebar views](/docs/plugins/sidebar-views): replace Paseo's sidebar content with a custom React
+  Native view.
+- [Publishing plugins](/docs/plugins/publishing): share through npm, a private registry, Git, or
+  the Paseo plugin registry.
+- [Plugin API](/docs/reference/plugins): every contribution type, its fields, lifecycle hooks, the
+  runtime modules, hosts, and the CLI.
+- [TypeScript SDK](/docs/sdk): the workspace, agent, provider, and configuration API available as
+  `paseo` in client and server code.

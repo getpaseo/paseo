@@ -88,7 +88,8 @@ import {
   formatProviderDiagnostic,
   type DiagnosticEntry,
 } from "./providers/diagnostic-utils.js";
-import { LaunchWrapUnsupportedError, ToolPolicyUnsupportedError } from "./provider-options.js";
+import { LaunchWrapUnsupportedError } from "./provider-options.js";
+import { preapprovedMcpTools } from "./tool-policy.js";
 import type { RegisteredProviderDefinition } from "./provider-registry.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
@@ -185,10 +186,18 @@ function toProviderLaunch(launch: ProviderInstallationLaunch): ProviderLaunch {
   return { command: launch.command, args: launch.args, env: launch.env };
 }
 
+class ProviderExecutableNotFoundError extends Error {
+  constructor(public readonly command: string) {
+    super(`${command} not found on PATH`);
+    this.name = "ProviderExecutableNotFoundError";
+  }
+}
+
 class ProviderRuntime {
   private connection: ProviderConnection | null = null;
   connectedLaunch: ProviderLaunch | undefined;
   private connecting: Promise<ProviderConnection> | null = null;
+  private listingConnect: Promise<ProviderConnection | null> | null = null;
   private closed = false;
   private generation = 0;
   private closePromise: Promise<void> | null = null;
@@ -254,12 +263,12 @@ class ProviderRuntime {
       this.registration.status ? { probe: false } : undefined,
     );
     if (!launch) return undefined;
-    if (!launch.resolved) throw new Error(`${launch.command} not found on PATH`);
+    if (!launch.resolved) throw new ProviderExecutableNotFoundError(launch.command);
     return toProviderLaunch(launch);
   }
 
   async resolveUsageLaunch(): Promise<ProviderLaunch | undefined> {
-    const launch = await this.resolveEffectiveLaunch();
+    const launch = await this.resolveEffectiveLaunch({ probe: false });
     if (!launch?.resolved) return undefined;
     return toProviderLaunch(launch);
   }
@@ -382,6 +391,10 @@ class ProviderRuntime {
     return callback({ ...options, launch: launch && toProviderLaunch(launch) });
   }
 
+  get canProbeSessionListing(): boolean {
+    return !this.closed && this.connection === null;
+  }
+
   get negotiatedCapabilities(): readonly string[] {
     return this.connection?.capabilities ?? [];
   }
@@ -415,8 +428,8 @@ class ProviderRuntime {
       limit?: number;
     } = {},
   ): Promise<Extract<ProviderEvent, { type: "sessions" }>["sessions"]> {
-    const connection = await this.getConnection();
-    if (!connection.capabilities.includes("session.list")) return [];
+    const connection = await this.ensureConnectionForListing();
+    if (!connection || !connection.capabilities.includes("session.list")) return [];
     const event = await this.complete({ type: "sessions", requestId: randomUUID(), ...input });
     if (event.type !== "sessions")
       throw new Error("Provider returned an invalid sessions response");
@@ -438,12 +451,7 @@ class ProviderRuntime {
       throw new Error(`Provider session already exists: ${input.sessionId}`);
     }
     const connection = await this.getConnection();
-    if (input.config.toolPolicy && !connection.capabilities.includes("permission.tool_policy")) {
-      throw new ToolPolicyUnsupportedError(
-        this.registration.id,
-        `Provider '${this.registration.id}' cannot preapprove exact MCP tools: its connection does not offer permission.tool_policy`,
-      );
-    }
+    input = { ...input, config: configFor(connection.capabilities, input.config) };
     requireProviderCapabilities(connection.capabilities, {
       type: "session.open",
       requestId: "capability-check",
@@ -500,6 +508,8 @@ class ProviderRuntime {
     const connection = this.connection;
     const connecting = connection ? null : this.connecting;
     this.connection = null;
+    // A plugin's status hook can outlive shutdown.
+    this.listingConnect = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     for (const session of this.sessions.values()) session.connectionClosed();
@@ -566,12 +576,44 @@ class ProviderRuntime {
     this.providerSessions.delete(providerSessionId);
   }
 
-  private getConnection(): Promise<ProviderConnection> {
+  private ensureConnectionForListing(): Promise<ProviderConnection | null> {
+    if (this.closed) return Promise.reject(new Error("Provider runtime is closed"));
+    if (this.listingConnect) return this.listingConnect;
+    if (this.connection) return Promise.resolve(this.connection);
+
+    const attempt = this.connecting ?? this.connectForListing();
+    const pending = attempt
+      .catch((error: unknown) => {
+        if (error instanceof ProviderExecutableNotFoundError) return null;
+        throw error;
+      })
+      .finally(() => {
+        if (this.listingConnect === pending) this.listingConnect = null;
+      });
+    this.listingConnect = pending;
+    return pending;
+  }
+
+  private async connectForListing(): Promise<ProviderConnection | null> {
+    const launchPromise = this.resolveLaunch();
+    const launch = await launchPromise;
+    if (this.closed) throw new Error("Provider runtime is closed");
+    if (this.registration.status) {
+      const status = ProviderStatusSchema.parse(await this.registration.status({ launch }));
+      if (this.closed) throw new Error("Provider runtime is closed");
+      if (!status.available) return null;
+    }
+    return this.getConnection(launchPromise);
+  }
+
+  private getConnection(
+    launchPromise?: Promise<ProviderLaunch | undefined>,
+  ): Promise<ProviderConnection> {
     if (this.closed) return Promise.reject(new Error("Provider runtime is closed"));
     if (this.connection) return Promise.resolve(this.connection);
     if (this.connecting) return this.connecting;
     const generation = this.generation;
-    const connecting = this.establishConnection(generation);
+    const connecting = this.establishConnection(generation, launchPromise ?? this.resolveLaunch());
     this.connecting = connecting;
     connecting.then(
       () => {
@@ -586,8 +628,12 @@ class ProviderRuntime {
     return connecting;
   }
 
-  private async establishConnection(generation: number): Promise<ProviderConnection> {
-    const launch = await this.resolveLaunch();
+  private async establishConnection(
+    generation: number,
+    launchPromise: Promise<ProviderLaunch | undefined>,
+  ): Promise<ProviderConnection> {
+    const launch = await launchPromise;
+    if (this.closed) throw new Error("Provider runtime is closed");
     const rawConnection = await this.registration.connect({
       launch,
       clientInfo: resolvePluginClientInfo(),
@@ -1188,11 +1234,9 @@ function createPluginProviderDefinition(
     docsUrl: registration.docsUrl,
     requiresConfiguration: registration.requiresConfiguration,
     catalogRefresh: registration.catalogRefresh,
+    authentication: registration.authentication,
     defaultModeId: null,
     modes: [],
-    // Each connection negotiates permission.tool_policy, so the registry lets a policy through and
-    // ProviderRuntime.openSession refuses it with ToolPolicyUnsupportedError when it is not offered.
-    supportsExactMcpPreapproval: true,
     supportsLaunchWrap: registration.launchWrap === true,
     createClient,
   };
@@ -1244,7 +1288,9 @@ class PluginAgentClient implements AgentClient {
   }
 
   get capabilities(): AgentCapabilityFlags {
-    return agentCapabilities(this.runtime.negotiatedCapabilities);
+    const capabilities = agentCapabilities(this.runtime.negotiatedCapabilities);
+    if (this.runtime.canProbeSessionListing) capabilities.supportsSessionListing = true;
+    return capabilities;
   }
 
   async requireLaunchWrap(): Promise<void> {
@@ -1602,6 +1648,17 @@ class PluginAgentSession implements AgentSession {
     });
   }
 
+  /**
+   * A provider that negotiated prompt.output_schema enforces the schema itself. Any other provider
+   * still gets the turn: callers put the schema in the prompt text and validate the reply, as they
+   * do for every provider that has no native structured output.
+   */
+  private nativeOutputSchema(outputSchema: AgentRunOptions["outputSchema"]) {
+    if (outputSchema === undefined) return {};
+    if (!this.bridge.negotiatedCapabilities.includes("prompt.output_schema")) return {};
+    return { outputSchema: toJsonValue(outputSchema, "output schema") };
+  }
+
   async startTurn(
     prompt: AgentPromptInput,
     options: AgentRunOptions = {},
@@ -1612,9 +1669,7 @@ class PluginAgentSession implements AgentSession {
       clientMessageId,
       delivery: "auto",
       input: mapPromptInput(prompt, this.bridge.commands),
-      ...(options.outputSchema === undefined
-        ? {}
-        : { outputSchema: toJsonValue(options.outputSchema, "output schema") }),
+      ...this.nativeOutputSchema(options.outputSchema),
     });
     if (result.type === "failed") throw providerError(result.error);
     if (result.type === "turn" || result.type === "steer") return { turnId: result.turnId };
@@ -1642,9 +1697,7 @@ class PluginAgentSession implements AgentSession {
       clientMessageId: options.clientMessageId ?? randomUUID(),
       delivery: "steer",
       input: { type: "message", content: mapPromptContent(prompt) },
-      ...(options.outputSchema === undefined
-        ? {}
-        : { outputSchema: toJsonValue(options.outputSchema, "output schema") }),
+      ...this.nativeOutputSchema(options.outputSchema),
       clearPendingPermissions: options.clearPendingPermissions,
     });
     return result.type === "steer" && result.turnId === options.expectedTurnId
@@ -2293,6 +2346,7 @@ function agentCapabilities(capabilities: readonly string[]): AgentCapabilityFlag
     supportsDynamicModes: supports("session.configure"),
     supportsMcpServers: true,
     supportsNativePaseoTools: false,
+    supportsAppendSystemPrompt: true,
     supportsReasoningStream: true,
     supportsToolInvocations: true,
     supportsRewindConversation: supports("session.revert.conversation"),
@@ -2326,6 +2380,22 @@ function mapModel(
   };
 }
 
+// A hint for providers that can preapprove natively. The plugin contract carries MCP tools only.
+function providerToolPolicy(config: AgentSessionConfig): ProviderSessionConfig["toolPolicy"] {
+  const preapproved = preapprovedMcpTools(config.toolPolicy);
+  return preapproved.length > 0 ? { preapproved } : undefined;
+}
+
+/** Drops the hint for a connection that never offered to take it; the daemon still enforces it. */
+function configFor(
+  capabilities: ProviderConnection["capabilities"],
+  config: ProviderSessionConfig,
+): ProviderSessionConfig {
+  if (capabilities.includes("permission.tool_policy")) return config;
+  const { toolPolicy: _hint, ...rest } = config;
+  return rest;
+}
+
 function mapSessionConfig(
   config: AgentSessionConfig,
   launchContext: AgentLaunchContext | undefined,
@@ -2340,9 +2410,7 @@ function mapSessionConfig(
       ...(config.pluginAppendSystemPrompt ?? []),
     ),
     mcpServers: { ...config.mcpServers },
-    toolPolicy: config.toolPolicy
-      ? { preapproved: config.toolPolicy.preapproved.map((grant) => ({ ...grant })) }
-      : undefined,
+    toolPolicy: providerToolPolicy(config),
     model: config.model,
     mode: config.modeId,
     thinkingOption: config.thinkingOptionId,

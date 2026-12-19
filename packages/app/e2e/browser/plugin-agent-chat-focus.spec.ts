@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { openCommandCenter } from "../support/helpers/command-center";
+import { expectComposerText } from "../support/helpers/composer";
 import {
   openAgentRoute,
   seedMockAgentWorkspace,
@@ -227,6 +228,25 @@ test("Escape interrupts only the embed that has focus", async ({ page }) => {
   );
 });
 
+test("Cmd+L focuses an embed's composer before any click", async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await withEmbeds(
+    page,
+    {
+      agents: [{ title: "Focus agent", model: "e2e-fast-stream", prompt: "Say hello." }],
+      composer: { controls: "all" },
+    },
+    async ({ agents: [agent], embed }) => {
+      const input = embed(agent.agentId).getByRole("textbox");
+      await expect(input).toBeVisible();
+      await expect(input).not.toBeFocused();
+      await page.keyboard.press("ControlOrMeta+l");
+      await expect(input).toBeFocused();
+    },
+  );
+});
+
 test("a phone-width plugin modal shows an agent's chat", async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -287,7 +307,7 @@ test("a full-composer embed applies a slash suggestion picked with the pointer",
         .getByText("/stamp", { exact: true });
       await expect(suggestion).toBeVisible({ timeout: 30_000 });
       await suggestion.click();
-      await expect(box).toHaveValue(/^\/stamp\s*$/);
+      await expectComposerText(box, /^\/stamp\s*$/);
     },
   );
 });

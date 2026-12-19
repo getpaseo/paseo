@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Carlos Precioso.
 import { execFile } from "node:child_process";
 import { constants, existsSync, type Stats } from "node:fs";
-import { copyFile, lstat, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, readFile, readlink, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { promisify } from "node:util";
@@ -81,7 +81,7 @@ export async function copyWorktreeIncludes(worktree: string, source: string): Pr
     await ensureDestinationDirectory(worktree, file, segments.slice(0, -1));
     const destStats = await lstatOrNull(dest);
     if (destStats !== null) {
-      if (destStats.isSymbolicLink()) {
+      if (destStats.isSymbolicLink() && !(await isSameSymlink(join(source, file), dest))) {
         throw new Error(
           `Refusing to copy "${file}": destination path component "${file}" is a symlink`,
         );
@@ -120,6 +120,17 @@ async function lstatOrNull(target: string): Promise<Stats | null> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
+}
+
+// A worktree manager that copies .worktreeinclude itself leaves the source's own symlink.
+async function isSameSymlink(source: string, dest: string): Promise<boolean> {
+  const stats = await lstatOrNull(source);
+  if (!stats?.isSymbolicLink()) return false;
+  const [sourceTarget, destTarget] = await Promise.all([
+    readlink(source, { encoding: "buffer" }),
+    readlink(dest, { encoding: "buffer" }),
+  ]);
+  return sourceTarget.equals(destTarget);
 }
 
 async function assertNoDestinationParentSymlinks(

@@ -237,6 +237,37 @@ describe("worktree base refs", () => {
     git(repo, "branch", "-D", "release/v2");
     await expect(resolveBaseRefInput(repo, "release/v2")).rejects.toThrow("Base branch not found");
   });
+
+  it("excludes synthetic paseo-pr-* remotes from bare branch and default base resolution", async () => {
+    const remote = join(dir, "fork-pr.git");
+    git(dir, "clone", "--bare", repo, remote);
+    git(repo, "branch", "fork-only");
+    git(repo, "push", remote, "fork-only");
+    git(repo, "branch", "-D", "fork-only");
+    git(repo, "remote", "add", "paseo-pr-42", remote);
+    git(repo, "fetch", "paseo-pr-42");
+
+    await expect(resolveBaseRefInput(repo, "fork-only")).rejects.toThrow("Base branch not found");
+    expect(await resolveBaseRefInput(repo, "paseo-pr-42/fork-only")).toBe(
+      "refs/remotes/paseo-pr-42/fork-only",
+    );
+    expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/heads/main");
+  });
+
+  it("resolves fully qualified refs/tags/* inputs without listing all refs", async () => {
+    git(repo, "tag", "v1.0.0");
+    const { runGitCommand } = await import("./run-git-command.js");
+    const tagOnlyRunGit: typeof runGitCommand = async (args, opts) => {
+      if (args[0] === "for-each-ref") {
+        const res = await runGitCommand(args, opts);
+        return { ...res, truncated: true };
+      }
+      return runGitCommand(args, opts);
+    };
+    expect(await resolveBaseRefInput(repo, "refs/tags/v1.0.0", tagOnlyRunGit)).toBe(
+      "refs/tags/v1.0.0",
+    );
+  });
   it("falls back to the cached ref when a remote accepts a connection but never answers", async () => {
     const remote = join(dir, "remote.git");
     git(dir, "clone", "--bare", repo, remote);

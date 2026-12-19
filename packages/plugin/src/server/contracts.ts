@@ -43,20 +43,33 @@ export interface PluginSettings<Schema extends ZodType> {
 }
 
 export interface PluginServerContext extends PluginLifecycleRegistration {
+  registerAuthenticationSource<
+    T extends import("@getpaseo/protocol/agent-types").JsonValue = never,
+  >(
+    source: import("./authentication.js").AuthenticationSource<T>,
+  ): { changed(): void };
+  authentication: import("./authentication.js").PluginAuthentication;
   registerSettings<Schema extends ZodType>(
     definition: import("../settings.js").SettingsDefinition<Schema>,
   ): PluginSettings<Schema>;
   /**
-   * Serves a subscription. The handler starts the work and returns; the subscription stays open
-   * until `signal` aborts. A handler that throws refuses the subscription. When it returns a
-   * promise, settling the promise closes the subscription, with the rejection as its error.
+   * Serves a subscription.
+   *
+   * - Returning `undefined` synchronously keeps the subscription open until `signal` aborts.
+   * - Returning a `PluginCleanup` function (synchronously or from an `async` handler) keeps the
+   *   subscription open until `signal` aborts, then invokes the cleanup once (or immediately if
+   *   `signal` already aborted during async setup).
+   * - Resolving an `async` handler to `undefined` closes the subscription cleanly; async setup
+   *   that should remain open must return its cleanup function.
+   * - Throwing synchronously refuses the subscription; rejecting a returned promise closes the
+   *   subscription with the error.
    */
   handle<InputSchema extends ZodType, EventSchema extends ZodType>(
     contract: PluginSubscriptionContract<InputSchema, EventSchema>,
     handler: (
       input: ZodOutput<InputSchema>,
       context: PluginSubscriptionContext<PluginWireInput<ZodInput<EventSchema>>>,
-    ) => void | Promise<void>,
+    ) => void | PluginCleanup | Promise<void | PluginCleanup>,
   ): void;
   handle<InputSchema extends ZodType, OutputSchema extends ZodType>(
     contract: PluginRpcContract<InputSchema, OutputSchema>,

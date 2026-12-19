@@ -62,7 +62,7 @@ export function SidebarWorkspaceTrailingContent({
  * re-renders the component that owns it — keeping that component down to a single `<Text>` is
  * what stops a minute tick from reaching the row, the list, or the diff stat next door.
  */
-function WorkspaceTimestamp({
+export function WorkspaceTimestamp({
   enteredAt,
   backdrop,
 }: {

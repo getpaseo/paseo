@@ -1,5 +1,9 @@
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  countedBackgroundWork,
+  deriveAgentStateBucket,
+} from "@getpaseo/protocol/agent-state-bucket";
 import pino from "pino";
 import { afterEach, expect, test, vi } from "vitest";
 import { createChangeRequestWatches } from "./index.js";
@@ -10,6 +14,7 @@ import {
   parseAgentMessages,
 } from "../agent-messages/index.js";
 import { fingerprintRequest, MessageReceipts } from "../../message-receipts/index.js";
+import { createGitHubService } from "../../../services/github-service.js";
 import type { ChangeRequestRouter } from "../../../services/change-request-router.js";
 import type {
   ChangeRequestSnapshot,
@@ -145,6 +150,55 @@ function createHarness(
   };
 }
 
+test("subscribes to a GitHub Enterprise pull request without API rate limiting", async () => {
+  const home = await createTestHome();
+  const enterpriseUrl = "https://ghe.example.com/owner/repo/pull/42";
+  const empty = { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } };
+  const github = createGitHubService({
+    resolveGhPath: async () => "gh",
+    async runner(args, options) {
+      if (args.at(-1) === "user") return { stdout: "", stderr: "" };
+      expect(options.envOverlay?.GH_HOST).toBe("ghe.example.com");
+      expect(args.at(-1)).toContain("pullRequest(number: 42)");
+      return {
+        stderr: "",
+        stdout: JSON.stringify({
+          data: {
+            rateLimit: null,
+            request0: {
+              pullRequest: {
+                state: "OPEN",
+                headRefOid: "abc",
+                reviewDecision: null,
+                statusCheckRollup: null,
+                comments: empty,
+                reviews: empty,
+                reviewThreads: empty,
+                timelineItems: { nodes: [] },
+              },
+            },
+          },
+        }),
+      };
+    },
+  });
+  const h = createHarness(home, { extraSources: { github: github.changeRequests } });
+  try {
+    await h.watches.start();
+    await expect(h.watches.subscribe("first", enterpriseUrl)).resolves.toMatchObject({
+      url: enterpriseUrl,
+      state: "open",
+      headSha: "abc",
+      subscribed: true,
+      stale: false,
+    });
+  } finally {
+    await h.close();
+    github.dispose();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("lists and stops each agent's subscription through the background work registry", async () => {
   const home = await createTestHome();
   const h = createHarness(home);
@@ -160,8 +214,15 @@ test("lists and stops each agent's subscription through the background work regi
       canStop: true,
     });
     expect(second).toMatchObject({ id: first.id, description: first.description });
-    expect(h.backgroundWork.summary("first")).toEqual({ count: 1, runningCount: 0 });
-    expect(h.backgroundWork.summary("second")).toEqual({ count: 1, runningCount: 0 });
+    expect(h.backgroundWork.summary("first")).toEqual({ count: 1 });
+    expect(h.backgroundWork.summary("second")).toEqual({ count: 1 });
+    expect(countedBackgroundWork(h.backgroundWork.summary("first"))).toBe(1);
+    expect(
+      deriveAgentStateBucket({
+        status: "idle",
+        backgroundWork: h.backgroundWork.summary("first"),
+      }),
+    ).toBe("waiting");
 
     await h.watches.subscribe("first", url);
     await h.observations.get(url)!.snapshot(initial);
@@ -179,6 +240,12 @@ test("lists and stops each agent's subscription through the background work regi
     expect(replacement.stopToken).not.toBe(first.stopToken);
     await h.backgroundWork.stopDaemon("first", replacement.id, replacement.stopToken!);
     expect(h.backgroundWork.summary("first")).toBeUndefined();
+    expect(
+      deriveAgentStateBucket({
+        status: "idle",
+        backgroundWork: h.backgroundWork.summary("first"),
+      }),
+    ).toBe("done");
     expect(h.backgroundWork.list("second")).toEqual([second]);
     expect(h.observations.size).toBe(1);
     await h.watches.unsubscribe("second", url);
@@ -880,6 +947,94 @@ test("retries a failed pending digest for an unsupported forge once the message 
   }
 });
 
+test("wakes the owner once for an edited summary and preserves revisions across restart", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  let h = createHarness(home);
+  const comment = {
+    id: "summary",
+    kind: "comment" as const,
+    url: `${url}#issuecomment-1`,
+    updatedAt: "2026-11-27T10:00:00Z",
+  };
+  try {
+    await h.watches.start();
+    await h.watches.subscribe("owner", url);
+    await h.observations.get(url)!.snapshot({ ...initial, activity: [comment] });
+    await vi.advanceTimersByTimeAsync(32_000);
+    h.turns.length = 0;
+    h.busy.add("owner");
+    const edited = { ...comment, updatedAt: "2026-11-27T11:00:00Z" };
+    await h.observations.get(url)!.snapshot({ ...initial, activity: [edited] });
+    await h.observations.get(url)!.snapshot({ ...initial, activity: [edited] });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([]);
+    h.idle("owner");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(h.turns).toHaveLength(1);
+    expect(h.turns[0]).toMatchObject({ recipientId: "owner" });
+    expect(h.turns[0]!.prompt).toContain(`Updated comment: ${comment.url}`);
+    expect(h.turns[0]!.prompt.match(/Updated comment:/g)).toHaveLength(1);
+    await h.close();
+
+    h = createHarness(home);
+    await h.watches.start();
+    await h.observations.get(url)!.snapshot({ ...initial, activity: [edited] });
+    await h.observations.get(url)!.snapshot({ ...initial, activity: [comment] });
+    await h.observations.get(url)!.snapshot({ ...initial, activity: [edited] });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([]);
+    await h.observations.get(url)!.snapshot({
+      ...initial,
+      activity: [{ ...edited, updatedAt: "2026-11-27T12:00:00Z" }],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(1);
+    expect(h.turns[0]!.prompt).toContain(`Updated comment: ${comment.url}`);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("reconciles legacy ID-only baselines once without replaying every old comment", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const { activity: _activity, ...snapshot } = initial;
+  await writeFile(
+    join(home, "change-request-watches.json"),
+    JSON.stringify([
+      {
+        url,
+        snapshot,
+        seenActivity: ["first", "second"],
+        watchers: [{ agentId: "owner" }],
+      },
+    ]),
+  );
+  const h = createHarness(home);
+  const activity = ["first", "second"].map((id) => ({
+    id,
+    kind: "comment" as const,
+    url: `${url}#issuecomment-${id}`,
+    updatedAt: "2026-11-27T10:00:00Z",
+  }));
+  try {
+    await h.watches.start();
+    await h.observations.get(url)!.snapshot({ ...initial, activity });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(1);
+    expect(h.turns[0]!.prompt).toContain("recheck current status");
+    expect(h.turns[0]!.prompt).not.toContain("#issuecomment-");
+    await h.observations.get(url)!.snapshot({ ...initial, activity });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(1);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test("recovers active watches even when pruning archived watchers cannot be written", async () => {
   const home = await createTestHome();
   const file = join(home, "change-request-watches.json");
@@ -901,7 +1056,7 @@ test("recovers active watches even when pruning archived watchers cannot be writ
     });
     await h.watches.start();
     expect(h.backgroundWork.list("archived")).toEqual([]);
-    expect(h.backgroundWork.summary("active")).toEqual({ count: 1, runningCount: 0 });
+    expect(h.backgroundWork.summary("active")).toEqual({ count: 1 });
     await expect(h.watches.unsubscribe("archived", url)).resolves.toMatchObject({ removed: false });
     await expect(h.watches.subscribe("active", url)).resolves.toMatchObject({ subscribed: true });
     expect(await readFile(backup, "utf8")).toBe(stored);
@@ -1021,6 +1176,248 @@ test("watches multiple forges concurrently with forge-native descriptions and cu
         ),
       },
     ]);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("wakes once when remaining pending checks settle with prior failures and suppresses duplicates", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const h = createHarness(home);
+  try {
+    await h.watches.start();
+    await h.watches.subscribe("agent-1", url);
+    await h.watches.subscribe("agent-2", gitlabUrl);
+    const githubObserver = h.observations.get(url)!;
+    const gitlabObserver = h.observations.get(gitlabUrl)!;
+
+    // GitHub-shaped partial failure: checksState is already "failed" while build is still pending.
+    await githubObserver.snapshot({
+      ...initial,
+      checksState: "failed",
+      checks: [
+        { id: "1", name: "lint", state: "failed" },
+        { id: "2", name: "build", state: "pending" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(1);
+    expect(h.turns[0]!.prompt).toContain('Check failed on aaa: "lint"');
+
+    // Remaining pending check passes -> 0 pending left, overall still failed -> settled wakeup.
+    await githubObserver.snapshot({
+      ...initial,
+      checksState: "failed",
+      checks: [
+        { id: "1", name: "lint", state: "failed" },
+        { id: "2", name: "build", state: "passed" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(2);
+    expect(h.turns[1]).toEqual({
+      recipientId: "agent-1",
+      prompt: expect.stringContaining("Checks settled with failures on aaa."),
+    });
+    expect(h.turns[1]!.prompt).not.toContain("Check failed");
+
+    // Subsequent identical poll after settling emits zero duplicate wakeups.
+    await githubObserver.snapshot({
+      ...initial,
+      checksState: "failed",
+      checks: [
+        { id: "1", name: "lint", state: "failed" },
+        { id: "2", name: "build", state: "passed" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(2);
+
+    // GitLab-shaped partial failure: checksState stays "pending" while pipeline is running,
+    // then transitions to "failed" once the remaining pending job passes alongside a new comment.
+    await gitlabObserver.snapshot({
+      ...initial,
+      checksState: "pending",
+      checks: [
+        { id: "job:1", name: "unit", state: "failed" },
+        { id: "job:2", name: "e2e", state: "pending" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(3);
+    expect(h.turns[2]!.prompt).toContain('Check failed on aaa: "unit"');
+
+    await gitlabObserver.snapshot({
+      ...initial,
+      checksState: "failed",
+      checks: [
+        { id: "job:1", name: "unit", state: "failed" },
+        { id: "job:2", name: "e2e", state: "passed" },
+      ],
+      activity: [{ id: "comment:50", kind: "comment", url: `${gitlabUrl}#note_50` }],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(4);
+    expect(h.turns[3]!.prompt).toContain("Checks settled with failures on aaa.");
+    expect(h.turns[3]!.prompt).toContain(`${gitlabUrl}#note_50`);
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("ignores mid-run passing checks while another check remains pending", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const h = createHarness(home);
+  try {
+    await h.watches.start();
+    await h.watches.subscribe("agent-1", url);
+    const observer = h.observations.get(url)!;
+
+    await observer.snapshot({
+      ...initial,
+      checksState: "pending",
+      checks: [
+        { id: "1", name: "lint", state: "pending" },
+        { id: "2", name: "unit", state: "pending" },
+        { id: "3", name: "e2e", state: "pending" },
+      ],
+    });
+    await observer.snapshot({
+      ...initial,
+      checksState: "pending",
+      checks: [
+        { id: "1", name: "lint", state: "passed" },
+        { id: "2", name: "unit", state: "pending" },
+        { id: "3", name: "e2e", state: "pending" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toEqual([]);
+
+    // One check fails while two remain pending -> wakes on failure only.
+    await observer.snapshot({
+      ...initial,
+      checksState: "failed",
+      checks: [
+        { id: "1", name: "lint", state: "passed" },
+        { id: "2", name: "unit", state: "failed" },
+        { id: "3", name: "e2e", state: "pending" },
+        { id: "4", name: "docs", state: "pending" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0]!.prompt).toContain('Check failed on aaa: "unit"');
+
+    // One of the remaining checks passes while another is still pending -> zero wakeups.
+    await observer.snapshot({
+      ...initial,
+      checksState: "failed",
+      checks: [
+        { id: "1", name: "lint", state: "passed" },
+        { id: "2", name: "unit", state: "failed" },
+        { id: "3", name: "e2e", state: "passed" },
+        { id: "4", name: "docs", state: "pending" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(1);
+
+    // Final pending check passes -> wakes once with settled-with-failures.
+    await observer.snapshot({
+      ...initial,
+      checksState: "failed",
+      checks: [
+        { id: "1", name: "lint", state: "passed" },
+        { id: "2", name: "unit", state: "failed" },
+        { id: "3", name: "e2e", state: "passed" },
+        { id: "4", name: "docs", state: "passed" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(2));
+    expect(h.turns[1]!.prompt).toContain("Checks settled with failures on aaa.");
+  } finally {
+    await h.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("does not add a redundant settled-with-failures line when the last pending check itself fails", async () => {
+  vi.useFakeTimers();
+  const home = await createTestHome();
+  const h = createHarness(home);
+  try {
+    await h.watches.start();
+    await h.watches.subscribe("agent-1", url);
+    const observer = h.observations.get(url)!;
+
+    // Passing check + pending check -> last pending check fails.
+    await observer.snapshot({
+      ...initial,
+      checksState: "pending",
+      checks: [
+        { id: "1", name: "lint", state: "passed" },
+        { id: "2", name: "test", state: "pending" },
+      ],
+    });
+    await observer.snapshot({
+      ...initial,
+      checksState: "failed",
+      checks: [
+        { id: "1", name: "lint", state: "passed" },
+        { id: "2", name: "test", state: "failed" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
+    expect(h.turns[0]!.prompt).toContain('Check failed on aaa: "test"');
+    expect(h.turns[0]!.prompt).not.toContain("Checks settled");
+
+    // New head where an earlier check fails while another is pending, then the last pending check also fails.
+    await observer.snapshot({
+      ...initial,
+      headSha: "bbb",
+      checksState: "failed",
+      checks: [
+        { id: "3", name: "lint", state: "failed" },
+        { id: "4", name: "test", state: "pending" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(2));
+    expect(h.turns[1]!.prompt).toContain('Check failed on bbb: "lint"');
+
+    await observer.snapshot({
+      ...initial,
+      headSha: "bbb",
+      checksState: "failed",
+      checks: [
+        { id: "3", name: "lint", state: "failed" },
+        { id: "4", name: "test", state: "failed" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(3));
+    expect(h.turns[2]!.prompt).toContain('Check failed on bbb: "test"');
+    expect(h.turns[2]!.prompt).not.toContain("Checks settled");
+
+    // Subsequent identical poll emits zero wakeups.
+    await observer.snapshot({
+      ...initial,
+      headSha: "bbb",
+      checksState: "failed",
+      checks: [
+        { id: "3", name: "lint", state: "failed" },
+        { id: "4", name: "test", state: "failed" },
+      ],
+    });
+    await vi.advanceTimersByTimeAsync(32_000);
+    expect(h.turns).toHaveLength(3);
   } finally {
     await h.close();
     await rm(home, { recursive: true, force: true });

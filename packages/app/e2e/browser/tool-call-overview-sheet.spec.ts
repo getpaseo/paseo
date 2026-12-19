@@ -325,38 +325,46 @@ test.describe("compact overview tool calls", () => {
   });
 });
 
+async function openLoneToolBeforeSecondCall(
+  page: Page,
+  agent: Awaited<ReturnType<typeof createOverviewAgent>>,
+) {
+  await recordReactRenders(page);
+  const gate = await gateSecondToolCall(page, agent.agentId);
+  await openOverviewAgent(page, agent);
+  await agent.client.sendAgentMessage(agent.agentId, "Exercise desktop overview tool calls.");
+  await gate.waitForFirstCompleted();
+  const lone = firstToolCall(page);
+  const group = page.getByTestId("tool-call-group").first();
+  const details = page.getByText(FIRST_CALL_DETAILS);
+
+  await test.step("a lone tool call shows as itself", async () => {
+    await expect(lone).toBeVisible();
+    await expect(group).toHaveCount(0);
+  });
+
+  await gate.waitForSecondRunning();
+  await test.step("opening it re-renders that tool call and nothing else", async () => {
+    await resetReactRenders(page);
+    await openToolDetails(lone);
+    await expect(details).toBeVisible();
+    const renders = await readReactRenders(page);
+    expect(renders.AgentStreamView ?? 0).toBe(0);
+    expect(renders.StreamRowContent ?? 0).toBe(0);
+    expect(renders.ToolCallRunRow).toBe(1);
+  });
+
+  return { gate, lone, group, details };
+}
+
 for (const display of ["collapseToolCalls", "collapseTurns"] as const) {
   test(`keeps an opened lone tool call open when it becomes a group (${display})`, async ({
     page,
   }) => {
     test.setTimeout(120_000);
     const agent = await createOverviewAgent(page, "Desktop overview tool calls", display);
-    await recordReactRenders(page);
     try {
-      const gate = await gateSecondToolCall(page, agent.agentId);
-      await openOverviewAgent(page, agent);
-      await agent.client.sendAgentMessage(agent.agentId, "Exercise desktop overview tool calls.");
-      await gate.waitForFirstCompleted();
-      const lone = firstToolCall(page);
-      const group = page.getByTestId("tool-call-group").first();
-      const details = page.getByText(FIRST_CALL_DETAILS);
-
-      await test.step("a lone tool call shows as itself", async () => {
-        await expect(lone).toBeVisible();
-        await expect(group).toHaveCount(0);
-      });
-
-      await gate.waitForSecondRunning();
-      await test.step("opening it re-renders that tool call and nothing else", async () => {
-        await resetReactRenders(page);
-        await openToolDetails(lone);
-        await expect(details).toBeVisible();
-        const renders = await readReactRenders(page);
-        expect(renders.AgentStreamView ?? 0).toBe(0);
-        expect(renders.StreamRowContent ?? 0).toBe(0);
-        expect(renders.ToolCall).toBe(1);
-      });
-
+      const { gate, lone, group, details } = await openLoneToolBeforeSecondCall(page, agent);
       await test.step("the second call forms an open group around the opened call", async () => {
         // Reading above the tail, the row holds still; at the tail the new rows push it up.
         await scrollChatAwayFromBottom(page, { deltaY: -160, minDistanceFromBottom: 72 });
@@ -370,6 +378,7 @@ for (const display of ["collapseToolCalls", "collapseTurns"] as const) {
         expect(Math.abs((await topOf(group)) - loneTop)).toBeLessThanOrEqual(2);
         expect((await readReactRenders(page)).AgentStreamView).toBeGreaterThan(0);
         await expect(page.getByTestId("tool-call-group-sheet")).toHaveCount(0);
+        await expect(page.getByTestId("turn-summary")).toHaveCount(0);
       });
 
       await test.step("closing and reopening the group keeps the call open", async () => {

@@ -25,6 +25,16 @@ export function SiteShell({ children, width, sponsors }: SiteShellProps) {
     );
   }
 
+  if (width === "prose") {
+    return (
+      <div className="min-h-screen bg-background">
+        <PageHeaderBand />
+        <main className={`${MAIN_CLASSES.prose} mt-4`}>{children}</main>
+        <SiteFooter width="prose" sponsors={sponsors} />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-background">
       <main className={MAIN_CLASSES[width]}>
