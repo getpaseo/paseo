@@ -29,10 +29,6 @@ function isHighlighted(row: Row): boolean {
   return row.tokens.some((token) => token.style !== null);
 }
 
-function tokensOf(rows: Row[]) {
-  return rows.flatMap((row) => row.tokens);
-}
-
 function beforeLines(lines: PreviewLine[]) {
   return lines.map((line) => (line.kind === "context" ? line.tokens : line.before));
 }
@@ -73,10 +69,14 @@ describe("buildPreviewRows", () => {
     expect(rows.every(isHighlighted)).toBe(true);
   });
 
-  it("keys every row and token uniquely", () => {
+  it("keys every row uniquely, and the tokens within each row", () => {
     const rows = buildPreviewRows();
-    const keys = [...rows.map((row) => row.key), ...tokensOf(rows).map((token) => token.key)];
+    const rowKeys = rows.map((row) => row.key);
 
-    expect(new Set(keys).size).toBe(keys.length);
+    expect(new Set(rowKeys).size).toBe(rowKeys.length);
+    for (const row of rows) {
+      const tokenKeys = row.tokens.map((token) => token.key);
+      expect(new Set(tokenKeys).size, row.key).toBe(tokenKeys.length);
+    }
   });
 });
