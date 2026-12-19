@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { ensureHighlightEngineLoaded, tokenizeToLines } from "./highlight-cache.native";
+import { createHighlightEngineLoader } from "./highlight-cache";
+import { loadHighlightEngine } from "./highlight-engine.native";
 
 // Hermes, on iOS and Android, has neither of these.
 const hermesMissing = ["WebAssembly", "TransformStream"] as const;
@@ -15,9 +16,10 @@ afterAll(() => {
 
 describe("the native highlight engine", () => {
   it("highlights on a runtime without WebAssembly", async () => {
-    expect(await ensureHighlightEngineLoaded()).not.toBeNull();
+    const loader = createHighlightEngineLoader(loadHighlightEngine);
+    expect(await loader.ensureLoaded()).not.toBeNull();
 
-    expect(tokenizeToLines("const a = 1;", "a.ts")?.[0][0]).toEqual({
+    expect(loader.tokenizeToLines("const a = 1;", "a.ts")?.[0][0]).toEqual({
       text: "const",
       style: "keyword",
     });

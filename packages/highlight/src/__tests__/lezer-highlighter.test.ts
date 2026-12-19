@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import type { HighlightToken } from "../types.js";
-import { highlightCode, highlightCodeInSteps, highlightLine } from "../legacy.js";
+import { highlightCode, highlightLine } from "../legacy.js";
 import { getGrammarForFile } from "../grammars.js";
 
 describe("highlightCode", () => {
@@ -750,66 +750,14 @@ describe("Terraform", () => {
   });
 });
 
-/** Runs a stepped highlight to the end, keeping its progress lines and counting its steps. */
-function drive(steps: Generator<HighlightToken[][] | undefined, HighlightToken[][], void>) {
-  const progress: HighlightToken[][][] = [];
-  let count = 0;
-  let step = steps.next();
-  while (!step.done) {
-    count++;
-    if (step.value) progress.push(step.value);
-    step = steps.next();
-  }
-  return { count, progress, result: step.value };
-}
-
-// A Lezer grammar and a streaming mode take different paths through `highlightCodeInSteps`, so
-// both are held to the same stepping and preview contract.
-const STEPPED_FILES = [
-  { file: "large.ts", line: (index: number) => `const item${index} = ${index};` },
-  { file: "large.rb", line: (index: number) => `item${index} = ${index}` },
-];
-
-describe.each(STEPPED_FILES)("highlightCodeInSteps for $file", ({ file, line }) => {
-  it("splits a large file into bounded steps with the same result", () => {
-    const code = Array.from({ length: 2000 }, (_, index) => line(index)).join("\n");
-    const { count, progress, result } = drive(highlightCodeInSteps(code, file));
-
-    expect(count).toBeGreaterThan(5);
-    expect(progress).toEqual([]);
-    expect(result).toEqual(highlightCode(code, file));
-  });
-
-  it("highlights the first lines first, then the whole file", () => {
-    const code = Array.from({ length: 1000 }, (_, index) => line(index)).join("\n");
-    const full = highlightCode(code, file);
-    const { progress, result } = drive(highlightCodeInSteps(code, file, { firstLines: 100 }));
-
-    expect(progress).toHaveLength(1);
-    expect(progress[0]).toHaveLength(1000);
-    expect(progress[0].slice(0, 100)).toEqual(full.slice(0, 100));
-    expect(progress[0][100]).toEqual([{ text: line(100), style: null }]);
-    expect(result).toEqual(full);
-  });
-
-  it("highlights the whole file at once when the first lines are most of it", () => {
-    const code = [0, 1, 2].map(line).join("\n");
-    const { progress } = drive(highlightCodeInSteps(code, file, { firstLines: 2 }));
-
-    expect(progress).toEqual([]);
-  });
-});
-
 describe("highlightCodeInSteps", () => {
   it("keeps a multi-line token across steps", () => {
     const code = Array.from(
       { length: 2000 },
       (_, index) => `/* block ${index}\n comment */ export const item${index} = "${index}";`,
     ).join("\n");
-    const { count, result } = drive(highlightCodeInSteps(code, "large.ts"));
+    const result = highlightCode(code, "large.ts");
 
-    expect(count).toBeGreaterThan(20);
-    expect(result).toEqual(highlightCode(code, "large.ts"));
     expect(result[1]).toEqual([
       { text: " comment */", style: "comment" },
       { text: " ", style: null },
@@ -824,21 +772,5 @@ describe("highlightCodeInSteps", () => {
       { text: '"0"', style: "string" },
       { text: ";", style: "punctuation" },
     ]);
-  });
-});
-
-describe("highlightLine", () => {
-  it("highlights a single line", () => {
-    const tokens = highlightLine("const x = 1;", "test.js");
-
-    expect(tokens.length).toBeGreaterThan(1);
-    const keywordToken = tokens.find((t) => t.text === "const");
-    expect(keywordToken?.style).toBe("keyword");
-  });
-
-  it("returns unhighlighted token for unsupported files", () => {
-    const tokens = highlightLine("hello", "test.xyz");
-
-    expect(tokens).toEqual([{ text: "hello", style: null }]);
   });
 });

@@ -57,4 +57,12 @@ export class LineTokenWriter {
       from = end === lineEnd ? lineEnd + 1 : end;
     }
   }
+
+  /** Every line's tokens. A line nothing was written to gets an empty one. */
+  finish(): HighlightToken[][] {
+    for (const line of this.result) {
+      if (line.length === 0) line.push({ text: "", style: null });
+    }
+    return this.result;
+  }
 }

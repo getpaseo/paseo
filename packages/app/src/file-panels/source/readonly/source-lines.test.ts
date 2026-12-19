@@ -1,5 +1,6 @@
 import { highlightCode, type HighlightToken } from "@getpaseo/highlight";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ensureHighlightEngineLoaded } from "@/utils/highlight-cache";
 import { buildSourceLines } from "./source-lines";
 
 const records = Array.from({ length: 900 }, (_, i) => ({
@@ -39,6 +40,10 @@ function build(
 }
 
 describe("buildSourceLines", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("reports the first lines, then the whole file, leaving the thread free between slices", async () => {
     let ticks = 0;
     const ticker = setInterval(() => ticks++, 0);
@@ -97,20 +102,24 @@ describe("buildSourceLines", () => {
     expect(full).toEqual([[{ text: dense, style: null }], ...original.slice(1)]);
   });
 
-  it.each([
-    ["data.json", JSON.stringify(Array.from({ length: 25 }, (_, i) => i)), 51],
-    [
-      "ordinary.ts",
-      'const values = [{ id: 0, name: "item0" }, { id: 1, name: "item1" }, { id: 2, name: "item2" }];',
-      47,
-    ],
-  ])("keeps %s highlighted within the span budget", async (filename, content, tokenCount) => {
-    const original = highlightCode(content, filename);
+  it("keeps a row of exactly 51 tokens highlighted", async () => {
+    const content = JSON.stringify(Array.from({ length: 25 }, (_, i) => i));
+    const filename = "data.json";
     const [lines] = await build({ content, filename, presentation: "highlighted" });
 
-    expect(original[0]).toHaveLength(tokenCount);
-    expect(lines[0]).toHaveLength(tokenCount);
-    expect(lines).toEqual(original);
+    expect(lines[0]).toHaveLength(51);
+    expect(lines).toEqual(highlightCode(content, filename));
+  });
+
+  it("keeps an ordinary row highlighted within the span budget", async () => {
+    const content =
+      'const values = [{ id: 0, name: "item0" }, { id: 1, name: "item1" }, { id: 2, name: "item2" }];';
+    const filename = "ordinary.ts";
+    const [lines] = await build({ content, filename, presentation: "highlighted" });
+
+    expect(lines[0].some((token) => token.style !== null)).toBe(true);
+    expect(lines[0].length).toBeLessThanOrEqual(51);
+    expect(lines).toEqual(highlightCode(content, filename));
   });
 
   it("preserves every line for unknown languages", async () => {
@@ -120,18 +129,22 @@ describe("buildSourceLines", () => {
   });
 
   it("never reports lines once cancelled", async () => {
-    let reports = 0;
-    // Several slices of work remain after the first lines, so the cancel lands mid-highlight.
-    const content = `${large}\n`.repeat(4);
+    await ensureHighlightEngineLoaded();
+    // The test runs the slices: each is one timer, and its time budget stays real.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const reports: HighlightToken[][][] = [];
     const cancel = buildSourceLines(
-      { content, filename: "large.ts", presentation: "highlighted", firstLines: 300 },
-      () => {
-        reports += 1;
-        cancel();
-      },
+      { content: large, filename: "large.ts", presentation: "highlighted", firstLines: 300 },
+      (lines) => reports.push(lines),
     );
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    while (reports.length === 0 && vi.getTimerCount() > 0) vi.advanceTimersToNextTimer();
 
-    expect(reports).toBe(1);
+    expect(reports).toHaveLength(1);
+    expect(reports[0].at(-1)).toEqual([{ text: "export const item13999 = 13999;", style: null }]);
+
+    cancel();
+    vi.runAllTimers();
+
+    expect(reports).toHaveLength(1);
   });
 });

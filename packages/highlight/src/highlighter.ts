@@ -3,57 +3,34 @@ import { startEngine } from "./engine.js";
 import { languageForFile } from "./languages.js";
 import { LineTokenWriter, plainLine, previewLineCount, previewOf } from "./line-tokens.js";
 import { ROLE_THEME, roleOfColor } from "./scope-roles.js";
+import {
+  createSteppedHighlighter,
+  highlightEachLineInSteps,
+  LINES_PER_UNIT,
+  type HighlightSteps,
+  type HighlightStepsOptions,
+} from "./stepped-highlighter.js";
 import type { HighlightStyle, HighlightToken } from "./types.js";
-
-/** Lines highlighted per unit of work. */
-const LINES_PER_UNIT = 200;
-
-export interface HighlightStepsOptions {
-  /**
-   * Highlight this many lines first and yield every line, those highlighted and the rest plain,
-   * before highlighting the rest of the file.
-   */
-  firstLines?: number;
-}
-
-/** One unit of work done (`undefined`), or every line with the first ones highlighted. */
-export type HighlightStep = HighlightToken[][] | undefined;
 
 // The engine attaches the whitespace around a token to it. Code tokens give it back, so only text
 // and whole lines carry a style over whitespace.
 const KEEPS_WHITESPACE = new Set<HighlightStyle>(["comment", "string", "regexp", "heading"]);
 
-export function highlightCode(code: string, filename: string): HighlightToken[][] {
-  const steps = highlightCodeInSteps(code, filename);
-  for (;;) {
-    const step = steps.next();
-    if (step.done) return step.value;
-  }
-}
-
-export function highlightLine(line: string, filename: string): HighlightToken[] {
-  const result = highlightCode(line, filename);
-  return result[0] ?? plainLine(line);
-}
-
 /**
- * Highlights `code` one bounded unit of work per `next()`, returning the highlighted lines when
- * done. Drive it under a time budget so a large file does not block the thread.
- *
  * The engine reads line by line and carries its state forward, so with `firstLines` those lines are
  * yielded as soon as they are read, and nothing is highlighted twice.
  */
-export function* highlightCodeInSteps(
+function* highlightInSteps(
   code: string,
   filename: string,
   options: HighlightStepsOptions = {},
-): Generator<HighlightStep, HighlightToken[][], void> {
+): HighlightSteps {
   const lines = code.split("\n");
   const language = languageForFile(filename);
   if (!language) return lines.map(plainLine);
-  if (language === "diff") return lines.map(diffLine);
-
   const previewLines = previewLineCount(options.firstLines, lines.length);
+  if (language === "diff") return yield* highlightEachLineInSteps(lines, diffLine, previewLines);
+
   const result: HighlightToken[][] = lines.map(() => []);
   const writer = new LineTokenWriter(code, lines, result);
   let written = 0;
@@ -86,10 +63,7 @@ export function* highlightCodeInSteps(
   }
 
   writer.write(written, code.length, null);
-  for (const line of result) {
-    if (line.length === 0) line.push({ text: "", style: null });
-  }
-  return result;
+  return writer.finish();
 }
 
 /** Writes `token` and any source text before it, returning where it ends. */
@@ -131,3 +105,6 @@ function diffLine(line: string): HighlightToken[] {
   if (line.startsWith("@@")) return [{ text: line, style: "meta" }];
   return plainLine(line);
 }
+
+export const { highlightCode, highlightCodeInSteps, highlightLine } =
+  createSteppedHighlighter(highlightInSteps);

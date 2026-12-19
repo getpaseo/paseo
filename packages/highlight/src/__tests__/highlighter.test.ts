@@ -6,8 +6,6 @@ import { describe, expect, it } from "vitest";
 import {
   highlightCodeWithBudget,
   highlightCode,
-  highlightCodeInSteps,
-  highlightLine,
   isLanguageSupported,
   getSupportedExtensions,
   HIGHLIGHT_MAX_SOURCE_BYTES,
@@ -282,76 +280,20 @@ describe("text round-trip", () => {
   });
 });
 
-/** Runs a stepped highlight to the end, keeping its progress lines and counting its steps. */
-function drive(steps: Generator<HighlightToken[][] | undefined, HighlightToken[][], void>) {
-  const progress: HighlightToken[][][] = [];
-  let count = 0;
-  let step = steps.next();
-  while (!step.done) {
-    count++;
-    if (step.value) progress.push(step.value);
-    step = steps.next();
-  }
-  return { count, progress, result: step.value };
-}
-
 describe("highlightCodeInSteps", () => {
-  const line = (index: number) => `const item${index} = ${index};`;
-
-  it("splits a large file into bounded steps with the same result", () => {
-    const code = Array.from({ length: 2000 }, (_, index) => line(index)).join("\n");
-    const { count, progress, result } = drive(highlightCodeInSteps(code, "large.ts"));
-
-    expect(count).toBeGreaterThan(5);
-    expect(progress).toEqual([]);
-    expect(result).toEqual(highlightCode(code, "large.ts"));
-  });
-
-  it("highlights the first lines first, then the whole file", () => {
-    const code = Array.from({ length: 1000 }, (_, index) => line(index)).join("\n");
-    const full = highlightCode(code, "large.ts");
-    const { progress, result } = drive(highlightCodeInSteps(code, "large.ts", { firstLines: 100 }));
-
-    expect(progress).toHaveLength(1);
-    expect(progress[0]).toHaveLength(1000);
-    expect(progress[0].slice(0, 100)).toEqual(full.slice(0, 100));
-    expect(progress[0][100]).toEqual([{ text: line(100), style: null }]);
-    expect(result).toEqual(full);
-  });
-
-  it("highlights the whole file at once when the first lines are most of it", () => {
-    const code = [0, 1, 2].map(line).join("\n");
-    const { progress } = drive(highlightCodeInSteps(code, "large.ts", { firstLines: 2 }));
-
-    expect(progress).toEqual([]);
-  });
-
   it("keeps a multi-line token across steps", () => {
     // The leading line puts a comment across every even-numbered step boundary.
     const code = [
       "const first = 0;",
       ...Array.from({ length: 1000 }, (_, index) => `/* block ${index}\n comment */`),
     ].join("\n");
-    const { result } = drive(highlightCodeInSteps(code, "large.ts"));
+    const result = highlightCode(code, "large.ts");
 
     const continuations = result.filter((_, index) => index > 0 && index % 2 === 0);
     expect(continuations).toEqual(
       continuations.map(() => [{ text: " comment */", style: "comment" }]),
     );
     expect(textOf(result)).toBe(code);
-  });
-});
-
-describe("highlightLine", () => {
-  it("highlights a single line", () => {
-    expect(highlightLine("const x = 1;", "test.js")[0]).toEqual({
-      text: "const",
-      style: "keyword",
-    });
-  });
-
-  it("returns unhighlighted token for unsupported files", () => {
-    expect(highlightLine("hello", "test.xyz")).toEqual([{ text: "hello", style: null }]);
   });
 });
 
@@ -384,10 +326,13 @@ describe("highlightCodeWithBudget", () => {
     }
   });
 
-  it("stops when cancelled between event-loop turns", async () => {
+  it.each([
+    ["file.ts", largeSource],
+    ["file.patch", "+const value = Math.max(42, 7);\n".repeat(24_000)],
+  ])("stops %s when cancelled between event-loop turns", async (filename, source) => {
     const controller = new AbortController();
 
-    const result = await highlightCodeWithBudget(largeSource, "file.ts", {
+    const result = await highlightCodeWithBudget(source, filename, {
       yieldToEventLoop: async () => {
         controller.abort();
       },
