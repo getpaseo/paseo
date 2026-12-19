@@ -67,7 +67,7 @@ import {
 } from "@/stores/workspace-layout-store";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { recordRenderProfileReasons, RenderProfile } from "@/utils/render-profiler";
-import { isNative } from "@/constants/platform";
+import { isNative, isWeb } from "@/constants/platform";
 import { useCenterChromeLayout } from "@/shell-layout/provider";
 import { useWorkspaceScreenModel } from "@/workspace/context";
 
@@ -407,6 +407,7 @@ function SplitNodeView({
   availableWidth,
 }: SplitNodeViewProps) {
   const { commands } = useWorkspaceScreenModel();
+  const groupRef = useRef<View>(null);
   // The group's size is read when a split drag starts. Held in state it would re-render the pane
   // tree at every step of a sidebar resize, which changes the group's width continuously.
   const groupContainerSize = useRef(0);
@@ -447,6 +448,12 @@ function SplitNodeView({
     },
     [groupDirection],
   );
+
+  const measureGroupForDrag = useCallback(() => {
+    const group = groupRef.current as unknown as HTMLElement | null;
+    if (!group) return 0;
+    return groupDirection === "horizontal" ? group.offsetWidth : group.offsetHeight;
+  }, [groupDirection]);
 
   const groupStyle = useMemo(
     () => [
@@ -506,7 +513,7 @@ function SplitNodeView({
   const horizontalUsableWidth = Math.max(0, availableWidth - horizontalDividerBudget);
 
   return (
-    <View style={groupStyle} onLayout={handleGroupLayout}>
+    <View ref={groupRef} style={groupStyle} onLayout={isWeb ? undefined : handleGroupLayout}>
       {node.group.children.map((child, index) => {
         const childAvailableWidth =
           groupDirection !== "horizontal" || visibleChildCount <= 1
@@ -572,7 +579,7 @@ function SplitNodeView({
                 groupId={node.group.id}
                 index={index}
                 sizes={groupSizes}
-                readContainerSize={readGroupContainerSize}
+                readContainerSize={isWeb ? measureGroupForDrag : readGroupContainerSize}
                 onPreviewResizeSplit={previewResizeSplit}
                 onResizeSplit={commands.panes.resize}
               />
