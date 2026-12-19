@@ -3,6 +3,7 @@ import {
   type HostAppearanceSource,
   defaultHostAppearance,
   normalizeStoredHostAppearance,
+  readHostBadgeMachineKinds,
   resolveHostBadgeDisplay,
   resolveHostIcon,
   selectHostBadges,
@@ -236,4 +237,18 @@ describe("selectHostBadges", () => {
     expect(badges.get("alpha")?.icon).toBe("laptop");
     expect(badges.get("beta")?.icon).toBe("workstation");
   });
+});
+
+it("reads machine kinds for badge hosts and skips disabled work", () => {
+  const sessions = { local: { serverInfo: { machineKind: "laptop" } } };
+  expect(
+    readHostBadgeMachineKinds([host("local", "Local"), host("remote", "Remote")], sessions, true),
+  ).toEqual({ local: "laptop", remote: null });
+
+  const unavailable = {
+    [Symbol.iterator](): never {
+      throw new Error("Disabled badges accessed the host registry");
+    },
+  };
+  expect(readHostBadgeMachineKinds(unavailable, sessions, false)).toEqual({});
 });
