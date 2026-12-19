@@ -71,13 +71,9 @@ function registerBrowserWhenAttached(
       // A slow first document need never become ready for the guest to be usable by ID.
       const deadline = Date.now() + 5000;
       while (isCurrent()) {
-        let webContentsId: number;
-        try {
-          webContentsId = webview.getWebContentsId();
-          if (!Number.isInteger(webContentsId) || webContentsId <= 0)
-            throw new Error("Missing attached guest ID");
-        } catch (error) {
-          if (Date.now() >= deadline) throw error;
+        const webContentsId = attachedGuestId(webview);
+        if (webContentsId === null) {
+          if (Date.now() >= deadline) throw new Error("Missing attached guest ID");
           await new Promise((resolve) => setTimeout(resolve, 16));
           continue;
         }

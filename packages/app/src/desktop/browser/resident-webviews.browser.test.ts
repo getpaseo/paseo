@@ -200,7 +200,7 @@ describe("resident browser webviews", () => {
     expect(webview.parentElement).toBe(permanentParent);
   });
 
-  it.each(["stalled", "mismatch", "attaching"])(
+  it.each(["stalled", "mismatch", "attaching", "replaced"])(
     "bounds viewport checks for guest state %s",
     async (state) => {
       const browserId = "resizing";
@@ -210,12 +210,18 @@ describe("resident browser webviews", () => {
         url: "https://example.com",
       });
       if (!webview) throw new Error("Missing webview");
+      let guestId = 42;
       let attached = state !== "attaching";
       Object.assign(webview, {
-        getWebContentsId: () => (attached ? 42 : 0),
+        getWebContentsId: () => (attached ? guestId : 0),
         executeJavaScript: async () => {
           if (!attached) throw new Error("Guest not attached");
           if (state === "stalled") return new Promise(() => {});
+          if (state === "replaced" && guestId === 42) {
+            await Promise.resolve();
+            guestId = 43;
+            return true;
+          }
           return state === "attaching";
         },
       });
