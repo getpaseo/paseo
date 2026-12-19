@@ -3597,7 +3597,16 @@ export const ar: TranslationResources = {
           accessibilityLabel: "الأيقونة، {{value}}",
           auto: "تلقائي",
           autoDetected: "تلقائي ({{icon}})",
+          groups: {
+            mac: "Mac",
+            general: "عام",
+          },
           options: {
+            macbook: "MacBook",
+            imac: "iMac",
+            "mac-mini": "Mac mini",
+            "mac-studio": "Mac Studio",
+            "mac-pro": "Mac Pro",
             server: "خادم",
             laptop: "حاسوب محمول",
             desktop: "حاسوب مكتبي",

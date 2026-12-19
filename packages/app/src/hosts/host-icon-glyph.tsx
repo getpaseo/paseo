@@ -10,11 +10,23 @@ import PcCase from "lucide-react-native/icons/pc-case";
 import Server from "lucide-react-native/icons/server";
 import Terminal from "lucide-react-native/icons/terminal";
 import { withUnistyles } from "react-native-unistyles";
+import {
+  IMacIcon,
+  MacBookIcon,
+  MacMiniIcon,
+  MacProIcon,
+  MacStudioIcon,
+} from "@/components/icons/mac-host-icons";
 import { DEFAULT_HOST_ICON, HOST_COLORS, type HostColor, type HostIcon } from "@/hosts/appearance";
 import { densityIconProps, type DensityIconSize } from "@/styles/density";
 import { identityForeground } from "@/styles/identity-colors";
 import type { Theme } from "@/styles/theme";
 
+const ThemedMacBook = withUnistyles(MacBookIcon);
+const ThemedIMac = withUnistyles(IMacIcon);
+const ThemedMacMini = withUnistyles(MacMiniIcon);
+const ThemedMacStudio = withUnistyles(MacStudioIcon);
+const ThemedMacPro = withUnistyles(MacProIcon);
 const ThemedServer = withUnistyles(Server);
 const ThemedLaptop = withUnistyles(Laptop);
 const ThemedMonitor = withUnistyles(Monitor);
@@ -86,6 +98,51 @@ export function HostIconGlyph({
     : HOST_ICON_MAPPINGS[color];
   const resolvedSize = densitySize ? undefined : size;
   switch (icon) {
+    case "macbook":
+      return (
+        <ThemedMacBook
+          size={resolvedSize}
+          strokeWidth={strokeWidth}
+          style={style}
+          uniProps={uniProps}
+        />
+      );
+    case "imac":
+      return (
+        <ThemedIMac
+          size={resolvedSize}
+          strokeWidth={strokeWidth}
+          style={style}
+          uniProps={uniProps}
+        />
+      );
+    case "mac-mini":
+      return (
+        <ThemedMacMini
+          size={resolvedSize}
+          strokeWidth={strokeWidth}
+          style={style}
+          uniProps={uniProps}
+        />
+      );
+    case "mac-studio":
+      return (
+        <ThemedMacStudio
+          size={resolvedSize}
+          strokeWidth={strokeWidth}
+          style={style}
+          uniProps={uniProps}
+        />
+      );
+    case "mac-pro":
+      return (
+        <ThemedMacPro
+          size={resolvedSize}
+          strokeWidth={strokeWidth}
+          style={style}
+          uniProps={uniProps}
+        />
+      );
     case "laptop":
       return (
         <ThemedLaptop

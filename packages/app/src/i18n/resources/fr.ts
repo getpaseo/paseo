@@ -3673,7 +3673,16 @@ export const fr: TranslationResources = {
           accessibilityLabel: "Icône, {{value}}",
           auto: "Auto",
           autoDetected: "Auto ({{icon}})",
+          groups: {
+            mac: "Mac",
+            general: "Général",
+          },
           options: {
+            macbook: "MacBook",
+            imac: "iMac",
+            "mac-mini": "Mac mini",
+            "mac-studio": "Mac Studio",
+            "mac-pro": "Mac Pro",
             server: "Serveur",
             laptop: "Portable",
             desktop: "Bureau",

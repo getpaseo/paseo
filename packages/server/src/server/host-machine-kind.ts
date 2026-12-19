@@ -14,23 +14,45 @@ export type HostMachineKind =
   | "board"
   | "server";
 
+export type HostMachineModelKind = "macbook" | "imac" | "mac-mini" | "mac-studio" | "mac-pro";
+
+export interface DetectedHostMachine {
+  kind: HostMachineKind | null;
+  modelKind: HostMachineModelKind | null;
+}
+
 const PROBE_TIMEOUT_MS = 1_500;
 
-export function classifyMacModel(model: string | null | undefined): HostMachineKind | null {
+export function classifyMacModelKind(
+  model: string | null | undefined,
+): HostMachineModelKind | null {
   const normalized = model?.trim().toLowerCase() ?? "";
   if (!normalized) return null;
-  if (normalized.includes("macbook")) return "laptop";
-  if (normalized.includes("macmini") || normalized.includes("mac mini")) return "mini";
-  if (normalized.includes("imac")) return "desktop";
-  if (
-    normalized.includes("macstudio") ||
-    normalized.includes("mac studio") ||
-    normalized.includes("macpro") ||
-    normalized.includes("mac pro")
-  ) {
-    return "workstation";
-  }
+  if (normalized.includes("macbook")) return "macbook";
+  if (normalized.includes("macmini") || normalized.includes("mac mini")) return "mac-mini";
+  if (normalized.includes("imac")) return "imac";
+  if (normalized.includes("macstudio") || normalized.includes("mac studio")) return "mac-studio";
+  if (normalized.includes("macpro") || normalized.includes("mac pro")) return "mac-pro";
   return null;
+}
+
+function coarseKindForMacModelKind(modelKind: HostMachineModelKind): HostMachineKind {
+  switch (modelKind) {
+    case "macbook":
+      return "laptop";
+    case "mac-mini":
+      return "mini";
+    case "imac":
+      return "desktop";
+    case "mac-studio":
+    case "mac-pro":
+      return "workstation";
+  }
+}
+
+export function classifyMacModel(model: string | null | undefined): HostMachineKind | null {
+  const modelKind = classifyMacModelKind(model);
+  return modelKind ? coarseKindForMacModelKind(modelKind) : null;
 }
 
 export interface LinuxMachineProbeInput {
@@ -166,7 +188,7 @@ type RunMacProbe = (
   options: MacProbeOptions,
 ) => Promise<MacProbeResult>;
 
-async function detectMacMachineKind(runProbe: RunMacProbe): Promise<HostMachineKind | null> {
+async function detectMacMachine(runProbe: RunMacProbe): Promise<DetectedHostMachine> {
   // On Apple Silicon the expert node can return a generic identifier while
   // the IOPlatformDevice product node carries the product name (issue #10997).
   const probes: string[][] = [
@@ -179,8 +201,10 @@ async function detectMacMachineKind(runProbe: RunMacProbe): Promise<HostMachineK
         encoding: "utf8",
         timeout: PROBE_TIMEOUT_MS,
       });
-      const kind = classifyMacModel(parseMacIoregProductName(stdout));
-      if (kind) return kind;
+      const modelKind = classifyMacModelKind(parseMacIoregProductName(stdout));
+      if (modelKind) {
+        return { kind: coarseKindForMacModelKind(modelKind), modelKind };
+      }
     } catch {
       // Try the next probe.
     }
@@ -191,9 +215,13 @@ async function detectMacMachineKind(runProbe: RunMacProbe): Promise<HostMachineK
       encoding: "utf8",
       timeout: PROBE_TIMEOUT_MS,
     });
-    return classifyMacModel(stdout);
+    const modelKind = classifyMacModelKind(stdout);
+    if (modelKind) {
+      return { kind: coarseKindForMacModelKind(modelKind), modelKind };
+    }
+    return { kind: null, modelKind: null };
   } catch {
-    return null;
+    return { kind: null, modelKind: null };
   }
 }
 
@@ -202,12 +230,12 @@ interface DetectHostMachineKindOptions {
   runMacProbe?: RunMacProbe;
 }
 
-export async function detectHostMachineKind({
+export async function detectHostMachine({
   platform = process.platform,
   runMacProbe = execFileAsync,
-}: DetectHostMachineKindOptions = {}): Promise<HostMachineKind | null> {
+}: DetectHostMachineKindOptions = {}): Promise<DetectedHostMachine> {
   if (platform === "darwin") {
-    return detectMacMachineKind(runMacProbe);
+    return detectMacMachine(runMacProbe);
   }
   if (platform === "linux") {
     const [
@@ -231,41 +259,59 @@ export async function detectHostMachineKind({
       readTrimmedFile("/sys/class/dmi/id/board_vendor"),
       readTrimmedFile("/sys/class/dmi/id/chassis_type"),
     ]);
-    return classifyLinuxMachine({
-      hasContainerMarker: hasDockerEnv || hasContainerEnv,
-      procVersion,
-      deviceTreeModel,
-      sysVendor,
-      productName,
-      biosVendor,
-      boardVendor,
-      chassisType,
-    });
+    return {
+      kind: classifyLinuxMachine({
+        hasContainerMarker: hasDockerEnv || hasContainerEnv,
+        procVersion,
+        deviceTreeModel,
+        sysVendor,
+        productName,
+        biosVendor,
+        boardVendor,
+        chassisType,
+      }),
+      modelKind: null,
+    };
   }
-  return null;
+  return { kind: null, modelKind: null };
 }
 
-let cachedMachineKind: HostMachineKind | null | undefined;
-let pendingMachineKind: Promise<HostMachineKind | null> | null = null;
+export async function detectHostMachineKind(
+  options: DetectHostMachineKindOptions = {},
+): Promise<HostMachineKind | null> {
+  return (await detectHostMachine(options)).kind;
+}
 
-export function primeHostMachineKind(): Promise<HostMachineKind | null> {
-  if (cachedMachineKind !== undefined) {
-    return Promise.resolve(cachedMachineKind);
+let cachedMachine: DetectedHostMachine | undefined;
+let pendingMachine: Promise<DetectedHostMachine> | null = null;
+
+function primeHostMachine(): Promise<DetectedHostMachine> {
+  if (cachedMachine !== undefined) {
+    return Promise.resolve(cachedMachine);
   }
-  if (!pendingMachineKind) {
-    pendingMachineKind = detectHostMachineKind()
-      .then((kind) => {
-        cachedMachineKind = kind;
-        return kind;
+  if (!pendingMachine) {
+    pendingMachine = detectHostMachine()
+      .then((detected) => {
+        cachedMachine = detected;
+        return detected;
       })
       .catch(() => {
-        cachedMachineKind = null;
-        return null;
+        const empty: DetectedHostMachine = { kind: null, modelKind: null };
+        cachedMachine = empty;
+        return empty;
       });
   }
-  return pendingMachineKind;
+  return pendingMachine;
+}
+
+export function primeHostMachineKind(): Promise<HostMachineKind | null> {
+  return primeHostMachine().then((detected) => detected.kind);
 }
 
 export function getCachedHostMachineKind(): HostMachineKind | null {
-  return cachedMachineKind ?? null;
+  return cachedMachine?.kind ?? null;
+}
+
+export function getCachedHostMachineModelKind(): HostMachineModelKind | null {
+  return cachedMachine?.modelKind ?? null;
 }

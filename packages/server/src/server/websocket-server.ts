@@ -50,7 +50,7 @@ import { MessageReceipts } from "./message-receipts/index.js";
 import { WebSocket, WebSocketServer } from "ws";
 import type { IncomingMessage, Server as HTTPServer } from "http";
 import { join } from "path";
-import { getCachedHostMachineKind } from "./host-machine-kind.js";
+import { getCachedHostMachineKind, getCachedHostMachineModelKind } from "./host-machine-kind.js";
 import { getHostName } from "./host-name.js";
 import { randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
@@ -3078,6 +3078,7 @@ export class VoiceAssistantWebSocketServer {
 
   private buildServerInfoStatusPayload(connection: SessionConnection): ServerInfoStatusPayload {
     const machineKind = getCachedHostMachineKind();
+    const machineModelKind = getCachedHostMachineModelKind();
     const session = connection.session;
     const passwordStatus = this.passwordStore.getStatus();
     const currentAccount = this.resolveCurrentAccountPayload(connection);
@@ -3088,6 +3089,7 @@ export class VoiceAssistantWebSocketServer {
       hostname: getHostName(),
       version: this.daemonVersion,
       ...(machineKind ? { machineKind } : {}),
+      ...(machineModelKind ? { machineModelKind } : {}),
       sourceId: session.getHostSourceId(),
       permissions: session.getPermissions(),
       // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.

@@ -29,7 +29,12 @@ import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
-import { defaultHostAppearance, resolveHostIcon, type HostAppearance } from "@/hosts/appearance";
+import {
+  defaultHostAppearance,
+  resolveHostIcon,
+  selectDetectedMachineIcon,
+  type HostAppearance,
+} from "@/hosts/appearance";
 import { HostConnectionLine, HostIconGlyph, HostLatencyLabel } from "@/hosts/host-icon";
 import {
   getHostRuntimeStore,
@@ -93,8 +98,8 @@ export function HostPickerOption({
   testID,
 }: HostPickerOptionProps): ReactElement {
   const status = useHostRuntimeConnectionStatus(serverId);
-  const detectedMachineKind = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.machineKind ?? null,
+  const detectedMachineKind = useSessionStore((state) =>
+    selectDetectedMachineIcon(state.sessions[serverId]?.serverInfo),
   );
   const resolvedIcon = resolveHostIcon({ appearance, detectedMachineKind });
   const [hovered, setHovered] = useState(false);

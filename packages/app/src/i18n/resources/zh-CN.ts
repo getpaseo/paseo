@@ -3536,7 +3536,16 @@ export const zhCN: TranslationResources = {
           accessibilityLabel: "图标，{{value}}",
           auto: "自动",
           autoDetected: "自动 ({{icon}})",
+          groups: {
+            mac: "Mac",
+            general: "通用",
+          },
           options: {
+            macbook: "MacBook",
+            imac: "iMac",
+            "mac-mini": "Mac mini",
+            "mac-studio": "Mac Studio",
+            "mac-pro": "Mac Pro",
             server: "服务器",
             laptop: "笔记本电脑",
             desktop: "台式机",
