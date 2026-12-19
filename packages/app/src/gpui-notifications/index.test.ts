@@ -1,7 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { normalizeNotificationPreferences } from "@getpaseo/protocol/notification-preferences";
 import { deliverAgentAttentionOsNotification } from "@/contexts/session-notifications";
-import { createNotificationOpenRouter } from "@/notification-open";
+import {
+  createNotificationOpenRouter,
+  type NotificationOpenSource,
+  type NotificationTap,
+} from "@/notification-open";
 import {
   createGpuiNotifications,
   type GpuiNotificationEvent,
@@ -63,8 +67,19 @@ class FakeNotificationsModule implements GpuiNotificationsApi {
   }
 }
 
-async function flush() {
-  for (let i = 0; i < 10; i++) await Promise.resolve();
+/** Wraps a source so a test can wait for the router to finish handling a tap. */
+function withAcknowledgements(source: NotificationOpenSource) {
+  const acknowledged: string[] = [];
+  return {
+    acknowledged,
+    source: {
+      ...source,
+      acknowledge(tap: NotificationTap) {
+        acknowledged.push(tap.id);
+        source.acknowledge(tap);
+      },
+    } satisfies NotificationOpenSource,
+  };
 }
 
 const agentData = {
@@ -263,16 +278,14 @@ describe("agent attention end to end", () => {
     }).start();
 
     expect(deliverPermissionRequest(gpui)).toBe(true);
-    await flush();
-    expect(module.shown).toHaveLength(1);
+    await vi.waitFor(() => expect(module.shown).toHaveLength(1));
     expect(module.shown[0].request).toMatchObject({
       title: "Permission needed",
       body: "Run npm test?",
     });
     module.emit(module.tapShown(0));
-    await flush();
 
-    expect(opened).toEqual([{ serverId: "host", agentId: "agent" }]);
+    await vi.waitFor(() => expect(opened).toEqual([{ serverId: "host", agentId: "agent" }]));
   });
 
   it("opens the agent from the tap that launched the app", async () => {
@@ -289,9 +302,8 @@ describe("agent attention end to end", () => {
       openTerminal: () => {},
       whenReadyToNavigate: async () => {},
     }).start();
-    await flush();
 
-    expect(opened).toEqual([{ serverId: "host", agentId: "agent" }]);
+    await vi.waitFor(() => expect(opened).toEqual([{ serverId: "host", agentId: "agent" }]));
   });
 
   it("does not open anything for a tap on a notification without a target", async () => {
@@ -299,8 +311,9 @@ describe("agent attention end to end", () => {
     const gpui = createGpuiNotifications(module);
     await gpui.sendNotification({ title: "Test notification" });
     const opened: unknown[] = [];
+    const { source, acknowledged } = withAcknowledgements(gpui.createOpenSource());
     createNotificationOpenRouter({
-      source: gpui.createOpenSource(),
+      source,
       openAgent: (target) => opened.push(target),
       openRoute: (route) => opened.push(route),
       openTerminal: (target) => opened.push(target),
@@ -308,8 +321,9 @@ describe("agent attention end to end", () => {
     }).start();
 
     module.emit(module.tapShown(0));
-    await flush();
 
+    // The router acknowledges a tap after it has finished routing it.
+    await vi.waitFor(() => expect(acknowledged).toEqual(["generated-1"]));
     expect(opened).toEqual([]);
   });
 });

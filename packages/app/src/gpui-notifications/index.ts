@@ -1,3 +1,4 @@
+import type { OsNotificationSender } from "@/contexts/session-notifications";
 import type { NotificationOpenSource, NotificationTap } from "@/notification-open";
 
 /**
@@ -33,11 +34,7 @@ export interface GpuiNotificationsApi {
   onEvent(listener: (event: GpuiNotificationEvent) => void): { remove: () => void };
 }
 
-export interface OsNotificationPayload {
-  title: string;
-  body?: string;
-  data?: Record<string, unknown>;
-}
+type OsNotificationPayload = Parameters<OsNotificationSender>[0];
 
 // The module hands back a flat string map and keeps it only while the app runs. The open target
 // is nested and arbitrary JSON, so it travels as one string under this key.

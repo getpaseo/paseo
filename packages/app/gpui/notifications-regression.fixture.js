@@ -1,30 +1,29 @@
 import { AppRegistry } from "react-native";
-import { getInitialEvent, getPermission, onEvent, show } from "@react-native-gpui/notifications";
+import { gpuiNotifications } from "../src/gpui-notifications/native";
 
 AppRegistry.registerComponent("Paseo", () => () => null);
 
-// Exercises the real native module through the same calls the app's GPUI seams make.
+// Drives the real native module through the binding the app's GPUI seams use, so a package
+// upgrade that changes its exports or behavior fails here.
 async function run() {
-  const permission = await getPermission();
-  if (!["granted", "denied", "notDetermined"].includes(permission)) {
-    throw new Error(`unexpected permission ${String(permission)}`);
-  }
-  console.log(`NOTIFICATIONS_REGRESSION_PERMISSION ${permission}`);
+  const granted = await gpuiNotifications.ensurePermission();
+  console.log(`NOTIFICATIONS_REGRESSION_PERMISSION ${granted}`);
 
-  const subscription = onEvent(() => {});
-  const initial = await getInitialEvent();
-  if (initial !== null) throw new Error("a fresh launch has no tap to hand over");
+  const source = gpuiNotifications.createOpenSource();
+  const unsubscribe = source.subscribe(() => {});
+  if ((await source.takeLaunchTap()) !== null) {
+    throw new Error("a fresh launch has no tap to hand over");
+  }
   console.log("NOTIFICATIONS_REGRESSION_LISTENING");
 
-  const id = await show({
+  const sent = await gpuiNotifications.sendNotification({
     title: "Paseo notification smoke test",
     body: "Posted from the native fixture",
-    data: { payload: JSON.stringify({ serverId: "host", agentId: "agent" }) },
+    data: { serverId: "host", agentId: "agent" },
   });
-  if (typeof id !== "string" || id.length === 0) throw new Error("show did not return an id");
-  console.log("NOTIFICATIONS_REGRESSION_SHOWN");
+  console.log(`NOTIFICATIONS_REGRESSION_SENT ${sent}`);
 
-  subscription.remove();
+  unsubscribe();
   console.log("NOTIFICATIONS_REGRESSION_COMPLETE");
 }
 setTimeout(() => {

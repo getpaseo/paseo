@@ -76,8 +76,8 @@ Tests bind `createGpuiNotifications` to a fake module; only `native.ts` requires
   `getDesktopHost()` exists, which GPUI never has. Linux and Windows report `granted`; a bundled
   macOS app prompts on its first notification.
 - The module hands `data` back only while the app that posted the notification is still running,
-  so the open target is stored in `data` and a tap on a notification from an earlier run opens
-  nothing. An unbundled macOS debug binary posts through AppleScript and reports no taps.
+  and remembers the 128 most recent notifications. The open target is stored in `data`, so a tap
+  on a notification from an earlier run, or one older than the 128 most recent, opens nothing. An unbundled macOS debug binary posts through AppleScript and reports no taps.
 - Paseo passes no notification id, so every send is its own notification.
 - Plugin notifications are not delivered on GPUI: `session-context` subscribes to them only when
   `!isNative`, and GPUI counts as native.
