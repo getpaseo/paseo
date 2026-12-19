@@ -30,6 +30,10 @@ export function getOverlayRoot(): HTMLElement {
   return el;
 }
 
+export function hasFocusInOverlayRoot(): boolean {
+  return document.getElementById("overlay-root")?.contains(document.activeElement) ?? false;
+}
+
 export const OVERLAY_Z = {
   floating: 10,
   modal: 20,

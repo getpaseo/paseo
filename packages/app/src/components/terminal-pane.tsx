@@ -1,3 +1,4 @@
+import { shouldDeferTerminalFocus } from "./terminal-autofocus";
 import { TerminalFind, type TerminalPaneFindHandle } from "@/terminal/find";
 import type { TerminalFindResult } from "@/terminal/runtime/terminal-emulator-runtime";
 import type { TerminalCharacterWidths } from "@/terminal/character-widths";
@@ -92,12 +93,7 @@ import {
   type TerminalResizeRequest,
 } from "./terminal-resize-debouncer";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import {
-  hasFocusManagingOverlay,
-  hasFocusedTextInput,
-  subscribeOverlays,
-  useKeyboardFocusSurface,
-} from "@/keyboard";
+import { hasFocusManagingOverlay, subscribeOverlays, useKeyboardFocusSurface } from "@/keyboard";
 import { isWeb } from "@/constants/platform";
 import {
   applyTerminalRendererReadyChange,
@@ -496,16 +492,7 @@ export function TerminalPane({
     const focusKey = `${scopeKey}:${terminalId}`;
     if (lastAutoFocusKeyRef.current === focusKey) return;
     function tryAutoFocus(): boolean {
-      if (isWeb) {
-        const active = document.activeElement;
-        const hasFocusedInput =
-          active instanceof HTMLElement &&
-          hasFocusedTextInput() &&
-          active.getClientRects().length > 0;
-        if (hasFocusManagingOverlay() || hasFocusedInput) {
-          return false;
-        }
-      }
+      if (isWeb && shouldDeferTerminalFocus()) return false;
       requestTerminalFocus();
       lastAutoFocusKeyRef.current = focusKey;
       return true;

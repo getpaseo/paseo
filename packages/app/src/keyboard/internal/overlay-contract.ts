@@ -1,5 +1,6 @@
 import type { RefObject } from "react";
 import type { KeyboardInputEvent } from "./overlays";
+export type ResolvedOverlayRegistration = OverlayRegistration & { manageFocus: boolean };
 export interface OverlayRegistration {
   active: boolean;
   layer: number;

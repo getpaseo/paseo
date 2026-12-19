@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { overlays, type OverlayEntry, type KeyboardInputEvent } from "./overlays";
-import type { OverlayRegistration } from "./overlay-contract";
+import type { ResolvedOverlayRegistration } from "./overlay-contract";
 type WebOverlayKeyHandler = (event: KeyboardInputEvent) => boolean;
 
 /** A DOM element, or a component handle that knows how to focus itself (such as a text input). */
@@ -375,10 +375,10 @@ export function useOverlayKeys({
   layer,
   keys,
   onKeyDown,
-  manageFocus = true,
+  manageFocus,
   initialFocus = "first-control",
   restoreFocusRef: preferredRestoreFocusRef,
-}: OverlayRegistration) {
+}: ResolvedOverlayRegistration) {
   const scopeRef = useRef<HTMLElement | null>(null);
   const keysRef = useRef(keys);
   keysRef.current = keys;

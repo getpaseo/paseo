@@ -6,7 +6,7 @@ export interface KeyboardInputEvent extends KeyboardShortcutInput {
   stopPropagation(): void;
 }
 export interface OverlayEntry {
-  manageFocus?: boolean;
+  manageFocus: boolean;
   getLayer(): number;
   getKeys(): readonly string[];
   onKeyDown(event: KeyboardInputEvent): boolean;
@@ -27,7 +27,7 @@ export function createOverlayRegistry() {
     getTop,
     getKeys: () => getTop()?.getKeys() ?? [],
     hasActive: () => entries.length > 0,
-    hasFocusManagingOverlay: () => entries.some((entry) => entry.manageFocus !== false),
+    hasFocusManagingOverlay: () => entries.some((entry) => entry.manageFocus),
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {

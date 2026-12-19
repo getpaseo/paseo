@@ -1,9 +1,9 @@
-import type { OverlayRegistration } from "./overlay-contract";
+import type { ResolvedOverlayRegistration } from "./overlay-contract";
 import { useLayoutEffect, useRef } from "react";
 import { overlays } from "./overlays";
 
 const setScope = (_node: unknown) => {};
-export function useOverlayKeys(input: OverlayRegistration) {
+export function useOverlayKeys(input: ResolvedOverlayRegistration) {
   const current = useRef(input);
   current.current = input;
   useLayoutEffect(() => {

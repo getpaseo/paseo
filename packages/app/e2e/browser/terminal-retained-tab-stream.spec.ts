@@ -9,7 +9,7 @@ import {
   waitForTerminalContent,
 } from "../support/helpers/terminal-perf";
 import { TerminalE2EHarness } from "../support/helpers/terminal-dsl";
-import { closeCommandCenter } from "../support/helpers/command-center";
+import { closeCommandCenter, focusCommandCenterTab } from "../support/helpers/command-center";
 
 interface AttachOverlayProbeWindow extends Window {
   __terminalAttachOverlaySeen?: boolean;
@@ -183,6 +183,11 @@ test.describe("retained terminal tab streams", () => {
     await expect(page.getByTestId("workspace-selection-count")).toHaveText("1 selected");
     await harness.switchToWorkspaceByShortcut(page);
     await harness.expectTerminalFocused(page);
+    await harness.typeCommandAndExpectOutput(page, {
+      terminalId: first.id,
+      command: "echo SELECTION_FOCUS_OK",
+      output: "SELECTION_FOCUS_OK",
+    });
     await expect(page.getByTestId("workspace-selection-count")).toHaveText("1 selected");
   });
 
@@ -201,8 +206,8 @@ test.describe("retained terminal tab streams", () => {
   });
 
   test("moving focus inside an overlay preserves deferred terminal focus", async ({ page }) => {
-    const { first } = await harness.returnToTerminalUnderCommandCenter(page);
-    await harness.moveFocusWithinCommandCenter(page);
+    const { first, overlay } = await harness.returnToTerminalUnderCommandCenter(page);
+    await focusCommandCenterTab(overlay, "Workspaces");
     await closeCommandCenter(page);
     await harness.expectTerminalFocused(page);
     await harness.typeCommandAndExpectOutput(page, {

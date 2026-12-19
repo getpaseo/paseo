@@ -64,18 +64,19 @@ export function resolveKeyboardFocusScope(input: {
     return "message-input";
   }
 
-  if (
-    candidates.some((element) => {
-      const editable = element as HTMLElement;
-      if (editable.isContentEditable) {
-        return true;
-      }
-      const tag = element.tagName.toLowerCase();
-      return tag === "input" || tag === "textarea" || tag === "select";
-    })
-  ) {
+  if (candidates.some(isEditableElement)) {
     return commandCenterOpen ? "command-center" : "editable";
   }
 
   return commandCenterOpen ? "command-center" : "other";
+}
+
+export function isEditableElement(element: Element): boolean {
+  const tag = element.tagName.toLowerCase();
+  return (
+    (element as HTMLElement).isContentEditable ||
+    tag === "input" ||
+    tag === "textarea" ||
+    tag === "select"
+  );
 }

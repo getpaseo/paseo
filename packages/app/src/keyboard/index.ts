@@ -8,6 +8,7 @@ export {
   getTopOverlayLayer,
   subscribeOverlays,
 } from "./internal/overlay-dispatch";
+export { isEditableElement } from "./focus-scope";
 export { hasFocusedTextInput, registerFocusedTextInput } from "./internal/focused-text-input";
 export { useKeyboardFocusSurface } from "./internal/use-focus-surface";
 export { KeyboardRoot } from "./internal/keyboard-root";

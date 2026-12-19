@@ -175,14 +175,6 @@ export class TerminalE2EHarness {
     return { first, overlay };
   }
 
-  async moveFocusWithinCommandCenter(page: Page): Promise<void> {
-    const panel = page.getByTestId("command-center-panel");
-    await expect(panel.getByTestId("command-center-input")).toBeFocused();
-    const workspaces = panel.getByRole("button", { name: "Workspaces", exact: true });
-    await workspaces.focus();
-    await expect(workspaces).toBeFocused();
-  }
-
   async closeOverlayAndFocusButtonBeforeRetry(page: Page): Promise<void> {
     // Give the browser clock a fixed origin before pausing it in the future.
     await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
