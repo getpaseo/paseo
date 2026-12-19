@@ -195,6 +195,7 @@ function createService(input?: {
   now?: () => number;
   bucket?: (version: string) => Promise<number>;
   pacing?: AppUpdatePacing;
+  stagedUpdateFile?: () => string;
   updateMode?: () => DesktopUpdateMode | Promise<DesktopUpdateMode>;
   reportSettingsError?: (error: unknown) => void;
   onDownloadProgress?: (progress: AppUpdateDownloadProgress | null) => void;
@@ -206,6 +207,7 @@ function createService(input?: {
     now: input?.now ?? (() => Date.parse("2026-04-28T12:00:00.000Z")),
     bucket: input?.bucket ?? (async () => 0.99),
     pacing: input?.pacing ?? unpaced,
+    stagedUpdateFile: input?.stagedUpdateFile,
     updateMode: input?.updateMode,
     reportSettingsError: input?.reportSettingsError,
     onDownloadProgress: input?.onDownloadProgress,
@@ -1375,6 +1377,7 @@ interface RunningApp {
   /** Finds `release` with an automatic check and finishes downloading it. */
   stage(release: RuntimeUpdateInfo): Promise<void>;
   quit(): Promise<boolean>;
+  installNow(): Promise<AppUpdateInstallResult>;
 }
 
 function startApp(
@@ -1383,6 +1386,7 @@ function startApp(
     now?: () => number;
     bucket?: (version: string) => Promise<number>;
     pacing?: AppUpdatePacing;
+    stagedUpdateFile?: () => string;
     updateMode?: () => DesktopUpdateMode;
   },
 ): RunningApp {
@@ -1390,6 +1394,7 @@ function startApp(
     now: options?.now ?? (() => START),
     bucket: options?.bucket ?? (async () => 0),
     pacing: options?.pacing,
+    stagedUpdateFile: options?.stagedUpdateFile,
     updateMode: options?.updateMode,
   });
   const app: RunningApp = {
@@ -1417,6 +1422,12 @@ function startApp(
         currentVersion: version,
         releaseChannel: "stable",
         signal: new AbortController().signal,
+      });
+    },
+    installNow() {
+      return service.downloadAndInstallUpdate({
+        currentVersion: version,
+        releaseChannel: "stable",
       });
     },
   };
@@ -1456,7 +1467,12 @@ async function createInstall(): Promise<Install> {
         now: () => now,
       });
       await pacing.start();
-      return startApp(version, { ...options, now: () => now, pacing });
+      return startApp(version, {
+        ...options,
+        now: () => now,
+        pacing,
+        stagedUpdateFile: () => path.join(userData, "app-update-staged.txt"),
+      });
     },
   };
 }
@@ -1723,6 +1739,73 @@ describe("automatic check interval", () => {
     mode = "automatic";
     app.publish(release);
     expect(await app.check(nightly)).toMatchObject({ hasUpdate: true, downloading: true });
+  });
+});
+
+describe("staged update across launches", () => {
+  for (const failure of ["rejected", "unreadable"] as const) {
+    it(`keeps a staged update when quit-time revalidation is ${failure}`, async () => {
+      const install = await createInstall();
+      const app = await install.launch("1.2.3");
+      await app.stage(pacedRelease("1.2.4"));
+      if (failure === "rejected") app.runtime.failNextCheck(new Error("ERR_CONNECTION_RESET"));
+      else app.runtime.nextCheck(null);
+      expect(await app.quit()).toBe(false);
+      install.advance(7 * HOUR_MS);
+      const relaunched = await install.launch("1.2.3");
+      relaunched.publish(pacedRelease("1.2.4"));
+      expect(await relaunched.check()).toMatchObject({ hasUpdate: true, readyToInstall: true });
+    });
+  }
+
+  it("loads a restored update into the runtime before installing after relaunch", async () => {
+    const install = await createInstall();
+    const app = await install.launch("1.2.3");
+    await app.stage(pacedRelease("1.2.4"));
+    // Persist the staged update, then relaunch inside the check interval.
+    app.runtime.failNextCheck(new Error("ERR_CONNECTION_RESET"));
+    expect(await app.quit()).toBe(false);
+    install.advance(HOUR_MS);
+    const relaunched = await install.launch("1.2.3");
+    relaunched.publish(pacedRelease("1.2.4"));
+    expect(await relaunched.check()).toMatchObject({ hasUpdate: true, readyToInstall: true });
+    expect(relaunched.runtime.downloadCallCount).toBe(0);
+    expect(relaunched.runtime.downloadedVersions).toEqual([]);
+
+    relaunched.publish(pacedRelease("1.2.4"));
+    const result = await relaunched.installNow();
+    expect(result.installed).toBe(true);
+    expect(relaunched.runtime.downloadCallCount).toBe(1);
+    expect(relaunched.runtime.downloadedVersions).toEqual(["1.2.4"]);
+    expect(relaunched.runtime.installedVersions).toEqual(["1.2.4"]);
+  });
+
+  it("persists the downloaded version when a superseded download finishes", async () => {
+    const install = await createInstall();
+    const app = await install.launch("1.2.3");
+    const first = pacedRelease("1.2.4");
+    const second = pacedRelease("1.2.6");
+    // Download 1.2.4, then a newer manifest (1.2.6) is admitted before it
+    // finishes; the finished download leaves the manifest at 1.2.6.
+    app.publish(first);
+    await app.check();
+    // A manual check, so the six-hour interval cannot leave this queued.
+    app.publish(second);
+    await app.check({ intent: "manual" });
+    app.runtime.finishUpdateDownload(first);
+    // Quit-time revalidation cannot read the feed, so the run persists what
+    // it keeps: the downloaded 1.2.4, not the manifest's 1.2.6.
+    app.runtime.nextCheck(null);
+    expect(await app.quit()).toBe(false);
+
+    const relaunched = await install.launch("1.2.3");
+    // The persisted version is the one actually downloaded (1.2.4), so the
+    // relaunched check reports 1.2.4 ready, not the never-downloaded 1.2.6.
+    expect(await relaunched.check()).toMatchObject({
+      hasUpdate: true,
+      readyToInstall: true,
+      latestVersion: "1.2.4",
+    });
   });
 });
 
