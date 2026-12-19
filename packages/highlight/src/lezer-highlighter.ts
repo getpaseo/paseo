@@ -74,8 +74,7 @@ function* highlightLinesInSteps(
   tree: Tree,
   lineCount: number,
 ): Generator<undefined, HighlightToken[][], void> {
-  const result: HighlightToken[][] = lines.slice(0, lineCount).map(() => []);
-  const tokens = new LineTokenWriter(code, lines, result);
+  const tokens = new LineTokenWriter(code, lines);
   let chunkFrom = 0;
   for (let first = 0; first < lineCount; first += LINES_PER_UNIT) {
     const last = Math.min(first + LINES_PER_UNIT, lineCount);
@@ -98,7 +97,7 @@ function* highlightLinesInSteps(
     yield;
   }
 
-  return tokens.finish();
+  return tokens.finish(lineCount);
 }
 
 export const { highlightCode, highlightCodeInSteps, highlightLine } =

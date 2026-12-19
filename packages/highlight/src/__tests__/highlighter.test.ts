@@ -1,5 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   highlightCodeWithBudget,
   highlightCode,
@@ -263,14 +263,34 @@ describe("highlightCodeInSteps", () => {
   });
 });
 
+/** A cancellation signal whose every check passes a whole time slice on the fake clock. */
+function sliceSpentOnEveryCheck(isAborted = () => false) {
+  return {
+    get aborted() {
+      vi.setSystemTime(Date.now() + 1000);
+      return isAborted();
+    },
+  };
+}
+
 describe("highlightCodeWithBudget", () => {
-  const largeSource = "const value = Math.max(42, 7);\n".repeat(24_000);
+  // Several bounded steps, so there is work left after the first one.
+  const source = "const value = Math.max(42, 7);\n".repeat(1000);
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it("yields to the event loop while producing identical output", async () => {
-    const expected = JSON.stringify(highlightCode(largeSource, "file.ts"));
+    const expected = JSON.stringify(highlightCode(source, "file.ts"));
     let turns = 0;
 
-    const actual = await highlightCodeWithBudget(largeSource, "file.ts", {
+    const actual = await highlightCodeWithBudget(source, "file.ts", {
+      signal: sliceSpentOnEveryCheck(),
       yieldToEventLoop: async () => {
         turns++;
         await setImmediate();
@@ -295,13 +315,17 @@ describe("highlightCodeWithBudget", () => {
   it("stops when cancelled between event-loop turns", async () => {
     const controller = new AbortController();
 
-    const result = await highlightCodeWithBudget(largeSource, "file.ts", {
+    let turns = 0;
+
+    const result = await highlightCodeWithBudget(source, "file.ts", {
       yieldToEventLoop: async () => {
+        turns++;
         controller.abort();
       },
-      signal: controller.signal,
+      signal: sliceSpentOnEveryCheck(() => controller.signal.aborted),
     });
 
+    expect(turns).toBe(1);
     expect(result).toBeNull();
   });
 });

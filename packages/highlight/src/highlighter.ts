@@ -32,8 +32,7 @@ function* highlightInSteps(
   const previewLines = previewLineCount(options.firstLines, lines.length);
   if (language === "diff") return yield* highlightEachLineInSteps(lines, diffLine, previewLines);
 
-  const result: HighlightToken[][] = lines.map(() => []);
-  const writer = new LineTokenWriter(code, lines, result);
+  const writer = new LineTokenWriter(code, lines);
   let written = 0;
 
   startEngine();
@@ -55,7 +54,7 @@ function* highlightInSteps(
       first = last;
 
       if (first === previewLines) {
-        yield previewOf(writer.finish(previewLines).slice(0, previewLines), lines);
+        yield previewOf(writer.finish(previewLines), lines);
       }
       yield;
     }

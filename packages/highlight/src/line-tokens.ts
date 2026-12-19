@@ -37,12 +37,14 @@ export function previewOf(highlighted: HighlightToken[][], lines: string[]): Hig
 export class LineTokenWriter {
   private line = 0;
   private lineFrom = 0;
+  private readonly rows: HighlightToken[][];
 
   constructor(
     private readonly code: string,
     private readonly lines: string[],
-    private readonly result: HighlightToken[][],
-  ) {}
+  ) {
+    this.rows = lines.map(() => []);
+  }
 
   write(from: number, to: number, style: HighlightStyle | null): void {
     while (from < to) {
@@ -53,20 +55,20 @@ export class LineTokenWriter {
         lineEnd = this.lineFrom + this.lines[this.line].length;
       }
       const end = Math.min(to, lineEnd);
-      if (end > from) appendToken(this.result[this.line], this.code.slice(from, end), style);
+      if (end > from) appendToken(this.rows[this.line], this.code.slice(from, end), style);
       from = end === lineEnd ? lineEnd + 1 : end;
     }
   }
 
   /**
-   * Every line's tokens. Each of the first `lineCount` lines that nothing was written to gets an
-   * empty one, so call this before handing those lines to a caller.
+   * The tokens of the first `lineCount` lines, which must have been written. A line nothing was
+   * written to gets an empty one.
    */
-  finish(lineCount = this.result.length): HighlightToken[][] {
-    for (let index = 0; index < lineCount; index++) {
-      const line = this.result[index];
-      if (line.length === 0) line.push({ text: "", style: null });
+  finish(lineCount = this.rows.length): HighlightToken[][] {
+    const finished = lineCount === this.rows.length ? this.rows : this.rows.slice(0, lineCount);
+    for (const row of finished) {
+      if (row.length === 0) row.push({ text: "", style: null });
     }
-    return this.result;
+    return finished;
   }
 }

@@ -1,17 +1,23 @@
 import { afterAll, beforeAll, expect, test, vi } from "vitest";
 
-// GPUI's V8 runtime has no TextEncoder, TextDecoder or TransformStream, and the
-// highlight engine reads all three as soon as it is imported. Remove the
-// platform's own, load the adapters, then highlight.
+// GPUI's V8 runtime has none of these, and the highlight engine needs them or a
+// stand-in. Remove the platform's own, load the adapters, then highlight.
+const MISSING_ON_GPUI = ["TextEncoder", "TextDecoder", "TransformStream", "atob", "btoa"] as const;
+
 const platform = {
   TextEncoder: globalThis.TextEncoder,
   TextDecoder: globalThis.TextDecoder,
   TransformStream: globalThis.TransformStream,
+  atob: globalThis.atob,
+  btoa: globalThis.btoa,
+  // The adapters replace these even where the platform has its own.
+  URL: globalThis.URL,
+  URLSearchParams: globalThis.URLSearchParams,
 };
 
 beforeAll(async () => {
   vi.resetModules();
-  for (const name of Object.keys(platform)) Reflect.deleteProperty(globalThis, name);
+  for (const name of MISSING_ON_GPUI) Reflect.deleteProperty(globalThis, name);
   await import("./text-encoding");
   await import("./web-globals");
 });
@@ -23,6 +29,7 @@ afterAll(() => {
 test("the highlight engine runs on the GPUI adapters", async () => {
   expect(globalThis.TextEncoder).not.toBe(platform.TextEncoder);
   expect(globalThis.TransformStream).toBeUndefined();
+  expect(globalThis.atob).not.toBe(platform.atob);
   // Started the way the app starts it on GPUI, so the engine compiles on first use.
   const { loadHighlightEngine } = await import("../../src/utils/highlight-engine.gpui");
   const { highlightCode } = await loadHighlightEngine();
