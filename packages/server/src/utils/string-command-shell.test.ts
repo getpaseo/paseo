@@ -1,5 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -88,6 +96,56 @@ describe("buildStringCommandShellInvocation", () => {
       ],
     });
   });
+
+  it.skipIf(process.platform !== "win32" && !hasBashOnPath()).each([0, 17])(
+    "runs the repository worktree install through the configured shell when npm exits %s",
+    (exitCode) => {
+      const worktree = mkdtempSync(join(tmpdir(), "paseo setup "));
+      tempDirs.push(worktree);
+      const binDir = join(worktree, "bin");
+      const scriptsDir = join(worktree, "scripts");
+      mkdirSync(binDir);
+      mkdirSync(scriptsDir);
+
+      const scriptName = "install-worktree-dependencies.mjs";
+      copyFileSync(
+        new URL(`../../../../scripts/${scriptName}`, import.meta.url),
+        join(scriptsDir, scriptName),
+      );
+      const config = JSON.parse(
+        readFileSync(new URL("../../../../paseo.json", import.meta.url), "utf8"),
+      ) as {
+        worktree: { setup: string[] };
+      };
+      const invocation = buildStringCommandShellInvocation({ command: config.worktree.setup[0] });
+      const isWindows = process.platform === "win32";
+      const shim = join(binDir, isWindows ? "npm.cmd" : "npm");
+      writeFileSync(
+        shim,
+        isWindows
+          ? `@echo off\r\necho %1:%SHARP_IGNORE_GLOBAL_LIBVIPS%\r\nexit /b ${exitCode}\r\n`
+          : `#!/bin/sh\nprintf '%s:%s\\n' "$1" "$SHARP_IGNORE_GLOBAL_LIBVIPS"\nexit ${exitCode}\n`,
+      );
+      if (!isWindows) chmodSync(shim, 0o755);
+
+      const pathKey =
+        Object.keys(process.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
+      const result = spawnSync(invocation.shell, invocation.args, {
+        cwd: worktree,
+        encoding: "utf8",
+        env: createStringCommandShellEnv({
+          ...process.env,
+          [pathKey]: `${binDir}${delimiter}${process.env[pathKey] ?? ""}`,
+          SHARP_IGNORE_GLOBAL_LIBVIPS: "0",
+        }),
+      });
+
+      expect(result.error).toBeUndefined();
+      expect(result.stdout.trim()).toBe("ci:1");
+      expect(result.status).not.toBeNull();
+      expect(result.status === 0).toBe(exitCode === 0);
+    },
+  );
 
   it("can preserve cmd command semantics on windows", () => {
     expect(
