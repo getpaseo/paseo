@@ -194,12 +194,7 @@ export class UsageSourceRegistry {
   private readonly backoff = new Map<string, BackoffState>();
   private readonly backoffTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly listeners = new Set<(entry: UsageReportEntry) => void>();
-  // Agents whose account was resolved only to place an observation. Kept apart from `byAgent`,
-  // which also decides the host list, so working does not add an agent's account to it.
-  private readonly observedAgents = new Map<
-    string,
-    Map<string, { sessionKey: string; reports: Promise<Map<string, KnownReport>> }>
-  >();
+  private readonly observationTails = new Map<string, Promise<void>>();
 
   constructor(
     private readonly now: () => number = Date.now,
@@ -232,7 +227,6 @@ export class UsageSourceRegistry {
     deletePrefixed(this.failures, prefix);
     deletePrefixed(this.backoff, prefix);
     this.clearPrefixedBackoffTimers(prefix);
-    this.observedAgents.clear();
     this.byTarget.clear();
     this.targetDiscovery.clear();
   }
@@ -289,20 +283,39 @@ export class UsageSourceRegistry {
    * keep their fetched values, and the cache keeps its fetch time, so the next refresh still
    * fetches them. An observation carries data only: it never fetches, so an agent's work never
    * spends the vendor's rate limit. With no successful report to merge into, it changes nothing.
-   * With no app listening, only reports a client already listed take the observation.
+   * With no listener or target, the agent's usage must have been listed first.
    */
   async observeUsage(agentId: string, observation: UsageObservation): Promise<void> {
     if (!observationHasData(observation) || !this.hasMergeableCache(observation.sourceId)) return;
-    const reports =
-      this.listeners.size > 0 || this.byTarget.size > 0
-        ? await this.observedReports(agentId, observation.sourceId)
-        : (this.byAgent.get(agentId)?.reports ?? new Map<string, KnownReport>());
-    for (const [id, report] of reports) {
-      if (
-        report.source.id === observation.sourceId &&
-        this.sources.get(report.source.id) === report.source
-      )
-        this.mergeObservation(id, observation);
+    if (this.listeners.size === 0 && this.byTarget.size === 0 && !this.byAgent.has(agentId)) return;
+    const source = this.sources.get(observation.sourceId);
+    const session = this.agents.usageSession(agentId);
+    if (!source || !session) return;
+
+    // Start reading the login as each observation arrives. Apply observations from the same
+    // agent and source in arrival order even if their credential reads finish out of order.
+    const reports = this.discoverSource(source, {
+      scope: {
+        kind: "session",
+        provider: session.provider,
+        model: session.model,
+        env: session.env,
+        launch: session.launch,
+        offline: true,
+      },
+    });
+    const key = `${agentId}\0${source.id}`;
+    const previous = this.observationTails.get(key);
+    const pending = (async () => {
+      const [, resolved] = await Promise.all([previous?.catch(() => undefined), reports]);
+      if (this.sources.get(source.id) !== source) return;
+      for (const id of resolved.keys()) this.mergeObservation(id, observation);
+    })();
+    this.observationTails.set(key, pending);
+    try {
+      await pending;
+    } finally {
+      if (this.observationTails.get(key) === pending) this.observationTails.delete(key);
     }
   }
 
@@ -318,52 +331,6 @@ export class UsageSourceRegistry {
       }
     }
     return false;
-  }
-
-  private async observedReports(
-    agentId: string,
-    sourceId: string,
-  ): Promise<Map<string, KnownReport>> {
-    const listed = this.byAgent.get(agentId)?.reports;
-    if (listed) return listed;
-    const session = this.agents.usageSession(agentId);
-    if (!session) {
-      this.observedAgents.delete(agentId);
-      return new Map();
-    }
-    let bySource = this.observedAgents.get(agentId);
-    const observed = bySource?.get(sourceId);
-    if (observed?.sessionKey === session.sessionKey) return observed.reports;
-    const source = this.sources.get(sourceId);
-    if (!source) return new Map();
-    const reports = this.discoverSource(source, {
-      scope: {
-        kind: "session",
-        provider: session.provider,
-        model: session.model,
-        env: session.env,
-        launch: session.launch,
-        offline: true,
-      },
-    });
-    const entry = { sessionKey: session.sessionKey, reports };
-    if (!bySource) {
-      bySource = new Map();
-      this.observedAgents.set(agentId, bySource);
-    }
-    bySource.set(sourceId, entry);
-    try {
-      const resolved = await reports;
-      // Retry empty offline discovery results (e.g. rotated token before next online discovery)
-      // instead of caching the miss for the rest of the agent session.
-      if (resolved.size === 0 && bySource.get(sourceId) === entry) {
-        bySource.delete(sourceId);
-      }
-      return resolved;
-    } catch (error) {
-      if (bySource.get(sourceId) === entry) bySource.delete(sourceId);
-      throw error;
-    }
   }
 
   private mergeObservation(id: string, observation: UsageObservation): void {
@@ -1030,9 +997,6 @@ export class UsageSourceRegistry {
     for (const id of this.byAgent.keys()) {
       if (!this.agents.hasAgent(id)) this.byAgent.delete(id);
     }
-    for (const id of this.observedAgents.keys()) {
-      if (!this.agents.hasAgent(id)) this.observedAgents.delete(id);
-    }
     this.mergeKnown();
   }
 
@@ -1152,6 +1116,11 @@ export class UsageSourceRegistry {
     sourceScope: UsageScope,
     forceRefresh: boolean,
   ): Promise<DiscoveredAccount[]> {
+    // Credentials can change under a running session. Each live observation must resolve
+    // its account from the current login, even while normal discovery is cached or in flight.
+    if (sourceScope.kind === "session" && sourceScope.offline) {
+      return DiscoveredAccountsSchema.parse(await source.discover(sourceScope));
+    }
     const sourceEpoch = this.discoveryEpochBySource.get(source.id) ?? 0;
     const baseKey = `${source.id}\0${stableJsonStringify(sourceScope)}`;
     const cacheKey = `${baseKey}\0${sourceEpoch}`;
