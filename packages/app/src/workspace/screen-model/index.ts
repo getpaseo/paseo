@@ -24,7 +24,6 @@ export type {
 export type { Readable } from "./internal/readable";
 export type {
   TerminalCreateConditions,
-  TerminalCreateQueue,
   TerminalCreateState,
   TerminalCreateView,
 } from "./internal/terminal-create-queue";

@@ -1099,13 +1099,22 @@ describe("WorkspaceScreenModel terminals", () => {
 
   it("queues while offline or unfocused and creates once the conditions allow it", async () => {
     const { ws, fake, model, finish } = createTerminalModel();
+    model.commands.tabs.open({ kind: "file", path: "left.ts" });
+    const rightTabId = model.commands.tabs.open({ kind: "file", path: "right.ts" })!;
+    const rightPaneId = model.commands.panes.split({
+      tabId: rightTabId,
+      targetPaneId: DEFAULT_PANE_ID,
+      position: "right",
+    })!;
     model.terminals.observe({ ...READY_TO_CREATE, isConnected: false });
 
-    model.commands.create.terminal({ paneId: "pane-2" });
+    model.commands.create.terminal({ paneId: rightPaneId });
+    // Focus moves while the request waits; the terminal still opens where it was asked to.
+    model.commands.panes.focus(DEFAULT_PANE_ID);
 
     expect(model.terminals.getSnapshot()).toEqual({
       tag: "queued",
-      request: { destination: { kind: "open", paneId: "pane-2" } },
+      request: { destination: { kind: "open", paneId: rightPaneId } },
     });
     expect(fake.terminalNotices).toEqual([{ kind: "queued" }]);
 
@@ -1118,7 +1127,11 @@ describe("WorkspaceScreenModel terminals", () => {
     await finish({ terminalId: "term-1" });
 
     expect(fake.terminalCreates).toHaveLength(1);
-    expect(paneTargets(fake, ws.key)).toEqual([{ kind: "terminal", terminalId: "term-1" }]);
+    expect(paneTargets(fake, ws.key, rightPaneId)).toEqual([
+      { kind: "file", path: "right.ts" },
+      { kind: "terminal", terminalId: "term-1" },
+    ]);
+    expect(paneTargets(fake, ws.key)).toEqual([{ kind: "file", path: "left.ts" }]);
   });
 
   it("waits for an observer when nothing is observing yet", () => {
