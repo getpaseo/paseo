@@ -34,6 +34,7 @@ import {
   getCheckoutWorktreeState,
   checkoutResolvedBranch,
   listBranchSuggestions,
+  listCheckoutCommits,
   setCheckoutBaseBranch,
   mergeToBase,
   mergeFromBase,
@@ -2806,6 +2807,29 @@ const x = 1;
 
     expect(realpathSync.native(mutatedCwd)).toBe(realpathSync.native(baseWorktreePath));
     expect(mutatedCwd).not.toBe(featureWorktree.worktreePath);
+  });
+
+  it.each([
+    ["main", "refs/heads/main"],
+    ["origin/main", "refs/remotes/origin/main"],
+  ])("updates and lists history from %s despite a same-named tag", async (name, ref) => {
+    setupRemoteTrackingMain(repoDir, tempDir);
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+    git("remote", "set-head", "origin", "main");
+    git("tag", name);
+    git("switch", "--detach");
+    commitFile(repoDir, "update.txt", "new base\n", "advance base");
+    const tip = git("rev-parse", "HEAD");
+    git("update-ref", ref, tip);
+    git("switch", "-c", "feature", `refs/tags/${name}`);
+
+    await mergeFromBase(repoDir, { baseRef: "main" });
+
+    expect(git("rev-parse", "HEAD")).toBe(tip);
+    const history = await listCheckoutCommits({ cwd: repoDir });
+    expect(history.baseRef).toBe(name);
+    expect(history.commits[0]).toMatchObject({ sha: tip, isOnBase: true });
   });
 
   it("merges from the most-ahead base ref (origin/main when it is ahead)", async () => {
