@@ -388,20 +388,28 @@ describe("UsageItemButton while its row resizes", () => {
       sources: [threeValues],
       complete: true,
     };
+    // Where three values stop fitting their labels depends on the font, so find it here: the widest
+    // row, in steps of 20, that shows only their values.
+    let narrowWidth = 260;
+    for (; narrowWidth > 60; narrowWidth -= 20) {
+      const probe = mountRow(renderItem(THREE_VALUES_STATE), narrowWidth);
+      await settle(probe.container);
+      if (!summaryText(probe.container).includes("5h")) break;
+    }
+    const fresh = mountRow(renderItem(THREE_VALUES_STATE), narrowWidth);
+    await settle(fresh.container);
+    expect(summaryText(fresh.container)).toBe("30%|31%|32%");
+
+    // One value fits its labels at that width as at 260, so the row's shrink changes nothing.
     const { container, resizeTo, render } = mountResizable(renderItem(STATE_1), 260);
     await settle(container);
-    // One value fits its labels at 190 as at 260, so the row's shrink changes nothing on screen.
-    await resizeTo(190);
+    await resizeTo(narrowWidth);
     expect(summaryText(container)).toContain("31% 5h");
 
-    // Three values do not fit their labels at 190 (they do at 260): only their values do.
+    // Three values do not fit their labels at that width: only their values do.
     render(renderItem(THREE_VALUES_STATE));
     await expect.poll(() => summaryText(container)).toContain("32%");
     await settle(container);
-
-    const fresh = mountResizable(renderItem(THREE_VALUES_STATE), 190);
-    await settle(fresh.container);
-    expect(summaryText(fresh.container)).toBe("30%|31%|32%");
     expect(summaryText(container)).toBe(summaryText(fresh.container));
   });
 });
