@@ -128,6 +128,28 @@ async function waitForCondition(
   throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
 }
 
+// The history the worker reports once its output has stopped: two reads in a row agree. A PTY
+// (ConPTY in particular) can deliver a trailing row after the program's last write returns.
+async function settledRetainedHistory(
+  manager: DaemonTerminalManager,
+  id: string,
+  restore: { mode: "full-snapshot"; scrollbackLines: number },
+): Promise<number> {
+  const read = async () =>
+    (await manager.replayTerminal(id, restore, () => {})).retainedHistoryLines;
+  let previous = await read();
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const current = await read();
+    if (current === previous) {
+      return current;
+    }
+    previous = current;
+  }
+  throw new Error("The worker's retained history never settled");
+}
+
 async function readReplay(manager: DaemonTerminalManager, id: string) {
   const chunks: Uint8Array[] = [];
   const metadata = await manager.replayTerminal(id, undefined, (event) => {
@@ -3007,6 +3029,8 @@ it.each([false, true])(
       }
     }
     try {
+      // Attach once the worker is quiet, so the replay and the reported count see the same rows.
+      const retainedBeforeAttach = await settledRetainedHistory(manager, session.id, restore);
       await viewers.attach(desktop, "healthy", restore);
       await viewers.attach(phone, "pressured", restore);
       await waitForCondition(
@@ -3014,12 +3038,7 @@ it.each([false, true])(
         15000,
       );
       const initial = payloads(phone)[0]!;
-      const { retainedHistoryLines: retainedBeforeBurst } = await manager.replayTerminal(
-        session.id,
-        restore,
-        () => {},
-      );
-      expect((await parse(initial)).history).toBe(retainedBeforeBurst);
+      expect((await parse(initial)).history).toBe(retainedBeforeAttach);
       pressure = true;
       session.send({ type: "input", data: "BURST" });
       await waitForCondition(() => payloads(phone).length >= 2, 15000);
@@ -3084,8 +3103,7 @@ it.each([false, true])(
       await waitForCondition(() => payloads(fresh).length === 1, 15000);
       const reattached = await parse(payloads(fresh)[0]!);
       // The worker is quiet after the echo, so a full reattach shows all the history it reports.
-      const { retainedHistoryLines } = await manager.replayTerminal(session.id, restore, () => {});
-      expect(reattached.history).toBe(retainedHistoryLines);
+      expect(reattached.history).toBe(await settledRetainedHistory(manager, session.id, restore));
       expect(reattached.text).toContain("row-16049");
       expect(reattached.text).toContain("ECHO:AFTER-CATCH-UP");
       expect(viewers.ended(desktop)).toHaveLength(0);
