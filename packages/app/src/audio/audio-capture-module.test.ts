@@ -279,6 +279,7 @@ test("stopCapture settles only after the device has closed", async () => {
   const closing = capture.nextStopBegins();
   const stopping = engine.stopCapture().then(() => (settled = true));
   await closing;
+  await untilIdle();
   expect(settled).toBe(false);
 
   capture.finishStop();
@@ -299,6 +300,7 @@ test("a start that outlives its destroyed engine rejects only after it has close
   const outcome = starting.catch(() => (rejected = true));
   capture.finishStart();
   await closing;
+  await untilIdle();
   expect(rejected).toBe(false);
   expect(capture.isCapturing()).toBe(true);
 
