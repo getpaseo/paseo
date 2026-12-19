@@ -1,11 +1,9 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import {
-  workspaceLabelKey,
-  type WorkspaceLabelDefinition,
-} from "@getpaseo/protocol/workspace-labels";
+import type { WorkspaceLabelDefinition } from "@getpaseo/protocol/workspace-labels";
 import { useMemo } from "react";
 import { create } from "zustand";
 import { HostWorkspaceLabelReplica } from "./internal/host-replica";
+import { resolveWorkspaceLabelDefinitions } from "./internal/definitions";
 import { mergeWorkspaceLabelCatalogs } from "./internal/merge";
 import { WorkspaceLabelManagerModel, WorkspaceLabelPickerModel } from "./internal/workflow-model";
 import { i18n } from "@/i18n/i18next";
@@ -94,29 +92,10 @@ export function useWorkspaceLabelDefinitions(
   serverId: string,
   names: readonly string[] | undefined,
 ): readonly WorkspaceLabelDefinition[] {
-  const hasNames = Boolean(names && names.length > 0);
   const catalog = useWorkspaceLabels((state) =>
-    hasNames ? state.hosts[serverId]?.labels : undefined,
+    names?.length ? state.hosts[serverId]?.labels : undefined,
   );
-  return useMemo(
-    () => selectWorkspaceLabelDefinitionsFromCatalog({ catalog, names }),
-    [catalog, names],
-  );
-}
-
-function selectWorkspaceLabelDefinitionsFromCatalog(input: {
-  catalog: readonly WorkspaceLabelDefinition[] | undefined;
-  names: readonly string[] | undefined;
-}): readonly WorkspaceLabelDefinition[] {
-  const { catalog, names } = input;
-  if (!names || names.length === 0 || !catalog || catalog.length === 0) {
-    return EMPTY_LABEL_DEFINITIONS;
-  }
-  const byKey = new Map(catalog.map((label) => [workspaceLabelKey(label.name), label]));
-  return names.flatMap((name) => {
-    const definition = byKey.get(workspaceLabelKey(name));
-    return definition ? [definition] : [];
-  });
+  return useMemo(() => resolveWorkspaceLabelDefinitions(catalog, names), [catalog, names]);
 }
 
 export function selectWorkspaceLabelDefinitions(input: {
@@ -124,13 +103,9 @@ export function selectWorkspaceLabelDefinitions(input: {
   serverId: string;
   names: readonly string[] | undefined;
 }): readonly WorkspaceLabelDefinition[] {
-  return selectWorkspaceLabelDefinitionsFromCatalog({
-    catalog: input.hostsById[input.serverId]?.labels,
-    names: input.names,
-  });
+  const { hostsById, serverId, names } = input;
+  return resolveWorkspaceLabelDefinitions(hostsById[serverId]?.labels, names);
 }
-
-const EMPTY_LABEL_DEFINITIONS: readonly WorkspaceLabelDefinition[] = [];
 
 interface HostConnection {
   client: DaemonClient;
