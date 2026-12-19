@@ -6,14 +6,15 @@ export function visibleFields(
   fields: readonly ProviderConfigField[],
   settings: Readonly<Record<string, JsonValue>>,
 ): ProviderConfigField[] {
-  const values: Record<string, JsonValue | undefined> = {
-    ...Object.fromEntries(
+  const values: Record<string, JsonValue | undefined> = Object.assign(
+    Object.create(null) as Record<string, JsonValue | undefined>,
+    Object.fromEntries(
       fields.flatMap((field) =>
         "default" in field && field.default !== undefined ? [[field.key, field.default]] : [],
       ),
     ),
-    ...settings,
-  };
+    settings,
+  );
   return fields.filter((field) => {
     if (!field.visibleWhen) return true;
     const expected = field.visibleWhen.equals;
@@ -24,6 +25,13 @@ export function visibleFields(
   });
 }
 
+/** A stored secret is an own, non-empty string: a key named like an Object property is not one. */
+function storedSecret(stored: Readonly<Record<string, string>>, key: string): string | undefined {
+  if (!Object.hasOwn(stored, key)) return undefined;
+  const value = stored[key];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
+}
+
 /** Keep only the secrets of visible secret fields: a hidden field's saved value never reaches hooks. */
 export function visibleSecrets(
   fields: readonly ProviderConfigField[],
@@ -32,7 +40,7 @@ export function visibleSecrets(
 ): Record<string, string> {
   return Object.fromEntries(
     visibleFields(fields, settings)
-      .filter((field) => field.type === "secret" && stored[field.key] !== undefined)
+      .filter((field) => field.type === "secret" && storedSecret(stored, field.key) !== undefined)
       .map((field) => [field.key, stored[field.key]]),
   );
 }
@@ -44,6 +52,9 @@ export function missingRequiredSecrets(
   secrets: Readonly<Record<string, string>>,
 ): string[] {
   return visibleFields(fields, settings)
-    .filter((field) => field.type === "secret" && field.required && !secrets[field.key])
+    .filter(
+      (field) =>
+        field.type === "secret" && field.required && storedSecret(secrets, field.key) === undefined,
+    )
     .map((field) => field.key);
 }

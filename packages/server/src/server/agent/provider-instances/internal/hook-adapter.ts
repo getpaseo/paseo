@@ -33,9 +33,9 @@ export interface InstanceHookAdapter {
   /** The settings form. Absent when the provider declares no settings. */
   readonly fields?: readonly ProviderConfigField[];
   /** Validate the saved settings and choose the secrets the hooks see. Throws `ProviderInstanceConfigurationError`. */
-  contextFor(input: InstanceHookInput): InstanceHookView;
+  contextFor(input: InstanceHookInput): InstanceHookView | Promise<InstanceHookView>;
   /** Throws `ProviderInstanceConfigurationError` when the view lacks something launching requires. */
-  assertLaunchable(view: InstanceHookView): void;
+  assertLaunchable(view: InstanceHookView): void | Promise<void>;
   resolve?(
     ctx: ProviderInstanceContext,
   ): Promise<ResolvedProviderInstance> | ResolvedProviderInstance;

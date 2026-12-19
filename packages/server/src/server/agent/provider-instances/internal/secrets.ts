@@ -12,12 +12,24 @@ const SecretsFileSchema = z.object({
 
 type SecretsFile = z.infer<typeof SecretsFileSchema>;
 
+/**
+ * Recorded as the owner of an ID whose directory could not be deleted. No provider ID can match it
+ * (IDs are lowercase letters, digits and dashes), so whichever provider claims the ID next removes
+ * the leftover directory first, even after a daemon restart.
+ */
+const FILES_REMAIN_OWNER = "(files remain)";
+
 export interface InstanceSecrets {
   get(id: string): Promise<Record<string, string>>;
   /** A string stores a secret, null clears it, and keys left out stay as they are. */
   set(id: string, updates: Readonly<Record<string, string | null>>): Promise<void>;
   /** Drops the instance's secrets and its recorded owner. */
   deleteInstance(id: string): Promise<void>;
+  /**
+   * Drops the instance's secrets but keeps the ID claimed, so the next provider to claim it
+   * removes the directory a failed deletion left behind before using the ID.
+   */
+  abandon(id: string): Promise<void>;
   /** The base provider this ID was last used with, or undefined when it never was. */
   owner(id: string): Promise<string | undefined>;
   setOwner(id: string, baseProvider: string): Promise<void>;
@@ -90,6 +102,16 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
         const { [id]: _secrets, ...instances } = file.instances;
         const { [id]: _owner, ...owners } = file.owners;
         await write({ version: 1, instances, owners });
+      }),
+    abandon: (id) =>
+      serialized(async () => {
+        const file = await read();
+        const { [id]: _secrets, ...instances } = file.instances;
+        await write({
+          version: 1,
+          instances,
+          owners: { ...file.owners, [id]: FILES_REMAIN_OWNER },
+        });
       }),
     owner: (id) =>
       serialized(async () => {

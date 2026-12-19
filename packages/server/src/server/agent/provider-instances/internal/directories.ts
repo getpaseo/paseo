@@ -4,7 +4,11 @@ import { PROVIDER_ID_PATTERN } from "@getpaseo/protocol/provider-config";
 import { ensurePrivateDirectoryAsync } from "../../../private-files.js";
 
 export interface InstanceDirectories {
-  /** The instance's directory path, without creating it. Throws on an invalid instance ID. */
+  /**
+   * The instance's directory path, without creating it. The daemon home keeps the spelling it was
+   * given, because Linux treats composed and decomposed forms as different directories. Throws on
+   * an invalid instance ID.
+   */
   pathFor(id: string): string;
   /** Create the directory (mode 0700) if needed and return its path. */
   ensure(id: string): Promise<string>;
@@ -20,7 +24,7 @@ export function createInstanceDirectories(paseoHome: string): InstanceDirectorie
     if (!PROVIDER_ID_PATTERN.test(id)) {
       throw new Error(`Provider ID "${id}" must match ${PROVIDER_ID_PATTERN}.`);
     }
-    return path.join(root, id).normalize("NFC");
+    return path.join(root, id);
   }
 
   return {

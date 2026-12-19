@@ -107,7 +107,8 @@ export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
   /** The ID of the registered provider this instance extends. */
   readonly baseProvider: string;
   /**
-   * The instance's own directory: absolute, NFC-normalized, no trailing slash, mode 0700.
+   * The instance's own directory: absolute, no trailing slash, mode 0700. It keeps the daemon home's own spelling,
+   * so a consumer that needs one Unicode form (for example, to hash the path) normalizes it.
    * Absent unless the user's configuration turns it on.
    */
   readonly instanceDir?: string;

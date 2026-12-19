@@ -166,6 +166,25 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   let pending: Promise<ResolvedRuntime> | undefined;
   let removed = false;
   let claimed: Promise<void> | undefined;
+  // Everything that touches the instance's state while it is live. Cleanup waits for all of it, so
+  // a launch that was already running never writes into an ID that has been released.
+  const active = new Set<Promise<unknown>>();
+
+  function track<T>(work: Promise<T>): Promise<T> {
+    const settled: Promise<unknown> = work
+      .catch(() => {})
+      .finally(() => {
+        active.delete(settled);
+      });
+    active.add(settled);
+    return work;
+  }
+
+  function assertNotRemoved(): void {
+    if (removed) {
+      throw new ProviderInstanceConfigurationError(`Provider "${id}" was removed.`);
+    }
+  }
 
   // Secrets reach hooks only through `ctx.secrets`, so a secret saved in the settings is ignored.
   function savedSettings(): Record<string, JsonValue> {
@@ -175,7 +194,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   }
 
   async function readView(): Promise<InstanceHookView> {
-    return adapter.contextFor({
+    return await adapter.contextFor({
       settings: savedSettings(),
       stored: await storage.secrets.get(id),
     });
@@ -200,24 +219,26 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   }
 
   async function waitUntilUsable(): Promise<void> {
-    if (removed) {
-      throw new ProviderInstanceConfigurationError(`Provider "${id}" was removed.`);
-    }
+    assertNotRemoved();
     await storage.whenRetired(id);
+    assertNotRemoved();
     claimed ??= storage.claim(id, baseProvider).catch((error: unknown) => {
       claimed = undefined;
       throw error;
     });
     await claimed;
+    assertNotRemoved();
   }
 
   async function resolve(): Promise<ResolvedRuntime> {
     await waitUntilUsable();
     const view = await readView();
-    adapter.assertLaunchable(view);
+    await adapter.assertLaunchable(view);
+    assertNotRemoved();
     const instanceDir = override.instanceDir ? await storage.directories.ensure(id) : undefined;
     const ctx = contextFrom(view, instanceDir);
     const resolved = (await adapter.resolve?.(ctx)) ?? {};
+    assertNotRemoved();
     await adapter.prepare?.(ctx);
     return {
       resolved,
@@ -233,12 +254,13 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   }
 
   function resolveOnce(): Promise<ResolvedRuntime> {
+    assertNotRemoved();
     if (!pending) {
       const attempt: Promise<ResolvedRuntime> = resolve().catch((error: unknown) => {
         if (pending === attempt) pending = undefined;
         throw error;
       });
-      pending = attempt;
+      pending = track(attempt);
     }
     return pending;
   }
@@ -250,37 +272,48 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   async function runCleanupHook(inFlight: Promise<ResolvedRuntime> | undefined): Promise<void> {
     if (!adapter.cleanup) return;
     if ((await storage.secrets.owner(id)) !== baseProvider) return;
-    const ctx = contextFrom(await readView(), instanceDirectory());
-    await adapter.cleanup(ctx, await resolvedForCleanup(inFlight, ctx));
+    const view = await readView();
+    const ctx = contextFrom(view, instanceDirectory());
+    await adapter.cleanup(ctx, await resolvedForCleanup(inFlight, view, ctx));
   }
 
   /**
    * What the provider's cleanup receives. Cleanup also runs for an instance that can no longer
-   * launch, such as one whose required key was cleared, and then gets an empty result.
+   * launch, such as one whose required key was cleared: its resolve hook is not run, and cleanup
+   * gets an empty result.
    */
   async function resolvedForCleanup(
     inFlight: Promise<ResolvedRuntime> | undefined,
+    view: InstanceHookView,
     ctx: ProviderInstanceContext,
   ): Promise<ResolvedProviderInstance> {
     try {
-      return inFlight ? (await inFlight).resolved : ((await adapter.resolve?.(ctx)) ?? {});
+      if (inFlight) return (await inFlight).resolved;
+      await adapter.assertLaunchable(view);
+      return (await adapter.resolve?.(ctx)) ?? {};
     } catch {
       return {};
     }
   }
 
-  /** Delete both even when the first fails, so one stuck file never keeps the keys. */
+  /**
+   * Delete the directory and the secrets even when one fails, so one stuck file never keeps the
+   * keys. A directory that cannot be deleted leaves the ID marked, so whichever provider claims it
+   * next removes the directory first, including after a daemon restart.
+   */
   async function removeOwnedState(): Promise<void> {
     const failures: unknown[] = [];
-    for (const remove of [
-      () => storage.directories.remove(id),
-      () => storage.secrets.deleteInstance(id),
-    ]) {
-      try {
-        await remove();
-      } catch (error) {
-        failures.push(error);
-      }
+    let directoryRemoved = true;
+    try {
+      await storage.directories.remove(id);
+    } catch (error) {
+      directoryRemoved = false;
+      failures.push(error);
+    }
+    try {
+      await (directoryRemoved ? storage.secrets.deleteInstance(id) : storage.secrets.abandon(id));
+    } catch (error) {
+      failures.push(error);
     }
     if (failures.length === 1) throw failures[0];
     if (failures.length > 1) {
@@ -319,10 +352,14 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       if (unknown.length > 0) {
         throw new Error(`Provider "${id}" has no secret fields named: ${unknown.join(", ")}.`);
       }
-      await waitUntilUsable();
-      await storage.secrets.set(id, updates);
-      pending = undefined;
-      return storage.secrets.secretStatus(id, secretKeys);
+      return track(
+        (async () => {
+          await waitUntilUsable();
+          await storage.secrets.set(id, updates);
+          pending = undefined;
+          return storage.secrets.secretStatus(id, secretKeys);
+        })(),
+      );
     },
 
     async cleanup() {
@@ -333,6 +370,8 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       // Only the deletion blocks a replacement. A provider hook that fails leaves the daemon's
       // files removed, so the failure is reported once they are.
       await storage.retire(id, async () => {
+        // A launch already under way finishes first; nothing it wrote survives the deletion below.
+        await Promise.all(active);
         try {
           await runCleanupHook(inFlight);
         } catch (error) {
