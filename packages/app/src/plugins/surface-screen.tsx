@@ -5,6 +5,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import X from "lucide-react-native/icons/x";
 import { useCallback, useMemo, type ComponentType } from "react";
 import { Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { HeaderIconBadge } from "@/components/headers/header-icon-badge";
@@ -120,6 +121,8 @@ function SurfaceRenderer({
 }) {
   const navigation = usePluginHostNavigation(host.id);
   const openScreen = usePluginOpenScreen(plugin);
+  const insets = useSafeAreaInsets();
+  const safeAreaInsets = useMemo(() => Object.freeze({ bottom: insets.bottom }), [insets.bottom]);
   const occurrenceContext = useMemo(
     () => ({
       occurrenceKey: `plugin-surface:${host.id}:${plugin.id}:${surfaceKey}`,
@@ -138,6 +141,7 @@ function SurfaceRenderer({
             navigation={navigation}
             params={params}
             openScreen={openScreen}
+            safeAreaInsets={safeAreaInsets}
           />
         </PluginSurfaceScope>
       </MarkdownOccurrenceContext.Provider>
@@ -276,6 +280,33 @@ export function PluginSurfaceScreenView({
     [hostFilter, onClose],
   );
 
+  const body =
+    plugin && surface ? (
+      <SurfaceErrorBoundary
+        key={`${serverId}/${pluginId}/${identity?.kind}/${identity?.id ?? ""}`}
+        installation={plugin}
+        Surface={surface.Component}
+      >
+        <ThemedSurfaceRenderer
+          Surface={surface.Component}
+          plugin={plugin}
+          surfaceKey={identity ? `${identity.kind}:${identity.id}` : "unknown"}
+          host={host}
+          layout={layout}
+          params={params}
+          focused={focused}
+          uniProps={pluginThemeMapping}
+        />
+      </SurfaceErrorBoundary>
+    ) : (
+      <PluginSurfacePlaceholder
+        status={placeholderStatus}
+        blocked={clientDecision === "declined"}
+        serverId={serverId}
+        pluginId={pluginId}
+      />
+    );
+
   return (
     <View style={styles.screen}>
       {compact ? (
@@ -289,32 +320,12 @@ export function PluginSurfaceScreenView({
       ) : (
         <ScreenHeader left={headerLeft} right={headerRight} />
       )}
-      <BottomSafeAreaInset style={styles.body} testID="plugin-surface-body">
-        {plugin && surface ? (
-          <SurfaceErrorBoundary
-            key={`${serverId}/${pluginId}/${identity?.kind}/${identity?.id ?? ""}`}
-            installation={plugin}
-            Surface={surface.Component}
-          >
-            <ThemedSurfaceRenderer
-              Surface={surface.Component}
-              plugin={plugin}
-              surfaceKey={identity ? `${identity.kind}:${identity.id}` : "unknown"}
-              host={host}
-              layout={layout}
-              params={params}
-              focused={focused}
-              uniProps={pluginThemeMapping}
-            />
-          </SurfaceErrorBoundary>
-        ) : (
-          <PluginSurfacePlaceholder
-            status={placeholderStatus}
-            blocked={clientDecision === "declined"}
-            serverId={serverId}
-            pluginId={pluginId}
-          />
-        )}
+      <BottomSafeAreaInset
+        style={styles.body}
+        testID="plugin-surface-body"
+        applyPadding={!(plugin && surface?.safeAreaBottom === false)}
+      >
+        {body}
       </BottomSafeAreaInset>
     </View>
   );

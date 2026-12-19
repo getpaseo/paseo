@@ -133,4 +133,23 @@ describe("BottomSafeAreaInset", () => {
     expect(bottomBarRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 1);
     expect(queryEl(host, "descendant-insets").textContent).toBe("0|0|0|0");
   });
+
+  it("omits bottom padding and preserves descendant bottom inset when applyPadding is false", () => {
+    const host = mount(
+      <SafeAreaInsetsContext.Provider value={INSETS_48}>
+        <BottomSafeAreaInset style={FILL_STYLE} testID="host-boundary" applyPadding={false}>
+          <BottomPinnedSurface />
+        </BottomSafeAreaInset>
+      </SafeAreaInsetsContext.Provider>,
+    );
+
+    const frameRect = host.getBoundingClientRect();
+    const boundary = queryEl(host, "host-boundary");
+    const bottomBarRect = queryEl(host, "bottom-bar").getBoundingClientRect();
+
+    expect(getComputedStyle(boundary).paddingBottom).toBe("0px");
+    expect(bottomBarRect.bottom).toBeLessThanOrEqual(frameRect.bottom + 1);
+    expect(bottomBarRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 1);
+    expect(queryEl(host, "descendant-insets").textContent).toBe("24|0|48|0");
+  });
 });

@@ -238,7 +238,9 @@ describe("plugin panel SDK boundary", () => {
         openScreen({ screenId: "details", params: { agentId: params.agentId } });
         return null;
       }
-      function Screen({ params, openScreen }: PluginScreenProps) {
+      function Screen({ params, openScreen, safeAreaInsets }: PluginScreenProps) {
+        const bottomInset: number | undefined = safeAreaInsets?.bottom;
+        void bottomInset;
         openScreen({ screenId: "other", params: { from: params.from ?? "screen" } });
         // @ts-expect-error screen params must be strings
         openScreen({ screenId: "other", params: { count: 1 } });
@@ -246,6 +248,9 @@ describe("plugin panel SDK boundary", () => {
       }
       function contribute(client: PluginClientContext) {
         client.addScreen({ id: "details", title: "Details", Component: Screen });
+        client.addScreen({ id: "edge", title: "Edge", Component: Screen, safeAreaBottom: false });
+        // @ts-expect-error safeAreaBottom must be a boolean
+        client.addScreen({ id: "bad-safe-area", title: "Bad", Component: Screen, safeAreaBottom: "false" });
         client.addWorkspacePanel({ id: "old-workspace", title: "Old", icon: "File", context: "workspace", Component: OldWorkspace });
         client.addWorkspacePanel({ id: "old-agent", title: "Old", icon: "File", context: "agent", Component: OldAgent });
         client.addWorkspacePanel({ id: "workspace", title: "Workspace", icon: "File", locations: ["explorer"], minWidth: 480, Component: OldWorkspace });
