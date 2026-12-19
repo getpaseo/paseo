@@ -1,4 +1,4 @@
-import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
+import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceHostPort, WorkspaceRenameSubject, WorkspaceRenameTarget } from "./host";
 import { createSubscribers, type Readable } from "./readable";
@@ -21,7 +21,7 @@ export interface WorkspaceDialogs extends Readable<WorkspaceDialogsState> {
   openImportSheet(): void;
   closeImportSheet(): void;
   /** Opens the rename dialog for a terminal or agent tab. Other tabs cannot be renamed. */
-  openRenameTab(tab: Pick<WorkspaceTabDescriptor, "target">): void;
+  openRenameTab(tab: { target: WorkspaceTabTarget }): void;
   /**
    * Renames the tab the dialog was opened for, even if the screen has moved on since. Does nothing
    * when no rename dialog is open. Rejects with the reason to show the user.
@@ -49,9 +49,7 @@ function renameViewOf(subject: WorkspaceRenameSubject, currentTitle: string): Re
     : { kind: "agent", id: subject.agentId, currentTitle };
 }
 
-function renameSubjectOf(
-  tab: Pick<WorkspaceTabDescriptor, "target">,
-): WorkspaceRenameSubject | null {
+function renameSubjectOf(tab: { target: WorkspaceTabTarget }): WorkspaceRenameSubject | null {
   const { target } = tab;
   return target.kind === "terminal" || target.kind === "agent" ? target : null;
 }

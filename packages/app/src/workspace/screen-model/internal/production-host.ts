@@ -51,14 +51,6 @@ function createBrowser(input?: { url?: string; sourceBrowserId?: string }): stri
   return browserId;
 }
 
-function requireConnectedClient(serverId: string) {
-  const client = getHostRuntimeStore().getClient(serverId);
-  if (!client) {
-    throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
-  }
-  return client;
-}
-
 function refreshTerminalList({
   serverId,
   workspaceId,
@@ -69,30 +61,40 @@ function refreshTerminalList({
   });
 }
 
-function requireClient(serverId: string) {
+/** The host's client. A caller names the copy its users see when the host has none. */
+function requireClient(
+  serverId: string,
+  unavailable: "common.errors.daemonClientUnavailable" | "workspace.terminal.hostDisconnected",
+) {
   const client = getHostRuntimeStore().getClient(serverId);
   if (!client) {
-    throw new Error(i18n.t("common.errors.daemonClientUnavailable"));
+    throw new Error(i18n.t(unavailable));
   }
   return client;
 }
 
 const PRODUCTION_SCRIPTS: Omit<WorkspaceHostPort["scripts"], "notifyFailure"> = {
   async start({ serverId, workspaceId, scriptName }) {
-    const result = await requireClient(serverId).startWorkspaceScript(workspaceId, scriptName);
+    const result = await requireClient(
+      serverId,
+      "common.errors.daemonClientUnavailable",
+    ).startWorkspaceScript(workspaceId, scriptName);
     if (result.error) {
       throw new Error(result.error);
     }
     return { terminalId: result.terminalId ?? null };
   },
   async stop({ serverId, scriptName, terminalId }) {
-    const client = requireClient(serverId);
+    const client = requireClient(serverId, "common.errors.daemonClientUnavailable");
     if (!terminalId || !(await client.killTerminal(terminalId)).success) {
       throw new Error(i18n.t("workspace.scripts.states.stopFailed", { scriptName }));
     }
   },
   async openTunnel({ serverId, workspaceId, scriptName, providerId }) {
-    const result = await requireClient(serverId).openWorkspaceScriptTunnel({
+    const result = await requireClient(
+      serverId,
+      "common.errors.daemonClientUnavailable",
+    ).openWorkspaceScriptTunnel({
       workspaceId,
       scriptName,
       providerId,
@@ -102,7 +104,10 @@ const PRODUCTION_SCRIPTS: Omit<WorkspaceHostPort["scripts"], "notifyFailure"> = 
     }
   },
   async closeTunnel({ serverId, workspaceId, scriptName }) {
-    const result = await requireClient(serverId).closeWorkspaceScriptTunnel({
+    const result = await requireClient(
+      serverId,
+      "common.errors.daemonClientUnavailable",
+    ).closeWorkspaceScriptTunnel({
       workspaceId,
       scriptName,
     });
@@ -115,7 +120,7 @@ const PRODUCTION_SCRIPTS: Omit<WorkspaceHostPort["scripts"], "notifyFailure"> = 
 
 const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
   async create({ serverId, workspaceId, directory, profile }) {
-    const client = requireConnectedClient(serverId);
+    const client = requireClient(serverId, "workspace.terminal.hostDisconnected");
     const launch = profile ? resolveTerminalProfileLaunch(profile, "") : undefined;
     const defaultColors = getActiveTerminalDefaultColors();
     const payload = launch
@@ -158,7 +163,7 @@ const PRODUCTION_RENAMES: WorkspaceHostPort["renames"] = {
     return agent?.title ?? "";
   },
   async rename({ serverId, workspaceId, directory, subject, title }) {
-    const client = requireConnectedClient(serverId);
+    const client = requireClient(serverId, "workspace.terminal.hostDisconnected");
     if (subject.kind === "terminal") {
       const result = await client.renameTerminal({ terminalId: subject.terminalId, title });
       if (!result.success) {
