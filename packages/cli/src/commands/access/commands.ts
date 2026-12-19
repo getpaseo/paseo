@@ -6,6 +6,7 @@ import {
   type AccessPermissionPreset,
   type AccessPolicy,
 } from "@getpaseo/protocol/access";
+import { composeInviteLinks, type InviteLinks } from "@getpaseo/protocol/invite-links";
 import type {
   CommandError,
   CommandOptions,
@@ -22,7 +23,6 @@ import {
   type AccessControl,
   type RevokeTarget,
 } from "./control.js";
-import { composeInviteLinks, type InviteLinks } from "./invite-links.js";
 
 async function withAccessControl<T>(
   options: CommandOptions,

@@ -1,17 +1,19 @@
+import { encodeConnectionOffer, parseConnectionOfferFromUrl } from "./connection-offer.js";
 import {
-  encodeConnectionOffer,
-  parseConnectionOfferFromUrl,
-} from "@getpaseo/protocol/connection-offer";
-import {
-  isLocalWebSocketUrl,
+  isLoopbackHostname,
+  normalizeHostname,
   parseHostPort,
   serializeConnectionUriForStorage,
   serializeRelayConnectionUri,
-} from "@getpaseo/protocol/daemon-endpoints";
-
-import type { DirectEndpoint } from "./control.js";
+} from "./daemon-endpoints.js";
 
 const OFFER_FRAGMENT = "#offer=";
+
+export interface DirectEndpoint {
+  /** `host:port`, with IPv6 hosts bracketed. */
+  hostPort: string;
+  useTls: boolean;
+}
 
 export interface InviteLinks {
   /** Opens the Paseo app already paired, through the relay. */
@@ -48,6 +50,7 @@ function composeRelayLinks(token: string, pairingUrl: string | null): InviteLink
     return {};
   }
   const invited = { ...offer, invite: token };
+  // The parser found an offer, so the fragment is in the URL.
   const appBase = pairingUrl.slice(0, pairingUrl.indexOf(OFFER_FRAGMENT));
   return {
     app: `${appBase}${OFFER_FRAGMENT}${encodeConnectionOffer(invited)}`,
@@ -59,18 +62,30 @@ function composeDirectLink(token: string, endpoint: DirectEndpoint | null): Invi
   if (!endpoint) {
     return {};
   }
-  let parts;
   try {
-    parts = parseHostPort(endpoint.hostPort);
+    const parts = parseHostPort(endpoint.hostPort);
+    const host = parts.isIpv6 ? `[${parts.host}]` : parts.host;
+    // The URL parser canonicalizes every spelling of an address (`0:0:0:0:0:0:0:0` is `::`).
+    const dialable = new URL(`ws://${host}:${parts.port}/ws`);
+    if (isUnreachableFromTeammate(dialable)) {
+      return {};
+    }
+    return {
+      direct: serializeConnectionUriForStorage({
+        ...parts,
+        useTls: endpoint.useTls,
+        invite: token,
+      }),
+    };
   } catch {
+    // Not an address a teammate could dial, such as an unbracketed IPv6 address.
     return {};
   }
-  const unspecified = parts.host === "0.0.0.0" || parts.host === "::";
-  const host = parts.isIpv6 ? `[${parts.host}]` : parts.host;
-  if (unspecified || isLocalWebSocketUrl(`ws://${host}:${parts.port}/ws`)) {
-    return {};
-  }
-  return {
-    direct: serializeConnectionUriForStorage({ ...parts, useTls: endpoint.useTls, invite: token }),
-  };
+}
+
+const UNSPECIFIED_HOSTS = new Set(["0.0.0.0", "::", "::ffff:0:0"]);
+
+function isUnreachableFromTeammate(url: URL): boolean {
+  const host = normalizeHostname(url);
+  return UNSPECIFIED_HOSTS.has(host) || isLoopbackHostname(host);
 }

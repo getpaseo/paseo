@@ -188,6 +188,7 @@ import {
   isValidEd25519PublicKeyB64,
   type AccessChallenge,
   type AccessService,
+  type AccessTransport,
   type ProvenDeviceIdentity,
 } from "./access/index.js";
 import { resolveSessionAdmission } from "./session-admission-auth.js";
@@ -2158,7 +2159,7 @@ export class VoiceAssistantWebSocketServer {
       getAccessCallerContext: () => ({
         accountId: connection?.accountId,
         provenDevice: connection?.provenDevice,
-        isLocalIpc: connection?.authMethod === "local_credential",
+        transport: connection ? this.accessTransportOf(connection) : undefined,
         sessionId: connection?.session.getSessionId(),
       }),
       onAccessPolicyApplied: (event) => {
@@ -3585,6 +3586,13 @@ export class VoiceAssistantWebSocketServer {
     this.broadcastServerInfoUpdate();
     this.connectedClientsNotifier.notify();
     return 0;
+  }
+
+  private accessTransportOf(connection: SessionConnection): AccessTransport {
+    if (connection.authMethod === "local_credential") {
+      return "local_ipc";
+    }
+    return this.connectionUsesRelayTransport(connection) ? "relay" : "direct";
   }
 
   private connectionUsesRelayTransport(connection: SessionConnection): boolean {
