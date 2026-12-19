@@ -2293,7 +2293,7 @@ describe("subagents", () => {
         sessionId: "child-1",
         parentSessionId: "parent",
         toolCallId: "call_inv_1",
-        capabilities: [],
+        capabilities: ["session.subsession"],
         restoration: "parent",
         title: "Code Scout",
         description: "Check hello.txt",
@@ -2304,7 +2304,7 @@ describe("subagents", () => {
         sessionId: "grandchild-2",
         parentSessionId: "child-2",
         toolCallId: "child-2:call:0:0",
-        capabilities: [],
+        capabilities: ["session.subsession"],
         restoration: "parent",
         title: "Deep Helper",
         description: "Nested task",
@@ -4823,6 +4823,7 @@ describe("subagents", () => {
           type: "session.opened",
           sessionId: "nest-a",
           parentSessionId: "nested-baseline-parent",
+          capabilities: expect.arrayContaining(["session.subsession"]),
         }),
       );
       expect(events).toContainEqual(

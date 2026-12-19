@@ -1171,7 +1171,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       sessionId: child.id,
       parentSessionId: child.parentId,
       ...(child.toolCallId ? { toolCallId: child.toolCallId } : {}),
-      capabilities: [],
+      capabilities: child.depth < MAX_SUBAGENT_DEPTH ? ["session.subsession"] : [],
       restoration: "parent",
       ...(title ? { title } : {}),
       ...(child.prompt ? { description: child.prompt } : {}),
