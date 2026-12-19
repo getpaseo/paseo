@@ -1247,7 +1247,11 @@ const x = 1;
   // With a tag of the same name, git spells the current branch "heads/release". Its settings and
   // its ref are still stored under "release".
   describe("a branch that shares its name with a tag", () => {
-    it.each(["Push", "Create PR"])("publishes only the branch on first %s", async (action) => {
+    it.each([
+      { action: "Push", head: undefined },
+      { action: "Create PR", head: undefined },
+      { action: "Create PR with qualified head", head: "refs/heads/release" },
+    ])("publishes only the branch on first $action", async ({ action, head: explicitHead }) => {
       const { remoteDir } = setupRemoteTrackingMain(repoDir, tempDir);
       execFileSync("git", ["tag", "release"], { cwd: repoDir });
       execFileSync("git", ["checkout", "-b", "release"], { cwd: repoDir });
@@ -1258,7 +1262,7 @@ const x = 1;
       } else {
         await createPullRequest(
           repoDir,
-          { title: "Release", base: "main" },
+          { title: "Release", base: "main", head: explicitHead },
           createGitHubServiceForStatus(null),
         );
       }

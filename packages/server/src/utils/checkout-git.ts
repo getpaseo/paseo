@@ -1406,9 +1406,13 @@ export function parseWorktreeList(output: string): GitWorktreeEntry[] {
   return entries;
 }
 
+function localBranchRef(branchName: string): string {
+  return branchName.startsWith("refs/heads/") ? branchName : `refs/heads/${branchName}`;
+}
+
 async function getWorktreePathForBranch(cwd: string, branchName: string): Promise<string | null> {
   try {
-    const ref = branchName.startsWith("refs/heads/") ? branchName : `refs/heads/${branchName}`;
+    const ref = localBranchRef(branchName);
     const { stdout } = await runGitCommand(
       ["for-each-ref", "--format=%(refname)%00%(worktreepath)%00", ref],
       { cwd, envOverlay: READ_ONLY_GIT_ENV },
@@ -5699,7 +5703,7 @@ export async function createPullRequest(
   // the forge resolver has already matched the origin remote to a forge. If the
   // adapter still fails after the push, retrying is safe — the non-force push
   // of the head branch is idempotent.
-  const headRef = head.startsWith("refs/heads/") ? head : `refs/heads/${head}`;
+  const headRef = localBranchRef(head);
   await runGitCommand(["push", "-u", "origin", headRef], { cwd, timeout: 120_000 });
 
   const result = await forgeService.createPullRequest({
