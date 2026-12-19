@@ -74,6 +74,10 @@ function recordCommands(calls: Call[]): WorkspaceActionCommands {
   };
 }
 
+function sortedByName(calls: Call[]): Call[] {
+  return calls.toSorted((a, b) => a.name.localeCompare(b.name));
+}
+
 function tab(tabId: string, target: WorkspaceTabTarget): WorkspaceTabDescriptor {
   return { key: tabId, tabId, kind: target.kind, target };
 }
@@ -89,7 +93,13 @@ function paneState(input: {
 }): WorkspacePaneState {
   const tabs = input.tabs.map((descriptor) => ({ descriptor }));
   return {
-    pane: input.paneId ? { id: input.paneId, tabIds: [], focusedTabId: null } : null,
+    pane: input.paneId
+      ? {
+          id: input.paneId,
+          tabIds: input.tabs.map((descriptor) => descriptor.tabId),
+          focusedTabId: input.activeTabId,
+        }
+      : null,
     tabs,
     focusedTabId: input.activeTabId,
     activeTabId: input.activeTabId,
@@ -423,18 +433,19 @@ describe("workspace actions", () => {
 
     it("collapses both when any is open and restores both when none is", () => {
       const { run, sidebarState } = setup();
-      expect(run("paseo/sidebar.toggle.both").calls).toEqual([
-        { name: "host.closeAgentList", args: [] },
+      // The two sides change independently, so the order of their calls is not part of the contract.
+      expect(sortedByName(run("paseo/sidebar.toggle.both").calls)).toEqual([
         { name: "explorer.toggle", args: [{ isCompact: false }] },
+        { name: "host.closeAgentList", args: [] },
       ]);
       sidebarState.agentList = false;
       expect(run("paseo/sidebar.toggle.both").calls).toEqual([
         { name: "explorer.toggle", args: [{ isCompact: false }] },
       ]);
       sidebarState.explorer = false;
-      expect(run("paseo/sidebar.toggle.both").calls).toEqual([
-        { name: "host.openAgentList", args: [] },
+      expect(sortedByName(run("paseo/sidebar.toggle.both").calls)).toEqual([
         { name: "explorer.toggle", args: [{ isCompact: false }] },
+        { name: "host.openAgentList", args: [] },
       ]);
     });
   });
