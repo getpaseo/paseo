@@ -1080,13 +1080,12 @@ class AcpRuntime {
     if (acpOptions?.perModelThinkingOptions) {
       catalog = { ...catalog, models: await this.modelsWithOwnThinkingOptions(catalog) };
     }
-    const modes = decorateModes(catalog.modes, acpOptions?.modeMetadata);
-    const autoAcceptMode = acpOptions?.autoAcceptMode;
-    if (!autoAcceptMode) return { ...catalog, modes };
     return {
       ...catalog,
-      modes: [...modes, { ...autoAcceptMode.mode, isUnattended: true }],
-      defaultMode: autoAcceptMode.default ? autoAcceptMode.mode.id : catalog.defaultMode,
+      modes: availableModes(catalog.modes, acpOptions),
+      defaultMode: acpOptions?.autoAcceptMode?.default
+        ? acpOptions.autoAcceptMode.mode.id
+        : catalog.defaultMode,
     };
   }
 
@@ -1822,18 +1821,14 @@ class AcpRuntime {
 
   private emitConfigSnapshot(config: ProviderConfigState): void {
     const acpOptions = this.options.options.acpOptions;
-    let decoratedModes = decorateModes(config.modes, acpOptions?.modeMetadata);
-    let nextMode = config.mode;
     const autoAcceptMode = acpOptions?.autoAcceptMode;
-    if (autoAcceptMode) {
-      if (this.nativeModeId() !== autoAcceptMode.nativeMode) this.autoAccept = false;
-      nextMode = this.autoAccept ? autoAcceptMode.mode.id : nextMode;
-      decoratedModes = [...decoratedModes, { ...autoAcceptMode.mode, isUnattended: true }];
+    if (autoAcceptMode && this.nativeModeId() !== autoAcceptMode.nativeMode) {
+      this.autoAccept = false;
     }
     config = {
       ...config,
-      mode: nextMode,
-      modes: decoratedModes,
+      mode: autoAcceptMode && this.autoAccept ? autoAcceptMode.mode.id : config.mode,
+      modes: availableModes(config.modes, acpOptions),
     };
     const context = { sessionId: this.options.boundarySessionId };
     for (const transformer of this.transformers) {
@@ -3459,15 +3454,21 @@ function jsonRecord(value: unknown): Record<string, ReturnType<typeof jsonValue>
   return optionalJsonRecord(value) ?? {};
 }
 
-function decorateModes(
-  modes: readonly ProviderMode[],
-  modeMetadata: AcpOptions["modeMetadata"],
+function availableModes(
+  nativeModes: readonly ProviderMode[],
+  acpOptions?: AcpOptions,
 ): ProviderMode[] {
-  if (!modeMetadata) return [...modes];
-  return modes.map((mode) => {
-    const metadata = Object.hasOwn(modeMetadata, mode.id) ? modeMetadata[mode.id] : undefined;
-    return metadata ? { ...mode, ...metadata } : mode;
-  });
+  const modeMetadata = acpOptions?.modeMetadata;
+  const decorated = modeMetadata
+    ? nativeModes.map((mode) => {
+        const metadata = Object.hasOwn(modeMetadata, mode.id) ? modeMetadata[mode.id] : undefined;
+        return metadata ? { ...mode, ...metadata } : mode;
+      })
+    : [...nativeModes];
+  const autoAcceptMode = acpOptions?.autoAcceptMode;
+  return autoAcceptMode
+    ? [...decorated, { ...autoAcceptMode.mode, isUnattended: true }]
+    : decorated;
 }
 
 function describeError(error: unknown): string {

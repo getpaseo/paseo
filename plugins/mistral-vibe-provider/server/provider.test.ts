@@ -90,6 +90,10 @@ function isCatalogEvent(
   return event.type === "catalog";
 }
 
+function isSessionOpened(event: ProviderEvent): boolean {
+  return event.type === "session.opened";
+}
+
 function isSessionReady(event: ProviderEvent): boolean {
   return event.type === "session.ready";
 }
@@ -193,7 +197,10 @@ describe("createMistralVibeProvider", () => {
         configOptions,
         logRequests: true,
         onSessionNewBody: `
-          setTimeout(() => {
+          const commandsGate = path.join(__dirname, "release-commands.flag");
+          const gateTimer = setInterval(() => {
+            if (!fs.existsSync(commandsGate)) return;
+            clearInterval(gateTimer);
             send({
               jsonrpc: "2.0",
               method: "session/update",
@@ -209,7 +216,7 @@ describe("createMistralVibeProvider", () => {
                 },
               },
             });
-          }, 25);
+          }, 10);
         `,
       }),
     );
@@ -310,6 +317,9 @@ describe("createMistralVibeProvider", () => {
         },
         history: "skip",
       });
+      await expect.poll(() => events.some(isSessionOpened), { timeout: 5_000 }).toBe(true);
+      expect(events.some(isSessionReady)).toBe(false);
+      await writeFile(path.join(directory, "release-commands.flag"), "");
       await expect.poll(() => events.some(isSessionReady), { timeout: 5_000 }).toBe(true);
 
       const commandsIndex = events.findIndex((event) => event.type === "session.commands");

@@ -11779,7 +11779,32 @@ describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
 
   it("sets context.contentUpdated only when the incoming ACP tool update supplies content or null", async () => {
     const observations: Array<{ contentUpdated?: boolean; content: unknown }> = [];
-    const harness = connectorHarness();
+    const harness = connectorHarness({
+      promptUpdates: () => [
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "bash-1",
+          title: "bash",
+          kind: "execute",
+          status: "in_progress",
+          content: [{ type: "content", content: { type: "text", text: "first\n" } }],
+        },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bash-1",
+          kind: "execute",
+          status: "in_progress",
+          title: "Still running",
+        },
+        {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bash-1",
+          kind: "execute",
+          status: "completed",
+          content: null,
+        },
+      ],
+    });
     const registration = runAcpProvider({
       id: "tool-content-flag",
       label: "Tool Content Flag",
@@ -11805,44 +11830,18 @@ describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
     try {
       await connection.send(openInput());
       await waitForEvent(events, (event) => event.type === "session.ready");
-      const agent = harness.instances[1]!;
-      agent.notify("session/update", {
-        sessionId: "connector-session",
-        update: {
-          sessionUpdate: "tool_call",
-          toolCallId: "bash-1",
-          title: "bash",
-          kind: "execute",
-          status: "in_progress",
-          content: [{ type: "content", content: { type: "text", text: "first\n" } }],
-        },
-      });
-      agent.notify("session/update", {
-        sessionId: "connector-session",
-        update: {
-          sessionUpdate: "tool_call_update",
-          toolCallId: "bash-1",
-          kind: "execute",
-          status: "in_progress",
-          title: "Still running",
-        },
-      });
-      agent.notify("session/update", {
-        sessionId: "connector-session",
-        update: {
-          sessionUpdate: "tool_call_update",
-          toolCallId: "bash-1",
-          kind: "execute",
-          status: "completed",
-          content: null,
+      await connection.send({
+        type: "session.prompt",
+        sessionId: "session-1",
+        prompt: {
+          clientMessageId: "first",
+          delivery: "auto",
+          input: { type: "message", content: [{ type: "text", text: "run" }] },
         },
       });
       await waitForEvent(
         events,
-        (event) =>
-          event.type === "timeline.item" &&
-          event.item.type === "tool_call" &&
-          event.item.status === "completed",
+        (event) => event.type === "session.turn" && event.state === "completed",
       );
       expect(observations).toEqual([
         {
