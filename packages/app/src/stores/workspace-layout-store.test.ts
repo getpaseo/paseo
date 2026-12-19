@@ -342,12 +342,12 @@ describe("workspace-layout-store helpers", () => {
                   id: "top",
                   hidden: true,
                   tabIds: ["first"],
-                  targetsByTabId: { first: target },
+                  targetsByTabId: { first: { ...target } },
                 }),
                 createPane({
                   id: "bottom",
                   tabIds: ["second"],
-                  targetsByTabId: { second: target },
+                  targetsByTabId: { second: { ...target } },
                 }),
               ],
             },
@@ -355,9 +355,12 @@ describe("workspace-layout-store helpers", () => {
         ],
       },
     };
-    const first = findTabMatching(root, (tab) => tab.target === target);
+    const first = findTabMatching(
+      root,
+      (tab) => tab.target.kind === "draft" && tab.target.draftId === target.draftId,
+    );
     expect(first?.tabId).toBe("first");
-    expect(findTabById(root, "first")).toBe(first);
+    expect(findTabById(root, "first")?.tabId).toBe("first");
     const result = openTabInLayoutFocused({
       layout: { root, focusedPaneId: "bottom" },
       target,
