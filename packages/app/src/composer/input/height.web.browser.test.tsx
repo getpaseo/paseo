@@ -37,6 +37,8 @@ it("keeps height measurement bounded when editing a long multiline draft", () =>
   try {
     act(() => root.render(<Composer />));
     const editor = container.querySelector("textarea")!;
+    expect(editor.style.height).toBe("24px");
+    expect(document.querySelector('textarea[aria-hidden="true"]')).toBeNull();
     const draft = "Review the resulting change.\n".repeat(9_000);
 
     function replaceText(text: string) {
