@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   createHeadlessTerminalEmulator,
-  resolveTerminalVtEngine,
+  createTerminalVtEngineResolver,
   type TerminalVtEngine,
 } from "./headless-terminal.js";
 import { resolveTerminalPalette } from "./terminal-palette.js";
@@ -66,30 +66,76 @@ async function createEmulator(replies: string[], engine?: TerminalVtEngine) {
   });
 }
 
-describe("resolveTerminalVtEngine", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
+describe("createTerminalVtEngineResolver", () => {
+  function resolverWithRecorder() {
+    const warnings: string[] = [];
+    return {
+      warnings,
+      resolve: createTerminalVtEngineResolver((message) => warnings.push(message)),
+    };
+  }
 
   it("uses ghostty unless PASEO_TERMINAL_VT_ENGINE asks for xterm", () => {
-    expect(resolveTerminalVtEngine({})).toBe("ghostty");
-    expect(resolveTerminalVtEngine({ PASEO_TERMINAL_VT_ENGINE: "" })).toBe("ghostty");
-    expect(resolveTerminalVtEngine({ PASEO_TERMINAL_VT_ENGINE: "ghostty" })).toBe("ghostty");
-    expect(resolveTerminalVtEngine({ PASEO_TERMINAL_VT_ENGINE: "xterm" })).toBe("xterm");
-    expect(resolveTerminalVtEngine({ PASEO_TERMINAL_VT_ENGINE: " XTERM " })).toBe("xterm");
+    const { resolve, warnings } = resolverWithRecorder();
+
+    expect(resolve({})).toBe("ghostty");
+    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: "" })).toBe("ghostty");
+    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: "ghostty" })).toBe("ghostty");
+    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: "xterm" })).toBe("xterm");
+    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: " XTERM " })).toBe("xterm");
+    expect(warnings).toEqual([]);
   });
 
-  it("warns once about an unrecognized engine and uses ghostty", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("warns once per unrecognized value and uses ghostty", () => {
+    const { resolve, warnings } = resolverWithRecorder();
 
-    const alreadyWarned = new Set<string>();
-    const env = { PASEO_TERMINAL_VT_ENGINE: "vte" };
+    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: "vte" })).toBe("ghostty");
+    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: "vte" })).toBe("ghostty");
+    expect(resolve({ PASEO_TERMINAL_VT_ENGINE: "other" })).toBe("ghostty");
 
-    expect(resolveTerminalVtEngine(env, alreadyWarned)).toBe("ghostty");
-    expect(resolveTerminalVtEngine(env, alreadyWarned)).toBe("ghostty");
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain('"vte"');
+    expect(warnings[1]).toContain('"other"');
+  });
 
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]?.[0]).toContain("PASEO_TERMINAL_VT_ENGINE");
+  it("keeps each resolver's warnings to itself", () => {
+    const first = resolverWithRecorder();
+    const second = resolverWithRecorder();
+
+    first.resolve({ PASEO_TERMINAL_VT_ENGINE: "vte" });
+    second.resolve({ PASEO_TERMINAL_VT_ENGINE: "vte" });
+
+    expect(first.warnings).toHaveLength(1);
+    expect(second.warnings).toHaveLength(1);
+  });
+});
+
+describe("retained history", () => {
+  async function retainedAfterPrinting(engine: TerminalVtEngine, lines: number): Promise<number> {
+    const terminal = await createEmulator([], engine);
+    try {
+      await new Promise<void>((resolve) => terminal.write("line\r\n".repeat(lines), resolve));
+      return terminal.getRetainedHistoryLines();
+    } finally {
+      terminal.dispose();
+    }
+  }
+
+  it("keeps exactly the scrollback limit on xterm", async () => {
+    expect(await retainedAfterPrinting("xterm", 12_050)).toBe(10_000);
+  });
+
+  // libghostty-vt drops history a page at a time, so a full history keeps a little under the limit.
+  it("keeps a page-pruned history just under the scrollback limit on ghostty", async () => {
+    const retained = await retainedAfterPrinting("ghostty", 12_050);
+
+    expect(retained).toBeGreaterThanOrEqual(9_500);
+    expect(retained).toBeLessThanOrEqual(10_000);
+  });
+
+  it("prunes nothing before the limit on either engine", async () => {
+    expect(await retainedAfterPrinting("xterm", 3_000)).toBe(2_997);
+    expect(await retainedAfterPrinting("ghostty", 3_000)).toBe(2_997);
   });
 });
 
@@ -122,7 +168,6 @@ describe("engine option", () => {
 
 describe("the ghostty engine after a WASM trap", () => {
   it("replays no input modes from the screen it lost", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
     const terminal = await createHeadlessTerminalEmulator({
       rows: 4,
       cols: 20,
@@ -146,7 +191,6 @@ describe("the ghostty engine after a WASM trap", () => {
       expect(terminal.getInputModePreamble()).toBe("");
     } finally {
       terminal.dispose();
-      vi.restoreAllMocks();
     }
   });
 });

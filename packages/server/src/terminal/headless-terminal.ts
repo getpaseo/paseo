@@ -26,32 +26,43 @@ const OSC_COMMAND_FINISHED_PREFIX = "633;";
 
 export type TerminalVtEngine = "ghostty" | "xterm";
 
-// Process-wide, so a bad value is reported once however many terminals open.
-const warnedEngineValues = new Set<string>();
+export type TerminalVtEngineResolver = (env: NodeJS.ProcessEnv) => TerminalVtEngine;
 
 /**
- * Which VT engine backs new terminals: `ghostty` unless PASEO_TERMINAL_VT_ENGINE=xterm asks for
- * the rollback engine. An unrecognized value is reported once per `alreadyWarned` set and
- * treated as the default.
+ * Builds a resolver for which VT engine backs new terminals: `ghostty` unless
+ * PASEO_TERMINAL_VT_ENGINE=xterm asks for the rollback engine. An unrecognized value is passed to
+ * `warn` once per resolver and treated as the default.
  */
-export function resolveTerminalVtEngine(
-  env: NodeJS.ProcessEnv = process.env,
-  alreadyWarned: Set<string> = warnedEngineValues,
-): TerminalVtEngine {
-  const value = env.PASEO_TERMINAL_VT_ENGINE?.trim().toLowerCase();
-  if (value === undefined || value === "" || value === "ghostty") {
+export function createTerminalVtEngineResolver(
+  warn: (message: string) => void,
+): TerminalVtEngineResolver {
+  const warnedValues = new Set<string>();
+  return (env) => {
+    const value = env.PASEO_TERMINAL_VT_ENGINE?.trim().toLowerCase();
+    if (value === undefined || value === "" || value === "ghostty") {
+      return "ghostty";
+    }
+    if (value === "xterm") {
+      return "xterm";
+    }
+    if (!warnedValues.has(value)) {
+      warnedValues.add(value);
+      warn(
+        `Ignoring PASEO_TERMINAL_VT_ENGINE=${JSON.stringify(value)}; expected "ghostty" or "xterm". Using ghostty.`,
+      );
+    }
     return "ghostty";
-  }
-  if (value === "xterm") {
-    return "xterm";
-  }
-  if (!alreadyWarned.has(value)) {
-    alreadyWarned.add(value);
-    console.warn(
-      `Ignoring PASEO_TERMINAL_VT_ENGINE=${JSON.stringify(value)}; expected "ghostty" or "xterm". Using ghostty.`,
-    );
-  }
-  return "ghostty";
+  };
+}
+
+// One resolver for the process, so a bad value is reported once however many terminals open.
+const resolveProcessTerminalVtEngine = createTerminalVtEngineResolver((message) =>
+  console.warn(message),
+);
+
+/** The engine selected by `env`, the daemon process's own environment unless told otherwise. */
+export function resolveTerminalVtEngine(env: NodeJS.ProcessEnv = process.env): TerminalVtEngine {
+  return resolveProcessTerminalVtEngine(env);
 }
 
 export interface TerminalCommandFinishedInfo {
