@@ -17,12 +17,12 @@ import {
   type WorkspaceRouteState,
 } from "@/screens/workspace/workspace-route-state";
 import {
-  useWorkspaceAgentVisibility,
+  useHasHydratedAgents,
   type WorkspaceLayoutTabs,
 } from "@/screens/workspace/workspace-selectors";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
-import { useWorkspace } from "@/stores/session-store-hooks";
+import { useHasHydratedWorkspaces, useWorkspace } from "@/stores/session-store-hooks";
 import {
   selectExplorerSidebarPaneId,
   selectPaneFocusSuspended,
@@ -33,6 +33,7 @@ import {
 import { buildHostRootRoute, buildSettingsHostRoute } from "@/utils/host-routes";
 import { useWorkspaceRecovery } from "@/workspace-recovery/use-workspace-recovery";
 import type { WorkspaceRecoveryModel } from "@/workspace-recovery/model";
+import type { WorkspaceAgentVisibility } from "@/workspace-tabs/agent-visibility";
 import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import type { WorkspaceRef } from "@/workspace/ref";
@@ -166,14 +167,14 @@ function useVisibleWorkspaceAgentIds(input: {
 export function useWorkspaceGate(
   workspace: WorkspaceRef,
   isRouteFocused: boolean,
-  layoutTabs: WorkspaceLayoutTabs,
+  /** What the screen already reads, shared with the gate. */
+  screen: { layoutTabs: WorkspaceLayoutTabs; agentVisibility: WorkspaceAgentVisibility },
 ): WorkspaceGateState {
+  const { layoutTabs, agentVisibility } = screen;
   const { serverId, workspaceId, key: workspaceKey } = workspace;
   const router = useRouter();
   const descriptor = useWorkspace(serverId, workspaceId);
-  const hasHydratedWorkspaces = useSessionStore(
-    (state) => state.sessions[serverId]?.hasHydratedWorkspaces ?? false,
-  );
+  const hasHydratedWorkspaces = useHasHydratedWorkspaces(serverId);
   const pendingOpenTarget = usePendingWorkspaceOpenTarget(workspaceKey);
   const archive = useArchivedWorkspace(descriptor ? null : workspace);
   const recovery = useWorkspaceRecovery({
@@ -209,10 +210,8 @@ export function useWorkspaceGate(
     workspace,
     hasActiveWorkspace: descriptor !== null,
     hasHydratedWorkspaceLayoutStore: useWorkspaceLayoutStoreHydrated(),
-    hasHydratedAgents: useSessionStore(
-      (state) => state.sessions[serverId]?.hasHydratedAgents ?? false,
-    ),
-    autoOpenAgentIds: useWorkspaceAgentVisibility(workspace).autoOpenAgentIds,
+    hasHydratedAgents: useHasHydratedAgents(serverId),
+    autoOpenAgentIds: agentVisibility.autoOpenAgentIds,
     hiddenAgentIds: useWorkspaceLayoutStore(
       (state) => state.hiddenAgentIdsByWorkspace[workspaceKey] ?? EMPTY_AGENT_IDS,
     ),

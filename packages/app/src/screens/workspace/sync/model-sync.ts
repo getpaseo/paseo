@@ -6,9 +6,9 @@ import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-works
 import {
   getWorkspaceDirectory,
   getWorkspaceScripts,
+  isWorkspaceDirectoryMissing,
 } from "@/screens/workspace/workspace-selectors";
-import { useSessionStore } from "@/stores/session-store";
-import { useWorkspace } from "@/stores/session-store-hooks";
+import { useHasHydratedWorkspaces, useWorkspace } from "@/stores/session-store-hooks";
 import { useWorkspaceScreenModel } from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
 
@@ -19,11 +19,9 @@ export function useObserveTerminalCreateConditions(
   const model = useWorkspaceScreenModel();
   const descriptor = useWorkspace(serverId, workspaceId);
   const directory = getWorkspaceDirectory(descriptor);
-  const hasHydratedWorkspaces = useSessionStore(
-    (state) => state.sessions[serverId]?.hasHydratedWorkspaces ?? false,
-  );
+  const hasHydratedWorkspaces = useHasHydratedWorkspaces(serverId);
   const readyDirectory = canCreateNow ? directory : null;
-  const directoryUnavailable = hasHydratedWorkspaces && Boolean(descriptor) && !directory;
+  const directoryUnavailable = hasHydratedWorkspaces && isWorkspaceDirectoryMissing(descriptor);
   useEffect(
     () => model.terminals.observe({ readyDirectory, directoryUnavailable }),
     [model, readyDirectory, directoryUnavailable],

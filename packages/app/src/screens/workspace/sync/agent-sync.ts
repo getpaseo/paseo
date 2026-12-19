@@ -17,8 +17,8 @@ export function usePrepareAgentTimelines(
   }, [serverId, visibleAgentIds]);
 }
 
-/** Tells timeline sync which of this workspace's agents are on screen. */
-export function usePublishVisibleAgentTimelines(
+/** Tells timeline sync which of this workspace's agents are on screen, and none once it closes. */
+export function useViewedAgentTimelines(
   { serverId, key }: WorkspaceRef,
   visibleAgentIds: readonly string[],
 ): void {
@@ -31,12 +31,6 @@ export function usePublishVisibleAgentTimelines(
     }
     timelineSync.replaceVisibleAgentIds(key, [...visibleAgentIds]);
   }, [key, timelineSync, visibleAgentIds]);
-}
-
-export function useReleaseVisibleAgentTimelines({ serverId, key }: WorkspaceRef): void {
-  const timelineSync = useSessionStore(
-    (state) => state.sessions[serverId]?.viewedTimelineSync ?? null,
-  );
   useEffect(() => {
     if (!timelineSync) {
       return;
@@ -45,12 +39,15 @@ export function useReleaseVisibleAgentTimelines({ serverId, key }: WorkspaceRef)
   }, [key, timelineSync]);
 }
 
-/** The agent and terminal the user is looking at, published while the panes are on screen. */
-export function usePublishFocusedPaneTarget(
+/**
+ * The agent and terminal the user is looking at. It is published while the panes are on screen,
+ * and cleared when the workspace loses focus.
+ */
+export function useFocusedPaneTarget(
   { serverId }: WorkspaceRef,
-  input: { isPaneFocused: boolean; target: WorkspaceTabTarget | null },
+  input: { isFocused: boolean; isPaneFocused: boolean; target: WorkspaceTabTarget | null },
 ): void {
-  const { isPaneFocused, target } = input;
+  const { isFocused, isPaneFocused, target } = input;
   const agentId = target?.kind === "agent" ? target.agentId : null;
   const terminalId = target?.kind === "terminal" ? target.terminalId : null;
   const setFocusedAgentId = useSessionStore((state) => state.setFocusedAgentId);
@@ -62,14 +59,6 @@ export function usePublishFocusedPaneTarget(
     setFocusedAgentId(serverId, agentId);
     setFocusedTerminalId(serverId, terminalId);
   }, [agentId, terminalId, isPaneFocused, serverId, setFocusedAgentId, setFocusedTerminalId]);
-}
-
-export function useClearFocusedPaneTargetOnBlur(
-  { serverId }: WorkspaceRef,
-  isFocused: boolean,
-): void {
-  const setFocusedAgentId = useSessionStore((state) => state.setFocusedAgentId);
-  const setFocusedTerminalId = useSessionStore((state) => state.setFocusedTerminalId);
   useEffect(() => {
     if (!isFocused) {
       return;

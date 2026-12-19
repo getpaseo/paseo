@@ -24,6 +24,12 @@ export function getWorkspaceDirectory(
   return descriptor?.workspaceDirectory || null;
 }
 
+export function isWorkspaceDirectoryMissing(
+  descriptor: WorkspaceDescriptor | null | undefined,
+): boolean {
+  return Boolean(descriptor) && !getWorkspaceDirectory(descriptor);
+}
+
 export function getWorkspaceScripts(
   descriptor: WorkspaceDescriptor | null | undefined,
 ): WorkspaceDescriptor["scripts"] {
@@ -59,15 +65,17 @@ export function useWorkspaceAgentVisibility(workspace: WorkspaceRef) {
   return useStoreWithEqualityFn(useSessionStore, selectVisibility, workspaceAgentVisibilityEqual);
 }
 
+export function useHasHydratedAgents(serverId: string): boolean {
+  return useSessionStore((state) => state.sessions[serverId]?.hasHydratedAgents ?? false);
+}
+
 /**
  * Whether tabs may be reconciled against the host's agents. An undo puts the row back before the
  * host restores its agents, so their tabs stay until it settles.
  */
 export function useAgentsHydratedForTabs(workspace: WorkspaceRef): boolean {
   const { serverId, workspaceId } = workspace;
-  const hasHydratedAgents = useSessionStore(
-    (state) => state.sessions[serverId]?.hasHydratedAgents ?? false,
-  );
+  const hasHydratedAgents = useHasHydratedAgents(serverId);
   const isArchiveUndoRunning = useWorkspaceArchiveUndoRunning({ serverId, workspaceId });
   return hasHydratedAgents && !isArchiveUndoRunning;
 }

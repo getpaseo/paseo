@@ -4,13 +4,12 @@ import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import type { WorkspaceLayoutTabs } from "@/screens/workspace/workspace-selectors";
+import type { WorkspaceAgentVisibility } from "@/workspace-tabs/agent-visibility";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 import {
-  useClearFocusedPaneTargetOnBlur,
+  useFocusedPaneTarget,
   usePrepareAgentTimelines,
-  usePublishFocusedPaneTarget,
-  usePublishVisibleAgentTimelines,
-  useReleaseVisibleAgentTimelines,
+  useViewedAgentTimelines,
 } from "./agent-sync";
 import { TabDocumentTitle } from "./document-title";
 import {
@@ -45,6 +44,10 @@ export interface WorkspaceSyncProps {
   layoutTabs: WorkspaceLayoutTabs;
   focusedPane: WorkspacePaneState;
   terminals: WorkspaceTerminals;
+  isTerminalCreateActive: boolean;
+  agentVisibility: WorkspaceAgentVisibility;
+  /** Tabs may be reconciled against the host's agents. */
+  agentsHydrated: boolean;
   branchName: string | null;
   markdownPathOpener: { cancel: () => void };
 }
@@ -62,6 +65,9 @@ export function WorkspaceSync({
   layoutTabs,
   focusedPane,
   terminals,
+  isTerminalCreateActive,
+  agentVisibility,
+  agentsHydrated,
   branchName,
   markdownPathOpener,
 }: WorkspaceSyncProps) {
@@ -81,11 +87,20 @@ export function WorkspaceSync({
   useLabelOpenAgentTabs(workspace, uiTabs);
   usePublishActiveBrowser(workspace, workspaceLayout);
   usePrepareAgentTimelines(workspace, visibleAgentIds);
-  usePublishVisibleAgentTimelines(workspace, visibleAgentIds);
-  useReleaseVisibleAgentTimelines(workspace);
-  usePublishFocusedPaneTarget(workspace, { isPaneFocused, target: activeTab?.target ?? null });
-  useClearFocusedPaneTargetOnBlur(workspace, isFocused);
-  useReconcileWorkspaceTabs(workspace, { isFocused, terminals, uiTabs });
+  useViewedAgentTimelines(workspace, visibleAgentIds);
+  useFocusedPaneTarget(workspace, {
+    isFocused,
+    isPaneFocused,
+    target: activeTab?.target ?? null,
+  });
+  useReconcileWorkspaceTabs(workspace, {
+    isFocused,
+    uiTabs,
+    terminals,
+    isTerminalCreateActive,
+    agentVisibility,
+    agentsHydrated,
+  });
   useSeedSetupTab(workspace, { isFocused, uiTabs });
   useDesktopBrowserNewTabRequests({
     enabled: true,

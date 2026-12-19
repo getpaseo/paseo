@@ -7,7 +7,10 @@ import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { WorkspaceSync, type WorkspaceSyncProps } from "@/screens/workspace/sync";
 import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
-import { useWorkspaceLayoutTabs } from "@/screens/workspace/workspace-selectors";
+import {
+  useWorkspaceAgentVisibility,
+  useWorkspaceLayoutTabs,
+} from "@/screens/workspace/workspace-selectors";
 import { useSessionStore } from "@/stores/session-store";
 import { FOCUSED_PANE_PLACEMENT, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
@@ -75,6 +78,7 @@ const FOCUSED: Scenario = {
 function Harness(scenario: Scenario) {
   const layoutTabs = useWorkspaceLayoutTabs(WORKSPACE.key);
   const { workspaceLayout, uiTabs } = layoutTabs;
+  const agentVisibility = useWorkspaceAgentVisibility(WORKSPACE);
   return (
     <WorkspaceSync
       {...scenario}
@@ -85,6 +89,9 @@ function Harness(scenario: Scenario) {
         paneId: workspaceLayout?.focusedPaneId ?? null,
       })}
       terminals={NO_TERMINALS}
+      isTerminalCreateActive={false}
+      agentVisibility={agentVisibility}
+      agentsHydrated={false}
       branchName={null}
       markdownPathOpener={markdownPathOpener}
     />
@@ -156,6 +163,17 @@ describe("WorkspaceSync", () => {
     view.render({ ...FOCUSED, isFocused: false, isPaneFocused: false, visibleAgentIds: [] });
     expect(focusedAgentId()).toBeNull();
     expect(visibleTimelines[WORKSPACE.key]).toEqual([]);
+  });
+
+  it("waits for a focused workspace's panes to be on screen before publishing its agent", () => {
+    openAgentTab();
+    const view = mount();
+    // A post-unarchive handoff: the route is focused, the panes are mounted hidden.
+    view.render({ ...FOCUSED, isPaneFocused: false, visibleAgentIds: [] });
+    expect(focusedAgentId()).toBeNull();
+
+    view.render(FOCUSED);
+    expect(focusedAgentId()).toBe(AGENT_ID);
   });
 
   it("titles the window only while focused, and cancels a pending path open on the way out", () => {

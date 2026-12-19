@@ -1,13 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo } from "react";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
-import {
-  useAgentsHydratedForTabs,
-  useWorkspaceAgentVisibility,
-} from "@/screens/workspace/workspace-selectors";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
-import { useSessionStore } from "@/stores/session-store";
-import { useWorkspace } from "@/stores/session-store-hooks";
+import { useHasHydratedWorkspaces, useWorkspace } from "@/stores/session-store-hooks";
 import {
   DEFAULT_PANE_ID,
   useConsumePendingWorkspaceOpen,
@@ -20,7 +15,10 @@ import {
 } from "@/stores/workspace-setup-store";
 import { useOpenAgentTabLabels } from "@/subagents/use-open-agent-tab-labels";
 import { getOrCreateClientId } from "@/utils/client-id";
-import { buildWorkspaceTabSnapshot } from "@/workspace-tabs/agent-visibility";
+import {
+  buildWorkspaceTabSnapshot,
+  type WorkspaceAgentVisibility,
+} from "@/workspace-tabs/agent-visibility";
 import { useClosingWorkspaceTabIds } from "@/workspace-tabs/close";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { normalizeWorkspaceTabTarget } from "@/workspace-tabs/identity";
@@ -30,9 +28,7 @@ import type { WorkspaceRef } from "@/workspace/ref";
 
 export function useOpenPendingWorkspaceTab({ serverId, workspaceId, key }: WorkspaceRef): void {
   const descriptor = useWorkspace(serverId, workspaceId);
-  const hasHydratedWorkspaces = useSessionStore(
-    (state) => state.sessions[serverId]?.hasHydratedWorkspaces ?? false,
-  );
+  const hasHydratedWorkspaces = useHasHydratedWorkspaces(serverId);
   useConsumePendingWorkspaceOpen({
     onOpened: revealWorkspaceTab,
     workspaceKey: key,
@@ -60,24 +56,24 @@ export function useLabelOpenAgentTabs(
 /** Drops tabs the host no longer backs and adds the ones it says should be open. */
 export function useReconcileWorkspaceTabs(
   workspace: WorkspaceRef,
-  input: { isFocused: boolean; terminals: WorkspaceTerminals; uiTabs: WorkspaceTab[] },
+  input: {
+    isFocused: boolean;
+    uiTabs: WorkspaceTab[];
+    terminals: WorkspaceTerminals;
+    isTerminalCreateActive: boolean;
+    agentVisibility: WorkspaceAgentVisibility;
+    agentsHydrated: boolean;
+  },
 ): void {
   const { serverId, key } = workspace;
-  const { isFocused, terminals, uiTabs } = input;
+  const { isFocused, uiTabs, terminals, isTerminalCreateActive } = input;
+  const { agentVisibility, agentsHydrated } = input;
   const {
     hasSettled,
     isListed: terminalsHydrated,
     knownTerminalIds,
     standaloneTerminalIds,
   } = terminals;
-  const model = useWorkspaceScreenModel();
-  const terminalCreate = useSyncExternalStore(
-    model.terminals.subscribe,
-    model.terminals.getSnapshot,
-  );
-  const isTerminalCreateActive = terminalCreate.tag !== "idle";
-  const agentVisibility = useWorkspaceAgentVisibility(workspace);
-  const agentsHydrated = useAgentsHydratedForTabs(workspace);
   const hasHydratedLayoutStore = useWorkspaceLayoutStoreHydrated();
   const pendingByDraftId = useCreateFlowStore((state) => state.pendingByDraftId);
   const reconcileTabs = useWorkspaceLayoutStore((state) => state.reconcileTabs);

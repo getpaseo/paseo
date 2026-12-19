@@ -88,7 +88,9 @@ import { WorkspaceDialogs } from "@/screens/workspace/workspace-dialogs";
 import {
   getWorkspaceDirectory,
   getWorkspaceScripts,
+  isWorkspaceDirectoryMissing,
   useAgentsHydratedForTabs,
+  useWorkspaceAgentVisibility,
   useWorkspaceLayoutTabs,
 } from "@/screens/workspace/workspace-selectors";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
@@ -754,13 +756,14 @@ function WorkspaceScreenContent({
 
   const layoutTabs = useWorkspaceLayoutTabs(workspaceKey);
   const { workspaceLayout, uiTabs } = layoutTabs;
-  const gate = useWorkspaceGate(workspace, isRouteFocused, layoutTabs);
+  const agentVisibility = useWorkspaceAgentVisibility(workspace);
+  const gate = useWorkspaceGate(workspace, isRouteFocused, { layoutTabs, agentVisibility });
   const workspaceDescriptor = useWorkspace(normalizedServerId, normalizedWorkspaceId);
   const workspaceScripts = getWorkspaceScripts(workspaceDescriptor);
   const client = useHostRuntimeClient(normalizedServerId);
   const isConnected = useHostRuntimeIsConnected(normalizedServerId);
   const workspaceDirectory = getWorkspaceDirectory(workspaceDescriptor);
-  const isMissingWorkspaceDirectory = Boolean(workspaceDescriptor) && !workspaceDirectory;
+  const isMissingWorkspaceDirectory = isWorkspaceDirectoryMissing(workspaceDescriptor);
   const { openImportSheet, openRenameTab } = model.dialogs;
   const canOpenImportSheet = [client, isConnected, workspaceDirectory].every(Boolean);
 
@@ -1715,6 +1718,9 @@ function WorkspaceScreenContent({
         layoutTabs={layoutTabs}
         focusedPane={focusedPaneTabState}
         terminals={terminals}
+        isTerminalCreateActive={isTerminalCreateActive}
+        agentVisibility={agentVisibility}
+        agentsHydrated={agentsHydratedForTabs}
         branchName={currentBranchName}
         markdownPathOpener={markdownPathOpener}
       />

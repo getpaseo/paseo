@@ -1,6 +1,9 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
+import { createCoreRegistries } from "@/core-actions";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import {
   createPostUnarchiveRevealHolds,
   usePostUnarchiveRevealHold,
@@ -21,6 +24,8 @@ const sheetPaneHost: SheetPaneHost = {
   },
 };
 const noop = () => {};
+const queryClient = new QueryClient();
+const core = createCoreRegistries();
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
@@ -57,11 +62,20 @@ function render(gate: WorkspaceGateState) {
   }
   act(() =>
     root?.render(
-      <WorkspaceProvider workspace={WORKSPACE}>
-        <WorkspaceGate gate={gate} isFocused switchDestination={null} sheetPaneHost={sheetPaneHost}>
-          <Content />
-        </WorkspaceGate>
-      </WorkspaceProvider>,
+      <QueryClientProvider client={queryClient}>
+        <CoreRegistriesProvider registries={core}>
+          <WorkspaceProvider workspace={WORKSPACE}>
+            <WorkspaceGate
+              gate={gate}
+              isFocused
+              switchDestination={null}
+              sheetPaneHost={sheetPaneHost}
+            >
+              <Content />
+            </WorkspaceGate>
+          </WorkspaceProvider>
+        </CoreRegistriesProvider>
+      </QueryClientProvider>,
     ),
   );
 }
@@ -79,6 +93,23 @@ afterEach(() => {
 
 const READY: WorkspaceRouteState = { kind: "ready" };
 const LOADING: WorkspaceRouteState = { kind: "loading", hostName: "Laptop", waitingFor: "cache" };
+/** What the route shows through a post-unarchive handoff. */
+const UNARCHIVING: WorkspaceRouteState = {
+  kind: "archived",
+  hostName: "Laptop",
+  recovery: {
+    kind: "recoverable",
+    phase: "unarchiving",
+    error: null,
+    recovery: {
+      kind: "recoverable",
+      workspaceId: WORKSPACE.workspaceId,
+      workspaceName: "Gate",
+      action: "unarchive",
+      branch: null,
+    },
+  },
+};
 
 describe("WorkspaceGate", () => {
   it("shows the workspace once the route is ready, holding nothing back", () => {
@@ -96,19 +127,19 @@ describe("WorkspaceGate", () => {
   });
 
   it("mounts the workspace hidden under the gate through a handoff, and lets it hold the reveal", () => {
-    const held = gateState(LOADING, true);
+    const held = gateState(UNARCHIVING, true);
     render(held);
     const content = query("workspace-content");
     if (!content) throw new Error("content is not mounted behind the gate");
     expect(getComputedStyle(content).visibility).toBe("hidden");
-    expect(query("workspace-loading")).not.toBeNull();
+    expect(query("workspace-recovery-action")).not.toBeNull();
     expect(held.revealHolds.isHeld()).toBe(true);
 
     render({ ...gateState(READY), revealHolds: held.revealHolds });
     // The same node is revealed, not mounted again.
     expect(query("workspace-content")).toBe(content);
     expect(getComputedStyle(content).visibility).toBe("visible");
-    expect(query("workspace-loading")).toBeNull();
+    expect(query("workspace-recovery-action")).toBeNull();
     expect(held.revealHolds.isHeld()).toBe(false);
   });
 });
