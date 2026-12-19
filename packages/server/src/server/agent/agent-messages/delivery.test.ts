@@ -11,7 +11,6 @@ import { writeUploadedImage } from "../../file-upload/index.js";
 import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
-  formatAgentMessage,
   parseAgentMessages,
   type AgentMessageQueueStore,
 } from "./index.js";
@@ -2344,9 +2343,17 @@ test("Stop holds a queued non-agent message and delivers it after a direct promp
   await recipient.delivery.close();
 });
 
-test.each([undefined, { kind: "agent-message" as const, agentId: "worker" }])(
-  "a queued slash command from %j dispatches alone in FIFO order",
-  async (source) => {
+test.each([
+  { sender: "a client", source: undefined, expected: "/goal ship" },
+  {
+    sender: "a peer",
+    source: { kind: "agent-message" as const, agentId: "worker" },
+    expected:
+      '/goal ship\n\n<paseo-message kind="agent-message" message-id="u2" source-agent-id="worker" length="10"/>',
+  },
+])(
+  "a queued slash command from $sender dispatches alone in FIFO order",
+  async ({ source, expected }) => {
     const clock = createClock();
     let running = true;
     const listeners = new Set<(id: string) => void>();
@@ -2397,9 +2404,6 @@ test.each([undefined, { kind: "agent-message" as const, agentId: "worker" }])(
     running = false;
     for (const listener of listeners) listener("agent-1");
     await command.dispatched;
-    const expected = source
-      ? formatAgentMessage({ id: "u2", source, text: "/goal ship" })
-      : "/goal ship";
     expect(sent).toEqual(["First note", expected]);
 
     running = false;
@@ -4372,15 +4376,16 @@ test("a peer note starting with a slash stays with the interrupt", async () => {
     await recipient.delivery.close();
   }
 });
+
 test("a queued client command retains its sender on restart", async () => {
   const store = createMemoryAgentMessageQueueStore();
-  const senders: (boolean | undefined)[] = [];
+  const dispatched = Promise.withResolvers<boolean | undefined>();
   const open = () =>
     createAgentMessageDelivery({
       store,
       isRunning: () => false,
       dispatch: async (request) => {
-        senders.push(request.userSubmitted);
+        dispatched.resolve(request.userSubmitted);
         return "turn_started";
       },
       onError: (error) => {
@@ -4393,7 +4398,7 @@ test("a queued client command retains its sender on restart", async () => {
   const second = open();
   try {
     await second.start();
-    await vi.waitFor(() => expect(senders).toEqual([true]), { timeout: 5000 });
+    await expect(dispatched.promise).resolves.toBe(true);
   } finally {
     await second.close();
   }

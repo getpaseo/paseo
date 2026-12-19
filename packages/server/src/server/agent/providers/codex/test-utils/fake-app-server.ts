@@ -1,5 +1,3 @@
-import type { Logger } from "pino";
-import { CodexAppServerAgentClient } from "../../codex-app-server-agent.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
@@ -969,28 +967,4 @@ export function fakeCodexThreadHistory(
       return { data, nextCursor: end < rows.length ? `cursor-${end}` : null };
     },
   };
-}
-
-export function createGoalTestProvider(logger: Logger) {
-  const appServer = createFakeCodexAppServer({
-    "thread/loaded/list": () => ({ data: ["thread-1"] }),
-    "thread/goal/set": () => ({}),
-    "thread/goal/clear": () => ({}),
-  });
-  const client = new CodexAppServerAgentClient(
-    logger,
-    {
-      command: {
-        mode: "replace",
-        argv: [process.execPath, "-e", "console.log('codex-cli 0.162.1')", "--"],
-      },
-    },
-    {
-      appServerProcess: {
-        resolvePrefix: async () => ({ command: "codex", args: [] }),
-        spawn: () => appServer.child,
-      },
-    },
-  );
-  return { client, appServer };
 }

@@ -1,4 +1,4 @@
-import { createGoalTestProvider } from "../agent/providers/codex/test-utils/fake-app-server.js";
+import { createGoalTestProvider } from "../agent/providers/codex/test-utils/goal-test-provider.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { createPaseoApi } from "@getpaseo/client";

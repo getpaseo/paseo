@@ -563,11 +563,11 @@ describe("Codex executable discovery", () => {
   });
 });
 
+import { createGoalTestProvider } from "./codex/test-utils/goal-test-provider.js";
 import { CodexAppServerClient } from "./codex/app-server-transport.js";
 import {
   createCodexAppServerChildProcess,
   createFakeCodexAppServer,
-  createGoalTestProvider,
   fakeCodexThreadHistory,
   type FakeCodexAppServer,
   waitForNextEvent,
