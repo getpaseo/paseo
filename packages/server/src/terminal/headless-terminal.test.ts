@@ -4,10 +4,19 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createHeadlessTerminalEmulator,
   createTerminalVtEngineResolver,
+  type HeadlessTerminalEmulator,
   type TerminalVtEngine,
 } from "./headless-terminal.js";
 import { resolveTerminalPalette } from "./terminal-palette.js";
 import { cursorColAfter } from "./test-utils/emulator-cursor.js";
+
+/** Resolves once the emulator has committed the write: ghostty commits at once, xterm later. */
+function writeAndWait(
+  terminal: Pick<HeadlessTerminalEmulator, "write">,
+  data: string,
+): Promise<void> {
+  return new Promise((resolve) => terminal.write(data, resolve));
+}
 
 const EMOJI_ROW = "A😀👍❤️👋🏽🇰🇷👨‍👩‍👧B";
 // A, six two-column emoji clusters, B.
@@ -114,7 +123,7 @@ describe("retained history", () => {
   async function retainedAfterPrinting(engine: TerminalVtEngine, lines: number): Promise<number> {
     const terminal = await createEmulator([], engine);
     try {
-      await new Promise<void>((resolve) => terminal.write("line\r\n".repeat(lines), resolve));
+      await writeAndWait(terminal, "line\r\n".repeat(lines));
       return terminal.getRetainedHistoryLines();
     } finally {
       terminal.dispose();
@@ -147,7 +156,7 @@ describe("engine option", () => {
       const replies: string[] = [];
       const terminal = await createEmulator(replies, engine);
       try {
-        await new Promise<void>((resolve) => terminal.write("\x1b[?6n", resolve));
+        await writeAndWait(terminal, "\x1b[?6n");
         return replies.join("");
       } finally {
         terminal.dispose();
@@ -182,11 +191,11 @@ describe("the ghostty engine after a WASM trap", () => {
       },
     });
     try {
-      await new Promise<void>((resolve) => terminal.write("\x1b[>1u", resolve));
+      await writeAndWait(terminal, "\x1b[>1u");
       expect(terminal.getInputModePreamble()).toBe("\x1b[=1;1u");
 
       // The reply to this query traps; the Kitty flags set above go with the old screen.
-      await new Promise<void>((resolve) => terminal.write("\x1b[5n\x1b[>2u", resolve));
+      await writeAndWait(terminal, "\x1b[5n\x1b[>2u");
 
       expect(terminal.getInputModePreamble()).toBe("");
     } finally {
@@ -200,7 +209,7 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
     const replies: string[] = [];
     const terminal = await createEmulator(replies, engine);
     try {
-      await new Promise<void>((resolve) => terminal.write("\x1b[>1u\x1b[?u", resolve));
+      await writeAndWait(terminal, "\x1b[>1u\x1b[?u");
 
       expect(replies).toEqual(["\x1b[?1u"]);
     } finally {
@@ -213,7 +222,7 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
     try {
       expect(terminal.getInputModePreamble()).toBe("");
 
-      await new Promise<void>((resolve) => terminal.write("\x1b[>1u", resolve));
+      await writeAndWait(terminal, "\x1b[>1u");
 
       expect(terminal.getInputModePreamble()).toBe("\x1b[=1;1u");
     } finally {
@@ -224,7 +233,7 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
   it("captures the requested rows, padding blank trailing rows", async () => {
     const terminal = await createEmulator([], engine);
     try {
-      await new Promise<void>((resolve) => terminal.write("one\r\ntwo   \r\n", resolve));
+      await writeAndWait(terminal, "one\r\ntwo   \r\n");
 
       expect(terminal.captureLines()).toEqual({ lines: ["one", "two", "", ""], totalLines: 4 });
       expect(terminal.captureLines({ start: -3, end: 99 }).lines).toEqual(["two", "", ""]);
@@ -238,9 +247,7 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
     const terminal = await createEmulator([], engine);
     try {
       const wrapped = "x".repeat(25);
-      await new Promise<void>((resolve) =>
-        terminal.write(`\r\n\r\nfirst\r\n${wrapped}\r\nlast\r\n\r\n`, resolve),
-      );
+      await writeAndWait(terminal, `\r\n\r\nfirst\r\n${wrapped}\r\nlast\r\n\r\n`);
 
       expect(terminal.extractLastOutputLines(2)).toEqual([wrapped, "last"]);
       expect(terminal.extractLastOutputLines(10)).toEqual(["first", wrapped, "last"]);
@@ -256,11 +263,11 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
       const dark = resolveTerminalPalette(undefined);
 
       expect(terminal.setPalette(light)).toEqual({});
-      await new Promise<void>((resolve) => terminal.write("\x1b[?2031h", resolve));
+      await writeAndWait(terminal, "\x1b[?2031h");
 
       expect(terminal.setPalette(dark)).toEqual({ report: "\x1b[?997;1n" });
       expect(terminal.setPalette(dark)).toEqual({});
-      await new Promise<void>((resolve) => terminal.write("\x1b[?2031l", resolve));
+      await writeAndWait(terminal, "\x1b[?2031l");
       expect(terminal.setPalette(light)).toEqual({});
     } finally {
       terminal.dispose();

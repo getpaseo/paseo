@@ -193,12 +193,31 @@ export async function createHeadlessTerminalEmulator(
   return createGhosttyEmulator(await loadGhostty(), options);
 }
 
+/**
+ * The palette an emulator currently answers queries with. Replacing it reports the change to
+ * the program when that program asked for color scheme updates (DEC mode 2031); each engine
+ * supplies whether it did.
+ */
+function createPaletteState(initial: ResolvedTerminalPalette) {
+  let current = initial;
+  return {
+    get current() {
+      return current;
+    },
+    replace(next: ResolvedTerminalPalette, reportingEnabled: boolean): { report?: string } {
+      const report = formatColorSchemeChangeReport({ previous: current, next, reportingEnabled });
+      current = next;
+      return report === undefined ? {} : { report };
+    },
+  };
+}
+
 function createGhosttyEmulator(
   ghostty: GhosttyVtModule,
   options: HeadlessTerminalOptions,
 ): HeadlessTerminalEmulator {
   const { callbacks } = options;
-  let palette = options.palette;
+  const palette = createPaletteState(options.palette);
 
   // libghostty-vt answers every query itself, including `CSI ? u`, through onWritePty. The
   // tracker only records the input modes for the replay preamble, so its replies are dropped.
@@ -210,7 +229,7 @@ function createGhosttyEmulator(
     scrollbackLines: options.scrollbackLines ?? DEFAULT_SCROLLBACK_LINES,
     scrollbackMaxBytes: options.scrollbackMaxBytes,
     resizePullScrollback: options.resizePullScrollback,
-    palette,
+    palette: palette.current,
     callbacks: {
       onWritePty: (data) => callbacks.onWritePty(data),
       onTitleChange: (title) => callbacks.onTitleChange(title),
@@ -256,15 +275,8 @@ function createGhosttyEmulator(
     flush: (onFlushed) => onFlushed(),
     resize: (cols, rows) => terminal.resize(cols, rows),
     setPalette(nextPalette) {
-      const previous = palette;
-      palette = nextPalette;
       terminal.setDefaultColors(nextPalette);
-      const report = formatColorSchemeChangeReport({
-        previous,
-        next: nextPalette,
-        reportingEnabled: terminal.isColorSchemeReportingEnabled(),
-      });
-      return report === undefined ? {} : { report };
+      return palette.replace(nextPalette, terminal.isColorSchemeReportingEnabled());
     },
     getRetainedHistoryLines: () => terminal.getRetainedHistoryLines(),
     serializeReplay: (replayOptions) =>
@@ -299,7 +311,7 @@ function createGhosttyEmulator(
 // remove with the xterm dependencies in ghostty-vt 4/4, after the libghostty-vt soak.
 function createXtermEmulator(options: HeadlessTerminalOptions): HeadlessTerminalEmulator {
   const { callbacks } = options;
-  let palette = options.palette;
+  const palette = createPaletteState(options.palette);
   let colorSchemeReportingEnabled = false;
   let disposed = false;
   // xterm does not answer the Kitty keyboard query; the tracker answers it with the flags it
@@ -371,7 +383,7 @@ function createXtermEmulator(options: HeadlessTerminalOptions): HeadlessTerminal
       return true;
     }
     if (params[0] === 996) {
-      callbacks.onWritePty(formatColorSchemeReport(palette.colorScheme));
+      callbacks.onWritePty(formatColorSchemeReport(palette.current.colorScheme));
       return true;
     }
     return false;
@@ -381,7 +393,7 @@ function createXtermEmulator(options: HeadlessTerminalOptions): HeadlessTerminal
       if (data.trim() !== "?") {
         return false;
       }
-      const response = palette.oscResponses.get(code);
+      const response = palette.current.oscResponses.get(code);
       if (!response) {
         return false;
       }
@@ -417,16 +429,7 @@ function createXtermEmulator(options: HeadlessTerminalOptions): HeadlessTerminal
       }),
     flush: (onFlushed) => terminal.write("", onFlushed),
     resize: (cols, rows) => terminal.resize(cols, rows),
-    setPalette(nextPalette) {
-      const previous = palette;
-      palette = nextPalette;
-      const report = formatColorSchemeChangeReport({
-        previous,
-        next: nextPalette,
-        reportingEnabled: colorSchemeReportingEnabled,
-      });
-      return report === undefined ? {} : { report };
-    },
+    setPalette: (nextPalette) => palette.replace(nextPalette, colorSchemeReportingEnabled),
     getRetainedHistoryLines: () => terminal.buffer.normal.baseY,
     serializeReplay: serialize,
     getInputModePreamble: () => inputModes.getPreamble(),
