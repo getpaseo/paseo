@@ -7,7 +7,7 @@ import type {
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
 import { canManageAccess } from "@/devices/can-manage-access";
-import type { LiveClients } from "@/devices/live-clients";
+import { partitionSessions, type LiveClients } from "@/devices/live-clients";
 
 /**
  * What the Devices screen shows for a host with accounts. Plain data in, plain data out: the host's
@@ -288,10 +288,8 @@ function buildOtherConnections(context: Context): DaemonSessionSummary[] {
       (entry.credentials ?? []).map((credential) => credential.id),
     ),
   );
-  return context.clients.sessions.filter(
-    (session) =>
-      session.servesHostLink !== true &&
-      (session.credentialId == null || !enrolled.has(session.credentialId)),
+  return partitionSessions(context.clients.sessions).clients.filter(
+    (session) => session.credentialId == null || !enrolled.has(session.credentialId),
   );
 }
 

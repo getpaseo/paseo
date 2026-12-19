@@ -115,20 +115,16 @@ describe("watchDirectory", () => {
     let send: (accounts: AccessAccountEntry[]) => void = () => {};
     let released = false;
     const source: DirectorySource = {
-      observeAccessAccounts: () => ({
-        subscribe: (handlers) => {
-          send = (accounts) =>
-            handlers.update({
-              type: "access.accounts.changed",
-              payload: { subscriptionId: "sub-1", accounts },
-            });
-          return () => {};
-        },
-        ready: new Promise(() => {}),
-        release: () => {
-          released = true;
-        },
-      }),
+      observeAccessAccounts: (listener) => {
+        send = (accounts) => listener({ accounts });
+        return {
+          subscribe: () => () => {},
+          ready: new Promise(() => {}),
+          release: () => {
+            released = true;
+          },
+        };
+      },
     };
     const seen: Directory[] = [];
     const stop = watchDirectory(source, 1, (published) => seen.push(published));

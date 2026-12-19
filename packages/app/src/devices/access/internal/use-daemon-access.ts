@@ -4,7 +4,6 @@ import { useTranslation } from "react-i18next";
 import { DaemonRpcError, type AccessAccountsSnapshot } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AccessMode } from "@getpaseo/protocol/access";
-import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { useFetchQuery } from "@/data/query";
 import { getAppDeviceKeyStore } from "@/devices/device-key-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
@@ -84,10 +83,10 @@ export function resolveAccessState(sources: AccessSources): DaemonAccessState {
 
 /** The part of the host client that streams the accounts directory. */
 export interface DirectorySource {
-  observeAccessAccounts(): {
+  observeAccessAccounts(listener: (snapshot: AccessAccountsSnapshot) => void): {
     subscribe(handlers: {
-      snapshot(snapshot: AccessAccountsSnapshot): void;
-      update(message: SessionOutboundMessage): void;
+      snapshot(): void;
+      update(): void;
       error(cause: unknown): void;
     }): () => void;
     ready: Promise<unknown>;
@@ -109,18 +108,13 @@ export function watchDirectory(
   const emit = (directory: Directory) => {
     if (active) publish(directory);
   };
-  const apply = (snapshot: AccessAccountsSnapshot) =>
-    emit({ epoch, snapshot, receivedAtMs: Date.now(), error: null });
   const fail = (cause: unknown) =>
     emit({ epoch, snapshot: null, receivedAtMs: 0, error: messageOf(cause) });
-  const observation = source.observeAccessAccounts();
-  const unsubscribe = observation.subscribe({
-    snapshot: apply,
-    update: (message) => {
-      if (message.type === "access.accounts.changed") apply(message.payload);
-    },
-    error: fail,
-  });
+  const observation = source.observeAccessAccounts((snapshot) =>
+    emit({ epoch, snapshot, receivedAtMs: Date.now(), error: null }),
+  );
+  // The listener above receives the answers. This observer only reports a stream that fails.
+  const unsubscribe = observation.subscribe({ snapshot: () => {}, update: () => {}, error: fail });
   observation.ready.catch(fail);
   return () => {
     active = false;

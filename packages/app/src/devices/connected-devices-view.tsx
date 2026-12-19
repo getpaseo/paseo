@@ -29,7 +29,7 @@ import {
   formatTransportLabel,
 } from "./device-display";
 import { canManageAccess } from "./can-manage-access";
-import type { LiveClients } from "./live-clients";
+import { partitionSessions, type LiveClients } from "./live-clients";
 import { summarizePermissions } from "./scope-summary";
 import { StatusDot, type StatusDotTone } from "./status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
@@ -594,12 +594,8 @@ export function useDevicesData(serverId: string): DevicesData {
   const outboundDirectory = useOutboundHosts(serverId, isOnline && supportsConnectedHosts);
 
   const sessions = clients.status === "ready" ? clients.sessions : EMPTY_SESSIONS;
-  const inboundDaemons = useMemo(
-    () => sessions.filter((entry) => entry.servesHostLink === true),
-    [sessions],
-  );
-  const connectedClients = useMemo(
-    () => sessions.filter((entry) => !entry.servesHostLink),
+  const { hostLinks: inboundDaemons, clients: connectedClients } = useMemo(
+    () => partitionSessions(sessions),
     [sessions],
   );
   const hostNameBySessionId = useMemo(

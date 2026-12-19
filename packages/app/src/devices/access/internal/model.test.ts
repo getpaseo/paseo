@@ -167,11 +167,21 @@ describe("screen mode", () => {
           avatarRevision: null,
           permissions: COLLABORATOR_PERMISSIONS,
         },
-        accounts: [account("alex", [credential("mac", "alex")])],
+        // The host lists every active account to a collaborator, but only Alex's own is shown.
+        accounts: [
+          account("alex", [credential("mac", "alex")]),
+          account("jordan", [credential("phone", "jordan")]),
+        ],
       }),
       clients: { status: "unavailable", reason: "forbidden" },
     });
-    expect(model).toMatchObject({ mode: "collaborator", yourAccount: { id: "alex" } });
+    expect(model).toEqual({
+      mode: "collaborator",
+      yourAccount: expect.objectContaining({
+        id: "alex",
+        devices: [expect.objectContaining({ credentialId: "mac" })],
+      }),
+    });
   });
 
   it.each([

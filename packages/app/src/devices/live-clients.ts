@@ -6,3 +6,16 @@ export type LiveClients =
   | { status: "loading" }
   | { status: "error"; message: string }
   | { status: "unavailable"; reason: "unsupported" | "forbidden" };
+
+/** Host links are other daemons connected to this one. Every other session is a client. */
+export function partitionSessions(sessions: readonly DaemonSessionSummary[]): {
+  hostLinks: DaemonSessionSummary[];
+  clients: DaemonSessionSummary[];
+} {
+  const hostLinks: DaemonSessionSummary[] = [];
+  const clients: DaemonSessionSummary[] = [];
+  for (const session of sessions) {
+    (session.servesHostLink === true ? hostLinks : clients).push(session);
+  }
+  return { hostLinks, clients };
+}
