@@ -3235,7 +3235,8 @@ describe("plugin provider launch and status", () => {
     const registry = new PluginAgentClientRegistry(logger);
 
     try {
-      const home = await mkdtemp(join(tmpdir(), "paseo-plugin-local-bin-"));
+      // Canonicalize mkdtemp so Windows 8.3 short temp paths (RUNNER~1) match realpath().
+      const home = await realpath(await mkdtemp(join(tmpdir(), "paseo-plugin-local-bin-")));
       try {
         const emptyPathDir = join(home, "empty-path");
         const localBinDir = join(home, ".local", "bin");
