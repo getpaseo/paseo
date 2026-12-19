@@ -769,17 +769,17 @@ export class ScheduleService {
         return completeSchedule(updated, now);
       }
 
-      if (
-        updated.status === "active" &&
-        updated.nextRunAt &&
-        new Date(updated.nextRunAt).getTime() <= now.getTime()
-      ) {
-        let nextRunAt = computeNextRunAt(updated.cadence, new Date(updated.nextRunAt));
-        while (nextRunAt.getTime() <= now.getTime()) {
-          nextRunAt = computeNextRunAt(updated.cadence, nextRunAt);
+      if (updated.status === "active") {
+        // Claiming the final slot clears nextRunAt. Its limit may have changed before restart.
+        const lastRun = updated.runs.at(-1);
+        const next = updated.nextRunAt
+          ? new Date(updated.nextRunAt)
+          : lastRun && computeNextRunAt(updated.cadence, new Date(lastRun.scheduledFor));
+        const nextRunAt = next && advanceNextRunAtPast(updated.cadence, next, now).toISOString();
+        if (nextRunAt && nextRunAt !== updated.nextRunAt) {
+          updated.nextRunAt = nextRunAt;
+          dirty = true;
         }
-        updated = { ...updated, nextRunAt: nextRunAt.toISOString() };
-        dirty = true;
       }
 
       if (dirty) {
