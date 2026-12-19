@@ -54,6 +54,10 @@ const MAX_CHILD_EMITTED_BYTES = 2 * 1024 * 1024;
 const MAX_CHILD_ITEMS = 200;
 const MAX_SUBAGENT_DEPTH = 8;
 
+function canHaveSubagents(owner: TranscriptOwnerState): boolean {
+  return owner.depth < MAX_SUBAGENT_DEPTH;
+}
+
 interface PendingTranscriptToolCall {
   callId: string;
   name: string;
@@ -1044,7 +1048,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   ): boolean {
     const childId = created.conversationId;
     if (childId === this.context.nativeSessionId || this.children.has(childId)) return false;
-    if (owner.depth >= MAX_SUBAGENT_DEPTH) return false;
+    if (!canHaveSubagents(owner)) return false;
 
     const invokeInput = parseInvokeSubagentInput(pending.args);
     const isRootOwner = owner.id === this.rootOwner.id;
@@ -1171,7 +1175,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       sessionId: child.id,
       parentSessionId: child.parentId,
       ...(child.toolCallId ? { toolCallId: child.toolCallId } : {}),
-      capabilities: [],
+      capabilities: canHaveSubagents(child) ? ["session.subsession"] : [],
       restoration: "parent",
       ...(title ? { title } : {}),
       ...(child.prompt ? { description: child.prompt } : {}),

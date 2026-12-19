@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import { resolveTerminalProfileLaunch } from "@getpaseo/protocol/terminal-profiles";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import { useTranslation } from "react-i18next";
+import type {
+  WorkspaceTabLaunchDestination,
+  WorkspaceTerminalCreateRequest,
+} from "@/workspace/screen-model";
 import { useReplicaQuery } from "@/data/query";
 import { workspaceTerminalsPushRoute } from "@/data/push-router";
 import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
@@ -19,14 +22,7 @@ import {
   upsertCreatedTerminalPayload,
 } from "@/screens/workspace/terminals/state";
 
-export type TerminalTabDestination =
-  | { kind: "open"; paneId?: string }
-  | { kind: "replace"; tabId: string };
-
-interface PendingTerminalCreateInput {
-  destination: TerminalTabDestination;
-  profile?: TerminalProfile;
-}
+type PendingTerminalCreateInput = WorkspaceTerminalCreateRequest;
 
 interface UseWorkspaceTerminalsInput {
   client: DaemonClient | null;
@@ -38,7 +34,10 @@ interface UseWorkspaceTerminalsInput {
   workspaceScripts: WorkspaceDescriptor["scripts"];
   hasHydratedWorkspaces: boolean;
   isMissingWorkspaceDirectory: boolean;
-  onTerminalCreated: (input: { terminalId: string; destination: TerminalTabDestination }) => void;
+  onTerminalCreated: (input: {
+    terminalId: string;
+    destination: WorkspaceTabLaunchDestination;
+  }) => void;
   onScriptTerminalSelected: (terminalId: string) => void;
   onWorkspacePathUnavailable: () => void;
   onTerminalCreateQueued: () => void;

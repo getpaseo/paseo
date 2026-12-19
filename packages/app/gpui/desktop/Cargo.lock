@@ -5518,6 +5518,7 @@ dependencies = [
  "sys-locale",
  "tray-icon",
  "tungstenite",
+ "unicode-segmentation",
  "windows 0.62.2",
  "windows-sys 0.59.0",
  "x11-dl",
