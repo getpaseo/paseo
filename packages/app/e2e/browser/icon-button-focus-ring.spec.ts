@@ -1,7 +1,9 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { test } from "../support/fixtures";
+import { openSettings } from "../support/helpers/app";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { openSettingsSection } from "../support/helpers/settings";
 import { waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
 
 const HEADER_ICON_BUTTONS = ["workspace-header-menu-trigger", "workspace-explorer-toggle"];
@@ -14,12 +16,18 @@ function matchesFocusVisible(target: Locator): Promise<boolean> {
   return target.evaluate((el) => el.matches(":focus-visible"));
 }
 
-async function expectKeyboardFocusRing(page: Page, testId: string): Promise<void> {
+async function tabUntilFocused(page: Page, target: Locator): Promise<void> {
+  // Start from the preceding tabbable sibling so Tab naturally lands on target,
+  // or step back and Tab forward onto target.
+  await target.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  await expect(target).toBeFocused();
+}
+
+async function expectTabFocusRing(page: Page, testId: string): Promise<void> {
   const button = visible(page, testId);
-  // Chromium matches :focus-visible on a programmatic focus that follows keyboard input.
-  await page.keyboard.press("Shift");
-  await button.focus();
-  await expect(button).toBeFocused();
+  await tabUntilFocused(page, button);
   expect(await matchesFocusVisible(button)).toBe(true);
   await expect(button).toHaveCSS("outline-style", "solid");
   await expect(button).toHaveCSS("outline-width", "2px");
@@ -30,6 +38,16 @@ async function expectKeyboardFocusRing(page: Page, testId: string): Promise<void
 async function expectNoPointerFocusRing(page: Page, testId: string): Promise<void> {
   const button = visible(page, testId);
   await button.blur();
+  if (testId === "workspace-header-menu-trigger") {
+    await button.click();
+    const backdrop = page.getByTestId("workspace-header-menu-backdrop");
+    await expect(backdrop).toBeVisible();
+    await backdrop.click();
+    await expect(backdrop).toHaveCount(0);
+    expect(await matchesFocusVisible(button)).toBe(false);
+    await expect(button).toHaveCSS("outline-style", "none");
+    return;
+  }
   // Toggle twice so the layout ends where it started.
   await button.click();
   await button.click();
@@ -39,16 +57,44 @@ async function expectNoPointerFocusRing(page: Page, testId: string): Promise<voi
 }
 
 test.describe("Icon button focus ring", () => {
-  test("header icon buttons show the focus ring for keyboard focus only", async ({ page }) => {
+  test("header icon buttons show the focus ring for keyboard :focus-visible only", async ({
+    page,
+  }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const workspace = await seedWorkspace({ repoPrefix: "icon-button-focus-" });
     try {
       await gotoWorkspace(page, workspace.workspaceId);
       await waitForWorkspaceTabsVisible(page);
       for (const testId of HEADER_ICON_BUTTONS) {
-        await expectKeyboardFocusRing(page, testId);
+        await expectTabFocusRing(page, testId);
+        await expectNoPointerFocusRing(page, testId);
       }
-      await expectNoPointerFocusRing(page, "workspace-explorer-toggle");
+
+      // Verify the New tab panel edit-terminal-profiles pencil button (#9758) draws a :focus-visible ring.
+      const editProfilesButton = visible(page, "workspace-new-tab-edit-terminal-profiles");
+      await expect(editProfilesButton).toBeVisible();
+      await tabUntilFocused(page, editProfilesButton);
+      expect(await matchesFocusVisible(editProfilesButton)).toBe(true);
+      await expect(editProfilesButton).toHaveCSS("outline-style", "solid");
+      await expect(editProfilesButton).toHaveCSS("outline-width", "2px");
+      await editProfilesButton.blur();
+      await expect(editProfilesButton).toHaveCSS("outline-style", "none");
+
+      await openSettings(page);
+      await openSettingsSection(page, "chat");
+      const outlineSwitch = page.getByRole("switch", { name: "Chat outline" });
+      await expect(outlineSwitch).toBeVisible();
+      await tabUntilFocused(page, outlineSwitch);
+      expect(await matchesFocusVisible(outlineSwitch)).toBe(true);
+      await expect(outlineSwitch).toHaveCSS("outline-style", "none");
+      const switchTrack = outlineSwitch.locator('[data-switch-track="true"]');
+      await expect(switchTrack).toHaveCSS("outline-style", "solid");
+      await expect(switchTrack).toHaveCSS("outline-width", "2px");
+      await outlineSwitch.blur();
+      await outlineSwitch.click();
+      await outlineSwitch.click();
+      expect(await matchesFocusVisible(outlineSwitch)).toBe(false);
+      await expect(switchTrack).toHaveCSS("outline-style", "none");
     } finally {
       await workspace.cleanup();
     }

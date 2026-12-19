@@ -65,9 +65,11 @@ export interface AgentInputDraft {
   textSource: ComposerTextSource;
   editText: (text: string) => void;
   replaceText: (text: string) => void;
+  restoreIfEmpty: (draft: DraftInput) => boolean;
   textReplacement: TextReplacement;
   attachments: UserComposerAttachment[];
   setAttachments: (updater: AttachmentUpdater) => void;
+  getRevision: () => number;
   clear: (lifecycle: "sent" | "abandoned") => void;
   isHydrated: boolean;
   attachmentFocusRequestId: number;
@@ -178,6 +180,15 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     [draftKey, publishTextReplacement],
   );
 
+  const restoreIfEmpty = useCallback(
+    (draft: DraftInput) => {
+      if (!useDraftStore.getState().restoreDraftInputIfEmpty({ draftKey, draft })) return false;
+      if (draft.text.length > 0) publishTextReplacement("replace", draft.text);
+      return true;
+    },
+    [draftKey, publishTextReplacement],
+  );
+
   const setAttachments = useCallback(
     (updater: AttachmentUpdater) => {
       saveDraft((current) => ({
@@ -192,6 +203,11 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   const setMetadata = useCallback(
     (patch: Record<string, JsonValue>) =>
       useDraftStore.getState().patchDraftMetadata({ draftKey, patch }),
+    [draftKey],
+  );
+
+  const getRevision = useCallback(
+    () => useDraftStore.getState().getDraftRevision(draftKey),
     [draftKey],
   );
 
@@ -378,9 +394,11 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     textSource,
     editText,
     replaceText,
+    restoreIfEmpty,
     textReplacement,
     attachments,
     setAttachments,
+    getRevision,
     clear,
     isHydrated,
     attachmentFocusRequestId,

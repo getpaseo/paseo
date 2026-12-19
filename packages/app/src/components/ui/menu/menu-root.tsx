@@ -10,6 +10,7 @@ import {
 import {
   Pressable,
   type View,
+  type GestureResponderEvent,
   type PressableProps,
   type PressableStateCallbackType,
   type StyleProp,
@@ -68,60 +69,87 @@ function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
   Object.assign(ref, { current: value });
 }
 
+export interface MenuTriggerBinding {
+  /** Goes on the pressable the menu anchors to. Also sets `ref`. */
+  ref: (node: View | null) => void;
+  /** Calls the supplied press handler before toggling the menu. */
+  onPress: NonNullable<PressableProps["onPress"]>;
+  /** The menu is open. Report it as `expanded` in the pressable's accessibility state. */
+  open: boolean;
+  /** Spread on the pressable: the open state for assistive tech on the web. */
+  webProps: { "aria-expanded": boolean } | null;
+}
+
+/**
+ * The wiring behind `MenuTrigger`, for a trigger drawn by a control that owns its own press,
+ * such as a `Pill`. The control keeps the menu's anchor and open state; only its look is its own.
+ */
+export function useMenuTrigger({
+  ref,
+  disabled = false,
+  onPress,
+}: {
+  ref?: Ref<View>;
+  disabled?: boolean;
+  onPress?: PressableProps["onPress"];
+} = {}): MenuTriggerBinding {
+  const ctx = useMenuContext("MenuTrigger");
+  const { triggerRef, open, setOpen } = ctx;
+  const handleRef = useCallback(
+    (node: View | null) => {
+      assignRef(triggerRef, node);
+      assignRef(ref, node);
+    },
+    [triggerRef, ref],
+  );
+  const handlePress = useCallback(
+    (event: GestureResponderEvent) => {
+      if (disabled) return;
+      onPress?.(event);
+      setOpen(!open);
+    },
+    [disabled, onPress, open, setOpen],
+  );
+  const webProps = useMemo(() => (isWeb ? ({ "aria-expanded": open } as const) : null), [open]);
+  return { ref: handleRef, onPress: handlePress, open, webProps };
+}
+
 export const MenuTrigger = forwardRef<View, MenuTriggerProps>(function MenuTrigger(
-  { children, disabled, style, accessibilityState, ...props },
+  { children, disabled, style, accessibilityState, onPress, ...props },
   forwardedRef,
 ): ReactElement {
-  const ctx = useMenuContext("MenuTrigger");
-
-  const handleTriggerRef = useCallback(
-    (node: View | null) => {
-      assignRef(ctx.triggerRef, node);
-      assignRef(forwardedRef, node);
-    },
-    [ctx.triggerRef, forwardedRef],
-  );
-
-  const handlePress = useCallback(() => {
-    if (disabled) return;
-    ctx.setOpen(!ctx.open);
-  }, [disabled, ctx]);
-
+  const trigger = useMenuTrigger({ ref: forwardedRef, disabled: Boolean(disabled), onPress });
   const pressableStyle = useCallback(
     ({ pressed, hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => {
       if (typeof style === "function") {
-        return style({ pressed, hovered, open: ctx.open });
+        return style({ pressed, hovered, open: trigger.open });
       }
       return style;
     },
-    [style, ctx.open],
+    [style, trigger.open],
   );
 
   const renderChildren = useCallback(
     ({ pressed, hovered = false }: PressableStateCallbackType & { hovered?: boolean }) => {
-      const state: MenuTriggerState = { pressed, hovered, open: ctx.open };
+      const state: MenuTriggerState = { pressed, hovered, open: trigger.open };
       return typeof children === "function" ? children(state) : children;
     },
-    [children, ctx.open],
+    [children, trigger.open],
   );
   const resolvedAccessibilityState = useMemo(
-    () => ({ ...accessibilityState, disabled: Boolean(disabled), expanded: ctx.open }),
-    [accessibilityState, ctx.open, disabled],
-  );
-  const webExpandedState = useMemo(
-    () => (isWeb ? ({ "aria-expanded": ctx.open } as const) : null),
-    [ctx.open],
+    () => ({ ...accessibilityState, disabled: Boolean(disabled), expanded: trigger.open }),
+    [accessibilityState, trigger.open, disabled],
   );
 
   return (
     <Pressable
       {...props}
-      {...webExpandedState}
-      ref={handleTriggerRef}
+      {...trigger.webProps}
+      ref={trigger.ref}
       collapsable={false}
       disabled={disabled}
       accessibilityState={resolvedAccessibilityState}
-      onPress={handlePress}
+      onPress={trigger.onPress}
       style={pressableStyle}
     >
       {renderChildren}

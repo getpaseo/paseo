@@ -1,6 +1,7 @@
 import type { Command } from "commander";
 import { basename } from "node:path";
 import { connectToDaemon } from "../../utils/client.js";
+import { shortenHomePath } from "../../utils/paths.js";
 import { resolveRepositoryDirectory } from "./repository-directory.js";
 import type { CommandOptions, ListResult, OutputSchema, CommandError } from "../../output/index.js";
 
@@ -10,15 +11,6 @@ export interface WorktreeListItem {
   branch: string;
   cwd: string;
   agent: string;
-}
-
-/** Shorten home directory in path */
-function shortenPath(path: string): string {
-  const home = process.env.HOME;
-  if (home && path.startsWith(home)) {
-    return "~" + path.slice(home.length);
-  }
-  return path;
 }
 
 /** Extract worktree name from path */
@@ -77,7 +69,7 @@ export async function runLsCommand(
     const items: WorktreeListItem[] = response.worktrees.map((wt) => ({
       name: extractWorktreeName(wt.worktreePath),
       branch: wt.branchName ?? "-",
-      cwd: shortenPath(wt.worktreePath),
+      cwd: shortenHomePath(wt.worktreePath),
       agent: worktreeAgentMap.get(wt.worktreePath) ?? "-",
     }));
 

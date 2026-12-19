@@ -6,6 +6,10 @@ describe("getProjectStatusBadgeContent", () => {
     expect(getProjectStatusBadgeContent("running")).toEqual({ kind: "dot", bucket: "running" });
   });
 
+  it("shows a waiting dot while only background work is alive", () => {
+    expect(getProjectStatusBadgeContent("waiting")).toEqual({ kind: "dot", bucket: "waiting" });
+  });
+
   it("shows the alert when input is needed", () => {
     expect(getProjectStatusBadgeContent("needs_input")).toEqual({ kind: "alert" });
   });

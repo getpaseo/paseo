@@ -52,11 +52,11 @@ function ScheduleChrome() {
       <div className="flex min-w-0 items-center gap-3">
         <WindowTrafficLights />
         <div className="flex min-w-0 items-center gap-1.5 font-mono text-[11.5px] text-white/65">
-          <Clock className="h-3.5 w-3.5 shrink-0 text-accent-text" aria-hidden="true" />
+          <Clock className="h-3.5 w-3.5 shrink-0 text-[#6CB17B]" aria-hidden="true" />
           <span className="wrap-anywhere">.paseo/triggers/daily-ci-optimizer.yml</span>
         </div>
       </div>
-      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-brand-green/50 bg-brand-green/20 px-2 py-0.5 text-[10.5px] font-medium text-accent-text">
+      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-brand-green/50 bg-brand-green/20 px-2 py-0.5 text-[10.5px] font-medium text-[#6CB17B]">
         <span className="h-1.5 w-1.5 rounded-full bg-[#35C264]" />
         {t("hub.demo.schedules.active")}
       </span>
@@ -75,7 +75,7 @@ function ScheduleHeaderBar() {
         <p className="text-[11.5px] text-white/55">{t("hub.demo.schedules.cadence")}</p>
       </div>
       <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-        <span className="rounded border border-white/10 bg-[#0D1211] px-2 py-0.5 text-accent-text">
+        <span className="rounded border border-white/10 bg-[#0D1211] px-2 py-0.5 text-[#6CB17B]">
           0 7 * * 1-5
         </span>
         <span className="rounded border border-white/10 bg-[#0D1211] px-2 py-0.5 text-white/70">
@@ -91,7 +91,7 @@ function ScheduleStepsList() {
   return (
     <div className="space-y-3">
       <MockupStep delay={STEP_DELAYS.triggered} className="flex items-start gap-2.5">
-        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-brand-green/45 bg-brand-green/15 text-accent-text">
+        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-brand-green/45 bg-brand-green/15 text-[#6CB17B]">
           <Check className="h-3.5 w-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
@@ -106,7 +106,7 @@ function ScheduleStepsList() {
       </MockupStep>
 
       <MockupStep delay={STEP_DELAYS.prOpened} className="flex items-start gap-2.5">
-        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-brand-green/45 bg-brand-green/15 text-accent-text">
+        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border border-brand-green/45 bg-brand-green/15 text-[#6CB17B]">
           <GitPullRequest className="h-3.5 w-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
@@ -154,11 +154,11 @@ function ScheduleImpactMetrics() {
     >
       <div className="px-3 py-2">
         <p className="text-[10.5px] text-white/45">{t("hub.demo.schedules.metricRuntime")}</p>
-        <p className="mt-0.5 font-mono text-[12px] font-medium text-accent-text">7m 12s → 4m 28s</p>
+        <p className="mt-0.5 font-mono text-[12px] font-medium text-[#6CB17B]">7m 12s → 4m 28s</p>
       </div>
       <div className="px-3 py-2">
         <p className="text-[10.5px] text-white/45">{t("hub.demo.schedules.metricFlake")}</p>
-        <p className="mt-0.5 font-mono text-[12px] font-medium text-accent-text">18% → 0%</p>
+        <p className="mt-0.5 font-mono text-[12px] font-medium text-[#6CB17B]">18% → 0%</p>
       </div>
       <div className="px-3 py-2">
         <p className="text-[10.5px] text-white/45">{t("hub.demo.schedules.metricCache")}</p>

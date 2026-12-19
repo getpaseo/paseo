@@ -1,0 +1,4 @@
+Fixed
+- Fixed agents repeatedly waking each other with finish notifications when both wait for each other to finish
+
+Full notes: https://paseo.sh/changelog

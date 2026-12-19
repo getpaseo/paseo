@@ -1,0 +1,288 @@
+import { stat } from "node:fs/promises";
+import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
+import path from "node:path";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { createMemoryDeviceKeyStore } from "@getpaseo/client";
+import {
+  DaemonClient,
+  DaemonConnectionError,
+  DaemonHelloRejectedError,
+} from "@getpaseo/client/internal/daemon-client";
+import { createFileDeviceKeyStore, CLIENT_KEYPAIR_FILENAME } from "@getpaseo/client/node";
+import { ACCESS_PERMISSION_PRESETS } from "@getpaseo/protocol/access";
+import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
+
+const PNG_1X1_B64 = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00,
+]).toString("base64");
+
+describe("DaemonClient <-> AccessService end-to-end", () => {
+  const daemons: TestPaseoDaemon[] = [];
+  const clients: DaemonClient[] = [];
+  const tempDirs: string[] = [];
+
+  afterEach(async () => {
+    while (clients.length > 0) {
+      await clients.pop()?.close();
+    }
+    while (daemons.length > 0) {
+      await daemons.pop()?.close();
+    }
+    while (tempDirs.length > 0) {
+      await removeTempDir(tempDirs.pop()!);
+    }
+  });
+
+  async function bootDaemon() {
+    const handle = await createTestPaseoDaemon();
+    daemons.push(handle);
+    return handle;
+  }
+
+  test("redeems single-use invite via hello.challenge -> hello.proof, clears invite, reconnects with Ed25519 key, and exercises access.* SDK + observeAccessAccounts", async () => {
+    const daemon = await bootDaemon();
+    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+    const serverId = daemon.daemon.getServerId();
+
+    const ownerDir = await createTempDir("paseo-owner-key-", { cleanup: "manual" });
+    tempDirs.push(ownerDir);
+    const ownerKeyStore = createFileDeviceKeyStore({ paseoHome: ownerDir });
+    const ownerKey = await ownerKeyStore.getOrCreateKeypair();
+
+    const ownerClient = new DaemonClient({
+      url: wsUrl,
+      clientId: "cid_owner_real",
+      deviceKeyStore: ownerKeyStore,
+      deviceLabel: "Owner Mac",
+      transportFactory: undefined,
+      reconnect: { enabled: false },
+    });
+    clients.push(ownerClient);
+    await ownerClient.connect();
+
+    expect(ownerClient.getLastServerInfoMessage()?.features?.daemonAccounts).toBe(true);
+    expect(ownerClient.getLastServerInfoMessage()?.currentAccount).toEqual({
+      id: "owner",
+      label: "Owner",
+      avatarRevision: null,
+    });
+
+    // Enable protected mode via SDK (enrolls ownerClient's Ed25519 key)
+    const policyRes = await ownerClient.setAccessPolicy({ mode: "protected" });
+    expect(policyRes.policy.mode).toBe("protected");
+    expect(policyRes.enrolledCredentialId).toMatch(/^cred_/);
+
+    const status = await ownerClient.getAccessStatus();
+    expect(status.policy.mode).toBe("protected");
+    expect(status.currentAccount.id).toBe("owner");
+
+    // Verify file DeviceKeyStore persists 0600 and reloads identical keypair across instances
+    const keyFilePath = path.join(ownerDir, CLIENT_KEYPAIR_FILENAME);
+    if (process.platform !== "win32") {
+      expect((await stat(keyFilePath)).mode & 0o777).toBe(0o600);
+    }
+    const reloadedOwnerKeyStore = createFileDeviceKeyStore({ paseoHome: ownerDir });
+    expect((await reloadedOwnerKeyStore.getOrCreateKeypair()).publicKeyB64).toBe(
+      ownerKey.publicKeyB64,
+    );
+
+    // Subscribe to accounts with observeAccessAccounts
+    const observedSnapshots: Array<{ accounts: number; invitations: number }> = [];
+    const accountsSub = ownerClient.observeAccessAccounts();
+    accountsSub.subscribe({
+      snapshot: (snap) => {
+        observedSnapshots.push({
+          accounts: snap.accounts.length,
+          invitations: snap.invitations?.length ?? 0,
+        });
+      },
+      update: (msg) => {
+        if (msg.type === "access.accounts.changed") {
+          observedSnapshots.push({
+            accounts: msg.payload.accounts.length,
+            invitations: msg.payload.invitations?.length ?? 0,
+          });
+        }
+      },
+    });
+    await accountsSub.ready;
+
+    // Create & list invitations
+    const createdInvite = await ownerClient.createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: "Alice",
+      targetPermissions: [...ACCESS_PERMISSION_PRESETS.collaborator],
+    });
+    expect(createdInvite.token).toMatch(/^paseo_inv_[A-Za-z0-9_-]{32}$/);
+
+    const listedInvites = await ownerClient.listAccessInvitations();
+    expect(listedInvites.invitations.map((inv) => inv.id)).toContain(createdInvite.invitation.id);
+
+    // Create & revoke an extra invitation
+    const tempInvite = await ownerClient.createAccessInvitation({
+      targetKind: "new_account",
+      targetLabel: "Temp",
+      targetPermissions: [...ACCESS_PERMISSION_PRESETS.collaborator],
+    });
+    const revokedInvite = await ownerClient.revokeAccessInvitation(tempInvite.invitation.id);
+    expect(revokedInvite.revoked).toBe(true);
+
+    // Alice connects with single-use invite
+    const aliceKeyStore = createMemoryDeviceKeyStore();
+    const onInviteConsumed = vi.fn();
+    const aliceClient = new DaemonClient({
+      url: wsUrl,
+      clientId: "cid_alice_real",
+      deviceKeyStore: aliceKeyStore,
+      deviceLabel: "Alice Laptop",
+      invite: createdInvite.token,
+      onInviteConsumed,
+      serverId,
+      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+    });
+    clients.push(aliceClient);
+
+    await aliceClient.connect();
+    expect(onInviteConsumed).toHaveBeenCalledTimes(1);
+    const aliceAccountId = aliceClient.getLastServerInfoMessage()?.currentAccount?.id;
+    expect(aliceAccountId).toMatch(/^acc_/);
+    expect(aliceClient.getLastServerInfoMessage()?.currentAccount?.label).toBe("Alice");
+
+    // Verify observeAccessAccounts saw Alice enrolled
+    await expect
+      .poll(() => observedSnapshots, { timeout: 10_000 })
+      .toContainEqual(expect.objectContaining({ accounts: 2 }));
+
+    // Close and reconnect Alice with a fresh DaemonClient using ONLY the same DeviceKeyStore (no invite!)
+    await aliceClient.close();
+    const aliceReconnectClient = new DaemonClient({
+      url: wsUrl,
+      clientId: "cid_alice_real_2",
+      deviceKeyStore: aliceKeyStore,
+      deviceLabel: "Alice Laptop",
+      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+    });
+    clients.push(aliceReconnectClient);
+    await aliceReconnectClient.connect();
+    expect(aliceReconnectClient.getLastServerInfoMessage()?.currentAccount?.id).toBe(
+      aliceAccountId,
+    );
+    // The key alone admits the second connection; the spent invitation is not redeemed again.
+    expect(onInviteConsumed).toHaveBeenCalledTimes(1);
+
+    // Test account update & avatar set/get
+    const updatedAlice = await aliceReconnectClient.updateAccessAccount({ label: "Alice M." });
+    expect(updatedAlice.account.label).toBe("Alice M.");
+
+    const avatarSet = await aliceReconnectClient.setAccessAccountAvatar({
+      source: { type: "upload", data: PNG_1X1_B64 },
+    });
+    expect(avatarSet.avatarRevision).toMatch(/^custom:/);
+
+    const fetchedAvatar = await ownerClient.getAccessAccountAvatar(aliceAccountId!);
+    expect(fetchedAvatar.avatarRevision).toBe(avatarSet.avatarRevision);
+    expect(fetchedAvatar.avatar?.mimeType).toBe("image/png");
+
+    // List accounts and revoke Alice's credential -> Alice disconnects and reconnect is stopped by account/credential rejection
+    const accountsList = await ownerClient.listAccessAccounts();
+    const aliceEntry = accountsList.accounts.find((acc) => acc.id === aliceAccountId);
+    expect(aliceEntry?.credentials).toHaveLength(1);
+    const aliceCredId = aliceEntry!.credentials![0]!.id;
+
+    const aliceDisconnectPromise = new Promise<void>((resolve) => {
+      const unsub = aliceReconnectClient.subscribeConnectionStatus((state) => {
+        if (state.status === "disconnected") {
+          unsub();
+          resolve();
+        }
+      });
+    });
+
+    const credRevoke = await ownerClient.revokeAccessCredential(aliceCredId);
+    expect(credRevoke.revoked).toBe(true);
+    await aliceDisconnectPromise;
+    await expect
+      .poll(() => aliceReconnectClient.helloRejection?.reason, { timeout: 10_000 })
+      .toBe("invalid_credential");
+
+    // Fresh attempt with the revoked credential receives invalid_credential and stops reconnects
+    const rejectedClient = new DaemonClient({
+      url: wsUrl,
+      clientId: "cid_alice_revoked_cred",
+      deviceKeyStore: aliceKeyStore,
+      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+    });
+    clients.push(rejectedClient);
+    const err = await rejectedClient.connect().catch((caught: unknown) => caught);
+    expect(err).toBeInstanceOf(DaemonHelloRejectedError);
+    expect((err as DaemonHelloRejectedError).reason).toBe("invalid_credential");
+
+    // Revoke Alice's account too
+    const accRevoke = await ownerClient.revokeAccessAccount(aliceAccountId!);
+    expect(accRevoke.revoked).toBe(true);
+
+    await accountsSub.release();
+  });
+
+  test("rejects pinned daemonPublicKeyB64 mismatch before signing against real daemon", async () => {
+    const daemon = await bootDaemon();
+    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+    const wrongDaemonPublicKeyB64 = Buffer.from(ed25519.keygen().publicKey).toString("base64");
+    const keyStore = createMemoryDeviceKeyStore();
+
+    const client = new DaemonClient({
+      url: wsUrl,
+      clientId: "cid_wrong_pin",
+      deviceKeyStore: keyStore,
+      pinnedDaemonPublicKeyB64: wrongDaemonPublicKeyB64,
+      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+    });
+    clients.push(client);
+
+    await expect(client.connect()).rejects.toBeInstanceOf(DaemonConnectionError);
+  });
+
+  test("stops reconnect loops on non-retryable hello.rejected (auth_required, invalid_invite) against real daemon", async () => {
+    const daemon = await bootDaemon();
+    const wsUrl = `ws://127.0.0.1:${daemon.port}/ws`;
+
+    // Enable protected mode via a local IPC owner client or device key client
+    const ownerKeyStore = createMemoryDeviceKeyStore();
+    const owner = new DaemonClient({
+      url: wsUrl,
+      clientId: "cid_owner",
+      deviceKeyStore: ownerKeyStore,
+      reconnect: { enabled: false },
+    });
+    clients.push(owner);
+    await owner.connect();
+    await owner.setAccessPolicy({ mode: "protected" });
+
+    const unauthClient = new DaemonClient({
+      url: wsUrl,
+      clientId: "cid_unauth",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+    });
+    clients.push(unauthClient);
+
+    const authErr = await unauthClient.connect().catch((caught: unknown) => caught);
+    expect(authErr).toBeInstanceOf(DaemonHelloRejectedError);
+    expect((authErr as DaemonHelloRejectedError).reason).toBe("auth_required");
+
+    const badInviteClient = new DaemonClient({
+      url: wsUrl,
+      clientId: "cid_bad_invite",
+      deviceKeyStore: createMemoryDeviceKeyStore(),
+      invite: "inv_bogus_token",
+      reconnect: { enabled: true, baseDelayMs: 5, maxDelayMs: 5 },
+    });
+    clients.push(badInviteClient);
+
+    const inviteErr = await badInviteClient.connect().catch((caught: unknown) => caught);
+    expect(inviteErr).toBeInstanceOf(DaemonHelloRejectedError);
+    expect((inviteErr as DaemonHelloRejectedError).reason).toBe("invalid_invite");
+  });
+});

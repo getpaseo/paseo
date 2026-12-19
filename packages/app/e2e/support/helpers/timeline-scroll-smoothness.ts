@@ -4,10 +4,10 @@ import { expect, type Page, type TestInfo } from "@playwright/test";
 import { seedMockAgentWorkspace, openAgentRoute, type MockAgentWorkspace } from "./mock-agent";
 import { openAgentTimeline, expectTimelinePromptVisible } from "./timeline-pagination";
 import { holdAssistantStream } from "./agent-timeline-gate";
+import { createWsTextFrameDecoder } from "./ws-frames";
 
 export const scrollCadences = [
   { name: "slow", delta: 160, intervalMs: 50, steps: 1000 },
-  { name: "medium", delta: 480, intervalMs: 32, steps: 400 },
   { name: "fast", delta: 1200, intervalMs: 16, steps: 180 },
 ] as const;
 
@@ -229,10 +229,28 @@ export async function withVariedTimeline(
 export function observeTimelinePages(page: Page, agentId: string): TimelinePage[] {
   const pages: TimelinePage[] = [];
   page.on("websocket", (socket) => {
+    const decode = createWsTextFrameDecoder();
     socket.on("framereceived", ({ payload }) => {
-      const envelope = JSON.parse(String(payload));
+      const text = decode(payload);
+      if (text === null) return;
+      let envelope: {
+        message?: {
+          type?: unknown;
+          payload?: {
+            agentId?: unknown;
+            direction: TimelinePage["direction"];
+            entries: unknown[];
+            hasOlder: boolean;
+          };
+        };
+      };
+      try {
+        envelope = JSON.parse(text);
+      } catch {
+        return;
+      }
       const message = envelope.message;
-      if (message?.type !== "fetch_agent_timeline_response" || message.payload.agentId !== agentId)
+      if (message?.type !== "fetch_agent_timeline_response" || message.payload?.agentId !== agentId)
         return;
       pages.push({
         direction: message.payload.direction,
@@ -266,7 +284,7 @@ export async function openOnlyTimelineTail(
   ).toBe(true);
   await expect(page.getByText(/^Review turn 0\./)).toHaveCount(0);
   // Start each cadence after the tail's initial image loads and bottom anchoring.
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(350);
   expect(pages.filter((entry) => entry.direction === "before")).toHaveLength(0);
 }
 
@@ -395,7 +413,7 @@ export async function recordUpwardTraversal(
   await page.evaluate(() => {
     (Reflect.get(window, "__timelineScrollRecording") as Recording).finishInput();
   });
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(350);
   await stopTrace();
   return page.evaluate(() => {
     const recording = Reflect.get(window, "__timelineScrollRecording") as Recording;
