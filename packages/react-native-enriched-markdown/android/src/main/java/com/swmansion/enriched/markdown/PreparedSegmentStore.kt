@@ -3,7 +3,7 @@ package com.swmansion.enriched.markdown
 import android.content.Context
 import com.swmansion.enriched.markdown.parser.Md4cFlags
 import com.swmansion.enriched.markdown.segments.RenderedSegment
-import com.swmansion.enriched.markdown.styles.LinkPillContent
+import com.swmansion.enriched.markdown.styles.StyleConfig
 import com.swmansion.enriched.markdown.utils.common.LinkRegexConfig
 import kotlin.math.abs
 
@@ -37,13 +37,11 @@ internal class PreparedSegmentStore(
 ) {
   data class Key(
     val markdown: String,
-    val styleValues: Map<String, Any?>,
+    val style: StyleConfig,
     val md4cFlags: Md4cFlags,
     val isGFM: Boolean,
     val linkRegex: LinkRegexConfig?,
     val inlineCodeLinkRegex: LinkRegexConfig?,
-    val imageRequestHeaders: Map<String, String>,
-    val linkPillContent: Map<String, LinkPillContent>,
     val allowFontScaling: Boolean,
     val maxFontSizeMultiplier: Float,
     val effectiveFontScale: Float,
@@ -121,15 +119,6 @@ internal class PreparedSegmentStore(
       entries.clear()
     }
   }
-
-  fun clearAll() {
-    synchronized(lock) {
-      entries.clear()
-      mountedIds.clear()
-    }
-  }
-
-  internal fun pendingSize(): Int = synchronized(lock) { entries.size }
 
   private fun widthMatches(
     preparedWidthPx: Float,

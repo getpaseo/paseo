@@ -39,17 +39,19 @@ import com.swmansion.enriched.markdown.utils.text.view.applySelectionColors
 import com.swmansion.enriched.markdown.utils.text.view.emitImagePressEvent
 import java.util.EnumSet
 
-class EnrichedMarkdown(
+class EnrichedMarkdown internal constructor(
   context: Context,
+  private val parser: Parser,
+  private val preparedStore: PreparedSegmentStore,
 ) : ContainerNodeView(context),
   ImagePressHost {
+  constructor(context: Context) : this(context, Parser.shared, PreparedSegmentStore.shared)
+
   private enum class DirtyFlag {
     RECREATE_SEGMENTS,
     FORCE_HEIGHT,
   }
 
-  internal var parser: Parser = Parser.shared
-  internal var preparedStore: PreparedSegmentStore = PreparedSegmentStore.shared
   private val mathContainerClass: Class<*>? by lazy { SegmentViewCreators.mathContainerClass() }
   private val videoContainerClass: Class<*>? by lazy { SegmentViewCreators.videoContainerClass() }
 
@@ -71,7 +73,6 @@ class EnrichedMarkdown(
     private set
 
   private var markdownStyleMap: ReadableMap? = null
-  private var markdownStyleValues: Map<String, Any?>? = null
   private var lastKnownFontScale: Float = context.resources.configuration.fontScale
 
   var md4cFlags: Md4cFlags = Md4cFlags.DEFAULT
@@ -148,7 +149,6 @@ class EnrichedMarkdown(
 
   fun setMarkdownStyle(style: ReadableMap?) {
     markdownStyleMap = style
-    markdownStyleValues = style?.toHashMap()
     val newConfig = style?.let { StyleConfig(it, context, allowFontScaling, maxFontSizeMultiplier) }
     newConfig?.imageRequestHeaders = imageRequestHeaders
     newConfig?.linkPillContent = linkPillContent
@@ -415,36 +415,29 @@ class EnrichedMarkdown(
     val isFirstMount = segmentViews.isEmpty()
 
     if (isFirstMount && !streamingAnimation && id != View.NO_ID) {
-      val styleValues = markdownStyleValues
       val expectedWidthPx =
         if (width > 0) {
           (width - paddingLeft - paddingRight).toFloat()
         } else {
           MeasurementStore.contentBoxWidthPx(id) ?: 0f
         }
-      if (styleValues != null) {
-        val preparedKey =
-          PreparedSegmentStore.Key(
-            markdown = markdown,
-            styleValues = styleValues,
-            md4cFlags = md4cFlags,
-            isGFM = isGFM,
-            linkRegex = linkRegex,
-            inlineCodeLinkRegex = inlineCodeLinkRegex,
-            imageRequestHeaders = imageRequestHeaders,
-            linkPillContent = linkPillContent,
-            allowFontScaling = allowFontScaling,
-            maxFontSizeMultiplier = maxFontSizeMultiplier,
-            effectiveFontScale = resolveEffectiveFontScale(context, allowFontScaling, maxFontSizeMultiplier),
-            layoutDirection = context.resources.configuration.layoutDirection,
-          )
-        val preparedSegments = preparedStore.take(id, preparedKey, expectedWidthPx)
-        if (preparedSegments != null) {
-          applyRenderedSegments(preparedSegments, false)
-          return
-        }
-      } else {
-        preparedStore.markMounted(id)
+      val preparedKey =
+        PreparedSegmentStore.Key(
+          markdown = markdown,
+          style = style,
+          md4cFlags = md4cFlags,
+          isGFM = isGFM,
+          linkRegex = linkRegex,
+          inlineCodeLinkRegex = inlineCodeLinkRegex,
+          allowFontScaling = allowFontScaling,
+          maxFontSizeMultiplier = maxFontSizeMultiplier,
+          effectiveFontScale = resolveEffectiveFontScale(context, allowFontScaling, maxFontSizeMultiplier),
+          layoutDirection = context.resources.configuration.layoutDirection,
+        )
+      val preparedSegments = preparedStore.take(id, preparedKey, expectedWidthPx)
+      if (preparedSegments != null) {
+        applyRenderedSegments(preparedSegments, false)
+        return
       }
     } else if (isFirstMount && id != View.NO_ID) {
       preparedStore.markMounted(id)

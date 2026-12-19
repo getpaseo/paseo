@@ -57,7 +57,7 @@ data class CodeBlockStyle(
       val syntaxMap = map.getMap("syntaxColors")
       val syntaxColors =
         SYNTAX_COLOR_KEYS.map { key ->
-          syntaxMap?.let { parser.parseOptionalColor(it, key) } ?: color
+          syntaxMap?.let { parser.parseOptionalColor(it, key)?.takeIf { parsed -> parsed != 0 } } ?: color
         }
 
       return CodeBlockStyle(

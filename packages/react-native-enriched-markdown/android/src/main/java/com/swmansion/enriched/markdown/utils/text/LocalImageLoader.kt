@@ -10,6 +10,7 @@ import android.util.Base64
 import android.util.Log
 import java.io.FileNotFoundException
 import java.io.InputStream
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 /**
@@ -40,8 +41,22 @@ object LocalImageLoader {
   private const val BASE64_MARKER = "base64,"
 
   private val mainHandler = Handler(Looper.getMainLooper())
-  private val decodeExecutor = Executors.newFixedThreadPool(2)
+  @Volatile
+  private var decodeExecutor: Executor = Executors.newFixedThreadPool(2)
   private val inFlight = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
+
+  internal fun <T> withDecodeExecutorForTest(
+    executor: Executor,
+    block: () -> T,
+  ): T {
+    val previous = decodeExecutor
+    decodeExecutor = executor
+    try {
+      return block()
+    } finally {
+      decodeExecutor = previous
+    }
+  }
 
   /**
    * Decodes local image bounds only (`inJustDecodeBounds = true`) without allocating pixel memory.

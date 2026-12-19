@@ -110,9 +110,6 @@ object MeasurementStore {
     )
   }
 
-  internal var parser: Parser = Parser.shared
-  internal var preparedStore: PreparedSegmentStore = PreparedSegmentStore.shared
-
   private val measurePaint = TextPaint()
   private val measureRenderer = Renderer()
 
@@ -147,7 +144,12 @@ object MeasurementStore {
     return oldSize != newSize
   }
 
-  fun release(id: Int) {
+  fun release(id: Int) = release(id, PreparedSegmentStore.shared)
+
+  internal fun release(
+    id: Int,
+    preparedStore: PreparedSegmentStore,
+  ) {
     data.remove(id)
     numberOfLinesByViewId.remove(id)
     ellipsizeModeByViewId.remove(id)
@@ -156,7 +158,7 @@ object MeasurementStore {
 
   fun invalidate(id: Int) {
     data.remove(id)?.sizeKey?.let { sizes.removeMatchingMarkdown(it.markdown) }
-    preparedStore.invalidate(id)
+    PreparedSegmentStore.shared.invalidate(id)
   }
 
   // Content-box width (px) the measure pass last wrapped at; the display view insets to match (#805).
@@ -172,6 +174,31 @@ object MeasurementStore {
     heightMode: YogaMeasureMode?,
     props: ReadableMap?,
     splitTableSegments: Boolean = false,
+  ): Long =
+    getMeasureById(
+      context,
+      id,
+      width,
+      widthMode,
+      height,
+      heightMode,
+      props,
+      splitTableSegments,
+      Parser.shared,
+      PreparedSegmentStore.shared,
+    )
+
+  internal fun getMeasureById(
+    context: Context,
+    id: Int?,
+    width: Float,
+    widthMode: YogaMeasureMode?,
+    height: Float,
+    heightMode: YogaMeasureMode?,
+    props: ReadableMap?,
+    splitTableSegments: Boolean,
+    parser: Parser,
+    preparedStore: PreparedSegmentStore,
   ): Long {
     // Early exit for empty markdown. Honor widthMode here too: empty content has
     // zero intrinsic width, so only fill when the width is EXACTLY assigned -
@@ -194,7 +221,7 @@ object MeasurementStore {
       }
     }
 
-    val size = getMeasureByIdInternal(context, id, width, props, splitTableSegments)
+    val size = getMeasureByIdInternal(context, id, width, props, splitTableSegments, parser, preparedStore)
 
     // Honor the Yoga width contract. When the parent assigns an exact width
     // (flex child, alignItems: stretch, explicit width / width: "100%"), fill it
@@ -292,10 +319,12 @@ object MeasurementStore {
     width: Float,
     props: ReadableMap?,
     splitTableSegments: Boolean,
+    parser: Parser,
+    preparedStore: PreparedSegmentStore,
   ): Long {
     val (allowFontScaling, maxFontSizeMultiplier) = resolveFontScalingSettings(id, props)
 
-    val fontScale = checkAndUpdateFontScale(context, allowFontScaling, maxFontSizeMultiplier)
+    val fontScale = checkAndUpdateFontScale(context, allowFontScaling, maxFontSizeMultiplier, preparedStore)
 
     // Use resolved layout settings, including values supplied by native setters.
     var layoutHash = computePropsHash(props, allowFontScaling, fontScale, maxFontSizeMultiplier)
@@ -316,7 +345,19 @@ object MeasurementStore {
       return size
     }
 
-    val size = measureUncached(context, id, width, props, splitTableSegments, allowFontScaling, fontScale, maxFontSizeMultiplier)
+    val size =
+      measureUncached(
+        context,
+        id,
+        width,
+        props,
+        splitTableSegments,
+        allowFontScaling,
+        fontScale,
+        maxFontSizeMultiplier,
+        parser,
+        preparedStore,
+      )
     sizes.put(key, size)
     if (id != null) {
       data.computeIfPresent(id) { _, measured -> measured.copy(sizeKey = key) }
@@ -333,18 +374,33 @@ object MeasurementStore {
     allowFontScaling: Boolean,
     fontScale: Float,
     maxFontSizeMultiplier: Float,
+    parser: Parser,
+    preparedStore: PreparedSegmentStore,
   ): Long {
     if (splitTableSegments) {
-      return measureAndCacheSplit(context, id, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier)
+      return measureAndCacheSplit(
+        context,
+        id,
+        width,
+        props,
+        allowFontScaling,
+        fontScale,
+        maxFontSizeMultiplier,
+        parser,
+        preparedStore,
+      )
     }
 
-    val safeId = id ?: return measureAndCache(context, null, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier)
-    val cached = data[safeId] ?: return measureAndCache(context, safeId, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier)
+    val safeId =
+      id ?: return measureAndCache(context, null, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier, parser)
+    val cached =
+      data[safeId]
+        ?: return measureAndCache(context, safeId, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier, parser)
 
     val currentHash = computePropsHash(props, allowFontScaling, fontScale, maxFontSizeMultiplier)
 
     if (cached.markdownHash != currentHash || cached.spannable == null) {
-      return measureAndCache(context, safeId, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier)
+      return measureAndCache(context, safeId, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier, parser)
     }
 
     // Width changed - re-measure with cached spannable
@@ -401,6 +457,7 @@ object MeasurementStore {
     context: Context,
     allowFontScaling: Boolean,
     maxFontSizeMultiplier: Float,
+    preparedStore: PreparedSegmentStore,
   ): Float {
     val currentFontScale = resolveEffectiveFontScale(context, allowFontScaling, maxFontSizeMultiplier)
     if (currentFontScale != lastKnownFontScale) {
@@ -420,6 +477,7 @@ object MeasurementStore {
     allowFontScaling: Boolean,
     fontScale: Float,
     maxFontSizeMultiplier: Float,
+    parser: Parser,
   ): Long {
     // 1. Extract Props & Setup
     val markdown = props.getStringOrDefault("markdown", "")
@@ -457,6 +515,7 @@ object MeasurementStore {
         parseLinkPillContent(props.getArrayOrNull("linkPillContent")),
         linkRecognition.text,
         linkRecognition.inlineCode,
+        parser,
       )
     spannable?.replaceMathSpansWithPlaceholders(context)
     val textToMeasure = spannable ?: markdown
@@ -491,6 +550,8 @@ object MeasurementStore {
     allowFontScaling: Boolean,
     fontScale: Float,
     maxFontSizeMultiplier: Float,
+    parser: Parser,
+    preparedStore: PreparedSegmentStore,
   ): Long {
     val isStreaming = props.getBooleanOrDefault("streamingAnimation", false)
 
@@ -671,13 +732,11 @@ object MeasurementStore {
           val preparedKey =
             PreparedSegmentStore.Key(
               markdown = markdown,
-              styleValues = styleMap.toHashMap(),
+              style = style,
               md4cFlags = md4cFlags,
               isGFM = isGFM,
               linkRegex = linkRecognition.text,
               inlineCodeLinkRegex = linkRecognition.inlineCode,
-              imageRequestHeaders = style.imageRequestHeaders,
-              linkPillContent = style.linkPillContent,
               allowFontScaling = allowFontScaling,
               maxFontSizeMultiplier = maxFontSizeMultiplier,
               effectiveFontScale = fontScale,
@@ -689,7 +748,7 @@ object MeasurementStore {
       result
     } catch (e: Exception) {
       Log.w(TAG, "Split measurement failed, falling back", e)
-      measureAndCache(context, id, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier)
+      measureAndCache(context, id, width, props, allowFontScaling, fontScale, maxFontSizeMultiplier, parser)
     }
   }
 
@@ -729,6 +788,7 @@ object MeasurementStore {
     linkPillContent: Map<String, LinkPillContent> = emptyMap(),
     linkRegex: LinkRegexConfig? = null,
     inlineCodeLinkRegex: LinkRegexConfig? = null,
+    parser: Parser = Parser.shared,
   ): Spannable? {
     if (styleMap == null) return null
 
