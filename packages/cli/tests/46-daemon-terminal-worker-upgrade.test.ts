@@ -382,7 +382,8 @@ const b = createInstallation("B", "0.99.0");
 let restoreA: (() => void) | null = null;
 let passed = false;
 let lastListen = "";
-const competingListener = createServer();
+// A probe of the reused port must not leave an unread socket blocking server.close().
+const competingListener = createServer((socket) => socket.destroy());
 
 try {
   for (const [field, value] of [
