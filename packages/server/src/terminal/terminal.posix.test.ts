@@ -1463,16 +1463,13 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       );
 
       await waitForLines(session, ["$"]);
-      session.send({ type: "input", data: "printf '\\033[2 q\\033[?25l'\r" });
+      session.send({ type: "input", data: "printf '\\033[2 q\\033[?25lCURSOR-READY\\n'\r" });
+      await waitForOutputLine(session, "CURSOR-READY");
 
-      const deadline = Date.now() + 5000;
-      let replayed = await replayCursorPresentation(session.serializeReplay().data);
-      while (replayed.visible || !replayed.styles.includes(2)) {
-        if (Date.now() > deadline) throw new Error("cursor presentation did not reach replay");
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        replayed = await replayCursorPresentation(session.serializeReplay().data);
-      }
-      expect(replayed).toEqual({ visible: false, styles: [2] });
+      expect(await replayCursorPresentation(session.serializeReplay().data)).toEqual({
+        visible: false,
+        styles: [2],
+      });
     });
 
     it("grid cells have char and color attributes", async () => {

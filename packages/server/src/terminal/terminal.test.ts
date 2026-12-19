@@ -1514,6 +1514,42 @@ describe.skipIf(isPlatform("win32"))("colors", () => {
 });
 
 describe("resize", () => {
+  async function historyAfterGrowingScreen(): Promise<{ before: number; after: number }> {
+    const session = trackSession(
+      await createTerminal({
+        workspaceId: "ws-test",
+        cwd: realpathSync(tmpdir()),
+        rows: 4,
+        cols: 40,
+        // The Ghostty engine decides whether growing the screen reveals history.
+        baseEnv: { ...process.env, PASEO_TERMINAL_VT_ENGINE: "ghostty" } as Record<string, string>,
+        command: process.execPath,
+        args: [
+          "-e",
+          'for (let i = 0; i < 20; i++) console.log("history-" + i); setInterval(() => {}, 1000)',
+        ],
+      }),
+    );
+    await waitForState(session, (state) => getLines(state).includes("history-19"));
+    const before = session.serializeReplay().metadata.retainedHistoryLines;
+    session.send({ type: "resize", rows: 12, cols: 40 });
+    await waitForState(session, (state) => state.rows === 12);
+    return { before, after: session.serializeReplay().metadata.retainedHistoryLines };
+  }
+
+  it.skipIf(isPlatform("win32"))("shows history again when the screen grows", async () => {
+    const { before, after } = await historyAfterGrowingScreen();
+
+    expect(after).toBe(before - 8);
+  });
+
+  // ConPTY keeps its own screen buffer, so the terminal must not pull history back in.
+  it.runIf(isPlatform("win32"))("keeps history in place when the screen grows", async () => {
+    const { before, after } = await historyAfterGrowingScreen();
+
+    expect(after).toBeGreaterThanOrEqual(before);
+  });
+
   it("updates terminal dimensions on resize", async () => {
     const session = trackSession(
       await createTerminal({
