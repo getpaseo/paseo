@@ -119,7 +119,10 @@ interface GitIgnoredPathsCacheEntry {
 
 const DEFAULT_LIMIT = 30;
 const MAX_LIMIT = 100;
-const DEFAULT_MAX_DEPTH = 12;
+// Depth counts path segments from the search root, including the entry itself, and the walk
+// stops before opening a directory at maxDepth. A file inside a folder 12 directories deep sits
+// at depth 13, so the default has to cover 13 segments.
+const DEFAULT_MAX_DEPTH = 13;
 const DEFAULT_MAX_ENTRIES_SCANNED = 20_000;
 const DIRECTORY_LIST_CACHE_TTL_MS = 8_000;
 const DIRECTORY_LIST_CACHE_MAX_ENTRIES = 4_000;
