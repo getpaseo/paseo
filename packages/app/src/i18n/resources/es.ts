@@ -2159,6 +2159,19 @@ export const es: TranslationResources = {
       hostDisconnected: "Hostno está conectado",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Editar",
+      title: "Editar perfil",
+      name: "Nombre",
+      avatar: "Avatar",
+      chooseImage: "Elegir imagen",
+      useInitials: "Usar iniciales",
+      save: "Guardar cambios",
+      saved: "Perfil actualizado",
+      imageTooLarge: "La imagen es demasiado grande",
+    },
+  },
   devices: {
     title: "Dispositivos",
     waysToConnect: "Formas de conectarse",
@@ -3036,6 +3049,11 @@ export const es: TranslationResources = {
         pausedDescription:
           "Todas las notificaciones, incluidas las de plugins, están en pausa en este dispositivo",
       },
+      hidePreviews: {
+        label: "Ocultar vistas previas de notificaciones",
+        description: "Enviar alertas push genéricas sin texto de mensajes ni comandos",
+        info: "Las notificaciones push móviles pasan sin cifrar por los servidores de Expo y Google o Apple. Activa esto para mantener el código, los prompts, las rutas y los detalles de plugins en tu dispositivo.",
+      },
       events: {
         title: "Eventos",
         agentPermission: {
@@ -3070,6 +3088,9 @@ export const es: TranslationResources = {
       legacyHostTitle: "Actualiza el host para preferencias push",
       legacyHostHint:
         "Actualiza los hosts conectados para sincronizar preferencias de notificaciones push desde este dispositivo",
+      legacyHidePreviewsHostTitle: "Actualiza el host para ocultar vistas previas",
+      legacyHidePreviewsHostHint:
+        "Actualiza los hosts conectados para quitar las vistas previas de las notificaciones push antes de salir de tu equipo",
       desktop: {
         title: "Sistema",
       },

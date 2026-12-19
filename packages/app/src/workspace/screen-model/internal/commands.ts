@@ -24,6 +24,7 @@ import {
 } from "./explorer-commands";
 import { createWorkspaceFileCommands, type WorkspaceFileCommands } from "./files-commands";
 import type { WorkspaceHostPort, WorkspaceLayoutStoreSnapshot, WorkspaceScreenLive } from "./host";
+import { createTerminalCreateQueue, type TerminalCreateQueue } from "./terminal-create-queue";
 
 export type PaneDirection = "left" | "right" | "up" | "down";
 
@@ -82,13 +83,14 @@ export interface WorkspaceCommands {
 export function createWorkspaceCommands(
   workspace: WorkspaceRef,
   host: WorkspaceHostPort,
+  /** What the mounted screen last published, or null when none is bound. */
+  live: () => WorkspaceScreenLive | null,
 ): {
   commands: WorkspaceCommands;
-  bindScreen: (live: WorkspaceScreenLive) => () => void;
+  terminals: TerminalCreateQueue;
   dispose: () => void;
 } {
   const workspaceKey = workspace.key;
-  let screenLive: WorkspaceScreenLive | null = null;
   let paneFocusSuppressed = false;
   let cancelScheduledFocusUnsuppress: (() => void) | null = null;
 
@@ -294,28 +296,22 @@ export function createWorkspaceCommands(
     },
   };
 
+  const terminals = createTerminalCreateQueue(workspace, host, tabs);
+
   const context = {
     workspaceKey,
     serverId: workspace.serverId,
     host,
     commands: { tabs, panes },
-    live: () => screenLive,
+    terminals,
+    live,
   };
-
-  function bindScreen(live: WorkspaceScreenLive): () => void {
-    screenLive = live;
-    return () => {
-      if (screenLive === live) {
-        screenLive = null;
-      }
-    };
-  }
 
   function dispose(): void {
     cancelScheduledFocusUnsuppress?.();
     cancelScheduledFocusUnsuppress = null;
     paneFocusSuppressed = false;
-    screenLive = null;
+    terminals.dispose();
   }
 
   return {
@@ -327,7 +323,7 @@ export function createWorkspaceCommands(
       explorer: createWorkspaceExplorerCommands(context),
       copy: createWorkspaceCopyCommands(context),
     },
-    bindScreen,
+    terminals,
     dispose,
   };
 }

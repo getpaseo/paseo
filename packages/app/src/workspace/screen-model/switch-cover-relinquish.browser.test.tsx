@@ -27,7 +27,6 @@ import {
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import {
   WorkspaceDesktopTabsRow,
-  WorkspaceTabMeasurementScope,
   type WorkspaceDesktopTabRowItem,
 } from "@/screens/workspace/workspace-desktop-tabs-row";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
@@ -322,18 +321,16 @@ function RetainedDeckView({
           <Text>Switch to Workspace B</Text>
         </Pressable>
       </View>
-      <WorkspaceTabMeasurementScope>
-        {[
-          { workspace: WORKSPACE_A, label: "Workspace A" },
-          { workspace: WORKSPACE_B, label: "Workspace B" },
-        ].map(({ workspace, label }) => (
-          <WorkspaceProvider key={workspace.key} workspace={workspace}>
-            <WorkspaceScreenModelProvider model={models.get(workspace)}>
-              <WorkspaceTabRail label={label} isActive={active === workspace} />
-            </WorkspaceScreenModelProvider>
-          </WorkspaceProvider>
-        ))}
-      </WorkspaceTabMeasurementScope>
+      {[
+        { workspace: WORKSPACE_A, label: "Workspace A" },
+        { workspace: WORKSPACE_B, label: "Workspace B" },
+      ].map(({ workspace, label }) => (
+        <WorkspaceProvider key={workspace.key} workspace={workspace}>
+          <WorkspaceScreenModelProvider model={models.get(workspace)}>
+            <WorkspaceTabRail label={label} isActive={active === workspace} />
+          </WorkspaceScreenModelProvider>
+        </WorkspaceProvider>
+      ))}
     </WorkspaceSwitchDeck>
   );
 }

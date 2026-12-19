@@ -23,10 +23,33 @@ import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-
 import { openFileExplorer, openFileFromExplorer } from "../support/helpers/file-explorer";
 import { gotoWorkspace, openNewTabMenuWithShortcut } from "../support/helpers/launcher";
 import { openAgentRoute } from "../support/helpers/mock-agent";
+import { IDLE_ARCHIVE_DISPATCH_DELAY_MS } from "../../src/runtime/agent-archive-reconciler";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getVisibleWorkspaceAgentTabIds } from "../support/helpers/workspace-tabs";
 
 const REOPEN_WEB_SHORTCUT = "Alt+Shift+T";
+const CLOSE_WEB_SHORTCUT = "Alt+Shift+w";
+
+function closeReopenToggles(count: number): string[] {
+  return Array.from({ length: count }, () => [CLOSE_WEB_SHORTCUT, REOPEN_WEB_SHORTCUT]).flat();
+}
+
+/**
+ * Presses shortcuts with the page clock stopped, so they all land inside the idle archive grace
+ * window however long each Playwright key press takes on a loaded runner. Then runs the page
+ * clock past the window and resumes it, so whatever the burst left scheduled has fired.
+ * Requires `page.clock.install()`.
+ */
+async function pressShortcutsWithinArchiveGrace(page: Page, shortcuts: string[]): Promise<void> {
+  // Pause relative to the page's own clock, which runs ahead of this process after each `runFor`.
+  const pageNow = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(pageNow + 2_000);
+  for (const shortcut of shortcuts) {
+    await page.keyboard.press(shortcut);
+  }
+  await page.clock.runFor(IDLE_ARCHIVE_DISPATCH_DELAY_MS + 150);
+  await page.clock.resume();
+}
 
 async function expectAgentArchivedState(
   client: Parameters<typeof fetchAgentArchivedAt>[0],
@@ -398,11 +421,10 @@ test.describe("tab recovery reconciliation", () => {
       const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
       await expect(composer).toBeVisible({ timeout: 10_000 });
 
-      // Step 1: 10x rapid toggle ending open in <1s fires 0 lifecycle RPCs and keeps composer active.
-      for (let step = 0; step < 5; step += 1) {
-        await page.keyboard.press("Alt+Shift+w");
-        await page.keyboard.press(REOPEN_WEB_SHORTCUT);
-      }
+      await page.clock.install();
+
+      // Step 1: 10x rapid toggle ending open inside the grace window fires 0 lifecycle RPCs and keeps composer active.
+      await pressShortcutsWithinArchiveGrace(page, closeReopenToggles(5));
 
       await expectWorkspaceTabVisible(page, agentTarget.id);
       await expect(composer).toBeVisible();
@@ -410,19 +432,13 @@ test.describe("tab recovery reconciliation", () => {
       await expect(page.getByTestId("agent-unarchiving-callout")).toHaveCount(0);
       await expect.poll(() => getVisibleWorkspaceAgentTabIds(page)).toEqual(expectedTabOrder);
 
-      const settleDeadline = Date.now() + 400;
-      await expect.poll(() => Date.now()).toBeGreaterThanOrEqual(settleDeadline);
       expect(gate.getClientRequestCount("archive_agent_request")).toBe(0);
       expect(gate.getClientRequestCount("agent.unarchive.request")).toBe(0);
       expect(gate.getClientRequestCount("refresh_agent_request")).toBe(0);
       await expectAgentArchivedState(workspace.client, agentTarget.id, false);
 
       // Step 2: 11x rapid toggle ending closed fires 1 archive RPC and reopens live.
-      for (let step = 0; step < 5; step += 1) {
-        await page.keyboard.press("Alt+Shift+w");
-        await page.keyboard.press(REOPEN_WEB_SHORTCUT);
-      }
-      await page.keyboard.press("Alt+Shift+w");
+      await pressShortcutsWithinArchiveGrace(page, [...closeReopenToggles(5), CLOSE_WEB_SHORTCUT]);
 
       await expectWorkspaceTabHidden(page, agentTarget.id);
       await expect.poll(() => gate.getClientRequestCount("archive_agent_request")).toBe(1);
@@ -443,7 +459,7 @@ test.describe("tab recovery reconciliation", () => {
       await selectWorkspaceAgentTab(page, agentTarget.id);
 
       gate.holdNextClientRequest("archive_agent_request");
-      await page.keyboard.press("Alt+Shift+w");
+      await page.keyboard.press(CLOSE_WEB_SHORTCUT);
       await gate.waitForHeldClientRequest();
 
       await page.keyboard.press(REOPEN_WEB_SHORTCUT);

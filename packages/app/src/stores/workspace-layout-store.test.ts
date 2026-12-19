@@ -1,3 +1,4 @@
+import { openTabInLayoutFocused } from "./workspace-layout-actions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@react-native-async-storage/async-storage", () => {
@@ -34,6 +35,8 @@ import {
   createDefaultLayout,
   createWorkspaceLayoutWithExplorerSidebar,
   findPaneById,
+  findTabById,
+  findTabMatching,
   findPaneContainingTab,
   FOCUSED_PANE_PLACEMENT,
   getFocusedBrowserId,
@@ -316,6 +319,57 @@ describe("workspace-layout-store helpers", () => {
     const restoredNewTab = restoredTabs.find((tab) => tab.target.kind === "new_tab");
     expect(restoredNewTab).toBeTruthy();
     expect(persistedIds.has(restoredNewTab?.tabId ?? "")).toBe(false);
+  });
+
+  it("reuses the first matching tab in a nested split even when its pane is hidden", () => {
+    const target = { kind: "draft", draftId: "shared" } as const;
+    const root: SplitNode = {
+      kind: "group",
+      group: {
+        id: "outer",
+        direction: "horizontal",
+        sizes: [0.5, 0.5],
+        children: [
+          createPane({ id: "left", tabIds: ["other"] }),
+          {
+            kind: "group",
+            group: {
+              id: "right",
+              direction: "vertical",
+              sizes: [0.5, 0.5],
+              children: [
+                createPane({
+                  id: "top",
+                  hidden: true,
+                  tabIds: ["first"],
+                  targetsByTabId: { first: { ...target } },
+                }),
+                createPane({
+                  id: "bottom",
+                  tabIds: ["second"],
+                  targetsByTabId: { second: { ...target } },
+                }),
+              ],
+            },
+          },
+        ],
+      },
+    };
+    const first = findTabMatching(
+      root,
+      (tab) => tab.target.kind === "draft" && tab.target.draftId === target.draftId,
+    );
+    expect(first?.tabId).toBe("first");
+    expect(findTabById(root, "first")?.tabId).toBe("first");
+    const result = openTabInLayoutFocused({
+      layout: { root, focusedPaneId: "bottom" },
+      target,
+      now: 2,
+      placement: { mode: "focused" },
+      explorerSidebarPaneId: null,
+    });
+    expect(result?.tabId).toBe("first");
+    expect(result && collectTabIds(result.layout.root)).toEqual(["other", "first", "second"]);
   });
 
   it("finds panes and tabs across nested groups", () => {

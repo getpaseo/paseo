@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { View } from "react-native";
 import { useTranslation } from "react-i18next";
+import { EditAccountSheet } from "@/accounts";
 import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import {
   ConnectedClientsSection,
@@ -18,7 +19,7 @@ import {
   YourAccountSection,
 } from "./accounts-sections";
 import type { InviteTargetAccount } from "./invite-form-model";
-import { buildDevicesScreenModel } from "./model";
+import { buildDevicesScreenModel, type DevicesScreenModel } from "./model";
 import { PairOrInviteModal } from "./pair-or-invite-modal";
 import { ProtectionRows } from "./protection-rows";
 import { TurnOnProtectionSheet } from "./turn-on-protection-sheet";
@@ -45,6 +46,10 @@ function buildModel(data: DevicesData, access: DaemonAccess, nowMs: number) {
   });
 }
 
+function freshestNowMs(minuteTickMs: number, state: DaemonAccess["state"]): number {
+  return Math.max(minuteTickMs, state.status === "ready" ? state.directoryReceivedAtMs : 0);
+}
+
 function AccessLoadRow({ state }: { state: DaemonAccess["state"] }) {
   const { t } = useTranslation();
   return (
@@ -58,6 +63,18 @@ function AccessLoadRow({ state }: { state: DaemonAccess["state"] }) {
       </SettingsCard>
     </SettingsSection>
   );
+}
+
+/** The sheet is mounted fresh for each open, so one edit never carries into the next. */
+function useEditProfile(serverId: string, model: DevicesScreenModel | null) {
+  const account = model !== null && model.mode !== "legacy" ? model.yourAccount : null;
+  const [editing, setEditing] = useState(false);
+  const editProfile = useCallback(() => setEditing(true), []);
+  const close = useCallback(() => setEditing(false), []);
+  const editProfileSheet = account ? (
+    <EditAccountSheet visible={editing} onClose={close} serverId={serverId} account={account} />
+  ) : null;
+  return { editProfile, editProfileSheet };
 }
 
 /**
@@ -78,11 +95,9 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
   const handleCloseInvite = useCallback(() => setInviteFor(null), []);
   // A directory that just arrived is newer than the minute tick, so a fresh invite reads its full
   // time instead of a minute less.
-  const nowMs = Math.max(
-    data.nowMs,
-    access.state.status === "ready" ? access.state.directoryReceivedAtMs : 0,
-  );
+  const nowMs = freshestNowMs(data.nowMs, access.state);
   const model = buildModel(data, access, nowMs);
+  const { editProfile, editProfileSheet } = useEditProfile(serverId, model);
 
   if (!data.isOnline || model?.mode === "legacy") {
     return <LegacyDevicesView data={data} />;
@@ -100,8 +115,15 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
   if (model.mode === "collaborator") {
     return (
       <View>
-        <YourAccountSection account={model.yourAccount} nowMs={nowMs} actions={actions} />
+        <YourAccountSection
+          serverId={serverId}
+          account={model.yourAccount}
+          nowMs={nowMs}
+          actions={actions}
+          onEditProfile={editProfile}
+        />
         {connectivity}
+        {editProfileSheet}
       </View>
     );
   }
@@ -123,9 +145,16 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
         />
       </DevicesAccessSection>
       {model.yourAccount ? (
-        <YourAccountSection account={model.yourAccount} nowMs={nowMs} actions={actions} />
+        <YourAccountSection
+          serverId={serverId}
+          account={model.yourAccount}
+          nowMs={nowMs}
+          actions={actions}
+          onEditProfile={editProfile}
+        />
       ) : null}
       <SharedAccessSection
+        serverId={serverId}
         accounts={model.sharedAccounts}
         invitations={model.pendingInvitations}
         nowMs={nowMs}
@@ -138,6 +167,7 @@ export function AccountsDevicesView({ data }: { data: DevicesData }) {
       {connectivity}
       {model.mode === "owner_open" ? <ConnectedClientsSection data={data} /> : null}
       <HostsSectionIfAny data={data} />
+      {editProfileSheet}
       <PairOrInviteModal
         serverId={serverId}
         visible={inviteFor !== null}
