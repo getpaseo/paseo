@@ -11,7 +11,7 @@ export default function contribute(server: PluginServerContext) {
     providers: ["mistral-vibe"],
     input: inputSchema,
     discover: (scope) => (scope.kind === "global" ? discover() : Promise.resolve([])),
-    fetch: (input) => fetchUsage(inputSchema.parse(input)),
+    fetch: fetchUsage,
   });
   server.registerProvider(createMistralVibeProvider());
   return () => {};

@@ -7,7 +7,7 @@ import { inputSchema, type UsageInput } from "../shared/input.js";
 import { discover, fetchUsage, type UsageEnvironment } from "./usage.js";
 
 const BUDGET_URL = "https://api.mistral.ai/v1/billing/budget";
-const ENV_KEY: UsageInput = { store: "env", locator: "MISTRAL_API_KEY" };
+const ENV_KEY: UsageInput = { store: "env" };
 
 interface BillingRequest {
   url: string;
@@ -135,7 +135,7 @@ describe("mistral vibe credential discovery", () => {
     expect(fromDotenv).toEqual([
       expect.objectContaining({
         harness: "Vibe",
-        input: { store: "dotenv", locator: stores.envFile() },
+        input: { store: "dotenv", path: stores.envFile() },
       }),
     ]);
     expect(await discoveredKey(stores, env)).toBe("dotenv-key");
@@ -157,10 +157,7 @@ describe("mistral vibe credential discovery", () => {
     });
 
     const [account] = await discover(mac);
-    expect(inputSchema.parse(account?.input)).toEqual({
-      store: "keychain",
-      locator: "ai.mistral.vibe",
-    });
+    expect(inputSchema.parse(account?.input)).toEqual({ store: "keychain" });
     expect(await discoveredKey(stores, mac)).toBe("keychain-key");
 
     stores.writeEnvFile("MISTRAL_API_KEY=dotenv-key\n");

@@ -110,12 +110,12 @@ const systemEnvironment: UsageEnvironment = {
 };
 
 async function readApiKey(input: UsageInput, env: UsageEnvironment): Promise<string | undefined> {
-  if (input.store === "env") return env.variables[input.locator] || undefined;
-  if (input.store === "keychain") return env.readKeychain(input.locator);
+  if (input.store === "env") return env.variables[API_KEY_ENV] || undefined;
+  if (input.store === "keychain") return env.readKeychain(KEYCHAIN_SERVICE);
   try {
     // Vibe never reads a FIFO (e.g. a 1Password environment file): opening one blocks.
-    if (!(await fs.stat(input.locator)).isFile()) return undefined;
-    return parseDotenvValue(await fs.readFile(input.locator, "utf8"), API_KEY_ENV);
+    if (!(await fs.stat(input.path)).isFile()) return undefined;
+    return parseDotenvValue(await fs.readFile(input.path, "utf8"), API_KEY_ENV);
   } catch {
     return undefined;
   }
@@ -212,20 +212,27 @@ export async function fetchUsage(
   return { status: "available", windows, details };
 }
 
+/** What distinguishes one login from another of the same store; keeps account keys stable. */
+function accountLocator(input: UsageInput): string {
+  if (input.store === "env") return API_KEY_ENV;
+  if (input.store === "keychain") return KEYCHAIN_SERVICE;
+  return input.path;
+}
+
 /** Same precedence as Vibe: process env, then `$VIBE_HOME/.env`, then the macOS Keychain. */
 export async function discover(env: UsageEnvironment = systemEnvironment): Promise<UsageAccount[]> {
   const candidates: UsageInput[] = [
-    { store: "env", locator: API_KEY_ENV },
-    { store: "dotenv", locator: join(vibeHome(env), ".env") },
+    { store: "env" },
+    { store: "dotenv", path: join(vibeHome(env), ".env") },
   ];
   if (env.platform === "darwin") {
-    candidates.push({ store: "keychain", locator: KEYCHAIN_SERVICE });
+    candidates.push({ store: "keychain" });
   }
   for (const input of candidates) {
     if (await readApiKey(input, env)) {
       return [
         {
-          key: hashAccountKey(`mistral-vibe:${input.store}:${input.locator}`),
+          key: hashAccountKey(`mistral-vibe:${input.store}:${accountLocator(input)}`),
           harness: "Vibe",
           input,
         },
