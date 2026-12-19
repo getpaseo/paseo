@@ -3001,6 +3001,9 @@ export const ja: TranslationResources = {
     },
     files: {
       title: "ファイル",
+      mixed: "混在",
+      applyToAll: "すべてに適用",
+      askAgainAll: "すべて再確認",
       askEveryTime: "毎回確認する",
       askAgain: "もう一度確認する",
       askAgainFor: "{{label}} をもう一度確認する",
