@@ -319,7 +319,9 @@ describe("resident browser webviews", () => {
     const readSecondId = vi
       .fn()
       .mockImplementationOnce(() => {
-        throw new Error("Guest ID pending");
+        throw new Error(
+          "The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called.",
+        );
       })
       .mockReturnValue(202);
     Object.assign(secondWebview, { getWebContentsId: readSecondId });
@@ -596,7 +598,7 @@ describe("guest viewport confirmation", () => {
     clearResidentBrowserWebviewsForTests();
   });
 
-  function startResize(read: () => Promise<boolean>, guestId = () => 42) {
+  function resize(read: () => Promise<boolean>, guestId = () => 42) {
     const browserId = "resizing";
     const webview = ensureTestBrowser({
       browserId,
@@ -605,10 +607,12 @@ describe("guest viewport confirmation", () => {
     });
     if (!webview) throw new Error("Missing webview");
     Object.assign(webview, { getWebContentsId: guestId, executeJavaScript: read });
+    return waitForGuestViewport(browserId, { width: 1024, height: 768 });
+  }
+
+  function startResize(read: () => Promise<boolean>, guestId = () => 42) {
     const results: boolean[] = [];
-    void waitForGuestViewport(browserId, { width: 1024, height: 768 }).then((value) =>
-      results.push(value),
-    );
+    void resize(read, guestId).then((value) => results.push(value));
     return results;
   }
 
@@ -628,16 +632,34 @@ describe("guest viewport confirmation", () => {
     await expectTimeout(startResize(async () => false));
   });
 
-  it("waits for attachment before accepting a matching viewport", async () => {
-    let id = 0;
-    const results = startResize(
+  it("propagates unexpected guest lookup errors", async () => {
+    const failure = new Error("Guest destroyed");
+    const result = resize(
       async () => true,
+      () => {
+        throw failure;
+      },
+    );
+    const check = expect(result).rejects.toBe(failure);
+    await vi.advanceTimersByTimeAsync(5000);
+    await check;
+  });
+
+  it("waits for attachment before reading the viewport", async () => {
+    let id = 0;
+    const reads: number[] = [];
+    const results = startResize(
+      async () => {
+        reads.push(id);
+        return true;
+      },
       () => id,
     );
     await vi.advanceTimersByTimeAsync(50);
+    expect(reads).toEqual([]);
     expect(results).toEqual([]);
     id = 42;
-    await vi.advanceTimersByTimeAsync(16);
+    await vi.advanceTimersByTimeAsync(4949);
     expect(results).toEqual([true]);
   });
 

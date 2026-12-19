@@ -559,9 +559,17 @@ function attachedGuestId(webview: BrowserWebviewElement): number | null {
   try {
     const id = webview.getWebContentsId();
     return Number.isInteger(id) && id > 0 ? id : null;
-  } catch {
-    // Electron throws before the guest attaches.
-    return null;
+  } catch (error) {
+    // Electron exposes no error code for a webview awaiting its guest.
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "message" in error &&
+      error.message ===
+        "The WebView must be attached to the DOM and the dom-ready event emitted before this method can be called."
+    )
+      return null;
+    throw error;
   }
 }
 
