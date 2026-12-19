@@ -20,7 +20,6 @@ import {
   documentChange,
   endOf,
   isEmptyPrompt,
-  positionOf,
   promptDocument,
   promptDocumentJSON,
   promptSelection,
@@ -262,23 +261,6 @@ export class PromptSession {
             ),
         }),
       reset: () => this.loadWhenReady(""),
-      getOffsetRect: (offset) => {
-        const view = this.view;
-        if (!view) return null;
-        const position = positionOf(view.state.doc, offset);
-        // The view cannot place a position while the browser is between two edits of its DOM.
-        try {
-          const rect = view.coordsAtPos(position);
-          return {
-            x: rect.left,
-            y: rect.top,
-            width: rect.right - rect.left,
-            height: rect.bottom - rect.top,
-          };
-        } catch {
-          return null;
-        }
-      },
     };
   }
 

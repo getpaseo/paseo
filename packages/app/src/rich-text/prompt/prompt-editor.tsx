@@ -107,7 +107,6 @@ export function PromptEditor(props: PromptEditorProps): ReactElement {
         setMeasuredText("");
         inputRef.current?.reset();
       },
-      getOffsetRect: () => null,
     }),
     [getSnapshot, replaceText],
   );

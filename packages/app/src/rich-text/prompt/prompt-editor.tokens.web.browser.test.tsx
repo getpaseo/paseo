@@ -393,17 +393,6 @@ describe("PromptEditor pills and the caller's offsets", () => {
     expect(mounted.handle().getText()).toBe('see @"src/b.ts" now');
     await expectPills(mounted, ["file:b.ts"]);
   });
-
-  it("measures the place of the offset after a pill", async () => {
-    const mounted = mountWithPills('@"a.ts" x');
-    await expectPills(mounted, ["file:a.ts"]);
-
-    const start = mounted.handle().getOffsetRect(0);
-    const afterPill = mounted.handle().getOffsetRect(7);
-
-    expect(afterPill?.y).toBe(start?.y);
-    expect(afterPill?.x).toBeGreaterThan(start?.x ?? 0);
-  });
 });
 
 describe("PromptEditor pills on the clipboard", () => {
