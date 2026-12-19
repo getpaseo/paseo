@@ -9,9 +9,14 @@ import {
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
 const PNG_BASE64 = Buffer.from(PNG).toString("base64");
-/** Just inside and just outside what the host takes: 512 KiB of image, and a clearly larger file. */
-const FILE_AT_LIMIT = new Uint8Array(512 * 1024);
-const FILE_OVER_LIMIT = new Uint8Array(600_000);
+/**
+ * The protocol caps an upload at 720,000 base64 characters, which is 540,000 bytes. The host
+ * enforces its own 512 KiB cap on the decoded image, so the form lets files up to the protocol's
+ * cap through and the host answers the ones in between.
+ */
+const FILE_AT_PROTOCOL_LIMIT = new Uint8Array(540_000);
+const FILE_ONE_BYTE_OVER_PROTOCOL_LIMIT = new Uint8Array(540_001);
+const FILE_OVER_HOST_LIMIT = new Uint8Array(512 * 1024 + 1);
 
 const mo: EditProfileSnapshot = { label: "Mo", avatarRevision: null, currentAvatarUri: null };
 const moWithImage: EditProfileSnapshot = {
@@ -119,17 +124,25 @@ describe("picking an image", () => {
     expect(await sentBySaving(form)).toEqual([`avatar:upload:${PNG_BASE64}`]);
   });
 
-  it("takes an image right at the host's limit", async () => {
+  it("takes a file whose encoded form is exactly the protocol's limit", async () => {
     const form = open();
-    await pick(form, FILE_AT_LIMIT);
+    await pick(form, FILE_AT_PROTOCOL_LIMIT);
 
     expect(form.getState().error).toBeNull();
     expect(form.getState().canSubmit).toBe(true);
   });
 
-  it("refuses an image over the host's limit before sending it", async () => {
+  it("leaves a file between the host's own limit and the protocol's to the host", async () => {
     const form = open();
-    await pick(form, FILE_OVER_LIMIT);
+    await pick(form, FILE_OVER_HOST_LIMIT);
+
+    expect(form.getState().error).toBeNull();
+    expect(form.getState().canSubmit).toBe(true);
+  });
+
+  it("refuses a file one byte past the protocol's limit before sending it", async () => {
+    const form = open();
+    await pick(form, FILE_ONE_BYTE_OVER_PROTOCOL_LIMIT);
 
     expect(form.getState().error).toEqual({ scope: "avatar", reason: "tooLarge" });
     expect(form.getState().canSubmit).toBe(false);
@@ -139,7 +152,7 @@ describe("picking an image", () => {
   it("keeps the earlier choice when a later pick is refused", async () => {
     const form = open();
     await pick(form, PNG);
-    await pick(form, FILE_OVER_LIMIT);
+    await pick(form, FILE_ONE_BYTE_OVER_PROTOCOL_LIMIT);
 
     expect(await sentBySaving(form)).toEqual([`avatar:upload:${PNG_BASE64}`]);
   });
@@ -178,7 +191,7 @@ describe("picking an image", () => {
 
   it("clears the refusal once the user changes anything", async () => {
     const form = open();
-    await pick(form, FILE_OVER_LIMIT);
+    await pick(form, FILE_ONE_BYTE_OVER_PROTOCOL_LIMIT);
     form.setName("Moe");
 
     expect(form.getState().error).toBeNull();

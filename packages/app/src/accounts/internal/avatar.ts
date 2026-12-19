@@ -13,12 +13,21 @@ export function accountAvatarQueryKey(serverId: string, accountId: string, revis
   return ["account-avatar", serverId, accountId, revision] as const;
 }
 
-export async function fetchAccountAvatarUri(
+/** An image as the host served it, with the revision it was at when it did. */
+export interface FetchedAvatar {
+  uri: string | null;
+  revision: string | null;
+}
+
+export async function fetchAccountAvatar(
   source: AvatarSource,
   accountId: string,
-): Promise<string | null> {
-  const { avatar } = await source.getAccessAccountAvatar(accountId);
-  return avatar ? `data:${avatar.mimeType};base64,${avatar.data}` : null;
+): Promise<FetchedAvatar> {
+  const { avatar, avatarRevision } = await source.getAccessAccountAvatar(accountId);
+  return {
+    uri: avatar ? `data:${avatar.mimeType};base64,${avatar.data}` : null,
+    revision: avatarRevision ?? null,
+  };
 }
 
 export interface AccountAvatarQueryInput {
@@ -40,11 +49,13 @@ export function accountAvatarQuery(input: AccountAvatarQueryInput) {
     queryFn: () => {
       // Unreachable while `enabled` holds; the query never runs without a source.
       if (!source) throw new Error("No host client");
-      return fetchAccountAvatarUri(source, accountId);
+      return fetchAccountAvatar(source, accountId);
     },
     enabled: revision !== null && input.hostHasAccounts && source !== null,
     dataShape: "value" as const,
-    immutableWhen: (uri: string | null) => uri !== null,
+    // The host answers with whatever image the account has now. One that moved on since this
+    // revision was read belongs to a newer key, so it is not kept for this one.
+    immutableWhen: (avatar: FetchedAvatar) => avatar.uri !== null && avatar.revision === revision,
     retry: 1,
   };
 }
@@ -61,5 +72,5 @@ export function useAccountAvatarUri(
   const query = useFetchQuery(
     accountAvatarQuery({ source, serverId, accountId, revision, hostHasAccounts }),
   );
-  return revision === null ? null : (query.data ?? null);
+  return revision === null ? null : (query.data?.uri ?? null);
 }
