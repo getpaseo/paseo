@@ -24,7 +24,10 @@ test("editors accept the daemon's browser, profile, plugin and metadata configur
     pluginsEnabled: true,
     plugins: {},
     agents: {
-      metadataGeneration: { providers: [{ provider: "claude", model: "claude-opus-5" }] },
+      metadataGeneration: {
+        providers: [{ provider: "claude", model: "claude-opus-5" }],
+        instructions: "Write in Simplified Chinese. Do not use em dashes.",
+      },
     },
   };
   expect(PersistedConfigSchema.parse(config)).toEqual(config);
@@ -47,19 +50,22 @@ test("the published schema stays current with the daemon's configuration schema"
   ).toEqual(generated);
 });
 
-test("editors retain the existing proxy configuration help", () => {
+test("editors retain trustedProxies help and mark deprecated serviceProxy fields", () => {
   const daemon = publishedSchema.properties.daemon.properties;
   expect(daemon.trustedProxies.description).toBe(
     'Express trusted proxy setting for X-Forwarded-* headers. Defaults to ["loopback"]. Use true only when the final trusted proxy overwrites client-supplied forwarded headers.',
   );
+  expect(daemon.serviceProxy.description).toBe(
+    "Deprecated and ignored. Removed in favor of tunnel providers such as Cloudflare Tunnel and Tailscale Funnel.",
+  );
   expect(daemon.serviceProxy.properties.enabled.description).toBe(
-    "Compatibility shim. false suppresses optional service proxy listen/public layers only; localhost proxying remains enabled.",
+    "Deprecated and ignored. Removed in favor of tunnel providers.",
   );
   expect(daemon.serviceProxy.properties.listen.description).toBe(
-    "Optional service-only listener address. Presence enables the standalone service proxy listener.",
+    "Deprecated and ignored. Removed in favor of tunnel providers.",
   );
   expect(daemon.serviceProxy.properties.publicBaseUrl.description).toBe(
-    "Optional public base URL for service host aliases.",
+    "Deprecated and ignored. Removed in favor of tunnel providers.",
   );
 });
 
@@ -70,6 +76,7 @@ test.each([
   { pluginsEnabled: "yes" },
   { plugins: [] },
   { agents: { metadataGeneration: { providers: [{ provider: "" }] } } },
+  { agents: { metadataGeneration: { instructions: 42 } } },
   { unknownSetting: true },
 ])("editors still reject invalid configuration: %j", (config) => {
   expect(PersistedConfigSchema.safeParse(config).success).toBe(false);

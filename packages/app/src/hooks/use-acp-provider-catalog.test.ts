@@ -45,6 +45,10 @@ describe("ACP provider catalog", () => {
     expect(ACP_PROVIDER_CATALOG.some((entry) => entry.id === "pi-acp")).toBe(false);
   });
 
+  it("#13414: does not offer Agoragentic, whose npm package the vendor withdrew", () => {
+    expect(ACP_PROVIDER_CATALOG.some((entry) => entry.id === "agoragentic-acp")).toBe(false);
+  });
+
   it("uses PATH commands for entries that were binary distributions upstream", () => {
     expect(findProvider("amp-acp").command).toEqual(["amp-acp"]);
     expect(findProvider("cursor").command).toEqual(["cursor-agent", "acp"]);
@@ -150,3 +154,27 @@ describe("ACP provider catalog", () => {
     });
   });
 });
+
+it.each([
+  { id: "goose", feature: "gooseProvider" },
+  { id: "hermes", feature: "hermesProvider" },
+] as const)(
+  "adds bundled $id on capable hosts and uses the ACP config on older hosts",
+  ({ id, feature }) => {
+    const entry = findProvider(id);
+    expect(buildAcpProviderConfigPatch(entry, (supported) => supported === feature)).toEqual({
+      providers: { [id]: { enabled: true } },
+    });
+    expect(buildAcpProviderConfigPatch(entry)).toEqual({
+      providers: {
+        [id]: {
+          extends: "acp",
+          label: entry.title,
+          description: entry.description,
+          command: [id, "acp"],
+          env: {},
+        },
+      },
+    });
+  },
+);

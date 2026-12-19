@@ -1,6 +1,8 @@
 import { expect, test } from "../support/fixtures";
-import { gotoAppShell } from "../support/helpers/app";
+import { gotoAppShell, openSettings } from "../support/helpers/app";
+import { runCommandCenterItem } from "../support/helpers/command-center";
 import {
+  chooseProjectWithKeyboard,
   connectNewWorkspaceDaemonClient,
   expectNewWorkspaceControlsEnabled,
   expectNewWorkspaceProjectSelected,
@@ -23,6 +25,7 @@ import {
   switchWorkspaceViaSidebar,
   waitForSidebarHydration,
 } from "../support/helpers/workspace-ui";
+import { expectComposerText } from "../support/helpers/composer";
 
 // Model B entry points into the New Workspace screen. The surviving entries are
 // the global button (universal) and each project's per-row New workspace icon
@@ -160,6 +163,92 @@ test.describe("New workspace entry points", () => {
     }
   });
 
+  test("the Command Center's New workspace row opens the project picker on the New Workspace screen", async ({
+    page,
+  }) => {
+    const seeded: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-command-center-" });
+
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openGlobalNewWorkspaceComposer(page);
+
+      await runCommandCenterItem(page, "New workspace");
+      await expect(page.getByPlaceholder("Search projects")).toBeVisible();
+    } finally {
+      await seeded.cleanup();
+    }
+  });
+
+  test("Ctrl+N opens the project picker with search focused", async ({ page }) => {
+    const seeded: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-shortcut-" });
+
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openGlobalNewWorkspaceComposer(page);
+
+      await openSettings(page);
+      await page.goBack();
+      await openNewWorkspaceProjectPickerWithShortcut(page, "Control+N");
+    } finally {
+      await seeded.cleanup();
+    }
+  });
+
+  test("pressing + New workspace while already on /new reuses the screen without stacking a duplicate", async ({
+    page,
+  }) => {
+    const seeded: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-no-duplicate-" });
+
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await switchWorkspaceViaSidebar({
+        page,
+        serverId: getServerId(),
+        workspaceId: seeded.workspaceId,
+      });
+      await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
+
+      await openGlobalNewWorkspaceComposer(page);
+      await openGlobalNewWorkspaceComposer(page);
+      await expect(page.getByTestId("new-workspace-project-picker-trigger")).toHaveCount(1);
+
+      await page.goBack();
+      await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
+    } finally {
+      await seeded.cleanup();
+    }
+  });
+
+  test("choosing a project returns focus to the composer, even when the picker was opened by clicking it", async ({
+    page,
+  }) => {
+    const projectA: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-focus-a-" });
+    const projectB: SeededWorkspace = await seedWorkspace({ repoPrefix: "entry-focus-b-" });
+
+    try {
+      await gotoAppShell(page);
+      await waitForSidebarHydration(page);
+      await openGlobalNewWorkspaceComposer(page);
+      const composer = page.getByRole("textbox", { name: "Message agent..." });
+
+      await page.getByTestId("new-workspace-project-picker-trigger").click();
+      await chooseProjectWithKeyboard(page, projectB.projectDisplayName);
+      await expectNewWorkspaceProjectSelected(page, projectB.projectDisplayName);
+      await expect(composer).toBeFocused();
+
+      await page.keyboard.press("Control+N");
+      await chooseProjectWithKeyboard(page, projectA.projectDisplayName);
+      await expectNewWorkspaceProjectSelected(page, projectA.projectDisplayName);
+      await expect(composer).toBeFocused();
+    } finally {
+      await projectA.cleanup();
+      await projectB.cleanup();
+    }
+  });
+
   test("keeps the in-progress form when the remembered workspace is archived elsewhere", async ({
     page,
   }) => {
@@ -194,13 +283,13 @@ test.describe("New workspace entry points", () => {
       const composer = page.getByRole("textbox", { name: "Message agent..." });
       await expect(composer).toBeEditable({ timeout: 30_000 });
       await composer.fill(draftText);
-      await expect(composer).toHaveValue(draftText);
+      await expectComposerText(composer, draftText);
 
       await clickArchiveWorkspaceMenuItem(page, rememberedProject.workspaceId);
       await expectWorkspaceAbsentFromSidebar(page, rememberedProject.workspaceId);
 
       await expect(page).toHaveURL(/\/new(?:\?.*)?$/, { timeout: 30_000 });
-      await expect(composer).toHaveValue(draftText);
+      await expectComposerText(composer, draftText);
       await expectNewWorkspaceProjectSelected(page, rememberedProject.projectDisplayName);
     } finally {
       await otherProject.cleanup();

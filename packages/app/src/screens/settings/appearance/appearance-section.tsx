@@ -1,22 +1,21 @@
+import { AppearanceText as Text } from "@/appearance/text";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { Text, View } from "react-native";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
   SYNTAX_THEME_OPTIONS,
   type SyntaxThemeId,
   type SyntaxThemeOption,
-} from "@getpaseo/highlight";
+} from "@getpaseo/highlight/themes";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
-import { SettingsSection } from "@/components/settings/headings/settings-section";
+import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
 import { ThemePicker } from "@/appearance/theme-picker";
-import { Button } from "@/components/ui/button";
-import {
-  EditingTextInput as TextInput,
-  type EditingTextInputHandle,
-} from "@/components/ui/text-input";
+import { FormTextInput } from "@/components/ui/form-field";
+import { SegmentedControl } from "@/components/ui/segmented-control";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import {
   MAX_CODE_FONT_SIZE,
   MAX_CONTENT_FONT_SIZE,
@@ -25,11 +24,10 @@ import {
   MIN_CONTENT_FONT_SIZE,
   MIN_UI_BASE_FONT_SIZE,
   parseClampedFontSize,
-  parseContentMaxWidth,
-  resolveContentMaxWidth,
   sanitizeFontFamily,
   useAppSettings,
   type AppSettings,
+  type ContentWidthPreset,
 } from "@/hooks/use-settings";
 import { DEFAULT_MONO_FONT_STACK, DEFAULT_UI_FONT_STACK } from "@/styles/theme";
 import { isNative } from "@/constants/platform";
@@ -63,7 +61,6 @@ interface FontFamilyRowProps {
   placeholder: string;
   value: string;
   draft: string;
-  withBorder: boolean;
   onChangeDraft: (value: string) => void;
   onCommit: (value: string) => string;
 }
@@ -75,7 +72,6 @@ function FontFamilyRow({
   placeholder,
   value,
   draft,
-  withBorder,
   onChangeDraft,
   onCommit,
 }: FontFamilyRowProps) {
@@ -94,26 +90,21 @@ function FontFamilyRow({
   }, [value]);
 
   return (
-    <View style={withBorder ? styles.rowWithBorder : settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{title}</Text>
-        <Text style={settingsStyles.rowHint}>{hint}</Text>
-      </View>
-      <TextInput
+    <SettingsRow label={title} hint={hint} controlLayout="fill">
+      <FormTextInput
         ref={inputRef}
         initialValue={draft}
         onChangeText={onChangeDraft}
         onBlur={handleCommit}
         onSubmitEditing={handleCommit}
         placeholder={placeholder}
-        placeholderTextColor={styles.placeholderColor.color}
         autoCapitalize="none"
         autoCorrect={false}
         spellCheck={false}
-        style={styles.fontFamilyInput}
+        inputStyle={styles.fontFamilyInput}
         accessibilityLabel={accessibilityLabel}
       />
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -122,9 +113,8 @@ interface FontSizeRowProps {
   hint: string;
   accessibilityLabel: string;
   draft: string;
-  withBorder?: boolean;
   onChangeDraft: (value: string) => void;
-  onCommit: () => void;
+  onCommit: () => string;
 }
 
 function FontSizeRow({
@@ -132,98 +122,71 @@ function FontSizeRow({
   hint,
   accessibilityLabel,
   draft,
-  withBorder = true,
   onChangeDraft,
   onCommit,
 }: FontSizeRowProps) {
+  const inputRef = useRef<EditingTextInputHandle>(null);
+  const handleCommit = useCallback(() => {
+    const committed = onCommit();
+    inputRef.current?.replaceText(committed);
+  }, [onCommit]);
+
   return (
-    <View style={withBorder ? styles.rowWithBorder : settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{title}</Text>
-        <Text style={settingsStyles.rowHint}>{hint}</Text>
-      </View>
+    <SettingsRow label={title} hint={hint}>
       <View style={styles.sizeField}>
-        <TextInput
+        <FormTextInput
+          ref={inputRef}
           initialValue={draft}
           onChangeText={onChangeDraft}
-          onBlur={onCommit}
-          onSubmitEditing={onCommit}
+          onBlur={handleCommit}
+          onSubmitEditing={handleCommit}
           keyboardType="number-pad"
           inputMode="numeric"
           selectTextOnFocus
-          style={styles.sizeInput}
+          frameStyle={styles.sizeFrame}
+          inputStyle={styles.sizeInput}
           accessibilityLabel={accessibilityLabel}
         />
         <Text style={styles.unit}>px</Text>
       </View>
-    </View>
+    </SettingsRow>
   );
 }
 
 // ---------------------------------------------------------------------------
-// Content width: numeric field (commit on blur/submit) + reset to the default
-// ---------------------------------------------------------------------------
-
-interface ContentWidthRowProps {
-  value: AppSettings["contentMaxWidth"];
-  onChange: (value: AppSettings["contentMaxWidth"]) => void;
-}
-
-function ContentWidthRow({ value, onChange }: ContentWidthRowProps) {
+function ContentWidthRow({
+  value,
+  onChange,
+}: {
+  value: AppSettings["contentWidth"];
+  onChange: (value: ContentWidthPreset) => void;
+}) {
   const { t } = useTranslation();
-  const width = resolveContentMaxWidth({ contentMaxWidth: value });
-  // The field is uncontrolled, so a saved or reset width is written into it directly.
-  const input = useRef<EditingTextInputHandle>(null);
-
-  useEffect(() => {
-    input.current?.replaceText(String(width));
-  }, [width]);
-
-  const commit = useCallback(() => {
-    const next = parseContentMaxWidth(input.current?.getText()) ?? width;
-    input.current?.replaceText(String(next));
-    // Typing the width already in effect keeps following the default.
-    if (next !== width) {
-      onChange(next);
-    }
-  }, [onChange, width]);
-
-  const reset = useCallback(() => {
-    onChange(null);
-  }, [onChange]);
+  const options = useMemo(
+    () => [
+      { value: "default" as const, label: t("settings.appearance.layout.contentWidthDefault") },
+      { value: "wide" as const, label: t("settings.appearance.layout.contentWidthWide") },
+      { value: "full" as const, label: t("settings.appearance.layout.contentWidthFull") },
+    ],
+    [t],
+  );
 
   return (
-    <View style={settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("settings.appearance.layout.contentWidth")}</Text>
-        <Text style={settingsStyles.rowHint}>
-          {t("settings.appearance.layout.contentWidthHint")}
-        </Text>
-      </View>
-      <View style={styles.sizeField}>
-        {value === null ? null : (
-          <Button
-            variant="ghost"
-            onPress={reset}
-            accessibilityLabel={t("settings.appearance.layout.resetAccessibility")}
-          >
-            {t("settings.appearance.layout.reset")}
-          </Button>
-        )}
-        <TextInput
-          ref={input}
-          initialValue={String(width)}
-          onBlur={commit}
-          onSubmitEditing={commit}
-          keyboardType="number-pad"
-          inputMode="numeric"
-          selectTextOnFocus
-          style={styles.widthInput}
-          accessibilityLabel={t("settings.appearance.layout.contentWidthAccessibility")}
-        />
-        <Text style={styles.unit}>px</Text>
-      </View>
-    </View>
+    <SettingsRow
+      label={t("settings.appearance.layout.contentWidth")}
+      hint={
+        typeof value === "number"
+          ? t("settings.appearance.layout.contentWidthCustom", { width: value })
+          : t("settings.appearance.layout.contentWidthHint")
+      }
+    >
+      <SegmentedControl<ContentWidthPreset>
+        testID="content-width-options"
+        value={typeof value === "number" ? null : value}
+        onValueChange={onChange}
+        options={options}
+      />
+    </SettingsRow>
   );
 }
 
@@ -262,15 +225,10 @@ function SyntaxRow({ value, onChange }: SyntaxRowProps) {
   const { t } = useTranslation();
   const selectedLabel = syntaxLabelForId(value);
   return (
-    <View style={settingsStyles.row}>
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>
-          {t("settings.appearance.syntax.highlightTheme")}
-        </Text>
-        <Text style={settingsStyles.rowHint}>
-          {t("settings.appearance.syntax.highlightThemeHint")}
-        </Text>
-      </View>
+    <SettingsRow
+      label={t("settings.appearance.syntax.highlightTheme")}
+      hint={t("settings.appearance.syntax.highlightThemeHint")}
+    >
       <DropdownMenu>
         <DropdownTrigger
           accessibilityLabel={t("settings.appearance.syntax.highlightThemeAccessibility", {
@@ -290,7 +248,7 @@ function SyntaxRow({ value, onChange }: SyntaxRowProps) {
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-    </View>
+    </SettingsRow>
   );
 }
 
@@ -322,9 +280,9 @@ export function AppearanceSection() {
     setCodeSizeDraft(String(settings.codeFontSize));
   }, [settings.codeFontSize]);
 
-  const handleContentMaxWidthChange = useCallback(
-    (contentMaxWidth: AppSettings["contentMaxWidth"]) => {
-      void updateSettings({ contentMaxWidth });
+  const handleContentWidthChange = useCallback(
+    (contentWidth: ContentWidthPreset) => {
+      void updateSettings({ contentWidth });
     },
     [updateSettings],
   );
@@ -390,6 +348,7 @@ export function AppearanceSection() {
     if (next !== settings.uiBaseFontSize) {
       void updateSettings({ uiBaseFontSize: next });
     }
+    return String(next);
   }, [settings.uiBaseFontSize, uiBaseSizeDraft, updateSettings]);
 
   const commitCodeSize = useCallback(() => {
@@ -402,6 +361,7 @@ export function AppearanceSection() {
     if (next !== settings.codeFontSize) {
       void updateSettings({ codeFontSize: next });
     }
+    return String(next);
   }, [codeSizeDraft, settings.codeFontSize, updateSettings]);
 
   const commitContentSize = useCallback(() => {
@@ -414,6 +374,7 @@ export function AppearanceSection() {
     if (next !== settings.contentFontSize) {
       void updateSettings({ contentFontSize: next });
     }
+    return String(next);
   }, [contentSizeDraft, settings.contentFontSize, updateSettings]);
 
   // Live-while-typing: the in-progress drafts drive the preview without
@@ -436,7 +397,7 @@ export function AppearanceSection() {
         </View>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.fonts.title")}>
-        <View style={settingsStyles.card}>
+        <SettingsCard>
           {showInterfaceFontFamilyRow ? (
             <FontFamilyRow
               title={t("settings.appearance.fonts.interfaceFont")}
@@ -445,7 +406,6 @@ export function AppearanceSection() {
               placeholder={uiFontPlaceholder}
               value={settings.uiFontFamily}
               draft={uiFontDraft}
-              withBorder={false}
               onChangeDraft={setUiFontDraft}
               onCommit={commitUiFontFamily}
             />
@@ -455,7 +415,6 @@ export function AppearanceSection() {
             hint={t("settings.appearance.fonts.interfaceSizeHint")}
             accessibilityLabel={t("settings.appearance.fonts.interfaceSizeAccessibility")}
             draft={uiBaseSizeDraft}
-            withBorder={showInterfaceFontFamilyRow}
             onChangeDraft={handleUiBaseSizeChange}
             onCommit={commitUiBaseSize}
           />
@@ -474,7 +433,6 @@ export function AppearanceSection() {
             placeholder={monoFontPlaceholder}
             value={settings.monoFontFamily}
             draft={monoFontDraft}
-            withBorder
             onChangeDraft={setMonoFontDraft}
             onCommit={commitMonoFontFamily}
           />
@@ -486,20 +444,17 @@ export function AppearanceSection() {
             onChangeDraft={handleCodeSizeChange}
             onCommit={commitCodeSize}
           />
-        </View>
+        </SettingsCard>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.layout.title")}>
-        <View style={settingsStyles.card}>
-          <ContentWidthRow
-            value={settings.contentMaxWidth}
-            onChange={handleContentMaxWidthChange}
-          />
-        </View>
+        <SettingsCard>
+          <ContentWidthRow value={settings.contentWidth} onChange={handleContentWidthChange} />
+        </SettingsCard>
       </SettingsSection>
       <SettingsSection title={t("settings.appearance.syntax.title")}>
-        <View style={settingsStyles.card}>
+        <SettingsCard>
           <SyntaxRow value={settings.syntaxTheme} onChange={handleSyntaxThemeChange} />
-        </View>
+        </SettingsCard>
         <View style={styles.preview}>
           <AppearancePreview overrides={previewOverrides} />
         </View>
@@ -512,31 +467,10 @@ const styles = StyleSheet.create((theme) => ({
   preview: {
     marginTop: theme.spacing[4],
   },
-  rowWithBorder: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    paddingVertical: theme.spacing[4],
-    paddingHorizontal: theme.spacing[4],
-    borderTopWidth: theme.borderWidth[1],
-    borderTopColor: theme.colors.border,
-  },
   themeCard: {
     padding: theme.spacing[3],
   },
   fontFamilyInput: {
-    flexGrow: 1,
-    flexShrink: 1,
-    maxWidth: 280,
-    minHeight: 36,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
     textAlign: "left",
   },
   sizeField: {
@@ -544,37 +478,14 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     gap: theme.spacing[2],
   },
-  sizeInput: {
+  sizeFrame: {
     width: 64,
-    minHeight: 36,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
-    textAlign: "right",
   },
-  widthInput: {
-    width: 80,
-    minHeight: 36,
-    paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface2,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.base,
+  sizeInput: {
     textAlign: "right",
   },
   unit: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.base,
-  },
-  placeholderColor: {
-    color: theme.colors.foregroundMuted,
   },
 }));

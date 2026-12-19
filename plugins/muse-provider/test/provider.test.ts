@@ -19,6 +19,7 @@ import {
 import type { UsageSourceRegistration } from "@getpaseo/plugin/server";
 import { execCommand } from "@getpaseo/plugin/server";
 import contribute from "../index.server.js";
+import { createMuseProvider } from "../server/provider.js";
 
 const connections: ProviderConnection[] = [];
 const roots: string[] = [];
@@ -72,8 +73,9 @@ async function harness(
   async function wait(
     predicate: (event: ProviderEvent) => boolean,
     from = 0,
+    timeoutMs = 5000,
   ): Promise<ProviderEvent> {
-    const deadline = Date.now() + 5000;
+    const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const event = events.slice(from).find(predicate);
       if (event) return event;
@@ -88,8 +90,11 @@ async function harness(
   }
   async function open(
     persistence?: Extract<ProviderInput, { type: "session.open" }>["persistence"],
-    mode = "onRequest",
-    model: string | null = "meta/muse-spark-1.3",
+    {
+      mode = "onRequest",
+      model = "meta/muse-spark-1.3",
+      systemPrompt = "Test instructions",
+    }: { mode?: string; model?: string | null; systemPrompt?: string } = {},
   ) {
     await send({
       type: "session.open",
@@ -105,7 +110,7 @@ async function harness(
         mode,
         model: model ?? undefined,
         thinkingOption: "high",
-        systemPrompt: "Test instructions",
+        systemPrompt,
       },
       persistence,
       history: "replay",
@@ -138,6 +143,15 @@ async function harness(
       .filter(Boolean)
       .map((line) => JSON.parse(line));
   }
+  async function waitForRequests(method: string, count: number) {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const sent = (await recorded()).filter((frame) => frame.method === method);
+      if (sent.length >= count) return sent;
+      await delay(10);
+    }
+    throw new Error(`Muse never received ${count} ${method} request(s)`);
+  }
   return {
     provider,
     launch,
@@ -148,6 +162,7 @@ async function harness(
     open,
     prompt,
     recorded,
+    waitForRequests,
     root,
     usageSource,
   };
@@ -160,6 +175,113 @@ test("registration exposes Muse with a daemon-resolved command", () => {
     command: ["muse"],
     icon: "icon.svg",
   });
+});
+test("a session's launch wrap starts Muse serve and the session runs through it", async () => {
+  const h = await harness();
+  const launcher = path.join(h.root, "launcher.mjs");
+  const marker = path.join(h.root, "wrapped.json");
+  await writeFile(
+    launcher,
+    [
+      'import { spawn } from "node:child_process";',
+      'import { writeFileSync } from "node:fs";',
+      "const [command, ...args] = process.argv.slice(2);",
+      "writeFileSync(process.env.MUSE_TEST_WRAP_MARKER, JSON.stringify([command, ...args]));",
+      'const child = spawn(command, args, { stdio: "inherit" });',
+      'child.on("exit", (code) => process.exit(code ?? 1));',
+      "",
+    ].join("\n"),
+  );
+  const from = await h.send({
+    type: "session.open",
+    requestId: "open",
+    sessionId: "paseo-session",
+    config: {
+      cwd: h.root,
+      env: { MUSE_TEST_WRAP_MARKER: marker },
+      settings: {},
+      mcpServers: {},
+      persist: true,
+      mode: "onRequest",
+      model: "meta/muse-spark-1.3",
+      systemPrompt: "Test instructions",
+      wrap: [process.execPath, launcher],
+    },
+    history: "replay",
+  });
+  expect(
+    await h.wait(
+      (event) => event.type === "session.ready" || event.type === "request.failed",
+      from,
+    ),
+  ).toMatchObject({ type: "session.ready" });
+  const wrapped = JSON.parse(await readFile(marker, "utf8")) as string[];
+  expect(wrapped.slice(0, h.launch.args.length + 2)).toEqual([
+    h.launch.command,
+    ...h.launch.args,
+    "serve",
+  ]);
+});
+test("installation links to the Muse guide and reports the installed version", async () => {
+  const provider = registration();
+  const launch = {
+    command: process.execPath,
+    args: [fileURLToPath(new URL("./fake-muse.mjs", import.meta.url))],
+    env: { MUSE_TEST_VERSION: "1.7.2" },
+  };
+  const signal = new AbortController().signal;
+  expect(provider.installation?.installUrl).toBe("https://paseo.sh/docs/muse-code");
+  await expect(
+    provider.installation?.inspect?.({ launch: { ...launch, resolved: true }, signal }),
+  ).resolves.toEqual({ status: "installed", version: "1.7.2" });
+  await expect(
+    provider.installation?.inspect?.({
+      launch: { ...launch, command: "muse", resolved: false },
+      signal,
+    }),
+  ).resolves.toEqual({ status: "not_installed" });
+});
+test("installation reports the build as the installed version", async () => {
+  const provider = registration();
+  const launch = {
+    command: process.execPath,
+    args: [fileURLToPath(new URL("./fake-muse.mjs", import.meta.url))],
+    env: { MUSE_TEST_VERSION: "1.4.18 (1.4.18-R8600.1)" },
+    resolved: true,
+  };
+  await expect(
+    provider.installation?.inspect?.({ launch, signal: new AbortController().signal }),
+  ).resolves.toEqual({ status: "installed", version: "1.4.18-R8600.1" });
+});
+test("update check compares the installed build with the launcher's channel", async () => {
+  const channels: string[] = [];
+  const provider = createMuseProvider(new MuseUsage(), {
+    async readChannelRelease({ channel }) {
+      channels.push(channel);
+      return channel === "muse-beta"
+        ? { version: "1.5.0-R9000.2", notificationText: "Faster startup" }
+        : { version: "1.4.18-R8587.1", notificationText: "" };
+    },
+  });
+  const signal = new AbortController().signal;
+  const check = (installedVersion: string, env: Record<string, string> = {}) =>
+    provider.installation?.checkForUpdates?.({
+      launch: { command: "muse", args: [], env, resolved: true },
+      installedVersion,
+      signal,
+    });
+
+  await expect(check("1.4.18-R8587.1")).resolves.toEqual({ status: "current" });
+  await expect(check("1.4.18-R8587.1", { MUSE_CHANNEL: "muse-beta" })).resolves.toEqual({
+    status: "available",
+    versions: ["1.5.0-R9000.2"],
+    message: "Faster startup",
+  });
+  await expect(check("1.4.1")).resolves.toEqual({
+    status: "unknown",
+    message: "This Muse Code does not report its build",
+  });
+  expect(channels).toEqual(["muse-stable", "muse-beta"]);
 });
 test("catalog uses model effort variants, modes, and bounded cached discovery", async () => {
   const h = await harness("catalog-controls");
@@ -303,7 +425,7 @@ test("multi-stage approvals surface Stage 2 then Stage 3 and send the current re
 });
 test("Full access automatically answers every escalated stage with the published allow-once choice", async () => {
   const h = await harness("multi-stage-approval");
-  await h.open(undefined, "allowAll");
+  await h.open(undefined, { mode: "allowAll" });
   await h.prompt();
   await h.wait((event) => event.type === "session.turn" && event.state === "completed");
   expect(h.events.filter((event) => event.type === "session.permission")).toEqual([]);
@@ -330,8 +452,8 @@ test("interrupt awaits cancelled terminal and reconciles the tool", async () => 
     ),
   ).toBeGreaterThan(terminalIndex);
 });
-test("a fresh connection restores earlier messages from persisted session state", async () => {
-  const original = await harness();
+test("resume restores earlier messages and sends the current system prompt once", async () => {
+  const original = await harness("image-followup");
   const historyPath = path.join(original.root, "native-history.ndjson");
   original.launch.env.MUSE_TEST_HISTORY = historyPath;
   await original.open();
@@ -359,10 +481,12 @@ test("a fresh connection restores earlier messages from persisted session state"
     }),
   );
   await original.connection.close();
-  const reopened = await harness("text-reasoning", { MUSE_TEST_HISTORY: historyPath });
-  expect(await reopened.open(JSON.parse(await readFile(persistencePath, "utf8")))).toMatchObject({
-    type: "session.ready",
-  });
+  const reopened = await harness("image-followup", { MUSE_TEST_HISTORY: historyPath });
+  expect(
+    await reopened.open(JSON.parse(await readFile(persistencePath, "utf8")), {
+      systemPrompt: "Updated instructions",
+    }),
+  ).toMatchObject({ type: "session.ready" });
   const restored = reopened.events
     .filter((event) => event.type === "timeline.item")
     .map((event) => event.item)
@@ -375,6 +499,19 @@ test("a fresh connection restores earlier messages from persisted session state"
   expect(reopened.events.filter((event) => event.type === "session.turn")).toEqual([]);
   await reopened.prompt();
   await reopened.wait((event) => event.type === "session.turn" && event.state === "completed");
+  const from = await reopened.prompt();
+  await reopened.wait(
+    (event) => event.type === "session.turn" && event.state === "completed",
+    from,
+  );
+  const turns = (await reopened.recorded()).filter((frame) => frame.method === "turn/start");
+  expect(turns.map((frame) => frame.params.input)).toEqual([
+    [
+      { type: "text", text: "<system_instructions>\nUpdated instructions\n</system_instructions>" },
+      { type: "text", text: "hello" },
+    ],
+    [{ type: "text", text: "hello" }],
+  ]);
 });
 
 for (const cursor of [undefined, "v:old:7"]) {
@@ -406,6 +543,38 @@ for (const cursor of [undefined, "v:old:7"]) {
     ).not.toHaveProperty("cursor");
   });
 }
+for (const source of ["agent config", "saved session"] as const) {
+  test(`resume re-applies the ${source} model and approval mode when Muse reports its defaults`, async () => {
+    const h = await harness("resume-without-cursor", {
+      MUSE_TEST_RESUMED_MODEL: "meta/muse-default",
+    });
+    await h.open(
+      { version: 1, data: { sessionId: "saved-session", model: "meta/muse-spark-1.3" } },
+      { mode: "allowAll", model: source === "agent config" ? "meta/muse-spark-1.3" : null },
+    );
+    const frames = await h.recorded();
+    expect(frames.find((f) => f.method === "session/setModel")?.params.model).toMatchObject({
+      modelId: "meta/muse-spark-1.3",
+    });
+    expect(frames.find((f) => f.method === "session/setApprovalMode")?.params.mode).toBe(
+      "allowAll",
+    );
+    expect(h.events.findLast((e) => e.type === "session.config")).toMatchObject({
+      config: { model: "meta/muse-spark-1.3", mode: "allowAll" },
+    });
+    expect(h.events.findLast((e) => e.type === "session.persistence")).toMatchObject({
+      persistence: { data: { model: "meta/muse-spark-1.3" } },
+    });
+  });
+}
+test("resume sends no model or approval change when Muse already matches", async () => {
+  const h = await harness("resume-without-cursor");
+  await h.open({ version: 1, data: { sessionId: "saved-session" } });
+  const frames = await h.recorded();
+  expect(
+    frames.filter((f) => ["session/setModel", "session/setApprovalMode"].includes(f.method)),
+  ).toEqual([]);
+});
 test("steer sends ifBusy steer and joins the running turn", async () => {
   const h = await harness("steer");
   await h.open();
@@ -435,6 +604,35 @@ test("image turn sends a native image and the subsequent text turn succeeds", as
   });
   expect(turns[1].params.input).toEqual([{ type: "text", text: "hello" }]);
 });
+test.each(["complete", "partial"])(
+  "keeps context and token usage together with %s Muse pricing",
+  async (pricing) => {
+    const h = await harness("text-reasoning", { MUSE_TEST_PRICED_USAGE: pricing });
+    await h.open();
+    await h.prompt();
+    await h.wait((event) => event.type === "session.turn" && event.state === "completed");
+    const snapshots = h.events.flatMap((event) =>
+      event.type === "session.usage" ? [event.usage] : [],
+    );
+    const tokens = { inputTokens: 38169, outputTokens: 663, cachedInputTokens: 12000 };
+    expect(snapshots.slice(-3)).toEqual([
+      { contextWindowUsedTokens: 5000, contextWindowMaxTokens: 100000 },
+      {
+        ...tokens,
+        totalCostUsd: pricing === "complete" ? 0.25 : undefined,
+        contextWindowUsedTokens: 5000,
+        contextWindowMaxTokens: 100000,
+      },
+      {
+        ...tokens,
+        totalCostUsd: pricing === "complete" ? 0.25 : undefined,
+        contextWindowUsedTokens: 7000,
+        contextWindowMaxTokens: 100000,
+      },
+    ]);
+  },
+);
+
 for (const source of ["live", "history", "backfill"]) {
   test(`reminder housekeeping emits no timeline items or child sessions from ${source}`, async () => {
     const scenario = source === "history" ? "resume-without-cursor" : "text-reasoning";
@@ -782,7 +980,7 @@ for (const [configuredModel, catalogModels, expectedModel] of [
       MUSE_TEST_NULL_MODEL: "1",
       MUSE_TEST_MODELS: JSON.stringify(catalogModels),
     });
-    expect(await h.open(undefined, "onRequest", configuredModel || null)).toEqual({
+    expect(await h.open(undefined, { model: configuredModel || null })).toEqual({
       type: "session.ready",
       requestId: "open",
       sessionId: "paseo-session",
@@ -1173,10 +1371,17 @@ for (const variant of ["tool", "dedicated", "workflow"]) {
           e.item.type === "assistant_message",
       ),
     ).toMatchObject({ item: { text: "SUBAGENT_PHASE0_OK" } });
-    await h.wait((e) => e.type === "session.turn" && e.state === "completed");
+    await h.wait(
+      (e) =>
+        e.type === "session.turn" && e.sessionId === "paseo-session" && e.state === "completed",
+    );
     expect(
       h.events.filter((e) => e.type === "session.opened" && e.sessionId === "fixture-child"),
     ).toHaveLength(1);
+    // A completed subagent_spawn tool call only means the spawn was accepted.
+    expect(
+      h.events.filter((e) => e.type === "session.turn" && e.sessionId === "fixture-child"),
+    ).toHaveLength(variant === "tool" ? 0 : 1);
     expect(
       (await h.recorded())
         .filter((f) => f.method === "session/read")
@@ -1192,6 +1397,97 @@ for (const variant of ["tool", "dedicated", "workflow"]) {
     ).toHaveLength(1);
   });
 }
+for (const outcome of ["ready", "failed"] as const) {
+  test(`a subagent Muse leaves in progress with a ${outcome} result ends its child and its card`, async () => {
+    const h = await harness("subagent", {
+      MUSE_TEST_CHILD: "dedicated",
+      MUSE_TEST_CHILD_OUTCOME: outcome,
+    });
+    await h.open();
+    await h.prompt();
+    const state = outcome === "ready" ? "completed" : "failed";
+    expect(
+      await h.wait((e) => e.type === "session.turn" && e.sessionId === "fixture-child"),
+    ).toMatchObject({
+      state,
+      ...(outcome === "failed" ? { error: { message: "childFailed" } } : {}),
+    });
+    await h.wait(
+      (e) =>
+        e.type === "session.turn" && e.sessionId === "paseo-session" && e.state === "completed",
+    );
+    const cards = h.events.filter(
+      (e) =>
+        e.type === "timeline.item" &&
+        e.sessionId === "paseo-session" &&
+        e.item.type === "tool_call" &&
+        e.item.name === "subagent",
+    );
+    expect(cards.at(-1)).toMatchObject({ item: { status: state } });
+    expect(
+      h.events.filter((e) => e.type === "session.turn" && e.sessionId === "fixture-child"),
+    ).toHaveLength(1);
+  });
+}
+async function childReadHarness(env: Record<string, string>) {
+  const h = await harness("subagent", { MUSE_TEST_CHILD: "dedicated", ...env });
+  await h.open();
+  await h.prompt();
+  await h.wait(
+    (e) =>
+      (e.type === "session.turn" && e.sessionId === "paseo-session" && e.state !== "started") ||
+      e.type === "session.runtime_failed",
+  );
+  expect(h.events.filter((e) => e.type === "session.runtime_failed")).toEqual([]);
+  expect(
+    h.events.filter((e) => e.type === "session.turn" && e.sessionId === "paseo-session"),
+  ).toContainEqual(expect.objectContaining({ state: "completed" }));
+  return h;
+}
+for (const failure of ["once", "always"] as const) {
+  test(`a child view/page that fails ${failure} leaves the parent session running`, async () => {
+    const h = await childReadHarness({ MUSE_TEST_CHILD_PAGE_FAIL: failure });
+    // The next update of the subagent's item reads the child again.
+    expect(
+      (await h.recorded()).filter(
+        (f) => f.method === "view/page" && f.params.sessionId === "fixture-child",
+      ).length,
+    ).toBeGreaterThan(1);
+    expect(
+      h.events.filter((e) => e.type === "session.opened" && e.sessionId === "fixture-child"),
+    ).toHaveLength(1);
+    expect(
+      h.events.filter(
+        (e) =>
+          e.type === "timeline.item" &&
+          e.sessionId === "fixture-child" &&
+          e.item.type === "assistant_message",
+      ),
+    ).toHaveLength(failure === "once" ? 1 : 0);
+    // The parent's item still settles the child, transcript or not.
+    expect(
+      h.events.filter((e) => e.type === "session.turn" && e.sessionId === "fixture-child"),
+    ).toEqual([expect.objectContaining({ state: "completed" })]);
+  });
+}
+test("a child whose session/read always fails still opens, shows its transcript, and ends", async () => {
+  const h = await childReadHarness({ MUSE_TEST_CHILD_READ_FAIL: "always" });
+  // Without its session it opens in the parent's workspace and untitled.
+  expect(
+    h.events.filter((e) => e.type === "session.opened" && e.sessionId === "fixture-child"),
+  ).toEqual([expect.objectContaining({ cwd: h.root, title: undefined })]);
+  expect(
+    h.events.find(
+      (e) =>
+        e.type === "timeline.item" &&
+        e.sessionId === "fixture-child" &&
+        e.item.type === "assistant_message",
+    ),
+  ).toMatchObject({ item: { text: "SUBAGENT_PHASE0_OK" } });
+  expect(
+    h.events.filter((e) => e.type === "session.turn" && e.sessionId === "fixture-child"),
+  ).toEqual([expect.objectContaining({ state: "completed" })]);
+});
 test("gap backfill repairs a missing completion without duplicating item revisions", async () => {
   const h = await harness("text-reasoning", { MUSE_TEST_GAP: "1" });
   await h.open();
@@ -1219,6 +1515,54 @@ test("silent active turns page after two minutes and stop polling on recovered t
   await h.wait((e) => e.type === "session.turn" && e.state === "completed");
   await vi.advanceTimersByTimeAsync(240000);
   expect((await h.recorded()).filter((f) => f.method === "view/page")).toHaveLength(1);
+});
+test("a subagent approval does not move the parent's silence repair onto the child's cursor", async () => {
+  const h = await harness("text-reasoning", {
+    MUSE_TEST_SILENT: "1",
+    MUSE_TEST_CHILD_APPROVAL: "1",
+  });
+  await h.open(undefined, { mode: "allowAll" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await h.prompt();
+  await h.wait((e) => e.type === "session.permission_resolved");
+  await vi.advanceTimersByTimeAsync(120000);
+  await h.wait(
+    (e) =>
+      (e.type === "session.turn" && e.state === "completed") || e.type === "session.runtime_failed",
+  );
+  expect(h.events.filter((e) => e.type === "session.runtime_failed")).toEqual([]);
+  const frames = await h.recorded();
+  expect(frames.find((f) => f.method === "approval/decide").params.approvalId).toBe(
+    "fixture-child-approval",
+  );
+  const pages = frames.filter((f) => f.method === "view/page");
+  expect(pages).toHaveLength(1);
+  expect(pages[0].params.cursor.split(":")[1]).toBe(pages[0].params.sessionId);
+});
+test("a failed silence repair keeps the session and retries at the next silence", async () => {
+  const h = await harness("text-reasoning", {
+    MUSE_TEST_SILENT: "1",
+    MUSE_TEST_PAGE_HANG_ONCE: "1",
+  });
+  await h.open();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await h.prompt();
+  await h.wait((e) => e.type === "session.prompt_result");
+  // The first repair's page is never answered. The silence, that page's request timeout and the
+  // re-armed watchdog all run on the fake clock, one timer per step, whatever the timeout length.
+  await vi.advanceTimersByTimeAsync(120000);
+  await h.waitForRequests("view/page", 1);
+  await vi.advanceTimersToNextTimerAsync();
+  await vi.advanceTimersToNextTimerAsync();
+  await h.wait(
+    (e) =>
+      (e.type === "session.turn" && e.state === "completed") || e.type === "session.runtime_failed",
+  );
+  expect(h.events.filter((e) => e.type === "session.runtime_failed")).toEqual([]);
+  expect((await h.recorded()).filter((f) => f.method === "view/page")).toHaveLength(2);
+  expect(h.events.filter((e) => e.type === "session.turn" && e.state === "completed")).toHaveLength(
+    1,
+  );
 });
 test("session readiness accepts initialization beyond the old event polling window", async () => {
   const h = await harness("text-reasoning", { MUSE_TEST_INITIALIZE_DELAY_MS: "3500" });
@@ -1443,6 +1787,7 @@ for (const usage of [
       expect(report).toMatchObject({
         status: "available",
         planLabel: "Pro",
+        observedAt: new Date(usage.usage.observedAtMs).toISOString(),
         windows: [
           {
             id: "five_hour",
@@ -1678,6 +2023,45 @@ test("closes the whole Muse host after an uncorrelated MSP error", async () => {
   }
 }, 15000);
 
+test.runIf(process.platform !== "win32")(
+  "a Muse close that fails because the host's pipes stay open succeeds when retried",
+  async () => {
+    const h = await stubbornHostHarness({ MUSE_TEST_PIPE_HOLDER: "1" });
+    let holderPid: number | undefined;
+    try {
+      await h.open();
+      holderPid = (await h.recorded()).find((row) => row.event === "pipeHolder")?.pid;
+      expect(holderPid).toBeDefined();
+
+      const from = await h.send({
+        type: "session.close",
+        sessionId: "paseo-session",
+        requestId: "close-1",
+      });
+      const failed = await h.wait(
+        (e) => e.type === "request.failed" && e.requestId === "close-1",
+        from,
+        10_000,
+      );
+      expect(failed).toMatchObject({
+        error: { message: "Muse host did not close after termination" },
+      });
+
+      process.kill(holderPid!, "SIGKILL");
+      const retry = await h.send({
+        type: "session.close",
+        sessionId: "paseo-session",
+        requestId: "close-2",
+      });
+      await h.wait((e) => e.type === "request.completed" && e.requestId === "close-2", retry);
+      expect(h.events.filter((e) => e.type === "session.closed")).toHaveLength(1);
+    } finally {
+      await cleanupStubbornHosts(h);
+    }
+  },
+  30000,
+);
+
 async function stubbornHostHarness(env: Record<string, string> = {}) {
   const h = await harness("catalog-controls", { MUSE_TEST_STUBBORN: "1", ...env });
   if (process.platform === "win32") {
@@ -1689,8 +2073,11 @@ async function stubbornHostHarness(env: Record<string, string> = {}) {
   return h;
 }
 async function cleanupStubbornHosts(h: Awaited<ReturnType<typeof harness>>) {
-  // Keep a failing Windows regression from leaving its deliberately stubborn child alive.
-  for (const host of (await h.recorded()).filter((row) => row.event === "stubbornHost")) {
+  // Keep a failing regression from leaving its deliberately stubborn children alive.
+  const stubborn = (await h.recorded()).filter(
+    (row) => row.event === "stubbornHost" || row.event === "pipeHolder",
+  );
+  for (const host of stubborn) {
     if (process.platform === "win32") {
       await execCommand("taskkill.exe", ["/PID", String(host.pid), "/T", "/F"], {
         shell: false,
@@ -1738,8 +2125,141 @@ test("Muse reports belong only to the session's account and remain available glo
   for (const [index, agentId] of ["muse-home", "muse-work"].entries()) {
     const reports = await registry.listReports({ agentId });
     expect(reports.map((report) => report.id)).toEqual([accountIds[index]]);
-    expect(reports[0]!.report.status).toBe("available");
+    expect(reports[0]!.report).toMatchObject({
+      status: "available",
+      observedAt: "2023-11-14T22:13:20.000Z",
+    });
   }
   expect(await registry.listReports({ agentId: "muse-unknown" })).toEqual([]);
   expect((await registry.listReports()).map((report) => report.id)).toEqual(accountIds);
+});
+
+test("a child history read recovers after the parent finishes", async () => {
+  const h = await harness("subagent", {
+    MUSE_TEST_CHILD: "dedicated",
+    MUSE_TEST_CHILD_PAGE_FAIL: "twice",
+  });
+  await h.open();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await h.prompt();
+  await h.wait(
+    (e) => e.type === "session.turn" && e.sessionId === "paseo-session" && e.state === "completed",
+  );
+  expect(h.events.filter((e) => e.type === "session.runtime_failed")).toEqual([]);
+  expect(
+    h.events.some(
+      (e) =>
+        e.type === "timeline.item" &&
+        e.sessionId === "fixture-child" &&
+        e.item.type === "assistant_message",
+    ),
+  ).toBe(false);
+  await vi.advanceTimersByTimeAsync(120000);
+  await h.wait(
+    (e) =>
+      e.type === "timeline.item" &&
+      e.sessionId === "fixture-child" &&
+      e.item.type === "assistant_message",
+  );
+}, 10000);
+
+test("closing a session cancels pending child history retries", async () => {
+  const h = await harness("subagent", {
+    MUSE_TEST_CHILD: "dedicated",
+    MUSE_TEST_CHILD_PAGE_FAIL: "always",
+  });
+  await h.open();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await h.prompt();
+  await h.wait(
+    (e) => e.type === "session.turn" && e.sessionId === "paseo-session" && e.state === "completed",
+  );
+  await h.send({ type: "session.close", sessionId: "paseo-session" });
+  await h.wait((e) => e.type === "session.closed" && e.sessionId === "paseo-session");
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test.runIf(process.platform !== "win32")(
+  "a failed host close still stops pending child history retries",
+  async () => {
+    const h = await harness("subagent", {
+      MUSE_TEST_CHILD: "dedicated",
+      MUSE_TEST_CHILD_PAGE_FAIL: "always",
+      MUSE_TEST_STUBBORN: "1",
+      MUSE_TEST_PIPE_HOLDER: "1",
+    });
+    try {
+      await h.open();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      await h.prompt();
+      await h.wait(
+        (e) =>
+          e.type === "session.turn" && e.sessionId === "paseo-session" && e.state === "completed",
+      );
+      const from = await h.send({
+        type: "session.close",
+        sessionId: "paseo-session",
+        requestId: "close-1",
+      });
+      await h.wait((e) => e.type === "request.failed" && e.requestId === "close-1", from, 10_000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await cleanupStubbornHosts(h);
+    }
+  },
+  20000,
+);
+
+test("a final child update refreshes history after an older retry read", async () => {
+  const h = await harness("subagent", {
+    MUSE_TEST_CHILD: "dedicated",
+    MUSE_TEST_CHILD_PAGE_FAIL: "once",
+  });
+  const release = path.join(h.root, "release-child-page");
+  h.launch.env.MUSE_TEST_CHILD_PAGE_RELEASE = release;
+  await h.open();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await h.prompt();
+  await h.wait(
+    (e) => e.type === "session.turn" && e.sessionId === "paseo-session" && e.state === "completed",
+  );
+  await vi.advanceTimersByTimeAsync(120000);
+  await h.wait(
+    (e) =>
+      e.type === "timeline.item" &&
+      e.sessionId === "paseo-session" &&
+      e.item.type === "tool_call" &&
+      e.item.name === "subagent" &&
+      e.item.status === "completed",
+  );
+  await writeFile(release, "release");
+  await h.wait(
+    (e) => e.type === "session.turn" && e.sessionId === "fixture-child" && e.state === "completed",
+  );
+  expect(
+    h.events.some(
+      (e) =>
+        e.type === "timeline.item" &&
+        e.sessionId === "fixture-child" &&
+        e.item.type === "assistant_message" &&
+        e.item.text === "SUBAGENT_PHASE0_OK",
+    ),
+  ).toBe(true);
+}, 10000);
+
+test("native process exit stops child history retry timers", async () => {
+  const h = await harness("subagent", {
+    MUSE_TEST_CHILD: "dedicated",
+    MUSE_TEST_CHILD_PAGE_FAIL: "always",
+  });
+  await h.open();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await h.prompt();
+  await h.wait(
+    (e) => e.type === "session.turn" && e.sessionId === "paseo-session" && e.state === "completed",
+  );
+  const host = (await h.recorded()).find((f) => f.event === "hostStarted");
+  process.kill(host.pid, "SIGKILL");
+  await h.wait((e) => e.type === "session.runtime_failed");
+  expect(vi.getTimerCount()).toBe(0);
 });

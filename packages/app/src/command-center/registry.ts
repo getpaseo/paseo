@@ -4,6 +4,7 @@ import type {
   CommandCenterRegistration,
   CommandCenterRegistrationOwner,
 } from "./contributions";
+import { compareText } from "@/utils/collation";
 
 export interface CommandCenterRegistry {
   getSnapshot(): CommandCenterContributionSnapshot;
@@ -28,10 +29,10 @@ function compareContributions(
   right: CommandCenterContribution,
 ): number {
   if (left.groupRank !== right.groupRank) return left.groupRank - right.groupRank;
-  const groupDelta = left.group.localeCompare(right.group);
+  const groupDelta = compareText(left.group, right.group);
   if (groupDelta !== 0) return groupDelta;
   if (left.rank !== right.rank) return left.rank - right.rank;
-  return left.id.localeCompare(right.id);
+  return compareText(left.id, right.id);
 }
 
 function sameContributions(
@@ -46,6 +47,27 @@ export function createCommandCenterRegistry(): CommandCenterRegistry {
   const listeners = new Set<() => void>();
   let snapshot = EMPTY_SNAPSHOT;
 
+  function prefixContribution(
+    sourceId: string,
+    contribution: CommandCenterContribution,
+  ): CommandCenterContribution {
+    const id = contributionId(sourceId, contribution.id);
+    if (contribution.sublist) {
+      if (contribution.sublist.kind === "items") {
+        return {
+          ...contribution,
+          id,
+          sublist: {
+            ...contribution.sublist,
+            items: contribution.sublist.items.map((item) => prefixContribution(sourceId, item)),
+          },
+        };
+      }
+      return { ...contribution, id };
+    }
+    return { ...contribution, id };
+  }
+
   function publish(): void {
     const contributions: CommandCenterContribution[] = [];
     const ids = new Set<string>();
@@ -57,7 +79,7 @@ export function createCommandCenterRegistry(): CommandCenterRegistry {
           throw new Error(`Duplicate Command Center contribution id: ${id}`);
         }
         ids.add(id);
-        contributions.push({ ...contribution, id });
+        contributions.push(prefixContribution(registration.owner.sourceId, contribution));
       }
     }
     contributions.sort(compareContributions);

@@ -7,7 +7,7 @@ import { Session as InspectorSession } from "node:inspector/promises";
 import type { HeapProfiler } from "node:inspector";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { AgentStorage } from "./agent-storage.js";
+import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 import { buildConfigOverrides, buildSessionConfig } from "../persistence-hooks.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type {
@@ -124,10 +124,11 @@ function createManagedAgent(overrides: ManagedAgentOverrides = {}): ManagedAgent
         sessionId: overrides.sessionId ?? "session-123",
       }),
     persistence: overrides.persistence ?? null,
-    historyPrimed: overrides.historyPrimed ?? true,
     lastUserMessageAt: overrides.lastUserMessageAt ?? core.now,
     lastUsage: overrides.lastUsage,
+    sessionMetrics: overrides.sessionMetrics,
     lastError: overrides.lastError,
+    owner: overrides.owner,
   };
 }
 
@@ -153,6 +154,60 @@ describe("AgentStorage", () => {
 
   afterEach(() => {
     rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  test("preserves records after saving and reloading a directory with different capitalization", async () => {
+    const cwd = path.join(tmpDir, "Work");
+    const alternateCwd = path.join(tmpDir, "work");
+    await fs.mkdir(cwd);
+    const needsAlias = !existsSync(alternateCwd);
+    if (needsAlias) await fs.symlink(cwd, alternateCwd, "junction");
+    const timestamp = "2026-01-01T00:00:00.000Z";
+    const first = {
+      id: "first",
+      provider: "codex",
+      cwd,
+      workspaceId: "one",
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      labels: {},
+    };
+    const second = { ...first, id: "second", workspaceId: "two" };
+    await storage.upsert(first);
+    await storage.upsert(second);
+
+    // An existing record can use one cwd spelling in JSON and another in its path.
+    const recordPath = findRecordFile(storagePath, first.id);
+    if (needsAlias) {
+      // Exercise the same on-disk alias on case-sensitive CI filesystems.
+      const recordDir = path.dirname(recordPath);
+      await fs.symlink(recordDir, recordDir.replace(/Work$/, "work"), "junction");
+    }
+    await fs.writeFile(recordPath, JSON.stringify({ ...first, cwd: alternateCwd }));
+    const loaded = new AgentStorage(storagePath, logger);
+    const saved = { ...first, cwd: alternateCwd, title: "Updated conversation" };
+    await loaded.upsert(saved);
+
+    const restarted = new AgentStorage(storagePath, logger);
+    await expect(restarted.listByWorkspace("one")).resolves.toMatchObject([saved]);
+    await expect(restarted.listByWorkspace("two")).resolves.toMatchObject([second]);
+    expect((await fs.readdir(path.dirname(recordPath))).sort()).toEqual([
+      `${first.id}.json`,
+      `${second.id}.json`,
+    ]);
+  });
+
+  test("removes the previous record file when the cwd moves to a distinct directory", async () => {
+    const id = "moved-agent";
+    await storage.applySnapshot(createManagedAgent({ id, cwd: "/tmp/first-project" }));
+    const previousPath = findRecordFile(storagePath, id);
+    await storage.applySnapshot(createManagedAgent({ id, cwd: "/tmp/second-project" }));
+
+    expect(existsSync(previousPath)).toBe(false);
+    await expect(new AgentStorage(storagePath, logger).get(id)).resolves.toMatchObject({
+      id,
+      cwd: "/tmp/second-project",
+    });
   });
 
   test("workspace and active queries follow updates, removal, and reload", async () => {
@@ -194,6 +249,57 @@ describe("AgentStorage", () => {
     await reloaded.remove("a");
     expect(await reloaded.listActive()).toEqual([]);
     expect(await reloaded.lastUserMessageAtByWorkspace(["two"])).toEqual(new Map());
+  });
+
+  test("record changes report the stored and the removed record once the cache holds them", async () => {
+    const base = {
+      provider: "codex",
+      cwd: tmpDir,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      labels: {},
+    };
+    const titleOf = (record: StoredAgentRecord | null) => record?.title ?? null;
+    const seen: { previous: string | null; next: string | null; stored: Promise<string | null> }[] =
+      [];
+    storage.onRecordChange(({ previous, next }) => {
+      const id = (next ?? previous)!.id;
+      seen.push({
+        previous: previous?.title ?? null,
+        next: next?.title ?? null,
+        // What a reader that the listener wakes finds in the store.
+        stored: storage.get(id).then(titleOf),
+      });
+    });
+
+    await storage.upsert({ ...base, id: "a", workspaceId: "one", title: "First" });
+    await storage.upsert({ ...base, id: "a", workspaceId: "one", title: "Second" });
+    await storage.remove("a");
+
+    expect(seen.map(({ previous, next }) => ({ previous, next }))).toEqual([
+      { previous: null, next: "First" },
+      { previous: "First", next: "Second" },
+      { previous: "Second", next: null },
+    ]);
+    expect(await Promise.all(seen.map(({ stored }) => stored))).toEqual(["First", "Second", null]);
+  });
+
+  test("a listener that throws does not fail the write", async () => {
+    storage.onRecordChange(() => {
+      throw new Error("listener broke");
+    });
+    const record = {
+      id: "a",
+      provider: "codex",
+      cwd: tmpDir,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      labels: {},
+    };
+
+    await storage.upsert(record);
+
+    await expect(storage.get("a")).resolves.toMatchObject({ id: "a" });
   });
 
   test("single-agent lookups keep allocations bounded with a large stored history", async () => {
@@ -315,6 +421,21 @@ describe("AgentStorage", () => {
     });
   });
 
+  test("session metrics survive a daemon restart and follow the latest snapshot", async () => {
+    const sessionMetrics = [
+      { label: "Cost", value: "$1.23" },
+      { label: "Cache", value: "82%", tone: "ok" as const },
+    ];
+    await storage.applySnapshot(createManagedAgent({ id: "agent-metrics", sessionMetrics }));
+
+    const reloaded = new AgentStorage(storagePath, createTestLogger());
+    expect((await reloaded.get("agent-metrics"))?.sessionMetrics).toEqual(sessionMetrics);
+
+    await reloaded.applySnapshot(createManagedAgent({ id: "agent-metrics" }));
+    const cleared = new AgentStorage(storagePath, createTestLogger());
+    expect(await cleared.get("agent-metrics")).not.toHaveProperty("sessionMetrics");
+  });
+
   test("a record stored with featureValues loads them in providerOptions", async () => {
     await storage.applySnapshot(createManagedAgent({ id: "agent-legacy" }));
     const file = findRecordFile(storagePath, "agent-legacy");
@@ -367,6 +488,45 @@ describe("AgentStorage", () => {
     expect(rewritten.config).not.toHaveProperty("featureValues");
     expect(rewritten).not.toHaveProperty("features");
   });
+
+  test("applySnapshot stores and reloads a whole tool policy", async () => {
+    const toolPolicy = {
+      preapproved: [
+        { kind: "mcp" as const, server: "hub", tool: "reply" },
+        { kind: "tool" as const, name: "Bash" },
+      ],
+      unmatched: "deny" as const,
+      denyMessage: "Nobody is here.",
+    };
+
+    await storage.applySnapshot(createManagedAgent({ id: "agent-policy", config: { toolPolicy } }));
+
+    const reloaded = await new AgentStorage(storagePath, logger).get("agent-policy");
+    expect(reloaded?.config?.toolPolicy).toEqual(toolPolicy);
+  });
+
+  test.each([
+    ["no policy", undefined, []],
+    [
+      "grants only",
+      { preapproved: [{ kind: "mcp" as const, server: "hub", tool: "reply" }] },
+      [{ kind: "mcp", server: "hub", tool: "reply" }],
+    ],
+  ])(
+    "keeps refusing a daemon-owned agent stored with %s",
+    async (_label, toolPolicy, preapproved) => {
+      await storage.applySnapshot(
+        createManagedAgent({
+          id: "agent-owned",
+          owner: { kind: "daemon", daemonId: "daemon", executionId: "execution" },
+          config: { toolPolicy },
+        }),
+      );
+
+      const reloaded = await new AgentStorage(storagePath, logger).get("agent-owned");
+      expect(reloaded?.config?.toolPolicy).toEqual({ preapproved, unmatched: "deny" });
+    },
+  );
 
   test("applySnapshot preserves original createdAt timestamp", async () => {
     const agentId = "agent-created-at";

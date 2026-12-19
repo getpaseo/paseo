@@ -1,7 +1,8 @@
 # Lifecycle logger
 
-Registers agent, workspace, and worktree hooks and logs their data as JSON. It observes agent creation,
-session opening, turns, permissions, archive, and workspace creation/archive. Before hooks return
+Registers agent, workspace, worktree, terminal, and command hooks and logs their data as JSON. It
+observes agent creation, session opening, turns, permissions, archive, workspace creation/archive,
+terminal creation, and worktree setup and teardown commands. Before hooks return
 the request unchanged. Environment values are redacted; prompts and timeline content are logged.
 
 Install it on a daemon where plugins are enabled:
@@ -15,7 +16,7 @@ The same entries appear in the target daemon's `daemon.log`. The plugin log view
 tail; use the daemon log for longer captures. Log lines are capped at 16 KiB, so a large timeline can
 be truncated.
 
-See the [lifecycle reference](../../public-docs/plugins/reference.md#lifecycle-hooks) for callback
+See the [lifecycle reference](../../public-docs/reference/plugins.md#hooks) for callback
 shapes and delivery rules. The real-provider test in
 `packages/server/src/server/plugins/lifecycle.real.e2e.test.ts` runs both examples on an isolated daemon
 and saves evidence under `.dev/lifecycle-proof/`.

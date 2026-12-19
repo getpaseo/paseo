@@ -1,33 +1,101 @@
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { useIsCompactFormFactor } from "@/constants/layout";
+import { useHosts } from "@/runtime/host-runtime";
+import { usePanelStore } from "@/stores/panel-store";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { ScrollView, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { usePathname, useRootNavigationState } from "expo-router";
+import { useIsFocused, useNavigation, type ParamListBase } from "expo-router/react-navigation";
+import type { NativeStackNavigationProp } from "expo-router/native-stack";
+import { isWeb } from "@/constants/platform";
 import { useStore } from "zustand";
 import {
   useIsLastWorkspaceSelectionHydrated,
   useLastWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
-import { createSettingsPresentation } from "./model";
+import { settingsPresentation as selection } from "./session";
+import {
+  attachSettingsNativeTransitions,
+  attachSettingsRootBackGuard,
+  presentSettingsWebContent,
+} from "./content-presentation";
+export {
+  isSettingsPathname,
+  resolveSettingsSidebarGesturesEnabled,
+  useSettingsSidebarWorkspace,
+} from "./sidebar-workspace";
 
-const selection = createSettingsPresentation();
+function presentSettingsContent(): void {
+  if (selection.presentContent()) {
+    usePanelStore.getState().showMobileAgent();
+  }
+}
+
+function isMobileSidebarOpen(): boolean {
+  return usePanelStore.getState().mobilePanel.target === "agent-list";
+}
+
+function openMobileSidebar(): void {
+  usePanelStore.getState().showMobileAgentList();
+}
 
 // Mount once above the sibling Settings routes so replacements and Back share
 // one visit, and leaving Settings gives the next workspace entry a fresh default.
 export function useSettingsRouteEntry(): void {
   const pathname = usePathname();
+  const isCompact = useIsCompactFormFactor();
   const navigationState = useRootNavigationState();
   const routeKey = navigationState?.routes[navigationState.index]?.key;
   const workspace = useLastWorkspaceSelection();
   const isWorkspaceHydrated = useIsLastWorkspaceSelectionHydrated();
   const workspaceServerId = workspace?.serverId ?? null;
+
   useLayoutEffect(() => {
     if (isWorkspaceHydrated && routeKey) {
+      if (!isCompact) selection.clearSidebarVisit();
       selection.enterRoute({ key: routeKey, pathname }, workspaceServerId);
     }
-  }, [pathname, routeKey, workspaceServerId, isWorkspaceHydrated]);
+  }, [pathname, routeKey, workspaceServerId, isWorkspaceHydrated, isCompact]);
 }
 
 export function useSettingsHostSelection(): string | null {
   return useStore(selection.store, (state) => state.selectedServerId);
+}
+
+// Native layout precedes screen appearance; start sliding the sidebar away once the native
+// navigator begins presenting Settings, and open it over the root on hardware Back.
+export function useSettingsContentPresented(isRoot = false) {
+  const focused = useIsFocused();
+  const isCompact = useIsCompactFormFactor();
+  const canOpenSidebar = useHosts().length > 0;
+  const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
+
+  useLayoutEffect(() => {
+    return attachSettingsNativeTransitions({
+      isWebPlatform: isWeb,
+      navigation,
+      onPresent: presentSettingsContent,
+    });
+  }, [navigation]);
+
+  useEffect(() => {
+    return attachSettingsRootBackGuard({
+      isWebPlatform: isWeb,
+      isRoot,
+      isCompact,
+      canOpenSidebar,
+      navigation,
+      isSidebarOpen: isMobileSidebarOpen,
+      onOpenSidebar: openMobileSidebar,
+    });
+  }, [canOpenSidebar, isCompact, isRoot, navigation]);
+
+  return useCallback(() => {
+    presentSettingsWebContent({
+      isWebPlatform: isWeb,
+      focused,
+      onPresent: presentSettingsContent,
+    });
+  }, [focused]);
 }
 
 export const selectSettingsHost = selection.selectHost;

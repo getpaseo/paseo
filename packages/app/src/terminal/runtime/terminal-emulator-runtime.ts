@@ -124,6 +124,7 @@ interface TerminalEmulatorRuntimeDisposables {
   clearFitTimeouts: () => void;
   removeFontListeners: () => void;
   removeFilePasteListener: () => void;
+  removeMiddleClickListeners: () => void;
   removeUserInputListeners: () => void;
   restoreDocumentStyles: () => void;
   restoreViewportStyles: () => void;
@@ -577,6 +578,10 @@ export class TerminalEmulatorRuntime {
       },
       scrollback: input.scrollback,
       theme: withOverviewRulerBorderHidden(input.theme),
+      // The daemon owns DEC 2031 and DSR 996: it tracks the mode and reports each
+      // palette switch once. xterm would otherwise send its own unsolicited
+      // ESC[?997;Nn on every theme change, which no query suppression can catch.
+      vtExtensions: { colorSchemeQuery: false },
     });
     const fitAddon = new FitAddon();
     let webglAddon: WebglAddon | null = null;
@@ -665,6 +670,14 @@ export class TerminalEmulatorRuntime {
       for (const code of [10, 11, 12]) {
         terminal.parser.registerOscHandler(code, (data) => data.trim() === "?");
       }
+      // OSC 4 carries "index;spec" pairs. A pair whose spec is "?" is a palette query;
+      // pairs that set colors still reach xterm when the sequence has no query.
+      terminal.parser.registerOscHandler(4, (data) =>
+        data
+          .split(";")
+          .filter((_, position) => position % 2 === 1)
+          .some((spec) => spec.trim() === "?"),
+      );
     };
     registerProtocolQuerySuppression();
 
@@ -778,6 +791,26 @@ export class TerminalEmulatorRuntime {
     };
     input.host.addEventListener("paste", filePasteHandler, true);
 
+    // Chromium pastes the Linux primary selection on middle-button release.
+    // If xterm sent the press to the PTY, the application owns that gesture.
+    let middlePressReported = false;
+    const recordMiddlePress = (event: MouseEvent): void => {
+      if (event.button === 1) {
+        middlePressReported = !event.shiftKey && terminal.modes.mouseTrackingMode !== "none";
+      }
+    };
+    const cancelReportedMiddleRelease = (event: MouseEvent): void => {
+      if (event.button === 1 && middlePressReported) {
+        middlePressReported = false;
+        event.preventDefault();
+      }
+    };
+    const terminalElement = terminal.element;
+    if (navigator.platform.includes("Linux")) {
+      terminalElement?.addEventListener("mousedown", recordMiddlePress, true);
+      terminalElement?.addEventListener("mouseup", cancelReportedMiddleRelease, true);
+    }
+
     const resizeObserver = new ResizeObserver(() => {
       fitAndEmitResize({ shouldClaim: false });
     });
@@ -860,6 +893,10 @@ export class TerminalEmulatorRuntime {
       removeFilePasteListener: () => {
         input.host.removeEventListener("paste", filePasteHandler, true);
       },
+      removeMiddleClickListeners: () => {
+        terminalElement?.removeEventListener("mousedown", recordMiddlePress, true);
+        terminalElement?.removeEventListener("mouseup", cancelReportedMiddleRelease, true);
+      },
       removeUserInputListeners: () => {
         for (const type of USER_INPUT_EVENT_TYPES) {
           input.host.removeEventListener(type, recordUserInputEvent, true);
@@ -895,6 +932,7 @@ export class TerminalEmulatorRuntime {
       disposables.clearFitTimeouts();
       disposables.removeFontListeners();
       disposables.removeFilePasteListener();
+      disposables.removeMiddleClickListeners();
       disposables.removeUserInputListeners();
       disposables.disposeFitAddon();
       disposables.disposeWebglAddon();
@@ -1053,10 +1091,17 @@ export class TerminalEmulatorRuntime {
     if (!terminal) {
       return;
     }
+    terminal.textarea?.removeAttribute("virtualkeyboardpolicy");
     if (input?.forceRefocus) {
       terminal.blur();
     }
     terminal.focus();
+  }
+
+  suppressAutomaticKeyboard(): void {
+    // Android Chrome can reopen the keyboard during a drag after Back leaves the input
+    // focused. Manual policy prevents that without closing an already open keyboard.
+    this.terminal?.textarea?.setAttribute("virtualkeyboardpolicy", "manual");
   }
 
   blur(): void {

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "../support/fixtures";
 import {
-  pasteRichTextIntoComposer,
+  pasteClipboardIntoComposer,
   fillComposerDraft,
   copyLatestTurnIntoComposer,
   selectComposerDraftRange,
@@ -11,7 +11,7 @@ import {
   composerLocator,
   enterComposerFullscreen,
   exitComposerFullscreen,
-  expectComposerDraft,
+  expectComposerText,
   expectComposerFocused,
   expectComposerFullscreenControls,
   expectComposerNotFocused,
@@ -89,7 +89,7 @@ test("clicking chat text or background focuses the feed for keyboard paging", as
     await expect(feed.getByText(/stress-update-1/)).toHaveCount(1);
     await waitForTimelineGeometryToSettle(page);
     await expectTimelinePromptPositionPreserved(page, readingPosition);
-    await expectComposerDraft(page, "Keep this draft");
+    await expectComposerText(page, "Keep this draft");
   } finally {
     await agent.cleanup();
   }
@@ -127,7 +127,7 @@ test("focusing the feed preserves assistant text selection and code copy control
     await code.locator("[data-paseo-markdown-ignore]").click();
     await expect(feed).not.toBeFocused();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("echo example");
-    await expectComposerDraft(page, "Keep this draft");
+    await expectComposerText(page, "Keep this draft");
   } finally {
     await agent.cleanup();
   }
@@ -148,10 +148,10 @@ test("submitting a message leaves the composer ready for the next message", asyn
     await expectComposerVisible(page);
 
     await submitMessageWithButton(page, "Pointer submission");
-    await expectComposerDraft(page, "");
+    await expectComposerText(page, "");
     await expectComposerFocused(page);
     await typeIntoFocusedComposer(page, "Ready after Send");
-    await expectComposerDraft(page, "Ready after Send");
+    await expectComposerText(page, "Ready after Send");
     await agent.client.waitForFinish(agent.agentId, 15_000);
     await expectComposerFocused(page);
 
@@ -160,24 +160,24 @@ test("submitting a message leaves the composer ready for the next message", asyn
 
     await typeIntoFocusedComposer(page, "Investigate: replace this. Thanks");
     await selectComposerDraftRange(page, 13, 25);
-    await pasteRichTextIntoComposer({
+    await pasteClipboardIntoComposer({
       page,
       html: '<a href="https://example.com/issues/39150">this FR</a>',
       text: "this FR",
     });
-    await expectComposerDraft(
+    await expectComposerText(
       page,
       "Investigate: [this FR](https://example.com/issues/39150). Thanks",
     );
     await undoComposerEdit(page);
-    await expectComposerDraft(page, "Investigate: replace this. Thanks");
+    await expectComposerText(page, "Investigate: replace this. Thanks");
     await redoComposerEdit(page);
-    await expectComposerDraft(
+    await expectComposerText(
       page,
       "Investigate: [this FR](https://example.com/issues/39150). Thanks",
     );
     await typeIntoFocusedComposer(page, " next");
-    await expectComposerDraft(
+    await expectComposerText(
       page,
       "Investigate: [this FR](https://example.com/issues/39150) next. Thanks",
     );
@@ -185,34 +185,34 @@ test("submitting a message leaves the composer ready for the next message", asyn
     await expect(page.getByRole("button", { name: "Copy turn", exact: true }).last()).toBeVisible();
     await connection.drop();
     await connection.waitForBlockedConnection();
-    await pasteRichTextIntoComposer({
+    await pasteClipboardIntoComposer({
       page,
       html: '<a href="https://example.com/offline">offline link</a>',
       text: "offline link",
     });
-    await expectComposerDraft(
+    await expectComposerText(
       page,
       "Investigate: [this FR](https://example.com/issues/39150) next[offline link](https://example.com/offline). Thanks",
     );
     await fillComposerDraft(page, "");
-    await pasteRichTextIntoComposer({
+    await pasteClipboardIntoComposer({
       page,
       html: '<table><thead><tr><th>Resource</th><th>Status</th></tr></thead><tbody><tr><td><a href="https://example.com/issue">Issue</a></td><td>closed</td></tr></tbody></table>',
       text: "Resource\tStatus\nIssue\tclosed",
     });
-    await expectComposerDraft(
+    await expectComposerText(
       page,
       "| Resource | Status |\n| --- | --- |\n| [Issue](https://example.com/issue) | closed |",
     );
     await fillComposerDraft(page, "");
-    await pasteRichTextIntoComposer({
+    await pasteClipboardIntoComposer({
       page,
       html: '<a href="https://example.com/">Issue</a><table></table>',
       text: "Issue",
     });
-    await expectComposerDraft(page, "[Issue](https://example.com/)");
+    await expectComposerText(page, "[Issue](https://example.com/)");
     await copyLatestTurnIntoComposer(page);
-    await expectComposerDraft(page, copiedTable);
+    await expectComposerText(page, copiedTable);
     await expectComposerFocused(page);
   } finally {
     await agent.cleanup();
@@ -232,6 +232,64 @@ test("opening an agent focuses the composer when a mouse drives the UI", async (
     await agent.cleanup();
   }
 });
+
+/** The composer frame's border colour once its border-color transition has finished. */
+async function readSettledFrameBorder(page: Page): Promise<string> {
+  return composerLocator(page).evaluate(async (input) => {
+    let frame = input.parentElement;
+    while (frame && parseFloat(getComputedStyle(frame).borderTopWidth) < 1) {
+      frame = frame.parentElement;
+    }
+    if (!frame) throw new Error("Composer frame has no border");
+    while (frame.getAnimations().length > 0) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    return getComputedStyle(frame).borderTopColor;
+  });
+}
+
+// Soft translucent `border` at rest, `borderFocus` while focused: neutral in both themes, never the accent.
+// Chromium serializes 0.109 (28/255) as 0.11 in computed styles.
+const FRAME_BORDERS = {
+  dark: { rest: "rgba(250, 250, 250, 0.035)", focus: "rgba(250, 250, 250, 0.11)" },
+  light: { rest: "rgba(26, 26, 30, 0.063)", focus: "rgba(26, 26, 30, 0.18)" },
+} as const;
+
+for (const colorScheme of ["dark", "light"] as const) {
+  test(`the composer frame takes a neutral border on focus in the ${colorScheme} theme`, async ({
+    page,
+  }) => {
+    const agent = await seedMockAgentWorkspace({
+      repoPrefix: "composer-frame-focus-",
+      title: "Composer frame focus",
+    });
+    const borders = FRAME_BORDERS[colorScheme];
+
+    try {
+      await page.emulateMedia({ colorScheme });
+      await openAgentRoute(page, agent);
+      const composer = composerLocator(page);
+      await expectComposerVisible(page);
+      await page.mouse.move(0, 0);
+      await blurComposerInput(page);
+      expect(await readSettledFrameBorder(page)).toBe(borders.rest);
+
+      await composer.click();
+      await page.mouse.move(0, 0);
+      await expectComposerFocused(page);
+      expect(await readSettledFrameBorder(page)).toBe(borders.focus);
+
+      await blurComposerInput(page);
+      expect(await readSettledFrameBorder(page)).toBe(borders.rest);
+
+      // Hover alone leaves the frame at rest, so the border only ever means focus.
+      await composer.hover();
+      expect(await readSettledFrameBorder(page)).toBe(borders.rest);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+}
 
 async function waitForAnimationFrames(page: Page, count: number): Promise<void> {
   await page.evaluate(async (frames) => {
@@ -257,10 +315,15 @@ test.describe("touch screen wide enough for the desktop layout", () => {
     });
     try {
       await openAgentRoute(page, agent);
-      await composerLocator(page).fill("Keep this draft through resize");
+      await composerLocator(page).fill("Keep this draft through remount");
       await expectComposerFocused(page);
-      await resizeComposerViewport(page, "portrait");
-      await expectComposerDraft(page, "Keep this draft through resize");
+      // Crossing 600px keeps WorkspaceCenterColumn mounted in place; navigate away and back via
+      // keyboard shortcut so the inline composer unmounts while focused and then remounts.
+      await page.keyboard.press("ControlOrMeta+Comma");
+      await expect(page).toHaveURL(/\/settings/, { timeout: 15_000 });
+      await page.goBack();
+      await expectComposerVisible(page);
+      await expectComposerText(page, "Keep this draft through remount");
       await expectComposerNotFocused(page);
       await composerLocator(page).tap();
       await expectComposerFocused(page);
@@ -295,12 +358,12 @@ test.describe("touch screen wide enough for the desktop layout", () => {
         // An external keyboard changes tabs without a pointer click blurring the
         // editor first. The device still has a touch-primary focus policy.
         await roundTripComposerTabBeforePaint(page, "Second touch chat");
-        await expectComposerDraft(page, draft);
+        await expectComposerText(page, draft);
         await expectComposerNotFocused(page);
         await composerLocator(page).tap();
         await expectComposerFocused(page);
         await typeIntoFocusedComposer(page, " after return");
-        await expectComposerDraft(page, `${draft} after return`);
+        await expectComposerText(page, `${draft} after return`);
       }
     } finally {
       await workspace.cleanup();
@@ -323,7 +386,7 @@ test.describe("touch screen wide enough for the desktop layout", () => {
       await waitForAnimationFrames(page, 4);
       await expectComposerNotFocused(page);
       await submitMessageWithButton(page, "Touch submission");
-      await expectComposerDraft(page, "");
+      await expectComposerText(page, "");
       await expectComposerNotFocused(page);
     } finally {
       await agent.cleanup();
@@ -348,19 +411,22 @@ const COMPACT_PANELS = [
   },
 ] as const;
 
-for (const panel of COMPACT_PANELS) {
-  test(`closing the compact ${panel.name} does not restore composer focus`, async ({ page }) => {
-    const agent = await seedMockAgentWorkspace({
-      repoPrefix: "composer-focus-panel-",
-      title: `Composer focus under ${panel.name}`,
-    });
-    const draft = "Line one\nLine two\nLine three";
-    try {
-      await resizeComposerViewport(page, "portrait");
-      await openAgentRoute(page, agent);
-      await expectComposerVisible(page);
+test("closing compact panels keeps the composer unfocused and preserves its draft", async ({
+  page,
+}) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "composer-focus-panel-",
+    title: "Composer focus under compact panels",
+  });
+  const draft = "Line one\nLine two\nLine three";
 
-      await test.step("an untouched editor stays untouched", async () => {
+  try {
+    await resizeComposerViewport(page, "portrait");
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+
+    for (const panel of COMPACT_PANELS) {
+      await test.step(`closing the ${panel.name} leaves an untouched editor unfocused`, async () => {
         await expectComposerNotFocused(page);
         await panel.open(page);
         await panel.expectOpen(page);
@@ -368,8 +434,10 @@ for (const panel of COMPACT_PANELS) {
         await panel.expectClosed(page);
         await expectComposerNotFocused(page);
       });
+    }
 
-      await test.step("an inline editor blurred under the panel stays blurred", async () => {
+    for (const panel of COMPACT_PANELS) {
+      await test.step(`closing the ${panel.name} leaves a blurred inline editor unfocused`, async () => {
         await composerLocator(page).fill(draft);
         await composerLocator(page).click();
         await expectComposerFocused(page);
@@ -379,10 +447,12 @@ for (const panel of COMPACT_PANELS) {
         await panel.close(page);
         await panel.expectClosed(page);
         await expectComposerNotFocused(page);
-        await expectComposerDraft(page, draft);
+        await expectComposerText(page, draft);
       });
+    }
 
-      await test.step("a fullscreen editor blurred under the panel stays blurred", async () => {
+    for (const panel of COMPACT_PANELS) {
+      await test.step(`closing the ${panel.name} leaves a blurred fullscreen editor unfocused`, async () => {
         await composerLocator(page).click();
         await enterComposerFullscreen(page);
         await expectComposerFullscreenControls(page);
@@ -394,12 +464,12 @@ for (const panel of COMPACT_PANELS) {
         await panel.expectClosed(page);
         await expectComposerNotFocused(page);
         await expectComposerFullscreenControls(page);
-        await expectComposerDraft(page, draft);
+        await expectComposerText(page, draft);
         await exitComposerFullscreen(page);
         await expectWorkspaceHeaderVisible(page);
       });
-    } finally {
-      await agent.cleanup();
     }
-  });
-}
+  } finally {
+    await agent.cleanup();
+  }
+});

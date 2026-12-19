@@ -28,17 +28,263 @@ index 73466dd..8440ac9 100644
  
    auto textSize = textLayoutManager_
 diff --git a/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt b/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt
-index 9e429b8..1d10014 100644
+index 1794b53f72..dbd0c050fc 100644
 --- a/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt
 +++ b/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteInputEditText.kt
-@@ -36,2 +36,2 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
+@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
+ import android.os.Build
+ import android.view.inputmethod.EditorInfo
+ import android.view.inputmethod.InputConnection
++import androidx.core.view.doOnPreDraw
+ import androidx.core.view.inputmethod.EditorInfoCompat
+ import androidx.core.view.inputmethod.InputConnectionCompat
+ import com.facebook.react.uimanager.ThemedReactContext
+@@ -18,6 +19,75 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
+   private lateinit var mPasteEventDispatcher: EventDispatcher
+   private var mDisabledCopyPaste: Boolean = false
+
++  internal var intrinsicMin = 0
++  internal var intrinsicMax = 0
++  private var mountedCount = 0
++  private var constrained = false
++  private var pendingHeight = 0
++  private var pendingFrom = 0
++
++  // ReactEditText scrolls against the old bounds, even before RN's text
++  // watcher sees a paste. Only defer overflow in a still-growing editor.
++  override fun bringPointIntoView(offset: Int): Boolean {
++    if (height < intrinsicMax && !constrained && selectionStart == selectionEnd &&
++        (layout?.height ?: 0) > height) {
++      if (pendingHeight == 0) {
++        pendingFrom = height
++        pendingHeight = layout.height
++      }
++      return false
++    }
++    return super.bringPointIntoView(offset)
++  }
++
++  override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
++    super.onLayout(changed, left, top, right, bottom)
++    if (!changed || intrinsicMax == 0) return
++    // If even the first outstanding request was clipped, the dock has
++    // limited growth. A height that fits that request but not the latest
++    // one can instead be an intermediate mount during a burst of edits.
++    val dockLimited = height < pendingHeight && height > pendingFrom
++    if (dockLimited || height >= intrinsicMax || (layout?.height ?: 0) <= height ||
++        mountedCount >= nativeEventCount) {
++      commitViewport()
++    }
++  }
++
++  internal fun onTextMounted(count: Int) {
++    mountedCount = count
++    // A dock can constrain the input below its maxHeight. Fabric then
++    // acknowledges the edit without changing bounds. Read the final viewport
++    // after mount, ignoring acknowledgements overtaken by a newer edit.
++    if (pendingHeight != 0) doOnPreDraw {
++      if (pendingHeight != 0 && count >= nativeEventCount) commitViewport()
++    }
++  }
++
++  private fun commitViewport() {
++    constrained = (layout?.height ?: 0) > height
++    if (pendingHeight == 0) return
++    pendingHeight = 0
++    if (isFocused && selectionStart == selectionEnd && selectionEnd >= 0) {
++      super.bringPointIntoView(selectionEnd)
++    }
++  }
++
++  // The dock grows upwards. Anchor shorter content at its final position
++  // even in stale tall bounds. Center only the minimum-height line, keeping
++  // its inset until the first expansion lands. This includes the hint.
++  override fun getExtendedPaddingTop(): Int {
++    val padding = super.getExtendedPaddingTop()
++    if (intrinsicMin == 0) return padding
++    val lines = layout ?: return padding
++    val viewport = height - padding - compoundPaddingBottom
++    val content = lines.height
++    val lineBox = if (viewport <= intrinsicMin && lines.lineCount > 1) {
++      lines.getLineBottom(0) + lines.bottomPadding
++    } else content
++    val inset = (minOf(viewport, intrinsicMin) - lineBox).coerceAtLeast(0) / 2
++    return padding + inset + (viewport - maxOf(intrinsicMin, content)).coerceAtLeast(0)
++  }
++
+   fun setDisableCopyPaste(disabled: Boolean) {
+     this.mDisabledCopyPaste = disabled
+   }
+@@ -33,8 +103,8 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
+     return mOnPasteListener
+   }
+ 
 -  override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
 -    val ic = super.onCreateInputConnection(outAttrs)
 +  override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
 +    val ic = super.onCreateInputConnection(outAttrs) ?: return null
-@@ -58 +58 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
+ 
+     EditorInfoCompat.setContentMimeTypes(outAttrs, arrayOf("*/*"))
+ 
+@@ -55,6 +125,6 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
+       true
+     }
+ 
 -    return InputConnectionCompat.createWrapper(ic!!, outAttrs, callback)
 +    return InputConnectionCompat.createWrapper(ic, outAttrs, callback)
+   }
+ }
+diff --git a/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteTextInputManager.kt b/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteTextInputManager.kt
+index 3f504a035f..f8e72ac1bb 100644
+--- a/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteTextInputManager.kt
++++ b/node_modules/@mattermost/react-native-paste-input/android/src/main/java/com/mattermost/pasteinputtext/PasteTextInputManager.kt
+@@ -2,14 +2,17 @@ package com.mattermost.pasteinputtext
+
+ import com.facebook.react.bridge.ReactApplicationContext
+ import com.facebook.react.bridge.ReactContext
++import com.facebook.react.bridge.ReadableMap
+ import com.facebook.react.common.MapBuilder
+ import com.facebook.react.module.annotations.ReactModule
++import com.facebook.react.uimanager.PixelUtil
+ import com.facebook.react.uimanager.ThemedReactContext
+ import com.facebook.react.uimanager.UIManagerHelper
+ import com.facebook.react.uimanager.annotations.ReactProp
+ import com.facebook.react.uimanager.events.EventDispatcher
+ import com.facebook.react.views.textinput.ReactEditText
+ import com.facebook.react.views.textinput.ReactTextInputManager
++import kotlin.math.roundToInt
+
+ @ReactModule(name = "PasteTextInput")
+ class PasteTextInputManager(context: ReactApplicationContext) : ReactTextInputManager() {
+@@ -19,6 +22,17 @@ class PasteTextInputManager(context: ReactApplicationContext) : ReactTextInputMa
+
+   override fun getName(): String = NAME
+
++  @ReactProp(name = "androidIntrinsicHeight")
++  fun setIntrinsicHeight(view: PasteInputEditText, bounds: ReadableMap?) {
++    view.intrinsicMin = bounds?.let { PixelUtil.toPixelFromDIP(it.getDouble("minHeight")).roundToInt() } ?: 0
++    view.intrinsicMax = bounds?.let { PixelUtil.toPixelFromDIP(it.getDouble("maxHeight")).toInt() } ?: 0
++  }
++
++  @ReactProp(name = "mostRecentEventCount")
++  fun setMountedEventCount(view: PasteInputEditText, count: Int) {
++    view.onTextMounted(count)
++  }
++
+   @ReactProp(name = "disableCopyPaste", defaultBoolean = false)
+   fun setDisableCopyPaste(editText: PasteInputEditText, disabled: Boolean) {
+     disableCopyPaste = disabled
+diff --git a/node_modules/@mattermost/react-native-paste-input/ios/NSData+MimeType.m b/node_modules/@mattermost/react-native-paste-input/ios/NSData+MimeType.m
+index c1e1867..98d84e5 100644
+--- a/node_modules/@mattermost/react-native-paste-input/ios/NSData+MimeType.m
++++ b/node_modules/@mattermost/react-native-paste-input/ios/NSData+MimeType.m
+@@ -8,50 +8,78 @@
+ 
+ #import "NSData+MimeType.h"
+ 
++typedef NS_ENUM(NSUInteger, PaseoMimeTypeMatch) {
++  PaseoMimeTypeMatchNone = 0,
++  PaseoMimeTypeMatchJPEG,
++  PaseoMimeTypeMatchPNG,
++  PaseoMimeTypeMatchGIF,
++  PaseoMimeTypeMatchTIFF,
++};
++
++static PaseoMimeTypeMatch matchMimeType(NSData *data) {
++  NSUInteger length = data.length;
++  if (length < 3) return PaseoMimeTypeMatchNone;
++
++  uint8_t bytes[8] = {0};
++  [data getBytes:bytes length:MIN(length, sizeof(bytes))];
++
++  // JPEG starts with SOI + marker prefix (FF D8 FF).
++  if (bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF) {
++    return PaseoMimeTypeMatchJPEG;
++  }
++
++  // TIFF and BigTIFF use magic 42 and 43 in the indicated byte order.
++  if (length >= 4 &&
++      ((bytes[0] == 'I' && bytes[1] == 'I' && (bytes[2] == 42 || bytes[2] == 43) && bytes[3] == 0) ||
++       (bytes[0] == 'M' && bytes[1] == 'M' && bytes[2] == 0 && (bytes[3] == 42 || bytes[3] == 43)))) {
++    return PaseoMimeTypeMatchTIFF;
++  }
++
++  // GIF uses GIF87a or GIF89a.
++  if (length >= 6 &&
++      bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8' &&
++      (bytes[4] == '7' || bytes[4] == '9') && bytes[5] == 'a') {
++    return PaseoMimeTypeMatchGIF;
++  }
++
++  // PNG uses the 8-byte signature 89 50 4E 47 0D 0A 1A 0A.
++  if (length >= 8 &&
++      bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
++      bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A) {
++    return PaseoMimeTypeMatchPNG;
++  }
++
++  return PaseoMimeTypeMatchNone;
++}
++
+ @implementation NSData (MimeType)
+ 
+ -(NSString *)mimeType {
+-  uint8_t c;
+-  [self getBytes:&c length:1];
+-  
+-  switch (c) {
+-    case 0xFF:
++  switch (matchMimeType(self)) {
++    case PaseoMimeTypeMatchJPEG:
+       return @"image/jpeg";
+-      break;
+-    case 0x89:
++    case PaseoMimeTypeMatchPNG:
+       return @"image/png";
+-      break;
+-    case 0x47:
++    case PaseoMimeTypeMatchGIF:
+       return @"image/gif";
+-      break;
+-    case 0x49:
+-    case 0x4D:
++    case PaseoMimeTypeMatchTIFF:
+       return @"image/tiff";
+-      break;
+-    default:
++    case PaseoMimeTypeMatchNone:
+       return @"";
+   }
+ }
+ 
+ -(NSString *)extension {
+-  uint8_t c;
+-  [self getBytes:&c length:1];
+-  
+-  switch (c) {
+-    case 0xFF:
++  switch (matchMimeType(self)) {
++    case PaseoMimeTypeMatchJPEG:
+       return @"jpg";
+-      break;
+-    case 0x89:
++    case PaseoMimeTypeMatchPNG:
+       return @"png";
+-      break;
+-    case 0x47:
++    case PaseoMimeTypeMatchGIF:
+       return @"gif";
+-      break;
+-    case 0x49:
+-    case 0x4D:
++    case PaseoMimeTypeMatchTIFF:
+       return @"tiff";
+-      break;
+-    default:
++    case PaseoMimeTypeMatchNone:
+       return @"";
+   }
+ }
 diff --git a/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteInput.js b/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteInput.js
 index 51b9dfa..501badf 100644
 --- a/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteInput.js
@@ -108,10 +354,18 @@ index 51b9dfa..501badf 100644
    // For Android, PasteTextInput already handles everything internally
    // Just need to adapt the onPaste callback format
 diff --git a/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteTextInput.js b/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteTextInput.js
-index 5119e65..287216a 100644
+index 5119e65..77c3aea 100644
 --- a/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteTextInput.js
 +++ b/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteTextInput.js
-@@ -52,6 +52,7 @@ function InternalTextInput(props) {
+@@ -16,7 +16,6 @@ var _nullthrows = _interopRequireDefault(require("nullthrows"));
+ var _jsxRuntime = require("react/jsx-runtime");
+ function _interopRequireDefault(e) { return e && e.__esModule ? e : { default: e }; }
+ function _interopRequireWildcard(e, t) { if ("function" == typeof WeakMap) var r = new WeakMap(), n = new WeakMap(); return (_interopRequireWildcard = function (e, t) { if (!t && e && e.__esModule) return e; var o, i, f = { __proto__: null, default: e }; if (null === e || "object" != typeof e && "function" != typeof e) return f; if (o = t ? n : r) { if (o.has(e)) return o.get(e); o.set(e, f); } for (const t in e) "default" !== t && {}.hasOwnProperty.call(e, t) && ((i = (o = Object.defineProperty) && Object.getOwnPropertyDescriptor(e, t)) && (i.get || i.set) ? o(f, t, i) : f[t] = e[t]); return f; })(e, t); }
+-const emptyFunctionThatReturnsTrue = () => true;
+ function useMergeRefs(...refs) {
+   return React.useCallback(current => {
+     for (const ref of refs) {
+@@ -52,6 +51,7 @@ function InternalTextInput(props) {
      end: propsSelection.end ?? propsSelection.start
    }, [propsSelection]);
    const [mostRecentEventCount, setMostRecentEventCount] = React.useState(0);
@@ -119,7 +373,7 @@ index 5119e65..287216a 100644
    const [lastNativeText, setLastNativeText] = React.useState(props.value);
    const [lastNativeSelectionState, setLastNativeSelection] = React.useState({
      selection: {
-@@ -103,7 +104,12 @@ function InternalTextInput(props) {
+@@ -103,7 +103,12 @@ function InternalTextInput(props) {
        Object.assign(instance, {
          clear() {
            if (inputRef.current != null) {
@@ -133,7 +387,7 @@ index 5119e65..287216a 100644
            }
          },
          isFocused() {
-@@ -114,12 +120,12 @@ function InternalTextInput(props) {
+@@ -114,12 +119,12 @@ function InternalTextInput(props) {
          },
          setSelection(start, end) {
            if (inputRef.current != null) {
@@ -148,7 +402,7 @@ index 5119e65..287216a 100644
    const ref = useMergeRefs(setLocalRef, props.forwardedRef);
    const _onChange = event => {
      const currentText = event.nativeEvent.text;
-@@ -128,6 +134,7 @@ function InternalTextInput(props) {
+@@ -128,6 +133,7 @@ function InternalTextInput(props) {
      if (inputRef.current == null) {
        return;
      }
@@ -156,6 +410,14 @@ index 5119e65..287216a 100644
      setLastNativeText(currentText);
      setMostRecentEventCount(event.nativeEvent.eventCount);
    };
+@@ -294,7 +300,6 @@ function InternalTextInput(props) {
+     onPaste: _onPaste,
+     onScroll: _onScroll,
+     onSelectionChange: _onSelectionChange,
+-    onSelectionChangeShouldSetResponder: emptyFunctionThatReturnsTrue,
+     placeholder: placeholder,
+     style: _style,
+     text: text,
 diff --git a/node_modules/@mattermost/react-native-paste-input/lib/module/PasteInput.js b/node_modules/@mattermost/react-native-paste-input/lib/module/PasteInput.js
 index 75fe015..1d3cd64 100644
 --- a/node_modules/@mattermost/react-native-paste-input/lib/module/PasteInput.js
@@ -225,10 +487,18 @@ index 75fe015..1d3cd64 100644
    // For Android, PasteTextInput already handles everything internally
    // Just need to adapt the onPaste callback format
 diff --git a/node_modules/@mattermost/react-native-paste-input/lib/module/PasteTextInput.js b/node_modules/@mattermost/react-native-paste-input/lib/module/PasteTextInput.js
-index 39bd607..f2b1d2f 100644
+index 39bd607..832dcc2 100644
 --- a/node_modules/@mattermost/react-native-paste-input/lib/module/PasteTextInput.js
 +++ b/node_modules/@mattermost/react-native-paste-input/lib/module/PasteTextInput.js
-@@ -46,6 +46,7 @@ function InternalTextInput(props) {
+@@ -10,7 +10,6 @@ import usePressability from 'react-native/Libraries/Pressability/usePressability
+ import flattenStyle from 'react-native/Libraries/StyleSheet/flattenStyle';
+ import nullthrows from 'nullthrows';
+ import { jsx as _jsx } from "react/jsx-runtime";
+-const emptyFunctionThatReturnsTrue = () => true;
+ function useMergeRefs(...refs) {
+   return React.useCallback(current => {
+     for (const ref of refs) {
+@@ -46,6 +45,7 @@ function InternalTextInput(props) {
      end: propsSelection.end ?? propsSelection.start
    }, [propsSelection]);
    const [mostRecentEventCount, setMostRecentEventCount] = React.useState(0);
@@ -236,7 +506,7 @@ index 39bd607..f2b1d2f 100644
    const [lastNativeText, setLastNativeText] = React.useState(props.value);
    const [lastNativeSelectionState, setLastNativeSelection] = React.useState({
      selection: {
-@@ -97,7 +98,12 @@ function InternalTextInput(props) {
+@@ -97,7 +97,12 @@ function InternalTextInput(props) {
        Object.assign(instance, {
          clear() {
            if (inputRef.current != null) {
@@ -250,7 +520,7 @@ index 39bd607..f2b1d2f 100644
            }
          },
          isFocused() {
-@@ -108,12 +114,12 @@ function InternalTextInput(props) {
+@@ -108,12 +113,12 @@ function InternalTextInput(props) {
          },
          setSelection(start, end) {
            if (inputRef.current != null) {
@@ -265,7 +535,7 @@ index 39bd607..f2b1d2f 100644
    const ref = useMergeRefs(setLocalRef, props.forwardedRef);
    const _onChange = event => {
      const currentText = event.nativeEvent.text;
-@@ -122,6 +128,7 @@ function InternalTextInput(props) {
+@@ -122,6 +127,7 @@ function InternalTextInput(props) {
      if (inputRef.current == null) {
        return;
      }
@@ -273,6 +543,26 @@ index 39bd607..f2b1d2f 100644
      setLastNativeText(currentText);
      setMostRecentEventCount(event.nativeEvent.eventCount);
    };
+@@ -288,7 +294,6 @@ function InternalTextInput(props) {
+     onPaste: _onPaste,
+     onScroll: _onScroll,
+     onSelectionChange: _onSelectionChange,
+-    onSelectionChangeShouldSetResponder: emptyFunctionThatReturnsTrue,
+     placeholder: placeholder,
+     style: _style,
+     text: text,
+diff --git a/node_modules/@mattermost/react-native-paste-input/lib/typescript/src/types.d.ts b/node_modules/@mattermost/react-native-paste-input/lib/typescript/src/types.d.ts
+index 68b4108751..94dc491ab2 100644
+--- a/node_modules/@mattermost/react-native-paste-input/lib/typescript/src/types.d.ts
++++ b/node_modules/@mattermost/react-native-paste-input/lib/typescript/src/types.d.ts
+@@ -40,6 +40,7 @@ export interface PasteInputProps extends TextInputProps {
+      * Disable copy, cut, and paste actions
+      */
+     disableCopyPaste?: boolean;
++    androidIntrinsicHeight?: Readonly<{minHeight: number; maxHeight: number}>;
+     /**
+      * Configure smart punctuation (iOS only)
+      */
 diff --git a/node_modules/@mattermost/react-native-paste-input/src/PasteInput.tsx b/node_modules/@mattermost/react-native-paste-input/src/PasteInput.tsx
 index 12befab..0d23ca5 100644
 --- a/node_modules/@mattermost/react-native-paste-input/src/PasteInput.tsx
@@ -342,10 +632,19 @@ index 12befab..0d23ca5 100644
      // For Android, PasteTextInput already handles everything internally
      // Just need to adapt the onPaste callback format
 diff --git a/node_modules/@mattermost/react-native-paste-input/src/PasteTextInput.tsx b/node_modules/@mattermost/react-native-paste-input/src/PasteTextInput.tsx
-index dcc4a2b..1156458 100644
+index dcc4a2b..7d10e11 100644
 --- a/node_modules/@mattermost/react-native-paste-input/src/PasteTextInput.tsx
 +++ b/node_modules/@mattermost/react-native-paste-input/src/PasteTextInput.tsx
-@@ -84,6 +84,7 @@ function InternalTextInput(props: PasteInputProps): React.ReactNode {
+@@ -27,8 +27,6 @@ import usePressability from 'react-native/Libraries/Pressability/usePressability
+ import flattenStyle from 'react-native/Libraries/StyleSheet/flattenStyle';
+ import nullthrows from 'nullthrows';
+ 
+-const emptyFunctionThatReturnsTrue = () => true;
+-
+ function useMergeRefs<Instance>(
+     ...refs: ReadonlyArray<React.ForwardedRef<Instance> | null | undefined>
+ ): (arg0: Instance | null) => void {
+@@ -84,6 +82,7 @@ function InternalTextInput(props: PasteInputProps): React.ReactNode {
  
      const [mostRecentEventCount, setMostRecentEventCount] =
          React.useState<number>(0);
@@ -353,7 +652,7 @@ index dcc4a2b..1156458 100644
      const [lastNativeText, setLastNativeText] = React.useState<
          string | undefined
      >(props.value);
-@@ -181,13 +182,24 @@ function InternalTextInput(props: PasteInputProps): React.ReactNode {
+@@ -181,13 +180,24 @@ function InternalTextInput(props: PasteInputProps): React.ReactNode {
                          if (inputRef.current != null) {
                              Commands.setTextAndSelection(
                                  inputRef.current,
@@ -379,7 +678,7 @@ index dcc4a2b..1156458 100644
                      isFocused(): boolean {
                          return (
                              TextInputState.currentlyFocusedInput() ===
-@@ -203,7 +215,7 @@ function InternalTextInput(props: PasteInputProps): React.ReactNode {
+@@ -203,7 +213,7 @@ function InternalTextInput(props: PasteInputProps): React.ReactNode {
                          if (inputRef.current != null) {
                              Commands.setTextAndSelection(
                                  inputRef.current,
@@ -388,7 +687,7 @@ index dcc4a2b..1156458 100644
                                  null,
                                  start,
                                  end
-@@ -213,7 +225,7 @@ function InternalTextInput(props: PasteInputProps): React.ReactNode {
+@@ -213,7 +223,7 @@ function InternalTextInput(props: PasteInputProps): React.ReactNode {
                  });
              }
          },
@@ -397,7 +696,7 @@ index dcc4a2b..1156458 100644
      );
  
      const ref = useMergeRefs<PasteTextInputInstance>(
-@@ -232,6 +244,7 @@ function InternalTextInput(props: PasteInputProps): React.ReactNode {
+@@ -232,6 +242,7 @@ function InternalTextInput(props: PasteInputProps): React.ReactNode {
              return;
          }
  
@@ -405,3 +704,35 @@ index dcc4a2b..1156458 100644
          setLastNativeText(currentText);
          setMostRecentEventCount(event.nativeEvent.eventCount);
      };
+@@ -445,7 +456,6 @@ function InternalTextInput(props: PasteInputProps): React.ReactNode {
+             onPaste={_onPaste}
+             onScroll={_onScroll}
+             onSelectionChange={_onSelectionChange}
+-            onSelectionChangeShouldSetResponder={emptyFunctionThatReturnsTrue}
+             placeholder={placeholder}
+             style={_style}
+             text={text}
+diff --git a/node_modules/@mattermost/react-native-paste-input/src/PasteTextInputNativeComponent.ts b/node_modules/@mattermost/react-native-paste-input/src/PasteTextInputNativeComponent.ts
+index a75b3ddb10..9b077735e1 100644
+--- a/node_modules/@mattermost/react-native-paste-input/src/PasteTextInputNativeComponent.ts
++++ b/node_modules/@mattermost/react-native-paste-input/src/PasteTextInputNativeComponent.ts
+@@ -178,6 +178,7 @@ export interface NativeProps extends ViewProps {
+     contextMenuHidden?: boolean;
+     defaultValue?: string;
+     disableCopyPaste?: boolean;
++    androidIntrinsicHeight?: Readonly<{minHeight: Double; maxHeight: Double}>;
+     disableFullscreenUI?: boolean;
+     editable?: boolean;
+     enablesReturnKeyAutomatically?: boolean;
+diff --git a/node_modules/@mattermost/react-native-paste-input/src/types.ts b/node_modules/@mattermost/react-native-paste-input/src/types.ts
+index e73c463301..9c066a49ce 100644
+--- a/node_modules/@mattermost/react-native-paste-input/src/types.ts
++++ b/node_modules/@mattermost/react-native-paste-input/src/types.ts
+@@ -46,6 +46,7 @@ export interface PasteInputProps extends TextInputProps {
+      * Disable copy, cut, and paste actions
+      */
+     disableCopyPaste?: boolean;
++    androidIntrinsicHeight?: Readonly<{minHeight: number; maxHeight: number}>;
+
+     /**
+      * Configure smart punctuation (iOS only)

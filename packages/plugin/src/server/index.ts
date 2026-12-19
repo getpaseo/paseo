@@ -20,10 +20,16 @@ export type {
   PluginHookPayload,
   PluginHookResult,
   PluginHookContext,
+  PluginHookChecks,
+  PluginArchiveWarning,
   PluginHookWorkspace,
   PluginHookWorktree,
   PluginWorktreeCreateRequest,
+  PluginLaunchWrap,
+  PluginTerminalCreateRequest,
+  PluginCommandRunRequest,
   PluginHookAgent,
+  PluginSessionOpenCapabilities,
   PluginSessionOpenRequest,
   PluginTurnOutcome,
   PluginLifecycleEvents,
@@ -32,6 +38,48 @@ export type {
 } from "./lifecycle.js";
 
 export { spawnProcess, execCommand, terminateProcess } from "./process.js";
+export type { SpawnProcessOptions } from "./process.js";
 
 export { defineAgentTool } from "./agent-tools.js";
 export type { AgentToolDefinition, AgentToolResult, AgentToolContext } from "./agent-tools.js";
+export type {
+  PluginNotifications,
+  PluginNotificationSendInput,
+  PluginNotificationSendResult,
+  PluginNotificationOpenTarget,
+} from "./notifications.js";
+export type {
+  TunnelEvent,
+  TunnelOpenContext,
+  TunnelProviderRegistration,
+  TunnelProviderStatus,
+  TunnelStability,
+  TunnelStatusContext,
+  TunnelTarget,
+} from "./tunnel.js";
+export type {
+  PluginWorktreeContext,
+  PluginWorktreeCreateInput,
+  PluginWorktreeCreateResult,
+  PluginWorktreeRemoveRequest,
+  PluginWorktreeRemoveResult,
+  PluginWorktreeRestoreTarget,
+  PluginWorktreeRestoreRequest,
+  PluginWorktreeRestoreResult,
+  WorktreeManagerRegistration,
+} from "./worktree.js";
+
+export type {
+  CredentialType,
+  CredentialResult,
+  AuthProblem,
+  AuthStatus,
+  AuthAction,
+  AuthStep,
+  AuthContext,
+  AuthFlowContext,
+  AuthenticationSource,
+  PluginAuthentication,
+} from "./authentication.js";
+
+export { AuthenticationError } from "./authentication.js";

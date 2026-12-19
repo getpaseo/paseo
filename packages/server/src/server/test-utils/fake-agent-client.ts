@@ -60,11 +60,43 @@ const TEST_MODELS: Record<string, Array<{ id: string; label: string }>> = {
 };
 
 const TEST_MODES: AgentMode[] = [
-  { id: "bypassPermissions", label: "Bypass", description: "No permissions" },
-  { id: "default", label: "Default", description: "Ask for permissions" },
-  { id: "full-access", label: "Full access", description: "No prompts" },
-  { id: "auto", label: "Auto", description: "Ask/allow based on policy" },
-  { id: "always-ask", label: "Always Ask", description: "Always prompt" },
+  {
+    id: "bypassPermissions",
+    label: "Bypass",
+    description: "No permissions",
+    colorTier: "dangerous",
+    permissionTier: "dangerous",
+    isUnattended: true,
+  },
+  {
+    id: "default",
+    label: "Default",
+    description: "Ask for permissions",
+    colorTier: "safe",
+    permissionTier: "safe",
+  },
+  {
+    id: "full-access",
+    label: "Full access",
+    description: "No prompts",
+    colorTier: "dangerous",
+    permissionTier: "dangerous",
+    isUnattended: true,
+  },
+  {
+    id: "auto",
+    label: "Auto",
+    description: "Ask/allow based on policy",
+    colorTier: "moderate",
+    permissionTier: "moderate",
+  },
+  {
+    id: "always-ask",
+    label: "Always Ask",
+    description: "Always prompt",
+    colorTier: "safe",
+    permissionTier: "safe",
+  },
 ];
 
 interface Deferred<T> {
@@ -84,6 +116,7 @@ interface FakeAgentSessionOptions {
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
   steerActiveTurn?: AgentSession["steerActiveTurn"];
   onInterrupt?: () => void;
+  beforeSetMode?: (modeId: string) => Promise<void>;
   historyEvents?: readonly AgentStreamEvent[];
 }
 
@@ -95,6 +128,7 @@ export interface TestAgentClientOptions {
   beforeTurnComplete?: (prompt: AgentPromptInput) => Promise<void>;
   steerActiveTurn?: AgentSession["steerActiveTurn"];
   onInterrupt?: () => void;
+  beforeSetMode?: (modeId: string) => Promise<void>;
   supportsMcpServers?: boolean;
   historyEvents?: readonly AgentStreamEvent[];
 }
@@ -369,6 +403,7 @@ class FakeAgentSession implements AgentSession {
 
   readonly steerActiveTurn: AgentSession["steerActiveTurn"];
   private readonly onInterrupt: (() => void) | undefined;
+  private readonly beforeSetMode: ((modeId: string) => Promise<void>) | undefined;
   private readonly closeSession: (() => Promise<void>) | undefined;
   private readonly onStartTurn: TestAgentClientOptions["onStartTurn"];
   private readonly beforeTurnComplete: ((prompt: AgentPromptInput) => Promise<void>) | undefined;
@@ -385,6 +420,7 @@ class FakeAgentSession implements AgentSession {
     this.memoryMarker = options.memoryMarker ?? null;
     this.steerActiveTurn = options.steerActiveTurn;
     this.onInterrupt = options.onInterrupt;
+    this.beforeSetMode = options.beforeSetMode;
     this.closeSession = options.closeSession;
     this.onStartTurn = options.onStartTurn;
     this.beforeTurnComplete = options.beforeTurnComplete;
@@ -541,6 +577,48 @@ class FakeAgentSession implements AgentSession {
     };
     await this.appendHistoryEvent(completed);
     this.notifySubscribers(completed);
+  }
+
+  private async emitEvent(event: AgentStreamEvent): Promise<void> {
+    await this.appendHistoryEvent(event);
+    this.notifySubscribers(event);
+  }
+
+  /**
+   * A background Task that outlives the turn's reply: the Task starts, the assistant replies,
+   * then the Task completes.
+   */
+  private async emitBackgroundWorkTurn(): Promise<void> {
+    const callId = randomUUID();
+    const task = (status: "running" | "completed", log: string): AgentStreamEvent => ({
+      type: "timeline",
+      provider: this.providerName,
+      item: {
+        type: "tool_call",
+        name: "Task",
+        callId,
+        status,
+        error: null,
+        detail: {
+          type: "sub_agent",
+          subAgentType: "Explore",
+          description: "Audit the migrations",
+          log,
+        },
+      },
+    });
+    await this.emitEvent(task("running", ""));
+    await this.emitEvent({
+      type: "timeline",
+      provider: this.providerName,
+      item: { type: "assistant_message", text: "Audit started.", messageId: randomUUID() },
+    });
+    await this.emitEvent(task("completed", "Found 2 unsafe migrations."));
+    await this.emitEvent({
+      type: "turn_completed",
+      provider: this.providerName,
+      usage: { inputTokens: 1, outputTokens: 1 },
+    });
   }
 
   private async emitStressTurn(stress: { count: number; coalesced: boolean }): Promise<void> {
@@ -786,6 +864,11 @@ class FakeAgentSession implements AgentSession {
         this.notifySubscribers(child);
       }
 
+      if (textPrompt === "Start background work") {
+        await this.emitBackgroundWorkTurn();
+        return;
+      }
+
       if (textPrompt.toLowerCase().includes("emit a turn failure")) {
         const failed: AgentStreamEvent = {
           type: "turn_failed",
@@ -817,24 +900,26 @@ class FakeAgentSession implements AgentSession {
         }
       }
 
-      const assistantText = this.buildAssistantText(textPrompt);
-      const assistantChunkA: AgentStreamEvent = {
-        type: "timeline",
-        provider: this.providerName,
-        item: { type: "assistant_message", text: assistantText.slice(0, 6) },
-      };
-      await this.appendHistoryEvent(assistantChunkA);
-      this.notifySubscribers(assistantChunkA);
-
-      const assistantChunkBText = assistantText.slice(6);
-      if (assistantChunkBText.length > 0) {
-        const assistantChunkB: AgentStreamEvent = {
+      if (textPrompt !== "Run echo hello without replying") {
+        const assistantText = this.buildAssistantText(textPrompt);
+        const assistantChunkA: AgentStreamEvent = {
           type: "timeline",
           provider: this.providerName,
-          item: { type: "assistant_message", text: assistantChunkBText },
+          item: { type: "assistant_message", text: assistantText.slice(0, 6) },
         };
-        await this.appendHistoryEvent(assistantChunkB);
-        this.notifySubscribers(assistantChunkB);
+        await this.appendHistoryEvent(assistantChunkA);
+        this.notifySubscribers(assistantChunkA);
+
+        const assistantChunkBText = assistantText.slice(6);
+        if (assistantChunkBText.length > 0) {
+          const assistantChunkB: AgentStreamEvent = {
+            type: "timeline",
+            provider: this.providerName,
+            item: { type: "assistant_message", text: assistantChunkBText },
+          };
+          await this.appendHistoryEvent(assistantChunkB);
+          this.notifySubscribers(assistantChunkB);
+        }
       }
 
       await this.beforeTurnComplete?.(prompt);
@@ -891,6 +976,7 @@ class FakeAgentSession implements AgentSession {
   }
 
   async setMode(modeId: string): Promise<void> {
+    await this.beforeSetMode?.(modeId);
     this.config.modeId = modeId;
   }
 
@@ -1264,6 +1350,7 @@ class FakeAgentClient implements AgentClient {
       beforeTurnComplete: this.options.beforeTurnComplete,
       steerActiveTurn: this.options.steerActiveTurn,
       onInterrupt: this.options.onInterrupt,
+      beforeSetMode: this.options.beforeSetMode,
       historyEvents: this.options.historyEvents,
     });
   }
@@ -1294,6 +1381,7 @@ class FakeAgentClient implements AgentClient {
       beforeTurnComplete: this.options.beforeTurnComplete,
       steerActiveTurn: this.options.steerActiveTurn,
       onInterrupt: this.options.onInterrupt,
+      beforeSetMode: this.options.beforeSetMode,
       historyEvents: this.options.historyEvents,
     });
   }

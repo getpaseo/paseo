@@ -1,8 +1,7 @@
 import type { ReactElement } from "react";
-import { Text, View, type ViewStyle } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
-  WORKSPACE_LABEL_COLORS,
   type WorkspaceLabelColor,
   type WorkspaceLabelDefinition,
 } from "@getpaseo/protocol/workspace-labels";
@@ -19,8 +18,9 @@ import { SPACING } from "@/styles/theme";
 export const WORKSPACE_LABEL_CHIP_INSET = SPACING[1.5];
 
 /**
- * A label where it is read rather than managed: its name in its own color, on a 10% ground of
- * the same hue — the tint formula the status pills already use.
+ * A label where it is read rather than managed: its name in its own color, on a translucent
+ * ground of the same hue (`identityTint`, 12% light / 16% dark) — matching the tint formula of
+ * `StatusBadge` and `<IdentityIconBadge>`.
  *
  * It is the one tinted thing on the workspace meta row, and that is the point. Every other item
  * on that line reports state, so they share the state colors; a label is something a person
@@ -34,7 +34,7 @@ export const WORKSPACE_LABEL_CHIP_INSET = SPACING[1.5];
 export function WorkspaceLabelChip({ label }: { label: WorkspaceLabelDefinition }): ReactElement {
   return (
     <View
-      style={[styles.chip, CHIP_GROUNDS[label.color]]}
+      style={[styles.chip, groundStyle(label.color)]}
       testID={`workspace-label-chip-${label.name}`}
     >
       <Text style={[styles.name, nameColorStyle(label.color)]} numberOfLines={1}>
@@ -43,13 +43,6 @@ export function WorkspaceLabelChip({ label }: { label: WorkspaceLabelDefinition 
     </View>
   );
 }
-
-// `identityTint` is theme-independent — one hex per name at 10% alpha — so unlike the text color
-// these can be built once at module load. There is no Unistyles proxy here to freeze against
-// whichever theme happened to be active first.
-const CHIP_GROUNDS: Record<WorkspaceLabelColor, ViewStyle> = Object.fromEntries(
-  WORKSPACE_LABEL_COLORS.map((color) => [color, { backgroundColor: identityTint(color) }]),
-) as Record<WorkspaceLabelColor, ViewStyle>;
 
 const styles = StyleSheet.create((theme) => ({
   chip: {
@@ -68,6 +61,16 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     minWidth: 0,
   },
+  groundViolet: { backgroundColor: identityTint("violet", theme.colorScheme) },
+  groundSky: { backgroundColor: identityTint("sky", theme.colorScheme) },
+  groundEmerald: { backgroundColor: identityTint("emerald", theme.colorScheme) },
+  groundOrange: { backgroundColor: identityTint("orange", theme.colorScheme) },
+  groundPink: { backgroundColor: identityTint("pink", theme.colorScheme) },
+  groundIndigo: { backgroundColor: identityTint("indigo", theme.colorScheme) },
+  groundTeal: { backgroundColor: identityTint("teal", theme.colorScheme) },
+  groundRed: { backgroundColor: identityTint("red", theme.colorScheme) },
+  groundAmber: { backgroundColor: identityTint("amber", theme.colorScheme) },
+  groundBlue: { backgroundColor: identityTint("blue", theme.colorScheme) },
   // Text has no `color` prop to hand a mapping to, so the name's color has to come from a
   // registered style — one per color, picked at render time. See docs/unistyles.md.
   nameViolet: { color: identityForeground("violet", theme.colorScheme) },
@@ -81,6 +84,31 @@ const styles = StyleSheet.create((theme) => ({
   nameAmber: { color: identityForeground("amber", theme.colorScheme) },
   nameBlue: { color: identityForeground("blue", theme.colorScheme) },
 }));
+
+function groundStyle(color: WorkspaceLabelColor) {
+  switch (color) {
+    case "violet":
+      return styles.groundViolet;
+    case "sky":
+      return styles.groundSky;
+    case "emerald":
+      return styles.groundEmerald;
+    case "orange":
+      return styles.groundOrange;
+    case "pink":
+      return styles.groundPink;
+    case "indigo":
+      return styles.groundIndigo;
+    case "teal":
+      return styles.groundTeal;
+    case "red":
+      return styles.groundRed;
+    case "amber":
+      return styles.groundAmber;
+    case "blue":
+      return styles.groundBlue;
+  }
+}
 
 function nameColorStyle(color: WorkspaceLabelColor) {
   switch (color) {

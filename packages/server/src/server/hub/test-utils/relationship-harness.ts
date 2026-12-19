@@ -1,14 +1,16 @@
 import { execFile } from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, readFileSync, realpathSync, statSync, watch } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync, readFileSync, realpathSync, rmSync, statSync, watch } from "node:fs";
+import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces, platform, tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { Writable } from "node:stream";
 import pino from "pino";
 import { WebSocket } from "ws";
+import { Client as McpSdkClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type {
   AgentSnapshotPayload,
   HubExecutionAgentCreateResponse,
@@ -21,6 +23,7 @@ import type {
   SessionOutboundMessage,
 } from "../../messages.js";
 import { createPaseoDaemon, type PaseoDaemon, type PaseoDaemonConfig } from "../../bootstrap.js";
+import { BuiltinPluginLoader } from "../../plugins/builtin/index.js";
 import type { WebSocketLike } from "../../websocket-server.js";
 import type {
   AgentClient,
@@ -50,12 +53,14 @@ import type {
 import type {
   HubEnrollment,
   HubEnrollmentResult,
+  HubPermissionUpdate,
   HubRelationshipRemote,
   HubRevocation,
   HubSocketConnection,
   HubSocketCredentials,
   HubSocketEvents,
 } from "../relationship-remote.js";
+import type { DaemonPermission } from "../../authorization/index.js";
 import { HubEnrollmentRejectedError } from "../relationship-remote.js";
 
 const execFileAsync = promisify(execFile);
@@ -63,6 +68,35 @@ const HUB_ORIGIN = "https://hub.test";
 const SOCKET_URL = "wss://hub.test/daemon";
 const REPOSITORY_ROOT = path.resolve(import.meta.dirname, "../../../../../..");
 const REMOVAL_RETRY_CODES = new Set(["EBUSY", "ENOTEMPTY", "EPERM"]);
+
+let hubGitTemplatePromise: Promise<string> | null = null;
+let hubGitTemplateDir: string | null = null;
+
+function getHubGitTemplate(): Promise<string> {
+  if (!hubGitTemplatePromise) {
+    hubGitTemplatePromise = (async () => {
+      const dir = await mkdtemp(path.join(tmpdir(), "paseo-hub-git-template-"));
+      execFileSync("git", ["init", "-b", "main", dir], { stdio: "ignore" });
+      execFileSync("git", ["-C", dir, "config", "user.email", "hub@test.invalid"]);
+      execFileSync("git", ["-C", dir, "config", "user.name", "Hub Test"]);
+      execFileSync("git", ["-C", dir, "commit", "--allow-empty", "-m", "initial"], {
+        stdio: "ignore",
+      });
+      hubGitTemplateDir = dir;
+      process.once("exit", () => {
+        if (hubGitTemplateDir) {
+          try {
+            rmSync(hubGitTemplateDir, { recursive: true, force: true });
+          } catch {
+            // Best-effort cleanup on process exit.
+          }
+        }
+      });
+      return dir;
+    })();
+  }
+  return hubGitTemplatePromise;
+}
 
 async function removeDirectoryAfterWritesSettle(directory: string): Promise<void> {
   for (let retry = 0; retry < 10; retry += 1) {
@@ -89,7 +123,7 @@ interface PersistedRelationship {
   };
   credential?: { secret: string };
   enrollment?: { token: string };
-  identity?: { serverId: string; daemonPublicKey: string };
+  identity?: { serverId: string; daemonKeyFingerprint: string };
 }
 
 export interface RelationshipInvocationSnapshot {
@@ -286,6 +320,7 @@ interface SocketAttempt {
 
 class InMemoryHubRelationships implements HubRelationshipRemote {
   enrollments: HubEnrollment[] = [];
+  permissionUpdates: HubPermissionUpdate[] = [];
   revocations: HubRevocation[] = [];
   sockets: SocketAttempt[] = [];
   private readonly enrollmentGates: Array<Deferred<HubEnrollmentResult>> = [];
@@ -293,10 +328,17 @@ class InMemoryHubRelationships implements HubRelationshipRemote {
     input: HubEnrollment;
     gate: Deferred<HubEnrollmentResult>;
   }> = [];
+  private readonly permissionUpdateGates: Array<Deferred<{ permissions: string[] }>> = [];
+  private readonly heldPermissionUpdates: Array<{
+    input: HubPermissionUpdate;
+    gate: Deferred<{ permissions: string[] }>;
+  }> = [];
   private enrollmentObserved = deferred<void>();
+  private permissionUpdateObserved = deferred<void>();
   private socketObserved = deferred<void>();
   private enrollmentRejection: 401 | 403 | null = null;
   private enrollmentPermissions: string[] | null = null;
+  private updatePermissionsResponse: string[] | null = null;
   private revokeFailures = 0;
   private revocationGate: Deferred<void> | null = null;
   private readonly relationships = new Set<string>();
@@ -387,13 +429,41 @@ class InMemoryHubRelationships implements HubRelationshipRemote {
     }
   }
 
-  async updatePermissions(input: {
-    daemonId: string;
-    hubOrigin: string;
-    credential: string;
-    permissions: string[];
-  }): Promise<{ permissions: string[] }> {
-    return { permissions: input.permissions.slice() };
+  holdPermissionUpdate(): void {
+    this.permissionUpdateGates.push(deferred<{ permissions: string[] }>());
+  }
+
+  completePermissionUpdate(): void {
+    const held = this.heldPermissionUpdates.shift();
+    if (!held) throw new Error("No permission update is waiting");
+    held.gate.resolve({
+      permissions: this.updatePermissionsResponse?.slice() ?? held.input.permissions.slice(),
+    });
+  }
+
+  returnUpdatePermissions(permissions: string[] | null): void {
+    this.updatePermissionsResponse = permissions ? permissions.slice() : null;
+  }
+
+  async permissionUpdateAt(index: number): Promise<HubPermissionUpdate> {
+    while (!this.permissionUpdates[index]) {
+      await this.permissionUpdateObserved.promise;
+      this.permissionUpdateObserved = deferred<void>();
+    }
+    return this.permissionUpdates[index];
+  }
+
+  async updatePermissions(input: HubPermissionUpdate): Promise<{ permissions: string[] }> {
+    this.permissionUpdates.push({ ...input, permissions: input.permissions.slice() });
+    this.permissionUpdateObserved.resolve();
+    const gate = this.permissionUpdateGates.shift();
+    if (gate) {
+      this.heldPermissionUpdates.push({ input, gate });
+      return gate.promise;
+    }
+    return {
+      permissions: this.updatePermissionsResponse?.slice() ?? input.permissions.slice(),
+    };
   }
 
   openSocket(input: HubSocketCredentials, events: HubSocketEvents): HubSocketConnection {
@@ -458,7 +528,9 @@ export class HubRelationshipHarness {
   private readonly claimedCliSockets = new Set<WebSocket>();
   private readonly promptsToFail = new Set<string>();
   private failNextSessionClose = false;
+  private failNextModeChange = false;
   private observedEnrollments = 0;
+  private observedPermissionUpdates = 0;
   private observedSockets = 0;
   private readonly codex: ControlledAgentClient;
 
@@ -473,6 +545,11 @@ export class HubRelationshipHarness {
           if (!this.failNextSessionClose) return;
           this.failNextSessionClose = false;
           throw new Error("Requested provider session close failure");
+        },
+        beforeSetMode: async () => {
+          if (!this.failNextModeChange) return;
+          this.failNextModeChange = false;
+          throw new Error("Requested provider mode change failure");
         },
         onStartTurn: (prompt) => {
           const promptText = typeof prompt === "string" ? prompt : JSON.stringify(prompt);
@@ -642,6 +719,29 @@ export class HubRelationshipHarness {
     this.remote.returnEnrollmentPermissions(permissions);
   }
 
+  holdPermissionUpdate(): void {
+    this.remote.holdPermissionUpdate();
+  }
+
+  completePermissionUpdate(): void {
+    this.remote.completePermissionUpdate();
+  }
+
+  returnUpdatePermissions(permissions: string[] | null): void {
+    this.remote.returnUpdatePermissions(permissions);
+  }
+
+  async permissionUpdateBegins(): Promise<HubPermissionUpdate> {
+    return this.remote.permissionUpdateAt(this.observedPermissionUpdates++);
+  }
+
+  permissionUpdateAttempts(): HubPermissionUpdate[] {
+    return this.remote.permissionUpdates.map((input) => ({
+      ...input,
+      permissions: input.permissions.slice(),
+    }));
+  }
+
   loseEnrollmentResponse(): void {
     this.remote.loseEnrollmentResponse();
   }
@@ -672,6 +772,10 @@ export class HubRelationshipHarness {
 
   failProviderPromptStart(prompt = "Create through the Hub"): void {
     this.promptsToFail.add(prompt);
+  }
+
+  failNextProviderModeChange(): void {
+    this.failNextModeChange = true;
   }
 
   failNextProviderSessionClose(): void {
@@ -710,9 +814,9 @@ export class HubRelationshipHarness {
     this.rejectLatestSocket(code);
   }
 
-  closeLatestSocket(code: number): void {
+  closeLatestSocket(code: number, reason?: string): void {
     const socket = this.latestSocket();
-    socket.events.closed(code);
+    socket.events.closed(code, reason);
     socket.socket.close(code);
   }
 
@@ -971,7 +1075,7 @@ export class HubRelationshipHarness {
 
   private workspaceArchivedAt(workspaceId: string): string | null {
     const records = JSON.parse(
-      readFileSync(path.join(this.paseoHome, "projects", "workspaces.json"), "utf8"),
+      readFileSync(path.join(this.paseoHome, "projects", "workspaces.v2.json"), "utf8"),
     ) as Array<{ workspaceId: string; archivedAt?: string | null }>;
     return records.find((workspace) => workspace.workspaceId === workspaceId)?.archivedAt ?? null;
   }
@@ -1036,15 +1140,15 @@ export class HubRelationshipHarness {
     );
   }
 
-  ownedAgentDiagnostic(agentId: string): {
+  async ownedAgentDiagnostic(agentId: string): Promise<{
     lifecycle: string;
     lastError?: string;
     assistantText?: string;
     timelineTypes: string[];
-  } {
+  }> {
     const agent = this.daemon!.agentManager.getAgent(agentId);
     if (!agent) throw new Error(`Owned agent ${agentId} does not exist`);
-    const timeline = this.daemon!.agentManager.getTimeline(agentId);
+    const timeline = await this.daemon!.agentManager.getTimeline(agentId);
     const assistantText = timeline
       .flatMap((item) => (item.type === "assistant_message" ? [item.text] : []))
       .join("");
@@ -1330,6 +1434,16 @@ export class HubRelationshipHarness {
     return JSON.stringify({ status, logs: this.logs });
   }
 
+  homePath(): string {
+    return this.paseoHome;
+  }
+
+  daemonPublicKeyB64(): string {
+    const file = path.join(this.paseoHome, "daemon-keypair.json");
+    const parsed = JSON.parse(readFileSync(file, "utf8")) as { publicKeyB64: string };
+    return parsed.publicKeyB64;
+  }
+
   relationshipFile(): PersistedRelationship | null {
     const file = path.join(this.paseoHome, "hub-relationship.json");
     if (!existsSync(file)) return null;
@@ -1389,22 +1503,15 @@ export class HubRelationshipHarness {
 
   private async createHome(): Promise<void> {
     this.root = await mkdtemp(path.join(tmpdir(), "paseo-hub-relationship-"));
+    await cp(await getHubGitTemplate(), this.root, { recursive: true });
     this.paseoHome = path.join(this.root, ".paseo");
-    const staticDir = path.join(this.root, "static");
-    await Promise.all([mkdir(this.paseoHome, { recursive: true }), mkdir(staticDir)]);
-    execFileSync("git", ["init", "-b", "main", this.root], { stdio: "ignore" });
-    execFileSync("git", ["-C", this.root, "config", "user.email", "hub@test.invalid"]);
-    execFileSync("git", ["-C", this.root, "config", "user.name", "Hub Test"]);
-    execFileSync("git", ["-C", this.root, "commit", "--allow-empty", "-m", "initial"], {
-      stdio: "ignore",
-    });
+    await mkdir(this.paseoHome, { recursive: true });
     this.config = {
       listen: "0.0.0.0:0",
       paseoHome: this.paseoHome,
       corsAllowedOrigins: [],
       hostnames: true,
       mcpEnabled: this.mcpEnabled,
-      staticDir,
       mcpDebug: false,
       agentClients: this.agentClients ?? {
         ...createTestAgentClients(),
@@ -1425,6 +1532,8 @@ export class HubRelationshipHarness {
       },
     });
     this.daemon = await createPaseoDaemon(this.config, pino({ level: "trace" }, destination), {
+      builtinPlugins: new BuiltinPluginLoader(undefined, []),
+      lazyTerminalWorker: true,
       hubRelationshipRemote: this.remote,
       hubRelationshipClock: this.clock,
       hubRelationshipRetryPolicy: this.clock,
@@ -1441,10 +1550,64 @@ export class HubRelationshipHarness {
     this.daemon = null;
   }
 
-  private withClient<T>(action: (client: DaemonClient) => Promise<T>): Promise<T> {
+  withTrustedClient<T>(action: (client: DaemonClient) => Promise<T>): Promise<T> {
+    return this.withClient(action);
+  }
+
+  withClientPermissions<T>(
+    permissions: readonly DaemonPermission[],
+    action: (client: DaemonClient) => Promise<T>,
+  ): Promise<T> {
+    return this.withClient(action, permissions);
+  }
+
+  async spawnSubagentViaLatestMcp(input: {
+    provider: string;
+    title: string;
+    initialPrompt: string;
+    modeId?: string;
+    subscribe?: boolean;
+  }): Promise<{ agentId: string }> {
+    const paseoMcp = this.latestProviderCreateConfig()?.mcpServers?.paseo;
+    if (!paseoMcp || paseoMcp.type !== "http") {
+      throw new Error("Latest created agent did not receive an HTTP Paseo MCP configuration");
+    }
+    const client = new McpSdkClient({ name: "hub-test-mcp-client", version: "1.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(paseoMcp.url), {
+      requestInit: paseoMcp.headers ? { headers: paseoMcp.headers } : undefined,
+    });
+    await client.connect(transport);
+    try {
+      const result = await client.callTool({
+        name: "create_agent",
+        arguments: {
+          provider: input.provider,
+          title: input.title,
+          initialPrompt: input.initialPrompt,
+          ...(input.subscribe !== undefined ? { subscribe: input.subscribe } : {}),
+          ...(input.modeId ? { settings: { modeId: input.modeId } } : {}),
+        },
+      });
+      if (result.isError) {
+        throw new Error(`MCP create_agent failed: ${JSON.stringify(result)}`);
+      }
+      const structured = result.structuredContent as { agentId?: unknown } | undefined;
+      if (typeof structured?.agentId !== "string") {
+        throw new Error(`MCP create_agent returned no agentId: ${JSON.stringify(result)}`);
+      }
+      return { agentId: structured.agentId };
+    } finally {
+      await client.close();
+    }
+  }
+
+  private withClient<T>(
+    action: (client: DaemonClient) => Promise<T>,
+    sessionPermissions?: readonly DaemonPermission[],
+  ): Promise<T> {
     return this.trackOperation(
       (async () => {
-        const client = await this.trustedClient();
+        const client = await this.trustedClient(sessionPermissions);
         try {
           return await action(client);
         } finally {
@@ -1597,10 +1760,13 @@ export class HubRelationshipHarness {
     });
   }
 
-  private async trustedClient(): Promise<DaemonClient> {
+  private async trustedClient(
+    sessionPermissions?: readonly DaemonPermission[],
+  ): Promise<DaemonClient> {
     const client = new DaemonClient({
       url: `ws://${this.host}/ws`,
       appVersion: "0.1.106",
+      ...(sessionPermissions ? { sessionPermissions: [...sessionPermissions] } : {}),
     });
     await client.connect();
     return client;

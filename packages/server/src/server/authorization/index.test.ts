@@ -8,7 +8,9 @@ import {
 import {
   DAEMON_PERMISSIONS,
   OWNER_PERMISSIONS,
+  PermissionCeilingError,
   SessionAuthorization,
+  assertPermissionsWithinCeiling,
   permissionsForLegacyHubScopes,
   parseDaemonPermissions,
 } from "./index.js";
@@ -44,6 +46,26 @@ describe("SessionAuthorization", () => {
     expect(
       outboundOperationTypes().every((type) => authorization.allowsOutbound(outboundMessage(type))),
     ).toBe(true);
+  });
+
+  test("authentication metadata is readable while challenges and mutations require management", () => {
+    const read = new SessionAuthorization(["daemon.read"]);
+    const manage = new SessionAuthorization(["daemon.manage"]);
+    expect(read.allowsInbound(inboundMessage("authentication.list_sources.request"))).toBe(true);
+    expect(read.allowsOutbound(outboundMessage("authentication.sources.update"))).toBe(true);
+    for (const type of [
+      "authentication.start.request",
+      "authentication.observe_attempt.request",
+      "authentication.input.request",
+      "authentication.cancel.request",
+      "authentication.disconnect.request",
+      "authentication.revoke.request",
+    ] as const) {
+      expect(read.allowsInbound(inboundMessage(type))).toBe(false);
+      expect(manage.allowsInbound(inboundMessage(type))).toBe(true);
+    }
+    expect(read.allowsOutbound(outboundMessage("authentication.attempt.update"))).toBe(false);
+    expect(manage.allowsOutbound(outboundMessage("authentication.attempt.update"))).toBe(true);
   });
 
   test("semantic permissions authorize operations instead of RPC namespaces", () => {
@@ -84,6 +106,7 @@ describe("SessionAuthorization", () => {
       "agent.timeline.set_subscription.request",
       "send_agent_message_request",
       "workspace.recovery.inspect.request",
+      "workspace.archive.inspect.request",
       "workspace.recovery.restore.request",
       "archive_workspace_request",
       "cancel_agent_request",
@@ -102,6 +125,7 @@ describe("SessionAuthorization", () => {
       "agent.timeline.set_subscription.response",
       "send_agent_message_response",
       "workspace.recovery.inspect.response",
+      "workspace.archive.inspect.response",
       "workspace.recovery.restore.response",
       "archive_workspace_response",
       "cancel_agent_response",
@@ -148,5 +172,85 @@ describe("SessionAuthorization", () => {
   test("permission parsing validates against the shared registry and removes duplicates", () => {
     expect(parseDaemonPermissions(["hub.execute", "hub.execute"])).toEqual(["hub.execute"]);
     expect(() => parseDaemonPermissions(["hub.execution.*"])).toThrow("Invalid daemon permission");
+  });
+
+  test("authorizes agent.queue operations with workspace.read, workspace.write, and hub.execute", () => {
+    const readOnly = new SessionAuthorization(["workspace.read"]);
+    expect(readOnly.allowsInbound(inboundMessage("agent.queue.sync.request"))).toBe(true);
+    expect(readOnly.allowsInbound(inboundMessage("agent.queue.withdraw.request"))).toBe(false);
+    expect(readOnly.allowsInbound(inboundMessage("agent.queue.promote.request"))).toBe(false);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.sync.response"))).toBe(true);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.update"))).toBe(true);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.withdraw.response"))).toBe(false);
+    expect(readOnly.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(false);
+
+    const writer = new SessionAuthorization(["workspace.write"]);
+    expect(writer.allowsInbound(inboundMessage("agent.queue.withdraw.request"))).toBe(true);
+    expect(writer.allowsInbound(inboundMessage("agent.queue.promote.request"))).toBe(true);
+    expect(writer.allowsOutbound(outboundMessage("agent.queue.withdraw.response"))).toBe(true);
+    expect(writer.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(true);
+
+    const hub = new SessionAuthorization(["hub.execute"]);
+    expect(hub.allowsInbound(inboundMessage("agent.queue.withdraw.request"))).toBe(true);
+    expect(hub.allowsInbound(inboundMessage("agent.queue.promote.request"))).toBe(true);
+    expect(hub.allowsOutbound(outboundMessage("agent.queue.withdraw.response"))).toBe(true);
+    expect(hub.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(true);
+  });
+
+  test("every permission but the Hub's reaches access status and the account directory", () => {
+    for (const permission of DAEMON_PERMISSIONS) {
+      const authorization = new SessionAuthorization([permission]);
+      for (const type of ["access.status.get.request", "access.accounts.list.request"] as const) {
+        expect(authorization.allowsInbound(inboundMessage(type))).toBe(
+          permission !== "hub.execute",
+        );
+      }
+    }
+  });
+
+  test("requires both daemon.manage and access.manage for daemon.auth.password.set", () => {
+    const daemonOnly = new SessionAuthorization(["daemon.manage"]);
+    expect(daemonOnly.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(
+      false,
+    );
+    expect(daemonOnly.allowsOutbound(outboundMessage("daemon.auth.password.set.response"))).toBe(
+      false,
+    );
+
+    const accessOnly = new SessionAuthorization(["access.manage"]);
+    expect(accessOnly.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(
+      false,
+    );
+    expect(accessOnly.allowsOutbound(outboundMessage("daemon.auth.password.set.response"))).toBe(
+      false,
+    );
+
+    const both = new SessionAuthorization(["daemon.manage", "access.manage"]);
+    expect(both.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(true);
+    expect(both.allowsOutbound(outboundMessage("daemon.auth.password.set.response"))).toBe(true);
+  });
+
+  test("assertPermissionsWithinCeiling permits subsets and rejects permissions outside the ceiling", () => {
+    expect(() =>
+      assertPermissionsWithinCeiling(["workspace.read"], ["access.manage", "workspace.read"]),
+    ).not.toThrow();
+    expect(() =>
+      assertPermissionsWithinCeiling(OWNER_PERMISSIONS, OWNER_PERMISSIONS),
+    ).not.toThrow();
+
+    let caught: unknown;
+    try {
+      assertPermissionsWithinCeiling(
+        ["workspace.read", "hub.execute", "workspace.write", "hub.execute"],
+        ["access.manage", "workspace.read"],
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(PermissionCeilingError);
+    expect((caught as PermissionCeilingError).missingPermissions).toEqual([
+      "hub.execute",
+      "workspace.write",
+    ]);
   });
 });

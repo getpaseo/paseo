@@ -480,19 +480,19 @@ describe("provider overrides (new format)", () => {
     expect(result.success).toBe(false);
   });
 
-  test("extends unknown provider → error", () => {
+  test("accepts custom and plugin extends targets at config load", () => {
     const result = PersistedConfigSchema.safeParse({
       agents: {
         providers: {
-          zai: {
-            extends: "unknown",
-            label: "ZAI",
+          "my-plugin": {
+            extends: "custom-plugin-base",
+            label: "My Plugin",
           },
         },
       },
     });
 
-    expect(result.success).toBe(false);
+    expect(result.success).toBe(true);
   });
 
   test("invalid provider ID format → error", () => {
@@ -1087,5 +1087,32 @@ describe("speech provider config normalization", () => {
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
+  });
+});
+
+test.each([
+  ["goose", "goose"],
+  ["goose", "/opt/bin/goose"],
+  ["hermes", "hermes"],
+  ["hermes", "/opt/bin/hermes"],
+])("migrates the legacy %s entry and preserves command overrides (%s acp)", (provider, binary) => {
+  const command = [binary, "acp"];
+  const overrides = {
+    enabled: false,
+    label: `My ${provider}`,
+    env: { PROVIDER_ENV: "value" },
+    models: [{ id: "primary", label: "Primary" }],
+    additionalModels: [{ id: "secondary", label: "Secondary" }],
+  };
+  const parsed = PersistedConfigSchema.parse({
+    agents: {
+      providers: {
+        [provider]: { ...overrides, extends: "acp", description: "Old description", command },
+      },
+    },
+  });
+  expect(parsed.agents?.providers?.[provider]).toEqual({
+    ...overrides,
+    ...(binary === provider ? {} : { command }),
   });
 });

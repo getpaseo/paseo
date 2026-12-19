@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-import type { ToolCallDetail } from "../../agent-sdk-types.js";
+import type {
+  McpToolIdentity,
+  ToolCallDetail,
+  ToolCallTimelineItem,
+} from "../../agent-sdk-types.js";
 import { omitNullArgs } from "../tool-call-args.js";
 
 interface BashToolInput {
@@ -28,9 +32,9 @@ interface WriteToolInput {
 }
 
 interface FindToolInput {
-  pattern: string;
+  query: string;
+  grep_keywords: string[];
   path?: string;
-  limit?: number;
 }
 
 interface GrepToolInput {
@@ -129,7 +133,7 @@ interface OmpUnknownToolCall {
   args: unknown;
 }
 
-export type OmpTrackedToolCall =
+export type OmpTrackedToolCall = (
   | OmpBashToolCall
   | OmpReadToolCall
   | OmpEditToolCall
@@ -137,7 +141,8 @@ export type OmpTrackedToolCall =
   | OmpFindToolCall
   | OmpGrepToolCall
   | OmpLsToolCall
-  | OmpUnknownToolCall;
+  | OmpUnknownToolCall
+) & { intent?: string };
 
 interface ToolCallOutputSummary {
   output?: string;
@@ -230,9 +235,9 @@ const WriteToolInputSchema: z.ZodType<WriteToolInput> = z.object({
 });
 
 const FindToolInputSchema: z.ZodType<FindToolInput> = z.object({
-  pattern: z.string(),
+  query: z.string(),
+  grep_keywords: z.array(z.string()),
   path: z.string().optional(),
-  limit: z.number().optional(),
 });
 
 const GrepToolInputSchema: z.ZodType<GrepToolInput> = z.object({
@@ -319,7 +324,29 @@ export function isOmpToolFailure(
   );
 }
 
-export function parseToolArgs(toolName: string, rawArgs: unknown): OmpTrackedToolCall {
+/**
+ * `intent` is the harness-level value OMP reports beside the arguments. Never derive it from
+ * `rawArgs.i`: OMP copies its own `i` into `intent`, and any other `i` belongs to the tool.
+ */
+export function parseToolArgs(
+  toolName: string,
+  rawArgs: unknown,
+  intent?: unknown,
+): OmpTrackedToolCall {
+  const toolCall = parseToolArgsByName(toolName, rawArgs);
+  // Replayed session files are unvalidated, so a non-string intent is dropped here.
+  return typeof intent === "string" ? { ...toolCall, intent } : toolCall;
+}
+
+export function withOmpToolIntent(
+  item: ToolCallTimelineItem,
+  toolCall: OmpTrackedToolCall,
+): ToolCallTimelineItem {
+  if (toolCall.intent === undefined) return item;
+  return { ...item, metadata: { ...item.metadata, intent: toolCall.intent } };
+}
+
+function parseToolArgsByName(toolName: string, rawArgs: unknown): OmpTrackedToolCall {
   if (toolName === "edit") {
     return parseEditToolArgs(rawArgs);
   }
@@ -335,6 +362,11 @@ export function parseToolArgs(toolName: string, rawArgs: unknown): OmpTrackedToo
     }
   }
   return { kind: "unknown", toolName, args: rawArgs ?? null };
+}
+
+/** The row and approval name of an MCP tool Paseo bridged into OMP. */
+export function formatBridgedToolName(mcp: McpToolIdentity): string {
+  return `${mcp.server} / ${mcp.tool}`;
 }
 
 export function resolveToolCallName(toolCall: OmpTrackedToolCall, result?: OmpToolResult): string {
@@ -527,9 +559,9 @@ const SIMPLE_TOOL_SCHEMAS: {
 function mapFindToolDetail(args: FindToolInput, result: OmpToolResult): ToolCallDetail {
   return {
     type: "search",
-    query: args.pattern,
+    query: args.query,
     toolName: "search",
-    content: typeof result === "string" ? result : undefined,
+    content: extractTextFromToolResult(result),
   };
 }
 
@@ -538,7 +570,7 @@ function mapGrepToolDetail(args: GrepToolInput, result: OmpToolResult): ToolCall
     type: "search",
     query: args.pattern,
     toolName: "grep",
-    content: typeof result === "string" ? result : undefined,
+    content: extractTextFromToolResult(result),
   };
 }
 
@@ -546,6 +578,6 @@ function mapLsToolDetail(args: LsToolInput, result: OmpToolResult): ToolCallDeta
   return {
     type: "search",
     query: args.path ?? "ls",
-    content: typeof result === "string" ? result : undefined,
+    content: extractTextFromToolResult(result),
   };
 }

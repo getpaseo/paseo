@@ -11,13 +11,21 @@ import {
   startGitCommandTrace,
   submitGitCommandTrace,
 } from "./git-command-trace.js";
-import { spawnProcess } from "./spawn.js";
+import {
+  DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES,
+  readRepositoryRootGitDir,
+  readSafeBareRepositorySupport,
+  resolveGitDiscovery,
+} from "./git-repository-discovery.js";
+import { spawnProcess, waitForSpawnedPid } from "./spawn.js";
+import { terminateWithTreeKill, type ProcessTerminator } from "./tree-kill.js";
 import {
   GitProcessScheduler,
   type GitProcessPriority,
   resolveGitProcessPolicy,
   type GitProcessPolicy,
 } from "./git-process-scheduler.js";
+import { sharedSuspendGapDetector } from "./suspend-gap-detector.js";
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 export const DEFAULT_MAX_OUTPUT_BYTES = 20 * 1024 * 1024; // 20MB
@@ -51,6 +59,8 @@ export interface GitCommandOptions {
   logger?: Pick<Logger, "trace">;
   timeout?: number;
   maxOutputBytes?: number;
+  /** Raise it when a caller reads stderr as data. The default keeps only a diagnostic preview. */
+  maxStderrBytes?: number;
   acceptExitCodes?: number[];
 }
 
@@ -70,6 +80,7 @@ export type RunGitCommand = (
 export interface GitCommandRunnerOptions {
   /** Overrides the ambient `runWithGitCommandPriority` lane for every command this runner starts. */
   priority?: GitProcessPriority;
+  terminate?: ProcessTerminator;
 }
 
 export function createRunGitCommand(
@@ -77,7 +88,11 @@ export function createRunGitCommand(
   runnerOptions: GitCommandRunnerOptions = {},
 ): RunGitCommand {
   return (args, options) =>
-    executeGitCommand(args, options, decodeUtf8, { provenance, priority: runnerOptions.priority });
+    executeGitCommand(args, options, decodeUtf8, {
+      provenance,
+      priority: runnerOptions.priority,
+      terminate: runnerOptions.terminate,
+    });
 }
 
 export interface GitCommandMetric {
@@ -107,6 +122,7 @@ export interface GitCommandSubmissionMetric {
   args: string[];
   cwd: string;
   priority: GitProcessPriority;
+  provenance: string;
 }
 
 interface GitCommandMetricsState {
@@ -223,12 +239,13 @@ function submitGitCommandMetric(
   args: string[],
   cwd: string,
   priority: GitProcessPriority,
+  provenance = "unattributed",
 ): GitCommandMetricsState | null {
   const state = gitCommandMetricsState;
   if (!state) {
     return null;
   }
-  state.submissions.push({ args: [...args], cwd, priority });
+  state.submissions.push({ args: [...args], cwd, priority, provenance });
   state.submitted += 1;
   state.lastSubmittedAtMs = Date.now();
   return state;
@@ -279,6 +296,7 @@ function decodeUtf8(output: Buffer): string {
 interface GitCommandSubmission {
   provenance?: string;
   priority?: GitProcessPriority;
+  terminate?: ProcessTerminator;
 }
 
 /** Binary stdout preserves cat-file byte framing before text decoding. */
@@ -296,13 +314,16 @@ function executeGitCommand<Output>(
   submission: GitCommandSubmission,
 ): Promise<GitCommandResult<Output>> {
   const priority = submission.priority ?? gitCommandPriority.getStore() ?? "normal";
-  const metricsState = submitGitCommandMetric(args, options.cwd, priority);
+  // Read at submission: the scheduler may start the process from another async context.
+  const repositoryRootGitDir = readRepositoryRootGitDir(options.cwd);
+  const metricsState = submitGitCommandMetric(args, options.cwd, priority, submission.provenance);
   const commandTrace = submitGitCommandTrace(args, options.cwd, {
     active: gitProcessScheduler.activeCount,
     pending: gitProcessScheduler.pendingCount,
   });
   const runtimeMetric = gitRuntimeMetrics.submit(getGitOperation(args), submission.provenance);
-  const startCommand = () => {
+  const submittedMonotonicMs = performance.now();
+  const spawnCommand = (launch: GitLaunch) => {
     let releaseProcessSlot!: () => void;
     const exited = new Promise<void>((resolve) => {
       releaseProcessSlot = resolve;
@@ -315,9 +336,13 @@ function executeGitCommand<Output>(
       gitRuntimeMetrics.start(runtimeMetric);
       const timeout = options.timeout ?? DEFAULT_TIMEOUT_MS;
       const maxOutputBytes = options.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
+      const maxStderrBytes = options.maxStderrBytes ?? DEFAULT_STDERR_LIMIT;
       const acceptExitCodes = options.acceptExitCodes ?? [0];
       const command = formatGitCommand(args);
-      const envOverlay = mergeEnvOverlays(options.env, options.envOverlay);
+      const envOverlay = mergeEnvOverlays(
+        mergeEnvOverlays(options.env, options.envOverlay),
+        launch.envOverlay,
+      );
       const startedAt = Date.now();
       beginGitCommandMetric(metricsState);
       const logger = typeof options.logger?.trace === "function" ? options.logger : undefined;
@@ -348,6 +373,7 @@ function executeGitCommand<Output>(
       const stdoutChunks: Buffer[] = [];
       const stderrChunks: Buffer[] = [];
       let timer: NodeJS.Timeout | undefined;
+      let termination: Promise<unknown> | undefined;
 
       const settle = (callback: () => void) => {
         if (settled) return;
@@ -356,18 +382,35 @@ function executeGitCommand<Output>(
         callback();
       };
 
-      const finishMetricOnce = (metric: GitCommandMetric, timedOut = false) => {
+      const finishMetricOnce = (
+        metric: GitCommandMetric,
+        timedOut = false,
+        suspend?: { spannedSuspend: boolean; suspendGapMs: number },
+      ) => {
         if (metricFinished) return;
         metricFinished = true;
         finishGitCommandMetric(metricsState, metric);
-        gitRuntimeMetrics.finish(runtimeMetric, { success: metric.success, timedOut });
+        gitRuntimeMetrics.finish(runtimeMetric, {
+          success: metric.success,
+          timedOut,
+          ...(suspend?.spannedSuspend
+            ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+            : {}),
+        });
       };
 
-      const settleTimeoutTrace = (exitCode: number | null, signal: NodeJS.Signals | null) => {
+      const settleTimeoutTrace = (
+        exitCode: number | null,
+        signal: NodeJS.Signals | null,
+        suspend?: { spannedSuspend: boolean; suspendGapMs: number },
+      ) => {
         settleGitCommandTrace(commandTrace, {
           outcome: "timed_out",
           exitCode,
           signal,
+          ...(suspend?.spannedSuspend
+            ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+            : {}),
         });
       };
 
@@ -375,6 +418,10 @@ function executeGitCommand<Output>(
         if (processExit) return;
         processExit = { exitCode, signal };
         const timedOut = timeoutError !== null;
+        const suspend = sharedSuspendGapDetector.measureOverlap(
+          submittedMonotonicMs,
+          performance.now(),
+        );
         finishMetricOnce(
           {
             args,
@@ -387,40 +434,50 @@ function executeGitCommand<Output>(
               !timedOut && !processError && (truncated || acceptExitCodes.includes(exitCode ?? -1)),
           },
           timedOut,
+          suspend,
         );
         releaseProcessSlot();
         if (timedOut) {
-          settleTimeoutTrace(exitCode, signal);
+          settleTimeoutTrace(exitCode, signal, suspend);
         }
       };
 
       const rejectSpawnFailure = (error: unknown) => {
         processError = error instanceof Error ? error : new Error(String(error));
         markProcessExited(null, null);
+        const suspend = sharedSuspendGapDetector.measureOverlap(
+          submittedMonotonicMs,
+          performance.now(),
+        );
         settleGitCommandTrace(commandTrace, {
           outcome: "spawn_error",
           exitCode: null,
           signal: null,
+          ...(suspend.spannedSuspend
+            ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+            : {}),
         });
         settle(() => reject(processError));
       };
 
       let child: ReturnType<typeof spawnProcess>;
       try {
-        // `core.quotepath=false` makes git emit raw UTF-8 paths instead of
-        // octal-escaping non-ASCII bytes (e.g. `测试文件.txt` vs `"\346\265\213..."`).
-        // `core.fsmonitor=false` prevents repository config from launching a command.
-        child = spawnProcess(
-          "git",
-          ["-c", "core.quotepath=false", "-c", "core.fsmonitor=false", ...args],
-          {
-            cwd: options.cwd,
-            envOverlay,
-            shell: false,
-            stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-          },
-        );
+        child = spawnProcess("git", [...launch.configArgs, ...args], {
+          cwd: options.cwd,
+          envOverlay,
+          shell: false,
+          detached: process.platform !== "win32",
+          stdio: [options.input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+        });
         spawnGitCommandTrace(commandTrace, child.pid);
+        if (commandTrace && child.pid === undefined) {
+          void waitForSpawnedPid(child).then((pid) => {
+            if (pid !== null) {
+              spawnGitCommandTrace(commandTrace, pid);
+            }
+            return undefined;
+          });
+        }
       } catch (error) {
         rejectSpawnFailure(error);
         return;
@@ -434,10 +491,20 @@ function executeGitCommand<Output>(
         return;
       }
 
+      const terminate = () => {
+        return (termination ??= (submission.terminate ?? terminateWithTreeKill)(child, {
+          gracefulSignal: "SIGKILL",
+          forceSignal: "SIGKILL",
+          gracefulTimeoutMs: 0,
+          forceTimeoutMs: 5_000,
+          ownsProcessGroup: process.platform !== "win32",
+          processGroupOnly: process.platform !== "win32",
+        }));
+      };
+
       timer = setTimeout(() => {
         timeoutError = new Error(`Git command timed out after ${timeout}ms: ${command}`);
-        child.kill("SIGKILL");
-        settle(() => reject(timeoutError));
+        void terminate().finally(() => settle(() => reject(timeoutError)));
         if (processExit) {
           settleTimeoutTrace(processExit.exitCode, processExit.signal);
         }
@@ -451,7 +518,7 @@ function executeGitCommand<Output>(
 
         if (remainingBytes <= 0) {
           truncated = true;
-          child.kill("SIGKILL");
+          void terminate();
           return;
         }
 
@@ -459,7 +526,7 @@ function executeGitCommand<Output>(
           stdoutChunks.push(buffer.subarray(0, remainingBytes));
           stdoutBytes += remainingBytes;
           truncated = true;
-          child.kill("SIGKILL");
+          void terminate();
           return;
         }
 
@@ -468,10 +535,10 @@ function executeGitCommand<Output>(
       });
 
       stderr.on("data", (chunk: Buffer | string) => {
-        if (settled || stderrBytes >= DEFAULT_STDERR_LIMIT) return;
+        if (settled || stderrBytes >= maxStderrBytes) return;
 
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        const remainingBytes = DEFAULT_STDERR_LIMIT - stderrBytes;
+        const remainingBytes = maxStderrBytes - stderrBytes;
 
         if (buffer.length > remainingBytes) {
           stderrChunks.push(buffer.subarray(0, remainingBytes));
@@ -502,7 +569,7 @@ function executeGitCommand<Output>(
           // A command may close stdin when it exits or reaches the output limit.
           if (error.code !== "EPIPE") {
             processError = error;
-            child.kill("SIGKILL");
+            void terminate();
           }
         });
         child.stdin!.end(options.input);
@@ -510,7 +577,9 @@ function executeGitCommand<Output>(
 
       child.on("exit", markProcessExited);
 
-      child.on("close", (exitCode, signal) => {
+      child.on("close", async (exitCode, signal) => {
+        if (timer) clearTimeout(timer);
+        if (termination) await termination;
         markProcessExited(exitCode, signal);
         const result: GitCommandResult<Output> = {
           stdout: decode(Buffer.concat(stdoutChunks)),
@@ -519,6 +588,10 @@ function executeGitCommand<Output>(
           exitCode,
           signal,
         };
+        const suspend = sharedSuspendGapDetector.measureOverlap(
+          submittedMonotonicMs,
+          performance.now(),
+        );
         if (logger && traceContext) {
           logger.trace(
             {
@@ -529,6 +602,9 @@ function executeGitCommand<Output>(
               truncated,
               stdoutBytes,
               stderrBytes,
+              ...(suspend.spannedSuspend
+                ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+                : {}),
             },
             "Git command closed",
           );
@@ -543,6 +619,9 @@ function executeGitCommand<Output>(
             outcome: "spawn_error",
             exitCode,
             signal,
+            ...(suspend.spannedSuspend
+              ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+              : {}),
           });
           settle(() => reject(processError));
           return;
@@ -553,6 +632,9 @@ function executeGitCommand<Output>(
           exitCode,
           signal,
           truncated,
+          ...(suspend.spannedSuspend
+            ? { spannedSuspend: true, suspendGapMs: suspend.suspendGapMs }
+            : {}),
         });
 
         if (!truncated && !acceptExitCodes.includes(exitCode ?? -1)) {
@@ -574,6 +656,15 @@ function executeGitCommand<Output>(
     });
     return { result: resultPromise, exited };
   };
+  // The process slot stays held through the launch lookup because `exited`
+  // settles only after the spawned process exits. `resolveGitLaunch` never rejects.
+  const startCommand = () => {
+    const spawned = resolveGitLaunch(options, repositoryRootGitDir).then(spawnCommand);
+    return {
+      result: spawned.then((scheduled) => scheduled.result),
+      exited: spawned.then((scheduled) => scheduled.exited),
+    };
+  };
   const promise = gitProcessScheduler.run(startCommand, { priority });
   gitRuntimeMetrics.observeLimiter(
     gitProcessScheduler.activeCount,
@@ -582,8 +673,47 @@ function executeGitCommand<Output>(
   return promise;
 }
 
+interface GitLaunch {
+  configArgs: string[];
+  envOverlay: ProcessEnvRecord;
+}
+
+// `core.quotepath=false` makes git emit raw UTF-8 paths instead of
+// octal-escaping non-ASCII bytes (e.g. `测试文件.txt` vs `"\346\265\213..."`).
+// `core.fsmonitor=false` prevents repository config from launching a command.
+async function resolveGitLaunch(
+  options: GitCommandOptions,
+  repositoryRootGitDir: string | null,
+): Promise<GitLaunch> {
+  const discovery = await resolveGitDiscovery({
+    cwd: options.cwd,
+    repositoryRootGitDir,
+    gitDirSet: Boolean(options.envOverlay?.GIT_DIR ?? options.env?.GIT_DIR ?? process.env.GIT_DIR),
+    safeBareRepositorySupported: await readSafeBareRepositorySupport(),
+  });
+  return {
+    configArgs: [
+      ...DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
+      ...discovery.configArgs,
+    ],
+    envOverlay: discovery.envOverlay,
+  };
+}
+
 export const runGitCommand: RunGitCommand = (args, options) =>
   executeGitCommand(args, options, decodeUtf8, {});
+
+export function runGitWithLiteralPaths(
+  args: string[],
+  paths: readonly string[],
+  options: GitCommandOptions,
+): Promise<GitCommandResult> {
+  // Inherited literal mode would treat the prefix as part of the filename.
+  return runGitCommand([...args, "--", ...paths.map((path) => `:(literal)${path}`)], {
+    ...options,
+    envOverlay: { ...options.envOverlay, GIT_LITERAL_PATHSPECS: undefined },
+  });
+}
 
 function formatGitCommand(args: string[]): string {
   return ["git", ...args].join(" ");

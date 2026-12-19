@@ -1,9 +1,132 @@
+import { access } from "node:fs/promises";
+import { join } from "node:path";
+import type { ProcessEnvRecord } from "./paseo-env.js";
+import { runQuarantinedGitFetch } from "../utils/git-quarantined-fetch.js";
 import { runGitCommand, type RunGitCommand } from "../utils/run-git-command.js";
+
+const HEADLESS_DBUS_SESSION_BUS_ADDRESS = "unix:path=/dev/null";
+const GIT_FETCH_AUTH_ERROR_PATTERN =
+  /\b(terminal prompts disabled|could not read (?:username|password)|authentication failed|invalid username or (?:password|token)|invalid credentials|bad credentials|logon failed|access denied|permission denied|host key verification failed|too many authentication failures|agent refused operation|returned error: (?:401|403)|http (?:401|403)|401 unauthorized|403 forbidden)\b/i;
+
+function extractGitFetchErrorText(error: unknown): string {
+  if (typeof error === "string") {
+    return error;
+  }
+  if (error instanceof Error) {
+    const stderr =
+      "stderr" in error && typeof (error as { stderr?: unknown }).stderr === "string"
+        ? (error as { stderr: string }).stderr
+        : "";
+    return stderr ? `${error.message}\n${stderr}` : error.message;
+  }
+  if (error && typeof error === "object" && "stderr" in error && typeof error.stderr === "string") {
+    return error.stderr;
+  }
+  return String(error);
+}
+
+/**
+ * Classifies git fetch errors that will keep failing without user intervention
+ * (missing credentials, disabled prompts, bad tokens, SSH key/host rejections).
+ */
+export function isGitFetchAuthError(error: unknown): boolean {
+  if (error === null || error === undefined) {
+    return false;
+  }
+  return GIT_FETCH_AUTH_ERROR_PATTERN.test(extractGitFetchErrorText(error));
+}
+
+export interface BackgroundFetchEnvOptions {
+  platform?: NodeJS.Platform;
+  env?: ProcessEnvRecord;
+  uid?: number | null;
+  socketExists?: (socketPath: string) => boolean | Promise<boolean>;
+}
+
+/**
+ * Builds the non-interactive subprocess environment overlay for background `git fetch`.
+ * Keeps `credential.helper` active so stored credentials work, while blocking terminal,
+ * SSH, and GUI prompts as well as Linux D-Bus autolaunch when no session bus exists.
+ */
+export async function buildBackgroundFetchEnvOverlay(
+  options: BackgroundFetchEnvOptions = {},
+): Promise<ProcessEnvRecord> {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const overlay: ProcessEnvRecord = {
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ASKPASS: "",
+    GCM_INTERACTIVE: "0",
+    SSH_ASKPASS: "",
+    SSH_ASKPASS_REQUIRE: "never",
+  };
+  if (platform !== "linux") {
+    return overlay;
+  }
+
+  const dbusAddress = env.DBUS_SESSION_BUS_ADDRESS?.trim() ?? "";
+  const needsDbusFallback = dbusAddress === "" || dbusAddress.startsWith("autolaunch:");
+  if (!needsDbusFallback) {
+    return overlay;
+  }
+
+  const uid = options.uid === undefined ? (process.getuid?.() ?? null) : options.uid;
+  const socketExists = options.socketExists ?? pathExists;
+  const runtimeBusSocket = await findLinuxSessionBusSocket(env, uid, socketExists);
+  overlay.DBUS_SESSION_BUS_ADDRESS = runtimeBusSocket
+    ? `unix:path=${runtimeBusSocket}`
+    : HEADLESS_DBUS_SESSION_BUS_ADDRESS;
+  return overlay;
+}
+
+async function pathExists(socketPath: string): Promise<boolean> {
+  try {
+    await access(socketPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function findLinuxSessionBusSocket(
+  env: ProcessEnvRecord,
+  uid: number | null,
+  socketExists: (socketPath: string) => boolean | Promise<boolean>,
+): Promise<string | null> {
+  const candidates = new Set<string>();
+  const xdgRuntimeDir = env.XDG_RUNTIME_DIR?.trim();
+  if (xdgRuntimeDir) {
+    candidates.add(join(xdgRuntimeDir, "bus"));
+  }
+  if (uid !== null && uid >= 0) {
+    candidates.add(`/run/user/${uid}/bus`);
+  }
+  for (const candidate of candidates) {
+    if (await socketExists(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+export interface WorkspaceGitFetchOptions extends BackgroundFetchEnvOptions {
+  /** Pre-resolved `<commonDir>/objects` directory memoized on `RepoGitTarget`. */
+  objectsDir?: string;
+  /**
+   * When true, `RepoGitTarget.knownRefs` is already warm, so a no-op quarantined fetch
+   * (`git fetch --dry-run --porcelain` with an empty plan) skips both `before` and `after`
+   * `for-each-ref` snapshots. Any non-empty plan still captures both snapshots around ref
+   * publication.
+   */
+  skipRefSnapshotsWhenNoOp?: boolean;
+}
 
 export interface WorkspaceGitFetchResult {
   changes: WorkspaceGitRemoteRefChange[] | null;
   nonRemoteRefsChanged?: boolean;
   remoteRefs?: ReadonlySet<string>;
+  allRefs?: ReadonlyMap<string, string>;
+  objectsDir?: string;
   error: unknown | null;
 }
 
@@ -20,47 +143,96 @@ export async function fetchWorkspaceGitRemote(
   cwd: string,
   observer: WorkspaceGitFetchObserver,
   run: RunGitCommand = runGitCommand,
+  options?: WorkspaceGitFetchOptions,
 ): Promise<WorkspaceGitFetchResult> {
-  let before: Map<string, string> | null = null;
+  const skipRefSnapshotsWhenNoOp = options?.skipRefSnapshotsWhenNoOp === true;
+  const beforeSnapshot: { value: Map<string, string> | null } = { value: null };
   let after: Map<string, string> | null = null;
+  let resolvedObjectsDir: string | undefined;
   let error: unknown | null = null;
-  try {
-    before = await readWorkspaceGitRefs(cwd, run);
-    observer.onRefSnapshot("before");
-  } catch (caught) {
-    error = caught;
+  let didAttemptPublish = false;
+
+  const captureBeforeSnapshot = async (): Promise<void> => {
+    try {
+      beforeSnapshot.value = await readWorkspaceGitRefs(cwd, run);
+      observer.onRefSnapshot("before");
+    } catch (caught) {
+      error = caught;
+    }
+  };
+
+  if (!skipRefSnapshotsWhenNoOp) {
+    await captureBeforeSnapshot();
   }
+
   try {
-    await run(["fetch", "origin", "--prune"], {
+    const fetchResult = await runQuarantinedGitFetch({
       cwd,
+      remote: "origin",
+      prune: true,
       // Terminal prompting and graphical credential prompting have separate controls.
-      // Keep cached credentials available, but never start a login from a passive fetch.
-      envOverlay: { GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "", GCM_INTERACTIVE: "0" },
+      // Keep cached credentials available, but never start a login or D-Bus autolaunch from a passive fetch.
+      envOverlay: await buildBackgroundFetchEnvOverlay(options),
       timeout: 120_000,
+      reflogMessage: "fetch origin --prune (paseo background fetch)",
+      run,
+      objectsDir: options?.objectsDir,
+      beforePublishRefs: skipRefSnapshotsWhenNoOp
+        ? async () => {
+            didAttemptPublish = true;
+            await captureBeforeSnapshot();
+          }
+        : undefined,
     });
+    resolvedObjectsDir = fetchResult.objectsDir;
   } catch (caught) {
     error ??= caught;
   }
+
+  if (skipRefSnapshotsWhenNoOp && !didAttemptPublish) {
+    const noOpResult: WorkspaceGitFetchResult = {
+      changes: [],
+      nonRemoteRefsChanged: false,
+      error,
+    };
+    if (resolvedObjectsDir) {
+      noOpResult.objectsDir = resolvedObjectsDir;
+    }
+    return noOpResult;
+  }
+
   try {
     after = await readWorkspaceGitRefs(cwd, run);
   } catch (caught) {
     error ??= caught;
   }
+  const before = beforeSnapshot.value;
   if (!before || !after) {
-    return { changes: null, error };
+    const unclassifiedResult: WorkspaceGitFetchResult = {
+      changes: null,
+      error,
+    };
+    if (resolvedObjectsDir) {
+      unclassifiedResult.objectsDir = resolvedObjectsDir;
+    }
+    return unclassifiedResult;
   }
   const diff = diffWorkspaceGitRefs(before, after);
-  const result = {
+  const result: WorkspaceGitFetchResult = {
     changes: diff.remoteChanges,
     nonRemoteRefsChanged: diff.nonRemoteRefsChanged,
     remoteRefs: collectWorkspaceGitRemoteRefs(after),
+    allRefs: after,
     error,
-  } satisfies WorkspaceGitFetchResult;
+  };
+  if (resolvedObjectsDir) {
+    result.objectsDir = resolvedObjectsDir;
+  }
   observer.onRefSnapshot("after");
   return result;
 }
 
-function collectWorkspaceGitRemoteRefs(refs: ReadonlyMap<string, string>): Set<string> {
+export function collectWorkspaceGitRemoteRefs(refs: ReadonlyMap<string, string>): Set<string> {
   const remotePrefix = "refs/remotes/";
   return new Set(
     [...refs.keys()]
@@ -74,6 +246,27 @@ async function readWorkspaceGitRefs(cwd: string, run: RunGitCommand): Promise<Ma
     cwd,
   });
   return parseWorkspaceGitRefs(stdout);
+}
+
+export async function tryReadWorkspaceGitRefs(
+  cwd: string,
+  run: RunGitCommand,
+): Promise<Map<string, string> | null> {
+  try {
+    const result = await run(["for-each-ref", "--format=%(refname)%00%(objectname)"], {
+      cwd,
+    });
+    if (result.exitCode !== 0) {
+      return null;
+    }
+    const refs = parseWorkspaceGitRefs(result.stdout);
+    if (result.stdout.trim().length > 0 && refs.size === 0) {
+      return null;
+    }
+    return refs;
+  } catch {
+    return null;
+  }
 }
 
 export function parseWorkspaceGitRefs(stdout: string): Map<string, string> {

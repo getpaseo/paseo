@@ -9,6 +9,7 @@ interface RecordedUpsert {
   listenAddress: string;
   serverId: string;
   hostname: string | null;
+  prefer?: boolean;
 }
 
 function createFakeStore(hosts: HostProfile[] = []): {
@@ -64,6 +65,99 @@ function makeRelayOnlyHost(serverId: string): HostProfile {
 }
 
 describe("DaemonStartService", () => {
+  it("reports a daemon that stops during startup without registering an incomplete host", async () => {
+    const fake = createFakeStore();
+    const service = new DaemonStartService({
+      store: fake.store,
+      startDesktopDaemon: async () =>
+        makeStatus({ status: "starting", serverId: "", listen: null }),
+      getDesktopDaemonStatus: async () =>
+        makeStatus({ status: "stopped", serverId: "", listen: null, pid: null }),
+    });
+
+    expect(await service.start()).toEqual({
+      ok: false,
+      error: "The local daemon stopped before startup completed.",
+    });
+    expect(service.isRunning()).toBe(false);
+    expect(fake.upserts).toEqual([]);
+  });
+
+  it("keeps startup pending until a slow daemon becomes ready without restarting it", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeStore();
+      const starting = makeStatus({ status: "starting", serverId: "", listen: null });
+      const startDesktopDaemon = vi.fn(async () => starting);
+      const getDesktopDaemonStatus = vi
+        .fn()
+        .mockResolvedValueOnce(starting)
+        .mockResolvedValueOnce(makeStatus());
+      const service = new DaemonStartService({
+        store: fake.store,
+        startDesktopDaemon,
+        getDesktopDaemonStatus,
+      });
+      const result = service.start();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(service.isRunning()).toBe(true);
+      expect(service.getLastError()).toBeNull();
+      expect(fake.upserts).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await result).toEqual({ ok: true });
+      expect(startDesktopDaemon).toHaveBeenCalledTimes(1);
+      expect(fake.upserts).toEqual([
+        { listenAddress: "127.0.0.1:6767", serverId: "srv_desktop", hostname: "desktop" },
+      ]);
+      expect(service.isRunning()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the daemon error if it exits while startup is pending", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeStore();
+      const service = new DaemonStartService({
+        store: fake.store,
+        startDesktopDaemon: async () => makeStatus({ status: "starting", serverId: "" }),
+        getDesktopDaemonStatus: async () =>
+          makeStatus({ status: "errored", error: "provider startup failed" }),
+      });
+      const result = service.start();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(await result).toEqual({ ok: false, error: "provider startup failed" });
+      expect(fake.upserts).toEqual([]);
+      expect(service.isRunning()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds the readiness wait and leaves a retryable error", async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = createFakeStore();
+      const starting = makeStatus({ status: "starting", serverId: "" });
+      const service = new DaemonStartService({
+        store: fake.store,
+        startDesktopDaemon: async () => starting,
+        getDesktopDaemonStatus: async () => starting,
+      });
+      const result = service.start();
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(await result).toEqual({
+        ok: false,
+        error: "The local daemon is still starting. Wait a moment and retry.",
+      });
+      expect(fake.upserts).toEqual([]);
+      expect(service.isRunning()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("upserts the connection on a successful daemon start", async () => {
     const fake = createFakeStore();
     const service = new DaemonStartService({
@@ -316,6 +410,86 @@ describe("upsertDesktopDaemonConnection", () => {
     ]);
   });
 
+  it("adds and prefers the owner socket on an upgraded local daemon profile", async () => {
+    const legacyDirectHost: HostProfile = {
+      ...makeRelayOnlyHost("srv_desktop"),
+      connections: [
+        {
+          id: "direct:127.0.0.1:6767",
+          type: "directTcp",
+          endpoint: "127.0.0.1:6767",
+          useTls: false,
+        },
+      ],
+      preferredConnectionId: "direct:127.0.0.1:6767",
+    };
+    const fake = createFakeStore([legacyDirectHost]);
+    await upsertDesktopDaemonConnection(
+      fake.store,
+      makeStatus({ ownerEndpoint: "/tmp/owner.sock" }),
+    );
+    expect(fake.upserts).toEqual([
+      {
+        listenAddress: "/tmp/owner.sock",
+        serverId: "srv_desktop",
+        hostname: "desktop",
+        prefer: true,
+      },
+    ]);
+  });
+
+  it("switches preference to the owner socket even if it was already saved as a non-preferred connection", async () => {
+    const unpreferredOwnerHost: HostProfile = {
+      ...makeRelayOnlyHost("srv_desktop"),
+      connections: [
+        {
+          id: "direct:127.0.0.1:6767",
+          type: "directTcp",
+          endpoint: "127.0.0.1:6767",
+          useTls: false,
+        },
+        {
+          id: "socket:/tmp/owner.sock",
+          type: "directSocket",
+          path: "/tmp/owner.sock",
+        },
+      ],
+      preferredConnectionId: "direct:127.0.0.1:6767",
+    };
+    const fake = createFakeStore([unpreferredOwnerHost]);
+    await upsertDesktopDaemonConnection(
+      fake.store,
+      makeStatus({ ownerEndpoint: "/tmp/owner.sock" }),
+    );
+    expect(fake.upserts).toEqual([
+      {
+        listenAddress: "/tmp/owner.sock",
+        serverId: "srv_desktop",
+        hostname: "desktop",
+        prefer: true,
+      },
+    ]);
+  });
+
+  it("skips upsert when the owner socket is already saved and preferred", async () => {
+    const preferredOwnerHost: HostProfile = {
+      ...makeRelayOnlyHost("srv_desktop"),
+      connections: [
+        {
+          id: "socket:/tmp/owner.sock",
+          type: "directSocket",
+          path: "/tmp/owner.sock",
+        },
+      ],
+      preferredConnectionId: "socket:/tmp/owner.sock",
+    };
+    const fake = createFakeStore([preferredOwnerHost]);
+    await upsertDesktopDaemonConnection(
+      fake.store,
+      makeStatus({ ownerEndpoint: "/tmp/owner.sock" }),
+    );
+    expect(fake.upserts).toEqual([]);
+  });
   it("does not add localhost when desktop bootstrap finds its server id already registered", async () => {
     const fake = createFakeStore([makeRelayOnlyHost("srv_desktop")]);
 

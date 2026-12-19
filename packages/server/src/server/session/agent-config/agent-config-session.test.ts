@@ -6,7 +6,8 @@ import {
   type AgentConfigSessionHost,
 } from "./agent-config-session.js";
 import type { AgentProviderNotice } from "../../agent/agent-sdk-types.js";
-import type { SessionOutboundMessage } from "../../messages.js";
+import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import { SessionDelivery } from "../owned-subscriptions/index.js";
 
 class FakeAgentConfigOperations implements AgentConfigOperations {
   readonly loadedAgentIds: string[] = [];
@@ -455,5 +456,58 @@ describe("AgentConfigSession", () => {
       type: "agent.config.apply.response",
       payload: { requestId: "req-1", agentId: "agent-1", accepted: false, error: "apply boom" },
     });
+  });
+
+  test("keeps SessionDelivery request active until queued live agent updates flush before replying", async () => {
+    const delivered: Array<SessionOutboundMessage["type"]> = [];
+    const socket = {};
+    const delivery = new SessionDelivery((_source, message) => {
+      delivered.push(message.type);
+    });
+    delivery.attach(socket, true);
+
+    let releaseAgentUpdate!: () => void;
+    const pendingAgentUpdate = new Promise<void>((resolve) => {
+      releaseAgentUpdate = resolve;
+    });
+    const operations = new FakeAgentConfigOperations();
+    const subsystem = new AgentConfigSession({
+      host: {
+        emit: (msg) => {
+          delivery.reply(msg);
+        },
+        runAfterAgentUpdates: async (_agentId, action) => {
+          await pendingAgentUpdate;
+          action();
+        },
+      },
+      operations,
+      logger: pino({ level: "silent" }),
+    });
+
+    const request: Extract<SessionInboundMessage, { type: "set_agent_thinking_request" }> = {
+      type: "set_agent_thinking_request",
+      agentId: "agent-1",
+      thinkingOptionId: "high",
+      requestId: "req-1",
+    };
+    let settled = false;
+    const runRequest = () => subsystem.handleSetAgentThinkingRequest(request);
+    const pendingRequest = delivery.request(socket, request, runRequest).finally(() => {
+      settled = true;
+    });
+
+    // Wait for ensureLoaded + setThinking to reach runAfterAgentUpdates.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    expect(delivered).toEqual([]);
+
+    // Emit the queued agent_update, then let the deferred reply run while the request is still active.
+    delivered.push("agent_update");
+    releaseAgentUpdate();
+    await pendingRequest;
+
+    expect(settled).toBe(true);
+    expect(delivered).toEqual(["agent_update", "set_agent_thinking_response"]);
   });
 });

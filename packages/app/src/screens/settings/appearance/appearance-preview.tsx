@@ -1,14 +1,15 @@
+import { AppearanceText as Text } from "@/appearance/text";
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { Text, View, type TextStyle } from "react-native";
+import { View, type TextStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { HighlightToken } from "@getpaseo/highlight";
+import type { HighlightToken } from "@getpaseo/highlight/themes";
 import { isWeb } from "@/constants/platform";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { DEFAULT_MONO_FONT_STACK } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
-import { tokenizeToLines } from "@/utils/highlight-cache";
+import { tokenizeToLines, useHighlightEngine } from "@/utils/highlight-cache";
 import { CHANGED_LINE_INDICES, PREVIEW_AFTER, PREVIEW_BEFORE } from "./preview-snippet";
 
 // Snippets are TypeScript; the cache keys grammar selection off the extension.
@@ -102,13 +103,24 @@ function makeRow(
   return { key, type, marker, tokens, fallbackText: text.length > 0 ? text : ZERO_WIDTH };
 }
 
+function tokenizePreviewLines({
+  lines,
+  highlightLoaded,
+}: {
+  lines: readonly string[];
+  highlightLoaded: boolean;
+}): ReturnType<typeof tokenizeToLines> {
+  if (!highlightLoaded) return null;
+  return tokenizeToLines(lines.join("\n"), PREVIEW_EXTENSION);
+}
+
 // Interleave the before/after snippet into a single unified diff: unchanged lines
 // appear once as context; a changed line emits a "-" removed row (from BEFORE)
 // followed by a "+" added row (from AFTER). Tokens are precomputed with stable
 // keys so the renderer never keys off an array index.
-function buildUnifiedRows(): UnifiedRow[] {
-  const beforeLines = tokenizeToLines(PREVIEW_BEFORE.join("\n"), PREVIEW_EXTENSION);
-  const afterLines = tokenizeToLines(PREVIEW_AFTER.join("\n"), PREVIEW_EXTENSION);
+function buildUnifiedRows({ highlightLoaded }: { highlightLoaded: boolean }): UnifiedRow[] {
+  const beforeLines = tokenizePreviewLines({ lines: PREVIEW_BEFORE, highlightLoaded });
+  const afterLines = tokenizePreviewLines({ lines: PREVIEW_AFTER, highlightLoaded });
   const rows: UnifiedRow[] = [];
   for (let index = 0; index < PREVIEW_BEFORE.length; index += 1) {
     if (CHANGED_LINE_INDICES.has(index)) {
@@ -143,7 +155,8 @@ function markerStyle(type: RowType) {
 // inline styles for live-while-typing feedback on the code font.
 export function AppearancePreview({ overrides }: AppearancePreviewProps) {
   const { t } = useTranslation();
-  const rows = useMemo(() => buildUnifiedRows(), []);
+  const highlightLoaded = useHighlightEngine() !== null;
+  const rows = useMemo(() => buildUnifiedRows({ highlightLoaded }), [highlightLoaded]);
   const contentOverride = useMemo(() => buildContentOverride(overrides), [overrides]);
   const codeOverride = useMemo(() => buildCodeOverride(overrides), [overrides]);
   const contentStyle = useMemo(() => [styles.contentSample, contentOverride], [contentOverride]);

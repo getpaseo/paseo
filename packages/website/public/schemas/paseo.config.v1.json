@@ -70,6 +70,33 @@
           },
           "additionalProperties": {}
         },
+        "tools": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "groups": {
+              "type": "object",
+              "properties": {
+                "orchestration": {
+                  "type": "boolean"
+                },
+                "schedules": {
+                  "type": "boolean"
+                },
+                "changeRequests": {
+                  "type": "boolean"
+                },
+                "browser": {
+                  "type": "boolean"
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
         "usage": {
           "type": "object",
           "properties": {
@@ -183,6 +210,9 @@
                 },
                 "additionalProperties": {}
               },
+              "systemPrompt": {
+                "type": "string"
+              },
               "notes": {
                 "type": "string"
               }
@@ -210,7 +240,7 @@
               "type": "boolean"
             },
             "requireProtectedSecurity": {
-              "description": "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to false; older clients still connect while it is off.",
+              "description": "Admit only relay clients that negotiate protected endpoint security (replay protection). Defaults to true; set to false to allow legacy relay clients.",
               "type": "boolean"
             },
             "endpoint": {
@@ -229,18 +259,19 @@
           "additionalProperties": false
         },
         "serviceProxy": {
+          "description": "Deprecated and ignored. Removed in favor of tunnel providers such as Cloudflare Tunnel and Tailscale Funnel.",
           "type": "object",
           "properties": {
             "enabled": {
-              "description": "Compatibility shim. false suppresses optional service proxy listen/public layers only; localhost proxying remains enabled.",
+              "description": "Deprecated and ignored. Removed in favor of tunnel providers.",
               "type": "boolean"
             },
             "listen": {
-              "description": "Optional service-only listener address. Presence enables the standalone service proxy listener.",
+              "description": "Deprecated and ignored. Removed in favor of tunnel providers.",
               "type": "string"
             },
             "publicBaseUrl": {
-              "description": "Optional public base URL for service host aliases.",
+              "description": "Deprecated and ignored. Removed in favor of tunnel providers.",
               "type": "string",
               "format": "uri"
             }
@@ -253,6 +284,74 @@
             "password": {
               "type": "string",
               "pattern": "^\\$2[aby]\\$\\d{2}\\$[./A-Za-z0-9]{53}$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "mcpServer": {
+          "description": "MCP Server: Paseo's tools over HTTP at /mcp for clients outside Paseo.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Serve Paseo tools to outside MCP clients at /mcp. Defaults to false.",
+              "type": "boolean"
+            },
+            "tunnelProviderId": {
+              "description": "Tunnel provider that adds a public HTTPS URL for the MCP Server. Requires auth.bearerTokens or auth.oauth to stay true. null means none.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "publicUrl": {
+              "description": "Your own URL for a reverse proxy or domain in front of the daemon. null means none.",
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uri"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "auth": {
+              "description": "Authentication settings for the MCP Server.",
+              "type": "object",
+              "properties": {
+                "bearerTokens": {
+                  "description": "Accept Bearer tokens created in Paseo. Defaults to true. When this and oauth are both false, /mcp accepts requests without a token and grants them defaultPermissions.",
+                  "type": "boolean"
+                },
+                "oauth": {
+                  "description": "Accept OAuth 2.1 sign-ins, each approved by the owner from a connected device. Defaults to false.",
+                  "type": "boolean"
+                },
+                "defaultPermissions": {
+                  "description": "Permissions granted to every request while bearerTokens and oauth are both false.",
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "daemon.read",
+                      "daemon.manage",
+                      "tunnel.manage",
+                      "access.manage",
+                      "workspace.read",
+                      "workspace.write",
+                      "workspace.manage",
+                      "automation.manage",
+                      "hub.execute"
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
             }
           },
           "additionalProperties": false
@@ -324,6 +423,9 @@
                 "minLength": 1
               },
               "enabled": {
+                "type": "boolean"
+              },
+              "required": {
                 "type": "boolean"
               }
             },
@@ -496,6 +598,12 @@
                   "required": ["id", "label"]
                 }
               },
+              "shownModels": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
               "disallowedTools": {
                 "type": "array",
                 "items": {
@@ -563,6 +671,9 @@
                 "required": ["provider"],
                 "additionalProperties": false
               }
+            },
+            "instructions": {
+              "type": "string"
             }
           },
           "additionalProperties": false

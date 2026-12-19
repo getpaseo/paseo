@@ -47,6 +47,7 @@ export interface DraftOptionsModel {
   applyProfile: (profile: { provider: string; options: ProviderOptions }) => void;
   setRemembered: (remembered: ProviderOptions) => void;
   setOption: (key: string, value: unknown) => void;
+  retainResolvedOption: (key: string, requestKey: string) => ProviderOptions | undefined;
   applyResolved: (resolved: ResolvedDraftOptions) => void;
 }
 
@@ -112,6 +113,17 @@ export function openDraftOptions(input: {
           : { ...current, edits: { ...current.edits, [key]: value } },
       );
     },
+    retainResolvedOption: (key, requestKey) => {
+      const resolved = state.resolved;
+      if (resolved?.requestKey !== requestKey || key in state.edits) return undefined;
+      const value = resolved.options[key];
+      if (value === undefined || !resolved.controls.some((control) => control.key === key)) {
+        return undefined;
+      }
+      const patch = { [key]: value };
+      publish((current) => ({ ...current, edits: { ...current.edits, ...patch } }));
+      return patch;
+    },
     applyResolved: (resolved) =>
       publish((current) => ({
         ...current,
@@ -130,12 +142,21 @@ export function openDraftOptions(input: {
  * and always applies.
  */
 export function ownDraftOptions(state: DraftOptionsState): ProviderOptions | undefined {
-  const controlKeys = new Set((state.resolved?.controls ?? []).map((control) => control.key));
-  const remembered = Object.fromEntries(
-    Object.entries(state.remembered).filter(
-      ([key]) => controlKeys.has(key) && !(key in state.seed),
-    ),
-  );
+  const controls = state.resolved?.controls ?? [];
+  const controlKeys = new Set(controls.map((control) => control.key));
+  const remembered: ProviderOptions = {};
+  for (const control of controls) {
+    if (control.key in state.seed) continue;
+    const value = state.remembered[control.key];
+    // The host resolves select aliases such as a saved "fast" tier.
+    if (
+      control.type === "toggle"
+        ? typeof value === "boolean"
+        : typeof value === "string" && value.length > 0
+    ) {
+      remembered[control.key] = value;
+    }
+  }
   const edits = withoutLostControls(state.edits, state.drawn, controlKeys);
   const own = withoutRemovals({ ...state.seed, ...remembered, ...edits });
   return Object.keys(own).length > 0 ? own : undefined;

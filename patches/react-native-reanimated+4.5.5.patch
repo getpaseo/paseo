@@ -33,3 +33,35 @@ index 48e3771..0fba1af 100644
                  }
              } else {
                  mFabricUIManager.synchronouslyUpdateViewOnUIThread(viewTag, props)
+diff --git a/node_modules/react-native-reanimated/src/layoutReanimation/web/componentUtils.ts b/node_modules/react-native-reanimated/src/layoutReanimation/web/componentUtils.ts
+index 5de550a..57cf02b 100644
+--- a/node_modules/react-native-reanimated/src/layoutReanimation/web/componentUtils.ts
++++ b/node_modules/react-native-reanimated/src/layoutReanimation/web/componentUtils.ts
+@@ -417,2 +417,9 @@
+   const parent = element.offsetParent;
++
++  // Parent layout can move the element between React updates. Measure before
++  // moving its children into the exit clone, while the original is laid out.
++  if (parent) {
++    saveSnapshot(element);
++  }
++
+   const dummy = element.cloneNode() as ReanimatedHTMLElement;
+diff --git a/node_modules/react-native-reanimated/lib/module/layoutReanimation/web/componentUtils.js b/node_modules/react-native-reanimated/lib/module/layoutReanimation/web/componentUtils.js
+index 3185240..f2d53be 100644
+--- a/node_modules/react-native-reanimated/lib/module/layoutReanimation/web/componentUtils.js
++++ b/node_modules/react-native-reanimated/lib/module/layoutReanimation/web/componentUtils.js
+@@ -297,6 +297,13 @@
+ }
+ export function handleExitingAnimation(element, animationConfig) {
+   const parent = element.offsetParent;
++
++  // Parent layout can move the element between React updates. Measure before
++  // moving its children into the exit clone, while the original is laid out.
++  if (parent) {
++    saveSnapshot(element);
++  }
++
+   const dummy = element.cloneNode();
+   dummy.isDummy = true;
+   dummy.style.animationName = '';

@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { Logger } from "pino";
 
 import {
@@ -9,7 +10,7 @@ import type { PaseoToolCatalog } from "./tools/types.js";
 
 export interface AgentProviderRuntime {
   snapshotManager: ProviderSnapshotManager;
-  setPaseoToolCatalog(catalog: Pick<PaseoToolCatalog, "tools"> | null): void;
+  setPaseoToolCatalogFactory(factory: (() => Pick<PaseoToolCatalog, "tools">) | null): void;
   shutdown(): Promise<void>;
 }
 
@@ -31,6 +32,7 @@ export async function createAgentProviderRuntime(
   try {
     await bridge.start();
     const snapshotManager = new ProviderSnapshotManager({
+      catalogCachePath: join(options.paseoHome, "cache", "provider-catalogs.json"),
       ...options.snapshotManager,
       logger: options.logger.child({ module: "provider-snapshot-manager" }),
       openCodeBridge: bridge,
@@ -38,7 +40,7 @@ export async function createAgentProviderRuntime(
     let shutdownPromise: Promise<void> | null = null;
     return {
       snapshotManager,
-      setPaseoToolCatalog: (catalog) => bridge.setManifestCatalog(catalog),
+      setPaseoToolCatalogFactory: (factory) => bridge.setManifestCatalogFactory(factory),
       shutdown: () => {
         shutdownPromise ??= shutdownProviderRuntime(snapshotManager, bridge);
         return shutdownPromise;

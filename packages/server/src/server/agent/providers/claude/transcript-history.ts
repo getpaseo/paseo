@@ -1,3 +1,4 @@
+import { constants as bufferConstants } from "node:buffer";
 import { assignTaskNotificationReplayIds } from "./task-notification-tool-call.js";
 import fs, { type FileHandle } from "node:fs/promises";
 import { setImmediate } from "node:timers/promises";
@@ -12,6 +13,10 @@ import {
   parseClaudeWorkflowRun,
   type ClaudeWorkflowRun,
 } from "./subagents/workflow-replay-source.js";
+
+const READ_CHUNK_BYTES = 1024 * 1024;
+// Async iteration between reads uses microtasks, including work inside the consumer.
+const REPLAY_SLICE_MS = 10;
 
 interface TranscriptEntry extends ClaudeReplayEntry {
   isSidechain?: unknown;
@@ -42,47 +47,68 @@ async function* locatedRecords(
   let offset = 0;
   let pieces: Buffer[] = [];
   let length = 0;
+  let oversized = false;
   while (remaining > 0) {
-    const buffer = Buffer.allocUnsafe(Math.min(64 * 1024, remaining));
+    const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, remaining));
     const { bytesRead: count } = await fd.read(buffer, 0, buffer.length, null);
     if (count === 0) break;
     remaining -= count;
+    let sliceStartedAt = performance.now();
     let start = 0;
     let end: number;
     while ((end = buffer.indexOf(10, start)) !== -1 && end < count) {
-      pieces.push(buffer.subarray(start, end));
+      if (performance.now() - sliceStartedAt >= REPLAY_SLICE_MS) {
+        await setImmediate();
+        sliceStartedAt = performance.now();
+      }
       length += end - start;
-      const entry = parseRecord(Buffer.concat(pieces, length).toString("utf8"));
-      const location = {
-        file,
-        offset,
-        length,
-        timestamp: normalizeProviderReplayTimestamp(entry?.timestamp),
-      };
+      if (!oversized && length <= bufferConstants.MAX_STRING_LENGTH) {
+        pieces.push(buffer.subarray(start, end));
+        const entry = parseRecordBuffer({ pieces, length });
+        if (entry) {
+          yield {
+            entry,
+            location: {
+              file,
+              offset,
+              length,
+              timestamp: normalizeProviderReplayTimestamp(entry.timestamp),
+            },
+          };
+        }
+      }
       offset += length + 1;
       pieces = [];
       length = 0;
-      if (entry) yield { entry, location };
+      oversized = false;
       start = end + 1;
     }
-    // Bound parsing work as well as IO; microtasks alone do not service timers or sockets.
-    await setImmediate();
     if (start < count) {
-      pieces.push(buffer.subarray(start, count));
       length += count - start;
+      // A single JSONL line longer than V8's max string length can never be parsed; drop its
+      // buffered slices immediately while tracking byte length so subsequent line offsets stay exact.
+      if (oversized || length > bufferConstants.MAX_STRING_LENGTH) {
+        oversized = true;
+        pieces = [];
+      } else {
+        pieces.push(buffer.subarray(start, count));
+      }
     }
   }
-  const entry = parseRecord(Buffer.concat(pieces, length).toString("utf8"));
-  if (entry)
-    yield {
-      entry,
-      location: {
-        file,
-        offset,
-        length,
-        timestamp: normalizeProviderReplayTimestamp(entry.timestamp),
-      },
-    };
+  if (!oversized && length > 0 && length <= bufferConstants.MAX_STRING_LENGTH) {
+    const entry = parseRecordBuffer({ pieces, length });
+    if (entry) {
+      yield {
+        entry,
+        location: {
+          file,
+          offset,
+          length,
+          timestamp: normalizeProviderReplayTimestamp(entry.timestamp),
+        },
+      };
+    }
+  }
 }
 
 /** Indexed sources parse only their own records using descriptors owned by this replay. */
@@ -96,25 +122,50 @@ function indexedRecords(
     },
   };
   async function* readEntries(): AsyncGenerator<TranscriptEntry> {
+    const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+    let window: { file: string; offset: number; bytes: Buffer } | undefined;
+    let sliceStartedAt = performance.now();
     for (const location of locations) {
-      const fd = descriptors.get(location.file)!;
-      const buffer = Buffer.allocUnsafe(location.length);
-      let read = 0;
-      while (read < buffer.length) {
-        const { bytesRead: count } = await fd.read(
-          buffer,
-          read,
-          buffer.length - read,
-          location.offset + read,
-        );
-        if (count === 0)
-          throw new Error(`Claude transcript was truncated during replay: ${location.file}`);
-        read += count;
+      if (
+        window?.file !== location.file ||
+        location.offset < window.offset ||
+        location.offset + location.length > window.offset + window.bytes.length
+      ) {
+        const fd = descriptors.get(location.file)!;
+        const buffer = location.length > chunk.length ? Buffer.allocUnsafe(location.length) : chunk;
+        // Read ahead from the next indexed record. The index still owns selection and order,
+        // including sparse sidechains and workflow records sorted across files.
+        window = {
+          file: location.file,
+          offset: location.offset,
+          bytes: await readRecordWindow(fd, buffer, location),
+        };
+        sliceStartedAt = performance.now();
       }
-      const entry = parseRecord(buffer.toString("utf8"));
+      if (performance.now() - sliceStartedAt >= REPLAY_SLICE_MS) {
+        await setImmediate();
+        sliceStartedAt = performance.now();
+      }
+      const start = location.offset - window.offset;
+      const entry = parseRecord(window.bytes.toString("utf8", start, start + location.length));
       if (entry) yield entry;
     }
   }
+}
+
+async function readRecordWindow(
+  fd: FileHandle,
+  buffer: Buffer,
+  location: RecordLocation,
+): Promise<Buffer> {
+  let read = 0;
+  while (read < location.length) {
+    const { bytesRead } = await fd.read(buffer, read, buffer.length - read, location.offset + read);
+    if (bytesRead === 0)
+      throw new Error(`Claude transcript was truncated during replay: ${location.file}`);
+    read += bytesRead;
+  }
+  return buffer.subarray(0, read);
 }
 
 function isToolResult(entry: TranscriptEntry): boolean {
@@ -122,6 +173,21 @@ function isToolResult(entry: TranscriptEntry): boolean {
     Array.isArray(entry.message?.content) &&
     entry.message.content.some((block) => block?.type === "tool_result")
   );
+}
+
+function parseRecordBuffer(input: {
+  pieces: readonly Buffer[];
+  length: number;
+}): TranscriptEntry | null {
+  try {
+    const line =
+      input.pieces.length === 1
+        ? input.pieces[0]!.toString("utf8")
+        : Buffer.concat(input.pieces, input.length).toString("utf8");
+    return parseRecord(line);
+  } catch {
+    return null;
+  }
 }
 
 function parseRecord(line: string): TranscriptEntry | null {

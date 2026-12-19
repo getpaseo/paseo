@@ -7,39 +7,35 @@ import {
   withPluginFocusingAnAgentWithContextUsage,
   withPluginHoldingNewWorkspaceComposer,
   withPluginWritingToAnotherWorkspace,
+  withPluginSettingsFromComposer,
 } from "../support/helpers/plugin-composers-by-reference";
 
-test("a panel in the Explorer inserts at the cursor of the focused agent's composer", async ({
+test("Composer tools inserts a checklist, shows review status, and follows agent focus", async ({
   page,
 }) => {
   test.setTimeout(120_000);
   await withComposerToolsExample(page, async (author) => {
     await author.openComposerToolsInExplorer();
-    await author.typeInComposer("start end", 5);
-    await author.insertChecklistFromPanel();
-    await author.expectComposerText(`start${CHECKLIST} end`);
-  });
-});
 
-test("a Command Center item changes an agent's metadata through its composer", async ({ page }) => {
-  test.setTimeout(120_000);
-  await withComposerToolsExample(page, async (author) => {
-    await author.openComposerToolsInExplorer();
-    await author.expectPanelShowsReview(false);
-    await author.markForReviewFromCommandCenter();
-    await author.expectPanelShowsReview(true);
-  });
-});
+    await test.step("insert a checklist at the cursor", async () => {
+      await author.typeInComposer("start end", 5);
+      await author.insertChecklistFromPanel();
+      await author.expectComposerText(`start${CHECKLIST} end`);
+    });
 
-test("the panel follows which agent is focused", async ({ page }) => {
-  test.setTimeout(120_000);
-  await withComposerToolsExample(page, async (author) => {
-    await author.openComposerToolsInExplorer();
-    await author.expectPanelFocusedAgent(true);
-    await author.focusANewAgentTab();
-    await author.expectPanelFocusedAgent(false);
-    await author.focusTheAgentTab();
-    await author.expectPanelFocusedAgent(true);
+    await test.step("mark the focused agent for review from Command Center", async () => {
+      await author.expectPanelShowsReview(false);
+      await author.markForReviewFromCommandCenter();
+      await author.expectPanelShowsReview(true);
+    });
+
+    await test.step("switch to a draft tab and return to the agent", async () => {
+      await author.expectPanelFocusedAgent(true);
+      await author.focusANewAgentTab();
+      await author.expectPanelFocusedAgent(false);
+      await author.focusTheAgentTab();
+      await author.expectPanelFocusedAgent(true);
+    });
   });
 });
 
@@ -219,5 +215,28 @@ test("focus reaches an agent kept in the Explorer on a compact screen", async ({
     await author.coverExplorerComposerWithFileSheet();
     await author.focusParent();
     await author.expectParentReadyToType();
+  });
+});
+
+test("Settings accepts clicks after a composer plugin closes its dialog and navigates", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await withPluginSettingsFromComposer(page, { width: 1280, height: 800 }, async (flow) => {
+    await flow.openPluginDialog();
+    await flow.openSettingsFromPlugin();
+    await flow.changeSetting();
+    await flow.returnToChat();
+  });
+});
+
+test("Settings accepts clicks after navigation from the compact model sheet", async ({ page }) => {
+  test.setTimeout(120_000);
+  await withPluginSettingsFromComposer(page, { width: 430, height: 900 }, async (flow) => {
+    await flow.openModelSheet();
+    await flow.openPluginDialog();
+    await flow.openSettingsFromPlugin();
+    await flow.changeSetting();
+    await flow.returnToChat();
   });
 });

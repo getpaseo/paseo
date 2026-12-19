@@ -2,10 +2,16 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { test } from "../support/fixtures";
-import { downloadFileFromExplorer, openFileExplorer } from "../support/helpers/file-explorer";
+import {
+  downloadFileFromExplorer,
+  downloadFileFromPreview,
+  openFileFromExplorer,
+  openFileExplorer,
+} from "../support/helpers/file-explorer";
 import { openChangesPanel } from "../support/helpers/workspace-tabs";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { daemonWsRoutePattern, getE2EDaemonPort } from "../support/helpers/daemon-port";
+import { parseWsJsonFrame } from "../support/helpers/ws-frames";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 
 let workspace: SeededWorkspace;
@@ -14,28 +20,26 @@ async function failNextDeleteRequest(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message) as {
-          message?: { type?: string; cwd?: string; path?: string; requestId?: string };
-        };
-        if (envelope.message?.type === "fs.entry.delete.request") {
-          browserSocket.send(
-            JSON.stringify({
-              type: "session",
-              message: {
-                type: "fs.entry.delete.response",
-                payload: {
-                  cwd: envelope.message.cwd,
-                  path: envelope.message.path,
-                  success: false,
-                  error: "Injected delete failure",
-                  requestId: envelope.message.requestId,
-                },
+      const envelope = parseWsJsonFrame<{
+        message?: { type?: string; cwd?: string; path?: string; requestId?: string };
+      }>(message);
+      if (envelope?.message?.type === "fs.entry.delete.request") {
+        browserSocket.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "fs.entry.delete.response",
+              payload: {
+                cwd: envelope.message.cwd,
+                path: envelope.message.path,
+                success: false,
+                error: "Injected delete failure",
+                requestId: envelope.message.requestId,
               },
-            }),
-          );
-          return;
-        }
+            },
+          }),
+        );
+        return;
       }
       serverSocket.send(message);
     });
@@ -48,18 +52,14 @@ async function hideContextActionCapabilities(page: Page): Promise<void> {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => serverSocket.send(message));
     serverSocket.onMessage((message) => {
-      if (typeof message !== "string") {
-        browserSocket.send(message);
-        return;
-      }
-      const envelope = JSON.parse(message) as {
+      const envelope = parseWsJsonFrame<{
         message?: {
           type?: string;
           payload?: { status?: string; features?: Record<string, unknown> };
         };
-      };
+      }>(message);
       if (
-        envelope.message?.type === "status" &&
+        envelope?.message?.type === "status" &&
         envelope.message.payload?.status === "server_info"
       ) {
         envelope.message.payload.features = {
@@ -68,8 +68,10 @@ async function hideContextActionCapabilities(page: Page): Promise<void> {
           fsEntryDuplicate: false,
           checkoutDiscardChanges: false,
         };
+        browserSocket.send(JSON.stringify(envelope));
+        return;
       }
-      browserSocket.send(JSON.stringify(envelope));
+      browserSocket.send(message);
     });
   });
 }
@@ -83,17 +85,15 @@ async function disconnectNextContextAction(page: Page): Promise<{ wait: () => Pr
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message) as { message?: { type?: string } };
-        const type = envelope.message?.type;
-        if (type?.startsWith("fs.entry.") || type === "checkout.discard_changes.request") {
-          resolveRequest?.();
-          void browserSocket.close({
-            code: 1008,
-            reason: "Context action connection failed",
-          });
-          return;
-        }
+      const envelope = parseWsJsonFrame<{ message?: { type?: string } }>(message);
+      const type = envelope?.message?.type;
+      if (type?.startsWith("fs.entry.") || type === "checkout.discard_changes.request") {
+        resolveRequest?.();
+        void browserSocket.close({
+          code: 1008,
+          reason: "Context action connection failed",
+        });
+        return;
       }
       serverSocket.send(message);
     });
@@ -125,7 +125,7 @@ test("creates, renames, copies, and deletes entries through the file explorer", 
 
   await page.getByTestId("files-new-folder").click();
   await expect(nameInput).toBeVisible();
-  const draftRow = nameInput.locator("xpath=..");
+  const draftRow = page.getByTestId("file-explorer-draft-row");
   const placeholderColor = await nameInput.evaluate(
     (input) => getComputedStyle(input, "::placeholder").color,
   );
@@ -461,12 +461,69 @@ test("downloads a file over direct TCP with its original filename and bytes", as
   await gotoWorkspace(page, workspace.workspaceId);
   await openFileExplorer(page);
 
+  const daemonRequest = page.waitForRequest("**/api/files/download?*");
   const downloaded = await downloadFileFromExplorer(page, fileName);
-  const url = new URL(downloaded.url());
-  expect(url.protocol).toBe("http:");
-  expect(url.port).toBe(getE2EDaemonPort());
-  expect(url.pathname).toBe("/api/files/download");
-  expect(url.searchParams.get("token")).toBeTruthy();
+  const requestUrl = new URL((await daemonRequest).url());
+  expect(requestUrl.port).toBe(getE2EDaemonPort());
+  expect(requestUrl.searchParams.get("token")).toBeTruthy();
+  expect(new URL(downloaded.url()).protocol).toBe("blob:");
+  expect(downloaded.suggestedFilename()).toBe(fileName);
+  const savedFile = testInfo.outputPath(fileName);
+  await downloaded.saveAs(savedFile);
+  expect(await downloaded.failure()).toBeNull();
+  expect(await readFile(savedFile)).toEqual(source);
+});
+
+test("keeps the app open and shows the error when the host rejects a download", async ({
+  page,
+}, testInfo) => {
+  const fileName = "removed-during-download.bin";
+  const filePath = path.join(workspace.workspaceDirectory, fileName);
+  const source = Buffer.from([0, 1, 2, 255]);
+  await writeFile(filePath, source);
+  await gotoWorkspace(page, workspace.workspaceId);
+  await openFileExplorer(page);
+  const workspaceUrl = page.url();
+
+  // The file disappears after the token is issued, so the real daemon answers 404.
+  await page.route(
+    "**/api/files/download?*",
+    async (route) => {
+      await rm(filePath);
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await page
+    .getByTestId("file-explorer-tree-scroll")
+    .getByText(fileName, { exact: true })
+    .click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Download", exact: true }).click();
+
+  await expect(
+    page.getByText("Failed to download file (HTTP 404).", { exact: true }),
+  ).toBeVisible();
+  expect(page.url()).toBe(workspaceUrl);
+
+  await writeFile(filePath, source);
+  const downloaded = await downloadFileFromExplorer(page, fileName);
+  const savedFile = testInfo.outputPath(fileName);
+  await downloaded.saveAs(savedFile);
+  expect(await readFile(savedFile)).toEqual(source);
+  expect(page.url()).toBe(workspaceUrl);
+});
+
+test("downloads an unsupported binary from its preview with original filename and bytes", async ({
+  page,
+}, testInfo) => {
+  const fileName = "rapport données.bin";
+  const source = Buffer.from([0, 1, 2, 127, 128, 255, 10]);
+  await writeFile(path.join(workspace.workspaceDirectory, fileName), source);
+  await gotoWorkspace(page, workspace.workspaceId);
+  await openFileExplorer(page);
+  await openFileFromExplorer(page, fileName);
+
+  const downloaded = await downloadFileFromPreview(page);
   expect(downloaded.suggestedFilename()).toBe(fileName);
   const savedFile = testInfo.outputPath(fileName);
   await downloaded.saveAs(savedFile);

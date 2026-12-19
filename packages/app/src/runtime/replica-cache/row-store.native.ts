@@ -9,11 +9,12 @@ import {
 } from "./row-store-sqlite";
 
 export type {
-  ReplicaHostRows,
+  ReplicaHostIndex,
   ReplicaRow,
   ReplicaRowChanges,
   ReplicaRowKey,
   ReplicaRowKind,
+  ReplicaRowSize,
   ReplicaRowStore,
 } from "./row-store";
 export { REPLICA_ROW_STORE_SCHEMA_VERSION, REPLICA_SINGLETON_ROW_ID } from "./row-store-schema";

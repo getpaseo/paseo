@@ -5,6 +5,11 @@ import type { Logger } from "pino";
 import { z } from "zod";
 
 import { writeJsonFileAtomic } from "./atomic-file.js";
+import {
+  existsWorkspaceRegistryOnDisk,
+  loadWorkspaceRecords,
+} from "./workspace-registry-storage.js";
+import { applyRecordPatch } from "./record-patch.js";
 import { areEquivalentPaths } from "../utils/path.js";
 import {
   generateProjectId,
@@ -52,7 +57,7 @@ const PersistedProjectRecordSchema = z.object({
 const PersistedWorkspaceRecordSchema = z.object({
   parentWorkspaceId: z.string().optional(),
   workspaceId: z.string(),
-  projectId: z.string(),
+  projectId: z.string().nullable(),
   cwd: z.string(),
   kind: z.enum(["local_checkout", "worktree", "directory"]),
   displayName: z.string(),
@@ -72,6 +77,7 @@ const PersistedWorkspaceRecordSchema = z.object({
     .nullable()
     .optional()
     .transform((value) => value ?? null),
+  head: z.string().optional(),
   // Exact checkout/worktree root backing cwd. This differs from cwd when the
   // selected project is a subdirectory inside a repository. Persist it so
   // archive and recovery do not need the directory to still exist in order to
@@ -86,7 +92,9 @@ const PersistedWorkspaceRecordSchema = z.object({
     .optional()
     .transform((value) => value ?? null),
   isPaseoOwnedWorktree: z.boolean().default(false),
+  isPaseoOwnedDirectory: z.boolean().default(false),
   mainRepoRoot: z.string().nullable().default(null),
+  worktreeManagerPluginId: z.string().min(1).optional(),
   createdAt: z.string(),
   updatedAt: z.string(),
   archivedAt: z.string().nullable(),
@@ -122,10 +130,13 @@ export interface WorkspaceMutation {
 
 export interface WorkspaceMutationContext {
   expectsInitialAgent?: boolean;
+  publish?: boolean;
+  deferToken?: symbol;
 }
 
 export interface WorkspaceArchiveContext {
   autoArchivedChangeRequestUrl?: string;
+  head?: string;
 }
 
 export interface ProjectMutation {
@@ -163,11 +174,31 @@ export interface WorkspaceRegistry {
   listAll(): Promise<PersistedWorkspaceRecord[]>;
   listActive(): Promise<PersistedWorkspaceRecord[]>;
   get(workspaceId: string): Promise<PersistedWorkspaceRecord | null>;
+  peekSync?(workspaceId: string): PersistedWorkspaceRecord | null | undefined;
   update(
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
   ): Promise<PersistedWorkspaceRecord | null>;
   upsert(record: PersistedWorkspaceRecord, context?: WorkspaceMutationContext): Promise<void>;
+  /**
+   * Hold `workspace_update` broadcasts for an already-active workspace until `publishUpsert`
+   * releases `token`, without hiding the workspace from `WorkspaceDirectory` reads.
+   */
+  deferBroadcast?(workspaceId: string, token: symbol): void;
+  /** Broadcast a previously persisted workspace upsert after dependent state finishes restoring. */
+  publishUpsert?(
+    record: PersistedWorkspaceRecord,
+    context?: Omit<WorkspaceMutationContext, "publish">,
+  ): Promise<void>;
+  /** True while an unarchive persisted the workspace record with `publish: false` and has not published yet. */
+  isPublicationDeferred?(workspaceId: string): boolean;
+  /** True while `workspace_update` broadcasts are held (either deferred publication or deferred broadcast). */
+  isBroadcastDeferred?(workspaceId: string): boolean;
+  /**
+   * Resolves once any in-flight deferred or settling publication for `workspaceId` completes.
+   * Returns true if this call waited on an active publication barrier.
+   */
+  waitForDeferredPublication?(workspaceId: string): Promise<boolean>;
   archive(
     workspaceId: string,
     archivedAt: string,
@@ -178,21 +209,24 @@ export interface WorkspaceRegistry {
   subscribeToMutations?(
     listener: (mutation: WorkspaceMutation) => void | Promise<void>,
   ): () => void;
+  /** Runs while a deferred workspace unarchive is still hidden so sessions can flush dependent agent updates first. */
+  subscribeBeforePublish?(listener: (workspaceId: string) => void | Promise<void>): () => void;
 }
 
 type RegistryRecord = PersistedProjectRecord | PersistedWorkspaceRecord;
 
 class FileBackedRegistry<TRecord extends RegistryRecord> {
-  private readonly filePath: string;
+  protected readonly filePath: string;
   protected readonly logger: Logger;
   private readonly schema: z.ZodType<TRecord, unknown>;
   private readonly getId: (record: TRecord) => string;
   private readonly activeIds = new Set<string>();
   private loaded = false;
+  private loading: Promise<void> | null = null;
   private readonly cache = new Map<string, TRecord>();
   private mutationQueue: Promise<void> = Promise.resolve();
   private mutationsBlockedUntilRestart = false;
-  private readonly writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
+  protected readonly writeRecords: (filePath: string, records: readonly TRecord[]) => Promise<void>;
 
   constructor(options: {
     filePath: string;
@@ -240,6 +274,10 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     return this.cache.get(id) ?? null;
   }
 
+  peekSync(id: string): TRecord | null | undefined {
+    return this.loaded ? (this.cache.get(id) ?? null) : undefined;
+  }
+
   async upsert(record: TRecord): Promise<void> {
     const parsed = this.schema.parse(record);
     await this.mutateCache((records) => {
@@ -281,23 +319,39 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
     });
   }
 
-  private async load(): Promise<void> {
-    if (this.loaded) {
-      return;
-    }
-
-    this.cache.clear();
+  /**
+   * The records on disk when the registry first loads. A subclass whose file needs stricter
+   * handling than "log and start empty" overrides this.
+   */
+  protected async readStoredRecords(): Promise<TRecord[]> {
     try {
       const raw = await fs.readFile(this.filePath, "utf8");
-      const parsed = z.array(this.schema).parse(JSON.parse(raw));
-      for (const record of parsed) {
-        this.cache.set(this.getId(record), record);
-      }
+      return z.array(this.schema).parse(JSON.parse(raw));
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT") {
         this.logger.error({ err: error, filePath: this.filePath }, "Failed to load registry file");
       }
+      return [];
+    }
+  }
+
+  private async load(): Promise<void> {
+    if (this.loaded) {
+      return;
+    }
+    // A failed load is retried by the next caller.
+    this.loading ??= this.loadFromDisk().finally(() => {
+      this.loading = null;
+    });
+    await this.loading;
+  }
+
+  private async loadFromDisk(): Promise<void> {
+    const records = await this.readStoredRecords();
+    this.cache.clear();
+    for (const record of records) {
+      this.cache.set(this.getId(record), record);
     }
     this.rebuildActiveIndex();
     this.loaded = true;
@@ -521,11 +575,25 @@ export class FileBackedWorkspaceRegistry
   private readonly mutationListeners = new Set<
     (mutation: WorkspaceMutation) => void | Promise<void>
   >();
+  private readonly beforePublishListeners = new Set<
+    (workspaceId: string) => void | Promise<void>
+  >();
+  private readonly deferredPublications = new Map<string, Set<symbol>>();
+  private readonly deferredBroadcasts = new Map<string, Set<symbol>>();
+  private readonly settlingPublicationCounts = new Map<string, number>();
+  private readonly deferredWaiters = new Map<string, Set<() => void>>();
 
+  private readonly legacyFilePath: string | null;
+
+  /**
+   * `filePath` is `workspaces.v2.json`. `legacyFilePath` is the `workspaces.json` it replaces,
+   * read once on the first start after an upgrade. See `workspace-registry-storage.ts`.
+   */
   constructor(
     filePath: string,
     logger: Logger,
     options?: {
+      legacyFilePath?: string;
       writeRecords?: (
         filePath: string,
         records: readonly PersistedWorkspaceRecord[],
@@ -540,6 +608,24 @@ export class FileBackedWorkspaceRegistry
       component: "workspaces",
       writeRecords: options?.writeRecords,
     });
+    this.legacyFilePath = options?.legacyFilePath ?? null;
+  }
+
+  override existsOnDisk(): Promise<boolean> {
+    return existsWorkspaceRegistryOnDisk({
+      filePath: this.filePath,
+      legacyFilePath: this.legacyFilePath,
+    });
+  }
+
+  protected override readStoredRecords(): Promise<PersistedWorkspaceRecord[]> {
+    return loadWorkspaceRecords({
+      filePath: this.filePath,
+      legacyFilePath: this.legacyFilePath,
+      schema: PersistedWorkspaceRecordSchema,
+      writeRecords: this.writeRecords,
+      logger: this.logger,
+    });
   }
 
   subscribeToMutations(
@@ -549,13 +635,99 @@ export class FileBackedWorkspaceRegistry
     return () => this.mutationListeners.delete(listener);
   }
 
+  subscribeBeforePublish(listener: (workspaceId: string) => void | Promise<void>): () => void {
+    this.beforePublishListeners.add(listener);
+    return () => this.beforePublishListeners.delete(listener);
+  }
+
+  deferBroadcast(workspaceId: string, token: symbol): void {
+    let tokens = this.deferredBroadcasts.get(workspaceId);
+    if (!tokens) {
+      tokens = new Set();
+      this.deferredBroadcasts.set(workspaceId, tokens);
+    }
+    tokens.add(token);
+  }
+
+  private acquireDeferredPublication(workspaceId: string, token: symbol): void {
+    let tokens = this.deferredPublications.get(workspaceId);
+    if (!tokens) {
+      tokens = new Set();
+      this.deferredPublications.set(workspaceId, tokens);
+    }
+    tokens.add(token);
+  }
+
+  private hasDeferredToken(workspaceId: string, token?: symbol): boolean {
+    const pubTokens = this.deferredPublications.get(workspaceId);
+    if (pubTokens && pubTokens.size > 0 && (!token || pubTokens.has(token))) return true;
+    const broadcastTokens = this.deferredBroadcasts.get(workspaceId);
+    if (broadcastTokens && broadcastTokens.size > 0 && (!token || broadcastTokens.has(token))) {
+      return true;
+    }
+    return false;
+  }
+
+  private clearAllDeferredHolds(workspaceId: string): void {
+    this.deferredPublications.delete(workspaceId);
+    this.deferredBroadcasts.delete(workspaceId);
+  }
+
+  private resolveDeferredWaitersIfSettled(workspaceId: string): void {
+    if (
+      this.isBroadcastDeferred(workspaceId) ||
+      (this.settlingPublicationCounts.get(workspaceId) ?? 0) > 0
+    ) {
+      return;
+    }
+    const waiters = this.deferredWaiters.get(workspaceId);
+    if (!waiters) return;
+    this.deferredWaiters.delete(workspaceId);
+    for (const resolve of waiters) {
+      resolve();
+    }
+  }
+
+  private releaseDeferredPublication(
+    workspaceId: string,
+    token?: symbol,
+    options?: { resolveWaiters?: boolean },
+  ): void {
+    const releaseFrom = (store: Map<string, Set<symbol>>): boolean => {
+      const tokens = store.get(workspaceId);
+      if (!tokens) return false;
+      if (token) {
+        if (!tokens.delete(token)) return false;
+      } else {
+        const first = tokens.values().next().value;
+        if (!first) return false;
+        tokens.delete(first);
+      }
+      if (tokens.size === 0) {
+        store.delete(workspaceId);
+      }
+      return true;
+    };
+    if (!releaseFrom(this.deferredPublications)) {
+      releaseFrom(this.deferredBroadcasts);
+    }
+    if (options?.resolveWaiters !== false) {
+      this.resolveDeferredWaitersIfSettled(workspaceId);
+    }
+  }
+
   override async update(
     workspaceId: string,
     updater: (record: PersistedWorkspaceRecord) => PersistedWorkspaceRecord,
   ): Promise<PersistedWorkspaceRecord | null> {
     const workspace = await super.update(workspaceId, updater);
-    if (workspace) {
+    if (!workspace) return null;
+    if (workspace.archivedAt) {
+      this.clearAllDeferredHolds(workspaceId);
+    }
+    if (!this.isBroadcastDeferred(workspaceId)) {
       await this.notifyMutation({ kind: "upsert", workspaceId, workspace });
+      this.resolveDeferredWaitersIfSettled(workspaceId);
     }
     return workspace;
   }
@@ -564,13 +736,113 @@ export class FileBackedWorkspaceRegistry
     record: PersistedWorkspaceRecord,
     context?: WorkspaceMutationContext,
   ): Promise<void> {
+    if (context?.publish === false) {
+      const token = context.deferToken ?? Symbol("workspace-defer");
+      this.acquireDeferredPublication(record.workspaceId, token);
+      try {
+        await super.upsert(record);
+      } catch (error) {
+        this.releaseDeferredPublication(record.workspaceId, token);
+        throw error;
+      }
+      return;
+    }
     await super.upsert(record);
-    await this.notifyMutation({
-      kind: "upsert",
-      workspaceId: record.workspaceId,
-      workspace: record,
-      ...(context?.expectsInitialAgent ? { expectsInitialAgent: true } : {}),
-    });
+    if (record.archivedAt) {
+      this.clearAllDeferredHolds(record.workspaceId);
+    }
+    if (this.isBroadcastDeferred(record.workspaceId)) {
+      return;
+    }
+    try {
+      await this.notifyMutation({
+        kind: "upsert",
+        workspaceId: record.workspaceId,
+        workspace: record,
+        ...(context?.expectsInitialAgent ? { expectsInitialAgent: true } : {}),
+      });
+    } finally {
+      this.resolveDeferredWaitersIfSettled(record.workspaceId);
+    }
+  }
+
+  async publishUpsert(
+    record: PersistedWorkspaceRecord,
+    context?: Omit<WorkspaceMutationContext, "publish">,
+  ): Promise<void> {
+    const token = context?.deferToken;
+    if (!this.hasDeferredToken(record.workspaceId, token)) {
+      return;
+    }
+    const workspaceId = record.workspaceId;
+    this.settlingPublicationCounts.set(
+      workspaceId,
+      (this.settlingPublicationCounts.get(workspaceId) ?? 0) + 1,
+    );
+    // Keep the workspace deferred until every session finishes flushing dependent agent
+    // updates, so no per-agent workspace update can race ahead of remaining agents.
+    try {
+      let stillOwnedAfterHook = false;
+      try {
+        await this.notifyBeforePublish(workspaceId);
+        stillOwnedAfterHook = this.hasDeferredToken(workspaceId, token);
+      } finally {
+        if (this.hasDeferredToken(workspaceId, token)) {
+          this.releaseDeferredPublication(workspaceId, token, { resolveWaiters: false });
+        }
+      }
+      if (!stillOwnedAfterHook || this.isBroadcastDeferred(workspaceId)) {
+        return;
+      }
+      const current = await this.get(workspaceId);
+      if (!current || current.archivedAt) {
+        return;
+      }
+      await this.notifyMutation({
+        kind: "upsert",
+        workspaceId: current.workspaceId,
+        workspace: current,
+        ...(context?.expectsInitialAgent ? { expectsInitialAgent: true } : {}),
+      });
+    } finally {
+      const remaining = (this.settlingPublicationCounts.get(workspaceId) ?? 1) - 1;
+      if (remaining <= 0) {
+        this.settlingPublicationCounts.delete(workspaceId);
+      } else {
+        this.settlingPublicationCounts.set(workspaceId, remaining);
+      }
+      this.resolveDeferredWaitersIfSettled(workspaceId);
+    }
+  }
+
+  isPublicationDeferred(workspaceId: string): boolean {
+    return (this.deferredPublications.get(workspaceId)?.size ?? 0) > 0;
+  }
+
+  isBroadcastDeferred(workspaceId: string): boolean {
+    return (
+      this.isPublicationDeferred(workspaceId) ||
+      (this.deferredBroadcasts.get(workspaceId)?.size ?? 0) > 0
+    );
+  }
+
+  async waitForDeferredPublication(workspaceId: string): Promise<boolean> {
+    let waited = false;
+    while (
+      this.isBroadcastDeferred(workspaceId) ||
+      (this.settlingPublicationCounts.get(workspaceId) ?? 0) > 0
+    ) {
+      waited = true;
+      await new Promise<void>((resolve) => {
+        let waiters = this.deferredWaiters.get(workspaceId);
+        if (!waiters) {
+          waiters = new Set();
+          this.deferredWaiters.set(workspaceId, waiters);
+        }
+        waiters.add(resolve);
+      });
+    }
+    return waited;
   }
 
   async archive(
@@ -586,6 +858,7 @@ export class FileBackedWorkspaceRegistry
           ...existing,
           updatedAt: archivedAt,
           archivedAt,
+          head: context?.head,
           ...(context?.autoArchivedChangeRequestUrl
             ? { autoArchivedChangeRequestUrl: context.autoArchivedChangeRequestUrl }
             : {}),
@@ -593,14 +866,24 @@ export class FileBackedWorkspaceRegistry
       ];
     });
     if (!workspace) return false;
-    await this.notifyMutation({ kind: "archive", workspaceId, workspace });
+    this.clearAllDeferredHolds(workspaceId);
+    try {
+      await this.notifyMutation({ kind: "archive", workspaceId, workspace });
+    } finally {
+      this.resolveDeferredWaitersIfSettled(workspaceId);
+    }
     return true;
   }
 
   override async remove(workspaceId: string): Promise<void> {
     const workspace = await this.removeIfPresent(workspaceId);
     if (!workspace) return;
-    await this.notifyMutation({ kind: "remove", workspaceId, workspace });
+    this.clearAllDeferredHolds(workspaceId);
+    try {
+      await this.notifyMutation({ kind: "remove", workspaceId, workspace });
+    } finally {
+      this.resolveDeferredWaitersIfSettled(workspaceId);
+    }
   }
 
   async commitWorkspaceLabelMutation<TResult>(input: {
@@ -631,9 +914,11 @@ export class FileBackedWorkspaceRegistry
     );
     if (input.publish !== false) {
       await Promise.all(
-        changed.map((workspace) =>
-          this.notifyMutation({ kind: "upsert", workspaceId: workspace.workspaceId, workspace }),
-        ),
+        changed
+          .filter((workspace) => !this.isBroadcastDeferred(workspace.workspaceId))
+          .map((workspace) =>
+            this.notifyMutation({ kind: "upsert", workspaceId: workspace.workspaceId, workspace }),
+          ),
       );
     }
     return committed.result;
@@ -641,6 +926,21 @@ export class FileBackedWorkspaceRegistry
 
   blockAllMutationsUntilRestart(): void {
     this.freezeMutationsUntilRestart();
+  }
+
+  private async notifyBeforePublish(workspaceId: string): Promise<void> {
+    await Promise.all(
+      [...this.beforePublishListeners].map(async (listener) => {
+        try {
+          await listener(workspaceId);
+        } catch (error) {
+          this.logger.error(
+            { err: error, workspaceId },
+            "Workspace before-publish listener failed",
+          );
+        }
+      }),
+    );
   }
 
   private async notifyMutation(mutation: WorkspaceMutation): Promise<void> {
@@ -685,7 +985,7 @@ export function resolveProjectDisplayName(record: PersistedProjectRecord): strin
 export function createPersistedWorkspaceRecord(input: {
   parentWorkspaceId?: string;
   workspaceId: string;
-  projectId: string;
+  projectId: string | null;
   cwd: string;
   kind: PersistedWorkspaceKind;
   displayName: string;
@@ -694,7 +994,9 @@ export function createPersistedWorkspaceRecord(input: {
   worktreeRoot?: string | null;
   baseBranch?: string | null;
   isPaseoOwnedWorktree?: boolean;
+  isPaseoOwnedDirectory?: boolean;
   mainRepoRoot?: string | null;
+  worktreeManagerPluginId?: string | null;
   createdAt: string;
   updatedAt: string;
   archivedAt?: string | null;
@@ -705,7 +1007,7 @@ export function createPersistedWorkspaceRecord(input: {
   untrustedSource?: UntrustedWorkspaceSource;
   background?: boolean;
 }): PersistedWorkspaceRecord {
-  const { background, ...rest } = input;
+  const { background, worktreeManagerPluginId, ...rest } = input;
   return PersistedWorkspaceRecordSchema.parse({
     ...rest,
     background: background ?? false,
@@ -714,10 +1016,15 @@ export function createPersistedWorkspaceRecord(input: {
     worktreeRoot: input.worktreeRoot ?? null,
     baseBranch: input.baseBranch ?? null,
     isPaseoOwnedWorktree: input.isPaseoOwnedWorktree ?? false,
+    isPaseoOwnedDirectory: input.isPaseoOwnedDirectory ?? false,
     mainRepoRoot: input.mainRepoRoot ?? null,
+    ...(worktreeManagerPluginId ? { worktreeManagerPluginId } : {}),
     archivedAt: input.archivedAt ?? null,
     autoArchivedChangeRequestUrl: input.autoArchivedChangeRequestUrl ?? null,
     pinnedAt: input.pinnedAt ?? null,
+    ...(input.metadata !== undefined
+      ? { metadata: applyRecordPatch<JsonValue>({}, input.metadata) }
+      : {}),
   });
 }
 

@@ -1,7 +1,8 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { createRequire } from "node:module";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, relative, resolve, sep } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { compileValidationAot, loadZodAotCompiler } from "./compile-validation-aot.mjs";
+import { generateMessageDefaultsModule } from "./extract-message-defaults.mjs";
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const envelopeSource = resolve(packageRoot, "src/validation/ws-outbound-envelope.ts");
@@ -11,86 +12,18 @@ const runtimeSchemaMetadata = resolve(
   "src/generated/validation/ws-outbound-schema-metadata.ts",
 );
 const output = resolve(packageRoot, "src/generated/validation/ws-outbound.aot.ts");
+const defaultsOutput = resolve(packageRoot, "src/generated/validation/message-defaults.ts");
 
-const require = createRequire(import.meta.url);
-const zodAotEntry = require.resolve("zod-aot");
-const zodAotRoot = resolve(dirname(zodAotEntry), "..");
-const emitterPath = resolve(zodAotRoot, "dist/cli/emitter.js");
-const discriminatedUnionPath = resolve(
-  zodAotRoot,
-  "dist/core/codegen/schemas/discriminated-union.js",
-);
-
-async function ensureZodAotRuntimeImportExtensionPatch() {
-  const emitter = await readFile(emitterPath, "utf8");
-  if (emitter.includes('sourceRelPath.endsWith(".js")')) {
-    return;
-  }
-
-  const before = 'let importPath = sourceRelPath.replace(/\\.[cm]?[jt]sx?$/, "");';
-  const after =
-    'let importPath = sourceRelPath.endsWith(".js")\n        ? sourceRelPath\n        : sourceRelPath.replace(/\\.[cm]?[jt]sx?$/, "");';
-  if (!emitter.includes(before)) {
-    throw new Error("zod-aot emitter shape changed; update the runtime import extension patch");
-  }
-  await writeFile(emitterPath, emitter.replace(before, after));
-}
-
-async function ensureZodAotDiscriminatedUnionOutputPatch() {
-  let discriminatedUnionEmitter = await readFile(discriminatedUnionPath, "utf8");
-  if (
-    discriminatedUnionEmitter.includes(
-      "const needsOutputPropagation = ir.options.some(hasMutation);",
-    )
-  ) {
-    return;
-  }
-
-  const importBefore = 'import { escapeString } from "../context.js";';
-  const importAfter = 'import { escapeString, hasMutation } from "../context.js";';
-  const outputFlagBefore = "const discKey = escapeString(ir.discriminator);\n    let code = emit `";
-  const outputFlagAfter =
-    "const discKey = escapeString(ir.discriminator);\n    const needsOutputPropagation = ir.options.some(hasMutation);\n    let code = emit `";
-  const propagationBefore =
-    "        ${g.visit(option, { input: objVar, output: objVar })}\n        break;`;";
-  const propagationAfter =
-    '        ${g.visit(option, { input: objVar, output: objVar })}\n        ${needsOutputPropagation ? `${g.output}=${objVar};` : ""}\n        break;`;';
-
-  if (
-    !discriminatedUnionEmitter.includes(importBefore) ||
-    !discriminatedUnionEmitter.includes(outputFlagBefore) ||
-    !discriminatedUnionEmitter.includes(propagationBefore)
-  ) {
-    throw new Error("zod-aot discriminated-union emitter shape changed; update the output patch");
-  }
-
-  discriminatedUnionEmitter = discriminatedUnionEmitter
-    .replace(importBefore, importAfter)
-    .replace(outputFlagBefore, outputFlagAfter)
-    .replace(propagationBefore, propagationAfter);
-  await writeFile(discriminatedUnionPath, discriminatedUnionEmitter);
-}
-
-await Promise.all([
-  ensureZodAotRuntimeImportExtensionPatch(),
-  ensureZodAotDiscriminatedUnionOutputPatch(),
-]);
-
-const [
-  { loadSourceFile },
-  { discoverSchemas },
-  { compileSchemas },
-  { generateCompiledFileContent },
-] = await Promise.all([
-  import(pathToFileURL(resolve(zodAotRoot, "dist/loader.js")).href),
-  import(pathToFileURL(resolve(zodAotRoot, "dist/discovery.js")).href),
-  import(pathToFileURL(resolve(zodAotRoot, "dist/core/pipeline.js")).href),
-  import(pathToFileURL(resolve(zodAotRoot, "dist/cli/emitter.js")).href),
-]);
+const { loadSourceFile, discoverSchemas } = await loadZodAotCompiler();
 
 // One compiled validator per session message plus a tag-only envelope. zod-aot emits one function
 // per compiled schema, so this keeps every generated function small enough for V8 to optimize cheaply.
-const { sessionOutboundMessageOptions } = await loadSourceFile(envelopeSource, { cacheBust: true });
+const {
+  sessionOutboundMessageOptions,
+  sessionInboundMessageOptions,
+  agentSnapshotPayloadSchema,
+  legacySchemaTransformDefaults,
+} = await loadSourceFile(envelopeSource, { cacheBust: true });
 const sessionTags = sessionOutboundMessageOptions.map((option) => option.shape.type.value);
 function sessionExport(index) {
   return `SessionOutboundMessage${index}`;
@@ -141,17 +74,12 @@ if (schemas.length !== sessionTags.length + 1) {
   );
 }
 
-const compiled = compileSchemas(schemas, { mode: "inline" });
 const runtimeImportPath = relative(dirname(output), runtimeSchemaMetadata)
   .replace(/\.[cm]?[jt]sx?$/, ".js")
   .split(sep)
   .join("/");
-const content = generateCompiledFileContent(compiled, runtimeImportPath, {
-  zodCompat: false,
-}).replace(
-  "// AUTO-GENERATED by zod-aot — DO NOT EDIT",
-  "// @ts-nocheck\n// AUTO-GENERATED by zod-aot — DO NOT EDIT",
-);
+// Uses getpaseo/zod-aot v0.21.9-paseo.1 (dedupe + lazy) until upstream PRs wakita181009/zod-aot#330, #331, #332 land.
+const content = await compileValidationAot(schemas, runtimeImportPath);
 const sessionMessageValidators = [
   "export const SessionOutboundMessageValidators = {",
   ...sessionTags.map((tag, index) => `  ${JSON.stringify(tag)}: ${sessionExport(index)},`),
@@ -162,6 +90,14 @@ const sessionMessageValidators = [
 await mkdir(dirname(output), { recursive: true });
 await writeFile(output, `${content}\n${sessionMessageValidators}`);
 
+const generatedDefaults = generateMessageDefaultsModule({
+  sessionOutboundMessageOptions,
+  sessionInboundMessageOptions,
+  agentSnapshotPayloadSchema,
+  legacySchemaTransformDefaults,
+});
+await writeFile(defaultsOutput, generatedDefaults.content);
+
 console.info(
-  `generated ${relative(packageRoot, output)}: envelope + ${sessionTags.length} session message validators`,
+  `generated ${relative(packageRoot, output)}: envelope + ${sessionTags.length} session message validators; ${relative(packageRoot, defaultsOutput)}: ${generatedDefaults.outboundCount} outbound + ${generatedDefaults.inboundCount} inbound default tables`,
 );

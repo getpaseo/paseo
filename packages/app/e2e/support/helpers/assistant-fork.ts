@@ -1,6 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import { scrollAgentChatToBottom } from "./agent-bottom-anchor";
 import { getE2EDaemonPort } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 
 type WebSocketMessage = string | Buffer;
 
@@ -14,13 +15,9 @@ interface ForkContextResponsePayload {
 }
 
 function readSessionMessage(message: WebSocketMessage): SessionMessage | null {
-  if (typeof message !== "string") return null;
-  try {
-    const envelope = JSON.parse(message) as { type?: unknown; message?: SessionMessage };
-    return envelope.type === "session" ? (envelope.message ?? null) : envelope;
-  } catch {
-    return null;
-  }
+  const envelope = parseWsJsonFrame<{ type?: unknown; message?: SessionMessage }>(message);
+  if (!envelope) return null;
+  return envelope.type === "session" ? (envelope.message ?? null) : envelope;
 }
 
 export function observeForkAttachment(page: Page): {
@@ -56,11 +53,20 @@ function inFlightTurn(page: Page) {
   return page.getByTestId("turn-working-indicator");
 }
 
+/**
+ * Presses a fork trigger until its menu shows.
+ *
+ * The in-flight turn's trigger sits below text that is still streaming in. While the chat is
+ * shorter than the viewport, each new line moves the trigger down. A line that arrives between
+ * the press and the release moves the trigger away from the pointer, so the press opens nothing,
+ * and the next press lands on the trigger where it is now.
+ */
 async function openForkMenu(page: Page, trigger: ReturnType<Page["getByRole"]>): Promise<void> {
-  await trigger.click();
-  await expect(page.getByRole("menuitem", { name: "Fork in a new tab" })).toBeVisible({
-    timeout: 10_000,
-  });
+  const forkInNewTab = page.getByRole("menuitem", { name: "Fork in a new tab" });
+  await expect(async () => {
+    await trigger.click({ timeout: 5_000 });
+    await expect(forkInNewTab).toBeVisible({ timeout: 5_000 });
+  }).toPass({ timeout: 30_000 });
 }
 
 export async function openMostRecentAssistantForkMenu(page: Page): Promise<void> {

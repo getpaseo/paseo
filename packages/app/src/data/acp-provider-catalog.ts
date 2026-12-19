@@ -16,16 +16,6 @@ export interface AcpProviderCatalogEntry {
 
 const CATALOG_DATA = [
   {
-    id: "agoragentic-acp",
-    title: "Agoragentic",
-    description:
-      "Agent marketplace with 174+ AI capabilities. Browse, invoke, and pay for agent services settled in USDC on Base L2.",
-    version: "1.3.6",
-    iconId: "agoragentic-acp",
-    installLink: "https://agoragentic.com",
-    command: ["npx", "-y", "agoragentic-mcp@1.3.6", "--acp"],
-  },
-  {
     id: "amp-acp",
     title: "Amp",
     description: "ACP wrapper for Amp - the frontier coding agent",
@@ -161,10 +151,10 @@ const CATALOG_DATA = [
     id: "factory-droid",
     title: "Factory Droid",
     description: "Factory Droid - AI coding agent powered by Factory AI",
-    version: "0.249.0",
+    version: "1.20.0",
     iconId: "factory-droid",
     installLink: "https://factory.ai/product/cli",
-    command: ["npx", "-y", "droid@0.249.0", "exec", "--output-format", "acp-daemon"],
+    command: ["npx", "-y", "droid@1.20.0", "exec", "--output-format", "acp-daemon"],
     env: {
       DROID_DISABLE_AUTO_UPDATE: "true",
       FACTORY_DROID_AUTO_UPDATE_ENABLED: "false",
@@ -224,6 +214,7 @@ const CATALOG_DATA = [
   },
   {
     id: "goose",
+    bundledProvider: { hostFeature: "gooseProvider" },
     title: "goose",
     description: "A local, extensible, open source AI agent that automates engineering tasks",
     version: "1.33.1",
@@ -243,6 +234,7 @@ const CATALOG_DATA = [
   },
   {
     id: "hermes",
+    bundledProvider: { hostFeature: "hermesProvider" },
     title: "Hermes",
     description: "Nous Research self-improving AI agent",
     version: "manual",

@@ -4,7 +4,13 @@ import { File } from "expo-file-system";
 import { getDesktopHost, isElectronRuntime } from "@/desktop/host";
 import { isWeb } from "@/constants/platform";
 import { getMimeTypeFromPath } from "@/attachments/file-types";
-import { readDesktopFileBytes, type SelectedFile } from "@/attachments/selected-file";
+import { FILE_UPLOAD_MAX_BYTES } from "@/attachments/upload-limit";
+import { i18n } from "@/i18n/i18next";
+import {
+  readDesktopFileBytes,
+  selectedFileFromWebFile,
+  type SelectedFile,
+} from "@/attachments/selected-file";
 
 async function pickFilesWithDesktopDialog(): Promise<SelectedFile[] | null> {
   const dialog = getDesktopHost()?.dialog;
@@ -52,15 +58,7 @@ function pickFilesWithWebInput(): Promise<SelectedFile[] | null> {
         return;
       }
 
-      const result: SelectedFile[] = [];
-      for (const file of files) {
-        result.push({
-          fileName: file.name,
-          mimeType: file.type || getMimeTypeFromPath(file.name),
-          readBytes: async () => new Uint8Array(await file.arrayBuffer()),
-        });
-      }
-      resolve(result);
+      resolve(files.map(selectedFileFromWebFile));
     });
 
     input.addEventListener("cancel", () => {
@@ -87,11 +85,39 @@ async function pickFilesWithDocumentPicker(): Promise<SelectedFile[] | null> {
     return null;
   }
 
-  return result.assets.map((asset) => ({
+  return result.assets.map((asset) => selectedFileFromPickerAsset({ asset, files: nativeFiles }));
+}
+
+export interface PickedFileAccess {
+  size(uri: string): number;
+  bytes(uri: string): Promise<Uint8Array>;
+}
+
+const nativeFiles: PickedFileAccess = {
+  size: (uri) => new File(uri).size,
+  bytes: (uri) => new File(uri).bytes(),
+};
+
+export function selectedFileFromPickerAsset(input: {
+  asset: Pick<DocumentPicker.DocumentPickerAsset, "name" | "mimeType" | "size" | "uri">;
+  files: PickedFileAccess;
+}): SelectedFile {
+  const { asset, files } = input;
+  return {
     fileName: asset.name,
     mimeType: asset.mimeType ?? getMimeTypeFromPath(asset.name),
-    readBytes: () => new File(asset.uri).bytes(),
-  }));
+    readBytes: async () => {
+      // Android File.bytes() holds the whole file in the Java heap, so an oversized file must be
+      // rejected before it is read. The picker reports no size on Android when the provider has
+      // none, and 0 on iOS when it cannot stat the file, so fall back to the cached copy.
+      if ((asset.size || files.size(asset.uri)) > FILE_UPLOAD_MAX_BYTES) {
+        throw new Error(
+          i18n.t("composer.errors.fileTooLarge", { size: "50MB", fileName: asset.name }),
+        );
+      }
+      return files.bytes(asset.uri);
+    },
+  };
 }
 
 export function useFilePicker() {

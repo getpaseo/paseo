@@ -1,22 +1,21 @@
 import { Fragment, useMemo, type ReactElement } from "react";
 import { withUnistyles } from "react-native-unistyles";
-import {
-  ArrowRightToLine,
-  Copy,
-  CopyPlus,
-  Download,
-  ExternalLink,
-  FilePlus,
-  FileText,
-  FolderMinus,
-  FolderOpen,
-  FolderPlus,
-  MessageSquarePlus,
-  Pencil,
-  Trash2,
-  Undo2,
-  type LucideIcon,
-} from "lucide-react-native";
+import type { LucideIcon } from "lucide-react-native";
+import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
+import Copy from "lucide-react-native/icons/copy";
+import CopyPlus from "lucide-react-native/icons/copy-plus";
+import Download from "lucide-react-native/icons/download";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import FilePlus from "lucide-react-native/icons/file-plus";
+import FileText from "lucide-react-native/icons/file-text";
+import FolderMinus from "lucide-react-native/icons/folder-minus";
+import FolderOpen from "lucide-react-native/icons/folder-open";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
+import FolderTree from "lucide-react-native/icons/folder-tree";
+import MessageSquarePlus from "lucide-react-native/icons/message-square-plus";
+import Pencil from "lucide-react-native/icons/pencil";
+import Trash2 from "lucide-react-native/icons/trash";
+import Undo2 from "lucide-react-native/icons/undo-2";
 import { useTranslation } from "react-i18next";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import {
@@ -55,6 +54,8 @@ interface FileActionsContextMenuContentProps {
   onOpenInEditor?: () => void;
   editorTargetName?: string;
   onOpenToSide?: () => void;
+  /** Only for a row listed outside the tree, such as a filter match. */
+  onRevealInFiles?: () => void;
   onCopyPath?: () => void;
   onCopyRelativePath?: () => void;
   onReveal?: () => void;
@@ -82,6 +83,7 @@ export function FileActionsContextMenuContent({
   onOpenInEditor,
   editorTargetName,
   onOpenToSide,
+  onRevealInFiles,
   onCopyPath,
   onCopyRelativePath,
   onReveal,
@@ -156,6 +158,12 @@ export function FileActionsContextMenuContent({
         group: "open",
         label: t("workspace.fileActions.openToSide"),
         icon: ArrowRightToLine,
+      }),
+      optionalFileAction(true, onRevealInFiles, {
+        key: "reveal-in-files",
+        group: "open",
+        label: t("workspace.fileActions.revealInFiles"),
+        icon: FolderTree,
       }),
       onCopyPath
         ? {
@@ -265,6 +273,7 @@ export function FileActionsContextMenuContent({
     onOpenToSide,
     onRename,
     onReveal,
+    onRevealInFiles,
     onRevert,
     revealTargetName,
     t,

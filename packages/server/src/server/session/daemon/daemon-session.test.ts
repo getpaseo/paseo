@@ -13,6 +13,11 @@ import type { ProviderAvailability } from "../../agent/agent-manager.js";
 import type { HubRelationshipManagement } from "../../hub/relationship-controller.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 import type { DaemonConfigReloadResult } from "../../daemon-config-store.js";
+import {
+  OWNER_PERMISSIONS,
+  PermissionCeilingError,
+  type DaemonPermission,
+} from "../../authorization/index.js";
 
 const tempDirs: string[] = [];
 
@@ -40,8 +45,11 @@ function makeSubsystem(overrides: {
   serverId?: string;
   daemonVersion?: string;
   daemonRuntimeConfig?: DaemonRuntimeConfig;
-  listProviderAvailability?: () => Promise<ProviderAvailability[]>;
+  listProviderAvailability?: (options?: {
+    forceRefresh?: boolean;
+  }) => Promise<ProviderAvailability[]>;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
+  getPermissions?: () => readonly DaemonPermission[];
   hubRelationships?: HubRelationshipManagement;
   reloadConfig?: () => Promise<DaemonConfigReloadResult>;
 }) {
@@ -64,6 +72,7 @@ function makeSubsystem(overrides: {
     listWorkspaces: async () => [],
     listProviderAvailability: overrides.listProviderAvailability ?? (async () => []),
     getWebSocketRuntimeMetrics: overrides.getWebSocketRuntimeMetrics,
+    getPermissions: overrides.getPermissions ?? (() => OWNER_PERMISSIONS),
     hubRelationships: overrides.hubRelationships,
     reloadConfig:
       overrides.reloadConfig ??
@@ -135,11 +144,14 @@ describe("DaemonSession", () => {
         connect: async () => {
           throw new Error("Hub rejected enrollment (401)");
         },
+        updatePermissions: async () => {
+          throw new PermissionCeilingError(["hub.execute"]);
+        },
         status: () => ({
           state: "not_connected",
           daemonId: null,
           hubOrigin: null,
-          scopes: [],
+          permissions: [],
           connectedAt: null,
           lastError: null,
         }),
@@ -154,6 +166,13 @@ describe("DaemonSession", () => {
       requestId: "connect-1",
       hubUrl: "https://hub.test",
       token: "token",
+      permissions: [],
+    });
+    await subsystem.handleHubRelationshipRequest({
+      type: "hub.management.daemon.permissions.update.request",
+      requestId: "update-1",
+      grant: ["hub.execute"],
+      revoke: [],
     });
     await subsystem.handleHubRelationshipRequest({
       type: "hub.management.daemon.disconnect.request",
@@ -174,6 +193,15 @@ describe("DaemonSession", () => {
       {
         type: "rpc_error",
         payload: {
+          requestId: "update-1",
+          requestType: "hub.management.daemon.permissions.update.request",
+          error: "Caller lacks permission to grant: hub.execute",
+          code: "access_denied",
+        },
+      },
+      {
+        type: "rpc_error",
+        payload: {
           requestId: "disconnect-1",
           requestType: "hub.management.daemon.disconnect.request",
           error: "Hub revocation failed (503)",
@@ -181,6 +209,57 @@ describe("DaemonSession", () => {
         },
       },
     ]);
+  });
+
+  test("Hub relationship requests pass live callerPermissions from getPermissions", async () => {
+    let currentPermissions: DaemonPermission[] = [
+      "tunnel.manage",
+      "access.manage",
+      "workspace.read",
+    ];
+    const connectCalls: Array<readonly DaemonPermission[]> = [];
+    const updateCalls: Array<readonly DaemonPermission[]> = [];
+    const status = {
+      state: "connected" as const,
+      daemonId: "daemon-1",
+      hubOrigin: "https://hub.test",
+      permissions: ["workspace.read"] as DaemonPermission[],
+      connectedAt: "2026-12-10T00:00:00.000Z",
+      lastError: null,
+    };
+    const { subsystem } = makeSubsystem({
+      getPermissions: () => currentPermissions,
+      hubRelationships: {
+        connect: async (input) => {
+          connectCalls.push(input.callerPermissions());
+          return status;
+        },
+        updatePermissions: async (input) => {
+          updateCalls.push(input.callerPermissions());
+          return status;
+        },
+        status: () => status,
+        disconnect: async () => ({ status }),
+      },
+    });
+
+    await subsystem.handleHubRelationshipRequest({
+      type: "hub.management.daemon.connect.request",
+      requestId: "connect-live",
+      hubUrl: "https://hub.test",
+      token: "token",
+      permissions: ["workspace.read"],
+    });
+    currentPermissions = ["access.manage", "daemon.read"];
+    await subsystem.handleHubRelationshipRequest({
+      type: "hub.management.daemon.permissions.update.request",
+      requestId: "update-live",
+      grant: ["daemon.read"],
+      revoke: [],
+    });
+
+    expect(connectCalls).toEqual([["tunnel.manage", "access.manage", "workspace.read"]]);
+    expect(updateCalls).toEqual([["access.manage", "daemon.read"]]);
   });
 
   test("status reports identity, runtime config, and providers with errors normalized to null", async () => {
@@ -216,6 +295,28 @@ describe("DaemonSession", () => {
         },
       },
     ]);
+  });
+
+  test("status forwards forceRefresh to listProviderAvailability", async () => {
+    const calls: Array<{ forceRefresh?: boolean } | undefined> = [];
+    const { subsystem } = makeSubsystem({
+      listProviderAvailability: async (options) => {
+        calls.push(options);
+        return [];
+      },
+    });
+
+    await subsystem.handleGetStatusRequest({
+      type: "daemon.get_status.request",
+      requestId: "s-cached",
+    });
+    await subsystem.handleGetStatusRequest({
+      type: "daemon.get_status.request",
+      requestId: "s-fresh",
+      forceRefresh: true,
+    });
+
+    expect(calls).toEqual([undefined, { forceRefresh: true }]);
   });
 
   test("status falls back to null fields and an empty provider list when listing rejects", async () => {
@@ -306,6 +407,47 @@ describe("DaemonSession", () => {
     expect(message.payload.relayEnabled).toBe(true);
     expect(message.payload.url.startsWith("https://app.example.test")).toBe(true);
     expect(typeof message.payload.qr).toBe("string");
+    const encoded = message.payload.url.slice(
+      message.payload.url.indexOf("#offer=") + "#offer=".length,
+    );
+    const offer = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
+      minimumSecurityMode?: string;
+    };
+    expect(offer.minimumSecurityMode).toBe("protected");
+  });
+
+  test("pairing offer omits minimumSecurityMode when requireProtectedSecurity is explicitly false", async () => {
+    const { subsystem, emitted } = makeSubsystem({
+      daemonRuntimeConfig: {
+        listen: "127.0.0.1:6767",
+        appBaseUrl: "https://app.example.test",
+        getRelayConfig: () => ({
+          enabled: true,
+          endpoint: "relay.example.test:443",
+          publicEndpoint: "relay.example.test:443",
+          useTls: true,
+          publicUseTls: true,
+          requireProtectedSecurity: false,
+        }),
+      },
+    });
+
+    await subsystem.handleGetPairingOfferRequest({
+      type: "daemon.get_pairing_offer.request",
+      requestId: "p-legacy",
+    });
+
+    const message = emitted[0];
+    if (message?.type !== "daemon.get_pairing_offer.response") {
+      throw new Error("expected a pairing offer response");
+    }
+    const encoded = message.payload.url.slice(
+      message.payload.url.indexOf("#offer=") + "#offer=".length,
+    );
+    const offer = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as {
+      minimumSecurityMode?: string;
+    };
+    expect(offer.minimumSecurityMode).toBeUndefined();
   });
 
   test("pairing offer reads relay state at request time", async () => {

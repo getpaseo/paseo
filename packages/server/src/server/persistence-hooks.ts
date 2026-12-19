@@ -141,6 +141,7 @@ export function extractTimestamps(record: StoredAgentRecord): {
   workspaceId?: string;
   owner?: StoredAgentRecord["owner"];
   background?: boolean;
+  internal?: boolean;
 } {
   return {
     createdAt: new Date(record.createdAt),
@@ -151,6 +152,7 @@ export function extractTimestamps(record: StoredAgentRecord): {
     workspaceId: record.workspaceId,
     owner: record.owner,
     background: record.background,
+    internal: record.internal,
   };
 }
 
@@ -168,6 +170,27 @@ export function extractAttention(record: StoredAgentRecord): AttentionState {
     attentionReason: record.attentionReason,
     attentionTimestamp: new Date(record.attentionTimestamp),
   };
+}
+
+/**
+ * A client resumes with the handle it was sent, and the wire leaves out Claude's prompt
+ * snapshot receipt. Take the receipt only from the stored record of the same native session,
+ * never from the client. Providers that extend Claude store it under their own id.
+ */
+export function withStoredClaudePromptSnapshot(
+  handle: AgentPersistenceHandle,
+  stored: StoredAgentRecord["persistence"],
+): AgentPersistenceHandle {
+  const { claudePromptSnapshot: clientReceipt, ...metadata } = handle.metadata ?? {};
+  const receipt =
+    stored?.provider === handle.provider && stored.sessionId === handle.sessionId
+      ? stored.metadata?.claudePromptSnapshot
+      : undefined;
+  if (receipt !== undefined) {
+    return { ...handle, metadata: { ...metadata, claudePromptSnapshot: receipt } };
+  }
+  if (clientReceipt === undefined) return handle;
+  return { ...handle, metadata };
 }
 
 export function toAgentPersistenceHandle(

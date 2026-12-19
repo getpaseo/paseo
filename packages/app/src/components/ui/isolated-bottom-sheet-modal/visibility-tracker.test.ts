@@ -100,6 +100,21 @@ describe("bottom sheet visibility tracker", () => {
     expect(sheet.events).toEqual([{ type: "present" }, { type: "dismiss" }, { type: "dismiss" }]);
   });
 
+  it("dismisses a sheet hidden after its interrupted open reported -1, once it lands open", () => {
+    const { sheet, tracker, closeCount } = setup();
+    tracker.attachController(sheet);
+    tracker.syncDesired({ visible: true });
+
+    // The open animation is interrupted and reports the closed detent, the owner hides the
+    // sheet, and the sheet then finishes opening anyway.
+    tracker.handleSheetIndexChange(-1);
+    tracker.syncDesired({ visible: false });
+    tracker.handleSheetIndexChange(0);
+
+    expect(sheet.events).toEqual([{ type: "present" }, { type: "dismiss" }]);
+    expect(closeCount()).toBe(0);
+  });
+
   it("waits to present until the sheet controller becomes available", () => {
     const { sheet, tracker } = setup();
     tracker.syncDesired({ visible: true });
@@ -272,6 +287,18 @@ describe("bottom sheet visibility tracker", () => {
       ["below", "present"],
       ["above", "dismiss"],
     ]);
+  });
+
+  it("leaves Back to whatever is underneath while the sheet stays up without answering input", () => {
+    const context = setup();
+    openSheet(context);
+
+    context.tracker.syncDesired({ visible: true, handlesBack: false });
+    expect(context.backPress.press()).toBe(false);
+    expect(context.sheet.events).toEqual([{ type: "present" }]);
+
+    context.tracker.syncDesired({ visible: true, handlesBack: true });
+    expect(context.backPress.press()).toBe(true);
   });
 
   it("stops claiming Back once the sheet leaves the tree", () => {

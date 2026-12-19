@@ -1,18 +1,27 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { mkdtempSync, rmSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { type Locator, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute, buildSettingsSectionRoute } from "../../src/utils/host-routes";
 import { test, expect } from "../support/fixtures";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
+import {
+  createWsFrameAssembler,
+  parseWsJsonFrame,
+  sendWsFrames,
+} from "../support/helpers/ws-frames";
 import { getServerId } from "../support/helpers/server-id";
 import { connectSeedClient } from "../support/helpers/seed-client";
-import { createTempGitRepo } from "../support/helpers/workspace";
+import { createTempGitRepo, resolveTempRoot } from "../support/helpers/workspace";
+import { openFileExplorer, openFileFromExplorer } from "../support/helpers/file-explorer";
 import {
+  createAgentTabFromMenu,
   openChangesPanel,
   openChangesTreePanel,
   waitForWorkspaceTabsVisible,
 } from "../support/helpers/workspace-tabs";
+import { expectOneVisibleComposer, visibleComposerLocator } from "../support/helpers/composer";
 
 interface DirtyWorkspace {
   id: string;
@@ -20,6 +29,8 @@ interface DirtyWorkspace {
 }
 
 interface WorkspaceFixtureOptions {
+  workspaceSubdirectory?: string;
+  openViaSymlink?: boolean;
   includeDeletedFile?: boolean;
   includeNestedFolders?: boolean;
   includeRenamedFile?: boolean;
@@ -27,6 +38,7 @@ interface WorkspaceFixtureOptions {
   // zz-untracked.txt cannot stand in for it: "src" < "zz", so that file lands
   // last whether paths are compared whole or segment by segment.
   includeRootFileSortingFirst?: boolean;
+  includeOutsideNestedFile?: boolean;
   includeUntrackedFile?: boolean;
 }
 
@@ -60,27 +72,25 @@ async function failNextDiscardRequest(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message) as {
-          message?: { type?: string; cwd?: string; requestId?: string };
-        };
-        if (envelope.message?.type === "checkout.discard_changes.request") {
-          browserSocket.send(
-            JSON.stringify({
-              type: "session",
-              message: {
-                type: "checkout.discard_changes.response",
-                payload: {
-                  cwd: envelope.message.cwd,
-                  success: false,
-                  error: { code: "UNKNOWN", message: "Injected revert failure" },
-                  requestId: envelope.message.requestId,
-                },
+      const envelope = parseWsJsonFrame<{
+        message?: { type?: string; cwd?: string; requestId?: string };
+      }>(message);
+      if (envelope?.message?.type === "checkout.discard_changes.request") {
+        browserSocket.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "checkout.discard_changes.response",
+              payload: {
+                cwd: envelope.message.cwd,
+                success: false,
+                error: { code: "UNKNOWN", message: "Injected revert failure" },
+                requestId: envelope.message.requestId,
               },
-            }),
-          );
-          return;
-        }
+            },
+          }),
+        );
+        return;
       }
       serverSocket.send(message);
     });
@@ -268,6 +278,10 @@ test.afterEach(async () => {
 
 test("Changes without a comparison base explains how to view pending changes", async ({ page }) => {
   const workspace = await createWorkspaceWithManyTinyDiffs(2, "dev");
+  // A sole branch such as dev is the repository default. With several custom branches, no
+  // remote and a detached HEAD, nothing says which branch to compare against.
+  execFileSync("git", ["branch", "release"], { cwd: workspace.repoPath });
+  execFileSync("git", ["checkout", "--detach"], { cwd: workspace.repoPath, stdio: "ignore" });
   await openWorkspaceChangesTree(page, workspace);
   await expect(
     page.getByText("Comparison base is unavailable. Select Uncommitted to view pending changes."),
@@ -358,14 +372,14 @@ async function holdDiffCompletion(page: Page) {
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
     connections++;
     const serverSocket = browserSocket.connectToServer();
+    const assembleServer = createWsFrameAssembler();
     browserSocket.onMessage((message) => serverSocket.send(message));
-    serverSocket.onMessage((message) => {
-      if (
-        typeof message !== "string" &&
-        message[0] >= DiffOpcode.Begin &&
-        message[0] <= DiffOpcode.End
-      ) {
-        const frame = decodeDiffFrame(message);
+    serverSocket.onMessage((raw) => {
+      const assembled = assembleServer(raw);
+      if (!assembled) return;
+      const binary = assembled.binary;
+      if (binary && binary[0] >= DiffOpcode.Begin && binary[0] <= DiffOpcode.End) {
+        const frame = decodeDiffFrame(binary);
         if (frame.opcode === DiffOpcode.Begin) bodyCounts.set(frame.slot, 0);
         else if (frame.opcode === DiffOpcode.Bodies)
           bodyCounts.set(frame.slot, (bodyCounts.get(frame.slot) ?? 0) + frame.files.length);
@@ -374,11 +388,11 @@ async function holdDiffCompletion(page: Page) {
           changedBodies.push(bodyCounts.get(frame.slot) ?? 0);
         }
       }
-      if (holding && typeof message !== "string" && message[0] === DiffOpcode.End) {
-        completions.push(() => browserSocket.send(message));
+      if (holding && binary && binary[0] === DiffOpcode.End) {
+        completions.push(() => sendWsFrames(browserSocket, assembled.frames));
         return;
       }
-      browserSocket.send(message);
+      sendWsFrames(browserSocket, assembled.frames);
     });
   });
   return {
@@ -471,6 +485,83 @@ test("All changes combines committed and pending edits and preserves an unfinish
   });
 });
 
+test("Changes offers Push for a branch that was never pushed and the push sets its upstream", async ({
+  page,
+}) => {
+  const workspace = await createWorkspaceWithRemote((repoPath) => {
+    execFileSync("git", ["checkout", "-b", "feature"], { cwd: repoPath });
+  });
+  await openWorkspaceChangesSurface(page, workspace);
+  const primary = page.getByTestId("changes-primary-cta");
+
+  await test.step("committing the edit makes Push the primary action", async () => {
+    await expect(primary).toHaveAccessibleName("Commit", { timeout: 30_000 });
+    commitAllWithGit(workspace.repoPath, "Feature work");
+    await expect(primary).toHaveAccessibleName("Push", { timeout: 30_000 });
+  });
+  await test.step("Push sends the branch and sets its upstream", async () => {
+    await primary.click();
+    await expect
+      .poll(() => remoteBranchHead(workspace, "feature"), { timeout: 30_000 })
+      .toBe(localHead(workspace));
+    // git writes the upstream after the remote has the branch, so wait for it too.
+    await expect
+      .poll(() => branchUpstream(workspace, "feature"), { timeout: 30_000 })
+      .toBe("origin/feature");
+    await expect(primary).not.toHaveAccessibleName("Push", { timeout: 30_000 });
+  });
+});
+
+test("Changes pushes and pulls a branch whose only remote is not named origin", async ({
+  page,
+}) => {
+  const workspace = await createWorkspaceWithRemote((repoPath) => {
+    execFileSync("git", ["remote", "rename", "origin", "doras-mono"], { cwd: repoPath });
+    // git pull stops on a branch that is both ahead and behind until it is told how to combine them.
+    execFileSync("git", ["config", "pull.rebase", "false"], { cwd: repoPath });
+  });
+  await openWorkspaceChangesSurface(page, workspace);
+  const primary = page.getByTestId("changes-primary-cta");
+
+  await test.step("a branch that is ahead offers Push and the push updates the remote", async () => {
+    await expect(primary).toHaveAccessibleName("Commit", { timeout: 30_000 });
+    commitAllWithGit(workspace.repoPath, "Local work");
+    expect(trackingStatus(workspace)).toBe("## main...doras-mono/main [ahead 1]");
+    await expect(primary).toHaveAccessibleName("Push", { timeout: 30_000 });
+    await primary.click();
+    await expectInSyncWithRemote(workspace);
+    expect(remoteBranchSubjects(workspace, "main")).toContain("Local work");
+    await expectNoGitActionLeft(page);
+  });
+  await test.step("a branch that is behind offers Pull and the pull brings the commits in", async () => {
+    pushTeammateCommits(workspace, ["Teammate one", "Teammate two"]);
+    fetchRemote(workspace, "doras-mono");
+    expect(trackingStatus(workspace)).toBe("## main...doras-mono/main [behind 2]");
+    await expect(primary).toHaveAccessibleName("Pull", { timeout: 30_000 });
+    await primary.click();
+    await expectInSyncWithRemote(workspace);
+    expect(localBranchSubjects(workspace)).toEqual(
+      expect.arrayContaining(["Local work", "Teammate one", "Teammate two"]),
+    );
+    await expectNoGitActionLeft(page);
+  });
+  await test.step("a branch that is ahead and behind pulls and then pushes", async () => {
+    await writeFile(path.join(workspace.repoPath, "tracked.ts"), "export const tracked = 3;\n");
+    commitAllWithGit(workspace.repoPath, "More local work");
+    pushTeammateCommits(workspace, ["Teammate three", "Teammate four"]);
+    fetchRemote(workspace, "doras-mono");
+    expect(trackingStatus(workspace)).toBe("## main...doras-mono/main [ahead 1, behind 2]");
+    await expect(primary).toHaveAccessibleName("Pull", { timeout: 30_000 });
+    await page.getByTestId("changes-primary-cta-caret").click();
+    await page.getByTestId("changes-menu-pull-and-push").click();
+    await expectInSyncWithRemote(workspace);
+    expect(remoteBranchSubjects(workspace, "main")).toEqual(
+      expect.arrayContaining(["More local work", "Teammate three", "Teammate four"]),
+    );
+    await expectNoGitActionLeft(page);
+  });
+});
+
 test("Changes selects exact local and remote bases and retains the selection after reload", async ({
   page,
 }, testInfo) => {
@@ -485,13 +576,13 @@ test("Changes selects exact local and remote bases and retains the selection aft
   const picker = tree.getByTestId("workspace-base-branch-trigger");
   await expect(picker).toBeVisible();
   await picker.click();
-  await expect(page.getByRole("button", { name: "release", exact: true })).toBeVisible();
+  await expect(page.getByRole("option", { name: "release", exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("base-picker.png") });
-  await page.getByRole("button", { name: "release", exact: true }).click();
+  await page.getByRole("option", { name: "release", exact: true }).click();
   await expect(picker).toContainText("release");
   await expect(tree.getByText("No changes to display", { exact: true })).toBeVisible();
   await picker.click();
-  await page.getByRole("button", { name: "upstream/release", exact: true }).click();
+  await page.getByRole("option", { name: "upstream/release", exact: true }).click();
   await expect(picker).toContainText("upstream/release");
   await expect(tree.getByText("committed-only.ts", { exact: true })).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath("base-selected.png") });
@@ -501,6 +592,33 @@ test("Changes selects exact local and remote bases and retains the selection aft
   expect(execFileSync("git", ["rev-parse", "HEAD"], { cwd: workspace.repoPath }).toString()).toBe(
     head,
   );
+});
+
+test("Changes treats a worktree on the default branch as on its base and labels a local pin", async ({
+  page,
+}, testInfo) => {
+  const workspace = await createWorktreeCheckedOutOnMain();
+  await openWorkspaceChangesTree(page, workspace);
+  const tree = page.getByTestId("changes-tree-panel").filter({ visible: true });
+  const picker = tree.getByTestId("workspace-base-branch-trigger");
+
+  await test.step("a worktree on main compares against origin and offers no feature actions", async () => {
+    await expect(picker).toHaveText("main");
+    await expectNoFeatureActions(page);
+    await page.screenshot({ path: testInfo.outputPath("on-base-worktree.png") });
+  });
+
+  await test.step("pinning local main reads as local next to origin", async () => {
+    await chooseBase(page, picker, "main");
+    await expect(picker).toHaveText("main (local)");
+    await expectNoFeatureActions(page);
+    await page.screenshot({ path: testInfo.outputPath("local-base-pinned.png") });
+  });
+
+  await test.step("pinning origin main drops the qualifier again", async () => {
+    await chooseBase(page, picker, "origin/main");
+    await expect(picker).toHaveText("main");
+  });
 });
 
 test("Changes lets a compact workspace change its base in a sheet", async ({ page }, testInfo) => {
@@ -527,7 +645,7 @@ test("Changes shows a failed base selection and lets the user retry", async ({ p
     .filter({ visible: true })
     .first();
   await picker.click();
-  const option = page.getByRole("button", { name: "release", exact: true });
+  const option = page.getByRole("option", { name: "release", exact: true });
   await expect(option).toBeVisible();
   execFileSync("git", ["branch", "-D", "release"], { cwd: workspace.repoPath });
   await option.click();
@@ -548,23 +666,19 @@ test("Changes shows the base as text on a host without the base-branch capabilit
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
     const server = browser.connectToServer();
     browser.onMessage((frame) => {
-      if (typeof frame === "string") {
-        const envelope = JSON.parse(frame) as { message?: { type?: string } };
-        if (envelope.message?.type === "workspace.base_branch.set.request") baseRequests += 1;
-      }
+      const envelope = parseWsJsonFrame<{ message?: { type?: string } }>(frame);
+      if (envelope?.message?.type === "workspace.base_branch.set.request") baseRequests += 1;
       server.send(frame);
     });
     server.onMessage((frame) => {
-      if (typeof frame === "string") {
-        const envelope = JSON.parse(frame) as {
-          message?: { payload?: { status?: string; features?: Record<string, unknown> } };
-        };
-        const payload = envelope.message?.payload;
-        if (payload?.status === "server_info" && payload.features) {
-          delete payload.features.workspaceBaseBranch;
-          browser.send(JSON.stringify(envelope));
-          return;
-        }
+      const envelope = parseWsJsonFrame<{
+        message?: { payload?: { status?: string; features?: Record<string, unknown> } };
+      }>(frame);
+      const payload = envelope?.message?.payload;
+      if (payload?.status === "server_info" && payload.features) {
+        delete payload.features.workspaceBaseBranch;
+        browser.send(JSON.stringify(envelope));
+        return;
       }
       browser.send(frame);
     });
@@ -663,13 +777,16 @@ async function useLegacyDiffHost(page: Page): Promise<void> {
     const serverSocket = browserSocket.connectToServer();
     browserSocket.onMessage((message) => serverSocket.send(message));
     serverSocket.onMessage((message) => {
-      if (typeof message === "string") {
-        const envelope = JSON.parse(message);
-        if (envelope.message?.payload?.status === "server_info") {
-          delete envelope.message.payload.features.diffSubscription;
-          browserSocket.send(JSON.stringify(envelope));
-          return;
-        }
+      const envelope = parseWsJsonFrame<{
+        message?: { payload?: { status?: string; features?: Record<string, unknown> } };
+      }>(message);
+      if (
+        envelope?.message?.payload?.status === "server_info" &&
+        envelope.message.payload.features
+      ) {
+        delete envelope.message.payload.features.diffSubscription;
+        browserSocket.send(JSON.stringify(envelope));
+        return;
       }
       browserSocket.send(message);
     });
@@ -724,6 +841,272 @@ test("changes file actions open below the right-click without a reserved kebab",
   await expect(page.getByTestId("workspace-file-pane")).toBeVisible();
   await expect(page.getByTestId("workspace-tab-file_src/use-mounted-tab-set.ts")).toBeVisible();
 });
+
+for (const {
+  workspaceSubdirectory,
+  filePath,
+  content,
+  visibleContent,
+  expectedRelativeCopyPath,
+  expectedChatTarget,
+} of [
+  {
+    workspaceSubdirectory: ".",
+    filePath: "src/use-mounted-tab-set.ts",
+    content: AFTER,
+    visibleContent: "interface DeriveRenderMountedTabIdsInput",
+    expectedRelativeCopyPath: "src/use-mounted-tab-set.ts",
+    expectedChatTarget: "src/use-mounted-tab-set.ts",
+  },
+  {
+    workspaceSubdirectory: "src",
+    filePath: "src/use-mounted-tab-set.ts",
+    content: AFTER,
+    visibleContent: "interface DeriveRenderMountedTabIdsInput",
+    expectedRelativeCopyPath: "use-mounted-tab-set.ts",
+    expectedChatTarget: "use-mounted-tab-set.ts",
+  },
+  {
+    workspaceSubdirectory: "src",
+    filePath: "a-root-note.txt",
+    content: "root note\n",
+    visibleContent: "root note",
+    expectedRelativeCopyPath: "a-root-note.txt",
+    expectedChatTarget: null,
+  },
+  {
+    workspaceSubdirectory: "src",
+    filePath: "packages/other/outside.ts",
+    content: "export const outside = true;\n",
+    visibleContent: "outside",
+    expectedRelativeCopyPath: "packages/other/outside.ts",
+    expectedChatTarget: null,
+  },
+]) {
+  test(`changes file actions resolve ${filePath} from project ${workspaceSubdirectory}`, async ({
+    page,
+    context,
+  }, testInfo) => {
+    const workspace = await createWorkspaceWithMountedTabDiff({
+      workspaceSubdirectory,
+      includeRootFileSortingFirst: filePath === "a-root-note.txt",
+      includeOutsideNestedFile: filePath === "packages/other/outside.ts",
+    });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await openWorkspaceChanges(page, workspace);
+    const header = changedFileToggle(page, filePath);
+
+    await header.click({ button: "right" });
+    await testInfo.attach("changes-file-menu", {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+    await test.step("Duplicate creates a copy next to the source", async () => {
+      const file = path.parse(filePath);
+      const copyPath = path.join(workspace.repoPath, file.dir, `${file.name} copy${file.ext}`);
+      await page.getByRole("menuitem", { name: "Duplicate", exact: true }).click();
+      await expect
+        .poll(() => readFileIfPresent(copyPath), { message: `Expected duplicate at ${copyPath}` })
+        .toBe(content);
+    });
+
+    await expectCopiedMenuTarget(page, header, "Copy relative path", expectedRelativeCopyPath);
+    await expectCopiedMenuTarget(
+      page,
+      header,
+      "Copy path",
+      path.join(workspace.repoPath, filePath),
+    );
+    await expectChangedFileDownload(page, header, path.basename(filePath), content);
+
+    await openChangedFile(page, filePath, visibleContent);
+    await testInfo.attach("opened-changed-file", {
+      body: await page.screenshot(),
+      contentType: "image/png",
+    });
+
+    await addTreeFileToChat(
+      page,
+      path.basename(filePath),
+      expectedChatTarget ?? path.join(workspace.repoPath, filePath),
+    );
+  });
+}
+
+test("changes folder actions and drag-to-chat resolve without doubling prefix in a subfolder project", async ({
+  page,
+  context,
+}) => {
+  const workspace = await createWorkspaceWithMountedTabDiff({
+    workspaceSubdirectory: "src",
+    includeNestedFolders: true,
+  });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.goto(buildHostWorkspaceRoute(getServerId(), workspace.id));
+  await waitForWorkspaceTabsVisible(page);
+  await createAgentTabFromMenu(page);
+  await openChangesTreePanel(page);
+
+  const tree = changesTree(page);
+  const folderToggle = tree.getByTestId("diff-folder-src/zz-folder-toggle");
+  await expectCopiedMenuTarget(page, folderToggle, "Copy relative path", "zz-folder");
+  await expectCopiedMenuTarget(
+    page,
+    folderToggle,
+    "Copy path",
+    path.join(workspace.repoPath, "src/zz-folder"),
+  );
+
+  await chooseChangesMenuAction(page, folderToggle, "Duplicate");
+  await expect
+    .poll(() =>
+      readFileIfPresent(path.join(workspace.repoPath, "src/zz-folder copy/nested/changed.ts")),
+    )
+    .toBe("export const nested = 2;\n");
+
+  const fileDragSource = tree
+    .getByTestId(/^diff-tree-file-\d+$/)
+    .filter({ hasText: "use-mounted-tab-set.ts" })
+    .locator('[draggable="true"]')
+    .first();
+  const composerDropTarget = visibleComposerLocator(page);
+  await fileDragSource.dragTo(composerDropTarget);
+  const attachment = page.getByTestId("composer-workspace-file-attachment-pill");
+  await expect(attachment).toContainText("use-mounted-tab-set.ts");
+  await expect(attachment).not.toContainText("src/use-mounted-tab-set.ts");
+});
+
+test("Changes and Files reuse a retained file tab in a subfolder project", async ({ page }) => {
+  const workspace = await createWorkspaceWithMountedTabDiff({ workspaceSubdirectory: "src" });
+  await openWorkspaceChanges(page, workspace);
+  await openChangedFile(page, "src/use-mounted-tab-set.ts");
+  await editAndSaveChangedFile(page, workspace);
+  await openChangesPanel(page);
+  await openFileExplorer(page);
+  await openFileFromExplorer(page, "use-mounted-tab-set.ts");
+
+  await expect(page.getByTestId(/^workspace-tab-file_/).filter({ visible: true })).toHaveCount(1);
+  await expect(page.getByTestId("workspace-tab-file_use-mounted-tab-set.ts")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(visibleFileEditor(page)).toContainText("// retained file tab");
+});
+
+test("Changes and Files reuse one file tab when a repository root is opened through a symlink", async ({
+  page,
+  context,
+}) => {
+  const workspace = await createWorkspaceWithMountedTabDiff({ openViaSymlink: true });
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await navigateToWorkspaceChanges(page, workspace);
+
+  await openFileExplorer(page);
+  await openFileFromExplorer(page, "src");
+  await openFileFromExplorer(page, "use-mounted-tab-set.ts");
+  await expect(visibleFileEditor(page)).toContainText("interface DeriveRenderMountedTabIdsInput");
+
+  await openChangesPanel(page);
+  const header = changedFileToggle(page, "src/use-mounted-tab-set.ts");
+  await expectCopiedMenuTarget(page, header, "Copy relative path", "src/use-mounted-tab-set.ts");
+  await expectCopiedMenuTarget(
+    page,
+    header,
+    "Copy path",
+    path.join(workspace.repoPath, "src/use-mounted-tab-set.ts"),
+  );
+  await openChangedFile(page, "src/use-mounted-tab-set.ts");
+
+  await expect(page.getByTestId(/^workspace-tab-file_/).filter({ visible: true })).toHaveCount(1);
+  await expect(page.getByTestId("workspace-tab-file_src/use-mounted-tab-set.ts")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+
+  await addTreeFileToChat(page, "use-mounted-tab-set.ts", "src/use-mounted-tab-set.ts");
+});
+
+function changedFileToggle(page: Page, filePath: string): Locator {
+  const panel = page.getByTestId("working-diff-panel").filter({ visible: true });
+  return diffHeaderForPath(panel, filePath).getByTestId(/^diff-file-\d+-toggle$/);
+}
+
+async function chooseChangesMenuAction(
+  page: Page,
+  target: Locator,
+  actionName: string,
+): Promise<void> {
+  await target.click({ button: "right" });
+  await page.getByRole("menuitem", { name: actionName, exact: true }).click();
+}
+
+async function expectCopiedMenuTarget(
+  page: Page,
+  target: Locator,
+  actionName: string,
+  expectedText: string,
+): Promise<void> {
+  await chooseChangesMenuAction(page, target, actionName);
+  await expectClipboardText(page, expectedText);
+}
+
+async function expectChangedFileDownload(
+  page: Page,
+  target: Locator,
+  fileName: string,
+  expectedContent: string,
+): Promise<void> {
+  await target.click({ button: "right" });
+  const downloaded = page.waitForEvent("download");
+  await page.getByRole("menuitem", { name: "Download", exact: true }).click();
+  const download = await downloaded;
+  expect(download.suggestedFilename()).toBe(fileName);
+  expect(await readFile((await download.path())!, "utf8")).toBe(expectedContent);
+}
+
+async function addTreeFileToChat(
+  page: Page,
+  fileName: string,
+  expectedTarget: string,
+): Promise<void> {
+  await createAgentTabFromMenu(page);
+  await expectOneVisibleComposer(page);
+  await openChangesTreePanel(page);
+  const treeHeader = changesTree(page)
+    .getByTestId(/^diff-tree-file-\d+$/)
+    .filter({ hasText: fileName })
+    .getByTestId(/^diff-tree-file-\d+-toggle$/)
+    .first();
+  await chooseChangesMenuAction(page, treeHeader, "Add to chat");
+  const attachment = page.getByTestId("composer-workspace-file-attachment-pill");
+  await expect(attachment).toContainText(fileName);
+  await attachment.click();
+  await expect(page.getByTestId("attachment-list")).toContainText(expectedTarget);
+  await page.keyboard.press("Escape");
+}
+
+async function openChangedFile(
+  page: Page,
+  filePath: string,
+  expectedText = "interface DeriveRenderMountedTabIdsInput",
+): Promise<void> {
+  await chooseChangesMenuAction(page, changedFileToggle(page, filePath), "Open file");
+  await expect(visibleFileEditor(page)).toContainText(expectedText);
+}
+
+function visibleFileEditor(page: Page): Locator {
+  return page.getByTestId("workspace-file-pane").filter({ visible: true }).locator(".cm-content");
+}
+
+async function editAndSaveChangedFile(page: Page, workspace: DirtyWorkspace): Promise<void> {
+  const content = `${AFTER}\n// retained file tab\n`;
+  await visibleFileEditor(page).fill(content);
+  await expect(visibleFileEditor(page)).toContainText("// retained file tab");
+  await expect
+    .poll(() => readFile(path.join(workspace.repoPath, "src/use-mounted-tab-set.ts"), "utf8"))
+    .toBe(content);
+}
 
 test("canvas file headers select without toggling for context menu and long press", async ({
   page,
@@ -964,7 +1347,7 @@ test("changes context menu recursively collapses descendant folders", async ({ p
     nestedLabel.boundingBox(),
   ]);
   if (!rootBounds || !nestedBounds) throw new Error("Changes tree rows have no bounds");
-  expect(nestedBounds.x - rootBounds.x).toBe(12);
+  expect(nestedBounds.x - rootBounds.x).toBe(16);
 
   await tree.getByTestId("diff-folder-src-toggle").click({ button: "right" });
   await page.getByTestId("diff-folder-src-collapse-folder").click();
@@ -1461,6 +1844,35 @@ test("scrolling clears the hovered review affordance", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Add review comment" })).toHaveCount(0);
 });
 
+test("a pinned file header hides the review affordance of the line it covers", async ({ page }) => {
+  const lines = Array.from({ length: 120 }, (_, index) => `export const line${index} = ${index};`);
+  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
+  await useUnwrappedDiffLines(page);
+  await openSelectionWorkspaceChanges(page, workspace);
+
+  const scroller = page.getByTestId("git-diff-scroll");
+  await scroller.evaluate((element) => {
+    element.scrollTop = 240;
+    element.dispatchEvent(new Event("scroll", { bubbles: false }));
+  });
+  const header = page.locator('[data-diff-header-path="src/selection.ts"]');
+  const [headerBounds, scrollerBounds] = await Promise.all([
+    header.boundingBox(),
+    scroller.boundingBox(),
+  ]);
+  if (!headerBounds || !scrollerBounds) throw new Error("Pinned diff header has no bounds");
+  expect(headerBounds.y).toBeCloseTo(scrollerBounds.y, 0);
+  const x = headerBounds.x + headerBounds.width - 32;
+  const affordance = page.getByRole("button", { name: "Add review comment" });
+
+  await page.mouse.move(x, headerBounds.y + headerBounds.height + 20);
+  await expect(affordance).toBeVisible();
+  await page.mouse.move(x, headerBounds.y + headerBounds.height / 2);
+  await expect(affordance).toHaveCount(0);
+  await page.mouse.move(x, headerBounds.y + headerBounds.height + 20);
+  await expect(affordance).toBeVisible();
+});
+
 test("canvas diff uses the overlay scrollbar and its thumb controls vertical scrolling", async ({
   page,
 }) => {
@@ -1596,6 +2008,237 @@ test("canvas diff replaces a selection with forward and backward drags", async (
     await page.keyboard.press("ControlOrMeta+C");
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expectedText);
   }
+});
+
+test("canvas diff double-click selects the grapheme under the pointer, not the nearest caret", async ({
+  context,
+  page,
+}) => {
+  const content = "call(foo bar)";
+  const workspace = await createWorkspaceWithExactSelectionDiff(content);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await useUnwrappedDiffLines(page);
+  await openSelectionWorkspaceChanges(page, workspace);
+
+  await dragAddedTextRange(page, {
+    lines: [content],
+    clickCount: 2,
+    fraction: 0.75,
+    start: { line: 0, offset: 3 },
+    end: { line: 0, offset: 3 },
+  });
+  await copyDiffSelectionWithKeyboard(page);
+  await expectClipboardText(page, "call");
+
+  await dragAddedTextRange(page, {
+    lines: [content],
+    clickCount: 2,
+    fraction: 0.1,
+    start: { line: 0, offset: 4 },
+    end: { line: 0, offset: 4 },
+  });
+  await copyDiffSelectionWithKeyboard(page);
+  await expectClipboardText(page, "(");
+});
+
+test("canvas diff double-click selects the clicked word and replaces an existing selection", async ({
+  context,
+  page,
+}) => {
+  const content = "alpha bravo charlie delta";
+  const workspace = await createWorkspaceWithExactSelectionDiff(content);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await useUnwrappedDiffLines(page);
+  await openSelectionWorkspaceChanges(page, workspace);
+
+  await dragAddedTextRange(page, {
+    lines: [content],
+    start: { line: 0, offset: 0 },
+    end: { line: 0, offset: 4 },
+  });
+  await dragAddedTextRange(page, {
+    lines: [content],
+    clickCount: 2,
+    start: { line: 0, offset: 8 },
+    end: { line: 0, offset: 8 },
+  });
+  await copyDiffSelectionWithKeyboard(page);
+  await expectClipboardText(page, "bravo");
+});
+
+test("canvas diff double-click drag extends the selection word by word in both directions", async ({
+  context,
+  page,
+}) => {
+  const content = "alpha bravo charlie delta";
+  const workspace = await createWorkspaceWithExactSelectionDiff(content);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await useUnwrappedDiffLines(page);
+  await openSelectionWorkspaceChanges(page, workspace);
+
+  for (const [start, end, expectedText] of [
+    [{ line: 0, offset: 8 }, { line: 0, offset: 14 }, "bravo charlie"],
+    [{ line: 0, offset: 14 }, { line: 0, offset: 2 }, "alpha bravo charlie"],
+  ] as const) {
+    await dragAddedTextRange(page, { lines: [content], clickCount: 2, start, end });
+    await copyDiffSelectionWithKeyboard(page);
+    await expectClipboardText(page, expectedText);
+  }
+});
+
+test("canvas diff double-click drag extends word by word across lines and wrapped lines", async ({
+  context,
+  page,
+}) => {
+  const lines = ["alpha bravo", "charlie delta"];
+  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await useUnwrappedDiffLines(page);
+  await openSelectionWorkspaceChanges(page, workspace);
+
+  for (const [start, end, expectedText] of [
+    [{ line: 0, offset: 8 }, { line: 1, offset: 10 }, "bravo\ncharlie delta"],
+    [{ line: 1, offset: 10 }, { line: 0, offset: 2 }, "alpha bravo\ncharlie delta"],
+  ] as const) {
+    await dragAddedTextRange(page, { lines, clickCount: 2, start, end });
+    await copyDiffSelectionWithKeyboard(page);
+    await expectClipboardText(page, expectedText);
+  }
+
+  const wrapped = `${"alpha ".repeat(40)}bravo charlie`;
+  const wrappedWorkspace = await createWorkspaceWithExactSelectionDiff(wrapped);
+  await configureDiffPresentation(page, { layout: "unified", wrapLines: true });
+  await openSelectionWorkspaceChanges(page, wrappedWorkspace);
+  await setOpenChangesPresentation(page, { layout: "unified", wrapLines: true });
+  const bravoStart = 40 * "alpha ".length;
+  await dragAddedTextRange(page, {
+    lines: [wrapped],
+    wrapped: true,
+    clickCount: 2,
+    start: { line: 0, offset: bravoStart + 2 },
+    end: { line: 0, offset: bravoStart + 9 },
+  });
+  await copyDiffSelectionWithKeyboard(page);
+  await expectClipboardText(page, "bravo charlie");
+});
+
+test("canvas diff double-click drag keeps word selection on the split side", async ({
+  context,
+  page,
+}) => {
+  const lines = ["RIGHT-ONE", "RIGHT-TWO"];
+  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await configureDiffPresentation(page, { layout: "split", wrapLines: false });
+  await openSelectionWorkspaceChanges(page, workspace);
+  await setOpenChangesPresentation(page, { layout: "split", wrapLines: false });
+
+  await dragAddedTextRange(page, {
+    lines,
+    side: "right",
+    clickCount: 2,
+    start: { line: 0, offset: 7 },
+    end: { line: 1, offset: 3 },
+  });
+  await page.keyboard.press("ControlOrMeta+C");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("ONE\nRIGHT");
+});
+
+test("canvas diff triple-click selects the whole source line and replaces an existing selection", async ({
+  context,
+  page,
+}) => {
+  const content = "alpha bravo";
+  const workspace = await createWorkspaceWithExactSelectionDiff(content);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await useUnwrappedDiffLines(page);
+  await openSelectionWorkspaceChanges(page, workspace);
+
+  await dragAddedTextRange(page, {
+    lines: [content],
+    start: { line: 0, offset: 0 },
+    end: { line: 0, offset: 3 },
+  });
+  await dragAddedTextRange(page, {
+    lines: [content],
+    clickCount: 3,
+    start: { line: 0, offset: 8 },
+    end: { line: 0, offset: 8 },
+  });
+  await copyDiffSelectionWithKeyboard(page);
+  await expectClipboardText(page, content);
+});
+
+test("canvas diff triple-click drag extends whole source lines in both directions", async ({
+  context,
+  page,
+}) => {
+  const lines = ["alpha", "bravo", "charlie"];
+  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await useUnwrappedDiffLines(page);
+  await openSelectionWorkspaceChanges(page, workspace);
+
+  for (const [start, end] of [
+    [
+      { line: 0, offset: 2 },
+      { line: 2, offset: 3 },
+    ],
+    [
+      { line: 2, offset: 3 },
+      { line: 0, offset: 1 },
+    ],
+  ] as const) {
+    await dragAddedTextRange(page, { lines, clickCount: 3, start, end });
+    await copyDiffSelectionWithKeyboard(page);
+    await expectClipboardText(page, "alpha\nbravo\ncharlie");
+  }
+});
+
+test("canvas diff triple-click selects every wrapped fragment of a source line", async ({
+  context,
+  page,
+}) => {
+  const content = `${"alpha ".repeat(80)}omega`;
+  const workspace = await createWorkspaceWithExactSelectionDiff(content);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await configureDiffPresentation(page, { layout: "unified", wrapLines: true });
+  await openSelectionWorkspaceChanges(page, workspace);
+  await setOpenChangesPresentation(page, { layout: "unified", wrapLines: true });
+
+  await dragAddedTextRange(page, {
+    lines: [content],
+    wrapped: true,
+    clickCount: 3,
+    start: { line: 0, offset: 20 },
+    end: { line: 0, offset: 20 },
+  });
+  await copyDiffSelectionWithKeyboard(page);
+  await expectClipboardText(page, content);
+});
+
+test("canvas diff triple-click drag keeps whole source lines on the split side", async ({
+  context,
+  page,
+}) => {
+  const lines = ["RIGHT-ONE", "RIGHT-TWO"];
+  const workspace = await createWorkspaceWithExactSelectionDiff(lines.join("\n"));
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await configureDiffPresentation(page, { layout: "split", wrapLines: false });
+  await openSelectionWorkspaceChanges(page, workspace);
+  await setOpenChangesPresentation(page, { layout: "split", wrapLines: false });
+
+  await dragAddedTextRange(page, {
+    lines,
+    side: "right",
+    clickCount: 3,
+    start: { line: 1, offset: 3 },
+    end: { line: 0, offset: 4 },
+  });
+  await page.keyboard.press("ControlOrMeta+C");
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe("RIGHT-ONE\nRIGHT-TWO");
 });
 
 test("canvas diff copies only the selected split side", async ({ context, page }) => {
@@ -1867,6 +2510,13 @@ async function createWorkspaceWithMountedTabDiff(
   if (options.includeRootFileSortingFirst) {
     await writeFile(path.join(repo.path, "a-root-note.txt"), "root note\n");
   }
+  if (options.includeOutsideNestedFile) {
+    await mkdir(path.join(repo.path, "packages/other"), { recursive: true });
+    await writeFile(
+      path.join(repo.path, "packages/other/outside.ts"),
+      "export const outside = true;\n",
+    );
+  }
   if (options.includeDeletedFile) {
     await unlink(path.join(repo.path, "src/zz-deleted.ts"));
   }
@@ -1882,13 +2532,181 @@ async function createWorkspaceWithMountedTabDiff(
       "export const nested = 2;\n",
     );
   }
+  let workspaceDir = path.join(repo.path, options.workspaceSubdirectory ?? ".");
+  if (options.openViaSymlink) {
+    const symlinkParent = await mkdtemp(path.join(await resolveTempRoot(), "changes-symlink-"));
+    const symlinkPath = path.join(symlinkParent, "linked-workspace");
+    await symlink(workspaceDir, symlinkPath);
+    workspaceDir = symlinkPath;
+    cleanupTasks.push({
+      run: async () => {
+        await rm(symlinkParent, { recursive: true, force: true }).catch(() => undefined);
+      },
+    });
+  }
   const createdWorkspace = await client.createWorkspace({
-    source: { kind: "directory", path: repo.path },
+    source: { kind: "directory", path: workspaceDir },
   });
   if (!createdWorkspace.workspace) {
     throw new Error(createdWorkspace.error ?? `Failed to create workspace ${repo.path}`);
   }
   return { id: createdWorkspace.workspace.id, repoPath: repo.path };
+}
+
+interface RemoteWorkspace extends DirtyWorkspace {
+  remotePath: string;
+}
+
+// A regular checkout with a local bare remote and one uncommitted edit.
+async function createWorkspaceWithRemote(
+  prepare: (repoPath: string) => void,
+): Promise<RemoteWorkspace> {
+  const repo = await createTempGitRepo("changes-push-", {
+    withRemote: true,
+    files: [{ path: "tracked.ts", content: "export const tracked = 1;\n" }],
+  });
+  const client = await connectSeedClient();
+  cleanupTasks.push({
+    run: async () => {
+      await client.close();
+      await repo.cleanup();
+    },
+  });
+  // The helper keeps the bare remote inside the checkout; keep it out of the status.
+  await writeFile(path.join(repo.path, ".git/info/exclude"), "remote.git/\n");
+  prepare(repo.path);
+  await writeFile(path.join(repo.path, "tracked.ts"), "export const tracked = 2;\n");
+  const created = await client.createWorkspace({ source: { kind: "directory", path: repo.path } });
+  if (!created.workspace) {
+    throw new Error(created.error ?? `Failed to create workspace ${repo.path}`);
+  }
+  return {
+    id: created.workspace.id,
+    repoPath: repo.path,
+    remotePath: path.join(repo.path, "remote.git"),
+  };
+}
+
+// The app's Commit asks an agent provider for a message, and this harness has none.
+function commitAllWithGit(repoPath: string, message: string): void {
+  execFileSync("git", ["commit", "-am", message], { cwd: repoPath, stdio: "ignore" });
+}
+
+function localHead(workspace: RemoteWorkspace): string {
+  return execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: workspace.repoPath,
+    encoding: "utf8",
+  }).trim();
+}
+
+function remoteBranchHead(workspace: RemoteWorkspace, branch: string): string | null {
+  const line = execFileSync("git", ["ls-remote", "--heads", workspace.remotePath, branch], {
+    encoding: "utf8",
+  }).trim();
+  return line ? (line.split("\t")[0] ?? null) : null;
+}
+
+// The branch line of `git status -sb`, such as "## main...origin/main [ahead 1, behind 2]".
+function trackingStatus(workspace: RemoteWorkspace): string {
+  const status = execFileSync("git", ["status", "-sb"], {
+    cwd: workspace.repoPath,
+    encoding: "utf8",
+  });
+  return status.split("\n")[0] ?? "";
+}
+
+// Neither ahead nor behind, which a push reaches only after the remote accepted it.
+async function expectInSyncWithRemote(workspace: RemoteWorkspace): Promise<void> {
+  await expect
+    .poll(() => trackingStatus(workspace), { timeout: 30_000 })
+    .toMatch(/^## [^ ]+\.\.\.[^ ]+$/);
+}
+
+// A clean main that is in sync with its remote has no git action, so the button is gone.
+async function chooseBase(page: Page, picker: Locator, label: string): Promise<void> {
+  await picker.click();
+  await page
+    .getByTestId("combobox-desktop-container")
+    .getByRole("option", { name: label, exact: true })
+    .click();
+}
+
+// Merging, merging the base in and opening a PR only make sense on a branch off the base.
+async function expectNoFeatureActions(page: Page): Promise<void> {
+  await expect(page.getByTestId("changes-primary-cta")).toHaveAccessibleName("Archive workspace", {
+    timeout: 30_000,
+  });
+  await page.getByTestId("changes-primary-cta-caret").click();
+  await expect(page.getByTestId("changes-primary-cta-menu")).toBeVisible();
+  for (const action of ["merge-branch", "merge-from-base", "pr"]) {
+    await expect(page.getByTestId(`changes-menu-${action}`)).toHaveCount(0);
+  }
+  await page.keyboard.press("Escape");
+}
+
+async function expectNoGitActionLeft(page: Page): Promise<void> {
+  await expect(page.getByTestId("changes-primary-cta")).toBeHidden({ timeout: 30_000 });
+}
+
+function localBranchSubjects(workspace: RemoteWorkspace): string[] {
+  return commitSubjects(workspace.repoPath, "HEAD");
+}
+
+function remoteBranchSubjects(workspace: RemoteWorkspace, branch: string): string[] {
+  return commitSubjects(workspace.remotePath, branch);
+}
+
+function commitSubjects(repoPath: string, revision: string): string[] {
+  const log = execFileSync("git", ["log", "--format=%s", revision], {
+    cwd: repoPath,
+    encoding: "utf8",
+  });
+  return log.trim().split("\n");
+}
+
+// Paseo fetches only origin in the background, so the checkout learns about another remote's
+// commits when the user fetches it.
+function fetchRemote(workspace: RemoteWorkspace, remoteName: string): void {
+  execFileSync("git", ["fetch", "--quiet", remoteName], { cwd: workspace.repoPath });
+}
+
+// Lands commits on the remote's main from a second clone, as a teammate's push does.
+function pushTeammateCommits(workspace: RemoteWorkspace, subjects: string[]): void {
+  const clonePath = mkdtempSync(path.join(path.dirname(workspace.repoPath), "changes-teammate-"));
+  try {
+    execFileSync("git", ["clone", "--quiet", workspace.remotePath, clonePath]);
+    for (const subject of subjects) {
+      execFileSync(
+        "git",
+        [
+          "-c",
+          "user.name=Teammate",
+          "-c",
+          "user.email=teammate@paseo.test",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "--quiet",
+          "--allow-empty",
+          "-m",
+          subject,
+        ],
+        { cwd: clonePath },
+      );
+    }
+    execFileSync("git", ["push", "--quiet", "origin", "HEAD:main"], { cwd: clonePath });
+  } finally {
+    rmSync(clonePath, { recursive: true, force: true });
+  }
+}
+
+// Empty until the branch has an upstream.
+function branchUpstream(workspace: RemoteWorkspace, branch: string): string {
+  return execFileSync(
+    "git",
+    ["for-each-ref", "--format=%(upstream:short)", `refs/heads/${branch}`],
+    { cwd: workspace.repoPath, encoding: "utf8" },
+  ).trim();
 }
 
 async function createWorkspaceWithNetDiff(): Promise<DirtyWorkspace> {
@@ -1969,6 +2787,34 @@ async function createWorktreeWithCommittedDiff(): Promise<DirtyWorkspace> {
   execFileSync("git", ["add", "committed-only.ts"], { cwd });
   execFileSync("git", ["commit", "-m", "Add committed-only file"], { cwd });
   return { id: created.workspace.id, repoPath: cwd };
+}
+
+// The user checks out the default branch itself in a worktree while the main checkout sits on
+// other work, so the worktree is on its own base.
+async function createWorktreeCheckedOutOnMain(): Promise<DirtyWorkspace> {
+  const repo = await createTempGitRepo("changes-on-base-", {
+    withRemote: true,
+    files: [{ path: "tracked.ts", content: "export const tracked = 1;\n" }],
+  });
+  const client = await connectSeedClient();
+  cleanupTasks.push({
+    run: async () => {
+      await client.close();
+      await repo.cleanup();
+    },
+  });
+  execFileSync("git", ["checkout", "-b", "unrelated"], { cwd: repo.path });
+  const created = await client.createWorkspace({
+    source: {
+      kind: "worktree",
+      cwd: repo.path,
+      action: "checkout",
+      refName: "main",
+      worktreeSlug: "on-main",
+    },
+  });
+  if (!created.workspace) throw new Error(created.error ?? "Failed to create worktree");
+  return { id: created.workspace.id, repoPath: created.workspace.workspaceDirectory };
 }
 
 async function createWorkspaceWithCommittedDiff(): Promise<DirtyWorkspace> {
@@ -2297,13 +3143,9 @@ async function changeCodeTypographyFromSettings(
   await page.getByTestId("sidebar-settings").click();
   await expect(page).toHaveURL(new RegExp(`${buildSettingsSectionRoute("general")}|/settings$`));
   await page.getByRole("button", { name: "Appearance" }).click();
-  // A committed font change remounts the screen (AppearanceStyleBoundary), and the new form starts
-  // from the stored size. Edit the size only in the remounted form, or the remount drops it.
   const sizeField = page.getByLabel("Code font size");
-  await sizeField.evaluate((field) => field.setAttribute("data-e2e-before-font-family", ""));
   await page.getByLabel("Code font family").fill(typography.fontFamily);
   await page.getByLabel("Code font family").press("Enter");
-  await expect(page.locator("[data-e2e-before-font-family]")).toHaveCount(0);
   await sizeField.fill(String(typography.fontSize));
   await page.getByLabel("Code font size").press("Enter");
   await expect(page.getByLabel("Code font family")).toHaveValue(typography.fontFamily);
@@ -2486,6 +3328,8 @@ async function dragAddedTextRange(
     side?: "left" | "right";
     wrapped?: boolean;
     horizontalOffset?: number;
+    clickCount?: 1 | 2 | 3;
+    fraction?: number;
   },
 ): Promise<void> {
   const body = page.getByTestId("diff-file-0-body");
@@ -2524,14 +3368,38 @@ async function dragAddedTextRange(
         columnLeft +
         gutterWidth +
         8 +
-        localOffset * metrics.characterWidth -
+        (localOffset + (input.fraction ?? 0)) * metrics.characterWidth -
         (input.horizontalOffset ?? 0),
       y: bounds.y + (1 + fragmentsBefore(line) + fragment + 0.5) * lineHeight,
     };
   };
   const start = point(input.start);
   const end = point(input.end);
+  const clickCount = input.clickCount ?? 1;
   await page.mouse.move(start.x, start.y);
+  if (clickCount > 1) {
+    const isSinglePoint =
+      input.start.line === input.end.line && input.start.offset === input.end.offset;
+    if (isSinglePoint && clickCount === 2) {
+      await page.mouse.dblclick(start.x, start.y);
+      return;
+    }
+    if (isSinglePoint) {
+      for (let count = 1; count <= clickCount; count += 1) {
+        await page.mouse.down({ clickCount: count });
+        await page.mouse.up({ clickCount: count });
+      }
+      return;
+    }
+    for (let count = 1; count < clickCount; count += 1) {
+      await page.mouse.down({ clickCount: count });
+      await page.mouse.up({ clickCount: count });
+    }
+    await page.mouse.down({ clickCount });
+    await page.mouse.move(end.x, end.y, { steps: 12 });
+    await page.mouse.up({ clickCount });
+    return;
+  }
   await page.mouse.down();
   await page.mouse.move(end.x, end.y, { steps: 12 });
   await page.mouse.up();
