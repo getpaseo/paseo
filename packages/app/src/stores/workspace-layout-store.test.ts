@@ -174,8 +174,8 @@ it("feeds restored layout to timeline sync as a release signal, not a subscripti
       return { ready: Promise.resolve(), release: async () => undefined };
     },
     readCursor: () => undefined,
-    fetchPage: async () => ({ hasNewer: false, endCursor: null }),
-    fetchLatestTail: async () => ({ hasNewer: false, endCursor: null }),
+    fetchPage: async () => ({ hasNewer: false, endCursor: null, outcome: "applied" }),
+    fetchLatestTail: async () => undefined,
     onCatchUpEnded: () => undefined,
     reportError: () => undefined,
     onCatchUpOwed: () => undefined,
