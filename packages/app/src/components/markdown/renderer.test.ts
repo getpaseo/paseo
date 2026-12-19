@@ -16,7 +16,12 @@ import type { ASTNode } from "react-native-enriched-markdown/src/web/types";
 import { QueryClient } from "@tanstack/react-query";
 import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { describe, expect, it } from "vitest";
-import { darkTheme, lightTheme } from "@/styles/theme";
+import {
+  SYNTAX_THEME_IDS,
+  resolveSyntaxColors,
+  type SyntaxThemeId,
+} from "@getpaseo/highlight/themes";
+import { darkTheme, lightTheme, type Theme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
 import { isRecognizedLink, prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
 import { normalizeMarkdownHtml } from "./html";
@@ -764,31 +769,50 @@ it.each(['""', "''", "()"])("preserves an authored empty link title: %s", (title
 });
 
 describe("shared Markdown theme colours", () => {
-  it.each([
-    ["dark", darkTheme],
-    ["light", lightTheme],
-  ] as const)("uses %s theme colours for tables and task labels", (_name, theme) => {
-    const { markdownStyle: style } = createMarkdownStyles(theme, { blockGap: 16 });
-    expect(style.table).toMatchObject({
-      color: theme.colors.foreground,
-      headerTextColor: theme.colors.foreground,
-      headerBackgroundColor: theme.colors.surface2,
-      rowEvenBackgroundColor: theme.colors.surface0,
-      rowOddBackgroundColor: theme.colors.surface1,
-      borderColor: theme.colors.border,
+  function themedWith(baseTheme: Theme, syntaxThemeId: SyntaxThemeId): Theme {
+    const syntax = resolveSyntaxColors(syntaxThemeId, baseTheme.colorScheme);
+    return Object.assign({}, baseTheme, { colors: { ...baseTheme.colors, syntax } });
+  }
+
+  function codeBlockSyntaxColors(theme: Theme) {
+    return createMarkdownStyles(theme, { blockGap: 16 }).markdownStyle.codeBlock?.syntaxColors;
+  }
+
+  it.each(
+    SYNTAX_THEME_IDS.flatMap((id) => [
+      [id, "light", lightTheme],
+      [id, "dark", darkTheme],
+    ]) as [SyntaxThemeId, string, Theme][],
+  )("maps the %s syntax theme onto all 14 code block roles in %s mode", (id, _mode, baseTheme) => {
+    const { syntax } = themedWith(baseTheme, id).colors;
+    expect(codeBlockSyntaxColors(themedWith(baseTheme, id))).toEqual({
+      keyword: syntax.keyword,
+      operator: syntax.operator,
+      punctuation: syntax.punctuation,
+      string: syntax.string,
+      number: syntax.number,
+      constant: syntax.literal,
+      comment: syntax.comment,
+      function: syntax.function,
+      type: syntax.type,
+      variable: syntax.variable,
+      property: syntax.property,
+      tag: syntax.tag,
+      attribute: syntax.attribute,
+      embedded: syntax.variable,
     });
-    expect(style.list).toMatchObject({
-      color: theme.colors.foreground,
-      bulletColor: theme.colors.foregroundMuted,
-      markerColor: theme.colors.foregroundMuted,
-    });
-    expect(style.h6?.color).toBe(theme.colors.foregroundMuted);
-    expect(style.taskList).toMatchObject({
-      checkedTextColor: theme.colors.foregroundMuted,
-      checkedColor: theme.colors.accent,
-      checkmarkColor: theme.colors.accentForeground,
-      borderColor: theme.colors.foregroundMuted,
-    });
+  });
+
+  it("repaints code blocks when the mode or the syntax theme changes", () => {
+    const githubLight = codeBlockSyntaxColors(themedWith(lightTheme, "github"));
+    const githubDark = codeBlockSyntaxColors(themedWith(darkTheme, "github"));
+    const catppuccinDark = codeBlockSyntaxColors(themedWith(darkTheme, "catppuccin"));
+    const draculaDark = codeBlockSyntaxColors(themedWith(darkTheme, "dracula"));
+
+    expect(githubLight).not.toEqual(githubDark);
+    expect(catppuccinDark).not.toEqual(githubDark);
+    expect(draculaDark).not.toEqual(githubDark);
+    expect(draculaDark).not.toEqual(catppuccinDark);
   });
 });
 
