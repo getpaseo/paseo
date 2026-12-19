@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { PairDeviceSection } from "./pair-device-section";
 import { DaemonPasswordFormContent } from "./daemon-password-sheet";
@@ -19,7 +20,22 @@ const plusIcon = <ThemedPlus uniProps={iconProps} />;
 
 type PairStep = "ways" | "relay" | "password";
 
+/**
+ * The Devices header action. On a host with accounts only someone who may manage access can pair,
+ * so a collaborator sees nothing.
+ */
 export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
+  const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
+  // A host that predates session permissions omits them and lets everyone manage.
+  const canManageAccess =
+    !serverInfo?.permissions || serverInfo.permissions.includes("access.manage");
+  if (serverInfo?.features?.daemonAccounts === true && !canManageAccess) {
+    return null;
+  }
+  return <PairDeviceButton serverId={serverId} />;
+}
+
+function PairDeviceButton({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const [step, setStep] = useState<PairStep>("ways");
