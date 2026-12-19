@@ -38,7 +38,7 @@ import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
-import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
+import { createTempDirSync } from "../../test-utils/temp-dir.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
 import { runProviderRefreshWithDeadline } from "./provider-refresh-deadline.js";
@@ -384,7 +384,6 @@ test("an instance of a plugin provider reports the capabilities its launching cl
     }
   } finally {
     await plugins.shutdown();
-    removeTempDirSync(paseoHome);
   }
 });
 
