@@ -973,7 +973,7 @@ export function createPluginWorker(options: {
       case "context":
         return instanceContext(instanceHooks, request.input);
       case "resolve":
-        return (await instanceHooks.resolveInstance?.(request.context)) ?? {};
+        return await instanceHooks.resolveInstance?.(request.context);
       case "prepare":
         return await instanceHooks.prepareInstance?.(request.context);
       case "cleanup":

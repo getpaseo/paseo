@@ -35,8 +35,9 @@ export function createWorkerInstanceAdapter(options: {
     },
     ...(declares("resolve")
       ? {
+          // A declared hook answers with an object; an explicit `{}` adds nothing, but no answer is a fault.
           resolve: async (context) =>
-            ResolvedInstanceSchema.parse((await call({ operation: "resolve", context })) ?? {}),
+            ResolvedInstanceSchema.parse(await call({ operation: "resolve", context })),
         }
       : {}),
     ...(declares("prepare")

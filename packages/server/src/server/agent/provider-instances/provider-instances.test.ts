@@ -1358,6 +1358,21 @@ describe("an instance port over a worker adapter", () => {
     expect(cleanup).toMatchObject({ resolved: { env: { KEY: "sk-1" } } });
   });
 
+  test("a resolve hook that answers nothing fails the launch, and an explicit empty answer does not", async () => {
+    let answer: unknown;
+    const port = workerPort(async (input) => {
+      if (input.operation === "context") return { settings: {}, secrets: { apiKey: "sk-1" } };
+      return input.operation === "resolve" ? answer : undefined;
+    });
+    await port.setSecrets({ apiKey: "sk-1" });
+
+    answer = undefined;
+    await expect(port.resolveRuntime()).rejects.toThrow();
+
+    answer = {};
+    await expect(port.resolveRuntime()).resolves.toEqual({ env: {}, unsetEnv: [], args: [] });
+  });
+
   test("a hook the worker does not declare is never called", async () => {
     const worker = fakeWorker();
     const port = workerPort(worker.call);
