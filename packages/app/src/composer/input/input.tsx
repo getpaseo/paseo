@@ -94,7 +94,6 @@ import {
   type PromptKeyEvent,
   type PromptPaste,
   type PromptReplaceOptions,
-  type PromptRect,
   type PromptSelection,
   type PromptTokenizer,
 } from "@/rich-text";
@@ -239,8 +238,6 @@ export interface MessageInputRef {
   /** Clamped to the text the input holds. */
   setSelection: (selection: PromptSelection) => void;
   runKeyboardAction: (action: MessageInputKeyboardActionKind) => boolean;
-  /** Viewport rectangle of a character offset. Null where the input cannot measure. */
-  getOffsetRect: (offset: number) => PromptRect | null;
 }
 
 const DEFAULT_MAX_INPUT_HEIGHT = 160;
@@ -1477,7 +1474,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           isRealtimeVoiceActive: isRealtimeVoiceForCurrentAgent,
           toggleRealtimeVoiceMute: () => voice?.toggleMute(),
         }),
-      getOffsetRect: (offset) => textInputRef.current?.getOffsetRect(offset) ?? null,
     }));
     const sendAfterTranscriptRef = useRef(false);
     const serverInfo = useSessionStore(

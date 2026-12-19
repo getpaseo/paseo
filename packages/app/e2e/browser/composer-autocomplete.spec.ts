@@ -463,89 +463,6 @@ function composerPill(page: Page, label: string) {
   return composerLocator(page).getByTestId("composer-token-pill").filter({ hasText: label });
 }
 
-/** The window x of the last `/` typed in the composer, or null while it has no box. */
-async function lastSlashLeft(page: Page): Promise<number | null> {
-  return composerLocator(page).evaluate((composer) => {
-    const walker = document.createTreeWalker(composer, NodeFilter.SHOW_TEXT);
-    let slash: { node: Text; offset: number } | null = null;
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const text = node.textContent ?? "";
-      const offset = text.lastIndexOf("/");
-      if (offset >= 0 && node instanceof Text) slash = { node, offset };
-    }
-    if (!slash) return null;
-    const range = document.createRange();
-    range.setStart(slash.node, slash.offset);
-    range.setEnd(slash.node, slash.offset + 1);
-    const box = range.getBoundingClientRect();
-    return box.width > 0 ? box.left : null;
-  });
-}
-
-/** The window x where the content of the menu row labelled `name` starts: its icon. */
-async function rowContentLeft(page: Page, name: string): Promise<number | null> {
-  // A row's accessible name is its label, then its description when it has one.
-  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const row = autocompletePopover(page).getByLabel(new RegExp(`^${escapedName}(, .*)?$`));
-  const icon = await row.getByTestId("composer-autocomplete-row-icon").boundingBox();
-  return icon?.x ?? null;
-}
-
-/**
- * How far the content of the menu row `name` starts from the slash that opened the menu, or null
- * while either has no box, so a poll retries through a layout change.
- */
-async function rowDistanceFromSlash(page: Page, name: string): Promise<number | null> {
-  const row = await rowContentLeft(page, name);
-  const slash = await lastSlashLeft(page);
-  if (row === null || slash === null) return null;
-  return Math.abs(row - slash);
-}
-
-/**
- * How far the open menu's left edge sits from the composer's, or null while either has no box, so a
- * poll retries through a layout change.
- */
-async function menuOffsetFromComposer(page: Page): Promise<number | null> {
-  const menu = await autocompletePopover(page).boundingBox();
-  const composer = await composerLocator(page).boundingBox();
-  if (!menu || !composer) return null;
-  return menu.x - composer.x;
-}
-
-/**
- * Fills the composer with `lines`, then a last line whose `/r` sits within 160 px of the composer's
- * right edge, so a growing search wraps the slash. Returns the slash's window x.
- */
-async function placeSlashNearLineEnd(page: Page, lines: string): Promise<number> {
-  const composer = await composerLocator(page).boundingBox();
-  if (!composer) throw new Error("The composer has no box");
-  let filler = "";
-  let slash: number | null = null;
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    await composerLocator(page).fill(`${lines}\nplease ${filler} /r`);
-    await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
-      timeout: 30_000,
-    });
-    slash = await lastSlashLeft(page);
-    if (slash !== null && composer.x + composer.width - slash < 160) return slash;
-    filler += "xxxx";
-  }
-  throw new Error(
-    `The slash never reached the line end: slash at ${slash}, composer right edge at ${composer.x + composer.width}`,
-  );
-}
-
-/** Checks the content of the menu row `name` starts at the slash that opened the menu. */
-async function expectMenuAtSlash(page: Page, name: string): Promise<void> {
-  await expect.poll(() => rowDistanceFromSlash(page, name)).toBeLessThanOrEqual(2);
-}
-
-async function composerLeft(page: Page): Promise<number | null> {
-  const composer = await composerLocator(page).boundingBox();
-  return composer?.x ?? null;
-}
-
 test.describe("Composer autocomplete", () => {
   test("leaves a pill for a picked file and skill and sends their source text", async ({
     page,
@@ -577,12 +494,11 @@ test.describe("Composer autocomplete", () => {
         await expectComposerText(page, 'Read @"docs/release notes.md" ');
       });
 
-      await test.step("the menu opens at the slash on a wide layout", async () => {
+      await test.step("a skill picked from the menu", async () => {
         await page.keyboard.type("then /rev", { delay: 40 });
         await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
           timeout: 30_000,
         });
-        await expectMenuAtSlash(page, "/review");
         await page.keyboard.press("Tab");
       });
 
@@ -1013,21 +929,14 @@ test.describe("Composer autocomplete", () => {
       expect(composerBox).not.toBeNull();
       expect(popoverBox).not.toBeNull();
 
-      // The `/` opens the menu at the composer's leading edge. On a wide layout the menu lines up
-      // with the trigger instead of spanning the composer, and stays inside it.
       expect(Math.abs(popoverBox!.x - composerBox!.x)).toBeLessThanOrEqual(4);
-      expect(popoverBox!.width).toBeLessThan(composerBox!.width - 40);
-      expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(
-        composerBox!.x + composerBox!.width + 4,
-      );
+      expect(Math.abs(popoverBox!.width - composerBox!.width)).toBeLessThanOrEqual(4);
     } finally {
       await agent.cleanup();
     }
   });
 
-  test("follows the composer and its trigger when Explorer closes in a wide window", async ({
-    page,
-  }) => {
+  test("follows the composer when Explorer closes in a wide window", async ({ page }) => {
     await page.setViewportSize({ width: 1928, height: 1044 });
     await installListCommandsStub(page);
     const agent = await openReadyMockAgent(page);
@@ -1036,57 +945,31 @@ test.describe("Composer autocomplete", () => {
       await ensureExplorerSidebar(page);
       const input = composerLocator(page);
       await expect(input).toBeEditable({ timeout: 30_000 });
-      await input.click();
-      await page.keyboard.type("please /rev", { delay: 40 });
-      await expect(autocompletePopover(page).getByText("/review", { exact: true })).toBeVisible({
+      await input.fill("/");
+      const popover = page.getByTestId("composer-autocomplete-popover");
+      await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible({
         timeout: 30_000,
       });
-      const offsetBefore = await menuOffsetFromComposer(page);
-      const composerBefore = await composerLeft(page);
-      expect(offsetBefore).toBeGreaterThan(20);
+
+      const composer = page.getByTestId("message-input-root");
+      const composerBefore = await composer.boundingBox();
 
       await ensureWorkspaceAgentPaneVisible(page);
 
-      // Explorer gives its width back to the agent pane, so the centred composer moves right.
       await expect
-        .poll(() => composerLeft(page), { timeout: 10_000 })
-        .toBeGreaterThan(composerBefore! + 4);
-      // Give the Explorer animation time to settle. A precision of -1 allows under 5 px of drift.
+        .poll(async () => (await composer.boundingBox())?.x, { timeout: 10_000 })
+        .not.toBe(composerBefore!.x);
+      // Give the Explorer animation time to settle before comparing positions.
       await expect
-        .poll(() => menuOffsetFromComposer(page), { timeout: 5_000 })
-        .toBeCloseTo(offsetBefore!, -1);
-      await expectMenuAtSlash(page, "/review");
-    } finally {
-      await agent.cleanup();
-    }
-  });
-
-  test("follows its trigger to the next line when the search wraps at the composer's full height", async ({
-    page,
-  }) => {
-    const command = "reviewtheentirepullrequestcarefully";
-    await installListCommandsStub(page, () => ({
-      commands: [
-        ...TEST_COMMANDS,
-        { name: command, description: "Review it all", argumentHint: "", kind: "skill" },
-      ],
-      error: null,
-    }));
-    const agent = await openReadyMockAgent(page);
-
-    try {
-      const input = composerLocator(page);
-      await expect(input).toBeEditable({ timeout: 30_000 });
-      // Enough lines that the composer stops growing and scrolls, so typing never resizes it.
-      const lines = Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n");
-      const slashBefore = await placeSlashNearLineEnd(page, lines);
-
-      await page.keyboard.type(command.slice(1), { delay: 20 });
-
-      await expect
-        .poll(() => lastSlashLeft(page), { timeout: 10_000 })
-        .toBeLessThan(slashBefore - 100);
-      await expectMenuAtSlash(page, `/${command}`);
+        .poll(
+          async () => {
+            const composerBox = await composer.boundingBox();
+            const popoverBox = await popover.boundingBox();
+            return Math.abs(popoverBox!.x - composerBox!.x);
+          },
+          { timeout: 5_000 },
+        )
+        .toBeLessThanOrEqual(4);
     } finally {
       await agent.cleanup();
     }

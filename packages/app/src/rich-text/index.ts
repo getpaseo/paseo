@@ -10,7 +10,6 @@ export type {
   PromptLocalFile,
   PromptPaste,
   PromptPastedFile,
-  PromptRect,
   PromptReplaceOptions,
   PromptSelection,
   PromptSnapshot,

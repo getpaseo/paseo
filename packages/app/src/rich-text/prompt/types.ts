@@ -70,13 +70,6 @@ export interface PromptEditorAppearance {
   selectionColor: string;
 }
 
-export interface PromptRect {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
 /**
  * Handle methods change the prompt for the caller. They never call `onChangeText` or
  * `onSelectionChange`; the caller already knows what it asked for.
@@ -102,8 +95,6 @@ export interface PromptEditorHandle {
   setSelection(selection: PromptSelection): void;
   /** Clears text and undo history. Keeps focus intent. */
   reset(): void;
-  /** Viewport rectangle of a character offset. Null when the implementation cannot measure. */
-  getOffsetRect(offset: number): PromptRect | null;
 }
 
 interface PromptEditorBaseProps {

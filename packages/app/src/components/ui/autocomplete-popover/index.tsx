@@ -21,7 +21,7 @@ import {
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { KeyboardTranslateView, useKeyboardAnchor, useKeyboardShift } from "@/keyboard/shift";
 import { PopoverFrame } from "./internal/frame";
-import { alignWithin, type AnchorAtRest } from "./internal/placement";
+import type { AnchorAtRest } from "./internal/placement";
 
 interface AutocompletePopoverProps {
   visible: boolean;
@@ -31,12 +31,6 @@ interface AutocompletePopoverProps {
   selectedIndex: number;
   onSelect: (option: AutocompleteOption) => void;
   status?: AutocompleteStatus | null;
-  /**
-   * Reads the window x the rows' content lines up with, such as the character that opened the menu.
-   * The popover reads it each time it measures the anchor, and keeps a fixed width inside the
-   * anchor. Omit, or return null, to span the anchor's width.
-   */
-  measureAlignX?: () => number | null;
 }
 
 export function AutocompletePopover({
@@ -47,7 +41,6 @@ export function AutocompletePopover({
   selectedIndex,
   onSelect,
   status,
-  measureAlignX,
 }: AutocompletePopoverProps): ReactElement | null {
   "use no memo";
   // React Compiler memoizes effect captures by reading SharedValue.value during render.
@@ -89,11 +82,10 @@ export function AutocompletePopover({
         width: anchorRect.width,
         height: anchorRect.height,
         hostHeight: hostRect.height,
-        alignAt: alignWithin(anchorRect.x, measureAlignX?.()),
       });
       return undefined;
     });
-  }, [anchorRef, canMeasure, measureAlignX, measureAtRest, portalHostName]);
+  }, [anchorRef, canMeasure, measureAtRest, portalHostName]);
 
   useEffect(() => {
     measurementGeneration.current += 1;
@@ -137,7 +129,6 @@ export function AutocompletePopover({
             <PopoverFrame
               anchorRef={anchorRef}
               anchorAtRest={anchorAtRest}
-              measureAlignX={measureAlignX}
               reservedLift={anchor.reservedLift}
             >
               <Autocomplete

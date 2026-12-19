@@ -645,7 +645,6 @@ function ComposerAutocompleteBinding({
   children,
   anchorStyle,
   show,
-  alignToTrigger,
   ref,
 }: {
   text: ComposerTextSource;
@@ -659,8 +658,6 @@ function ComposerAutocompleteBinding({
   children: React.ReactNode;
   anchorStyle: React.ComponentProps<typeof View>["style"];
   show: boolean;
-  /** Lines the menu up with the `/` or `@` that opened it, instead of spanning the composer. */
-  alignToTrigger: boolean;
   ref: React.Ref<ComposerAutocompleteHandle>;
 }) {
   const userInput = useSyncExternalStore(text.subscribe, text.getSnapshot, text.getSnapshot);
@@ -673,11 +670,6 @@ function ComposerAutocompleteBinding({
   });
   // A recalled message is sent as is; its leading `/command` must not open the picker.
   const isShown = show && !recall.isShowing(userInput);
-  const { triggerOffset } = autocomplete;
-  const measureTriggerX = useMemo(() => {
-    if (!alignToTrigger || triggerOffset === null) return undefined;
-    return () => inputRef.current?.getOffsetRect(triggerOffset)?.x ?? null;
-  }, [alignToTrigger, triggerOffset, inputRef]);
   const handleKeyPress = autocomplete.onKeyPress;
   useImperativeHandle(ref, () => ({ onKeyPress: (event) => isShown && handleKeyPress(event) }), [
     isShown,
@@ -702,7 +694,6 @@ function ComposerAutocompleteBinding({
       selectedIndex={autocomplete.selectedIndex}
       onSelect={onSelect}
       status={autocomplete.status}
-      measureAlignX={measureTriggerX}
     >
       {children}
     </ComposerAutocomplete>
@@ -2431,7 +2422,6 @@ function ComposerContentImpl({
                 inputRef={messageInputRef}
                 anchorStyle={messageInputContainerStyle}
                 show={mode.showAutocomplete && !isFullscreen && !isComposerLocked}
-                alignToTrigger={!isCompactLayout}
                 ref={autocompleteRef}
                 configuration={autocompleteConfiguration}
               >
