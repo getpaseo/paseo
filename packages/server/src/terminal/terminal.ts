@@ -32,6 +32,7 @@ import {
 import { signalProcessTree } from "../utils/tree-kill.js";
 import {
   createHeadlessTerminalEmulator,
+  resolveTerminalVtEngine,
   type TerminalCommandFinishedInfo,
 } from "./headless-terminal.js";
 import type {
@@ -40,7 +41,6 @@ import type {
 } from "./terminal-capture.js";
 import type { TerminalReplayOptions, TerminalReplayMetadata } from "./terminal-replay.js";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
-import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
 import { TerminalActivityTracker } from "./activity/terminal-activity-tracker.js";
 import { resolveDefaultTerminalShell } from "./default-terminal-shell.js";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
@@ -683,7 +683,6 @@ export async function createTerminal(
   let pendingInput = "";
   let inputFlushImmediate: ReturnType<typeof setImmediate> | null = null;
   let stateRevision = 0;
-  const inputModeTracker = new TerminalInputModeTracker();
   const activityTracker = new TerminalActivityTracker();
   const activityChangeListeners = new Set<(transition: TerminalActivityTransition) => void>();
 
@@ -709,6 +708,8 @@ export async function createTerminal(
   const terminal = await createHeadlessTerminalEmulator({
     rows,
     cols,
+    // The controlling daemon's environment decides, not the one a surviving worker started with.
+    engine: resolveTerminalVtEngine(baseEnv ?? process.env),
     // ConPTY keeps its own screen buffer, so growing the screen must not pull history back in.
     resizePullScrollback: process.platform !== "win32",
     palette: resolveTerminalPalette(defaultColors),
@@ -866,7 +867,6 @@ export async function createTerminal(
     pendingInput = "";
     recentOutputChunks.length = 0;
     recentOutputLength = 0;
-    inputModeTracker.reset();
     if (inputFlushImmediate) {
       clearImmediate(inputFlushImmediate);
       inputFlushImmediate = null;
@@ -888,9 +888,7 @@ export async function createTerminal(
         return;
       }
       // Commit protocol modes with the parsed bytes, so a replay cut cannot
-      // combine an older screen with modes from queued future output. The emulator
-      // answers the Kitty keyboard query; the tracker only records modes for the preamble.
-      inputModeTracker.feed(data);
+      // combine an older screen with modes from queued future output.
       stateRevision += 1;
       for (const listener of listeners) {
         listener({ type: "output", data, revision: stateRevision });
@@ -977,7 +975,8 @@ export async function createTerminal(
   }
 
   function getReplayPreamble(): string {
-    return inputModeTracker.getPreamble();
+    // A finished program's modes no longer apply, so an exited session replays none.
+    return disposed ? "" : terminal.getInputModePreamble();
   }
 
   function writeInputToPty(data: string): void {

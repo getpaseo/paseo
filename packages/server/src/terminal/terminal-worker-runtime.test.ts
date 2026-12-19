@@ -333,7 +333,7 @@ describe("terminal worker runtime copy", () => {
 describe("terminal worker bundle", () => {
   // The copy holds the bundle and node-pty only. A package the bundle loads at run time
   // (a require hidden from esbuild behind createRequire) would be missing from it.
-  it("loads nothing at run time but Node built-ins and node-pty", async () => {
+  it("loads nothing at run time but Node built-ins and node-pty, and ships its assets", async () => {
     const outDir = makeDir("tw-bundle-build-");
     const script = fileURLToPath(
       new URL("../../scripts/build-terminal-worker.mjs", import.meta.url),
@@ -356,18 +356,6 @@ describe("terminal worker bundle", () => {
       packages.map(() => "node-pty"),
     );
     expect(existsSync(path.join(outDir, "shell-integration", "zsh"))).toBe(true);
-  });
-
-  it("ships the libghostty-vt binaries beside the bundle", async () => {
-    const outDir = makeDir("tw-bundle-build-");
-    const script = fileURLToPath(
-      new URL("../../scripts/build-terminal-worker.mjs", import.meta.url),
-    );
-    const { buildTerminalWorkerBundle } = (await import(script)) as {
-      buildTerminalWorkerBundle(input: { outDir: string }): Promise<void>;
-    };
-    await buildTerminalWorkerBundle({ outDir });
-
     for (const name of ["ghostty-vt.wasm", "ghostty-callbacks.wasm"]) {
       const source = readFileSync(new URL(`./ghostty-vt/wasm/${name}`, import.meta.url));
       expect(readFileSync(path.join(outDir, "wasm", name)).equals(source)).toBe(true);

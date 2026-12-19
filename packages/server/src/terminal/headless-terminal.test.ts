@@ -1,7 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createHeadlessTerminalEmulator, resolveTerminalVtEngine } from "./headless-terminal.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  createHeadlessTerminalEmulator,
+  resolveTerminalVtEngine,
+  type TerminalVtEngine,
+} from "./headless-terminal.js";
 import { resolveTerminalPalette } from "./terminal-palette.js";
 import { cursorColAfter } from "./test-utils/emulator-cursor.js";
 
@@ -25,7 +29,7 @@ describe("createHeadlessTerminalEmulator", () => {
   // or fails to load. Whether the pool offset is zero depends on earlier
   // allocations, so the test forces a non-zero offset in a fresh process
   // before the module loads. Zero bytes in front of the table make the
-  // misread header deterministic.
+  // misread header deterministic. The addon belongs to the xterm engine, so the process pins it.
   it("decodes widths correctly when Node's buffer pool offset is non-zero", () => {
     const helperUrl = new URL("./test-utils/emulator-cursor.ts", import.meta.url).href;
     const script = `
@@ -35,7 +39,7 @@ describe("createHeadlessTerminalEmulator", () => {
         throw new Error("expected a fresh shared pool");
       }
       const { cursorColAfter } = await import(${JSON.stringify(helperUrl)});
-      process.stdout.write(String(await cursorColAfter(${JSON.stringify(EMOJI_ROW)})));
+      process.stdout.write(String(await cursorColAfter(${JSON.stringify(EMOJI_ROW)}, "xterm")));
     `;
     const result = spawnSync(
       process.execPath,
@@ -48,10 +52,11 @@ describe("createHeadlessTerminalEmulator", () => {
   });
 });
 
-async function createEmulator(replies: string[]) {
+async function createEmulator(replies: string[], engine?: TerminalVtEngine) {
   return createHeadlessTerminalEmulator({
     rows: 4,
     cols: 20,
+    ...(engine ? { engine } : {}),
     palette: resolveTerminalPalette(undefined),
     callbacks: {
       onWritePty: (data) => replies.push(data),
@@ -85,17 +90,43 @@ describe("resolveTerminalVtEngine", () => {
   });
 });
 
-describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
-  beforeEach(() => {
-    vi.stubEnv("PASEO_TERMINAL_VT_ENGINE", engine);
-  });
-  afterEach(() => {
-    vi.unstubAllEnvs();
+describe("engine option", () => {
+  // xterm keeps exactly the scrollback lines asked for; ghostty prunes whole pages.
+  async function retainedHistory(engine: TerminalVtEngine, processEngine: string): Promise<number> {
+    vi.stubEnv("PASEO_TERMINAL_VT_ENGINE", processEngine);
+    try {
+      const terminal = await createHeadlessTerminalEmulator({
+        rows: 4,
+        cols: 20,
+        engine,
+        scrollbackLines: 50,
+        palette: resolveTerminalPalette(undefined),
+        callbacks: { onWritePty: () => {}, onTitleChange: () => {}, onCommandFinished: () => {} },
+      });
+      try {
+        await new Promise<void>((resolve) => terminal.write("line\r\n".repeat(300), resolve));
+        return terminal.getRetainedHistoryLines();
+      } finally {
+        terminal.dispose();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }
+
+  it("builds xterm when asked, whatever the process environment says", async () => {
+    expect(await retainedHistory("xterm", "ghostty")).toBe(50);
   });
 
+  it("builds ghostty when asked, whatever the process environment says", async () => {
+    expect(await retainedHistory("ghostty", "xterm")).toBeGreaterThan(50);
+  });
+});
+
+describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
   it("answers a Kitty keyboard query exactly once", async () => {
     const replies: string[] = [];
-    const terminal = await createEmulator(replies);
+    const terminal = await createEmulator(replies, engine);
     try {
       await new Promise<void>((resolve) => terminal.write("\x1b[>1u\x1b[?u", resolve));
 
@@ -105,8 +136,21 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
     }
   });
 
+  it("reports the input modes the program enabled for replay", async () => {
+    const terminal = await createEmulator([], engine);
+    try {
+      expect(terminal.getInputModePreamble()).toBe("");
+
+      await new Promise<void>((resolve) => terminal.write("\x1b[>1u", resolve));
+
+      expect(terminal.getInputModePreamble()).toBe("\x1b[=1;1u");
+    } finally {
+      terminal.dispose();
+    }
+  });
+
   it("captures the requested rows, padding blank trailing rows", async () => {
-    const terminal = await createEmulator([]);
+    const terminal = await createEmulator([], engine);
     try {
       await new Promise<void>((resolve) => terminal.write("one\r\ntwo   \r\n", resolve));
 
@@ -119,7 +163,7 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
   });
 
   it("returns the last logical output lines without blank lines around them", async () => {
-    const terminal = await createEmulator([]);
+    const terminal = await createEmulator([], engine);
     try {
       const wrapped = "x".repeat(25);
       await new Promise<void>((resolve) =>
@@ -134,7 +178,7 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
   });
 
   it("reports a color scheme change only while the program asked for reports", async () => {
-    const terminal = await createEmulator([]);
+    const terminal = await createEmulator([], engine);
     try {
       const light = resolveTerminalPalette({ background: "#ffffff", foreground: "#000000" });
       const dark = resolveTerminalPalette(undefined);

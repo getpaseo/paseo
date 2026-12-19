@@ -75,6 +75,8 @@ export interface HeadlessTerminalOptions {
   /** Whether growing the screen reveals history. False on Windows ConPTY. The xterm engine always does. */
   resizePullScrollback?: boolean;
   palette: ResolvedTerminalPalette;
+  /** Which engine to build. Defaults to `resolveTerminalVtEngine()` of this process. */
+  engine?: TerminalVtEngine;
   callbacks: HeadlessTerminalCallbacks;
 }
 
@@ -111,6 +113,12 @@ export interface HeadlessTerminalEmulator {
 
   /** Serializes the screen, history and modes as ANSI replay bytes. */
   serializeReplay(options?: TerminalReplayOptions): Uint8Array;
+
+  /**
+   * Input modes the program enabled (Kitty keyboard flags, bracketed paste, ...) as bytes a
+   * replaying client writes after the screen. Committed with the parsed output, like the screen.
+   */
+  getInputModePreamble(): string;
 
   /** Plain-text lines over the active screen and its history. */
   captureLines(options?: CaptureTerminalLinesOptions): CaptureTerminalLinesResult;
@@ -163,7 +171,7 @@ function loadGhostty(): Promise<GhosttyVtModule> {
 export async function createHeadlessTerminalEmulator(
   options: HeadlessTerminalOptions,
 ): Promise<HeadlessTerminalEmulator> {
-  if (resolveTerminalVtEngine() === "xterm") {
+  if ((options.engine ?? resolveTerminalVtEngine()) === "xterm") {
     return createXtermEmulator(options);
   }
   return createGhosttyEmulator(await loadGhostty(), options);
@@ -176,7 +184,9 @@ function createGhosttyEmulator(
   const { callbacks } = options;
   let palette = options.palette;
 
-  // libghostty-vt answers every query itself, including `CSI ? u`, through onWritePty.
+  // libghostty-vt answers every query itself, including `CSI ? u`, through onWritePty. The
+  // tracker only records the input modes for the replay preamble, so its replies are dropped.
+  const inputModes = new TerminalInputModeTracker();
   const terminal = ghostty.createTerminal({
     rows: options.rows,
     cols: options.cols,
@@ -216,6 +226,7 @@ function createGhosttyEmulator(
     },
     write(data, onCommitted) {
       terminal.write(data);
+      inputModes.feed(data);
       onCommitted?.();
     },
     flush: (onFlushed) => onFlushed(),
@@ -234,6 +245,7 @@ function createGhosttyEmulator(
     getRetainedHistoryLines: () => terminal.getRetainedHistoryLines(),
     serializeReplay: (replayOptions) =>
       terminal.serializeReplay({ scrollbackLines: replayOptions?.scrollbackLines }),
+    getInputModePreamble: () => inputModes.getPreamble(),
     captureLines: (captureOptions) =>
       captureTerminalLines(
         {
@@ -266,8 +278,9 @@ function createXtermEmulator(options: HeadlessTerminalOptions): HeadlessTerminal
   let palette = options.palette;
   let colorSchemeReportingEnabled = false;
   let disposed = false;
-  // xterm does not answer the Kitty keyboard query; this tracks the flags it reports.
-  const kittyKeyboardQueries = new TerminalInputModeTracker();
+  // xterm does not answer the Kitty keyboard query; the tracker answers it with the flags it
+  // records, and supplies the replay preamble.
+  const inputModes = new TerminalInputModeTracker();
 
   const terminal = new xterm.Terminal({
     rows: options.rows,
@@ -373,7 +386,7 @@ function createXtermEmulator(options: HeadlessTerminalOptions): HeadlessTerminal
         if (disposed) {
           return;
         }
-        for (const response of kittyKeyboardQueries.feed(data).responses) {
+        for (const response of inputModes.feed(data).responses) {
           callbacks.onWritePty(response);
         }
         onCommitted?.();
@@ -392,6 +405,7 @@ function createXtermEmulator(options: HeadlessTerminalOptions): HeadlessTerminal
     },
     getRetainedHistoryLines: () => terminal.buffer.normal.baseY,
     serializeReplay: serialize,
+    getInputModePreamble: () => inputModes.getPreamble(),
     captureLines: (captureOptions) =>
       captureTerminalLines(bufferRowSource(terminal.buffer.active), captureOptions),
     extractLastOutputLines: (limit) =>

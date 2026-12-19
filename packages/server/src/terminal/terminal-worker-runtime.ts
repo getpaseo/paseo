@@ -33,7 +33,6 @@ const RUNTIME_MARKER = "paseo-terminal-worker-runtime.json";
 const TEMP_PREFIX = ".tmp-";
 // libghostty-vt's binaries, beside the bundle. An upgrade that changes them must not reuse a copy.
 const GHOSTTY_WASM_DIRECTORY = "wasm";
-const GHOSTTY_WASM_FILES = ["ghostty-vt.wasm", "ghostty-callbacks.wasm"];
 
 export class TerminalWorkerRuntimeError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -102,8 +101,11 @@ function runtimeName(input: {
 }): string {
   const hash = createHash("sha256");
   hash.update(readFileSync(path.join(input.bundleDirectory, TERMINAL_WORKER_BUNDLE_NAME)));
-  for (const file of GHOSTTY_WASM_FILES) {
-    hash.update(readFileSync(path.join(input.bundleDirectory, GHOSTTY_WASM_DIRECTORY, file)));
+  // Whatever the build copies into wasm/ takes part, so a new asset invalidates the cache too.
+  const wasmDirectory = path.join(input.bundleDirectory, GHOSTTY_WASM_DIRECTORY);
+  for (const file of readdirSync(wasmDirectory).sort()) {
+    hash.update(file);
+    hash.update(readFileSync(path.join(wasmDirectory, file)));
   }
   hash.update(readFileSync(path.join(input.nodePtyDirectory, "package.json")));
   hash.update(`${process.platform}-${process.arch}`);

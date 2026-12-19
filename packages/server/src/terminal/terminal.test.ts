@@ -1,7 +1,7 @@
 import { resolveDefaultTerminalShell } from "./default-terminal-shell.js";
 import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
 import { createTerminalSerializer } from "./terminal-serializer.js";
-import { readTerminalState } from "./test-utils/terminal-state.js";
+import { expectPaletteColor, readTerminalState } from "./test-utils/terminal-state.js";
 import type { TerminalState } from "@getpaseo/protocol/messages";
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { isPlatform } from "../test-utils/platform.js";
@@ -1429,6 +1429,32 @@ describe.skipIf(isPlatform("win32"))("terminal title", () => {
 });
 
 describe.skipIf(isPlatform("win32"))("colors", () => {
+  // Ghostty replays a palette color as a 256-color index, xterm as the 16-color code.
+  it.each([
+    ["xterm", "\x1b[31m"],
+    ["ghostty", "\x1b[38;5;1m"],
+  ])(
+    "runs the %s engine named by the environment the terminal is created with",
+    async (engine, redForeground) => {
+      const session = trackSession(
+        await createTerminal({
+          workspaceId: "ws-test",
+          cwd: "/tmp",
+          shell: "/bin/sh",
+          env: { PS1: "$ " },
+          baseEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", PASEO_TERMINAL_VT_ENGINE: engine },
+        }),
+      );
+      await waitForLines(session, ["$"]);
+      session.send({ type: "input", data: "printf '\\033[31mRED\\033[0m'\r" });
+      await waitForLines(session, ["$ printf '\\033[31mRED\\033[0m'", "RED$"]);
+
+      const replay = Buffer.from(session.serializeReplay().data).toString("utf8");
+
+      expect(replay).toContain(`${redForeground}RED`);
+    },
+  );
+
   it("captures ANSI 16 color codes (mode 1)", async () => {
     const session = trackSession(
       await createTerminal({
@@ -1450,9 +1476,7 @@ describe.skipIf(isPlatform("win32"))("colors", () => {
     const outputRow = state.grid[1];
 
     expect(outputRow[0].char).toBe("R");
-    expect(outputRow[0].fg).toBe(1); // ANSI red = 1
-    // 16 ANSI colors (mode 1), or the same palette index written as a 256-color (mode 2).
-    expect([1, 2]).toContain(outputRow[0].fgMode);
+    expectPaletteColor(outputRow[0], "fg", 1); // ANSI red
 
     // The "$" after RED should have default color
     expect(outputRow[3].char).toBe("$");
@@ -1510,9 +1534,7 @@ describe.skipIf(isPlatform("win32"))("colors", () => {
     const outputRow = state.grid[1];
 
     expect(outputRow[0].char).toBe("B");
-    expect(outputRow[0].bg).toBe(1); // ANSI red = 1
-    // 16 ANSI colors (mode 1), or the same palette index written as a 256-color (mode 2).
-    expect([1, 2]).toContain(outputRow[0].bgMode);
+    expectPaletteColor(outputRow[0], "bg", 1); // ANSI red
   });
 });
 

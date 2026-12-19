@@ -1,4 +1,4 @@
-import { readTerminalState } from "./test-utils/terminal-state.js";
+import { expectPaletteColor, readTerminalState } from "./test-utils/terminal-state.js";
 import type { TerminalState } from "@getpaseo/protocol/messages";
 // POSIX-only: node-pty + POSIX shell assertions
 /* eslint-disable max-nested-callbacks */
@@ -154,18 +154,28 @@ process.stdin.on("data", (chunk) => {
 process.stdout.write("\\x1b[c");
 `;
 
+// Waits for the first Kitty reply, then asks DSR 5. Its answer arrives after every reply the
+// query produced, so the count does not depend on how long the terminal takes.
 const KITTY_QUERY_HELPER_SCRIPT = `process.stdin.setRawMode(true);
 process.stdin.resume();
 let buf = "";
+let sentinelSent = false;
 process.stdin.on("data", (chunk) => {
   buf += chunk.toString("binary");
-});
-process.stdout.write("\\x1b[?u");
-setTimeout(() => {
-  const replies = buf.match(/\\x1b\\[\\?\\d+u/g) ?? [];
+  const kittyReply = /\\x1b\\[\\?\\d+u/g;
+  if (!sentinelSent && kittyReply.test(buf)) {
+    sentinelSent = true;
+    process.stdout.write("\\x1b[5n");
+  }
+  const sentinel = buf.indexOf("\\x1b[0n");
+  if (sentinel === -1) {
+    return;
+  }
+  const replies = buf.slice(0, sentinel).match(/\\x1b\\[\\?\\d+u/g) ?? [];
   process.stdout.write("KITTY_REPLIES:" + replies.length + "\\n");
   process.exit(0);
-}, 600);
+});
+process.stdout.write("\\x1b[?u");
 `;
 
 const DSR_HELPER_SCRIPT = `process.stdin.setRawMode(true);
@@ -855,9 +865,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       const outputRow = state.grid[1];
 
       expect(outputRow[0].char).toBe("R");
-      expect(outputRow[0].fg).toBe(1); // ANSI red = 1
-      // 16 ANSI colors (mode 1), or the same palette index written as a 256-color (mode 2).
-      expect([1, 2]).toContain(outputRow[0].fgMode);
+      expectPaletteColor(outputRow[0], "fg", 1); // ANSI red
 
       // The "$" after RED should have default color
       expect(outputRow[3].char).toBe("$");
@@ -941,9 +949,7 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       const outputRow = state.grid[1];
 
       expect(outputRow[0].char).toBe("B");
-      expect(outputRow[0].bg).toBe(1); // ANSI red = 1
-      // 16 ANSI colors (mode 1), or the same palette index written as a 256-color (mode 2).
-      expect([1, 2]).toContain(outputRow[0].bgMode);
+      expectPaletteColor(outputRow[0], "bg", 1); // ANSI red
     });
   });
 
