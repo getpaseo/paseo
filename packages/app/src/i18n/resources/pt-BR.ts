@@ -2904,6 +2904,11 @@ export const ptBR: TranslationResources = {
         pausedDescription:
           "Todas as notificações, incluindo as de plugins, estão pausadas neste dispositivo",
       },
+      hidePreviews: {
+        label: "Ocultar prévias de notificações",
+        description: "Enviar alertas push genéricos sem texto de mensagens ou comandos",
+        info: "Notificações push móveis passam sem criptografia pelos servidores da Expo e do Google ou da Apple. Ative esta opção para manter código, prompts, caminhos e detalhes de plugins no seu dispositivo.",
+      },
       events: {
         title: "Eventos",
         agentPermission: {
@@ -2939,6 +2944,9 @@ export const ptBR: TranslationResources = {
       legacyHostTitle: "Atualize o host para preferências de push",
       legacyHostHint:
         "Atualize os hosts conectados para sincronizar as preferências de notificações push deste dispositivo",
+      legacyHidePreviewsHostTitle: "Atualize o host para ocultar prévias",
+      legacyHidePreviewsHostHint:
+        "Atualize os hosts conectados para remover as prévias das notificações push antes que saiam da sua máquina",
       desktop: {
         title: "Sistema",
       },

@@ -2889,6 +2889,11 @@ export const ja: TranslationResources = {
         description: "このデバイスでエージェント、ターミナル、プラグインからの通知を受け取ります",
         pausedDescription: "プラグインを含むすべての通知がこのデバイスで一時停止されています",
       },
+      hidePreviews: {
+        label: "通知のプレビューを非表示",
+        description: "メッセージやコマンドを含まない汎用プッシュ通知を送信します",
+        info: "モバイルのプッシュ通知は、Expo および Google または Apple のプッシュサーバーを暗号化なしで経由します。コード、プロンプト、パス、プラグインの詳細をデバイス外に出さない場合は有効にしてください。",
+      },
       events: {
         title: "イベント",
         agentPermission: {
@@ -2923,6 +2928,9 @@ export const ja: TranslationResources = {
       legacyHostTitle: "プッシュ通知設定にはホストの更新が必要です",
       legacyHostHint:
         "このデバイスのカスタムプッシュ通知設定を同期するには、接続中のホストを更新してください",
+      legacyHidePreviewsHostTitle: "プレビューを非表示にするにはホストの更新が必要です",
+      legacyHidePreviewsHostHint:
+        "プッシュ通知がマシンから送信される前にプレビューを削除するため、接続中のホストを更新してください",
       desktop: {
         title: "システム",
       },

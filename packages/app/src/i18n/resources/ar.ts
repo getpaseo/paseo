@@ -2928,6 +2928,11 @@ export const ar: TranslationResources = {
         description: "تلقّي الإشعارات من الوكلاء والطرفيات والإضافات على هذا الجهاز",
         pausedDescription: "جميع الإشعارات، بما في ذلك الإضافات، متوقفة مؤقتًا على هذا الجهاز",
       },
+      hidePreviews: {
+        label: "إخفاء معاينات الإشعارات",
+        description: "إرسال تنبيهات فورية عامة بدون نصوص الرسائل أو الأوامر",
+        info: "تمر إشعارات الجوال الفورية عبر خوادم Expo وGoogle أو Apple دون تشفير. فعّل هذا الخيار لإبقاء الشيفرة والأوامر والمسارات وتفاصيل الإضافات على جهازك.",
+      },
       events: {
         title: "الأحداث",
         agentPermission: {
@@ -2961,6 +2966,9 @@ export const ar: TranslationResources = {
       },
       legacyHostTitle: "حدّث المضيف لتفضيلات الإشعارات الفورية",
       legacyHostHint: "حدّث المضيفين المتصلين لمزامنة تفضيلات الإشعارات المخصصة من هذا الجهاز",
+      legacyHidePreviewsHostTitle: "حدّث المضيف لإخفاء المعاينات",
+      legacyHidePreviewsHostHint:
+        "حدّث المضيفين المتصلين لإزالة المعاينات من الإشعارات الفورية قبل مغادرة جهازك",
       desktop: {
         title: "النظام",
       },
