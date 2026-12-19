@@ -62,6 +62,29 @@ describe("tool-call-parsers", () => {
     expect(parsed.find((entry) => entry.type === "add")?.content).toBe("+new");
   });
 
+  it("keeps edits that look like file headers without showing the next file's metadata", () => {
+    const diff = [
+      "--- a/first",
+      "+++ b/first",
+      "@@ -1,2 +1,2 @@",
+      " same",
+      "--- old",
+      "\\ No newline at end of file",
+      "+++ new",
+      "--- a/second",
+      "+++ b/second",
+      "@@ -0,0 +1 @@",
+      "+++ added",
+    ].join("\r\n");
+    expect(
+      parseUnifiedDiff(diff).filter((row) => row.type === "add" || row.type === "remove"),
+    ).toEqual([
+      { type: "remove", content: "--- old" },
+      { type: "add", content: "+++ new" },
+      { type: "add", content: "+++ added" },
+    ]);
+  });
+
   it("keeps file headers in multi-file diffs", () => {
     const parsed = parseUnifiedDiff(
       [

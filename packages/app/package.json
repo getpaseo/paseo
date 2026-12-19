@@ -64,6 +64,7 @@
     "@gorhom/portal": "1.0.14",
     "@legendapp/list": "3.7.1",
     "@marijn/find-cluster-break": "1.0.2",
+    "@mattbusel/throng-review": "git+https://github.com/Mattbusel/throng.git#fd6da3d9f99a845a6fd16a3b29255f2c13b6d314",
     "@mattermost/react-native-paste-input": "2.0.1",
     "@react-native-async-storage/async-storage": "2.2.0",
     "@react-native-masked-view/masked-view": "0.3.2",

@@ -174,4 +174,18 @@ describe("ToolCallDetailsContent diff highlighting", () => {
     expect(getComputedStyle(removed).backgroundColor).toBe("rgba(248, 81, 73, 0.35)");
     expect(getComputedStyle(added).backgroundColor).toBe("rgba(46, 160, 67, 0.4)");
   });
+
+  it("shows changed rows that look like unified diff headers", () => {
+    renderEditDetail({
+      type: "edit",
+      filePath: "/repo/notes.txt",
+      unifiedDiff: ["--- a/notes.txt", "+++ b/notes.txt", "@@ -1 +1 @@", "--- old", "+++ new"].join(
+        "\n",
+      ),
+    });
+    expect(host.textContent).toContain("--- old");
+    expect(host.textContent).toContain("+++ new");
+    expect(host.textContent).not.toContain("a/notes.txt");
+    expect(host.textContent).not.toContain("b/notes.txt");
+  });
 });

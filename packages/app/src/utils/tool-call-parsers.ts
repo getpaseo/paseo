@@ -1,3 +1,4 @@
+import { patchCoordinates } from "@mattbusel/throng-review/coordinates";
 import { diffArrays } from "diff";
 import { z } from "zod";
 import type { HighlightToken } from "@getpaseo/highlight/themes";
@@ -153,57 +154,43 @@ export function buildLineDiff(originalText: string, updatedText: string): DiffLi
   return [...leadingRows, ...changedRows, ...trailingRows];
 }
 
+const diffRowTypes = { added: "add", removed: "remove", context: "context" } as const;
+
 export function parseUnifiedDiff(diffText?: string): DiffLine[] {
   if (!diffText) {
     return [];
   }
 
-  const lines = splitIntoLines(diffText);
-  const fileHeaders = lines.filter((line) => line.startsWith("diff --git "));
-  const hasMultipleFiles = fileHeaders.length > 1;
+  const hasMultipleFiles = (diffText.match(/^diff --git /gm)?.length ?? 0) > 1;
   const diff: DiffLine[] = [];
 
-  for (const line of lines) {
-    if (!line.length) {
-      diff.push({ type: "context", content: line });
-      continue;
-    }
-
-    const isFileHeader = hasMultipleFiles && line.startsWith("diff --git ");
-    if (line.startsWith("@@") || isFileHeader) {
-      diff.push({ type: "header", content: line });
-      continue;
-    }
-
-    if (line.startsWith("+")) {
-      if (!line.startsWith("+++")) {
-        diff.push({ type: "add", content: line });
+  // Keep the coordinate iterator local to one hunk. The next file's headers
+  // can look identical to content in this hunk, even without a diff --git line.
+  for (const chunk of diffText.replace(/\r\n/g, "\n").split(/\n(?=@@ )/)) {
+    const rows = patchCoordinates(chunk);
+    for (const line of chunk.split("\n")) {
+      if (line.startsWith("@@") || line.startsWith("\\ No newline")) {
+        diff.push({ type: "header", content: line });
+      } else if (line.startsWith("diff --git") || line.startsWith("index ")) {
+        if (hasMultipleFiles && line.startsWith("diff --git ")) {
+          diff.push({ type: "header", content: line });
+        }
+      } else {
+        const row = rows.next();
+        if (!row.done) {
+          diff.push({ type: diffRowTypes[row.value.type], content: line });
+        } else if (line.startsWith("---") || line.startsWith("+++")) {
+          continue;
+        } else if (line.startsWith("+")) {
+          // Some providers return fragments with unnumbered or missing headers.
+          diff.push({ type: "add", content: line });
+        } else if (line.startsWith("-")) {
+          diff.push({ type: "remove", content: line });
+        } else {
+          diff.push({ type: "context", content: line });
+        }
       }
-      continue;
     }
-
-    if (line.startsWith("-")) {
-      if (!line.startsWith("---")) {
-        diff.push({ type: "remove", content: line });
-      }
-      continue;
-    }
-
-    if (
-      line.startsWith("diff --git") ||
-      line.startsWith("index ") ||
-      line.startsWith("---") ||
-      line.startsWith("+++")
-    ) {
-      continue;
-    }
-
-    if (line.startsWith("\\ No newline")) {
-      diff.push({ type: "header", content: line });
-      continue;
-    }
-
-    diff.push({ type: "context", content: line });
   }
 
   return diff;
