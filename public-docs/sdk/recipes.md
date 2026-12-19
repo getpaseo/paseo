@@ -1,18 +1,18 @@
 ---
-title: SDK recipes
-description: Complete patterns for issue integrations, parallel review, resident agents, and safe temporary-agent cleanup.
+title: Recipes
+description: Complete TypeScript SDK patterns for issue integrations, parallel review, resident agents, and temporary-agent cleanup.
 nav: Recipes
-order: 56
-category: Guides
+order: 343
+category: Automate
 ---
 
-# SDK recipes
+# Recipes
 
-Examples use a connected `client` imported from the public package root.
+Each example assumes a connected `client` created with `createPaseoClient()` from `@getpaseo/client`. See [TypeScript SDK](/docs/sdk) to connect and [TypeScript SDK API](/docs/reference/sdk) for full signatures.
 
 ## Turn an issue into visible work
 
-After selecting an issue:
+Open the repository workspace and start an agent tagged with your tracker metadata:
 
 ```ts
 type Issue = {
@@ -46,9 +46,11 @@ async function startIssue(issue: Issue) {
 }
 ```
 
-Persist the returned IDs in your integration. On the next webhook or page load, recover handles with `workspaces.ref()` and `agents.ref()` instead of creating duplicates.
+Persist the returned IDs in your integration. On the next webhook or page load, recover handles with `workspaces.ref()` and `agents.ref()` instead of creating duplicates. See [Agents and workspaces](/docs/sdk/agents-and-workspaces) for workspace reuse and worktree isolation.
 
 ## Run parallel reviewers
+
+Launch multiple agents across providers and wait for every review to complete:
 
 ```ts
 const prompts = [
@@ -77,7 +79,11 @@ for (const result of results) {
 }
 ```
 
+To stream each reviewer's progress instead of waiting for the final reply, subscribe to their timelines as shown in [Providers and events](/docs/sdk/providers-and-events).
+
 ## Keep a resident role across process restarts
+
+Use labels to find an existing agent before creating a new one:
 
 ```ts
 async function getPlanner() {
@@ -107,6 +113,8 @@ const plan = await planner.run("Plan the next small, shippable improvement.");
 Labels are application-owned metadata. Namespace keys when several tools may manage agents on the same daemon.
 
 ## Clean up temporary agents
+
+Track short-lived agents and archive them in `finally`:
 
 ```ts
 const temporaryAgents = [];

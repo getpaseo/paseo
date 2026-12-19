@@ -15,7 +15,11 @@ import {
   resolveHostRefusal,
   type HostRefusalAction,
 } from "@/hosts/host-refusal";
-import { HostRefusalBody, HostRefusalInlineAlert } from "@/hosts/host-refusal-body";
+import {
+  HostRefusalBody,
+  HostRefusalFollowUps,
+  HostRefusalInlineAlert,
+} from "@/hosts/host-refusal-body";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 
@@ -30,7 +34,7 @@ export function useHostRefusalAction(serverId: string): (action: HostRefusalActi
     (action: HostRefusalAction) => {
       switch (action.kind) {
         case "enter_password":
-          if (serverId) openHostRefusalSheet(serverId);
+          if (serverId) openHostRefusalSheet(serverId, { preferPassword: true });
           return;
         case "pair_link":
           openPairLink();
@@ -75,13 +79,7 @@ function useHostRefusalBindings(
     runAction(presentation.primaryAction);
   }, [presentation.primaryAction, runAction]);
 
-  const handleSecondary = useCallback(() => {
-    if (presentation.secondaryAction) {
-      runAction(presentation.secondaryAction);
-    }
-  }, [presentation.secondaryAction, runAction]);
-
-  return { t, presentation, handlePrimary, handleSecondary };
+  return { t, presentation, handlePrimary, runAction };
 }
 
 export function HostRefusalAlert({
@@ -95,7 +93,7 @@ export function HostRefusalAlert({
   rejection: DaemonHelloRejection;
   testID?: string;
 }) {
-  const { t, presentation, handlePrimary, handleSecondary } = useHostRefusalBindings(
+  const { t, presentation, handlePrimary, runAction } = useHostRefusalBindings(
     serverId,
     hostName,
     rejection,
@@ -125,16 +123,12 @@ export function HostRefusalAlert({
       >
         {getHostRefusalActionLabel(presentation.primaryAction, t)}
       </Button>
-      {presentation.secondaryAction ? (
-        <Button
-          size="sm"
-          variant="outline"
-          onPress={handleSecondary}
-          testID={testID ? `${testID}-secondary-action` : undefined}
-        >
-          {getHostRefusalActionLabel(presentation.secondaryAction, t)}
-        </Button>
-      ) : null}
+      <HostRefusalFollowUps
+        presentation={presentation}
+        onAction={runAction}
+        size="sm"
+        testIDPrefix={testID}
+      />
     </InlineAlert>
   );
 }
@@ -155,7 +149,7 @@ export function HostRefusalEmptyState({
   testID?: string;
   testIDPrefix?: string;
 }) {
-  const { t, presentation, handlePrimary, handleSecondary } = useHostRefusalBindings(
+  const { t, presentation, handlePrimary, runAction } = useHostRefusalBindings(
     serverId,
     hostName,
     rejection,
@@ -175,15 +169,11 @@ export function HostRefusalEmptyState({
         >
           {getHostRefusalActionLabel(presentation.primaryAction, t)}
         </Button>
-        {presentation.secondaryAction ? (
-          <Button
-            variant="outline"
-            onPress={handleSecondary}
-            testID={testIDPrefix ? `${testIDPrefix}-secondary-action` : undefined}
-          >
-            {getHostRefusalActionLabel(presentation.secondaryAction, t)}
-          </Button>
-        ) : null}
+        <HostRefusalFollowUps
+          presentation={presentation}
+          onAction={runAction}
+          testIDPrefix={testIDPrefix}
+        />
         <Button variant="outline" leftIcon={Settings} onPress={onManageHost}>
           {t("workspace.route.manageHost")}
         </Button>

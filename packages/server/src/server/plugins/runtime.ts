@@ -2,6 +2,10 @@ import { validateWorktreePath } from "../../utils/worktree-path.js";
 import type { PluginHookPayload } from "@getpaseo/plugin/server";
 import type { PluginLifecycleBeforeName, PluginWireBeforeRequests } from "./lifecycle/index.js";
 import { SessionAttachments, type SessionOpenPlugin } from "./session-attachments.js";
+import {
+  AuthenticationService,
+  createAuthenticationPluginBridge,
+} from "../authentication/index.js";
 import type { UsageScope } from "@getpaseo/plugin/server/usage";
 import {
   ProviderInspectionSchema,
@@ -167,6 +171,10 @@ interface LoadedPlugin {
   providers: readonly PluginProviderMetadata[];
   usageSources: readonly PluginUsageSourceMetadata[];
   tunnelProviders: readonly PluginTunnelProviderMetadata[];
+  authenticationSources: NonNullable<
+    Extract<PluginProcessMessage, { type: "ready" }>["authenticationSources"]
+  >;
+  authenticationBridge: ReturnType<typeof createAuthenticationPluginBridge> | null;
   child: PluginChild | null;
   outputCapture: PluginOutputCapture | null;
   pending: Map<string, PendingInvocation>;
@@ -223,6 +231,7 @@ interface RemoteTunnelExposure {
 }
 
 interface PluginRuntimeDependencies {
+  authenticationOptions?: ConstructorParameters<typeof AuthenticationService>[0];
   settingsDirectory?: string;
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
@@ -400,6 +409,7 @@ function send(child: PluginChild, message: PluginProcessRequest): Promise<void> 
 }
 
 export class PluginRuntime {
+  readonly authentication: AuthenticationService;
   private readonly plugins = new Map<string, LoadedPlugin>();
   private readonly pendingEvents = new Set<Promise<void>>();
   private readonly logTails = new Map<string, PluginLogTail>();
@@ -418,6 +428,10 @@ export class PluginRuntime {
     private readonly dependencies: PluginRuntimeDependencies = {},
   ) {
     this.logger = logger.child({ module: "plugins" });
+    this.authentication = new AuthenticationService({
+      ...dependencies.authenticationOptions,
+      logger: this.logger,
+    });
     this.spawnChild = dependencies.spawnChild ?? (() => spawnPluginChild());
     this.sessionHost = dependencies.sessionHost ?? null;
     this.notifications = new PluginNotificationDispatcher({
@@ -474,6 +488,12 @@ export class PluginRuntime {
       await this.stopPlugin(loaded);
       throw new Error(`Plugin start cancelled: ${pluginId}`);
     }
+    try {
+      loaded.authenticationBridge?.publish(loaded.authenticationSources);
+    } catch (error) {
+      await this.stopPlugin(loaded);
+      throw error;
+    }
     this.plugins.set(pluginId, loaded);
     this.appendLog(pluginId, "stdout", "[paseo] Plugin ready");
   }
@@ -494,6 +514,12 @@ export class PluginRuntime {
       bundle: "",
       clientBundle: bundles.clientBundle ?? "",
     });
+    try {
+      loaded.authenticationBridge?.publish(loaded.authenticationSources);
+    } catch (error) {
+      await this.stopPlugin(loaded);
+      throw error;
+    }
     this.plugins.set(input.id, loaded);
     this.appendLog(input.id, "stdout", "[paseo] Plugin ready");
   }
@@ -1258,6 +1284,7 @@ export class PluginRuntime {
       this.rejectPending(plugin, `Plugin stopped: ${plugin.id}`);
     }
     await Promise.all(loaded.map((plugin) => this.stopPlugin(plugin)));
+    this.authentication.close();
   }
 
   private async loadDirectoryPlugin(
@@ -1287,6 +1314,8 @@ export class PluginRuntime {
         providers: [],
         usageSources: [],
         tunnelProviders: [],
+        authenticationSources: [],
+        authenticationBridge: null,
         child: null,
         outputCapture: null,
         pending: new Map(),
@@ -1334,6 +1363,10 @@ export class PluginRuntime {
         terminatePluginChild(child);
         throw error;
       });
+    const authenticationBridge = createAuthenticationPluginBridge(this.authentication, {
+      pluginId,
+      send: (message) => send(child, message),
+    });
     let loaded: LoadedPlugin | null = null;
     let ready: Extract<PluginProcessMessage, { type: "ready" }>;
     try {
@@ -1361,6 +1394,7 @@ export class PluginRuntime {
               return;
             }
             const message = parsed.data;
+            if (authenticationBridge.receive(message)) return;
             if (message.type === "paseo_frame") {
               this.routePluginFrame({
                 session,
@@ -1404,6 +1438,7 @@ export class PluginRuntime {
         },
       );
     } catch (error) {
+      authenticationBridge.close();
       session.socket.close();
       await sessionAttachment.closed;
       terminatePluginChild(child);
@@ -1424,6 +1459,8 @@ export class PluginRuntime {
       providers: ready.providers ?? [],
       usageSources: ready.usageSources ?? [],
       tunnelProviders: ready.tunnelProviders ?? [],
+      authenticationSources: ready.authenticationSources ?? [],
+      authenticationBridge,
       child,
       outputCapture,
       pending,
@@ -1884,9 +1921,8 @@ export class PluginRuntime {
   private async handleChildClose(loaded: LoadedPlugin): Promise<void> {
     loaded.sessionSocket?.peerClosed();
     const wasPublished = this.plugins.get(loaded.id) === loaded;
-    if (wasPublished) {
-      this.plugins.delete(loaded.id);
-    }
+    loaded.authenticationBridge?.close();
+    if (wasPublished) this.plugins.delete(loaded.id);
     this.notifications.clearPlugin(loaded.id);
     this.rejectPending(loaded, `Plugin process exited: ${loaded.id}`);
     for (const state of loaded.providerConnections.values()) {
@@ -1911,6 +1947,7 @@ export class PluginRuntime {
   }
 
   private async stopPlugin(loaded: LoadedPlugin): Promise<void> {
+    loaded.authenticationBridge?.withdraw();
     this.appendLog(loaded.id, "stdout", "[paseo] Stopping plugin");
     for (const [connectionId, state] of loaded.providerConnections) {
       if (state.connected) continue;
@@ -1956,6 +1993,7 @@ export class PluginRuntime {
 
   /** Rejects in-flight requests and closes open subscriptions with the reason. */
   private rejectPending(loaded: LoadedPlugin, message: string): void {
+    loaded.authenticationBridge?.withdraw();
     for (const invocation of loaded.pending.values()) {
       clearTimeout(invocation.timeout);
       invocation.reject(new Error(message));

@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/plugin",
-  "version": "0.21.5",
+  "version": "0.22.0",
   "description": "Paseo plugin SDK package",
   "license": "Apache-2.0",
   "repository": {
@@ -68,6 +68,16 @@
       "types": "./dist/server/process-internal/windows-command.d.ts",
       "source": "./src/server/process-internal/windows-command.ts",
       "default": "./dist/server/process-internal/windows-command.js"
+    },
+    "./internal/process-backend": {
+      "types": "./dist/server/process-internal/process-backend.d.ts",
+      "source": "./src/server/process-internal/process-backend.ts",
+      "default": "./dist/server/process-internal/process-backend.js"
+    },
+    "./server/authentication": {
+      "types": "./dist/server/authentication.d.ts",
+      "source": "./src/server/authentication.ts",
+      "default": "./dist/server/authentication.js"
     }
   },
   "publishConfig": {
@@ -88,8 +98,8 @@
     "use-sync-external-store": "1.6.0"
   },
   "devDependencies": {
-    "@getpaseo/client": "0.21.5",
-    "@getpaseo/protocol": "0.21.5",
+    "@getpaseo/client": "0.22.0",
+    "@getpaseo/protocol": "0.22.0",
     "@tanstack/react-query": "5.90.21",
     "@types/node": "20.19.37",
     "@types/react": "19.2.14",
@@ -100,8 +110,8 @@
     "zod": "4.6.7"
   },
   "peerDependencies": {
-    "@getpaseo/client": "0.21.5",
-    "@getpaseo/protocol": "0.21.5",
+    "@getpaseo/client": "0.22.0",
+    "@getpaseo/protocol": "0.22.0",
     "react": ">=19.1.0 <20",
     "react-native": ">=0.81.5",
     "zod": "4.6.7"

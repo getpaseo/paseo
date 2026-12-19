@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -43,6 +43,21 @@ describe("workspace labels", () => {
 
   afterEach(async () => {
     await rm(paseoHome, { recursive: true, force: true });
+  });
+
+  test("starts with an unsupported saved color and keeps the label editable", async () => {
+    const path = join(paseoHome, "projects", "workspace-labels.json");
+    const valid = { name: "Review", color: "sky" };
+    const saved = [valid, { name: "Urgent", color: "unsupported" }];
+    await writeFile(path, JSON.stringify(saved));
+
+    await labels.initialize();
+    expect((await labels.list()).labels).toEqual([valid, { name: "Urgent", color: "violet" }]);
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual(saved);
+
+    await labels.update({ name: "Urgent", color: "red" });
+    const restarted = createWorkspaceLabelService({ paseoHome, workspaceRegistry: registry });
+    expect((await restarted.list()).labels).toEqual([valid, { name: "Urgent", color: "red" }]);
   });
 
   test("normalizes identity, preserves the target definition, persists assignments, and stays silent on no-op", async () => {

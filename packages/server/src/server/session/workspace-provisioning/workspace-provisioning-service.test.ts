@@ -1108,6 +1108,31 @@ test("runInImportWorkspace creates one fresh workspace for an untargeted import"
   expect(await workspaceRegistry.listAll()).toEqual([result.createdWorkspace]);
 });
 
+test("runInImportWorkspace seeds title only for newly created workspaces", async () => {
+  const cwd = path.join(tmpDir, "titled-import");
+  mkdirSync(cwd);
+
+  const created = await provisioning.runInImportWorkspace(
+    { cwd },
+    async () => ({ sessionTitle: "  Imported session title  " }),
+    { resolveTitle: (value) => value.sessionTitle },
+  );
+  expect(created.createdWorkspace?.title).toBe("Imported session title");
+  expect((await workspaceRegistry.get(created.createdWorkspace!.workspaceId))?.title).toBe(
+    "Imported session title",
+  );
+
+  const reused = await provisioning.runInImportWorkspace(
+    { cwd, requestedWorkspaceId: created.createdWorkspace!.workspaceId },
+    async () => ({ sessionTitle: "Should not overwrite" }),
+    { resolveTitle: (value) => value.sessionTitle },
+  );
+  expect(reused.createdWorkspace).toBeNull();
+  expect((await workspaceRegistry.get(created.createdWorkspace!.workspaceId))?.title).toBe(
+    "Imported session title",
+  );
+});
+
 test.each(["missing", "archived"] as const)(
   "runInImportWorkspace restores the exact %s project state when an untargeted import fails",
   async (state) => {

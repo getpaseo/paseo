@@ -13,6 +13,6 @@ describe("isNightlyVersion", () => {
     expect(isNightlyVersion("0.21.4-beta.1")).toBe(false);
     expect(isNightlyVersion("0.21.4-nightly.2026121.1")).toBe(false);
     expect(isNightlyVersion("0.21.4-nightly.20261214.0")).toBe(false);
-    expect(isNightlyVersion("0.0.0-nightly")).toBe(false);
+    expect(isNightlyVersion("0.21.4-nightly")).toBe(false);
   });
 });
