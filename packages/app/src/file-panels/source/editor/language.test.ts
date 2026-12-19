@@ -4,13 +4,9 @@ import { isLanguageSupported } from "@getpaseo/highlight";
 import { getEditorExtensions, getLanguageForFile } from "./language";
 import { expect, test } from "vitest";
 
-const HIGHLIGHTED_FILES = [
-  ..."js jsx ts tsx mjs cjs c cc cpp cxx h hpp hxx m mm json css scss html htm".split(" "),
-  ..."svelte astro vue xml java py go php yaml yml rs sh bash zsh swift dart".split(" "),
-  ..."diff patch rb rbw rake gemspec ru jbuilder podspec thor kt kts scala sc".split(" "),
-  ..."toml sql lua proto ps1 psm1 psd1 groovy gradle cmake properties ini conf".split(" "),
-  ..."r R pl pm tex sty cls cs nix tf tfvars hcl ex exs md mdx JS Py".split(" "),
-]
+// Names that are more than a lowercase extension.
+const SPECIAL_FILES = "R JS Py"
+  .split(" ")
   .map((extension) => `src/file.${extension}`)
   .concat(
     ["Dockerfile", "docker/DOCKERFILE", "C:\\docker\\Dockerfile", "CMakeLists.txt"],
@@ -18,13 +14,24 @@ const HIGHLIGHTED_FILES = [
     ["Brewfile", "Berksfile", "Thorfile", "Fastfile", "Appfile", "Dangerfile"],
   );
 
-test.each(HIGHLIGHTED_FILES)("edits %s", (filename) => {
-  expect(getLanguageForFile(filename)).not.toBeNull();
-});
+const EDITED_EXTENSIONS = [
+  ..."js jsx ts tsx mjs cjs c cc cpp cxx h hpp hxx m mm json css scss html htm".split(" "),
+  ..."svelte astro vue xml java py go php yaml yml rs sh bash zsh swift dart".split(" "),
+  ..."diff patch rb rbw rake gemspec ru jbuilder podspec thor kt kts scala sc".split(" "),
+  ..."toml sql lua proto ps1 psm1 psd1 groovy gradle cmake properties ini conf".split(" "),
+  ..."r pl pm tex sty cls cs nix tf tfvars hcl ex exs md mdx".split(" "),
+];
+
+test.each([...EDITED_EXTENSIONS.map((extension) => `src/file.${extension}`), ...SPECIAL_FILES])(
+  "edits %s",
+  (filename) => {
+    expect(getLanguageForFile(filename)).not.toBeNull();
+  },
+);
 
 // The diff and read-only views highlight with `@getpaseo/highlight`, so it must cover whatever the
 // editor opens.
-test.each([...getEditorExtensions().map((extension) => `a.${extension}`), ...HIGHLIGHTED_FILES])(
+test.each([...getEditorExtensions().map((extension) => `a.${extension}`), ...SPECIAL_FILES])(
   "highlights %s outside the editor too",
   (filename) => {
     expect(isLanguageSupported(filename)).toBe(true);

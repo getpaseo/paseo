@@ -14,16 +14,16 @@ const roleColors = Object.fromEntries(
   Object.keys(darkHighlightColors).map((role) => [role, role]),
 ) as Record<HighlightStyle, string>;
 const editorStyle = createCodeMirrorHighlightStyle(roleColors);
-/** Its CSS rules in stylesheet order: the class each one selects and the role it paints. */
-const rules = Array.from(
-  editorStyle.module?.getRules().matchAll(/\.([^\s{]+) \{color: (\w+);\}/g) ?? [],
-  ([, className, role]) => ({ className, role: role as HighlightStyle }),
-);
+/** The class the style gives each of its tags, in stylesheet order, and the role it paints. */
+const painted = editorStyle.specs.map((spec) => ({
+  className: editorStyle.style([spec.tag].flat()),
+  role: spec.color as HighlightStyle,
+}));
 
 /** The role that wins on an element with these classes: the last matching rule, as in CSS. */
 function roleOf(classes: string): HighlightStyle | null {
   const names = classes.split(" ");
-  return rules.findLast((rule) => names.includes(rule.className))?.role ?? null;
+  return painted.findLast(({ className }) => names.includes(className ?? ""))?.role ?? null;
 }
 
 function languageOf(filename: string) {
@@ -377,11 +377,13 @@ describe("streaming modes", () => {
     expect(paint(code, filename).flat()).toContainEqual({ text, style: role });
   });
 
-  it("paints a diff's trailing whitespace without unknown-tag warnings", () => {
+  it("paints a diff's changed lines, trailing whitespace included, without warnings", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
-      paint(" \n-old = 1  \n+new = 2  ", "changes.diff");
+      const [, deleted, added] = paint(" \n-old = 1  \n+new = 2  ", "changes.diff");
 
+      expect(deleted).toEqual([{ text: "-old = 1  ", style: "diffDeletion" }]);
+      expect(added).toEqual([{ text: "+new = 2  ", style: "diffAddition" }]);
       expect(warn).not.toHaveBeenCalled();
     } finally {
       warn.mockRestore();
