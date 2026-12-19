@@ -44,8 +44,8 @@ describe("dialog backdrop", () => {
   it("keeps the dim on the dialog a second one replaces, and adds none of its own", () => {
     const backdrop = createDialogBackdrop();
     backdrop.show("method", OPEN);
-    backdrop.show("direct", OPEN);
     backdrop.show("method", CLOSING);
+    backdrop.show("direct", OPEN);
 
     expect(backdrop.dimOf("method")).toEqual(SHOWN_ANIMATED);
     expect(backdrop.dimOf("direct")).toEqual(HIDDEN_ANIMATED);

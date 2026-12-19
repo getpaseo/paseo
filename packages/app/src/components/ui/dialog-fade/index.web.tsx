@@ -75,6 +75,7 @@ export function DialogFadeOverlay({
           { opacity: closing ? 0 : 1 },
           inert && NOT_RENDERED,
         ]}
+        testID={testID ? `${testID}-layer` : undefined}
       >
         {children}
       </View>

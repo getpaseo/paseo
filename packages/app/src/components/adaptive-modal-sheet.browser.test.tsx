@@ -18,6 +18,7 @@ import {
 } from "@/components/adaptive-modal-sheet";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { i18n } from "@/i18n/i18next";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import { KeyboardRoot } from "@/keyboard";
 import { ViewportProvider } from "@/shell-layout/viewport-provider";
 
@@ -208,7 +209,8 @@ const overlay = (testID = "fading-sheet") =>
   document.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
 const dim = (testID = "fading-sheet") =>
   document.querySelector<HTMLElement>(`[data-testid="${testID}-backdrop"]`);
-const layer = (testID = "fading-sheet") => overlay(testID)?.lastElementChild as HTMLElement;
+const layer = (testID = "fading-sheet") =>
+  document.querySelector<HTMLElement>(`[data-testid="${testID}-layer"]`) as HTMLElement;
 const card = (testID = "fading-sheet") =>
   overlay(testID)?.querySelector<HTMLElement>('[role="dialog"]');
 
@@ -416,5 +418,54 @@ describe("AdaptiveModalSheet one wide dialog replacing another", () => {
 
     expect(overlay("first")).toBeNull();
     expect(overlay("second")).toBeNull();
+  });
+});
+
+describe("AdaptiveModalSheet in a retained panel that goes inactive", () => {
+  it("leaves the dim to a dialog opened elsewhere while the hidden one was fading out", async () => {
+    await page.viewport(1024, 768);
+    const panel = (active: boolean, visible: boolean) => (
+      <RetainedPanelActivity active={active}>
+        <AdaptiveModalSheet
+          visible={visible}
+          onClose={noop}
+          header={BOUNDED_HEADER}
+          testID="in-panel"
+        >
+          <Text>Body</Text>
+        </AdaptiveModalSheet>
+      </RetainedPanelActivity>
+    );
+    const outside = (visible: boolean) => (
+      <AdaptiveModalSheet visible={visible} onClose={noop} header={BOUNDED_HEADER} testID="outside">
+        <Text>Body</Text>
+      </AdaptiveModalSheet>
+    );
+    mountSheet(
+      <>
+        {panel(true, true)}
+        {outside(false)}
+      </>,
+    );
+    await settle("in-panel");
+
+    // Its dialog starts to fade out, the panel goes inactive and another dialog opens, all before
+    // the fade would have ended.
+    mountSheet(
+      <>
+        {panel(true, false)}
+        {outside(false)}
+      </>,
+    );
+    mountSheet(
+      <>
+        {panel(false, false)}
+        {outside(true)}
+      </>,
+    );
+    await vi.waitFor(() => expect(overlay("in-panel")).toBeNull(), { timeout: FADE_MS * 5 });
+    await settle("outside");
+
+    expect(getComputedStyle(dim("outside")!).opacity).toBe("1");
   });
 });

@@ -52,7 +52,7 @@ describe("DialogFadeOverlay on native", () => {
     mount(overlay({}));
 
     const backdrop = document.querySelector<HTMLElement>('[data-testid="overlay-backdrop"]')!;
-    const layer = document.querySelector<HTMLElement>('[data-testid="overlay"]')!.lastElementChild!;
+    const layer = document.querySelector<HTMLElement>('[data-testid="overlay-layer"]')!;
     expect(Number(getComputedStyle(backdrop).opacity)).toBeLessThan(1);
     expect(Number(getComputedStyle(layer).opacity)).toBeLessThan(1);
   });
@@ -62,6 +62,7 @@ describe("DialogFadeOverlay on native", () => {
 
     const overlayRoot = document.querySelector<HTMLElement>('[data-testid="overlay"]')!;
     expect(getComputedStyle(overlayRoot).pointerEvents).toBe("none");
-    expect(getComputedStyle(overlayRoot.lastElementChild!).display).toBe("none");
+    const layer = document.querySelector<HTMLElement>('[data-testid="overlay-layer"]')!;
+    expect(getComputedStyle(layer).display).toBe("none");
   });
 });

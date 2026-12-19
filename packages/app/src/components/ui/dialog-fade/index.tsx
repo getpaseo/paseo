@@ -52,7 +52,10 @@ export function DialogFadeOverlay({
         style={[StyleSheet.absoluteFill, { backgroundColor: backdropColor }, dimStyle]}
         testID={testID ? `${testID}-backdrop` : undefined}
       />
-      <Animated.View style={[layerStyle, layerFade, inert && NOT_RENDERED]}>
+      <Animated.View
+        style={[layerStyle, layerFade, inert && NOT_RENDERED]}
+        testID={testID ? `${testID}-layer` : undefined}
+      >
         {children}
       </Animated.View>
     </View>

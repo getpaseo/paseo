@@ -799,7 +799,8 @@ export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
   }, [layout.host, reportDismissal]);
   const dialog = useDialogLifetime({
     visible,
-    enabled: layout.surface === "dialog",
+    // A dialog that cannot render, in a hidden panel, owns no part of the stack's dim.
+    enabled: layout.surface === "dialog" && canRenderPresentation,
     onFadedOut: handleFadedOut,
   });
 
