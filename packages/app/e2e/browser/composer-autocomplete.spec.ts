@@ -739,7 +739,10 @@ test.describe("Composer autocomplete", () => {
     try {
       const input = composerLocator(page);
       await expect(input).toBeEditable({ timeout: 30_000 });
-      await input.fill("/tdd");
+      await input.fill("/");
+      // Type at a person's pace: the editor reads a caret jump to the start in the moment after
+      // focus as the browser's focus reset and keeps the caret where it was.
+      await page.keyboard.type("tdd", { delay: 100 });
       await expect(
         page
           .getByTestId("composer-autocomplete-popover")
@@ -750,7 +753,7 @@ test.describe("Composer autocomplete", () => {
       await moveComposerCaretAndPressBeforeRender(page, { offset: 0, key: "Tab" });
 
       await expectComposerText(page, "/tdd");
-      expect((await readComposerSelection(page)).start).toBe(0);
+      expect(await readComposerSelection(page)).toMatchObject({ start: 0 });
     } finally {
       await agent.cleanup();
     }
@@ -771,7 +774,7 @@ test.describe("Composer autocomplete", () => {
       await expect(option).toBeVisible({ timeout: 30_000 });
 
       await typeInComposerAndClickBeforeRender(page, {
-        edit: { text: "/tdd suffix", inserted: "d suffix", caret: 4 },
+        edit: { text: "/tdd suffix", caret: 4 },
         click: option,
       });
 

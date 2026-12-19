@@ -110,8 +110,11 @@ export async function withComposerToolsExample(
         test.step(`type "${text}" and put the cursor after ${cursorAfter} characters`, async () => {
           const input = prompt(page);
           await input.fill(text);
-          await input.press("Home");
-          for (let index = 0; index < cursorAfter; index += 1) await input.press("ArrowRight");
+          // Steps back from the end: an editor may keep its caret over a move to the start that
+          // comes right after focus, which it reads as the browser resetting the caret.
+          for (let index = text.length; index > cursorAfter; index -= 1) {
+            await input.press("ArrowLeft");
+          }
         }),
       insertChecklistFromPanel: () =>
         test.step("press the panel's button", () =>
