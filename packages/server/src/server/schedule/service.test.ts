@@ -3342,6 +3342,99 @@ describe("ScheduleService", () => {
     await expect(service.runOnce(created.id)).rejects.toThrow("already completed");
   });
 
+  test("concurrent startOnce calls start a single run", async () => {
+    let runnerCalls = 0;
+    let runStartedResolve: (() => void) | null = null;
+    const runStarted = new Promise<void>((resolve) => {
+      runStartedResolve = resolve;
+    });
+    let releaseRun: (() => void) | null = null;
+    const runBlocked = new Promise<void>((resolve) => {
+      releaseRun = resolve;
+    });
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => {
+        runnerCalls += 1;
+        runStartedResolve?.();
+        await runBlocked;
+        return { agentId: null, output: "ok" };
+      },
+    });
+
+    await service.start();
+    onTestFinished(() => service.stop());
+    const created = await service.create({
+      prompt: "concurrent manual run",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      runOnCreate: false,
+    });
+
+    const results = await Promise.allSettled([
+      service.startOnce(created.id),
+      service.startOnce(created.id),
+    ]);
+    await runStarted;
+    const whileRunning = await service.inspect(created.id);
+    releaseRun?.();
+    await vi.waitFor(
+      async () => {
+        expect((await service.inspect(created.id)).runs[0]?.status).toBe("succeeded");
+      },
+      { timeout: 5000 },
+    );
+
+    const fulfilled = results.filter((result) => result.status === "fulfilled");
+    const rejected = results.filter(
+      (result): result is PromiseRejectedResult => result.status === "rejected",
+    );
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    const rejectionReason: unknown = rejected[0]?.reason;
+    expect(rejectionReason).toBeInstanceOf(Error);
+    expect((rejectionReason as Error).message).toContain("already running");
+    expect(runnerCalls).toBe(1);
+    expect(whileRunning.runs).toHaveLength(1);
+    expect(whileRunning.runs[0]?.status).toBe("running");
+  });
+
+  test("logs can filter to a single run id", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
+    const created = await service.create({
+      prompt: "daily",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+      runOnCreate: false,
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+    now = new Date("2026-01-01T00:02:00.000Z");
+    await service.tick();
+
+    const allRuns = await service.logs(created.id);
+    expect(allRuns).toHaveLength(2);
+    const firstRun = allRuns[0];
+    if (!firstRun) {
+      throw new Error("expected recorded runs");
+    }
+    expect(await service.logs(created.id, firstRun.id)).toEqual([firstRun]);
+    expect(await service.logs(created.id)).toEqual(allRuns);
+  });
+
   test("completeForAgent completes only schedules targeting that agent", async () => {
     const service = createScheduleService({
       paseoHome: tempDir,

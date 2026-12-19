@@ -61,6 +61,26 @@ describe("ScheduleSession", () => {
     expect(response?.payload.schedule.id).toBe("s1");
   });
 
+  it("schedule/logs forwards an optional run id filter", async () => {
+    let receivedRunId: string | undefined;
+    const { session, emitted } = makeSession({
+      logs: async (_id: string, runId?: string) => {
+        receivedRunId = runId;
+        return [];
+      },
+    });
+
+    await session.handleScheduleLogsRequest({
+      type: "schedule/logs",
+      requestId: "sl1",
+      scheduleId: "s1",
+      runId: "run-1",
+    });
+
+    expect(receivedRunId).toBe("run-1");
+    expect(findByType(emitted, "schedule/logs/response")?.payload.error).toBeNull();
+  });
+
   it("schedule/create remaps a self target to an agent target before creating", async () => {
     let received: Parameters<ScheduleService["create"]>[0] | undefined;
     const stored = {

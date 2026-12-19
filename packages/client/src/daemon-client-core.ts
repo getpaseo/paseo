@@ -1085,6 +1085,10 @@ type ScheduleRunOncePayload = Extract<
   SessionOutboundMessage,
   { type: "schedule/run-once/response" }
 >["payload"];
+type ScheduleStartPayload = Extract<
+  SessionOutboundMessage,
+  { type: "schedule.start.response" }
+>["payload"];
 type ScheduleUpdatePayload = Extract<
   SessionOutboundMessage,
   { type: "schedule/update/response" }
@@ -1331,6 +1335,18 @@ export interface CreateScheduleOptions {
 export interface InspectScheduleOptions {
   id: string;
   requestId?: string;
+}
+export interface LogsScheduleOptions extends InspectScheduleOptions {
+  /** Return only this run instead of the full history. */
+  runId?: string;
+}
+export interface RunScheduleOnceOptions extends InspectScheduleOptions {
+  /** Bound the wait; the operation replies only after the run finishes. */
+  timeout?: number;
+}
+export interface StartScheduleOptions extends InspectScheduleOptions {
+  /** Bound the wait for the daemon to record the run. */
+  timeout?: number;
 }
 export interface UpdateScheduleNewAgentConfig {
   provider?: string;
@@ -8932,12 +8948,13 @@ export class DaemonClientCore {
     });
   }
 
-  async scheduleLogs(options: InspectScheduleOptions): Promise<ScheduleLogsPayload> {
+  async scheduleLogs(options: LogsScheduleOptions): Promise<ScheduleLogsPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
       message: {
         type: "schedule/logs",
         scheduleId: options.id,
+        ...(options.runId !== undefined ? { runId: options.runId } : {}),
       },
       responseType: "schedule/logs/response",
     });
@@ -8976,7 +8993,7 @@ export class DaemonClientCore {
     });
   }
 
-  async scheduleRunOnce(options: InspectScheduleOptions): Promise<ScheduleRunOncePayload> {
+  async scheduleRunOnce(options: RunScheduleOnceOptions): Promise<ScheduleRunOncePayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options.requestId,
       message: {
@@ -8984,6 +9001,24 @@ export class DaemonClientCore {
         scheduleId: options.id,
       },
       responseType: "schedule/run-once/response",
+      timeout: options.timeout,
+    });
+  }
+
+  /** Whether the daemon records the run and answers `scheduleStart` before the run finishes. */
+  scheduleStartSupported(): boolean {
+    return this.lastServerInfoMessage?.features?.scheduleStart === true;
+  }
+
+  async scheduleStart(options: StartScheduleOptions): Promise<ScheduleStartPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options.requestId,
+      message: {
+        type: "schedule.start.request",
+        scheduleId: options.id,
+      },
+      responseType: "schedule.start.response",
+      timeout: options.timeout,
     });
   }
 
