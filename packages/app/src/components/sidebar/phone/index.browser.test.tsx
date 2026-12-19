@@ -822,6 +822,24 @@ async function mountDesktopSidebar(): Promise<HTMLDivElement> {
 }
 
 describe("Phone sidebar plugin view bottom inset", () => {
+  it("draws Search, Settings and More as plain icons, while New workspace keeps its button", async () => {
+    pointerControl.setPointerMode("touch");
+    const container = await mountCompactSidebar();
+    const capsule = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-floating-capsule"]',
+    )!;
+    expect(capsule).not.toBeNull();
+    expect(capsule.contains(container.querySelector('[data-testid="sidebar-search"]'))).toBe(true);
+    const style = getComputedStyle(capsule);
+    expect(style.backgroundColor).toBe("rgba(0, 0, 0, 0)");
+    expect(style.borderTopColor).toBe("rgba(0, 0, 0, 0)");
+    expect(style.boxShadow).toBe("none");
+    const plus = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-global-new-workspace"]',
+    )!;
+    expect(getComputedStyle(plus).backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+  });
+
   it("constrains scrolling plugin lists above floating controls and keeps the last row tappable", async () => {
     pointerControl.setPointerMode("touch");
     await act(async () => {
