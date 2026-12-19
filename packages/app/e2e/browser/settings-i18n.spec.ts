@@ -23,6 +23,21 @@ test("Settings language selector switches General labels", async ({ page }) => {
   await page.getByRole("menuitem", { name: "简体中文 - Simplified Chinese", exact: true }).click();
 
   await expect(page.getByText("语言", { exact: true }).first()).toBeVisible();
+  const sidebar = page.getByTestId("settings-sidebar");
+  for (const name of ["提供商", "工作区", "终端", "守护进程"]) {
+    await expect(sidebar.getByRole("button", { name, exact: true })).toBeVisible();
+  }
+  await sidebar.getByRole("button", { name: "聊天与面板", exact: true }).click();
+  await expect(page.getByText("默认发送", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText(/智能体运行时，Enter/).first()).toBeVisible();
+  await page.getByRole("button", { name: "发送快捷键: Enter", exact: true }).click();
+  const modifiedEnter = page.getByRole("menuitem", { name: /^(Ctrl|⌘)\+Enter$/ });
+  const shortcut = await modifiedEnter.innerText();
+  await modifiedEnter.click();
+  await expect(
+    page.getByText(`智能体运行时，${shortcut} 会引导当前回合。Enter 会插入换行。`, { exact: true }),
+  ).toBeVisible();
+  await sidebar.getByRole("button", { name: "通用", exact: true }).click();
 
   await page.getByRole("button", { name: "简体中文", exact: true }).click();
   await page.getByRole("menuitem", { name: "English - 英语", exact: true }).click();
