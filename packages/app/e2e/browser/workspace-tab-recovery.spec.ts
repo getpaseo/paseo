@@ -23,32 +23,31 @@ import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-
 import { openFileExplorer, openFileFromExplorer } from "../support/helpers/file-explorer";
 import { gotoWorkspace, openNewTabMenuWithShortcut } from "../support/helpers/launcher";
 import { openAgentRoute } from "../support/helpers/mock-agent";
+import { IDLE_ARCHIVE_DISPATCH_DELAY_MS } from "../../src/runtime/agent-archive-reconciler";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getVisibleWorkspaceAgentTabIds } from "../support/helpers/workspace-tabs";
 
 const REOPEN_WEB_SHORTCUT = "Alt+Shift+T";
 const CLOSE_WEB_SHORTCUT = "Alt+Shift+w";
-// The app waits this long after an idle close before archiving, so a reopen inside it cancels.
-const IDLE_ARCHIVE_GRACE_MS = 250;
-
-/**
- * Presses shortcuts while the page clock is stopped, so they land inside the grace window
- * however long each Playwright key press takes on a loaded runner. Pair with `outlastArchiveGrace`.
- */
-async function pressShortcutsInsideArchiveGrace(page: Page, shortcuts: string[]): Promise<void> {
-  await page.clock.pauseAt(Date.now() + 1_000);
-  for (const shortcut of shortcuts) {
-    await page.keyboard.press(shortcut);
-  }
-}
 
 function closeReopenToggles(count: number): string[] {
   return Array.from({ length: count }, () => [CLOSE_WEB_SHORTCUT, REOPEN_WEB_SHORTCUT]).flat();
 }
 
-/** Lets the page clock run past the grace window and resumes normal time. */
-async function outlastArchiveGrace(page: Page): Promise<void> {
-  await page.clock.runFor(IDLE_ARCHIVE_GRACE_MS + 150);
+/**
+ * Presses shortcuts with the page clock stopped, so they all land inside the idle archive grace
+ * window however long each Playwright key press takes on a loaded runner. Then runs the page
+ * clock past the window and resumes it, so whatever the burst left scheduled has fired.
+ * Requires `page.clock.install()`.
+ */
+async function pressShortcutsWithinArchiveGrace(page: Page, shortcuts: string[]): Promise<void> {
+  // Pause relative to the page's own clock, which runs ahead of this process after each `runFor`.
+  const pageNow = await page.evaluate(() => Date.now());
+  await page.clock.pauseAt(pageNow + 2_000);
+  for (const shortcut of shortcuts) {
+    await page.keyboard.press(shortcut);
+  }
+  await page.clock.runFor(IDLE_ARCHIVE_DISPATCH_DELAY_MS + 150);
   await page.clock.resume();
 }
 
@@ -425,8 +424,7 @@ test.describe("tab recovery reconciliation", () => {
       await page.clock.install();
 
       // Step 1: 10x rapid toggle ending open inside the grace window fires 0 lifecycle RPCs and keeps composer active.
-      await pressShortcutsInsideArchiveGrace(page, closeReopenToggles(5));
-      await outlastArchiveGrace(page);
+      await pressShortcutsWithinArchiveGrace(page, closeReopenToggles(5));
 
       await expectWorkspaceTabVisible(page, agentTarget.id);
       await expect(composer).toBeVisible();
@@ -440,8 +438,7 @@ test.describe("tab recovery reconciliation", () => {
       await expectAgentArchivedState(workspace.client, agentTarget.id, false);
 
       // Step 2: 11x rapid toggle ending closed fires 1 archive RPC and reopens live.
-      await pressShortcutsInsideArchiveGrace(page, [...closeReopenToggles(5), CLOSE_WEB_SHORTCUT]);
-      await outlastArchiveGrace(page);
+      await pressShortcutsWithinArchiveGrace(page, [...closeReopenToggles(5), CLOSE_WEB_SHORTCUT]);
 
       await expectWorkspaceTabHidden(page, agentTarget.id);
       await expect.poll(() => gate.getClientRequestCount("archive_agent_request")).toBe(1);
@@ -462,8 +459,7 @@ test.describe("tab recovery reconciliation", () => {
       await selectWorkspaceAgentTab(page, agentTarget.id);
 
       gate.holdNextClientRequest("archive_agent_request");
-      await pressShortcutsInsideArchiveGrace(page, [CLOSE_WEB_SHORTCUT]);
-      await outlastArchiveGrace(page);
+      await pressShortcutsWithinArchiveGrace(page, [CLOSE_WEB_SHORTCUT]);
       await gate.waitForHeldClientRequest();
 
       await page.keyboard.press(REOPEN_WEB_SHORTCUT);
