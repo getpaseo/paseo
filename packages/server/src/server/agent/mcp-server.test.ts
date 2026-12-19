@@ -272,6 +272,7 @@ function buildAgentManagerSpies() {
     archiveAgent: vi.fn().mockResolvedValue({ archivedAt: new Date().toISOString() }),
     notifyAgentState: vi.fn(),
     getAgent: vi.fn(),
+    resolvesModelAtSessionStart: (provider: string) => provider === "codex",
     getAgentBackgroundWorkSummary: vi.fn().mockReturnValue(undefined),
     listAgentBackgroundWork: vi.fn().mockReturnValue([]),
     getAgentWaitingOn: vi.fn().mockReturnValue(0),
@@ -7277,21 +7278,29 @@ describe("create_schedule MCP tool", () => {
     );
   });
 
-  it.each(["configured", "runtime"])(
-    "inherits the caller provider, model, and features when provider is omitted (%s)",
-    async (source) => {
+  it.each([
+    { provider: "opencode", model: "openai/gpt-5.5", expected: { model: "openai/gpt-5.5" } },
+    {
+      provider: "codex",
+      model: undefined,
+      expected: { model: "gpt-5.5", thinkingOptionId: "high" },
+    },
+    { provider: "opencode", model: undefined, expected: {} },
+  ])(
+    "inherits schedule settings with provider $provider and configured model $model",
+    async ({ provider, model, expected }) => {
       const { agentManager, agentStorage, spies } = createTestDeps();
       spies.agentManager.getAgent.mockReturnValue({
         id: "parent-agent",
-        provider: "opencode",
+        provider,
         cwd: REPO_CWD,
         lifecycle: "idle",
         currentModeId: "build",
         availableModes: [],
-        runtimeInfo: source === "runtime" ? { model: "openai/gpt-5.5" } : undefined,
+        runtimeInfo: { model: "gpt-5.5", thinkingOptionId: "high" },
         config: {
           title: "Parent agent",
-          model: source === "configured" ? "openai/gpt-5.5" : undefined,
+          model,
           providerOptions: { auto_accept: true },
         },
       } as ManagedAgent);
@@ -7316,10 +7325,10 @@ describe("create_schedule MCP tool", () => {
       expect(response.structuredContent.target).toEqual({
         type: "new-agent",
         config: {
-          provider: "opencode",
+          provider,
           cwd: REPO_CWD,
           modeId: "build",
-          model: "openai/gpt-5.5",
+          ...expected,
           providerOptions: { auto_accept: true },
         },
       });

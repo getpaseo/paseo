@@ -4590,7 +4590,10 @@ export class CodexAppServerAgentSession implements AgentSession {
    * below all read this, so what the control offers is what the session will run.
    */
   private offeredServiceTiers(): CodexServiceTier[] {
-    const modelId = this.config.model ?? this.configuredDefaults.model;
+    const modeModel = this.resolvedCollaborationMode?.settings.model;
+    const modelId =
+      this.config.model ??
+      (typeof modeModel === "string" ? modeModel : this.configuredDefaults.model);
     const selectedModel = modelId
       ? this.speedModels.find((model) => model.id === modelId || model.model === modelId)
       : (this.speedModels.find((model) => model.isDefault) ?? this.speedModels[0]);

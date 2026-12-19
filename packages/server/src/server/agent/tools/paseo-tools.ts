@@ -1188,16 +1188,30 @@ function createToolCatalog(
   const buildCallerAgentScheduleConfigExtras = (
     callerAgent: NonNullable<ReturnType<typeof resolveCallerAgent>>,
     resolvedProvider: string,
+    thinkingOptionId: string | null | undefined,
   ): Record<string, unknown> => {
     return {
-      ...(callerAgent.config.thinkingOptionId
-        ? { thinkingOptionId: callerAgent.config.thinkingOptionId }
-        : {}),
+      ...(thinkingOptionId ? { thinkingOptionId } : {}),
       ...(callerAgent.provider === resolvedProvider && callerAgent.config.providerOptions
         ? { providerOptions: callerAgent.config.providerOptions }
         : {}),
       ...(callerAgent.config.systemPrompt ? { systemPrompt: callerAgent.config.systemPrompt } : {}),
       ...(callerAgent.config.mcpServers ? { mcpServers: callerAgent.config.mcpServers } : {}),
+    };
+  };
+
+  const inheritedScheduleModel = (caller: NonNullable<ReturnType<typeof resolveCallerAgent>>) => {
+    const { model, thinkingOptionId } = caller.config;
+    if (
+      model ||
+      !caller.runtimeInfo?.model ||
+      !agentManager.resolvesModelAtSessionStart(caller.provider)
+    ) {
+      return { model, thinkingOptionId };
+    }
+    return {
+      model: caller.runtimeInfo.model,
+      thinkingOptionId: thinkingOptionId ?? caller.runtimeInfo.thinkingOptionId,
     };
   };
 
@@ -1213,12 +1227,12 @@ function createToolCatalog(
         })
       : null;
     const resolvedProvider = resolvedProviderModel?.provider ?? callerAgent.provider;
-    let resolvedModel: string | undefined;
-    if (resolvedProviderModel?.model) {
-      resolvedModel = resolvedProviderModel.model;
-    } else if (!hasProviderOverride) {
-      resolvedModel = callerAgent.config.model ?? callerAgent.runtimeInfo?.model ?? undefined;
-    }
+    const { model: resolvedModel, thinkingOptionId } = hasProviderOverride
+      ? {
+          model: resolvedProviderModel?.model,
+          thinkingOptionId: callerAgent.config.thinkingOptionId,
+        }
+      : inheritedScheduleModel(callerAgent);
     return {
       provider: resolvedProvider,
       cwd: params?.cwd?.trim() ? expandUserPath(params.cwd) : callerAgent.cwd,
@@ -1228,7 +1242,7 @@ function createToolCatalog(
           }
         : {}),
       ...(resolvedModel ? { model: resolvedModel } : {}),
-      ...buildCallerAgentScheduleConfigExtras(callerAgent, resolvedProvider),
+      ...buildCallerAgentScheduleConfigExtras(callerAgent, resolvedProvider, thinkingOptionId),
     };
   };
 

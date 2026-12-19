@@ -359,40 +359,42 @@ function resolveConfiguredModels(
   });
 }
 
-function mergeModels(
+function profileModelSelection(
   provider: AgentProvider,
   profileModels: ProviderProfileModel[],
   additionalModels: ProviderProfileModel[],
-  runtimeModels: AgentModelDefinition[],
-  options?: { profileModelsAreAdditive?: boolean },
-): AgentModelDefinition[] {
-  const baseModels = runtimeModels.map((model) => mapModel(provider, model));
-  if (profileModels.length > 0 && options?.profileModelsAreAdditive !== true) {
-    return mergeModelAdditions(
-      provider,
-      profileModels.map((model) => mapModel(provider, model)),
-      additionalModels,
-    );
-  }
-
-  return mergeModelAdditions(provider, baseModels, [...profileModels, ...additionalModels]);
+  profileModelsAreAdditive: boolean,
+) {
+  const replacesCatalog = profileModels.length > 0 && !profileModelsAreAdditive;
+  const additions = replacesCatalog ? additionalModels : [...profileModels, ...additionalModels];
+  const defaultIds = new Set(additions.filter((model) => model.isDefault).map((model) => model.id));
+  return {
+    replacesCatalog,
+    suppliesDefault: replacesCatalog || defaultIds.size > 0,
+    apply(runtimeModels: AgentModelDefinition[]) {
+      const base = replacesCatalog ? profileModels : runtimeModels;
+      return mergeModelAdditions(
+        provider,
+        base.map((model) => mapModel(provider, model)),
+        additions,
+        defaultIds,
+      );
+    },
+  };
 }
 
 function mergeModelAdditions(
   provider: AgentProvider,
   baseModels: AgentModelDefinition[],
-  modelAdditions: Array<ProviderProfileModel | AgentModelDefinition>,
+  modelAdditions: ProviderProfileModel[],
+  additionalDefaultIds: ReadonlySet<string>,
 ): AgentModelDefinition[] {
-  if (modelAdditions.length === 0) {
-    return baseModels;
-  }
+  if (modelAdditions.length === 0) return baseModels;
 
   const mergedModels = [...baseModels];
-  let hasAdditionalDefault = false;
 
   for (const model of modelAdditions) {
     const additionalModel = mapModel(provider, model);
-    hasAdditionalDefault ||= additionalModel.isDefault === true;
 
     const existingIndex = mergedModels.findIndex((candidate) => candidate.id === model.id);
     if (existingIndex === -1) {
@@ -410,13 +412,9 @@ function mergeModelAdditions(
     };
   }
 
-  if (!hasAdditionalDefault) {
+  if (additionalDefaultIds.size === 0) {
     return mergedModels;
   }
-
-  const additionalDefaultIds = new Set(
-    modelAdditions.filter((model) => model.isDefault === true).map((model) => model.id),
-  );
 
   return mergedModels.map((model) =>
     additionalDefaultIds.has(model.id) ? model : Object.assign({}, model, { isDefault: false }),
@@ -521,6 +519,12 @@ function wrapClientProvider(
   const listControls = inner.listControls?.bind(inner);
   const archiveNativeSession = inner.archiveNativeSession?.bind(inner);
   const unarchiveNativeSession = inner.unarchiveNativeSession?.bind(inner);
+  const selection = profileModelSelection(
+    provider,
+    profileModels,
+    additionalModels,
+    profileModelsAreAdditive,
+  );
   const configuredModelIds = [...profileModels, ...additionalModels].map((model) => model.id);
   // Converted where it is used, so a malformed configured default fails the call that reads it
   // rather than the registry that holds every provider.
@@ -537,10 +541,7 @@ function wrapClientProvider(
     },
     nativeSessionStoreKey: inner.nativeSessionStoreKey?.bind(inner),
     catalogRefresh: inner.catalogRefresh,
-    resolvesModelAtSessionStart:
-      inner.resolvesModelAtSessionStart &&
-      !(profileModels.length > 0 && !profileModelsAreAdditive) &&
-      ![...profileModels, ...additionalModels].some((model) => model.isDefault),
+    resolvesModelAtSessionStart: inner.resolvesModelAtSessionStart && !selection.suppliesDefault,
     supportsLaunchWrap,
     createSession: async (config, launchContext, options) =>
       wrapSessionProvider(
@@ -579,9 +580,7 @@ function wrapClientProvider(
       );
       return {
         ...catalog,
-        models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
-          profileModelsAreAdditive,
-        }),
+        models: selection.apply(catalog.models),
         modes: catalog.modes,
       };
     },
@@ -678,10 +677,12 @@ function createRegistryEntry(
     modelClient,
     resolved.additionalModels,
   );
-  const hasReplacementModels = profileModels.length > 0 && !resolved.profileModelsAreAdditive;
-  const replacementModels = hasReplacementModels
-    ? profileModels.map((model) => mapModel(provider, model))
-    : [];
+  const selection = profileModelSelection(
+    provider,
+    profileModels,
+    additionalModels,
+    resolved.profileModelsAreAdditive,
+  );
 
   const decorateModes = (modes: AgentMode[]): AgentMode[] =>
     modes.map((mode) => {
@@ -709,22 +710,12 @@ function createRegistryEntry(
 
   const hasStaticModes = resolved.definition.modes.length > 0;
 
-  const applyCatalogConfig = (catalog: ProviderCatalog): ProviderCatalog => {
-    if (hasReplacementModels) {
-      return {
-        ...catalog,
-        models: mergeModelAdditions(provider, replacementModels, additionalModels),
-        modes: decorateModes(hasStaticModes ? resolved.definition.modes : catalog.modes),
-      };
-    }
-    return {
-      ...catalog,
-      models: mergeModels(provider, profileModels, additionalModels, catalog.models, {
-        profileModelsAreAdditive: resolved.profileModelsAreAdditive,
-      }),
-      modes: decorateModes(catalog.modes),
-    };
-  };
+  const useStaticModes = selection.replacesCatalog && hasStaticModes;
+  const applyCatalogConfig = (catalog: ProviderCatalog): ProviderCatalog => ({
+    ...catalog,
+    models: selection.apply(catalog.models),
+    modes: decorateModes(useStaticModes ? resolved.definition.modes : catalog.modes),
+  });
 
   const fetchRawCatalog = async (
     options: FetchCatalogOptions,
@@ -732,7 +723,7 @@ function createRegistryEntry(
     context?: ProviderRefreshContext,
   ): Promise<{ catalog: ProviderCatalog; discovered: boolean }> => {
     const catalogClient = client ?? modelClient;
-    if (hasReplacementModels && hasStaticModes) {
+    if (useStaticModes) {
       const defaultModeId = await runProviderRefreshActivity(
         context,
         "default-mode",
