@@ -26,7 +26,9 @@ interface FakeVibeScriptOptions {
     configError?: string | null;
   };
   sessionNewError?: { code: number; message: string; data?: unknown };
-  /** Exit before answering anything, as a binary that crashes on startup does. */
+  /** Fail `--version` with no output, as a broken install does. */
+  failVersion?: boolean;
+  /** Exit when launched as an ACP agent, after `--version` has answered. */
   exitOnStartup?: boolean;
   /** Never answer `_auth/status`, as a hung binary does. */
   silentAuthStatus?: boolean;
@@ -50,6 +52,7 @@ function createFakeVibeScript(options: FakeVibeScriptOptions = {}): string {
   };
   return `
     if (process.argv.includes("--version")) {
+      if (${JSON.stringify(Boolean(options.failVersion))}) process.exit(1);
       process.stdout.write(${JSON.stringify(versionOutput)} + "\\n");
       process.exit(0);
     }
@@ -757,19 +760,17 @@ describe("createMistralVibeProvider", () => {
     }
   });
 
-  it("reports a binary that exits at startup instead of crashing the daemon", async () => {
-    const { launch } = await launchAgent(createFakeVibeScript({ exitOnStartup: true }));
-    // Exits before `--version` is answered too, so this covers the version probe's failure.
+  it("reports a binary whose --version command fails", async () => {
+    const { launch } = await launchAgent(createFakeVibeScript({ failVersion: true }));
     const status = await createMistralVibeProvider().status!({ launch });
     expect(status.available).toBe(false);
+    expect(status.diagnostic).toContain("did not report its version");
   });
 
   it("reports an auth probe that exits before answering", async () => {
-    const script = createFakeVibeScript({ versionOutput: "vibe-acp 3.2.7" }).replace(
-      'const fs = require("node:fs");',
-      'process.exit(0);\n    const fs = require("node:fs");',
+    const { launch } = await launchAgent(
+      createFakeVibeScript({ versionOutput: "vibe-acp 3.2.7", exitOnStartup: true }),
     );
-    const { launch } = await launchAgent(script);
     const status = await createMistralVibeProvider().status!({ launch });
     expect(status.available).toBe(false);
     expect(status.diagnostic).toContain("exited before reporting sign-in status");

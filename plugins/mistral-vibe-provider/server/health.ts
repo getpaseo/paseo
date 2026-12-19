@@ -70,11 +70,7 @@ async function readVibeVersion(
   return /\b\d+\.\d+\.\d+\S*/.exec(stdout)?.[0] ?? (firstLine || undefined);
 }
 
-interface VibeAuthStatus {
-  authenticated: boolean;
-  authState?: string;
-  configError?: string | null;
-}
+type VibeAuthStatus = z.infer<typeof authStatusResultSchema>;
 
 async function probeVibeAuthStatus(
   launch: ProviderLaunch,
