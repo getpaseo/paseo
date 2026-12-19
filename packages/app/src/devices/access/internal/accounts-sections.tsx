@@ -21,6 +21,7 @@ import {
   formatDurationLabel,
   formatSessionHint,
   formatSessionTitle,
+  describeSessionStatus,
 } from "@/devices/device-display";
 import { StatusDot } from "@/devices/status-dot";
 import { ICON_SIZE } from "@/styles/theme";
@@ -50,6 +51,7 @@ const DEVICE_DOTS: Record<DevicePresence, ReactNode> = {
   offline: DOT_OFFLINE,
   unknown: DOT_UNKNOWN,
 };
+const SESSION_DOTS = { online: DOT_ONLINE, warning: DOT_WARNING };
 const INVITE_ICON = <InviteIcon />;
 
 const INVITE_EXPIRY_KEYS: Record<InviteExpiry["unit"], string> = {
@@ -152,18 +154,16 @@ export function OtherConnectionsSection({
     <SettingsSection title={t("devices.access.otherConnectionsTitle")}>
       <SettingsCard testID="devices-other-connections-card">
         {sessions.map((session) => {
-          const isReconnecting = session.socketCount === 0;
+          const { tone, label } = describeSessionStatus(session, t);
           return (
             <SettingsRow
               key={session.sessionId}
               label={formatSessionTitle(session, t)}
               hint={formatSessionHint(session, null, t)}
-              leading={isReconnecting ? DOT_WARNING : DOT_ONLINE}
+              leading={SESSION_DOTS[tone]}
               testID={`devices-other-connection-${session.sessionId}`}
             >
-              {isReconnecting ? (
-                <Text style={styles.status}>{t("devices.status.reconnecting")}</Text>
-              ) : null}
+              {label ? <Text style={styles.status}>{label}</Text> : null}
             </SettingsRow>
           );
         })}

@@ -27,6 +27,7 @@ import {
   formatSessionHint,
   formatSessionTitle,
   formatTransportLabel,
+  describeSessionStatus,
 } from "./device-display";
 import { canManageAccess } from "./can-manage-access";
 import { partitionSessions, type LiveClients } from "./live-clients";
@@ -110,8 +111,7 @@ function ConnectedClientRow({
   nowMs: number;
 }) {
   const { t } = useTranslation();
-  const isReconnecting = session.socketCount === 0;
-  const tone: StatusDotTone = isReconnecting ? "warning" : "online";
+  const { isReconnecting, tone, label: reconnectingLabel } = describeSessionStatus(session, t);
   const deviceDetail = formatDeviceDetail(session);
   const appDetail = formatAppDetail(session, t);
   const connectionLabel = formatTransportLabel(session.transport, viaHostName, t);
@@ -127,7 +127,7 @@ function ConnectedClientRow({
       label={formatSessionTitle(session, t)}
       leading={STATUS_DOTS[tone]}
       hint={formatSessionHint(session, viaHostName, t)}
-      summary={isReconnecting ? t("devices.status.reconnecting") : undefined}
+      summary={reconnectingLabel}
       trailing={trailing}
       testID={`devices-client-${session.sessionId}`}
     >
@@ -172,8 +172,7 @@ function InboundDaemonRow({
   nowMs: number;
 }) {
   const { t } = useTranslation();
-  const isReconnecting = daemon.socketCount === 0;
-  const tone: StatusDotTone = isReconnecting ? "warning" : "online";
+  const { isReconnecting, tone, label: reconnectingLabel } = describeSessionStatus(daemon, t);
   const label = daemon.name ?? t("devices.hosts.unnamed");
   const transport = formatTransportLabel(daemon.transport, null, t);
   const hintParts = [t("devices.hosts.inbound"), transport];
@@ -191,7 +190,7 @@ function InboundDaemonRow({
       label={label}
       leading={STATUS_DOTS[tone]}
       hint={hintParts.join(" · ")}
-      summary={isReconnecting ? t("devices.status.reconnecting") : undefined}
+      summary={reconnectingLabel}
       trailing={trailing}
       testID={`devices-inbound-host-${daemon.sessionId}`}
     >

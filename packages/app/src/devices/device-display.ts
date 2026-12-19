@@ -5,6 +5,26 @@ import type {
 } from "@getpaseo/protocol/daemon-clients";
 import { formatConnectedDuration } from "./scope-summary";
 
+export interface SessionStatus {
+  isReconnecting: boolean;
+  tone: "online" | "warning";
+  /** Replaces the usual summary while the session has no socket; absent when it is connected. */
+  label: string | undefined;
+}
+
+/** A session the host keeps with no sockets is a client that dropped and has not come back yet. */
+export function describeSessionStatus(
+  session: Pick<DaemonSessionSummary, "socketCount">,
+  t: TFunction,
+): SessionStatus {
+  const isReconnecting = session.socketCount === 0;
+  return {
+    isReconnecting,
+    tone: isReconnecting ? "warning" : "online",
+    label: isReconnecting ? t("devices.status.reconnecting") : undefined,
+  };
+}
+
 function osNameFromPlatform(platform: string | null | undefined): string | null {
   switch (platform) {
     case "macos":
