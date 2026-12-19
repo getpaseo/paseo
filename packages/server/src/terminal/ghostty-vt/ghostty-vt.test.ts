@@ -1,0 +1,550 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import {
+  loadGhosttyVtModule,
+  type GhosttyVtModule,
+  type GhosttyVtPalette,
+  type GhosttyVtTerminal,
+  type GhosttyVtTerminalOptions,
+} from "./index.js";
+import { replayIntoXterm, snapshotXterm, textRows } from "./xterm-receiver.js";
+
+const ESC = String.fromCharCode(0x1b);
+
+const DARK: GhosttyVtPalette = {
+  foreground: { red: 0xe6, green: 0xe6, blue: 0xe6 },
+  background: { red: 0x0b, green: 0x0b, blue: 0x0b },
+  cursor: { red: 0xff, green: 0x00, blue: 0x80 },
+  colorScheme: "dark",
+};
+const LIGHT: GhosttyVtPalette = {
+  foreground: { red: 0x11, green: 0x11, blue: 0x11 },
+  background: { red: 0xfa, green: 0xfa, blue: 0xfa },
+  cursor: { red: 0x00, green: 0x00, blue: 0x00 },
+  colorScheme: "light",
+};
+
+interface Harness {
+  terminal: GhosttyVtTerminal;
+  replies: string[];
+  titles: string[];
+  oscs: string[];
+  recoveries: WebAssembly.RuntimeError[];
+}
+
+let ghostty: GhosttyVtModule;
+
+beforeAll(async () => {
+  ghostty = await loadGhosttyVtModule();
+});
+
+function open(options: Partial<GhosttyVtTerminalOptions> = {}): Harness {
+  const harness: Harness = {
+    terminal: undefined as unknown as GhosttyVtTerminal,
+    replies: [],
+    titles: [],
+    oscs: [],
+    recoveries: [],
+  };
+  harness.terminal = ghostty.createTerminal({
+    rows: 4,
+    cols: 16,
+    palette: DARK,
+    callbacks: {
+      onWritePty: (data) => harness.replies.push(data),
+      onTitleChange: (title) => harness.titles.push(title),
+      onUnknownOsc: (content) => harness.oscs.push(content),
+      onRecovered: (error) => harness.recoveries.push(error),
+    },
+    ...options,
+  });
+  return harness;
+}
+
+/** What the program receives after writing `query`. */
+function ask(harness: Harness, query: string): string[] {
+  harness.replies.length = 0;
+  harness.terminal.write(query);
+  return [...harness.replies];
+}
+
+function cursorAfter(text: string): { row: number; col: number } {
+  const harness = open({ rows: 4, cols: 80 });
+  const [reply] = ask(harness, `${text}\x1b[6n`);
+  const [, row, col] = new RegExp(`${ESC}\\[(\\d+);(\\d+)R`).exec(reply)!;
+  harness.terminal.dispose();
+  return { row: Number(row) - 1, col: Number(col) - 1 };
+}
+
+function replay(terminal: GhosttyVtTerminal, options?: { scrollbackLines?: number }): string {
+  return Buffer.from(terminal.serializeReplay(options)).toString("utf8");
+}
+
+describe("grapheme clusters (DEC mode 2027)", () => {
+  it("gives each emoji cluster one two-column cell", () => {
+    // A, six clusters (emoji, thumbs up, VS16 heart, skin tone, flag, ZWJ family), B.
+    expect(cursorAfter("A😀👍❤️👋🏽🇰🇷👨‍👩‍👧B")).toEqual({ row: 0, col: 14 });
+  });
+
+  it("keeps ASCII, CJK and combining widths", () => {
+    expect(cursorAfter("ABC").col).toBe(3);
+    expect(cursorAfter("中文").col).toBe(4);
+    expect(cursorAfter("éx").col).toBe(2);
+  });
+
+  it("parses text that straddles the internal chunk boundary", () => {
+    // 65_535 ASCII bytes then a four-byte emoji: the emoji cannot fit the first chunk.
+    const harness = open({ rows: 3, cols: 80 });
+    harness.terminal.write(`${"a".repeat(65_535)}😀z`);
+    const capture = harness.terminal.captureLines();
+    const text = capture.lines.join("");
+    expect(text.endsWith("a😀z")).toBe(true);
+    expect(text.replaceAll("�", "").length).toBe(text.length);
+  });
+});
+
+describe("terminal queries", () => {
+  it("answers device attributes, status and cursor position", () => {
+    const harness = open();
+    expect(ask(harness, "\x1b[c")).toEqual(["\x1b[?62;4;22c"]);
+    expect(ask(harness, "\x1b[0c")).toEqual(["\x1b[?62;4;22c"]);
+    expect(ask(harness, "\x1b[5n")).toEqual(["\x1b[0n"]);
+    expect(ask(harness, "\x1b[3;5H\x1b[6n")).toEqual(["\x1b[3;5R"]);
+    expect(ask(harness, "\x1b[?6n")).toEqual(["\x1b[?3;5;1R"]);
+  });
+
+  it("answers color scheme mode and DSR from the palette", () => {
+    const harness = open();
+    expect(ask(harness, "\x1b[?2031$p")).toEqual(["\x1b[?2031;2$y"]);
+    expect(ask(harness, "\x1b[?2031h\x1b[?2031$p")).toEqual(["\x1b[?2031;1$y"]);
+    expect(ask(harness, "\x1b[?996n")).toEqual(["\x1b[?997;1n"]);
+    harness.terminal.setPalette(LIGHT);
+    expect(ask(harness, "\x1b[?996n")).toEqual(["\x1b[?997;2n"]);
+  });
+
+  it("answers OSC 10, 11 and 12 with the palette, ending the way the query ended", () => {
+    const harness = open();
+    expect(ask(harness, "\x1b]10;?\x07")).toEqual(["\x1b]10;rgb:e6e6/e6e6/e6e6\x07"]);
+    expect(ask(harness, "\x1b]11;?\x1b\\")).toEqual(["\x1b]11;rgb:0b0b/0b0b/0b0b\x1b\\"]);
+    expect(ask(harness, "\x1b]12;?\x07")).toEqual(["\x1b]12;rgb:ffff/0000/8080\x07"]);
+    harness.terminal.setPalette(LIGHT);
+    expect(ask(harness, "\x1b]11;?\x07")).toEqual(["\x1b]11;rgb:fafa/fafa/fafa\x07"]);
+  });
+
+  it("answers the Kitty keyboard query once", () => {
+    const harness = open();
+    expect(ask(harness, "\x1b[>1u\x1b[?u")).toEqual(["\x1b[?1u"]);
+  });
+
+  it("reports titles and OSC 633 command completion, and nothing else", () => {
+    const harness = open();
+    harness.terminal.write("\x1b]0;first\x07\x1b]2;second\x1b\\");
+    harness.terminal.write("\x1b]633;D;130\x07\x1b]633;D\x1b\\");
+    expect(harness.titles).toEqual(["first", "second"]);
+    expect(harness.oscs).toEqual(["633;D;130", "633;D"]);
+    expect(harness.replies).toEqual([]);
+  });
+
+  it("reports a color scheme change only while the program asked for reports", () => {
+    const harness = open();
+    expect(harness.terminal.setPalette(LIGHT)).toEqual({});
+    harness.terminal.write("\x1b[?2031h");
+    expect(harness.terminal.setPalette(DARK)).toEqual({ report: "\x1b[?997;1n" });
+    expect(harness.terminal.setPalette(DARK)).toEqual({});
+    expect(harness.terminal.setPalette(LIGHT)).toEqual({ report: "\x1b[?997;2n" });
+    harness.terminal.write("\x1b[?2031l");
+    expect(harness.terminal.setPalette(DARK)).toEqual({});
+    harness.terminal.write("\x1b[?2031h\x1bc");
+    expect(harness.terminal.setPalette(LIGHT)).toEqual({});
+  });
+});
+
+describe("replay", () => {
+  it("leaves the client's palette alone and keeps only entries the program changed", () => {
+    const harness = open();
+    harness.terminal.write("hello");
+    expect(replay(harness.terminal)).not.toContain("\x1b]4;");
+    harness.terminal.write("\x1b]4;1;rgb:12/34/56\x07\x1b]4;200;rgb:ab/cd/ef\x07");
+    const bytes = replay(harness.terminal);
+    expect(bytes.match(new RegExp(`${ESC}\\]4;`, "g"))).toHaveLength(2);
+    expect(bytes).toContain("\x1b]4;1;rgb:12/34/56\x1b\\");
+    expect(bytes).toContain("\x1b]4;200;rgb:ab/cd/ef\x1b\\");
+  });
+
+  it.each([
+    ["never set", "hello", ""],
+    ["blinking block", "\x1b[1 qhello", "\x1b[1 q"],
+    ["steady block", "\x1b[2 qhello", "\x1b[2 q"],
+    ["blinking underline", "\x1b[3 qhello", "\x1b[3 q"],
+    ["steady underline", "\x1b[4 qhello", "\x1b[4 q"],
+    ["blinking bar", "\x1b[5 qhello", "\x1b[5 q"],
+    ["steady bar", "\x1b[6 qhello", "\x1b[6 q"],
+    ["reset with Ps 0", "\x1b[5 q\x1b[0 qhello", ""],
+    ["reset with no Ps", "\x1b[5 q\x1b[ qhello", ""],
+    ["reset by RIS", "\x1b[5 q\x1bchello", ""],
+    ["set again after RIS", "\x1b[5 q\x1bc\x1b[2 qhello", "\x1b[2 q"],
+    ["ignored out-of-range style", "\x1b[3 q\x1b[9 qhello", "\x1b[3 q"],
+  ])("replays the cursor shape only when the program chose one: %s", (_name, written, shape) => {
+    const harness = open();
+    harness.terminal.write(written);
+    expect(replay(harness.terminal).match(new RegExp(`${ESC}\\[\\d* q`))?.[0] ?? "").toBe(shape);
+  });
+
+  it("tracks a cursor shape split across writes", () => {
+    const harness = open();
+    harness.terminal.write("a\x1b[");
+    harness.terminal.write("4");
+    harness.terminal.write(" ");
+    harness.terminal.write("qb");
+    expect(replay(harness.terminal)).toContain("\x1b[4 q");
+    harness.terminal.write("\x1b[0 ");
+    harness.terminal.write("q");
+    expect(replay(harness.terminal)).not.toMatch(new RegExp(`${ESC}\\[\\d+ q`));
+  });
+
+  it("reproduces text, SGR styles, hyperlinks and modes in a client terminal", async () => {
+    const harness = open({ rows: 5, cols: 24 });
+    harness.terminal.write(
+      [
+        "\x1b[1;3;38;2;255;128;64mtruecolor\x1b[0m ",
+        "\x1b[38;5;196;48;5;21m256\x1b[0m ",
+        "\x1b[4:3;58;2;1;2;3mcurly\x1b[0m\r\n",
+        "\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\ 界é🙂\r\n",
+        "\x1b[?1h\x1b[?2004h\x1b[?25l\x1b[3;4H",
+      ].join(""),
+    );
+    const bytes = harness.terminal.serializeReplay();
+    const client = snapshotXterm(await replayIntoXterm(bytes, { rows: 5, cols: 24 }));
+    const rows = textRows(client);
+    expect(rows[0]).toBe("truecolor 256 curly");
+    expect(rows[1]).toBe("link 界é🙂");
+    expect(client.rows[0][0]).toMatchObject({ bold: true, italic: true, fg: "50331648:16744512" });
+    expect(client.rows[0][10]).toMatchObject({ fg: "33554432:196", bg: "33554432:21" });
+    expect(client.rows[0][14].underline).toBe(true);
+    expect(client.cursor).toEqual({ row: 2, col: 3 });
+    expect(client.modes).toMatchObject({ applicationCursorKeys: true, bracketedPaste: true });
+    expect(Buffer.from(bytes).toString()).toContain("\x1b[?25l");
+  });
+
+  it("replays SGR and SGR-pixel mouse encoding", () => {
+    const sgr = open();
+    sgr.terminal.write("\x1b[?1000h\x1b[?1006h");
+    expect(replay(sgr.terminal)).toContain("\x1b[?1006h");
+    const pixels = open();
+    pixels.terminal.write("\x1b[?1003h\x1b[?1016h");
+    expect(replay(pixels.terminal)).toContain("\x1b[?1016h");
+    expect(replay(pixels.terminal)).toContain("\x1b[?1003h");
+  });
+
+  it("keeps a pending wrap pending", async () => {
+    const harness = open({ rows: 3, cols: 8 });
+    harness.terminal.write("12345678");
+    const client = await replayIntoXterm(harness.terminal.serializeReplay(), { rows: 3, cols: 8 });
+    expect(snapshotXterm(client).cursor.col).toBe(8);
+    client.write("X");
+    harness.terminal.write("X");
+    await new Promise<void>((resolve) => client.write("", resolve));
+    expect(textRows(snapshotXterm(client)).slice(0, 2)).toEqual(["12345678", "X"]);
+    expect(harness.terminal.captureLines().lines.slice(0, 2)).toEqual(["12345678", "X"]);
+  });
+
+  it("replays soft wraps as wraps while auto-wrap is on, and as rows while it is off", async () => {
+    const wrapping = open({ rows: 4, cols: 8 });
+    wrapping.terminal.write("0123456789abcdef");
+    const wrapped = snapshotXterm(
+      await replayIntoXterm(wrapping.terminal.serializeReplay(), { rows: 4, cols: 8 }),
+    );
+    expect(wrapped.wrapped.slice(0, 2)).toEqual([false, true]);
+
+    const clipping = open({ rows: 4, cols: 8 });
+    clipping.terminal.write("\x1b[?7l0123456789abcdef");
+    const clipped = snapshotXterm(
+      await replayIntoXterm(clipping.terminal.serializeReplay(), { rows: 4, cols: 8 }),
+    );
+    expect(textRows(clipped)[0]).toBe("0123456f");
+    expect(clipped.modes.wraparound).toBe(false);
+  });
+
+  it("limits history to scrollbackLines", () => {
+    const harness = open({ rows: 3, cols: 12 });
+    for (let line = 0; line < 20; line++) {
+      harness.terminal.write(`line-${line}\r\n`);
+    }
+    const all = replay(harness.terminal);
+    const some = replay(harness.terminal, { scrollbackLines: 4 });
+    const none = replay(harness.terminal, { scrollbackLines: 0 });
+    expect(all).toContain("line-0\r\n");
+    expect(some).not.toContain("line-0");
+    expect(some).toContain("line-14");
+    expect(some).not.toContain("line-13");
+    expect(none).not.toContain("line-17");
+    expect(none).toContain("line-18");
+    expect(replay(harness.terminal, { scrollbackLines: 10_000 })).toBe(all);
+  });
+});
+
+describe("alternate screen", () => {
+  function openOnAlternateScreen(): Harness {
+    const harness = open({ rows: 4, cols: 16 });
+    for (let line = 0; line < 30; line++) {
+      harness.terminal.write(`primary-${line}\r\n`);
+    }
+    harness.terminal.write("\x1b[?1049h\x1b[HALT-ONE\r\nALT-TWO\x1b[?1h");
+    return harness;
+  }
+
+  it("replays primary history behind the alternate screen", async () => {
+    const harness = openOnAlternateScreen();
+    const client = await replayIntoXterm(harness.terminal.serializeReplay(), { rows: 4, cols: 16 });
+    const alternate = snapshotXterm(client);
+    expect(alternate.alternateScreen).toBe(true);
+    expect(textRows(alternate).slice(0, 2)).toEqual(["ALT-ONE", "ALT-TWO"]);
+
+    client.write("\x1b[?1049l");
+    await new Promise<void>((resolve) => client.write("", resolve));
+    const primary = textRows(snapshotXterm(client)).filter(Boolean);
+    expect(primary[0]).toBe("primary-0");
+    expect(primary.at(-1)).toBe("primary-29");
+    expect(harness.terminal.getRetainedHistoryLines()).toBe(primary.length - 3);
+  });
+
+  it("honors scrollbackLines for the primary screen", async () => {
+    const harness = openOnAlternateScreen();
+    const client = await replayIntoXterm(harness.terminal.serializeReplay({ scrollbackLines: 5 }), {
+      rows: 4,
+      cols: 16,
+    });
+    client.write("\x1b[?1049l");
+    await new Promise<void>((resolve) => client.write("", resolve));
+    const primary = textRows(snapshotXterm(client)).filter(Boolean);
+    expect(primary[0]).toBe("primary-22");
+    expect(primary.at(-1)).toBe("primary-29");
+  });
+
+  it("replays all retained primary history, not only a screenful or the scratch default", () => {
+    const harness = open({ rows: 4, cols: 24 });
+    for (let line = 0; line < 3_000; line++) {
+      harness.terminal.write(`history-${line}\r\n`);
+    }
+    harness.terminal.write("\x1b[?1049hALT");
+    const bytes = replay(harness.terminal);
+    expect(bytes).toContain("history-0\r\n");
+    expect(bytes).toContain("history-2999\r\n");
+    expect(bytes.match(/history-\d+/g)).toHaveLength(3_000);
+  });
+
+  it("does not disturb the live terminal", () => {
+    const harness = openOnAlternateScreen();
+    const before = harness.terminal.captureLines();
+    const first = replay(harness.terminal);
+    expect(replay(harness.terminal)).toBe(first);
+    expect(harness.terminal.captureLines()).toEqual(before);
+    expect(before.lines.slice(0, 2)).toEqual(["ALT-ONE", "ALT-TWO"]);
+    harness.terminal.write("\x1b[?1049l");
+    expect(harness.terminal.captureLines().lines.at(-2)).toBe("primary-29");
+    expect(replay(harness.terminal)).not.toContain("\x1b[?1049h");
+  });
+});
+
+describe("history and capture", () => {
+  function openWithHistory(): Harness {
+    const harness = open({ rows: 3, cols: 10 });
+    for (let line = 0; line < 8; line++) {
+      harness.terminal.write(`row-${line}\r\n`);
+    }
+    return harness;
+  }
+
+  it("counts retained history lines", () => {
+    const harness = open({ rows: 3, cols: 10 });
+    expect(harness.terminal.getRetainedHistoryLines()).toBe(0);
+    for (let line = 0; line < 8; line++) {
+      harness.terminal.write(`row-${line}\r\n`);
+    }
+    expect(harness.terminal.getRetainedHistoryLines()).toBe(6);
+  });
+
+  it("prunes history to roughly the configured line limit", () => {
+    // libghostty prunes whole pages, so the limit is an estimate that real history overshoots.
+    const byDefault = open({ rows: 3, cols: 80 });
+    const bounded = open({ rows: 3, cols: 80, scrollbackLines: 1_000 });
+    for (const { terminal } of [byDefault, bounded]) {
+      for (let line = 0; line < 20_000; line++) {
+        terminal.write(`row-${line}\r\n`);
+      }
+    }
+    expect(byDefault.terminal.getRetainedHistoryLines()).toBeGreaterThan(9_000);
+    expect(byDefault.terminal.getRetainedHistoryLines()).toBeLessThan(10_500);
+    expect(bounded.terminal.getRetainedHistoryLines()).toBeLessThan(3_000);
+    expect(bounded.terminal.captureLines().lines.at(-2)).toBe("row-19999");
+  });
+
+  it("captures lines by position, from either end", () => {
+    const harness = openWithHistory();
+    const all = harness.terminal.captureLines();
+    expect(all.totalLines).toBe(9);
+    expect(all.lines).toEqual([
+      "row-0",
+      "row-1",
+      "row-2",
+      "row-3",
+      "row-4",
+      "row-5",
+      "row-6",
+      "row-7",
+      "",
+    ]);
+    expect(harness.terminal.captureLines({ start: 2, end: 3 }).lines).toEqual(["row-2", "row-3"]);
+    expect(harness.terminal.captureLines({ start: -3, end: -2 }).lines).toEqual(["row-6", "row-7"]);
+    expect(harness.terminal.captureLines({ start: 100 }).lines).toEqual([""]);
+    expect(harness.terminal.captureLines({ start: 5, end: 2 })).toEqual({
+      lines: [],
+      totalLines: 9,
+    });
+  });
+
+  it("captures a blank terminal as blank rows", () => {
+    const harness = open({ rows: 3, cols: 10 });
+    expect(harness.terminal.captureLines()).toEqual({ lines: ["", "", ""], totalLines: 3 });
+    expect(harness.terminal.hasOutput()).toBe(false);
+    harness.terminal.write("  \r\n  ");
+    expect(harness.terminal.hasOutput()).toBe(false);
+    harness.terminal.write("x");
+    expect(harness.terminal.hasOutput()).toBe(true);
+  });
+
+  it("extracts the last logical lines, joining soft wraps", () => {
+    const harness = open({ rows: 4, cols: 10 });
+    harness.terminal.write("\r\n\r\nfirst\r\n0123456789abcdefghij\r\nlast\r\n\r\n");
+    expect(harness.terminal.extractLastOutputLines(12)).toEqual([
+      "first",
+      "0123456789abcdefghij",
+      "last",
+    ]);
+    expect(harness.terminal.extractLastOutputLines(2)).toEqual(["0123456789abcdefghij", "last"]);
+  });
+});
+
+describe("resize", () => {
+  it("lets growing the screen reveal history, unless the PTY keeps its own screen", () => {
+    const pulling = open({ rows: 3, cols: 10 });
+    const keeping = open({ rows: 3, cols: 10, resizePullScrollback: false });
+    for (const { terminal } of [pulling, keeping]) {
+      for (let line = 0; line < 8; line++) {
+        terminal.write(`row-${line}\r\n`);
+      }
+      terminal.resize(10, 6);
+    }
+    expect(pulling.terminal.getRetainedHistoryLines()).toBeLessThan(6);
+    expect(keeping.terminal.getRetainedHistoryLines()).toBe(6);
+    expect(pulling.terminal.getSize()).toEqual({ cols: 10, rows: 6 });
+  });
+});
+
+describe("memory", () => {
+  it("survives linear memory growth while parsing, answering and serializing", () => {
+    const harness = open({ rows: 24, cols: 120 });
+    const line = `\x1b[38;2;120;200;255m${"x".repeat(100)}\x1b[0m\r\n`;
+    for (let write = 0; write < 40; write++) {
+      harness.terminal.write(line.repeat(500));
+      expect(ask(harness, "\x1b[5n")).toEqual(["\x1b[0n"]);
+    }
+    const retained = harness.terminal.getRetainedHistoryLines();
+    expect(retained).toBeGreaterThan(9_000);
+    expect(retained).toBeLessThan(10_500);
+    expect(harness.terminal.serializeReplay().length).toBeGreaterThan(1_000_000);
+    expect(harness.terminal.captureLines().totalLines).toBe(retained + 24);
+  });
+
+  it("keeps terminals independent", () => {
+    const first = open();
+    const second = open();
+    first.terminal.write("one");
+    second.terminal.write("two\x1b[5 q");
+    expect(first.terminal.captureLines().lines[0]).toBe("one");
+    expect(second.terminal.captureLines().lines[0]).toBe("two");
+    expect(replay(first.terminal)).not.toContain("\x1b[5 q");
+    second.terminal.dispose();
+    first.terminal.write("!");
+    expect(first.terminal.captureLines().lines[0]).toBe("one!");
+  });
+});
+
+describe("failures", () => {
+  it("replaces a trapped instance without touching other terminals", () => {
+    const sibling = open();
+    sibling.terminal.write("sibling");
+    const trapping = open({ rows: 5, cols: 20 });
+    let trapNext = true;
+    const terminal = ghostty.createTerminal({
+      rows: 5,
+      cols: 20,
+      palette: DARK,
+      resizePullScrollback: false,
+      callbacks: {
+        onWritePty: () => {
+          if (trapNext) {
+            trapNext = false;
+            throw new WebAssembly.RuntimeError("unreachable");
+          }
+          trapping.replies.push("after");
+        },
+        onTitleChange: () => {},
+        onUnknownOsc: () => {},
+        onRecovered: (error) => trapping.recoveries.push(error),
+      },
+    });
+    terminal.write("lost\x1b[5 q");
+
+    terminal.write("\x1b[5n");
+
+    expect(trapping.recoveries).toHaveLength(1);
+    expect(terminal.getSize()).toEqual({ cols: 20, rows: 5 });
+    expect(terminal.captureLines().lines).toEqual(["", "", "", "", ""]);
+    expect(Buffer.from(terminal.serializeReplay()).toString()).not.toContain(" q");
+    terminal.write("recovered\x1b[5n");
+    expect(terminal.captureLines().lines[0]).toBe("recovered");
+    expect(trapping.replies).toEqual(["after"]);
+    expect(sibling.terminal.captureLines().lines[0]).toBe("sibling");
+  });
+
+  it("surfaces an ordinary callback error after the write completes", () => {
+    const harness = open({
+      callbacks: {
+        onWritePty: () => {
+          throw new Error("pty is gone");
+        },
+        onTitleChange: () => {},
+        onUnknownOsc: () => {},
+      },
+    });
+    expect(() => harness.terminal.write("before\x1b[5nafter")).toThrow("pty is gone");
+    expect(harness.terminal.captureLines().lines[0]).toBe("beforeafter");
+  });
+
+  it("ignores writes after dispose and rejects reads", () => {
+    const harness = open();
+    harness.terminal.dispose();
+    harness.terminal.dispose();
+    expect(() => harness.terminal.write("x")).not.toThrow();
+    expect(() => harness.terminal.serializeReplay()).toThrow("disposed");
+  });
+});
+
+describe("loading", () => {
+  it("accepts embedded binaries", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const directory = new URL("./wasm/", import.meta.url);
+    const embedded = await loadGhosttyVtModule({
+      vtWasm: await readFile(new URL("ghostty-vt.wasm", directory)),
+      callbacksWasm: await readFile(new URL("ghostty-callbacks.wasm", directory)),
+    });
+    expect(embedded.version).toBe(ghostty.version);
+  });
+
+  it("reads assets from an explicit directory", async () => {
+    const explicit = await loadGhosttyVtModule({
+      wasmDirectory: new URL("./wasm/", import.meta.url).pathname,
+    });
+    expect(explicit.version).toBe(ghostty.version);
+  });
+});

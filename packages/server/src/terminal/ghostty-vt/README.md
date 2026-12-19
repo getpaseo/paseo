@@ -1,0 +1,37 @@
+# ghostty-vt
+
+A VT terminal backed by the official, unpatched `libghostty-vt` WASM build. Nothing in the daemon
+imports this module yet. It imports nothing from the rest of `packages/server`, so it can move to a
+shared package when a second consumer needs it.
+
+```ts
+const ghostty = await loadGhosttyVtModule();
+const terminal = ghostty.createTerminal({ rows, cols, palette, callbacks });
+terminal.write(ptyOutput);
+const replay = terminal.serializeReplay({ scrollbackLines: 1000 });
+```
+
+## Provenance
+
+`VERSION` pins the release URL, the SHA-256 and the upstream minisign public key.
+
+- `node scripts/fetch-official-wasm.mjs` downloads the release and checks both the hash and the signature.
+- `node scripts/fetch-official-wasm.mjs --verify` checks the committed `wasm/ghostty-vt.wasm` offline.
+- `node scripts/build-callbacks-wasm.mjs` regenerates `wasm/ghostty-callbacks.wasm`, a 243-byte module.
+  libghostty-vt calls back through function pointers, which are indices into a WebAssembly table
+  that only WebAssembly functions can fill. This module holds six forwarding functions that call one
+  JS import. `--check` verifies it still matches the generator.
+
+Struct layouts and enum values are read from `ghostty_type_json()` at load time (`internal/abi.ts`),
+so upgrading the pinned version surfaces a changed ABI as an error instead of a wrong offset.
+
+## Behavior to know about
+
+- Each terminal gets its own `WebAssembly.Instance`. A trap replaces that terminal's instance with an
+  empty one of the same size (and reports it through `onRecovered`), so siblings are unaffected, and dropping a terminal returns its memory to the OS.
+- The scrollback line limit is an estimate. libghostty prunes whole pages, so retained history
+  overshoots the limit by up to a few hundred lines.
+- The official build has no Kitty graphics support, so there is no image storage limit to set.
+- DECXCPR (`CSI ? 6 n`) is answered as `CSI ? row ; col ; 1 R`, with a page number xterm.js omits.
+- The formatter reads only the active screen. For the alternate screen, `serializeReplay` formats a
+  clone switched back to the primary screen, then the live alternate screen.
