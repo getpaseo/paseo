@@ -14,6 +14,8 @@ export interface DialogPresence {
   /** True while the dialog is held on screen, whatever `visible` says. */
   isHeld(): boolean;
   subscribe(listener: () => void): () => void;
+  /** The owner is gone: cancels a pending fade and reports nothing. */
+  dispose(): void;
 }
 
 /**
@@ -74,6 +76,10 @@ export function createDialogPresence({
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    dispose() {
+      cancelFade();
+      held = false;
+    },
   };
 }
 
@@ -97,7 +103,7 @@ export function useIsDialogPresent({
   useEffect(() => {
     presence.sync({ visible, enabled });
   }, [presence, visible, enabled]);
-  useEffect(() => () => presence.sync({ visible: true, enabled: false }), [presence]);
+  useEffect(() => presence.dispose, [presence]);
 
   return visible || held;
 }

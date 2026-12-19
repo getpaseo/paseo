@@ -121,4 +121,16 @@ describe("dialog presence", () => {
     clock.advance(DIALOG_FADE_MS * 2);
     expect(onFadedOut).toHaveBeenCalledTimes(1);
   });
+
+  it("reports nothing after the owner is torn down mid-fade", () => {
+    const { clock, onFadedOut, presence } = setup();
+    presence.sync({ visible: true, enabled: true });
+
+    presence.sync({ visible: false, enabled: true });
+    clock.advance(DIALOG_FADE_MS / 2);
+    presence.dispose();
+    clock.advance(DIALOG_FADE_MS * 2);
+
+    expect(onFadedOut).not.toHaveBeenCalled();
+  });
 });
