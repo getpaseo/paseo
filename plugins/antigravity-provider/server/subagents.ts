@@ -25,6 +25,7 @@ import {
   parseIsoTimestamp,
   parseManagedSubagentsList,
   parseRawStep,
+  parseRawToolCalls,
   type RawTranscriptStep,
   type RawTranscriptToolCall,
   resolveAntigravityAppDataDir,
@@ -549,6 +550,8 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     ];
     for (const owner of owners) {
       if (this.closed) return progressed;
+      // The snapshot is stale once an earlier owner's lines killed this one.
+      if (!this.isOpenOwner(owner.id)) continue;
       const lines = await owner.reader.readNewLines();
       if (lines.length === 0) continue;
       progressed = true;
@@ -559,10 +562,17 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
 
   private async processLines(owner: TranscriptOwnerState, lines: string[]): Promise<void> {
     for (const line of lines) {
-      if (this.closed) return;
+      // An owner can kill itself mid-batch; its later records describe a session that is gone.
+      if (this.closed || !this.isOpenOwner(owner.id)) return;
       const step = parseRawStep(line);
       if (step) await this.processStep(owner, step, { emit: true });
     }
+  }
+
+  private isOpenOwner(ownerId: string): boolean {
+    if (ownerId === this.rootOwner.id) return true;
+    const child = this.children.get(ownerId);
+    return child !== undefined && isOpenChild(child);
   }
 
   private settleChildTurns(): void {
@@ -768,9 +778,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   private processPlannerResponse(ctx: StepContext): void {
     const { childOwner, step, stepIndex, timestamp, emit } = ctx;
     this.flushTrailingToolCalls(ctx);
-    const toolCalls = Array.isArray(step.tool_calls)
-      ? (step.tool_calls as RawTranscriptToolCall[])
-      : [];
+    const toolCalls = parseRawToolCalls(step);
     this.recordPlannerState(ctx, toolCalls.length > 0);
     for (const [idx, rawCall] of toolCalls.entries()) {
       this.registerPlannerToolCall(ctx, rawCall, idx);
@@ -1049,6 +1057,8 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     const childId = created.conversationId;
     if (childId === this.context.nativeSessionId || this.children.has(childId)) return false;
     if (!canHaveSubagents(owner)) return false;
+    // A session that was killed has no place in the tree for a new descendant.
+    if (this.children.get(owner.id)?.lifecycle.phase === "closed") return false;
 
     const invokeInput = parseInvokeSubagentInput(pending.args);
     const isRootOwner = owner.id === this.rootOwner.id;
@@ -1155,6 +1165,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     for (const ancestor of ancestors.toReversed()) {
       if (ancestor.lifecycle.phase !== "hidden" || this.closed) continue;
       this.openChild(ancestor);
+      if (!isOpenChild(ancestor)) continue;
       // Opening a child makes the host mark it running; ancestors only restore topology, so
       // publish a terminal turn or they stay running until the session closes.
       this.emitEvent({
@@ -1168,6 +1179,8 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
 
   private openChild(child: ChildState): void {
     if (child.lifecycle.phase !== "hidden" || this.closed) return;
+    // The host rejects a session opened beneath one that is not open, which fails the connection.
+    if (!this.isOpenOwner(child.parentId)) return;
     child.lifecycle = { phase: "idle" };
     const title = child.role ?? child.typeName;
     this.emitEvent({

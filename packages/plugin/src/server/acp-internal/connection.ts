@@ -55,6 +55,7 @@ import type {
   RunAcpProviderOptions,
 } from "../acp.js";
 import { AcpFormElicitation } from "./elicitation.js";
+import { ObserverSessionTree } from "./observer-session-tree.js";
 import { standardToolCallDetail } from "./tool-call-detail.js";
 import {
   PROVIDER_PROTOCOL_VERSION,
@@ -2400,6 +2401,9 @@ class AcpRuntime {
     input: Extract<ProviderInput, { type: "session.open" }>,
     isLoadedReplay: boolean,
   ): void {
+    const sessionTree = new ObserverSessionTree(input.sessionId, (reason) => {
+      this.reportObserverDrop(reason);
+    });
     const context: AcpSessionObserverContext = {
       sessionId: input.sessionId,
       nativeSessionId: this.nativeSessionId,
@@ -2407,7 +2411,7 @@ class AcpRuntime {
       launch: this.effectiveLaunch,
       wrap: input.config.wrap,
       history: isLoadedReplay ? "replay" : "skip",
-      emit: (event) => this.emitObserverEvent(event),
+      emit: (event) => this.emitObserverEvent(event, sessionTree),
     };
     for (const transformer of this.transformers) {
       this.runObserverSync("createSessionObserver", () => {
@@ -2417,7 +2421,10 @@ class AcpRuntime {
     }
   }
 
-  private emitObserverEvent(event: AcpSessionObserverEvent): void {
+  private emitObserverEvent(
+    event: AcpSessionObserverEvent,
+    sessionTree: ObserverSessionTree,
+  ): void {
     if (this.observersClosed) return;
     if (event.type === "session.opened") {
       if (event.sessionId === this.options.boundarySessionId) {
@@ -2434,7 +2441,7 @@ class AcpRuntime {
     ) {
       throw new Error(`ACP session observer cannot emit ${event.type} for the parent session`);
     }
-    this.emit(event);
+    for (const admitted of sessionTree.admit(event)) this.emit(admitted);
   }
 
   private closeObservers(): Promise<void> | undefined {
@@ -2474,6 +2481,10 @@ class AcpRuntime {
         this.reportObserverError(hook, result.reason);
       }
     }
+  }
+
+  private reportObserverDrop(reason: string): void {
+    console.error(`[acp:${this.options.options.id}] session observer event dropped: ${reason}`);
   }
 
   private reportObserverError(hook: string, error: unknown): void {

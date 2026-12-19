@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fork, type ForkOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -296,6 +296,261 @@ function adaptRuntimeProvider(
     ...metadata,
     connect: (request) => runtime.connectProvider(pluginId, metadata.id, request),
   };
+}
+
+const ANTIGRAVITY_PLUGIN_DIRECTORY = fileURLToPath(
+  new URL("../../../../../plugins/antigravity-provider", import.meta.url),
+);
+
+function antigravityTranscriptPath(appDataDir: string, conversationId: string): string {
+  return path.join(
+    appDataDir,
+    "brain",
+    conversationId,
+    ".system_generated",
+    "logs",
+    "transcript.jsonl",
+  );
+}
+
+async function writeAntigravityTranscript(
+  appDataDir: string,
+  conversationId: string,
+  lines: readonly Record<string, unknown>[],
+  mode: "replace" | "append" = "replace",
+): Promise<void> {
+  const filePath = antigravityTranscriptPath(appDataDir, conversationId);
+  await mkdir(path.dirname(filePath), { recursive: true });
+  const text = lines.map((line) => `${JSON.stringify(line)}\n`).join("");
+  if (mode === "append") await appendFile(filePath, text, "utf8");
+  else await writeFile(filePath, text, "utf8");
+}
+
+function antigravityInvokeLines(
+  stepIndex: number,
+  conversationId: string,
+): Record<string, unknown>[] {
+  return [
+    {
+      step_index: stepIndex,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [
+        { name: "invoke_subagent", args: { Role: `"${conversationId}"`, Prompt: '"Work"' } },
+      ],
+    },
+    {
+      step_index: stepIndex + 1,
+      type: "GENERIC",
+      status: "DONE",
+      content: `Created At: 2026-12-04T05:00:00Z\nCreated the following subagent:\n{"conversationId":"${conversationId}"}\n`,
+    },
+  ];
+}
+
+function antigravityKillLines(
+  stepIndex: number,
+  conversationId: string,
+): Record<string, unknown>[] {
+  return [
+    {
+      step_index: stepIndex,
+      type: "PLANNER_RESPONSE",
+      status: "DONE",
+      tool_calls: [
+        { name: "manage_subagents", args: { Action: "kill", ConversationIds: [conversationId] } },
+      ],
+    },
+    { step_index: stepIndex + 1, type: "GENERIC", status: "DONE", content: "Killed" },
+  ];
+}
+
+/**
+ * An `agy acp` stand-in. Each Paseo session runs its own process, so a new session's native id is
+ * `agy-<cwd directory name>`. A `send:<id>` prompt relays a completed send_message to that subagent.
+ */
+async function writeFakeAgy(directory: string) {
+  const executable = path.join(directory, "agy.cjs");
+  await writeFile(
+    executable,
+    String.raw`
+const { createInterface } = require("node:readline");
+const path = require("node:path");
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n");
+const update = (sessionId, update) => send({ method: "session/update", params: { sessionId, update } });
+const modes = { currentModeId: "default", availableModes: [{ id: "default", name: "Default" }] };
+createInterface({ input: process.stdin }).on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+  } else if (message.method === "session/new") {
+    const sessionId = "agy-" + path.basename(message.params.cwd);
+    send({ id: message.id, result: { sessionId, modes } });
+    update(sessionId, { sessionUpdate: "available_commands_update", availableCommands: [] });
+  } else if (message.method === "session/load") {
+    send({ id: message.id, result: { modes } });
+    update(message.params.sessionId, { sessionUpdate: "available_commands_update", availableCommands: [] });
+  } else if (message.method === "session/prompt") {
+    const recipient = /^send:(.+)$/.exec(message.params.prompt?.[0]?.text ?? "")?.[1];
+    if (recipient) {
+      update(message.params.sessionId, { sessionUpdate: "tool_call", toolCallId: "call-" + recipient,
+        name: "send_message", title: "Send message", status: "completed",
+        rawInput: { Recipient: recipient, Message: "Wake up" } });
+    }
+    send({ id: message.id, result: { stopReason: "end_turn" } });
+  } else if (message.method === "session/close") {
+    send({ id: message.id, result: {} });
+  }
+});
+`,
+    "utf8",
+  );
+  return executable;
+}
+
+interface AntigravityDaemonHarness {
+  connection: Awaited<ReturnType<PluginRuntime["connectProvider"]>>;
+  events: ProviderEvent[];
+  appDataDir: string;
+  directory: string;
+  openSession(input: { sessionId: string; persistedNativeSessionId?: string }): Promise<void>;
+  prompt(sessionId: string, text: string): Promise<void>;
+}
+
+/**
+ * Runs the bundled Antigravity plugin in its own process behind the daemon's `PluginRuntime`, so
+ * every event its observer publishes passes through the daemon's connection validator. The hook
+ * appends to a transcript from inside the plugin process the moment `afterClosed` closes, before
+ * the observer's current poll moves on.
+ */
+async function startAntigravityOnDaemon(options: {
+  hook?: {
+    afterClosed: string;
+    appendToTranscriptOf: string;
+    lines: readonly Record<string, unknown>[];
+  };
+}): Promise<{ harness: AntigravityDaemonHarness; runtime: PluginRuntime }> {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-daemon-"));
+  temporaryDirectories.push(directory);
+  const appDataDir = path.join(directory, "agy-data");
+  const executable = await writeFakeAgy(directory);
+  // A plugin cannot import outside its own directory, so the shipped sources are copied beside a
+  // wrapper entry that adds the hook.
+  const pluginDirectory = path.join(directory, "plugin");
+  await cp(ANTIGRAVITY_PLUGIN_DIRECTORY, pluginDirectory, {
+    recursive: true,
+    filter: (source) => !source.endsWith(".test.ts"),
+  });
+  await writeFile(
+    path.join(pluginDirectory, "paseo-plugin.json"),
+    JSON.stringify({ id: "antigravity-daemon" }),
+    "utf8",
+  );
+  await writeFile(
+    path.join(pluginDirectory, "index.server.ts"),
+    `import { appendFileSync } from "node:fs";
+import { createAntigravityProvider } from "./server/provider.js";
+
+const hook = ${JSON.stringify(
+      options.hook
+        ? {
+            afterClosed: options.hook.afterClosed,
+            transcript: antigravityTranscriptPath(appDataDir, options.hook.appendToTranscriptOf),
+            text: options.hook.lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
+          }
+        : null,
+    )};
+
+export default function contribute(server) {
+  const provider = createAntigravityProvider();
+  server.registerProvider({
+    ...provider,
+    async connect(request) {
+      const connection = await provider.connect(request);
+      connection.onEvent((event) => {
+        if (hook && event.type === "session.closed" && event.sessionId === hook.afterClosed) {
+          appendFileSync(hook.transcript, hook.text);
+        }
+      });
+      return connection;
+    },
+  });
+  return () => {};
+}`,
+    "utf8",
+  );
+  const runtime = createTestRuntime();
+  onTestFinished(() => runtime.stopAll());
+  await runtime.startPlugin("antigravity-daemon", pluginDirectory);
+  const [registration] = runtime.getProviderRegistrations("antigravity-daemon");
+  const connection = await runtime.connectProvider("antigravity-daemon", registration!.id, {
+    launch: {
+      command: process.execPath,
+      args: [executable, "acp", "--app-data-dir", appDataDir],
+      env: {},
+    },
+    versions: [1],
+    capabilities: ["prompt.message", "session.persistence", "session.subsession"],
+  });
+  const events: ProviderEvent[] = [];
+  connection.onEvent((event) => events.push(event));
+  return {
+    runtime,
+    harness: {
+      connection,
+      events,
+      appDataDir,
+      directory,
+      async openSession({ sessionId, persistedNativeSessionId }) {
+        const cwd = path.join(directory, sessionId);
+        await mkdir(cwd, { recursive: true });
+        await connection.send({
+          type: "session.open",
+          requestId: `open-${sessionId}`,
+          sessionId,
+          ...(persistedNativeSessionId
+            ? { persistence: { version: 1, data: { sessionId: persistedNativeSessionId } } }
+            : {}),
+          config: { cwd, env: {}, mcpServers: {}, settings: {}, persist: true },
+          history: "skip",
+        });
+        await expect.poll(() => hasReadyRequest(events, `open-${sessionId}`)).toBe(true);
+      },
+      async prompt(sessionId, text) {
+        await connection.send({
+          type: "session.prompt",
+          sessionId,
+          prompt: {
+            clientMessageId: `${sessionId}-${text}`,
+            delivery: "auto",
+            input: { type: "message", content: [{ type: "text", text }] },
+          },
+        });
+      },
+    },
+  };
+}
+
+function sessionEvent(type: "session.opened" | "session.closed", sessionId: string) {
+  return (event: ProviderEvent) => event.type === type && event.sessionId === sessionId;
+}
+
+async function expectConnectionStillServesSessions(harness: AntigravityDaemonHarness) {
+  const { events } = harness;
+  expect(runtimeFailure(events)).toBeUndefined();
+  await harness.prompt("unrelated", "still there?");
+  await expect
+    .poll(() =>
+      events.some(
+        (event) =>
+          event.type === "session.turn" &&
+          event.sessionId === "unrelated" &&
+          event.state === "completed",
+      ),
+    )
+    .toBe(true);
+  await harness.openSession({ sessionId: "opened-after" });
+  expect(runtimeFailure(events)).toBeUndefined();
 }
 
 afterEach(async () => {
@@ -660,6 +915,69 @@ export default function contribute(server: PluginServerContext) {
     unsubscribe();
     await connection.close();
     await runtime.stopAll();
+  });
+
+  it("keeps the Antigravity connection serving other sessions when a kill closes an owner whose nested child becomes readable in the same poll", async () => {
+    const { harness } = await startAntigravityOnDaemon({
+      hook: {
+        afterClosed: "owner-a",
+        appendToTranscriptOf: "owner-a",
+        lines: antigravityInvokeLines(0, "nested-b"),
+      },
+    });
+    const { events, appDataDir } = harness;
+    await harness.openSession({ sessionId: "unrelated" });
+    await harness.openSession({ sessionId: "race-root" });
+    await writeAntigravityTranscript(appDataDir, "owner-a", []);
+    await writeAntigravityTranscript(
+      appDataDir,
+      "agy-race-root",
+      antigravityInvokeLines(0, "owner-a"),
+    );
+    await harness.prompt("race-root", "start");
+    await expect.poll(() => events.some(sessionEvent("session.opened", "owner-a"))).toBe(true);
+
+    await writeAntigravityTranscript(
+      appDataDir,
+      "agy-race-root",
+      antigravityKillLines(2, "owner-a"),
+      "append",
+    );
+    await expect.poll(() => events.some(sessionEvent("session.closed", "owner-a"))).toBe(true);
+
+    await expectConnectionStillServesSessions(harness);
+    expect(events.some(sessionEvent("session.opened", "nested-b"))).toBe(false);
+  });
+
+  it("keeps the Antigravity connection serving other sessions when a historical child's ancestor was already killed", async () => {
+    const { harness } = await startAntigravityOnDaemon({});
+    const { events, appDataDir } = harness;
+    await writeAntigravityTranscript(appDataDir, "agy-history", [
+      ...antigravityInvokeLines(0, "owner-a"),
+      ...antigravityKillLines(2, "owner-a"),
+      ...antigravityInvokeLines(4, "sibling-c"),
+    ]);
+    await writeAntigravityTranscript(appDataDir, "owner-a", antigravityInvokeLines(0, "nested-b"));
+    await writeAntigravityTranscript(appDataDir, "nested-b", []);
+    await writeAntigravityTranscript(appDataDir, "sibling-c", []);
+    await harness.openSession({ sessionId: "unrelated" });
+    await harness.openSession({
+      sessionId: "history-root",
+      persistedNativeSessionId: "agy-history",
+    });
+
+    await harness.prompt("history-root", "send:nested-b");
+    await harness.prompt("history-root", "send:sibling-c");
+    // Wakes run in order, so the sibling opening proves the nested wake already ran.
+    await expect
+      .poll(
+        () => events.some(sessionEvent("session.opened", "sibling-c")) || runtimeFailure(events),
+      )
+      .toBeTruthy();
+
+    await expectConnectionStillServesSessions(harness);
+    expect(events.some(sessionEvent("session.opened", "sibling-c"))).toBe(true);
+    expect(events.some(sessionEvent("session.opened", "nested-b"))).toBe(false);
   });
 
   it("adapts an ACP command and example transformer through the AgentClient path", async () => {
