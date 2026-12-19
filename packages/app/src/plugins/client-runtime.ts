@@ -13,6 +13,7 @@ import { createPluginNavigation } from "./navigation";
 import { pluginButtonStore } from "./buttons";
 import type { InstalledPlugin } from "./types";
 import { pluginWorkspaceLayoutSource } from "./workspace-layout";
+import { createRecordAudio } from "./record-audio";
 import { defaultSidebarViewSelectionStore } from "./sidebar-view/selection";
 
 export function createPluginClientRuntime(
@@ -28,6 +29,7 @@ export function createPluginClientRuntime(
     ...capabilities,
     i18n: installation.i18n,
     playAudio: createPlayAudio(audio, installation.lifetime.signal),
+    recordAudio: createRecordAudio(installation.lifetime.signal),
     hosts: getPluginClientApi(installation).hosts,
     lifetimeSignal: installation.lifetime.signal,
     sidebarViewStore: defaultSidebarViewSelectionStore,

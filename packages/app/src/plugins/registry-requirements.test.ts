@@ -39,6 +39,7 @@ function registry(version: string) {
         openSurface() {},
         composers: () => [],
         async playAudio() {},
+        async recordAudio() {},
         workspaceLayout: () => {
           throw new Error("Layouts are not used here");
         },

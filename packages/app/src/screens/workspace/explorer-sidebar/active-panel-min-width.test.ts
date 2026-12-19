@@ -42,6 +42,7 @@ function createTestPlugin(): InstalledPlugin {
     {
       i18n: {} as never,
       playAudio: async () => {},
+      recordAudio: async () => {},
       paseo: {} as never,
       rpc: (async () => null) as never,
       openSettings: () => {},

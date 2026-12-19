@@ -5,6 +5,7 @@ import {
   PLAYBACK_UNAVAILABLE,
   type AudioCaptureModule,
 } from "./audio-capture-module";
+import type { MicrophoneOwners } from "./microphone-owners";
 import { createNativeAudioEngine } from "./native-audio-engine";
 
 const VOICE_UNAVAILABLE = "Voice mode is not available in the GPUI build yet.";
@@ -33,12 +34,15 @@ function createVoiceUnavailableEngine(): AudioEngine {
 
 /**
  * The GPUI audio engine. `loadCapture` runs only when dictation starts, so the native module is
- * not required during app startup or by voice mode.
+ * not required during app startup or by voice mode. Capture runs through the native audio engine,
+ * so app dictation and plugin recordings share its microphone-owner claim on both builds.
  */
 export function createGpuiAudioEngine(
   loadCapture: () => AudioCaptureModule,
   callbacks: AudioEngineCallbacks,
   options?: AudioEngineOptions,
+  /** Defaults to the app-wide owners; tests pass their own. */
+  microphoneOwners?: MicrophoneOwners,
 ): AudioEngine {
   if (options?.captureMode !== "dictation") {
     return createVoiceUnavailableEngine();
@@ -49,6 +53,7 @@ export function createGpuiAudioEngine(
       playEncodedAudio: async () => {
         throw new Error(PLAYBACK_UNAVAILABLE);
       },
+      microphoneOwners,
     },
     callbacks,
     options,

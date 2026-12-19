@@ -29,6 +29,11 @@ export interface AudioEngine {
 export interface AudioEngineOptions {
   traceLabel?: string;
   captureMode?: "conversation" | "dictation";
+  /**
+   * `"app"` (default) captures take the microphone from a plugin recording. `"plugin"` engines
+   * skip that claim because the plugin recorder makes its own, which can be refused.
+   */
+  microphoneOwner?: "app" | "plugin";
 }
 
 export type AudioCaptureStartFailure =

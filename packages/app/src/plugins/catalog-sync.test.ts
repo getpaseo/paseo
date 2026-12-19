@@ -265,6 +265,7 @@ function createHarness(initialApprovals?: Record<string, Record<string, "approve
         openSurface() {},
         composers: () => [],
         async playAudio() {},
+        async recordAudio() {},
         workspaceLayout: () => {
           throw new Error("Layouts are not used here");
         },
@@ -647,6 +648,44 @@ it("is idempotent per registry", async () => {
   stopSecond();
   stopFirst();
   await expect.poll(() => client.activeObservations).toBe(0);
+});
+
+it("ties plugin recordAudio to the installation's lifetime", async () => {
+  const h = createHarness({ "host-a": { "record-probe": "approved" } });
+  const client = new FakeDaemonClient("a");
+  let runtime: ReturnType<typeof createPluginClientRuntime> | null = null;
+
+  const customRegistry = new PluginRegistry({
+    localeSource: { getLocale: () => "en", subscribe: () => () => {} },
+    version: appPackage.version,
+    isExecutionApproved: (serverId, pluginId) => h.approvals.isApproved(serverId, pluginId),
+    createRuntime(installation, audio) {
+      runtime = createPluginClientRuntime(installation, audio);
+      return runtime;
+    },
+  });
+  cleanups.push(() => customRegistry.removeHost("host-a"));
+
+  client.catalog = probeCatalog("record-probe");
+  h.hosts.setHost("host-a", { client, connected: true });
+  h.features.setServerInfo("host-a", serverInfo("host-a", true));
+  const stop = startPluginCatalogSync({
+    hosts: h.hosts,
+    features: h.features,
+    audio: h.audio,
+    registry: customRegistry,
+    approvals: h.approvals,
+    onCatalogChanged: () => {},
+  });
+  cleanups.push(stop);
+  await expect.poll(() => customRegistry.getSnapshot().length).toBe(1);
+
+  customRegistry.removeHost("host-a");
+
+  // An unloaded plugin is refused before any microphone or audio engine is touched.
+  await expect(
+    runtime!.recordAudio(() => undefined, new AbortController().signal),
+  ).rejects.toMatchObject({ name: "RecordAudioError", reason: "stopped" });
 });
 
 it("forwards plugin playAudio through late-bound audio output across engine swaps", async () => {
