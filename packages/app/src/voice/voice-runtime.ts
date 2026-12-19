@@ -554,11 +554,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
   }
 
   async function resyncVoiceMode(serverId: string): Promise<void> {
-    if (
-      !state.snapshot.isVoiceMode ||
-      state.snapshot.activeServerId !== serverId ||
-      !state.snapshot.activeAgentId
-    ) {
+    if (!acceptsVoiceEvents(serverId) || !state.snapshot.activeAgentId) {
       return;
     }
 
@@ -574,6 +570,15 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     } finally {
       patchSnapshot((prev) => ({ ...prev, isVoiceSwitching: false }));
     }
+  }
+
+  function acceptsVoiceEvents(serverId: string): boolean {
+    return (
+      state.snapshot.isVoiceMode &&
+      state.snapshot.activeServerId === serverId &&
+      state.snapshot.phase !== "stopping" &&
+      state.snapshot.phase !== "disabled"
+    );
   }
 
   const api: VoiceRuntime = {
@@ -786,7 +791,6 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       patchSnapshot((prev) => ({
         ...prev,
         isVoiceSwitching: true,
-        isVoiceMode: false,
         phase: "stopping",
       }));
 
@@ -846,17 +850,10 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       );
     },
 
-    shouldPlayVoiceAudio(serverId) {
-      return (
-        state.snapshot.isVoiceMode &&
-        state.snapshot.activeServerId === serverId &&
-        state.snapshot.phase !== "stopping" &&
-        state.snapshot.phase !== "disabled"
-      );
-    },
+    shouldPlayVoiceAudio: acceptsVoiceEvents,
 
     onAssistantAudioStarted(serverId) {
-      if (!state.snapshot.isVoiceMode || state.snapshot.activeServerId !== serverId) {
+      if (!acceptsVoiceEvents(serverId)) {
         return;
       }
       stopCue();
@@ -870,7 +867,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
       }
 
       getActiveSession()?.adapter.setAssistantAudioPlaying(false);
-      if (!state.snapshot.isVoiceMode) {
+      if (!acceptsVoiceEvents(serverId)) {
         return;
       }
 
@@ -885,7 +882,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     onTranscriptionResult(serverId, text) {
-      if (serverId !== state.snapshot.activeServerId || !state.snapshot.isVoiceMode) {
+      if (!acceptsVoiceEvents(serverId)) {
         return;
       }
 
@@ -902,7 +899,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     onServerSpeechStateChanged(serverId, isSpeaking) {
-      if (serverId !== state.snapshot.activeServerId || !state.snapshot.isVoiceMode) {
+      if (!acceptsVoiceEvents(serverId)) {
         return;
       }
 
@@ -928,11 +925,7 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     },
 
     onTurnEvent(serverId, agentId, eventType) {
-      if (
-        !state.snapshot.isVoiceMode ||
-        state.snapshot.activeServerId !== serverId ||
-        state.snapshot.activeAgentId !== agentId
-      ) {
+      if (!acceptsVoiceEvents(serverId) || state.snapshot.activeAgentId !== agentId) {
         return;
       }
 

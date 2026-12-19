@@ -475,6 +475,38 @@ describe("voice runtime", () => {
     expect(vi.mocked(adapter.audioPlayed).mock.calls.flat()).not.toContain("chunk-1");
   });
 
+  it("keeps the composer in voice mode until cleanup completes", async () => {
+    const { runtime } = createRuntime();
+    runtime.registerSession(createSessionAdapter());
+    await runtime.startVoice("server-1", "agent-1");
+
+    const stopping = runtime.stopVoice();
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-1")).toBe(true);
+    await stopping;
+    expect(runtime.isVoiceModeForAgent("server-1", "agent-1")).toBe(false);
+  });
+
+  it("acknowledges audio without playing it during shutdown", async () => {
+    const { runtime, engine } = createRuntime();
+    const adapter = createSessionAdapter();
+    runtime.registerSession(adapter);
+    await runtime.startVoice("server-1", "agent-1");
+
+    const stopping = runtime.stopVoice();
+    runtime.handleAudioOutput(
+      "server-1",
+      createAudioPayload({
+        id: "late",
+        groupId: "group",
+        chunkIndex: 0,
+        isLastChunk: true,
+      }),
+    );
+    await stopping;
+    expect(adapter.audioPlayed).toHaveBeenCalledWith("late");
+    expect(engine.play).not.toHaveBeenCalled();
+  });
+
   it("keeps the thinking tone silent when events arrive during shutdown", async () => {
     const { runtime, engine } = createRuntime();
     runtime.registerSession(createSessionAdapter());
