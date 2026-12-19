@@ -88,3 +88,16 @@ export async function readReactCommits(page: Page): Promise<number> {
     return globalThis.__PASEO_E2E_REACT_COMMITS__ ?? 0;
   });
 }
+
+/** Commits and per-component renders since the last reset, read together after the next painted frame. */
+export async function readReactCounts(
+  page: Page,
+): Promise<{ commits: number; renders: Record<string, number> }> {
+  return page.evaluate(async () => {
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return {
+      commits: globalThis.__PASEO_E2E_REACT_COMMITS__ ?? 0,
+      renders: { ...globalThis.__PASEO_E2E_REACT_RENDERS__ },
+    };
+  });
+}

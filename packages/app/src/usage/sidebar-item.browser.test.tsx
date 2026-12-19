@@ -306,7 +306,7 @@ function summaryText(container: HTMLElement): string {
 }
 
 function summaryMeterCount(container: HTMLElement): number {
-  return container.querySelectorAll('[data-testid="sidebar-usage-source"] ~ div').length;
+  return container.querySelectorAll('[data-testid="sidebar-usage-meter"]').length;
 }
 
 describe("UsageItemButton while its row resizes", () => {
@@ -338,6 +338,7 @@ describe("UsageItemButton while its row resizes", () => {
     await settle(container);
     const wideSummary = summaryText(container);
     expect(wideSummary).toContain("31%");
+    expect(summaryMeterCount(container)).toBe(1);
 
     // A drag from 260 down to 200 passes through many widths that fit the same layout.
     itemCommits = 0;
@@ -359,11 +360,13 @@ describe("UsageItemButton while its row resizes", () => {
     const fresh = mountResizable(renderItem(STATE_1), 40);
     await settle(fresh.container);
     expect(summaryText(fresh.container)).toBe(summaryText(container));
-    expect(summaryMeterCount(fresh.container)).toBe(summaryMeterCount(container));
+    expect(summaryMeterCount(container)).toBe(0);
+    expect(summaryMeterCount(fresh.container)).toBe(0);
 
     // Back to a wide row: the item returns to the layout it started in.
     await resizeTo(260);
     await expect.poll(() => summaryText(container)).toBe(wideSummary);
+    expect(summaryMeterCount(container)).toBe(1);
 
     // 15 four-pixel steps inside a layout, then 40 that cross a few: a commit per layout change,
     // not one per step.

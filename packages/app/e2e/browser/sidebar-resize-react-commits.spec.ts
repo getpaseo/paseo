@@ -5,8 +5,7 @@ import { composerLocator } from "../support/helpers/composer";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import {
-  readReactCommits,
-  readReactRenders,
+  readReactCounts,
   recordReactRenders,
   resetReactRenders,
 } from "../support/helpers/react-renders";
@@ -52,17 +51,15 @@ async function qaScreenshot(page: Page, name: string): Promise<void> {
 }
 
 interface DragCost {
-  /** React commits other than the dev server's own loading indicator. */
-  appCommits: number;
+  /** All React commits; the dev server's loading indicator commits on its own about 8 times a second. */
+  commits: number;
   renders: Record<string, number>;
 }
 
 async function measureDrag(page: Page, distance: number): Promise<DragCost> {
   await resetReactRenders(page);
   await dragSidebarEdgeBy(page, distance);
-  const renders = await readReactRenders(page);
-  const commits = await readReactCommits(page);
-  return { appCommits: commits - (renders.DevLoadingView ?? 0), renders };
+  return readReactCounts(page);
 }
 
 test("a sidebar drag does not re-render the usage item, pane tree, composer or chat scrollbar at every step", async ({
@@ -93,7 +90,7 @@ test("a sidebar drag does not re-render the usage item, pane tree, composer or c
     await expectPinnedUsage(page, FITS_LABELS);
 
     // Zero renders during a drag only means something if the recorder sees these components render.
-    const mounted = await readReactRenders(page);
+    const { renders: mounted } = await readReactCounts(page);
     for (const component of COUNTED_COMPONENTS) {
       expect(mounted[component] ?? 0, `${component} renders while mounting`).toBeGreaterThan(0);
     }
@@ -113,7 +110,7 @@ test("a sidebar drag does not re-render the usage item, pane tree, composer or c
       const { renders } = cost;
       test.info().annotations.push({
         type: `drag ${name}`,
-        description: `${cost.appCommits} commits; UsageItemButton ${renders.UsageItemButton ?? 0}, SplitNodeView ${renders.SplitNodeView ?? 0}, ComposerDock ${renders.ComposerDock ?? 0}, OverlayScrollbar ${renders.OverlayScrollbar ?? 0}`,
+        description: `${cost.commits} commits (DevLoadingView ${renders.DevLoadingView ?? 0}); UsageItemButton ${renders.UsageItemButton ?? 0}, SplitNodeView ${renders.SplitNodeView ?? 0}, ComposerDock ${renders.ComposerDock ?? 0}, OverlayScrollbar ${renders.OverlayScrollbar ?? 0}`,
       });
     }
     for (const [name, cost] of Object.entries(drags)) {
