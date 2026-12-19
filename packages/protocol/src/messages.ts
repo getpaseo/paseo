@@ -233,19 +233,12 @@ const MutableDaemonProviderConfigSchema = ProviderOverrideSchema.extend({
 const MutableDaemonProviderPatchMapSchema = z
   .record(z.string(), MutableDaemonProviderConfigSchema)
   .superRefine((providers, ctx) => {
-    for (const [providerId, provider] of Object.entries(providers)) {
+    for (const providerId of Object.keys(providers)) {
       if (!PROVIDER_ID_PATTERN.test(providerId)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: [providerId],
           message: `Provider ID "${providerId}" must match ${PROVIDER_ID_PATTERN}.`,
-        });
-      }
-      if (provider.extends !== undefined && !provider.label?.trim()) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: [providerId, "label"],
-          message: `Custom provider "${providerId}" must declare label.`,
         });
       }
     }

@@ -1035,7 +1035,7 @@ describe("daemon tools config wire compatibility", () => {
     });
   });
 
-  test("set_daemon_config_request rejects invalid provider ID or missing label on extends while allowing unknown forward-compat provider fields", () => {
+  test("set_daemon_config_request rejects invalid provider IDs while allowing partial extends patches and unknown forward-compat provider fields", () => {
     const parsePatch = (providers: Record<string, unknown>) =>
       SessionInboundMessageSchema.safeParse({
         type: "set_daemon_config_request",
@@ -1044,8 +1044,8 @@ describe("daemon tools config wire compatibility", () => {
       });
 
     expect(parsePatch({ Invalid_Provider: { enabled: false } }).success).toBe(false);
-    expect(parsePatch({ "my-claude": { extends: "claude" } }).success).toBe(false);
-    expect(parsePatch({ "my-claude": { extends: "claude", label: "   " } }).success).toBe(false);
+    // The saved entry may already carry the label, so completeness is checked on the merged entry.
+    expect(parsePatch({ "my-claude": { extends: "claude" } }).success).toBe(true);
     expect(parsePatch({ claude: { enabled: false, bogusField: true } }).success).toBe(true);
   });
 });

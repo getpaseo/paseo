@@ -1867,27 +1867,6 @@ test("derived omp provider receives ompRuntime with the same runtime behavior as
   await session.close();
 });
 
-test("derived codex provider receives workspaceGitService and instance identity", () => {
-  const workspaceGitService = { resolveRepoRoot: vi.fn(async () => null) };
-  buildProviderRegistry(logger, {
-    workspaceGitService,
-    providerOverrides: {
-      "codex-work": {
-        extends: "codex",
-        label: "Codex Work",
-      },
-    },
-  });
-
-  const derivedCodexArgs = mockState.constructorArgs.codex.find(
-    (entry) =>
-      typeof entry.providerInstance === "object" &&
-      entry.providerInstance !== null &&
-      Reflect.get(entry.providerInstance, "id") === "codex-work",
-  );
-  expect(derivedCodexArgs?.workspaceGitService).toBe(workspaceGitService);
-});
-
 test("docs/custom-providers.md built-in and derived examples resolve to the expected launches and options", () => {
   const providerOverrides = {
     claude: {

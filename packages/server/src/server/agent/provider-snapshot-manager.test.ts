@@ -4759,10 +4759,12 @@ test("renaming a provider label preserves its model catalog and does not re-run 
 
 test("replacing a plugin registration replaces clients and refreshes catalogs for derived providers", async () => {
   const closed: string[] = [];
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-derived-plugin-catalog-"));
   const createPluginRegistration = (generation: string): ProviderRegistration => ({
     id: "base-plugin",
     label: "Base Plugin",
     description: "Plugin base provider",
+    catalogRefresh: "on_demand",
     defaultModeId: "default",
     modes: [{ id: "default", label: "Default", description: "Default mode" }],
     connect() {
@@ -4796,6 +4798,7 @@ test("replacing a plugin registration replaces clients and refreshes catalogs fo
 
   const manager = new ProviderSnapshotManager({
     logger: createTestLogger(),
+    catalogCachePath: join(cacheDir, "catalog.json"),
     providerOverrides: {
       claude: { enabled: false },
       codex: { enabled: false },
@@ -4830,5 +4833,6 @@ test("replacing a plugin registration replaces clients and refreshes catalogs fo
   } finally {
     await manager.shutdown();
     manager.destroy();
+    rmSync(cacheDir, { recursive: true, force: true });
   }
 });

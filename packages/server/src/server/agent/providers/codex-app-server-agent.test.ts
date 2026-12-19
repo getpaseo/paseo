@@ -5273,6 +5273,74 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test("a derived codex profile discovers repo skills through the registry's WorkspaceGitService", async () => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "codex-derived-skills-"));
+    const repoRoot = path.join(tempDir, "repo");
+    const cwd = path.join(repoRoot, "packages", "app");
+    const skillDir = path.join(repoRoot, ".codex", "skills", "derived-shipper");
+    const fakeAppServerPath = path.join(tempDir, "fake-codex-app-server.cjs");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(
+      path.join(skillDir, "SKILL.md"),
+      "---\nname: derived-shipper\ndescription: Ship from a derived profile.\n---\n",
+    );
+    // Codex's own skills/list fails, so the client falls back to filesystem discovery.
+    writeFileSync(
+      fakeAppServerPath,
+      `
+if (process.argv.includes("--version")) {
+  console.log("codex-cli 0.128.0");
+  process.exit(0);
+}
+let buffer = "";
+process.stdin.on("data", (chunk) => {
+  buffer += chunk.toString();
+  for (;;) {
+    const newlineIndex = buffer.indexOf("\\n");
+    if (newlineIndex === -1) break;
+    const line = buffer.slice(0, newlineIndex).trim();
+    buffer = buffer.slice(newlineIndex + 1);
+    if (!line) continue;
+    const message = JSON.parse(line);
+    const reply =
+      message.method === "skills/list"
+        ? { id: message.id, error: { message: "skills unavailable" } }
+        : { id: message.id, result: message.method === "model/list" || message.method === "collaborationMode/list" ? { data: [] } : {} };
+    process.stdout.write(JSON.stringify(reply) + "\\n");
+  }
+});
+`,
+    );
+
+    const registry = buildProviderRegistry(createTestLogger(), {
+      workspaceGitService: { resolveRepoRoot: async () => repoRoot },
+      providerOverrides: {
+        "codex-work": {
+          extends: "codex",
+          label: "Codex Work",
+          command: [process.execPath, fakeAppServerPath],
+          env: { CODEX_HOME: path.join(tempDir, "codex-home") },
+        },
+      },
+    });
+    const session = await registry["codex-work"]
+      .createClient(createTestLogger())
+      .createSession(createConfig({ cwd, provider: "codex-work" }));
+
+    try {
+      await expect(session.listCommands!()).resolves.toContainEqual({
+        name: "derived-shipper",
+        description: "Ship from a derived profile.",
+        argumentHint: "",
+        kind: "skill",
+      });
+    } finally {
+      await session.close();
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
   const logger = createTestLogger();
 
   test("extracts context window usage from snake_case token payloads", () => {

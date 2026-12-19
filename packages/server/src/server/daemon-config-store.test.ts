@@ -2362,6 +2362,45 @@ test("removing an env key via DaemonConfigStore.patch takes effect immediately i
   }
 });
 
+test("DaemonConfigStore.patch validates merged provider entries with the config.json rules", async () => {
+  const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-merged-provider-patch-"));
+  try {
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      JSON.stringify({
+        version: 1,
+        agents: {
+          providers: {
+            work: { extends: "claude", label: "Claude (Work)" },
+            claude: { extends: "codex" },
+          },
+        },
+      }),
+    );
+    const persisted = loadPersistedConfig(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig(persisted));
+
+    // A partial patch reuses the saved label.
+    await expect(
+      store.patch({ providers: { work: { extends: "opencode" } } }),
+    ).resolves.toBeDefined();
+    expect(store.get().providers.work).toMatchObject({
+      extends: "opencode",
+      label: "Claude (Work)",
+    });
+
+    // A built-in override that loads from config.json also stays editable.
+    await expect(store.patch({ providers: { claude: { enabled: false } } })).resolves.toBeDefined();
+
+    // A new custom entry still needs a label.
+    await expect(
+      store.patch({ providers: { "fresh-profile": { extends: "claude" } } }),
+    ).rejects.toThrow(/must declare label/);
+  } finally {
+    rmSync(paseoHome, { recursive: true, force: true });
+  }
+});
+
 test("DaemonConfigStore.patch rejects invalid provider ID, missing label on extends, and unknown fields without writing", async () => {
   const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-invalid-provider-patch-"));
   try {

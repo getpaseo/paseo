@@ -657,6 +657,8 @@ export class ProviderSnapshotManager {
       ) {
         changed.add(provider);
         delete clients[provider];
+        // A replaced plugin can serve different models under an unchanged cache key.
+        if (registrationChanged) this.catalogCache?.deleteProvider(provider);
       } else if (isDeepStrictEqual(before.presentation, after.presentation)) {
         definitions[provider] = before;
       }

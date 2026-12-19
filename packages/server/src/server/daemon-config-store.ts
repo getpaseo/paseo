@@ -6,7 +6,7 @@ import {
   type DaemonMcpServerConfig,
   type PersistedConfig,
 } from "./persisted-config.js";
-import { ProviderOverrideSchema } from "./agent/provider-launch-config.js";
+import { ProviderOverrideSchema, ProviderOverridesSchema } from "./agent/provider-launch-config.js";
 import {
   convertLegacyClaudeUltracode,
   convertLegacyOptions,
@@ -1301,14 +1301,16 @@ function mergePatchedProviderOverrides(
 ): Record<string, ProviderOverride> {
   const mergedProviders =
     applyMutableProviderConfigToOverrides(currentProviders, providersPatch) ?? {};
-  for (const providerId of Object.keys(providersPatch)) {
-    const entry = mergedProviders[providerId];
-    if (entry?.extends !== undefined && !entry.label?.trim()) {
-      throw new Error(`Custom provider "${providerId}" must declare label.`);
-    }
-    if (entry?.extends === "acp" && (!entry.command || entry.command.length === 0)) {
-      throw new Error(`ACP provider "${providerId}" must declare command.`);
-    }
+  // The wire patch is partial, so completeness rules apply to the merged entries. They are the
+  // same rules config.json is loaded with.
+  const patchedProviders = Object.fromEntries(
+    Object.keys(providersPatch).flatMap((providerId) =>
+      mergedProviders[providerId] ? [[providerId, mergedProviders[providerId]]] : [],
+    ),
+  );
+  const validation = ProviderOverridesSchema.safeParse(patchedProviders);
+  if (!validation.success) {
+    throw new Error(validation.error.issues[0]?.message ?? "Invalid provider configuration.");
   }
   return mergedProviders;
 }
