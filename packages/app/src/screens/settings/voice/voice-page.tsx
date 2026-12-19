@@ -45,6 +45,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
   const toast = useToast();
   const isConnected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "speechSettings");
+  const supportsGptTranscribe = useHostFeature(serverId, "openaiGptTranscribe");
   const { config, patchConfig } = useDaemonConfig(serverId);
   const localModels = useLocalSpeechModels(serverId);
   const { refresh: refreshModels } = localModels;
@@ -110,6 +111,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
         site: getSpeechSite(features, siteId),
         envOverrides,
         localModels: localModels.models,
+        supportsGptTranscribe,
       })}
       onOpen={openSheet}
     />
@@ -155,6 +157,7 @@ export function HostVoicePage({ serverId }: { serverId: string }) {
           site={sheetSite}
           envOverrides={envOverrides}
           localModels={localModels}
+          supportsGptTranscribe={supportsGptTranscribe}
           visible={sheet.visible}
           onClose={closeSheet}
           onDismiss={dismissSheet}

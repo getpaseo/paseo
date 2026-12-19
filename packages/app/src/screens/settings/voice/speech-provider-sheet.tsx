@@ -44,6 +44,7 @@ import {
   type SpeechProviderFormState,
 } from "./speech-provider-form";
 import {
+  GPT_TRANSCRIBE_MODEL,
   SPEECH_PROVIDERS,
   buildOpenAiModelOptions,
   buildOpenAiVoiceOptions,
@@ -84,6 +85,7 @@ export function SpeechProviderSheet({
   site,
   envOverrides,
   localModels,
+  supportsGptTranscribe = false,
   visible,
   onClose,
   onDismiss,
@@ -91,7 +93,7 @@ export function SpeechProviderSheet({
 }: SpeechProviderSheetProps) {
   const { t } = useTranslation();
   const toast = useToast();
-  const model = useSpeechProviderForm({ siteId, site, envOverrides });
+  const model = useSpeechProviderForm({ siteId, site, envOverrides, supportsGptTranscribe });
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
 
   const submit = useCallback(() => {
@@ -153,7 +155,7 @@ export function SpeechProviderSheet({
           <LocalModelList state={state} model={model} localModels={localModels} />
         </>
       ) : (
-        <OpenAiFields state={state} model={model} />
+        <OpenAiFields state={state} model={model} supportsGptTranscribe={supportsGptTranscribe} />
       )}
     </AdaptiveModalSheet>
   );
@@ -210,11 +212,15 @@ function LanguageField({ state, model }: FormProps) {
 // OpenAI
 // ---------------------------------------------------------------------------
 
-function OpenAiFields({ state, model }: FormProps) {
+function OpenAiFields({
+  state,
+  model,
+  supportsGptTranscribe,
+}: FormProps & { supportsGptTranscribe: boolean }) {
   const { t } = useTranslation();
   const modelOptions = useMemo(
-    () => buildOpenAiModelOptions(state.kind, state.openAiModel),
-    [state.kind, state.openAiModel],
+    () => buildOpenAiModelOptions(state.kind, state.openAiModel, supportsGptTranscribe),
+    [state.kind, state.openAiModel, supportsGptTranscribe],
   );
   const voiceOptions = useMemo(() => buildOpenAiVoiceOptions(state.voice), [state.voice]);
   const apiKeyInfo = useMemo(
@@ -261,7 +267,14 @@ function OpenAiFields({ state, model }: FormProps) {
       />
       <SettingsSelect
         label={t("settings.voice.model")}
-        hint={setByHint(t, state.fields.model)}
+        hint={
+          setByHint(t, state.fields.model) ??
+          (!supportsGptTranscribe &&
+          state.kind === "stt" &&
+          state.openAiModel === GPT_TRANSCRIBE_MODEL
+            ? t("settings.voice.updateHost")
+            : undefined)
+        }
         value={state.openAiModel}
         options={modelOptions}
         onValueChange={model.setOpenAiModel}

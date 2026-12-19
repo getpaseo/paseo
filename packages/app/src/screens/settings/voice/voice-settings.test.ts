@@ -6,6 +6,7 @@ import {
   formatLanguages,
   formatModelSize,
   getLocalModelState,
+  resolveOpenAiModel,
   summarizeSpeechSite,
 } from "./voice-settings";
 
@@ -92,6 +93,34 @@ describe("voice settings", () => {
       value: "my-whisper",
       label: "my-whisper",
     });
+  });
+
+  it("offers gpt-transcribe only when the host supports it", () => {
+    const supported = buildOpenAiModelOptions("stt", "whisper-1", true).map((o) => o.value);
+    expect(supported[0]).toBe("gpt-transcribe");
+    const legacy = buildOpenAiModelOptions("stt", "whisper-1", false).map((o) => o.value);
+    expect(legacy).not.toContain("gpt-transcribe");
+    expect(legacy).toContain("whisper-1");
+    const saved = buildOpenAiModelOptions("stt", "gpt-transcribe", false).map((o) => o.value);
+    expect(saved).toContain("gpt-transcribe");
+  });
+
+  it("defaults OpenAI speech-to-text by host support", () => {
+    expect(resolveOpenAiModel("stt", undefined, true)).toBe("gpt-transcribe");
+    expect(resolveOpenAiModel("stt", undefined, false)).toBe("whisper-1");
+  });
+
+  it("summarizes the OpenAI speech-to-text default by host support", () => {
+    const summary = (supportsGptTranscribe: boolean) =>
+      summarizeSpeechSite({
+        siteId: "dictation.stt",
+        site: { provider: "openai", hasApiKey: false },
+        envOverrides: {},
+        localModels: catalog,
+        supportsGptTranscribe,
+      });
+    expect(summary(false)).toEqual({ kind: "openai", model: "whisper-1", missingKey: true });
+    expect(summary(true)).toEqual({ kind: "openai", model: "gpt-transcribe", missingKey: true });
   });
 
   it("reports download progress as a percentage", () => {

@@ -91,10 +91,13 @@ export function buildSpeechSitePatch(
 
 // OpenAI accepts free-form ids so self-hosted servers can use their own; these are the
 // ones the page offers. A saved id outside the list is still shown as an option.
+export const GPT_TRANSCRIBE_MODEL = "gpt-transcribe";
+const LEGACY_STT_DEFAULT = "whisper-1";
+
 const OPENAI_MODELS: Record<SpeechModelKind, { ids: readonly string[]; defaultId: string }> = {
   stt: {
-    ids: ["whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe"],
-    defaultId: "whisper-1",
+    ids: [GPT_TRANSCRIBE_MODEL, "whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe"],
+    defaultId: GPT_TRANSCRIBE_MODEL,
   },
   tts: { ids: ["tts-1", "tts-1-hd", "gpt-4o-mini-tts"], defaultId: "tts-1" },
 };
@@ -107,8 +110,14 @@ export interface SpeechModelOption {
   label: string;
 }
 
-export function resolveOpenAiModel(kind: SpeechModelKind, model: string | undefined): string {
-  return model ?? OPENAI_MODELS[kind].defaultId;
+export function resolveOpenAiModel(
+  kind: SpeechModelKind,
+  model: string | undefined,
+  supportsGptTranscribe = false,
+): string {
+  if (model !== undefined) return model;
+  if (kind === "stt" && !supportsGptTranscribe) return LEGACY_STT_DEFAULT;
+  return OPENAI_MODELS[kind].defaultId;
 }
 
 export function resolveLocalModel(input: {
@@ -124,9 +133,14 @@ export function resolveLocalModel(input: {
 export function buildOpenAiModelOptions(
   kind: SpeechModelKind,
   selected: string,
+  supportsGptTranscribe = false,
 ): SpeechModelOption[] {
+  const ids =
+    kind === "stt" && !supportsGptTranscribe
+      ? OPENAI_MODELS[kind].ids.filter((id) => id !== GPT_TRANSCRIBE_MODEL)
+      : OPENAI_MODELS[kind].ids;
   return withSelected(
-    OPENAI_MODELS[kind].ids.map((id) => ({ value: id, label: id })),
+    ids.map((id) => ({ value: id, label: id })),
     selected,
   );
 }
@@ -158,6 +172,7 @@ export function summarizeSpeechSite(input: {
   site: SpeechSite;
   envOverrides: Record<string, string>;
   localModels: readonly LocalSpeechModel[];
+  supportsGptTranscribe?: boolean;
 }): SpeechSiteSummary {
   const { site, siteId } = input;
   const kind = SPEECH_SITE_KIND[siteId];
@@ -169,7 +184,7 @@ export function summarizeSpeechSite(input: {
     case "openai":
       return {
         kind: "openai",
-        model: resolveOpenAiModel(kind, site.model),
+        model: resolveOpenAiModel(kind, site.model, input.supportsGptTranscribe),
         missingKey: !site.hasApiKey && !input.envOverrides[speechSiteFieldPath(siteId, "apiKey")],
       };
     case "unknown":

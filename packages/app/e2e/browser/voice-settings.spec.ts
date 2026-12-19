@@ -26,7 +26,7 @@ test("configures an env-pinned OpenAI site and keeps the saved key on later save
 }) => {
   try {
     await openVoiceSettings(page);
-    await expectSpeechSiteSummary(page, "Listening", "OpenAI · whisper-1");
+    await expectSpeechSiteSummary(page, "Listening", "OpenAI · gpt-transcribe");
 
     const sheet = await test.step("the env var decides the provider", async () => {
       const opened = await openSpeechSite(page, "Listening");
