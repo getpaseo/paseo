@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "../support/fixtures";
 import {
-  pasteRichTextIntoComposer,
+  pasteClipboardIntoComposer,
   fillComposerDraft,
   copyLatestTurnIntoComposer,
   selectComposerDraftRange,
@@ -11,7 +11,7 @@ import {
   composerLocator,
   enterComposerFullscreen,
   exitComposerFullscreen,
-  expectComposerDraft,
+  expectComposerText,
   expectComposerFocused,
   expectComposerFullscreenControls,
   expectComposerNotFocused,
@@ -89,7 +89,7 @@ test("clicking chat text or background focuses the feed for keyboard paging", as
     await expect(feed.getByText(/stress-update-1/)).toHaveCount(1);
     await waitForTimelineGeometryToSettle(page);
     await expectTimelinePromptPositionPreserved(page, readingPosition);
-    await expectComposerDraft(page, "Keep this draft");
+    await expectComposerText(page, "Keep this draft");
   } finally {
     await agent.cleanup();
   }
@@ -127,7 +127,7 @@ test("focusing the feed preserves assistant text selection and code copy control
     await code.locator("[data-paseo-markdown-ignore]").click();
     await expect(feed).not.toBeFocused();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("echo example");
-    await expectComposerDraft(page, "Keep this draft");
+    await expectComposerText(page, "Keep this draft");
   } finally {
     await agent.cleanup();
   }
@@ -148,10 +148,10 @@ test("submitting a message leaves the composer ready for the next message", asyn
     await expectComposerVisible(page);
 
     await submitMessageWithButton(page, "Pointer submission");
-    await expectComposerDraft(page, "");
+    await expectComposerText(page, "");
     await expectComposerFocused(page);
     await typeIntoFocusedComposer(page, "Ready after Send");
-    await expectComposerDraft(page, "Ready after Send");
+    await expectComposerText(page, "Ready after Send");
     await agent.client.waitForFinish(agent.agentId, 15_000);
     await expectComposerFocused(page);
 
@@ -160,24 +160,24 @@ test("submitting a message leaves the composer ready for the next message", asyn
 
     await typeIntoFocusedComposer(page, "Investigate: replace this. Thanks");
     await selectComposerDraftRange(page, 13, 25);
-    await pasteRichTextIntoComposer({
+    await pasteClipboardIntoComposer({
       page,
       html: '<a href="https://example.com/issues/39150">this FR</a>',
       text: "this FR",
     });
-    await expectComposerDraft(
+    await expectComposerText(
       page,
       "Investigate: [this FR](https://example.com/issues/39150). Thanks",
     );
     await undoComposerEdit(page);
-    await expectComposerDraft(page, "Investigate: replace this. Thanks");
+    await expectComposerText(page, "Investigate: replace this. Thanks");
     await redoComposerEdit(page);
-    await expectComposerDraft(
+    await expectComposerText(
       page,
       "Investigate: [this FR](https://example.com/issues/39150). Thanks",
     );
     await typeIntoFocusedComposer(page, " next");
-    await expectComposerDraft(
+    await expectComposerText(
       page,
       "Investigate: [this FR](https://example.com/issues/39150) next. Thanks",
     );
@@ -185,34 +185,34 @@ test("submitting a message leaves the composer ready for the next message", asyn
     await expect(page.getByRole("button", { name: "Copy turn", exact: true }).last()).toBeVisible();
     await connection.drop();
     await connection.waitForBlockedConnection();
-    await pasteRichTextIntoComposer({
+    await pasteClipboardIntoComposer({
       page,
       html: '<a href="https://example.com/offline">offline link</a>',
       text: "offline link",
     });
-    await expectComposerDraft(
+    await expectComposerText(
       page,
       "Investigate: [this FR](https://example.com/issues/39150) next[offline link](https://example.com/offline). Thanks",
     );
     await fillComposerDraft(page, "");
-    await pasteRichTextIntoComposer({
+    await pasteClipboardIntoComposer({
       page,
       html: '<table><thead><tr><th>Resource</th><th>Status</th></tr></thead><tbody><tr><td><a href="https://example.com/issue">Issue</a></td><td>closed</td></tr></tbody></table>',
       text: "Resource\tStatus\nIssue\tclosed",
     });
-    await expectComposerDraft(
+    await expectComposerText(
       page,
       "| Resource | Status |\n| --- | --- |\n| [Issue](https://example.com/issue) | closed |",
     );
     await fillComposerDraft(page, "");
-    await pasteRichTextIntoComposer({
+    await pasteClipboardIntoComposer({
       page,
       html: '<a href="https://example.com/">Issue</a><table></table>',
       text: "Issue",
     });
-    await expectComposerDraft(page, "[Issue](https://example.com/)");
+    await expectComposerText(page, "[Issue](https://example.com/)");
     await copyLatestTurnIntoComposer(page);
-    await expectComposerDraft(page, copiedTable);
+    await expectComposerText(page, copiedTable);
     await expectComposerFocused(page);
   } finally {
     await agent.cleanup();
@@ -323,7 +323,7 @@ test.describe("touch screen wide enough for the desktop layout", () => {
       await expect(page).toHaveURL(/\/settings/, { timeout: 15_000 });
       await page.goBack();
       await expectComposerVisible(page);
-      await expectComposerDraft(page, "Keep this draft through remount");
+      await expectComposerText(page, "Keep this draft through remount");
       await expectComposerNotFocused(page);
       await composerLocator(page).tap();
       await expectComposerFocused(page);
@@ -358,12 +358,12 @@ test.describe("touch screen wide enough for the desktop layout", () => {
         // An external keyboard changes tabs without a pointer click blurring the
         // editor first. The device still has a touch-primary focus policy.
         await roundTripComposerTabBeforePaint(page, "Second touch chat");
-        await expectComposerDraft(page, draft);
+        await expectComposerText(page, draft);
         await expectComposerNotFocused(page);
         await composerLocator(page).tap();
         await expectComposerFocused(page);
         await typeIntoFocusedComposer(page, " after return");
-        await expectComposerDraft(page, `${draft} after return`);
+        await expectComposerText(page, `${draft} after return`);
       }
     } finally {
       await workspace.cleanup();
@@ -386,7 +386,7 @@ test.describe("touch screen wide enough for the desktop layout", () => {
       await waitForAnimationFrames(page, 4);
       await expectComposerNotFocused(page);
       await submitMessageWithButton(page, "Touch submission");
-      await expectComposerDraft(page, "");
+      await expectComposerText(page, "");
       await expectComposerNotFocused(page);
     } finally {
       await agent.cleanup();
@@ -447,7 +447,7 @@ test("closing compact panels keeps the composer unfocused and preserves its draf
         await panel.close(page);
         await panel.expectClosed(page);
         await expectComposerNotFocused(page);
-        await expectComposerDraft(page, draft);
+        await expectComposerText(page, draft);
       });
     }
 
@@ -464,7 +464,7 @@ test("closing compact panels keeps the composer unfocused and preserves its draf
         await panel.expectClosed(page);
         await expectComposerNotFocused(page);
         await expectComposerFullscreenControls(page);
-        await expectComposerDraft(page, draft);
+        await expectComposerText(page, draft);
         await exitComposerFullscreen(page);
         await expectWorkspaceHeaderVisible(page);
       });

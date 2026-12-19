@@ -64,6 +64,7 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
 
   // The overview stops at its content height, so a drag starts from where the separator is
   // drawn rather than from the share the overview may grow to.
+  const readSplitHeight = useCallback(() => splitHeight, [splitHeight]);
   const separatorSizes = useMemo(() => {
     const share = splitHeight > 0 ? overviewHeight / splitHeight : DEFAULT_OVERVIEW_SHARE;
     return [share, 1 - share];
@@ -100,7 +101,7 @@ export function PullRequestPaneSplit({ children, activityOpen }: PullRequestPane
             groupId={SPLIT_GROUP_ID}
             index={0}
             sizes={separatorSizes}
-            containerSize={splitHeight}
+            readContainerSize={readSplitHeight}
             onPreviewResizeSplit={handlePreviewResize}
             onResizeSplit={handleResize}
           />

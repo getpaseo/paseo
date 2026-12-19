@@ -40,11 +40,13 @@ import type {
   AcpConfigAccess,
   AcpConfigChange,
   AcpConfigureContext,
+  AcpOptions,
   AcpRequest,
   AcpSessionObserver,
   AcpSessionObserverContext,
   AcpSessionObserverEvent,
   AcpStreamMessage,
+  AcpToolCallContext,
   AcpToolCallSnapshot,
   AcpToolCallTimelineResult,
   AcpTransformer,
@@ -53,6 +55,7 @@ import type {
   RunAcpProviderOptions,
 } from "../acp.js";
 import { AcpFormElicitation } from "./elicitation.js";
+import { ObserverSessionTree } from "./observer-session-tree.js";
 import { standardToolCallDetail } from "./tool-call-detail.js";
 import {
   PROVIDER_PROTOCOL_VERSION,
@@ -71,6 +74,7 @@ import {
   type ProviderEvent,
   type ProviderInput,
   type ProviderLaunch,
+  type ProviderMode,
   type ProviderModel,
   type ProviderPermissionResponse,
   type ProviderToolCallDetail,
@@ -324,7 +328,7 @@ function emitOperationFailure(
   emit: (event: ProviderEvent) => void,
   error: unknown,
 ): void {
-  const failure = { message: describeError(error) };
+  const failure = toProviderError(error);
   if (input.type === "session.prompt") {
     emit({
       type: "session.prompt_result",
@@ -1073,15 +1077,16 @@ class AcpRuntime {
     this.modes = response.modes ?? null;
     this.configOptions = response.configOptions ?? [];
     let catalog = toProviderCatalog(this.modes, this.configOptions);
-    if (this.options.options.acpOptions?.perModelThinkingOptions) {
+    const acpOptions = this.options.options.acpOptions;
+    if (acpOptions?.perModelThinkingOptions) {
       catalog = { ...catalog, models: await this.modelsWithOwnThinkingOptions(catalog) };
     }
-    const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
-    if (!autoAcceptMode) return catalog;
     return {
       ...catalog,
-      modes: [...catalog.modes, { ...autoAcceptMode.mode, isUnattended: true }],
-      defaultMode: autoAcceptMode.default ? autoAcceptMode.mode.id : catalog.defaultMode,
+      modes: availableModes(catalog.modes, acpOptions),
+      defaultMode: acpOptions?.autoAcceptMode?.default
+        ? acpOptions.autoAcceptMode.mode.id
+        : catalog.defaultMode,
     };
   }
 
@@ -1211,7 +1216,7 @@ class AcpRuntime {
         await this.drainNotifications();
         activePrompt.wirePromptsInFlight -= 1;
         if (activePrompt.retired) return undefined;
-        this.finishPromptTurn(turnId, "failed", { message: describeError(error) });
+        this.finishPromptTurn(turnId, "failed", toProviderError(error));
         return undefined;
       },
     );
@@ -1564,7 +1569,7 @@ class AcpRuntime {
         this.emit({
           type: "session.runtime_failed",
           sessionId: this.options.boundarySessionId,
-          error: { message: describeError(failure) },
+          error: toProviderError(failure),
         });
         await this.close();
         throw failure;
@@ -1816,15 +1821,16 @@ class AcpRuntime {
   }
 
   private emitConfigSnapshot(config: ProviderConfigState): void {
-    const autoAcceptMode = this.options.options.acpOptions?.autoAcceptMode;
-    if (autoAcceptMode) {
-      if (this.nativeModeId() !== autoAcceptMode.nativeMode) this.autoAccept = false;
-      config = {
-        ...config,
-        mode: this.autoAccept ? autoAcceptMode.mode.id : config.mode,
-        modes: [...config.modes, { ...autoAcceptMode.mode, isUnattended: true }],
-      };
+    const acpOptions = this.options.options.acpOptions;
+    const autoAcceptMode = acpOptions?.autoAcceptMode;
+    if (autoAcceptMode && this.nativeModeId() !== autoAcceptMode.nativeMode) {
+      this.autoAccept = false;
     }
+    config = {
+      ...config,
+      mode: autoAcceptMode && this.autoAccept ? autoAcceptMode.mode.id : config.mode,
+      modes: availableModes(config.modes, acpOptions),
+    };
     const context = { sessionId: this.options.boundarySessionId };
     for (const transformer of this.transformers) {
       config = transformer.config?.(config, context) ?? config;
@@ -2237,29 +2243,27 @@ class AcpRuntime {
   }
 
   /** Merges an update into the call's earlier updates and runs it through the transformers. */
-  private presentToolCall(update: ToolCall | ToolCallUpdate): AcpToolCallPresentation {
+  private presentToolCall(
+    update: ToolCall | ToolCallUpdate,
+  ): AcpToolCallPresentation & { context: AcpToolCallContext } {
     const tool = this.toolCalls.get(update.toolCallId);
     const source = mergeToolCallSnapshot(update, tool?.source, this.mcpServerNames);
-    const context = {
+    const context: AcpToolCallContext = {
       sessionId: this.options.boundarySessionId,
       mcpServerNames: this.mcpServerNames,
       previous: tool?.presentation,
+      contentUpdated: update.content !== undefined,
     };
     let presentation: AcpToolCallSnapshot = source;
     for (const transformer of this.transformers)
       presentation = transformer.toolCall?.(presentation, context) ?? presentation;
-    return { source, presentation };
+    return { source, presentation, context };
   }
 
   private transformToolCallTimeline(
     snapshot: AcpToolCallSnapshot,
-    previous: AcpToolCallSnapshot | undefined,
+    context: AcpToolCallContext,
   ): AcpToolCallTimelineResult | undefined {
-    const context = {
-      sessionId: this.options.boundarySessionId,
-      mcpServerNames: this.mcpServerNames,
-      previous,
-    };
     for (const transformer of this.transformers) {
       const transformed = transformer.toolCallTimeline?.(snapshot, context);
       if (transformed !== undefined) return transformed;
@@ -2289,7 +2293,7 @@ class AcpRuntime {
       current !== undefined &&
       this.liveOpenToolIds.has(current.id) &&
       this.toolKeepsTurnOpen(current);
-    const { source, presentation: snapshot } = this.presentToolCall(update);
+    const { source, presentation: snapshot, context } = this.presentToolCall(update);
     const included = tool?.included ?? this.includesToolCall(snapshot);
     if (!included) {
       this.toolCalls.set(snapshot.id, {
@@ -2300,7 +2304,7 @@ class AcpRuntime {
       });
       return;
     }
-    const replacement = this.transformToolCallTimeline(snapshot, current);
+    const replacement = this.transformToolCallTimeline(snapshot, context);
     if (replacement !== undefined) {
       this.applyToolCallReplacement(
         source,
@@ -2397,6 +2401,9 @@ class AcpRuntime {
     input: Extract<ProviderInput, { type: "session.open" }>,
     isLoadedReplay: boolean,
   ): void {
+    const sessionTree = new ObserverSessionTree(input.sessionId, (reason) => {
+      this.reportObserverDrop(reason);
+    });
     const context: AcpSessionObserverContext = {
       sessionId: input.sessionId,
       nativeSessionId: this.nativeSessionId,
@@ -2404,7 +2411,7 @@ class AcpRuntime {
       launch: this.effectiveLaunch,
       wrap: input.config.wrap,
       history: isLoadedReplay ? "replay" : "skip",
-      emit: (event) => this.emitObserverEvent(event),
+      emit: (event) => this.emitObserverEvent(event, sessionTree),
     };
     for (const transformer of this.transformers) {
       this.runObserverSync("createSessionObserver", () => {
@@ -2414,7 +2421,10 @@ class AcpRuntime {
     }
   }
 
-  private emitObserverEvent(event: AcpSessionObserverEvent): void {
+  private emitObserverEvent(
+    event: AcpSessionObserverEvent,
+    sessionTree: ObserverSessionTree,
+  ): void {
     if (this.observersClosed) return;
     if (event.type === "session.opened") {
       if (event.sessionId === this.options.boundarySessionId) {
@@ -2431,7 +2441,7 @@ class AcpRuntime {
     ) {
       throw new Error(`ACP session observer cannot emit ${event.type} for the parent session`);
     }
-    this.emit(event);
+    for (const admitted of sessionTree.admit(event)) this.emit(admitted);
   }
 
   private closeObservers(): Promise<void> | undefined {
@@ -2471,6 +2481,10 @@ class AcpRuntime {
         this.reportObserverError(hook, result.reason);
       }
     }
+  }
+
+  private reportObserverDrop(reason: string): void {
+    console.error(`[acp:${this.options.options.id}] session observer event dropped: ${reason}`);
   }
 
   private reportObserverError(hook: string, error: unknown): void {
@@ -2725,7 +2739,7 @@ class AcpRuntime {
         if (this.processFailed) {
           this.finishDeferredTurn(active, {
             type: "fail",
-            error: { message: describeError(error) },
+            error: toProviderError(error),
           });
         } else {
           this.emitSteerFailure(input.prompt.clientMessageId, describeError(error));
@@ -3292,7 +3306,12 @@ function toProviderConfigState(
     model: selectedValue(model),
     mode: selectedValue(modeConfig) ?? modes?.currentModeId,
     thinkingOption: selectedValue(thinking),
-    models: selectOptions(model).map((option) => ({ id: option.value, label: option.label })),
+    models: selectOptions(model).map((option) => {
+      const mapped: ProviderModel = { id: option.value, label: option.label };
+      if (option.description !== undefined) mapped.description = option.description;
+      if (option.metadata !== undefined) mapped.metadata = option.metadata;
+      return mapped;
+    }),
     modes: modeConfig
       ? selectOptions(modeConfig).map((option) => ({
           id: option.value,
@@ -3363,25 +3382,31 @@ function toProviderSetting(option: SessionConfigOption): ProviderSetting {
   };
 }
 
-function selectOptions(
-  option: SessionConfigOption | undefined,
-): Array<{ label: string; value: string; description?: string }> {
+function optionalJsonRecord(
+  value: unknown,
+): Record<string, ReturnType<typeof jsonValue>> | undefined {
+  if (value == null) return undefined;
+  const parsed = jsonValue(value);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+  return parsed;
+}
+
+function selectOptions(option: SessionConfigOption | undefined): Array<{
+  label: string;
+  value: string;
+  description?: string;
+  metadata?: Record<string, ReturnType<typeof jsonValue>>;
+}> {
   if (!option || option.type === "boolean") return [];
-  return option.options.flatMap((candidate) =>
-    "group" in candidate
-      ? candidate.options.map((nested) => ({
-          label: nested.name,
-          value: nested.value,
-          description: nested.description ?? undefined,
-        }))
-      : [
-          {
-            label: candidate.name,
-            value: candidate.value,
-            description: candidate.description ?? undefined,
-          },
-        ],
+  const entries = option.options.flatMap((candidate) =>
+    "group" in candidate ? candidate.options : [candidate],
   );
+  return entries.map((entry) => ({
+    label: entry.name,
+    value: entry.value,
+    description: entry.description ?? undefined,
+    metadata: optionalJsonRecord(entry._meta),
+  }));
 }
 
 function selectedValue(option: SessionConfigOption | undefined): string | undefined {
@@ -3437,13 +3462,53 @@ function jsonValue(value: unknown) {
 }
 
 function jsonRecord(value: unknown): Record<string, ReturnType<typeof jsonValue>> {
-  if (value === undefined) return {};
-  const parsed = jsonValue(value);
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return {};
-  return parsed;
+  return optionalJsonRecord(value) ?? {};
+}
+
+function availableModes(
+  nativeModes: readonly ProviderMode[],
+  acpOptions?: AcpOptions,
+): ProviderMode[] {
+  const modeMetadata = acpOptions?.modeMetadata;
+  const decorated = modeMetadata
+    ? nativeModes.map((mode) => {
+        const metadata = Object.hasOwn(modeMetadata, mode.id) ? modeMetadata[mode.id] : undefined;
+        return metadata ? { ...mode, ...metadata } : mode;
+      })
+    : [...nativeModes];
+  const autoAcceptMode = acpOptions?.autoAcceptMode;
+  return autoAcceptMode
+    ? [...decorated, { ...autoAcceptMode.mode, isUnattended: true }]
+    : decorated;
+}
+
+interface AcpJsonRpcError {
+  code: number;
+  message: string;
+  data?: unknown;
+}
+
+function isAcpJsonRpcError(value: unknown): value is AcpJsonRpcError {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.code === "number" && typeof record.message === "string";
+}
+
+function toProviderError(error: unknown): ProviderError {
+  if (isAcpJsonRpcError(error)) {
+    const code = String(error.code);
+    const data = error.data === undefined ? "" : ` | data=${JSON.stringify(error.data)}`;
+    return {
+      message: error.message,
+      code,
+      diagnostic: `${error.message} | code=${code}${data}`,
+    };
+  }
+  return { message: describeError(error) };
 }
 
 function describeError(error: unknown): string {
+  if (isAcpJsonRpcError(error)) return error.message;
   return error instanceof Error ? error.message : String(error);
 }
 

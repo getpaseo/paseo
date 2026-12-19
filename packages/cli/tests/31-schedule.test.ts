@@ -1,7 +1,8 @@
 #!/usr/bin/env npx tsx
 
 import assert from "node:assert";
-import { rm } from "node:fs/promises";
+import { mkdir, realpath, rm } from "node:fs/promises";
+import { join } from "node:path";
 import { createE2ETestContext } from "./helpers/test-daemon.ts";
 
 console.log("=== Schedule Command Tests ===\n");
@@ -53,6 +54,10 @@ try {
     assert.strictEqual(inspectedJson.status, "active");
     assert.strictEqual(inspectedJson.prompt, "Review new PRs");
 
+    const quiet = await ctx.paseo(["schedule", "inspect", createdJson.id, "--quiet"]);
+    assert.strictEqual(quiet.exitCode, 0, quiet.stderr);
+    assert.strictEqual(quiet.stdout, `${createdJson.id}\n`);
+
     const paused = await ctx.paseo(["schedule", "pause", createdJson.id, "--json"]);
     assert.strictEqual(paused.exitCode, 0, paused.stderr);
     assert.strictEqual(JSON.parse(paused.stdout).status, "paused");
@@ -69,6 +74,9 @@ try {
 
   {
     console.log("Test 1b: schedule create accepts provider/model syntax for new-agent runs");
+    const caller = await realpath(ctx.workDir);
+    await mkdir(join(caller, "alpha"));
+    await mkdir(join(caller, "beta"));
     const created = await ctx.paseo(
       [
         "schedule",
@@ -81,7 +89,7 @@ try {
         "--thinking",
         "high",
         "--cwd",
-        ctx.workDir,
+        "./alpha",
         "--json",
       ],
       { timeout: 30000 },
@@ -96,6 +104,7 @@ try {
     assert.strictEqual(inspectedJson.target.config.provider, "codex");
     assert.strictEqual(inspectedJson.target.config.model, "gpt-5.4");
     assert.strictEqual(inspectedJson.target.config.thinkingOptionId, "high");
+    assert.strictEqual(inspectedJson.target.config.cwd, join(caller, "alpha"));
 
     const updated = await ctx.paseo([
       "schedule",
@@ -109,6 +118,20 @@ try {
     assert.deepStrictEqual(JSON.parse(updated.stdout).target.config, {
       ...inspectedJson.target.config,
       model: "gpt-5.4-mini",
+    });
+
+    const moved = await ctx.paseo([
+      "schedule",
+      "update",
+      createdJson.id,
+      "--cwd",
+      "./beta",
+      "--json",
+    ]);
+    assert.strictEqual(moved.exitCode, 0, moved.stderr);
+    assert.deepStrictEqual(JSON.parse(moved.stdout).target.config, {
+      ...JSON.parse(updated.stdout).target.config,
+      cwd: join(caller, "beta"),
     });
 
     const deleted = await ctx.paseo(["schedule", "delete", createdJson.id, "--json"]);
@@ -273,8 +296,15 @@ try {
     assert.match(kept.stdout, /ArchiveOnFinish\s+false/);
     assert.strictEqual((await inspect(defaultId)).target.config.archiveOnFinish, false);
 
-    const archived = await ctx.paseo(["schedule", "update", defaultId, "--archive-on-finish"]);
+    const archived = await ctx.paseo([
+      "schedule",
+      "update",
+      defaultId,
+      "--archive-on-finish",
+      "-q",
+    ]);
     assert.strictEqual(archived.exitCode, 0, archived.stderr);
+    assert.strictEqual(archived.stdout, `${defaultId}\n`);
     assert.strictEqual((await inspect(defaultId)).target.config.archiveOnFinish, true);
 
     const keptId = await createWith("--no-archive-on-finish");

@@ -1,5 +1,5 @@
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
-import { resolveAgentId, type connectToDaemon } from "./client.js";
+import { matchAgents, type connectToDaemon } from "./client.js";
 
 type DaemonClient = Awaited<ReturnType<typeof connectToDaemon>>;
 type FetchAgentsOptions = NonNullable<Parameters<DaemonClient["fetchAgents"]>[0]>;
@@ -39,10 +39,18 @@ export async function fetchAllAgents(
   return agents;
 }
 
+function formatAmbiguousAgentIds(agents: readonly AgentSnapshotPayload[]): string {
+  const preview = agents
+    .slice(0, 5)
+    .map((entry) => entry.id.slice(0, 8))
+    .join(", ");
+  return agents.length > 5 ? `${preview}, …` : preview;
+}
+
 /**
- * Resolve full IDs directly. Resolve prefixes and names from the directory, falling back to
- * `fetch_agent` for agents omitted from `fetch_agents` (for example after their
- * workspace or project was deleted).
+ * Resolve identifiers via `fetch_agent` first so daemon ambiguity checks apply across all agents
+ * (including archived, background, and unlisted records). Fall back to directory matching for
+ * case-insensitive prefixes and partial titles that `fetch_agent` does not match.
  */
 export async function resolveAgentEntry(
   client: AgentLookupClient,
@@ -63,15 +71,27 @@ export async function resolveAgentEntry(
     return fetchResult?.agent.id.toLowerCase() === agentId ? fetchResult.agent : null;
   }
 
-  const agents = await fetchAllAgents(client, { filter: { includeArchived: true } });
-  const listedId = resolveAgentId(agentIdArg, agents);
-  if (listedId) {
-    const match = agents.find((entry) => entry.id === listedId);
-    if (match) {
-      return match;
-    }
+  // The daemon matches prefixes case-sensitively and can also return an exact title.
+  // Check all stored IDs before letting a mixed-case title win.
+  const prefix = trimmed.toLowerCase();
+  if (prefix !== trimmed && /^[a-f0-9-]+$/.test(prefix)) {
+    const result = await client.fetchAgent({ agentId: prefix });
+    if (result?.agent.id.toLowerCase().startsWith(prefix)) return result.agent;
   }
 
   const fetchResult = await client.fetchAgent({ agentId: trimmed });
-  return fetchResult?.agent ?? null;
+  if (fetchResult) {
+    return fetchResult.agent;
+  }
+
+  const agents = await fetchAllAgents(client, {
+    filter: { includeArchived: true, includeBackground: true },
+  });
+  const matches = matchAgents(trimmed, agents);
+  if (matches.length > 1) {
+    throw new Error(
+      `Agent identifier "${trimmed}" is ambiguous (${formatAmbiguousAgentIds(matches)})`,
+    );
+  }
+  return matches[0] ?? null;
 }

@@ -169,20 +169,36 @@ describe("settings row adaptive layout", () => {
             </Button>
           </View>
         </SettingsRow>
-        <SettingsRow
-          label="Model selection"
-          hint="Choose how models are picked"
-          testID="model-selection-row"
-        >
-          <SegmentedControl value="auto" onValueChange={noop} options={MODEL_SELECTION_OPTIONS} />
-        </SettingsRow>
       </>,
     );
 
-    for (const id of ["sidebar-view-row", "host-direct-row", "model-selection-row"]) {
+    for (const id of ["sidebar-view-row", "host-direct-row"]) {
       assertNoOverlapOrOverflow(id);
       expect(isWrapped(id)).toBe(false);
     }
+  });
+
+  it("keeps Model selection inline whenever the control fits beside its hint", () => {
+    const row = (
+      <SettingsRow
+        label="Model selection"
+        hint="Choose how models are picked"
+        testID="model-selection-row"
+      >
+        <SegmentedControl value="auto" onValueChange={noop} options={MODEL_SELECTION_OPTIONS} />
+      </SettingsRow>
+    );
+    const id = "model-selection-row";
+    mountAtInnerWidth(414, row);
+    assertNoOverlapOrOverflow(id);
+    expect(isWrapped(id)).toBe(false);
+
+    // Automatic and Manual vary in width with the browser font.
+    const controlWidth = rowMetrics(id).controlRect!.width;
+    const requiredWidth = 120 + 12 + controlWidth; // Hinted label and column gap.
+    mountAtInnerWidth(324, row);
+    assertNoOverlapOrOverflow(id);
+    expect(isWrapped(id)).toBe(requiredWidth > 324);
   });
 
   it("wraps wide intrinsic controls on narrow rows (324px/334px) and keeps Content width inline when room exists (414px/654px)", () => {
