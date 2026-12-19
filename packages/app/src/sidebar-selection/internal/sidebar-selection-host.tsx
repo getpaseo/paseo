@@ -47,7 +47,14 @@ export function SidebarSelectionHost({
 
   useEffect(() => {
     if (!selectionMode) return;
-    useSidebarSelectionStore.getState().reconcile(new Set(workspaceEntriesByKey.keys()));
+    const state = useSidebarSelectionStore.getState();
+    if (
+      !state.active ||
+      (state.selectedKeys.size === 0 && state.rangeBaseKeys === null && state.anchorKey === null)
+    ) {
+      return;
+    }
+    state.reconcile(workspaceEntriesByKey);
   }, [selectionMode, workspaceEntriesByKey]);
 
   useEffect(() => {
