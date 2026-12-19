@@ -167,6 +167,13 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/mermaid",
     patchPrefix: "mermaid+",
   },
+  // GPUI renderer screens: Escape no longer removes the only screen of a stack, which crashed the
+  // app, and respects gestureEnabled={false}. Remove when a release of the package includes it.
+  {
+    nodeModulesPath: "packages/app/gpui/node_modules/@react-native-gpui/screens",
+    patchPrefix: "@react-native-gpui+screens+",
+    cwd: "packages/app/gpui",
+  },
   // Windows installer: the NSIS check for a running app counted a single matching process as none
   // in Windows PowerShell 5.1, so a silent update installed over the running app and failed
   // (getpaseo/paseo#13138). Wraps the process query in @(...).
