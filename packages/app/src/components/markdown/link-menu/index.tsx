@@ -12,6 +12,8 @@ import type { GestureResponderEvent } from "react-native";
 import { ContextMenu, useContextMenu } from "@/components/ui/context-menu";
 import { isWeb } from "@/constants/platform";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { classifyBlockLine, createBlockScanState, findLineEnd } from "../block-scan";
+import { findClosingFence } from "../math";
 import { LinkMenuSurface } from "./internal/surface";
 import type { LinkMenuLink, LinkMenuSubject, OpenedLink, Point } from "./internal/types";
 
@@ -95,12 +97,58 @@ export function useLinkMenuLongPress(markdown: string) {
     touch.current = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY };
   });
   const onLinkLongPress = useStableEvent(({ url }: { url: string }) => {
-    // Nor does it say how the link was written. One that is no `](destination)` was recognized
-    // in the text.
-    open?.({ url, sourceType: markdown.includes(`](${url}`) ? "markdown" : "text" }, touch.current);
+    // Nor does it say how the link was written. One that is no authored destination was
+    // recognized in the text.
+    open?.({ url, sourceType: isAuthoredLink(markdown, url) ? "markdown" : "text" }, touch.current);
   });
   return useMemo(
     () => (isWeb ? null : { onTouchStart, onLinkLongPress }),
     [onTouchStart, onLinkLongPress],
   );
+}
+
+function isAuthoredLink(markdown: string, url: string): boolean {
+  if (new RegExp(`\\]\\(\\s*<?${escapeRegExp(url)}`).test(markdown)) return true;
+  const definition = new RegExp(
+    `^\\s*\\[[^\\]]+\\]:\\s*(?:<)?${escapeRegExp(url)}(?:>)?(?:\\s|$|")`,
+  );
+  return hasReferenceDefinition(markdown, definition);
+}
+
+// A reference definition starts a block: it cannot continue a paragraph, and code
+// holds none. The block scan keeps both cases out.
+function hasReferenceDefinition(markdown: string, definition: RegExp): boolean {
+  const state = createBlockScanState();
+  let lineStart = 0;
+  while (lineStart < markdown.length) {
+    const { contentEnd, nextLineStart } = findLineEnd(markdown, lineStart);
+    const continuesParagraph = state.inParagraph;
+    const prevQuoteDepth = state.prevQuoteDepth;
+    const line = classifyBlockLine(state, markdown, lineStart, contentEnd);
+    if (line.kind === "fence") {
+      const close = findClosingFence(
+        markdown,
+        nextLineStart,
+        line.quoteDepth,
+        line.maxCloseIndent,
+        line.listMinIndent,
+        line.char,
+        line.length,
+      );
+      lineStart = close.closed ? close.closeLineEnd : close.exitedAt;
+      continue;
+    }
+    if (line.kind !== "text") {
+      lineStart = nextLineStart;
+      continue;
+    }
+    const opensBlock = line.opensItem || !continuesParagraph || line.quoteDepth > prevQuoteDepth;
+    if (opensBlock && definition.test(markdown.slice(line.contentStart, contentEnd))) return true;
+    lineStart = nextLineStart;
+  }
+  return false;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
