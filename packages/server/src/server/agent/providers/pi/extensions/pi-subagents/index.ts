@@ -101,16 +101,14 @@ export const piSubagents: PiExtension = {
       owner: string,
       rows: z.infer<typeof Row>[],
       description?: string,
-      failed = false,
-      reuseLaunchRow = false,
+      { failed = false, workflow = false } = {},
     ) => {
       const subagents: NonNullable<PiExtensionToolMapping["subagents"]> = [];
       const childSessions: NonNullable<PiExtensionToolMapping["childSessions"]> = [];
       for (const [index, row] of rows.entries()) {
-        const id =
-          rows.length === 1 || (reuseLaunchRow && index === 0)
-            ? owner
-            : `${owner}:${row.index ?? index}`;
+        // A workflow flattens independent runs whose local indices can all start at zero.
+        const position = workflow ? index : (row.index ?? index);
+        const id = rows.length === 1 || (workflow && index === 0) ? owner : `${owner}:${position}`;
         subagents.push({
           type: "upsert",
           id,
@@ -118,7 +116,9 @@ export const piSubagents: PiExtension = {
           description,
           toolCallId: owner,
           status:
-            failed || row.success === false || (row.success !== true && row.exitCode !== 0)
+            (!workflow && failed) ||
+            row.success === false ||
+            (row.success !== true && row.exitCode !== 0)
               ? "failed"
               : "completed",
         });
@@ -219,11 +219,14 @@ export const piSubagents: PiExtension = {
           ],
         };
       }
-      if (details.data.results.length === 0 && call.status === "failed")
-        return { detail, subagents: [{ ...base, status: "failed" as const }] };
+      if (details.data.results.length === 0 && (workflow || call.status === "failed"))
+        return { detail, subagents: [{ ...base, status: call.status }] };
       return {
         detail,
-        ...collectRows(call.callId, details.data.results, task, call.status === "failed", workflow),
+        ...collectRows(call.callId, details.data.results, task, {
+          failed: call.status === "failed",
+          workflow,
+        }),
       };
     };
     return {

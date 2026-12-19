@@ -70,35 +70,81 @@ function hasCompletedChild(events: AgentStreamEvent[]) {
 }
 
 describe("pi-subagents adapter", () => {
-  test("a foreground workflow with two results leaves no running launch row", () => {
+  const workflowCall = {
+    callId: "review",
+    toolName: "subagent",
+    args: { workflow: "review.js", async: false },
+  };
+
+  test("settles an empty foreground workflow", () => {
     const host = createPiExtensionHost();
-    const call = {
-      callId: "review",
-      toolName: "subagent",
-      args: { workflow: "review.js", async: false },
-    };
     try {
-      const launch = host.mapToolCall({ ...call, status: "running", result: null });
-      const output = host.mapToolCall({
-        ...call,
+      const launch = host.mapToolCall({ ...workflowCall, status: "running", result: null });
+      const end = host.mapToolCall({
+        ...workflowCall,
         status: "completed",
-        result: {
-          details: {
-            mode: "workflow",
-            results: [
-              { agent: "reviewer", exitCode: 0 },
-              { agent: "scout", exitCode: 0 },
-            ],
-          },
-        },
+        result: { details: { mode: "workflow", results: [] } },
       });
-      const rows = new Map();
-      for (const row of [...(launch?.subagents ?? []), ...(output?.subagents ?? [])]) {
-        if (row.type === "upsert") rows.set(row.id, row.status);
-      }
-      expect([...rows.values()]).toEqual(["completed", "completed"]);
+      expect(launch?.subagents).toEqual([
+        expect.objectContaining({ id: "review", status: "running" }),
+      ]);
+      expect(end?.subagents).toEqual([
+        expect.objectContaining({ id: "review", status: "completed" }),
+      ]);
     } finally {
       host.close();
+    }
+  });
+
+  test("a later script error does not fail a successful reviewer", () => {
+    const host = createPiExtensionHost();
+    try {
+      const end = host.mapToolCall({
+        ...workflowCall,
+        status: "failed",
+        result: { details: { mode: "workflow", results: [{ agent: "reviewer", exitCode: 0 }] } },
+      });
+      expect(end?.subagents).toEqual([
+        expect.objectContaining({ id: "review", status: "completed" }),
+      ]);
+    } finally {
+      host.close();
+    }
+  });
+
+  test("keeps each workflow answer with its reviewer when child indices restart at zero", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-pi-reviewers-"));
+    const host = createPiExtensionHost();
+    try {
+      const keys = ["alpha", "beta", "gamma"];
+      const results = await Promise.all(
+        keys.map(async (workflowKey) => {
+          const sessionFile = join(dir, workflowKey + ".jsonl");
+          await writeFile(
+            sessionFile,
+            JSON.stringify({
+              type: "message",
+              message: { role: "assistant", content: [{ type: "text", text: workflowKey }] },
+            }) + "\n",
+          );
+          return { agent: "reviewer", workflowKey, index: 0, exitCode: 0, sessionFile };
+        }),
+      );
+      host.mapToolCall({ ...workflowCall, status: "running", result: null });
+      const output = host.mapToolCall({
+        ...workflowCall,
+        status: "completed",
+        result: { details: { mode: "workflow", results } },
+      });
+      const events = await output!.hydration;
+      const ids = ["review", "review:1", "review:2"];
+      expect(output?.subagents).toEqual(
+        ids.map((id) => expect.objectContaining({ id, status: "completed" })),
+      );
+      expect(ids.map((id) => childAssistantTexts(events, id))).toEqual(keys.map((key) => [key]));
+    } finally {
+      host.close();
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
