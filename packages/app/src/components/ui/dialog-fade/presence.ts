@@ -61,11 +61,12 @@ export function createDialogPresence({
         setHeld(enabled);
         return;
       }
-      if (!held || pendingFade !== null) return;
+      if (!held) return;
       if (!enabled) {
         finishFade();
         return;
       }
+      if (pendingFade !== null) return;
       pendingFade = clock.setTimeout(finishFade, DIALOG_FADE_MS);
     },
     isHeld: () => held,

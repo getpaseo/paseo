@@ -111,10 +111,14 @@ describe("dialog presence", () => {
     presence.sync({ visible: true, enabled: true });
 
     presence.sync({ visible: false, enabled: true });
+    clock.advance(DIALOG_FADE_MS / 2);
     presence.sync({ visible: false, enabled: false });
-    clock.advance(DIALOG_FADE_MS * 2);
 
     expect(presence.isHeld()).toBe(false);
+    expect(onFadedOut).toHaveBeenCalledTimes(1);
+
+    // The original deadline passes without a second report.
+    clock.advance(DIALOG_FADE_MS * 2);
     expect(onFadedOut).toHaveBeenCalledTimes(1);
   });
 });
