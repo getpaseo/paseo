@@ -8,6 +8,7 @@ import type { WorkspaceScriptPayload } from "@getpaseo/protocol/messages";
 import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot } from "react-dom/client";
+import { resolveWorkspaceScriptLink } from "@/utils/workspace-script-links";
 import type { WorkspaceScriptActions } from "./use-workspace-script-actions";
 import { WorkspaceScriptsButton } from "./workspace-scripts-button";
 import { useWorkspaceScriptsMenuPages } from "./workspace-scripts-menu-pages";
@@ -205,12 +206,7 @@ function createActions(options: RenderScriptsOptions) {
     ...spies,
     serverId: "test-server",
     resolveLocalLink: (scriptEntry) =>
-      scriptEntry.port === null
-        ? null
-        : {
-            url: `http://localhost:${scriptEntry.port}`,
-            label: `localhost:${scriptEntry.port}`,
-          },
+      resolveWorkspaceScriptLink({ script: scriptEntry, activeConnection: null }),
     isStartPending: false,
     isStopPending: false,
     supportsTunnels: options.supportsTunnels ?? false,
