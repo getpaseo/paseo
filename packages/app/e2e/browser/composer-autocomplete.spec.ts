@@ -484,9 +484,9 @@ async function lastSlashLeft(page: Page): Promise<number | null> {
 
 /** The window x where the content of the menu row labelled `name` starts: its icon. */
 async function rowContentLeft(page: Page, name: string): Promise<number | null> {
-  const row = autocompletePopover(page)
-    .getByTestId("composer-autocomplete-row")
-    .filter({ has: page.getByText(name, { exact: true }) });
+  // A row's accessible name is its label, then its description when it has one.
+  const escapedName = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const row = autocompletePopover(page).getByLabel(new RegExp(`^${escapedName}(, .*)?$`));
   const icon = await row.getByTestId("composer-autocomplete-row-icon").boundingBox();
   return icon?.x ?? null;
 }

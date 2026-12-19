@@ -1,6 +1,12 @@
 import { Extension, Node as EngineNode, type Editor } from "@tiptap/core";
-import type { Node } from "@tiptap/pm/model";
-import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
+import type { Node, Slice } from "@tiptap/pm/model";
+import {
+  Plugin,
+  PluginKey,
+  TextSelection,
+  type EditorState,
+  type Transaction,
+} from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from "@tiptap/react";
 import type { ReactElement } from "react";
@@ -236,20 +242,36 @@ function selectedTokens(state: EditorState): DecorationSet | null {
   return DecorationSet.create(state.doc, decorations);
 }
 
+/** A selection that holds pills, taken out of the document for a composition to start at a caret. */
+interface ClearedSelection {
+  slice: Slice;
+  from: number;
+}
+
 /**
  * A browser cannot compose over a selection that holds pills: it keeps the selection and drops the
- * composition. Removing the selection first lets the composition start at a caret.
+ * composition. Removing the selection first lets the composition start at a caret. Returns what it
+ * removed, so a cancelled composition can give it back.
  */
-function clearSelectedTokens(view: EditorView): boolean {
+function clearSelectedTokens(view: EditorView): ClearedSelection | null {
   const { selection } = view.state;
-  if (selection.empty) return false;
+  if (selection.empty) return null;
   let holdsToken = false;
   view.state.doc.nodesBetween(selection.from, selection.to, (node) => {
     if (isTokenNode(node)) holdsToken = true;
     return !holdsToken;
   });
-  if (holdsToken) view.dispatch(view.state.tr.deleteSelection());
-  return false;
+  if (!holdsToken) return null;
+  const cleared = { slice: selection.content(), from: selection.from };
+  view.dispatch(view.state.tr.deleteSelection());
+  return cleared;
+}
+
+/** Puts a cleared selection back, selected, when its composition ended without committing text. */
+function restoreClearedSelection(view: EditorView, cleared: ClearedSelection): void {
+  const transaction = view.state.tr.replaceRange(cleared.from, cleared.from, cleared.slice);
+  const end = cleared.from + cleared.slice.size;
+  view.dispatch(transaction.setSelection(TextSelection.create(transaction.doc, cleared.from, end)));
 }
 
 interface TokenBehaviorOptions {
@@ -274,6 +296,7 @@ export const TokenBehavior = Extension.create<TokenBehaviorOptions>({
 
   addProseMirrorPlugins() {
     const { host } = this.options;
+    let cleared: ClearedSelection | null = null;
     return [
       new Plugin({
         key: new PluginKey("paseoTokens"),
@@ -284,7 +307,18 @@ export const TokenBehavior = Extension.create<TokenBehaviorOptions>({
         },
         props: {
           decorations: selectedTokens,
-          handleDOMEvents: { compositionstart: clearSelectedTokens },
+          handleDOMEvents: {
+            compositionstart: (view) => {
+              cleared = clearSelectedTokens(view);
+              return false;
+            },
+            compositionend: (view, event) => {
+              // An empty composition committed nothing, so what it cleared is still the draft.
+              if (cleared && event.data === "") restoreClearedSelection(view, cleared);
+              cleared = null;
+              return false;
+            },
+          },
         },
       }),
     ];

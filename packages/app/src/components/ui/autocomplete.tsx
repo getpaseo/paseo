@@ -121,7 +121,6 @@ const AutocompleteRow = memo(function AutocompleteRow({
     <Pressable
       onPress={handlePress}
       style={pressableStyle}
-      testID="composer-autocomplete-row"
       // Name and description only; the hint and tag repeat what the name implies.
       accessibilityLabel={description ? `${label}, ${description}` : label}
     >

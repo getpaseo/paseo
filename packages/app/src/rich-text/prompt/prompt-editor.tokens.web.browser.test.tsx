@@ -10,6 +10,7 @@ import type { PromptEditorProps } from "@/rich-text";
 import {
   cleanUpMountedEditors,
   commitComposition,
+  cancelComposition,
   composeText,
   focusEditor,
   type MountedEditor,
@@ -112,7 +113,7 @@ describe("PromptEditor pills", () => {
     const draft = paths.map(formatFileMention).join(" ");
     const mounted = mountWithPills(draft);
 
-    await expectPills(mounted, ["file:a b.md", 'file:say "hi".txt', "file:file.ts"]);
+    await expectPills(mounted, ["file:a b.md", 'file:say "hi".txt', "file:win\\dir\\file.ts"]);
     expect(mounted.handle().getText()).toBe(draft);
     const titles = Array.from(
       mounted.editor().querySelectorAll<HTMLElement>("[data-pill]"),
@@ -244,6 +245,19 @@ describe("PromptEditor pills under the keyboard", () => {
     await expectText(mounted, "keep 世界 end");
     await expectPills(mounted, []);
     expect(mounted.recorded.changes.at(-1)).toBe("keep 世界 end");
+  });
+
+  it("keeps a selection holding pills when its composition is cancelled", async () => {
+    const mounted = mountWithPills('keep @"a.ts" @"b.ts" end');
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: 5, end: 20 });
+
+    await composeText("世");
+    await cancelComposition();
+
+    await expectText(mounted, 'keep @"a.ts" @"b.ts" end');
+    await expectPills(mounted, ["file:a.ts", "file:b.ts"]);
+    expect(caret(mounted)).toEqual({ start: 5, end: 20 });
   });
 
   it("makes a pill of a token completed by an IME once the composition commits", async () => {
