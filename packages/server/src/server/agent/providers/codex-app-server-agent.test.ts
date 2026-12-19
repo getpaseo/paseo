@@ -1,3 +1,7 @@
+import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
+import { sendPromptToAgent, startAgentRun } from "../agent-prompt.js";
+import { createTestAgentMessages } from "../../test-utils/agent-messages.js";
+import { formatAgentMessage } from "../agent-messages/index.js";
 import { describe, expect, test, vi } from "vitest";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { buildVoiceModeToolPolicy } from "../../voice-config.js";
@@ -665,6 +669,7 @@ function createSession(
 function createProviderWithFakeAppServer(
   appServer: FakeCodexAppServer,
   options?: {
+    goalsEnabled?: boolean;
     runtimeSettings?: ConstructorParameters<typeof CodexAppServerAgentClient>[1];
     customProvider?: { id: string; label: string; extends: string };
   },
@@ -677,7 +682,7 @@ function createProviderWithFakeAppServer(
     goalsEnabledPromise: Promise<boolean> | null;
     autoReviewEnabledPromise: Promise<boolean> | null;
   }>(provider);
-  internals.goalsEnabledPromise = Promise.resolve(false);
+  internals.goalsEnabledPromise = Promise.resolve(options?.goalsEnabled ?? false);
   internals.autoReviewEnabledPromise = Promise.resolve(false);
   return provider;
 }
@@ -12009,4 +12014,63 @@ describe("Codex interrupt recovery", () => {
       }),
     );
   });
+});
+
+test("external MCP, startup recovery and schedules omit user origin on goal edits", async () => {
+  const appServer = createFakeCodexAppServer({
+    "thread/loaded/list": () => ({ data: ["thread-1"] }),
+    "thread/goal/set": () => ({}),
+  });
+  const logger = createTestLogger();
+  const client = createProviderWithFakeAppServer(appServer, { goalsEnabled: true });
+  const agentManager = new AgentManager({ clients: { codex: client }, logger });
+  const root = createTempDirSync("goal-origin-");
+  const context = {
+    agentManager,
+    agentStorage: new AgentStorage(path.join(root, "agents"), logger),
+    logger,
+  };
+  const agentMessages = createTestAgentMessages(context);
+  try {
+    const agent = await agentManager.createAgent(
+      { provider: "codex", cwd: root, model: "test-model", thinkingOptionId: "low" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    try {
+      const send = { ...context, agentMessages, agentId: agent.id };
+      await sendPromptToAgent({ ...send, prompt: "/goal external" });
+      await sendPromptToAgent({
+        ...send,
+        prompt: "/goal restart",
+        resumesTurn: true,
+        unarchive: false,
+      });
+      const scheduled = formatAgentMessage({
+        id: "scheduled",
+        source: { kind: "schedule" },
+        text: "/goal scheduled",
+      });
+      await startAgentRun(agentManager, agent.id, scheduled, logger);
+      await vi.waitFor(() =>
+        expect(
+          appServer
+            .requests()
+            .filter((request) => request.method === "thread/goal/set")
+            .map((request) => request.params),
+        ).toEqual(
+          ["external", "restart", "scheduled"].map((objective) => ({
+            threadId: "thread-1",
+            objective,
+            status: "active",
+          })),
+        ),
+      );
+    } finally {
+      await agentManager.closeAgent(agent.id);
+    }
+  } finally {
+    await agentMessages.close();
+    removeTempDirSync(root);
+  }
 });

@@ -184,6 +184,17 @@ async function startMockResponsesServer(sequence: string[]): Promise<{
   };
 }
 
+function readUserGoalContext(request: string): string {
+  const body = JSON.parse(request);
+  return body.input
+    .filter((item: { role: string }) => item.role === "user")
+    .flatMap((item: { content: Array<{ text?: string }> }) =>
+      item.content.map((part) => part.text ?? ""),
+    )
+    .filter((text: string) => text.includes('<codex_internal_context source="user_goal">'))
+    .join("\n");
+}
+
 function writeMockCodexConfig(
   codexHome: string,
   serverUrl: string,
@@ -742,18 +753,11 @@ test.skipIf(!isCodexInstalled())(
       ]) {
         const handler = session.tryHandleOutOfBand?.(command, "user");
 
-        if (!handler) throw new Error("Missing handler for " + command);
-        await handler.run({ emit: () => {} });
+        expect(handler).not.toBeNull();
+        await handler?.run({ emit: () => {} });
       }
       expect((await session.run("PROBE_AFTER_GOAL_CLEAR")).finalText).toBe("done");
-      const body = JSON.parse(server.requestBodies.at(-1)!);
-      const goalContext = body.input
-        .filter((item: { role: string }) => item.role === "user")
-        .flatMap((item: { content: Array<{ text?: string }> }) =>
-          item.content.map((part) => part.text ?? ""),
-        )
-        .filter((text: string) => text.includes('<codex_internal_context source="user_goal">'))
-        .join("\n");
+      const goalContext = readUserGoalContext(server.requestBodies.at(-1)!);
       expect(goalContext).toContain('User set the goal: "AUDIT_GOAL: summarize local evidence"');
       expect(goalContext).toContain('User set goal status: "paused".');
       expect(goalContext).toContain('User set goal status: "active".');

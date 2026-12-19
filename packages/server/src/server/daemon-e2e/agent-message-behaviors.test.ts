@@ -1,5 +1,3 @@
-import { startAgentRun } from "../agent/agent-prompt.js";
-import { formatAgentMessage } from "../agent/agent-messages/index.js";
 import { CodexAppServerAgentClient } from "../agent/providers/codex-app-server-agent.js";
 import { createFakeCodexAppServer } from "../agent/providers/codex/test-utils/fake-app-server.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
@@ -524,46 +522,46 @@ test("only marks goal commands from a person as user edits", async () => {
     },
   );
   const daemon = await createTestPaseoDaemon({
-    agentClients: { ...createTestAgentClients(), codex: client },
+    agentClients: {
+      ...createTestAgentClients(),
+      codex: {
+        provider: "codex",
+        capabilities: client.capabilities,
+        isAvailable: async () => true,
+        fetchCatalog: async () => ({ models: [], modes: [] }),
+        createSession: (config) => client.createSession(config),
+        resumeSession: (...args) => client.resumeSession(...args),
+      },
+    },
   });
   const api = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
     await api.connect();
     await api.fetchAgents({ subscribe: {} });
-    const agent = await daemon.daemon.agentManager.createAgent(
-      { provider: "codex", cwd: daemon.workDir, model: "test-model", thinkingOptionId: "low" },
-      undefined,
-      { workspaceId: undefined },
-    );
-    const sender = await daemon.daemon.agentManager.createAgent(
-      { provider: "claude", cwd: daemon.workDir },
-      undefined,
-      { workspaceId: undefined },
-    );
-    const manager = daemon.daemon.agentManager;
+    const agent = await api.createAgent({
+      provider: "codex",
+      cwd: daemon.workDir,
+      title: "Goal recipient",
+    });
+    const sender = await api.createAgent({
+      provider: "claude",
+      cwd: daemon.workDir,
+      title: "Sender",
+    });
     const goal = "/goal ship feature";
     await api.sendAgentMessage(agent.id, goal, { sourceAgentId: sender.id });
     await vi.waitFor(() => expect(mutations()).toHaveLength(1), { timeout: 8000 });
-    const scheduled = formatAgentMessage({
-      id: "scheduled",
-      source: { kind: "schedule" },
-      text: "/goal scheduled",
-    });
-    for (const prompt of [scheduled, "/goal external", "/goal restart"]) {
-      await startAgentRun(manager, agent.id, prompt, createTestLogger());
-    }
-    await vi.waitFor(() => expect(mutations()).toHaveLength(4));
     for (const command of [goal, "/goal pause", "/goal resume", "/goal clear"]) {
       await api.sendAgentMessage(agent.id, command);
     }
-    await vi.waitFor(() => expect(mutations()).toHaveLength(8));
+    await vi.waitFor(() => expect(mutations()).toHaveLength(5));
     await api.switchAgentProvider(agent.id, {
       provider: "codex",
       text: "/goal switched",
       messageId: "queued-switch",
       activeTurnBehavior: "queue",
     });
-    await vi.waitFor(() => expect(mutations()).toHaveLength(9), { timeout: 8000 });
+    await vi.waitFor(() => expect(mutations()).toHaveLength(6), { timeout: 8000 });
     function mutations() {
       return appServer
         .requests()
@@ -571,10 +569,10 @@ test("only marks goal commands from a person as user edits", async () => {
         .map(({ method, params }) => ({ method, params }));
     }
     expect(mutations()).toEqual([
-      ...["ship feature", "scheduled", "external", "restart"].map((objective) => ({
+      {
         method: "thread/goal/set",
-        params: { threadId: "thread-1", objective, status: "active" },
-      })),
+        params: { threadId: "thread-1", objective: "ship feature", status: "active" },
+      },
       {
         method: "thread/goal/set",
         params: {
