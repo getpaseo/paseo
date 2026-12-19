@@ -648,35 +648,27 @@ describe("instance secrets storage", () => {
 });
 
 /**
- * Storage over in-memory secrets, so everything before its first deletion or write needs no file
- * I/O. `changes` lists each of those operations in the order they happened.
+ * Storage over in-memory owners, so everything before its first deletion or write needs no file
+ * I/O. The accounts using it have no secret fields. `changes` lists each deletion and write in
+ * the order they happened.
  */
 function storageRecordingChanges(): { observed: ProviderInstanceStorage; changes: string[] } {
   const changes: string[] = [];
-  const instances = new Map<string, Record<string, string>>();
   const owners = new Map<string, string>();
   const pending = new Set<string>();
   const directories = createInstanceDirectories(home);
   const secrets: InstanceSecrets = {
-    get: async (id) => ({ ...instances.get(id) }),
-    set: async (id, updates) => {
+    get: async () => ({}),
+    set: async () => {
       changes.push("secrets set");
-      const next = { ...instances.get(id) };
-      for (const [key, value] of Object.entries(updates)) {
-        if (value === null) delete next[key];
-        else next[key] = value;
-      }
-      instances.set(id, next);
     },
     deleteInstance: async (id) => {
       changes.push("secrets deleted");
-      instances.delete(id);
       owners.delete(id);
       pending.delete(id);
     },
     abandon: async (id) => {
       changes.push("secrets abandoned");
-      instances.delete(id);
       owners.delete(id);
       pending.add(id);
     },
@@ -686,8 +678,7 @@ function storageRecordingChanges(): { observed: ProviderInstanceStorage; changes
       changes.push("owner set");
       owners.set(id, baseProvider);
     },
-    secretStatus: async (id, keys) =>
-      Object.fromEntries(keys.map((key) => [key, Boolean(instances.get(id)?.[key])])),
+    secretStatus: async (_id, keys) => Object.fromEntries(keys.map((key) => [key, false])),
   };
   return {
     changes,
