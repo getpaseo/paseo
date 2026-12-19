@@ -1352,6 +1352,101 @@ describe("ForgeService", () => {
     service.dispose?.();
   });
 
+  it("polls a repository once per batch and splits a failed batch so one bad repository cannot fail the others", async () => {
+    const calls: string[] = [];
+    const openNode = (number: number, headRefName: string) =>
+      batchPollPrNodeJson({
+        number,
+        url: `https://github.com/acme/widgets/pull/${number}`,
+        state: "OPEN",
+        mergedAt: null,
+        headRefName,
+        headRefOid: `oid-${headRefName}`,
+      });
+    const runner = async (args: string[]) => {
+      const query = args[3] ?? "";
+      calls.push(query);
+      if (query.includes('name: "broken"')) {
+        throw new GitHubCommandError({
+          args,
+          cwd: "/ws",
+          exitCode: null,
+          stderr: "gh was terminated before completing (timed out after 30000ms)",
+        });
+      }
+      if (query.includes("PaseoBatchPullRequestChecks")) {
+        return {
+          stdout: batchPollStatusJson({
+            t0: batchPollChecksAliasJson([]),
+            t1: batchPollChecksAliasJson([]),
+          }),
+          stderr: "",
+        };
+      }
+      return {
+        stdout: batchPollStatusJson({
+          t0: {
+            ...batchPollRepositoryJson([openNode(41, "feat-a")]),
+            pr1: { nodes: [openNode(43, "feat-c")] },
+          },
+        }),
+        stderr: "",
+      };
+    };
+    const slugs: Record<string, string> = {
+      "/ws-a": "acme/widgets",
+      "/ws-c": "acme/widgets",
+      "/ws-b": "acme/broken",
+    };
+    const service = createGitHubService({
+      ttlMs: 0,
+      runner,
+      resolveGhPath: async () => "/usr/bin/gh",
+      resolveRepoHost: async () => null,
+      resolveRepoSlug: async (cwd) => slugs[cwd] ?? null,
+      now: () => 0,
+    });
+    const statuses = new Map<string, Array<CurrentPullRequestStatus | null>>();
+    const errors = new Map<string, unknown[]>();
+    const subscriptions = [
+      ["/ws-a", "feat-a"],
+      ["/ws-c", "feat-c"],
+      ["/ws-b", "feat-b"],
+    ].map(([cwd, headRef]) =>
+      service.retainCurrentPullRequestStatusPoll?.({
+        cwd: cwd!,
+        headRef: headRef!,
+        headSha: `oid-${headRef}`,
+        onStatus: (status) => statuses.set(cwd!, [...(statuses.get(cwd!) ?? []), status]),
+        onError: (error) => errors.set(cwd!, [...(errors.get(cwd!) ?? []), error]),
+      }),
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await flushMicrotasks();
+
+      const statusQueries = calls.filter((query) => query.includes("PaseoBatchPullRequestStatus"));
+      // The whole batch, then each half after it failed.
+      expect(statusQueries).toHaveLength(3);
+      const first = statusQueries[0]!;
+      expect(first.match(/repository\(owner: "acme", name: "widgets"\)/g)).toHaveLength(1);
+      expect(first).toContain('pr1: pullRequests(headRefName: "feat-c"');
+      expect(first).toContain('t2: repository(owner: "acme", name: "broken")');
+      expect(statusQueries[1]).not.toContain('name: "broken"');
+      expect(statusQueries[2]).not.toContain('name: "widgets"');
+
+      expect(statuses.get("/ws-a")).toEqual([expect.objectContaining({ number: 41 })]);
+      expect(statuses.get("/ws-c")).toEqual([expect.objectContaining({ number: 43 })]);
+      expect(errors.get("/ws-a")).toBeUndefined();
+      expect(errors.get("/ws-c")).toBeUndefined();
+      expect(statuses.get("/ws-b")).toBeUndefined();
+      expect(errors.get("/ws-b")).toEqual([expect.any(GitHubCommandError)]);
+    } finally {
+      for (const subscription of subscriptions) subscription?.unsubscribe();
+      service.dispose?.();
+    }
+  });
+
   it.skipIf(isPlatform("win32")).each([
     {
       transport: "HTTPS",
@@ -1988,7 +2083,11 @@ describe("ForgeService", () => {
 
   it("backs off all batched targets on a failed batch without per-target fallback calls", async () => {
     let now = 0;
-    const runner = createScriptedRunner([{ error: new Error("network down") }]);
+    const runner = createScriptedRunner([
+      { error: new Error("network down") },
+      { error: new Error("network down") },
+      { error: new Error("network down") },
+    ]);
     const slugs: Record<string, string> = { "/ws-a": "acme/widgets", "/ws-b": "acme/gadgets" };
     const service = createGitHubService({
       ttlMs: 0,
@@ -2013,7 +2112,8 @@ describe("ForgeService", () => {
     await vi.advanceTimersByTimeAsync(0);
     await flushMicrotasks();
 
-    expect(runner.calls).toHaveLength(1);
+    // The batch, then each repository once: both fail, so no further retries.
+    expect(runner.calls).toHaveLength(3);
     expect(currentPullRequestStatusCalls(runner.calls)).toHaveLength(0);
     expect(errors).toHaveLength(2);
 
@@ -6934,8 +7034,10 @@ describe("cold-start host auth, repo-view dedup, and active-wave batch coalescin
     await vi.advanceTimersByTimeAsync(0);
 
     expect(graphqlQueries).toHaveLength(2);
-    for (let i = 0; i < 10; i += 1) {
-      expect(graphqlQueries[1]).toContain(`t${i}: repository(owner: "acme", name: "widgets")`);
+    // Targets of one repository share its alias, each with its own PR lookup.
+    expect(graphqlQueries[1]).toContain(`t0: repository(owner: "acme", name: "widgets")`);
+    for (let i = 1; i < 10; i += 1) {
+      expect(graphqlQueries[1]).toContain(`pr${i}: pullRequests(headRefName: `);
     }
 
     for (const sub of subs) sub?.unsubscribe();

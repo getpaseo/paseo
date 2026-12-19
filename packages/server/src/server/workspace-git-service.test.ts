@@ -4046,20 +4046,26 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
             }
             return { stdout: JSON.stringify({ data }), stderr: "" };
           }
-          for (const match of queryArg.matchAll(
-            /\b(t\d+): repository\(owner: "acme", name: "widgets"\) \{[\s\S]*?headRefName: "([^"]+)"/g,
-          )) {
-            const alias = match[1]!;
-            const headRef = match[2]!;
-            const num = headRef === "feat-pr-1" ? 101 : 102;
-            data[alias] = {
+          // Worktrees of one repository share its alias; each adds its own
+          // `pr<j>` pull request lookup after the first.
+          const repository = /\b(t\d+): repository\(owner: "acme", name: "widgets"\) \{/.exec(
+            queryArg,
+          );
+          if (repository) {
+            const repositoryData: Record<string, unknown> = {
               isFork: false,
               autoMergeAllowed: true,
               mergeCommitAllowed: true,
               squashMergeAllowed: true,
               rebaseMergeAllowed: true,
               viewerDefaultMergeMethod: "SQUASH",
-              pullRequests: {
+            };
+            for (const match of queryArg.matchAll(
+              /(?:\b(pr\d+): )?pullRequests\(headRefName: "([^"]+)"/g,
+            )) {
+              const headRef = match[2]!;
+              const num = headRef === "feat-pr-1" ? 101 : 102;
+              repositoryData[match[1] ?? "pullRequests"] = {
                 nodes: [
                   {
                     number: num,
@@ -4084,8 +4090,9 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
                     isInMergeQueue: false,
                   },
                 ],
-              },
-            };
+              };
+            }
+            data[repository[1]!] = repositoryData;
           }
           return { stdout: JSON.stringify({ data }), stderr: "" };
         }

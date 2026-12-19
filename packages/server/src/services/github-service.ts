@@ -813,11 +813,72 @@ function graphqlString(value: string): string {
   return JSON.stringify(value);
 }
 
+// Worktrees of one repository share its batch alias: the first target of a
+// repository selects it once as `t<i>`, and every later target of the same
+// repository adds only its own `pr<j>` pull request lookup inside that alias.
+// Origin lookups are shared the same way. Returns, per entry, the index whose
+// alias holds its repository.
+function batchRepositoryOwners(
+  entries: GitHubBatchPollEntry[],
+  repository: (entry: GitHubBatchPollEntry, index: number) => { owner: string; name: string },
+): number[] {
+  const first = new Map<string, number>();
+  return entries.map((entry, index) => {
+    const { owner, name } = repository(entry, index);
+    const key = `${owner}/${name}`.toLowerCase();
+    const existing = first.get(key);
+    if (existing !== undefined) return existing;
+    first.set(key, index);
+    return index;
+  });
+}
+
+function batchPollRepositoryOwners(entries: GitHubBatchPollEntry[]): number[] {
+  return batchRepositoryOwners(entries, (entry) => entry);
+}
+
+function needsBatchOriginAlias(entry: GitHubBatchPollEntry): boolean {
+  return entry.owner !== entry.originOwner || entry.name !== entry.originName;
+}
+
+// Only entries polled outside their origin (a fork redirected to its parent)
+// read an origin alias, so only they share one.
+function batchPollOriginOwners(entries: GitHubBatchPollEntry[]): number[] {
+  return batchRepositoryOwners(entries, (entry, index) =>
+    needsBatchOriginAlias(entry)
+      ? { owner: entry.originOwner, name: entry.originName }
+      : { owner: "", name: String(index) },
+  );
+}
+
+function batchPullRequestsAlias(index: number): string {
+  return `pr${index}`;
+}
+
+function batchPullRequestsSelection(entry: GitHubBatchPollEntry, alias: string): string {
+  return `    ${alias}pullRequests(headRefName: ${graphqlString(
+    entry.target.headRef,
+  )}, first: ${BATCH_PR_CANDIDATE_LIMIT}, orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes {
+        ...PaseoPollPullRequest
+      }
+    }`;
+}
+
 function buildBatchPullRequestStatusSelections(entries: GitHubBatchPollEntry[]): string[] {
-  const aliases = entries.map(
-    (entry, index) => `  ${batchAlias(index)}: repository(owner: ${graphqlString(
-      entry.owner,
-    )}, name: ${graphqlString(entry.name)}) {
+  const repositoryOwners = batchPollRepositoryOwners(entries);
+  const originOwners = batchPollOriginOwners(entries);
+  const aliases = entries.flatMap((entry, index) => {
+    if (repositoryOwners[index] !== index) return [];
+    const sharedPullRequests = entries.flatMap((other, otherIndex) =>
+      otherIndex !== index && repositoryOwners[otherIndex] === index
+        ? [batchPullRequestsSelection(other, `${batchPullRequestsAlias(otherIndex)}: `)]
+        : [],
+    );
+    return [
+      `  ${batchAlias(index)}: repository(owner: ${graphqlString(
+        entry.owner,
+      )}, name: ${graphqlString(entry.name)}) {
     owner {
       login
     }
@@ -836,17 +897,12 @@ function buildBatchPullRequestStatusSelections(entries: GitHubBatchPollEntry[]):
     squashMergeAllowed
     rebaseMergeAllowed
     viewerDefaultMergeMethod
-    pullRequests(headRefName: ${graphqlString(
-      entry.target.headRef,
-    )}, first: ${BATCH_PR_CANDIDATE_LIMIT}, orderBy: {field: CREATED_AT, direction: DESC}) {
-      nodes {
-        ...PaseoPollPullRequest
-      }
-    }
+${[batchPullRequestsSelection(entry, ""), ...sharedPullRequests].join("\n")}
   }`,
-  );
+    ];
+  });
   const originAliases = entries.flatMap((entry, index) =>
-    entry.owner === entry.originOwner && entry.name === entry.originName
+    !needsBatchOriginAlias(entry) || originOwners[index] !== index
       ? []
       : [
           `  origin${index}: repository(owner: ${graphqlString(
@@ -859,6 +915,22 @@ function buildBatchPullRequestStatusSelections(entries: GitHubBatchPollEntry[]):
         ],
   );
   return [...aliases, ...originAliases];
+}
+
+// The repository alias value as this entry reads it: a target that shares a
+// repository alias reads its own pull request lookup in place of the owner's.
+function batchPollRepositoryAliasValue(
+  aliases: Record<string, unknown>,
+  repositoryOwners: number[],
+  index: number,
+): unknown {
+  const owner = repositoryOwners[index] ?? index;
+  const value = aliases[batchAlias(owner)];
+  if (owner === index || !value || typeof value !== "object") return value;
+  return {
+    ...(value as Record<string, unknown>),
+    pullRequests: (value as Record<string, unknown>)[batchPullRequestsAlias(index)],
+  };
 }
 
 interface GitHubPollQuery {
@@ -1139,6 +1211,11 @@ interface PendingBatchPullRequestChecks {
   repository: BatchPollRepository;
   /** Frozen-checks cache key for non-open PRs, or null when checks may still change. */
   cacheKey: string | null;
+}
+
+interface GitHubBatchFailure {
+  entries: GitHubBatchPollEntry[];
+  error: unknown;
 }
 
 interface GitHubBatchDistribution {
@@ -2265,10 +2342,47 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     startedAt: number,
     read: GitHubPollReader,
   ): Promise<void> {
+    const failure = await tryGitHubPollBatch(entries, startedAt, read);
+    if (failure) await isolateFailedGitHubPollBatch(failure, startedAt, read);
+  }
+
+  // A batch that fails as a whole (gh killed at its timeout, a GraphQL error)
+  // may fail because of one repository. Retry its halves: a half that
+  // succeeds gets its status, and a half that fails alone is split again.
+  // When both halves fail the failure is not one repository's, so their
+  // targets get the error without further retries.
+  async function isolateFailedGitHubPollBatch(
+    failure: GitHubBatchFailure,
+    startedAt: number,
+    read: GitHubPollReader,
+  ): Promise<void> {
+    const halves = splitBatchByRepository(failure.entries);
+    if (!halves) {
+      reportGitHubBatchError(failure.entries, failure.error);
+      return;
+    }
+    const first = await tryGitHubPollBatch(halves[0], startedAt, read);
+    const second = await tryGitHubPollBatch(halves[1], startedAt, read);
+    if (first && second) {
+      reportGitHubBatchError(first.entries, first.error);
+      reportGitHubBatchError(second.entries, second.error);
+      return;
+    }
+    if (first) await isolateFailedGitHubPollBatch(first, startedAt, read);
+    if (second) await isolateFailedGitHubPollBatch(second, startedAt, read);
+  }
+
+  // Polls one batch. A failure of the whole batch that a smaller batch might
+  // not share is returned to the caller instead of reported to the targets.
+  async function tryGitHubPollBatch(
+    entries: GitHubBatchPollEntry[],
+    startedAt: number,
+    read: GitHubPollReader,
+  ): Promise<GitHubBatchFailure | null> {
     const addressedEntries = entries.map(addressGitHubBatchEntry);
     const firstEntry = addressedEntries[0];
     if (!firstEntry) {
-      return;
+      return null;
     }
     const selections = buildBatchPullRequestStatusSelections(addressedEntries);
     const document = {
@@ -2284,17 +2398,25 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       "-f",
       `query=${renderGitHubPollQuery(document.name, selections, document.fragments)}`,
     ];
-    const response = await read(document).catch((error) => {
+    const result = await read(document).then(
+      (response) => ({ response }),
+      (error: unknown) => ({ error }),
+    );
+    if ("error" in result) {
+      const { error } = result;
+      if (isSplittableBatchError(error) && splitBatchByRepository(addressedEntries)) {
+        return { entries: addressedEntries, error };
+      }
       reportGitHubBatchError(addressedEntries, error);
-      return undefined;
-    });
-    if (!response) return;
+      return null;
+    }
+    const { response } = result;
     if (response.paused && response.rateLimit) {
       reportGitHubBatchError(
         addressedEntries,
         new GitHubGraphqlPollPausedError(response.rateLimit),
       );
-      return;
+      return null;
     }
 
     const distribution = distributeGitHubPollBatch({
@@ -2310,6 +2432,29 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
     if (distribution.redirected.length > 0) {
       await runGitHubPollBatch(distribution.redirected, startedAt, read);
     }
+    return null;
+  }
+
+  function isSplittableBatchError(error: unknown): boolean {
+    return error instanceof GitHubCommandError && !isGitHubRateLimitError(error);
+  }
+
+  // Splits a batch into two halves without separating a repository's targets.
+  function splitBatchByRepository(
+    entries: GitHubBatchPollEntry[],
+  ): [GitHubBatchPollEntry[], GitHubBatchPollEntry[]] | null {
+    const owners = batchPollRepositoryOwners(entries);
+    const groups = new Map<number, GitHubBatchPollEntry[]>();
+    for (const [index, entry] of entries.entries()) {
+      const owner = owners[index] ?? index;
+      const group = groups.get(owner) ?? [];
+      group.push(entry);
+      groups.set(owner, group);
+    }
+    if (groups.size < 2) return null;
+    const ordered = [...groups.values()];
+    const middle = Math.ceil(ordered.length / 2);
+    return [ordered.slice(0, middle).flat(), ordered.slice(middle).flat()];
   }
 
   function reportGitHubBatchError(entries: GitHubBatchPollEntry[], error: unknown): void {
@@ -2329,19 +2474,28 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
       legacyFallback: [],
       redirected: [],
     };
+    const repositoryOwners = batchPollRepositoryOwners(input.entries);
+    const originOwners = batchPollOriginOwners(input.entries);
+    // One error per missing repository, shared by its targets.
+    const missingRepositoryErrors = new Map<number, GitHubCommandError>();
+    const missingRepositoryError = (index: number, entry: GitHubBatchPollEntry) => {
+      const owner = repositoryOwners[index] ?? index;
+      const error =
+        missingRepositoryErrors.get(owner) ??
+        new GitHubCommandError({
+          args: input.args,
+          cwd: entry.target.cwd,
+          exitCode: null,
+          stderr: `GitHub batch PR status response is missing repository ${entry.owner}/${entry.name}`,
+        });
+      missingRepositoryErrors.set(owner, error);
+      return error;
+    };
     for (const [index, entry] of input.entries.entries()) {
-      const aliasValue = input.aliases[batchAlias(index)];
+      const aliasValue = batchPollRepositoryAliasValue(input.aliases, repositoryOwners, index);
       const repository = aliasValue ? BatchPollRepositorySchema.safeParse(aliasValue) : null;
       if (!repository?.success) {
-        updatePollTargetAfterError(
-          entry.target,
-          new GitHubCommandError({
-            args: input.args,
-            cwd: entry.target.cwd,
-            exitCode: null,
-            stderr: `GitHub batch PR status response is missing repository ${entry.owner}/${entry.name}`,
-          }),
-        );
+        updatePollTargetAfterError(entry.target, missingRepositoryError(index, entry));
         continue;
       }
       if (repository.data.isFork && repository.data.parent) {
@@ -2377,7 +2531,12 @@ export function createGitHubService(options: CreateGitHubServiceOptions = {}): G
         continue;
       }
       if (
-        isTerminalOnDefaultBranch(entry, node, repository.data, input.aliases[`origin${index}`])
+        isTerminalOnDefaultBranch(
+          entry,
+          node,
+          repository.data,
+          input.aliases[`origin${originOwners[index]}`],
+        )
       ) {
         finalizeBatchPollTarget({
           entry,
