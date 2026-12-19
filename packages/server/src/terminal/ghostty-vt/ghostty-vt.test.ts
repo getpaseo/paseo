@@ -385,21 +385,27 @@ describe("alternate screen", () => {
   });
 });
 
+/**
+ * Writes `count` numbered rows, each ended by CRLF. The last CRLF leaves the cursor on a
+ * blank row, so a 3-row terminal given 8 rows holds 6 rows of history.
+ */
+function writeNumberedRows(terminal: GhosttyVtTerminal, count: number): void {
+  for (let line = 0; line < count; line++) {
+    terminal.write(`row-${line}\r\n`);
+  }
+}
+
 describe("history and capture", () => {
   function openWithHistory(): Harness {
     const harness = open({ rows: 3, cols: 10 });
-    for (let line = 0; line < 8; line++) {
-      harness.terminal.write(`row-${line}\r\n`);
-    }
+    writeNumberedRows(harness.terminal, 8);
     return harness;
   }
 
   it("counts retained history lines", () => {
     const harness = open({ rows: 3, cols: 10 });
     expect(harness.terminal.getRetainedHistoryLines()).toBe(0);
-    for (let line = 0; line < 8; line++) {
-      harness.terminal.write(`row-${line}\r\n`);
-    }
+    writeNumberedRows(harness.terminal, 8);
     expect(harness.terminal.getRetainedHistoryLines()).toBe(6);
   });
 
@@ -408,9 +414,7 @@ describe("history and capture", () => {
     const byDefault = open({ rows: 3, cols: 80 });
     const bounded = open({ rows: 3, cols: 80, scrollbackLines: 1_000 });
     for (const { terminal } of [byDefault, bounded]) {
-      for (let line = 0; line < 20_000; line++) {
-        terminal.write(`row-${line}\r\n`);
-      }
+      writeNumberedRows(terminal, 20_000);
     }
     expect(byDefault.terminal.getRetainedHistoryLines()).toBeGreaterThan(9_000);
     expect(byDefault.terminal.getRetainedHistoryLines()).toBeLessThan(10_500);
@@ -500,9 +504,7 @@ describe("resize", () => {
     const pulling = open({ rows: 3, cols: 10 });
     const keeping = open({ rows: 3, cols: 10, resizePullScrollback: false });
     for (const { terminal } of [pulling, keeping]) {
-      for (let line = 0; line < 8; line++) {
-        terminal.write(`row-${line}\r\n`);
-      }
+      writeNumberedRows(terminal, 8);
       terminal.resize(10, 6);
     }
     expect(pulling.terminal.getRetainedHistoryLines()).toBeLessThan(6);
