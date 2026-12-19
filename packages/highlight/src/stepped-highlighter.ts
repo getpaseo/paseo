@@ -42,7 +42,8 @@ export function offsetAfterLines(
  *
  * `highlightCodeInSteps` highlights `code` one bounded unit of work per `next()`, returning the
  * highlighted lines when done. Drive it under a time budget so a large file does not block the
- * thread.
+ * thread. A caller that stops before it is done must close it with `steps.return([])`, which
+ * releases what the highlighter holds between steps.
  */
 export function createSteppedHighlighter(
   highlightCodeInSteps: (
