@@ -75,21 +75,19 @@ function parseDotenvValue(content: string, name: string): string | undefined {
   return found || undefined;
 }
 
-async function readApiKey(input: UsageInput): Promise<string | undefined> {
-  if (input.store === "env") return process.env[input.locator] || undefined;
-  if (input.store === "dotenv") {
-    try {
-      // Vibe never reads a FIFO (e.g. a 1Password environment file): opening one blocks.
-      if (!(await fs.stat(input.locator)).isFile()) return undefined;
-      return parseDotenvValue(await fs.readFile(input.locator, "utf8"), API_KEY_ENV);
-    } catch {
-      return undefined;
-    }
-  }
+/** Everything the usage source takes from the machine, so tests can supply synthetic ones. */
+export interface UsageEnvironment {
+  fetch: typeof fetch;
+  platform: NodeJS.Platform;
+  /** The Keychain password Vibe stored under `service` for `MISTRAL_API_KEY`, if any. */
+  readKeychain(service: string): Promise<string | undefined>;
+}
+
+async function readMacKeychain(service: string): Promise<string | undefined> {
   try {
     const { stdout } = await execCommand(
       "security",
-      ["find-generic-password", "-a", API_KEY_ENV, "-w", "-s", input.locator],
+      ["find-generic-password", "-a", API_KEY_ENV, "-w", "-s", service],
       { timeout: KEYCHAIN_TIMEOUT_MS },
     );
     return stdout.trim() || undefined;
@@ -98,19 +96,49 @@ async function readApiKey(input: UsageInput): Promise<string | undefined> {
   }
 }
 
+const systemEnvironment: UsageEnvironment = {
+  fetch: (input, init) => fetch(input, init),
+  platform: process.platform,
+  readKeychain: readMacKeychain,
+};
+
+async function readApiKey(input: UsageInput, env: UsageEnvironment): Promise<string | undefined> {
+  if (input.store === "env") return process.env[input.locator] || undefined;
+  if (input.store === "keychain") return env.readKeychain(input.locator);
+  try {
+    // Vibe never reads a FIFO (e.g. a 1Password environment file): opening one blocks.
+    if (!(await fs.stat(input.locator)).isFile()) return undefined;
+    return parseDotenvValue(await fs.readFile(input.locator, "utf8"), API_KEY_ENV);
+  } catch {
+    return undefined;
+  }
+}
+
+// Printable ASCII without spaces: the only keys an HTTP header can carry, and Vibe refuses the rest.
+const SENDABLE_KEY = /^[\x21-\x7e]+$/;
+
 export async function fetchUsage(
   input: UsageInput,
-  fetchApi: typeof fetch = fetch,
+  env: UsageEnvironment = systemEnvironment,
 ): Promise<UsageReport> {
-  const apiKey = await readApiKey(input);
+  const apiKey = await readApiKey(input, env);
   if (!apiKey) throw new Error("Mistral Vibe login store no longer exists");
+  // An invalid header value makes fetch throw an error that quotes the whole Bearer value.
+  if (!SENDABLE_KEY.test(apiKey)) {
+    throw new Error("Mistral Vibe login is not a valid API key (check for stray whitespace)");
+  }
 
-  const res = await fetchApi(BUDGET_URL, {
-    method: "GET",
-    redirect: "error",
-    signal: AbortSignal.timeout(15_000),
-    headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
-  });
+  const res = await env
+    .fetch(BUDGET_URL, {
+      method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+      headers: { Authorization: `Bearer ${apiKey}`, Accept: "application/json" },
+    })
+    .catch(() => {
+      // Never forward the raw error: a fetch failure can echo the request headers.
+      throw new Error("Could not reach the Mistral billing API");
+    });
   if (res.status === 401) {
     return unavailable({ kind: "rejected", status: res.status, refreshedBy: "vibe" });
   }
@@ -129,7 +157,11 @@ export async function fetchUsage(
   }
   if (!res.ok) throw new Error(`Mistral billing API returned ${res.status}`);
 
-  const response = BudgetResponseSchema.safeParse(await res.json());
+  const response = BudgetResponseSchema.safeParse(
+    await res.json().catch(() => {
+      throw new Error("Mistral returned an unreadable billing response");
+    }),
+  );
   if (!response.success) throw new Error("Mistral returned an invalid billing response");
   const windows: UsageWindow[] = [];
   const details: UsageDetail[] = [];
@@ -174,16 +206,16 @@ export async function fetchUsage(
 }
 
 /** Same precedence as Vibe: process env, then `$VIBE_HOME/.env`, then the macOS Keychain. */
-export async function discover(): Promise<UsageAccount[]> {
+export async function discover(env: UsageEnvironment = systemEnvironment): Promise<UsageAccount[]> {
   const candidates: UsageInput[] = [
     { store: "env", locator: API_KEY_ENV },
     { store: "dotenv", locator: join(vibeHome(), ".env") },
   ];
-  if (process.platform === "darwin") {
+  if (env.platform === "darwin") {
     candidates.push({ store: "keychain", locator: KEYCHAIN_SERVICE });
   }
   for (const input of candidates) {
-    if (await readApiKey(input)) {
+    if (await readApiKey(input, env)) {
       return [
         {
           key: hashAccountKey(`mistral-vibe:${input.store}:${input.locator}`),
