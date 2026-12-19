@@ -1526,18 +1526,19 @@ describe("resize", () => {
         command: process.execPath,
         args: [
           "-e",
-          // One line at a time, so a PTY that forwards only what changed still scrolls history.
-          'let i = 0; const timer = setInterval(() => { console.log("history-" + i); if (++i === 20) clearInterval(timer); }, 10); setInterval(() => {}, 1000)',
+          // Prints one line per keystroke, so the test decides when each line exists.
+          'process.stdin.setRawMode(true); process.stdin.resume(); let i = 0; process.stdin.on("data", () => console.log("history-" + i++)); console.log("READY")',
         ],
       }),
     );
-    await waitForState(
-      session,
-      (state) =>
-        getLines(state).includes("history-19") &&
-        session.serializeReplay().metadata.retainedHistoryLines >= 10,
-    );
+    await waitForState(session, (state) => getLines(state).includes("READY"));
+    for (let line = 0; line < 20; line++) {
+      session.send({ type: "input", data: "x" });
+      await waitForState(session, (state) => getLines(state).includes(`history-${line}`));
+    }
     const before = session.serializeReplay().metadata.retainedHistoryLines;
+    // Twenty lines on a four-row screen leave more history than the growth below can reveal.
+    expect(before).toBeGreaterThanOrEqual(8);
     session.send({ type: "resize", rows: 12, cols: 40 });
     await waitForState(session, (state) => state.rows === 12);
     return { before, after: session.serializeReplay().metadata.retainedHistoryLines };
