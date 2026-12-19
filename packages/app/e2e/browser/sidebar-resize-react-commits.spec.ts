@@ -2,6 +2,7 @@ import path from "node:path";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { composerLocator } from "../support/helpers/composer";
+import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import {
   readReactCommits,
@@ -12,7 +13,11 @@ import {
 import { seedDockedSidebarWidth } from "../support/helpers/sidebar-footer-overflow";
 import { seedSidebarFooterPreferences } from "../support/helpers/sidebar-nav-settings";
 import { installUsageReportsFixture } from "../support/helpers/usage-reports";
-import { claudeAndCodexReports, expectPinnedUsage } from "../support/helpers/usage-sidebar-item";
+import {
+  claudeAndCodexReports,
+  expectPinnedUsage,
+  pressSidebarOuterEdge,
+} from "../support/helpers/usage-sidebar-item";
 
 /*
  * Dragging the left sidebar changes the width of the Usage item and of the whole center column at
@@ -25,18 +30,13 @@ const DRAG_STEPS = 80;
 const START_WIDTH = 300;
 const FITS_LABELS = ["31% 5h", "54% wk", "7% 5h", "12% wk"];
 const FITS_VALUES = ["31%", "54%", "7%", "12%"];
+const COUNTED_COMPONENTS = ["UsageItemButton", "SplitNodeView", "ComposerDock", "OverlayScrollbar"];
 
 /** Moves the sidebar's edge a few pixels per painted frame, the way a pointer drag does. */
 async function dragSidebarEdgeBy(page: Page, distance: number): Promise<void> {
-  const handle = page.getByTestId("left-sidebar-resize-handle");
-  const box = await handle.boundingBox();
-  if (!box) throw new Error("Sidebar resize handle is not laid out");
-  const startX = Math.ceil(box.x + box.width) - 1;
-  const y = box.y + box.height / 2;
-  await page.mouse.move(startX, y);
-  await page.mouse.down();
+  const start = await pressSidebarOuterEdge(page);
   for (let step = 1; step <= DRAG_STEPS; step += 1) {
-    await page.mouse.move(startX + (distance * step) / DRAG_STEPS, y);
+    await page.mouse.move(start.x + (distance * step) / DRAG_STEPS, start.y);
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
   }
   await page.mouse.up();
@@ -84,8 +84,19 @@ test("a sidebar drag does not re-render the usage item, pane tree, composer or c
     await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
     await expect(page.getByTestId("assistant-message").first()).toBeVisible({ timeout: 60_000 });
     await expect(composerLocator(page)).toBeVisible();
+    // A second pane puts the panes in a group, whose resize handle reads the group's size.
+    await runWorkspaceActionFromCommandCenter(page, "Split pane right");
+    await expect(
+      page.getByTestId("workspace-split-resize-handle").filter({ visible: true }),
+    ).toHaveCount(1);
+    await agent.client.waitForFinish(agent.agentId, 30_000);
     await expectPinnedUsage(page, FITS_LABELS);
-    await page.waitForTimeout(1_000);
+
+    // Zero renders during a drag only means something if the recorder sees these components render.
+    const mounted = await readReactRenders(page);
+    for (const component of COUNTED_COMPONENTS) {
+      expect(mounted[component] ?? 0, `${component} renders while mounting`).toBeGreaterThan(0);
+    }
 
     const wider = await measureDrag(page, 240);
     await expectPinnedUsage(page, FITS_LABELS);
@@ -107,12 +118,7 @@ test("a sidebar drag does not re-render the usage item, pane tree, composer or c
     }
     for (const [name, cost] of Object.entries(drags)) {
       // Presses, releases and the layout change itself render a few times; one per step is 80.
-      for (const component of [
-        "UsageItemButton",
-        "SplitNodeView",
-        "ComposerDock",
-        "OverlayScrollbar",
-      ]) {
+      for (const component of COUNTED_COMPONENTS) {
         expect(
           cost.renders[component] ?? 0,
           `${component} renders while dragging ${name}`,

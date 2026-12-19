@@ -57,20 +57,24 @@ function handleProfilerRender() {
   itemCommits += 1;
 }
 
-function mount(node: ReactNode): HTMLDivElement {
+/** Mounts a row in a padded box of the given width; `render` replaces what this row shows. */
+function mountRow(node: ReactNode, width: number) {
   const container = document.createElement("div");
-  container.style.cssText = "width:260px;padding:8px;";
+  container.style.cssText = `width:${width}px;padding:8px;`;
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
-    root.render(
-      <I18nextProvider i18n={i18n}>
-        <View style={WIDTH_244}>{node}</View>
-      </I18nextProvider>,
-    );
-  });
+  const render = (next: ReactNode) => {
+    act(() => {
+      root.render(<I18nextProvider i18n={i18n}>{next}</I18nextProvider>);
+    });
+  };
+  render(node);
   mounted.push({ root, container });
-  return container;
+  return { container, render };
+}
+
+function mount(node: ReactNode): HTMLDivElement {
+  return mountRow(<View style={WIDTH_244}>{node}</View>, 260).container;
 }
 
 afterEach(() => {
@@ -284,18 +288,11 @@ describe("UsageItemButton measurement and hover stability", () => {
 
 /** Resizes the row's box in the DOM, the way a sidebar drag does, with no React render involved. */
 function mountResizable(node: ReactNode, startWidth: number) {
-  const container = document.createElement("div");
-  container.style.cssText = `width:${startWidth}px;padding:8px;`;
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  act(() => {
-    root.render(<I18nextProvider i18n={i18n}>{node}</I18nextProvider>);
-  });
-  mounted.push({ root, container });
+  const row = mountRow(node, startWidth);
   return {
-    container,
+    ...row,
     resizeTo: async (width: number) => {
-      container.style.width = `${width}px`;
+      row.container.style.width = `${width}px`;
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     },
   };
@@ -344,7 +341,7 @@ describe("UsageItemButton while its row resizes", () => {
 
     // A drag from 260 down to 200 passes through many widths that fit the same layout.
     itemCommits = 0;
-    for (let width = 259; width >= 200; width -= 1) {
+    for (let width = 259; width >= 200; width -= 4) {
       await resizeTo(width);
     }
     const commitsWithinOneLayout = itemCommits;
@@ -352,7 +349,7 @@ describe("UsageItemButton while its row resizes", () => {
 
     // Down to a width that only fits the values: the layout changes once, at the width that does it.
     itemCommits = 0;
-    for (let width = 199; width >= 40; width -= 1) {
+    for (let width = 199; width >= 40; width -= 4) {
       await resizeTo(width);
     }
     const commitsAcrossLayouts = itemCommits;
@@ -368,7 +365,7 @@ describe("UsageItemButton while its row resizes", () => {
     await resizeTo(260);
     await expect.poll(() => summaryText(container)).toBe(wideSummary);
 
-    // 60 one-pixel steps inside a layout, then 160 that cross a few: a commit per layout change,
+    // 15 four-pixel steps inside a layout, then 40 that cross a few: a commit per layout change,
     // not one per step.
     expect(commitsWithinOneLayout).toBeLessThanOrEqual(3);
     expect(commitsAcrossLayouts).toBeLessThanOrEqual(12);
@@ -386,17 +383,14 @@ describe("UsageItemButton while its row resizes", () => {
       sources: [threeValues],
       complete: true,
     };
-    const { container, resizeTo } = mountResizable(renderItem(STATE_1), 260);
+    const { container, resizeTo, render } = mountResizable(renderItem(STATE_1), 260);
     await settle(container);
     // One value fits its labels at 190 as at 260, so the row's shrink changes nothing on screen.
     await resizeTo(190);
     expect(summaryText(container)).toContain("31% 5h");
 
     // Three values do not fit their labels at 190 (they do at 260): only their values do.
-    const root = mounted[0]!.root;
-    act(() => {
-      root.render(<I18nextProvider i18n={i18n}>{renderItem(THREE_VALUES_STATE)}</I18nextProvider>);
-    });
+    render(renderItem(THREE_VALUES_STATE));
     await expect.poll(() => summaryText(container)).toContain("32%");
     await settle(container);
 

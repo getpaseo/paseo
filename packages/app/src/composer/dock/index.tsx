@@ -33,14 +33,14 @@ export function ComposerDock({
   centered = false,
   fullscreen = false,
 }: ComposerDockProps) {
-  const [surfaceSize, setSurfaceSize] = useState<{ width: number; height: number }>();
+  // The fullscreen frame re-measures when the surface's width changes. Inline, nothing reads the
+  // width, and holding it would re-render the dock at every step of a sidebar resize, so `width`
+  // is null until the dock is fullscreen.
+  const [surfaceSize, setSurfaceSize] = useState<{ width: number | null; height: number }>();
   const surfaceRef = useRef<View>(null);
   const panelActive = useRetainedPanelActive();
-  const fullscreenFrame = useFullscreenSlotFrame(
-    fullscreen && panelActive,
-    surfaceRef,
-    surfaceSize,
-  );
+  const followsWidth = fullscreen && panelActive;
+  const fullscreenFrame = useFullscreenSlotFrame(followsWidth, surfaceRef, surfaceSize);
   const constraint = useMemo(
     () =>
       surfaceSize?.height !== undefined
@@ -48,14 +48,11 @@ export function ComposerDock({
         : undefined,
     [surfaceSize?.height],
   );
-  // The fullscreen frame re-measures when the surface's width changes. Inline, nothing reads the
-  // width, and holding it would re-render the dock at every step of a sidebar resize.
-  const followsWidth = fullscreen && panelActive;
   const measureViewport = useCallback(
     (event: import("react-native").LayoutChangeEvent) => {
       const { width, height } = event.nativeEvent.layout;
       if (height <= 0) return;
-      const followedWidth = followsWidth ? width : 0;
+      const followedWidth = followsWidth ? width : null;
       setSurfaceSize((current) =>
         current?.width === followedWidth && current.height === height
           ? current
