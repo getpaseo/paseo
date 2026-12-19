@@ -507,6 +507,41 @@ test("cancelling a sign-in before it saves does not announce an account change",
   }
 });
 
+test("a sign-in that fails after admitting its save still announces an account change", async () => {
+  const host = new AuthenticationService();
+  let fail!: (error: Error) => void;
+  let flow!: Promise<void>;
+  const connected = { status: "connected" as const, accountLabel: "Previous Account" };
+  host.register({
+    metadata,
+    port: {
+      call: ({ operation }) => {
+        if (operation === "status") return Promise.resolve(connected);
+        flow = new Promise<void>((_, reject) => {
+          fail = reject;
+        });
+        return flow;
+      },
+      cancel() {},
+    },
+    pluginId: "plugin",
+  });
+  try {
+    await expect.poll(() => host.list()[0]?.status, { timeout: 10_000 }).toEqual(connected);
+    const notifications: string[] = [];
+    host.subscribe((sourceId) => {
+      notifications.push(sourceId);
+    });
+    const attempt = host.start({ owner: "owner", sourceId: "fixture", methodId: "key" });
+    host.admitCommit({ pluginId: "plugin", id: attempt.id });
+    fail(new Error("cleanup failed after the new credentials were written"));
+    await flow.catch(() => {});
+    expect(notifications).toContain("fixture");
+  } finally {
+    host.close();
+  }
+});
+
 test("registerSource supports login-only in-process sources, isLocalClient, and unavailable acquire", async () => {
   const { AuthenticationError } = await import("@getpaseo/plugin/server/authentication");
   const host = new AuthenticationService();
