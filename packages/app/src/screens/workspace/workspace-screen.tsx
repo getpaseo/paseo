@@ -752,7 +752,9 @@ function WorkspaceScreenContent({
   const desktopFocusModeEnabled = isFocusModeEnabled && !isMobile;
   const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
 
-  const gate = useWorkspaceGate(workspace, isRouteFocused);
+  const layoutTabs = useWorkspaceLayoutTabs(workspaceKey);
+  const { workspaceLayout, uiTabs } = layoutTabs;
+  const gate = useWorkspaceGate(workspace, isRouteFocused, layoutTabs);
   const workspaceDescriptor = useWorkspace(normalizedServerId, normalizedWorkspaceId);
   const workspaceScripts = getWorkspaceScripts(workspaceDescriptor);
   const client = useHostRuntimeClient(normalizedServerId);
@@ -829,7 +831,6 @@ function WorkspaceScreenContent({
     explorerOpen: isExplorerSidebarShowing,
   });
 
-  const { workspaceLayout, uiTabs } = useWorkspaceLayoutTabs(workspaceKey);
   const focusedPaneOrParkedId = useWorkspaceLayoutStore((state) =>
     selectFocusedPaneId(state, workspaceKey),
   );
@@ -1082,7 +1083,7 @@ function WorkspaceScreenContent({
   const { contentSwitchDestination, scopedActiveTabSwitchDestination } =
     useWorkspaceSwitchContentScopes({
       workspaceSwitchDestination,
-      hasGate: gate.isGated,
+      hasGate: gate.cover !== null,
       isMissingWorkspaceDirectory,
       activeTabDescriptor,
       hasHydratedLayout: hasHydratedWorkspaceLayoutStore,
@@ -1711,6 +1712,7 @@ function WorkspaceScreenContent({
         isPaneFocused={gate.isPaneRouteFocused}
         isContentMounted={gate.isContentMounted}
         visibleAgentIds={gate.visibleAgentIds}
+        layoutTabs={layoutTabs}
         focusedPane={focusedPaneTabState}
         terminals={terminals}
         branchName={currentBranchName}

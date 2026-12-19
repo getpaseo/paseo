@@ -5,14 +5,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ToastProvider } from "@/contexts/toast-context";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { WorkspaceSync, type WorkspaceSyncProps } from "@/screens/workspace/sync";
-import { useWorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
+import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
+import { useWorkspaceLayoutTabs } from "@/screens/workspace/workspace-selectors";
 import { useSessionStore } from "@/stores/session-store";
-import {
-  collectAllTabs,
-  FOCUSED_PANE_PLACEMENT,
-  useWorkspaceLayoutStore,
-} from "@/stores/workspace-layout-store";
+import { FOCUSED_PANE_PLACEMENT, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
@@ -21,8 +19,15 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const WORKSPACE = workspaceRef("srv-sync", "ws-sync");
 const AGENT_ID = "agent-1";
-const NO_SCRIPTS: never[] = [];
-const NO_TERMINAL_IDS = new Set<string>();
+const NO_TERMINALS: WorkspaceTerminals = {
+  canCreateNow: false,
+  hasSettled: false,
+  isListed: false,
+  listedAt: 0,
+  liveTerminalIds: [],
+  knownTerminalIds: [],
+  standaloneTerminalIds: [],
+};
 
 const queryClient = new QueryClient();
 let root: Root | null = null;
@@ -34,6 +39,25 @@ const markdownPathOpener = {
   cancel: () => {
     cancelledPathOpens += 1;
   },
+};
+
+/** Records what sync reports as on screen. The other members belong to the timeline views. */
+const timelineOwner: ViewedTimelineOwner = {
+  replaceVisibleAgentIds: (key, agentIds) => {
+    visibleTimelines[key] = agentIds;
+  },
+  subscribe: () => () => {},
+  getAgentTimelineStatus: () => "ready",
+  getAgentTimelineError: () => null,
+  retryVisibleAgentTimeline: () => {},
+  replaceOpenTabAgentIds: () => {},
+  setActive: () => {},
+  setConnected: () => {},
+  recoverGap: () => {},
+  dispose: () => {},
+  applyTimelineResponse: () => "applied",
+  applyStreamEvent: () => {},
+  flushStreamAgent: () => {},
 };
 
 type Scenario = Pick<
@@ -48,31 +72,19 @@ const FOCUSED: Scenario = {
   visibleAgentIds: [AGENT_ID],
 };
 
-function readFocusedPane() {
-  const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace[WORKSPACE.key] ?? null;
-  return deriveWorkspacePaneState({
-    layout,
-    tabs: layout ? collectAllTabs(layout.root) : [],
-    paneId: layout?.focusedPaneId ?? null,
-  });
-}
-
 function Harness(scenario: Scenario) {
-  const terminals = useWorkspaceTerminals({
-    client: null,
-    isConnected: false,
-    isRouteFocused: scenario.isFocused,
-    normalizedServerId: WORKSPACE.serverId,
-    normalizedWorkspaceId: WORKSPACE.workspaceId,
-    workspaceDirectory: null,
-    workspaceScripts: NO_SCRIPTS,
-    pendingScriptTerminalIds: NO_TERMINAL_IDS,
-  });
+  const layoutTabs = useWorkspaceLayoutTabs(WORKSPACE.key);
+  const { workspaceLayout, uiTabs } = layoutTabs;
   return (
     <WorkspaceSync
       {...scenario}
-      focusedPane={readFocusedPane()}
-      terminals={terminals}
+      layoutTabs={layoutTabs}
+      focusedPane={deriveWorkspacePaneState({
+        layout: workspaceLayout,
+        tabs: uiTabs,
+        paneId: workspaceLayout?.focusedPaneId ?? null,
+      })}
+      terminals={NO_TERMINALS}
       branchName={null}
       markdownPathOpener={markdownPathOpener}
     />
@@ -112,11 +124,7 @@ beforeEach(() => {
   document.title = "Another screen";
   const sessions = useSessionStore.getState();
   sessions.initializeSession(WORKSPACE.serverId, null);
-  sessions.setViewedTimelineSync(WORKSPACE.serverId, {
-    replaceVisibleAgentIds: (key: string, agentIds: string[]) => {
-      visibleTimelines[key] = agentIds;
-    },
-  } as never);
+  sessions.setViewedTimelineSync(WORKSPACE.serverId, timelineOwner);
   useWorkspaceLayoutStore.setState({ layoutByWorkspace: {} });
 });
 

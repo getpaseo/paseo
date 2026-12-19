@@ -11,7 +11,7 @@ import {
 } from "@/mobile-panels/switch-cover";
 import { PostUnarchiveRevealHoldsProvider } from "@/screens/workspace/post-unarchive-reveal-holds";
 import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
-import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
+import type { GatedWorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { renderWorkspaceRouteGate } from "@/screens/workspace/workspace-route-state-views";
 import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceGateState } from "./use-workspace-gate";
@@ -19,12 +19,9 @@ import type { WorkspaceGateState } from "./use-workspace-gate";
 const SWITCH_ERROR_USABLE: FirstContent = { kind: "usable", view: "error" };
 const SWITCH_RECOVERY_USABLE: FirstContent = { kind: "usable", view: "recovery" };
 
-function resolveGateSwitchReport(
-  isGated: boolean,
-  routeStateKind: WorkspaceRouteState["kind"],
-): FirstContent | null {
-  if (!isGated || routeStateKind === "loading") return null;
-  if (routeStateKind === "unreachable" || routeStateKind === "recoveryInspectionFailed") {
+function resolveGateSwitchReport(cover: GatedWorkspaceRouteState | null): FirstContent | null {
+  if (!cover || cover.kind === "loading") return null;
+  if (cover.kind === "unreachable" || cover.kind === "recoveryInspectionFailed") {
     return SWITCH_ERROR_USABLE;
   }
   return SWITCH_RECOVERY_USABLE;
@@ -81,21 +78,12 @@ export function WorkspaceGate({
   children,
 }: WorkspaceGateProps) {
   const { serverId } = useWorkspaceRef();
-  const gateView = renderWorkspaceRouteGate({
-    serverId,
-    state: gate.routeState,
-    isRouteFocused: isFocused,
-    actions: gate.actions,
-  });
-  useSwitchDestinationReport(
-    switchDestination,
-    resolveGateSwitchReport(gate.isGated, gate.routeState.kind),
-  );
+  const { cover, isHoldingHandoff } = gate;
+  useSwitchDestinationReport(switchDestination, resolveGateSwitchReport(cover));
   const handleLayout = useSwitchLaidOutReport({
     destination: switchDestination,
     isRouteFocused: isFocused,
   });
-  const { isHoldingHandoff } = gate;
 
   return (
     <View style={styles.host} onLayout={handleLayout}>
@@ -111,14 +99,21 @@ export function WorkspaceGate({
           </PostUnarchiveRevealHoldsProvider>
         </View>
       ) : null}
-      {gate.isGated ? (
+      {cover ? (
         <View style={styles.overlay}>
           <SwitchDestinationProvider value={switchDestination}>
             <View style={styles.gateScreen}>
               <View style={styles.gateRow}>
                 <View style={styles.gateColumn}>
                   <MenuHeader />
-                  <View style={styles.gateContent}>{gateView}</View>
+                  <View style={styles.gateContent}>
+                    {renderWorkspaceRouteGate({
+                      serverId,
+                      state: cover,
+                      isRouteFocused: isFocused,
+                      actions: gate.actions,
+                    })}
+                  </View>
                 </View>
               </View>
             </View>

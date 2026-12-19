@@ -1,10 +1,9 @@
 import { useEffect, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
-import type { useWorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
+import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import {
   useAgentsHydratedForTabs,
   useWorkspaceAgentVisibility,
-  useWorkspaceLayoutTabs,
 } from "@/screens/workspace/workspace-selectors";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { useSessionStore } from "@/stores/session-store";
@@ -23,16 +22,11 @@ import { useOpenAgentTabLabels } from "@/subagents/use-open-agent-tab-labels";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { buildWorkspaceTabSnapshot } from "@/workspace-tabs/agent-visibility";
 import { useClosingWorkspaceTabIds } from "@/workspace-tabs/close";
+import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { normalizeWorkspaceTabTarget } from "@/workspace-tabs/identity";
 import { revealWorkspaceTab } from "@/workspace-tabs/navigation";
 import { useWorkspaceScreenModel } from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
-
-/** The terminal list facts tabs are reconciled against. */
-export type WorkspaceTabTerminals = Pick<
-  ReturnType<typeof useWorkspaceTerminals>,
-  "hasSettled" | "knownTerminalIds" | "standaloneTerminalIds" | "query"
->;
 
 export function useOpenPendingWorkspaceTab({ serverId, workspaceId, key }: WorkspaceRef): void {
   const descriptor = useWorkspace(serverId, workspaceId);
@@ -47,8 +41,10 @@ export function useOpenPendingWorkspaceTab({ serverId, workspaceId, key }: Works
   });
 }
 
-export function useLabelOpenAgentTabs({ serverId, workspaceId, key }: WorkspaceRef): void {
-  const { uiTabs } = useWorkspaceLayoutTabs(key);
+export function useLabelOpenAgentTabs(
+  { serverId, workspaceId, key }: WorkspaceRef,
+  uiTabs: WorkspaceTab[],
+): void {
   useOpenAgentTabLabels({
     closingTabIds: useClosingWorkspaceTabIds(key),
     client: useHostRuntimeClient(serverId),
@@ -64,12 +60,16 @@ export function useLabelOpenAgentTabs({ serverId, workspaceId, key }: WorkspaceR
 /** Drops tabs the host no longer backs and adds the ones it says should be open. */
 export function useReconcileWorkspaceTabs(
   workspace: WorkspaceRef,
-  input: { isFocused: boolean; terminals: WorkspaceTabTerminals },
+  input: { isFocused: boolean; terminals: WorkspaceTerminals; uiTabs: WorkspaceTab[] },
 ): void {
   const { serverId, key } = workspace;
-  const { isFocused, terminals } = input;
-  const { hasSettled, knownTerminalIds, standaloneTerminalIds } = terminals;
-  const terminalsHydrated = terminals.query.isSuccess;
+  const { isFocused, terminals, uiTabs } = input;
+  const {
+    hasSettled,
+    isListed: terminalsHydrated,
+    knownTerminalIds,
+    standaloneTerminalIds,
+  } = terminals;
   const model = useWorkspaceScreenModel();
   const terminalCreate = useSyncExternalStore(
     model.terminals.subscribe,
@@ -81,7 +81,6 @@ export function useReconcileWorkspaceTabs(
   const hasHydratedLayoutStore = useWorkspaceLayoutStoreHydrated();
   const pendingByDraftId = useCreateFlowStore((state) => state.pendingByDraftId);
   const reconcileTabs = useWorkspaceLayoutStore((state) => state.reconcileTabs);
-  const { uiTabs } = useWorkspaceLayoutTabs(key);
 
   useLayoutEffect(() => {
     if (!isFocused) {
@@ -132,13 +131,13 @@ export function useReconcileWorkspaceTabs(
 
 /** Puts a failed setup's tab in the workspace once, without taking focus. */
 export function useSeedSetupTab(
-  { serverId, workspaceId, key }: WorkspaceRef,
-  isFocused: boolean,
+  { serverId, workspaceId }: WorkspaceRef,
+  input: { isFocused: boolean; uiTabs: WorkspaceTab[] },
 ): void {
+  const { isFocused, uiTabs } = input;
   const { commands } = useWorkspaceScreenModel();
   const setupStatus = useWorkspace(serverId, workspaceId)?.setupStatus ?? null;
   const claimFailedSetupSurface = useWorkspaceSetupStore((state) => state.claimFailedSetupSurface);
-  const { uiTabs } = useWorkspaceLayoutTabs(key);
   const hasSetupTab = useMemo(
     () =>
       uiTabs.some((tab) => tab.target.kind === "setup" && tab.target.workspaceId === workspaceId),

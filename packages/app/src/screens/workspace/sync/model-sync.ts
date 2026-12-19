@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect } from "react";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useSettings } from "@/hooks/use-settings";
-import type { useWorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
+import type { WorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
 import {
   getWorkspaceDirectory,
   getWorkspaceScripts,
@@ -32,14 +32,12 @@ export function useObserveTerminalCreateConditions(
 
 export function useObserveWorkspaceScripts(
   { serverId, workspaceId }: WorkspaceRef,
-  terminals: Pick<ReturnType<typeof useWorkspaceTerminals>, "liveTerminalIds" | "query">,
+  { liveTerminalIds, listedAt }: WorkspaceTerminals,
 ): void {
   const model = useWorkspaceScreenModel();
   const descriptor = useWorkspace(serverId, workspaceId);
   const directory = getWorkspaceDirectory(descriptor);
   const scripts = getWorkspaceScripts(descriptor);
-  const { liveTerminalIds } = terminals;
-  const listedAt = terminals.query.dataUpdatedAt;
   useEffect(
     () =>
       model.scripts.observe({

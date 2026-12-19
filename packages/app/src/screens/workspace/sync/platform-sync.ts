@@ -3,15 +3,17 @@ import { BackHandler } from "react-native";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getIsElectron, isNative, isWeb } from "@/constants/platform";
 import { getDesktopHost } from "@/desktop/host";
-import { useWorkspaceLayoutTabs } from "@/screens/workspace/workspace-selectors";
 import { usePanelStore } from "@/stores/panel-store";
-import { getFocusedBrowserId } from "@/stores/workspace-layout-store";
+import { getFocusedBrowserId, type WorkspaceLayout } from "@/stores/workspace-layout-store";
 import { useIsExplorerSidebarOpen } from "@/workspace-tabs/explorer-sidebar";
 import type { WorkspaceRef } from "@/workspace/ref";
 
 /** Tells the desktop shell which browser tab of this workspace is focused. */
-export function usePublishActiveBrowser({ serverId, workspaceId, key }: WorkspaceRef): void {
-  const browserId = getFocusedBrowserId(useWorkspaceLayoutTabs(key).workspaceLayout);
+export function usePublishActiveBrowser(
+  { serverId, workspaceId }: WorkspaceRef,
+  workspaceLayout: WorkspaceLayout | null,
+): void {
+  const browserId = getFocusedBrowserId(workspaceLayout);
   useEffect(() => {
     if (!getIsElectron()) {
       return;

@@ -30,11 +30,16 @@ export function getWorkspaceScripts(
   return descriptor?.scripts ?? EMPTY_WORKSPACE_SCRIPTS;
 }
 
-/** The workspace's persisted pane layout and the tabs in it. */
-export function useWorkspaceLayoutTabs(workspaceKey: string): {
+export interface WorkspaceLayoutTabs {
   workspaceLayout: WorkspaceLayout | null;
   uiTabs: WorkspaceTab[];
-} {
+}
+
+/**
+ * The workspace's persisted pane layout and the tabs in it. The screen reads it once and passes it
+ * on, so one layout change flattens the tab tree once.
+ */
+export function useWorkspaceLayoutTabs(workspaceKey: string): WorkspaceLayoutTabs {
   const workspaceLayout = useWorkspaceLayoutStore(
     (state) => state.layoutByWorkspace[workspaceKey] ?? null,
   );

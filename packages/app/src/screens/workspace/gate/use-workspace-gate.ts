@@ -9,14 +9,16 @@ import {
   usePostUnarchiveWorkspaceRouteState,
 } from "@/screens/workspace/use-post-unarchive-handoff";
 import { useVisibleAgentIds } from "@/screens/workspace/visible-agent-ids";
+import type { WorkspaceRouteStateActions } from "@/screens/workspace/workspace-route-state-views";
 import {
-  isWorkspaceRouteGated,
   resolveWorkspaceRouteState,
+  selectGatedRouteState,
+  type GatedWorkspaceRouteState,
   type WorkspaceRouteState,
 } from "@/screens/workspace/workspace-route-state";
 import {
   useWorkspaceAgentVisibility,
-  useWorkspaceLayoutTabs,
+  type WorkspaceLayoutTabs,
 } from "@/screens/workspace/workspace-selectors";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
@@ -37,31 +39,38 @@ import type { WorkspaceRef } from "@/workspace/ref";
 
 const EMPTY_AGENT_IDS = new Set<string>();
 
-interface WorkspaceRouteActions {
-  onRetryHost: () => void;
-  onManageHost: () => void;
-  onDismissMissingWorkspace: () => void;
-  onUnarchiveWorkspace: () => void;
-  onRetryRecoveryInspection: () => void;
-}
-
-/** Whether a workspace can be shown, and what of it is on screen while the answer changes. */
-export interface WorkspaceGateState {
-  /** The route state to show. It stays `archived` while a post-unarchive handoff settles. */
-  routeState: WorkspaceRouteState;
-  /** A route gate view covers the workspace. */
-  isGated: boolean;
-  /** The workspace content is mounted, possibly hidden behind the unarchiving gate. */
+/** What covers the workspace, and whether its content is mounted underneath. */
+export interface WorkspaceGateCover {
+  /** The route state shown over the workspace, or null when nothing covers it. */
+  cover: GatedWorkspaceRouteState | null;
+  /** The workspace content is mounted, possibly hidden behind the cover. */
   isContentMounted: boolean;
   /** The content is mounted behind the unarchiving gate, waiting to be revealed. */
   isHoldingHandoff: boolean;
+}
+
+export function coverWorkspace(input: {
+  /** The route state to show. It stays `archived` while a post-unarchive handoff settles. */
+  routeState: WorkspaceRouteState;
+  isHoldingHandoff: boolean;
+}): WorkspaceGateCover {
+  const cover = selectGatedRouteState(input.routeState);
+  return {
+    cover,
+    isContentMounted: cover === null || input.isHoldingHandoff,
+    isHoldingHandoff: input.isHoldingHandoff,
+  };
+}
+
+/** Whether a workspace can be shown, and what of it is on screen while the answer changes. */
+export interface WorkspaceGateState extends WorkspaceGateCover {
   revealHolds: PostUnarchiveRevealHolds;
   /** The screen is focused and its panes are not hidden behind the gate. */
   isPaneRouteFocused: boolean;
   paneFocusSuspended: boolean;
   /** Agents whose timelines are on screen. The post-unarchive reveal waits for them. */
   visibleAgentIds: readonly string[];
-  actions: WorkspaceRouteActions;
+  actions: WorkspaceRouteStateActions;
 }
 
 function useWorkspaceHostName(serverId: string): string {
@@ -126,14 +135,15 @@ function shouldInspectWorkspaceRecovery(input: {
 
 function useVisibleWorkspaceAgentIds(input: {
   workspaceKey: string;
+  layoutTabs: WorkspaceLayoutTabs;
   isRouteFocused: boolean;
   routeStateKind: WorkspaceRouteState["kind"];
   hasActiveWorkspace: boolean;
 }): string[] {
   const { workspaceKey } = input;
+  const { workspaceLayout, uiTabs } = input.layoutTabs;
   const isCompact = useIsCompactFormFactor();
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
-  const { workspaceLayout, uiTabs } = useWorkspaceLayoutTabs(workspaceKey);
   const explorerPaneId = useWorkspaceLayoutStore((state) =>
     selectExplorerSidebarPaneId(state, workspaceKey),
   );
@@ -156,6 +166,7 @@ function useVisibleWorkspaceAgentIds(input: {
 export function useWorkspaceGate(
   workspace: WorkspaceRef,
   isRouteFocused: boolean,
+  layoutTabs: WorkspaceLayoutTabs,
 ): WorkspaceGateState {
   const { serverId, workspaceId, key: workspaceKey } = workspace;
   const router = useRouter();
@@ -186,11 +197,11 @@ export function useWorkspaceGate(
 
   const visibleAgentIds = useVisibleWorkspaceAgentIds({
     workspaceKey,
+    layoutTabs,
     isRouteFocused,
     routeStateKind: routeState.kind,
     hasActiveWorkspace: descriptor !== null,
   });
-  const { uiTabs } = useWorkspaceLayoutTabs(workspaceKey);
   const paneFocusSuspended = useWorkspaceLayoutStore((state) =>
     selectPaneFocusSuspended(state, workspaceKey),
   );
@@ -205,7 +216,7 @@ export function useWorkspaceGate(
     hiddenAgentIds: useWorkspaceLayoutStore(
       (state) => state.hiddenAgentIdsByWorkspace[workspaceKey] ?? EMPTY_AGENT_IDS,
     ),
-    uiTabs,
+    uiTabs: layoutTabs.uiTabs,
     visibleAgentIds,
     routeState,
     isRouteFocused,
@@ -226,12 +237,11 @@ export function useWorkspaceGate(
     router.replace(buildHostRootRoute(serverId) as Href);
   }, [serverId, router]);
 
-  const isGated = isWorkspaceRouteGated(handoff.displayedRouteState);
   return {
-    routeState: handoff.displayedRouteState,
-    isGated,
-    isContentMounted: !isGated || handoff.isHoldingHandoff,
-    isHoldingHandoff: handoff.isHoldingHandoff,
+    ...coverWorkspace({
+      routeState: handoff.displayedRouteState,
+      isHoldingHandoff: handoff.isHoldingHandoff,
+    }),
     revealHolds: handoff.revealHolds,
     isPaneRouteFocused: handoff.isPaneRouteFocused,
     paneFocusSuspended: handoff.effectivePaneFocusSuspended,

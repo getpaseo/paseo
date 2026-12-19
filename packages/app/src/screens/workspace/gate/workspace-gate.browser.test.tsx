@@ -5,8 +5,9 @@ import {
   createPostUnarchiveRevealHolds,
   usePostUnarchiveRevealHold,
 } from "@/screens/workspace/post-unarchive-reveal-holds";
-import { WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
+import { coverWorkspace, WorkspaceGate, type WorkspaceGateState } from "@/screens/workspace/gate";
 import type { SheetPaneHost } from "@/screens/workspace/sheet-pane";
+import type { WorkspaceRouteState } from "@/screens/workspace/workspace-route-state";
 import { WorkspaceProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 
@@ -24,15 +25,13 @@ const noop = () => {};
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
-function gateState(patch: Partial<WorkspaceGateState>): WorkspaceGateState {
+/** The gate as `useWorkspaceGate` describes it for a route, on a focused screen. */
+function gateState(routeState: WorkspaceRouteState, isHoldingHandoff = false): WorkspaceGateState {
   return {
-    routeState: { kind: "ready" },
-    isGated: false,
-    isContentMounted: true,
-    isHoldingHandoff: false,
+    ...coverWorkspace({ routeState, isHoldingHandoff }),
     revealHolds: createPostUnarchiveRevealHolds(),
-    isPaneRouteFocused: true,
-    paneFocusSuspended: false,
+    isPaneRouteFocused: !isHoldingHandoff,
+    paneFocusSuspended: isHoldingHandoff,
     visibleAgentIds: [],
     actions: {
       onRetryHost: noop,
@@ -41,7 +40,6 @@ function gateState(patch: Partial<WorkspaceGateState>): WorkspaceGateState {
       onUnarchiveWorkspace: noop,
       onRetryRecoveryInspection: noop,
     },
-    ...patch,
   };
 }
 
@@ -79,11 +77,12 @@ afterEach(() => {
   container = null;
 });
 
-const LOADING = { kind: "loading", hostName: "Laptop", waitingFor: "cache" } as const;
+const READY: WorkspaceRouteState = { kind: "ready" };
+const LOADING: WorkspaceRouteState = { kind: "loading", hostName: "Laptop", waitingFor: "cache" };
 
 describe("WorkspaceGate", () => {
   it("shows the workspace once the route is ready, holding nothing back", () => {
-    const gate = gateState({});
+    const gate = gateState(READY);
     render(gate);
     expect(query("workspace-content")).not.toBeNull();
     expect(query("workspace-loading")).toBeNull();
@@ -91,30 +90,25 @@ describe("WorkspaceGate", () => {
   });
 
   it("shows the gate instead of the workspace while the route cannot be used", () => {
-    render(gateState({ routeState: LOADING, isGated: true, isContentMounted: false }));
+    render(gateState(LOADING));
     expect(query("workspace-loading")).not.toBeNull();
     expect(query("workspace-content")).toBeNull();
   });
 
   it("mounts the workspace hidden under the gate through a handoff, and lets it hold the reveal", () => {
-    const gate = gateState({ routeState: LOADING, isGated: true, isHoldingHandoff: true });
-    render(gate);
+    const held = gateState(LOADING, true);
+    render(held);
     const content = query("workspace-content");
     if (!content) throw new Error("content is not mounted behind the gate");
     expect(getComputedStyle(content).visibility).toBe("hidden");
     expect(query("workspace-loading")).not.toBeNull();
-    expect(gate.revealHolds.isHeld()).toBe(true);
+    expect(held.revealHolds.isHeld()).toBe(true);
 
-    render({
-      ...gate,
-      routeState: { kind: "ready" },
-      isGated: false,
-      isHoldingHandoff: false,
-    });
+    render({ ...gateState(READY), revealHolds: held.revealHolds });
     // The same node is revealed, not mounted again.
     expect(query("workspace-content")).toBe(content);
     expect(getComputedStyle(content).visibility).toBe("visible");
     expect(query("workspace-loading")).toBeNull();
-    expect(gate.revealHolds.isHeld()).toBe(false);
+    expect(held.revealHolds.isHeld()).toBe(false);
   });
 });
