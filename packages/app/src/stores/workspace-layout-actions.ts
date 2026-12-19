@@ -282,6 +282,8 @@ export interface WorkspaceTabReconcileState {
 export interface WorkspaceTabSnapshot {
   agentsHydrated: boolean;
   terminalsHydrated: boolean;
+  /** True once initial terminal lookup has settled (succeeded or errored); defaults to terminalsHydrated. */
+  terminalsSettled?: boolean;
   activeAgentIds: Iterable<string>;
   /** In the order their tabs open: oldest agent first. */
   autoOpenAgentIds: Iterable<string>;

@@ -1,3 +1,4 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { AgentRunState, ForegroundPromptStart } from "./agent-run-state.js";
 import {
   createAgentSubscriptions,
@@ -260,6 +261,7 @@ function buildAgentManagerSpies() {
       permission: null,
       lastMessage: null,
     }),
+    assertSettingsMutationAllowedDuringSwitch: vi.fn(),
     setAgentMode: vi.fn().mockResolvedValue(undefined),
     setAgentModel: vi.fn().mockResolvedValue(undefined),
     setAgentThinkingOption: vi.fn().mockResolvedValue(undefined),
@@ -984,6 +986,35 @@ async function createAgentMcpServer(
 }
 
 describe("bundled Paseo skill", () => {
+  it("keeps agent launch examples independent of provider models and modes", async () => {
+    const skill = await readFile(
+      new URL("../../../../../skills/paseo/SKILL.md", import.meta.url),
+      "utf8",
+    );
+    const lines = skill.split("\n");
+    const createAgent = lines.find((line) => line.startsWith("**`create_agent`**"));
+    expect(createAgent).toContain("<provider>/<model>");
+    expect(createAgent).not.toMatch(/[\w.-]+\/[\w.-]+/);
+    const commands = lines.filter((line) => line.startsWith("paseo run "));
+    const launches = commands.map((command) => {
+      expect(command).not.toMatch(/--(?:mode|model)(?:=|\s)/);
+      const providers = [...command.matchAll(/--provider(?:=|\s+)(\S+)/g)];
+      expect(providers).toHaveLength(1);
+      const provider = providers[0]?.[1];
+      expect(provider).toBeOneOf(["<provider>", "<provider>/<model>"]);
+      return { provider, command };
+    });
+    const existing = expect.stringContaining("--workspace <workspace-id>");
+    const worktree = expect.stringContaining("--new-workspace worktree");
+    expect(launches).toEqual(
+      expect.arrayContaining([
+        { provider: "<provider>/<model>", command: existing },
+        { provider: "<provider>/<model>", command: worktree },
+        { provider: "<provider>", command: existing },
+      ]),
+    );
+  });
+
   it("documents only advertised create_workspace input names", async () => {
     const server = await createAgentMcpServer({
       agentManager: new BoundaryAgentManagerFake() as AgentManager,
@@ -3702,6 +3733,135 @@ describe("create_agent MCP tool", () => {
       guidance: expect.stringContaining("durable subscription"),
     });
   });
+
+  const subscribedCallerCases = [
+    { callerCanSteer: true, expected: "Do not poll for status", forbidden: "current turn ends" },
+    { callerCanSteer: false, expected: "current turn ends", forbidden: "Do not poll for status" },
+  ];
+
+  async function createSubscribedCallerServer(callerCanSteer: boolean) {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.canSteer.mockReturnValue(callerCanSteer);
+    const parentAgent = {
+      id: "parent-agent",
+      config: {},
+      cwd: existingCwd,
+      workspaceId: "wks_parent",
+      provider: "codex",
+      currentModeId: "full-access",
+    } as ManagedAgent;
+    const childAgent = {
+      id: "child-agent",
+      cwd: existingCwd,
+      lifecycle: "running",
+      currentModeId: null,
+      availableModes: [],
+      config: { title: "Child" },
+    } as ManagedAgent;
+    spies.agentManager.getAgent.mockImplementation((agentId: string) => {
+      if (agentId === "parent-agent") return parentAgent;
+      if (agentId === "child-agent") return childAgent;
+      return null;
+    });
+    spies.agentManager.createAgent.mockResolvedValue(childAgent);
+    return createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      callerAgentId: "parent-agent",
+      logger,
+    });
+  }
+
+  it.each(subscribedCallerCases)(
+    "create_agent tells a subscribed caller who can steer: $callerCanSteer how to wait",
+    async ({ callerCanSteer, expected, forbidden }) => {
+      const server = await createSubscribedCallerServer(callerCanSteer);
+
+      const response = await registeredTool(server, "create_agent").handler({
+        ...subagentCurrentWorkspace(),
+        title: "Child",
+        provider: "codex/gpt-5.4",
+        initialPrompt: "Do work",
+      });
+
+      const guidance = (response.structuredContent as { guidance: string }).guidance;
+      expect(guidance).toContain(expected);
+      expect(guidance).not.toContain(forbidden);
+    },
+  );
+
+  it.each(subscribedCallerCases)(
+    "send_agent_prompt tells a subscribed caller who can steer: $callerCanSteer how to wait",
+    async ({ callerCanSteer, expected, forbidden }) => {
+      const server = await createSubscribedCallerServer(callerCanSteer);
+      await invokeToolWithParsedInput(registeredTool(server, "subscribe_agent"), {
+        agentId: "child-agent",
+      });
+
+      const response = await invokeToolWithParsedInput(
+        registeredTool(server, "send_agent_prompt"),
+        { agentId: "child-agent", prompt: "Follow up" },
+      );
+
+      const guidance = (response.structuredContent as { guidance: string }).guidance;
+      expect(guidance).toContain(expected);
+      expect(guidance).not.toContain(forbidden);
+    },
+  );
+
+  it.each(subscribedCallerCases)(
+    "send_agent_prompt to a connected host tells a subscribed caller who can steer: $callerCanSteer how to wait",
+    async ({ callerCanSteer, expected, forbidden }) => {
+      const { agentManager, agentStorage, spies } = createTestDeps();
+      spies.agentManager.canSteer.mockReturnValue(callerCanSteer);
+      spies.agentManager.getAgent.mockImplementation((agentId: string) =>
+        agentId === "parent-agent"
+          ? ({
+              id: "parent-agent",
+              config: {},
+              cwd: existingCwd,
+              workspaceId: "wks_parent",
+              provider: "codex",
+              currentModeId: "full-access",
+            } as ManagedAgent)
+          : null,
+      );
+      const hostClient = {
+        fetchAgent: async () => ({ agent: { id: "remote-agent", status: "running" } }),
+        sendMessage: async () => ({ deliveryStatus: "queued", guidance: "Queued." }),
+      } as unknown as DaemonClient;
+      const server = await createAgentMcpServer({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager: createOpenCodeManager().manager,
+        callerAgentId: "parent-agent",
+        serverId: "self",
+        hosts: () => ({
+          directory: async () => ({ self: { serverId: "self", label: "Self" }, hosts: [] }),
+          use: (_serverId, action) => action(hostClient),
+        }),
+        logger,
+      });
+      await serverSubscriptions.get(server)!.subscribe({
+        subscriberAgentId: "parent-agent",
+        targetAgentId: "remote-agent",
+        targetServerId: "srv_remote",
+        boundToParent: false,
+        initiallyActive: false,
+        awaitingInitialRun: false,
+      });
+
+      const response = await invokeToolWithParsedInput(
+        registeredTool(server, "send_agent_prompt"),
+        { agentId: "remote-agent", prompt: "Follow up", serverId: "srv_remote" },
+      );
+
+      const guidance = (response.structuredContent as { guidance: string }).guidance;
+      expect(guidance).toContain(expected);
+      expect(guidance).not.toContain(forbidden);
+    },
+  );
 
   it("notifies the caller when a created child finishes its initial turn before the turn start returns", async () => {
     const workdir = await mkdtemp(join(tmpdir(), "mcp-create-fast-child-"));
@@ -6543,6 +6703,7 @@ describe("update_agent MCP tool", () => {
 
   it("updates runtime settings before metadata", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockReturnValue(createManagedAgent({ id: "agent-1" }));
     const server = await createAgentMcpServer({
       agentManager,
       agentStorage,
@@ -6598,8 +6759,38 @@ describe("update_agent MCP tool", () => {
     expect(spies.agentManager.setAgentOptions).not.toHaveBeenCalled();
   });
 
+  it("rejects settings during a provider switch before resuming or applying them", async () => {
+    const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.assertSettingsMutationAllowedDuringSwitch.mockImplementation(() => {
+      throw new Error("Cannot update settings while agent agent-1 is switching providers");
+    });
+    const server = await createAgentMcpServer({
+      agentManager,
+      agentStorage,
+      providerSnapshotManager: createOpenCodeManager().manager,
+      logger,
+    });
+
+    await expect(
+      registeredTool(server, "update_agent").handler({
+        agentId: "agent-1",
+        settings: { modeId: "full-access" },
+      }),
+    ).rejects.toThrow("switching providers");
+    await expect(
+      registeredTool(server, "set_agent_mode").handler({
+        agentId: "agent-1",
+        modeId: "full-access",
+      }),
+    ).rejects.toThrow("switching providers");
+
+    expect(spies.agentManager.resumeAgentFromPersistence).not.toHaveBeenCalled();
+    expect(spies.agentManager.setAgentMode).not.toHaveBeenCalled();
+  });
+
   it("does not update metadata when runtime settings fail", async () => {
     const { agentManager, agentStorage, spies } = createTestDeps();
+    spies.agentManager.getAgent.mockReturnValue(createManagedAgent({ id: "agent-1" }));
     spies.agentManager.setAgentOptions.mockRejectedValue(new Error("unsupported feature"));
     const server = await createAgentMcpServer({
       agentManager,
@@ -6618,7 +6809,6 @@ describe("update_agent MCP tool", () => {
       }),
     ).rejects.toThrow("unsupported feature");
 
-    expect(spies.agentStorage.get).not.toHaveBeenCalled();
     expect(spies.agentManager.updateAgentMetadata).not.toHaveBeenCalled();
   });
 });

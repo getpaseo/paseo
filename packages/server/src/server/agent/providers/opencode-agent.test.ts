@@ -4441,8 +4441,63 @@ describe("OpenCodeAgentClient env", () => {
 });
 
 describe("OpenCode persisted sessions", () => {
-  test("replay hides summaries produced by manual compact", () => {
-    const timeline = __openCodeInternals.buildOpenCodeSessionTimeline([
+  test("shows the screenshot after the tool summary live and in history", async () => {
+    const sessionID = "ses_screenshot";
+    const { parent, openCode } = await createParentSession(sessionID);
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const info = { id: "msg_capture", sessionID, role: "assistant" };
+    const part = {
+      type: "tool",
+      id: "part_capture",
+      sessionID,
+      messageID: info.id,
+      callID: "call_capture",
+      tool: "paseo_browser_screenshot",
+      state: {
+        status: "completed",
+        input: {},
+        output: "Captured browser screenshot.",
+        attachments: [{ type: "file", mime: "image/png", url: `data:image/png;base64,${png}` }],
+      },
+    };
+    openCode.sessionMessagesResponse = { data: [{ info, parts: [part] }] };
+    const live: AgentStreamEvent[] = [];
+    try {
+      openCode.sessionPromptAsyncEvents = [];
+      await parent.startTurn("Capture the page");
+      parent.subscribe((event) => {
+        if (event.type === "timeline") live.push(event);
+      });
+      openCode.emitEvent({ type: "message.part.updated", properties: { part } });
+      openCode.emitEvent({ type: "message.part.updated", properties: { part } });
+      const history = await Array.fromAsync(parent.streamHistory());
+      expect(history).toMatchObject([
+        { item: { type: "tool_call", detail: { output: part.state.output } } },
+        {
+          item: {
+            type: "assistant_message",
+            messageId: "tool-image:call_capture:0",
+            text: expect.stringMatching(/!\[Image\]\(file:.*paseo-attachments.*\.png\)/),
+          },
+        },
+      ]);
+      expect(JSON.stringify(history)).not.toContain(png);
+      const liveItemCount = (type: string) =>
+        live.filter((e) => e.type === "timeline" && e.item.type === type).length;
+      await vi.waitFor(() => expect(liveItemCount("tool_call")).toBe(2));
+      expect(liveItemCount("assistant_message")).toBe(1);
+      expect(live[0]).toMatchObject(history[0]);
+      expect(
+        live.find((e) => e.type === "timeline" && e.item.type === "assistant_message"),
+      ).toMatchObject(history[1]);
+    } finally {
+      await parent.close();
+    }
+  });
+
+  test("replay hides summaries produced by manual compact", async () => {
+    const timeline = await __openCodeInternals.buildOpenCodeSessionTimeline([
       {
         info: {
           id: "msg_compact_user",
@@ -4516,8 +4571,8 @@ describe("OpenCode persisted sessions", () => {
     ]);
   });
 
-  test("replay suppresses OpenCode compaction summary messages", () => {
-    const timeline = __openCodeInternals.buildOpenCodeSessionTimeline([
+  test("replay suppresses OpenCode compaction summary messages", async () => {
+    const timeline = await __openCodeInternals.buildOpenCodeSessionTimeline([
       {
         info: {
           id: "msg_compaction_user",

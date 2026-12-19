@@ -5741,11 +5741,13 @@ dependencies = [
 name = "rn-gpui-enriched-markdown"
 version = "0.1.0"
 dependencies = [
+ "data-url",
  "gpui",
  "log",
  "react-native-gpui",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]

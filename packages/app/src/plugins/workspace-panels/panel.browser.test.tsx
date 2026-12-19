@@ -322,6 +322,26 @@ describe("PluginPanel bottom safe-area inset (browser)", () => {
     expect(queryEl(host, "panel-descendant-insets").textContent).toBe("24|0");
   });
 
+  it("offers Allow on a declined plugin's panel through the shared blocked state", async () => {
+    const plugin = installPanelPlugin("workspace");
+    const opened = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID).open({
+      panelId: "decision",
+    });
+    const host = mountPanel(opened.tabId, INSETS_0);
+    expect(queryEl(host, "panel-bottom-bar")).toBeInstanceOf(HTMLElement);
+
+    await act(async () => {
+      pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "declined");
+      pluginRegistry.pruneDisallowed(SERVER_ID);
+    });
+
+    expect(queryEl(host, "plugin-blocked-state")).toBeInstanceOf(HTMLElement);
+    await act(async () => {
+      queryEl(host, "plugin-blocked-allow").click();
+    });
+    expect(pluginExecutionApprovals.getEffectiveDecision(SERVER_ID, PLUGIN_ID)).toBe("approved");
+  });
+
   it("does not double-pad when nested inside SheetBottomInset", () => {
     const plugin = installPanelPlugin("workspace");
     const opened = pluginWorkspaceLayoutSource(plugin).layout(WORKSPACE_ID).open({

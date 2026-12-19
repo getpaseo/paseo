@@ -68,4 +68,29 @@ describe("useClientActivity on native", () => {
 
     expect(heartbeats).toHaveLength(sentBeforeActivity);
   });
+
+  it("sends heartbeats to the replacement client when the client prop swaps", () => {
+    const first = createConnectedClient();
+    const second = createConnectedClient();
+    const { rerender } = renderHook(
+      ({ client }) =>
+        useClientActivity({ client, focusedAgentId: "agent-1", focusedTerminalId: null }),
+      { initialProps: { client: first.client } },
+    );
+    const firstCountBeforeSwap = first.heartbeats.length;
+
+    // Simulate the retired first client throwing if a stale reference calls sendHeartbeat.
+    (first.client as unknown as { sendHeartbeat: () => void }).sendHeartbeat = () => {
+      throw new Error("Transport not connected (status: connected)");
+    };
+
+    rerender({ client: second.client });
+
+    expect(first.heartbeats).toHaveLength(firstCountBeforeSwap);
+    expect(second.heartbeats.length).toBeGreaterThanOrEqual(1);
+    expect(second.heartbeats.at(-1)).toMatchObject({
+      deviceType: "mobile",
+      focusedAgentId: "agent-1",
+    });
+  });
 });

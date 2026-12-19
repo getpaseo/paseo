@@ -1,24 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { createAssistantImageAcquisitionCache } from "@/assistant-image/acquisition-cache";
-import {
-  retainAttachmentForGarbageCollection,
-  retainPinnedUploadAttachmentId,
-} from "@/attachments/gc-retention";
-import { findExistingAttachment, persistAttachmentFromBytes } from "@/attachments/service";
+import { acquireDaemonUploadedImage, buildCacheKey } from "./daemon-uploaded-image";
 import type { AttachmentMetadata } from "@/attachments/types";
-import { buildDaemonUploadAttachmentId } from "@/attachments/utils";
-import { resolveFilePreviewReadTarget } from "@/file-explorer/preview-target";
 import type { DaemonUploadedImageAttachment } from "@/types/stream";
-
-const uploadedImageCache = createAssistantImageAcquisitionCache<AttachmentMetadata>({
-  capacity: 200,
-  onRetain: (attachment) => retainAttachmentForGarbageCollection(attachment.id),
-});
-
-function buildCacheKey(serverId: string | undefined, image: DaemonUploadedImageAttachment): string {
-  return [serverId ?? "local", image.id, image.path].join("\u0000");
-}
 
 /**
  * Loads daemon-stored uploaded images through `client.readFile` (binary chunked stream),
@@ -46,35 +30,8 @@ export function useDaemonUploadedImages(input: {
     let cancelled = false;
     const releases: (() => void)[] = [];
     for (const image of imagesRef.current) {
-      const target = resolveFilePreviewReadTarget({ path: image.path });
-      if (!target) {
-        continue;
-      }
       const cacheKey = buildCacheKey(serverId, image);
-      const localId = buildDaemonUploadAttachmentId(serverId, image.id);
-      const retained = uploadedImageCache.acquireRetained(cacheKey, async () => {
-        const existing = await findExistingAttachment({
-          id: localId,
-          mimeType: image.mimeType,
-          fileName: image.fileName,
-        });
-        if (
-          existing &&
-          (image.size <= 0 || existing.byteSize == null || existing.byteSize === image.size)
-        ) {
-          void retainPinnedUploadAttachmentId(existing.id);
-          return existing;
-        }
-        const file = await client.readFile(target.cwd, target.path);
-        const persisted = await persistAttachmentFromBytes({
-          id: localId,
-          bytes: file.bytes,
-          mimeType: image.mimeType || file.mime,
-          fileName: image.fileName,
-        });
-        void retainPinnedUploadAttachmentId(persisted.id);
-        return persisted;
-      });
+      const retained = acquireDaemonUploadedImage({ client, image, serverId });
       releases.push(retained.release);
 
       void retained.promise
