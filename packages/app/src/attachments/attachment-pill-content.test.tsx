@@ -26,4 +26,22 @@ describe("agent attachment pill content", () => {
     expect(content.title).toBe("Plugin attachments");
     expect(content.subtitle).toBe("Linear issue ENG-123");
   });
+
+  it("labels uploaded audio as audio and other uploads by their type", () => {
+    const upload = {
+      type: "uploaded_file" as const,
+      id: "file-1",
+      fileName: "note.m4a",
+      mimeType: "audio/mp4",
+      size: 2,
+      path: "/uploads/note.m4a",
+    };
+
+    expect(getAgentAttachmentPillContent({ ...upload, role: "audio" }, i18n.t)).toEqual(
+      expect.objectContaining({ title: "note.m4a", subtitle: "Audio · M4A" }),
+    );
+    expect(getAgentAttachmentPillContent(upload, i18n.t)).toEqual(
+      expect.objectContaining({ title: "note.m4a", subtitle: "M4A" }),
+    );
+  });
 });

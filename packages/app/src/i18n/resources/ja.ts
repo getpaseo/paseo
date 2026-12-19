@@ -284,6 +284,7 @@ export const ja: TranslationResources = {
       addImage: "画像を追加",
       pasteImage: "画像を貼り付け",
       addFile: "ファイルをアップロード",
+      addAudio: "音声を追加",
       addIssueOrPr: "イシューまたはPRを追加",
       addIssueOrPr_mr: "イシューまたはMRを追加",
       attachPluginSource: "{{source}}を添付",
@@ -318,6 +319,7 @@ export const ja: TranslationResources = {
         "現在のクリップボードに画像がありません。キーボードから貼り付けてみてください。",
       pasteImageFailed: "画像を貼り付けられませんでした",
       fileTooLarge: "{{fileName}}が大きすぎます（最大{{size}}）",
+      notAudioFile: "{{fileName}}は音声ファイルではありません",
     },
     providerSwitch: {
       switchingNextMessage: "次のメッセージで {{provider}} に切り替えます",
@@ -474,6 +476,7 @@ export const ja: TranslationResources = {
       textAttachment: "テキスト添付ファイル",
       text: "テキスト",
       file: "ファイル",
+      audio: "音声",
     },
     speak: {
       header: "読み上げ済み",

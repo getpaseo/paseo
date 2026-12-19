@@ -284,6 +284,7 @@ export const es: TranslationResources = {
       addImage: "Agregar imagen",
       pasteImage: "Pegar imagen",
       addFile: "Upload file",
+      addAudio: "Añadir audio",
       addIssueOrPr: "Agregar problema oPR",
       addIssueOrPr_mr: "Agregar problema o MR",
       attachPluginSource: "Adjuntar {{source}}",
@@ -318,6 +319,7 @@ export const es: TranslationResources = {
         "No hay ninguna imagen en el portapapeles actual. Prueba a pegar desde el teclado.",
       pasteImageFailed: "No se pudo pegar la imagen",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      notAudioFile: "{{fileName}} no es un archivo de audio",
     },
     providerSwitch: {
       switchingNextMessage: "Cambiando a {{provider}} en el próximo mensaje",
@@ -474,6 +476,7 @@ export const es: TranslationResources = {
       textAttachment: "Adjunto de texto",
       text: "Texto",
       file: "Archivo",
+      audio: "Audio",
     },
     speak: {
       header: "Habló",

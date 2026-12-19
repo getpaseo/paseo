@@ -110,7 +110,7 @@ import {
   renderProviderImageOutputAsAssistantMarkdown,
 } from "./provider-image-output.js";
 import { runProviderTurn } from "./provider-runner.js";
-import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
+import { refuseAudioBlock, renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { composeSystemPromptParts } from "../system-prompt.js";
 import { normalizeProviderReplayTimestamp } from "../provider-history-timestamps.js";
 import { revertOpenCodeConversationAndFiles } from "./opencode/rewind.js";
@@ -1062,6 +1062,7 @@ function buildOpenCodePromptParts(
       });
       continue;
     }
+    if (part.type === "audio") refuseAudioBlock();
     output.push({ type: "text", text: renderPromptAttachmentAsText(part) });
   }
   return output;
@@ -1078,6 +1079,9 @@ function buildOpenCodeUserTimelineText(prompt: AgentPromptInput): string {
       }
       if (part.type === "image") {
         return "[Image]";
+      }
+      if (part.type === "audio") {
+        return "[Audio]";
       }
       return renderPromptAttachmentAsText(part);
     })

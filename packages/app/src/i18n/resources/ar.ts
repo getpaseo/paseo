@@ -287,6 +287,7 @@ export const ar: TranslationResources = {
       addImage: "أضف صورة",
       pasteImage: "لصق صورة",
       addFile: "Upload file",
+      addAudio: "إضافة صوت",
       addIssueOrPr: "أضف مشكلة أو PR",
       addIssueOrPr_mr: "أضف مشكلة أو MR",
       attachPluginSource: "إرفاق {{source}}",
@@ -323,6 +324,7 @@ export const ar: TranslationResources = {
       noClipboardImage: "لا توجد صورة في الحافظة الحالية. جرّب اللصق من لوحة المفاتيح.",
       pasteImageFailed: "تعذر لصق الصورة",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
+      notAudioFile: "{{fileName}} ليس ملفًا صوتيًا",
     },
     providerSwitch: {
       switchingNextMessage: "التبديل إلى {{provider}} في الرسالة التالية",
@@ -476,6 +478,7 @@ export const ar: TranslationResources = {
       textAttachment: "مرفق النص",
       text: "نص",
       file: "ملف",
+      audio: "صوت",
     },
     speak: {
       header: "تكلم",

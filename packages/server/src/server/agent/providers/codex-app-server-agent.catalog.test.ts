@@ -53,3 +53,31 @@ describe("Codex model catalog reasoning efforts", () => {
     ]);
   });
 });
+
+describe("Codex model catalog input modalities", () => {
+  test("carries what each model hears from model/list", async () => {
+    const appServer = createFakeCodexAppServer({
+      "model/list": () => ({
+        data: [
+          { id: "hears-audio", inputModalities: ["text", "image", "audio"] },
+          { id: "sees-images", inputModalities: ["text", "image"] },
+          { id: "unstated" },
+        ],
+      }),
+    });
+    const client = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+      appServerProcess: {
+        resolvePrefix: async () => ({ command: "codex", args: [] }),
+        spawn: () => appServer.child,
+      },
+    });
+    Object.assign(client, { autoReviewEnabledPromise: Promise.resolve(false) });
+
+    const { models } = await client.fetchCatalog({ scope: "global", force: true });
+    expect(models.map(({ id, inputModalities }) => ({ id, inputModalities }))).toEqual([
+      { id: "hears-audio", inputModalities: ["text", "image", "audio"] },
+      { id: "sees-images", inputModalities: ["text", "image"] },
+      { id: "unstated", inputModalities: undefined },
+    ]);
+  });
+});

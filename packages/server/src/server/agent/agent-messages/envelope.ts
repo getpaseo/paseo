@@ -258,7 +258,7 @@ export function parseAgentMessage(text: string): AgentMessage | null {
 }
 
 function renderMessageText(block: AgentPromptContentBlock): string[] {
-  if (block.type === "image") return [];
+  if (block.type === "image" || block.type === "audio") return [];
   if (block.type === "text") return [block.text];
   return [renderPromptAttachmentAsText(block)];
 }

@@ -136,7 +136,7 @@ import {
   resolveProviderLaunch,
   type ProviderRuntimeSettings,
 } from "../provider-launch-config.js";
-import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
+import { refuseAudioBlock, renderPromptAttachmentAsText } from "../prompt-attachments.js";
 import { appendOrReplaceGrowingAssistantMessage, runProviderTurn } from "./provider-runner.js";
 import { resolveResumeProcessCwd } from "./resume-process-cwd.js";
 import {
@@ -4568,6 +4568,8 @@ function toACPContentBlocks(prompt: AgentPromptInput): ContentBlock[] {
       case "image":
         contentBlocks.push({ type: "image", data: block.data, mimeType: block.mimeType });
         break;
+      case "audio":
+        return refuseAudioBlock();
       default:
         contentBlocks.push({ type: "text", text: renderPromptAttachmentAsText(block) });
         break;

@@ -60,6 +60,7 @@ import {
   startCreatedAgentInitialPrompt,
 } from "./agent-prompt.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
+import { AUDIO_INPUT_NOT_ACCEPTED_MESSAGE } from "./prompt-attachments.js";
 import {
   ensureAgentLoaded,
   ensureUnarchivedAgentLoaded,
@@ -21593,6 +21594,100 @@ test("direct streamAgent publishes canonical user_message before turn_started an
   } finally {
     unsubscribe();
     await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+class AudioProbeSession extends TestAgentSession {
+  readonly prompts: AgentPromptInput[] = [];
+  readonly acceptsAudioInput?: () => boolean;
+
+  constructor(config: AgentSessionConfig, hearsAudio: boolean | undefined) {
+    super(config);
+    if (hearsAudio !== undefined) this.acceptsAudioInput = () => hearsAudio;
+  }
+
+  override async startTurn(prompt?: AgentPromptInput): Promise<{ turnId: string }> {
+    if (prompt !== undefined) this.prompts.push(prompt);
+    return await super.startTurn();
+  }
+}
+
+async function createAudioProbeAgent(hearsAudio: boolean | undefined) {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-audio-"));
+  let session: AudioProbeSession | null = null;
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+          session = new AudioProbeSession(config, hearsAudio);
+          return session;
+        }
+      })(),
+    },
+    logger,
+  });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  if (!session) throw new Error("Expected a session");
+  return { manager, agentId: agent.id, workdir, session: session as AudioProbeSession };
+}
+
+const AUDIO_PROMPT: AgentPromptInput = [
+  { type: "text", text: "What word did the audio say?" },
+  { type: "audio", data: "bTRh", mimeType: "audio/mp4", fileName: "note.m4a" },
+];
+
+test.each([
+  ["a session without an audio answer", undefined],
+  ["a session whose model does not hear audio", false],
+])("%s gets no audio prompt; the turn fails with a clear error", async (_name, hearsAudio) => {
+  const { manager, agentId, workdir, session } = await createAudioProbeAgent(hearsAudio);
+  try {
+    const drain = async () => {
+      for await (const _event of manager.streamAgent(agentId, AUDIO_PROMPT, {
+        clientMessageId: "audio-1",
+      })) {
+      }
+    };
+    await expect(drain()).rejects.toThrow(AUDIO_INPUT_NOT_ACCEPTED_MESSAGE);
+    expect(session.prompts).toEqual([]);
+    const timeline = await manager.getTimeline(agentId);
+    expect(timeline).toContainEqual(
+      expect.objectContaining({ type: "user_message", clientMessageId: "audio-1" }),
+    );
+    expect(JSON.stringify(timeline)).toContain(AUDIO_INPUT_NOT_ACCEPTED_MESSAGE);
+    await expect(manager.steerAgentRun(agentId, AUDIO_PROMPT)).rejects.toThrow(
+      AUDIO_INPUT_NOT_ACCEPTED_MESSAGE,
+    );
+  } finally {
+    await manager.closeAgent(agentId);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a session that hears audio gets the audio, and the message records it apart from images", async () => {
+  const { manager, agentId, workdir, session } = await createAudioProbeAgent(true);
+  const image = { id: "img", fileName: "a.png", mimeType: "image/png", size: 1, path: "/u/a.png" };
+  const audio = { id: "aud", fileName: "note.m4a", mimeType: "audio/mp4", size: 3, path: "/u/n" };
+  try {
+    for await (const _event of manager.streamAgent(agentId, AUDIO_PROMPT, {
+      clientMessageId: "audio-2",
+      uploadedImages: [image, audio],
+    })) {
+    }
+    expect(session.prompts).toEqual([AUDIO_PROMPT]);
+    expect(await manager.getTimeline(agentId)).toContainEqual(
+      expect.objectContaining({
+        type: "user_message",
+        clientMessageId: "audio-2",
+        images: [image],
+        audio: [audio],
+      }),
+    );
+  } finally {
+    await manager.closeAgent(agentId);
     rmSync(workdir, { recursive: true, force: true });
   }
 });

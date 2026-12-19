@@ -18,6 +18,27 @@ describe("provider snapshot message schemas", () => {
     expect(parsed.enabled).toBe(true);
   });
 
+  test("keeps the input modalities a model reports", () => {
+    const parsed = ProviderSnapshotEntrySchema.parse({
+      provider: "codex",
+      status: "ready",
+      models: [
+        {
+          provider: "codex",
+          id: "hears-audio",
+          label: "Hears audio",
+          inputModalities: ["text", "image", "audio"],
+        },
+        { provider: "codex", id: "unstated", label: "Unstated" },
+      ],
+    });
+
+    expect(parsed.models?.map((model) => model.inputModalities)).toEqual([
+      ["text", "image", "audio"],
+      undefined,
+    ]);
+  });
+
   test("preserves disabled provider snapshot entries", () => {
     const parsed = ProviderSnapshotEntrySchema.parse({
       provider: "claude",

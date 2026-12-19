@@ -2,12 +2,13 @@ import type { ReactNode } from "react";
 import type { TFunction } from "i18next";
 import React from "react";
 import CircleDot from "lucide-react-native/icons/circle-dot";
+import FileMusic from "lucide-react-native/icons/file-music";
 import FileText from "lucide-react-native/icons/file-text";
 import GitPullRequest from "lucide-react-native/icons/git-pull-request";
 import MessageSquareCode from "lucide-react-native/icons/message-square-code";
 import MousePointer2 from "lucide-react-native/icons/mouse-pointer-2";
 import { withUnistyles } from "react-native-unistyles";
-import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import type { AgentAttachment, UploadedFileAttachment } from "@getpaseo/protocol/messages";
 import type {
   WorkspaceComposerAttachment,
   WorkspaceFileComposerAttachment,
@@ -103,12 +104,30 @@ export function getAgentAttachmentPillContent(
         subtitle: getTextAttachmentSubtitle(attachment, t),
       };
     case "uploaded_file":
-      return {
-        icon: attachmentFileIcon,
-        title: attachment.fileName,
-        subtitle: getFileTypeLabel(attachment.fileName) ?? t("message.attachments.file"),
-      };
+      return getUploadedFilePillContent(attachment, t);
   }
+}
+
+/** An uploaded file's chip; audio sent for the model to hear reads as audio, not as a file. */
+export function getUploadedFilePillContent(
+  attachment: UploadedFileAttachment,
+  t: TFunction,
+): AttachmentPillContent {
+  const typeLabel = getFileTypeLabel(attachment.fileName);
+  if (attachment.role === "audio") {
+    return {
+      icon: attachmentAudioIcon,
+      title: attachment.fileName,
+      subtitle: typeLabel
+        ? `${t("message.attachments.audio")} · ${typeLabel}`
+        : t("message.attachments.audio"),
+    };
+  }
+  return {
+    icon: attachmentFileIcon,
+    title: attachment.fileName,
+    subtitle: typeLabel ?? t("message.attachments.file"),
+  };
 }
 
 export function getWorkspaceAttachmentPillContent(
@@ -190,6 +209,7 @@ export function getForgeItemPillContent(item: ForgeSearchItem): AttachmentPillCo
 }
 
 const ThemedAttachmentFileText = withUnistyles(FileText);
+const ThemedAttachmentFileMusic = withUnistyles(FileMusic);
 const ThemedAttachmentGitPullRequest = withUnistyles(GitPullRequest);
 const ThemedAttachmentCircleDot = withUnistyles(CircleDot);
 const ThemedAttachmentMessageSquareCode = withUnistyles(MessageSquareCode);
@@ -208,6 +228,9 @@ const attachmentGithubIssueIcon = (
 );
 const attachmentFileIcon = (
   <ThemedAttachmentFileText size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />
+);
+const attachmentAudioIcon = (
+  <ThemedAttachmentFileMusic size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />
 );
 const attachmentBrowserIcon = (
   <ThemedAttachmentMousePointer size={ICON_SIZE.sm} uniProps={iconForegroundMutedMapping} />

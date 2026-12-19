@@ -68,7 +68,7 @@ import {
   type ProviderRuntimeSettings,
   type ResolvedProviderLaunch,
 } from "../../provider-launch-config.js";
-import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
+import { refuseAudioBlock, renderPromptAttachmentAsText } from "../../prompt-attachments.js";
 import { composeAgentSystemPrompt } from "../../system-prompt.js";
 import {
   buildBinaryDiagnosticRows,
@@ -449,6 +449,8 @@ async function convertPromptInput(
       }
       continue;
     }
+
+    if (block.type === "audio") refuseAudioBlock();
 
     textParts.push(renderPromptAttachmentAsText(block));
   }
