@@ -130,5 +130,29 @@ internal class PreparedSegmentStore(
     private const val WIDTH_TOLERANCE_PX = 1f
 
     val shared = PreparedSegmentStore()
+
+    fun buildKey(
+      context: Context,
+      markdown: String,
+      style: StyleConfig,
+      md4cFlags: Md4cFlags,
+      isGFM: Boolean,
+      linkRegex: LinkRegexConfig?,
+      inlineCodeLinkRegex: LinkRegexConfig?,
+      allowFontScaling: Boolean,
+      maxFontSizeMultiplier: Float,
+    ): Key =
+      Key(
+        markdown = markdown,
+        style = style,
+        md4cFlags = md4cFlags,
+        isGFM = isGFM,
+        linkRegex = linkRegex,
+        inlineCodeLinkRegex = inlineCodeLinkRegex,
+        allowFontScaling = allowFontScaling,
+        maxFontSizeMultiplier = maxFontSizeMultiplier,
+        effectiveFontScale = resolveEffectiveFontScale(context, allowFontScaling, maxFontSizeMultiplier),
+        layoutDirection = context.resources.configuration.layoutDirection,
+      )
   }
 }

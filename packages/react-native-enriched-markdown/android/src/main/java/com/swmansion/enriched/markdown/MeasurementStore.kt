@@ -43,6 +43,8 @@ import com.swmansion.enriched.markdown.utils.common.getStringOrDefault
 import com.swmansion.enriched.markdown.utils.common.parseImageRequestHeaders
 import com.swmansion.enriched.markdown.utils.common.parseLinkPillContent
 import com.swmansion.enriched.markdown.utils.common.parseLinkRecognition
+import com.swmansion.enriched.markdown.utils.text.LocalImageAsyncLoader
+import com.swmansion.enriched.markdown.utils.text.LocalImageLoader
 import com.swmansion.enriched.markdown.utils.text.extensions.replaceMathSpansWithPlaceholders
 import com.swmansion.enriched.markdown.utils.text.extensions.withMathSpansReplacedForMeasurement
 import com.swmansion.enriched.markdown.utils.text.span.prepareWidthAwareSpans
@@ -191,6 +193,7 @@ object MeasurementStore {
       splitTableSegments,
       Parser.shared,
       PreparedSegmentStore.shared,
+      LocalImageLoader.defaultAsyncLoader,
     )
 
   internal fun getMeasureById(
@@ -204,6 +207,7 @@ object MeasurementStore {
     splitTableSegments: Boolean,
     parser: Parser,
     preparedStore: PreparedSegmentStore,
+    localImageLoader: LocalImageAsyncLoader = LocalImageLoader.defaultAsyncLoader,
   ): Long {
     // Early exit for empty markdown. Honor widthMode here too: empty content has
     // zero intrinsic width, so only fill when the width is EXACTLY assigned -
@@ -226,7 +230,7 @@ object MeasurementStore {
       }
     }
 
-    val size = getMeasureByIdInternal(context, id, width, props, splitTableSegments, parser, preparedStore)
+    val size = getMeasureByIdInternal(context, id, width, props, splitTableSegments, parser, preparedStore, localImageLoader)
 
     // Honor the Yoga width contract. When the parent assigns an exact width
     // (flex child, alignItems: stretch, explicit width / width: "100%"), fill it
@@ -326,6 +330,7 @@ object MeasurementStore {
     splitTableSegments: Boolean,
     parser: Parser,
     preparedStore: PreparedSegmentStore,
+    localImageLoader: LocalImageAsyncLoader,
   ): Long {
     val (allowFontScaling, maxFontSizeMultiplier) = resolveFontScalingSettings(id, props)
 
@@ -362,6 +367,7 @@ object MeasurementStore {
         maxFontSizeMultiplier,
         parser,
         preparedStore,
+        localImageLoader,
       )
     sizes.put(key, size)
     if (id != null) {
@@ -381,6 +387,7 @@ object MeasurementStore {
     maxFontSizeMultiplier: Float,
     parser: Parser,
     preparedStore: PreparedSegmentStore,
+    localImageLoader: LocalImageAsyncLoader,
   ): Long {
     if (splitTableSegments) {
       return measureAndCacheSplit(
@@ -393,6 +400,7 @@ object MeasurementStore {
         maxFontSizeMultiplier,
         parser,
         preparedStore,
+        localImageLoader,
       )
     }
 
@@ -557,6 +565,7 @@ object MeasurementStore {
     maxFontSizeMultiplier: Float,
     parser: Parser,
     preparedStore: PreparedSegmentStore,
+    localImageLoader: LocalImageAsyncLoader,
   ): Long {
     val isStreaming = props.getBooleanOrDefault("streamingAnimation", false)
 
@@ -630,7 +639,16 @@ object MeasurementStore {
       style.imageRequestHeaders = parseImageRequestHeaders(props.getArrayOrNull("imageRequestHeaders"))
       style.linkPillContent = parseLinkPillContent(props.getArrayOrNull("linkPillContent"))
       val segments = splitASTIntoSegments(ast)
-      val renderedSegments = MarkdownSegmentRenderer.render(segments, style, context, null, null, measureOnly = true)
+      val renderedSegments =
+        MarkdownSegmentRenderer.render(
+          segments,
+          style,
+          context,
+          null,
+          null,
+          measureOnly = true,
+          localImageLoader = localImageLoader,
+        )
 
       val mathHeightByIndex = HashMap<Int, Float>()
       val mathSegmentIndices = mutableListOf<Int>()
@@ -735,7 +753,8 @@ object MeasurementStore {
         data[id] = MeasurementParams(width, result, null, PaintParams(Typeface.DEFAULT, fontSize), propsHash)
         if (!isStreaming && !preparedStore.isMounted(id)) {
           val preparedKey =
-            PreparedSegmentStore.Key(
+            PreparedSegmentStore.buildKey(
+              context = context,
               markdown = markdown,
               style = style,
               md4cFlags = md4cFlags,
@@ -744,8 +763,6 @@ object MeasurementStore {
               inlineCodeLinkRegex = linkRecognition.inlineCode,
               allowFontScaling = allowFontScaling,
               maxFontSizeMultiplier = maxFontSizeMultiplier,
-              effectiveFontScale = fontScale,
-              layoutDirection = context.resources.configuration.layoutDirection,
             )
           preparedStore.put(id, preparedKey, width, renderedSegments)
         }

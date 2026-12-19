@@ -32,6 +32,8 @@ import com.swmansion.enriched.markdown.utils.common.LinkRegexConfig
 import com.swmansion.enriched.markdown.utils.common.StreamingMarkdownFilter
 import com.swmansion.enriched.markdown.utils.common.TableStreamingMode
 import com.swmansion.enriched.markdown.utils.common.isReducedMotionEnabled
+import com.swmansion.enriched.markdown.utils.text.LocalImageAsyncLoader
+import com.swmansion.enriched.markdown.utils.text.LocalImageLoader
 import com.swmansion.enriched.markdown.utils.text.TailFadeInAnimator
 import com.swmansion.enriched.markdown.utils.text.view.ImagePressHost
 import com.swmansion.enriched.markdown.utils.text.view.SelectionMenuConfig
@@ -43,9 +45,10 @@ class EnrichedMarkdown internal constructor(
   context: Context,
   private val parser: Parser,
   private val preparedStore: PreparedSegmentStore,
+  private val localImageLoader: LocalImageAsyncLoader = LocalImageLoader.defaultAsyncLoader,
 ) : ContainerNodeView(context),
   ImagePressHost {
-  constructor(context: Context) : this(context, Parser.shared, PreparedSegmentStore.shared)
+  constructor(context: Context) : this(context, Parser.shared, PreparedSegmentStore.shared, LocalImageLoader.defaultAsyncLoader)
 
   private enum class DirtyFlag {
     RECREATE_SEGMENTS,
@@ -422,7 +425,8 @@ class EnrichedMarkdown internal constructor(
           MeasurementStore.contentBoxWidthPx(id) ?: 0f
         }
       val preparedKey =
-        PreparedSegmentStore.Key(
+        PreparedSegmentStore.buildKey(
+          context = context,
           markdown = markdown,
           style = style,
           md4cFlags = md4cFlags,
@@ -431,8 +435,6 @@ class EnrichedMarkdown internal constructor(
           inlineCodeLinkRegex = inlineCodeLinkRegex,
           allowFontScaling = allowFontScaling,
           maxFontSizeMultiplier = maxFontSizeMultiplier,
-          effectiveFontScale = resolveEffectiveFontScale(context, allowFontScaling, maxFontSizeMultiplier),
-          layoutDirection = context.resources.configuration.layoutDirection,
         )
       val preparedSegments = preparedStore.take(id, preparedKey, expectedWidthPx)
       if (preparedSegments != null) {
@@ -473,6 +475,7 @@ class EnrichedMarkdown internal constructor(
           onLinkPressCallback,
           onLinkLongPressCallback,
           onLatexError = latexErrorReporter,
+          localImageLoader = localImageLoader,
         )
 
       applyRenderedSegments(renderedSegments, hasPendingCodeBlock)

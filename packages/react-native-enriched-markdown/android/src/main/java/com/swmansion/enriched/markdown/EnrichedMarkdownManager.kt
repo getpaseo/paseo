@@ -33,15 +33,18 @@ import com.swmansion.enriched.markdown.utils.common.parseLinkPillContent
 import com.swmansion.enriched.markdown.utils.common.parseLinkRecognition
 import com.swmansion.enriched.markdown.utils.common.parseMd4cFlags
 import com.swmansion.enriched.markdown.utils.common.parseSelectionMenuConfig
+import com.swmansion.enriched.markdown.utils.text.LocalImageAsyncLoader
+import com.swmansion.enriched.markdown.utils.text.LocalImageLoader
 import com.swmansion.enriched.markdown.utils.text.interaction.TaskListToggleUtils
 
 @ReactModule(name = EnrichedMarkdownManager.NAME)
 class EnrichedMarkdownManager internal constructor(
   private val parser: Parser,
   private val preparedStore: PreparedSegmentStore,
+  private val localImageLoader: LocalImageAsyncLoader = LocalImageLoader.defaultAsyncLoader,
 ) : SimpleViewManager<EnrichedMarkdown>(),
   EnrichedMarkdownManagerInterface<EnrichedMarkdown> {
-  constructor() : this(Parser.shared, PreparedSegmentStore.shared)
+  constructor() : this(Parser.shared, PreparedSegmentStore.shared, LocalImageLoader.defaultAsyncLoader)
 
   private val mDelegate: ViewManagerDelegate<EnrichedMarkdown> = EnrichedMarkdownManagerDelegate(this)
 
@@ -49,10 +52,11 @@ class EnrichedMarkdownManager internal constructor(
 
   override fun getName(): String = NAME
 
-  internal fun createViewForTest(context: Context): EnrichedMarkdown = EnrichedMarkdown(context, parser, preparedStore)
+  internal fun createViewForTest(context: Context): EnrichedMarkdown =
+    EnrichedMarkdown(context, parser, preparedStore, localImageLoader)
 
   override fun createViewInstance(reactContext: ThemedReactContext): EnrichedMarkdown {
-    val view = EnrichedMarkdown(reactContext, parser, preparedStore)
+    val view = EnrichedMarkdown(reactContext, parser, preparedStore, localImageLoader)
     view.onContextMenuItemPressCallback = { itemText, selectedText, selectionStart, selectionEnd ->
       emitContextMenuItemPress(view, itemText, selectedText, selectionStart, selectionEnd)
     }
@@ -413,6 +417,7 @@ class EnrichedMarkdownManager internal constructor(
       splitTableSegments = true,
       parser = parser,
       preparedStore = preparedStore,
+      localImageLoader = localImageLoader,
     )
   }
 

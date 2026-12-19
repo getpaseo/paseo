@@ -28,6 +28,7 @@ import com.swmansion.enriched.markdown.spans.StrongSpan
 import com.swmansion.enriched.markdown.test.TestAstFactory
 import com.swmansion.enriched.markdown.utils.common.LinkRegexConfig
 import com.swmansion.enriched.markdown.utils.text.ImageCache
+import com.swmansion.enriched.markdown.utils.text.LocalImageAsyncLoader
 import com.swmansion.enriched.markdown.utils.text.LocalImageLoader
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -45,6 +46,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -78,10 +80,13 @@ class EnrichedMarkdownPreparedRenderTest {
     val manager: EnrichedMarkdownManager,
   )
 
-  private fun harness(buildAst: (String) -> MarkdownASTNode): Harness {
+  private fun harness(
+    localImageLoader: LocalImageAsyncLoader = LocalImageLoader.defaultAsyncLoader,
+    buildAst: (String) -> MarkdownASTNode,
+  ): Harness {
     val parser = CountingParser(buildAst)
     val preparedStore = PreparedSegmentStore()
-    return Harness(parser, preparedStore, EnrichedMarkdownManager(parser, preparedStore))
+    return Harness(parser, preparedStore, EnrichedMarkdownManager(parser, preparedStore, localImageLoader))
   }
 
   @Before
@@ -296,38 +301,47 @@ class EnrichedMarkdownPreparedRenderTest {
   }
 
   @Test
-  fun mismatchedPropsWidthOrFontScaleDoesNotReuseStalePreparedSegments() {
+  fun mismatchedMarkdownDoesNotReusePreparedSegments() {
     val h = harness { md -> document(TestAstFactory.paragraph(TestAstFactory.text(md))) }
     val style = buildFullStyleMap()
 
-    // 1. Mismatched markdown prop
     measureView(h, 301, measureProps("Old markdown", style), widthPx = 360f)
-    val viewMismatchMarkdown = createView(h, 301, "New markdown", style)
-    viewMismatchMarkdown.commitProps()
-    assertEquals(1, viewMismatchMarkdown.childCount)
-    assertEquals("New markdown", (viewMismatchMarkdown.getChildAt(0) as EnrichedMarkdownInternalText).text.toString())
+    val view = createView(h, 301, "New markdown", style)
+    view.commitProps()
+    assertEquals(1, view.childCount)
+    assertEquals("New markdown", (view.getChildAt(0) as EnrichedMarkdownInternalText).text.toString())
     assertEquals(2, h.parser.parseCount.get())
-    viewMismatchMarkdown.cleanup()
+    view.cleanup()
+  }
 
-    // 2. Mismatched layout width (view laid out at a different width before commitProps)
+  @Test
+  fun mismatchedWidthDoesNotReusePreparedSegments() {
+    val h = harness { md -> document(TestAstFactory.paragraph(TestAstFactory.text(md))) }
+    val style = buildFullStyleMap()
+
     measureView(h, 302, measureProps("Width check", style), widthPx = 360f)
-    val viewMismatchWidth = createView(h, 302, "Width check", style)
-    viewMismatchWidth.layout(0, 0, 500, 100)
-    viewMismatchWidth.commitProps()
-    assertEquals(1, viewMismatchWidth.childCount)
-    assertEquals("Width check", (viewMismatchWidth.getChildAt(0) as EnrichedMarkdownInternalText).text.toString())
-    assertEquals(4, h.parser.parseCount.get())
-    viewMismatchWidth.cleanup()
+    val view = createView(h, 302, "Width check", style)
+    view.layout(0, 0, 500, 100)
+    view.commitProps()
+    assertEquals(1, view.childCount)
+    assertEquals("Width check", (view.getChildAt(0) as EnrichedMarkdownInternalText).text.toString())
+    assertEquals(2, h.parser.parseCount.get())
+    view.cleanup()
+  }
 
-    // 3. Mismatched font scale
+  @Test
+  fun mismatchedFontScaleDoesNotReusePreparedSegments() {
+    val h = harness { md -> document(TestAstFactory.paragraph(TestAstFactory.text(md))) }
+    val style = buildFullStyleMap()
+
     measureView(h, 303, measureProps("Font scale check", style, allowFontScaling = true), widthPx = 360f)
     RuntimeEnvironment.getApplication().resources.configuration.fontScale = 1.5f
-    val viewMismatchFontScale = createView(h, 303, "Font scale check", style, allowFontScaling = true)
-    viewMismatchFontScale.commitProps()
-    assertEquals(1, viewMismatchFontScale.childCount)
-    assertEquals("Font scale check", (viewMismatchFontScale.getChildAt(0) as EnrichedMarkdownInternalText).text.toString())
-    assertEquals(6, h.parser.parseCount.get())
-    viewMismatchFontScale.cleanup()
+    val view = createView(h, 303, "Font scale check", style, allowFontScaling = true)
+    view.commitProps()
+    assertEquals(1, view.childCount)
+    assertEquals("Font scale check", (view.getChildAt(0) as EnrichedMarkdownInternalText).text.toString())
+    assertEquals(2, h.parser.parseCount.get())
+    view.cleanup()
   }
 
   @Test
@@ -446,8 +460,10 @@ class EnrichedMarkdownPreparedRenderTest {
   fun handedOffImageSpanSkipsMeasureDecodeAndLoadsOnAttach() {
     val file = writeTempPng("prepared-handoff-image.png", 64, 48)
     val uri = "file://${file.absolutePath}"
+    val queuedDecodes = ArrayDeque<Runnable>()
+    val controlledLoader = LocalImageAsyncLoader(Executor { task -> queuedDecodes.addLast(task) })
     val h =
-      harness {
+      harness(localImageLoader = controlledLoader) {
         document(
           TestAstFactory.paragraph(
             MarkdownASTNode(
@@ -463,15 +479,17 @@ class EnrichedMarkdownPreparedRenderTest {
 
     measureView(h, 701, measureProps(markdown, style), widthPx = 360f)
     assertEquals(1, h.parser.parseCount.get())
+    assertTrue("Measure must not queue any local image decode", queuedDecodes.isEmpty())
     assertNull("Measure must not decode image bitmap into ImageCache", ImageCache.getOriginal(uri))
 
     val view = createView(h, 701, markdown, style)
     view.commitProps()
     assertEquals("Should reuse prepared image segment without re-parsing", 1, h.parser.parseCount.get())
     assertEquals(1, view.childCount)
+    assertEquals("Attaching handed-off ImageSpan must queue exactly one decode", 1, queuedDecodes.size)
 
-    // Await this exact URI's decode latch (no executor swap or polling), then drain the posted main-thread callback.
-    assertTrue("Timed out awaiting local image decode for $uri", LocalImageLoader.awaitDecodeForTest(uri))
+    // Execute the queued decode deterministically on this test thread and deliver its main-handler callback.
+    queuedDecodes.removeFirst().run()
     Shadows.shadowOf(Looper.getMainLooper()).idle()
 
     assertNotNull("Attached handed-off ImageSpan must decode and cache original bitmap", ImageCache.getOriginal(uri))
