@@ -367,14 +367,15 @@ describe("createGitLabService", () => {
   it.each(["list", "view"])(
     "resolves the current merge request when %s returns legacy null references",
     async (legacyCommand) => {
+      const legacyUrl =
+        "https://gitlab.example.com/example-group/example-project/merge_requests/14";
       const legacyMr = {
         ...OPEN_MR,
         reference: "!14",
         references: null,
-        web_url: "https://gitlab.example.com/example-group/example-project/merge_requests/14",
       };
       const { service } = makeService((args) => {
-        const mr = args[1] === legacyCommand ? legacyMr : OPEN_MR;
+        const mr = { ...(args[1] === legacyCommand ? legacyMr : OPEN_MR), web_url: legacyUrl };
         if (args[0] === "mr" && args[1] === "list") return ok(JSON.stringify([mr]));
         if (args[0] === "mr" && args[1] === "view") return ok(JSON.stringify(mr));
         if (args[0] === "api") return ok("{}");
@@ -388,7 +389,7 @@ describe("createGitLabService", () => {
         title: OPEN_MR.title,
         state: "open",
         headRefName: "release/v0.4.0",
-        url: legacyCommand === "view" ? legacyMr.web_url : OPEN_MR.web_url,
+        url: legacyUrl,
       });
     },
   );
