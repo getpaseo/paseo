@@ -5621,14 +5621,9 @@ export class CodexAppServerAgentSession implements AgentSession {
       ? this.resolveCollaborationMode(options.plan_mode === true)
       : this.resolvedCollaborationMode;
     const tiers = this.offeredServiceTiers(destination);
-    const requested =
-      "service_tier" in options ? readCodexServiceTier(options) : this.requestedServiceTier;
-    const accepted = this.acceptServiceTier(
-      requested,
-      tiers,
-      modeChanged,
-      "service_tier" in options,
-    );
+    const explicit = "service_tier" in options;
+    const requested = explicit ? readCodexServiceTier(options) : this.requestedServiceTier;
+    const accepted = this.acceptServiceTier({ requested, tiers, modeChanged, explicit });
     this.providerOptions = { ...valid, ...(accepted ? { service_tier: accepted } : {}) };
     this.requestedServiceTier = accepted || null;
     if ("plan_mode" in options) this.setPlanMode(options.plan_mode === true);
@@ -5638,13 +5633,16 @@ export class CodexAppServerAgentSession implements AgentSession {
     return tier !== null && requested !== null && tier !== requested ? { service_tier: tier } : {};
   }
 
-  private acceptServiceTier(
-    requested: string | null,
-    tiers: CodexServiceTier[],
-    modeChanged: boolean,
-    explicit: boolean,
-  ): string | null {
-    if (!modeChanged && requested === this.requestedServiceTier) return requested;
+  private acceptServiceTier(input: {
+    requested: string | null;
+    tiers: CodexServiceTier[];
+    modeChanged: boolean;
+    explicit: boolean;
+  }): string | null {
+    const { requested, tiers, modeChanged, explicit } = input;
+    const unknownSupport = this.speedModels.length === 0 && requested !== "flex";
+    if (requested === this.requestedServiceTier && (!modeChanged || unknownSupport))
+      return requested;
     if (!this.isServiceTierAvailable(requested, tiers)) {
       if (!explicit) return "default";
       throw new Error(

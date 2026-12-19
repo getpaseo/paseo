@@ -538,6 +538,21 @@ describe("Codex app-server provider controls", () => {
     }
   });
 
+  test("keeps an accepted Fast tier across Plan switches without catalog data", async () => {
+    const { session } = await createConnectedSession(
+      { model: "gpt-5.4", thinkingOptionId: "high", providerOptions: { service_tier: "fast" } },
+      { models: [] },
+    );
+    try {
+      await expect(session.applyOptions?.({ plan_mode: true })).resolves.toEqual({});
+      await expect(
+        session.applyOptions?.({ plan_mode: false, service_tier: "fast" }),
+      ).resolves.toEqual({});
+    } finally {
+      await session.close();
+    }
+  });
+
   test("restores Fast on Astra and preserves it when switching supported models", async () => {
     const { session, appServer } = await createConnectedSession({
       model: "gpt-6-astra",

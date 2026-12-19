@@ -359,12 +359,13 @@ function resolveConfiguredModels(
   });
 }
 
-function profileModelSelection(
-  provider: AgentProvider,
-  profileModels: ProviderProfileModel[],
-  additionalModels: ProviderProfileModel[],
-  profileModelsAreAdditive: boolean,
-) {
+function profileModelSelection(input: {
+  provider: AgentProvider;
+  profileModels: ProviderProfileModel[];
+  additionalModels: ProviderProfileModel[];
+  profileModelsAreAdditive: boolean;
+}) {
+  const { provider, profileModels, additionalModels, profileModelsAreAdditive } = input;
   const replacesCatalog = profileModels.length > 0 && !profileModelsAreAdditive;
   const additions = replacesCatalog ? additionalModels : [...profileModels, ...additionalModels];
   const defaultIds = new Set(additions.filter((model) => model.isDefault).map((model) => model.id));
@@ -519,12 +520,12 @@ function wrapClientProvider(
   const listControls = inner.listControls?.bind(inner);
   const archiveNativeSession = inner.archiveNativeSession?.bind(inner);
   const unarchiveNativeSession = inner.unarchiveNativeSession?.bind(inner);
-  const selection = profileModelSelection(
+  const selection = profileModelSelection({
     provider,
     profileModels,
     additionalModels,
     profileModelsAreAdditive,
-  );
+  });
   const configuredModelIds = [...profileModels, ...additionalModels].map((model) => model.id);
   // Converted where it is used, so a malformed configured default fails the call that reads it
   // rather than the registry that holds every provider.
@@ -677,12 +678,12 @@ function createRegistryEntry(
     modelClient,
     resolved.additionalModels,
   );
-  const selection = profileModelSelection(
+  const selection = profileModelSelection({
     provider,
     profileModels,
     additionalModels,
-    resolved.profileModelsAreAdditive,
-  );
+    profileModelsAreAdditive: resolved.profileModelsAreAdditive,
+  });
 
   const decorateModes = (modes: AgentMode[]): AgentMode[] =>
     modes.map((mode) => {
