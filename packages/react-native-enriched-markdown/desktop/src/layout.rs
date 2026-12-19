@@ -256,6 +256,8 @@ impl InlineCtx {
 /// shaper cannot embed a picture, so the flow holds non-breaking spaces and the
 /// picture is painted over their measured rectangle.
 const INLINE_IMAGE_PLACEHOLDER: char = '\u{a0}';
+/// What an image without alt text is called where its text stands in for it.
+const UNNAMED_IMAGE_LABEL: &str = "[image]";
 
 #[derive(Clone, Debug)]
 struct InlineImageSpan {
@@ -574,7 +576,7 @@ impl<'a> InlineBuilder<'a> {
                 }
                 let alt = image_alt_text(node);
                 let label = if alt.is_empty() {
-                    "[image]"
+                    UNNAMED_IMAGE_LABEL
                 } else {
                     alt.as_str()
                 };
@@ -691,7 +693,8 @@ impl<'a> LayoutEngine<'a> {
         avail_width: Option<f32>,
         override_color: Option<u32>,
         strikethrough_all: bool,
-    ) -> (f32, f32, String) {
+        want_label: bool,
+    ) -> (f32, f32, Option<String>) {
         let mut ctx = InlineCtx::from_block(
             base,
             default_size,
@@ -749,7 +752,7 @@ impl<'a> LayoutEngine<'a> {
             }
         }
 
-        let label = text_with_image_alts(&plain_text, &inline_images);
+        let label = want_label.then(|| text_with_image_alts(&plain_text, &inline_images));
         for image in inline_images {
             let rects = rich_text_range_rects(&paragraph, box_w.max(1.0), image.byte_range.clone());
             let Some(&(rx, ry, rw, rh)) = rects.first() else {
@@ -788,7 +791,7 @@ impl<'a> LayoutEngine<'a> {
                     width: box_w,
                     height: h,
                     paragraph,
-                    plain_text: plain_text.clone(),
+                    plain_text,
                     links,
                 }));
         }
@@ -859,7 +862,7 @@ impl<'a> LayoutEngine<'a> {
                     y += p.margin_top.max(0.0);
                 }
                 let (w, h, _) =
-                    self.push_paragraph(node, p, 15.0, 400, x, y, avail_width, None, false);
+                    self.push_paragraph(node, p, 15.0, 400, x, y, avail_width, None, false, false);
                 y += h;
                 if keep_bottom_margin && !is_tight {
                     y += p.margin_bottom.max(0.0);
@@ -891,6 +894,7 @@ impl<'a> LayoutEngine<'a> {
                     y,
                     avail_width,
                     None,
+                    false,
                     false,
                 );
                 y += h;
@@ -1023,6 +1027,7 @@ impl<'a> LayoutEngine<'a> {
 
                     let item_start_y = y;
                     let mut item_text = String::new();
+                    let reports_text = is_task && self.snapshot.enable_task_list_item_toggle;
                     let list_block_style = BlockStyle {
                         font_size,
                         font_family: ls.font_family.clone(),
@@ -1046,7 +1051,7 @@ impl<'a> LayoutEngine<'a> {
                         let is_last_child = c_idx + 1 == children.len();
                         if child.node_type == "Paragraph" {
                             let is_tight = child.attr("tight") == Some("true");
-                            let (cw, ch, plain) = self.push_paragraph(
+                            let (cw, ch, label) = self.push_paragraph(
                                 child,
                                 &list_block_style,
                                 font_size,
@@ -1056,9 +1061,10 @@ impl<'a> LayoutEngine<'a> {
                                 content_avail,
                                 None,
                                 is_task && checked && self.style().task_list.checked_strikethrough,
+                                reports_text && item_text.is_empty(),
                             );
-                            if item_text.is_empty() {
-                                item_text = plain;
+                            if let Some(label) = label {
+                                item_text = label;
                             }
                             max_w = max_w.max(indent + marker_w + gap + cw);
                             y += ch;
@@ -1807,7 +1813,11 @@ fn text_with_image_alts(plain_text: &str, images: &[InlineImageSpan]) -> String 
     let mut cursor = 0;
     for image in images {
         label.push_str(&plain_text[cursor..image.byte_range.start]);
-        label.push_str(&image.alt_text);
+        label.push_str(if image.alt_text.is_empty() {
+            UNNAMED_IMAGE_LABEL
+        } else {
+            &image.alt_text
+        });
         cursor = image.byte_range.end;
     }
     label.push_str(&plain_text[cursor..]);
@@ -2320,21 +2330,15 @@ mod tests {
         assert!(!reserved.is_empty(), "no room reserved for the image");
     }
 
-    #[test]
-    fn task_item_text_keeps_the_alt_text_of_an_inline_image() {
+    /// The text a task toggle reports for a single task item holding `paragraph_children`.
+    fn task_item_text(paragraph_children: serde_json::Value) -> String {
         let snap: MarkdownSnapshot = serde_json::from_value(serde_json::json!({
             "ast": { "type": "Document", "children": [{
                 "type": "UnorderedList",
                 "children": [{
                     "type": "ListItem",
                     "attributes": { "isTask": "true", "taskChecked": "false" },
-                    "children": [{
-                        "type": "Paragraph",
-                        "children": [
-                            { "type": "Text", "content": "ship " },
-                            { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "badge" } }
-                        ]
-                    }]
+                    "children": [{ "type": "Paragraph", "children": paragraph_children }]
                 }]
             }]},
             "enableTaskListItemToggle": true,
@@ -2343,7 +2347,24 @@ mod tests {
         .unwrap();
         let doc = layout_document(&snap, Some(320.0));
         assert_eq!(doc.task_toggles.len(), 1, "one task item");
-        assert_eq!(doc.task_toggles[0].text, "ship badge");
+        doc.task_toggles[0].text.clone()
+    }
+
+    #[test]
+    fn task_item_text_keeps_the_alt_text_of_an_inline_image() {
+        let text = task_item_text(serde_json::json!([
+            { "type": "Text", "content": "ship " },
+            { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=", "alt": "badge" } }
+        ]));
+        assert_eq!(text, "ship badge");
+    }
+
+    #[test]
+    fn task_item_text_labels_an_inline_image_without_alt_text() {
+        let text = task_item_text(serde_json::json!([
+            { "type": "Image", "attributes": { "url": "data:image/png;base64,iVBORw0KGgo=" } }
+        ]));
+        assert_eq!(text, "[image]");
     }
 
     #[test]
