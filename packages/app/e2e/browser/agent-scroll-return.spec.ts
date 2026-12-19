@@ -20,20 +20,12 @@ import {
 } from "../support/helpers/timeline-pagination";
 import { switchWorkspaceViaSidebar } from "../support/helpers/workspace-ui";
 
-async function expectChatAtBottom(page: Page): Promise<void> {
+async function expectChatAtBottom(page: Page, tolerancePx = 72): Promise<void> {
   await expect
     .poll(async () => (await readScrollMetrics(page)).distanceFromBottom, {
       timeout: 10_000,
     })
-    .toBeLessThanOrEqual(72);
-}
-
-async function expectChatExactlyAtBottom(page: Page): Promise<void> {
-  await expect
-    .poll(async () => (await readScrollMetrics(page)).distanceFromBottom, {
-      timeout: 10_000,
-    })
-    .toBeLessThanOrEqual(1);
+    .toBeLessThanOrEqual(tolerancePx);
 }
 
 async function openCompactWorkspace(
@@ -168,13 +160,14 @@ test("a retained chat that was following output returns exactly to the bottom on
 }) => {
   test.setTimeout(240_000);
   const followingChat = await seedLongMockAgentTimeline({ turns: 30 });
-  const otherChat = await seedLongMockAgentTimeline({ turns: 30 });
+  // One turn shorter, so only the returning chat contains the newest prompt of the followed chat.
+  const otherChat = await seedLongMockAgentTimeline({ turns: 29 });
 
   try {
     await page.setViewportSize({ width: 1440, height: 900 });
     await openAgentTimeline(page, followingChat);
     await expectTimelinePromptVisible(page, followingChat.newestPrompt);
-    await expectChatExactlyAtBottom(page);
+    await expectChatAtBottom(page, 1);
 
     await switchWorkspaceViaSidebar({
       page,
@@ -182,7 +175,7 @@ test("a retained chat that was following output returns exactly to the bottom on
       workspaceId: otherChat.workspaceId,
     });
     await expectTimelinePromptVisible(page, otherChat.newestPrompt);
-    await expectChatExactlyAtBottom(page);
+    await expectChatAtBottom(page, 1);
 
     await switchWorkspaceViaSidebar({
       page,
@@ -190,7 +183,7 @@ test("a retained chat that was following output returns exactly to the bottom on
       workspaceId: followingChat.workspaceId,
     });
     await expectTimelinePromptVisible(page, followingChat.newestPrompt);
-    await expectChatExactlyAtBottom(page);
+    await expectChatAtBottom(page, 1);
   } finally {
     await Promise.allSettled([followingChat.cleanup(), otherChat.cleanup()]);
   }
