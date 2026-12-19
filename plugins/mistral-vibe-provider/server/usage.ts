@@ -1,10 +1,9 @@
 import type { UsageInput } from "../shared/input.js";
-import { execFile } from "node:child_process";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { z } from "zod";
+import { execCommand } from "@getpaseo/plugin/server";
 import {
   hashAccountKey,
   toneFromUsedPct,
@@ -15,8 +14,6 @@ import {
   type UsageReport,
   type UsageWindow,
 } from "@getpaseo/plugin/server/usage";
-
-const execFileAsync = promisify(execFile);
 
 const BUDGET_URL = "https://api.mistral.ai/v1/billing/budget";
 const API_KEY_ENV = "MISTRAL_API_KEY";
@@ -57,27 +54,40 @@ function vibeHome(): string {
   return process.env["VIBE_HOME"] || join(homedir(), ".vibe");
 }
 
+// Vibe reads `$VIBE_HOME/.env` with python-dotenv, so a line here means what it means there:
+// optional `export`, quoted or unquoted key and value, ` # comment` tails, and the last assignment
+// wins, even an empty one (an empty value is no key).
+const DOTENV_LINE =
+  /^\s*(?:export\s+)?(?:'([^']+)'|([^=#\s]+))\s*=\s*(?:'((?:\\'|[^'])*)'|"((?:\\"|[^"])*)"|(.*))/;
+
 function parseDotenvValue(content: string, name: string): string | undefined {
-  for (const line of content.split(/\r?\n/)) {
-    const match = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
-    if (match?.[1] !== name) continue;
-    const value = match[2]!.replace(/^(['"])(.*)\1$/, "$2");
-    return value || undefined;
+  let found: string | undefined;
+  for (const line of content.split(/\r\n|\n|\r/)) {
+    const match = DOTENV_LINE.exec(line);
+    if (!match || (match[1] ?? match[2]) !== name) continue;
+    const quoted = match[3] ?? match[4];
+    const value =
+      quoted !== undefined
+        ? quoted.replace(/\\(["'\\])/g, "$1")
+        : (match[5] ?? "").replace(/\s+#.*/, "").trimEnd();
+    found = value;
   }
-  return undefined;
+  return found || undefined;
 }
 
 async function readApiKey(input: UsageInput): Promise<string | undefined> {
   if (input.store === "env") return process.env[input.locator] || undefined;
   if (input.store === "dotenv") {
     try {
+      // Vibe never reads a FIFO (e.g. a 1Password environment file): opening one blocks.
+      if (!(await fs.stat(input.locator)).isFile()) return undefined;
       return parseDotenvValue(await fs.readFile(input.locator, "utf8"), API_KEY_ENV);
     } catch {
       return undefined;
     }
   }
   try {
-    const { stdout } = await execFileAsync(
+    const { stdout } = await execCommand(
       "security",
       ["find-generic-password", "-a", API_KEY_ENV, "-w", "-s", input.locator],
       { timeout: KEYCHAIN_TIMEOUT_MS },

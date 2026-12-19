@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execCommand } from "@getpaseo/plugin/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { discover, fetchUsage } from "./usage.js";
 
@@ -96,6 +97,100 @@ describe("mistral vibe usage source", () => {
     const fromEnv = await discover();
     expect(fromEnv[0]?.input).toEqual({ store: "env", locator: "MISTRAL_API_KEY" });
     expect(JSON.stringify([...fromDotenv, ...fromEnv])).not.toMatch(/dotenv-key|env-key/);
+  });
+});
+
+describe("mistral vibe .env credentials (python-dotenv semantics, as Vibe reads them)", () => {
+  let vibeHome: string;
+  let originalEnv: Record<string, string | undefined>;
+
+  beforeEach(() => {
+    vibeHome = mkdtempSync(join(tmpdir(), "vibe-home-"));
+    originalEnv = { ...process.env };
+    process.env["VIBE_HOME"] = vibeHome;
+    delete process.env["MISTRAL_API_KEY"];
+  });
+  afterEach(() => {
+    rmSync(vibeHome, { recursive: true, force: true });
+    for (const key of Object.keys(process.env)) if (!(key in originalEnv)) delete process.env[key];
+    for (const key in originalEnv) process.env[key] = originalEnv[key];
+  });
+
+  async function keyFromDotenv(content: string): Promise<string | undefined> {
+    writeFileSync(join(vibeHome, ".env"), content);
+    const accounts = await discover();
+    if (accounts.length === 0) return undefined;
+    const fetchApi = respond({ vibe_budget: { usage_percentage: 1 } });
+    await fetchUsage(accounts[0]!.input as never, fetchApi);
+    const init = vi.mocked(fetchApi).mock.calls[0]![1] as { headers: Record<string, string> };
+    return init.headers["Authorization"]!.replace(/^Bearer /, "");
+  }
+
+  it.each([
+    ["plain", "MISTRAL_API_KEY=plain-key\n", "plain-key"],
+    ["export prefix", "export MISTRAL_API_KEY=plain-key\n", "plain-key"],
+    ["spaces around =", "MISTRAL_API_KEY = plain-key  \n", "plain-key"],
+    ["double quotes", 'MISTRAL_API_KEY="plain-key"\n', "plain-key"],
+    ["single quotes", "MISTRAL_API_KEY='plain-key'\n", "plain-key"],
+    ["CRLF line endings", "MISTRAL_API_KEY=plain-key\r\nOTHER=1\r\n", "plain-key"],
+    ["inline comment after unquoted value", "MISTRAL_API_KEY=plain-key # personal\n", "plain-key"],
+    ["inline comment after quoted value", 'MISTRAL_API_KEY="plain-key" # personal\n', "plain-key"],
+    ["# inside a value without leading space", "MISTRAL_API_KEY=plain#key\n", "plain#key"],
+    ["last assignment wins", "MISTRAL_API_KEY=old-key\nMISTRAL_API_KEY=new-key\n", "new-key"],
+    [
+      "other variables around it",
+      "OTHER=1\n\n# note\nMISTRAL_API_KEY=plain-key\nTAIL=2",
+      "plain-key",
+    ],
+  ])("reads the key: %s", async (_name, content, expected) => {
+    expect(await keyFromDotenv(content)).toBe(expected);
+  });
+
+  it.each([
+    ["commented out", "# MISTRAL_API_KEY=plain-key\n"],
+    ["empty value", "MISTRAL_API_KEY=\n"],
+    ["empty quoted value", 'MISTRAL_API_KEY=""\n'],
+    ["cleared by a later empty assignment", "MISTRAL_API_KEY=old-key\nMISTRAL_API_KEY=\n"],
+    ["a different variable", "NOT_MISTRAL_API_KEY=plain-key\n"],
+    ["no assignment", "MISTRAL_API_KEY\n"],
+  ])("finds no key when the .env is %s", async (_name, content) => {
+    expect(await keyFromDotenv(content)).toBeUndefined();
+  });
+
+  it("returns no account for a custom-provider setup without a Mistral key", async () => {
+    // OpenRouter-style Vibe: ~/.vibe/config.toml names OPENROUTER_API_KEY, never MISTRAL_API_KEY.
+    process.env["OPENROUTER_API_KEY"] = "or-key";
+    writeFileSync(join(vibeHome, ".env"), "OPENROUTER_API_KEY=or-key\n");
+    expect(await discover()).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "does not block on a .env that is not a regular file",
+    async () => {
+      await execCommand("mkfifo", [join(vibeHome, ".env")]);
+      expect(await discover()).toEqual([]);
+    },
+  );
+
+  it("never puts the key in an error, whether the network or the API fails", async () => {
+    process.env["MISTRAL_API_KEY"] = "never-leak-this-key";
+    const input = { store: "env", locator: "MISTRAL_API_KEY" } as const;
+    const html = (async () => new Response("<html>", { status: 200 })) as unknown as typeof fetch;
+    const offline = (async () => {
+      throw new TypeError("fetch failed");
+    }) as unknown as typeof fetch;
+    const failures = [
+      fetchUsage(input, respond({}, 500)),
+      fetchUsage(input, html),
+      fetchUsage(input, offline),
+    ];
+    for (const failure of failures) {
+      const error = await failure.then(
+        () => undefined,
+        (e: unknown) => e,
+      );
+      expect(String(error)).not.toContain("never-leak-this-key");
+    }
   });
 });
 
