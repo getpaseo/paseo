@@ -6,6 +6,7 @@ import {
   rm,
   writeFile as writeFsFile,
 } from "node:fs/promises";
+import { z } from "zod";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentStorage } from "./agent-storage.js";
@@ -382,6 +383,56 @@ test("an instance of a plugin provider reports the capabilities its launching cl
     } finally {
       await session.close();
     }
+  } finally {
+    await plugins.shutdown();
+  }
+});
+
+test("a rotated key of an instance keeps the old plugin connection until its session ends, then shuts it down", async () => {
+  const paseoHome = createTempDirSync("plugin-instance-rotation-");
+  const logger = createTestLogger();
+  const plugins = new PluginAgentClientRegistry(logger);
+  // Each client the registry builds connects on its own, so each gets its own provider process.
+  const connections: ReturnType<typeof createProviderHarness>[] = [];
+  const template = createProviderHarness().registration;
+  try {
+    plugins.replace([
+      {
+        ...template,
+        command: [process.execPath],
+        instance: {
+          instanceSettings: {
+            schema: z.object({}),
+            fields: [{ type: "secret", key: "apiKey", label: "API key", required: true }],
+          },
+          resolveInstance: (ctx) => ({ env: { KEY: ctx.secrets.apiKey ?? "" } }),
+        },
+        async connect(request) {
+          const harness = createProviderHarness();
+          connections.push(harness);
+          return harness.registration.connect(request);
+        },
+      },
+    ]);
+    const providers = buildProviderRegistry(logger, {
+      pluginProviders: plugins.definitions(),
+      providerOverrides: { work: { extends: template.id, label: "Work" } },
+      instanceStorage: createProviderInstanceStorage({ paseoHome }),
+    });
+    const { instancePort, createClient } = providers.work;
+    const client = createClient(logger);
+    await instancePort!.setSecrets({ apiKey: "one" });
+    const first = await client.createSession({ provider: "work", cwd: tmpdir() });
+
+    await instancePort!.setSecrets({ apiKey: "two" });
+    const second = await client.createSession({ provider: "work", cwd: tmpdir() });
+    expect(connections).toHaveLength(2);
+    expect(connections[0]!.closeCount()).toBe(0);
+
+    await first.close();
+    await expect.poll(() => connections[0]!.closeCount()).toBeGreaterThan(0);
+    expect(connections[1]!.closeCount()).toBe(0);
+    await second.close();
   } finally {
     await plugins.shutdown();
   }
