@@ -76,6 +76,42 @@ describe("pi-subagents adapter", () => {
     args: { workflow: "review.js", async: false },
   };
 
+  test("omitting async leaves the background workflow to its existing handler", () => {
+    const host = createPiExtensionHost();
+    const call = { ...workflowCall, args: { workflowScript: "return await runs.all([])" } };
+    try {
+      expect(
+        host.mapToolCall({ ...call, status: "running", result: null })?.subagents,
+      ).toBeUndefined();
+      expect(
+        host.mapToolCall({
+          ...call,
+          status: "completed",
+          result: { details: { mode: "workflow", asyncId: "bg", results: [] } },
+        })?.subagents,
+      ).toBeUndefined();
+    } finally {
+      host.close();
+    }
+  });
+
+  test.each([
+    [{ interrupted: true, exitCode: 0 }, "canceled"],
+    [{ detached: true, exitCode: -2 }, "running"],
+  ] as const)("uses workflow child state before exit code for %o", (result, status) => {
+    const host = createPiExtensionHost();
+    try {
+      const output = host.mapToolCall({
+        ...workflowCall,
+        status: "failed",
+        result: { details: { mode: "workflow", results: [{ agent: "reviewer", ...result }] } },
+      });
+      expect(output?.subagents).toEqual([expect.objectContaining({ id: "review", status })]);
+    } finally {
+      host.close();
+    }
+  });
+
   test("settles an empty foreground workflow", () => {
     const host = createPiExtensionHost();
     try {

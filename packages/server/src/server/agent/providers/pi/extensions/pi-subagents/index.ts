@@ -17,7 +17,7 @@ const Args = z
   .passthrough();
 function spawnTarget(args: z.infer<typeof Args>) {
   if (args.action !== undefined) return undefined;
-  if (!args.async && (args.workflowScript || args.workflow)) {
+  if (args.async === false && (args.workflowScript || args.workflow)) {
     return { agent: "workflow", task: args.workflow ?? "Workflow", workflow: true };
   }
   if (!args.agent || !args.task) return undefined;
@@ -28,11 +28,24 @@ const Row = z
   .object({
     index: z.number().int().nonnegative().optional(),
     agent: z.string().trim().min(1),
+    interrupted: z.boolean().optional(),
+    detached: z.boolean().optional(),
     exitCode: z.number().optional(),
     success: z.boolean().optional(),
     sessionFile: z.string().trim().min(1).optional(),
   })
   .passthrough();
+
+function resultStatus(
+  row: z.infer<typeof Row>,
+  { workflow, failed }: { workflow: boolean; failed: boolean },
+) {
+  if (workflow && row.detached) return "running";
+  if (workflow && row.interrupted) return "canceled";
+  if (!workflow && failed) return "failed";
+  return (row.success ?? row.exitCode === 0) ? "completed" : "failed";
+}
+
 const Completion = z
   .object({ runId: z.string().trim().min(1), results: z.array(Row) })
   .passthrough();
@@ -115,12 +128,7 @@ export const piSubagents: PiExtension = {
           title: row.agent,
           description,
           toolCallId: owner,
-          status:
-            (!workflow && failed) ||
-            row.success === false ||
-            (row.success !== true && row.exitCode !== 0)
-              ? "failed"
-              : "completed",
+          status: resultStatus(row, { workflow, failed }),
         });
         if (row.sessionFile && rememberSession(id, row.sessionFile)) {
           childSessions.push({ id, file: row.sessionFile });
