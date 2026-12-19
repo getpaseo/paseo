@@ -5,7 +5,8 @@ import { StyleSheet } from "react-native-unistyles";
 interface WorkspacePaneSurfaceProps extends ViewProps {
   ref?: Ref<View>;
   /**
-   * Whether this view owns the pane page colour. Pass `false` where the surrounding workspace
+   * `false` renders a plain view: no page colour, and none of the pane layout or clipping either.
+   * The caller supplies its own layout through `style`. Use it where the surrounding workspace
    * colour must show through, such as the compact phone layout.
    */
   painted?: boolean;
