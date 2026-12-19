@@ -60,7 +60,6 @@ const TEST_JSON = {
 test.describe("Composer attachments", () => {
   test("pasting copied document text keeps the text and attaches its image", async ({
     page,
-    context,
     withWorkspace,
   }) => {
     const workspace = await withWorkspace({ prefix: "paste-document-" });
@@ -69,7 +68,8 @@ test.describe("Composer attachments", () => {
     await expectComposerVisible(page);
     const text = "Copied paragraph with 한글.\nSecond line.";
 
-    await pasteClipboardIntoComposer(page, context, {
+    await pasteClipboardIntoComposer({
+      page,
       text,
       html: "<p>Copied paragraph with 한글.</p><p>Second line.</p>",
       png: MINIMAL_PNG,
@@ -81,7 +81,6 @@ test.describe("Composer attachments", () => {
 
   test("pasting an image without text attaches it and leaves the draft empty", async ({
     page,
-    context,
     withWorkspace,
   }) => {
     const workspace = await withWorkspace({ prefix: "paste-image-" });
@@ -89,7 +88,7 @@ test.describe("Composer attachments", () => {
     await clickNewChat(page);
     await expectComposerVisible(page);
 
-    await pasteClipboardIntoComposer(page, context, { png: MINIMAL_PNG });
+    await pasteClipboardIntoComposer({ page, png: MINIMAL_PNG });
 
     await expectAttachmentPill(page, "composer-image-attachment-pill");
     await expectComposerDraft(page, "");
