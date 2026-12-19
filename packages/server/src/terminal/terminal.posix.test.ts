@@ -1,3 +1,4 @@
+import { replayCursorPresentation } from "./test-utils/xterm-receiver.js";
 import { expectPaletteColor, readTerminalState } from "./test-utils/terminal-state.js";
 import type { TerminalState } from "@getpaseo/protocol/messages";
 // POSIX-only: node-pty + POSIX shell assertions
@@ -1465,13 +1466,13 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       session.send({ type: "input", data: "printf '\\033[2 q\\033[?25l'\r" });
 
       const deadline = Date.now() + 5000;
-      const replayText = () => new TextDecoder().decode(session.serializeReplay().data);
-      while (!replayText().includes("\x1b[?25l") || !replayText().includes("\x1b[2 q")) {
+      let replayed = await replayCursorPresentation(session.serializeReplay().data);
+      while (replayed.visible || !replayed.styles.includes(2)) {
         if (Date.now() > deadline) throw new Error("cursor presentation did not reach replay");
         await new Promise((resolve) => setTimeout(resolve, 20));
+        replayed = await replayCursorPresentation(session.serializeReplay().data);
       }
-      expect(replayText()).toContain("\x1b[?25l");
-      expect(replayText()).toContain("\x1b[2 q");
+      expect(replayed).toEqual({ visible: false, styles: [2] });
     });
 
     it("grid cells have char and color attributes", async () => {

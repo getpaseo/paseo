@@ -3014,7 +3014,12 @@ it.each([false, true])(
         15000,
       );
       const initial = payloads(phone)[0]!;
-      expect((await parse(initial)).history).toBeGreaterThan(500);
+      const { retainedHistoryLines: retainedBeforeBurst } = await manager.replayTerminal(
+        session.id,
+        restore,
+        () => {},
+      );
+      expect((await parse(initial)).history).toBe(retainedBeforeBurst);
       pressure = true;
       session.send({ type: "input", data: "BURST" });
       await waitForCondition(() => payloads(phone).length >= 2, 15000);
@@ -3078,7 +3083,9 @@ it.each([false, true])(
       await viewers.attach(fresh, "reattach", restore);
       await waitForCondition(() => payloads(fresh).length === 1, 15000);
       const reattached = await parse(payloads(fresh)[0]!);
-      expect(reattached.history).toBeGreaterThan(500);
+      // The worker is quiet after the echo, so a full reattach shows all the history it reports.
+      const { retainedHistoryLines } = await manager.replayTerminal(session.id, restore, () => {});
+      expect(reattached.history).toBe(retainedHistoryLines);
       expect(reattached.text).toContain("row-16049");
       expect(reattached.text).toContain("ECHO:AFTER-CATCH-UP");
       expect(viewers.ended(desktop)).toHaveLength(0);

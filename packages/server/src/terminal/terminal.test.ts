@@ -1,3 +1,4 @@
+import { replayCursorPresentation } from "./test-utils/xterm-receiver.js";
 import { resolveDefaultTerminalShell } from "./default-terminal-shell.js";
 import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode";
 import { createTerminalSerializer } from "./terminal-serializer.js";
@@ -1976,26 +1977,11 @@ it.each([
   );
   await waitForLines(session, ["CURSOR-READY"]);
   const { data } = session.serializeReplay();
-  const ansi = new TextDecoder().decode(data);
-  const receiver = new xterm.Terminal({
-    cursorStyle: "bar",
-    cursorBlink: true,
-    allowProposedApi: true,
-  });
-  const styles: number[] = [];
-  receiver.parser.registerCsiHandler({ intermediates: " ", final: "q" }, (params) => {
-    styles.push(Number(params[0]));
-    return false;
-  });
-  try {
-    await new Promise<void>((resolve) => receiver.write(data, resolve));
-    expect(styles).toEqual(input.style === undefined ? [] : [input.style]);
-    // A client resets before a replay, and a reset terminal shows its cursor, so only a
-    // hidden cursor has to be stated.
-    expect(ansi.includes("\x1b[?25l")).toBe(!input.visible);
-  } finally {
-    receiver.dispose();
-  }
+
+  const replayed = await replayCursorPresentation(data);
+
+  expect(replayed.styles).toEqual(input.style === undefined ? [] : [input.style]);
+  expect(replayed.visible).toBe(input.visible);
 });
 
 it("captures input modes at the same committed cut as serialized bytes", async () => {
