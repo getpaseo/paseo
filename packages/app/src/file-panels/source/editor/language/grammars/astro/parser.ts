@@ -1,5 +1,5 @@
 // Adapted from @fazelstudio/codemirror-lang-astro@0.2.0 (MIT).
-// The parser is kept pure so server-side diff highlighting does not load editor-only modules.
+// Vendored: only the Lezer parser is taken from the editor extension.
 import {
   type Input,
   type NestedParse,
@@ -14,7 +14,7 @@ import {
 import { parser as cssParser } from "@lezer/css";
 import { parser as htmlParser } from "@lezer/html";
 import { parser as jsParser } from "@lezer/javascript";
-import { findClosingBrace } from "../js-scanner.js";
+import { findClosingBrace } from "../js-scanner";
 
 interface Range {
   from: number;

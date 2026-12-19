@@ -7,7 +7,7 @@ import {
 } from "@lezer/common";
 import { parser as cssParser } from "@lezer/css";
 import { parser as jsParser } from "@lezer/javascript";
-import { LongExpression, ScriptText, ShortExpression, StyleText, TextareaText } from "./terms.js";
+import { LongExpression, ScriptText, ShortExpression, StyleText, TextareaText } from "./terms";
 
 export interface NestedLang {
   tag: "script" | "style" | "textarea";

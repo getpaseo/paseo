@@ -1,7 +1,51 @@
 import { EditorState, type Transaction } from "@codemirror/state";
 import { toggleComment } from "@codemirror/commands";
+import { isLanguageSupported } from "@getpaseo/highlight";
 import { getLanguageForFile } from "./language";
 import { expect, test } from "vitest";
+
+const HIGHLIGHTED_FILES = [
+  ..."js jsx ts tsx mjs cjs c cc cpp cxx h hpp hxx m mm json css scss html htm".split(" "),
+  ..."svelte astro vue xml java py go php yaml yml rs sh bash zsh swift dart".split(" "),
+  ..."diff patch rb rbw rake gemspec ru jbuilder podspec thor kt kts scala sc".split(" "),
+  ..."toml sql lua proto ps1 psm1 psd1 groovy gradle cmake properties ini conf".split(" "),
+  ..."r R pl pm tex sty cls cs nix tf tfvars hcl ex exs md mdx JS Py".split(" "),
+]
+  .map((extension) => `src/file.${extension}`)
+  .concat(
+    ["Dockerfile", "docker/DOCKERFILE", "C:\\docker\\Dockerfile", "CMakeLists.txt"],
+    ["Gemfile", "Rakefile", "Guardfile", "Capfile", "Podfile", "Vagrantfile"],
+    ["Brewfile", "Berksfile", "Thorfile", "Fastfile", "Appfile", "Dangerfile"],
+  );
+
+// The diff and read-only views highlight with `@getpaseo/highlight`, so it must cover these too.
+test.each(HIGHLIGHTED_FILES)("edits and highlights %s", (filename) => {
+  expect(getLanguageForFile(filename)).not.toBeNull();
+  expect(isLanguageSupported(filename)).toBe(true);
+});
+
+test.each([
+  "test.xyz",
+  "test.txt",
+  "noext",
+  "bin/bash",
+  "gemfile",
+  "Gemfile.lock",
+  "cmakelists.txt",
+  "notes.constructor",
+  "notes.__proto__",
+])("leaves %s as plain text", (filename) => {
+  expect(getLanguageForFile(filename)).toBeNull();
+});
+
+test.each([
+  ["a.yaml", "b.yml"],
+  ["Gemfile", "app.rb"],
+  ["CMakeLists.txt", "toolchain.cmake"],
+  ["main.tf", "terragrunt.hcl"],
+])("builds one language for %s and %s", (filename, sameAs) => {
+  expect(getLanguageForFile(filename)).toBe(getLanguageForFile(sameAs));
+});
 
 test.each([
   ["source.ts", "const value = 1;", "// const value = 1;"],
