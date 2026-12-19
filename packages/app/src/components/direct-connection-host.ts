@@ -207,7 +207,12 @@ export function isInvitedDirectUri(input: string): boolean {
 export function asksToRedeemInvite(input: string): boolean {
   const trimmed = input.trim();
   if (/[\r\n]/.test(trimmed)) return false;
-  return parseDirectConnectionAddress(trimmed).scheme === "tcp" && /[?&]invite=/.test(trimmed);
+  if (parseDirectConnectionAddress(trimmed).scheme !== "tcp") return false;
+  const queryStart = trimmed.indexOf("?");
+  if (queryStart === -1) return false;
+  const query = trimmed.slice(queryStart + 1).split("#")[0] ?? "";
+  // Decoded keys, as the connection URI parser reads them: `%69nvite` is `invite`.
+  return new URLSearchParams(query).has("invite");
 }
 
 /** Anything the pair-link modal and the QR scanner can redeem: a pairing link or an invited direct link. */

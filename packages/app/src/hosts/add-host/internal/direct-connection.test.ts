@@ -585,10 +585,23 @@ describe("invited tcp:// links that cannot be redeemed", () => {
   it.each([
     ["has no port", "tcp://100.87.114.102?invite=paseo_inv_test"],
     ["repeats the invite", "tcp://100.87.114.102:6767?invite=paseo_inv_a&invite=paseo_inv_b"],
+    ["has an empty invite", "tcp://100.87.114.102:6767?invite="],
   ])("keeps a pasted link that %s in URI mode and refuses to connect", (_name, link) => {
     const pasted = pasteDirectConnection(openDirectConnection(), link);
     expect(pasted).toEqual({ mode: "uri", uri: link, prompt: null });
     expect(() => resolveConnection(pasted ?? openDirectConnection(), LABELS)).toThrow();
+  });
+});
+
+describe("invited tcp:// links with an encoded query key", () => {
+  it("keeps the invite instead of converting the link to host and port fields", () => {
+    const link = "tcp://100.87.114.102:6767?%69nvite=paseo_inv_test";
+    const pasted = pasteDirectConnection(openDirectConnection(), link);
+    expect(pasted).toEqual({ mode: "uri", uri: link, prompt: null });
+    expect(resolveConnection(pasted ?? openDirectConnection(), LABELS)).toMatchObject({
+      kind: "direct",
+      invite: "paseo_inv_test",
+    });
   });
 });
 

@@ -2735,7 +2735,7 @@ export class HostRuntimeStore {
    */
   beginLinkPairing(): LinkPairing {
     let approvedOffer: ConnectionOffer | null = null;
-    let lastDirectInvite: string | undefined;
+    let refusedDirectInvite: string | undefined;
     return {
       submit: async (link, password) => {
         const directInvite = parseDirectInviteLink(link);
@@ -2744,14 +2744,19 @@ export class HostRuntimeStore {
           // A password typed after the host refused this invite retries without it: the host
           // redeems an invite before it checks a password, so one that conflicts would fail every
           // retry. A different invite is a new link and is redeemed.
-          const retriesRefusedInvite = password !== undefined && invite === lastDirectInvite;
-          lastDirectInvite = invite;
-          const result = await this.probeAndUpsertDirectConnection({
-            ...endpoint,
-            ...(retriesRefusedInvite ? {} : { invite }),
-            password: password ?? linkPassword,
-          });
-          return { status: "connected", ...result };
+          const retriesRefusedInvite =
+            password !== undefined && invite !== undefined && invite === refusedDirectInvite;
+          try {
+            const result = await this.probeAndUpsertDirectConnection({
+              ...endpoint,
+              ...(retriesRefusedInvite ? {} : { invite }),
+              password: password ?? linkPassword,
+            });
+            return { status: "connected", ...result };
+          } catch (error) {
+            refusedDirectInvite = invite;
+            throw error;
+          }
         }
         const { offer, password: linkPassword } = parseOfferConnectionUrl(link);
         if (!approvedOffer || !isSameLinkedConnection(approvedOffer, offer)) {

@@ -206,6 +206,10 @@ export function resolveConnection(
 
 function resolveTcpUri(uri: string, passwordOverride?: string): ResolvedDirectConnection {
   const parsed = parseConnectionUri(uri);
+  // An empty invite parses as none, which would connect to an open host without enrolling this device.
+  if (asksToRedeemInvite(uri) && !parsed.invite) {
+    throw new Error("The invite link has no invite in it");
+  }
   const password = passwordOverride ?? parsed.password;
   return {
     kind: "direct",

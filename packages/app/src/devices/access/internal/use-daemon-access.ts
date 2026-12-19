@@ -5,7 +5,7 @@ import type { AccessAccountsSnapshot } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AccessInvitationRequest, AccessMode } from "@getpaseo/protocol/access";
 import { useFetchQuery } from "@/data/query";
-import { getAppDeviceKeyStore } from "@/devices/device-key-store";
+import { getAppDeviceKeyStore, type AppDeviceKeyStore } from "@/devices/device-key-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 
@@ -43,6 +43,34 @@ export interface DaemonAccess {
   createInvitation(request: AccessInvitationRequest): Promise<AccessInvitationCreateResult>;
 }
 
+type AccountsObservation = Pick<
+  ReturnType<DaemonClient["observeAccessAccounts"]>,
+  "subscribe" | "release"
+> & { ready: Promise<unknown> };
+
+/** What the access screen asks of a daemon client. */
+export type DaemonAccessClient = Pick<
+  DaemonClient,
+  | "getAccessStatus"
+  | "setAccessPolicy"
+  | "revokeAccessCredential"
+  | "revokeAccessAccount"
+  | "revokeAccessInvitation"
+  | "createAccessInvitation"
+> & { observeAccessAccounts(): AccountsObservation };
+
+/** The host runtime and device key store `useDaemonAccessWith` reads, so a test can supply fakes. */
+export interface DaemonAccessPorts {
+  serverId: string;
+  client: DaemonAccessClient | null;
+  isConnected: boolean;
+  /** Bumps on every new connection to the host, which can sign in as another account. */
+  connectionEpoch: number;
+  /** Replaced when the host's permissions or signed-in account change. */
+  serverInfo: unknown;
+  deviceKeyStore: Pick<AppDeviceKeyStore, "peekPublicKeyB64">;
+}
+
 interface Directory {
   snapshot: AccessAccountsSnapshot | null;
   receivedAtMs: number;
@@ -67,13 +95,26 @@ export function accessStatusQueryKey(serverId: string, connectionEpoch: number) 
  * success never hides the other's failure.
  */
 export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAccess {
-  const { t } = useTranslation();
-  const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId);
   const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
-  const isConnected = runtimeSnapshot?.connectionStatus === "online";
-  const connectionEpoch = runtimeSnapshot?.connectionEpoch ?? 0;
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
+  return useDaemonAccessWith(
+    {
+      serverId,
+      client,
+      isConnected: runtimeSnapshot?.connectionStatus === "online",
+      connectionEpoch: runtimeSnapshot?.connectionEpoch ?? 0,
+      serverInfo,
+      deviceKeyStore: getAppDeviceKeyStore(),
+    },
+    enabled,
+  );
+}
+
+export function useDaemonAccessWith(ports: DaemonAccessPorts, enabled: boolean): DaemonAccess {
+  const { serverId, client, isConnected, connectionEpoch, serverInfo, deviceKeyStore } = ports;
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [directory, setDirectory] = useState<Directory>(NO_DIRECTORY);
   const [devicePublicKey, setDevicePublicKey] = useState<{
     resolved: boolean;
@@ -95,15 +136,13 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
     // An unavailable key store means this device cannot be told apart by key. The live session still
     // names it when the daemon lists clients, so absence is a state, not a failure.
     void (async () => {
-      const value = await getAppDeviceKeyStore()
-        .peekPublicKeyB64()
-        .catch(() => null);
+      const value = await deviceKeyStore.peekPublicKeyB64().catch(() => null);
       if (active) setDevicePublicKey({ resolved: true, value });
     })();
     return () => {
       active = false;
     };
-  }, []);
+  }, [deviceKeyStore]);
 
   const statusQuery = useFetchQuery({
     queryKey: accessStatusQueryKey(serverId, connectionEpoch),

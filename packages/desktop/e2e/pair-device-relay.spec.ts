@@ -4,6 +4,7 @@ import {
   startIsolatedHostDaemon,
   type IsolatedHostDaemon,
 } from "../../app/e2e/support/helpers/isolated-host-daemon";
+import { reloadPreservingHostRegistry } from "../../app/e2e/support/helpers/hosts";
 import { selectSettingsHost } from "../../app/e2e/support/helpers/settings";
 import {
   cancelPairOrInviteSheet,
@@ -14,7 +15,6 @@ import {
   expectRelayOffInPairOrInvite,
   openPairOrInviteSheet,
   prepareLocalPairingHost,
-  reloadKeepingSavedHosts,
 } from "../../app/e2e/support/helpers/pair-device";
 
 test.describe("local device relay pairing", () => {
@@ -96,7 +96,7 @@ test.describe("local device relay pairing", () => {
     await createInviteForMyDevice(page);
     expect(relayEnableDaemon.getPid()).toBe(daemonPid);
     await closePairOrInviteSheet(page);
-    await reloadKeepingSavedHosts(page);
+    await reloadPreservingHostRegistry(page);
     await openPairOrInviteSheet(page);
     // The saved relay setting, not a default host, answers: a host with relay off would offer no invite.
     await createInviteForMyDevice(page);
