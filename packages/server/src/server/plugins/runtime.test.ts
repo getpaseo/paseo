@@ -371,9 +371,14 @@ interface AntigravityDaemonHarness {
  */
 async function startAntigravityOnDaemon(options: {
   hook?: (appDataDir: string) => LateTranscriptWrites;
-}): Promise<{ harness: AntigravityDaemonHarness; runtime: PluginRuntime }> {
+}): Promise<{ harness: AntigravityDaemonHarness }> {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-daemon-"));
-  temporaryDirectories.push(directory);
+  let runtime: PluginRuntime | undefined;
+  // The plugin and its transcript readers must be gone before their directory is removed.
+  onTestFinished(async () => {
+    await runtime?.stopAll();
+    await rm(directory, { recursive: true, force: true });
+  });
   const appDataDir = path.join(directory, "agy-data");
   const executable = await writeFakeAgy(directory);
   // A plugin cannot import outside its own directory, so the shipped sources are copied beside a
@@ -413,10 +418,10 @@ export default function contribute(server) {
 }`,
     "utf8",
   );
-  const runtime = createTestRuntime();
-  onTestFinished(() => runtime.stopAll());
-  await runtime.startPlugin("antigravity-daemon", pluginDirectory);
-  const connection = await runtime.connectProvider("antigravity-daemon", "antigravity", {
+  const startedRuntime = createTestRuntime();
+  runtime = startedRuntime;
+  await startedRuntime.startPlugin("antigravity-daemon", pluginDirectory);
+  const connection = await startedRuntime.connectProvider("antigravity-daemon", "antigravity", {
     launch: {
       command: process.execPath,
       args: [executable, "acp", "--app-data-dir", appDataDir],
@@ -428,7 +433,6 @@ export default function contribute(server) {
   const events: ProviderEvent[] = [];
   connection.onEvent((event) => events.push(event));
   return {
-    runtime,
     harness: {
       connection,
       events,
