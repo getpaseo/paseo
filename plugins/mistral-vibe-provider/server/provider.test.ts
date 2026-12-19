@@ -585,38 +585,40 @@ describe("createMistralVibeProvider", () => {
     ).resolves.toEqual({ status: "not_installed" });
   });
 
-  it("reports missing binary, outdated (< 3.2.5), signed-out, and signed-in / OpenRouter health in status()", async () => {
-    const provider = createMistralVibeProvider();
-
-    const missing = await provider.status!({});
+  it("tells the user how to install Mistral Vibe when the binary is missing", async () => {
+    const missing = await createMistralVibeProvider().status!({});
     expect(missing.available).toBe(false);
     expect(missing.diagnostic).toContain("3.2.5");
     expect(missing.diagnostic).toContain("https://mistral.ai/vibe/install.sh");
     expect(missing.diagnostic).toContain("uv tool install mistral-vibe");
     expect(missing.diagnostic).toContain("brew install mistral-vibe");
     expect(missing.diagnostic).toContain("~/.local/bin");
+  });
 
-    const { launch: outdatedLaunch } = await launchAgent(
-      createFakeVibeScript({ versionOutput: "vibe-acp 2.9.3" }),
-    );
-    const outdated = await provider.status!({ launch: outdatedLaunch });
+  it("tells the user to upgrade when the installed release is older than 3.2.5", async () => {
+    const { launch } = await launchAgent(createFakeVibeScript({ versionOutput: "vibe-acp 2.9.3" }));
+    const outdated = await createMistralVibeProvider().status!({ launch });
     expect(outdated.available).toBe(false);
     expect(outdated.diagnostic).toContain("2.9.3");
     expect(outdated.diagnostic).toContain("3.2.5");
+  });
 
-    const { launch: signedOutLaunch } = await launchAgent(
+  it("tells a signed-out user to run vibe --setup", async () => {
+    const { launch } = await launchAgent(
       createFakeVibeScript({
         versionOutput: "vibe-acp 3.2.7",
         authStatus: { authenticated: false, authState: "signed_out" },
       }),
     );
-    const signedOut = await provider.status!({ launch: signedOutLaunch });
+    const signedOut = await createMistralVibeProvider().status!({ launch });
     expect(signedOut.available).toBe(false);
     expect(signedOut.diagnostic).toContain("vibe --setup");
     expect(signedOut.diagnostic).toContain("MISTRAL_API_KEY");
     expect(signedOut.diagnostic).toContain("~/.vibe/config.toml");
+  });
 
-    const { launch: configErrorLaunch } = await launchAgent(
+  it("reports a Vibe config error", async () => {
+    const { launch } = await launchAgent(
       createFakeVibeScript({
         versionOutput: "vibe-acp 3.2.7",
         authStatus: {
@@ -626,28 +628,32 @@ describe("createMistralVibeProvider", () => {
         },
       }),
     );
-    const configError = await provider.status!({ launch: configErrorLaunch });
+    const configError = await createMistralVibeProvider().status!({ launch });
     expect(configError.available).toBe(false);
     expect(configError.diagnostic).toContain("Invalid config.toml");
+  });
 
-    const { launch: signedInLaunch } = await launchAgent(
+  it("reports a signed-in user as ready", async () => {
+    const { launch } = await launchAgent(
       createFakeVibeScript({
         versionOutput: "vibe-acp 3.2.7",
         authStatus: { authenticated: true, authState: "process_env" },
       }),
     );
-    await expect(provider.status!({ launch: signedInLaunch })).resolves.toEqual({
+    await expect(createMistralVibeProvider().status!({ launch })).resolves.toEqual({
       available: true,
       diagnostic: "Signed in",
     });
+  });
 
-    const { launch: openRouterLaunch } = await launchAgent(
+  it("reports a custom provider such as OpenRouter as configured", async () => {
+    const { launch } = await launchAgent(
       createFakeVibeScript({
         versionOutput: "vibe-acp 3.2.7",
         authStatus: { authenticated: true, authState: "unsupported_provider" },
       }),
     );
-    await expect(provider.status!({ launch: openRouterLaunch })).resolves.toEqual({
+    await expect(createMistralVibeProvider().status!({ launch })).resolves.toEqual({
       available: true,
       diagnostic: "Configured with custom provider",
     });
