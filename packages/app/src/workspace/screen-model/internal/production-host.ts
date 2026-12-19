@@ -1,8 +1,18 @@
 import * as Clipboard from "expo-clipboard";
+import { resolveTerminalProfileLaunch } from "@getpaseo/protocol/terminal-profiles";
 import { getIsElectron } from "@/constants/platform";
 import { createWorkspaceBrowser, getBrowserRecord } from "@/desktop/browser/store";
+import { queryClient } from "@/data/query-client";
+import { i18n } from "@/i18n/i18next";
+import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import {
+  buildTerminalsQueryKey,
+  upsertCreatedTerminalPayload,
+  type ListTerminalsPayload,
+} from "@/screens/workspace/terminals/state";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { getActiveTerminalDefaultColors } from "@/utils/terminal-default-colors";
 import {
   closeWorkspacePane,
   closeWorkspaceTab,
@@ -41,9 +51,45 @@ function createBrowser(input?: { url?: string; sourceBrowserId?: string }): stri
   return browserId;
 }
 
+const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
+  async create({ serverId, workspaceId, directory, profile }) {
+    const client = getHostRuntimeStore().getClient(serverId);
+    if (!client) {
+      throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
+    }
+    const launch = profile ? resolveTerminalProfileLaunch(profile, "") : undefined;
+    const defaultColors = getActiveTerminalDefaultColors();
+    const payload = launch
+      ? await client.createTerminal(directory, launch.name, undefined, {
+          command: launch.command,
+          args: launch.args,
+          workspaceId,
+          defaultColors,
+        })
+      : await client.createTerminal(directory, undefined, undefined, {
+          workspaceId,
+          defaultColors,
+        });
+    // The daemon reports a failed spawn (e.g. a profile command that isn't installed) via
+    // payload.error with a null terminal. Surface it instead of treating the create as a no-op.
+    if (!payload.terminal && payload.error) {
+      throw new Error(payload.error);
+    }
+    return payload.terminal;
+  },
+  cacheCreated({ serverId, workspaceId, directory, terminal }) {
+    const queryKey = buildTerminalsQueryKey(serverId, directory, workspaceId);
+    queryClient.setQueryData<ListTerminalsPayload>(queryKey, (current) =>
+      upsertCreatedTerminalPayload({ current, terminal, workspaceDirectory: directory }),
+    );
+    void queryClient.invalidateQueries({ queryKey });
+  },
+};
+
 export function createWorkspaceHostPort(input: {
   onUserAction: () => void;
   reportCopy: WorkspaceHostPort["reportCopy"];
+  reportTerminal: WorkspaceHostPort["terminals"]["notify"];
 }): WorkspaceHostPort {
   return {
     layout: useWorkspaceLayoutStore,
@@ -60,6 +106,7 @@ export function createWorkspaceHostPort(input: {
         return agent && sessionId ? { provider: agent.provider, sessionId } : null;
       },
     },
+    terminals: { ...PRODUCTION_TERMINALS, notify: input.reportTerminal },
     browsers: { isSupported: getIsElectron, create: createBrowser },
     explorer: { toggle: toggleExplorerSidebar, openView: openExplorerSidebarView },
     openTarget: { preferred: openPreferredWorkspaceTarget, beside: openWorkspaceTargetBeside },

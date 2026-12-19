@@ -6,6 +6,10 @@ import { createWorkspaceScreenModel, type WorkspaceScreenModel } from "./interna
 export function createTestWorkspaceScreenModel(workspace: WorkspaceRef): WorkspaceScreenModel {
   return createWorkspaceScreenModel(
     workspace,
-    createWorkspaceHostPort({ onUserAction: () => {}, reportCopy: () => {} }),
+    createWorkspaceHostPort({
+      onUserAction: () => {},
+      reportCopy: () => {},
+      reportTerminal: () => {},
+    }),
   );
 }

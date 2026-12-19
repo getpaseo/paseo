@@ -1,4 +1,4 @@
-import type { TerminalProfile } from "@getpaseo/protocol/messages";
+import type { CreateTerminalResponse, TerminalProfile } from "@getpaseo/protocol/messages";
 import type { OpenInSidePanePreferences } from "@/hooks/use-settings";
 import type { WorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { BulkCloseScope } from "@/workspace-tabs/close";
@@ -12,6 +12,7 @@ import type {
 } from "@/workspace-tabs/open-beside";
 import type { ProviderCommandProviders } from "@/utils/provider-command-templates";
 import type { WorkspaceCommands } from "./commands";
+import type { TerminalCreateQueue } from "./terminal-create-queue";
 
 /** Layout store slice consumed by workspace commands. */
 export type WorkspaceLayoutStoreSnapshot = Pick<
@@ -51,11 +52,27 @@ export type WorkspaceTabLaunchDestination =
   | { kind: "open"; paneId?: string }
   | { kind: "replace"; tabId: string };
 
-/** A request to create a terminal, from a command to the mounted screen's terminal queue. */
+/** A request to create a terminal, from a command to the workspace's terminal queue. */
 export interface WorkspaceTerminalCreateRequest {
   profile?: TerminalProfile;
   destination: WorkspaceTabLaunchDestination;
 }
+
+/** A terminal the daemon created. */
+export type WorkspaceCreatedTerminal = NonNullable<CreateTerminalResponse["payload"]["terminal"]>;
+
+/** Where a terminal create lands: the host, workspace and directory the request was made for. */
+export interface WorkspaceTerminalTarget {
+  serverId: string;
+  workspaceId: string;
+  directory: string;
+}
+
+/** What the user is told about a terminal create that waits, cannot run, or failed. */
+export type WorkspaceTerminalNotice =
+  | { kind: "queued" }
+  | { kind: "directoryUnavailable" }
+  | { kind: "failed"; reason: string };
 
 export type WorkspaceExplorerView = "files" | "changes";
 
@@ -94,6 +111,19 @@ export interface WorkspaceHostPort {
   agents: {
     resumeSource(serverId: string, agentId: string): { provider: string; sessionId: string } | null;
   };
+  terminals: {
+    /**
+     * Creates a terminal in `target.directory`, optionally from a profile. Rejects with the
+     * daemon's reason when it cannot start one, and resolves null when it reports neither.
+     */
+    create(
+      input: WorkspaceTerminalTarget & { profile?: TerminalProfile },
+    ): Promise<WorkspaceCreatedTerminal | null>;
+    /** Adds a created terminal to the cached terminal list of `target.directory` and refreshes it. */
+    cacheCreated(input: WorkspaceTerminalTarget & { terminal: WorkspaceCreatedTerminal }): void;
+    /** Tells the user how a terminal create is going. */
+    notify(notice: WorkspaceTerminalNotice): void;
+  };
   browsers: {
     /** Browser tabs exist only where the host embeds a browser. */
     isSupported(): boolean;
@@ -115,14 +145,12 @@ export interface WorkspaceHostPort {
 /**
  * Facts and capabilities owned by hooks of the mounted workspace screen. The screen binds them
  * with `WorkspaceScreenModel.bindScreen`, and commands read them when they run, never earlier.
- * Phase 3 moves terminal creation into the model and deletes `createTerminal` from here.
  */
 export interface WorkspaceScreenLive {
   directory: string | null;
   branchName: string | null;
   providers: ProviderCommandProviders;
   openInSidePane: OpenInSidePanePreferences;
-  createTerminal(input: WorkspaceTerminalCreateRequest): void;
 }
 
 /** What a command group needs from the model that builds it. */
@@ -131,5 +159,6 @@ export interface WorkspaceCommandContext {
   serverId: string;
   host: WorkspaceHostPort;
   commands: Pick<WorkspaceCommands, "tabs" | "panes">;
+  terminals: Pick<TerminalCreateQueue, "request">;
   live(): WorkspaceScreenLive | null;
 }

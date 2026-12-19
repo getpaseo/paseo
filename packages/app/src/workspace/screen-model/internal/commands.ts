@@ -24,6 +24,7 @@ import {
 } from "./explorer-commands";
 import { createWorkspaceFileCommands, type WorkspaceFileCommands } from "./files-commands";
 import type { WorkspaceHostPort, WorkspaceLayoutStoreSnapshot, WorkspaceScreenLive } from "./host";
+import { createTerminalCreateQueue, type TerminalCreateQueue } from "./terminal-create-queue";
 
 export type PaneDirection = "left" | "right" | "up" | "down";
 
@@ -84,6 +85,7 @@ export function createWorkspaceCommands(
   host: WorkspaceHostPort,
 ): {
   commands: WorkspaceCommands;
+  terminals: TerminalCreateQueue;
   bindScreen: (live: WorkspaceScreenLive) => () => void;
   dispose: () => void;
 } {
@@ -294,11 +296,14 @@ export function createWorkspaceCommands(
     },
   };
 
+  const terminals = createTerminalCreateQueue(workspace, host, tabs);
+
   const context = {
     workspaceKey,
     serverId: workspace.serverId,
     host,
     commands: { tabs, panes },
+    terminals,
     live: () => screenLive,
   };
 
@@ -316,6 +321,7 @@ export function createWorkspaceCommands(
     cancelScheduledFocusUnsuppress = null;
     paneFocusSuppressed = false;
     screenLive = null;
+    terminals.dispose();
   }
 
   return {
@@ -327,6 +333,7 @@ export function createWorkspaceCommands(
       explorer: createWorkspaceExplorerCommands(context),
       copy: createWorkspaceCopyCommands(context),
     },
+    terminals,
     bindScreen,
     dispose,
   };
