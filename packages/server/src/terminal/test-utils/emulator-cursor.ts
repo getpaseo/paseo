@@ -12,7 +12,6 @@ export async function cursorColAfter(text: string): Promise<number> {
       onWritePty: (data) => replies.push(data),
       onTitleChange: () => {},
       onCommandFinished: () => {},
-      getColorScheme: () => "dark",
     },
   });
   try {

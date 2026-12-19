@@ -44,11 +44,7 @@ import { TerminalInputModeTracker } from "@getpaseo/protocol/terminal-input-mode
 import { TerminalActivityTracker } from "./activity/terminal-activity-tracker.js";
 import { resolveDefaultTerminalShell } from "./default-terminal-shell.js";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
-import {
-  formatColorSchemeReport,
-  resolveTerminalPalette,
-  type ResolvedTerminalPalette,
-} from "./terminal-palette.js";
+import { resolveTerminalPalette } from "./terminal-palette.js";
 
 const require = createRequire(import.meta.url);
 let nodePtySpawnHelperChecked = false;
@@ -664,7 +660,6 @@ export async function createTerminal(
 
   const id = options.id ?? randomUUID();
   let activeDefaultColors: TerminalDefaultColors | undefined = defaultColors;
-  let activePalette: ResolvedTerminalPalette = resolveTerminalPalette(defaultColors);
   const listeners = new Set<(msg: ServerMessage) => void>();
   const exitListeners = new Set<(info: TerminalExitInfo) => void>();
   const commandFinishedListeners = new Set<(info: TerminalCommandFinishedInfo) => void>();
@@ -695,12 +690,11 @@ export async function createTerminal(
   const terminal = createHeadlessTerminalEmulator({
     rows,
     cols,
-    palette: activePalette,
+    palette: resolveTerminalPalette(defaultColors),
     callbacks: {
       onWritePty: (data) => ptyProcess.write(data),
       onTitleChange: handleTerminalTitleChange,
       onCommandFinished: emitCommandFinished,
-      getColorScheme: () => activePalette.colorScheme,
     },
   });
 
@@ -1027,17 +1021,11 @@ export async function createTerminal(
         // For now, we'll just ignore them - can be implemented later
         break;
       case "palette": {
-        const previousScheme = activePalette.colorScheme;
         activeDefaultColors = msg.defaultColors;
-        activePalette = resolveTerminalPalette(msg.defaultColors);
-        const { colorSchemeReportingEnabled } = terminal.setPalette(activePalette);
-        if (
-          colorSchemeReportingEnabled &&
-          activePalette.colorScheme !== previousScheme &&
-          !disposed
-        ) {
+        const { report } = terminal.setPalette(resolveTerminalPalette(msg.defaultColors));
+        if (report && !disposed) {
           flushPendingInput();
-          ptyProcess.write(formatColorSchemeReport(activePalette.colorScheme));
+          ptyProcess.write(report);
         }
         break;
       }

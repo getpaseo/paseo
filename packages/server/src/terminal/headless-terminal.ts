@@ -13,7 +13,6 @@ import {
   formatColorSchemeModeReport,
   formatColorSchemeReport,
   type ResolvedTerminalPalette,
-  type TerminalColorScheme,
 } from "./terminal-palette.js";
 
 const DEC_COLOR_SCHEME_REPORTING_MODE = 2031;
@@ -30,8 +29,6 @@ export interface HeadlessTerminalCallbacks {
   onTitleChange(title: string): void;
   /** Fired on OSC 633;D[;exitCode] command completion. */
   onCommandFinished(info: TerminalCommandFinishedInfo): void;
-  /** Called synchronously on CSI ? 996 n to report the current light/dark color scheme. */
-  getColorScheme(): TerminalColorScheme;
 }
 
 export interface HeadlessTerminalOptions {
@@ -68,11 +65,11 @@ export interface HeadlessTerminalEmulator {
   resize(cols: number, rows: number): void;
 
   /**
-   * Updates the colors answered to OSC 10/11/12 and DSR 996. Reports whether
-   * the program enabled DEC mode 2031, so the caller knows to push an
-   * unsolicited color scheme report.
+   * Updates the colors answered to OSC 10/11/12 and DSR 996. When the program
+   * enabled DEC mode 2031 and the light/dark scheme changed, returns the
+   * unsolicited color scheme report the caller should write to the PTY.
    */
-  setPalette(palette: ResolvedTerminalPalette): { colorSchemeReportingEnabled: boolean };
+  setPalette(palette: ResolvedTerminalPalette): { report?: string };
 
   /** History lines retained on the primary screen, even while the alternate screen is active. */
   getRetainedHistoryLines(): number;
@@ -189,7 +186,7 @@ export function createHeadlessTerminalEmulator(
       return true;
     }
     if (params[0] === 996) {
-      callbacks.onWritePty(formatColorSchemeReport(callbacks.getColorScheme()));
+      callbacks.onWritePty(formatColorSchemeReport(palette.colorScheme));
       return true;
     }
     return false;
@@ -227,8 +224,12 @@ export function createHeadlessTerminalEmulator(
     flush: (onFlushed) => terminal.write("", onFlushed),
     resize: (cols, rows) => terminal.resize(cols, rows),
     setPalette(nextPalette) {
+      const previousScheme = palette.colorScheme;
       palette = nextPalette;
-      return { colorSchemeReportingEnabled };
+      if (colorSchemeReportingEnabled && nextPalette.colorScheme !== previousScheme) {
+        return { report: formatColorSchemeReport(nextPalette.colorScheme) };
+      }
+      return {};
     },
     getRetainedHistoryLines: () => terminal.buffer.normal.baseY,
     serializeReplay: serialize,
