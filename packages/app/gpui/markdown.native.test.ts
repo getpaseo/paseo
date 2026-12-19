@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { connectGpuiDriver, type GpuiDriver } from "./driver-client";
+import { MAGENTA_RING_PNG_DATA_URI, RED_PNG_DATA_URI } from "./markdown-image-fixtures";
 
 const endpoint = process.env.PASEO_GPUI_TEST_URL;
 const token = process.env.PASEO_GPUI_TEST_TOKEN;
@@ -383,7 +384,8 @@ test.skipIf(!endpoint || !markdownFixture)(
       expect(Math.abs(dot!.width - dot!.height)).toBeLessThanOrEqual(2);
       expect(dot!.height).toBeLessThanOrEqual(inlineFrame.height);
       // The words before and after the picture are both there, and none of their ink
-      // sits in the picture's columns.
+      // sits in the picture's columns. The picture is a ring, so a word sliding under it
+      // would show through the transparent middle.
       const dotColumns = pixelBounds(inlineFrame, isMagenta)!;
       const inkInPictureColumns = countMatchingPixels(
         inlineFrame,
@@ -401,13 +403,13 @@ test.skipIf(!endpoint || !markdownFixture)(
       await driver.click((await nodeWithId("image-press-inline")).tag);
       await expect
         .poll(async () => (await nodeWithId("image-event")).text)
-        .toBe("Inline press alt:data:image/png;base64,");
+        .toBe(`Inline press alt:${MAGENTA_RING_PNG_DATA_URI}`);
 
       // Pressing a block image reports its URL and alt text.
       await driver.click((await nodeWithId("image-press")).tag);
       await expect
         .poll(async () => (await nodeWithId("image-event")).text)
-        .toBe("Press alt:data:image/png;base64,");
+        .toBe(`Press alt:${RED_PNG_DATA_URI}`);
     } finally {
       server?.close();
       rmSync(directory, { recursive: true, force: true });

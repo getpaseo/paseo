@@ -2,6 +2,7 @@
 import React, { useCallback, useState } from "react";
 import { AppRegistry, Pressable, Text, TextInput, View } from "react-native";
 import { EnrichedMarkdownText } from "react-native-enriched-markdown";
+import { MAGENTA_RING_PNG_DATA_URI, RED_PNG_DATA_URI } from "./markdown-image-fixtures";
 
 const BASE_MARKDOWN = `# Phase 1 Heading
 
@@ -36,12 +37,6 @@ const STREAM_APPEND = `
 ### Streamed
 
 Appended **live** and [next](https://example.com/streamed).`;
-
-// Solid-colour PNGs generated with sharp: an 80x20 red rectangle and a 16x16 magenta square.
-const RED_PNG_DATA_URI =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAAAUCAIAAACVui2AAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAMElEQVR42u3PAQ0AAAgDoKd5/0CGMYeTjQJk2lciLCwsLCwsLCwsLCwsLCwsLHw9vIVEOmoqoNAcAAAAAElFTkSuQmCC";
-const MAGENTA_PNG_DATA_URI =
-  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAFklEQVR42mM4oHaZJMQwqmFUw/DVAABfnbkQa6EGCQAAAABJRU5ErkJggg==";
 
 const MARKDOWN_STYLE = {
   image: { height: 120, resizeMode: "contain", borderRadius: 0 },
@@ -186,7 +181,7 @@ function MarkdownImages() {
   const [imageEvent, setImageEvent] = useState("none");
   const [httpsUrl, fileUrl] = sources.split(" ");
   const handleImagePress = useCallback((event) => {
-    setImageEvent(`${event?.altText}:${String(event?.url ?? "").slice(0, 22)}`);
+    setImageEvent(`${event?.altText}:${event?.url}`);
   }, []);
 
   return (
@@ -210,12 +205,12 @@ function MarkdownImages() {
       <ImageCase id="image-relative" markdown="![Relative alt](./assets/relative.png)" />
       <ImageCase
         id="image-inline"
-        markdown={`Inline ![dot](${MAGENTA_PNG_DATA_URI}) badge in a sentence`}
+        markdown={`Inline ![dot](${MAGENTA_RING_PNG_DATA_URI}) badge in a sentence`}
       />
       <ImageCase
         id="image-press-inline"
         // A narrow node puts the picture under the centre of the node, where a click lands.
-        markdown={`x ![Inline press alt](${MAGENTA_PNG_DATA_URI})`}
+        markdown={`x ![Inline press alt](${MAGENTA_RING_PNG_DATA_URI})`}
         width={34}
         onImagePress={handleImagePress}
       />

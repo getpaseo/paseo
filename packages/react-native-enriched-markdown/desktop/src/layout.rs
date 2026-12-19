@@ -2312,9 +2312,12 @@ mod tests {
         let para = inline_image_paragraph("data:image/png;base64,iVBORw0KGgo=");
         assert!(!para.plain_text.contains("badge"));
         assert!(!para.plain_text.contains("[image]"));
-        assert!(para.plain_text.contains('\u{a0}'), "no room reserved");
-        assert!(para.plain_text.starts_with("before "));
-        assert!(para.plain_text.ends_with(" after"));
+        let reserved = para
+            .plain_text
+            .strip_prefix("before ")
+            .and_then(|rest| rest.strip_suffix(" after"))
+            .expect("the words around the image stay in place");
+        assert!(!reserved.is_empty(), "no room reserved for the image");
     }
 
     #[test]
