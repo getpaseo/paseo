@@ -18,6 +18,7 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useHostFeature } from "@/runtime/host-features";
 import { ProviderLoginSheet } from "@/provider-login/provider-login-sheet";
+import { providerCanLogIn } from "@/provider-login/can-log-in";
 import { settingsStyles } from "@/styles/settings";
 import { openExternalUrl } from "@/utils/open-external-url";
 import {
@@ -115,8 +116,7 @@ export function ProviderDetail({
   });
   const sections = readDetailSections(entry, shownInstallation);
   const reported = installation.state.status === "ready" ? installation.state.installation : null;
-  const canLogin =
-    loginSupported && reported?.canLogin === true && reported.inspection?.status === "installed";
+  const canLogin = loginSupported && providerCanLogIn(reported);
   const listsModels = sections.models === "all";
   const providerRefresh: ProviderRefresh = {
     checkedAt: entry.fetchedAt,

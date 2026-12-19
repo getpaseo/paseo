@@ -5,13 +5,17 @@ import { StyleSheet } from "react-native-unistyles";
 import { Button } from "@/components/ui/button";
 import { CHAT_COLUMN_RAIL_DATASET } from "@/chat-rail";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useFetchQuery } from "@/data/query";
 import { useHostFeature } from "@/runtime/host-features";
+import { useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { providerCanLogIn } from "./can-log-in";
 import { ProviderLoginSheet } from "./provider-login-sheet";
 
 /**
  * Offers the provider's login above the composer when the agent's last turn failed because the
- * provider's login on the host expired. Hidden on hosts that cannot run the login.
+ * provider's login on the host expired. Hidden on hosts that cannot run the login, and for
+ * providers that have none.
  */
 export function ProviderLoginCallout({ serverId, agentId }: { serverId: string; agentId: string }) {
   const provider = useSessionStore((state) => {
@@ -21,6 +25,30 @@ export function ProviderLoginCallout({ serverId, agentId }: { serverId: string; 
   });
   const supported = useHostFeature(serverId, "providerLogin");
   if (!provider || !supported) return null;
+  return <LoginCalloutIfAvailable serverId={serverId} provider={provider} />;
+}
+
+/**
+ * Shows the callout only when the host can run this provider's login, so a provider without one
+ * (a custom ACP provider, for example) keeps its plain error instead of a Log in that cannot work.
+ * Shares the Settings page's installation read and cache.
+ */
+function LoginCalloutIfAvailable({ serverId, provider }: { serverId: string; provider: string }) {
+  const client = useHostRuntimeClient(serverId);
+  const installationSupported = useHostFeature(serverId, "providerInstallation");
+  const installation = useFetchQuery({
+    queryKey: ["provider-installation", serverId, provider] as const,
+    queryFn: async () => {
+      if (!client) return null;
+      const result = await client.inspectProviderInstallation(provider, { refresh: false });
+      if (result.error) throw new Error(result.error);
+      return result.installation;
+    },
+    enabled: installationSupported && Boolean(client),
+    dataShape: "value",
+    staleTimeMs: 0,
+  });
+  if (!providerCanLogIn(installation.data)) return null;
   return <LoginCallout serverId={serverId} provider={provider} />;
 }
 
