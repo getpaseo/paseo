@@ -125,6 +125,7 @@ import {
   createTimelineReplica,
   createViewedTimelineOwner,
   type TimelineReplica,
+  type TimelineResponseApplyOptions,
   type ViewedTimelineOwner,
   type ViewedTimelineOwnerPorts,
 } from "@/timeline/viewed-timeline-sync";
@@ -3614,6 +3615,7 @@ export class HostRuntimeStore {
     serverId: string,
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+    options?: TimelineResponseApplyOptions,
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
@@ -3626,7 +3628,7 @@ export class HostRuntimeStore {
         return page;
       }
       owner.flushStreamAgent(agentId);
-      if (owner.applyTimelineResponse(page) !== "stale") return page;
+      if (owner.applyTimelineResponse(page, options) !== "stale") return page;
       if (attempt === MAX_STALE_TIMELINE_PAGE_ATTEMPTS) {
         throw new Error(`Timeline page for ${agentId} stayed behind a rewind`);
       }

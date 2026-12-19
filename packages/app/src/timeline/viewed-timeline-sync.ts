@@ -207,6 +207,24 @@ export function createTimelineReplica(input: {
 export interface TimelinePageResult {
   hasNewer: boolean;
   endCursor: { epoch: string; seq: number } | null;
+  error?: string | null;
+}
+
+export interface TimelineResponseApplyOptions {
+  /**
+   * Discard an overflowing `after` page instead of committing it, because the caller will
+   * immediately supersede it with a fresh tail fetch.
+   */
+  discardOnOverflow?: boolean;
+}
+
+function isOverflowingAfterPage(page: {
+  direction?: TimelineResponsePayload["direction"];
+  hasNewer: boolean;
+  endCursor: { epoch: string; seq: number } | null;
+  error?: string | null;
+}): boolean {
+  return page.direction === "after" && page.hasNewer && page.endCursor !== null && !page.error;
 }
 
 export type TimelineResponsePayload = Extract<
@@ -453,7 +471,7 @@ export interface ViewedTimelineSyncPorts {
   fetchPage(
     agentId: string,
     request: ProjectedTimelineForwardFetchPlan,
-    options?: { discardOverflowAfterPage?: boolean },
+    options?: TimelineResponseApplyOptions,
   ): Promise<TimelinePageResult>;
   fetchLatestTail(agentId: string): Promise<TimelinePageResult>;
   /**
@@ -535,7 +553,10 @@ export type ViewedTimelineOwnerPorts = Omit<
 export type TimelineResponseOutcome = "applied" | "stale" | "discarded";
 
 export interface ViewedTimelineOwner extends ViewedTimelineSync {
-  applyTimelineResponse(payload: TimelineResponsePayload): TimelineResponseOutcome;
+  applyTimelineResponse(
+    payload: TimelineResponsePayload,
+    options?: TimelineResponseApplyOptions,
+  ): TimelineResponseOutcome;
   /**
    * Accepts one live stream event. Content is coalesced to the next frame; a turn boundary
    * commits the turn's queued content before its liveness changes, so the view never shows
@@ -584,7 +605,6 @@ export function createViewedTimelineOwner(input: {
   ports: ViewedTimelineOwnerPorts;
 }): ViewedTimelineOwner {
   const forcedTailReplacements = new Set<string>();
-  const activeFetchPolicy = new Map<string, { discardOverflowAfterPage: boolean }>();
   const isArchived = (agentId: string) =>
     isAgentArchived(useSessionStore.getState().sessions[input.serverId], agentId);
   // Active chats stay resident while hidden so switching back needs no fetch. An archived
@@ -594,17 +614,6 @@ export function createViewedTimelineOwner(input: {
   const sync = createViewedTimelineSync({
     ...input.ports,
     isArchived,
-    fetchPage: async (agentId, request, options) => {
-      const policy = { discardOverflowAfterPage: options?.discardOverflowAfterPage === true };
-      activeFetchPolicy.set(agentId, policy);
-      try {
-        return await input.ports.fetchPage(agentId, request);
-      } finally {
-        if (activeFetchPolicy.get(agentId) === policy) {
-          activeFetchPolicy.delete(agentId);
-        }
-      }
-    },
     fetchLatestTail: async (agentId) => {
       forcedTailReplacements.add(agentId);
       try {
@@ -674,20 +683,14 @@ export function createViewedTimelineOwner(input: {
       sync.replaceVisibleAgentIds(sourceId, agentIds);
       releaseHiddenArchivedTimelines();
     },
-    applyTimelineResponse(receivedPayload) {
+    applyTimelineResponse(receivedPayload, options) {
       // A read that answers after its archived chat was released must not bring it back.
       if (!isResident(receivedPayload.agentId)) return "discarded";
       if (retirements.servedBefore(receivedPayload)) return "stale";
       retirements.notePage(receivedPayload);
       // An overflowing resume after-page is immediately superseded by fetchLatestTail.
       // Discarding it keeps the cached timeline stable until the authoritative tail lands.
-      if (
-        receivedPayload.direction === "after" &&
-        receivedPayload.hasNewer &&
-        receivedPayload.endCursor !== null &&
-        !receivedPayload.error &&
-        activeFetchPolicy.get(receivedPayload.agentId)?.discardOverflowAfterPage === true
-      ) {
+      if (options?.discardOnOverflow && isOverflowingAfterPage(receivedPayload)) {
         return "discarded";
       }
       const payload = consumeForcedTimelineTailReplacement(receivedPayload, forcedTailReplacements);
@@ -993,19 +996,21 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     if (!ownsCatchUp(agentId, generation)) return;
 
     try {
-      const page = await ports.fetchPage(agentId, request.page, {
-        discardOverflowAfterPage:
-          request.page.direction === "after" && fallbackToLatestTailOnOverflow,
-      });
+      const discardOnOverflow =
+        request.page.direction === "after" && fallbackToLatestTailOnOverflow;
+      const page = await ports.fetchPage(agentId, request.page, { discardOnOverflow });
       if (!ownsCatchUp(agentId, generation)) return;
+      if (
+        discardOnOverflow &&
+        isOverflowingAfterPage({ ...page, direction: request.page.direction })
+      ) {
+        await ports.fetchLatestTail(agentId);
+        if (!ownsCatchUp(agentId, generation)) return;
+        catchUps.set(agentId, { generation, status: "complete" });
+        setVisibilityCatchUpReady(agentId);
+        return;
+      }
       if (page.hasNewer && page.endCursor) {
-        if (request.page.direction === "after" && fallbackToLatestTailOnOverflow) {
-          await ports.fetchLatestTail(agentId);
-          if (!ownsCatchUp(agentId, generation)) return;
-          catchUps.set(agentId, { generation, status: "complete" });
-          setVisibilityCatchUpReady(agentId);
-          return;
-        }
         await fetchUntilCurrent(
           agentId,
           generation,

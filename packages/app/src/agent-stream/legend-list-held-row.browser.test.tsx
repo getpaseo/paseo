@@ -145,7 +145,14 @@ function mountList(heldRowId: string) {
     }
     return position + size - state.scroll;
   };
-  return { render, scrollTo, heldRowTop, rowSize, rowBottom };
+  return {
+    render,
+    scrollTo,
+    heldRowTop,
+    rowSize,
+    rowBottom,
+    getState: () => listRef.current?.getState(),
+  };
 }
 
 it("anchors a data change on a held row whose top is above the viewport", async () => {
@@ -409,16 +416,14 @@ it("reveals buffered rows when the scroll view takes over initial end positionin
   expect(onReady).toHaveBeenCalledTimes(1);
 });
 
-it("projects the virtual window to the new end on growth beyond drawDistance when projectWindowToEnd is true", async () => {
-  const rowSize = 40;
-  const initialRows: Row[] = Array.from({ length: 16 }, (_, index) => ({
-    id: `row-${index}`,
-    height: rowSize,
-  }));
+async function mountEndPinnedList(initialRows: Row[]) {
   const listRef = React.createRef<LegendListRef>();
   const onReady = vi.fn();
+  const expectedInitialTotalSize = initialRows.reduce((sum, row) => sum + row.height, 0);
+  const expectedInitialScroll = Math.max(0, expectedInitialTotalSize - VIEWPORT_HEIGHT);
+  const lastInitialId = initialRows[initialRows.length - 1]?.id;
 
-  const renderWith = (data: Row[], projectWindowToEnd: boolean) => {
+  const render = (data: Row[], projectWindowToEnd = true) => {
     act(() => {
       root.render(
         <LegendList
@@ -441,17 +446,36 @@ it("projects the virtual window to the new end on growth beyond drawDistance whe
     });
   };
 
-  renderWith(initialRows, false);
+  render(initialRows, false);
   await expect
-    .poll(async () => {
-      await wait(16);
-      return onReady.mock.calls.length;
+    .poll(() => {
+      const state = listRef.current?.getState();
+      return (
+        onReady.mock.calls.length === 1 &&
+        state !== undefined &&
+        state.contentLength === expectedInitialTotalSize &&
+        Math.abs(state.scroll - expectedInitialScroll) <= 1 &&
+        (lastInitialId === undefined ||
+          host.querySelector(`[data-testid="row-${lastInitialId}"]`) !== null)
+      );
     })
-    .toBe(1);
-  renderWith(initialRows, true);
-  await wait(50);
+    .toBe(true);
 
-  const list = listRef.current!;
+  render(initialRows, true);
+  return {
+    list: listRef.current!,
+    render,
+  };
+}
+
+it("projects the virtual window to the new end on growth beyond drawDistance when projectWindowToEnd is true", async () => {
+  const rowSize = 40;
+  const initialRows: Row[] = Array.from({ length: 16 }, (_, index) => ({
+    id: `row-${index}`,
+    height: rowSize,
+  }));
+  const { list, render } = await mountEndPinnedList(initialRows);
+
   const beforeScroll = list.getState().scroll;
   const scroller = list.getScrollableNode() as HTMLElement;
   const beforeScrollTop = scroller.scrollTop;
@@ -461,8 +485,9 @@ it("projects the virtual window to the new end on growth beyond drawDistance whe
     id: `row-${index}`,
     height: rowSize,
   }));
-  renderWith(grownRows, true);
+  render(grownRows);
 
+  // Synchronous assertion immediately after replacement so no later scroll can mask a regression.
   const after = list.getState();
   expect(after.endBuffered).toBe(grownRows.length - 1);
   expect(after.startBuffered).toBeLessThanOrEqual(grownRows.length - 3);
@@ -478,49 +503,14 @@ it("projects the virtual window to the new end on tail replacement (both shrink 
     id: `old-${index}`,
     height: rowSize,
   }));
-  const listRef = React.createRef<LegendListRef>();
-  const onReady = vi.fn();
+  const { list, render } = await mountEndPinnedList(initialRows);
 
-  const renderWith = (data: Row[], projectWindowToEnd: boolean) => {
-    act(() => {
-      root.render(
-        <LegendList
-          ref={listRef}
-          data={data}
-          renderItem={renderRow}
-          keyExtractor={keyExtractor}
-          estimatedListSize={ESTIMATED_LIST_SIZE}
-          getEstimatedItemSize={rowHeight}
-          drawDistance={120}
-          recycleItems={false}
-          alignItemsAtEnd
-          initialScrollAtEnd
-          maintainVisibleContentPosition={false}
-          projectWindowToEnd={projectWindowToEnd}
-          onReady={onReady}
-          style={LIST_STYLE}
-        />,
-      );
-    });
-  };
-
-  renderWith(initialRows, false);
-  await expect
-    .poll(async () => {
-      await wait(16);
-      return onReady.mock.calls.length;
-    })
-    .toBe(1);
-  renderWith(initialRows, true);
-  await wait(50);
-
-  const list = listRef.current!;
   // 1. Tail replacement that shrinks total height below the stale scroll offset (56 -> 40 new IDs).
   const shorterReplacement: Row[] = Array.from({ length: 40 }, (_, index) => ({
     id: `short-${index}`,
     height: rowSize,
   }));
-  renderWith(shorterReplacement, true);
+  render(shorterReplacement);
 
   const afterShrink = list.getState();
   expect(afterShrink.endBuffered).toBe(39);
@@ -533,7 +523,7 @@ it("projects the virtual window to the new end on tail replacement (both shrink 
     id: `tall-${index}`,
     height: rowSize,
   }));
-  renderWith(tallerReplacement, true);
+  render(tallerReplacement);
 
   const afterGrow = list.getState();
   expect(afterGrow.endBuffered).toBe(79);
@@ -541,23 +531,52 @@ it("projects the virtual window to the new end on tail replacement (both shrink 
   expect(host.querySelector('[data-testid="row-tall-79"]')).not.toBeNull();
 });
 
+it("keeps the last row mounted when an already-mounted row grows beyond drawDistance with stable data", async () => {
+  const rowSize = 40;
+  const stableRows: Row[] = Array.from({ length: 16 }, (_, index) => ({
+    id: `row-${index}`,
+    height: rowSize,
+  }));
+  const { list } = await mountEndPinnedList(stableRows);
+
+  const beforeScroll = list.getState().scroll;
+  const scroller = list.getScrollableNode() as HTMLElement;
+  const beforeScrollTop = scroller.scrollTop;
+
+  // Grow row-12 by +600px (>5x drawDistance) without changing the `data` reference or scrolling.
+  act(() => {
+    growRow("row-12", 640);
+  });
+
+  // Wait for LegendList to record the measured height of row-12; no scroll event occurs.
+  await expect.poll(() => list.getState().sizeAtIndex(12)).toBe(640);
+
+  const after = list.getState();
+  expect(after.scroll).toBe(beforeScroll);
+  expect(scroller.scrollTop).toBe(beforeScrollTop);
+  expect(after.endBuffered).toBe(stableRows.length - 1);
+  expect(host.querySelector('[data-testid="row-row-15"]')).not.toBeNull();
+});
+
 it("keeps detached scroll anchored when projectWindowToEnd is false and data grows beyond drawDistance", async () => {
+  const rowSize = 40;
   const initialRows: Row[] = Array.from({ length: 20 }, (_, index) => ({
     id: `row-${index}`,
-    height: 40,
+    height: rowSize,
   }));
   const list = mountList("row-5");
   list.render(initialRows);
-  await wait(150);
+  await expect.poll(() => list.getState()?.contentLength).toBe(20 * rowSize);
   await list.scrollTo(200);
+  await expect.poll(() => Math.abs((list.getState()?.scroll ?? 0) - 200)).toBeLessThanOrEqual(1);
   const topBefore = list.heldRowTop();
 
   const grownRows: Row[] = Array.from({ length: 70 }, (_, index) => ({
     id: `row-${index}`,
-    height: 40,
+    height: rowSize,
   }));
   list.render(grownRows);
-  await wait(150);
+  await expect.poll(() => list.getState()?.contentLength).toBe(70 * rowSize);
 
   expect(list.heldRowTop()).toBe(topBefore);
   expect(host.querySelector('[data-testid="row-row-69"]')).toBeNull();
