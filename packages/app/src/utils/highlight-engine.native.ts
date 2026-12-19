@@ -1,150 +1,101 @@
-import type { HighlightStyle, HighlightToken } from "@getpaseo/highlight/themes";
-import { CODE_HIGHLIGHT_ROLES } from "react-native-enriched-markdown/src/codeHighlightRoles";
-import type { Spec as NativeHighlighter } from "react-native-enriched-markdown/src/NativeCodeHighlighter";
+import {
+  createLanguageRegistry,
+  diffLine,
+  filenameAliases,
+  LineTokenWriter,
+  plainLine,
+  previewLineCount,
+  previewOf,
+} from "@getpaseo/highlight/rules";
+import type { HighlightToken } from "@getpaseo/highlight/themes";
+import type { CodeHighlighter, CodeHighlightSpan } from "react-native-enriched-markdown";
 import type { HighlightEngine, HighlightStep } from "./highlight-cache";
 
 // Hermes has no WebAssembly, so iOS and Android highlight with the Tree-sitter grammars compiled
-// into the app. The native module reads source and returns spans; file names and lines are read
-// here.
+// into the app. The native module reads source; file names and diffs are read here, by the rules
+// the other highlighters follow.
 
-/** The grammar a file extension is read with. A build may leave some of them out. */
-const LANGUAGE_BY_EXTENSION = new Map(
-  Object.entries({
-    bash: "bash",
-    c: "c",
-    cc: "cpp",
-    cjs: "javascript",
-    cpp: "cpp",
-    cs: "csharp",
-    css: "css",
-    cts: "typescript",
-    cxx: "cpp",
-    gemspec: "ruby",
-    go: "go",
-    // A `.h` header may hold C++, whose keywords C would leave plain.
-    h: "cpp",
-    hpp: "cpp",
-    htm: "html",
-    html: "html",
-    hxx: "cpp",
-    java: "java",
-    jbuilder: "ruby",
-    js: "javascript",
-    json: "json",
-    jsx: "jsx",
-    m: "cpp",
-    md: "markdown",
-    mdx: "markdown",
-    mjs: "javascript",
-    mm: "cpp",
-    mts: "typescript",
-    php: "php",
-    podspec: "ruby",
-    py: "python",
-    rake: "ruby",
-    rb: "ruby",
-    rbw: "ruby",
-    rs: "rust",
-    ru: "ruby",
-    scss: "css",
-    sh: "bash",
-    swift: "swift",
-    thor: "ruby",
-    ts: "typescript",
-    tsx: "tsx",
-    yaml: "yaml",
-    yml: "yaml",
-    zsh: "bash",
-  }),
-);
-
-const RUBY_FILENAMES = new Set([
-  "Appfile",
-  "Berksfile",
-  "Brewfile",
-  "Capfile",
-  "Dangerfile",
-  "Fastfile",
-  "Gemfile",
-  "Guardfile",
-  "Podfile",
-  "Rakefile",
-  "Thorfile",
-  "Vagrantfile",
-]);
-
-/** Lines turned into tokens per step, so a large file leaves frames free. */
-const LINES_PER_STEP = 200;
-
-/** `filename` may be a path or a bare extension, as code fences pass it. */
-function extensionOf(filename: string): string {
-  const basename = filename.slice(
-    Math.max(filename.lastIndexOf("/"), filename.lastIndexOf("\\")) + 1,
-  );
-  const dot = basename.lastIndexOf(".");
-  if (dot === -1 && basename !== filename) return "";
-  return basename.slice(dot + 1).toLowerCase();
+function named(language: string): () => string {
+  return () => language;
 }
 
-function languageOf(filename: string): string | null {
-  const basename = filename.slice(filename.lastIndexOf("/") + 1);
-  if (RUBY_FILENAMES.has(basename)) return "ruby";
-  return LANGUAGE_BY_EXTENSION.get(extensionOf(filename)) ?? null;
-}
+// A build may leave some of these grammars out, so the module has the last word.
+const aliases = filenameAliases<string>({
+  cpp: named("cpp"),
+  ruby: named("ruby"),
+  ini: named("ini"),
+  diff: named("diff"),
+  latex: named("latex"),
+  cmake: named("cmake"),
+  dockerfile: named("dockerfile"),
+});
 
-/** A diff colors whole lines, so it needs no grammar. */
-function isDiff(filename: string): boolean {
-  const extension = extensionOf(filename);
-  return extension === "diff" || extension === "patch";
-}
+const registry = createLanguageRegistry({
+  byExtension: {
+    bash: named("bash"),
+    c: named("c"),
+    cc: named("cpp"),
+    cjs: named("javascript"),
+    cpp: named("cpp"),
+    cs: named("csharp"),
+    css: named("css"),
+    cts: named("typescript"),
+    cxx: named("cpp"),
+    diff: named("diff"),
+    go: named("go"),
+    hpp: named("cpp"),
+    htm: named("html"),
+    html: named("html"),
+    hxx: named("cpp"),
+    java: named("java"),
+    js: named("javascript"),
+    json: named("json"),
+    jsx: named("jsx"),
+    m: named("cpp"),
+    md: named("markdown"),
+    mdx: named("markdown"),
+    mjs: named("javascript"),
+    mm: named("cpp"),
+    mts: named("typescript"),
+    php: named("php"),
+    py: named("python"),
+    rb: named("ruby"),
+    rs: named("rust"),
+    scss: named("css"),
+    sh: named("bash"),
+    swift: named("swift"),
+    ts: named("typescript"),
+    tsx: named("tsx"),
+    yaml: named("yaml"),
+    yml: named("yaml"),
+    zsh: named("bash"),
+    ...aliases.byExtension,
+  },
+  byFilename: aliases.byFilename,
+  byFilenameIgnoringCase: aliases.byFilenameIgnoringCase,
+});
 
-function diffLine(line: string): HighlightToken[] {
-  if (line.startsWith("+")) return [{ text: line, style: "diffAddition" }];
-  if (line.startsWith("-")) return [{ text: line, style: "diffDeletion" }];
-  if (line.startsWith("@@")) return [{ text: line, style: "meta" }];
-  return [{ text: line, style: null }];
-}
+/** Spans turned into tokens per step, so a large file leaves frames free. */
+const SPANS_PER_STEP = 1000;
 
-function plainLines(lines: string[]): HighlightToken[][] {
-  return lines.map((line) => [{ text: line, style: null }]);
-}
-
-/**
- * Cuts `code` into the tokens of each line. `spans` are the module's `[start, end, role]` triplets,
- * ordered and apart; the text between them is plain.
- */
+/** The tokens of each of `lines`, which are those of `code`. */
 function* linesOfSpans(
   code: string,
-  spans: number[],
+  lines: string[],
+  spans: Iterable<CodeHighlightSpan>,
 ): Generator<undefined, HighlightToken[][], void> {
-  const rows: HighlightToken[][] = [[]];
-  let lineEnd = code.indexOf("\n");
+  const writer = new LineTokenWriter(code, lines);
   let written = 0;
-
-  function append(to: number, style: HighlightStyle | null) {
-    if (to > written) rows[rows.length - 1].push({ text: code.slice(written, to), style });
-    written = to;
+  let count = 0;
+  for (const span of spans) {
+    writer.write(written, span.from, null);
+    writer.write(span.from, span.to, span.role);
+    written = span.to;
+    count++;
+    if (count % SPANS_PER_STEP === 0) yield;
   }
-
-  function* writeTo(to: number, style: HighlightStyle | null) {
-    while (lineEnd !== -1 && lineEnd < to) {
-      append(lineEnd, style);
-      if (rows[rows.length - 1].length === 0) rows[rows.length - 1].push({ text: "", style: null });
-      rows.push([]);
-      written = lineEnd + 1;
-      lineEnd = code.indexOf("\n", written);
-      if (rows.length % LINES_PER_STEP === 0) yield;
-    }
-    append(to, style);
-  }
-
-  for (let index = 0; index < spans.length; index += 3) {
-    yield* writeTo(spans[index], null);
-    yield* writeTo(spans[index + 1], CODE_HIGHLIGHT_ROLES[spans[index + 2]] ?? null);
-  }
-  yield* writeTo(code.length, null);
-  if (rows[rows.length - 1].length === 0) rows[rows.length - 1].push({ text: "", style: null });
-  return rows;
+  writer.write(written, code.length, null);
+  return writer.finish();
 }
 
 function drain(steps: Generator<unknown, HighlightToken[][], void>): HighlightToken[][] {
@@ -154,16 +105,33 @@ function drain(steps: Generator<unknown, HighlightToken[][], void>): HighlightTo
   }
 }
 
-function createNativeHighlightEngine(native: NativeHighlighter): HighlightEngine {
-  function highlightNow(code: string, language: string): HighlightToken[][] {
-    const spans = native.highlightCode(code, language);
-    return spans ? drain(linesOfSpans(code, spans)) : plainLines(code.split("\n"));
-  }
+/** The tokens of each of `lines`, plain if the parse gives nothing. */
+function* highlightOffThread(
+  highlighter: CodeHighlighter,
+  lines: string[],
+  language: string,
+): Generator<HighlightStep, HighlightToken[][], void> {
+  const code = lines.join("\n");
+  let spans: Iterable<CodeHighlightSpan> | null = null;
+  yield highlighter.highlightOffThread(code, language).then(
+    (result) => {
+      spans = result;
+      return undefined;
+    },
+    (error: unknown) => {
+      console.warn("[highlight] Failed to highlight a file", error);
+    },
+  );
+  return spans ? yield* linesOfSpans(code, lines, spans) : lines.map(plainLine);
+}
 
+function createNativeHighlightEngine(highlighter: CodeHighlighter): HighlightEngine {
   function highlightCode(code: string, filename: string): HighlightToken[][] {
-    if (isDiff(filename)) return code.split("\n").map(diffLine);
-    const language = languageOf(filename);
-    return language ? highlightNow(code, language) : plainLines(code.split("\n"));
+    const lines = code.split("\n");
+    const language = registry.find(filename);
+    if (language === "diff") return lines.map(diffLine);
+    const spans = language ? highlighter.highlight(code, language) : null;
+    return spans ? drain(linesOfSpans(code, lines, spans)) : lines.map(plainLine);
   }
 
   function* highlightCodeInSteps(
@@ -171,42 +139,37 @@ function createNativeHighlightEngine(native: NativeHighlighter): HighlightEngine
     filename: string,
     options: { firstLines?: number } = {},
   ): Generator<HighlightStep, HighlightToken[][], void> {
-    const language = languageOf(filename);
-    if (!language || !native.isLanguageSupported(language)) return highlightCode(code, filename);
-
-    const lines = code.split("\n");
-    const firstLines = options.firstLines ?? 0;
-    // Highlighting a prefix first parses it twice; it pays only when it is a small share.
-    if (firstLines > 0 && firstLines < lines.length / 2) {
-      const prefix = highlightNow(lines.slice(0, firstLines).join("\n"), language);
-      yield [...prefix, ...plainLines(lines.slice(firstLines))];
+    const language = registry.find(filename);
+    // Neither a diff nor a file without a grammar needs a parse.
+    if (!language || !highlighter.isLanguageSupported(language)) {
+      return highlightCode(code, filename);
     }
 
-    let spans: number[] | null = null;
-    yield native.highlightSource(code, language).then(
-      (result) => {
-        spans = result;
-        return undefined;
-      },
-      (error: unknown) => {
-        console.warn("[highlight] Failed to highlight a file", error);
-      },
-    );
-    return spans ? yield* linesOfSpans(code, spans) : plainLines(lines);
+    const lines = code.split("\n");
+    const previewLines = previewLineCount(options.firstLines, lines.length);
+    if (previewLines > 0) {
+      const preview = yield* highlightOffThread(
+        highlighter,
+        lines.slice(0, previewLines),
+        language,
+      );
+      yield previewOf(preview, lines);
+    }
+    return yield* highlightOffThread(highlighter, lines, language);
   }
 
   function isLanguageSupported(filename: string): boolean {
-    if (isDiff(filename)) return true;
-    const language = languageOf(filename);
-    return language !== null && native.isLanguageSupported(language);
+    const language = registry.find(filename);
+    if (language === "diff") return true;
+    return language !== null && highlighter.isLanguageSupported(language);
   }
 
   return { highlightCode, highlightCodeInSteps, isLanguageSupported };
 }
 
 export function loadHighlightEngine(
-  importNative: () => Promise<{ default: NativeHighlighter }> = () =>
-    import("react-native-enriched-markdown/src/NativeCodeHighlighter"),
+  loadHighlighter: () => Promise<CodeHighlighter> = () =>
+    import("react-native-enriched-markdown").then((markdown) => markdown.loadCodeHighlighter()),
 ): Promise<HighlightEngine> {
-  return importNative().then((module) => createNativeHighlightEngine(module.default));
+  return loadHighlighter().then(createNativeHighlightEngine);
 }

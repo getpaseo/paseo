@@ -597,16 +597,9 @@ mod tests {
     #[test]
     fn paints_each_highlight_role_from_its_own_style_key() {
         // The keys of `CodeHighlightRole`, in `HighlightTokenType` order.
-        let roles = include_str!("../../src/codeHighlightRoles.ts")
-            .split_once('[')
-            .and_then(|(_, rest)| rest.split_once(']'))
-            .map(|(list, _)| {
-                list.split(',')
-                    .map(|entry| entry.trim().trim_matches('\'').to_string())
-                    .filter(|entry| !entry.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .expect("role list");
+        let roles: Vec<String> =
+            serde_json::from_str(include_str!("../../src/codeHighlightRoles.json"))
+                .expect("role list");
         assert_eq!(roles.len(), 22);
 
         let json: serde_json::Map<String, serde_json::Value> = roles
@@ -625,11 +618,7 @@ mod tests {
             serde_json::from_value(serde_json::Value::Object(json)).expect("syntax colors");
 
         for (index, role) in roles.iter().enumerate() {
-            assert_eq!(
-                colors.color_for(index as u8, 0),
-                index as u32 + 1,
-                "{role}"
-            );
+            assert_eq!(colors.color_for(index as u8, 0), index as u32 + 1, "{role}");
         }
     }
 }

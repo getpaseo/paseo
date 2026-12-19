@@ -157,6 +157,7 @@ describe("buildSourceLines", () => {
   });
 
   it("waits for a highlighter that is working off the JavaScript thread", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     let finish: () => void = () => {};
     const parsed = new Promise<void>((resolve) => {
       finish = resolve;
@@ -177,13 +178,17 @@ describe("buildSourceLines", () => {
       getEngine: () => engine,
       ensureLoaded: async () => engine,
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Every slice the driver has scheduled; a parse in progress must schedule none.
+    vi.runAllTimers();
 
     expect(stepsTaken).toBe(1);
     expect(reports).toEqual([]);
 
     finish();
-    await vi.waitFor(() => expect(reports).toHaveLength(1));
+    await parsed;
+    vi.runAllTimers();
+
+    expect(reports).toHaveLength(1);
     expect(reports[0]).toEqual([[{ text: unfinished.content, style: "keyword" }]]);
   });
 

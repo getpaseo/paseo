@@ -1,3 +1,4 @@
+import { createCodeHighlighter } from "react-native-enriched-markdown/src/codeHighlighter";
 import { describe, expect, it } from "vitest";
 import { createHighlightEngineLoader, type HighlightEngine } from "./highlight-cache";
 import { loadHighlightEngine } from "./highlight-engine.native";
@@ -31,7 +32,7 @@ function fakeNative(languages: string[] = ["typescript", "python", "cpp", "ruby"
 }
 
 function load(native = fakeNative()): Promise<HighlightEngine> {
-  return loadHighlightEngine(async () => ({ default: native }));
+  return loadHighlightEngine(async () => createCodeHighlighter(native));
 }
 
 function textOf(line: { text: string }[]): string {
@@ -91,6 +92,7 @@ describe("the native highlight engine", () => {
     ["a.mm", "cpp"],
     ["README.mdx", "markdown"],
     ["Gemfile", "ruby"],
+    ["dir\\Gemfile", "ruby"],
     ["a.podspec", "ruby"],
   ])("reads %s as %s", async (filename, language) => {
     const native = fakeNative();
@@ -153,6 +155,25 @@ describe("the native highlight engine", () => {
     expect(reports[0].slice(0, 3)).toEqual(["keyword -", "keyword -", "-"]);
     expect(reports[0]).toHaveLength(1000);
     expect(lines).toEqual(engine.highlightCode(code, "a.ts"));
+  });
+
+  it("parses nothing on the JavaScript thread while stepping through a file", async () => {
+    const native = fakeNative();
+    let blockingParses = 0;
+    native.highlightCode = () => {
+      blockingParses++;
+      return [];
+    };
+    const engine = await load(native);
+    const code = Array.from({ length: 500 }, (_, i) => `const a${i}`).join("\n");
+
+    const { reports, waits } = await drive(
+      engine.highlightCodeInSteps(code, "a.ts", { firstLines: 201 }),
+    );
+
+    expect(blockingParses).toBe(0);
+    expect(waits).toBe(2);
+    expect(reports).toHaveLength(1);
   });
 
   it("finishes plain when the parse fails", async () => {

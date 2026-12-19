@@ -20,8 +20,18 @@ export function plainLine(line: string): HighlightToken[] {
 }
 
 /**
- * How many lines to highlight and show first, or 0 for none. Highlighting a prefix first costs a
- * Lezer parse twice; it pays only when the prefix is a small share of the file.
+ * A diff colors whole lines, including the `+` and `-` that mark them, so it needs no grammar.
+ */
+export function diffLine(line: string): HighlightToken[] {
+  if (line.startsWith("+")) return [{ text: line, style: "diffAddition" }];
+  if (line.startsWith("-")) return [{ text: line, style: "diffDeletion" }];
+  if (line.startsWith("@@")) return [{ text: line, style: "meta" }];
+  return plainLine(line);
+}
+
+/**
+ * How many lines to highlight and show first, or 0 for none. Highlighting a prefix first may parse
+ * it twice; it pays only when the prefix is a small share of the file.
  */
 export function previewLineCount(requested: number | undefined, lineCount: number): number {
   const lines = requested ?? 0;

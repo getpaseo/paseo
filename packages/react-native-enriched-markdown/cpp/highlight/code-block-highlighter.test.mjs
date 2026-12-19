@@ -19,14 +19,16 @@ const vendor = path.join(here, 'vendor');
 const manifest = JSON.parse(fs.readFileSync(path.join(here, 'grammar-versions.json'), 'utf8'));
 const LANGUAGES = Object.keys(manifest.grammars);
 
-// The order native role indices follow, read from the file JavaScript decodes them with.
-const ROLES = [
-  ...fs
-    .readFileSync(path.join(here, '../../src/codeHighlightRoles.ts'), 'utf8')
-    .split('[')[1]
-    .split(']')[0]
-    .matchAll(/'([A-Za-z]+)'/g),
-].map((match) => match[1]);
+// The order native role indices follow.
+const ROLES = JSON.parse(
+  fs.readFileSync(path.join(here, '../../src/codeHighlightRoles.json'), 'utf8'),
+);
+
+test('JavaScript decodes roles in the order native code is checked against', async () => {
+  const { CODE_HIGHLIGHT_ROLES } = await import('../../src/codeHighlightRoles.ts');
+
+  assert.deepEqual([...CODE_HIGHLIGHT_ROLES], ROLES);
+});
 
 const DRIVER = `
 #include "CodeBlockHighlighter.hpp"

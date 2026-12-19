@@ -27,6 +27,11 @@
       "source": "./src/legacy.ts",
       "default": "./dist/legacy.js"
     },
+    "./rules": {
+      "types": "./dist/rules.d.ts",
+      "source": "./src/rules.ts",
+      "default": "./dist/rules.js"
+    },
     "./themes": {
       "types": "./dist/themes.d.ts",
       "source": "./src/themes.ts",
