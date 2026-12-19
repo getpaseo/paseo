@@ -3,6 +3,7 @@ import { createActionRegistry, createActionScopeStore, type ActionInvocation } f
 import type { KeyboardShortcutContext, KeyboardShortcutInput } from "./key-event";
 import {
   createShortcutOverrideStore,
+  DEFAULT_COMBO,
   UNASSIGNED_COMBO,
   type ShortcutOverrides,
 } from "@/keyboard/shortcut-override-store";
@@ -59,6 +60,73 @@ const KEY_J = { key: "j", code: "KeyJ" };
 const CMD_K = { key: "k", code: "KeyK", metaKey: true };
 
 describe("KeybindingRegistry", () => {
+  it.each(["Alt+H", UNASSIGNED_COMBO])(
+    "persists independent choices and resets after inheriting %s from an old id",
+    async (saved) => {
+      const { registry, runnable, press } = createHarness();
+      runnable("pane/focus.left");
+      registry.registerBindings([
+        {
+          id: "pane-left",
+          actionId: "pane/focus.left",
+          combo: "Cmd+Alt+ArrowLeft",
+          when: { desktop: true },
+        },
+        {
+          id: "pane-left-web",
+          fallbackOverrideId: "pane-left",
+          actionId: "pane/focus.left",
+          combo: "Cmd+Shift+ArrowLeft",
+          when: { desktop: false, editable: false },
+        },
+      ]);
+      let cache: ShortcutOverrides = { "pane-left": saved };
+      let persisted = JSON.stringify(cache);
+      registry.setOverrides(cache);
+      const store = createShortcutOverrideStore({
+        cache: {
+          read: () => cache,
+          write: (next) => {
+            cache = next;
+            registry.setOverrides(next);
+          },
+        },
+        storage: {
+          write: async (value) => {
+            persisted = value;
+          },
+          remove: async () => {
+            persisted = "{}";
+          },
+        },
+        onError: (error) => {
+          throw error;
+        },
+      });
+      const web = { usesDesktopBindings: false };
+      expect(registry.getBinding("pane-left-web")?.isOverridden).toBe(true);
+      expect(registry.getBinding("pane-left-web")?.combo).toBe(saved ?? "");
+      await store.set("pane-left-web", "Alt+J");
+      expect(press({ ...KEY_J, altKey: true }, web).handled).toBe(true);
+      await store.clear("pane-left-web");
+      expect(press({ ...KEY_J, altKey: true }, web).handled).toBe(false);
+      expect(registry.getBinding("pane-left-web")?.combo).toBe("");
+      await store.set("pane-left-web", DEFAULT_COMBO);
+      registry.setOverrides(JSON.parse(persisted));
+      expect(cache["pane-left"]).toBe(saved);
+      expect(registry.getBinding("pane-left")?.combo).toBe(saved ?? "");
+      expect(registry.getBinding("pane-left-web")?.isOverridden).toBe(false);
+      const defaultKey = { key: "ArrowLeft", code: "ArrowLeft", metaKey: true, shiftKey: true };
+      expect(press(defaultKey, web).handled).toBe(true);
+      expect(press(defaultKey, { ...web, focusScope: "message-input" }).preventDefault).toBe(false);
+      await store.resetAll();
+      registry.setOverrides(JSON.parse(persisted));
+      expect(registry.getBinding("pane-left")?.combo).toBe("Cmd+Alt+ArrowLeft");
+      expect(registry.getBinding("pane-left-web")?.combo).toBe("Cmd+Shift+ArrowLeft");
+      registry.dispose();
+    },
+  );
+
   it("registers and removes bindings at runtime with notifications", () => {
     const { registry, runnable, press, ran } = createHarness();
     runnable("inbox/item.next");
