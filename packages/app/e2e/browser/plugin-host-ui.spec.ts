@@ -18,7 +18,8 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { Locator } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
-import { gotoAppShell } from "../support/helpers/app";
+import { gotoAppShell, openSettings } from "../support/helpers/app";
+import { clickSettingsBackToWorkspace, openSettingsSection } from "../support/helpers/settings";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 
 const PLUGIN_ID = "plugin-host-ui-e2e";
@@ -27,7 +28,7 @@ const TINY_PNG = Buffer.from(
   "base64",
 );
 
-const PLUGIN_SOURCE = `import { usePaseo } from "@getpaseo/plugin/client";
+const PLUGIN_SOURCE = `import { usePaseo, useSendShortcut } from "@getpaseo/plugin/client";
 import { Icon, Modal, ProviderIcon, useToast, Markdown } from "@getpaseo/plugin/client/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import React, { useState } from "react";
@@ -63,6 +64,7 @@ function Surface({ host, theme, playAudio }) {
     catch { setAudioStatus("Audio rejected"); }
   }
   const [open, setOpen] = useState(false);
+  const sendShortcut = useSendShortcut ? useSendShortcut() : "missing";
   return <View>
     <View testID="plugin-provider-icon-builtin">
       <ProviderIcon provider="codex" size={18} color={theme.colors.foreground} />
@@ -77,6 +79,7 @@ function Surface({ host, theme, playAudio }) {
       <Icon name="Bot" size={18} color={theme.colors.foreground} />
     </View>
     <Text>{audioStatus}</Text>
+    <Text>{"Plugin send shortcut: " + sendShortcut}</Text>
     <Markdown>{"![Before](" + SCREENSHOT_PATH + ")\\n\\n![After](" + SCREENSHOT_FILE_URL + ")"}</Markdown>
     <Pressable accessibilityRole="button" onPress={() => play(AUDIO_BASE64)}><Text>Play plugin audio</Text></Pressable>
     <Pressable accessibilityRole="button" onPress={() => play("UklGRg==")}><Text>Play invalid audio</Text></Pressable>
@@ -232,6 +235,16 @@ test("plugin host UI renders provider icons and preserves modal contexts", async
       await expect(page.getByText("Image unavailable")).toHaveCount(0);
     });
 
+    await test.step("plugin reads the app's send shortcut and follows a change", async () => {
+      await expectPluginSendShortcut(page, "enter");
+      await chooseSendShortcut(page, `${process.platform === "darwin" ? "⌘" : "Ctrl"}+Enter`);
+      await returnToHostUiPlugin(page);
+      await expectPluginSendShortcut(page, "mod-enter");
+      await chooseSendShortcut(page, "Enter");
+      await returnToHostUiPlugin(page);
+      await expectPluginSendShortcut(page, "enter");
+    });
+
     await test.step("plugin audio finishes, rejects corrupt files, and recovers", async () => {
       await playPluginAudio(page, "Play plugin audio", "Audio finished");
       await playPluginAudio(page, "Play invalid audio", "Audio rejected");
@@ -261,6 +274,28 @@ test("plugin host UI renders provider icons and preserves modal contexts", async
     await providerPlugin.cleanup();
   }
 });
+
+/** Leaves Settings and reopens the plugin screen without reloading the app. */
+async function returnToHostUiPlugin(page: Page): Promise<void> {
+  await clickSettingsBackToWorkspace(page);
+  await page.getByRole("button", { name: "Host UI", exact: true }).click();
+}
+
+async function expectPluginSendShortcut(page: Page, value: string): Promise<void> {
+  await expect(page.getByText(`Plugin send shortcut: ${value}`, { exact: true })).toBeVisible();
+}
+
+async function chooseSendShortcut(page: Page, option: string): Promise<void> {
+  if (!page.url().endsWith("/settings/chat")) {
+    await openSettings(page);
+    await openSettingsSection(page, "chat");
+  }
+  await page.getByRole("button", { name: /^Send shortcut:/ }).click();
+  await page.getByRole("menuitem", { name: option, exact: true }).click();
+  await expect(
+    page.getByRole("button", { name: `Send shortcut: ${option}`, exact: true }),
+  ).toBeVisible();
+}
 
 async function playPluginAudio(page: Page, button: string, result: string) {
   await page.getByRole("button", { name: button, exact: true }).click();
