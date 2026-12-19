@@ -1728,16 +1728,19 @@ test("the placement example creates a sibling worktree, opens its first agent th
   }
 }, 60_000);
 
-test("worktree includes reach the first agent without copying tracked or unignored files", async () => {
+test("worktree includes skip missing paths before the first agent opens", async () => {
   const root = await mkdtemp(path.join(tmpdir(), "paseo-worktree-include-"));
   const repository = path.join(root, "repository");
   execFileSync("git", ["init", "-b", "main", repository], { stdio: "pipe" });
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repository, stdio: "pipe" });
   await mkdir(path.join(repository, "config"));
-  await writeFile(path.join(repository, ".gitignore"), ".env\nconfig/*.local.json\n");
+  await writeFile(
+    path.join(repository, ".gitignore"),
+    ".env\n.env.keys\nconfig/*.local.json\nmissing/\n",
+  );
   await writeFile(
     path.join(repository, ".worktreeinclude"),
-    ".env\nconfig/*.local.json\nunignored.txt\n",
+    "# Optional local files\n.env\n.env.keys\nconfig/*.local.json\nconfig/missing/*.env\nmissing/**/*.env\nunignored.txt\n",
   );
   await writeFile(path.join(repository, "config/tracked.local.json"), "git version");
   git("add", ".gitignore", ".worktreeinclude");
@@ -1777,6 +1780,15 @@ test("worktree includes reach the first agent without copying tracked or unignor
       source: { kind: "worktree", cwd: repository, branchName: "include", worktreeSlug: "include" },
     });
     expect(created.error).toBeNull();
+    await expect(
+      stat(path.join(created.workspace!.workspaceDirectory, ".env.keys")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      stat(path.join(created.workspace!.workspaceDirectory, "config/missing")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(
+      stat(path.join(created.workspace!.workspaceDirectory, "missing")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
     await client.createAgent({
       provider: PROVIDER_ID,
       cwd: created.workspace!.workspaceDirectory,
