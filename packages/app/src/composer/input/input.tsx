@@ -487,6 +487,19 @@ interface ComposerPasteArgs {
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
 }
 
+function splitPastedFiles(files: PromptPaste["files"]): {
+  blobs: File[];
+  localFiles: NativePastedFile[];
+} {
+  const blobs: File[] = [];
+  const localFiles: NativePastedFile[] = [];
+  for (const pasted of files) {
+    if (pasted.kind === "blob") blobs.push(pasted.file);
+    else localFiles.push(pasted);
+  }
+  return { blobs, localFiles };
+}
+
 /**
  * Turns pasted images and files into attachments and linked HTML into Markdown. Returns the text
  * the editor inserts, or null when the paste became attachments.
@@ -514,12 +527,7 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
 
   return useCallback(
     (paste: PromptPaste): string | null => {
-      const blobs: File[] = [];
-      const localFiles: NativePastedFile[] = [];
-      for (const pasted of paste.files) {
-        if (pasted.kind === "blob") blobs.push(pasted.file);
-        else localFiles.push(pasted);
-      }
+      const { blobs, localFiles } = splitPastedFiles(paste.files);
       // The platform reads local files itself, so they arrive whatever the composer's state.
       if (localFiles.length > 0) onPasteImages?.(localFiles);
 
@@ -548,8 +556,9 @@ function useComposerPaste(args: ComposerPasteArgs): (paste: PromptPaste) => stri
         .catch((error) => {
           console.error("[MessageInput] Failed to process pasted images:", error);
         });
-      // Content copied with both text and an image keeps both.
-      return paste.text || null;
+      // Content copied with both text and an image keeps both. Other files handed to the
+      // composer consume the paste, so their text stays out of the draft.
+      return didPasteFiles ? null : paste.text || null;
     },
     [
       disabled,

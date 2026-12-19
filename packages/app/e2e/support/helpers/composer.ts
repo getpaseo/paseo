@@ -352,26 +352,35 @@ interface TransferFile {
   buffer: Buffer;
 }
 
-function createFileTransfer(page: Page, files: TransferFile[]) {
+function createFileTransfer(page: Page, files: TransferFile[], text?: string) {
   return page.evaluateHandle(
-    (entries) => {
+    ({ entries, plainText }) => {
       const transfer = new DataTransfer();
+      if (plainText !== undefined) transfer.setData("text/plain", plainText);
       for (const { name, mimeType, base64 } of entries) {
         const bytes = Uint8Array.from(atob(base64), (char) => char.charCodeAt(0));
         transfer.items.add(new File([bytes], name, { type: mimeType }));
       }
       return transfer;
     },
-    files.map(({ name, mimeType, buffer }) => ({
-      name,
-      mimeType,
-      base64: buffer.toString("base64"),
-    })),
+    {
+      entries: files.map(({ name, mimeType, buffer }) => ({
+        name,
+        mimeType,
+        base64: buffer.toString("base64"),
+      })),
+      plainText: text,
+    },
   );
 }
 
-export async function pasteFilesIntoComposer(page: Page, files: TransferFile[]): Promise<boolean> {
-  const clipboardData = await createFileTransfer(page, files);
+/** Paste files, with optional plain text, and report whether the composer cancelled the paste. */
+export async function pasteFilesIntoComposer(
+  page: Page,
+  files: TransferFile[],
+  options?: { text?: string },
+): Promise<boolean> {
+  const clipboardData = await createFileTransfer(page, files, options?.text);
   try {
     const input = composerInput(page);
     await input.focus();

@@ -121,7 +121,9 @@ test("reopening a pending new-workspace draft creates one workspace and one agen
     await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
     await openNewWorkspaceComposer(page, project);
     expect(page.url()).toBe(draftUrl);
-    await expectComposerText(page, prompt, { timeout: 30_000 });
+    await expectComposerText(page.getByRole("textbox", { name: "Message agent..." }), prompt, {
+      timeout: 30_000,
+    });
     await expect(page.getByRole("button", { name: "Create", exact: true })).toBeDisabled();
     await workspaceProvision.release();
     await gate.waitForServerMessage("workspace.create.response", 1);

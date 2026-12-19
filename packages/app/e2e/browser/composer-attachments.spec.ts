@@ -252,6 +252,15 @@ test.describe("Composer attachments", () => {
       await expect(page.getByRole("button", { name: file.name, exact: true })).toBeVisible();
       await expectAttachmentPill(page, "composer-image-attachment-pill");
     });
+
+    await test.step("paste a file, an image and text together keeps the text out of the draft", async () => {
+      const file = { ...TEST_JSON, name: "mixed.json" };
+      const cancelled = await pasteFilesIntoComposer(page, [file, TEST_IMAGE], {
+        text: "copied text",
+      });
+      expect(cancelled).toBe(true);
+      await expectComposerText(page, "");
+    });
   });
 
   test("dropped JSON file renders as a file attachment in New Workspace", async ({ page }) => {
