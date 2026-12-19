@@ -4,11 +4,19 @@ import {
   type AcpTransformer,
 } from "@getpaseo/plugin/server/acp";
 import type {
+  ProviderEvent,
   ProviderModel,
   ProviderRegistration,
   ProviderThinkingOption,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
+import {
+  VIBE_DOCS_URL,
+  VIBE_INSTALL_URL,
+  checkVibeStatus,
+  inspectVibeInstallation,
+  mapVibeProviderError,
+} from "./health.js";
 import { mapToolCall } from "./tool-calls.js";
 
 // Built-in commands from vibe.core.commands.builtin_registry; everything else in
@@ -101,12 +109,31 @@ const mistralVibe: AcpTransformer = {
 
 export interface MistralVibeProviderOptions {
   initialCommandsTimeoutMs?: number;
+  authProbeTimeoutMs?: number;
+}
+
+// Every ProviderEvent that carries a ProviderError, so no failure path shows Vibe's raw -32000.
+function mapProviderEventError(event: ProviderEvent): ProviderEvent {
+  switch (event.type) {
+    case "request.failed":
+    case "session.runtime_failed":
+      return { ...event, error: mapVibeProviderError(event.error) };
+    case "session.closed":
+    case "session.turn":
+      return event.error ? { ...event, error: mapVibeProviderError(event.error) } : event;
+    case "session.prompt_result":
+      return event.result.type === "failed"
+        ? { ...event, result: { type: "failed", error: mapVibeProviderError(event.result.error) } }
+        : event;
+    default:
+      return event;
+  }
 }
 
 export function createMistralVibeProvider(
   options?: MistralVibeProviderOptions,
 ): ProviderRegistration {
-  return runAcpProvider({
+  const provider = runAcpProvider({
     id: "mistral-vibe",
     label: "Mistral Vibe",
     description: "Mistral's open-source coding assistant",
@@ -119,4 +146,26 @@ export function createMistralVibeProvider(
     },
     transformers: [mistralVibe],
   });
+  return {
+    ...provider,
+    docsUrl: VIBE_DOCS_URL,
+    installation: {
+      installUrl: VIBE_INSTALL_URL,
+      inspect: inspectVibeInstallation,
+    },
+    status: (request) =>
+      checkVibeStatus(request, { authProbeTimeoutMs: options?.authProbeTimeoutMs }),
+    async connect(request) {
+      const connection = await provider.connect(request);
+      return {
+        version: connection.version,
+        capabilities: connection.capabilities,
+        send: (input) => connection.send(input),
+        onEvent(listener) {
+          return connection.onEvent((event) => listener(mapProviderEventError(event)));
+        },
+        close: () => connection.close(),
+      };
+    },
+  };
 }
