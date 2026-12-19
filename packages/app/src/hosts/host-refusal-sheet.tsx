@@ -199,7 +199,11 @@ function HostRefusalSheet({
     [effectiveRejection, hostName, t],
   );
 
-  const showPasswordForm = effectiveRejection !== null && isPasswordRefusal(effectiveRejection);
+  // An invite refusal that also accepts a password starts on the invite, and the secondary
+  // "Enter password" action switches this sheet to the password form.
+  const [passwordChosen, setPasswordChosen] = useState(false);
+  const showPasswordForm =
+    effectiveRejection !== null && (passwordChosen || isPasswordRefusal(effectiveRejection));
 
   const header = useMemo<SheetHeader>(
     () => ({
@@ -314,6 +318,10 @@ function HostRefusalSheet({
 
   const handleSecondaryPress = useCallback(() => {
     if (!presentation?.secondaryAction) return;
+    if (presentation.secondaryAction.kind === "enter_password") {
+      setPasswordChosen(true);
+      return;
+    }
     void executeNonPasswordAction(presentation.secondaryAction);
   }, [executeNonPasswordAction, presentation]);
 

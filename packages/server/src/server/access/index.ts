@@ -671,7 +671,7 @@ export class AccessService {
     invitations?: AccessInvitationSummary[];
   } {
     const includeSensitive = caller.permissions.includes("access.manage");
-    return this.store.listAccounts({ includeSensitive });
+    return this.store.listAccounts({ includeSensitive, selfAccountId: caller.accountId });
   }
 
   updateAccount(
@@ -700,7 +700,7 @@ export class AccessService {
     });
     const account = caller.permissions.includes("access.manage")
       ? result.account
-      : toPublicAccountEntry(result.account);
+      : toPublicAccountEntry(result.account, caller.accountId);
     this.emit({
       kind: "account_updated",
       accountId: targetAccountId,
@@ -793,10 +793,15 @@ export class AccessService {
     caller: AccessCallerContext,
     credentialId: string,
   ): { credentialId: string; revoked: boolean } {
-    this.requireManagePermission(caller);
     const credentialAccountId = this.store.getCredentialAccountId(credentialId);
-    if (credentialAccountId !== null) {
-      this.requireOwnerToTouchOwner(caller, credentialAccountId);
+    if (caller.permissions.includes("access.manage")) {
+      if (credentialAccountId !== null) {
+        this.requireOwnerToTouchOwner(caller, credentialAccountId);
+      }
+    } else if (!caller.accountId || credentialAccountId !== caller.accountId) {
+      // A device may revoke only its own account's credentials. A foreign or unknown id gets the
+      // same answer, so a caller cannot probe which credential ids exist.
+      throw new AccessError("permission_denied", "You can only revoke your own devices");
     }
     const revoked = this.store.revokeCredential(credentialId);
     if (revoked) {

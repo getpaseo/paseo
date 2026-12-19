@@ -1,17 +1,18 @@
-import {
-  encodeConnectionOffer,
-  parseConnectionOfferFromUrl,
-} from "@getpaseo/protocol/connection-offer";
+import { encodeConnectionOffer, parseConnectionOfferFromUrl } from "./connection-offer.js";
 import {
   isLocalWebSocketUrl,
   parseHostPort,
   serializeConnectionUriForStorage,
   serializeRelayConnectionUri,
-} from "@getpaseo/protocol/daemon-endpoints";
-
-import type { DirectEndpoint } from "./control.js";
+} from "./daemon-endpoints.js";
 
 const OFFER_FRAGMENT = "#offer=";
+
+export interface DirectEndpoint {
+  /** `host:port`, with IPv6 hosts bracketed. */
+  hostPort: string;
+  useTls: boolean;
+}
 
 export interface InviteLinks {
   /** Opens the Paseo app already paired, through the relay. */

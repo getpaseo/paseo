@@ -653,15 +653,23 @@ describe("AccessService", () => {
     const aliceId = admitted.admission.accountId!;
     const aliceCaller = { accountId: aliceId, permissions: admitted.admission.permissions };
 
-    // Non-access.manage caller receives redacted directory without credentials or invitations
+    // Non-access.manage caller receives a redacted directory: no invitations, no permissions, and
+    // devices only on its own account
     const redacted = service.listAccounts(aliceCaller);
     expect(redacted.invitations).toBeUndefined();
     expect(redacted.accounts).toHaveLength(2);
+    expect(redacted.accounts[0]).toEqual({
+      id: "owner",
+      kind: "owner",
+      label: "Owner",
+      avatarRevision: null,
+    });
     expect(redacted.accounts[1]).toEqual({
       id: aliceId,
       kind: "user",
       label: "Alice",
       avatarRevision: null,
+      credentials: [expect.objectContaining({ accountId: aliceId, label: "Alice" })],
     });
 
     // Reject SVG, non-square, and > 512 KB avatars
@@ -920,6 +928,54 @@ describe("AccessService", () => {
     expect(service.revokeCredential(ownerCaller, enrolled.id).revoked).toBe(true);
   });
 
+  test("a collaborator lists and revokes only its own devices", async () => {
+    const { service } = await createHarness();
+    const ownerCaller = { accountId: "owner", permissions: OWNER_PERMISSIONS };
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+    const bob = await admitNewAccount(service, "Bob", ACCESS_PERMISSION_PRESETS.collaborator);
+
+    const aliceView = service.listAccounts(alice.caller).accounts;
+    expect(aliceView.find((entry) => entry.id === alice.accountId)?.credentials).toEqual([
+      expect.objectContaining({ id: alice.credentialId }),
+    ]);
+    for (const other of aliceView.filter((entry) => entry.id !== alice.accountId)) {
+      expect(other.credentials).toBeUndefined();
+      expect(other.permissions).toBeUndefined();
+    }
+
+    expect(thrown(() => service.revokeCredential(alice.caller, bob.credentialId))).toMatchObject({
+      code: "permission_denied",
+    });
+    expect(
+      thrown(() => service.revokeCredential(alice.caller, "cred_does_not_exist")),
+    ).toMatchObject({ code: "permission_denied" });
+    expect(
+      service.listAccounts(ownerCaller).accounts.find((entry) => entry.id === bob.accountId)
+        ?.credentials,
+    ).toHaveLength(1);
+
+    const events: string[] = [];
+    service.subscribe((event) => events.push(event.kind));
+    expect(service.revokeCredential(alice.caller, alice.credentialId)).toEqual({
+      credentialId: alice.credentialId,
+      revoked: true,
+    });
+    expect(events).toContain("credential_revoked");
+    expect(
+      service.listAccounts(alice.caller).accounts.find((entry) => entry.id === alice.accountId)
+        ?.credentials,
+    ).toEqual([]);
+  });
+
+  test("a caller with no account cannot revoke a credential", async () => {
+    const { service } = await createHarness();
+    const alice = await admitNewAccount(service, "Alice", ACCESS_PERMISSION_PRESETS.collaborator);
+
+    expect(
+      thrown(() => service.revokeCredential({ permissions: ["daemon.read"] }, alice.credentialId)),
+    ).toMatchObject({ code: "permission_denied" });
+  });
+
   test("a delegated manager cannot relax the policy to one that admits unauthenticated clients as owner", async () => {
     const { service } = await createHarness();
     const localOwner = { accountId: "owner", permissions: OWNER_PERMISSIONS, isLocalIpc: true };
@@ -975,7 +1031,7 @@ describe("AccessService", () => {
     expect(selfEdit.account).toEqual(
       service.listAccounts(alice.caller).accounts.find((entry) => entry.id === alice.accountId),
     );
-    expect(selfEdit.account.credentials).toBeUndefined();
+    expect(selfEdit.account.credentials).toHaveLength(1);
 
     const managed = service.updateAccount(ownerCaller, {
       accountId: alice.accountId,

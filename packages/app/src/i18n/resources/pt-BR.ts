@@ -2322,6 +2322,28 @@ export const ptBR: TranslationResources = {
       title: "Pareamento necessário",
       description: "Pareie este dispositivo novamente com o host para conectar.",
     },
+    inviteRequired: {
+      title: "Convite necessário",
+      description: "{{hostName}} só aceita contas convidadas. Peça um convite a um proprietário.",
+    },
+    accessRevoked: {
+      title: "Acesso revogado",
+      description: "Um proprietário removeu seu acesso a este host. Peça um novo convite.",
+    },
+    deviceNotRecognized: {
+      title: "Dispositivo não reconhecido",
+      description:
+        "{{hostName}} não reconhece este dispositivo. Peça um novo convite a um proprietário.",
+    },
+    inviteExpired: {
+      title: "Convite expirado",
+      description: "Este convite não é mais válido. Peça um novo convite a um proprietário.",
+    },
+    invalidInvite: {
+      title: "Link de convite inválido",
+      description:
+        "Este link de convite não pode ser usado. Peça um novo convite a um proprietário.",
+    },
     refusedByHost: {
       title: "Conexão recusada por {{hostName}}",
       description: "Verifique as configurações deste host e tente novamente.",
@@ -2331,11 +2353,13 @@ export const ptBR: TranslationResources = {
       passwordRequired: "Senha necessária",
       updateRequired: "Atualização necessária",
       pairingRequired: "Pareamento necessário",
+      inviteRequired: "Convite necessário",
+      accessRevoked: "Acesso revogado",
       refused: "Recusado",
     },
     actions: {
       enterPassword: "Digitar senha",
-      pairLink: "Colar link de pareamento",
+      pairLink: "Colar link de convite",
       scanQr: "Escanear código QR",
       checkForUpdates: "Verificar atualizações",
     },

@@ -2306,6 +2306,29 @@ export const ja: TranslationResources = {
       title: "ペアリングが必要です",
       description: "接続するには、このデバイスをホストと再度ペアリングしてください。",
     },
+    inviteRequired: {
+      title: "招待が必要です",
+      description:
+        "{{hostName}} は招待されたアカウントのみ受け付けます。オーナーに招待を依頼してください。",
+    },
+    accessRevoked: {
+      title: "アクセスが取り消されました",
+      description:
+        "オーナーがこのホストへのアクセスを削除しました。新しい招待をオーナーに依頼してください。",
+    },
+    deviceNotRecognized: {
+      title: "デバイスを認識できません",
+      description:
+        "{{hostName}} はこのデバイスを認識できません。新しい招待をオーナーに依頼してください。",
+    },
+    inviteExpired: {
+      title: "招待の期限が切れました",
+      description: "この招待は無効になっています。新しい招待をオーナーに依頼してください。",
+    },
+    invalidInvite: {
+      title: "無効な招待リンク",
+      description: "この招待リンクは使用できません。新しい招待をオーナーに依頼してください。",
+    },
     refusedByHost: {
       title: "{{hostName}} によって接続が拒否されました",
       description: "このホストの設定を確認して、もう一度お試しください。",
@@ -2315,11 +2338,13 @@ export const ja: TranslationResources = {
       passwordRequired: "パスワードが必要",
       updateRequired: "更新が必要",
       pairingRequired: "ペアリングが必要",
+      inviteRequired: "招待が必要",
+      accessRevoked: "アクセス取り消し",
       refused: "拒否されました",
     },
     actions: {
       enterPassword: "パスワードを入力",
-      pairLink: "ペアリングリンクを貼り付け",
+      pairLink: "招待リンクを貼り付け",
       scanQr: "QRコードをスキャン",
       checkForUpdates: "アップデートを確認",
     },

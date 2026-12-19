@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  encodeConnectionOffer,
-  parseConnectionOfferFromUrl,
-} from "@getpaseo/protocol/connection-offer";
-import { parseHostTarget } from "@getpaseo/protocol/host-target";
+import { encodeConnectionOffer, parseConnectionOfferFromUrl } from "./connection-offer.js";
+import { parseHostTarget } from "./host-target.js";
 import { composeInviteLinks } from "./invite-links.js";
 
 const offer = {
@@ -21,6 +18,7 @@ describe("composeInviteLinks", () => {
     expect(parseConnectionOfferFromUrl(links.app!)?.invite).toBe("tok");
     expect(links.app).toMatch(/^https:\/\/app\.paseo\.sh\/#offer=/);
     expect(parseHostTarget(links.relay!)).toMatchObject({ kind: "socket", invite: "tok" });
+    expect(links.relay).toMatch(/^relay:\/\/.*[?&]invite=tok(&|$)/);
     expect(links.direct).toBeUndefined();
   });
 

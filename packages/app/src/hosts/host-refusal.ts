@@ -1,7 +1,7 @@
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import type { TFunction } from "i18next";
 
-export const SUPPORTED_CREDENTIAL_KINDS = ["password"] as const;
+export const SUPPORTED_CREDENTIAL_KINDS = ["password", "device_auth", "invite"] as const;
 export type SupportedCredentialKind = (typeof SUPPORTED_CREDENTIAL_KINDS)[number];
 
 export type HostRefusalAction =
@@ -29,6 +29,25 @@ export interface ResolveHostRefusalOptions {
   readonly canScanQr?: boolean;
 }
 
+// The host knows this device or invite and refuses it. A password cannot fix these.
+const IDENTITY_REFUSAL_REASONS: ReadonlySet<string> = new Set([
+  "account_revoked",
+  "invalid_credential",
+  "invalid_invite",
+  "invite_expired",
+]);
+
+const INVITE_CREDENTIAL_KINDS = ["invite", "device_auth"] as const;
+
+function acceptsSupportedInvite(
+  rejection: DaemonHelloRejection,
+  supportedCredentials: readonly string[],
+): boolean {
+  return INVITE_CREDENTIAL_KINDS.some(
+    (kind) => supportedCredentials.includes(kind) && rejection.accepts.includes(kind),
+  );
+}
+
 export function isPasswordRefusal(
   rejection: DaemonHelloRejection,
   supportedCredentials: readonly string[] = SUPPORTED_CREDENTIAL_KINDS,
@@ -36,10 +55,17 @@ export function isPasswordRefusal(
   if (rejection.reason === "password_required" || rejection.reason === "incorrect_password") {
     return true;
   }
-  if (rejection.reason === "incompatible_protocol") {
+  if (
+    rejection.reason === "incompatible_protocol" ||
+    IDENTITY_REFUSAL_REASONS.has(rejection.reason)
+  ) {
     return false;
   }
-  return supportedCredentials.includes("password") && rejection.accepts.includes("password");
+  return (
+    supportedCredentials.includes("password") &&
+    rejection.accepts.includes("password") &&
+    !acceptsSupportedInvite(rejection, supportedCredentials)
+  );
 }
 
 function resolveKnownHostRefusal(
@@ -78,6 +104,57 @@ function resolveKnownHostRefusal(
   return null;
 }
 
+interface InviteRefusalCopy {
+  readonly title: string;
+  readonly description: string;
+  readonly shortStatus: string;
+}
+
+/** Copy for a refusal that only a new invite can fix, or null when the reason is not one. */
+function resolveInviteRefusalCopy(
+  rejection: DaemonHelloRejection,
+  hostName: string,
+  supportedCredentials: readonly string[],
+  t: TFunction,
+): InviteRefusalCopy | null {
+  switch (rejection.reason) {
+    case "account_revoked":
+      return {
+        title: t("hostRefusal.accessRevoked.title"),
+        description: t("hostRefusal.accessRevoked.description"),
+        shortStatus: t("hostRefusal.shortStatus.accessRevoked"),
+      };
+    case "invalid_credential":
+      return {
+        title: t("hostRefusal.deviceNotRecognized.title"),
+        description: t("hostRefusal.deviceNotRecognized.description", { hostName }),
+        shortStatus: t("hostRefusal.shortStatus.inviteRequired"),
+      };
+    case "invite_expired":
+      return {
+        title: t("hostRefusal.inviteExpired.title"),
+        description: t("hostRefusal.inviteExpired.description"),
+        shortStatus: t("hostRefusal.shortStatus.inviteRequired"),
+      };
+    case "invalid_invite":
+      return {
+        title: t("hostRefusal.invalidInvite.title"),
+        description: t("hostRefusal.invalidInvite.description"),
+        shortStatus: t("hostRefusal.shortStatus.inviteRequired"),
+      };
+    case "auth_required":
+      // A password-only host keeps the password prompt.
+      if (!acceptsSupportedInvite(rejection, supportedCredentials)) return null;
+      return {
+        title: t("hostRefusal.inviteRequired.title"),
+        description: t("hostRefusal.inviteRequired.description", { hostName }),
+        shortStatus: t("hostRefusal.shortStatus.inviteRequired"),
+      };
+    default:
+      return null;
+  }
+}
+
 function resolveInviteSecondaryAction(
   canScanQr: boolean,
   acceptsPassword: boolean,
@@ -102,11 +179,27 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
 
   const supportedSet = new Set<string>(supportedCredentials);
   const supportedAccepts = rejection.accepts.filter((kind) => supportedSet.has(kind));
+
+  const inviteRefusal = resolveInviteRefusalCopy(rejection, hostName, supportedCredentials, t);
+  if (inviteRefusal) {
+    const secondaryAction = resolveInviteSecondaryAction(
+      canScanQr,
+      supportedAccepts.includes("password"),
+    );
+    return {
+      title: inviteRefusal.title,
+      description: inviteRefusal.description,
+      hostMessage: null,
+      shortStatus: inviteRefusal.shortStatus,
+      primaryAction: canScanQr ? { kind: "scan_qr" } : { kind: "pair_link" },
+      ...(secondaryAction ? { secondaryAction } : {}),
+    };
+  }
   const hostMessage = rejection.message
     ? t("hostRefusal.messageFromHost", { hostName, message: rejection.message })
     : null;
 
-  if (supportedAccepts.includes("invite")) {
+  if (acceptsSupportedInvite(rejection, supportedCredentials)) {
     const primaryAction: HostRefusalAction = canScanQr
       ? { kind: "scan_qr" }
       : { kind: "pair_link" };

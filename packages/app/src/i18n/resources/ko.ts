@@ -2312,6 +2312,27 @@ export const ko: TranslationResources = {
       title: "페어링이 필요합니다",
       description: "연결하려면 이 기기를 호스트와 다시 페어링하세요.",
     },
+    inviteRequired: {
+      title: "초대 필요",
+      description: "{{hostName}}은(는) 초대받은 계정만 허용합니다. 소유자에게 초대를 요청하세요.",
+    },
+    accessRevoked: {
+      title: "액세스 취소됨",
+      description: "소유자가 이 호스트에 대한 액세스를 제거했습니다. 새 초대를 요청하세요.",
+    },
+    deviceNotRecognized: {
+      title: "인식되지 않는 기기",
+      description:
+        "{{hostName}}이(가) 이 기기를 인식하지 못합니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    inviteExpired: {
+      title: "초대 만료됨",
+      description: "이 초대는 더 이상 유효하지 않습니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    invalidInvite: {
+      title: "잘못된 초대 링크",
+      description: "이 초대 링크는 사용할 수 없습니다. 소유자에게 새 초대를 요청하세요.",
+    },
     refusedByHost: {
       title: "{{hostName}}에서 연결을 거부했습니다",
       description: "이 호스트의 설정을 확인한 후 다시 시도하세요.",
@@ -2321,11 +2342,13 @@ export const ko: TranslationResources = {
       passwordRequired: "비밀번호 필요",
       updateRequired: "업데이트 필요",
       pairingRequired: "페어링 필요",
+      inviteRequired: "초대 필요",
+      accessRevoked: "액세스 취소됨",
       refused: "거부됨",
     },
     actions: {
       enterPassword: "비밀번호 입력",
-      pairLink: "페어링 링크 붙여넣기",
+      pairLink: "초대 링크 붙여넣기",
       scanQr: "QR 코드 스캔",
       checkForUpdates: "업데이트 확인",
     },
