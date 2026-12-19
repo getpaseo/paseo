@@ -1,5 +1,5 @@
 // Taken from codemirror-lang-hcl@0.2.0 (MIT, see LICENSE).
-// Vendored for the same reason as packages/highlight/src/nix: only Lezer primitives load here.
+// Vendored: only the Lezer parser is taken from the editor extension.
 import { ContextTracker, ExternalTokenizer, type InputStream } from "@lezer/lr";
 import {
   QuotedTemplateStart,
@@ -10,7 +10,7 @@ import {
   TemplateDirectiveEnd,
   HeredocIdentifier,
   templateLiteralChunk,
-} from "./terms.js";
+} from "./terms";
 
 const ContextType = {
   QUOTED_TEMPLATE: 1,
