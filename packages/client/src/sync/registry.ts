@@ -184,9 +184,10 @@ interface Entry extends Partition {
   sub: OwnedSubscription<SubscribedResponse> | null;
   unobserve: (() => void) | null;
   /**
-   * Frames held while a catch-up read runs, plus their serialized bytes.
-   * `null` is exactly "no hold open" (frames apply live); the byte budget
-   * lives on the same object so frames and bytes are discarded together.
+   * Frames queued while out of sync, plus their serialized bytes. `null` is
+   * exactly "no frames queued" (frames apply live). Flight ownership is
+   * separate (`catchUpInFlight`): a hold is queued frames alone, never a
+   * claim on the catch-up loop.
    */
   pending: PendingHold | null;
   /** The single in-flight catch-up for this entry, when one runs. */
@@ -479,30 +480,22 @@ export class SyncedStoreRegistry {
     }
   }
 
-  private receiveFrame(entry: Entry, frame: SyncUpdatePayload<unknown>): void {
-    const hold = entry.pending;
-    if (hold !== null) {
-      const bytes = pendingFrameBytes(frame);
-      if (hold.frames.length >= MAX_PENDING_FRAMES || hold.bytes + bytes > MAX_PENDING_BYTES) {
-        this.fail(entry, pendingHoldError());
-        return;
-      }
-      hold.frames.push(frame);
-      hold.bytes += bytes;
+  private receiveFrame(entry: Entry, frame: SyncUpdatePayload<unknown>, replay = false): void {
+    if (entry.pending !== null) {
+      this.admitToHold(entry, frame);
       return;
     }
     const view = entry.view;
     if (!view) return;
     const { cursor } = view;
     if (frame.epoch === cursor.epoch && frame.seq <= cursor.afterSeq) return;
-    if (frame.epoch !== cursor.epoch || frame.prevSeq > cursor.afterSeq) {
-      const bytes = pendingFrameBytes(frame);
-      if (bytes > MAX_PENDING_BYTES) {
-        this.fail(entry, pendingHoldError());
-        return;
-      }
-      const opened = this.beginHold(entry, frame, bytes);
-      if (opened) void this.catchUp(entry, opened);
+    const outOfSync = frame.epoch !== cursor.epoch || frame.prevSeq > cursor.afterSeq;
+    // A frame queues while a catch-up flight runs even when it is not itself
+    // out of sync yet: the flight's next page may replace the view under it.
+    // Replay is the exception: frames the flight just aligned apply live,
+    // and only a still-out-of-sync replayed frame re-queues itself.
+    if (outOfSync || (entry.catchUpInFlight !== null && !replay)) {
+      if (this.admitToHold(entry, frame) === "held") void this.catchUp(entry);
       return;
     }
     this.commit(
@@ -517,21 +510,21 @@ export class SyncedStoreRegistry {
   }
 
   /**
-   * Opens an empty hold if none is open and returns it; the caller that gets
-   * a hold back owns the catch-up run, later callers get `null` because one
-   * is already running. The non-null hold is the only "catch-up running"
-   * signal for frame routing, so a late out-of-sync frame during a page keeps
-   * being held instead of starting a second read.
+   * The one admission path into the pending hold, for newly queued frames
+   * and frames arriving behind an open hold alike. Serialized bytes are
+   * computed exactly once per insertion; exceeding either budget fails the
+   * entry into the normal backoff resubscribe.
    */
-  private beginHold(
-    entry: Entry,
-    first?: SyncUpdatePayload<unknown>,
-    bytes = 0,
-  ): PendingHold | null {
-    if (entry.pending !== null) return null;
-    const hold: PendingHold = { frames: first ? [first] : [], bytes };
-    entry.pending = hold;
-    return hold;
+  private admitToHold(entry: Entry, frame: SyncUpdatePayload<unknown>): "held" | "failed" {
+    const bytes = pendingFrameBytes(frame);
+    const hold = (entry.pending ??= { frames: [], bytes: 0 });
+    if (hold.frames.length >= MAX_PENDING_FRAMES || hold.bytes + bytes > MAX_PENDING_BYTES) {
+      this.fail(entry, pendingHoldError());
+      return "failed";
+    }
+    hold.frames.push(frame);
+    hold.bytes += bytes;
+    return "held";
   }
 
   private probeCatchUp(entry: Entry): void {
@@ -539,16 +532,17 @@ export class SyncedStoreRegistry {
       entry.catchUpInFlight.refresh = true;
       return;
     }
-    const hold = this.beginHold(entry);
-    if (hold) void this.catchUp(entry, hold);
+    entry.pending ??= { frames: [], bytes: 0 };
+    void this.catchUp(entry);
   }
 
   /**
-   * Runs one catch-up for the entry over the hold opened by {@link beginHold}.
-   * Later triggers join the flight instead of issuing a competing read whose
-   * older response could commit over a newer cursor.
+   * Runs the entry's single catch-up flight. `catchUpInFlight` is owned by
+   * this method alone: a trigger that finds a flight set joins it (via
+   * `refresh`) instead of issuing a competing read whose older response
+   * could commit over a newer cursor.
    */
-  private async catchUp(entry: Entry, _hold: PendingHold): Promise<void> {
+  private async catchUp(entry: Entry): Promise<void> {
     if (entry.catchUpInFlight) return;
     const flight = { refresh: false };
     entry.catchUpInFlight = flight;
@@ -578,10 +572,12 @@ export class SyncedStoreRegistry {
           stuckPasses = 1;
         }
         if (stuckPasses >= MAX_CATCH_UP_STUCK_HEAD_PASSES) {
-          // Drop only the stuck head; frames behind it may still resolve on the next pass.
-          const rest = remaining.frames.slice(1);
-          const restBytes = rest.reduce((sum, frame) => sum + pendingFrameBytes(frame), 0);
-          entry.pending = rest.length > 0 ? { frames: rest, bytes: restBytes } : null;
+          // Drop only the stuck head, subtracting its precomputed bytes once;
+          // frames behind it may still resolve on the next pass.
+          const headFrame = remaining.frames[0]!;
+          remaining.frames.shift();
+          remaining.bytes -= pendingFrameBytes(headFrame);
+          if (remaining.frames.length === 0) entry.pending = null;
           stuckHead = null;
           stuckPasses = 0;
           if (!entry.pending && !this.hasUnreconciledCommit(entry.key, entry.syncRequestSeq)) {
@@ -609,7 +605,7 @@ export class SyncedStoreRegistry {
     if (generation !== entry.generation) return false;
     for (const frame of held) {
       if (generation !== entry.generation) return false;
-      this.receiveFrame(entry, frame);
+      this.receiveFrame(entry, frame, true);
     }
     return true;
   }
