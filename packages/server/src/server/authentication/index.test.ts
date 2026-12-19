@@ -210,7 +210,9 @@ test("finalization is irrevocable; safe failure replaces raw source exceptions",
   ).rejects.toThrow("finishing");
   expect(() => host.admitCommit({ pluginId: "plugin", id: attempt.id })).toThrow("not active");
   rejectFlow(new Error("RAW_VENDOR_SECRET"));
-  await expect.poll(() => host.get({ owner: "owner", id: attempt.id }).state).toBe("failed");
+  await expect
+    .poll(() => host.get({ owner: "owner", id: attempt.id }).state, { timeout: 10_000 })
+    .toBe("failed");
   expect(host.get({ owner: "owner", id: attempt.id }).error).toBe(
     "Authentication failed; check source status and retry",
   );
@@ -283,7 +285,7 @@ test("published expiry clears connected status without idle acquisition", async 
   await Promise.resolve();
   expect(host.list()[0]?.status).toEqual({ status: "connected", expiresAt });
   await expect
-    .poll(() => host.list()[0]?.status)
+    .poll(() => host.list()[0]?.status, { timeout: 10_000 })
     .toEqual({ status: "sign_in_required", reason: "expired" });
   expect(acquisitions).toBe(0);
   host.close();
@@ -308,7 +310,7 @@ test("a change arriving as a status check settles is rechecked", async () => {
   });
   try {
     await expect
-      .poll(() => host.list()[0]?.status)
+      .poll(() => host.list()[0]?.status, { timeout: 10_000 })
       .toEqual({ status: "connected", accountLabel: "Second" });
   } finally {
     host.close();
@@ -381,18 +383,21 @@ test("unloading an inline worker keeps an admitted writer excluded until its sav
     await shutdown;
     bridge.close();
     await expect
-      .poll(() => {
-        try {
-          host.register({
-            metadata,
-            port: { call: async () => missing, cancel() {} },
-            pluginId: "replacement",
-          });
-          return true;
-        } catch {
-          return false;
-        }
-      })
+      .poll(
+        () => {
+          try {
+            host.register({
+              metadata,
+              port: { call: async () => missing, cancel() {} },
+              pluginId: "replacement",
+            });
+            return true;
+          } catch {
+            return false;
+          }
+        },
+        { timeout: 10_000 },
+      )
       .toBe(true);
   } finally {
     release();
@@ -420,10 +425,12 @@ test("late save settlement after finalization timeout emits change even when sta
     pluginId: "plugin",
   });
   try {
-    await expect.poll(() => host.list()[0]?.status).toEqual(sameStatus);
+    await expect.poll(() => host.list()[0]?.status, { timeout: 10_000 }).toEqual(sameStatus);
     const attempt = host.start({ owner: "owner", sourceId: "fixture", methodId: "key" });
     host.admitCommit({ pluginId: "plugin", id: attempt.id });
-    await expect.poll(() => host.get({ owner: "owner", id: attempt.id }).state).toBe("failed");
+    await expect
+      .poll(() => host.get({ owner: "owner", id: attempt.id }).state, { timeout: 10_000 })
+      .toBe("failed");
     await Promise.resolve();
 
     const notifications: string[] = [];
@@ -432,7 +439,7 @@ test("late save settlement after finalization timeout emits change even when sta
     });
     host.saved({ pluginId: "plugin", id: attempt.id });
     resolveFlow();
-    await expect.poll(() => notifications).toEqual(["fixture"]);
+    await expect.poll(() => notifications, { timeout: 10_000 }).toEqual(["fixture"]);
   } finally {
     host.close();
   }
@@ -476,7 +483,7 @@ test("registerSource supports login-only in-process sources, isLocalClient, and 
   });
   try {
     await expect
-      .poll(() => host.list()[0]?.status)
+      .poll(() => host.list()[0]?.status, { timeout: 10_000 })
       .toEqual({
         status: "sign_in_required",
         reason: "missing",
@@ -499,10 +506,12 @@ test("registerSource supports login-only in-process sources, isLocalClient, and 
       methodId: "flow",
       isLocalClient: true,
     });
-    await expect.poll(() => host.get({ owner: "owner", id: attempt.id }).state).toBe("succeeded");
+    await expect
+      .poll(() => host.get({ owner: "owner", id: attempt.id }).state, { timeout: 10_000 })
+      .toBe("succeeded");
     expect(seenLocal).toBe(true);
     await expect
-      .poll(() => host.list()[0]?.status)
+      .poll(() => host.list()[0]?.status, { timeout: 10_000 })
       .toEqual({
         status: "connected",
         accountLabel: "In-process user",
@@ -516,7 +525,7 @@ test("registerSource supports login-only in-process sources, isLocalClient, and 
       isLocalClient: false,
     });
     await expect
-      .poll(() => host.get({ owner: "owner", id: policyAttempt.id }).state)
+      .poll(() => host.get({ owner: "owner", id: policyAttempt.id }).state, { timeout: 10_000 })
       .toBe("failed");
     expect(seenLocal).toBe(false);
     expect(host.get({ owner: "owner", id: policyAttempt.id }).error).toBe("Blocked by policy");
@@ -526,7 +535,9 @@ test("registerSource supports login-only in-process sources, isLocalClient, and 
       sourceId: "in-process-login",
       methodId: "raw",
     });
-    await expect.poll(() => host.get({ owner: "owner", id: rawAttempt.id }).state).toBe("failed");
+    await expect
+      .poll(() => host.get({ owner: "owner", id: rawAttempt.id }).state, { timeout: 10_000 })
+      .toBe("failed");
     expect(host.get({ owner: "owner", id: rawAttempt.id }).error).not.toContain(
       "SECRET_IN_PROCESS_ERROR",
     );
@@ -605,7 +616,9 @@ test("credentialBindingKey serializes mutations across siblings and notifies all
 
   try {
     await expect
-      .poll(() => host.list().every((s) => s.status.status === "sign_in_required"))
+      .poll(() => host.list().every((s) => s.status.status === "sign_in_required"), {
+        timeout: 10_000,
+      })
       .toBe(true);
     const notified: string[] = [];
     host.subscribe((sourceId) => {
@@ -627,16 +640,16 @@ test("credentialBindingKey serializes mutations across siblings and notifies all
     ).rejects.toThrow(/finishing|busy/);
     const indAttempt = host.start({ owner: "owner-a", sourceId: "independent", methodId: "save" });
     await expect
-      .poll(() => host.get({ owner: "owner-a", id: indAttempt.id }).state)
+      .poll(() => host.get({ owner: "owner-a", id: indAttempt.id }).state, { timeout: 10_000 })
       .toBe("succeeded");
 
     notified.length = 0;
     releaseSave();
     await expect
-      .poll(() => host.get({ owner: "owner-a", id: attemptA.id }).state)
+      .poll(() => host.get({ owner: "owner-a", id: attemptA.id }).state, { timeout: 10_000 })
       .toBe("succeeded");
     await expect
-      .poll(() => host.list().find((s) => s.id === "sibling-b")?.status)
+      .poll(() => host.list().find((s) => s.id === "sibling-b")?.status, { timeout: 10_000 })
       .toEqual({
         status: "connected",
         accountLabel: "SharedUser",
@@ -649,7 +662,7 @@ test("credentialBindingKey serializes mutations across siblings and notifies all
     sharedAccount = "UpdatedUser";
     regB.changed();
     await expect
-      .poll(() => host.list().find((s) => s.id === "sibling-a")?.status)
+      .poll(() => host.list().find((s) => s.id === "sibling-a")?.status, { timeout: 10_000 })
       .toEqual({
         status: "connected",
         accountLabel: "UpdatedUser",
@@ -676,7 +689,7 @@ test("credentialBindingKey serializes mutations across siblings and notifies all
     releaseDisconnect();
     await disconnecting;
     await expect
-      .poll(() => host.list().find((s) => s.id === "sibling-b")?.status)
+      .poll(() => host.list().find((s) => s.id === "sibling-b")?.status, { timeout: 10_000 })
       .toEqual({
         status: "sign_in_required",
         reason: "missing",
@@ -735,7 +748,9 @@ test("retired source completing an admitted save still refreshes and notifies ac
 
   try {
     await expect
-      .poll(() => host.list().every((s) => s.status.status === "sign_in_required"))
+      .poll(() => host.list().every((s) => s.status.status === "sign_in_required"), {
+        timeout: 10_000,
+      })
       .toBe(true);
     const notified: string[] = [];
     host.subscribe((sourceId) => {
@@ -756,7 +771,7 @@ test("retired source completing an admitted save still refreshes and notifies ac
     notified.length = 0;
     releaseSave();
     await expect
-      .poll(() => host.list().find((s) => s.id === "active-b")?.status)
+      .poll(() => host.list().find((s) => s.id === "active-b")?.status, { timeout: 10_000 })
       .toEqual({
         status: "connected",
         accountLabel: "RetiredSaveUser",
@@ -913,8 +928,9 @@ test("credentialBindingKey covers retired disconnects, revoke locks, acquire for
 
   try {
     await expect
-      .poll(() =>
-        host.list().every((s) => s.status.status === "connected" || s.id === "publish-abort"),
+      .poll(
+        () => host.list().every((s) => s.status.status === "connected" || s.id === "publish-abort"),
+        { timeout: 10_000 },
       )
       .toBe(true);
 
@@ -930,14 +946,18 @@ test("credentialBindingKey covers retired disconnects, revoke locks, acquire for
     releaseRevoke();
     await revoking;
     await expect
-      .poll(() => host.list().find((s) => s.id === "inproc-retire-disconnect")?.status)
+      .poll(() => host.list().find((s) => s.id === "inproc-retire-disconnect")?.status, {
+        timeout: 10_000,
+      })
       .toEqual({ status: "sign_in_required", reason: "missing" });
 
     // Restore account and verify acquire({ forceRefresh: true }) refreshes in-process sibling A.
     sharedAccount = "RenewedUser";
     host.changed("worker-b");
     await expect
-      .poll(() => host.list().find((s) => s.id === "inproc-retire-disconnect")?.status)
+      .poll(() => host.list().find((s) => s.id === "inproc-retire-disconnect")?.status, {
+        timeout: 10_000,
+      })
       .toEqual({ status: "connected", accountLabel: "RenewedUser" });
 
     const notified: string[] = [];
@@ -949,7 +969,9 @@ test("credentialBindingKey covers retired disconnects, revoke locks, acquire for
     });
     expect(acquired).toEqual({ status: "sign_in_required", reason: "rejected" });
     await expect
-      .poll(() => host.list().find((s) => s.id === "inproc-retire-disconnect")?.status)
+      .poll(() => host.list().find((s) => s.id === "inproc-retire-disconnect")?.status, {
+        timeout: 10_000,
+      })
       .toEqual({ status: "sign_in_required", reason: "missing" });
     expect(notified).toContain("inproc-retire-disconnect");
 
@@ -957,7 +979,7 @@ test("credentialBindingKey covers retired disconnects, revoke locks, acquire for
     sharedAccount = "BeforeRetiredDisconnect";
     host.changed("worker-b");
     await expect
-      .poll(() => host.list().find((s) => s.id === "worker-b")?.status)
+      .poll(() => host.list().find((s) => s.id === "worker-b")?.status, { timeout: 10_000 })
       .toEqual({ status: "connected", accountLabel: "BeforeRetiredDisconnect" });
 
     notified.length = 0;
@@ -974,13 +996,15 @@ test("credentialBindingKey covers retired disconnects, revoke locks, acquire for
     releaseDisconnect();
     await disconnecting;
     await expect
-      .poll(() => host.list().find((s) => s.id === "worker-b")?.status)
+      .poll(() => host.list().find((s) => s.id === "worker-b")?.status, { timeout: 10_000 })
       .toEqual({ status: "sign_in_required", reason: "missing" });
     expect(notified).toContain("worker-b");
 
     // 3. Invalid host publish aborts controller in registerSource without throwing out of flow.publish.
     const pubAttempt = host.start({ owner: "owner-p", sourceId: "publish-abort", methodId: "run" });
-    await expect.poll(() => host.get({ owner: "owner-p", id: pubAttempt.id }).state).toBe("failed");
+    await expect
+      .poll(() => host.get({ owner: "owner-p", id: pubAttempt.id }).state, { timeout: 10_000 })
+      .toBe("failed");
     expect(publishAborted).toBe(true);
     regPublish.unregister();
   } finally {

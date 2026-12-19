@@ -1729,6 +1729,13 @@ function requireXdotool() {
   }
 }
 
+function resolveArtifactDir() {
+  return (
+    process.env.PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR ??
+    fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-artifacts-"))
+  );
+}
+
 async function main() {
   const only = {
     browserProfiles: process.env.PASEO_DESKTOP_BROWSER_PROFILES_ONLY === "1",
@@ -1743,9 +1750,7 @@ async function main() {
   const runCloseTabShortcut = process.platform === "linux" && !Object.values(only).some(Boolean);
   if (runCloseTabShortcut) requireXdotool();
 
-  const artifactDir =
-    process.env.PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR ??
-    fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-artifacts-"));
+  const artifactDir = resolveArtifactDir();
   const runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), "paseo-desktop-browser-e2e-"));
   fs.mkdirSync(artifactDir, { recursive: true });
   const paseoHome = path.join(runtimeDir, "paseo-home");
@@ -1915,14 +1920,17 @@ async function main() {
       return;
     }
 
-    if (process.env.PASEO_DESKTOP_AUTHENTICATION_ONLY === "1") {
-      const authentication = await runAuthenticationRegression({
+    const checkAuthentication = () =>
+      runAuthenticationRegression({
         page,
         daemonPort,
         url: target.url,
         externalOpenLog: process.platform === "linux" ? externalOpenLog : null,
         artifactDir,
       });
+
+    if (process.env.PASEO_DESKTOP_AUTHENTICATION_ONLY === "1") {
+      const authentication = await checkAuthentication();
       writeJson(path.join(artifactDir, "result.json"), { authentication });
       console.log("Desktop provider authentication external browser passed.");
       return;
@@ -2104,13 +2112,7 @@ async function main() {
     } finally {
       await routingClient.close();
     }
-    const authentication = await runAuthenticationRegression({
-      page,
-      daemonPort,
-      url: target.url,
-      externalOpenLog: process.platform === "linux" ? externalOpenLog : null,
-      artifactDir,
-    });
+    const authentication = await checkAuthentication();
     await page.getByTestId(`workspace-tab-agent_${typingAgent.agentId}`).click();
     const originalWindowSize = await resizeDesktopWindow(inspectorPort, {
       width: 520,

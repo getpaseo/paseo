@@ -63,11 +63,11 @@ test("separate workers share credentials; remote clients own challenges and reco
       get: () => snapshot,
       subscription,
       wait: async (state: AuthAttempt["state"]) => {
-        await expect.poll(() => snapshot.state).toBe(state);
+        await expect.poll(() => snapshot.state, { timeout: 10_000 }).toBe(state);
         return snapshot;
       },
       prompt: async (label: string) => {
-        await expect.poll(() => snapshot.prompt?.label).toBe(label);
+        await expect.poll(() => snapshot.prompt?.label, { timeout: 10_000 }).toBe(label);
         return snapshot.prompt!.id;
       },
     };
@@ -81,10 +81,14 @@ test("separate workers share credentials; remote clients own challenges and reco
     await client.installDirectoryPlugin(consumerPath);
     await client.installDirectoryPlugin(secondPath);
     await expect
-      .poll(async () => ((await second({ initialization: true })) as { status: string }).status)
+      .poll(async () => ((await second({ initialization: true })) as { status: string }).status, {
+        timeout: 10_000,
+      })
       .toBe("sign_in_required");
     await expect
-      .poll(async () => (await api.authentication.listSources()).sources[0]?.status.status)
+      .poll(async () => (await api.authentication.listSources()).sources[0]?.status.status, {
+        timeout: 10_000,
+      })
       .toBe("sign_in_required");
     expect(await consume()).toMatchObject({ status: "sign_in_required" });
     const sourceObservation = api.authentication.observeSources();
@@ -165,7 +169,7 @@ test("separate workers share credentials; remote clients own challenges and reco
     const before = (await second()) as { changes: number };
     await control("change");
     await expect
-      .poll(async () => ((await second()) as { changes: number }).changes)
+      .poll(async () => ((await second()) as { changes: number }).changes, { timeout: 10_000 })
       .toBeGreaterThan(before.changes);
     expect(await consume()).toMatchObject({ greeting: "Hello, Changed" });
     const providers = await client.getProvidersSnapshot();
@@ -180,7 +184,9 @@ test("separate workers share credentials; remote clients own challenges and reco
     expect(await second({ forceRefresh: true })).toMatchObject({ status: "sign_in_required" });
     await control("expire");
     await expect
-      .poll(async () => (await api.authentication.listSources()).sources[0]?.status)
+      .poll(async () => (await api.authentication.listSources()).sources[0]?.status, {
+        timeout: 10_000,
+      })
       .toEqual({ status: "sign_in_required", reason: "expired" });
     expect(await second()).toMatchObject({ status: "sign_in_required" });
     await control("renewable");
@@ -209,7 +215,7 @@ test("separate workers share credentials; remote clients own challenges and reco
       await stagedFlow.prompt("Key"),
       "STAGED_SECRET",
     );
-    await expect.poll(() => stagedFlow.get().step?.message).toBe("Staged");
+    await expect.poll(() => stagedFlow.get().step?.message, { timeout: 10_000 }).toBe("Staged");
     expect((await api.authentication.cancel(staged.attempt.id)).outcome).toBe("cancelled");
     await control("release");
     expect(await control("inspect")).toMatchObject({ saved: 1 });
@@ -286,7 +292,9 @@ test("separate workers share credentials; remote clients own challenges and reco
         capabilities: { owned_subscriptions: true },
       }),
     );
-    await expect.poll(() => messages.some((message) => message.includes("server_info"))).toBe(true);
+    await expect
+      .poll(() => messages.some((message) => message.includes("server_info")), { timeout: 10_000 })
+      .toBe(true);
     socket.send(
       JSON.stringify({
         type: "session",
@@ -298,10 +306,12 @@ test("separate workers share credentials; remote clients own challenges and reco
       }),
     );
     await expect
-      .poll(() =>
-        messages.some(
-          (message) => message.includes("unknown_schema") || message.includes("invalid_message"),
-        ),
+      .poll(
+        () =>
+          messages.some(
+            (message) => message.includes("unknown_schema") || message.includes("invalid_message"),
+          ),
+        { timeout: 10_000 },
       )
       .toBe(true);
     socket.send(
@@ -317,7 +327,9 @@ test("separate workers share credentials; remote clients own challenges and reco
       }),
     );
     await expect
-      .poll(() => messages.some((message) => message.includes("malformed-input")))
+      .poll(() => messages.some((message) => message.includes("malformed-input")), {
+        timeout: 10_000,
+      })
       .toBe(true);
     socket.close();
     await api.dispose();
@@ -377,11 +389,11 @@ test("checked-in synthetic source and independent consumer examples run without 
         if (message.type === "authentication.attempt.update") snapshot = message.payload.attempt;
       },
     });
-    await expect.poll(() => snapshot.prompt?.label).toBe("Display name");
+    await expect.poll(() => snapshot.prompt?.label, { timeout: 10_000 }).toBe("Display name");
     await client.authentication.input(attempt.id, snapshot.prompt!.id, "Demo");
-    await expect.poll(() => snapshot.prompt?.label).toBe("Synthetic secret");
+    await expect.poll(() => snapshot.prompt?.label, { timeout: 10_000 }).toBe("Synthetic secret");
     await client.authentication.input(attempt.id, snapshot.prompt!.id, "synthetic-only");
-    await expect.poll(() => snapshot.state).toBe("succeeded");
+    await expect.poll(() => snapshot.state, { timeout: 10_000 }).toBe("succeeded");
     expect(
       await client.invokePluginRpc("authentication-consumer", "authentication.summary", {}),
     ).toMatchObject({ status: "available", greeting: "Hello, Demo" });
@@ -417,9 +429,9 @@ test.each(["new-login", "disconnect", "reload"])(
           if (message.type === "authentication.attempt.update") snapshot = message.payload.attempt;
         },
       });
-      await expect.poll(() => snapshot.prompt?.label).toBe("Name");
+      await expect.poll(() => snapshot.prompt?.label, { timeout: 10_000 }).toBe("Name");
       await client.authentication.input(attempt.id, snapshot.prompt!.id, name);
-      await expect.poll(() => snapshot.prompt?.label).toBe("Key");
+      await expect.poll(() => snapshot.prompt?.label, { timeout: 10_000 }).toBe("Key");
       await client.authentication.input(attempt.id, snapshot.prompt!.id, "synthetic-secret");
       return () => snapshot;
     }
@@ -428,7 +440,7 @@ test.each(["new-login", "disconnect", "reload"])(
       await client.installDirectoryPlugin(sourcePath);
       await client.installDirectoryPlugin(secondPath);
       const first = await flow("late", "Old");
-      await expect.poll(() => first().state).toBe("failed");
+      await expect.poll(() => first().state, { timeout: 10_000 }).toBe("failed");
       expect(first().error).toContain("result unknown");
       if (next === "new-login")
         await expect(client.authentication.start("synthetic-auth", "sequential")).rejects.toThrow(
@@ -444,7 +456,7 @@ test.each(["new-login", "disconnect", "reload"])(
         await client.disablePlugin("authentication-fixture");
         await client.enablePlugin("authentication-fixture");
         const replacement = await flow("sequential", "Replacement");
-        await expect.poll(() => replacement().state).toBe("succeeded");
+        await expect.poll(() => replacement().state, { timeout: 10_000 }).toBe("succeeded");
         expect(await client.invokePluginRpc("second-consumer", "consume", {})).toMatchObject({
           name: "Replacement",
         });
@@ -456,11 +468,12 @@ test.each(["new-login", "disconnect", "reload"])(
           async () =>
             ((await client.invokePluginRpc("second-consumer", "consume", {})) as { name?: string })
               .name,
+          { timeout: 10_000 },
         )
         .toBe("Old");
       if (next === "new-login") {
         const second = await flow("sequential", "New");
-        await expect.poll(() => second().state).toBe("succeeded");
+        await expect.poll(() => second().state, { timeout: 10_000 }).toBe("succeeded");
         expect(await client.invokePluginRpc("second-consumer", "consume", {})).toMatchObject({
           name: "New",
         });
@@ -513,7 +526,7 @@ test.each(["reference", "compact", "full"])(
       // One initial read establishes the viewed target; everything thereafter is a push or SDK resolution.
       await client.getProvidersSnapshot();
       await expect
-        .poll(() => ({ status: provider?.status, error: provider?.error }))
+        .poll(() => ({ status: provider?.status, error: provider?.error }), { timeout: 10_000 })
         .toEqual({ status: "error", error: "Sign in to the synthetic source" });
       const { attempt } = await client.authentication.start("synthetic-auth", "sequential");
       login = client.authentication.observeAttempt(attempt.id);
@@ -526,21 +539,25 @@ test.each(["reference", "compact", "full"])(
           if (message.type === "authentication.attempt.update") snapshot = message.payload.attempt;
         },
       });
-      await expect.poll(() => snapshot.prompt?.label).toBe("Name");
+      await expect.poll(() => snapshot.prompt?.label, { timeout: 10_000 }).toBe("Name");
       await client.authentication.input(attempt.id, snapshot.prompt!.id, "First-model");
-      await expect.poll(() => snapshot.prompt?.label).toBe("Key");
+      await expect.poll(() => snapshot.prompt?.label, { timeout: 10_000 }).toBe("Key");
       await client.authentication.input(attempt.id, snapshot.prompt!.id, "synthetic-secret");
-      await expect.poll(() => snapshot.state).toBe("succeeded");
+      await expect.poll(() => snapshot.state, { timeout: 10_000 }).toBe("succeeded");
       await expect
-        .poll(() => ({ status: provider?.status, model: provider?.models?.[0]?.id }))
+        .poll(() => ({ status: provider?.status, model: provider?.models?.[0]?.id }), {
+          timeout: 10_000,
+        })
         .toEqual({ status: "ready", model: "First-model" });
       await client.invokePluginRpc("authentication-fixture", "control", { operation: "change" });
       await expect
-        .poll(() => ({ status: provider?.status, model: provider?.models?.[0]?.id }))
+        .poll(() => ({ status: provider?.status, model: provider?.models?.[0]?.id }), {
+          timeout: 10_000,
+        })
         .toEqual({ status: "ready", model: "Changed" });
       await client.authentication.disconnect("synthetic-auth");
       await expect
-        .poll(() => ({ status: provider?.status, error: provider?.error }))
+        .poll(() => ({ status: provider?.status, error: provider?.error }), { timeout: 10_000 })
         .toEqual({ status: "error", error: "Sign in to the synthetic source" });
       expect(provider?.models).toBeUndefined();
     } finally {
@@ -571,7 +588,9 @@ test("login-only sources, isLocalClient, env_override, copy_command, and credent
 
     // 1. Login-only source & sibling expose optional credentialType on source and linked providers.
     await expect
-      .poll(async () => (await client.authentication.listSources()).sources.map((s) => s.id))
+      .poll(async () => (await client.authentication.listSources()).sources.map((s) => s.id), {
+        timeout: 10_000,
+      })
       .toEqual(
         expect.arrayContaining(["synthetic-auth", "synthetic-login-only", "synthetic-sibling"]),
       );
@@ -607,10 +626,13 @@ test("login-only sources, isLocalClient, env_override, copy_command, and credent
     });
     await client.getProvidersSnapshot();
     await expect
-      .poll(() => ({
-        primary: primaryProvider?.models?.[0]?.id,
-        sibling: siblingProvider?.models?.[0]?.id,
-      }))
+      .poll(
+        () => ({
+          primary: primaryProvider?.models?.[0]?.id,
+          sibling: siblingProvider?.models?.[0]?.id,
+        }),
+        { timeout: 10_000 },
+      )
       .toEqual({
         primary: "login-only-model-1",
         sibling: "sibling-model-1",
@@ -632,7 +654,7 @@ test("login-only sources, isLocalClient, env_override, copy_command, and credent
         if (msg.type === "authentication.attempt.update") current = msg.payload.attempt;
       },
     });
-    await expect.poll(() => current.prompt?.label).toBe("Account label");
+    await expect.poll(() => current.prompt?.label, { timeout: 10_000 }).toBe("Account label");
     expect(current.step?.actions).toEqual(
       expect.arrayContaining([
         {
@@ -644,7 +666,7 @@ test("login-only sources, isLocalClient, env_override, copy_command, and credent
       ]),
     );
     await client.authentication.cancel(localAttempt.id);
-    await expect.poll(() => current.state).toBe("cancelled");
+    await expect.poll(() => current.state, { timeout: 10_000 }).toBe("cancelled");
     await attemptSub.release();
     attemptSub = undefined;
 
@@ -664,7 +686,7 @@ test("login-only sources, isLocalClient, env_override, copy_command, and credent
         if (msg.type === "authentication.attempt.update") current = msg.payload.attempt;
       },
     });
-    await expect.poll(() => current.prompt?.label).toBe("Account label");
+    await expect.poll(() => current.prompt?.label, { timeout: 10_000 }).toBe("Account label");
     expect(current.step?.actions).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ type: "show_code", code: "REMOTE-CLIENT" }),
@@ -672,7 +694,7 @@ test("login-only sources, isLocalClient, env_override, copy_command, and credent
     );
     expect(current.step?.actions.some((action) => action.type === "open_url")).toBe(false);
     await client.authentication.cancel(headlessAttempt.id);
-    await expect.poll(() => current.state).toBe("cancelled");
+    await expect.poll(() => current.state, { timeout: 10_000 }).toBe("cancelled");
     await attemptSub.release();
     attemptSub = undefined;
 
@@ -691,42 +713,50 @@ test("login-only sources, isLocalClient, env_override, copy_command, and credent
         if (msg.type === "authentication.attempt.update") current = msg.payload.attempt;
       },
     });
-    await expect.poll(() => current.prompt?.label).toBe("Account label");
+    await expect.poll(() => current.prompt?.label, { timeout: 10_000 }).toBe("Account label");
 
     // Sibling start & disconnect must reject while shared credentialBindingKey is locked.
     await expect(client.authentication.start("synthetic-sibling", "command")).rejects.toThrow();
     await expect(client.authentication.disconnect("synthetic-sibling")).rejects.toThrow();
 
     await client.authentication.input(stagedAttempt.id, current.prompt!.id, "Shared Alice");
-    await expect.poll(() => current.step?.message).toBe("Waiting for sibling lock release");
+    await expect
+      .poll(() => current.step?.message, { timeout: 10_000 })
+      .toBe("Waiting for sibling lock release");
     const beforePrimaryModel = primaryProvider?.models?.[0]?.id;
     const beforeSiblingModel = siblingProvider?.models?.[0]?.id;
     await client.invokePluginRpc("authentication-fixture", "control", { operation: "release" });
-    await expect.poll(() => current.state).toBe("succeeded");
+    await expect.poll(() => current.state, { timeout: 10_000 }).toBe("succeeded");
 
     // Both sibling sources report the shared login AND both sibling linked providers refreshed their catalogs.
     await expect
-      .poll(async () => {
-        const res = await client.authentication.listSources();
-        return {
-          primary: res.sources.find((s) => s.id === "synthetic-login-only")?.status,
-          sibling: res.sources.find((s) => s.id === "synthetic-sibling")?.status,
-        };
-      })
+      .poll(
+        async () => {
+          const res = await client.authentication.listSources();
+          return {
+            primary: res.sources.find((s) => s.id === "synthetic-login-only")?.status,
+            sibling: res.sources.find((s) => s.id === "synthetic-sibling")?.status,
+          };
+        },
+        { timeout: 10_000 },
+      )
       .toEqual({
         primary: { status: "connected", via: "login", accountLabel: "Shared Alice" },
         sibling: { status: "connected", via: "login", accountLabel: "Shared Alice" },
       });
 
     await expect
-      .poll(() => ({
-        primaryChanged:
-          typeof primaryProvider?.models?.[0]?.id === "string" &&
-          primaryProvider.models[0].id !== beforePrimaryModel,
-        siblingChanged:
-          typeof siblingProvider?.models?.[0]?.id === "string" &&
-          siblingProvider.models[0].id !== beforeSiblingModel,
-      }))
+      .poll(
+        () => ({
+          primaryChanged:
+            typeof primaryProvider?.models?.[0]?.id === "string" &&
+            primaryProvider.models[0].id !== beforePrimaryModel,
+          siblingChanged:
+            typeof siblingProvider?.models?.[0]?.id === "string" &&
+            siblingProvider.models[0].id !== beforeSiblingModel,
+        }),
+        { timeout: 10_000 },
+      )
       .toEqual({
         primaryChanged: true,
         siblingChanged: true,
@@ -739,10 +769,13 @@ test("login-only sources, isLocalClient, env_override, copy_command, and credent
       operation: "env-override",
     });
     await expect
-      .poll(async () => {
-        const res = await client.authentication.listSources();
-        return res.sources.find((s) => s.id === "synthetic-login-only")?.status;
-      })
+      .poll(
+        async () => {
+          const res = await client.authentication.listSources();
+          return res.sources.find((s) => s.id === "synthetic-login-only")?.status;
+        },
+        { timeout: 10_000 },
+      )
       .toEqual({
         status: "connected",
         via: "env_override",

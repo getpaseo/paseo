@@ -11,6 +11,7 @@ import type { ScheduleService } from "./schedule/service.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { asInternals, createStub } from "./test-utils/class-mocks.js";
+import { createTempDir } from "../test-utils/temp-dir.js";
 import {
   createProviderSnapshotManagerStub,
   createTestProjectConfigResources,
@@ -1549,10 +1550,9 @@ describe("relay external socket reconnect behavior", () => {
     // Real verified owner IPC socket (via startOwnerListener / isOwnerSocket) returns true.
     if (process.platform !== "win32") {
       const { createServer: createHttpServer } = await import("node:http");
-      const { mkdtemp, rm } = await import("node:fs/promises");
       const { createConnection } = await import("node:net");
       const { startOwnerListener } = await import("./owner-ipc.js");
-      const ownerRoot = await mkdtemp("/tmp/p-ws-owner-");
+      const ownerRoot = await createTempDir("p-ws-owner-");
       const httpServer = createHttpServer();
       const listener = await startOwnerListener(ownerRoot, httpServer, { env: {} });
       try {
@@ -1582,7 +1582,6 @@ describe("relay external socket reconnect behavior", () => {
         ownerNetSocket.destroy();
       } finally {
         await listener?.close();
-        await rm(ownerRoot, { recursive: true, force: true });
       }
     }
 
