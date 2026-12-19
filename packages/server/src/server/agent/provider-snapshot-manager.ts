@@ -144,6 +144,7 @@ export interface ProviderSnapshot {
 }
 
 export interface ProviderSnapshotTransition {
+  invalidatedProviders?: readonly AgentProvider[];
   readonly previous: ProviderSnapshot;
   readonly current: ProviderSnapshot;
 }
@@ -312,6 +313,8 @@ export class ProviderSnapshotManager {
   /** One directory check per cwd at a time, so a stalled mount can't pile up blocked stats. */
   private readonly directoryChecks = new Map<string, Promise<boolean>>();
   private readonly usageActivityCache = new Map<AgentProvider, { at: number; active: boolean }>();
+  /** Bumped when a provider's account changes, so a probe that started earlier cannot cache its result. */
+  private readonly usageActivityEpoch = new Map<AgentProvider, number>();
   private readonly events = new EventEmitter();
   private destroyed = false;
   /** Aborts provider work in flight when the manager stops. */
@@ -404,6 +407,45 @@ export class ProviderSnapshotManager {
     const providers = this.resolveRefreshProviders(options.providers);
     const providersToRefresh = providers ?? this.getProviderIds();
     await this.refreshProviders(target, providersToRefresh, "manual");
+  }
+
+  /** Invalidate credential-dependent discovery without renewing idle logins or replacing sessions. */
+  invalidateProviders(providers: readonly AgentProvider[]): void {
+    for (const provider of providers) {
+      this.catalogCache?.deleteProvider(provider);
+      this.usageActivityCache.delete(provider);
+      this.usageActivityEpoch.set(provider, (this.usageActivityEpoch.get(provider) ?? 0) + 1);
+    }
+    this.clearProviderSnapshots(providers);
+  }
+
+  /**
+   * Invalidate every provider (built-in, plugin, or derived) linked to an authentication source.
+   * Returns the affected providers plus the base providers derived ones run on, which is what usage
+   * sources are keyed by.
+   */
+  invalidateAuthenticationSource(sourceId: string): readonly AgentProvider[] {
+    const linked = Object.entries(this.generation.definitions).filter(
+      ([, definition]) => definition.authentication?.sourceId === sourceId,
+    );
+    const providers = linked.map(([provider]) => provider);
+    if (providers.length === 0) return [];
+    this.invalidateProviders(providers);
+    const bases = linked.flatMap(([, definition]) =>
+      definition.derivedFromProviderId ? [definition.derivedFromProviderId] : [],
+    );
+    return [...new Set([...providers, ...bases])];
+  }
+
+  private clearProviderSnapshots(providers: readonly AgentProvider[]): void {
+    for (const [key, catalogs] of this.catalogs) {
+      for (const provider of providers) catalogs.delete(provider);
+      if (catalogs.size === 0) this.catalogs.delete(key);
+    }
+    for (const target of this.targets.values()) {
+      for (const provider of providers) target.bindings.delete(provider);
+    }
+    this.publishTargets(this.targets.keys(), providers);
   }
 
   async refreshSettingsSnapshot(
@@ -628,19 +670,35 @@ export class ProviderSnapshotManager {
     this.createAgentManagerState(this.generation.definitions, clients);
     this.pluginProviders.replace(registrations);
     const plugins = this.pluginProviders.definitions();
-    const retiredProviders = Object.keys(previousPlugins).filter(
-      (provider) =>
-        previousPlugins[provider] !== plugins[provider] &&
-        !this.providerOverrides?.[provider]?.extends,
-    );
+    const pluginRegistrationChanged = (providerId: string | null | undefined): boolean =>
+      Boolean(
+        providerId &&
+        previousPlugins[providerId] !== plugins[providerId] &&
+        !this.providerOverrides?.[providerId]?.extends,
+      );
+    // The first registration after startup has no previous one, and its saved catalog is valid.
+    const pluginRegistrationReplaced = (providerId: string | null | undefined): boolean =>
+      Boolean(providerId && previousPlugins[providerId]) && pluginRegistrationChanged(providerId);
+    const anyRegistrationChanged = (...ids: Array<string | null | undefined>) =>
+      ids.some(pluginRegistrationChanged);
+    const anyRegistrationReplaced = (...ids: Array<string | null | undefined>) =>
+      ids.some(pluginRegistrationReplaced);
+    const retiredProviders = Array.from(
+      new Set([...Object.keys(previousPlugins), ...this.generation.order]),
+    ).filter((provider) => {
+      const baseId = this.generation.definitions[provider]?.derivedFromProviderId;
+      return anyRegistrationChanged(provider, baseId);
+    });
     const definitions = this.buildRegistry(this.runtimeSettings, this.providerOverrides);
     const changed = new Set<AgentProvider>();
     for (const provider of new Set([...this.generation.order, ...Object.keys(definitions)])) {
       const before = this.generation.definitions[provider];
       const after = definitions[provider];
-      const registrationChanged =
-        previousPlugins[provider] !== plugins[provider] &&
-        !this.providerOverrides?.[provider]?.extends;
+      const registrationChanged = anyRegistrationChanged(
+        provider,
+        before?.derivedFromProviderId,
+        after?.derivedFromProviderId,
+      );
       if (
         registrationChanged ||
         !before ||
@@ -649,7 +707,17 @@ export class ProviderSnapshotManager {
       ) {
         changed.add(provider);
         delete clients[provider];
-      } else {
+        // A replaced plugin can serve different models under an unchanged cache key.
+        if (
+          anyRegistrationReplaced(
+            provider,
+            before?.derivedFromProviderId,
+            after?.derivedFromProviderId,
+          )
+        ) {
+          this.catalogCache?.deleteProvider(provider);
+        }
+      } else if (isDeepStrictEqual(before.presentation, after.presentation)) {
         definitions[provider] = before;
       }
     }
@@ -755,6 +823,7 @@ export class ProviderSnapshotManager {
     timeoutMs: number,
   ): Promise<boolean> {
     const generation = this.generation;
+    const epoch = this.usageActivityEpoch.get(provider) ?? 0;
     const controller = new AbortController();
     const timedOut = Symbol("usage-provider-activity-timeout");
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -777,7 +846,11 @@ export class ProviderSnapshotManager {
         // picks up the real status once the provider snapshot finishes loading.
         return true;
       }
-      if (outcome.ok && this.generation === generation) {
+      if (
+        outcome.ok &&
+        this.generation === generation &&
+        (this.usageActivityEpoch.get(provider) ?? 0) === epoch
+      ) {
         this.usageActivityCache.set(provider, { at: Date.now(), active: outcome.active });
       }
       return outcome.active;
@@ -1020,7 +1093,7 @@ export class ProviderSnapshotManager {
       if (!before || !after || !isDeepStrictEqual(before.configuration, after.configuration)) {
         changed.add(provider);
         delete clients[provider];
-      } else {
+      } else if (isDeepStrictEqual(before.presentation, after.presentation)) {
         definitions[provider] = before;
       }
     }
@@ -1059,14 +1132,7 @@ export class ProviderSnapshotManager {
     this.generation = generation;
     this.providerClients = clients;
     this.warnUnknownProviderOverrides();
-    for (const [key, catalogs] of this.catalogs) {
-      for (const provider of changed) catalogs.delete(provider);
-      if (catalogs.size === 0) this.catalogs.delete(key);
-    }
-    for (const target of this.targets.values()) {
-      for (const provider of changed) target.bindings.delete(provider);
-    }
-    this.publishTargets(this.targets.keys());
+    this.clearProviderSnapshots([...changed]);
     this.refreshSchedule?.setProviders(this.getBackgroundRefreshProviderIds());
     this.refreshSchedule?.recordRefresh([...changed]);
     const providers = [...changed].filter((provider) => generation.definitions[provider]);
@@ -1288,13 +1354,20 @@ export class ProviderSnapshotManager {
         discoveryLimit: previous?.discoveryLimit ?? pLimit({ concurrency: 4, rejectOnClear: true }),
         initial: identifyEntry({
           provider,
-          status: definition.enabled ? "loading" : "unavailable",
+          status: initialProviderStatus(definition),
           enabled: definition.enabled,
+          ...(definition.enabled && definition.configurationError
+            ? { error: definition.configurationError }
+            : {}),
           source: custom ? "custom" : "builtin",
+          ...(definition.derivedFromProviderId
+            ? { extends: definition.derivedFromProviderId }
+            : {}),
           label: definition.label,
           description: definition.description,
           iconSvg: definition.iconSvg,
           docsUrl: definition.docsUrl,
+          authentication: definition.authentication,
           defaultModeId: definition.defaultModeId ?? null,
           ...(definition.supportsLaunchWrap ? { launchWrap: true } : {}),
         }),
@@ -1303,16 +1376,26 @@ export class ProviderSnapshotManager {
     return { definitions, order, providerStates, shownModels: collectShownModels(overrides) };
   }
 
-  /** The record a snapshot publishes: the provider's result with the current shown models. */
+  /** The record a snapshot publishes: the provider's result with current presentation and shown models. */
   private publishedRecord(record: ProviderSnapshotRecord): ProviderSnapshotRecord {
     const shownModels = this.generation.shownModels.get(record.entry.provider);
-    if (isDeepStrictEqual(record.entry.shownModels, shownModels)) return record;
+    const definition = this.generation.definitions[record.entry.provider];
+    const label = definition?.label ?? record.entry.label;
+    const description = definition?.description ?? record.entry.description;
+    const matchesPublished = (entry: ProviderSnapshotEntry) =>
+      isDeepStrictEqual(entry.shownModels, shownModels) &&
+      entry.label === label &&
+      entry.description === description;
+    if (matchesPublished(record.entry)) return record;
     const cached = this.shownModelRecords.get(record);
-    if (cached && isDeepStrictEqual(cached.entry.shownModels, shownModels)) return cached;
+    if (cached && matchesPublished(cached.entry)) return cached;
     const { shownModels: _previous, ...entry } = record.entry;
-    const published = identifyEntry(
-      shownModels ? { ...entry, shownModels: [...shownModels] } : entry,
-    );
+    const published = identifyEntry({
+      ...entry,
+      ...(label !== undefined ? { label } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(shownModels ? { shownModels: [...shownModels] } : {}),
+    });
     this.shownModelRecords.set(record, published);
     return published;
   }
@@ -1664,7 +1747,7 @@ export class ProviderSnapshotManager {
         );
       }
       const fetchedAt = new Date().toISOString();
-      setEntry(
+      const published = setEntry(
         {
           ...base,
           defaultModeId:
@@ -1679,7 +1762,9 @@ export class ProviderSnapshotManager {
         },
         { incomplete: configuredCatalog.incomplete === true },
       );
+      // A catalog from a retired generation must not become the saved one.
       if (
+        published &&
         this.catalogCache &&
         discovered &&
         rawCatalog.incomplete !== true &&
@@ -1711,7 +1796,10 @@ export class ProviderSnapshotManager {
     }
   }
 
-  private publishTargets(cwds: Iterable<string>): void {
+  private publishTargets(
+    cwds: Iterable<string>,
+    invalidatedProviders?: readonly AgentProvider[],
+  ): void {
     if (this.destroyed) return;
     const transitions: ProviderSnapshotTransition[] = [];
     for (const cwd of cwds) {
@@ -1726,10 +1814,10 @@ export class ProviderSnapshotManager {
         );
       });
       const previous = target.snapshot;
-      if (sameSnapshotRecords(previous.records, records)) continue;
+      if (!invalidatedProviders?.length && sameSnapshotRecords(previous.records, records)) continue;
       const current = { cwd, records };
       target.snapshot = current;
-      transitions.push({ previous, current });
+      transitions.push({ previous, current, invalidatedProviders });
     }
     for (const transition of transitions) {
       for (const listener of this.events.listeners("change")) {
@@ -1878,6 +1966,12 @@ function collectShownModels(
     if (unique.length > 0) shownModels.set(provider, unique);
   }
   return shownModels;
+}
+
+function initialProviderStatus(definition: ProviderDefinition): ProviderSnapshotEntry["status"] {
+  if (!definition.enabled) return "unavailable";
+  if (definition.configurationError) return "error";
+  return "loading";
 }
 
 function identifyEntry(entry: ProviderSnapshotEntry): ProviderSnapshotRecord {

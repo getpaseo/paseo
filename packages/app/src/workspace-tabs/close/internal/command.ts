@@ -641,6 +641,10 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
 
   /** Closes one tab after its guards, then releases what it owns. Resolves true once removed. */
   async function closeTab(workspaceKey: string, tabId: string): Promise<boolean> {
+    return whileClosing(workspaceKey, tabId, () => closeTabNow(workspaceKey, tabId));
+  }
+
+  async function closeTabNow(workspaceKey: string, tabId: string): Promise<boolean> {
     const identity = parseWorkspaceTabPersistenceKey(workspaceKey);
     if (!identity) {
       return false;
@@ -666,15 +670,11 @@ export function createWorkspaceTabClose(ports: WorkspaceTabClosePorts) {
     const { target } = tab;
     if (target.kind === "terminal") {
       const { terminalId } = target;
-      return whileClosing(workspaceKey, tabId, () =>
-        closeTerminalTab({ workspaceKey, serverId, tabId, terminalId }),
-      );
+      return closeTerminalTab({ workspaceKey, serverId, tabId, terminalId });
     }
     if (target.kind === "agent") {
       const { agentId } = target;
-      return whileClosing(workspaceKey, tabId, () =>
-        closeAgentTab({ workspaceKey, serverId, tabId, agentId }),
-      );
+      return closeAgentTab({ workspaceKey, serverId, tabId, agentId });
     }
     const { tabState, ...position } = captureTabSnapshot(workspaceKey, tabId);
     const removed = removeTab(workspaceKey, serverId, tabId, target);

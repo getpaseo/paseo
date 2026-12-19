@@ -9,6 +9,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import { useMemo } from "react";
 import { Text, View } from "react-native";
+import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
@@ -36,6 +37,7 @@ import type { EvaluatedPluginWorkspacePanelContribution } from "../types";
 import {
   parseRegisteredPluginPanelParams,
   resolvePluginWorkspacePanel,
+  resolvePluginPanelPresentation,
   type ParsedPluginPanelParams,
 } from "./resolution";
 import { resolvePluginPlatform } from "../platform";
@@ -257,26 +259,16 @@ function usePluginPanelDescriptor(
   target: Extract<import("@/workspace-tabs/model").WorkspaceTabTarget, { kind: "plugin" }>,
   context: { serverId: string },
 ): PanelDescriptor {
+  const { t } = useTranslation();
   const plugin = useInstalledPlugin(context.serverId, target.pluginId);
-  const panel = plugin?.workspacePanels.find(
-    (contribution) => contribution.id === target.panelId && contribution.context === target.context,
-  );
-  if (!panel) {
-    return {
-      label: "Plugin unavailable",
-      subtitle: target.pluginId,
-      tooltip: "This plugin panel is unavailable",
-      titleState: "ready",
-      icon: CircleAlert,
-      statusBucket: null,
-    };
-  }
+  const decision = usePluginExecutionDecision(context.serverId, target.pluginId);
+  const { label, tooltip, panel } = resolvePluginPanelPresentation(plugin, target, decision, t);
   return {
-    label: plugin!.i18n.resolve(panel.title, plugin!.locale),
+    label,
     subtitle: target.pluginId,
-    tooltip: plugin!.i18n.resolve(panel.title, plugin!.locale),
+    tooltip,
     titleState: "ready",
-    icon: pluginIconComponent(panel.icon),
+    icon: panel ? pluginIconComponent(panel.icon) : CircleAlert,
     statusBucket: null,
   };
 }

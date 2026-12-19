@@ -494,6 +494,10 @@ export const ptBR: TranslationResources = {
       insertAndSend: "Inserir transcrição e enviar",
       failed: "Falha no ditado: {{error}}",
       failedRetry: "Falha no ditado. Toque para tentar novamente.",
+      empty: {
+        noAudio: "Nenhum áudio foi gravado. Outro app está usando o microfone?",
+        noTranscript: "Nenhuma transcrição foi retornada. Toque para tentar novamente.",
+      },
     },
     question: {
       responseFailed: "Não foi possível enviar sua resposta. Tente novamente.",
@@ -2535,6 +2539,7 @@ export const ptBR: TranslationResources = {
       both: "Reverter conversa e arquivos",
     },
     errors: {
+      missingImages: "Não foi possível restaurar algumas imagens.",
       failed: "Falha ao reverter agente",
     },
   },
@@ -2830,6 +2835,7 @@ export const ptBR: TranslationResources = {
   settings: {
     title: "Configurações",
     loading: "Carregando configurações...",
+    loadFailed: "Não foi possível carregar as configurações",
     groups: {
       app: "Este dispositivo",
       host: "Host",
@@ -3639,8 +3645,10 @@ export const ptBR: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "Conecte-se a este host para gerenciar workspaces",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "Conecte-se a este host para gerenciar perfis de terminal",
         sectionTitle: "Perfis de terminal",

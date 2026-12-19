@@ -59,7 +59,7 @@ export function belongsToTurn(item: StreamItem, turnId: string | null): boolean 
   return turnId !== null && item.turnId === turnId;
 }
 
-function turnSource(item: StreamItem): StreamItem {
+export function turnSource(item: StreamItem): StreamItem {
   return item.kind === "plugin" ? (item.source ?? item) : item;
 }
 

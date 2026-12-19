@@ -342,6 +342,17 @@ describe("reading the layout", () => {
     expect(layout.get()).not.toBe(before);
   });
 
+  it("notifies an approved observer when another plugin is blocked without registry changes", () => {
+    const layout = handle();
+    const { tabId } = layout.open({ panelId: "other/board" });
+    expect(tab(layout, tabId).title).toBe("board");
+    const titles: string[] = [];
+    const unsubscribe = layout.subscribe(() => titles.push(tab(layout, tabId).title));
+    pluginExecutionApprovals.setDecision(SERVER_ID, "other", "declined");
+    unsubscribe();
+    expect(titles).toEqual(["Blocked on this device"]);
+  });
+
   it("reports changes to subscribers, including titles and unsaved work", () => {
     const layout = handle();
     seedAgent("a1", "First title");

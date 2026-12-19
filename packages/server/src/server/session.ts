@@ -1,3 +1,4 @@
+import { findCheckoutMatchingWorkspace } from "./session/workspace-checkout/index.js";
 import { DiffSession } from "./diff/index.js";
 import pLimit from "p-limit";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
@@ -15,6 +16,8 @@ import {
   TunnelSession,
   type TunnelManager,
 } from "./tunnels/index.js";
+import type { AccessCallerContext, AccessService } from "./access/index.js";
+import { type AccessPolicyAppliedEvent, AccessSession } from "./access/session.js";
 import type { ConnectedHosts } from "./connected-hosts/index.js";
 import type { PaseoMcpServer } from "./mcp-server/index.js";
 import { McpServerSession } from "./mcp-server/session.js";
@@ -23,7 +26,11 @@ import {
   type WorkspaceBaseBranchService,
 } from "./session/workspace-base-branch/service.js";
 import type { WorkspaceBaseBranchSetRequest } from "@getpaseo/protocol/messages";
-
+import {
+  AuthenticationSession,
+  createAuthenticationSession,
+  isAuthenticationRequest,
+} from "./authentication/index.js";
 import { searchTimeline } from "./agent/chat-search/index.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
@@ -101,7 +108,7 @@ import {
 } from "@getpaseo/protocol/binary-frames/index";
 import { CursorError } from "./pagination/cursor.js";
 import { type SortSpec } from "./pagination/sortable-pager.js";
-import { matchesAgentHistoryQuery } from "./agent-history-search.js";
+import { prepareAgentHistoryQuery } from "./agent-history-search.js";
 import type { SpeechToTextProvider, TextToSpeechProvider } from "./speech/speech-provider.js";
 import type { TurnDetectionProvider } from "./speech/turn-detection-provider.js";
 import {
@@ -309,13 +316,7 @@ import {
   matchesAgentUpdatesFilter,
   type AgentUpdatesService,
 } from "./session/agent-updates/agent-updates-service.js";
-import {
-  createRealpathAwarePathMatcher,
-  expandTilde,
-  isPathInsideRoot,
-  isRealpathInsideRoot,
-  normalizePathForIdentity,
-} from "../utils/path.js";
+import { createRealpathAwarePathMatcher, expandTilde, isPathInsideRoot } from "../utils/path.js";
 import {
   searchDirectoryEntries,
   WORKSPACE_SEARCH_HIDDEN_DIRECTORIES,
@@ -582,11 +583,15 @@ const nodeSessionFileSystem: SessionFileSystem = {
 type AgentMcpTransportFactory = () => Promise<unknown>;
 
 export interface SessionOptions {
+  accessService?: AccessService;
+  getAccessCallerContext?: () => Omit<AccessCallerContext, "permissions">;
+  onAccessPolicyApplied?: (event: AccessPolicyAppliedEvent) => Promise<number> | number;
   connectedHosts?: ConnectedHosts;
   tunnelManager?: TunnelManager;
   mcpServer?: PaseoMcpServer;
   sourceId?: string;
   routed?: boolean;
+  principalId?: string;
   browserToolsBroker?: BrowserToolsBroker | null;
   clientId: string;
   permissions: readonly DaemonPermission[];
@@ -644,6 +649,7 @@ export interface SessionOptions {
   daemonConfigStore: DaemonConfigStore;
   pluginRuntime?: {
     wait: import("./plugins/lifecycle/index.js").PluginLifecycle["wait"];
+    authentication?: import("./authentication/index.js").AuthenticationService;
     before: import("./plugins/lifecycle/index.js").PluginLifecycle["before"];
     emit: import("./plugins/lifecycle/index.js").PluginLifecycle["emit"];
     hasWorktreeManager: import("./plugins/runtime.js").PluginWorktreeManagerRuntime["hasWorktreeManager"];
@@ -749,6 +755,7 @@ export interface SessionOptions {
   daemonVersion?: string;
   daemonRuntimeConfig?: DaemonRuntimeConfig;
   getSourceLocalEndpoint?: (source: object) => string | undefined;
+  isSourceLocalClient?: (source?: object) => boolean;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   listConnectedClients?: (options?: {
     includeInternal?: boolean;
@@ -905,6 +912,7 @@ export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
   private readonly mcpServerSession: McpServerSession | null;
+  private readonly accessSession: AccessSession | null;
   private routed = false;
   isRouted(): boolean {
     return this.routed;
@@ -1058,6 +1066,7 @@ export class Session {
   private readonly diffSession: DiffSession;
   private readonly scheduleSession: ScheduleSession;
   private readonly providerCatalogSession: ProviderCatalogSession;
+  private readonly authenticationSession: AuthenticationSession;
   private readonly usageSession: UsageSession;
   private readonly speechModelsSession: SpeechModelsSession;
   private readonly workspaceFilesSession: WorkspaceFilesSession;
@@ -1151,6 +1160,7 @@ export class Session {
     this.connectedHostSession = createHostSession(options, this);
     this.tunnelSession = createTunnelSession(options, this);
     this.mcpServerSession = createMcpServerSession(options, this);
+    this.accessSession = createAccessSession(options, this);
     this.onMessage = onMessage;
     this.onMessageToSource = onMessageToSource
       ? (source, message) => this.observeSourceSend(() => onMessageToSource(source, message))
@@ -1462,6 +1472,14 @@ export class Session {
       },
       providerSnapshotManager,
       logger: this.sessionLogger,
+    });
+    this.authenticationSession = createAuthenticationSession({
+      runtime: pluginRuntime,
+      principalId: options.principalId,
+      clientId,
+      delivery: this.delivery,
+      emit: (msg) => this.emit(msg),
+      isSourceLocalClient: options.isSourceLocalClient,
     });
     this.usageSession = new UsageSession({
       isEnabled: () => daemonConfigStore.get().usage?.enabled !== false,
@@ -3132,7 +3150,8 @@ export class Session {
         return;
       }
       try {
-        await this.dispatchInboundMessage(msg, source);
+        if (isAuthenticationRequest(msg)) await this.authenticationSession.handle(msg, source);
+        else await this.dispatchInboundMessage(msg, source);
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
         this.sessionLogger.error({ err }, "Error handling message");
@@ -3383,7 +3402,8 @@ export class Session {
     return (
       this.connectedHostSession?.dispatch(msg) ??
       this.tunnelSession?.dispatch(msg) ??
-      this.mcpServerSession?.dispatch(msg)
+      this.mcpServerSession?.dispatch(msg) ??
+      this.accessSession?.dispatch(msg)
     );
   }
 
@@ -5610,6 +5630,7 @@ export class Session {
         agentStorage: this.agentStorage,
         agentId,
         prompt,
+        author: this.accessSession?.promptAuthor(),
         messageId,
         runOptions,
         // A typed or spoken message from the human answers any permission the
@@ -6062,6 +6083,7 @@ export class Session {
           source: msg.callerAgentId
             ? { kind: "agent-message", agentId: msg.callerAgentId }
             : undefined,
+          author: msg.callerAgentId ? undefined : this.accessSession?.promptAuthor(),
           clientMessageId,
           outputSchema,
           images,
@@ -6451,7 +6473,11 @@ export class Session {
 
     try {
       await cancelAgentRunCommand(
-        { agentManager: this.agentManager, logger: this.sessionLogger },
+        {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          logger: this.sessionLogger,
+        },
         agentId,
       );
       if (requestId) {
@@ -7194,6 +7220,9 @@ export class Session {
     search?: string;
   }): Promise<FetchAgentsResponseEntry[]> {
     const { candidates, limit, getPlacement, filter, includeProjectless, search } = params;
+    const matchesSearch = search
+      ? prepareAgentHistoryQuery(search, { oneWorkspace: Boolean(filter?.workspaceId) })
+      : null;
     const matchedEntries: FetchAgentsResponseEntry[] = [];
     const batchSize = 25;
     for (
@@ -7224,16 +7253,7 @@ export class Session {
         ) {
           continue;
         }
-        if (
-          search &&
-          !matchesAgentHistoryQuery(
-            search,
-            { ...entry, workspace },
-            { oneWorkspace: Boolean(filter?.workspaceId) },
-          )
-        ) {
-          continue;
-        }
+        if (matchesSearch && !matchesSearch({ ...entry, workspace })) continue;
         matchedEntries.push(entry);
         if (matchedEntries.length > limit) {
           break;
@@ -7990,24 +8010,10 @@ export class Session {
 
   private async withCheckoutForDirectory<T>(cwd: string, run: () => Promise<T>): Promise<T> {
     const normalizedCwd = resolve(cwd);
-    const matchesCwd = createRealpathAwarePathMatcher(normalizedCwd);
-    const workspaces = await this.workspaceRegistry.listAll();
-    let matchingWorkspace = workspaces.find((workspace) => matchesCwd(workspace.cwd));
-    if (!matchingWorkspace) {
-      let bestDepth = -1;
-      for (const workspace of workspaces) {
-        if (
-          workspace.worktreeRoot !== null &&
-          isRealpathInsideRoot(workspace.worktreeRoot, normalizedCwd)
-        ) {
-          const depth = normalizePathForIdentity(workspace.worktreeRoot).length;
-          if (depth > bestDepth) {
-            bestDepth = depth;
-            matchingWorkspace = workspace;
-          }
-        }
-      }
-    }
+    const matchingWorkspace = await findCheckoutMatchingWorkspace({
+      normalizedCwd,
+      workspaces: await this.workspaceRegistry.listAll(),
+    });
     let checkoutPath = normalizedCwd;
     if (matchingWorkspace) {
       checkoutPath = await resolveWorkspaceBackingPath(matchingWorkspace, {
@@ -11301,6 +11307,7 @@ export class Session {
             text: msg.text,
             attachments,
             uploadedImages,
+            author: this.accessSession?.promptAuthor(),
             messageId: msg.messageId,
             sessionMode: providerSwitch.modeId ?? undefined,
             providerSwitch,
@@ -11314,6 +11321,7 @@ export class Session {
               providerSwitch,
               prompt: joined.prompt,
               uploadedImages: joined.uploadedImages,
+              authorsByMessageId: joined.authorsByMessageId,
               messageId: msg.messageId,
               beforeDispatch,
             }),
@@ -11417,6 +11425,7 @@ export class Session {
     request: Record<string, unknown>,
     attachments: AgentAttachment[],
   ): Promise<void> {
+    const author = this.accessSession?.promptAuthor();
     await this.messageReceipts.accept({
       agentId,
       messageId: msg.messageId,
@@ -11429,6 +11438,7 @@ export class Session {
           fingerprint: fingerprintRequest(request),
           text: msg.text,
           attachments,
+          ...(author ? { author } : {}),
           providerSwitch,
           activeTurnBehavior: "queue",
           clearPendingPermissions: false,
@@ -11460,6 +11470,8 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
+      // An empty id names nothing, the same as no id.
+      const messageId = msg.messageId || undefined;
 
       const { prompt, uploadedImages, clientUploadedImages, attachments } =
         await resolveAgentPrompt({
@@ -11472,7 +11484,7 @@ export class Session {
       this.sessionLogger.trace(
         {
           agentId,
-          messageId: msg.messageId,
+          messageId,
           activeTurnBehavior: msg.activeTurnBehavior,
           textPrefix: msg.text.slice(0, 80),
         },
@@ -11487,7 +11499,9 @@ export class Session {
         sessionMode: msg.sessionMode,
         activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceAgentId ? "steer" : "interrupt"),
       };
-      const fingerprint = msg.messageId ? fingerprintRequest(request) : undefined;
+      const fingerprint = messageId ? fingerprintRequest(request) : undefined;
+      // An agent's message never reads as a person's, and no client names its own author.
+      const author = msg.sourceAgentId ? undefined : this.accessSession?.promptAuthor();
       let queuedReceipt:
         | { messageId: string; activeTurnBehavior: AgentMessageBehavior; guidance: string }
         | undefined;
@@ -11495,10 +11509,11 @@ export class Session {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
         const receipt = await this.agentMessages.enqueue({
           recipientId: agentId,
-          messageId: msg.messageId,
+          messageId,
           fingerprint,
           text: msg.text,
           attachments,
+          ...(author ? { author } : {}),
           ...(msg.sourceAgentId
             ? {
                 source: {
@@ -11532,7 +11547,8 @@ export class Session {
           text: msg.text,
           attachments,
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
-          messageId: msg.messageId,
+          author,
+          messageId,
           fingerprint,
           activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
           sessionMode: msg.sessionMode,
@@ -11560,17 +11576,17 @@ export class Session {
       };
       if (msg.sourceAgentId || requested === "queue") {
         // The queue owns the message until it is delivered, so a retry is answered at once.
-        if (msg.messageId)
+        if (messageId)
           await this.messageReceipts.accept({
             agentId,
-            messageId: msg.messageId,
+            messageId,
             request,
             admit: enqueue,
           });
         else await enqueue();
         await this.agentQueue.flush({ agentId });
-      } else if (msg.messageId) {
-        await this.messageReceipts.send({ agentId, messageId: msg.messageId, request, send });
+      } else if (messageId) {
+        await this.messageReceipts.send({ agentId, messageId, request, send });
       } else {
         await send(async () => {});
       }
@@ -12276,6 +12292,21 @@ function createMcpServerSession(
     (message) => session.publish(message),
     () => session.getPermissions(),
   );
+}
+
+function createAccessSession(options: SessionOptions, session: Session): AccessSession | null {
+  if (!options.accessService) return null;
+  return new AccessSession({
+    accessService: options.accessService,
+    delivery: session.delivery,
+    emit: (message) => session.publish(message),
+    caller: () => ({
+      ...options.getAccessCallerContext?.(),
+      permissions: session.getPermissions(),
+    }),
+    logger: options.logger,
+    onPolicyApplied: options.onAccessPolicyApplied,
+  });
 }
 
 function hostSource(options: SessionOptions): string {

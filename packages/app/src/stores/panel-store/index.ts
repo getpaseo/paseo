@@ -4,6 +4,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   clampTreeRailWidth,
   clampSidebarWidth,
+  updatePanelPathCatalog,
   DEFAULT_TREE_RAIL_WIDTH,
   dropOverlayAgentList,
   DEFAULT_SIDEBAR_WIDTH,
@@ -144,7 +145,7 @@ function dockAgentListPatch(state: PanelState): Pick<PanelState, "desktop" | "mo
 
 export const usePanelStore = create<PanelState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       // Mobile always starts at agent view
       mobilePanel: { target: "agent", revision: 0 },
 
@@ -263,36 +264,39 @@ export const usePanelStore = create<PanelState>()(
           return next === state.mobilePanel ? state : { mobilePanel: next };
         }),
 
-      setExpandedPathsForWorkspace: (workspace, paths) =>
-        set((state) => {
-          const currentPaths = selectExpandedPathsForWorkspace(state, workspace) ?? ["."];
-          const nextPaths = typeof paths === "function" ? paths(currentPaths) : paths;
-          const expandedPathsByWorkspace = {
-            ...state.expandedPathsByWorkspace,
-            [workspace.key]: nextPaths,
-          };
-          // COMPAT(workspaceExplorerStateKey): drop the legacy unscoped key once migrated on write;
-          // remove after 2027-06-15.
-          const legacyKey = legacyWorkspaceExpandedPathsKey(workspace.workspaceId);
-          if (legacyKey in expandedPathsByWorkspace) {
-            delete expandedPathsByWorkspace[legacyKey];
-          }
-          return { expandedPathsByWorkspace };
-        }),
-      setDiffCollapsedFoldersForWorkspace: (workspaceKey, dirPaths) =>
-        set((state) => ({
-          diffCollapsedFoldersByWorkspace: {
-            ...state.diffCollapsedFoldersByWorkspace,
-            [workspaceKey]: dirPaths,
-          },
-        })),
-      setCollapsedFilePathsForWorkspace: (workspaceKey, paths) =>
-        set((state) => ({
-          collapsedFilePathsByWorkspace: {
-            ...state.collapsedFilePathsByWorkspace,
-            [workspaceKey]: paths,
-          },
-        })),
+      setExpandedPathsForWorkspace: (workspace, paths) => {
+        const state = get();
+        const catalog = state.expandedPathsByWorkspace;
+        const currentPaths = selectExpandedPathsForWorkspace(state, workspace) ?? ["."];
+        const nextPaths = typeof paths === "function" ? paths(currentPaths) : paths;
+        // COMPAT(workspaceExplorerStateKey): drop the legacy unscoped key once migrated on write;
+        // remove after 2027-06-15.
+        const legacyKey = legacyWorkspaceExpandedPathsKey(workspace.workspaceId);
+        const hasLegacyKey = legacyKey in catalog;
+        const updated = updatePanelPathCatalog(catalog, workspace.key, nextPaths);
+        if (!updated && !hasLegacyKey) return;
+        const expandedPathsByWorkspace = updated ?? { ...catalog };
+        if (hasLegacyKey) {
+          delete expandedPathsByWorkspace[legacyKey];
+        }
+        set({ expandedPathsByWorkspace });
+      },
+      setDiffCollapsedFoldersForWorkspace: (workspaceKey, dirPaths) => {
+        const diffCollapsedFoldersByWorkspace = updatePanelPathCatalog(
+          get().diffCollapsedFoldersByWorkspace,
+          workspaceKey,
+          dirPaths,
+        );
+        if (diffCollapsedFoldersByWorkspace) set({ diffCollapsedFoldersByWorkspace });
+      },
+      setCollapsedFilePathsForWorkspace: (workspaceKey, paths) => {
+        const collapsedFilePathsByWorkspace = updatePanelPathCatalog(
+          get().collapsedFilePathsByWorkspace,
+          workspaceKey,
+          paths,
+        );
+        if (collapsedFilePathsByWorkspace) set({ collapsedFilePathsByWorkspace });
+      },
       setSidebarWidth: (width) => set({ sidebarWidth: clampSidebarWidth(width) }),
       setExplorerSortOption: (option) => set({ explorerSortOption: option }),
       toggleExplorerShowHiddenFiles: () =>

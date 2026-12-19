@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/app",
-  "version": "0.21.6",
+  "version": "0.22.0",
   "private": true,
   "main": "index.ts",
   "scripts": {
@@ -43,7 +43,7 @@
     "dev:ios": "npm --prefix ../.. run build:client && cross-env APP_VARIANT=development expo run:ios",
     "build:apk": "npm --prefix ../.. run build:apk",
     "build:apk:arm64": "npm --prefix ../.. run build:apk:arm64",
-    "test:android": "expo prebuild --platform android --no-install && cd android && ./gradlew :paseo-compression:testReleaseUnitTest :paseo-native-trace:testReleaseUnitTest :paseo-hardware-keyboard:testReleaseUnitTest :paseo-window-layout:testReleaseUnitTest :expo-modules-core:testReleaseUnitTest --tests expo.modules.kotlin.activityresult.AppContextActivityResultRegistryRecreationTest :react-native-gesture-handler:testReleaseUnitTest --tests '*InterceptedTouchCancelTest' :react-native-enriched-markdown:testReleaseUnitTest --tests '*InlineCodeFormattingTest' --tests '*ListRenderingTest' --tests '*TaskListInteractionTest' --tests '*ListBlockquoteMeasurementTest' --tests '*BlockquoteCopyTest' --tests '*CodeBlockCopyButtonConstructionTest' --tests '*LongPressSelectionInterceptTest' --tests '*MathRenderingFallbackTest' --tests '*ImageSpanMeasureOnlyTest' --no-daemon --max-workers=2 -Dorg.gradle.parallel=false"
+    "test:android": "expo prebuild --platform android --no-install && cd android && ./gradlew :paseo-compression:testReleaseUnitTest :paseo-native-trace:testReleaseUnitTest :paseo-hardware-keyboard:testReleaseUnitTest :paseo-window-layout:testReleaseUnitTest :expo-modules-core:testReleaseUnitTest --tests expo.modules.kotlin.activityresult.AppContextActivityResultRegistryRecreationTest :react-native-gesture-handler:testReleaseUnitTest --tests '*InterceptedTouchCancelTest' :react-native-enriched-markdown:testReleaseUnitTest --tests '*InlineCodeFormattingTest' --tests '*ListRenderingTest' --tests '*TaskListInteractionTest' --tests '*ListBlockquoteMeasurementTest' --tests '*BlockquoteCopyTest' --tests '*CodeBlockCopyButtonConstructionTest' --tests '*LongPressSelectionInterceptTest' --tests '*MathRenderingFallbackTest' --tests '*ImageSpanMeasureOnlyTest' --tests '*PreparedSegmentStoreTest' --tests '*EnrichedMarkdownPreparedRenderTest' --no-daemon --max-workers=2 -Dorg.gradle.parallel=false"
   },
   "dependencies": {
     "@codemirror/commands": "6.10.4",
@@ -73,6 +73,10 @@
     "@shopify/react-native-skia": "2.6.2",
     "@tanstack/react-query": "5.90.21",
     "@tanstack/react-virtual": "3.13.21",
+    "@tiptap/core": "3.35.2",
+    "@tiptap/pm": "3.35.2",
+    "@tiptap/react": "3.35.2",
+    "@tiptap/starter-kit": "3.35.2",
     "@xterm/addon-clipboard": "0.3.0-beta.213",
     "@xterm/addon-fit": "0.12.0-beta.213",
     "@xterm/addon-image": "0.10.0-beta.331",
@@ -157,6 +161,7 @@
     "@types/node": "22.19.21",
     "@types/qrcode": "1.5.6",
     "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
     "@types/turndown": "5.0.6",
     "@types/ws": "8.18.1",
     "@vitest/browser": "4.1.12",

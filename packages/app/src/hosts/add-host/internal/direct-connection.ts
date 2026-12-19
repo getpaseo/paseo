@@ -39,7 +39,14 @@ export interface DirectConnectionUri {
 }
 
 export type ResolvedDirectConnection =
-  | { kind: "direct"; uri: string; endpoint: string; useTls: boolean; password?: string }
+  | {
+      kind: "direct";
+      uri: string;
+      endpoint: string;
+      useTls: boolean;
+      password?: string;
+      invite?: string;
+    }
   | { kind: "relay"; link: string; password?: string };
 
 const DEFAULT_PORT = "6767";
@@ -48,7 +55,18 @@ export function openDirectConnection(): DirectConnectionForm {
   return { mode: "form", host: "", port: DEFAULT_PORT, useTls: false, password: "" };
 }
 
-/** Converts the input to the other mode. A pairing link stays a URI; see `canSwitchToForm`. */
+function isInvitedDirectUri(input: string): boolean {
+  const trimmed = input.trim();
+  if (/[\r\n]/.test(trimmed)) return false;
+  const address = parseDirectConnectionAddress(trimmed);
+  return address.scheme === "tcp" && address.hasInvite;
+}
+
+function isUriOnlyConnection(input: string): boolean {
+  return isPairingLink(input) || isInvitedDirectUri(input);
+}
+
+/** Converts the input to the other mode. A pairing or invited link stays a URI; see `canSwitchToForm`. */
 export function switchMode(
   input: DirectConnectionInput,
   mode: DirectConnectionMode,
@@ -60,7 +78,7 @@ export function switchMode(
 }
 
 export function canSwitchToForm(input: DirectConnectionInput): boolean {
-  return input.mode === "form" || !isPairingLink(input.uri);
+  return input.mode === "form" || !isUriOnlyConnection(input.uri);
 }
 
 /**
@@ -94,7 +112,7 @@ export function pasteDirectConnection(
   text: string,
 ): DirectConnectionInput | null {
   if (input.mode !== "form") return null;
-  if (isPairingLink(text)) return { mode: "uri", uri: text.trim(), prompt: null };
+  if (isUriOnlyConnection(text)) return { mode: "uri", uri: text.trim(), prompt: null };
   const parsed = parseDirectConnectionPaste(text);
   if (!parsed) return null;
   return {
@@ -201,11 +219,12 @@ function resolveTcpUri(uri: string, passwordOverride?: string): ResolvedDirectCo
     endpoint: parsed.isIpv6 ? `[${parsed.host}]:${parsed.port}` : `${parsed.host}:${parsed.port}`,
     useTls: parsed.useTls,
     ...(password ? { password } : {}),
+    ...(parsed.invite ? { invite: parsed.invite } : {}),
   };
 }
 
 function hasAddressDelimiter(text: string): boolean {
-  return isPairingLink(text) || /[:[\]/]/.test(text);
+  return isUriOnlyConnection(text) || /[:[\]/]/.test(text);
 }
 
 function matchesSelectionEdit(previous: string, next: string, selection: TextSelection): boolean {
@@ -252,7 +271,7 @@ function isWholeFieldPasteChange(
   const inserted = next.slice(prefix, next.length - suffix);
   if (inserted.length < 2) return false;
   if (prefix > 0 && suffix > 0) return false;
-  return isPairingLink(next) || /[:[\]/]/.test(inserted);
+  return isUriOnlyConnection(next) || /[:[\]/]/.test(inserted);
 }
 
 // Built as text, not through the strict serializer, so an invalid port carries over and Connect
