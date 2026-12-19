@@ -220,6 +220,59 @@ describe("screen mode", () => {
   });
 });
 
+describe("an account's image", () => {
+  it("reaches both your account and the shared ones, so each row can draw it", () => {
+    const sam = account("sam", [], { avatarRevision: "custom:sam" });
+    const model = protectedModel({
+      access: snapshot({
+        currentAccount: {
+          id: "owner",
+          kind: "owner",
+          label: "Mo",
+          avatarRevision: "custom:mo",
+          permissions: OWNER_PERMISSIONS,
+        },
+        accounts: [
+          account("owner", [], {
+            label: "Mo",
+            avatarRevision: "custom:mo",
+            permissions: OWNER_PERMISSIONS,
+          }),
+          sam,
+        ],
+      }),
+    });
+
+    expect(model.yourAccount.avatarRevision).toBe("custom:mo");
+    expect(model.sharedAccounts[0].avatarRevision).toBe("custom:sam");
+  });
+});
+
+describe("your account after an edit", () => {
+  it("follows the live directory, which arrives before the status is read again", () => {
+    const model = protectedModel({
+      access: snapshot({
+        currentAccount: {
+          id: "owner",
+          kind: "owner",
+          label: "Mo",
+          avatarRevision: null,
+          permissions: OWNER_PERMISSIONS,
+        },
+        accounts: [
+          account("owner", [], {
+            label: "Moe",
+            avatarRevision: "custom:2",
+            permissions: OWNER_PERMISSIONS,
+          }),
+        ],
+      }),
+    });
+
+    expect(model.yourAccount).toMatchObject({ label: "Moe", avatarRevision: "custom:2" });
+  });
+});
+
 describe("what the caller may change", () => {
   const sam = account("sam", [credential("sam-phone", "sam")]);
 
@@ -345,6 +398,7 @@ describe("pending invitations", () => {
   it("names an invite to your own account by that account and its role", () => {
     const model = protectedModel({
       access: snapshot({
+        accounts: [account("owner", [], { label: "Mo", permissions: OWNER_PERMISSIONS })],
         invitations: [
           invitation("mine", { targetKind: "existing_account", targetAccountId: "owner" }),
         ],

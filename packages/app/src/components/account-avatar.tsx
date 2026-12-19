@@ -1,5 +1,7 @@
+import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { ProjectIconImage } from "@/components/project-icon-image";
 import { deriveIdentityColorName, identityColor } from "@/styles/identity-colors";
 
 const DEFAULT_SIZE = 20;
@@ -15,6 +17,8 @@ interface AccountAvatarProps {
   accountId: string;
   label: string;
   size?: number;
+  /** The account's own image. Without it, or when it cannot be drawn, the initial stands in. */
+  imageUri?: string | null;
   testID?: string;
 }
 
@@ -26,8 +30,17 @@ export function AccountAvatar({
   accountId,
   label,
   size = DEFAULT_SIZE,
+  imageUri,
   testID,
 }: AccountAvatarProps) {
+  const initial = useMemo(
+    () => (
+      <Text style={[styles.initial, { fontSize: Math.round(size * INITIAL_FONT_RATIO) }]}>
+        {accountAvatarInitial(label)}
+      </Text>
+    ),
+    [label, size],
+  );
   return (
     <View
       style={[
@@ -37,9 +50,11 @@ export function AccountAvatar({
       ]}
       testID={testID}
     >
-      <Text style={[styles.initial, { fontSize: Math.round(size * INITIAL_FONT_RATIO) }]}>
-        {accountAvatarInitial(label)}
-      </Text>
+      {imageUri ? (
+        <ProjectIconImage dataUri={imageUri} fallback={initial} style={styles.image} />
+      ) : (
+        initial
+      )}
     </View>
   );
 }
@@ -50,6 +65,10 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     justifyContent: "center",
     overflow: "hidden",
+  },
+  image: {
+    width: "100%",
+    height: "100%",
   },
   initial: {
     color: theme.colors.palette.white,

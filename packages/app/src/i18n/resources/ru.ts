@@ -2156,6 +2156,19 @@ export const ru: TranslationResources = {
       hostDisconnected: "Хост не подключён",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Изменить",
+      title: "Изменить профиль",
+      name: "Имя",
+      avatar: "Аватар",
+      chooseImage: "Выбрать изображение",
+      useInitials: "Использовать инициалы",
+      save: "Сохранить изменения",
+      saved: "Профиль обновлён",
+      imageTooLarge: "Изображение слишком большое",
+    },
+  },
   devices: {
     title: "Устройства",
     waysToConnect: "Способы подключения",

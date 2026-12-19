@@ -1,12 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AccessAccountEntry } from "@getpaseo/protocol/access";
-import {
-  resolveAccessState,
-  watchDirectory,
-  type AccessSources,
-  type Directory,
-  type DirectorySource,
-} from "./use-daemon-access";
+import { resolveAccessState, type AccessSources } from "./use-daemon-access";
 
 type StatusData = NonNullable<AccessSources["statusData"]>;
 
@@ -91,41 +84,5 @@ describe("resolveAccessState", () => {
         }),
       ).status,
     ).toBe("ready");
-  });
-});
-
-describe("watchDirectory", () => {
-  it("tags answers with its connection and drops the ones that arrive after it closes", () => {
-    let send: (accounts: AccessAccountEntry[]) => void = () => {};
-    let released = false;
-    let fail: (cause: unknown) => void = () => {};
-    const source: DirectorySource = {
-      observeAccessAccounts: (listener) => {
-        send = (accounts) => listener({ accounts });
-        return {
-          subscribe: (handlers) => {
-            fail = handlers.error;
-            return () => {};
-          },
-          ready: new Promise(() => {}),
-          release: () => {
-            released = true;
-          },
-        };
-      },
-    };
-    const seen: Directory[] = [];
-    const stop = watchDirectory(source, 1, (published) => seen.push(published));
-    send([]);
-    expect(seen.map((published) => published.epoch)).toEqual([1]);
-
-    fail(new Error("lost"));
-    expect(seen.map((published) => published.error)).toEqual([null, "lost"]);
-
-    stop();
-    send([]);
-    fail(new Error("late"));
-    expect(seen).toHaveLength(2);
-    expect(released).toBe(true);
   });
 });

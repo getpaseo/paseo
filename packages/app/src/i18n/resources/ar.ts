@@ -2140,6 +2140,19 @@ export const ar: TranslationResources = {
       hostDisconnected: "Host غير متصل",
     },
   },
+  accounts: {
+    profile: {
+      edit: "تعديل",
+      title: "تعديل الملف الشخصي",
+      name: "الاسم",
+      avatar: "الصورة الرمزية",
+      chooseImage: "اختيار صورة",
+      useInitials: "استخدام الأحرف الأولى",
+      save: "حفظ التغييرات",
+      saved: "تم تحديث الملف الشخصي",
+      imageTooLarge: "الصورة كبيرة جدًا",
+    },
+  },
   devices: {
     title: "الأجهزة",
     waysToConnect: "طرق الاتصال",
