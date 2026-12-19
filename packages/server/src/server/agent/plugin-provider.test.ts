@@ -8,7 +8,7 @@ import {
   writeFile as writeFsFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { AgentStorage } from "./agent-storage.js";
 import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
@@ -3269,6 +3269,42 @@ describe("plugin provider launch and status", () => {
         expect(await defaultClient.isAvailable()).toBe(true);
         const report = (await defaultClient.getDiagnostic!(NO_INSTALLATION)).diagnostic.split("\n");
         expect(report).toContain(`  Resolved path: ${await realpath(binFile)}`);
+
+        // Empty XDG_BIN_HOME override ignores daemon XDG_BIN_HOME and uses provider HOME.
+        const daemonXdgDir = join(home, "daemon-xdg-bin");
+        const providerHome = join(home, "provider-home");
+        const providerBinFile = join(providerHome, ".local", "bin", basename(binFile));
+        await makeDir(daemonXdgDir, { recursive: true });
+        await makeDir(join(providerHome, ".local", "bin"), { recursive: true });
+        await writeFsFile(
+          join(daemonXdgDir, basename(binFile)),
+          process.platform === "win32"
+            ? "@echo off\r\necho daemon\r\n"
+            : "#!/bin/sh\necho daemon\n",
+        );
+        await writeFsFile(
+          providerBinFile,
+          process.platform === "win32"
+            ? "@echo off\r\necho provider\r\n"
+            : "#!/bin/sh\necho provider\n",
+        );
+        if (process.platform !== "win32") {
+          await chmod(join(daemonXdgDir, basename(binFile)), 0o755);
+          await chmod(providerBinFile, 0o755);
+        }
+        process.env.XDG_BIN_HOME = daemonXdgDir;
+        const overriddenHomeClient = definition.createClient(logger, {
+          env: {
+            XDG_BIN_HOME: "",
+            HOME: providerHome,
+            USERPROFILE: providerHome,
+          },
+        });
+        expect(await overriddenHomeClient.isAvailable()).toBe(true);
+        const overriddenReport = (
+          await overriddenHomeClient.getDiagnostic!(NO_INSTALLATION)
+        ).diagnostic.split("\n");
+        expect(overriddenReport).toContain(`  Resolved path: ${await realpath(providerBinFile)}`);
 
         // Explicit PATH override disables user-local bin fallback.
         const restrictedClient = definition.createClient(logger, { env: { PATH: emptyPathDir } });

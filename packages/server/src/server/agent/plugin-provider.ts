@@ -196,15 +196,11 @@ class ProviderExecutableNotFoundError extends Error {
 }
 
 function userLocalBinDirs(env: Readonly<Record<string, string>>): string[] {
+  const home = (process.platform === "win32" ? env.USERPROFILE : env.HOME) || homedir();
   const dirs: string[] = [];
-  if (process.platform === "win32") {
-    const profile = env.USERPROFILE || process.env.USERPROFILE || homedir();
-    if (profile) dirs.push(join(profile, ".local", "bin"));
-    return dirs;
+  if (process.platform !== "win32" && env.XDG_BIN_HOME) {
+    dirs.push(env.XDG_BIN_HOME);
   }
-  const xdgBinHome = env.XDG_BIN_HOME || process.env.XDG_BIN_HOME;
-  if (xdgBinHome) dirs.push(xdgBinHome);
-  const home = env.HOME || process.env.HOME || homedir();
   if (home) dirs.push(join(home, ".local", "bin"));
   return dirs;
 }
