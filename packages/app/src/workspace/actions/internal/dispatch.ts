@@ -2,10 +2,14 @@ import type { ActionDeclined, ActionHandler, ActionInvocation } from "@/actions"
 import type { PullRequestOpenLocation } from "@/hooks/use-settings";
 import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import { FOCUSED_PANE_PLACEMENT } from "@/stores/workspace-layout-store";
 import { toggleDesktopSidebarsWithCheckoutIntent } from "@/utils/desktop-sidebar-toggle";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
-import type { PaneDirection, WorkspaceCommands } from "@/workspace/screen-model";
+import type {
+  PaneDirection,
+  WorkspaceCommands,
+  WorkspacePaneCommands,
+  WorkspaceTabCommands,
+} from "@/workspace/screen-model";
 
 type ActionResult = ReturnType<ActionHandler>;
 
@@ -33,9 +37,31 @@ export interface WorkspaceActionHost {
   revealFileInFiles(path: string): Promise<unknown>;
 }
 
+/** The commands the actions run: a slice of `WorkspaceCommands`, so a fake stays small and typed. */
+export interface WorkspaceActionCommands {
+  tabs: Pick<
+    WorkspaceTabCommands,
+    | "open"
+    | "openNewTab"
+    | "reveal"
+    | "close"
+    | "closeOthers"
+    | "closeToLeft"
+    | "closeToRight"
+    | "reopenClosed"
+  >;
+  panes: Pick<
+    WorkspacePaneCommands,
+    "focusAdjacent" | "moveActiveTabAdjacent" | "splitEmpty" | "close"
+  >;
+  create: Pick<WorkspaceCommands["create"], "draft" | "terminal" | "browser">;
+  explorer: WorkspaceCommands["explorer"];
+  copy: Pick<WorkspaceCommands["copy"], "agentId" | "terminalId" | "resumeCommand">;
+}
+
 /** The render-time facts the actions read when they fire. */
 export interface WorkspaceActionContext {
-  commands: WorkspaceCommands;
+  commands: WorkspaceActionCommands;
   host: WorkspaceActionHost;
   focusedPane: WorkspacePaneState;
   isCompact: boolean;
@@ -49,41 +75,35 @@ type WorkspaceActionHandler = (
   invocation: ActionInvocation,
 ) => ActionResult;
 
-type PanelTarget = "changes" | "files" | "pull-request";
-type PanelPlacement = "supporting" | "side-pane" | "focused-pane";
+const PANEL_TAB_TARGETS = {
+  pullRequest: { kind: "pull_request" },
+} as const satisfies Record<string, WorkspaceTabTarget>;
 
-const PANEL_TAB_TARGETS: Readonly<Record<PanelTarget, WorkspaceTabTarget>> = {
-  changes: { kind: "changes_tree" },
-  files: { kind: "files" },
-  "pull-request": { kind: "pull_request" },
-};
-
-function openPanel(target: PanelTarget, placement: PanelPlacement): WorkspaceActionHandler {
-  return ({ commands, host, focusedPane, isCompact, pullRequestOpenLocation }) => {
-    const tabTarget = PANEL_TAB_TARGETS[target];
-    if (placement === "supporting") {
-      if (target === "files" || target === "changes") {
-        commands.explorer.openView(target, { isCompact });
-        return;
-      }
-      if (target === "pull-request") {
-        host.openPullRequest({ isCompact, destination: pullRequestOpenLocation });
-        return;
-      }
-      commands.tabs.open(tabTarget, { placement: FOCUSED_PANE_PLACEMENT });
-      return;
-    }
-    if (placement === "side-pane") {
-      host.openTargetBeside(tabTarget);
-      return;
-    }
-    const focusedPaneId = focusedPane.pane?.id;
-    commands.tabs.open(
-      tabTarget,
-      focusedPaneId ? { placement: { mode: "pane", paneId: focusedPaneId } } : undefined,
-    );
+function openExplorerView(view: "changes" | "files"): WorkspaceActionHandler {
+  return ({ commands, isCompact }) => {
+    commands.explorer.openView(view, { isCompact });
   };
 }
+
+const openPullRequestInConfiguredPlace: WorkspaceActionHandler = ({
+  host,
+  isCompact,
+  pullRequestOpenLocation,
+}) => {
+  host.openPullRequest({ isCompact, destination: pullRequestOpenLocation });
+};
+
+const openPullRequestBeside: WorkspaceActionHandler = ({ host }) => {
+  host.openTargetBeside(PANEL_TAB_TARGETS.pullRequest);
+};
+
+const openPullRequestInFocusedPane: WorkspaceActionHandler = ({ commands, focusedPane }) => {
+  const focusedPaneId = focusedPane.pane?.id;
+  commands.tabs.open(
+    PANEL_TAB_TARGETS.pullRequest,
+    focusedPaneId ? { placement: { mode: "pane", paneId: focusedPaneId } } : undefined,
+  );
+};
 
 const PANE_DIRECTIONS: readonly PaneDirection[] = ["left", "right", "up", "down"];
 
@@ -104,7 +124,7 @@ function splitFocusedPane(position: "right" | "bottom"): WorkspaceActionHandler 
 }
 
 function closeTabsAround(
-  close: (commands: WorkspaceCommands, tabId: string) => Promise<void>,
+  close: (commands: WorkspaceActionCommands, tabId: string) => Promise<void>,
 ): WorkspaceActionHandler {
   return ({ commands, host }) => {
     const currentTabId = host.readFocusedTabId();
@@ -136,7 +156,7 @@ function toggleBothSidebars({ commands, host, isCompact }: WorkspaceActionContex
 /**
  * Every workspace action id and the command it runs.
  */
-const ACTIONS: Readonly<Record<string, WorkspaceActionHandler>> = {
+const ALWAYS_AVAILABLE_ACTIONS: Readonly<Record<string, WorkspaceActionHandler>> = {
   "paseo/workspace.terminal.new": ({ commands }) => {
     commands.create.terminal();
   },
@@ -174,11 +194,11 @@ const ACTIONS: Readonly<Record<string, WorkspaceActionHandler>> = {
     commands.explorer.openView("files", { isCompact });
   },
 
-  "paseo/workspace.tab.open.changes": openPanel("changes", "supporting"),
-  "paseo/workspace.tab.open.files": openPanel("files", "supporting"),
-  "paseo/workspace.tab.open.pull-request": openPanel("pull-request", "supporting"),
-  "paseo/workspace.tab.open.pull-request.side-pane": openPanel("pull-request", "side-pane"),
-  "paseo/workspace.tab.open.pull-request.focused-pane": openPanel("pull-request", "focused-pane"),
+  "paseo/workspace.tab.open.changes": openExplorerView("changes"),
+  "paseo/workspace.tab.open.files": openExplorerView("files"),
+  "paseo/workspace.tab.open.pull-request": openPullRequestInConfiguredPlace,
+  "paseo/workspace.tab.open.pull-request.side-pane": openPullRequestBeside,
+  "paseo/workspace.tab.open.pull-request.focused-pane": openPullRequestInFocusedPane,
 
   "paseo/workspace.tab.rename-current": ({ focusedPane, host }) => {
     const descriptor = focusedPane.activeTab?.descriptor;
@@ -236,10 +256,15 @@ const ACTIONS: Readonly<Record<string, WorkspaceActionHandler>> = {
     commands.explorer.toggle({ isCompact });
   },
   "paseo/sidebar.toggle.both": toggleBothSidebars,
+};
 
+const SETUP_ACTIONS: Readonly<Record<string, WorkspaceActionHandler>> = {
   "paseo/workspace.setup.show": ({ host }) => {
     host.openSetupTab();
   },
+};
+
+const REOPEN_CLOSED_ACTIONS: Readonly<Record<string, WorkspaceActionHandler>> = {
   "paseo/workspace.tab.reopen-closed": ({ commands }) => commands.tabs.reopenClosed(),
 };
 
@@ -255,11 +280,23 @@ function revealAdjacentTab({ commands, focusedPane }: WorkspaceActionContext, de
   }
 }
 
-const SETUP_SHOW_ACTION = "paseo/workspace.setup.show";
-const REOPEN_CLOSED_ACTION = "paseo/workspace.tab.reopen-closed";
+interface ActionBatch {
+  readonly handlers: Readonly<Record<string, WorkspaceActionHandler>>;
+  readonly isAvailable: (ctx: WorkspaceActionContext) => boolean;
+}
 
-/** Ids that register only while their own condition holds (see `WORKSPACE_ACTION_GROUPS`). */
-const GATED_ACTION_IDS: ReadonlySet<string> = new Set([SETUP_SHOW_ACTION, REOPEN_CLOSED_ACTION]);
+const ACTION_BATCHES: readonly ActionBatch[] = [
+  { handlers: ALWAYS_AVAILABLE_ACTIONS, isAvailable: () => true },
+  // The same predicate as the header menu item, so the Command Center never lists a Show setup
+  // entry the menu would hide.
+  { handlers: SETUP_ACTIONS, isAvailable: (ctx) => ctx.showWorkspaceSetup },
+  { handlers: REOPEN_CLOSED_ACTIONS, isAvailable: (ctx) => ctx.host.canReopenClosedTab() },
+];
+
+const HANDLERS: Readonly<Record<string, WorkspaceActionHandler>> = Object.assign(
+  {},
+  ...ACTION_BATCHES.map((batch) => batch.handlers),
+);
 
 /**
  * Handlers register per group. The registry hides an action with no handler from badges and the
@@ -270,23 +307,16 @@ export interface WorkspaceActionGroup {
   readonly isAvailable: (ctx: WorkspaceActionContext) => boolean;
 }
 
-export const WORKSPACE_ACTION_GROUPS: readonly WorkspaceActionGroup[] = [
-  {
-    actionIds: Object.keys(ACTIONS).filter((id) => !GATED_ACTION_IDS.has(id)),
-    isAvailable: () => true,
-  },
-  // The same predicate as the header menu item, so the Command Center never lists a Show setup
-  // entry the menu would hide.
-  { actionIds: [SETUP_SHOW_ACTION], isAvailable: (ctx) => ctx.showWorkspaceSetup },
-  { actionIds: [REOPEN_CLOSED_ACTION], isAvailable: (ctx) => ctx.host.canReopenClosedTab() },
-];
+export const WORKSPACE_ACTION_GROUPS: readonly WorkspaceActionGroup[] = ACTION_BATCHES.map(
+  (batch) => ({ actionIds: Object.keys(batch.handlers), isAvailable: batch.isAvailable }),
+);
 
 /** Runs the command behind `invocation.actionId`, or declines an id this table does not own. */
 export function dispatchWorkspaceAction(
   ctx: WorkspaceActionContext,
   invocation: ActionInvocation,
 ): ActionResult {
-  const handler = ACTIONS[invocation.actionId];
+  const handler = HANDLERS[invocation.actionId];
   if (!handler) return DECLINED;
   return handler(ctx, invocation);
 }

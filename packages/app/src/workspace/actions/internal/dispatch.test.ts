@@ -3,10 +3,10 @@ import type { ActionInvocation } from "@/actions";
 import type { WorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
-import type { WorkspaceCommands } from "@/workspace/screen-model";
 import {
   dispatchWorkspaceAction,
   WORKSPACE_ACTION_GROUPS,
+  type WorkspaceActionCommands,
   type WorkspaceActionContext,
   type WorkspaceActionHost,
 } from "./dispatch";
@@ -16,28 +16,62 @@ interface Call {
   args: unknown[];
 }
 
-/** Records `commands.<group>.<method>(...args)` as one call, so a test reads what ran and with what. */
-function recordCommands(calls: Call[]): WorkspaceCommands {
-  const group = (groupName: string) =>
-    new Proxy(
-      {},
-      {
-        get:
-          (_target, method: string) =>
-          (...args: unknown[]) => {
-            calls.push({ name: `${groupName}.${method}`, args });
-            return Promise.resolve();
-          },
-      },
-    );
+/** A typed fake: each command records its call, and `open`/`splitEmpty` return a tab or pane id. */
+function recordCommands(calls: Call[]): WorkspaceActionCommands {
+  const record =
+    (name: string) =>
+    (...args: unknown[]) => {
+      calls.push({ name, args });
+    };
+  const recordAsync =
+    (name: string) =>
+    async (...args: unknown[]) => {
+      calls.push({ name, args });
+    };
   return {
-    tabs: group("tabs"),
-    panes: group("panes"),
-    create: group("create"),
-    files: group("files"),
-    explorer: group("explorer"),
-    copy: group("copy"),
-  } as unknown as WorkspaceCommands;
+    tabs: {
+      open: (...args) => {
+        calls.push({ name: "tabs.open", args });
+        return "opened-tab";
+      },
+      openNewTab: (...args) => {
+        calls.push({ name: "tabs.openNewTab", args });
+        return "new-tab";
+      },
+      reveal: record("tabs.reveal"),
+      close: recordAsync("tabs.close"),
+      closeOthers: recordAsync("tabs.closeOthers"),
+      closeToLeft: recordAsync("tabs.closeToLeft"),
+      closeToRight: recordAsync("tabs.closeToRight"),
+      reopenClosed: recordAsync("tabs.reopenClosed"),
+    },
+    panes: {
+      focusAdjacent: (...args) => {
+        calls.push({ name: "panes.focusAdjacent", args });
+        return "pane-2";
+      },
+      moveActiveTabAdjacent: (...args) => {
+        calls.push({ name: "panes.moveActiveTabAdjacent", args });
+        return true;
+      },
+      splitEmpty: (...args) => {
+        calls.push({ name: "panes.splitEmpty", args });
+        return "pane-2";
+      },
+      close: recordAsync("panes.close"),
+    },
+    create: {
+      draft: record("create.draft"),
+      terminal: record("create.terminal"),
+      browser: record("create.browser"),
+    },
+    explorer: { toggle: record("explorer.toggle"), openView: record("explorer.openView") },
+    copy: {
+      agentId: recordAsync("copy.agentId"),
+      terminalId: recordAsync("copy.terminalId"),
+      resumeCommand: recordAsync("copy.resumeCommand"),
+    },
+  };
 }
 
 function tab(tabId: string, target: WorkspaceTabTarget): WorkspaceTabDescriptor {
@@ -63,8 +97,22 @@ function paneState(input: {
   };
 }
 
-function groupOf(actionId: string) {
-  return WORKSPACE_ACTION_GROUPS.find((entry) => entry.actionIds.includes(actionId));
+function availableIds(ctx: WorkspaceActionContext): Set<string> {
+  return new Set(
+    WORKSPACE_ACTION_GROUPS.filter((group) => group.isAvailable(ctx)).flatMap(
+      (group) => group.actionIds,
+    ),
+  );
+}
+
+function withReopenable(ctx: WorkspaceActionContext, canReopen: boolean) {
+  return { ...ctx, host: { ...ctx.host, canReopenClosedTab: () => canReopen } };
+}
+
+/** Every registered id missing from `available`, sorted. */
+function hiddenIds(available: ReadonlySet<string>): string[] {
+  const everything = WORKSPACE_ACTION_GROUPS.flatMap((group) => group.actionIds);
+  return everything.filter((id) => !available.has(id)).toSorted();
 }
 
 function setup(overrides: Partial<WorkspaceActionContext> = {}) {
@@ -122,17 +170,12 @@ function setup(overrides: Partial<WorkspaceActionContext> = {}) {
 }
 
 describe("workspace actions", () => {
-  it("registers every workspace action once, and gates only setup and reopen-closed", () => {
+  it("owns every id it registers, and registers each id once", () => {
     const ids = WORKSPACE_ACTION_GROUPS.flatMap((group) => group.actionIds);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(WORKSPACE_ACTION_GROUPS.map((group) => group.actionIds.length)).toEqual([
-      ids.length - 2,
-      1,
-      1,
-    ]);
     const { run } = setup();
     for (const id of ids) {
-      // Every id is owned: a declined result means the table lost its handler.
+      // A declined result means the id has no handler.
       expect(run(id, { index: 1 }).result).not.toEqual({ handled: false });
     }
   });
@@ -396,29 +439,33 @@ describe("workspace actions", () => {
     });
   });
 
-  describe("gated actions", () => {
-    it("shows setup only while the workspace has a setup to show", () => {
-      const { ctx, run } = setup();
-      const group = groupOf("paseo/workspace.setup.show");
-      expect(group?.isAvailable(ctx)).toBe(true);
+  describe("availability", () => {
+    it.each([
+      { showWorkspaceSetup: true, canReopen: true },
+      { showWorkspaceSetup: true, canReopen: false },
+      { showWorkspaceSetup: false, canReopen: true },
+      { showWorkspaceSetup: false, canReopen: false },
+    ])("gates only setup and reopen-closed ($showWorkspaceSetup, $canReopen)", (input) => {
+      const { ctx } = setup();
+      const available = availableIds(
+        withReopenable({ ...ctx, showWorkspaceSetup: input.showWorkspaceSetup }, input.canReopen),
+      );
+      expect(hiddenIds(available)).toEqual(
+        [
+          ...(input.showWorkspaceSetup ? [] : ["paseo/workspace.setup.show"]),
+          ...(input.canReopen ? [] : ["paseo/workspace.tab.reopen-closed"]),
+        ].toSorted(),
+      );
+    });
+
+    it("has a handler for every gated id", () => {
+      const { run } = setup();
       expect(run("paseo/workspace.setup.show").calls).toEqual([
         { name: "host.openSetupTab", args: [] },
       ]);
-      expect(group?.isAvailable({ ...ctx, showWorkspaceSetup: false })).toBe(false);
-    });
-
-    it("reopens a closed tab only while one can be reopened", () => {
-      const { ctx } = setup();
-      const group = groupOf("paseo/workspace.tab.reopen-closed");
-      expect(group?.isAvailable(ctx)).toBe(true);
-      expect(
-        group?.isAvailable({ ...ctx, host: { ...ctx.host, canReopenClosedTab: () => false } }),
-      ).toBe(false);
-    });
-
-    it("leaves every other action always available", () => {
-      const { ctx } = setup({ showWorkspaceSetup: false });
-      expect(WORKSPACE_ACTION_GROUPS[0]?.isAvailable(ctx)).toBe(true);
+      expect(run("paseo/workspace.tab.reopen-closed").calls).toEqual([
+        { name: "tabs.reopenClosed", args: [] },
+      ]);
     });
   });
 });

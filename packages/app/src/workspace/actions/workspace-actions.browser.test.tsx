@@ -2,12 +2,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import {
-  ActionRegistryProvider,
-  createActionRegistry,
-  createActionScopeStore,
-  type ActionRegistry,
-} from "@/actions";
+import { createCoreRegistries, type CoreRegistries } from "@/core-actions";
+import { CoreRegistriesProvider } from "@/core-actions/testing";
 import { ToastProvider } from "@/contexts/toast-context";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
@@ -54,21 +50,13 @@ function paneCount(): number {
   return layout ? collectAllPanes(layout.root).length : 0;
 }
 
-function createRegistry(): ActionRegistry {
-  const registry = createActionRegistry({ scopes: createActionScopeStore() });
-  for (const id of [SPLIT_RIGHT, SHOW_SETUP, NEXT_TAB]) {
-    registry.registerAction({ id, title: id });
-  }
-  return registry;
-}
-
-function mount(registry: ActionRegistry, props: Partial<WorkspaceActionsProps> = {}) {
+function mount(core: CoreRegistries, props: Partial<WorkspaceActionsProps> = {}) {
   const model = createTestWorkspaceScreenModel(WORKSPACE);
   function Tree(treeProps: Partial<WorkspaceActionsProps>) {
     return (
       <QueryClientProvider client={queryClient}>
         <ToastProvider>
-          <ActionRegistryProvider actions={registry} scopes={createActionScopeStore()}>
+          <CoreRegistriesProvider registries={core}>
             <WorkspaceProvider workspace={WORKSPACE}>
               <WorkspaceScreenModelProvider model={model}>
                 <WorkspaceActions
@@ -85,7 +73,7 @@ function mount(registry: ActionRegistry, props: Partial<WorkspaceActionsProps> =
                 />
               </WorkspaceScreenModelProvider>
             </WorkspaceProvider>
-          </ActionRegistryProvider>
+          </CoreRegistriesProvider>
         </ToastProvider>
       </QueryClientProvider>
     );
@@ -95,6 +83,7 @@ function mount(registry: ActionRegistry, props: Partial<WorkspaceActionsProps> =
   root = createRoot(container);
   act(() => root?.render(<Tree {...props} />));
   return {
+    model,
     rerender: (next: Partial<WorkspaceActionsProps>) => act(() => root?.render(<Tree {...next} />)),
   };
 }
@@ -127,8 +116,9 @@ afterEach(() => {
 
 describe("WorkspaceActions", () => {
   it("runs an action's command while enabled, and leaves it unhandled once disabled", () => {
-    const registry = createRegistry();
-    const view = mount(registry);
+    const core = createCoreRegistries();
+    const registry = core.actions;
+    const view = mount(core);
     expect(registry.canDispatch(SPLIT_RIGHT)).toBe(true);
     expect(paneCount()).toBe(1);
 
@@ -144,8 +134,9 @@ describe("WorkspaceActions", () => {
   });
 
   it("offers Show setup only while the workspace has a setup to show", () => {
-    const registry = createRegistry();
-    const view = mount(registry);
+    const core = createCoreRegistries();
+    const registry = core.actions;
+    const view = mount(core);
     expect(registry.canDispatch(SHOW_SETUP)).toBe(false);
 
     view.rerender({ showWorkspaceSetup: true });
@@ -156,13 +147,20 @@ describe("WorkspaceActions", () => {
     expect(opened).toEqual(["setup"]);
   });
 
-  it("reads the focused pane the screen passes at dispatch time", () => {
-    const registry = createRegistry();
-    mount(registry);
-    const before = readFocusedPane().activeTabId;
+  it("dispatches against the focused pane of the latest render", () => {
+    const core = createCoreRegistries();
+    const view = mount(core);
+    const [first, second] = readFocusedPane().tabs.map((tab) => tab.descriptor.tabId);
+    expect(readFocusedPane().activeTabId).toBe(second);
+
+    act(() => view.model.commands.tabs.reveal(first));
+    view.rerender({ focusedPane: readFocusedPane() });
     act(() => {
-      registry.dispatch(NEXT_TAB);
+      core.actions.dispatch(NEXT_TAB);
     });
-    expect(readFocusedPane().activeTabId).not.toBe(before);
+
+    // Next from the first tab is the second. A handler holding the render-one pane (second active)
+    // would wrap to the first.
+    expect(readFocusedPane().activeTabId).toBe(second);
   });
 });
