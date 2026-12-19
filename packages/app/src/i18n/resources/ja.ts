@@ -2173,7 +2173,7 @@ export const ja: TranslationResources = {
       creating: "作成中...",
       done: "完了",
       nameRequired: "名前を入力してください",
-      nameTooLong: "128文字以内で入力してください",
+      nameTooLong: "{{max}}文字以内で入力してください",
       relayOff: "このホストではリレーがオフです",
       noAddress: "このホストには共有できるアドレスがありません",
       connectionLost: "{{connection}}は利用できなくなりました。別の接続を選んでください。",

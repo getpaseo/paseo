@@ -2222,7 +2222,7 @@ export const fr: TranslationResources = {
       creating: "Création...",
       done: "Terminé",
       nameRequired: "Saisissez un nom",
-      nameTooLong: "Utilisez 128 caractères maximum",
+      nameTooLong: "Utilisez {{max}} caractères maximum",
       relayOff: "Le relais est désactivé sur cet hôte",
       noAddress: "Cet hôte n'a aucune adresse à partager",
       connectionLost: "{{connection}} n'est plus disponible. Choisissez une autre connexion.",

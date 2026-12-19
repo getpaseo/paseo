@@ -5,7 +5,7 @@ import {
 } from "@getpaseo/protocol/access";
 import { composeInviteLinks, type DirectEndpoint } from "@getpaseo/protocol/invite-links";
 import { describeInviteExpiry, type InviteExpiry } from "./model";
-import { messageOf } from "./use-daemon-access";
+import { messageOf } from "./message-of";
 
 /**
  * The `+ Pair or invite` form: who the invite is for, how they reach this host, and the link that
@@ -21,7 +21,7 @@ export type InviteNameError = "required" | "tooLong";
 /** Short on purpose: the link is a credential that goes through a chat or a QR code. */
 export const INVITE_EXPIRES_IN_MS = 10 * 60_000;
 /** The daemon refuses a longer account label. */
-const MAX_NAME_LENGTH = 128;
+export const MAX_NAME_LENGTH = 128;
 const CONNECTION_ORDER: readonly InviteConnection[] = ["relay", "direct", "tailscale"];
 
 /** How the host admits a connection that has no invite. */

@@ -2206,7 +2206,7 @@ export const es: TranslationResources = {
       creating: "Creando...",
       done: "Listo",
       nameRequired: "Introduce un nombre",
-      nameTooLong: "Usa 128 caracteres o menos",
+      nameTooLong: "Usa {{max}} caracteres o menos",
       relayOff: "El relay está desactivado en este host",
       noAddress: "Este host no tiene ninguna dirección para compartir",
       connectionLost: "{{connection}} ya no está disponible. Elige otra conexión.",

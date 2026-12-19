@@ -10,6 +10,7 @@ import {
 } from "./settings";
 import { expectAppRoute } from "./route-assertions";
 import { wsRoutePatternForPort } from "./daemon-port";
+import { connectDaemonClient } from "./daemon-client-loader";
 import { decodeWsTextFrame } from "./ws-frames";
 import { goToSetupStep, showSetupAgainFromSettings } from "./onboarding";
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
@@ -543,12 +544,29 @@ export async function enableRelayInPairOrInvite(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Create invite", exact: true })).toBeEnabled();
 }
 
+/** Counts the daemon-config writes the app sends to the host, so a retry is seen on the wire. */
+export function observeDaemonConfigWrites(page: Page, daemon: { port: number }): () => number {
+  let writes = 0;
+  page.on("websocket", (socket) => {
+    if (!socket.url().includes(`:${daemon.port}`)) return;
+    socket.on("framesent", ({ payload }) => {
+      const message = decodeWsTextFrame(payload);
+      if (message?.includes('"type":"set_daemon_config_request"')) writes += 1;
+    });
+  });
+  return () => writes;
+}
+
+/** Clicking Enable relay sends one write, shows the host's reason, and leaves it clickable. */
 export async function expectEnableRelayFailure(
   page: Page,
+  configWrites: () => number,
   expectedError = "Relay is controlled by a daemon launch override",
 ): Promise<void> {
+  const writesBefore = configWrites();
   await page.getByRole("button", { name: "Enable relay", exact: true }).click();
   await expect(page.getByTestId("pair-or-invite-relay-off")).toContainText(expectedError);
+  expect(configWrites()).toBe(writesBefore + 1);
   await expect(page.getByRole("button", { name: "Enable relay", exact: true })).toBeEnabled();
   await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
 }
@@ -582,9 +600,23 @@ export async function cancelPairOrInviteSheet(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Create invite", exact: true })).toHaveCount(0);
 }
 
-/** Cancelling must not leave an invite behind: pending invites are listed under Shared access. */
-export async function expectNoPendingInvites(page: Page): Promise<void> {
-  await expect(page.getByText("Shared access", { exact: true })).toHaveCount(0);
+interface InvitationReader {
+  connect(): Promise<void>;
+  listAccessInvitations(): Promise<{ invitations: unknown[] }>;
+  close(): Promise<void>;
+}
+
+/** Cancelling must not leave an invite behind: the host itself lists no pending invitation. */
+export async function expectHostHasNoInvitations(daemon: { port: number }): Promise<void> {
+  const client = await connectDaemonClient<InvitationReader>({
+    clientIdPrefix: "pair-device-invitations",
+    port: daemon.port,
+  });
+  try {
+    expect((await client.listAccessInvitations()).invitations).toEqual([]);
+  } finally {
+    await client.close();
+  }
 }
 
 export async function closePairOrInviteSheet(page: Page): Promise<void> {

@@ -2177,7 +2177,7 @@ export const ko: TranslationResources = {
       creating: "만드는 중...",
       done: "완료",
       nameRequired: "이름을 입력하세요",
-      nameTooLong: "128자 이하로 입력하세요",
+      nameTooLong: "{{max}}자 이하로 입력하세요",
       relayOff: "이 호스트에서 릴레이가 꺼져 있습니다",
       noAddress: "이 호스트에는 공유할 주소가 없습니다",
       connectionLost: "{{connection}}을(를) 더 이상 사용할 수 없습니다. 다른 연결을 선택하세요.",

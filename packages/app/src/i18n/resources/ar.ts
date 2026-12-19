@@ -2183,7 +2183,7 @@ export const ar: TranslationResources = {
       creating: "جارٍ الإنشاء...",
       done: "تم",
       nameRequired: "أدخل اسمًا",
-      nameTooLong: "استخدم 128 حرفًا أو أقل",
+      nameTooLong: "استخدم {{max}} حرفًا أو أقل",
       relayOff: "الترحيل متوقف على هذا المضيف",
       noAddress: "لا يملك هذا المضيف عنوانًا للمشاركة",
       connectionLost: "{{connection}} لم يعد متاحًا. اختر اتصالًا آخر.",

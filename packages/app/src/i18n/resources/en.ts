@@ -2181,7 +2181,7 @@ export const en = {
       creating: "Creating...",
       done: "Done",
       nameRequired: "Enter a name",
-      nameTooLong: "Use 128 characters or fewer",
+      nameTooLong: "Use {{max}} characters or fewer",
       relayOff: "Relay is off on this host",
       noAddress: "This host has no address to share",
       connectionLost: "{{connection}} is no longer available. Choose another connection.",

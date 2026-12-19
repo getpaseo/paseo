@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
-  DaemonRpcError,
   type AccessAccountsSnapshot,
   type AccessPolicySetResponse,
   type AccessStatusGetResponse,
 } from "@getpaseo/client";
 import type { AccessMode } from "@getpaseo/protocol/access";
 import { useFetchQuery } from "@/data/query";
+import { messageOf } from "./message-of";
 import { getAppDeviceKeyStore } from "@/devices/device-key-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -42,12 +42,6 @@ export interface DaemonAccess {
   revokeCredential(credentialId: string): Promise<void>;
   revokeAccount(accountId: string): Promise<void>;
   revokeInvitation(invitationId: string): Promise<void>;
-}
-
-/** What the host said, never a request type or a code. */
-export function messageOf(error: unknown): string {
-  if (error instanceof DaemonRpcError) return error.userMessage || error.message;
-  return error instanceof Error ? error.message : String(error);
 }
 
 export interface Directory {

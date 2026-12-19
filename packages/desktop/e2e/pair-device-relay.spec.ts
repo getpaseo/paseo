@@ -14,7 +14,8 @@ import {
   expectPairingOffer,
   expectRelayOffInPairOrInvite,
   expectNoAddressToShare,
-  expectNoPendingInvites,
+  expectHostHasNoInvitations,
+  observeDaemonConfigWrites,
   observePairingOfferRequests,
   openPairOrInviteSheet,
   prepareLocalPairingHost,
@@ -67,7 +68,7 @@ test.describe("local device relay pairing", () => {
     await openPairOrInviteSheet(page);
     await expectRelayOffInPairOrInvite(page);
     await cancelPairOrInviteSheet(page);
-    await expectNoPendingInvites(page);
+    await expectHostHasNoInvitations(relayOffDaemon);
     await openPairOrInviteSheet(page);
     await expectRelayOffInPairOrInvite(page);
   });
@@ -104,19 +105,21 @@ test.describe("local device relay pairing", () => {
   });
 
   test("keeps relay actionable when a launch override rejects enable", async ({ page }) => {
+    const configWrites = observeDaemonConfigWrites(page, relayOverrideDaemon);
     await prepareLocalPairingHost(page, relayOverrideDaemon);
     await openPairOrInviteSheet(page);
     await expectRelayOffInPairOrInvite(page);
-    await expectEnableRelayFailure(page);
-    await expectEnableRelayFailure(page);
+    await expectEnableRelayFailure(page, configWrites);
+    await expectEnableRelayFailure(page, configWrites);
   });
 
   test("keeps relay actionable when relay transport startup fails", async ({ page }) => {
+    const configWrites = observeDaemonConfigWrites(page, invalidRelayDaemon);
     await prepareLocalPairingHost(page, invalidRelayDaemon);
     await openPairOrInviteSheet(page);
     await expectRelayOffInPairOrInvite(page);
-    await expectEnableRelayFailure(page, "Invalid host:port");
-    await expectEnableRelayFailure(page, "Invalid host:port");
+    await expectEnableRelayFailure(page, configWrites, "Invalid host:port");
+    await expectEnableRelayFailure(page, configWrites, "Invalid host:port");
   });
 
   test("invites immediately when relay is already enabled", async ({ page }) => {

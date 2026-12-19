@@ -12,14 +12,15 @@ import { SegmentedControl, type SegmentedControlOption } from "@/components/ui/s
 import { CopyableLink } from "@/devices/copyable-link";
 import { PairingQrTile } from "@/devices/pairing-qr-tile";
 import type { InviteExpiry } from "./model";
-import type {
-  InviteAudience,
-  InviteConnection,
-  InviteFormModel,
-  InviteFormState,
-  InviteRole,
-  InviteSubmitError,
-  InviteTargetAccount,
+import {
+  MAX_NAME_LENGTH,
+  type InviteAudience,
+  type InviteConnection,
+  type InviteFormModel,
+  type InviteFormState,
+  type InviteRole,
+  type InviteSubmitError,
+  type InviteTargetAccount,
 } from "./invite-form-model";
 import { useInviteForm, type InviteForm } from "./use-invite-form";
 
@@ -263,7 +264,8 @@ function NameAndRoleFields({
   );
   let nameError: string | null = null;
   if (state.nameError === "required") nameError = t("devices.invite.nameRequired");
-  if (state.nameError === "tooLong") nameError = t("devices.invite.nameTooLong");
+  if (state.nameError === "tooLong")
+    nameError = t("devices.invite.nameTooLong", { max: MAX_NAME_LENGTH });
 
   return (
     <>

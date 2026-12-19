@@ -2145,7 +2145,7 @@ export const zhCN: TranslationResources = {
       creating: "正在创建...",
       done: "完成",
       nameRequired: "请输入名称",
-      nameTooLong: "请使用不超过 128 个字符",
+      nameTooLong: "请使用不超过 {{max}} 个字符",
       relayOff: "此主机已关闭中继",
       noAddress: "此主机没有可共享的地址",
       connectionLost: "{{connection}}已不可用。请选择其他连接。",

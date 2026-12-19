@@ -2190,7 +2190,7 @@ export const ptBR: TranslationResources = {
       creating: "Criando...",
       done: "Concluir",
       nameRequired: "Digite um nome",
-      nameTooLong: "Use 128 caracteres ou menos",
+      nameTooLong: "Use {{max}} caracteres ou menos",
       relayOff: "O relay está desativado neste host",
       noAddress: "Este host não tem endereço para compartilhar",
       connectionLost: "{{connection}} não está mais disponível. Escolha outra conexão.",

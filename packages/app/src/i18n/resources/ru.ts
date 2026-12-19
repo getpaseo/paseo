@@ -2202,7 +2202,7 @@ export const ru: TranslationResources = {
       creating: "Создание...",
       done: "Готово",
       nameRequired: "Введите имя",
-      nameTooLong: "Не более 128 символов",
+      nameTooLong: "Не более {{max}} символов",
       relayOff: "Ретрансляция отключена на этом хосте",
       noAddress: "У этого хоста нет адреса для передачи",
       connectionLost: "{{connection}} больше недоступно. Выберите другое подключение.",
