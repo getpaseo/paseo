@@ -2938,6 +2938,9 @@ export const ko: TranslationResources = {
     },
     files: {
       title: "파일",
+      mixed: "혼합",
+      applyToAll: "모두에 적용",
+      askAgainAll: "모두 다시 묻기",
       askEveryTime: "매번 묻기",
       askAgain: "다시 묻기",
       askAgainFor: "{{label}} 다시 묻기",

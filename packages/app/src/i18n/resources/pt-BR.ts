@@ -2915,6 +2915,9 @@ export const ptBR: TranslationResources = {
     },
     files: {
       title: "Arquivos",
+      mixed: "Misto",
+      applyToAll: "Aplicar a todos",
+      askAgainAll: "Perguntar novamente para todos",
       askEveryTime: "Perguntar sempre",
       askAgain: "Perguntar de novo",
       askAgainFor: "Perguntar de novo para {{label}}",

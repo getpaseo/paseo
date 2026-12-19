@@ -2934,6 +2934,9 @@ export const es: TranslationResources = {
     },
     files: {
       title: "Archivos",
+      mixed: "Mixto",
+      applyToAll: "Aplicar a todos",
+      askAgainAll: "Volver a preguntar para todos",
       askEveryTime: "Preguntar siempre",
       askAgain: "Volver a preguntar",
       askAgainFor: "Volver a preguntar para {{label}}",
