@@ -27,6 +27,30 @@ import { seedWorkspace } from "../support/helpers/seed-client";
 import { getVisibleWorkspaceAgentTabIds } from "../support/helpers/workspace-tabs";
 
 const REOPEN_WEB_SHORTCUT = "Alt+Shift+T";
+const CLOSE_WEB_SHORTCUT = "Alt+Shift+w";
+// The app waits this long after an idle close before archiving, so a reopen inside it cancels.
+const IDLE_ARCHIVE_GRACE_MS = 250;
+
+/**
+ * Presses shortcuts while the page clock is stopped, so they land inside the grace window
+ * however long each Playwright key press takes on a loaded runner. Pair with `outlastArchiveGrace`.
+ */
+async function pressShortcutsInsideArchiveGrace(page: Page, shortcuts: string[]): Promise<void> {
+  await page.clock.pauseAt(Date.now() + 1_000);
+  for (const shortcut of shortcuts) {
+    await page.keyboard.press(shortcut);
+  }
+}
+
+function closeReopenToggles(count: number): string[] {
+  return Array.from({ length: count }, () => [CLOSE_WEB_SHORTCUT, REOPEN_WEB_SHORTCUT]).flat();
+}
+
+/** Lets the page clock run past the grace window and resumes normal time. */
+async function outlastArchiveGrace(page: Page): Promise<void> {
+  await page.clock.runFor(IDLE_ARCHIVE_GRACE_MS + 150);
+  await page.clock.resume();
+}
 
 async function expectAgentArchivedState(
   client: Parameters<typeof fetchAgentArchivedAt>[0],
@@ -398,11 +422,11 @@ test.describe("tab recovery reconciliation", () => {
       const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
       await expect(composer).toBeVisible({ timeout: 10_000 });
 
-      // Step 1: 10x rapid toggle ending open in <1s fires 0 lifecycle RPCs and keeps composer active.
-      for (let step = 0; step < 5; step += 1) {
-        await page.keyboard.press("Alt+Shift+w");
-        await page.keyboard.press(REOPEN_WEB_SHORTCUT);
-      }
+      await page.clock.install();
+
+      // Step 1: 10x rapid toggle ending open inside the grace window fires 0 lifecycle RPCs and keeps composer active.
+      await pressShortcutsInsideArchiveGrace(page, closeReopenToggles(5));
+      await outlastArchiveGrace(page);
 
       await expectWorkspaceTabVisible(page, agentTarget.id);
       await expect(composer).toBeVisible();
@@ -410,19 +434,14 @@ test.describe("tab recovery reconciliation", () => {
       await expect(page.getByTestId("agent-unarchiving-callout")).toHaveCount(0);
       await expect.poll(() => getVisibleWorkspaceAgentTabIds(page)).toEqual(expectedTabOrder);
 
-      const settleDeadline = Date.now() + 400;
-      await expect.poll(() => Date.now()).toBeGreaterThanOrEqual(settleDeadline);
       expect(gate.getClientRequestCount("archive_agent_request")).toBe(0);
       expect(gate.getClientRequestCount("agent.unarchive.request")).toBe(0);
       expect(gate.getClientRequestCount("refresh_agent_request")).toBe(0);
       await expectAgentArchivedState(workspace.client, agentTarget.id, false);
 
       // Step 2: 11x rapid toggle ending closed fires 1 archive RPC and reopens live.
-      for (let step = 0; step < 5; step += 1) {
-        await page.keyboard.press("Alt+Shift+w");
-        await page.keyboard.press(REOPEN_WEB_SHORTCUT);
-      }
-      await page.keyboard.press("Alt+Shift+w");
+      await pressShortcutsInsideArchiveGrace(page, [...closeReopenToggles(5), CLOSE_WEB_SHORTCUT]);
+      await outlastArchiveGrace(page);
 
       await expectWorkspaceTabHidden(page, agentTarget.id);
       await expect.poll(() => gate.getClientRequestCount("archive_agent_request")).toBe(1);
@@ -443,7 +462,8 @@ test.describe("tab recovery reconciliation", () => {
       await selectWorkspaceAgentTab(page, agentTarget.id);
 
       gate.holdNextClientRequest("archive_agent_request");
-      await page.keyboard.press("Alt+Shift+w");
+      await pressShortcutsInsideArchiveGrace(page, [CLOSE_WEB_SHORTCUT]);
+      await outlastArchiveGrace(page);
       await gate.waitForHeldClientRequest();
 
       await page.keyboard.press(REOPEN_WEB_SHORTCUT);
