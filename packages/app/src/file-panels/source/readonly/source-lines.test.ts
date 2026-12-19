@@ -1,6 +1,6 @@
-import { highlightCode, type HighlightToken } from "@getpaseo/highlight";
+import { highlightCode, isLanguageSupported, type HighlightToken } from "@getpaseo/highlight";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ensureHighlightEngineLoaded } from "@/utils/highlight-cache";
+import type { HighlightEngine } from "@/utils/highlight-cache";
 import { buildSourceLines } from "./source-lines";
 
 const records = Array.from({ length: 900 }, (_, i) => ({
@@ -37,6 +37,34 @@ function build(
       },
     );
   });
+}
+
+const unfinished = {
+  content: "const a = 1;",
+  filename: "a.ts",
+  presentation: "highlighted" as const,
+  firstLines: 0,
+};
+
+/** A highlighter that always has work left, so a cancel lands mid-highlight on any machine. */
+function unfinishedHighlighter() {
+  let closed = false;
+  const engine: HighlightEngine = {
+    highlightCode,
+    isLanguageSupported,
+    *highlightCodeInSteps(code) {
+      try {
+        yield [[{ text: code, style: null }]];
+        for (;;) yield undefined;
+      } finally {
+        closed = true;
+      }
+    },
+  };
+  return {
+    engines: { getEngine: () => engine, ensureLoaded: async () => engine },
+    isClosed: () => closed,
+  };
 }
 
 describe("buildSourceLines", () => {
@@ -128,23 +156,37 @@ describe("buildSourceLines", () => {
     expect(lines).toEqual(content.split("\n").map((text) => [{ text, style: null }]));
   });
 
-  it("never reports lines once cancelled", async () => {
-    await ensureHighlightEngineLoaded();
-    // The test runs the slices: each is one timer, and its time budget stays real.
+  it("closes the highlighter when cancelled between slices", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { engines, isClosed } = unfinishedHighlighter();
     const reports: HighlightToken[][][] = [];
-    const cancel = buildSourceLines(
-      { content: large, filename: "large.ts", presentation: "highlighted", firstLines: 300 },
-      (lines) => reports.push(lines),
-    );
-    while (reports.length === 0 && vi.getTimerCount() > 0) vi.advanceTimersToNextTimer();
+    const cancel = buildSourceLines(unfinished, (lines) => reports.push(lines), engines);
+    vi.advanceTimersToNextTimer();
 
     expect(reports).toHaveLength(1);
-    expect(reports[0].at(-1)).toEqual([{ text: "export const item13999 = 13999;", style: null }]);
+    expect(isClosed()).toBe(false);
 
     cancel();
+
+    expect(isClosed()).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reports nothing more when a report cancels it", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { engines, isClosed } = unfinishedHighlighter();
+    const reports: HighlightToken[][][] = [];
+    const cancel = buildSourceLines(
+      unfinished,
+      (lines) => {
+        reports.push(lines);
+        cancel();
+      },
+      engines,
+    );
     vi.runAllTimers();
 
     expect(reports).toHaveLength(1);
+    expect(isClosed()).toBe(true);
   });
 });

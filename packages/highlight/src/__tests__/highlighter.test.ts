@@ -209,34 +209,6 @@ describe("C headers", () => {
   });
 });
 
-describe("unified diffs", () => {
-  it.each(["changes.diff", "bug.patch", "diff", "patch"])("colors whole lines in %s", (target) => {
-    const code = [
-      "diff --git a/app.py b/app.py",
-      "index 1111111..2222222 100644",
-      "--- a/app.py",
-      "+++ b/app.py",
-      "@@ -1,3 +1,3 @@ def greet():",
-      " print('hello')",
-      "",
-      "-old = 1  ",
-      "+new = 2  ",
-    ].join("\n");
-
-    expect(highlightCode(code, target)).toEqual([
-      [{ text: "diff --git a/app.py b/app.py", style: null }],
-      [{ text: "index 1111111..2222222 100644", style: null }],
-      [{ text: "--- a/app.py", style: "diffDeletion" }],
-      [{ text: "+++ b/app.py", style: "diffAddition" }],
-      [{ text: "@@ -1,3 +1,3 @@ def greet():", style: "meta" }],
-      [{ text: " print('hello')", style: null }],
-      [{ text: "", style: null }],
-      [{ text: "-old = 1  ", style: "diffDeletion" }],
-      [{ text: "+new = 2  ", style: "diffAddition" }],
-    ]);
-  });
-});
-
 describe("text round-trip", () => {
   const awkward = [
     "const a = 1;\r",
@@ -326,17 +298,32 @@ describe("highlightCodeWithBudget", () => {
     }
   });
 
-  it.each([
-    ["file.ts", largeSource],
-    ["file.patch", "+const value = Math.max(42, 7);\n".repeat(24_000)],
-  ])("stops %s when cancelled between event-loop turns", async (filename, source) => {
+  it("stops when cancelled between event-loop turns", async () => {
     const controller = new AbortController();
 
-    const result = await highlightCodeWithBudget(source, filename, {
+    const result = await highlightCodeWithBudget(largeSource, "file.ts", {
       yieldToEventLoop: async () => {
         controller.abort();
       },
       signal: controller.signal,
+    });
+
+    expect(result).toBeNull();
+  });
+
+  it("stops a patch cancelled between batches", async () => {
+    let looks = 0;
+    // Aborted from the fourth look, so the cancel lands between batches however fast they are.
+    const signal = {
+      get aborted() {
+        looks += 1;
+        return looks > 3;
+      },
+    };
+
+    const result = await highlightCodeWithBudget("+added line\n".repeat(2000), "file.patch", {
+      yieldToEventLoop: setImmediate,
+      signal,
     });
 
     expect(result).toBeNull();

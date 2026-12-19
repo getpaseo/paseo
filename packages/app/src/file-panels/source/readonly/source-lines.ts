@@ -13,6 +13,17 @@ const PLAIN_LINES_PER_UNIT = 2000;
 // tokens fit even when every token has a color.
 const MAX_HIGHLIGHTED_TOKENS_PER_LINE = 51;
 
+/** Where the highlighter comes from. */
+interface HighlightEngines {
+  getEngine: () => HighlightEngine | null;
+  ensureLoaded: () => Promise<HighlightEngine | null>;
+}
+
+const sessionEngines: HighlightEngines = {
+  getEngine: getHighlightEngine,
+  ensureLoaded: ensureHighlightEngineLoaded,
+};
+
 type SourceLineSteps = Generator<HighlightToken[][] | undefined, HighlightToken[][], void>;
 
 function limitRowTokens(tokens: HighlightToken[]): HighlightToken[] {
@@ -23,6 +34,7 @@ function limitRowTokens(tokens: HighlightToken[]): HighlightToken[] {
 function advanceSliceBudget(
   steps: SourceLineSteps,
   onLines: (lines: HighlightToken[][]) => void,
+  isCancelled: () => boolean,
 ): boolean {
   const deadline = performance.now() + SLICE_BUDGET_MS;
   do {
@@ -32,7 +44,7 @@ function advanceSliceBudget(
       return true;
     }
     if (step.value) onLines(step.value.map(limitRowTokens));
-  } while (performance.now() < deadline);
+  } while (!isCancelled() && performance.now() < deadline);
   return false;
 }
 
@@ -49,13 +61,17 @@ function scheduleSourceLineSlices({
 
   function runSlice() {
     if (isCancelled()) return;
-    if (!advanceSliceBudget(steps, onLines)) {
+    if (!advanceSliceBudget(steps, onLines, isCancelled)) {
       cancelSlice = scheduleSlice(runSlice);
     }
   }
 
   cancelSlice = scheduleSlice(runSlice);
-  return () => cancelSlice?.();
+  return () => {
+    cancelSlice?.();
+    // A highlighter holds engine memory between slices until its steps are closed.
+    steps.return([]);
+  };
 }
 
 /**
@@ -71,6 +87,7 @@ export function buildSourceLines(
     firstLines: number;
   },
   onLines: (lines: HighlightToken[][]) => void,
+  engines: HighlightEngines = sessionEngines,
 ): () => void {
   let cancelled = false;
   let cancelScheduled: (() => void) | null = null;
@@ -102,13 +119,13 @@ export function buildSourceLines(
     return cancel;
   }
 
-  const engine = getHighlightEngine();
+  const engine = engines.getEngine();
   if (engine) {
     startHighlighted(engine);
     return cancel;
   }
 
-  void ensureHighlightEngineLoaded().then((loaded) => {
+  void engines.ensureLoaded().then((loaded) => {
     if (cancelled) return undefined;
     if (loaded) {
       startHighlighted(loaded);

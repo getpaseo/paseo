@@ -31,6 +31,31 @@ function drive(steps: Generator<HighlightToken[][] | undefined, HighlightToken[]
   return { count, progress, result: step.value };
 }
 
+const UNIFIED_DIFF = [
+  "diff --git a/app.py b/app.py",
+  "index 1111111..2222222 100644",
+  "--- a/app.py",
+  "+++ b/app.py",
+  "@@ -1,3 +1,3 @@ def greet():",
+  " print('hello')",
+  "",
+  " ",
+  "-old = 1  ",
+  "+new = 2  ",
+];
+const UNIFIED_DIFF_ROLES = [
+  null,
+  null,
+  "diffDeletion",
+  "diffAddition",
+  "meta",
+  null,
+  null,
+  null,
+  "diffDeletion",
+  "diffAddition",
+];
+
 function fileOf(lineCount: number, line: (index: number) => string): string {
   return Array.from({ length: lineCount }, (_, index) => line(index)).join("\n");
 }
@@ -75,6 +100,12 @@ describe.each(ENGINES)("$entry", ({ engine }) => {
     expect(lines[1]).toEqual([{ text: "", style: null }]);
     expect(lines[3]).toEqual([{ text: "", style: null }]);
     expect(engine.highlightLine("", file)).toEqual([{ text: "", style: null }]);
+  });
+
+  it.each(["changes.diff", "bug.patch", "diff", "patch"])("colors whole lines in %s", (target) => {
+    expect(engine.highlightCode(UNIFIED_DIFF.join("\n"), target)).toEqual(
+      UNIFIED_DIFF_ROLES.map((style, index) => [{ text: UNIFIED_DIFF[index], style }]),
+    );
   });
 
   it("highlights a single line", () => {

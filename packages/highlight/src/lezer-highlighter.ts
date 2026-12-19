@@ -8,6 +8,7 @@ import {
   createSteppedHighlighter,
   highlightEachLineInSteps,
   LINES_PER_UNIT,
+  offsetAfterLines,
   type HighlightSteps,
   type HighlightStepsOptions,
 } from "./stepped-highlighter.js";
@@ -40,7 +41,11 @@ function* highlightInSteps(
   }
   const parser = grammar.parser;
   if (previewLines > 0) {
-    const firstTree = yield* parseInSteps(parser, code, lineOffset(lines, previewLines));
+    const firstTree = yield* parseInSteps(
+      parser,
+      code,
+      offsetAfterLines(code, lines, 0, 0, previewLines),
+    );
     const first = yield* highlightLinesInSteps(code, lines, firstTree, previewLines);
     yield previewOf(first, lines);
   }
@@ -74,9 +79,7 @@ function* highlightLinesInSteps(
   let chunkFrom = 0;
   for (let first = 0; first < lineCount; first += LINES_PER_UNIT) {
     const last = Math.min(first + LINES_PER_UNIT, lineCount);
-    let chunkTo = chunkFrom;
-    for (let line = first; line < last; line++) chunkTo += lines[line].length + 1;
-    chunkTo = Math.min(chunkTo, code.length);
+    const chunkTo = offsetAfterLines(code, lines, chunkFrom, first, last);
 
     let cursor = chunkFrom;
     highlightTree(
@@ -96,13 +99,6 @@ function* highlightLinesInSteps(
   }
 
   return tokens.finish();
-}
-
-/** The offset where line `lineIndex` starts: past each earlier line and its newline. */
-function lineOffset(lines: string[], lineIndex: number): number {
-  let offset = 0;
-  for (let line = 0; line < lineIndex; line++) offset += lines[line].length + 1;
-  return offset;
 }
 
 export const { highlightCode, highlightCodeInSteps, highlightLine } =

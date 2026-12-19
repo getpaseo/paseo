@@ -37,19 +37,6 @@ function btoa(data) {
   return Buffer.from(input, "latin1").toString("base64");
 }
 
-// GPUI V8 has no streams. The highlight engine's tokenizer class extends
-// TransformStream as soon as it is imported, but Paseo only drives it
-// synchronously, so a base class is enough. Using it as a stream fails loudly.
-class UnavailableTransformStream {
-  get readable() {
-    throw new Error("GPUI has no TransformStream");
-  }
-
-  get writable() {
-    throw new Error("GPUI has no TransformStream");
-  }
-}
-
 function installIfMissing(name, value) {
   if (typeof globalThis[name] === "undefined") globalThis[name] = value;
 }
@@ -57,7 +44,6 @@ function installIfMissing(name, value) {
 installIfMissing("DOMException", DOMException);
 installIfMissing("atob", atob);
 installIfMissing("btoa", btoa);
-installIfMissing("TransformStream", UnavailableTransformStream);
 // React Native's own URL is a stub (empty `hostname`, unimplemented
 // `searchParams`), so it is replaced rather than kept.
 globalThis.URL = URL;

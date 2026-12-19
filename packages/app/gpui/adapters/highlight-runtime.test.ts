@@ -22,7 +22,7 @@ afterAll(() => {
 
 test("the highlight engine runs on the GPUI adapters", async () => {
   expect(globalThis.TextEncoder).not.toBe(platform.TextEncoder);
-  expect(globalThis.TransformStream).not.toBe(platform.TransformStream);
+  expect(globalThis.TransformStream).toBeUndefined();
   const { ensureHighlightReady, highlightCode } = await import("@getpaseo/highlight");
   await ensureHighlightReady();
 

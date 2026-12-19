@@ -21,6 +21,23 @@ type HighlightStep = HighlightToken[][] | undefined;
 export type HighlightSteps = Generator<HighlightStep, HighlightToken[][], void>;
 
 /**
+ * The offset in `code` just past lines `first` up to `last`, newlines included, where line `first`
+ * starts at `from`.
+ */
+export function offsetAfterLines(
+  code: string,
+  lines: string[],
+  from: number,
+  first: number,
+  last: number,
+): number {
+  let offset = from;
+  for (let line = first; line < last; line++) offset += lines[line].length + 1;
+  // The last line may have no newline.
+  return Math.min(offset, code.length);
+}
+
+/**
  * A highlighter's public functions over its stepped highlight.
  *
  * `highlightCodeInSteps` highlights `code` one bounded unit of work per `next()`, returning the

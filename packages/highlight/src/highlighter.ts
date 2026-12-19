@@ -7,6 +7,7 @@ import {
   createSteppedHighlighter,
   highlightEachLineInSteps,
   LINES_PER_UNIT,
+  offsetAfterLines,
   type HighlightSteps,
   type HighlightStepsOptions,
 } from "./stepped-highlighter.js";
@@ -43,9 +44,7 @@ function* highlightInSteps(
     while (first < lines.length) {
       const atPreview = first < previewLines;
       const last = Math.min(first + LINES_PER_UNIT, atPreview ? previewLines : lines.length);
-      let to = from;
-      for (let line = first; line < last; line++) to += lines[line].length + 1;
-      to = Math.min(to, code.length);
+      const to = offsetAfterLines(code, lines, from, first, last);
 
       const chunk = tokenizer.pushCode(code.slice(from, to));
       if (last === lines.length) chunk.push(...tokenizer.end());
