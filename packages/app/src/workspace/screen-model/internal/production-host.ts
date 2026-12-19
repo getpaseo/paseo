@@ -45,8 +45,7 @@ function createBrowser(input?: { url?: string; sourceBrowserId?: string }): stri
 export function createWorkspaceHostPort(input: {
   workspace: WorkspaceRef;
   onUserAction: () => void;
-  notify: WorkspaceHostPort["notify"];
-  translate: WorkspaceHostPort["translate"];
+  reportCopy: WorkspaceHostPort["reportCopy"];
 }): WorkspaceHostPort {
   return {
     layout: useWorkspaceLayoutStore,
@@ -54,8 +53,7 @@ export function createWorkspaceHostPort(input: {
     tabs: PRODUCTION_TAB_CLOSE_HOST,
     onUserAction: input.onUserAction,
     scheduleNextFrame: scheduleAnimationFrame,
-    notify: input.notify,
-    translate: input.translate,
+    reportCopy: input.reportCopy,
     clipboard: { copy: (text) => Clipboard.setStringAsync(text).then(() => undefined) },
     agents: {
       resumeSource(agentId) {

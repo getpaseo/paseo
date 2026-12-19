@@ -47,22 +47,27 @@ export interface WorkspaceTabCloseHost {
 }
 
 /** Where a newly created tab lands: beside the existing tabs of a pane, or in place of a tab. */
-export type WorkspaceTabDestination =
+export type WorkspaceTabLaunchDestination =
   | { kind: "open"; paneId?: string }
   | { kind: "replace"; tabId: string };
 
-/** Copy-flow messages the model shows through `WorkspaceHostPort.translate`. */
-export type WorkspaceMessageKey =
-  | "workspace.tabs.toasts.copyFailed"
-  | "workspace.tabs.toasts.agentIdCopiedLabel"
-  | "workspace.tabs.toasts.terminalIdCopiedLabel"
-  | "workspace.tabs.toasts.resumeIdUnavailable"
-  | "workspace.tabs.toasts.resumeCommandUnavailable"
-  | "workspace.tabs.toasts.resumeCommandCopiedLabel"
-  | "workspace.header.toasts.workspacePathUnavailable"
-  | "workspace.header.toasts.workspacePathCopiedLabel"
-  | "workspace.header.toasts.branchNameUnavailable"
-  | "workspace.header.toasts.branchNameCopiedLabel";
+export type WorkspaceExplorerView = "files" | "changes";
+
+export type WorkspaceCopySubject =
+  | "agentId"
+  | "terminalId"
+  | "resumeCommand"
+  | "workspacePath"
+  | "branchName";
+
+/** What a copy command did, for the host to tell the user. */
+export type WorkspaceCopyOutcome =
+  | { kind: "copied"; subject: WorkspaceCopySubject }
+  | {
+      kind: "unavailable";
+      subject: "resumeSession" | "resumeCommand" | "workspacePath" | "branchName";
+    }
+  | { kind: "failed" };
 
 /** External capabilities required by a `WorkspaceScreenModel`. */
 export interface WorkspaceHostPort {
@@ -76,9 +81,8 @@ export interface WorkspaceHostPort {
   onUserAction(): void;
   /** Schedules a callback on the next animation frame and returns a cancellation function. */
   scheduleNextFrame(callback: () => void): () => void;
-  /** Toasts for command outcomes. */
-  notify: { copied(label: string): void; error(message: string): void };
-  translate(key: WorkspaceMessageKey): string;
+  /** Tells the user how a copy command ended. */
+  reportCopy(outcome: WorkspaceCopyOutcome): void;
   clipboard: { copy(text: string): Promise<void> };
   /** The provider session an agent can be resumed from, or null when it has none. */
   agents: { resumeSource(agentId: string): { provider: string; sessionId: string } | null };
@@ -91,7 +95,7 @@ export interface WorkspaceHostPort {
   /** Explorer sidebar visibility and navigation. */
   explorer: {
     toggle(input: ExplorerSidebarCommand): void;
-    openView(input: ExplorerSidebarQuery & { view: "files" | "changes" }): void;
+    openView(input: ExplorerSidebarQuery & { view: WorkspaceExplorerView }): void;
   };
   /** Opens a target in the main area or beside it, according to the user's preference. */
   openTarget: {
@@ -110,7 +114,10 @@ export interface WorkspaceScreenLive {
   branchName: string | null;
   providers: ProviderCommandProviders;
   openInSidePane: OpenInSidePanePreferences;
-  createTerminal(input: { profile?: TerminalProfile; destination: WorkspaceTabDestination }): void;
+  createTerminal(input: {
+    profile?: TerminalProfile;
+    destination: WorkspaceTabLaunchDestination;
+  }): void;
 }
 
 /** What a command group needs from the model that builds it. */

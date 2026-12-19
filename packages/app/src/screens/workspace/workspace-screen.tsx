@@ -192,10 +192,10 @@ import type {
   PaneDirection,
   WorkspaceScreenModel,
   WorkspaceTabCommands,
+  WorkspaceTabLaunchDestination,
 } from "@/workspace/screen-model";
 import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
-import type { TerminalTabDestination } from "@/screens/workspace/terminals/use-workspace-terminals";
 import {
   canReopenClosedWorkspaceTabNow,
   useCanReopenClosedWorkspaceTab,
@@ -1058,7 +1058,7 @@ interface WorkspaceTerminalTabActionsInput {
 interface WorkspaceTerminalTabActions {
   handleTerminalCreated: (input: {
     terminalId: string;
-    destination: TerminalTabDestination;
+    destination: WorkspaceTabLaunchDestination;
   }) => void;
   handleScriptTerminalSelected: (terminalId: string) => void;
   handleWorkspacePathUnavailable: () => void;
@@ -1072,7 +1072,13 @@ function useWorkspaceTerminalTabActions({
   toast,
 }: WorkspaceTerminalTabActionsInput): WorkspaceTerminalTabActions {
   const handleTerminalCreated = useCallback(
-    ({ terminalId, destination }: { terminalId: string; destination: TerminalTabDestination }) => {
+    ({
+      terminalId,
+      destination,
+    }: {
+      terminalId: string;
+      destination: WorkspaceTabLaunchDestination;
+    }) => {
       if (destination.kind === "replace") {
         tabCommands.replace(destination.tabId, {
           kind: "terminal",

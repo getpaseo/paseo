@@ -5,7 +5,7 @@ import { normalizeWorkspaceTabTarget } from "@/workspace-tabs/identity";
 import type { WorkspaceTab } from "@/workspace-tabs/model";
 import type { NewTabSelection } from "@/workspace-tabs/new-tab";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
-import type { WorkspaceCommandContext, WorkspaceTabDestination } from "./host";
+import type { WorkspaceCommandContext, WorkspaceTabLaunchDestination } from "./host";
 
 export interface WorkspaceCreateCommands {
   draft(input?: { paneId?: string }): void;
@@ -14,7 +14,7 @@ export interface WorkspaceCreateCommands {
   browser(input?: { paneId?: string }): void;
   /** Opens `url` in a new browser tab. Does nothing where the host embeds no browser. */
   browserUrl(url: string, request?: { sourceBrowserId?: string }): void;
-  launch(selection: NewTabSelection, destination: WorkspaceTabDestination): void;
+  launch(selection: NewTabSelection, destination: WorkspaceTabLaunchDestination): void;
 }
 
 export function createWorkspaceCreateCommands(
@@ -24,7 +24,7 @@ export function createWorkspaceCreateCommands(
 
   function createTerminal(input: {
     profile?: TerminalProfile;
-    destination: WorkspaceTabDestination;
+    destination: WorkspaceTabLaunchDestination;
   }): void {
     live()?.createTerminal(input);
   }

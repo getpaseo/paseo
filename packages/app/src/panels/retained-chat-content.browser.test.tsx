@@ -61,7 +61,7 @@ import {
   WorkspaceScreenModelProvider,
 } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
-import { createWorkspaceHostPort, createWorkspaceScreenModel } from "@/workspace/screen-model";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAssistantFileLinkActions, type InlinePathTarget } from "@/assistant-file-links";
 
@@ -173,15 +173,7 @@ describe("workspace sheet environment", () => {
     let mounts = 0;
     const queryClient = new QueryClient();
     const opened: Array<{ root: string; path: string }> = [];
-    const workspaceModel = createWorkspaceScreenModel(
-      WORKSPACE_REF,
-      createWorkspaceHostPort({
-        workspace: WORKSPACE_REF,
-        onUserAction: () => {},
-        notify: { copied: () => {}, error: () => {} },
-        translate: (key) => key,
-      }),
-    );
+    const workspaceModel = createTestWorkspaceScreenModel(WORKSPACE_REF);
     function useEnvironment() {
       return {
         workspace: useWorkspaceRef(),

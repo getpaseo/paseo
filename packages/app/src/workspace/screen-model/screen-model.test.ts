@@ -13,9 +13,11 @@ import {
   createWorkspaceScreenModel,
   createWorkspaceScreenModels,
   type WorkspaceHostPort,
+  type WorkspaceCopyOutcome,
   type WorkspaceScreenLive,
 } from "@/workspace/screen-model";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
+import { DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES } from "@/hooks/use-settings/storage";
 
 function createMemoryStorage() {
   const values = new Map<string, string>();
@@ -55,7 +57,8 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
   }> = [];
   const closePaneCalls: Array<{ workspaceKey: string; paneId: string }> = [];
   const revealCalls: Array<{ workspaceKey: string; tabId: string }> = [];
-  const toasts: Array<{ kind: "copied" | "error"; message: string }> = [];
+  const copyOutcomes: WorkspaceCopyOutcome[] = [];
+  const focusedPaneAtOpenTarget: Array<string | null> = [];
   const clipboardWrites: string[] = [];
   let clipboardFails = false;
   const resumeSources = new Map<string, { provider: string; sessionId: string }>();
@@ -151,11 +154,7 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     onUserAction() {
       userActionCount += 1;
     },
-    notify: {
-      copied: (message) => toasts.push({ kind: "copied", message }),
-      error: (message) => toasts.push({ kind: "error", message }),
-    },
-    translate: (key) => key,
+    reportCopy: (outcome) => copyOutcomes.push(outcome),
     clipboard: {
       async copy(text) {
         if (clipboardFails) {
@@ -179,10 +178,16 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     openTarget: {
       preferred(input) {
         openTargetCalls.push({ kind: "preferred", ...input });
+        focusedPaneAtOpenTarget.push(
+          layout.getState().layoutByWorkspace[input.workspaceKey]?.focusedPaneId ?? null,
+        );
         return null;
       },
       beside(input) {
         openTargetCalls.push({ kind: "beside", ...input });
+        focusedPaneAtOpenTarget.push(
+          layout.getState().layoutByWorkspace[input.workspaceKey]?.focusedPaneId ?? null,
+        );
         return null;
       },
     },
@@ -212,7 +217,8 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     bulkCloseCalls,
     closePaneCalls,
     revealCalls,
-    toasts,
+    copyOutcomes,
+    focusedPaneAtOpenTarget,
     clipboardWrites,
     resumeSources,
     browserCreations,
@@ -594,16 +600,16 @@ describe("WorkspaceScreenModel tabs and panes commands", () => {
   });
 });
 
-function createBoundModel(workspaceId = "wks-1") {
+function createBoundModel(workspaceId = "wks-1", layout = createTestLayoutStore()) {
   const ws = workspaceRef("srv-1", workspaceId);
-  const fake = createFakeWorkspaceHost();
+  const fake = createFakeWorkspaceHost(layout);
   const model = createWorkspaceScreenModel(ws, fake.host);
   const terminalRequests: Array<Parameters<WorkspaceScreenLive["createTerminal"]>[0]> = [];
   const live: WorkspaceScreenLive = {
     directory: "/repo/app",
     branchName: "feature/x",
     providers: undefined,
-    openInSidePane: { chatFiles: true } as WorkspaceScreenLive["openInSidePane"],
+    openInSidePane: { ...DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES, chatFiles: true },
     createTerminal: (input) => terminalRequests.push(input),
   };
   const unbind = model.bindScreen(live);
@@ -636,7 +642,7 @@ describe("WorkspaceScreenModel create commands", () => {
 
   it("dispatches terminal creation to the bound screen with its profile and destination", () => {
     const { fake, model, terminalRequests } = createBoundModel();
-    const profile = { name: "zsh", command: "zsh", args: [] } as unknown as TerminalProfile;
+    const profile: TerminalProfile = { id: "zsh", name: "zsh", command: "zsh", args: [] };
 
     model.commands.create.terminal();
     model.commands.create.terminal({ paneId: "pane-2" });
@@ -706,19 +712,43 @@ describe("WorkspaceScreenModel create commands", () => {
   });
 });
 
-describe("WorkspaceScreenModel files commands", () => {
-  it("opens a normalized file location in the focused pane under its parent tab", () => {
-    const { ws, fake, model } = createBoundModel();
-    const parent = model.commands.tabs.open({ kind: "file", path: "parent.ts" })!;
+function createTwoPaneModel() {
+  const bound = createBoundModel();
+  const { ws, fake, model } = bound;
+  const parentTabId = model.commands.tabs.open({ kind: "file", path: "parent.ts" })!;
+  const rightTabId = model.commands.tabs.open({ kind: "file", path: "right.ts" })!;
+  const rightPaneId = model.commands.panes.split({
+    tabId: rightTabId,
+    targetPaneId: DEFAULT_PANE_ID,
+    position: "right",
+  })!;
+  model.commands.panes.focus(DEFAULT_PANE_ID);
+  function layout() {
+    return fake.layout.getState().layoutByWorkspace[ws.key];
+  }
+  function paneOf(tabId: string) {
+    return collectAllPanes(layout().root).find((pane) => pane.tabIds.includes(tabId));
+  }
+  return { ...bound, parentTabId, rightPaneId, layout, paneOf };
+}
 
-    model.commands.files.open({ path: " src\\a.ts ", lineStart: 3 }, parent);
+describe("WorkspaceScreenModel files commands", () => {
+  it("opens a normalized file in the focused pane, under its parent tab, and reveals it", () => {
+    const { fake, model, parentTabId, rightPaneId, layout, paneOf } = createTwoPaneModel();
+    model.commands.panes.focus(rightPaneId);
+
+    model.commands.files.open({ path: " src\\a.ts ", lineStart: 3 }, parentTabId);
     model.commands.files.open({ path: "   " });
 
-    expect(tabTargets(fake, ws.key)).toEqual([
-      { kind: "file", path: "parent.ts" },
-      { kind: "file", path: "src/a.ts", lineStart: 3 },
-    ]);
-    expect(fake.revealCalls.at(-1)?.workspaceKey).toBe(ws.key);
+    const openedTabId = fake.revealCalls.at(-1)!.tabId;
+    expect(fake.revealCalls).toHaveLength(1);
+    expect(collectAllTabs(layout().root).find((tab) => tab.tabId === openedTabId)?.target).toEqual({
+      kind: "file",
+      path: "src/a.ts",
+      lineStart: 3,
+    });
+    expect(paneOf(openedTabId)?.id).toBe(rightPaneId);
+    expect(layout().parentTabIdByTabId?.[openedTabId]).toBe(parentTabId);
   });
 
   it("opens preferred files with the bound side-pane preference and ignores empty paths", () => {
@@ -739,34 +769,50 @@ describe("WorkspaceScreenModel files commands", () => {
     ]);
   });
 
-  it("routes pane file requests by disposition, focusing the pane first on request", () => {
-    const { ws, fake, model } = createBoundModel();
-    const split = model.commands.panes.split({
-      tabId: model.commands.tabs.open({ kind: "file", path: "x.ts" })!,
-      targetPaneId: DEFAULT_PANE_ID,
-      position: "right",
-    })!;
-    model.commands.tabs.open({ kind: "file", path: "y.ts" });
+  it("focuses the requesting pane before a side or preferred open, and only when asked", () => {
+    const { fake, model, rightPaneId, layout } = createTwoPaneModel();
     const location = { path: "a.ts" };
 
     model.commands.files.openFromPane({
       request: { location, disposition: "side" },
-      paneId: split,
+      paneId: rightPaneId,
       parentTabId: "tab-p",
       focusPaneBeforeOpen: true,
     });
+    model.commands.panes.focus(DEFAULT_PANE_ID);
     model.commands.files.openFromPane({
       request: { location, disposition: "preferred" },
+      paneId: rightPaneId,
       parentTabId: "tab-p",
+      focusPaneBeforeOpen: true,
     });
+    model.commands.panes.focus(DEFAULT_PANE_ID);
     model.commands.files.openFromPane({
-      request: { location, disposition: "main" },
+      request: { location, disposition: "side" },
+      paneId: rightPaneId,
       parentTabId: "tab-p",
     });
 
-    expect(fake.layout.getState().layoutByWorkspace[ws.key].focusedPaneId).toBe(split);
-    expect(fake.openTargetCalls.map((call) => call.kind)).toEqual(["beside", "preferred"]);
-    expect(tabTargets(fake, ws.key)).toContainEqual({ kind: "file", path: "a.ts" });
+    expect(fake.openTargetCalls.map((call) => [call.kind, call.parentTabId])).toEqual([
+      ["beside", "tab-p"],
+      ["preferred", "tab-p"],
+      ["beside", "tab-p"],
+    ]);
+    expect(fake.focusedPaneAtOpenTarget).toEqual([rightPaneId, rightPaneId, DEFAULT_PANE_ID]);
+    expect(layout().focusedPaneId).toBe(DEFAULT_PANE_ID);
+  });
+
+  it("opens a main-disposition pane request as a child of the requesting tab", () => {
+    const { fake, model, parentTabId, layout } = createTwoPaneModel();
+
+    model.commands.files.openFromPane({
+      request: { location: { path: "a.ts" }, disposition: "main" },
+      parentTabId,
+    });
+
+    const openedTabId = fake.revealCalls.at(-1)!.tabId;
+    expect(fake.openTargetCalls).toEqual([]);
+    expect(layout().parentTabIdByTabId?.[openedTabId]).toBe(parentTabId);
   });
 });
 
@@ -795,11 +841,11 @@ describe("WorkspaceScreenModel copy commands", () => {
     await model.commands.copy.agentId("");
 
     expect(fake.clipboardWrites).toEqual(["agent-1", "term-1", "/repo/app", "feature/x"]);
-    expect(fake.toasts).toEqual([
-      { kind: "copied", message: "workspace.tabs.toasts.agentIdCopiedLabel" },
-      { kind: "copied", message: "workspace.tabs.toasts.terminalIdCopiedLabel" },
-      { kind: "copied", message: "workspace.header.toasts.workspacePathCopiedLabel" },
-      { kind: "copied", message: "workspace.header.toasts.branchNameCopiedLabel" },
+    expect(fake.copyOutcomes).toEqual([
+      { kind: "copied", subject: "agentId" },
+      { kind: "copied", subject: "terminalId" },
+      { kind: "copied", subject: "workspacePath" },
+      { kind: "copied", subject: "branchName" },
     ]);
   });
 
@@ -813,16 +859,16 @@ describe("WorkspaceScreenModel copy commands", () => {
       directory: "/repo",
       branchName: null,
       providers: undefined,
-      openInSidePane: {} as WorkspaceScreenLive["openInSidePane"],
+      openInSidePane: DEFAULT_OPEN_IN_SIDE_PANE_PREFERENCES,
       createTerminal: () => undefined,
     });
     await model.commands.copy.branchName();
     unbind();
 
     expect(fake.clipboardWrites).toEqual([]);
-    expect(fake.toasts).toEqual([
-      { kind: "error", message: "workspace.header.toasts.workspacePathUnavailable" },
-      { kind: "error", message: "workspace.header.toasts.branchNameUnavailable" },
+    expect(fake.copyOutcomes).toEqual([
+      { kind: "unavailable", subject: "workspacePath" },
+      { kind: "unavailable", subject: "branchName" },
     ]);
   });
 
@@ -832,7 +878,7 @@ describe("WorkspaceScreenModel copy commands", () => {
 
     await model.commands.copy.agentId("agent-1");
 
-    expect(fake.toasts).toEqual([{ kind: "error", message: "workspace.tabs.toasts.copyFailed" }]);
+    expect(fake.copyOutcomes).toEqual([{ kind: "failed" }]);
   });
 
   it("copies the provider's resume command, or explains why it cannot", async () => {
@@ -849,18 +895,20 @@ describe("WorkspaceScreenModel copy commands", () => {
 
     expect(fake.clipboardWrites).toHaveLength(1);
     expect(fake.clipboardWrites[0]).toContain("session-42");
-    expect(fake.toasts).toEqual([
-      { kind: "error", message: "workspace.tabs.toasts.resumeIdUnavailable" },
-      { kind: "error", message: "workspace.tabs.toasts.resumeCommandUnavailable" },
-      { kind: "copied", message: "workspace.tabs.toasts.resumeCommandCopiedLabel" },
+    expect(fake.copyOutcomes).toEqual([
+      { kind: "unavailable", subject: "resumeSession" },
+      { kind: "unavailable", subject: "resumeCommand" },
+      { kind: "copied", subject: "resumeCommand" },
     ]);
   });
 });
 
 describe("WorkspaceScreenModel screen binding", () => {
   it("keeps two models' bound screens and layouts isolated", async () => {
-    const a = createBoundModel("wks-a");
-    const b = createBoundModel("wks-b");
+    // Production shares one layout store across every workspace model.
+    const sharedLayout = createTestLayoutStore();
+    const a = createBoundModel("wks-a", sharedLayout);
+    const b = createBoundModel("wks-b", sharedLayout);
     b.live.directory = "/repo/b";
 
     a.model.commands.create.terminal();

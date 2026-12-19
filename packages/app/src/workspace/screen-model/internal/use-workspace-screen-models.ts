@@ -4,6 +4,7 @@ import { useToast } from "@/contexts/toast-api-context";
 import { useRelinquishWorkspaceSwitch } from "@/mobile-panels/switch-cover";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { createWorkspaceScreenModels, type WorkspaceScreenModels } from "./models";
+import { showCopyOutcome } from "./copy-toasts";
 import { createWorkspaceHostPort } from "./production-host";
 
 /**
@@ -27,11 +28,7 @@ export function useWorkspaceScreenModels(
     createWorkspaceScreenModels((workspace) =>
       createWorkspaceHostPort({
         workspace,
-        notify: {
-          copied: (label) => toastRef.current.copied(label),
-          error: (message) => toastRef.current.error(message),
-        },
-        translate: (key) => translateRef.current(key),
+        reportCopy: (outcome) => showCopyOutcome(toastRef.current, translateRef.current, outcome),
         onUserAction: () => {
           if (activeSelectionRef.current === workspace) {
             relinquishWorkspaceSwitch(workspace);

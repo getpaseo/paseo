@@ -21,6 +21,11 @@ export interface WorkspaceFileCommands {
   }): void;
 }
 
+function toFileTarget(location: WorkspaceFileLocation) {
+  const normalized = normalizeWorkspaceFileLocation(location);
+  return normalized ? createWorkspaceFileTabTarget(normalized) : null;
+}
+
 export function createWorkspaceFileCommands(
   context: WorkspaceCommandContext,
 ): WorkspaceFileCommands {
@@ -28,11 +33,11 @@ export function createWorkspaceFileCommands(
 
   const files: WorkspaceFileCommands = {
     open(location, parentTabId) {
-      const normalizedLocation = normalizeWorkspaceFileLocation(location);
-      if (!normalizedLocation) {
+      const target = toFileTarget(location);
+      if (!target) {
         return;
       }
-      const tabId = commands.tabs.open(createWorkspaceFileTabTarget(normalizedLocation), {
+      const tabId = commands.tabs.open(target, {
         placement: FOCUSED_PANE_PLACEMENT,
         ...(parentTabId ? { parentTabId } : {}),
       });
@@ -41,14 +46,14 @@ export function createWorkspaceFileCommands(
       }
     },
     openPreferred(input) {
-      const location = normalizeWorkspaceFileLocation(input.location);
+      const target = toFileTarget(input.location);
       const screen = live();
-      if (!location || !screen) {
+      if (!target || !screen) {
         return;
       }
       host.openTarget.preferred({
         workspaceKey,
-        target: createWorkspaceFileTabTarget(location),
+        target,
         source: "chatFiles",
         preferences: screen.openInSidePane,
         parentTabId: input.parentTabId,
@@ -59,15 +64,11 @@ export function createWorkspaceFileCommands(
         commands.panes.focus(paneId);
       }
       if (request.disposition === "side") {
-        const location = normalizeWorkspaceFileLocation(request.location);
-        if (!location) {
+        const target = toFileTarget(request.location);
+        if (!target) {
           return;
         }
-        host.openTarget.beside({
-          workspaceKey,
-          target: createWorkspaceFileTabTarget(location),
-          parentTabId,
-        });
+        host.openTarget.beside({ workspaceKey, target, parentTabId });
         return;
       }
       if (request.disposition === "preferred") {

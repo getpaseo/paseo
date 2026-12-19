@@ -1,6 +1,4 @@
-import type { WorkspaceCommandContext } from "./host";
-
-export type WorkspaceExplorerView = "files" | "changes";
+import type { WorkspaceCommandContext, WorkspaceExplorerView } from "./host";
 
 /** `isCompact` is the caller's layout fact; the model does not know the form factor. */
 export interface WorkspaceExplorerCommands {

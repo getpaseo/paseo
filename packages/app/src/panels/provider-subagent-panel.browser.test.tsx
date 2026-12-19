@@ -28,7 +28,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useProviderSubagentStore } from "@/subagents/provider-store";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
-import { createWorkspaceHostPort, createWorkspaceScreenModel } from "@/workspace/screen-model";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { providerSubagentPanelRegistration } from "./provider-subagent-panel";
 
 beforeEach(() => vi.stubGlobal("React", React));
@@ -36,15 +36,7 @@ beforeEach(() => vi.stubGlobal("React", React));
 const SERVER_ID = "server-1";
 const WORKSPACE_ID = "ws-1";
 const WORKSPACE_REF = workspaceRef(SERVER_ID, WORKSPACE_ID);
-const WORKSPACE_MODEL = createWorkspaceScreenModel(
-  WORKSPACE_REF,
-  createWorkspaceHostPort({
-    workspace: WORKSPACE_REF,
-    onUserAction: () => {},
-    notify: { copied: () => {}, error: () => {} },
-    translate: (key) => key,
-  }),
-);
+const WORKSPACE_MODEL = createTestWorkspaceScreenModel(WORKSPACE_REF);
 const SHEET_PANE_HOST: SheetPaneHost = {
   isWorkspaceFocused: true,
   buildContent: () => {

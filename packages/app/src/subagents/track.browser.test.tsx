@@ -14,7 +14,7 @@ import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspac
 import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
-import { createWorkspaceHostPort, createWorkspaceScreenModel } from "@/workspace/screen-model";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
 import { SubagentsTrack } from "./track";
 import type { SubagentRow } from "./select";
@@ -27,15 +27,7 @@ const OTHER_SERVER_ID = "server-2";
 const WORKSPACE_ID = "workspace-here";
 const PROJECT_ID = "project-app";
 const WORKSPACE_REF = workspaceRef(SERVER_ID, WORKSPACE_ID);
-const WORKSPACE_MODEL = createWorkspaceScreenModel(
-  WORKSPACE_REF,
-  createWorkspaceHostPort({
-    workspace: WORKSPACE_REF,
-    onUserAction: () => {},
-    notify: { copied: () => {}, error: () => {} },
-    translate: (key) => key,
-  }),
-);
+const WORKSPACE_MODEL = createTestWorkspaceScreenModel(WORKSPACE_REF);
 // The track builds sheet pages for rows that open in a sheet. These rows open as tabs, so no pane
 // content is ever built.
 const SHEET_PANE_HOST: SheetPaneHost = {

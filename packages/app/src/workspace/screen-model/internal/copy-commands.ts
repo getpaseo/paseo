@@ -1,5 +1,5 @@
 import { buildProviderCommand } from "@/utils/provider-command-templates";
-import type { WorkspaceCommandContext, WorkspaceMessageKey } from "./host";
+import type { WorkspaceCommandContext, WorkspaceCopyOutcome, WorkspaceCopySubject } from "./host";
 
 export interface WorkspaceCopyCommands {
   agentId(agentId: string): Promise<void>;
@@ -13,17 +13,19 @@ export function createWorkspaceCopyCommands({
   host,
   live,
 }: WorkspaceCommandContext): WorkspaceCopyCommands {
-  async function copyText(text: string, copiedMessage: WorkspaceMessageKey): Promise<void> {
+  async function copyText(text: string, subject: WorkspaceCopySubject): Promise<void> {
     try {
       await host.clipboard.copy(text);
-      host.notify.copied(host.translate(copiedMessage));
+      host.reportCopy({ kind: "copied", subject });
     } catch {
-      host.notify.error(host.translate("workspace.tabs.toasts.copyFailed"));
+      host.reportCopy({ kind: "failed" });
     }
   }
 
-  function reportUnavailable(message: WorkspaceMessageKey): void {
-    host.notify.error(host.translate(message));
+  function reportUnavailable(
+    subject: Extract<WorkspaceCopyOutcome, { kind: "unavailable" }>["subject"],
+  ): void {
+    host.reportCopy({ kind: "unavailable", subject });
   }
 
   return {
@@ -31,13 +33,13 @@ export function createWorkspaceCopyCommands({
       if (!agentId) {
         return;
       }
-      await copyText(agentId, "workspace.tabs.toasts.agentIdCopiedLabel");
+      await copyText(agentId, "agentId");
     },
     async terminalId(terminalId) {
       if (!terminalId) {
         return;
       }
-      await copyText(terminalId, "workspace.tabs.toasts.terminalIdCopiedLabel");
+      await copyText(terminalId, "terminalId");
     },
     async resumeCommand(agentId) {
       if (!agentId) {
@@ -45,7 +47,7 @@ export function createWorkspaceCopyCommands({
       }
       const source = host.agents.resumeSource(agentId);
       if (!source) {
-        reportUnavailable("workspace.tabs.toasts.resumeIdUnavailable");
+        reportUnavailable("resumeSession");
         return;
       }
       const command = buildProviderCommand({
@@ -55,26 +57,26 @@ export function createWorkspaceCopyCommands({
         providers: live()?.providers,
       });
       if (!command) {
-        reportUnavailable("workspace.tabs.toasts.resumeCommandUnavailable");
+        reportUnavailable("resumeCommand");
         return;
       }
-      await copyText(command, "workspace.tabs.toasts.resumeCommandCopiedLabel");
+      await copyText(command, "resumeCommand");
     },
     async workspacePath() {
       const directory = live()?.directory;
       if (!directory) {
-        reportUnavailable("workspace.header.toasts.workspacePathUnavailable");
+        reportUnavailable("workspacePath");
         return;
       }
-      await copyText(directory, "workspace.header.toasts.workspacePathCopiedLabel");
+      await copyText(directory, "workspacePath");
     },
     async branchName() {
       const branchName = live()?.branchName;
       if (!branchName) {
-        reportUnavailable("workspace.header.toasts.branchNameUnavailable");
+        reportUnavailable("branchName");
         return;
       }
-      await copyText(branchName, "workspace.header.toasts.branchNameCopiedLabel");
+      await copyText(branchName, "branchName");
     },
   };
 }
