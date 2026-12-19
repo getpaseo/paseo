@@ -1,4 +1,4 @@
-import { appendFile, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fork, type ForkOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -10,6 +10,13 @@ import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/serve
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
+import {
+  invokeSubagentRecords,
+  killSubagentRecords,
+  transcriptPath,
+  transcriptText,
+  writeTranscript,
+} from "../../../../../plugins/antigravity-provider/server/test/transcript-fixtures.js";
 import { PluginRuntime, spawnPluginChild } from "./runtime.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import type { PluginSessionSocket } from "./session-socket.js";
@@ -302,69 +309,6 @@ const ANTIGRAVITY_PLUGIN_DIRECTORY = fileURLToPath(
   new URL("../../../../../plugins/antigravity-provider", import.meta.url),
 );
 
-function antigravityTranscriptPath(appDataDir: string, conversationId: string): string {
-  return path.join(
-    appDataDir,
-    "brain",
-    conversationId,
-    ".system_generated",
-    "logs",
-    "transcript.jsonl",
-  );
-}
-
-async function writeAntigravityTranscript(
-  appDataDir: string,
-  conversationId: string,
-  lines: readonly Record<string, unknown>[],
-  mode: "replace" | "append" = "replace",
-): Promise<void> {
-  const filePath = antigravityTranscriptPath(appDataDir, conversationId);
-  await mkdir(path.dirname(filePath), { recursive: true });
-  const text = lines.map((line) => `${JSON.stringify(line)}\n`).join("");
-  if (mode === "append") await appendFile(filePath, text, "utf8");
-  else await writeFile(filePath, text, "utf8");
-}
-
-function antigravityInvokeLines(
-  stepIndex: number,
-  conversationId: string,
-): Record<string, unknown>[] {
-  return [
-    {
-      step_index: stepIndex,
-      type: "PLANNER_RESPONSE",
-      status: "DONE",
-      tool_calls: [
-        { name: "invoke_subagent", args: { Role: `"${conversationId}"`, Prompt: '"Work"' } },
-      ],
-    },
-    {
-      step_index: stepIndex + 1,
-      type: "GENERIC",
-      status: "DONE",
-      content: `Created At: 2026-12-04T05:00:00Z\nCreated the following subagent:\n{"conversationId":"${conversationId}"}\n`,
-    },
-  ];
-}
-
-function antigravityKillLines(
-  stepIndex: number,
-  conversationId: string,
-): Record<string, unknown>[] {
-  return [
-    {
-      step_index: stepIndex,
-      type: "PLANNER_RESPONSE",
-      status: "DONE",
-      tool_calls: [
-        { name: "manage_subagents", args: { Action: "kill", ConversationIds: [conversationId] } },
-      ],
-    },
-    { step_index: stepIndex + 1, type: "GENERIC", status: "DONE", content: "Killed" },
-  ];
-}
-
 /**
  * An `agy acp` stand-in. Each Paseo session runs its own process, so a new session's native id is
  * `agy-<cwd directory name>`. A `send:<id>` prompt relays a completed send_message to that subagent.
@@ -455,8 +399,8 @@ const hook = ${JSON.stringify(
       options.hook
         ? {
             afterClosed: options.hook.afterClosed,
-            transcript: antigravityTranscriptPath(appDataDir, options.hook.appendToTranscriptOf),
-            text: options.hook.lines.map((line) => `${JSON.stringify(line)}\n`).join(""),
+            transcript: transcriptPath(appDataDir, options.hook.appendToTranscriptOf),
+            text: transcriptText(options.hook.lines),
           }
         : null,
     )};
@@ -922,27 +866,18 @@ export default function contribute(server: PluginServerContext) {
       hook: {
         afterClosed: "owner-a",
         appendToTranscriptOf: "owner-a",
-        lines: antigravityInvokeLines(0, "nested-b"),
+        lines: invokeSubagentRecords(0, "nested-b"),
       },
     });
     const { events, appDataDir } = harness;
     await harness.openSession({ sessionId: "unrelated" });
     await harness.openSession({ sessionId: "race-root" });
-    await writeAntigravityTranscript(appDataDir, "owner-a", []);
-    await writeAntigravityTranscript(
-      appDataDir,
-      "agy-race-root",
-      antigravityInvokeLines(0, "owner-a"),
-    );
+    await writeTranscript(appDataDir, "owner-a", []);
+    await writeTranscript(appDataDir, "agy-race-root", invokeSubagentRecords(0, "owner-a"));
     await harness.prompt("race-root", "start");
     await expect.poll(() => events.some(sessionEvent("session.opened", "owner-a"))).toBe(true);
 
-    await writeAntigravityTranscript(
-      appDataDir,
-      "agy-race-root",
-      antigravityKillLines(2, "owner-a"),
-      "append",
-    );
+    await writeTranscript(appDataDir, "agy-race-root", killSubagentRecords(2, "owner-a"), "append");
     await expect.poll(() => events.some(sessionEvent("session.closed", "owner-a"))).toBe(true);
 
     await expectConnectionStillServesSessions(harness);
@@ -952,14 +887,14 @@ export default function contribute(server: PluginServerContext) {
   it("keeps the Antigravity connection serving other sessions when a historical child's ancestor was already killed", async () => {
     const { harness } = await startAntigravityOnDaemon({});
     const { events, appDataDir } = harness;
-    await writeAntigravityTranscript(appDataDir, "agy-history", [
-      ...antigravityInvokeLines(0, "owner-a"),
-      ...antigravityKillLines(2, "owner-a"),
-      ...antigravityInvokeLines(4, "sibling-c"),
+    await writeTranscript(appDataDir, "agy-history", [
+      ...invokeSubagentRecords(0, "owner-a"),
+      ...killSubagentRecords(2, "owner-a"),
+      ...invokeSubagentRecords(4, "sibling-c"),
     ]);
-    await writeAntigravityTranscript(appDataDir, "owner-a", antigravityInvokeLines(0, "nested-b"));
-    await writeAntigravityTranscript(appDataDir, "nested-b", []);
-    await writeAntigravityTranscript(appDataDir, "sibling-c", []);
+    await writeTranscript(appDataDir, "owner-a", invokeSubagentRecords(0, "nested-b"));
+    await writeTranscript(appDataDir, "nested-b", []);
+    await writeTranscript(appDataDir, "sibling-c", []);
     await harness.openSession({ sessionId: "unrelated" });
     await harness.openSession({
       sessionId: "history-root",

@@ -400,8 +400,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     if (target && target.lifecycle.phase === "hidden") {
       wasHidden = true;
       this.openChildAncestors(target);
-      this.openChild(target);
-      this.startChildTurn(target);
+      if (this.openChild(target)) this.startChildTurn(target);
     }
     const turnBefore = this.children.get(childId)?.turnNumber ?? 0;
     await this.pollAll(false);
@@ -1164,8 +1163,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     }
     for (const ancestor of ancestors.toReversed()) {
       if (ancestor.lifecycle.phase !== "hidden" || this.closed) continue;
-      this.openChild(ancestor);
-      if (!isOpenChild(ancestor)) continue;
+      if (!this.openChild(ancestor)) continue;
       // Opening a child makes the host mark it running; ancestors only restore topology, so
       // publish a terminal turn or they stay running until the session closes.
       this.emitEvent({
@@ -1177,10 +1175,11 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     }
   }
 
-  private openChild(child: ChildState): void {
-    if (child.lifecycle.phase !== "hidden" || this.closed) return;
+  /** Returns whether the child is now open; it stays hidden when its parent is not open. */
+  private openChild(child: ChildState): boolean {
+    if (child.lifecycle.phase !== "hidden" || this.closed) return false;
     // The host rejects a session opened beneath one that is not open, which fails the connection.
-    if (!this.isOpenOwner(child.parentId)) return;
+    if (!this.isOpenOwner(child.parentId)) return false;
     child.lifecycle = { phase: "idle" };
     const title = child.role ?? child.typeName;
     this.emitEvent({
@@ -1194,6 +1193,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       ...(child.prompt ? { description: child.prompt } : {}),
       cwd: child.cwd,
     });
+    return true;
   }
 
   private startChildTurn(child: ChildState, wakeTimestamp: number | null = null): void {

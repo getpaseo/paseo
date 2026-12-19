@@ -44,6 +44,25 @@ async function fakeAcp(source: string): Promise<string> {
   return executable;
 }
 
+/** An ACP agent that only opens and closes sessions, for observer tests that never prompt. */
+async function fakeObserverAcp(): Promise<string> {
+  return fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-observer" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
+}
+
 async function connect(
   executable: string,
   capabilities: string[],
@@ -10605,21 +10624,7 @@ lines.on("line", (line) => {
   });
 
   it("drops observer session.opened beneath a closed or non-subsession parent and closes orphaned descendants", async () => {
-    const executable = await fakeAcp(`
-const readline = require("node:readline");
-const lines = readline.createInterface({ input: process.stdin });
-const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
-lines.on("line", (line) => {
-  const message = JSON.parse(line);
-  if (message.method === "initialize") {
-    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
-  } else if (message.method === "session/new") {
-    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-topology" } });
-  } else if (message.method === "session/close") {
-    send({ jsonrpc: "2.0", id: message.id, result: {} });
-  }
-});
-`);
+    const executable = await fakeObserverAcp();
     const transformer: AcpTransformer = {
       createSessionObserver(context) {
         const open = (
@@ -10645,7 +10650,9 @@ lines.on("line", (line) => {
               item: { type: "assistant_message", id: "orphan-msg", text: "Never published" },
             });
             open("mid", context.sessionId, ["session.subsession"]);
-            open("inner", "mid", []);
+            open("inner", "mid", ["session.subsession"]);
+            // Re-opening an open session would re-parent it, here into a cycle with its own child.
+            open("mid", "inner", ["session.subsession"]);
             context.emit({ type: "session.closed", sessionId: "mid" });
             open("late", "mid", []);
             open("fresh", context.sessionId, []);
@@ -10699,21 +10706,7 @@ lines.on("line", (line) => {
   });
 
   it("closes every observer when one onClose throws synchronously", async () => {
-    const executable = await fakeAcp(`
-const readline = require("node:readline");
-const lines = readline.createInterface({ input: process.stdin });
-const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
-lines.on("line", (line) => {
-  const message = JSON.parse(line);
-  if (message.method === "initialize") {
-    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
-  } else if (message.method === "session/new") {
-    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-throw" } });
-  } else if (message.method === "session/close") {
-    send({ jsonrpc: "2.0", id: message.id, result: {} });
-  }
-});
-`);
+    const executable = await fakeObserverAcp();
     const closed: string[] = [];
     const throwing: AcpTransformer = {
       createSessionObserver() {

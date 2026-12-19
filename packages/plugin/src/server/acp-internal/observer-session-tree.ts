@@ -35,6 +35,10 @@ export class ObserverSessionTree {
   private admitOpened(
     event: Extract<AcpSessionObserverEvent, { type: "session.opened" }>,
   ): AcpSessionObserverEvent[] {
+    if (this.sessions.has(event.sessionId)) {
+      this.onDrop(`session.opened for ${event.sessionId}, which is already open`);
+      return [];
+    }
     const parent = this.sessions.get(event.parentSessionId);
     if (!parent) {
       this.onDrop(
