@@ -604,11 +604,13 @@ test.describe("Composer autocomplete", () => {
 
       await test.step("the host kept the same text", async () => {
         await page.reload();
-        await expect(
-          page
-            .getByTestId("user-message")
-            .filter({ hasText: 'Read @"docs/release notes.md" then /review it' }),
-        ).toBeVisible({ timeout: 30_000 });
+        const message = page.getByTestId("user-message");
+        const timestamp = message.getByTestId("user-message-timestamp");
+        await expect(timestamp).toBeAttached({ timeout: 30_000 });
+        // The whole message is the sent source followed by its timestamp, nothing more.
+        await expect(message).toHaveText(
+          `Read @"docs/release notes.md" then /review it${await timestamp.textContent()}`,
+        );
       });
     } finally {
       await session.cleanup();
