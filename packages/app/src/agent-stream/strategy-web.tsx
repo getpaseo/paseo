@@ -1376,7 +1376,16 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         reportReadingPosition();
         const previousGeometry = lastObservedViewportGeometryRef.current;
         lastObservedViewportGeometryRef.current = nextGeometry;
-        if (previousGeometry && observedViewportGeometriesEqual(previousGeometry, nextGeometry)) {
+        // Matching the pre-hide geometry only proves nothing moved while hidden. A sibling
+        // in the same frozen subtree (the composer editor) can still resize during the
+        // reveal commit, after the activation scroll measured the viewport.
+        const isStillPinned =
+          !followOutputRef.current || isScrollContainerAtBottom(scrollContainer);
+        if (
+          previousGeometry &&
+          observedViewportGeometriesEqual(previousGeometry, nextGeometry) &&
+          isStillPinned
+        ) {
           return;
         }
       } else {

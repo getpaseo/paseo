@@ -28,6 +28,14 @@ async function expectChatAtBottom(page: Page): Promise<void> {
     .toBeLessThanOrEqual(72);
 }
 
+async function expectChatExactlyAtBottom(page: Page): Promise<void> {
+  await expect
+    .poll(async () => (await readScrollMetrics(page)).distanceFromBottom, {
+      timeout: 10_000,
+    })
+    .toBeLessThanOrEqual(1);
+}
+
 async function openCompactWorkspace(
   page: Page,
   workspace: Pick<MockAgentWorkspace, "workspaceId">,
@@ -152,6 +160,39 @@ test("a retained streaming chat returns to the bottom and continues following", 
     await expectChatAtBottom(page);
   } finally {
     await Promise.allSettled([longChat.cleanup(), otherWorkspace.cleanup()]);
+  }
+});
+
+test("a retained chat that was following output returns exactly to the bottom on desktop", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  const followingChat = await seedLongMockAgentTimeline({ turns: 30 });
+  const otherChat = await seedLongMockAgentTimeline({ turns: 30 });
+
+  try {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await openAgentTimeline(page, followingChat);
+    await expectTimelinePromptVisible(page, followingChat.newestPrompt);
+    await expectChatExactlyAtBottom(page);
+
+    await switchWorkspaceViaSidebar({
+      page,
+      serverId: getServerId(),
+      workspaceId: otherChat.workspaceId,
+    });
+    await expectTimelinePromptVisible(page, otherChat.newestPrompt);
+    await expectChatExactlyAtBottom(page);
+
+    await switchWorkspaceViaSidebar({
+      page,
+      serverId: getServerId(),
+      workspaceId: followingChat.workspaceId,
+    });
+    await expectTimelinePromptVisible(page, followingChat.newestPrompt);
+    await expectChatExactlyAtBottom(page);
+  } finally {
+    await Promise.allSettled([followingChat.cleanup(), otherChat.cleanup()]);
   }
 });
 
