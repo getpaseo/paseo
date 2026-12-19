@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <optional>
 #include <string>
-#include <string_view>
 #include <vector>
 
 // Shared seam for optional syntax highlighting of fenced code blocks.
@@ -26,8 +25,8 @@
 // Android (Spannable) and iOS (NSAttributedString) address text in UTF-16.
 // Implementations are responsible for converting tree-sitter byte offsets.
 //
-// Token types are the roles of Paseo's syntax themes. tree-sitter capture names
-// are folded onto them by highlightTokenTypeForCapture.
+// Token types are the roles of Paseo's syntax themes. The implementation folds
+// tree-sitter capture names onto them.
 //
 // Both markdown flavors call this seam: the github flavor highlights the code
 // string in its container view, and the commonmark renderers
@@ -82,9 +81,6 @@ struct HighlightLimits {
 constexpr HighlightLimits kCodeBlockLimits{50 * 1024, 2000};
 // A source file opened in a viewer is highlighted once, and may be far longer.
 constexpr HighlightLimits kSourceFileLimits{1024 * 1024, SIZE_MAX};
-
-// The role a highlight query capture paints, nullopt for captures that paint none.
-std::optional<HighlightTokenType> highlightTokenTypeForCapture(std::string_view capture);
 
 // Whether a grammar for this fence info string or language id is compiled in.
 bool isLanguageSupported(const std::string& language);

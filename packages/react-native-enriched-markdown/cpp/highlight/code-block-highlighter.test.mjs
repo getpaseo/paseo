@@ -58,11 +58,6 @@ const DRIVER = `
 int main(int argc, char **argv) {
   std::string command = argv[1];
   std::string argument = argc > 2 ? argv[2] : "";
-  if (command == "capture") {
-    auto type = Markdown::highlightTokenTypeForCapture(argument);
-    std::printf("%d", type ? static_cast<int>(*type) : -1);
-    return 0;
-  }
   if (command == "supported") {
     std::printf("%d", Markdown::isLanguageSupported(argument) ? 1 : 0);
     return 0;
@@ -200,49 +195,44 @@ test('the committed default registry matches the vendored queries', () => {
   }
 });
 
-describe('capture names', () => {
-  const captures = {
-    keyword: ['keyword', 'keyword.function', 'conditional', 'repeat', 'include'],
-    comment: ['comment', 'comment.documentation'],
-    string: ['string', 'string.special', 'character', 'text.literal'],
-    number: ['number', 'float'],
-    literal: ['boolean', 'constant', 'constant.builtin', 'string.special.symbol'],
-    function: ['function', 'function.method', 'function.call', 'method'],
-    definition: ['definition', 'function.definition', 'property.definition'],
-    class: ['constructor', 'class'],
-    type: ['type', 'type.builtin', 'module', 'namespace'],
-    tag: ['tag', 'tag.error'],
-    attribute: ['attribute'],
-    property: ['property', 'field', 'variable.member', 'string.special.key'],
-    variable: ['variable', 'variable.builtin', 'variable.parameter', 'parameter'],
-    operator: ['operator'],
-    punctuation: ['punctuation.bracket', 'punctuation.delimiter', 'delimiter'],
-    regexp: ['regexp', 'regex', 'string.regex', 'string.special.regex'],
-    escape: ['escape', 'string.escape'],
-    meta: ['meta', 'preproc', 'label'],
-    heading: ['heading', 'title', 'text.title', 'markup.heading'],
-    link: ['link_uri', 'link_text', 'text.uri', 'text.reference', 'markup.link'],
-    diffAddition: ['diff.plus', 'addition', 'markup.inserted'],
-    diffDeletion: ['diff.minus', 'deletion', 'markup.deleted'],
+describe('roles', () => {
+  // For each role, source whose grammar paints it: [language, code, the painted text].
+  const sources = {
+    keyword: ['js', 'return 1;', 'return'],
+    comment: ['js', '// note', '// note'],
+    string: ['js', "x = 'a';", "'a'"],
+    number: ['js', 'x = 42;', '42'],
+    literal: ['rb', 'x = :name', ':name'],
+    function: ['js', 'run();', 'run'],
+    definition: ['cs', 'enum Size { Small }', 'Small'],
+    class: ['js', 'new Foo();', 'Foo'],
+    type: ['ts', 'let a: Foo;', 'Foo'],
+    tag: ['html', '<div></div>', 'div'],
+    attribute: ['html', '<a href="x"></a>', 'href'],
+    property: ['json', '{"key": 1}', 'key'],
+    variable: ['js', 'total = 1;', 'total'],
+    operator: ['js', 'a + b;', '+'],
+    punctuation: ['js', 'f(a);', '('],
+    regexp: ['js', 'x = /a+/g;', '/a+/g'],
+    escape: ['py', 'x = "a\\n"', '\\n'],
+    meta: ['c', 'void f(void) { end: return; }', 'end'],
+    heading: ['md', '# Title\n', 'Title'],
+    link: ['md', '[ref]: http://example.com\n', 'http://example.com'],
   };
 
-  test('cover every role', () => {
-    assert.deepEqual(Object.keys(captures), ROLES);
+  test('every role but the two for diffs, which JavaScript paints, comes out of a grammar', () => {
+    const diffRoles = ['diffAddition', 'diffDeletion'];
+    assert.deepEqual(
+      Object.keys(sources),
+      ROLES.filter((role) => !diffRoles.includes(role)),
+    );
   });
 
-  for (const [role, names] of Object.entries(captures)) {
-    test(`${names.join(', ')} paint as ${role}`, () => {
-      for (const name of names) {
-        assert.equal(ROLES[Number(ask('capture', name))], role, name);
-      }
+  for (const [role, [language, code, text]] of Object.entries(sources)) {
+    test(`paints ${text} as ${role} in ${language}`, () => {
+      assert.equal(rolesOf(code, language, text)[0], role);
     });
   }
-
-  test('leave unknown captures alone', () => {
-    for (const name of ['spell', 'embedded', 'none', 'typename']) {
-      assert.equal(ask('capture', name), '-1', name);
-    }
-  });
 });
 
 describe('highlighting', () => {

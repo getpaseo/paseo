@@ -1,8 +1,99 @@
 #include "CodeBlockHighlighter.hpp"
 
+// Stub compiled when the syntax highlighting module is disabled. The real
+// implementation defines the same symbols under ENRICHED_MARKDOWN_CODE_HIGHLIGHT,
+// so exactly one definition exists in any build configuration.
+
+#if !defined(ENRICHED_MARKDOWN_CODE_HIGHLIGHT)
+
+namespace Markdown {
+
+bool isLanguageSupported(const std::string & /*language*/) {
+  return false;
+}
+
+std::optional<std::vector<HighlightToken>> highlightCode(const std::string & /*code*/,
+                                                         const std::string & /*language*/,
+                                                         HighlightLimits /*limits*/) {
+  return std::nullopt;
+}
+
+} // namespace Markdown
+
+#else
+
+#include "CodeBlockLanguages.hpp"
+#include "HighlightGrammars.hpp"
+#include "HighlightQuery.hpp"
+
+#include <tree_sitter/api.h>
+
+#include <algorithm>
+#include <memory>
+#include <string_view>
+
 namespace Markdown {
 
 namespace {
+
+const GrammarEntry *grammarFor(const std::string &language) {
+  const std::string grammarId = canonicalGrammarId(language);
+  return grammarId.empty() ? nullptr : findGrammar(grammarId.c_str());
+}
+
+bool withinLimits(const std::string &code, HighlightLimits limits) {
+  if (code.size() > limits.maxBytes) {
+    return false;
+  }
+  size_t lines = 1;
+  for (char c : code) {
+    if (c == '\n' && ++lines > limits.maxLines) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Precomputes, for every byte offset that starts a code point, the number of
+// UTF-16 code units preceding it. Token boundaries always land on code-point
+// boundaries, so mapping a byte offset is a single lookup. Astral code points
+// (4-byte UTF-8) contribute a surrogate pair (+2).
+std::vector<uint32_t> buildUtf16PrefixMap(const std::string &code) {
+  const size_t n = code.size();
+  std::vector<uint32_t> prefix(n + 1, 0);
+  uint32_t units = 0;
+  size_t i = 0;
+  while (i < n) {
+    unsigned char c = static_cast<unsigned char>(code[i]);
+    size_t len;
+    uint32_t width;
+    if (c < 0x80) {
+      len = 1;
+      width = 1;
+    } else if ((c >> 5) == 0x6) {
+      len = 2;
+      width = 1;
+    } else if ((c >> 4) == 0xE) {
+      len = 3;
+      width = 1;
+    } else if ((c >> 3) == 0x1E) {
+      len = 4;
+      width = 2;
+    } else {
+      len = 1;
+      width = 1;
+    }
+    units += width;
+    for (size_t k = 1; k <= len && i + k <= n; ++k) {
+      prefix[i + k] = units;
+    }
+    i += len;
+  }
+  return prefix;
+}
+
+using ParserPtr = std::unique_ptr<TSParser, decltype(&ts_parser_delete)>;
+using TreePtr = std::unique_ptr<TSTree, decltype(&ts_tree_delete)>;
 
 // Capture names are matched by their longest dotted prefix, so "variable.member"
 // is a property while a bare "variable" is a variable. Names with no entry (for
@@ -79,9 +170,7 @@ constexpr CaptureMapping kCaptureMappings[] = {
     {"markup.deleted", HighlightTokenType::DiffDeletion},
 };
 
-} // namespace
-
-std::optional<HighlightTokenType> highlightTokenTypeForCapture(std::string_view capture) {
+std::optional<HighlightTokenType> roleOfCapture(std::string_view capture) {
   std::optional<HighlightTokenType> type;
   size_t best = 0;
   for (const CaptureMapping &mapping : kCaptureMappings) {
@@ -97,102 +186,6 @@ std::optional<HighlightTokenType> highlightTokenTypeForCapture(std::string_view 
   return type;
 }
 
-} // namespace Markdown
-
-// Stub compiled when the syntax highlighting module is disabled. The real
-// implementation defines the same symbols under ENRICHED_MARKDOWN_CODE_HIGHLIGHT,
-// so exactly one definition exists in any build configuration.
-
-#if !defined(ENRICHED_MARKDOWN_CODE_HIGHLIGHT)
-
-namespace Markdown {
-
-bool isLanguageSupported(const std::string & /*language*/) {
-  return false;
-}
-
-std::optional<std::vector<HighlightToken>> highlightCode(const std::string & /*code*/,
-                                                         const std::string & /*language*/,
-                                                         HighlightLimits /*limits*/) {
-  return std::nullopt;
-}
-
-} // namespace Markdown
-
-#else
-
-#include "CodeBlockLanguages.hpp"
-#include "HighlightGrammars.hpp"
-#include "HighlightQuery.hpp"
-
-#include <tree_sitter/api.h>
-
-#include <algorithm>
-#include <memory>
-
-namespace Markdown {
-
-namespace {
-
-const GrammarEntry *grammarFor(const std::string &language) {
-  const std::string grammarId = canonicalGrammarId(language);
-  return grammarId.empty() ? nullptr : findGrammar(grammarId.c_str());
-}
-
-bool withinLimits(const std::string &code, HighlightLimits limits) {
-  if (code.size() > limits.maxBytes) {
-    return false;
-  }
-  size_t lines = 1;
-  for (char c : code) {
-    if (c == '\n' && ++lines > limits.maxLines) {
-      return false;
-    }
-  }
-  return true;
-}
-
-// Precomputes, for every byte offset that starts a code point, the number of
-// UTF-16 code units preceding it. Token boundaries always land on code-point
-// boundaries, so mapping a byte offset is a single lookup. Astral code points
-// (4-byte UTF-8) contribute a surrogate pair (+2).
-std::vector<uint32_t> buildUtf16PrefixMap(const std::string &code) {
-  const size_t n = code.size();
-  std::vector<uint32_t> prefix(n + 1, 0);
-  uint32_t units = 0;
-  size_t i = 0;
-  while (i < n) {
-    unsigned char c = static_cast<unsigned char>(code[i]);
-    size_t len;
-    uint32_t width;
-    if (c < 0x80) {
-      len = 1;
-      width = 1;
-    } else if ((c >> 5) == 0x6) {
-      len = 2;
-      width = 1;
-    } else if ((c >> 4) == 0xE) {
-      len = 3;
-      width = 1;
-    } else if ((c >> 3) == 0x1E) {
-      len = 4;
-      width = 2;
-    } else {
-      len = 1;
-      width = 1;
-    }
-    units += width;
-    for (size_t k = 1; k <= len && i + k <= n; ++k) {
-      prefix[i + k] = units;
-    }
-    i += len;
-  }
-  return prefix;
-}
-
-using ParserPtr = std::unique_ptr<TSParser, decltype(&ts_parser_delete)>;
-using TreePtr = std::unique_ptr<TSTree, decltype(&ts_tree_delete)>;
-
 constexpr int8_t kPlain = -1;
 
 // The role a capture paints: kPlain clears, nullopt leaves what is there.
@@ -204,7 +197,7 @@ std::optional<int8_t> paintOf(const QueryCapture &capture) {
   }
   // JavaScript names its regex literals only "string.special".
   const bool isRegex = capture.name == "string.special" && capture.nodeType == "regex";
-  const auto type = isRegex ? HighlightTokenType::Regexp : highlightTokenTypeForCapture(capture.name);
+  const auto type = isRegex ? HighlightTokenType::Regexp : roleOfCapture(capture.name);
   if (!type) {
     return std::nullopt;
   }
