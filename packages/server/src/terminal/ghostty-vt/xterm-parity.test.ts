@@ -131,6 +131,7 @@ describe("ghostty replay seen through xterm.js matches xterm.js", () => {
 
     expect(textRows(replayed)).toEqual(textRows(reference));
     expect(replayed.historyRows).toBe(reference.historyRows);
+    expect(replayed.continuesAbove).toEqual(reference.continuesAbove);
     expect(replayed.cursor).toEqual(reference.cursor);
     expect(replayed.modes).toEqual(reference.modes);
     expect(replayed.alternateScreen).toBe(reference.alternateScreen);
