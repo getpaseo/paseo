@@ -28,28 +28,8 @@ async function nodeWithId(testID: string) {
   return driver.nodeWithId(testID, true);
 }
 
-async function captureRaw(tag: number) {
-  let png: string | undefined;
-  await expect
-    .poll(
-      async () => {
-        try {
-          const res = await driver.request<{ png: string }>("screenshot", { tag });
-          png = res.png;
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      { timeout: 10_000, interval: 100 },
-    )
-    .toBe(true);
-  const bytes = Buffer.from(png!, "base64");
-  const { data, info } = await sharp(bytes)
-    .removeAlpha()
-    .raw()
-    .toBuffer({ resolveWithObject: true });
-  return { bytes, data, width: info.width, height: info.height, channels: info.channels };
+function captureRaw(tag: number) {
+  return driver.captureElement(tag);
 }
 
 function diffPixelCount(

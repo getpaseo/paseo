@@ -337,6 +337,12 @@ Run `native.test.ts` from the root with the driver URL/token above and
 Pressable hover callbacks and render props, and hover across nested controls.
 No daemon is needed for this scene.
 
+For the workspace pane page and the sidebar resize cursor, bundle `pane-surface-regression.fixture.js`
+the same way and set `PASEO_GPUI_TEST_SCENE=pane-surface` for `pane-surface.native.test.ts`. The driver does
+not report a node's cursor, so also launch the binary with `RUST_LOG=react_native_gpui::style=debug`, redirect
+its output to a file, and pass that path as `PASEO_GPUI_TEST_APP_LOG`. The renderer prints each cursor it
+resolves there, and the scene gives a cursor to the resize handle alone. No daemon is needed.
+
 On macOS, test WebSocket cleanup against a compiled native executable:
 
 ```sh

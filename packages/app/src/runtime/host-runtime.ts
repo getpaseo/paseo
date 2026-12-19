@@ -127,6 +127,8 @@ import {
   createTimelineReplica,
   createViewedTimelineOwner,
   type TimelineReplica,
+  type TimelineResponseApplyOptions,
+  type TimelineSettledOutcome,
   type ViewedTimelineOwner,
   type ViewedTimelineOwnerPorts,
 } from "@/timeline/viewed-timeline-sync";
@@ -3643,11 +3645,15 @@ export class HostRuntimeStore {
     await replica.prepare(agentId);
   }
 
-  async fetchAgentTimeline(
+  async fetchAgentTimelinePage(
     serverId: string,
     agentId: string,
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
-  ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
+    options?: TimelineResponseApplyOptions,
+  ): Promise<{
+    page: Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
+    outcome: TimelineSettledOutcome;
+  }> {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
     const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
@@ -3656,14 +3662,24 @@ export class HostRuntimeStore {
     for (let attempt = 1; ; attempt += 1) {
       const page = await directory.fetchTimeline(agentId, request);
       if (!owner || useSessionStore.getState().sessions[serverId]?.viewedTimelineSync !== owner) {
-        return page;
+        return { page, outcome: "discarded" };
       }
       owner.flushStreamAgent(agentId);
-      if (owner.applyTimelineResponse(page) !== "stale") return page;
+      const outcome = owner.applyTimelineResponse(page, options);
+      if (outcome !== "stale") return { page, outcome };
       if (attempt === MAX_STALE_TIMELINE_PAGE_ATTEMPTS) {
         throw new Error(`Timeline page for ${agentId} stayed behind a rewind`);
       }
     }
+  }
+
+  async fetchAgentTimeline(
+    serverId: string,
+    agentId: string,
+    request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+  ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
+    const { page } = await this.fetchAgentTimelinePage(serverId, agentId, request);
+    return page;
   }
 
   createViewedTimelineOwner(
