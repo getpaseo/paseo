@@ -948,10 +948,7 @@ function isTargetOpenAsTab(layout: WorkspaceLayout | undefined, target: Workspac
   if (!layout) return false;
   const resourceKey = panelResourceKey(target);
   return Boolean(
-    findTabMatching(
-      layout.root,
-      (tab) => tab.target.kind === target.kind && panelResourceKey(tab.target) === resourceKey,
-    ),
+    findTabMatching(layout.root, (tab) => panelResourceKey(tab.target) === resourceKey),
   );
 }
 

@@ -1294,17 +1294,7 @@ export function collectAllTabs(root: SplitNode): WorkspaceTab[] {
 }
 
 export function findTabById(root: SplitNode, tabId: string): WorkspaceTab | undefined {
-  const internal = asInternalNode(root);
-  if (internal.kind === "pane") {
-    const { tabIds, tabs } = internal.pane;
-    const candidate = tabs[tabIds.indexOf(tabId)];
-    return candidate?.tabId === tabId ? candidate : undefined;
-  }
-  for (const child of internal.group.children) {
-    const tab = findTabById(child, tabId);
-    if (tab) return tab;
-  }
-  return undefined;
+  return findTabMatching(root, (tab) => tab.tabId === tabId);
 }
 
 export function findTabMatching(
@@ -1644,12 +1634,7 @@ function findExistingTabForTarget(root: SplitNodeInternal, target: WorkspaceTabT
     return null;
   }
   const targetIdentity = panelResourceKey(target);
-  return (
-    findTabMatching(
-      root,
-      (tab) => tab.target.kind === target.kind && panelResourceKey(tab.target) === targetIdentity,
-    ) ?? null
-  );
+  return findTabMatching(root, (tab) => panelResourceKey(tab.target) === targetIdentity) ?? null;
 }
 
 function updateExistingTabTarget(
