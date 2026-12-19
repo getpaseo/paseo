@@ -126,7 +126,7 @@ function mountList(heldRowId: string) {
   };
   // Small steps: a large jump suspends LegendList's anchoring until the rows re-measure.
   const scrollTo = async (offset: number) => {
-    // react-native-web reports the offset again from a 100ms timer after a scroll event. That report
+    // react-native-web reports the offset again from a timer after a scroll event. That report
     // carries the DOM's offset, so one that arrives after a row grows overwrites LegendList's
     // adjustment. Each step fires the timer itself, so none is pending when this returns.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -137,7 +137,7 @@ function mountList(heldRowId: string) {
         scroller.scrollTop = step;
         await scrolled;
         act(() => {
-          vi.advanceTimersByTime(100);
+          vi.runOnlyPendingTimers();
         });
         await expect
           .poll(() => Math.abs((listRef.current?.getState().scroll ?? -1) - step))
