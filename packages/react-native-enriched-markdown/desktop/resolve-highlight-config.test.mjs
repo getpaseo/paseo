@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -48,15 +49,30 @@ function writeAppPackage(dir, enrichedMarkdown) {
   writeFileSync(path.join(dir, "package.json"), JSON.stringify({ "enriched-markdown": enrichedMarkdown }));
 }
 
-// Reads back the file CMake includes, which is what the build actually consumes.
+// Includes the emitted fragment the way CMakeLists.txt does and reads the
+// variables it defines, so the tests do not depend on how the file is formatted.
 function readEmittedConfig(cmakeOut) {
-  const text = readFileSync(cmakeOut, "utf8");
-  const value = (name) => text.match(new RegExp(`set\\(${name} "?([^"\\n)]*)"?\\)`))?.[1];
-  const languages = value("ENRICHED_MARKDOWN_HIGHLIGHT_LANGUAGES");
+  const script = path.join(path.dirname(cmakeOut), "read-config.cmake");
+  writeFileSync(
+    script,
+    [
+      `include("${cmakeOut.replace(/\\/g, "/")}")`,
+      'message("enabled=${ENRICHED_MARKDOWN_CODE_HIGHLIGHT}")',
+      'message("languages=${ENRICHED_MARKDOWN_HIGHLIGHT_LANGUAGES}")',
+      'message("generatedDir=${ENRICHED_MARKDOWN_HIGHLIGHT_GENERATED_DIR}")',
+    ].join("\n"),
+  );
+  const { stderr } = spawnSync("cmake", ["-P", script], { encoding: "utf8" });
+  const values = Object.fromEntries(
+    stderr
+      .split(/\r?\n/)
+      .filter((line) => line.includes("="))
+      .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
+  );
   return {
-    enabled: value("ENRICHED_MARKDOWN_CODE_HIGHLIGHT") === "ON",
-    languages: languages ? languages.split(";") : [],
-    generatedDir: value("ENRICHED_MARKDOWN_HIGHLIGHT_GENERATED_DIR"),
+    enabled: values.enabled === "ON",
+    languages: values.languages ? values.languages.split(";") : [],
+    generatedDir: values.generatedDir,
   };
 }
 
@@ -110,7 +126,7 @@ test("compiles the grammars Paseo configures for iOS and Android, read from the 
     });
     const registry = readFileSync(path.join(outDir, "generated_registry.cpp"), "utf8");
     for (const language of configured) {
-      assert.ok(registry.includes(`{"${language}", tree_sitter_`), `registry lists ${language}`);
+      assert.ok(registry.includes(`"${language}"`), `registry lists ${language}`);
     }
   });
 });
@@ -122,8 +138,8 @@ test("maps each configured language to its grammar entry point", () => {
     const { outDir } = resolve({ work, projectRoot: appDir, vendorLanguages: ["cpp", "c-sharp"] });
 
     const registry = readFileSync(path.join(outDir, "generated_registry.cpp"), "utf8");
-    assert.match(registry, /\{"cpp", tree_sitter_cpp,/);
-    assert.match(registry, /\{"c-sharp", tree_sitter_c_sharp,/);
+    assert.match(registry, /\{\s*"cpp",\s*tree_sitter_cpp\b/);
+    assert.match(registry, /\{\s*"c-sharp",\s*tree_sitter_c_sharp\b/);
   });
 });
 

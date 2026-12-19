@@ -14,11 +14,9 @@ import { fileURLToPath } from "node:url";
 const LOG_PREFIX = "[react-native-enriched-markdown]";
 const here = path.dirname(fileURLToPath(import.meta.url));
 
-const PACKAGE_PATHS = {
-  manifestPath: path.join(here, "../cpp/highlight/grammar-versions.json"),
-  vendorDir: path.join(here, "../cpp/highlight/vendor"),
-  genRegistryPath: path.join(here, "../cpp/highlight/gen-registry.mjs"),
-};
+const DEFAULT_MANIFEST_PATH = path.join(here, "../cpp/highlight/grammar-versions.json");
+const DEFAULT_VENDOR_DIR = path.join(here, "../cpp/highlight/vendor");
+const GEN_REGISTRY_PATH = path.join(here, "../cpp/highlight/gen-registry.mjs");
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
@@ -69,9 +67,8 @@ export function resolveDesktopHighlightConfig({
   projectRoot,
   outDir,
   cmakeOut,
-  manifestPath = PACKAGE_PATHS.manifestPath,
-  vendorDir = PACKAGE_PATHS.vendorDir,
-  genRegistryPath = PACKAGE_PATHS.genRegistryPath,
+  manifestPath = DEFAULT_MANIFEST_PATH,
+  vendorDir = DEFAULT_VENDOR_DIR,
 }) {
   const defaults = loadDefaultLanguages(manifestPath);
   const { config, watchedFiles } = findConsumerConfig(projectRoot);
@@ -99,7 +96,7 @@ export function resolveDesktopHighlightConfig({
       execFileSync(
         process.execPath,
         [
-          genRegistryPath,
+          GEN_REGISTRY_PATH,
           "--vendor-dir",
           vendorDir,
           "--languages",
@@ -118,7 +115,7 @@ export function resolveDesktopHighlightConfig({
   const configureDependencies = [
     ...watchedFiles,
     manifestPath,
-    genRegistryPath,
+    GEN_REGISTRY_PATH,
     fileURLToPath(import.meta.url),
   ];
   fs.mkdirSync(path.dirname(cmakeOut), { recursive: true });
@@ -132,8 +129,6 @@ export function resolveDesktopHighlightConfig({
       "",
     ].join("\n"),
   );
-
-  return { enabled, languages: enabled ? languages : [], generatedDir };
 }
 
 const isEntrypoint =
