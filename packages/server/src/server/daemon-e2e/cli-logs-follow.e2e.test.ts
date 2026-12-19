@@ -75,7 +75,7 @@ async function expectFollowTranscript({
   }
 }
 
-test("logs preserves saved notifications in text and JSON and follows live text", async () => {
+test("logs shows error notifications in text and preserves every level in JSON", async () => {
   const daemon = await createTestPaseoDaemon();
   const client = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
   try {
@@ -93,18 +93,20 @@ test("logs preserves saved notifications in text and JSON and follows live text"
     for (const item of history) await daemon.daemon.agentManager.appendTimelineItem(agent.id, item);
     const command = logsCommand({ daemon, agentId: agent.id });
     const { cliArgs, env } = command;
-    const text = await promisify(execFile)(
-      process.execPath,
-      [...cliArgs, "--tail", "100", "--no-color"],
-      { env },
+    async function readLogs(...args: string[]) {
+      const { stdout } = await promisify(execFile)(process.execPath, [...cliArgs, ...args], {
+        env,
+      });
+      return stdout;
+    }
+    expect(await readLogs("--tail", "100", "--no-color")).toBe(
+      "[Error] Policy rejected.\nRemove the blocked token.\n",
     );
-    expect(text.stdout).toBe(
-      "[Error] Policy rejected.\nRemove the blocked token.\n[Warning] Retry required.\n[Info] Ready to retry.\n",
-    );
-    const json = await promisify(execFile)(process.execPath, [...cliArgs, "--json"], { env });
-    expect(JSON.parse(json.stdout)).toEqual({ agentId: agent.id, items: history });
-    const tail = await promisify(execFile)(process.execPath, [...cliArgs, "--tail", "1"], { env });
-    expect(tail.stdout).toBe("[Info] Ready to retry.\n");
+    expect(JSON.parse(await readLogs("--json"))).toEqual({
+      agentId: agent.id,
+      items: history,
+    });
+    expect(await readLogs("--tail", "1")).not.toContain("Policy rejected.");
 
     await expectFollowTranscript({
       command,

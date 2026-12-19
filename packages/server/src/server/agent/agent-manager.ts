@@ -1,4 +1,3 @@
-import { formatSystemError } from "./system-error.js";
 import { setImmediate } from "node:timers/promises";
 import type {
   AttachedAgentTool,
@@ -1007,6 +1006,7 @@ type SessionEventQueueItem =
 
 const MAX_PROVIDER_SUBAGENT_TIMELINE_BATCH = 256;
 
+const SYSTEM_ERROR_PREFIX = "[System Error]";
 const HISTORY_SAVE_ERROR_PREFIX = "Conversation history could not be saved";
 
 function normalizePersistenceForConfig(
@@ -8996,11 +8996,12 @@ export class AgentManager {
       return;
     }
 
-    const text = formatSystemError(message);
-    if (!text) {
+    const normalized = message.trim();
+    if (!normalized) {
       return;
     }
 
+    const text = `${SYSTEM_ERROR_PREFIX} ${normalized}`;
     const lastItem = await this.timeline.lastItem({ agentId: agent.id });
     if (lastItem?.type === "assistant_message" && lastItem.text === text) {
       return;

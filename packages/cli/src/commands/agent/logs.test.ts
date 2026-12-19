@@ -160,54 +160,39 @@ function collect(items: readonly AgentTimelineItem[], turnId?: string): string {
 }
 
 describe("createFollowTranscriptWriter", () => {
-  it("matches the last printed notification until the stream ends", () => {
-    const notification = { type: "notification", level: "error", message: "Retry." } as const;
-    const echo = { type: "assistant_message", text: "[System Error] Retry." } as const;
-    const chunks: string[] = [];
-    const writer = createFollowTranscriptWriter((chunk) => chunks.push(chunk), undefined, {
-      items: [notification],
-      tailCount: 1,
-    });
-    writer.push(echo);
-    expect(chunks.join("")).toBe("[Error] Retry.\n");
-    writer.push(notification);
-    writer.end();
-    writer.push(echo);
-    writer.end();
-    expect(chunks.join("")).toBe("[Error] Retry.\n[Error] Retry.\n[System Error] Retry.\n");
+  it("keeps matching command output after each rejection in saved and followed logs", () => {
+    const rejection = {
+      type: "notification",
+      level: "error",
+      message: "Retry.",
+    } as const;
+    const output = {
+      type: "assistant_message",
+      text: "[System Error] Retry.",
+    } as const;
+    const items = [rejection, output, rejection, output];
+    const pair = "[Error] Retry.\n[System Error] Retry.";
+    expect.soft(formatAgentActivityTranscript(items)).toBe([pair, pair].join("\n"));
+    expect(collect(items)).toBe([pair, pair, ""].join("\n"));
   });
 
-  it("prints a rejected hook once and preserves a distinct system error", () => {
-    const items: AgentTimelineItem[] = [
-      { type: "user_message", text: "Disallowed prompt" },
-      { type: "notification", level: "error", message: "Retry." },
-      { type: "assistant_message", text: "[System Error] Retry." },
-      { type: "notification", level: "error", message: "Invalid." },
-      { type: "assistant_message", text: "[System Error] Offline." },
-    ];
-    const transcript =
-      "[User] Disallowed prompt\n[Error] Retry.\n[Error] Invalid.\n[System Error] Offline.";
-    expect.soft(formatAgentActivityTranscript(items)).toBe(transcript);
-    expect(collect(items)).toBe(transcript + "\n");
-  });
-
-  it.each([
-    ["error", "Error"],
-    ["warning", "Warning"],
-    ["info", "Info"],
-  ] as const)("preserves %s notifications between streamed messages", (level, label) => {
+  it("preserves multiline error notifications between streamed messages", () => {
     const items: AgentTimelineItem[] = [
       { type: "assistant_message", text: "Before.", messageId: "msg_1" },
-      { type: "notification", level, message: "First line.\nSecond line." },
+      {
+        type: "notification",
+        level: "error",
+        message: "First line.\nSecond line.",
+      },
       { type: "error", message: "Existing error." },
       { type: "assistant_message", text: "After.", messageId: "msg_2" },
     ];
-    const transcript = `Before.\n[${label}] First line.\nSecond line.\n[Error] Existing error.\nAfter.`;
+    const transcript = `Before.\n[Error] First line.\nSecond line.\n[Error] Existing error.\nAfter.`;
 
     expect(formatAgentActivityTranscript(items)).toBe(transcript);
     expect(collect(items)).toBe(`${transcript}\n`);
     expect(formatAgentActivityTranscript(items, 3)).toBe(
-      `[${label}] First line.\nSecond line.\n[Error] Existing error.\nAfter.`,
+      `[Error] First line.\nSecond line.\n[Error] Existing error.\nAfter.`,
     );
     expect(formatAgentActivityTranscript(items, 0)).toBe("");
   });

@@ -22,7 +22,6 @@ import {
   curateAgentActivity,
   curateProjectedActivityEntries,
   projectAgentActivityItems,
-  createActivityTextFilter,
 } from "@getpaseo/server/agent-activity";
 
 export function addLogsOptions(cmd: Command): Command {
@@ -155,10 +154,10 @@ export function formatAgentActivityTranscript(
   if (tailCount === 0) {
     return "";
   }
-  return curateAgentActivity(
-    timelineItems,
-    tailCount !== undefined ? { maxItems: tailCount } : undefined,
-  );
+  return curateAgentActivity(timelineItems, {
+    maxItems: tailCount,
+    includeErrorNotifications: true,
+  });
 }
 
 /**
@@ -237,7 +236,9 @@ export function createFollowTranscriptWriter(
     const projected = projectAgentActivityItems(history.items);
     historyItems = selectTailItems(projected, history.tailCount);
   }
-  const historyTranscript = curateProjectedActivityEntries(historyItems)
+  const historyTranscript = curateProjectedActivityEntries(historyItems, {
+    includeErrorNotifications: true,
+  })
     .map((entry) => entry.text)
     .join("\n");
   if (historyTranscript && historyTranscript !== NO_ACTIVITY_MESSAGE) {
@@ -250,7 +251,6 @@ export function createFollowTranscriptWriter(
       toolRows.set(item.callId, formatAgentActivityTranscript([item]));
     }
   }
-  const textFilter = createActivityTextFilter(historyItems);
   let pending: PendingStreamingText | null = null;
 
   const emit = (chain: PendingStreamingText, text: string): void => {
@@ -318,7 +318,7 @@ export function createFollowTranscriptWriter(
 
   return {
     push(item, turnId) {
-      if (!textFilter.accept({ item, included: matchesFilter(item, filter) })) {
+      if (!matchesFilter(item, filter)) {
         closePending();
         return;
       }
@@ -340,7 +340,6 @@ export function createFollowTranscriptWriter(
     },
     end() {
       toolRows.clear();
-      textFilter.reset();
       closePending();
     },
   };

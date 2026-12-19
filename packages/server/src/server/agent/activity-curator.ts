@@ -1,4 +1,3 @@
-import { formatSystemError } from "./system-error.js";
 import type { AgentTimelineItem, ToolCallTimelineItem } from "./agent-sdk-types.js";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
@@ -22,6 +21,7 @@ const FORK_CONTEXT_KINDS: readonly AgentTimelineItem["type"][] = [
 ];
 
 interface ActivityCuratorOptions {
+  includeErrorNotifications?: boolean;
   maxItems?: number;
   labelAssistantMessages?: boolean;
   includeKinds?: readonly AgentTimelineItem["type"][];
@@ -100,6 +100,12 @@ export function projectAgentActivityItems(
 }
 
 function shouldIncludeItem(item: AgentTimelineItem, options?: ActivityCuratorOptions): boolean {
+  if (
+    item.type === "notification" &&
+    (!options?.includeErrorNotifications || item.level !== "error")
+  ) {
+    return false;
+  }
   if (!options?.includeKinds) {
     return true;
   }
@@ -155,39 +161,21 @@ function appendToolCallEntries(
     appendBody(entries, call.detail.text);
 }
 
-function expectedSystemError(item: AgentTimelineItem | undefined): string | undefined {
-  return item?.type === "notification" && item.level === "error"
-    ? formatSystemError(item.message)
-    : undefined;
-}
-
-export function createActivityTextFilter(history: readonly AgentTimelineItem[] = []) {
-  let expected = expectedSystemError(history.at(-1));
-  return {
-    accept({ item, included }: { item: AgentTimelineItem; included: boolean }): boolean {
-      const duplicate =
-        item.type === "assistant_message" && item.messageId === undefined && item.text === expected;
-      expected = included ? expectedSystemError(item) : undefined;
-      return included && !duplicate;
-    },
-    reset() {
-      expected = undefined;
-    },
-  };
-}
-
 export function curateProjectedActivityEntries(
   items: readonly AgentTimelineItem[],
   options?: ActivityCuratorOptions,
 ): ActivityEntry[] {
+  if (items.length === 0) {
+    return [];
+  }
+
   const maxItems = options?.maxItems ?? DEFAULT_MAX_ITEMS;
   const recentItems = maxItems > 0 && items.length > maxItems ? items.slice(-maxItems) : items;
 
   const entries: ActivityEntry[] = [];
 
-  const filter = createActivityTextFilter();
   for (const item of recentItems) {
-    if (!filter.accept({ item, included: shouldIncludeItem(item, options) })) {
+    if (!shouldIncludeItem(item, options)) {
       continue;
     }
 
@@ -210,14 +198,10 @@ export function curateProjectedActivityEntries(
           entries.push(activityEntry(text));
         }
         break;
+      case "notification":
       case "error":
         entries.push(activityEntry(`[Error] ${item.message}`));
         break;
-      case "notification": {
-        const label = { info: "Info", warning: "Warning", error: "Error" }[item.level];
-        entries.push(activityEntry(`[${label}] ${item.message}`));
-        break;
-      }
       case "compaction":
         // A compaction opens a marker when it starts and closes it when it ends.
         if (item.status === "completed") entries.push(activityEntry("[Compacted]"));

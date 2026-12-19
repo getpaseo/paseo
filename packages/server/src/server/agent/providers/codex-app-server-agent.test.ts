@@ -1,4 +1,3 @@
-import { curateAgentActivity } from "../activity-curator.js";
 import { describe, expect, test, vi } from "vitest";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { buildVoiceModeToolPolicy } from "../../voice-config.js";
@@ -295,11 +294,7 @@ describe("Codex prompt hook rejection", () => {
         appServer.completeTurn();
         await failure;
 
-        const timeline = await manager.getTimeline(agent.id);
-        expect(curateAgentActivity(timeline)).toBe(
-          "[User] Disallowed prompt\n[Error] Remove the disallowed text and retry.",
-        );
-        expect(timeline).toEqual([
+        expect(await manager.getTimeline(agent.id)).toEqual([
           {
             type: "user_message",
             text: "Disallowed prompt",
