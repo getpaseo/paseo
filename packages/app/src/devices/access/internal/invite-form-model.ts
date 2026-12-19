@@ -173,8 +173,8 @@ function linksFor(token: string, endpoints: InviteEndpoints): Links {
     .map((endpoint) => compose(null, endpoint).direct)
     .find((link) => link !== undefined);
   return {
-    // The app link opens Paseo already paired. The relay URI is for a CLI or SDK client.
-    relay: relay.app ?? relay.relay,
+    // The app link opens Paseo already paired.
+    relay: relay.app,
     direct: firstDirect,
     tailscale: compose(null, endpoints.tailscaleEndpoint).direct,
   };

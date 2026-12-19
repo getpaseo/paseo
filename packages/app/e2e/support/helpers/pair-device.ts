@@ -565,8 +565,8 @@ export async function expectEnableRelayFailure(
 ): Promise<void> {
   const writesBefore = configWrites();
   await page.getByRole("button", { name: "Enable relay", exact: true }).click();
+  await expect.poll(configWrites).toBe(writesBefore + 1);
   await expect(page.getByTestId("pair-or-invite-relay-off")).toContainText(expectedError);
-  expect(configWrites()).toBe(writesBefore + 1);
   await expect(page.getByRole("button", { name: "Enable relay", exact: true })).toBeEnabled();
   await expect(page.getByRole("img", { name: "Pairing QR code" })).toHaveCount(0);
 }

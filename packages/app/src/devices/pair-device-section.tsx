@@ -1,4 +1,3 @@
-import { useCallback } from "react";
 import { Text, View } from "react-native";
 import Network from "lucide-react-native/icons/network";
 import RotateCw from "lucide-react-native/icons/rotate-cw";
@@ -50,30 +49,22 @@ export function PairDeviceSection({ serverId, onClose, onOpenPassword }: PairDev
   const isDisconnected =
     runtimeSnapshot?.connectionStatus === "offline" ||
     runtimeSnapshot?.connectionStatus === "error";
-  const { supportsPairingRpc, canConfigureRelay, pairingQuery, enableRelay } =
-    useRelayPairing(serverId);
+  const { canConfigureRelay, offer, retry, enableRelay } = useRelayPairing(serverId);
   const serverFeatures = serverInfo?.features ?? client?.getLastServerInfoMessage()?.features;
   const canSetPassword = canOfferSetPassword(serverInfo, serverFeatures, onOpenPassword);
-
-  const { refetch, isPending, error, data: offer } = pairingQuery;
-  const { mutate: mutateEnableRelay } = enableRelay;
-  const handleRetry = useCallback(() => {
-    void refetch();
-  }, [refetch]);
-  const handleEnableRelay = useCallback(() => mutateEnableRelay(), [mutateEnableRelay]);
 
   return (
     <View testID="pair-device-content">
       <PairDeviceBody
-        isPending={supportsPairingRpc && isPending}
+        isPending={offer.status === "loading" || offer.status === "idle"}
         isDisconnected={isDisconnected}
-        error={error}
-        offer={offer}
+        error={offer.status === "error" ? offer.error : null}
+        offer={offer.status === "ready" ? offer : undefined}
         canConfigureRelay={canConfigureRelay}
         enablePending={enableRelay.isPending}
         enableError={enableRelay.error}
-        onRetry={handleRetry}
-        onEnableRelay={handleEnableRelay}
+        onRetry={retry}
+        onEnableRelay={enableRelay.enable}
         onClose={onClose}
         passwordConfigured={serverInfo?.passwordConfigured === true}
         canSetPassword={canSetPassword}

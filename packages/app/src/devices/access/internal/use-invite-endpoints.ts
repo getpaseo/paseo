@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
 import { useFetchQuery } from "@/data/query";
-import { useRelayPairing } from "@/devices/use-relay-pairing";
+import { useRelayPairing, type RelayEnabling } from "@/devices/use-relay-pairing";
 import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { InviteEndpoints } from "./invite-form-model";
@@ -44,7 +44,7 @@ function directEndpointsOf(
  */
 export function useInviteEndpoints(serverId: string): {
   endpoints: InviteEndpoints | null;
-  enableRelay: ReturnType<typeof useRelayPairing>["enableRelay"];
+  enableRelay: RelayEnabling;
 } {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
@@ -54,8 +54,7 @@ export function useInviteEndpoints(serverId: string): {
   const passwordConfigured = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.passwordConfigured === true,
   );
-  const { supportsPairingRpc, canConfigureRelay, pairingQuery, enableRelay } =
-    useRelayPairing(serverId);
+  const { canConfigureRelay, offer, enableRelay } = useRelayPairing(serverId);
 
   const statusQuery = useFetchQuery({
     queryKey: ["invite-endpoints-status", serverId, epoch],
@@ -71,13 +70,12 @@ export function useInviteEndpoints(serverId: string): {
 
   const accessQuery = useAccessStatus(serverId, true);
 
-  const waitingOnRelay =
-    supportsPairingRpc && pairingQuery.isPending && pairingQuery.fetchStatus !== "idle";
+  const waitingOnRelay = offer.status === "loading";
   // The listeners change while the sheet is closed (Tailscale on Devices, a restart), so the
   // answer cached from the last open is never offered: the form waits for this open's read, and a
   // read that failed leaves no addresses rather than the stale ones.
   const waitingOnStatus = statusQuery.isFetching || accessQuery.isFetching;
-  const offer = pairingQuery.data;
+  const relayOffer = offer.status === "ready" ? offer : null;
   const status = statusQuery.isError ? undefined : statusQuery.data;
 
   const endpoints = useMemo<InviteEndpoints | null>(() => {
@@ -93,8 +91,8 @@ export function useInviteEndpoints(serverId: string): {
             passwordConfigured,
           }
         : null,
-      relayPairingUrl: offer?.relayEnabled && offer.url ? offer.url : null,
-      canEnableRelay: canConfigureRelay && offer?.relayEnabled === false,
+      relayPairingUrl: relayOffer?.relayEnabled && relayOffer.url ? relayOffer.url : null,
+      canEnableRelay: canConfigureRelay && relayOffer?.relayEnabled === false,
       directEndpoints: directEndpointsOf(status, tailscaleAddress),
       tailscaleEndpoint: tailscaleAddress ? { hostPort: tailscaleAddress, useTls: false } : null,
     };
@@ -102,7 +100,7 @@ export function useInviteEndpoints(serverId: string): {
     accessQuery.data,
     accessQuery.isError,
     canConfigureRelay,
-    offer,
+    relayOffer,
     passwordConfigured,
     status,
     waitingOnRelay,

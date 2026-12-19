@@ -212,8 +212,7 @@ function submitErrorMessage(error: InviteSubmitError, t: TFunction): string {
 
 function RelayOffAlert({ enableRelay }: { enableRelay: InviteForm["enableRelay"] }) {
   const { t } = useTranslation();
-  const { mutate, isPending, error } = enableRelay;
-  const handleEnable = useCallback(() => mutate(), [mutate]);
+  const { enable, isPending, error } = enableRelay;
   return (
     <Alert
       size="sm"
@@ -225,7 +224,7 @@ function RelayOffAlert({ enableRelay }: { enableRelay: InviteForm["enableRelay"]
         size="sm"
         variant="outline"
         loading={isPending}
-        onPress={handleEnable}
+        onPress={enable}
         testID="pair-or-invite-enable-relay"
       >
         {isPending ? t("pairing.device.enablingRelay") : t("pairing.device.enableRelay")}

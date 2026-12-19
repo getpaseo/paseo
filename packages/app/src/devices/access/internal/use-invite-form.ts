@@ -8,12 +8,13 @@ import {
   type InviteFormState,
   type InviteTargetAccount,
 } from "./invite-form-model";
+import type { RelayEnabling } from "@/devices/use-relay-pairing";
 import { useInviteEndpoints } from "./use-invite-endpoints";
 
 export interface InviteForm {
   model: InviteFormModel;
   state: InviteFormState;
-  enableRelay: ReturnType<typeof useInviteEndpoints>["enableRelay"];
+  enableRelay: RelayEnabling;
 }
 
 /**
