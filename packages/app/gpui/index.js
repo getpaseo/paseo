@@ -5,8 +5,11 @@ import React from "react";
 import { AppRegistry } from "react-native";
 import { UnistylesProvider } from "./adapters/unistyles";
 import { RootApp } from "../src/root-app";
+import { startAppPluginCatalogSync } from "../src/plugins/start-app-catalog-sync";
 import { hydrateLastWorkspaceSelection } from "../src/stores/navigation-active-workspace-store";
 
+// Without this nothing fetches the plugin catalog or queues execution approvals (index.ts does it for Expo).
+startAppPluginCatalogSync();
 // Startup routing waits for the remembered workspace; start reading it before the first render.
 void hydrateLastWorkspaceSelection();
 
