@@ -2406,6 +2406,43 @@ it("completes a replay larger than the socket budget while a sibling stays usabl
   expect(manager.getTerminal(sibling.id)?.id).toBe(sibling.id);
 }, 60000);
 
+/**
+ * Wraps a manager so every replay it serves is remembered with the history count its own
+ * snapshot reported. Frames that reach a viewer do not carry that count on every delivery path.
+ */
+function recordReplays(terminalManager: DaemonTerminalManager) {
+  const replays: Array<{ retainedHistoryLines: number; data: Buffer }> = [];
+  const recording: DaemonTerminalManager = Object.create(terminalManager, {
+    replayTerminal: {
+      value: async (
+        ...[id, options, sink]: Parameters<DaemonTerminalManager["replayTerminal"]>
+      ) => {
+        const chunks: Uint8Array[] = [];
+        const metadata = await terminalManager.replayTerminal(id, options, (event) => {
+          if (event.type === "data") chunks.push(event.data);
+          sink(event);
+        });
+        if (metadata) {
+          replays.push({
+            retainedHistoryLines: metadata.retainedHistoryLines,
+            data: Buffer.concat(chunks),
+          });
+        }
+        return metadata;
+      },
+    },
+  });
+  return {
+    manager: recording,
+    /** The history count the worker reported for the snapshot that produced these exact bytes. */
+    retainedHistoryOf(payload: Uint8Array): number {
+      const replay = replays.find((candidate) => candidate.data.equals(payload));
+      if (!replay) throw new Error("No replay produced this payload");
+      return replay.retainedHistoryLines;
+    },
+  };
+}
+
 function terminalViewers(
   terminalManager: DaemonTerminalManager,
   terminalId: string,
@@ -2436,30 +2473,8 @@ function terminalViewers(
       }
     },
   );
-  // Each replay the controller asks for, with the history count its own snapshot reported.
-  const replays: Array<{ retainedHistoryLines: number; data: Buffer }> = [];
-  const recordingManager: DaemonTerminalManager = Object.create(terminalManager, {
-    replayTerminal: {
-      value: async (
-        ...[id, options, sink]: Parameters<DaemonTerminalManager["replayTerminal"]>
-      ) => {
-        const chunks: Uint8Array[] = [];
-        const metadata = await terminalManager.replayTerminal(id, options, (event) => {
-          if (event.type === "data") chunks.push(event.data);
-          sink(event);
-        });
-        if (metadata) {
-          replays.push({
-            retainedHistoryLines: metadata.retainedHistoryLines,
-            data: Buffer.concat(chunks),
-          });
-        }
-        return metadata;
-      },
-    },
-  });
   const controller = new TerminalSessionController({
-    terminalManager: recordingManager,
+    terminalManager,
     emit: (message) => {
       delivery.reply(message);
     },
@@ -2479,12 +2494,6 @@ function terminalViewers(
     },
     started: () => started,
     finish,
-    /** The history count the worker reported for the snapshot that produced these exact bytes. */
-    retainedHistoryOf(payload: Uint8Array): number {
-      const replay = replays.find((candidate) => candidate.data.equals(payload));
-      if (!replay) throw new Error("No replay produced this payload");
-      return replay.retainedHistoryLines;
-    },
     async attach(
       source: object,
       requestId: string,
@@ -2998,7 +3007,8 @@ it.each([false, true])(
       phone = {},
       fresh = {};
     let pressure = false;
-    const viewers = terminalViewers(manager, session.id, chunked, (source) =>
+    const replays = recordReplays(manager);
+    const viewers = terminalViewers(replays.manager, session.id, chunked, (source) =>
       source === phone && pressure ? 8 * 1024 * 1024 : 0,
     );
     const restore = { mode: "full-snapshot" as const, scrollbackLines: 10000 };
@@ -3042,7 +3052,7 @@ it.each([false, true])(
         15000,
       );
       const initial = payloads(phone)[0]!;
-      expect((await parse(initial)).history).toBe(viewers.retainedHistoryOf(initial));
+      expect((await parse(initial)).history).toBe(replays.retainedHistoryOf(initial));
       pressure = true;
       session.send({ type: "input", data: "BURST" });
       await waitForCondition(() => payloads(phone).length >= 2, 15000);
@@ -3107,7 +3117,7 @@ it.each([false, true])(
       await waitForCondition(() => payloads(fresh).length === 1, 15000);
       const reattached = await parse(payloads(fresh)[0]!);
       // Each replay shows all the history its own snapshot reported.
-      expect(reattached.history).toBe(viewers.retainedHistoryOf(payloads(fresh)[0]!));
+      expect(reattached.history).toBe(replays.retainedHistoryOf(payloads(fresh)[0]!));
       expect(reattached.text).toContain("row-16049");
       expect(reattached.text).toContain("ECHO:AFTER-CATCH-UP");
       expect(viewers.ended(desktop)).toHaveLength(0);
