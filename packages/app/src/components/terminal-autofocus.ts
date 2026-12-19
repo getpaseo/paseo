@@ -24,12 +24,9 @@ export function requestTerminalAutofocus(requestTerminalFocus: () => void) {
     if (retryFrame !== null) window.cancelAnimationFrame(retryFrame);
   }
   function handleFocusIn(): void {
-    // Moving within the overlay does not replace the deferred workspace focus owner.
-    if (originalSurface) {
-      if (!originalSurface.contains(document.activeElement)) stopRetrying();
-    } else if (!hasFocusManagingOverlay()) {
-      stopRetrying();
-    }
+    // A dialog can open a focus-trapping menu in a separate portal.
+    if (hasFocusManagingOverlay() || originalSurface?.contains(document.activeElement)) return;
+    stopRetrying();
   }
   function scheduleRetry(): void {
     if (retryFrame !== null) return;
