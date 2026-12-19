@@ -32,13 +32,17 @@ export interface FilePanelResolution<Candidate> {
 }
 
 export function filePanelExtension(path: string): string {
-  const name = filePanelBasename(path);
+  return extensionOfName(filePanelBasename(path));
+}
+
+function extensionOfName(name: string): string {
   const dot = name.lastIndexOf(".");
   return dot < 0 ? "" : name.slice(dot + 1).toLowerCase();
 }
 
 function filePanelBasename(path: string): string {
-  return path.trim().split(/[\\/]/).pop() ?? "";
+  const trimmed = path.trim();
+  return trimmed.slice(Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\")) + 1);
 }
 
 /** Which files an association applies to: one extension, or one exact filename. */
@@ -55,15 +59,6 @@ export function parseFilePanelSelectorKey(selectorKey: string): FilePanelSelecto
   const separator = selectorKey.indexOf(":");
   const kind = selectorKey.slice(0, separator) === "name" ? "name" : "ext";
   return { kind, value: selectorKey.slice(separator + 1) };
-}
-
-function matchesFiles(file: FilePanelFile, files: FilePanelFiles): boolean {
-  if (files === "all") return true;
-  return matchesName(filePanelBasename(file.path), filePanelExtension(file.path), files);
-}
-
-function claimsFilename(files: FilePanelFiles, filename: string): boolean {
-  return files !== "all" && Boolean(files.filenames?.includes(filename));
 }
 
 function matchesName(name: string, extension: string, selector: FilePanelSelector): boolean {
@@ -107,9 +102,145 @@ function isBuiltinFloor(candidate: FilePanelCandidate): boolean {
   return candidate.builtin && candidate.files === "all";
 }
 
+interface FilePanelIndex {
+  length: number;
+  first: FilePanelCandidate | undefined;
+  mid: FilePanelCandidate | undefined;
+  last: FilePanelCandidate | undefined;
+  byFilename: Map<string, number[]>;
+  byExtension: Map<string, number[]>;
+  all: number[];
+}
+
+const candidateIndexCache = new WeakMap<readonly FilePanelCandidate[], FilePanelIndex>();
+
+function pushUniqueIndex(map: Map<string, number[]>, key: string, index: number): void {
+  const bucket = map.get(key);
+  if (bucket === undefined) {
+    map.set(key, [index]);
+  } else if (bucket[bucket.length - 1] !== index) {
+    bucket.push(index);
+  }
+}
+
+function getFilePanelIndex(candidates: readonly FilePanelCandidate[]): FilePanelIndex {
+  const len = candidates.length;
+  const cached = candidateIndexCache.get(candidates);
+  if (
+    cached !== undefined &&
+    cached.length === len &&
+    (len === 0 ||
+      (cached.first === candidates[0] &&
+        cached.mid === candidates[len >> 1] &&
+        cached.last === candidates[len - 1]))
+  ) {
+    return cached;
+  }
+
+  const byFilename = new Map<string, number[]>();
+  const byExtension = new Map<string, number[]>();
+  const all: number[] = [];
+
+  for (let index = 0; index < len; index++) {
+    const candidate = candidates[index]!;
+    const { files } = candidate;
+    if (files === "all") {
+      all.push(index);
+      continue;
+    }
+    const { extensions, filenames } = files;
+    for (let i = 0; i < extensions.length; i++) {
+      pushUniqueIndex(byExtension, extensions[i]!.toLowerCase(), index);
+    }
+    if (filenames !== undefined) {
+      for (let i = 0; i < filenames.length; i++) {
+        pushUniqueIndex(byFilename, filenames[i]!, index);
+      }
+    }
+  }
+
+  const index: FilePanelIndex = {
+    length: len,
+    first: len > 0 ? candidates[0] : undefined,
+    mid: len > 0 ? candidates[len >> 1] : undefined,
+    last: len > 0 ? candidates[len - 1] : undefined,
+    byFilename,
+    byExtension,
+    all,
+  };
+  candidateIndexCache.set(candidates, index);
+  return index;
+}
+
 /** Paseo asks which panel opens a file only when a plugin panel is one of several candidates. */
 export function asksForFilePanel(candidates: readonly FilePanelCandidate[]): boolean {
   return candidates.length > 1 && candidates.some((candidate) => !candidate.builtin);
+}
+
+function matchesFileKind(candidate: FilePanelCandidate, kind: FilePanelFileKind): boolean {
+  return candidate.fileKind === undefined || candidate.fileKind === kind;
+}
+
+function collectExtensionMatches<Candidate extends FilePanelCandidate>(
+  allCandidates: readonly Candidate[],
+  kind: FilePanelFileKind,
+  extMatches: readonly number[] | undefined,
+): Candidate[] {
+  const matching: Candidate[] = [];
+  if (extMatches === undefined) return matching;
+  for (let i = 0; i < extMatches.length; i++) {
+    const candidate = allCandidates[extMatches[i]!]!;
+    if (matchesFileKind(candidate, kind)) matching.push(candidate);
+  }
+  return matching;
+}
+
+function indexAt(indices: readonly number[] | undefined, pos: number): number {
+  return indices !== undefined && pos < indices.length ? indices[pos]! : Infinity;
+}
+
+function collectMatchingCandidates<Candidate extends FilePanelCandidate>(
+  allCandidates: readonly Candidate[],
+  kind: FilePanelFileKind,
+  all: readonly number[],
+  fnMatches: readonly number[] | undefined,
+  extMatches: readonly number[] | undefined,
+): { candidates: Candidate[]; matchedFilename: boolean } {
+  const matching: Candidate[] = [];
+  let claimedByBuiltin = false;
+  let hasBuiltinFloor = false;
+  let matchedFilename = false;
+  let ai = 0;
+  let fi = 0;
+  let ei = 0;
+
+  while (true) {
+    const aIdx = indexAt(all, ai);
+    const fIdx = indexAt(fnMatches, fi);
+    const eIdx = indexAt(extMatches, ei);
+    const minIdx = Math.min(aIdx, fIdx, eIdx);
+    if (minIdx === Infinity) break;
+
+    const fromFilename = fIdx === minIdx;
+    if (aIdx === minIdx) ai++;
+    if (fromFilename) fi++;
+    if (eIdx === minIdx) ei++;
+
+    const candidate = allCandidates[minIdx]!;
+    if (!matchesFileKind(candidate, kind)) continue;
+    matching.push(candidate);
+    if (candidate.builtin) {
+      hasBuiltinFloor ||= candidate.files === "all";
+      claimedByBuiltin ||= candidate.files !== "all";
+    }
+    matchedFilename ||= fromFilename;
+  }
+
+  const candidates =
+    claimedByBuiltin && hasBuiltinFloor
+      ? matching.filter((candidate) => !isBuiltinFloor(candidate))
+      : matching;
+  return { candidates, matchedFilename };
 }
 
 export function resolveFilePanel<Candidate extends FilePanelCandidate>(input: {
@@ -120,24 +251,31 @@ export function resolveFilePanel<Candidate extends FilePanelCandidate>(input: {
   choice?: string | null;
 }): FilePanelResolution<Candidate> {
   const { file, associations } = input;
-  const matching = input.candidates.filter(
-    (candidate) =>
-      (candidate.fileKind === undefined || candidate.fileKind === file.kind) &&
-      matchesFiles(file, candidate.files),
-  );
-  const claimedByBuiltin = matching.some(
-    (candidate) => candidate.builtin && candidate.files !== "all",
-  );
-  const candidates = claimedByBuiltin
-    ? matching.filter((candidate) => !isBuiltinFloor(candidate))
-    : matching;
   const filename = filePanelBasename(file.path);
-  const matchedFilename = candidates.some((candidate) => claimsFilename(candidate.files, filename));
+  const extension = extensionOfName(filename);
+  const index = getFilePanelIndex(input.candidates);
+  const fnMatches = index.byFilename.get(filename);
+  const extMatches = index.byExtension.get(extension);
+  const { candidates, matchedFilename } =
+    index.all.length === 0 && fnMatches === undefined
+      ? {
+          candidates: collectExtensionMatches(input.candidates, file.kind, extMatches),
+          matchedFilename: false,
+        }
+      : collectMatchingCandidates(input.candidates, file.kind, index.all, fnMatches, extMatches);
   const selectorKey = matchedFilename
     ? filePanelSelectorKey({ kind: "name", value: filename })
-    : filePanelSelectorKey({ kind: "ext", value: filePanelExtension(file.path) });
-  const associated = candidates.find((candidate) => candidate.id === associations[selectorKey]);
-  const chosen = candidates.find((candidate) => candidate.id === input.choice);
+    : filePanelSelectorKey({ kind: "ext", value: extension });
+  const associatedId = associations[selectorKey];
+  const associated =
+    associatedId !== undefined
+      ? candidates.find((candidate) => candidate.id === associatedId)
+      : undefined;
+  const choice = input.choice;
+  const chosen =
+    choice !== undefined && choice !== null
+      ? candidates.find((candidate) => candidate.id === choice)
+      : undefined;
   const panel = chosen ?? associated ?? candidates[0] ?? null;
   return { panel, candidates, selectorKey, associatedPanelId: associated?.id ?? null };
 }
