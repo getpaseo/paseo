@@ -79,10 +79,12 @@ function createFakeClient() {
   return client;
 }
 
-function installScreenPlugin() {
+function installScreenPlugin(options?: { safeAreaBottom?: boolean }) {
   const client = createFakeClient();
   setHostRuntimeClient(SERVER_ID, client);
   pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "approved");
+  const safeAreaBottomProp =
+    options?.safeAreaBottom === undefined ? "" : `safeAreaBottom: ${options.safeAreaBottom},`;
   pluginRegistry.installCatalog(
     SERVER_ID,
     [
@@ -96,6 +98,7 @@ function installScreenPlugin() {
             client.addScreen({
               id: "main",
               title: "QA Screen",
+              ${safeAreaBottomProp}
               Component: () => React.createElement(Text, null, "placeholder"),
             });
             return function() {};
@@ -109,12 +112,13 @@ function installScreenPlugin() {
   if (!plugin) throw new Error("Failed to install screen plugin");
   plugin.surfaces[0] = {
     ...plugin.surfaces[0]!,
-    Component: function ProbeScreen() {
+    Component: function ProbeScreen({ safeAreaInsets }) {
       const insets = useSafeAreaInsets();
       return (
         <View style={FILL_STYLE}>
           <View style={FILL_STYLE}>
             <Text testID="screen-descendant-insets">{`${insets.top}|${insets.bottom}`}</Text>
+            <Text testID="screen-prop-insets">{String(safeAreaInsets?.bottom ?? "none")}</Text>
           </View>
           <View testID="screen-bottom-bar" style={BAR_STYLE}>
             <Text>Submit</Text>
@@ -201,6 +205,47 @@ describe("PluginSurfaceScreen bottom safe-area inset (browser)", () => {
     expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom - insets.bottom + 1);
     expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - insets.bottom - 1);
     expect(queryEl(host, "screen-descendant-insets").textContent).toBe(`${insets.top}|0`);
+    expect(queryEl(host, "screen-prop-insets").textContent).toBe("0");
+  });
+
+  it.each([
+    { label: "48", insets: INSETS_48 },
+    { label: "34", insets: INSETS_34 },
+  ])(
+    "omits body paddingBottom and forwards safeAreaInsets.bottom=$label when safeAreaBottom is false",
+    ({ insets }) => {
+      installScreenPlugin({ safeAreaBottom: false });
+      const host = mountScreen(insets);
+
+      const frameRect = host.getBoundingClientRect();
+      const body = queryEl(host, "plugin-surface-body");
+      const barRect = queryEl(host, "screen-bottom-bar").getBoundingClientRect();
+
+      expect(getComputedStyle(body).paddingBottom).toBe("0px");
+      expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom + 1);
+      expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 1);
+      expect(queryEl(host, "screen-descendant-insets").textContent).toBe(
+        `${insets.top}|${insets.bottom}`,
+      );
+      expect(queryEl(host, "screen-prop-insets").textContent).toBe(String(insets.bottom));
+    },
+  );
+
+  it("reports safeAreaInsets.bottom=0 when safeAreaBottom is false inside SheetBottomInset", () => {
+    installScreenPlugin({ safeAreaBottom: false });
+    const host = mountScreen(INSETS_48, { insideSheet: true });
+
+    const frameRect = host.getBoundingClientRect();
+    const sheet = queryEl(host, "sheet-body");
+    const body = queryEl(host, "plugin-surface-body");
+    const barRect = queryEl(host, "screen-bottom-bar").getBoundingClientRect();
+
+    expect(getComputedStyle(sheet).paddingBottom).toBe("48px");
+    expect(getComputedStyle(body).paddingBottom).toBe("0px");
+    expect(barRect.bottom).toBeLessThanOrEqual(frameRect.bottom - 48 + 1);
+    expect(barRect.bottom).toBeGreaterThanOrEqual(frameRect.bottom - 48 - 1);
+    expect(queryEl(host, "screen-descendant-insets").textContent).toBe("24|0");
+    expect(queryEl(host, "screen-prop-insets").textContent).toBe("0");
   });
 
   it("offers Allow on a declined plugin's screen through the shared blocked state", async () => {

@@ -258,7 +258,12 @@ describe("evaluatePluginClientBundle", () => {
         function Screen() { return null; }
         const Item = require("react").memo(function Item() { return null; });
         plugin.addScreen({ id: "main", title: " Main ", Component: Screen });
-        plugin.addScreen({ id: "bot", title: (params) => params.botId, Component: Screen });
+        plugin.addScreen({
+          id: "bot",
+          title: (params) => params.botId,
+          Component: Screen,
+          safeAreaBottom: false,
+        });
         plugin.addSidebarHeaderItem({ id: "main", title: " Example ", Component: Item });
         plugin.addSidebarFooterItem({ id: "main", title: "Status", Component: Item });
       `),
@@ -267,7 +272,9 @@ describe("evaluatePluginClientBundle", () => {
     expect(plugin.id).toBe("example");
     expect(plugin.surfaces.map((surface) => surface.id)).toEqual(["main", "bot"]);
     expect(plugin.surfaces[0]?.title).toBe("Main");
+    expect(plugin.surfaces[0]?.safeAreaBottom).toBeUndefined();
     expect(plugin.surfaces[1]?.title).toBeTypeOf("function");
+    expect(plugin.surfaces[1]?.safeAreaBottom).toBe(false);
     expect(plugin.sidebarItems.header.map(({ id, title }) => ({ id, title }))).toEqual([
       { id: "main", title: "Example" },
     ]);
@@ -291,6 +298,10 @@ describe("evaluatePluginClientBundle", () => {
     [
       `plugin.addScreen({ id: "main", title: "Main", Component: "Main" });`,
       "Screen main is not a component",
+    ],
+    [
+      `plugin.addScreen({ id: "main", title: "Main", Component: Screen, safeAreaBottom: "false" });`,
+      "Screen main safeAreaBottom must be a boolean",
     ],
   ])("rejects a malformed screen: %s", (call, message) => {
     expect(() =>
