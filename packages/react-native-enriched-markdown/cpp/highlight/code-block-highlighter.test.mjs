@@ -33,18 +33,16 @@ test('JavaScript has the roles in the order native code is checked against', () 
 
 test('turns the triplets the module answers with into named spans', async () => {
   const { createCodeHighlighter } = await import('../../lib/module/codeHighlighter.js');
+  // One span for every role, at the index native code gives it.
   const highlighter = createCodeHighlighter({
-    highlightCode: () => [0, 5, ROLES.indexOf('keyword'), 6, 9, ROLES.indexOf('class')],
+    highlightCode: () => ROLES.flatMap((_, index) => [index, index + 1, index]),
     highlightSource: async () => null,
     isLanguageSupported: () => true,
   });
 
   assert.deepEqual(
-    [...highlighter.highlight('const Foo', 'ts')],
-    [
-      { from: 0, to: 5, role: 'keyword' },
-      { from: 6, to: 9, role: 'class' },
-    ],
+    [...highlighter.highlight('x', 'ts')],
+    ROLES.map((role, index) => ({ from: index, to: index + 1, role })),
   );
   assert.equal(await highlighter.highlightOffThread('x', 'kotlin'), null);
 });

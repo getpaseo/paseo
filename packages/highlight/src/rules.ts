@@ -10,3 +10,4 @@ export {
   previewLineCount,
   previewOf,
 } from "./line-tokens.js";
+export { highlightEachLineInSteps } from "./stepped-highlighter.js";

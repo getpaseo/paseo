@@ -2,6 +2,7 @@ import {
   createLanguageRegistry,
   diffLine,
   FILENAME_ALIAS_NAMES,
+  highlightEachLineInSteps,
   LineTokenWriter,
   plainLine,
   previewLineCount,
@@ -130,13 +131,13 @@ function createNativeHighlightEngine(highlighter: CodeHighlighter): HighlightEng
     options: { firstLines?: number } = {},
   ): Generator<HighlightStep, HighlightToken[][], void> {
     const language = registry.find(filename);
-    // Neither a diff nor a file without a grammar needs a parse.
-    if (!language || !highlighter.isLanguageSupported(language)) {
-      return highlightCode(code, filename);
-    }
-
     const lines = code.split("\n");
     const previewLines = previewLineCount(options.firstLines, lines.length);
+    if (language === "diff") {
+      return yield* highlightEachLineInSteps(lines, diffLine, previewLines);
+    }
+    if (!language || !highlighter.isLanguageSupported(language)) return lines.map(plainLine);
+
     if (previewLines > 0) {
       const preview = yield* highlightOffThread(
         highlighter,

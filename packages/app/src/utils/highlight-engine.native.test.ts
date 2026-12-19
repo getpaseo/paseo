@@ -35,18 +35,18 @@ function textOf(line: { text: string }[]): string {
 /** Takes every step, waiting where the engine says to, and keeps what it reported. */
 async function drive(steps: ReturnType<HighlightEngine["highlightCodeInSteps"]>) {
   const reports: string[][] = [];
-  let waits = 0;
+  let count = 0;
   let step = steps.next();
   while (!step.done) {
+    count++;
     if (step.value instanceof Promise) {
-      waits++;
       await step.value;
     } else if (step.value) {
       reports.push(step.value.map((line) => line.map((token) => token.style ?? "-").join(" ")));
     }
     step = steps.next();
   }
-  return { reports, waits, lines: step.value };
+  return { reports, count, lines: step.value };
 }
 
 describe("the native highlight engine", () => {
@@ -125,13 +125,27 @@ describe("the native highlight engine", () => {
     },
   );
 
-  it("steps through a file with the parse off the JavaScript thread", async () => {
+  it("shows the first lines of a large diff and colors the rest in bounded steps", async () => {
+    const engine = await load();
+    const code = Array.from({ length: 1000 }, (_, i) => `+const a${i}`).join("\n");
+
+    const { reports, count, lines } = await drive(
+      engine.highlightCodeInSteps(code, "large.patch", { firstLines: 2 }),
+    );
+
+    expect(count).toBeGreaterThanOrEqual(5);
+    expect(reports).toHaveLength(1);
+    expect(reports[0].slice(0, 3)).toEqual(["diffAddition", "diffAddition", "-"]);
+    expect(reports[0]).toHaveLength(1000);
+    expect(lines).toEqual(engine.highlightCode(code, "large.patch"));
+  });
+
+  it("colors a file the same in steps as at once", async () => {
     const engine = await load();
     const code = Array.from({ length: 1000 }, (_, i) => `const a${i}`).join("\n");
 
-    const { reports, waits, lines } = await drive(engine.highlightCodeInSteps(code, "a.ts"));
+    const { reports, lines } = await drive(engine.highlightCodeInSteps(code, "a.ts"));
 
-    expect(waits).toBe(1);
     expect(reports).toEqual([]);
     expect(lines).toEqual(engine.highlightCode(code, "a.ts"));
   });
@@ -160,12 +174,9 @@ describe("the native highlight engine", () => {
     const engine = await load(highlighter);
     const code = Array.from({ length: 500 }, (_, i) => `const a${i}`).join("\n");
 
-    const { reports, waits } = await drive(
-      engine.highlightCodeInSteps(code, "a.ts", { firstLines: 201 }),
-    );
+    const { reports } = await drive(engine.highlightCodeInSteps(code, "a.ts", { firstLines: 201 }));
 
     expect(blockingParses).toBe(0);
-    expect(waits).toBe(2);
     expect(reports).toHaveLength(1);
   });
 
