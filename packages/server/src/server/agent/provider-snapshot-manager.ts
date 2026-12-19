@@ -14,9 +14,9 @@ import { invalidateExecutableCache } from "../../executable-resolution/executabl
 import { expandTilde } from "../../utils/path.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
 import {
+  checkClientAvailability,
   filterSelectableAgentModels,
   type AgentClient,
-  type AgentClientAvailability,
   type AgentCreateConfigParent,
   type AgentMode,
   type AgentModelDefinition,
@@ -1745,13 +1745,7 @@ export class ProviderSnapshotManager {
           const availability = await context.runActivity("availability", () =>
             raceProviderRefreshAbort(
               context.signal,
-              client.checkAvailability
-                ? client.checkAvailability(context.signal, catalogOptions)
-                : client.isAvailable(context.signal, catalogOptions).then(
-                    (available): AgentClientAvailability => ({
-                      status: available ? "available" : "unavailable",
-                    }),
-                  ),
+              checkClientAvailability(client, context.signal, catalogOptions),
             ),
           );
           if (availability.status === "unavailable") {

@@ -1,7 +1,8 @@
-import type {
-  AgentClient,
-  AgentClientAvailability,
-  AgentClientInstallation,
+import {
+  checkClientAvailability,
+  type AgentClient,
+  type AgentClientAvailability,
+  type AgentClientInstallation,
 } from "../../agent-sdk-types.js";
 import type { ProviderCommand, ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import type { ProviderInstancePort, ProviderInstanceRuntime } from "../index.js";
@@ -126,12 +127,7 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     ...args: Parameters<NonNullable<AgentClient["checkAvailability"]>>
   ): Promise<AgentClientAvailability> {
     try {
-      const client = await resolvedClient();
-      return (
-        (await client.checkAvailability?.(...args)) ?? {
-          status: (await client.isAvailable(...args)) ? "available" : "unavailable",
-        }
-      );
+      return await checkClientAvailability(await resolvedClient(), ...args);
     } catch (error) {
       return { status: "error", message: error instanceof Error ? error.message : String(error) };
     }

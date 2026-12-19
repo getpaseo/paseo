@@ -29,7 +29,12 @@ import {
   type ProviderInstanceStorage,
   type WorkerInstanceCall,
 } from "./index.js";
-import type { AgentCapabilityFlags, AgentClient, AgentSessionConfig } from "../agent-sdk-types.js";
+import {
+  checkClientAvailability,
+  type AgentCapabilityFlags,
+  type AgentClient,
+  type AgentSessionConfig,
+} from "../agent-sdk-types.js";
 import { ResolvedInstanceSchema, WorkerInstanceRequestSchema } from "./worker.js";
 import { createIdleAgentSession } from "../test-utils/idle-agent-session.js";
 import { createInstanceDirectories } from "./internal/directories.js";
@@ -1432,6 +1437,7 @@ describe("an instance runtime client", () => {
     const shutdowns: AgentClient[] = [];
     const launches: Launch[] = [];
     let negotiated: AgentCapabilityFlags = { ...STATIC_CAPABILITIES };
+    let available = true;
 
     function fakeClient(runtime: ProviderInstanceRuntime | undefined): AgentClient {
       const session = createIdleAgentSession({
@@ -1445,7 +1451,7 @@ describe("an instance runtime client", () => {
           return runtime ? negotiated : STATIC_CAPABILITIES;
         },
         async isAvailable() {
-          return true;
+          return available;
         },
         async fetchCatalog() {
           return { models: [], modes: [] };
@@ -1500,6 +1506,9 @@ describe("an instance runtime client", () => {
       negotiate(flags: AgentCapabilityFlags) {
         negotiated = flags;
       },
+      setAvailable(next: boolean) {
+        available = next;
+      },
     };
   }
 
@@ -1521,6 +1530,20 @@ describe("an instance runtime client", () => {
 
     expect(launches).toHaveLength(1);
     expect(launches[0]?.runtime?.env).toEqual({ KEY: "sk-1" });
+  });
+
+  test("a provider that only answers yes or no is as available with an instance as without one", async () => {
+    const { client, port, setAvailable } = setup();
+    await port.setSecrets({ apiKey: "sk-1" });
+
+    for (const available of [true, false]) {
+      setAvailable(available);
+      const withoutInstance = await checkClientAvailability({ isAvailable: async () => available });
+
+      expect(withoutInstance).toEqual({ status: available ? "available" : "unavailable" });
+      await expect(client.checkAvailability?.()).resolves.toEqual(withoutInstance);
+      await expect(client.isAvailable()).resolves.toBe(available);
+    }
   });
 
   test("reports the capabilities the launching client negotiated", async () => {

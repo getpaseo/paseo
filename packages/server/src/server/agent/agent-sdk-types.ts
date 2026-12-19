@@ -1051,6 +1051,19 @@ export type AgentClientAvailability =
   | { status: "unavailable" }
   | { status: "error"; message: string };
 
+/**
+ * A client's availability by the one rule everything shares: its detailed check when it has one,
+ * otherwise its boolean answer, where false means the binary is missing.
+ */
+export async function checkClientAvailability(
+  client: Pick<AgentClient, "checkAvailability" | "isAvailable">,
+  signal?: AbortSignal,
+  options?: FetchCatalogOptions,
+): Promise<AgentClientAvailability> {
+  if (client.checkAvailability) return client.checkAvailability(signal, options);
+  return { status: (await client.isAvailable(signal, options)) ? "available" : "unavailable" };
+}
+
 export interface AgentClient {
   /** Internal identity of a native session store shared across provider profiles. */
   nativeSessionStoreKey?(): string;
