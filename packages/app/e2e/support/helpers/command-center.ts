@@ -46,6 +46,15 @@ function commandCenterTab(panel: Locator, name: CommandCenterTabName): Locator {
   return panel.getByTestId("command-center-tabs").getByRole("button", { name, exact: true });
 }
 
+export async function focusCommandCenterTab(
+  panel: Locator,
+  name: CommandCenterTabName,
+): Promise<void> {
+  const tab = commandCenterTab(panel, name);
+  await tab.focus();
+  await expect(tab).toBeFocused();
+}
+
 export async function selectCommandCenterTab(
   panel: Locator,
   name: CommandCenterTabName,

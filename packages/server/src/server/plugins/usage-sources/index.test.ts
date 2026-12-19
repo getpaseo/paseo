@@ -3794,3 +3794,170 @@ test("declarative locatorEnvKeys and owner provider launch work for any provider
     },
   ]);
 });
+
+function heldValue<T>() {
+  let release!: (value: T) => void;
+  let reached!: () => void;
+  const released = new Promise<T>((resolve) => {
+    release = resolve;
+  });
+  const arrived = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  return {
+    release,
+    arrived,
+    /** Called by the code under test; resolves `arrived` and waits for `release`. */
+    hold: () => {
+      reached();
+      return released;
+    },
+  };
+}
+
+function availableReport(planLabel: string) {
+  return { status: "available" as const, planLabel, windows: [] };
+}
+
+test("invalidateProviders drops cached reports so the next list fetches fresh data", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000);
+  let planLabel = "Account A";
+  let fetchCalls = 0;
+  registry.register({
+    id: "auth-linked",
+    label: "Auth Linked",
+    provider: "acme",
+    discover: async () => [{ key: "default", input: {} }],
+    fetch: async () => {
+      fetchCalls += 1;
+      return availableReport(planLabel);
+    },
+  });
+
+  expect((await registry.listReports())[0]?.report).toMatchObject({ planLabel: "Account A" });
+  planLabel = "Account B";
+  registry.invalidateProviders(["acme"]);
+
+  expect((await registry.listReports())[0]?.report).toMatchObject({ planLabel: "Account B" });
+  expect(fetchCalls).toBe(2);
+});
+
+test("invalidateProviders ignores a fetch that started before the account changed", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000);
+  const staleFetch = heldValue<ReturnType<typeof availableReport>>();
+  let fetchCalls = 0;
+  registry.register({
+    id: "auth-linked-race",
+    label: "Auth Linked Race",
+    provider: "acme",
+    discover: async () => [{ key: "default", input: {} }],
+    fetch: () => {
+      fetchCalls += 1;
+      return fetchCalls === 1 ? staleFetch.hold() : Promise.resolve(availableReport("Account B"));
+    },
+  });
+
+  const staleList = registry.listReports();
+  await staleFetch.arrived;
+  registry.invalidateProviders(["acme"]);
+  staleFetch.release(availableReport("Stale Account A"));
+  await staleList;
+
+  expect((await registry.listReports())[0]?.report).toMatchObject({ planLabel: "Account B" });
+  expect(fetchCalls).toBe(2);
+});
+
+test("invalidateProviders discards accounts discovered before the account changed", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000);
+  const staleDiscovery = heldValue<Array<{ key: string; input: object; report?: unknown }>>();
+  let discoveries = 0;
+  let fetchCalls = 0;
+  registry.register({
+    id: "auth-linked-discovery",
+    label: "Auth Linked Discovery",
+    provider: "acme",
+    discover: () => {
+      discoveries += 1;
+      return discoveries === 1
+        ? staleDiscovery.hold()
+        : Promise.resolve([{ key: "default", input: {} }]);
+    },
+    fetch: async () => {
+      fetchCalls += 1;
+      return availableReport("Account B");
+    },
+  });
+
+  const list = registry.listReports();
+  await staleDiscovery.arrived;
+  registry.invalidateProviders(["acme"]);
+  staleDiscovery.release([
+    { key: "default", input: {}, report: availableReport("Stale Account A") },
+  ]);
+  const reports = await list;
+
+  expect(reports[0]?.report).toMatchObject({ planLabel: "Account B" });
+  expect(discoveries).toBe(2);
+  expect(fetchCalls).toBe(1);
+});
+
+test("invalidateProviders keeps reports of sources tied to other providers", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000);
+  const fetches = { linked: 0, unrelated: 0 };
+  registry.register({
+    id: "linked",
+    label: "Linked",
+    provider: "acme",
+    discover: async () => [{ key: "default", input: {} }],
+    fetch: async () => {
+      fetches.linked += 1;
+      return { status: "available", planLabel: "Linked", windows: [] };
+    },
+  });
+  registry.register({
+    id: "unrelated",
+    label: "Unrelated",
+    provider: "other",
+    discover: async () => [{ key: "default", input: {} }],
+    fetch: async () => {
+      fetches.unrelated += 1;
+      return { status: "available", planLabel: "Unrelated", windows: [] };
+    },
+  });
+
+  await registry.listReports();
+  expect(fetches).toEqual({ linked: 1, unrelated: 1 });
+
+  registry.invalidateProviders(["acme"]);
+  await registry.listReports();
+
+  expect(fetches).toEqual({ linked: 2, unrelated: 1 });
+});
+
+test("a targeted refresh after the account changed never fetches with the previous account's input", async () => {
+  const registry = new UsageSourceRegistry(Date.now, 300_000);
+  let account = "a";
+  const fetchedInputs: unknown[] = [];
+  registry.register({
+    id: "switching",
+    label: "Switching",
+    provider: "acme",
+    discover: async () => [{ key: "default", input: { account } }],
+    fetch: async (input) => {
+      fetchedInputs.push(input);
+      return availableReport(`Account ${(input as { account: string }).account}`);
+    },
+  });
+
+  await registry.listReports();
+  account = "b";
+  registry.invalidateProviders(["acme"]);
+
+  expect(
+    await registry.listReports({ reportIds: ["switching:default"], forceRefresh: true }),
+  ).toEqual([]);
+  expect(fetchedInputs).toEqual([{ account: "a" }]);
+
+  expect((await registry.listReports())[0]?.report).toMatchObject({ planLabel: "Account b" });
+  expect(fetchedInputs).toEqual([{ account: "a" }, { account: "b" }]);
+});

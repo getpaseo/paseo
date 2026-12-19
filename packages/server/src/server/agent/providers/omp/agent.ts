@@ -1,3 +1,5 @@
+import { failedToolDetail } from "../tool-call-mapper-utils.js";
+import { TimelineDeliveryHistory } from "../../timeline-delivery.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
@@ -35,6 +37,7 @@ import {
   type AgentSlashCommand,
   type AgentStreamEvent,
   type AgentTimelineItem,
+  type TimelineDelivery,
   type FetchCatalogOptions,
   type ImportableProviderSession,
   type ImportProviderSessionContext,
@@ -142,6 +145,11 @@ import {
   mapOmpRpcUiPermissionRequest,
 } from "./rpc-ui-permission-mapper.js";
 import { DEFAULT_OMP_THINKING_LEVEL, mapOmpModel } from "./map-omp-model.js";
+import {
+  OmpMountNoticeLedger,
+  OmpMountNoticeLedgers,
+  parseOmpMountNotice,
+} from "./mount-notice.js";
 
 const OMP_PROVIDER = "omp";
 const OMP_CORE_CAPABILITIES: AgentCapabilityFlags = {
@@ -260,6 +268,10 @@ interface OmpAgentSessionOptions {
   noTurnScheduler?: OmpNoTurnScheduler;
   usagePollScheduler?: OmpUsagePollScheduler;
   providerIdleDeadlineMs?: number;
+  /** Shared by every session of the client so a relaunched agent keeps its ledger. */
+  mountNotices: OmpMountNoticeLedgers;
+  /** The Paseo agent whose projection this session feeds; absent for direct client use. */
+  agentId?: string;
   /**
    * When false (resumed sessions), replayed session events are dropped until
    * the first prompt or agent_start so history is not re-emitted as live
@@ -740,6 +752,7 @@ export class OmpAgentSession implements AgentSession {
   readonly capabilities: AgentCapabilityFlags = withOmpCapabilities();
 
   private readonly subscribers = new Set<(event: AgentStreamEvent) => void>();
+  private timelineOwner?: Parameters<AgentSession["subscribe"]>[0];
   private pendingOutput: Promise<void> | null = null;
   private readonly activeToolCalls = new Map<string, OmpTrackedToolCall>();
   private readonly pendingExtensionUiRequests = new Map<string, AgentPermissionRequest>();
@@ -768,6 +781,9 @@ export class OmpAgentSession implements AgentSession {
   private readonly subagentIndex = new OmpSubagentIndex();
   private readonly subagentCardTracker: OmpSubagentCardTracker;
   private lastTodoItem: Extract<AgentTimelineItem, { type: "todo" }> | null = null;
+  private readonly mountNotices: OmpMountNoticeLedgers;
+  private readonly agentId: string | undefined;
+  private readonly sessionMountNotices = new TimelineDeliveryHistory();
   private state: OmpSessionState;
   private currentModeId: string | null;
   private runtimeDead = false;
@@ -834,6 +850,8 @@ export class OmpAgentSession implements AgentSession {
     this.currentModeId = options.currentModeId ?? null;
     this.logger = options.logger;
     this.live = options.live ?? true;
+    this.mountNotices = options.mountNotices;
+    this.agentId = options.agentId;
     this.providerIdleScheduler = options.providerIdleScheduler ?? createOmpProviderIdleScheduler();
     this.providerIdleDeadlineMs = options.providerIdleDeadlineMs ?? OMP_PROVIDER_IDLE_DEADLINE_MS;
     this.noTurnScheduler = options.noTurnScheduler ?? createOmpNoTurnScheduler();
@@ -1131,7 +1149,17 @@ export class OmpAgentSession implements AgentSession {
     return this.pendingClientMessages.shift();
   }
 
-  subscribe(callback: (event: AgentStreamEvent) => void): () => void {
+  subscribe(
+    callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
+    options?: { timelineOwner: true },
+  ): () => void {
+    if (options?.timelineOwner) {
+      if (this.timelineOwner) throw new Error("OMP session already has a timeline owner");
+      this.timelineOwner = callback;
+      return () => {
+        if (this.timelineOwner === callback) this.timelineOwner = undefined;
+      };
+    }
     this.subscribers.add(callback);
     return () => {
       this.subscribers.delete(callback);
@@ -1163,6 +1191,21 @@ export class OmpAgentSession implements AgentSession {
         metrics: ompSessionMetrics(stats, this.lastReply),
       };
     }
+  }
+
+  private directHistory(): TimelineDeliveryHistory {
+    return this.agentId ? this.mountNotices.forAgent(this.agentId) : this.sessionMountNotices;
+  }
+
+  private mountDelivery(event: OmpRuntimeEvent): TimelineDelivery | undefined {
+    if (event.type !== "notice") return;
+    const notice = parseOmpMountNotice(event);
+    if (!notice) return;
+    return (history) => {
+      const ledger = history.state(OmpMountNoticeLedger);
+      if (!ledger.announces(notice)) return null;
+      return (seq) => ledger.recordDelivered(notice, seq);
+    };
   }
 
   async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
@@ -1593,26 +1636,34 @@ export class OmpAgentSession implements AgentSession {
     };
   }
 
-  private emit(event: AgentStreamEvent): void {
+  private emit(event: AgentStreamEvent, delivery?: TimelineDelivery): void {
     if (this.pendingOutput) {
-      this.emitAsync(async () => [event]);
+      this.emitAsync(async () => [event], delivery);
       return;
     }
-    this.publish(event);
+    this.publish(event, delivery);
   }
 
-  private publish(event: AgentStreamEvent): void {
+  private publish(event: AgentStreamEvent, delivery?: TimelineDelivery): void {
+    const owner = this.timelineOwner;
+    owner?.(event, delivery);
+    if (delivery && this.subscribers.size) {
+      // Observers see raw notices while the owner decides what reaches its timeline.
+      const record = delivery(this.directHistory());
+      if (!owner && !record) return;
+      record?.();
+    }
     for (const subscriber of this.subscribers) {
       subscriber(event);
     }
   }
 
   // Keep later timeline events behind the image while it is written to disk.
-  private emitAsync(render: () => Promise<AgentStreamEvent[]>): void {
+  private emitAsync(render: () => Promise<AgentStreamEvent[]>, delivery?: TimelineDelivery): void {
     const pending = (this.pendingOutput ?? Promise.resolve())
       .then(render)
       .then((events) => {
-        for (const event of events) this.publish(event);
+        for (const event of events) this.publish(event, delivery);
         return undefined;
       })
       .catch((err: unknown) => this.logger.error({ err }, "OMP output rendering failed"));
@@ -2122,11 +2173,14 @@ export class OmpAgentSession implements AgentSession {
       return false;
     }
     if (mappedEvent.item) {
-      this.emit({
-        type: "timeline",
-        provider: this.provider,
-        item: mappedEvent.item,
-      });
+      this.emit(
+        {
+          type: "timeline",
+          provider: this.provider,
+          item: mappedEvent.item,
+        },
+        this.mountDelivery(event),
+      );
     } else {
       this.logger.debug(
         { event, reason: mappedEvent.logReason },
@@ -2607,8 +2661,12 @@ export class OmpAgentSession implements AgentSession {
       ...(bridgedTool ? { mcp: bridgedTool } : {}),
       detail,
     };
-    const item =
-      status === "failed" ? { ...baseItem, status, error } : { ...baseItem, status, error: null };
+    let item: Extract<AgentTimelineItem, { type: "tool_call" }>;
+    if (status === "failed") {
+      item = { ...baseItem, status, error, detail: failedToolDetail(detail, error) };
+    } else {
+      item = { ...baseItem, status, error: null };
+    }
     this.emit({
       type: "timeline",
       provider: this.provider,
@@ -2792,6 +2850,7 @@ export class OmpAgentClient implements AgentClient {
   private readonly usagePollScheduler?: OmpUsagePollScheduler;
   private readonly providerIdleDeadlineMs?: number;
   private readonly runtime?: OmpRuntime;
+  private readonly mountNotices = new OmpMountNoticeLedgers();
 
   constructor(options: OmpAgentClientOptions) {
     const runtimeSettings = mergeOmpRuntimeSettings(
@@ -2912,6 +2971,8 @@ export class OmpAgentClient implements AgentClient {
         noTurnScheduler: this.noTurnScheduler,
         usagePollScheduler: this.usagePollScheduler,
         providerIdleDeadlineMs: this.providerIdleDeadlineMs,
+        mountNotices: this.mountNotices,
+        agentId: launchContext?.agentId,
       });
     } catch (error) {
       await hostTools?.close();
@@ -2989,6 +3050,8 @@ export class OmpAgentClient implements AgentClient {
         noTurnScheduler: this.noTurnScheduler,
         usagePollScheduler: this.usagePollScheduler,
         providerIdleDeadlineMs: this.providerIdleDeadlineMs,
+        mountNotices: this.mountNotices,
+        agentId: launchContext?.agentId,
         live: false,
       });
     } catch (error) {

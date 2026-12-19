@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/highlight",
-  "version": "0.21.6",
+  "version": "0.22.0",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -21,6 +21,16 @@
       "types": "./dist/index.d.ts",
       "source": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./themes": {
+      "types": "./dist/themes.d.ts",
+      "source": "./src/themes.ts",
+      "default": "./dist/themes.js"
+    },
+    "./grammars": {
+      "types": "./dist/grammars.d.ts",
+      "source": "./src/grammars.ts",
+      "default": "./dist/grammars.js"
     }
   },
   "publishConfig": {
@@ -35,7 +45,6 @@
     "typecheck": "tsgo --noEmit"
   },
   "dependencies": {
-    "@codemirror/language": "6.12.4",
     "@codemirror/legacy-modes": "6.5.3",
     "@lezer/common": "1.5.1",
     "@lezer/cpp": "1.1.5",
