@@ -105,18 +105,33 @@ export async function writeKilledOwnerHistory(
   await writeTranscript(appDataDir, "sibling-c", []);
 }
 
-/**
- * The nested child `owner-a` spawns, written to its transcript the moment `owner-a` closes so it
- * is readable before the poll that was already running reaches `owner-a`.
- */
-export function lateNestedChildOfKilledOwner(appDataDir: string): {
+export const SAME_POLL_REPLY = "Same poll";
+
+export interface LateTranscriptWrites {
   afterClosed: string;
-  transcript: string;
-  text: string;
-} {
+  appends: Array<{ transcript: string; text: string }>;
+}
+
+/**
+ * Writes made the moment `owner-a` closes, before the poll that was already running reaches
+ * `owner-a`: the nested child `owner-a` spawns, and a reply on the later owner `sibling-s`.
+ * `sibling-s` is read after `owner-a` in the same pass, so its reply showing up proves the pass
+ * already went past the closed owner.
+ */
+export function lateNestedChildOfKilledOwner(appDataDir: string): LateTranscriptWrites {
   return {
     afterClosed: "owner-a",
-    transcript: transcriptPath(appDataDir, "owner-a"),
-    text: transcriptText(invokeSubagentRecords(0, "nested-b")),
+    appends: [
+      {
+        transcript: transcriptPath(appDataDir, "owner-a"),
+        text: transcriptText(invokeSubagentRecords(0, "nested-b")),
+      },
+      {
+        transcript: transcriptPath(appDataDir, "sibling-s"),
+        text: transcriptText([
+          { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: SAME_POLL_REPLY },
+        ]),
+      },
+    ],
   };
 }

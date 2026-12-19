@@ -14,6 +14,8 @@ import {
   invokeSubagentRecords,
   killSubagentRecords,
   lateNestedChildOfKilledOwner,
+  SAME_POLL_REPLY,
+  type LateTranscriptWrites,
   writeKilledOwnerHistory,
   writeTranscript,
 } from "../../../../../plugins/antigravity-provider/server/test/transcript-fixtures.js";
@@ -368,7 +370,7 @@ interface AntigravityDaemonHarness {
  * the observer's current poll moves on.
  */
 async function startAntigravityOnDaemon(options: {
-  hook?: (appDataDir: string) => { afterClosed: string; transcript: string; text: string };
+  hook?: (appDataDir: string) => LateTranscriptWrites;
 }): Promise<{ harness: AntigravityDaemonHarness; runtime: PluginRuntime }> {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-daemon-"));
   temporaryDirectories.push(directory);
@@ -401,7 +403,7 @@ export default function contribute(server) {
       const connection = await provider.connect(request);
       connection.onEvent((event) => {
         if (hook && event.type === "session.closed" && event.sessionId === hook.afterClosed) {
-          appendFileSync(hook.transcript, hook.text);
+          for (const { transcript, text } of hook.appends) appendFileSync(transcript, text);
         }
       });
       return connection;
@@ -460,6 +462,15 @@ export default function contribute(server) {
       },
     },
   };
+}
+
+function isSamePollReply(event: ProviderEvent) {
+  return (
+    event.type === "timeline.item" &&
+    event.sessionId === "sibling-s" &&
+    event.item.type === "assistant_message" &&
+    event.item.text === SAME_POLL_REPLY
+  );
 }
 
 function sessionEvent(type: "session.opened" | "session.closed", sessionId: string) {
@@ -854,12 +865,25 @@ export default function contribute(server: PluginServerContext) {
     await harness.openSession({ sessionId: "unrelated" });
     await harness.openSession({ sessionId: "race-root" });
     await writeTranscript(appDataDir, "owner-a", []);
-    await writeTranscript(appDataDir, "agy-race-root", invokeSubagentRecords(0, "owner-a"));
+    await writeTranscript(appDataDir, "sibling-s", []);
+    await writeTranscript(appDataDir, "agy-race-root", [
+      ...invokeSubagentRecords(0, "owner-a"),
+      ...invokeSubagentRecords(2, "sibling-s"),
+    ]);
     await harness.prompt("race-root", "start");
-    await expect.poll(() => events.some(sessionEvent("session.opened", "owner-a"))).toBe(true);
+    await expect
+      .poll(
+        () =>
+          events.some(sessionEvent("session.opened", "owner-a")) &&
+          events.some(sessionEvent("session.opened", "sibling-s")),
+      )
+      .toBe(true);
 
-    await writeTranscript(appDataDir, "agy-race-root", killSubagentRecords(2, "owner-a"), "append");
-    await expect.poll(() => events.some(sessionEvent("session.closed", "owner-a"))).toBe(true);
+    await writeTranscript(appDataDir, "agy-race-root", killSubagentRecords(4, "owner-a"), "append");
+    // The sibling is read after the owner in the same pass, so its reply proves that pass is done
+    // with the closed owner.
+    await expect.poll(() => events.some(isSamePollReply)).toBe(true);
+    expect(events.some(sessionEvent("session.closed", "owner-a"))).toBe(true);
 
     await expectConnectionStillServesSessions(harness);
     expect(events.some(sessionEvent("session.opened", "nested-b"))).toBe(false);

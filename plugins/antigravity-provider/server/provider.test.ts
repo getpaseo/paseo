@@ -12,8 +12,7 @@ import {
   invokeSubagentRecords,
   killSubagentRecords,
   lateNestedChildOfKilledOwner,
-  transcriptPath,
-  transcriptText,
+  SAME_POLL_REPLY,
   writeKilledOwnerHistory,
   writeTranscript,
 } from "./test/transcript-fixtures.js";
@@ -6014,13 +6013,7 @@ describe("subagents", () => {
         // stale read already happened.
         const late = lateNestedChildOfKilledOwner(appDataDir);
         if (event.type === "session.closed" && event.sessionId === late.afterClosed) {
-          appendFileSync(late.transcript, late.text);
-          appendFileSync(
-            transcriptPath(appDataDir, "sibling-s"),
-            transcriptText([
-              { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Same poll" },
-            ]),
-          );
+          for (const { transcript, text } of late.appends) appendFileSync(transcript, text);
         }
       },
     });
@@ -6037,7 +6030,7 @@ describe("subagents", () => {
 
       await writeTranscript(appDataDir, "agy-root", killSubagentRecords(4, "owner-a"), "append");
       await expect
-        .poll(() => harness.events.some(timelineAssistantText("sibling-s", "Same poll")))
+        .poll(() => harness.events.some(timelineAssistantText("sibling-s", SAME_POLL_REPLY)))
         .toBe(true);
     } finally {
       await harness.observer.onClose?.();
