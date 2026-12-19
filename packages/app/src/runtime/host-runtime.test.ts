@@ -7989,14 +7989,22 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
    */
   function createInvitedProbeStore(
     refusal: (attempt: number, password: string | undefined) => Error | null,
-  ): { store: HostRuntimeStore; probes: InviteProbe[] } {
+  ): {
+    store: HostRuntimeStore;
+    storage: ReturnType<typeof createMemoryHostRuntimeStorage>;
+    probes: InviteProbe[];
+    connectionIds: string[];
+  } {
     const probes: InviteProbe[] = [];
+    const connectionIds: string[] = [];
+    const storage = createMemoryHostRuntimeStorage();
     const store = new HostRuntimeStore({
-      storage: createMemoryHostRuntimeStorage(),
+      storage,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async ({ host, invite }) => {
+        connectToDaemon: async ({ host, connection, invite }) => {
           probes.push({ invite, password: host.password });
+          connectionIds.push(connection.id);
           const refused = refusal(probes.length, host.password);
           if (refused) throw refused;
           return {
@@ -8009,7 +8017,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       },
     });
     invitedStores.push(store);
-    return { store, probes };
+    return { store, storage, probes, connectionIds };
   }
 
   /** An invited host with a password set refuses every connection that lacks it. */
@@ -8107,38 +8115,20 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
   });
 
   it("redeems an invited direct link from a pasted link or a scanned QR code through the direct probe", async () => {
-    const probes: Array<{ connectionId: string; invite: string | undefined }> = [];
-    const storage = createMemoryHostRuntimeStorage();
-    const store = new HostRuntimeStore({
-      storage,
-      deps: {
-        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async ({ connection, invite }) => {
-          probes.push({ connectionId: connection.id, invite });
-          return {
-            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
-            serverId: "srv_direct_invited",
-            hostname: "tailnet-host",
-          };
-        },
-        getClientId: async () => "cid_direct_invite",
-      },
-    });
+    const { store, storage, probes, connectionIds } = createInvitedProbeStore(() => null);
     const link = "tcp://100.87.114.102:33367?invite=paseo_inv_test";
 
     await expect(store.beginLinkPairing().submit(link)).resolves.toMatchObject({
       status: "connected",
-      serverId: "srv_direct_invited",
+      serverId: "srv_invite_probe",
     });
     await expect(store.importConnectionLink(link, "hostRoot")).resolves.toEqual({
       status: "connected",
-      serverId: "srv_direct_invited",
+      serverId: "srv_invite_probe",
     });
 
-    expect(probes).toEqual([
-      { connectionId: "direct:100.87.114.102:33367", invite: "paseo_inv_test" },
-      { connectionId: "direct:100.87.114.102:33367", invite: "paseo_inv_test" },
-    ]);
+    expect(connectionIds).toEqual(["direct:100.87.114.102:33367", "direct:100.87.114.102:33367"]);
+    expect(probes.map((probe) => probe.invite)).toEqual(["paseo_inv_test", "paseo_inv_test"]);
     expect(store.getHosts()[0]?.connections).toEqual([
       expect.objectContaining({
         type: "directTcp",
@@ -8151,10 +8141,6 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     // A direct address with no invite is the Direct connection form's job, not a pairing link.
     await expect(store.beginLinkPairing().submit("tcp://100.87.114.102:33367")).rejects.toThrow();
     expect(probes).toHaveLength(2);
-
-    store.dispose();
-    store.syncHosts([]);
-    useSessionStore.getState().clearSession("srv_direct_invited");
   });
 
   it("redeems invited deep links via openProject before reporting connected and propagates rejections", async () => {

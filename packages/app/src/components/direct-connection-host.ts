@@ -177,8 +177,13 @@ export function parseDirectConnectionAddress(input: string): ParsedDirectConnect
   };
 }
 
-/** The three link formats a daemon prints for pairing: `relay://`, `#connect=`, and `#offer=`. */
+/**
+ * The three link formats a daemon prints for pairing: `relay://`, `#connect=`, and `#offer=`. An
+ * invited `tcp://` link is never one, even with a pairing fragment: it dials its own endpoint, so its
+ * label, password tracking and submission all read it as direct.
+ */
 export function isPairingLink(input: string): boolean {
+  if (readDirectInviteLink(input).status !== "none") return false;
   const trimmed = input.trim();
   return (
     trimmed.toLowerCase().startsWith("relay://") ||

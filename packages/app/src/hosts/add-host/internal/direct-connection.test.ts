@@ -651,6 +651,23 @@ describe("password prompt", () => {
     });
   });
 
+  it("reads an invited tcp:// link that carries a pairing fragment as the direct host it dials", () => {
+    const mixed = `tcp://h:7000?ssl=true&invite=inv_abc#${OFFER_LINK.split("#")[1]}`;
+    const prompted = editPromptPassword(promptForPassword(uri(mixed)), "pw");
+
+    expect(prompted).toMatchObject({ prompt: { host: "h:7000", password: "pw" } });
+    expect(resolveConnection(prompted, LABELS)).toMatchObject({
+      kind: "direct",
+      endpoint: "h:7000",
+      invite: "inv_abc",
+      password: "pw",
+    });
+    expect(editUri(prompted, mixed.replace("ssl=true&", ""))).toMatchObject({ prompt: null });
+    expect(editUri(prompted, mixed.replace("h:7000", "other:7000"))).toMatchObject({
+      prompt: null,
+    });
+  });
+
   it("keeps the prompt while the URI is incomplete", () => {
     const prompted = promptForPassword(uri("tcp://h:7000"));
     expect(editUri(prompted, "tcp://")).toMatchObject({ prompt: { host: "h:7000" } });
