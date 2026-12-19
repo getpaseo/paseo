@@ -62,12 +62,59 @@ function entry(agent: AgentSnapshotPayload): FetchAgentsEntry {
 class CountingWorkspaces extends Map<string, WorkspaceDescriptor> {
   reads = 0;
 
-  override *values(): MapIterator<WorkspaceDescriptor> {
-    for (const workspace of super.values()) {
+  override *entries(): MapIterator<[string, WorkspaceDescriptor]> {
+    for (const row of super.entries()) {
       this.reads++;
-      yield workspace;
+      yield row;
     }
   }
+
+  override [Symbol.iterator]() {
+    return this.entries();
+  }
+
+  override *values(): MapIterator<WorkspaceDescriptor> {
+    for (const [, workspace] of this) yield workspace;
+  }
+
+  override *keys(): MapIterator<string> {
+    for (const [id] of this) yield id;
+  }
+
+  override forEach(
+    callback: (value: WorkspaceDescriptor, key: string, map: this) => void,
+    thisArg?: unknown,
+  ) {
+    for (const [id, workspace] of this) callback.call(thisArg, workspace, id, this);
+  }
+}
+
+function seedCountingWorkspaces(serverId: string): CountingWorkspaces {
+  const workspaces = new CountingWorkspaces();
+  for (const id of ["matching", "later"]) {
+    workspaces.set(id, {
+      id,
+      name: id,
+      workspaceDirectory: "/repo",
+      workspaceKind: "worktree",
+      projectId: "project",
+      projectDisplayName: "project",
+      projectRootPath: "/repo",
+      projectKind: "git",
+      createdAt: null,
+      lastUserMessageAt: null,
+      status: "done",
+      statusEnteredAt: null,
+      archivingAt: null,
+      diffStat: null,
+      scripts: [],
+    });
+  }
+  // setWorkspaces copies entries into a plain Map, so seed the counting fixture directly.
+  useSessionStore.setState(({ sessions }) => ({
+    sessions: { ...sessions, [serverId]: { ...sessions[serverId]!, workspaces } },
+  }));
+  return workspaces;
 }
 
 describe("AgentDirectoryReplica", () => {
@@ -89,14 +136,7 @@ describe("AgentDirectoryReplica", () => {
           version: "test",
           features: { workspaceMultiplicity: modern },
         });
-        const workspaces = new CountingWorkspaces([
-          ["matching", { id: "matching", workspaceDirectory: "/repo" } as WorkspaceDescriptor],
-          ["later", { id: "later", workspaceDirectory: "/repo" } as WorkspaceDescriptor],
-        ]);
-        // setWorkspaces copies entries into a plain Map, so seed the counting fixture directly.
-        useSessionStore.setState(({ sessions }) => ({
-          sessions: { ...sessions, [serverId]: { ...sessions[serverId]!, workspaces } },
-        }));
+        const workspaces = seedCountingWorkspaces(serverId);
         const replica = new AgentDirectoryReplica(serverId, () => undefined);
         if (previous) {
           replica.applyDelta({
