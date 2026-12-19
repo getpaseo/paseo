@@ -453,6 +453,7 @@ export interface ViewedTimelineSyncPorts {
   fetchPage(
     agentId: string,
     request: ProjectedTimelineForwardFetchPlan,
+    options?: { discardOverflowAfterPage?: boolean },
   ): Promise<TimelinePageResult>;
   fetchLatestTail(agentId: string): Promise<TimelinePageResult>;
   /**
@@ -527,7 +528,9 @@ export type ViewedTimelineOwnerPorts = Omit<
 /**
  * `stale`: the page was served before a rewind this client already applied, so it can hold rows
  * that rewind retired. Nothing was applied; request the page again.
- * `discarded`: the archived chat was released while the page was in flight. Nothing was applied.
+ * `discarded`: the archived chat was released while the page was in flight, or an overflowing
+ * resume after-page was discarded because `fetchLatestTail` immediately supersedes it. Nothing was
+ * applied.
  */
 export type TimelineResponseOutcome = "applied" | "stale" | "discarded";
 
@@ -581,6 +584,7 @@ export function createViewedTimelineOwner(input: {
   ports: ViewedTimelineOwnerPorts;
 }): ViewedTimelineOwner {
   const forcedTailReplacements = new Set<string>();
+  const activeFetchPolicy = new Map<string, { discardOverflowAfterPage: boolean }>();
   const isArchived = (agentId: string) =>
     isAgentArchived(useSessionStore.getState().sessions[input.serverId], agentId);
   // Active chats stay resident while hidden so switching back needs no fetch. An archived
@@ -590,6 +594,17 @@ export function createViewedTimelineOwner(input: {
   const sync = createViewedTimelineSync({
     ...input.ports,
     isArchived,
+    fetchPage: async (agentId, request, options) => {
+      const policy = { discardOverflowAfterPage: options?.discardOverflowAfterPage === true };
+      activeFetchPolicy.set(agentId, policy);
+      try {
+        return await input.ports.fetchPage(agentId, request);
+      } finally {
+        if (activeFetchPolicy.get(agentId) === policy) {
+          activeFetchPolicy.delete(agentId);
+        }
+      }
+    },
     fetchLatestTail: async (agentId) => {
       forcedTailReplacements.add(agentId);
       try {
@@ -664,6 +679,17 @@ export function createViewedTimelineOwner(input: {
       if (!isResident(receivedPayload.agentId)) return "discarded";
       if (retirements.servedBefore(receivedPayload)) return "stale";
       retirements.notePage(receivedPayload);
+      // An overflowing resume after-page is immediately superseded by fetchLatestTail.
+      // Discarding it keeps the cached timeline stable until the authoritative tail lands.
+      if (
+        receivedPayload.direction === "after" &&
+        receivedPayload.hasNewer &&
+        receivedPayload.endCursor !== null &&
+        !receivedPayload.error &&
+        activeFetchPolicy.get(receivedPayload.agentId)?.discardOverflowAfterPage === true
+      ) {
+        return "discarded";
+      }
       const payload = consumeForcedTimelineTailReplacement(receivedPayload, forcedTailReplacements);
       const accepted = applyAuthoritativeTimelineResponse({
         serverId: input.serverId,
@@ -967,7 +993,10 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     if (!ownsCatchUp(agentId, generation)) return;
 
     try {
-      const page = await ports.fetchPage(agentId, request.page);
+      const page = await ports.fetchPage(agentId, request.page, {
+        discardOverflowAfterPage:
+          request.page.direction === "after" && fallbackToLatestTailOnOverflow,
+      });
       if (!ownsCatchUp(agentId, generation)) return;
       if (page.hasNewer && page.endCursor) {
         if (request.page.direction === "after" && fallbackToLatestTailOnOverflow) {

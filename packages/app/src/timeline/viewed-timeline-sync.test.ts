@@ -1,11 +1,17 @@
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { DaemonClient, type DaemonTransport } from "@getpaseo/client/internal/daemon-client";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import type { CachedTimeline } from "@/runtime/replica-cache";
+import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
+import type { StreamItem } from "@/types/stream";
 import type { ProjectedTimelineForwardFetchPlan } from "./timeline-sync-plan";
 import {
   consumeForcedTimelineTailReplacement,
+  createTimelineReplica,
+  createViewedTimelineOwner,
   createViewedTimelineSync,
   FRESHNESS_CHECK_QUIET_MS,
+  type TimelineReplicaStorage,
   type TimelineResponsePayload,
   type ViewedTimelineStatus,
   type ViewedTimelineSyncPorts,
@@ -1874,4 +1880,351 @@ test("without the daemon capability nothing changes: no cursors, no checking, fe
   expect((await world.nextFetch("agent-a")).request.direction).toBe("after");
   world.expectNoPendingMembership();
   world.sync.dispose();
+});
+
+const OWNER_TEST_SERVER_ID = "overflow-catch-up-test-host";
+
+afterEach(() => {
+  useSessionStore.getState().clearSession(OWNER_TEST_SERVER_ID);
+});
+
+function createInMemoryReplicaStorage(): {
+  storage: TimelineReplicaStorage;
+  writes: CachedTimeline[];
+} {
+  const byAgent = new Map<string, CachedTimeline>();
+  const writes: CachedTimeline[] = [];
+  return {
+    writes,
+    storage: {
+      readTimeline: async (_serverId, agentId) => byAgent.get(agentId),
+      commitTimeline: (_serverId, agentId, timeline) => {
+        byAgent.set(agentId, timeline);
+        writes.push(timeline);
+      },
+    },
+  };
+}
+
+function makeAssistantPage(input: {
+  agentId: string;
+  direction: "after" | "tail";
+  epoch: string;
+  startSeq: number;
+  endSeq: number;
+  hasOlder: boolean;
+  hasNewer: boolean;
+  text: string;
+}): TimelineResponsePayload {
+  return {
+    requestId: `req-${input.direction}-${input.endSeq}`,
+    agentId: input.agentId,
+    agent: null,
+    direction: input.direction,
+    projection: "projected",
+    epoch: input.epoch,
+    reset: false,
+    staleCursor: false,
+    gap: false,
+    window: {
+      minSeq: input.startSeq,
+      maxSeq: input.endSeq,
+      nextSeq: input.endSeq + 1,
+    },
+    startCursor: { epoch: input.epoch, seq: input.startSeq },
+    endCursor: { epoch: input.epoch, seq: input.endSeq },
+    hasOlder: input.hasOlder,
+    hasNewer: input.hasNewer,
+    entries: [
+      {
+        provider: "mock",
+        seqStart: input.endSeq,
+        seqEnd: input.endSeq,
+        sourceSeqRanges: [{ startSeq: input.endSeq, endSeq: input.endSeq }],
+        collapsed: [],
+        timestamp: "2026-12-19T08:00:00.000Z",
+        item: {
+          type: "assistant_message",
+          text: input.text,
+          messageId: `msg-${input.endSeq}`,
+        },
+      },
+    ],
+    error: null,
+  };
+}
+
+function readTailTexts(serverId: string, agentId: string): string[] {
+  const tail = useSessionStore.getState().sessions[serverId]?.agentStreamTail.get(agentId) ?? [];
+  return tail.flatMap((item: StreamItem) => (item.kind === "assistant_message" ? [item.text] : []));
+}
+
+test("overflow resume after-page does not mutate agentStreamTail or replica before fetchLatestTail resolves", async () => {
+  const agentId = "agent-auth-lead";
+  const epoch = "epoch-1";
+  useSessionStore.getState().initializeSession(OWNER_TEST_SERVER_ID, null);
+  const { storage, writes } = createInMemoryReplicaStorage();
+  storage.commitTimeline(OWNER_TEST_SERVER_ID, agentId, {
+    agentId,
+    items: [
+      {
+        kind: "assistant_message",
+        id: "cached-1",
+        text: "Posted Decision D1283",
+        timestamp: new Date("2026-12-19T07:00:00.000Z"),
+        timelineCursor: { epoch, seq: 15, anchorSeq: 15 },
+      },
+    ],
+    range: { epoch, startSeq: 0, endSeq: 15 },
+    hasOlder: true,
+  });
+  writes.length = 0;
+
+  const pending: Array<{
+    request: ProjectedTimelineForwardFetchPlan;
+    deliver: (page: TimelineResponsePayload) => string;
+  }> = [];
+  const replica = createTimelineReplica({
+    serverId: OWNER_TEST_SERVER_ID,
+    storage,
+    prepareAgent: async () => undefined,
+  });
+  const owner = createViewedTimelineOwner({
+    serverId: OWNER_TEST_SERVER_ID,
+    replica,
+    replaceDemandedAgentIds: () => undefined,
+    applyTurnLiveness: () => undefined,
+    ports: {
+      canCheckFreshness: () => false,
+      observe: () => ({ ready: Promise.resolve(), release: async () => undefined }),
+      readCursor: (id) => {
+        const timeline = selectAgentTimelineState(
+          useSessionStore.getState().sessions[OWNER_TEST_SERVER_ID],
+          id,
+        );
+        return timeline.status === "synced" && timeline.range
+          ? { epoch: timeline.range.epoch, endSeq: timeline.range.endSeq }
+          : undefined;
+      },
+      fetchPage: (_id, request) =>
+        new Promise((resolve) => {
+          pending.push({
+            request,
+            deliver: (page) => {
+              const outcome = owner.applyTimelineResponse(page);
+              resolve({ hasNewer: page.hasNewer, endCursor: page.endCursor });
+              return outcome;
+            },
+          });
+        }),
+      fetchLatestTail: () =>
+        new Promise((resolve) => {
+          pending.push({
+            request: {
+              direction: "tail",
+              limit: 40,
+              projection: "projected",
+              wholeTurns: true,
+            },
+            deliver: (page) => {
+              const outcome = owner.applyTimelineResponse(page);
+              resolve({ hasNewer: page.hasNewer, endCursor: page.endCursor });
+              return outcome;
+            },
+          });
+        }),
+      reportError: (error) => {
+        throw error;
+      },
+    },
+  });
+
+  owner.setConnected(true);
+  owner.replaceVisibleAgentIds("workspace", [agentId]);
+
+  await vi.waitFor(() => expect(pending).toHaveLength(1));
+  const afterFetch = pending.shift()!;
+  expect(afterFetch.request.direction).toBe("after");
+  expect(readTailTexts(OWNER_TEST_SERVER_ID, agentId)).toEqual(["Posted Decision D1283"]);
+
+  // Deliver an overflow page (hasNewer: true) that will be discarded in favor of fetchLatestTail.
+  const overflowOutcome = afterFetch.deliver(
+    makeAssistantPage({
+      agentId,
+      direction: "after",
+      epoch,
+      startSeq: 16,
+      endSeq: 55,
+      hasOlder: true,
+      hasNewer: true,
+      text: "Intermediate throwaway turn (yes, use opus)",
+    }),
+  );
+  expect(overflowOutcome).toBe("discarded");
+
+  // Wait for fetchLatestTail to be requested, and confirm cached Timeline A stayed untouched!
+  await vi.waitFor(() => expect(pending).toHaveLength(1));
+  const tailFetch = pending.shift()!;
+  expect(tailFetch.request.direction).toBe("tail");
+  expect(readTailTexts(OWNER_TEST_SERVER_ID, agentId)).toEqual(["Posted Decision D1283"]);
+  expect(writes).toHaveLength(0);
+
+  // Now deliver the authoritative tail and verify atomic transition to the final reply.
+  const tailOutcome = tailFetch.deliver(
+    makeAssistantPage({
+      agentId,
+      direction: "tail",
+      epoch,
+      startSeq: 60,
+      endSeq: 99,
+      hasOlder: true,
+      hasNewer: false,
+      text: "Final authoritative rollout gate table",
+    }),
+  );
+  expect(tailOutcome).toBe("applied");
+  await vi.waitFor(() => expect(owner.getAgentTimelineStatus(agentId)).toBe("ready"));
+  expect(readTailTexts(OWNER_TEST_SERVER_ID, agentId)).toEqual([
+    "Final authoritative rollout gate table",
+  ]);
+  owner.dispose();
+});
+
+test("non-overflow after-page and gap-recovery multi-page catch-up still commit each page normally", async () => {
+  const agentId = "agent-gap-recovery";
+  const epoch = "epoch-1";
+  useSessionStore.getState().initializeSession(OWNER_TEST_SERVER_ID, null);
+  const { storage } = createInMemoryReplicaStorage();
+  storage.commitTimeline(OWNER_TEST_SERVER_ID, agentId, {
+    agentId,
+    items: [
+      {
+        kind: "assistant_message",
+        id: "cached-1",
+        text: "Cached turn 1",
+        timestamp: new Date("2026-12-19T07:00:00.000Z"),
+        timelineCursor: { epoch, seq: 10, anchorSeq: 10 },
+      },
+    ],
+    range: { epoch, startSeq: 0, endSeq: 10 },
+    hasOlder: false,
+  });
+
+  const pending: Array<{
+    request: ProjectedTimelineForwardFetchPlan;
+    deliver: (page: TimelineResponsePayload) => string;
+  }> = [];
+  const replica = createTimelineReplica({
+    serverId: OWNER_TEST_SERVER_ID,
+    storage,
+    prepareAgent: async () => undefined,
+  });
+  const owner = createViewedTimelineOwner({
+    serverId: OWNER_TEST_SERVER_ID,
+    replica,
+    replaceDemandedAgentIds: () => undefined,
+    applyTurnLiveness: () => undefined,
+    ports: {
+      canCheckFreshness: () => false,
+      observe: () => ({ ready: Promise.resolve(), release: async () => undefined }),
+      readCursor: (id) => {
+        const timeline = selectAgentTimelineState(
+          useSessionStore.getState().sessions[OWNER_TEST_SERVER_ID],
+          id,
+        );
+        return timeline.status === "synced" && timeline.range
+          ? { epoch: timeline.range.epoch, endSeq: timeline.range.endSeq }
+          : undefined;
+      },
+      fetchPage: (_id, request) =>
+        new Promise((resolve) => {
+          pending.push({
+            request,
+            deliver: (page) => {
+              const outcome = owner.applyTimelineResponse(page);
+              resolve({ hasNewer: page.hasNewer, endCursor: page.endCursor });
+              return outcome;
+            },
+          });
+        }),
+      fetchLatestTail: () => {
+        throw new Error("fetchLatestTail must not be called for non-overflow or gap recovery");
+      },
+      reportError: (error) => {
+        throw error;
+      },
+    },
+  });
+
+  owner.setConnected(true);
+  owner.replaceVisibleAgentIds("workspace", [agentId]);
+
+  // 1. Normal non-overflow resume (hasNewer: false) commits immediately.
+  await vi.waitFor(() => expect(pending).toHaveLength(1));
+  const resumeFetch = pending.shift()!;
+  expect(
+    resumeFetch.deliver(
+      makeAssistantPage({
+        agentId,
+        direction: "after",
+        epoch,
+        startSeq: 11,
+        endSeq: 20,
+        hasOlder: false,
+        hasNewer: false,
+        text: "Turn 2",
+      }),
+    ),
+  ).toBe("applied");
+  await vi.waitFor(() => expect(owner.getAgentTimelineStatus(agentId)).toBe("ready"));
+  expect(readTailTexts(OWNER_TEST_SERVER_ID, agentId)).toEqual(["Cached turn 1", "Turn 2"]);
+
+  // 2. Gap recovery (fallbackToLatestTailOnOverflow === false) commits every after-page even when hasNewer: true.
+  owner.recoverGap(agentId, { epoch, endSeq: 20 });
+  await vi.waitFor(() => expect(pending).toHaveLength(1));
+  const gapPage1 = pending.shift()!;
+  expect(
+    gapPage1.deliver(
+      makeAssistantPage({
+        agentId,
+        direction: "after",
+        epoch,
+        startSeq: 21,
+        endSeq: 60,
+        hasOlder: false,
+        hasNewer: true,
+        text: "Gap page 1",
+      }),
+    ),
+  ).toBe("applied");
+  expect(readTailTexts(OWNER_TEST_SERVER_ID, agentId)).toEqual([
+    "Cached turn 1",
+    "Turn 2",
+    "Gap page 1",
+  ]);
+
+  await vi.waitFor(() => expect(pending).toHaveLength(1));
+  const gapPage2 = pending.shift()!;
+  expect(
+    gapPage2.deliver(
+      makeAssistantPage({
+        agentId,
+        direction: "after",
+        epoch,
+        startSeq: 61,
+        endSeq: 70,
+        hasOlder: false,
+        hasNewer: false,
+        text: "Gap page 2",
+      }),
+    ),
+  ).toBe("applied");
+  await vi.waitFor(() => expect(owner.getAgentTimelineStatus(agentId)).toBe("ready"));
+  expect(readTailTexts(OWNER_TEST_SERVER_ID, agentId)).toEqual([
+    "Cached turn 1",
+    "Turn 2",
+    "Gap page 1",
+    "Gap page 2",
+  ]);
+  owner.dispose();
 });
