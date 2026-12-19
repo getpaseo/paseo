@@ -1426,6 +1426,127 @@ export default function contribute(server: { registerProvider(provider: Provider
     }
   });
 
+  it("waits for a provider whose connect deadline is longer than thirty seconds", async () => {
+    const directory = await createPlugin(
+      "slow-provider",
+      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+    );
+    const child = createReloadChild("slow-provider", [], [], [{ id: "slow", label: "Slow" }]);
+    const sent: Array<{ type: string; connectionId?: string }> = [];
+    const originalSend = child.send.bind(child);
+    child.send = (message, callback) => {
+      sent.push(message);
+      if (message.type === "provider.connect") {
+        callback?.(null);
+        return true;
+      }
+      return originalSend(message, callback);
+    };
+    const askedFor: string[] = [];
+    // The resolver decides the deadline per provider id.
+    const runtime = createTestRuntime({
+      spawnChild: () => child,
+      providerConnectTimeoutMs: (providerId) => {
+        askedFor.push(providerId);
+        return providerId === "slow" ? 45_000 : 30_000;
+      },
+    });
+    await runtime.startPlugin("slow-provider", directory);
+    vi.useFakeTimers();
+    try {
+      const settled = runtime
+        .connectProvider("slow-provider", "slow", { versions: [1], capabilities: [] })
+        .then(
+          (connection) => ({ status: "connected" as const, connection }),
+          (error: Error) => ({ status: "failed" as const, error }),
+        );
+      await vi.advanceTimersByTimeAsync(31_000);
+      const connectionId = sent.find(
+        (message) => message.type === "provider.connect",
+      )?.connectionId;
+      child.emitMessage({
+        type: "provider.connected",
+        connectionId,
+        version: 1,
+        capabilities: [],
+      });
+      const result = await settled;
+      if (result.status === "failed") throw result.error;
+      expect(result.connection).toBeDefined();
+      expect(askedFor).toEqual(["slow"]);
+      expect(sent.filter((message) => message.type === "provider.close")).toHaveLength(0);
+
+      const overDeadline = runtime.connectProvider("slow-provider", "slow", {
+        versions: [1],
+        capabilities: [],
+      });
+      const rejection = expect(overDeadline).rejects.toThrow(
+        "Plugin provider connection timed out: slow-provider.slow (connect deadline 45000ms)",
+      );
+      await vi.advanceTimersByTimeAsync(45_000);
+      await rejection;
+    } finally {
+      await runtime.stopAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      name: "upper bound",
+      pluginId: "clamped-high-provider",
+      requested: () => 1_000_000_000,
+      expected: 300_000,
+    },
+    { name: "lower bound", pluginId: "clamped-low-provider", requested: () => 0, expected: 1_000 },
+    {
+      name: "NaN fallback",
+      pluginId: "nan-deadline-provider",
+      requested: () => Number.NaN,
+      expected: 30_000,
+    },
+    {
+      name: "throw fallback",
+      pluginId: "throwing-resolver-provider",
+      requested: () => {
+        throw new Error("resolver unavailable");
+      },
+      expected: 30_000,
+    },
+  ])("resolves a provider deadline ($name)", async ({ pluginId, requested, expected }) => {
+    const directory = await createPlugin(
+      pluginId,
+      `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`,
+    );
+    const child = createReloadChild(pluginId, [], [], [{ id: "provider", label: "Provider" }]);
+    const originalSend = child.send.bind(child);
+    child.send = (message, callback) => {
+      if (message.type === "provider.connect") {
+        callback?.(null);
+        return true;
+      }
+      return originalSend(message, callback);
+    };
+    const runtime = createTestRuntime({
+      spawnChild: () => child,
+      providerConnectTimeoutMs: requested,
+    });
+    await runtime.startPlugin(pluginId, directory);
+    vi.useFakeTimers();
+    try {
+      const rejection = expect(
+        runtime.connectProvider(pluginId, "provider", { versions: [1], capabilities: [] }),
+      ).rejects.toThrow(
+        `Plugin provider connection timed out: ${pluginId}.provider (connect deadline ${expected}ms)`,
+      );
+      await vi.advanceTimersByTimeAsync(expected);
+      await rejection;
+    } finally {
+      await runtime.stopAll();
+      vi.useRealTimers();
+    }
+  });
+
   it("closes child-side state after invalid provider negotiation", async () => {
     const directory = await createPlugin(
       "invalid-provider",

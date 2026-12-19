@@ -47,10 +47,17 @@ const emptyUsageRuntime = {
   "getUsageSourceRegistrations" | "fetchUsage" | "discoverUsage" | "startSubscription"
 >;
 
-async function createPlugin(id: string, source: string): Promise<string> {
+async function createPlugin(
+  id: string,
+  source: string,
+  manifestFields: Record<string, unknown> = {},
+): Promise<string> {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-service-"));
   roots.push(directory);
-  await writeFile(path.join(directory, "paseo-plugin.json"), JSON.stringify({ id }));
+  await writeFile(
+    path.join(directory, "paseo-plugin.json"),
+    JSON.stringify({ id, ...manifestFields }),
+  );
   await writeFile(path.join(directory, "index.server.ts"), source);
   return directory;
 }
@@ -255,6 +262,49 @@ describe("PluginService", () => {
       }
     },
   );
+
+  it("applies the manifest-declared connect deadline through the service entry", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "paseo-plugin-home-"));
+    roots.push(home);
+    // The plugin child never answers provider.connect, so the wait must expire
+    // after the manifest-declared 2s instead of the 30s default. A real
+    // subprocess plugin runs so the whole path (manifest -> service -> runtime)
+    // is exercised, and the short value keeps the test fast.
+    const directory = await createPlugin(
+      "slow-bridge",
+      `export default function contribute(server) {
+        server.registerProvider({
+          id: "slow-agent",
+          label: "Slow agent",
+          async connect() {
+            return new Promise(() => undefined);
+          },
+        });
+        return () => undefined;
+      }`,
+      { providerConnectTimeoutMs: 2_000 },
+    );
+    const service = createService(home, {
+      "slow-bridge": { source: "directory", path: directory },
+    });
+    await service.start();
+    try {
+      const [registration] = service.getProviderRegistrations();
+      expect(registration?.id).toBe("slow-agent");
+      const started = Date.now();
+      await expect(
+        registration!.connect({
+          versions: [1],
+          capabilities: [],
+          launch: { command: process.execPath, args: [], env: {} },
+        }),
+      ).rejects.toThrow("(connect deadline 2000ms)");
+      // Waiting the 30s default here would mean the manifest value was ignored.
+      expect(Date.now() - started).toBeLessThan(20_000);
+    } finally {
+      await service.stopAllPlugins();
+    }
+  }, 60_000);
 
   it.each(["subprocess", "builtin"] as const)(
     "carries a provider update's output and result through the %s plugin runtime",

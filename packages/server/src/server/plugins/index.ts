@@ -133,6 +133,8 @@ export class PluginService {
   private readonly tunnelManager: TunnelManager | null;
   private readonly tunnelProviderIdsByPlugin = new Map<string, string[]>();
   private readonly providerIdsByPlugin = new Map<string, readonly string[]>();
+  /** Declared connect deadline per provider id, from each plugin's manifest. */
+  private readonly providerConnectTimeouts = new Map<string, number>();
   private readonly providerListeners = new Set<() => void>();
   private lifecycle = Promise.resolve();
   private globalStartsBlocked = true;
@@ -167,6 +169,9 @@ export class PluginService {
       new PluginRuntime(logger, daemonVersion, {
         authenticationOptions: dependencies.authenticationOptions,
         settingsDirectory: dependencies.settingsDirectory,
+        // Undeclared providers keep the runtime default (30s).
+        providerConnectTimeoutMs: (providerId) =>
+          this.providerConnectTimeouts.get(providerId) ?? 30_000,
         onSettingsChanged: (pluginId, settingsId) => {
           this.usageSources.invalidateDiscovery();
           for (const listener of this.settingsListeners) listener(pluginId, settingsId);
@@ -1092,6 +1097,8 @@ export class PluginService {
     pluginId: string,
     pluginDirectory: string,
   ): Promise<void> {
+    const manifest = await readPluginManifest(pluginDirectory).catch(() => null);
+    const declaredTimeout = manifest?.providerConnectTimeoutMs;
     const metadata = this.runtime.getProviderRegistrations?.(pluginId) ?? [];
     for (const provider of metadata) {
       if (BUILTIN_PROVIDER_ID_SET.has(provider.id)) {
@@ -1142,6 +1149,9 @@ export class PluginService {
       this.providers.set(provider.id, {
         ...provider,
       });
+      if (declaredTimeout !== undefined) {
+        this.providerConnectTimeouts.set(provider.id, declaredTimeout);
+      }
     }
     if (ids.length > 0) {
       this.providerIdsByPlugin.set(pluginId, ids);
@@ -1185,7 +1195,10 @@ export class PluginService {
     const ids = this.providerIdsByPlugin.get(pluginId);
     if (!ids) return;
     this.providerIdsByPlugin.delete(pluginId);
-    for (const id of ids) this.providers.delete(id);
+    for (const id of ids) {
+      this.providers.delete(id);
+      this.providerConnectTimeouts.delete(id);
+    }
     this.notifyProviderRegistrations();
   }
 
