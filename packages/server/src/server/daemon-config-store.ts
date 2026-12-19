@@ -688,11 +688,12 @@ export class DaemonConfigStore {
     });
   }
 
-  private buildPatchedDaemonConfig(
-    parsedPatch: SupportedMutableConfigPatch,
-    patch: SupportedMutableConfigPatch,
-    removedProviders: readonly string[],
-  ): MutableDaemonConfig {
+  private buildPatchedDaemonConfig(input: {
+    parsedPatch: SupportedMutableConfigPatch;
+    patch: SupportedMutableConfigPatch;
+    removedProviders: readonly string[];
+  }): MutableDaemonConfig {
+    const { parsedPatch, patch, removedProviders } = input;
     const { features: speechPatch, providers: providersPatch, ...configPatch } = patch;
     const merged = deepMerge(this.current, configPatch);
     if (providersPatch !== undefined) {
@@ -728,7 +729,7 @@ export class DaemonConfigStore {
     const { removeProviders = [], ...submittedPatch } = parsedPatch;
     const patch = this.foldPatchProfiles(submittedPatch);
     const removedProviders = Array.from(new Set(removeProviders));
-    const next = this.buildPatchedDaemonConfig(parsedPatch, patch, removedProviders);
+    const next = this.buildPatchedDaemonConfig({ parsedPatch, patch, removedProviders });
 
     const configChanged = !isEqualValue(this.current, next);
 
