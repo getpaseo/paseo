@@ -30,21 +30,6 @@ const REQUIRED_FUNCTIONS = [
 
 type GhosttyFunctions = Record<(typeof REQUIRED_FUNCTIONS)[number], WasmFn>;
 
-const CALLBACK_NAMES = [
-  "write_pty",
-  "title_changed",
-  "unknown_sequence",
-  "device_attributes",
-  "color_scheme",
-  "reset",
-] as const;
-
-export type CallbackName = (typeof CALLBACK_NAMES)[number];
-
-function isCallbackName(name: string): name is CallbackName {
-  return (CALLBACK_NAMES as readonly string[]).includes(name);
-}
-
 export interface GhosttyCompiledModules {
   readonly vt: WebAssembly.Module;
   readonly callbacks: WebAssembly.Module;
@@ -57,15 +42,24 @@ export interface GhosttyScrollbackLimits {
   readonly maxBytes: number;
 }
 
-// The terminal option that carries each callback.
-const CALLBACK_OPTION: Record<CallbackName, keyof GhosttyAbi["option"]> = {
+// The callbacks the runtime binds, and the terminal option that carries each. The binary
+// supplies their order, so this is the only list of names.
+const CALLBACK_OPTION = {
   write_pty: "WRITE_PTY",
   title_changed: "TITLE_CHANGED",
   unknown_sequence: "UNKNOWN_SEQUENCE",
   device_attributes: "DEVICE_ATTRIBUTES",
   color_scheme: "COLOR_SCHEME",
   reset: "RESET",
-};
+} as const satisfies Record<string, keyof GhosttyAbi["option"]>;
+
+export type CallbackName = keyof typeof CALLBACK_OPTION;
+
+const CALLBACK_NAMES = Object.keys(CALLBACK_OPTION) as CallbackName[];
+
+function isCallbackName(name: string): name is CallbackName {
+  return Object.hasOwn(CALLBACK_OPTION, name);
+}
 
 export interface DeviceAttributesReply {
   conformanceLevel: number;

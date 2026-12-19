@@ -99,14 +99,6 @@ function sameColors(cell: TerminalCell): TerminalCell {
   return { ...cell, fgMode: unify(cell.fgMode), bgMode: unify(cell.bgMode) };
 }
 
-function visibleText(snapshot: XtermScreen): string[] {
-  return textRows(snapshot).slice(-ROWS);
-}
-
-function historyText(snapshot: XtermScreen): string[] {
-  return textRows(snapshot).slice(0, -ROWS);
-}
-
 function openGhostty(input: string) {
   const terminal = ghostty.createTerminal({
     rows: ROWS,
@@ -137,17 +129,20 @@ describe("ghostty replay seen through xterm.js matches xterm.js", () => {
       await replayIntoXterm(terminal.serializeReplay(), { rows: ROWS, cols: COLS }),
     );
 
-    expect(visibleText(replayed)).toEqual(visibleText(reference));
-    expect(historyText(replayed)).toEqual(historyText(reference));
+    expect(textRows(replayed)).toEqual(textRows(reference));
+    expect(replayed.historyRows).toBe(reference.historyRows);
     expect(replayed.cursor).toEqual(reference.cursor);
     expect(replayed.modes).toEqual(reference.modes);
     expect(replayed.alternateScreen).toBe(reference.alternateScreen);
 
-    const screenStart = reference.rows.length - ROWS;
-    for (let row = 0; row < ROWS; row++) {
+    const visible = (screen: XtermScreen): TerminalCell[][] =>
+      screen.rows.slice(screen.historyRows);
+    const expectedRows = visible(reference);
+    const actualRows = visible(replayed);
+    for (let row = 0; row < expectedRows.length; row++) {
       for (let col = 0; col < COLS; col++) {
-        const expected = reference.rows[screenStart + row][col];
-        const actual = replayed.rows[replayed.rows.length - ROWS + row][col];
+        const expected = expectedRows[row][col];
+        const actual = actualRows[row][col];
         // A blank cell only matters where a background shows, on either side.
         const blank = expected.char === " " && actual.char === " ";
         if (blank && expected.bgMode === undefined && actual.bgMode === undefined) {
