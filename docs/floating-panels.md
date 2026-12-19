@@ -502,10 +502,12 @@ Wrapping providers _around_ the modal does nothing. They land on the wrong side.
 
 ## Gotcha 8 — Read safe-area insets where the overlay draws
 
-Two containers spend an inset and give their content 0 for that edge:
+Three containers spend an inset and give their content 0 for that edge:
 
 - A compact sheet tab's body (`SheetBottomInset` in `adaptive-modal-sheet.tsx`) pads the bottom
   inset, so the composer dock sits the same in a sheet as in a tab.
+- `SheetVisibleFrame` pads the left and right insets, so sheet content clears a side status bar,
+  such as the one on the folded iPhone Duo's outer display.
 - `WindowLayoutSurface` on a wide web layout pads the top inset, the status bar of an iOS Home
   Screen web app (`docs/design.md`, section 9).
 
