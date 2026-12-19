@@ -2188,6 +2188,8 @@ export const ptBR: TranslationResources = {
       protectionHint: "Somente contas convidadas podem se conectar",
       relayOnlyLabel: "Somente com convite pelo relay",
       relayOnlyHint: "Direto e Tailscale continuam abertos",
+      protectionHintPassword: "Contas convidadas e quem tem a senha podem se conectar",
+      relayOnlyHintPassword: "O relay exige um convite ou a senha",
       roleOwner: "Proprietário",
       roleCollaborator: "Colaborador",
       deviceCountNone: "Nenhum dispositivo",
@@ -2207,6 +2209,9 @@ export const ptBR: TranslationResources = {
       turnOffProtectionMessage:
         "Qualquer pessoa com um link ou acesso à rede poderá se conectar sem convite.",
       turnOffProtectionConfirm: "Desativar",
+      turnOffProtectionMessagePassword: "Qualquer pessoa com a senha pode se conectar sem convite.",
+      turnOffProtectionRelayNote: "Somente com convite via relay continua ativado.",
+      otherConnectionsTitle: "Outras conexões",
       revokeDeviceTitle: "Revogar {{name}}?",
       revokeDeviceMessage:
         "Este dispositivo é desconectado e precisa de um novo convite para se conectar novamente.",
@@ -2241,6 +2246,10 @@ export const ptBR: TranslationResources = {
       expiresMinutes: "Uso único · Expira em {{count}} min",
       expiresHours: "Uso único · Expira em {{count}} h",
       expiresDays: "Uso único · Expira em {{count}} d",
+      expired: "Convite expirado",
+      createNew: "Criar novo convite",
+      createFailed: "Não foi possível criar o convite",
+      noLink: "O endereço do host mudou enquanto o convite era criado. Tente novamente.",
     },
     protection: {
       title: "Ativar a proteção",
@@ -2250,6 +2259,11 @@ export const ptBR: TranslationResources = {
       disconnects: "São desconectados",
       confirm: "Ativar a proteção",
       confirming: "Ativando...",
+      introPassword:
+        "Contas convidadas e quem tem a senha podem se conectar. Os demais podem se reconectar com um convite ou a senha.",
+      clientsLoading: "Verificando quem está conectado...",
+      clientsUnavailable:
+        "Não foi possível verificar quem está conectado. Algumas conexões podem ser desconectadas.",
     },
     password: {
       setTitle: "Definir senha",

@@ -2171,6 +2171,8 @@ export const ja: TranslationResources = {
       protectionHint: "招待されたアカウントだけが接続できます",
       relayOnlyLabel: "リレー経由は招待のみ",
       relayOnlyHint: "ダイレクトと Tailscale は開放のままです",
+      protectionHintPassword: "招待されたアカウントとパスワードを知っている人が接続できます",
+      relayOnlyHintPassword: "リレーには招待またはパスワードが必要です",
       roleOwner: "オーナー",
       roleCollaborator: "コラボレーター",
       deviceCountNone: "デバイスなし",
@@ -2190,6 +2192,9 @@ export const ja: TranslationResources = {
       turnOffProtectionMessage:
         "リンクまたはネットワークにアクセスできる人は、招待なしで接続できるようになります。",
       turnOffProtectionConfirm: "オフにする",
+      turnOffProtectionMessagePassword: "パスワードを知っている人は招待なしで接続できます。",
+      turnOffProtectionRelayNote: "リレー経由の招待のみは引き続きオンです。",
+      otherConnectionsTitle: "その他の接続",
       revokeDeviceTitle: "{{name}} を取り消しますか？",
       revokeDeviceMessage: "このデバイスは切断され、再接続には新しい招待が必要です。",
       revokeAccountTitle: "{{name}} のアクセスを取り消しますか？",
@@ -2223,6 +2228,10 @@ export const ja: TranslationResources = {
       expiresMinutes: "1 回限り · {{count}} 分後に期限切れ",
       expiresHours: "1 回限り · {{count}} 時間後に期限切れ",
       expiresDays: "1 回限り · {{count}} 日後に期限切れ",
+      expired: "招待の有効期限が切れました",
+      createNew: "新しい招待を作成",
+      createFailed: "招待を作成できませんでした",
+      noLink: "招待の作成中にホストのアドレスが変わりました。もう一度お試しください。",
     },
     protection: {
       title: "保護をオンにする",
@@ -2231,6 +2240,11 @@ export const ja: TranslationResources = {
       disconnects: "切断される",
       confirm: "保護をオンにする",
       confirming: "オンにしています...",
+      introPassword:
+        "招待されたアカウントとパスワードを知っている人が接続できます。それ以外は招待またはパスワードで再接続できます。",
+      clientsLoading: "接続中の端末を確認しています...",
+      clientsUnavailable:
+        "接続中の端末を確認できませんでした。一部の接続が切断される可能性があります。",
     },
     password: {
       setTitle: "パスワードを設定",

@@ -10,12 +10,15 @@ import type { AccessActions } from "./use-access-actions";
 export function ProtectionRows({
   protectionOn,
   relayRequiresAuth,
+  passwordConfigured,
   actions,
   onRequestTurnOn,
 }: {
   protectionOn: boolean;
-  /** Null hides the relay row, which only matters while protection is off. */
-  relayRequiresAuth: boolean | null;
+  /** Only shown while protection is off; it also decides what turning protection off leaves on. */
+  relayRequiresAuth: boolean;
+  /** A configured password admits connections whatever the protection says. */
+  passwordConfigured: boolean;
   actions: Pick<AccessActions, "turnOffProtection" | "setRelayRequiresAuth">;
   onRequestTurnOn: () => void;
 }) {
@@ -24,9 +27,9 @@ export function ProtectionRows({
   const handleProtection = useCallback(
     (next: boolean) => {
       if (next) onRequestTurnOn();
-      else void turnOffProtection();
+      else void turnOffProtection({ passwordConfigured, relayRequiresAuth });
     },
-    [onRequestTurnOn, turnOffProtection],
+    [onRequestTurnOn, passwordConfigured, relayRequiresAuth, turnOffProtection],
   );
   const handleRelay = useCallback(
     (next: boolean) => {
@@ -38,20 +41,28 @@ export function ProtectionRows({
     <>
       <SettingsSwitch
         label={t("devices.access.protectionLabel")}
-        hint={t("devices.access.protectionHint")}
+        hint={t(
+          passwordConfigured
+            ? "devices.access.protectionHintPassword"
+            : "devices.access.protectionHint",
+        )}
         value={protectionOn}
         onValueChange={handleProtection}
         testID="devices-protection-row"
       />
-      {relayRequiresAuth !== null ? (
+      {protectionOn ? null : (
         <SettingsSwitch
           label={t("devices.access.relayOnlyLabel")}
-          hint={t("devices.access.relayOnlyHint")}
+          hint={t(
+            passwordConfigured
+              ? "devices.access.relayOnlyHintPassword"
+              : "devices.access.relayOnlyHint",
+          )}
           value={relayRequiresAuth}
           onValueChange={handleRelay}
           testID="devices-relay-requires-auth-row"
         />
-      ) : null}
+      )}
     </>
   );
 }

@@ -2200,6 +2200,8 @@ export const ru: TranslationResources = {
       protectionHint: "Подключаться могут только приглашённые аккаунты",
       relayOnlyLabel: "Только по приглашению через релей",
       relayOnlyHint: "Прямое подключение и Tailscale остаются открытыми",
+      protectionHintPassword: "Подключиться могут приглашённые аккаунты и все, кто знает пароль",
+      relayOnlyHintPassword: "Для relay нужно приглашение или пароль",
       roleOwner: "Владелец",
       roleCollaborator: "Участник",
       deviceCountNone: "Нет устройств",
@@ -2219,6 +2221,10 @@ export const ru: TranslationResources = {
       turnOffProtectionMessage:
         "Любой, у кого есть ссылка или доступ к сети, сможет подключиться без приглашения.",
       turnOffProtectionConfirm: "Отключить",
+      turnOffProtectionMessagePassword:
+        "Любой, кто знает пароль, сможет подключиться без приглашения.",
+      turnOffProtectionRelayNote: "Только по приглашению через relay остаётся включённым.",
+      otherConnectionsTitle: "Другие подключения",
       revokeDeviceTitle: "Отозвать {{name}}?",
       revokeDeviceMessage:
         "Это устройство будет отключено, и для повторного подключения потребуется новое приглашение.",
@@ -2253,6 +2259,10 @@ export const ru: TranslationResources = {
       expiresMinutes: "Одноразовая · Истекает через {{count}} мин",
       expiresHours: "Одноразовая · Истекает через {{count}} ч",
       expiresDays: "Одноразовая · Истекает через {{count}} дн.",
+      expired: "Срок приглашения истёк",
+      createNew: "Создать новое приглашение",
+      createFailed: "Не удалось создать приглашение",
+      noLink: "Адрес хоста изменился во время создания приглашения. Попробуйте ещё раз.",
     },
     protection: {
       title: "Включить защиту",
@@ -2262,6 +2272,11 @@ export const ru: TranslationResources = {
       disconnects: "Будут отключены",
       confirm: "Включить защиту",
       confirming: "Включение...",
+      introPassword:
+        "Подключиться могут приглашённые аккаунты и все, кто знает пароль. Остальные смогут переподключиться по приглашению или паролю.",
+      clientsLoading: "Проверяем, кто подключён...",
+      clientsUnavailable:
+        "Не удалось проверить, кто подключён. Некоторые подключения могут отключиться.",
     },
     password: {
       setTitle: "Задать пароль",

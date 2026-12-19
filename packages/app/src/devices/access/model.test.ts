@@ -479,11 +479,166 @@ describe("protectionImpact", () => {
   });
 });
 
+describe("owner's own device invite", () => {
+  it("shows the owner's label and Owner role on a pending My device invite", () => {
+    const model = expectMode(
+      buildDevicesScreenModel(
+        input({
+          invitations: [
+            invitation({
+              id: "mine",
+              targetKind: "existing_account",
+              targetAccountId: "owner",
+              targetLabel: null,
+              targetPermissions: null,
+            }),
+          ],
+        }),
+      ),
+      "owner_protected",
+    );
+    expect(model.pendingInvitations[0]).toMatchObject({ label: "Mo", role: "owner" });
+  });
+});
+
+describe("delegated owner", () => {
+  const delegated = () =>
+    input({
+      currentAccount: {
+        id: "sam",
+        kind: "user",
+        label: "Sam",
+        avatarRevision: null,
+        permissions: ["daemon.read", "access.manage"],
+      },
+      accounts: [
+        account({
+          id: "owner",
+          kind: "owner",
+          label: "Mo",
+          credentials: [credential({ id: "mac", accountId: "owner" })],
+        }),
+        account({
+          id: "sam",
+          label: "Sam",
+          permissions: ["daemon.read", "access.manage"],
+        }),
+        account({
+          id: "alex",
+          label: "Alex",
+          credentials: [credential({ id: "alex-mac", accountId: "alex" })],
+        }),
+      ],
+      invitations: [
+        invitation({
+          id: "owner-device",
+          targetKind: "existing_account",
+          targetAccountId: "owner",
+          targetLabel: null,
+          targetPermissions: null,
+        }),
+        invitation({
+          id: "alex-device",
+          targetKind: "existing_account",
+          targetAccountId: "alex",
+          targetLabel: null,
+          targetPermissions: null,
+        }),
+        invitation({ id: "new", targetLabel: "Jordan" }),
+      ],
+    });
+
+  it("offers no change to the built-in owner, which the daemon refuses", () => {
+    const model = expectMode(buildDevicesScreenModel(delegated()), "owner_protected");
+    const owner = model.sharedAccounts.find((entry) => entry.id === "owner");
+    expect(owner).toMatchObject({ canAddDevice: false, canRevokeAccount: false });
+    expect(owner?.devices.map((device) => device.canRevoke)).toEqual([false]);
+    const byId = new Map(model.pendingInvitations.map((entry) => [entry.id, entry.canRevoke]));
+    expect(byId.get("owner-device")).toBe(false);
+  });
+
+  it("still manages other accounts and invitations", () => {
+    const model = expectMode(buildDevicesScreenModel(delegated()), "owner_protected");
+    const alex = model.sharedAccounts.find((entry) => entry.id === "alex");
+    expect(alex).toMatchObject({ canAddDevice: true, canRevokeAccount: true });
+    expect(alex?.devices.map((device) => device.canRevoke)).toEqual([true]);
+    const byId = new Map(model.pendingInvitations.map((entry) => [entry.id, entry.canRevoke]));
+    expect(byId.get("alex-device")).toBe(true);
+    expect(byId.get("new")).toBe(true);
+  });
+
+  it("lets the built-in owner manage every shared account", () => {
+    const model = expectMode(
+      buildDevicesScreenModel(
+        input({
+          accounts: [
+            account({ id: "owner", kind: "owner", label: "Mo" }),
+            account({
+              id: "sam",
+              label: "Sam",
+              permissions: ["daemon.read", "access.manage"],
+              credentials: [credential({ id: "sam-mac", accountId: "sam" })],
+            }),
+          ],
+        }),
+      ),
+      "owner_protected",
+    );
+    expect(model.sharedAccounts[0]).toMatchObject({ canAddDevice: true, canRevokeAccount: true });
+    expect(model.sharedAccounts[0]?.devices[0]?.canRevoke).toBe(true);
+  });
+});
+
+describe("open mode shared access", () => {
+  it("lists shared accounts and pending invites so an owner can revoke them without protection", () => {
+    const model = expectMode(
+      buildDevicesScreenModel(
+        input({
+          policy: { mode: "open", relayRequiresAuth: true },
+          accounts: [
+            account({ id: "owner", kind: "owner", label: "Mo" }),
+            account({
+              id: "alex",
+              label: "Alex",
+              credentials: [credential({ id: "alex-mac", accountId: "alex" })],
+            }),
+          ],
+          invitations: [invitation({ id: "new", targetLabel: "Jordan" })],
+        }),
+      ),
+      "owner_open",
+    );
+    expect(model.sharedAccounts.map((entry) => entry.id)).toEqual(["alex"]);
+    expect(model.pendingInvitations.map((entry) => entry.id)).toEqual(["new"]);
+  });
+});
+
+describe("other connections", () => {
+  it("lists live sessions no enrolled device credential stands behind", () => {
+    const model = expectMode(
+      buildDevicesScreenModel(
+        input({
+          liveSessions: [
+            session({ sessionId: "enrolled", credentialId: "iphone" }),
+            session({ sessionId: "cli", authMethod: "local_credential", transport: "local_ipc" }),
+            session({ sessionId: "safari", authMethod: "password" }),
+            session({ sessionId: "link", servesHostLink: true, authMethod: "hub" }),
+          ],
+        }),
+      ),
+      "owner_protected",
+    );
+    expect(model.otherConnections.map((entry) => entry.sessionId)).toEqual(["cli", "safari"]);
+  });
+});
+
 describe("describeInviteExpiry", () => {
   it("counts whole minutes rounded up, then whole hours, then whole days", () => {
     expect(describeInviteExpiry(30_000)).toEqual({ unit: "minutes", count: 1 });
     expect(describeInviteExpiry(8 * MINUTE)).toEqual({ unit: "minutes", count: 8 });
     expect(describeInviteExpiry(59 * MINUTE)).toEqual({ unit: "minutes", count: 59 });
+    expect(describeInviteExpiry(59 * MINUTE + 30_000)).toEqual({ unit: "hours", count: 1 });
+    expect(describeInviteExpiry(60 * MINUTE)).toEqual({ unit: "hours", count: 1 });
     expect(describeInviteExpiry(90 * MINUTE)).toEqual({ unit: "hours", count: 1 });
     expect(describeInviteExpiry(5 * 60 * MINUTE)).toEqual({ unit: "hours", count: 5 });
     expect(describeInviteExpiry(48 * 60 * MINUTE)).toEqual({ unit: "days", count: 2 });

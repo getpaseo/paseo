@@ -16,13 +16,22 @@ export function CopyableLink({ value, testID }: { value: string; testID?: string
   const { t } = useTranslation();
   const inputRef = useRef<EditingTextInputHandle>(null);
   const [copied, setCopied] = useState(false);
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => inputRef.current?.replaceText(value), [value]);
+
+  useEffect(
+    () => () => {
+      if (resetTimer.current) clearTimeout(resetTimer.current);
+    },
+    [],
+  );
 
   const handleCopy = useCallback(() => {
     void (async () => {
       await copyToClipboard(value);
       setCopied(true);
-      setTimeout(() => setCopied(false), COPIED_RESET_MS);
+      if (resetTimer.current) clearTimeout(resetTimer.current);
+      resetTimer.current = setTimeout(() => setCopied(false), COPIED_RESET_MS);
     })();
   }, [value]);
 

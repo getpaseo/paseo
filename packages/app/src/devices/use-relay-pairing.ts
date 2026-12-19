@@ -1,8 +1,8 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
 import { useFetchQuery } from "@/data/query";
-import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { daemonConfigQueryKey } from "@/data/daemon-config";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 
@@ -15,10 +15,14 @@ export function useRelayPairing(serverId: string) {
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeSnapshot(serverId)?.connectionStatus === "online";
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
-  const { patchConfig } = useDaemonConfig(serverId);
-  const features = serverInfo?.features ?? client?.getLastServerInfoMessage()?.features;
+  const queryClient = useQueryClient();
+  const lastServerInfo = serverInfo ?? client?.getLastServerInfoMessage();
+  const features = lastServerInfo?.features;
+  // A host that does not list permissions grants everything.
+  const permissions = lastServerInfo?.permissions;
+  const mayManageDaemon = !permissions || permissions.includes("daemon.manage");
   const supportsPairingRpc = features?.daemonStatusRpc === true;
-  const canConfigureRelay = supportsPairingRpc && features?.relayConfig === true;
+  const canConfigureRelay = supportsPairingRpc && features?.relayConfig === true && mayManageDaemon;
 
   const pairingQuery = useFetchQuery({
     queryKey: daemonPairingOfferQueryKey(serverId),
@@ -37,9 +41,10 @@ export function useRelayPairing(serverId: string) {
       if (client?.getLastServerInfoMessage()?.features?.relayConfig !== true) {
         throw new Error(t("pairing.device.updateRequired"));
       }
-      const config = await patchConfig({ relay: { enabled: true } });
-      if (!config) throw new Error(t("workspace.terminal.hostDisconnected"));
-      return pairingQuery.refetch();
+      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
+      const result = await client.patchDaemonConfig({ relay: { enabled: true } });
+      queryClient.setQueryData(daemonConfigQueryKey(serverId), result.config);
+      return pairingQuery.refetch({ throwOnError: true });
     },
   });
 

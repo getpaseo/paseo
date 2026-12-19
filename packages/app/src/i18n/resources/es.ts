@@ -2204,6 +2204,8 @@ export const es: TranslationResources = {
       protectionHint: "Solo las cuentas invitadas pueden conectarse",
       relayOnlyLabel: "Solo con invitación por relay",
       relayOnlyHint: "Directo y Tailscale siguen abiertos",
+      protectionHintPassword: "Las cuentas invitadas y quien tenga la contraseña pueden conectarse",
+      relayOnlyHintPassword: "El relay requiere una invitación o la contraseña",
       roleOwner: "Propietario",
       roleCollaborator: "Colaborador",
       deviceCountNone: "Sin dispositivos",
@@ -2223,6 +2225,10 @@ export const es: TranslationResources = {
       turnOffProtectionMessage:
         "Cualquiera con un enlace o acceso a la red podrá conectarse sin invitación.",
       turnOffProtectionConfirm: "Desactivar",
+      turnOffProtectionMessagePassword:
+        "Cualquiera con la contraseña puede conectarse sin invitación.",
+      turnOffProtectionRelayNote: "Solo con invitación por relay sigue activado.",
+      otherConnectionsTitle: "Otras conexiones",
       revokeDeviceTitle: "¿Revocar {{name}}?",
       revokeDeviceMessage:
         "Este dispositivo se desconecta y necesita una nueva invitación para volver a conectarse.",
@@ -2257,6 +2263,10 @@ export const es: TranslationResources = {
       expiresMinutes: "Un solo uso · Caduca en {{count}} min",
       expiresHours: "Un solo uso · Caduca en {{count}} h",
       expiresDays: "Un solo uso · Caduca en {{count}} d",
+      expired: "La invitación expiró",
+      createNew: "Crear nueva invitación",
+      createFailed: "No se pudo crear la invitación",
+      noLink: "La dirección del host cambió mientras se creaba la invitación. Inténtalo de nuevo.",
     },
     protection: {
       title: "Activar la protección",
@@ -2266,6 +2276,11 @@ export const es: TranslationResources = {
       disconnects: "Se desconectan",
       confirm: "Activar la protección",
       confirming: "Activando...",
+      introPassword:
+        "Las cuentas invitadas y quien tenga la contraseña pueden conectarse. Los demás pueden reconectarse con una invitación o la contraseña.",
+      clientsLoading: "Comprobando quién está conectado...",
+      clientsUnavailable:
+        "No se pudo comprobar quién está conectado. Algunas conexiones podrían desconectarse.",
     },
     password: {
       setTitle: "Establecer contraseña",

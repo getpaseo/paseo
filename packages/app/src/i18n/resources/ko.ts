@@ -2175,6 +2175,8 @@ export const ko: TranslationResources = {
       protectionHint: "초대받은 계정만 연결할 수 있습니다",
       relayOnlyLabel: "릴레이는 초대로만 연결",
       relayOnlyHint: "직접 연결과 Tailscale은 계속 열려 있습니다",
+      protectionHintPassword: "초대된 계정과 비밀번호를 아는 사람이 연결할 수 있습니다",
+      relayOnlyHintPassword: "릴레이에는 초대 또는 비밀번호가 필요합니다",
       roleOwner: "소유자",
       roleCollaborator: "협업자",
       deviceCountNone: "기기 없음",
@@ -2194,6 +2196,9 @@ export const ko: TranslationResources = {
       turnOffProtectionMessage:
         "링크나 네트워크 접근 권한이 있는 사람은 누구나 초대 없이 연결할 수 있게 됩니다.",
       turnOffProtectionConfirm: "끄기",
+      turnOffProtectionMessagePassword: "비밀번호를 아는 사람은 초대 없이 연결할 수 있습니다.",
+      turnOffProtectionRelayNote: "릴레이 초대 전용은 계속 켜져 있습니다.",
+      otherConnectionsTitle: "기타 연결",
       revokeDeviceTitle: "{{name}}을(를) 취소할까요?",
       revokeDeviceMessage: "이 기기는 연결이 끊어지며 다시 연결하려면 새 초대가 필요합니다.",
       revokeAccountTitle: "{{name}}의 액세스를 취소할까요?",
@@ -2227,6 +2232,10 @@ export const ko: TranslationResources = {
       expiresMinutes: "1회용 · {{count}}분 후 만료",
       expiresHours: "1회용 · {{count}}시간 후 만료",
       expiresDays: "1회용 · {{count}}일 후 만료",
+      expired: "초대가 만료되었습니다",
+      createNew: "새 초대 만들기",
+      createFailed: "초대를 만들 수 없습니다",
+      noLink: "초대를 만드는 동안 호스트 주소가 변경되었습니다. 다시 시도하세요.",
     },
     protection: {
       title: "보호 켜기",
@@ -2236,6 +2245,10 @@ export const ko: TranslationResources = {
       disconnects: "연결 끊김",
       confirm: "보호 켜기",
       confirming: "켜는 중...",
+      introPassword:
+        "초대된 계정과 비밀번호를 아는 사람이 연결할 수 있습니다. 그 외에는 초대 또는 비밀번호로 다시 연결할 수 있습니다.",
+      clientsLoading: "연결된 기기를 확인하는 중...",
+      clientsUnavailable: "연결된 기기를 확인할 수 없습니다. 일부 연결이 끊어질 수 있습니다.",
     },
     password: {
       setTitle: "비밀번호 설정",

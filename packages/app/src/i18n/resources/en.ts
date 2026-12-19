@@ -2179,6 +2179,8 @@ export const en = {
       protectionHint: "Only invited accounts can connect",
       relayOnlyLabel: "Invite only over relay",
       relayOnlyHint: "Direct and Tailscale stay open",
+      protectionHintPassword: "Invited accounts and anyone with the password can connect",
+      relayOnlyHintPassword: "Relay needs an invite or the password",
       roleOwner: "Owner",
       roleCollaborator: "Collaborator",
       deviceCountNone: "No devices",
@@ -2198,6 +2200,9 @@ export const en = {
       turnOffProtectionMessage:
         "Anyone with a link or network access can connect without an invite.",
       turnOffProtectionConfirm: "Turn off",
+      turnOffProtectionMessagePassword: "Anyone with the password can connect without an invite.",
+      turnOffProtectionRelayNote: "Invite only over relay stays on.",
+      otherConnectionsTitle: "Other connections",
       revokeDeviceTitle: "Revoke {{name}}?",
       revokeDeviceMessage: "This device disconnects and needs a new invite to connect again.",
       revokeAccountTitle: "Revoke access for {{name}}?",
@@ -2231,6 +2236,10 @@ export const en = {
       expiresMinutes: "Single-use · Expires in {{count}}m",
       expiresHours: "Single-use · Expires in {{count}}h",
       expiresDays: "Single-use · Expires in {{count}}d",
+      expired: "Invite expired",
+      createNew: "Create new invite",
+      createFailed: "Could not create the invite",
+      noLink: "The host's address changed while the invite was created. Try again.",
     },
     protection: {
       title: "Turn on protection",
@@ -2239,6 +2248,10 @@ export const en = {
       disconnects: "Disconnects",
       confirm: "Turn on protection",
       confirming: "Turning on...",
+      introPassword:
+        "Invited accounts and anyone with the password can connect. Others can reconnect with an invite or the password.",
+      clientsLoading: "Checking who is connected...",
+      clientsUnavailable: "Could not check who is connected. Some connections may disconnect.",
     },
     password: {
       setTitle: "Set password",

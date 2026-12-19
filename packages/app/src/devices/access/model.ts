@@ -36,7 +36,10 @@ export interface DevicesScreenInput {
   accounts: readonly AccessAccountEntry[];
   /** Only an account manager receives invitations. */
   invitations: readonly AccessInvitationSummary[] | undefined;
-  /** `daemon.clients.list`. Empty for a caller that may not list clients. */
+  /**
+   * `daemon.clients.list`, host links included. Empty for a caller that may not list clients.
+   * `isCurrentSession` names the caller's own session.
+   */
   liveSessions: readonly DaemonSessionSummary[];
   currentDevicePublicKeyB64: string | null;
   nowMs: number;
@@ -49,7 +52,10 @@ export interface DeviceView {
   lastUsedAt: string;
   isThisDevice: boolean;
   isOnline: boolean;
-  /** Revoking the device in use would lock the user out, so it has no one-click revoke. */
+  /**
+   * Revoking the device in use would lock the user out, and only the built-in owner may revoke the
+   * built-in owner's devices, so those have no one-click revoke.
+   */
   canRevoke: boolean;
 }
 
@@ -60,6 +66,10 @@ export interface AccountView {
   role: AccountRole;
   devices: DeviceView[];
   onlineCount: number;
+  /** Whether the caller may invite another device into this account. */
+  canAddDevice: boolean;
+  /** Whether the caller may revoke the account as a whole. */
+  canRevokeAccount: boolean;
 }
 
 export interface InvitationView {
@@ -68,6 +78,7 @@ export interface InvitationView {
   label: string | null;
   role: AccountRole;
   expiresInMs: number;
+  canRevoke: boolean;
 }
 
 export interface ProtectionSessionItem {
@@ -89,12 +100,19 @@ export type DevicesScreenModel =
       mode: "owner_open";
       relayRequiresAuth: boolean;
       protectionImpact: ProtectionImpact;
+      /** Accounts and invites created while protection was on, or by invite over relay. */
+      sharedAccounts: AccountView[];
+      pendingInvitations: InvitationView[];
     }
   | {
       mode: "owner_protected";
+      /** Stays set while protection is on, and applies again when protection turns off. */
+      relayRequiresAuth: boolean;
       yourAccount: AccountView;
       sharedAccounts: AccountView[];
       pendingInvitations: InvitationView[];
+      /** Live sessions no enrolled device credential stands behind: local, hub, password, legacy. */
+      otherConnections: DaemonSessionSummary[];
     };
 
 export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScreenModel {
@@ -105,22 +123,37 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
   if (!canManageAccess(input.serverPermissions)) {
     return { mode: "collaborator", yourAccount };
   }
+  const sharedAccounts = input.accounts
+    .filter((entry) => entry.id !== input.currentAccount.id)
+    .map((entry) => buildAccountView(entry, roleOfEntry(entry), input));
+  const pendingInvitations = buildPendingInvitations(input, [yourAccount, ...sharedAccounts]);
   if (input.policy.mode === "open") {
     return {
       mode: "owner_open",
       relayRequiresAuth: input.policy.relayRequiresAuth,
       protectionImpact: buildProtectionImpact(input.liveSessions),
+      sharedAccounts,
+      pendingInvitations,
     };
   }
-  const sharedAccounts = input.accounts
-    .filter((entry) => entry.id !== input.currentAccount.id)
-    .map((entry) => buildAccountView(entry, roleOfEntry(entry), input));
   return {
     mode: "owner_protected",
+    relayRequiresAuth: input.policy.relayRequiresAuth,
     yourAccount,
     sharedAccounts,
-    pendingInvitations: buildPendingInvitations(input, sharedAccounts),
+    pendingInvitations,
+    otherConnections: buildOtherConnections(input),
   };
+}
+
+/**
+ * The built-in owner is the root of trust: the daemon refuses every change to its account, devices
+ * and invitations from any other account, so the screen never offers them.
+ */
+const BUILT_IN_OWNER_ID = "owner";
+
+function mayChangeAccount(input: DevicesScreenInput, accountId: string): boolean {
+  return accountId !== BUILT_IN_OWNER_ID || input.currentAccount.id === BUILT_IN_OWNER_ID;
 }
 
 /** Daemons that omit permissions predate them and grant the connected owner everything. */
@@ -158,7 +191,7 @@ function buildAccountView(
 ): AccountView {
   const devices = (entry.credentials ?? [])
     .filter((credential) => credential.revokedAt === null)
-    .map((credential) => buildDeviceView(credential, input))
+    .map((credential) => buildDeviceView(credential, entry.id, input))
     .sort(compareDevices);
   return {
     id: entry.id,
@@ -167,11 +200,18 @@ function buildAccountView(
     role,
     devices,
     onlineCount: devices.filter((device) => device.isOnline).length,
+    canAddDevice: mayChangeAccount(input, entry.id),
+    // The built-in owner cannot be revoked, and nobody revokes their own account from here.
+    canRevokeAccount:
+      entry.id !== BUILT_IN_OWNER_ID &&
+      entry.id !== input.currentAccount.id &&
+      mayChangeAccount(input, entry.id),
   };
 }
 
 function buildDeviceView(
   credential: AccessCredentialSummary,
+  accountId: string,
   input: DevicesScreenInput,
 ): DeviceView {
   const liveSession = input.liveSessions.find((session) => session.credentialId === credential.id);
@@ -185,7 +225,7 @@ function buildDeviceView(
     lastUsedAt: credential.lastUsedAt,
     isThisDevice,
     isOnline: liveSession !== undefined || isThisDevice,
-    canRevoke: !isThisDevice,
+    canRevoke: !isThisDevice && mayChangeAccount(input, accountId),
   };
 }
 
@@ -201,7 +241,7 @@ function compareDevices(a: DeviceView, b: DeviceView): number {
 
 function buildPendingInvitations(
   input: DevicesScreenInput,
-  sharedAccounts: readonly AccountView[],
+  accounts: readonly AccountView[],
 ): InvitationView[] {
   return (input.invitations ?? [])
     .map((invitation) => ({
@@ -211,12 +251,15 @@ function buildPendingInvitations(
     .filter(({ expiresInMs }) => expiresInMs > 0)
     .sort((a, b) => a.expiresInMs - b.expiresInMs)
     .map(({ invitation, expiresInMs }) => {
-      const target = sharedAccounts.find((account) => account.id === invitation.targetAccountId);
+      const target = accounts.find((account) => account.id === invitation.targetAccountId);
       return {
         id: invitation.id,
         label: invitation.targetLabel ?? target?.label ?? null,
         role: roleOfInvitation(invitation, target),
         expiresInMs,
+        canRevoke:
+          invitation.targetAccountId === null ||
+          mayChangeAccount(input, invitation.targetAccountId),
       };
     });
 }
@@ -229,6 +272,17 @@ function roleOfInvitation(
     return invitation.targetPermissions.includes("access.manage") ? "owner" : "collaborator";
   }
   return target?.role ?? "collaborator";
+}
+
+function buildOtherConnections(input: DevicesScreenInput): DaemonSessionSummary[] {
+  const enrolled = new Set(
+    input.accounts.flatMap((entry) => (entry.credentials ?? []).map((credential) => credential.id)),
+  );
+  return input.liveSessions.filter(
+    (session) =>
+      session.servesHostLink !== true &&
+      (session.credentialId == null || !enrolled.has(session.credentialId)),
+  );
 }
 
 /**
@@ -260,11 +314,13 @@ export function describeInviteExpiry(remainingMs: number): InviteExpiry {
   const minute = 60_000;
   const hour = 60 * minute;
   const day = 24 * hour;
-  if (remainingMs < hour) {
-    return { unit: "minutes", count: Math.max(1, Math.ceil(remainingMs / minute)) };
+  const minutes = Math.max(1, Math.ceil(remainingMs / minute));
+  // 59m30s rounds up to 60 minutes, which reads as 1 hour.
+  if (minutes < 60) {
+    return { unit: "minutes", count: minutes };
   }
   if (remainingMs < day) {
-    return { unit: "hours", count: Math.floor(remainingMs / hour) };
+    return { unit: "hours", count: Math.max(1, Math.floor(remainingMs / hour)) };
   }
   return { unit: "days", count: Math.floor(remainingMs / day) };
 }

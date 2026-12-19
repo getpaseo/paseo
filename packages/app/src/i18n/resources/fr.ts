@@ -2220,6 +2220,9 @@ export const fr: TranslationResources = {
       protectionHint: "Seuls les comptes invités peuvent se connecter",
       relayOnlyLabel: "Invitation requise via le relais",
       relayOnlyHint: "Direct et Tailscale restent ouverts",
+      protectionHintPassword:
+        "Les comptes invités et toute personne ayant le mot de passe peuvent se connecter",
+      relayOnlyHintPassword: "Le relais exige une invitation ou le mot de passe",
       roleOwner: "Propriétaire",
       roleCollaborator: "Collaborateur",
       deviceCountNone: "Aucun appareil",
@@ -2239,6 +2242,10 @@ export const fr: TranslationResources = {
       turnOffProtectionMessage:
         "Toute personne disposant d'un lien ou d'un accès réseau pourra se connecter sans invitation.",
       turnOffProtectionConfirm: "Désactiver",
+      turnOffProtectionMessagePassword:
+        "Toute personne ayant le mot de passe peut se connecter sans invitation.",
+      turnOffProtectionRelayNote: "Invitation uniquement via le relais reste activé.",
+      otherConnectionsTitle: "Autres connexions",
       revokeDeviceTitle: "Révoquer {{name}} ?",
       revokeDeviceMessage:
         "Cet appareil est déconnecté et a besoin d'une nouvelle invitation pour se reconnecter.",
@@ -2273,6 +2280,10 @@ export const fr: TranslationResources = {
       expiresMinutes: "Usage unique · Expire dans {{count}} min",
       expiresHours: "Usage unique · Expire dans {{count}} h",
       expiresDays: "Usage unique · Expire dans {{count}} j",
+      expired: "Invitation expirée",
+      createNew: "Créer une nouvelle invitation",
+      createFailed: "Impossible de créer l'invitation",
+      noLink: "L'adresse de l'hôte a changé pendant la création de l'invitation. Réessayez.",
     },
     protection: {
       title: "Activer la protection",
@@ -2282,6 +2293,11 @@ export const fr: TranslationResources = {
       disconnects: "Sont déconnectés",
       confirm: "Activer la protection",
       confirming: "Activation...",
+      introPassword:
+        "Les comptes invités et toute personne ayant le mot de passe peuvent se connecter. Les autres peuvent se reconnecter avec une invitation ou le mot de passe.",
+      clientsLoading: "Vérification des connexions en cours...",
+      clientsUnavailable:
+        "Impossible de vérifier qui est connecté. Certaines connexions pourraient être coupées.",
     },
     password: {
       setTitle: "Définir le mot de passe",

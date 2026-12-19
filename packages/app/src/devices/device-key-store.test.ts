@@ -60,3 +60,24 @@ describe("createAppDeviceKeyStore", () => {
     expect(regenerated.privateKeyBytes).toHaveLength(32);
   });
 });
+
+describe("peekPublicKey", () => {
+  it("reads the stored public key without creating a keypair", async () => {
+    const storage = inMemoryStorage();
+    const store = createAppDeviceKeyStore({ storage });
+
+    expect(await store.peekPublicKeyB64()).toBeNull();
+    expect(storage.getSetCallCount()).toBe(0);
+
+    const created = await store.getOrCreateKeypair();
+    const reader = createAppDeviceKeyStore({ storage });
+    expect(await reader.peekPublicKeyB64()).toBe(created.publicKeyB64);
+  });
+
+  it("treats a corrupted record as no key", async () => {
+    const storage = inMemoryStorage({ "@paseo:device-keypair-v1": "not json" });
+    const store = createAppDeviceKeyStore({ storage });
+    expect(await store.peekPublicKeyB64()).toBeNull();
+    expect(storage.getSetCallCount()).toBe(0);
+  });
+});

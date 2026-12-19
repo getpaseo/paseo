@@ -16,9 +16,15 @@ import { Button } from "@/components/ui/button";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { formatDurationLabel } from "@/devices/device-display";
+import {
+  formatDurationLabel,
+  formatSessionHint,
+  formatSessionTitle,
+} from "@/devices/device-display";
 import { StatusDot } from "@/devices/status-dot";
+import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import { ICON_SIZE } from "@/styles/theme";
+import { inviteExpiryLabel } from "./expiry-label";
 import {
   describeInviteExpiry,
   type AccountRole,
@@ -35,6 +41,7 @@ const ThemedLink = withUnistyles(Link);
 
 const DEVICE_DOT_ONLINE = <StatusDot tone="online" slotWidth={LEADING_SLOT_WIDTH} />;
 const DEVICE_DOT_OFFLINE = <StatusDot tone="offline" slotWidth={LEADING_SLOT_WIDTH} />;
+const INVITE_ICON = <InviteIcon />;
 
 function roleLabel(role: AccountRole, t: TFunction): string {
   return role === "owner" ? t("devices.access.roleOwner") : t("devices.access.roleCollaborator");
@@ -50,17 +57,6 @@ function accountSummary(account: AccountView, t: TFunction): string {
     count = t("devices.access.deviceCountOther", { count: account.devices.length });
   }
   return account.onlineCount > 0 ? `${count} · ${t("devices.access.online")}` : count;
-}
-
-function inviteExpiryLabel(invitation: InvitationView, t: TFunction): string {
-  const expiry = describeInviteExpiry(invitation.expiresInMs);
-  if (expiry.unit === "minutes") {
-    return t("devices.access.inviteExpiresMinutes", { count: expiry.count });
-  }
-  if (expiry.unit === "hours") {
-    return t("devices.access.inviteExpiresHours", { count: expiry.count });
-  }
-  return t("devices.access.inviteExpiresDays", { count: expiry.count });
 }
 
 export interface AccountsSectionActions {
@@ -129,6 +125,31 @@ export function SharedAccessSection({
   );
 }
 
+/** Live sessions admitted without a device credential: local, hub, password or legacy. */
+export function OtherConnectionsSection({
+  sessions,
+}: {
+  sessions: readonly DaemonSessionSummary[];
+}) {
+  const { t } = useTranslation();
+  if (sessions.length === 0) return null;
+  return (
+    <SettingsSection title={t("devices.access.otherConnectionsTitle")}>
+      <SettingsCard testID="devices-other-connections-card">
+        {sessions.map((session) => (
+          <SettingsRow
+            key={session.sessionId}
+            label={formatSessionTitle(session, t)}
+            hint={formatSessionHint(session, null, t)}
+            leading={DEVICE_DOT_ONLINE}
+            testID={`devices-other-connection-${session.sessionId}`}
+          />
+        ))}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
 function AccountRow({
   account,
   nowMs,
@@ -148,6 +169,8 @@ function AccountRow({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const summary = accountSummary(account, t);
+  const showActions = manageable && (account.canAddDevice || account.canRevokeAccount);
+  // Rows take elements as props, so a stable element keeps them from re-rendering with the parent.
   const avatar = useMemo(
     () => <AccountAvatar accountId={account.id} label={account.label} />,
     [account.id, account.label],
@@ -175,10 +198,10 @@ function AccountRow({
           onRevoke={actions.revokeDevice}
         />
       ))}
-      {account.devices.length === 0 && !manageable ? (
+      {account.devices.length === 0 && !showActions ? (
         <SettingsRow label={t("devices.access.deviceCountNone")} />
       ) : null}
-      {manageable ? (
+      {showActions ? (
         <AccountActionsRow
           account={account}
           onAddDevice={onAddDevice}
@@ -253,7 +276,7 @@ function AccountActionsRow({
   return (
     <SettingsRow testID={`devices-account-actions-${account.id}`}>
       <TrailingGroup>
-        {onAddDevice ? (
+        {onAddDevice && account.canAddDevice ? (
           <Button
             variant="outline"
             leftIcon={Plus}
@@ -263,13 +286,15 @@ function AccountActionsRow({
             {t("devices.access.addDevice")}
           </Button>
         ) : null}
-        <Button
-          variant="outline"
-          onPress={handleRevokeAccess}
-          testID={`devices-revoke-account-${account.id}`}
-        >
-          {t("devices.access.revokeAccess")}
-        </Button>
+        {account.canRevokeAccount ? (
+          <Button
+            variant="outline"
+            onPress={handleRevokeAccess}
+            testID={`devices-revoke-account-${account.id}`}
+          >
+            {t("devices.access.revokeAccess")}
+          </Button>
+        ) : null}
       </TrailingGroup>
     </SettingsRow>
   );
@@ -295,17 +320,19 @@ function InvitationRow({
     <SettingsRow
       label={name}
       labelAccessory={roleBadge}
-      hint={inviteExpiryLabel(invitation, t)}
+      hint={inviteExpiryLabel(describeInviteExpiry(invitation.expiresInMs), "list", t)}
       leading={INVITE_ICON}
       testID={`devices-invitation-${invitation.id}`}
     >
-      <Button
-        variant="outline"
-        onPress={handleRevoke}
-        testID={`devices-revoke-invitation-${invitation.id}`}
-      >
-        {t("devices.access.revoke")}
-      </Button>
+      {invitation.canRevoke ? (
+        <Button
+          variant="outline"
+          onPress={handleRevoke}
+          testID={`devices-revoke-invitation-${invitation.id}`}
+        >
+          {t("devices.access.revoke")}
+        </Button>
+      ) : null}
     </SettingsRow>
   );
 }
@@ -332,8 +359,10 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
-const INVITE_ICON = (
-  <View style={styles.inviteIconSlot}>
-    <ThemedLink size={ICON_SIZE.lg} uniProps={mutedIconColorMapping} />
-  </View>
-);
+function InviteIcon() {
+  return (
+    <View style={styles.inviteIconSlot}>
+      <ThemedLink size={ICON_SIZE.lg} uniProps={mutedIconColorMapping} />
+    </View>
+  );
+}

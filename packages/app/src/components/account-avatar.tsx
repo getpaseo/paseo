@@ -29,27 +29,21 @@ export function AccountAvatar({
   size?: number;
   testID?: string;
 }) {
-  const box = useMemo(() => ({ width: size, height: size }), [size]);
-  const fill = useMemo(
-    () => [
-      box,
-      styles.circle,
-      { backgroundColor: identityColor(deriveIdentityColorName(accountId)) },
-    ],
-    [accountId, box],
-  );
-  const initialStyle = useMemo(
-    () => [styles.initial, { fontSize: Math.round(size * INITIAL_FONT_RATIO) }],
-    [size],
-  );
-  const imageStyle = useMemo(() => [box, styles.circle], [box]);
+  const box = { width: size, height: size };
+  const fill = [
+    box,
+    styles.circle,
+    { backgroundColor: identityColor(deriveIdentityColorName(accountId)) },
+  ];
+  // The image prop is an object, which the lint rule wants stable.
   const imageSource = useMemo(() => (imageUri ? { uri: imageUri } : undefined), [imageUri]);
+  const initialStyle = [styles.initial, { fontSize: Math.round(size * INITIAL_FONT_RATIO) }];
 
   if (imageUri) {
     return (
       <Image
         source={imageSource}
-        style={imageStyle}
+        style={[box, styles.circle]}
         accessibilityIgnoresInvertColors
         testID={testID}
       />
@@ -72,7 +66,7 @@ const styles = StyleSheet.create((theme) => ({
     overflow: "hidden",
   },
   initial: {
-    color: "#ffffff",
+    color: theme.colors.palette.white,
     fontWeight: theme.fontWeight.medium,
     // The glyph is centered optically; a line box taller than the circle would push it down.
     includeFontPadding: false,

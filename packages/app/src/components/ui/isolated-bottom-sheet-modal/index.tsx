@@ -27,7 +27,7 @@ import {
   type SheetContentDragGesture,
 } from "@/components/ui/bottom-sheet-scope";
 import { runOnJS, useAnimatedReaction, useSharedValue } from "react-native-reanimated";
-import { SheetBackdrop } from "./sheet-backdrop";
+import { SheetBackdrop, type SheetBackdropPress } from "./sheet-backdrop";
 
 type GorhomBottomSheetModalMethods = ElementRef<typeof GorhomBottomSheetModal>;
 
@@ -67,6 +67,11 @@ type IsolatedBottomSheetModalProps = Omit<
    * would have to reach around it.
    */
   children?: ReactNode;
+  /**
+   * False makes the backdrop inert. The owner also turns off `enablePanDownToClose` and consumes
+   * Back, so nothing closes the sheet. Default true.
+   */
+  dismissible?: boolean;
   presentation?: "push" | "replace";
   /** Show a dismissible backdrop. Its interaction belongs to the modal stack. */
   backdropOpacity?: number;
@@ -86,6 +91,14 @@ type IsolatedBottomSheetModalProps = Omit<
    */
   onClosed?: () => void;
 };
+
+function backdropPressBehavior(
+  dismissible: boolean,
+  enableDismissOnClose: boolean,
+): SheetBackdropPress {
+  if (!dismissible) return "none";
+  return enableDismissOnClose ? "dismiss" : "close";
+}
 
 export type IsolatedBottomSheetModalRef = GorhomBottomSheetModalMethods;
 
@@ -115,6 +128,7 @@ export const IsolatedBottomSheetModal = forwardRef<
     presentation = "push",
     contextBridge,
     backdropOpacity,
+    dismissible = true,
     enableDismissOnClose = true,
     onClosed,
     waitFor,
@@ -147,10 +161,10 @@ export const IsolatedBottomSheetModal = forwardRef<
       <SheetBackdrop
         {...backdropProps}
         opacity={backdropOpacity}
-        pressBehavior={enableDismissOnClose ? "dismiss" : "close"}
+        pressBehavior={backdropPressBehavior(dismissible, enableDismissOnClose)}
       />
     ),
-    [backdropOpacity, enableDismissOnClose],
+    [backdropOpacity, dismissible, enableDismissOnClose],
   );
   const modal = (
     <GorhomBottomSheetModal

@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 
@@ -17,9 +16,8 @@ export function StatusDot({
   tone: StatusDotTone;
   slotWidth?: number;
 }) {
-  const slotStyle = useMemo(() => [styles.dotSlot, { width: slotWidth }], [slotWidth]);
   return (
-    <View style={slotStyle}>
+    <View style={[styles.dotSlot, { width: slotWidth }]}>
       <View
         style={[
           styles.dot,

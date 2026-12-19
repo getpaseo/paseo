@@ -31,7 +31,9 @@ import {
 import { summarizePermissions } from "./scope-summary";
 import { StatusDot, type StatusDotTone } from "./status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
+import { TailscaleSection } from "./ways-to-connect";
 import {
+  OtherConnectionsSection,
   ProtectionRows,
   SharedAccessSection,
   TurnOnProtectionSheet,
@@ -39,6 +41,7 @@ import {
   buildDevicesScreenModel,
   useAccessActions,
   useDaemonAccess,
+  type DaemonAccess,
   type AccountView,
   type DevicesScreenModel,
 } from "./access";
@@ -481,11 +484,14 @@ function DevicesAccessSection({
   serverId,
   isOnline,
   serverInfo,
+  protectionOn = false,
   children,
 }: {
   serverId: string;
   isOnline: boolean;
   serverInfo: DaemonServerInfo | null;
+  /** With protection on, a missing password is not what lets people in, so the row stays quiet. */
+  protectionOn?: boolean;
   /** Rows above the password row, such as the protection switches. */
   children?: React.ReactNode;
 }) {
@@ -513,7 +519,7 @@ function DevicesAccessSection({
   }
 
   let passwordSummary: string;
-  let passwordHint: string;
+  let passwordHint: string | undefined;
   if (passwordManagedByEnv) {
     passwordSummary = t("devices.access.passwordEnvSummary");
     passwordHint = t("devices.access.passwordEnvHint");
@@ -522,7 +528,7 @@ function DevicesAccessSection({
     passwordHint = t("devices.access.passwordSetHint");
   } else {
     passwordSummary = t("devices.access.passwordNotSetSummary");
-    passwordHint = t("devices.access.passwordNotSetHint");
+    passwordHint = protectionOn ? undefined : t("devices.access.passwordNotSetHint");
   }
 
   return (
@@ -613,6 +619,8 @@ interface DevicesData {
   supportsConnectedClients: boolean;
   canViewClients: boolean;
   clientsState: ConnectedClientsLoadState;
+  /** Every live session, host links included. */
+  sessions: readonly DaemonSessionSummary[];
   connectedClients: readonly DaemonSessionSummary[];
   inboundDaemons: readonly DaemonSessionSummary[];
   hostNameBySessionId: ReadonlyMap<string, string | null>;
@@ -673,6 +681,7 @@ function useDevicesData(serverId: string): DevicesData {
     supportsConnectedClients,
     canViewClients,
     clientsState,
+    sessions,
     connectedClients,
     inboundDaemons,
     hostNameBySessionId,
@@ -729,6 +738,39 @@ function LegacyDevicesView({ data }: { data: DevicesData }) {
   );
 }
 
+function useAccountsScreenModel(
+  data: DevicesData,
+  access: DaemonAccess,
+): { model: DevicesScreenModel | null; nowMs: number } {
+  const { serverInfo } = data;
+  // A directory that just arrived is newer than the minute tick, so a fresh invite reads its full
+  // time instead of a minute more.
+  const readyAccess = access.state.status === "ready" ? access.state : null;
+  const nowMs = Math.max(data.nowMs, readyAccess?.directoryReceivedAtMs ?? 0);
+  const model = useMemo<DevicesScreenModel | null>(() => {
+    if (!readyAccess) return null;
+    return buildDevicesScreenModel({
+      daemonAccounts: true,
+      serverPermissions: serverInfo?.permissions,
+      policy: readyAccess.policy,
+      currentAccount: readyAccess.currentAccount,
+      accounts: readyAccess.accounts,
+      invitations: readyAccess.invitations,
+      liveSessions: data.canViewClients ? data.sessions : EMPTY_SESSIONS,
+      currentDevicePublicKeyB64: access.currentDevicePublicKeyB64,
+      nowMs,
+    });
+  }, [
+    access.currentDevicePublicKeyB64,
+    data.canViewClients,
+    data.sessions,
+    nowMs,
+    readyAccess,
+    serverInfo?.permissions,
+  ]);
+  return { model, nowMs };
+}
+
 function AccountsDevicesView({
   data,
   onAddDeviceForAccount,
@@ -737,7 +779,7 @@ function AccountsDevicesView({
   onAddDeviceForAccount?: (account: AccountView) => void;
 }) {
   const { t } = useTranslation();
-  const { serverId, serverInfo, isOnline, nowMs } = data;
+  const { serverId, serverInfo, isOnline } = data;
   const access = useDaemonAccess(serverId, isOnline);
   const actions = useAccessActions(access);
   const hostLabel = useHosts().find((host) => host.serverId === serverId)?.label ?? null;
@@ -749,28 +791,11 @@ function AccountsDevicesView({
     await turnOnProtection();
     setTurnOnProtectionOpen(false);
   }, [turnOnProtection]);
+  const passwordConfigured = serverInfo?.passwordConfigured === true;
+  const canConfigureConnectivity =
+    !serverInfo?.permissions || serverInfo.permissions.includes("daemon.manage");
 
-  const model = useMemo<DevicesScreenModel | null>(() => {
-    if (access.state.status !== "ready") return null;
-    return buildDevicesScreenModel({
-      daemonAccounts: true,
-      serverPermissions: serverInfo?.permissions,
-      policy: access.state.policy,
-      currentAccount: access.state.currentAccount,
-      accounts: access.state.accounts,
-      invitations: access.state.invitations,
-      liveSessions: data.canViewClients ? data.connectedClients : EMPTY_SESSIONS,
-      currentDevicePublicKeyB64: access.currentDevicePublicKeyB64,
-      nowMs,
-    });
-  }, [
-    access.currentDevicePublicKeyB64,
-    access.state,
-    data.canViewClients,
-    data.connectedClients,
-    nowMs,
-    serverInfo?.permissions,
-  ]);
+  const { model, nowMs } = useAccountsScreenModel(data, access);
 
   if (!isOnline) {
     return <LegacyDevicesView data={data} />;
@@ -784,6 +809,7 @@ function AccountsDevicesView({
   }
   if (!model) return null;
 
+  const connectivity = canConfigureConnectivity ? <TailscaleSection serverId={serverId} /> : null;
   switch (model.mode) {
     case "legacy":
       return <LegacyDevicesView data={data} />;
@@ -800,16 +826,27 @@ function AccountsDevicesView({
             <ProtectionRows
               protectionOn={false}
               relayRequiresAuth={model.relayRequiresAuth}
+              passwordConfigured={passwordConfigured}
               actions={actions}
               onRequestTurnOn={handleRequestTurnOn}
             />
           </DevicesAccessSection>
+          <SharedAccessSection
+            accounts={model.sharedAccounts}
+            invitations={model.pendingInvitations}
+            nowMs={nowMs}
+            actions={actions}
+            onAddDeviceForAccount={onAddDeviceForAccount}
+          />
+          {connectivity}
           <ConnectedClientsSection data={data} />
           <HostsSectionIfAny data={data} />
           <TurnOnProtectionSheet
             visible={turnOnProtectionOpen}
             hostName={hostLabel ?? serverInfo?.hostname ?? t("devices.hosts.unnamed")}
             impact={model.protectionImpact}
+            clientsStatus={data.clientsState.status}
+            passwordConfigured={passwordConfigured}
             onConfirm={handleConfirmTurnOn}
             onClose={handleCloseTurnOn}
           />
@@ -818,10 +855,16 @@ function AccountsDevicesView({
     case "owner_protected":
       return (
         <View>
-          <DevicesAccessSection serverId={serverId} isOnline={isOnline} serverInfo={serverInfo}>
+          <DevicesAccessSection
+            serverId={serverId}
+            isOnline={isOnline}
+            serverInfo={serverInfo}
+            protectionOn
+          >
             <ProtectionRows
               protectionOn
-              relayRequiresAuth={null}
+              relayRequiresAuth={model.relayRequiresAuth}
+              passwordConfigured={passwordConfigured}
               actions={actions}
               onRequestTurnOn={handleRequestTurnOn}
             />
@@ -834,6 +877,8 @@ function AccountsDevicesView({
             actions={actions}
             onAddDeviceForAccount={onAddDeviceForAccount}
           />
+          <OtherConnectionsSection sessions={model.otherConnections} />
+          {connectivity}
           <HostsSectionIfAny data={data} />
         </View>
       );

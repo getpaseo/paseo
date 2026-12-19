@@ -609,6 +609,11 @@ interface AdaptiveModalSheetBaseProps {
   showCloseButton?: boolean;
   visible: boolean;
   onClose: () => void;
+  /**
+   * False while the sheet must stay open, such as a request in flight whose answer the sheet shows:
+   * the close button, backdrop, drag, Back and Escape all do nothing. Default true.
+   */
+  dismissible?: boolean;
   onDismiss?: () => void;
   children: ReactNode;
   /** Sticky footer rendered below the scrollable content. */
@@ -799,11 +804,37 @@ function isFixedDesktopHeight(desktopHeight: DimensionValue | undefined): boolea
   return desktopHeight != null && desktopHeight !== "auto";
 }
 
+function ignoreClose() {}
+
+/** A sheet that must stay open ignores every way of closing it, including its own close button. */
+function resolveDismissal({
+  dismissible = true,
+  onClose,
+  showCloseButton = true,
+}: Pick<AdaptiveModalSheetProps, "dismissible" | "onClose" | "showCloseButton">) {
+  return {
+    dismissible,
+    onClose: dismissible ? onClose : ignoreClose,
+    showCloseButton: showCloseButton && dismissible,
+  };
+}
+
+function useSheetBack(dismissible: boolean, headerBack: (() => void) | undefined) {
+  return useCallback(() => {
+    // Back is consumed, so it cannot close what must stay open.
+    if (!dismissible) return true;
+    if (!headerBack) return false;
+    headerBack();
+    return true;
+  }, [dismissible, headerBack]);
+}
+
 function AdaptiveModalSheetPresentation({
   header,
-  showCloseButton = true,
+  showCloseButton: requestedShowCloseButton,
   visible,
-  onClose,
+  onClose: requestedClose,
+  dismissible: requestedDismissible,
   onDismiss,
   children,
   footer,
@@ -821,6 +852,11 @@ function AdaptiveModalSheetPresentation({
   initialFocus,
 }: AdaptiveModalSheetProps) {
   const { t } = useTranslation();
+  const { dismissible, onClose, showCloseButton } = resolveDismissal({
+    dismissible: requestedDismissible,
+    onClose: requestedClose,
+    showCloseButton: requestedShowCloseButton,
+  });
   const isMobile = useIsCompactFormFactor();
   const resolvedSnapPoints = useMemo(() => snapPoints ?? ["65%", "90%"], [snapPoints]);
   const isSheet = isMobile || !isWeb;
@@ -838,12 +874,7 @@ function AdaptiveModalSheetPresentation({
     }
   }, [visible]);
 
-  const headerBack = header?.back?.onPress;
-  const handleBack = useCallback(() => {
-    if (!headerBack) return false;
-    headerBack();
-    return true;
-  }, [headerBack]);
+  const handleBack = useSheetBack(dismissible, header?.back?.onPress);
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
     visible,
     isEnabled: isSheet,
@@ -951,7 +982,8 @@ function AdaptiveModalSheetPresentation({
         onChange={handleSheetChange}
         onDismiss={handleDismiss}
         backdropOpacity={0.45}
-        enablePanDownToClose
+        enablePanDownToClose={dismissible}
+        dismissible={dismissible}
         backgroundComponent={SheetBackground}
         handleComponent={SheetHandle}
         keyboardBehavior={getCompactSheetKeyboardBehavior(resolvedSnapPoints)}
@@ -1002,7 +1034,7 @@ function AdaptiveModalSheetPresentation({
         )}
       </View>
       {footerView}
-      {header ? null : (
+      {header || !dismissible ? null : (
         <IconButtonChromeProvider value="header-island">
           <View style={styles.floatingClose}>
             <SheetHeaderIconButton icon={X} label={t("common.actions.close")} onPress={onClose} />

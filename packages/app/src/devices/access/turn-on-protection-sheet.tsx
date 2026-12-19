@@ -21,6 +21,10 @@ export interface TurnOnProtectionSheetProps {
   visible: boolean;
   hostName: string;
   impact: ProtectionImpact;
+  /** Whether `impact` is the host's answer. Until it is, nobody is promised to stay connected. */
+  clientsStatus: "loading" | "ready" | "error";
+  /** A configured password still admits connections once protection is on. */
+  passwordConfigured: boolean;
   /** Rejects when the daemon refuses; the sheet shows the message and stays open. */
   onConfirm: () => Promise<void>;
   onClose: () => void;
@@ -38,6 +42,8 @@ export function TurnOnProtectionSheet({ visible, ...props }: TurnOnProtectionShe
 function TurnOnProtectionSheetOpen({
   hostName,
   impact,
+  clientsStatus,
+  passwordConfigured,
   onConfirm,
   onClose,
 }: Omit<TurnOnProtectionSheetProps, "visible">) {
@@ -96,23 +102,38 @@ function TurnOnProtectionSheetOpen({
       visible
       header={header}
       onClose={handleClose}
+      dismissible={!submitting}
       footer={footer}
       footerContainerStyle={FOOTER_END_ALIGNED}
       snapPoints={SNAP_POINTS}
       desktopMaxWidth={440}
       testID="turn-on-protection-sheet"
     >
-      <Text style={styles.intro}>{t("devices.protection.intro")}</Text>
-      <SessionGroup
-        title={t("devices.protection.staysConnected")}
-        items={impact.staysConnected}
-        testID="turn-on-protection-stays"
-      />
-      <SessionGroup
-        title={t("devices.protection.disconnects")}
-        items={impact.disconnects}
-        testID="turn-on-protection-disconnects"
-      />
+      <Text style={styles.intro}>
+        {t(passwordConfigured ? "devices.protection.introPassword" : "devices.protection.intro")}
+      </Text>
+      {clientsStatus === "ready" ? (
+        <>
+          <SessionGroup
+            title={t("devices.protection.staysConnected")}
+            items={impact.staysConnected}
+            testID="turn-on-protection-stays"
+          />
+          <SessionGroup
+            title={t("devices.protection.disconnects")}
+            items={impact.disconnects}
+            testID="turn-on-protection-disconnects"
+          />
+        </>
+      ) : (
+        <Text style={styles.intro} testID="turn-on-protection-clients-pending">
+          {t(
+            clientsStatus === "loading"
+              ? "devices.protection.clientsLoading"
+              : "devices.protection.clientsUnavailable",
+          )}
+        </Text>
+      )}
       {error ? (
         <Alert size="sm" variant="error" description={error} testID="turn-on-protection-error" />
       ) : null}

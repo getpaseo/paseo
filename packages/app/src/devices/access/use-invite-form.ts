@@ -48,13 +48,20 @@ export function useInviteForm(
 
   const currentAccountId = access.state.status === "ready" ? access.state.currentAccount.id : null;
   useEffect(() => {
-    if (currentAccountId) model.applyCurrentAccount(currentAccountId);
+    model.applyCurrentAccount(currentAccountId);
   }, [model, currentAccountId]);
   useEffect(() => {
-    if (endpoints) model.applyEndpoints(endpoints);
+    model.applyEndpoints(endpoints);
   }, [model, endpoints]);
 
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
+  // The share step counts down to the invite's expiry; the model only speaks up when it changes.
+  const sharing = state.step === "share";
+  useEffect(() => {
+    if (!sharing) return;
+    const timer = setInterval(model.refresh, 1_000);
+    return () => clearInterval(timer);
+  }, [model, sharing]);
   return {
     model,
     state,

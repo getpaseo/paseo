@@ -7,9 +7,28 @@ import { useRelayPairing } from "@/devices/use-relay-pairing";
 import type { InviteEndpoints } from "./invite-form-model";
 
 /** A TCP listener is `host:port`; anything else (a socket path) has no address to share. */
-function directEndpointOfListen(listen: string | null): DirectEndpoint | null {
-  const main = listen?.split(",", 1)[0]?.trim();
-  return main ? { hostPort: main, useTls: false } : null;
+const TCP_ADDRESS = /^[^\s/]+:\d+$/;
+
+/**
+ * Every TCP address the host serves: its main listeners (`listen` is comma separated) and the
+ * extra ones that are up. The Tailscale listener is its own connection, so it is left out here.
+ */
+function directEndpointsOf(
+  status:
+    | { listen: string | null; extraListeners?: { address: string; state: string }[] }
+    | undefined,
+  tailscaleAddress: string | null,
+): DirectEndpoint[] {
+  if (!status) return [];
+  const addresses = [
+    ...(status.listen?.split(",") ?? []),
+    ...(status.extraListeners ?? [])
+      .filter((listener) => listener.state === "listening")
+      .map((listener) => listener.address),
+  ]
+    .map((address) => address.trim())
+    .filter((address) => TCP_ADDRESS.test(address) && address !== tailscaleAddress);
+  return [...new Set(addresses)].map((hostPort) => ({ hostPort, useTls: false }));
 }
 
 /**
@@ -35,7 +54,11 @@ export function useInviteEndpoints(serverId: string): {
     },
     enabled: Boolean(client && isConnected),
     dataShape: "value",
+    // Listeners and Tailscale can come up while the sheet is open; polling and returning to the
+    // window pick them up.
     staleTimeMs: 0,
+    refetchInterval: 2_000,
+    refetchOnWindowFocus: true,
     retry: 1,
   });
 
@@ -49,14 +72,12 @@ export function useInviteEndpoints(serverId: string): {
   const endpoints = useMemo<InviteEndpoints | null>(() => {
     if (waitingOnRelay || waitingOnStatus) return null;
     const tailscale = status?.tailscale;
+    const tailscaleAddress = tailscale?.state === "on" ? (tailscale.address ?? null) : null;
     return {
       relayPairingUrl: offer?.relayEnabled && offer.url ? offer.url : null,
       canEnableRelay: canConfigureRelay && offer?.relayEnabled === false,
-      directEndpoint: directEndpointOfListen(status?.listen ?? null),
-      tailscaleEndpoint:
-        tailscale?.state === "on" && tailscale.address
-          ? { hostPort: tailscale.address, useTls: false }
-          : null,
+      directEndpoints: directEndpointsOf(status, tailscaleAddress),
+      tailscaleEndpoint: tailscaleAddress ? { hostPort: tailscaleAddress, useTls: false } : null,
     };
   }, [canConfigureRelay, offer, status, waitingOnRelay, waitingOnStatus]);
 

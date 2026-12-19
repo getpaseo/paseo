@@ -18,14 +18,14 @@ const TOKEN = "inv_token_1";
 const RELAY_ON: InviteEndpoints = {
   relayPairingUrl: OFFER_URL,
   canEnableRelay: false,
-  directEndpoint: null,
+  directEndpoints: [],
   tailscaleEndpoint: null,
 };
 
 const EVERYTHING: InviteEndpoints = {
   relayPairingUrl: OFFER_URL,
   canEnableRelay: false,
-  directEndpoint: { hostPort: "192.168.1.20:6767", useTls: false },
+  directEndpoints: [{ hostPort: "192.168.1.20:6767", useTls: false }],
   tailscaleEndpoint: { hostPort: "100.101.102.103:6767", useTls: false },
 };
 
@@ -113,10 +113,10 @@ describe("available connections", () => {
 
   it("hides a direct address a teammate could not reach", () => {
     const loopback = open({
-      endpoints: { ...RELAY_ON, directEndpoint: { hostPort: "127.0.0.1:6767", useTls: false } },
+      endpoints: { ...RELAY_ON, directEndpoints: [{ hostPort: "127.0.0.1:6767", useTls: false }] },
     });
     const unspecified = open({
-      endpoints: { ...RELAY_ON, directEndpoint: { hostPort: "0.0.0.0:6767", useTls: false } },
+      endpoints: { ...RELAY_ON, directEndpoints: [{ hostPort: "0.0.0.0:6767", useTls: false }] },
     });
     expect(loopback.model.getState().connections).toEqual(["relay"]);
     expect(unspecified.model.getState().connections).toEqual(["relay"]);
@@ -126,6 +126,7 @@ describe("available connections", () => {
     const { model } = open({
       endpoints: { ...EVERYTHING, relayPairingUrl: null, canEnableRelay: true },
     });
+    model.setConnection("relay");
     expect(model.getState()).toMatchObject({
       connections: ["relay", "direct", "tailscale"],
       connection: "relay",
@@ -150,7 +151,7 @@ describe("available connections", () => {
       endpoints: {
         relayPairingUrl: null,
         canEnableRelay: false,
-        directEndpoint: null,
+        directEndpoints: [],
         tailscaleEndpoint: null,
       },
     });
@@ -311,7 +312,7 @@ describe("creating an invite", () => {
     await model.submit();
     expect(model.getState()).toMatchObject({
       step: "form",
-      submitError: "Permission denied",
+      submitError: { kind: "failed", message: "Permission denied" },
       name: "Alex",
     });
     model.setName("Alexa");
@@ -381,6 +382,234 @@ describe("the share step", () => {
     );
     await model.submit();
     expect(model.getState().expiry).toEqual({ unit: "hours", count: 1 });
+  });
+});
+
+interface Pending {
+  model: InviteFormModel;
+  clock: { now: number };
+  resolve(expiresInMs?: number): void;
+  reject(error: Error): void;
+  requests: unknown[];
+}
+
+/** A model whose `createInvitation` stays pending until the test settles it. */
+function openPending(overrides: Partial<InviteFormSeed> = {}): Pending {
+  const clock = { now: NOW_MS };
+  const requests: unknown[] = [];
+  let settle: { resolve(ms: number): void; reject(error: Error): void } | null = null;
+  const model = openInviteForm(
+    {
+      currentAccountId: "acct_me",
+      targetAccount: null,
+      endpoints: EVERYTHING,
+      ...overrides,
+    },
+    {
+      now: () => clock.now,
+      createInvitation(request) {
+        requests.push(request);
+        return new Promise((resolve, reject) => {
+          settle = {
+            resolve: (ms) =>
+              resolve({
+                token: TOKEN,
+                invitation: { expiresAt: new Date(clock.now + ms).toISOString() },
+              }),
+            reject,
+          };
+        });
+      },
+    },
+  );
+  return {
+    model,
+    clock,
+    requests,
+    resolve: (ms = INVITE_EXPIRES_IN_MS) => settle?.resolve(ms),
+    reject: (error) => settle?.reject(error),
+  };
+}
+
+describe("the recipient is frozen at submit", () => {
+  it("shows the person the invite was made for, whatever the form says while it is created", async () => {
+    const pending = openPending();
+    pending.model.setAudience("other");
+    pending.model.setName("Alex");
+    pending.model.setRole("owner");
+    const submitting = pending.model.submit();
+
+    pending.model.setAudience("self");
+    pending.model.setName("Someone Else");
+    pending.model.setRole("collaborator");
+    expect(pending.model.getState()).toMatchObject({
+      step: "creating",
+      audience: "other",
+      name: "Alex",
+      role: "owner",
+      recipient: "Alex",
+    });
+
+    pending.resolve();
+    await submitting;
+    expect(pending.model.getState()).toMatchObject({ step: "share", recipient: "Alex" });
+  });
+
+  it("keeps the recipient on the share step", async () => {
+    const pending = openPending();
+    pending.model.setAudience("other");
+    pending.model.setName("Alex");
+    const submitting = pending.model.submit();
+    pending.resolve();
+    await submitting;
+    pending.model.setName("Sam");
+    pending.model.setAudience("self");
+    expect(pending.model.getState()).toMatchObject({ recipient: "Alex", name: "Alex" });
+  });
+
+  it("ignores a connection change while the invite is created", async () => {
+    const pending = openPending();
+    const submitting = pending.model.submit();
+    pending.model.setConnection("direct");
+    expect(pending.model.getState().connection).toBe("relay");
+    pending.resolve();
+    await submitting;
+    expect(pending.model.getState().link).toBe(
+      composeInviteLinks({ token: TOKEN, relayPairingUrl: OFFER_URL, directEndpoint: null }).app,
+    );
+  });
+});
+
+describe("the invite expires", () => {
+  it("counts down as the clock moves and reports expiry", async () => {
+    const pending = openPending();
+    const submitting = pending.model.submit();
+    pending.resolve(10 * 60_000);
+    await submitting;
+    expect(pending.model.getState()).toMatchObject({
+      expired: false,
+      expiry: { unit: "minutes", count: 10 },
+    });
+
+    pending.clock.now += 4 * 60_000;
+    pending.model.refresh();
+    expect(pending.model.getState().expiry).toEqual({ unit: "minutes", count: 6 });
+
+    pending.clock.now += 6 * 60_000;
+    pending.model.refresh();
+    expect(pending.model.getState()).toMatchObject({ expired: true, step: "share" });
+  });
+
+  it("tells listeners only when what they show changed", async () => {
+    const pending = openPending();
+    const submitting = pending.model.submit();
+    pending.resolve(10 * 60_000);
+    await submitting;
+    let calls = 0;
+    pending.model.subscribe(() => {
+      calls += 1;
+    });
+    pending.model.refresh();
+    pending.clock.now += 10_000;
+    pending.model.refresh();
+    expect(calls).toBe(0);
+    pending.clock.now += 60_000;
+    pending.model.refresh();
+    expect(calls).toBe(1);
+  });
+
+  it("starts over with a fresh form after it expired", async () => {
+    const pending = openPending();
+    const submitting = pending.model.submit();
+    pending.resolve(60_000);
+    await submitting;
+    pending.clock.now += 61_000;
+    pending.model.refresh();
+    pending.model.startOver();
+    expect(pending.model.getState()).toMatchObject({
+      step: "form",
+      link: null,
+      expiry: null,
+      expired: false,
+      submitError: null,
+    });
+  });
+});
+
+describe("a link that cannot be built", () => {
+  it("says so when the address went away while the invite was created", async () => {
+    const pending = openPending();
+    const submitting = pending.model.submit();
+    pending.model.applyEndpoints(null);
+    pending.resolve();
+    await submitting;
+    expect(pending.model.getState()).toMatchObject({
+      step: "form",
+      submitError: { kind: "noLink" },
+    });
+  });
+
+  it("has no message of its own when the failure carries none", async () => {
+    const pending = openPending();
+    const submitting = pending.model.submit();
+    pending.reject(Object.assign(new Error(""), {}));
+    await submitting;
+    expect(pending.model.getState().submitError).toEqual({ kind: "failed", message: null });
+  });
+});
+
+describe("the host going away", () => {
+  it("shows the loading state again when its answers are withdrawn", () => {
+    const { model } = open();
+    model.applyEndpoints(null);
+    expect(model.getState()).toMatchObject({ loading: true, connections: [], canSubmit: false });
+    model.applyEndpoints(EVERYTHING);
+    model.applyCurrentAccount(null);
+    expect(model.getState()).toMatchObject({ loading: true, canSubmit: false });
+  });
+});
+
+describe("direct addresses", () => {
+  it("uses the first address a teammate could reach", async () => {
+    const { model } = open({
+      endpoints: {
+        ...RELAY_ON,
+        directEndpoints: [
+          { hostPort: "127.0.0.1:6767", useTls: false },
+          { hostPort: "192.168.1.20:6767", useTls: false },
+        ],
+      },
+    });
+    expect(model.getState().connections).toEqual(["relay", "direct"]);
+    model.setConnection("direct");
+    await model.submit();
+    expect(model.getState().link).toBe(
+      composeInviteLinks({
+        token: TOKEN,
+        relayPairingUrl: null,
+        directEndpoint: { hostPort: "192.168.1.20:6767", useTls: false },
+      }).direct,
+    );
+  });
+});
+
+describe("the default connection", () => {
+  it("prefers a ready connection over relay that is still off", () => {
+    const { model } = open({
+      endpoints: { ...EVERYTHING, relayPairingUrl: null, canEnableRelay: true },
+    });
+    expect(model.getState()).toMatchObject({
+      connection: "direct",
+      relayIsOff: false,
+      canSubmit: true,
+    });
+  });
+
+  it("still offers turning relay on when nothing else is ready", () => {
+    const { model } = open({
+      endpoints: { ...RELAY_ON, relayPairingUrl: null, canEnableRelay: true },
+    });
+    expect(model.getState()).toMatchObject({ connection: "relay", relayIsOff: true });
   });
 });
 
