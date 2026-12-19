@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   collectAllPanes,
   collectAllTabs,
@@ -118,6 +118,10 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
   }> = [];
   const refreshedTerminalLists: WorkspaceTerminalListTarget[] = [];
   const scriptFailures: string[] = [];
+  // Keyed `${workspaceId}/${kind}:${id}` so a lookup in the wrong workspace finds nothing.
+  const tabTitles = new Map<string, string>();
+  const renameRequests: Array<Parameters<WorkspaceHostPort["renames"]["rename"]>[0]> = [];
+  let renameFailure: string | null = null;
   const scheduledFrames = new Map<number, () => void>();
   let nextFrameId = 1;
   let cancelledFrameCount = 0;
@@ -240,6 +244,18 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       refreshTerminals: (target) => refreshedTerminalLists.push(target),
       notifyFailure: (message) => scriptFailures.push(message),
     },
+    renames: {
+      currentTitle({ workspaceId, subject }) {
+        const id = subject.kind === "terminal" ? subject.terminalId : subject.agentId;
+        return tabTitles.get(`${workspaceId}/${subject.kind}:${id}`) ?? "";
+      },
+      async rename(input) {
+        renameRequests.push(input);
+        if (renameFailure) {
+          throw new Error(renameFailure);
+        }
+      },
+    },
     browsers: {
       isSupported: () => browserSupported,
       create(input) {
@@ -309,6 +325,8 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     scriptRequests,
     refreshedTerminalLists,
     scriptFailures,
+    tabTitles,
+    renameRequests,
     /** The daemon answers the oldest unanswered script request of `kind` and returns it. */
     answerScript(
       kind: ScriptRequest["kind"],
@@ -338,6 +356,9 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
         const { terminalId } = outcome;
         pending.resolve({ id: terminalId, name: terminalId, cwd: "/ignored" });
       }
+    },
+    setRenameFailure(message: string | null) {
+      renameFailure = message;
     },
     setClipboardFails(value: boolean) {
       clipboardFails = value;
@@ -1722,6 +1743,174 @@ describe("WorkspaceScreenModel scripts", () => {
     expect(b.model.scripts.getSnapshot().tunnelErrors).toEqual({});
     expect(b.model.scripts.getSnapshot().openingTunnels).toEqual(new Set());
     expect(b.fake.scriptFailures).toEqual([]);
+  });
+});
+
+describe("WorkspaceScreenModel dialogs", () => {
+  const terminalTab = (terminalId: string) => ({
+    target: { kind: "terminal" as const, terminalId },
+  });
+  const agentTab = (agentId: string) => ({ target: { kind: "agent" as const, agentId } });
+
+  it("opens and closes the import sheet, telling subscribers once per change", () => {
+    const { model } = createBoundModel();
+    const seen: boolean[] = [];
+    model.dialogs.subscribe(() => seen.push(model.dialogs.getSnapshot().isImportSheetOpen));
+
+    model.dialogs.openImportSheet();
+    model.dialogs.openImportSheet();
+    model.dialogs.closeImportSheet();
+    model.dialogs.closeImportSheet();
+
+    expect(seen).toEqual([true, false]);
+  });
+
+  it("opens the rename dialog on the tab's current title and submits the trimmed title", async () => {
+    const { ws, fake, model } = createBoundModel("wks-1", undefined, { directory: "/repo/app" });
+    fake.tabTitles.set("wks-1/terminal:term-1", "dev server");
+
+    model.dialogs.openRenameTab(terminalTab("term-1"));
+
+    expect(model.dialogs.getSnapshot().renamingTab).toEqual({
+      kind: "terminal",
+      id: "term-1",
+      currentTitle: "dev server",
+    });
+    await model.dialogs.submitRenameTab("  server  ");
+    expect(fake.renameRequests).toEqual([
+      {
+        serverId: ws.serverId,
+        workspaceId: "wks-1",
+        directory: "/repo/app",
+        subject: { kind: "terminal", terminalId: "term-1" },
+        title: "server",
+      },
+    ]);
+  });
+
+  it("renames an agent tab", async () => {
+    const { fake, model } = createBoundModel();
+    fake.tabTitles.set("wks-1/agent:agent-1", "Fix the bug");
+
+    model.dialogs.openRenameTab(agentTab("agent-1"));
+    expect(model.dialogs.getSnapshot().renamingTab).toEqual({
+      kind: "agent",
+      id: "agent-1",
+      currentTitle: "Fix the bug",
+    });
+    await model.dialogs.submitRenameTab("Fix the other bug");
+
+    expect(fake.renameRequests).toEqual([
+      expect.objectContaining({
+        subject: { kind: "agent", agentId: "agent-1" },
+        title: "Fix the other bug",
+      }),
+    ]);
+  });
+
+  it("leaves tabs that cannot be renamed alone", async () => {
+    const { fake, model } = createBoundModel();
+    const listener = vi.fn();
+    model.dialogs.subscribe(listener);
+
+    model.dialogs.openRenameTab({ target: { kind: "draft", draftId: "draft-1" } });
+    await model.dialogs.submitRenameTab("anything");
+
+    expect(model.dialogs.getSnapshot().renamingTab).toBeNull();
+    expect(fake.renameRequests).toEqual([]);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it("submits nothing once the rename dialog was cancelled", async () => {
+    const { fake, model } = createBoundModel();
+    model.dialogs.openRenameTab(agentTab("agent-1"));
+
+    model.dialogs.closeRenameTab();
+    await model.dialogs.submitRenameTab("late");
+
+    expect(model.dialogs.getSnapshot().renamingTab).toBeNull();
+    expect(fake.renameRequests).toEqual([]);
+  });
+
+  it("rejects with the host's reason and keeps the dialog open", async () => {
+    const { fake, model } = createBoundModel();
+    fake.setRenameFailure("Host is disconnected");
+    model.dialogs.openRenameTab(terminalTab("term-1"));
+
+    await expect(model.dialogs.submitRenameTab("next")).rejects.toThrow("Host is disconnected");
+
+    expect(model.dialogs.getSnapshot().renamingTab).toMatchObject({ id: "term-1" });
+  });
+
+  it("looks up no directory when no screen is bound", async () => {
+    const ws = workspaceRef("srv-1", "wks-1");
+    const fake = createFakeWorkspaceHost();
+    const model = createWorkspaceScreenModel(ws, fake.host);
+
+    model.dialogs.openRenameTab(terminalTab("term-1"));
+    await model.dialogs.submitRenameTab("next");
+
+    expect(fake.renameRequests[0]?.directory).toBeNull();
+  });
+
+  it("replaces snapshots instead of changing them", () => {
+    const { model } = createBoundModel();
+    const initial = model.dialogs.getSnapshot();
+
+    model.dialogs.openImportSheet();
+    const opened = model.dialogs.getSnapshot();
+    model.dialogs.openImportSheet();
+
+    expect(initial.isImportSheetOpen).toBe(false);
+    expect(opened).not.toBe(initial);
+    expect(model.dialogs.getSnapshot()).toBe(opened);
+  });
+
+  it("closes every dialog on dispose and ignores later opens", async () => {
+    const { fake, model } = createBoundModel();
+    const listener = vi.fn();
+    model.dialogs.openImportSheet();
+    model.dialogs.openRenameTab(agentTab("agent-1"));
+    model.dialogs.subscribe(listener);
+
+    model.dispose();
+
+    expect(model.dialogs.getSnapshot()).toEqual({ isImportSheetOpen: false, renamingTab: null });
+    expect(listener).toHaveBeenCalledTimes(1);
+    model.dialogs.openImportSheet();
+    model.dialogs.openRenameTab(agentTab("agent-1"));
+    await model.dialogs.submitRenameTab("late");
+    expect(model.dialogs.getSnapshot()).toEqual({ isImportSheetOpen: false, renamingTab: null });
+    expect(fake.renameRequests).toEqual([]);
+  });
+
+  it("keeps two workspaces' dialogs and rename targets apart", async () => {
+    const sharedLayout = createTestLayoutStore();
+    const a = createBoundModel("wks-a", sharedLayout, { directory: "/repo/a" });
+    const b = createBoundModel("wks-b", sharedLayout, { directory: "/repo/b" });
+    a.fake.tabTitles.set("wks-a/terminal:term-1", "a's terminal");
+    b.fake.tabTitles.set("wks-b/terminal:term-1", "b's terminal");
+
+    a.model.dialogs.openImportSheet();
+    a.model.dialogs.openRenameTab(terminalTab("term-1"));
+
+    expect(b.model.dialogs.getSnapshot()).toEqual({ isImportSheetOpen: false, renamingTab: null });
+    b.model.dialogs.openRenameTab(terminalTab("term-1"));
+    expect(b.model.dialogs.getSnapshot().renamingTab?.currentTitle).toBe("b's terminal");
+
+    a.model.dispose();
+    await b.model.dialogs.submitRenameTab("renamed");
+
+    expect(a.fake.renameRequests).toEqual([]);
+    expect(b.fake.renameRequests).toEqual([
+      expect.objectContaining({
+        workspaceId: "wks-b",
+        directory: "/repo/b",
+        subject: { kind: "terminal", terminalId: "term-1" },
+        title: "renamed",
+      }),
+    ]);
+    expect(b.model.dialogs.getSnapshot().renamingTab?.currentTitle).toBe("b's terminal");
   });
 });
 

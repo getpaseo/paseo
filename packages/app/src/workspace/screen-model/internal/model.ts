@@ -1,5 +1,6 @@
 import type { WorkspaceRef } from "@/workspace/ref";
 import { createWorkspaceCommands, type WorkspaceCommands } from "./commands";
+import { createWorkspaceDialogs, type WorkspaceDialogs } from "./dialogs";
 import type { WorkspaceHostPort, WorkspaceScreenLive } from "./host";
 import { createScriptOperations, type ScriptOperations } from "./script-operations";
 import type { TerminalCreateView } from "./terminal-create-queue";
@@ -9,6 +10,8 @@ export interface WorkspaceScreenModel {
   readonly commands: WorkspaceCommands;
   /** Terminal creation as the mounted screen sees it. Requests go through `commands.create`. */
   readonly terminals: TerminalCreateView;
+  /** The import sheet and tab rename dialog. Their state lives and dies with this workspace. */
+  readonly dialogs: WorkspaceDialogs;
   /** Script, tunnel and restart operations. Their state lives and dies with this workspace. */
   readonly scripts: ScriptOperations;
   /**
@@ -23,7 +26,11 @@ export function createWorkspaceScreenModel(
   workspace: WorkspaceRef,
   host: WorkspaceHostPort,
 ): WorkspaceScreenModel {
-  const { commands, terminals, bindScreen, dispose } = createWorkspaceCommands(workspace, host);
+  const { commands, terminals, live, bindScreen, dispose } = createWorkspaceCommands(
+    workspace,
+    host,
+  );
+  const dialogs = createWorkspaceDialogs(workspace, host, live);
   const scripts = createScriptOperations(workspace, host, commands.tabs);
   return {
     workspace,
@@ -32,6 +39,15 @@ export function createWorkspaceScreenModel(
       getSnapshot: terminals.getSnapshot,
       subscribe: terminals.subscribe,
       observe: terminals.observe,
+    },
+    dialogs: {
+      getSnapshot: dialogs.getSnapshot,
+      subscribe: dialogs.subscribe,
+      openImportSheet: dialogs.openImportSheet,
+      closeImportSheet: dialogs.closeImportSheet,
+      openRenameTab: dialogs.openRenameTab,
+      submitRenameTab: dialogs.submitRenameTab,
+      closeRenameTab: dialogs.closeRenameTab,
     },
     scripts: {
       getSnapshot: scripts.getSnapshot,
@@ -46,6 +62,7 @@ export function createWorkspaceScreenModel(
     },
     bindScreen,
     dispose() {
+      dialogs.dispose();
       scripts.dispose();
       dispose();
     },

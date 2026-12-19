@@ -86,6 +86,8 @@ export function createWorkspaceCommands(
 ): {
   commands: WorkspaceCommands;
   terminals: TerminalCreateQueue;
+  /** What the mounted screen last published, or null when none is bound. */
+  live: () => WorkspaceScreenLive | null;
   bindScreen: (live: WorkspaceScreenLive) => () => void;
   dispose: () => void;
 } {
@@ -334,6 +336,7 @@ export function createWorkspaceCommands(
       copy: createWorkspaceCopyCommands(context),
     },
     terminals,
+    live: () => screenLive,
     bindScreen,
     dispose,
   };

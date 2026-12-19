@@ -134,6 +134,44 @@ const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
   },
 };
 
+function requireConnectedClient(serverId: string) {
+  const client = getHostRuntimeStore().getClient(serverId);
+  if (!client) {
+    throw new Error(i18n.t("workspace.terminal.hostDisconnected"));
+  }
+  return client;
+}
+
+const PRODUCTION_RENAMES: WorkspaceHostPort["renames"] = {
+  currentTitle({ serverId, workspaceId, directory, subject }) {
+    if (subject.kind === "terminal") {
+      const payload = queryClient.getQueryData<ListTerminalsPayload>(
+        buildTerminalsQueryKey(serverId, directory, workspaceId || null),
+      );
+      const terminal = payload?.terminals.find((entry) => entry.id === subject.terminalId);
+      return terminal?.title ?? terminal?.name ?? "";
+    }
+    const agent = useSessionStore.getState().sessions[serverId]?.agents?.get(subject.agentId);
+    return agent?.title ?? "";
+  },
+  async rename({ serverId, workspaceId, directory, subject, title }) {
+    const client = requireConnectedClient(serverId);
+    if (subject.kind === "terminal") {
+      const result = await client.renameTerminal({ terminalId: subject.terminalId, title });
+      if (!result.success) {
+        throw new Error(result.error ?? "Failed to rename terminal");
+      }
+      void queryClient.invalidateQueries({
+        queryKey: buildTerminalsQueryKey(serverId, directory, workspaceId || null),
+      });
+      return;
+    }
+    await client.updateAgent(subject.agentId, { name: title });
+    void queryClient.invalidateQueries({ queryKey: ["sidebarAgentsList", serverId] });
+    void queryClient.invalidateQueries({ queryKey: ["allAgents", serverId] });
+  },
+};
+
 export function createWorkspaceHostPort(input: {
   onUserAction: () => void;
   reportCopy: WorkspaceHostPort["reportCopy"];
@@ -157,6 +195,7 @@ export function createWorkspaceHostPort(input: {
     },
     terminals: { ...PRODUCTION_TERMINALS, notify: input.reportTerminal },
     scripts: { ...PRODUCTION_SCRIPTS, notifyFailure: input.reportScriptFailure },
+    renames: PRODUCTION_RENAMES,
     browsers: { isSupported: getIsElectron, create: createBrowser },
     explorer: { toggle: toggleExplorerSidebar, openView: openExplorerSidebarView },
     openTarget: { preferred: openPreferredWorkspaceTarget, beside: openWorkspaceTargetBeside },

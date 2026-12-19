@@ -89,6 +89,16 @@ export interface WorkspaceTerminalListTarget extends WorkspaceScriptsTarget {
   directory: string | null;
 }
 
+/** The tab a rename addresses: a terminal of the workspace, or an agent of the host. */
+export type WorkspaceRenameSubject =
+  | { kind: "terminal"; terminalId: string }
+  | { kind: "agent"; agentId: string };
+
+/** A rename, addressed by host and workspace so it never lands on another workspace's tab. */
+export type WorkspaceRenameTarget = WorkspaceTerminalListTarget & {
+  subject: WorkspaceRenameSubject;
+};
+
 export type WorkspaceExplorerView = "files" | "changes";
 
 export type WorkspaceCopySubject =
@@ -158,6 +168,15 @@ export interface WorkspaceHostPort {
     refreshTerminals(target: WorkspaceTerminalListTarget): void;
     /** Tells the user an operation failed. */
     notifyFailure(message: string): void;
+  };
+  renames: {
+    /** The title the subject has now, or "" when the host does not know it. */
+    currentTitle(target: WorkspaceRenameTarget): string;
+    /**
+     * Renames the subject and refreshes the lists that show its title. Rejects with an Error whose
+     * message is ready to show the user.
+     */
+    rename(input: WorkspaceRenameTarget & { title: string }): Promise<void>;
   };
   browsers: {
     /** Browser tabs exist only where the host embeds a browser. */
