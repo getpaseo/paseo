@@ -59,8 +59,13 @@ module EnrichedMarkdownConfig
     @consumer_package_json = load_consumer_package_json
   end
 
+  # "<app>/package.json", one level above the "<app>/ios" dir CocoaPods installs into.
+  def self.consumer_package_json_path
+    File.join(Pod::Config.instance.installation_root.to_s, '..', 'package.json')
+  end
+
   def self.load_consumer_package_json
-    path = File.join(Pod::Config.instance.installation_root.to_s, '..', 'package.json')
+    path = consumer_package_json_path
     return {} unless File.exist?(path)
     JSON.parse(File.read(path))
   rescue StandardError => e
@@ -118,7 +123,7 @@ module EnrichedMarkdownCodeHighlight
   def self.resolve(podspec_dir, custom_registry_dir)
     args = [
       File.join(podspec_dir, 'cpp/highlight/resolve-highlight-config.mjs'),
-      '--app-package-json', File.join(Pod::Config.instance.installation_root.to_s, '..', 'package.json'),
+      '--app-package-json', EnrichedMarkdownConfig.consumer_package_json_path,
       '--custom-registry-dir', custom_registry_dir,
     ]
     env_enable = ENV['ENRICHED_MARKDOWN_ENABLE_CODE_HIGHLIGHT']
