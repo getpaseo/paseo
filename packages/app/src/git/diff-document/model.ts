@@ -336,17 +336,91 @@ function displayLineText(text: string): string {
     : text;
 }
 
+type ReviewActions = NonNullable<BuildDiffDocumentModelInput["reviewActions"]>;
+type CommentsByTarget = ReviewActions["commentsByTarget"];
+
+interface CommentsByTargetCacheEntry {
+  size: number;
+  json: string;
+}
+
+interface ReviewActionsCacheEntry {
+  commentsByTarget: CommentsByTarget;
+  commentsSize: number;
+  hasEditor: boolean;
+  editorTargetKey: string | undefined;
+  editorCommentId: string | null | undefined;
+  key: string;
+}
+
+const commentsByTargetKeyCache = new WeakMap<CommentsByTarget, CommentsByTargetCacheEntry>();
+const reviewActionsKeyCache = new WeakMap<ReviewActions, ReviewActionsCacheEntry>();
+
+function commentsByTargetJson(commentsByTarget: CommentsByTarget): string {
+  const size = commentsByTarget.size;
+  if (size === 0) return "[]";
+  const cached = commentsByTargetKeyCache.get(commentsByTarget);
+  if (cached && cached.size === size) {
+    return cached.json;
+  }
+  const comments: Array<[string, string[]]> = [];
+  for (const [target, targetComments] of commentsByTarget) {
+    const ids: string[] = [];
+    for (let i = 0; i < targetComments.length; i++) {
+      ids.push(targetComments[i]!.id);
+    }
+    if (ids.length > 1) ids.sort();
+    comments.push([target, ids]);
+  }
+  if (comments.length > 1) {
+    comments.sort(([left], [right]) => String(left).localeCompare(String(right)));
+  }
+  const json = JSON.stringify(comments);
+  commentsByTargetKeyCache.set(commentsByTarget, { size, json });
+  return json;
+}
+
 export function reviewGeometryKey(
   reviewActions: BuildDiffDocumentModelInput["reviewActions"],
 ): string {
   if (!reviewActions) return "";
-  const comments = [...reviewActions.commentsByTarget.entries()]
-    .map(([target, targetComments]) => [target, targetComments.map((comment) => comment.id).sort()])
-    .sort(([left], [right]) => String(left).localeCompare(String(right)));
-  const editor = reviewActions.editor
-    ? [reviewActions.editor.target.key, reviewActions.editor.commentId]
-    : null;
-  return JSON.stringify([comments, editor]);
+  const commentsByTarget = reviewActions.commentsByTarget;
+  const commentsSize = commentsByTarget.size;
+  const editor = reviewActions.editor;
+  const hasEditor = editor !== null && editor !== undefined;
+  const editorTargetKey = hasEditor ? editor.target.key : undefined;
+  const editorCommentId = hasEditor ? editor.commentId : undefined;
+
+  const cached = reviewActionsKeyCache.get(reviewActions);
+  if (
+    cached &&
+    cached.commentsByTarget === commentsByTarget &&
+    cached.commentsSize === commentsSize &&
+    cached.hasEditor === hasEditor &&
+    cached.editorTargetKey === editorTargetKey &&
+    cached.editorCommentId === editorCommentId
+  ) {
+    return cached.key;
+  }
+
+  let key: string;
+  if (commentsSize === 0 && !hasEditor) {
+    key = "[[],null]";
+  } else {
+    const commentsJson = commentsByTargetJson(commentsByTarget);
+    const editorJson = hasEditor ? JSON.stringify([editorTargetKey, editorCommentId]) : "null";
+    key = `[${commentsJson},${editorJson}]`;
+  }
+
+  reviewActionsKeyCache.set(reviewActions, {
+    commentsByTarget,
+    commentsSize,
+    hasEditor,
+    editorTargetKey,
+    editorCommentId,
+    key,
+  });
+  return key;
 }
 
 export function expandedBodyBorderTop(file: DiffFileSection): number | null {
