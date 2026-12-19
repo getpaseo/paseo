@@ -1,14 +1,16 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { CodexAppServerAgentClient } from "./codex-app-server-agent.js";
-import type { AgentSession } from "../agent-sdk-types.js";
+import { AgentManager } from "../agent-manager.js";
+import { prepareAgentMessage, formatAgentMessage } from "../agent-messages/index.js";
 
 // A protocol peer exercises the public session interface without a Codex install.
-test("marks set, pause, resume and clear as user goal mutations", async () => {
-  const root = mkdtempSync(path.resolve(".dev-goal-protocol-"));
+test("only marks goal commands from a person as user edits", async () => {
+  const root = createTempDirSync(".dev-goal-protocol-");
   const script = path.join(root, "codex.cjs");
   const capture = path.join(root, "requests.jsonl");
   writeFileSync(
@@ -36,25 +38,61 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
     command: { mode: "replace", argv: [process.execPath, script] },
     env: { CODEX_HOME: root, CAPTURE: capture },
   });
-  let session: AgentSession | null = null;
+  const manager = new AgentManager({
+    clients: { codex: client },
+    logger: createTestLogger(),
+  });
+  let agentId: string | undefined;
   try {
-    session = await client.createSession({
-      provider: "codex",
-      cwd: root,
-      model: "test-model",
-      thinkingOptionId: "low",
-    });
-    for (const command of ["/goal ship feature", "/goal pause", "/goal resume", "/goal clear"]) {
-      const handler = session.tryHandleOutOfBand?.(command);
-      if (!handler) throw new Error(`Missing handler for ${command}`);
-      await handler.run({ emit: () => {} });
+    const agent = await manager.createAgent(
+      {
+        provider: "codex",
+        cwd: root,
+        model: "test-model",
+        thinkingOptionId: "low",
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+    agentId = agent.id;
+    const commands = [
+      prepareAgentMessage("/goal delegated", {
+        kind: "agent-message",
+        agentId: "sender",
+      }).prompt,
+      formatAgentMessage({
+        id: "scheduled",
+        source: { kind: "schedule" },
+        text: "/goal scheduled",
+      }),
+    ];
+    let count = 0;
+    for (const command of [
+      ...commands,
+      "/goal ship feature",
+      "/goal pause",
+      "/goal resume",
+      "/goal clear",
+    ]) {
+      expect(await manager.tryRunOutOfBand(agent.id, command)).toBe(true);
+      count++;
+      await vi.waitFor(() => expect(mutations()).toHaveLength(count), {
+        timeout: 5000,
+      });
     }
-    const requests = readFileSync(capture, "utf8")
-      .trim()
-      .split("\n")
-      .map((line) => JSON.parse(line));
-    const mutations = requests.filter((request) => request.method.startsWith("thread/goal/"));
-    expect(mutations.map(({ method, params }) => ({ method, params }))).toEqual([
+    function mutations() {
+      return readFileSync(capture, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+        .filter((request) => request.method.startsWith("thread/goal/"))
+        .map(({ method, params }) => ({ method, params }));
+    }
+    expect(mutations()).toEqual([
+      ...["delegated", "scheduled"].map((objective) => ({
+        method: "thread/goal/set",
+        params: { threadId: "goal-thread", objective, status: "active" },
+      })),
       {
         method: "thread/goal/set",
         params: {
@@ -72,13 +110,16 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         method: "thread/goal/set",
         params: { threadId: "goal-thread", origin: "user", status: "active" },
       },
-      { method: "thread/goal/clear", params: { threadId: "goal-thread", origin: "user" } },
+      {
+        method: "thread/goal/clear",
+        params: { threadId: "goal-thread", origin: "user" },
+      },
     ]);
   } finally {
     try {
-      await session?.close();
+      if (agentId) await manager.closeAgent(agentId);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      removeTempDirSync(root);
     }
   }
 });

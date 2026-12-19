@@ -9360,7 +9360,7 @@ describe("Codex app-server provider", () => {
       }),
     };
 
-    const handler = session.tryHandleOutOfBand?.("/goal ship feature");
+    const handler = session.tryHandleOutOfBand?.("/goal ship feature", "user");
     expect(handler).not.toBeNull();
 
     const events: AgentStreamEvent[] = [];

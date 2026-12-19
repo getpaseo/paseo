@@ -1,5 +1,6 @@
+import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { expect, test } from "vitest";
@@ -9,7 +10,7 @@ import type { AgentSession, AgentStreamEvent } from "../agent-sdk-types.js";
 
 // Native Codex owns goals; the fixture supplies inference responses only.
 test("records all four /goal commands as user edits in the next model request", async () => {
-  const root = mkdtempSync(path.resolve(".dev-goal-provenance-"));
+  const root = createTempDirSync(".dev-goal-provenance-");
   const requests: string[] = [];
   function handleRequest(req: IncomingMessage, res: ServerResponse): void {
     const chunks: Buffer[] = [];
@@ -93,7 +94,7 @@ stream_max_retries = 0
         "/goal resume",
         "/goal clear",
       ]) {
-        const handler = session.tryHandleOutOfBand?.(command);
+        const handler = session.tryHandleOutOfBand?.(command, "user");
         expect(handler).toBeTruthy();
         const events: AgentStreamEvent[] = [];
         await handler!.run({ emit: (event) => events.push(event) });
@@ -137,7 +138,7 @@ stream_max_retries = 0
           await once(server, "close");
         }
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        removeTempDirSync(root);
       }
     }
   }

@@ -32,6 +32,7 @@ import {
   type AgentPermissionResult,
   type AgentProviderNotice,
   type AgentPromptInput,
+  type OutOfBandSender,
   type AgentRunOptions,
   type AgentRunResult,
   type AgentRuntimeInfo,
@@ -6493,6 +6494,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   tryHandleOutOfBand(
     prompt: AgentPromptInput,
+    sender?: OutOfBandSender,
   ): { run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void> } | null {
     if (typeof prompt !== "string") return null;
     const parsed = this.parseSlashCommandInput(prompt);
@@ -6518,7 +6520,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     const subcommand = parseGoalSubcommand(parsed.args);
     return {
       run: async ({ emit }) => {
-        const text = formatOutOfBandStatusMessage(await this.executeGoalSubcommand(subcommand));
+        const text = formatOutOfBandStatusMessage(
+          await this.executeGoalSubcommand(subcommand, sender),
+        );
         emit({
           type: "timeline",
           provider: CODEX_PROVIDER,
@@ -6555,7 +6559,10 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
-  private async executeGoalSubcommand(subcommand: GoalSubcommand): Promise<string> {
+  private async executeGoalSubcommand(
+    subcommand: GoalSubcommand,
+    sender: OutOfBandSender | undefined,
+  ): Promise<string> {
     if (subcommand.kind === "usage") {
       return "Usage: /goal <objective>|pause|resume|clear";
     }
@@ -6571,11 +6578,12 @@ export class CodexAppServerAgentSession implements AgentSession {
       if (!this.client || !this.currentThreadId) {
         throw new Error("Codex thread is not available");
       }
+      const origin = sender === "user" ? { origin: "user" } : {};
       switch (subcommand.kind) {
         case "set": {
           await this.client.request("thread/goal/set", {
             threadId: this.currentThreadId,
-            origin: "user",
+            ...origin,
             objective: subcommand.objective,
             status: "active",
           });
@@ -6584,7 +6592,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         case "pause": {
           await this.client.request("thread/goal/set", {
             threadId: this.currentThreadId,
-            origin: "user",
+            ...origin,
             status: "paused",
           });
           return "Goal paused.";
@@ -6592,7 +6600,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         case "resume": {
           await this.client.request("thread/goal/set", {
             threadId: this.currentThreadId,
-            origin: "user",
+            ...origin,
             status: "active",
           });
           return "Goal resumed.";
@@ -6600,7 +6608,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         case "clear": {
           await this.client.request("thread/goal/clear", {
             threadId: this.currentThreadId,
-            origin: "user",
+            ...origin,
           });
           return "Goal cleared.";
         }

@@ -5217,6 +5217,7 @@ export class AgentManager {
     const agentMessage = typeof prompt === "string" ? parseAgentMessage(prompt) : null;
     const handler = agent.session.tryHandleOutOfBand?.(
       agentMessage?.source ? agentMessage.text : prompt,
+      agentMessage?.source ? "automation" : "user",
     );
     if (!handler) {
       return false;

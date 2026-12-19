@@ -234,6 +234,7 @@ export type AgentPromptContentBlock =
     }
   | AgentAttachment;
 
+export type OutOfBandSender = "user" | "automation";
 export type AgentPromptInput = string | AgentPromptContentBlock[];
 
 export interface AgentRunOptions {
@@ -952,7 +953,10 @@ export interface AgentSession {
    * (if any) is left untouched, so this is how mid-turn side-effect commands
    * (e.g. /goal pause) reach the provider without canceling the running turn.
    */
-  tryHandleOutOfBand?(prompt: AgentPromptInput): {
+  tryHandleOutOfBand?(
+    prompt: AgentPromptInput,
+    sender?: OutOfBandSender,
+  ): {
     run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void>;
   } | null;
 }
