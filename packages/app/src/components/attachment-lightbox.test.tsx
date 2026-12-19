@@ -65,11 +65,14 @@ vi.mock("@/constants/platform", () => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string) =>
+    t: (key: string, values?: Record<string, unknown>) =>
       ({
         "message.attachments.closeImage": "Close image",
         "message.attachments.dismissImage": "Dismiss image",
         "message.attachments.imageLoadFailed": "Couldn't load image",
+        "message.attachments.previousImage": "Previous image",
+        "message.attachments.nextImage": "Next image",
+        "message.attachments.imagePosition": `${values?.current} / ${values?.total}`,
       })[key] ?? key,
   }),
 }));
@@ -174,6 +177,12 @@ function click(element: Element) {
   });
 }
 
+const makePaging = (index: number, count: number, onSelect: (i: number) => void) => ({
+  index,
+  count,
+  onSelect,
+});
+
 function queryByTestId(testID: string): HTMLElement | null {
   return document.querySelector(`[data-testid="${testID}"]`);
 }
@@ -240,6 +249,54 @@ describe("AttachmentLightbox", () => {
 
     expect(queryByTestId("attachment-lightbox-image")).toBeNull();
     expect(document.body.textContent ?? "").not.toContain("Couldn't load image");
+  });
+
+  it("supports title, paging controls, boundary disabling, and arrow-key paging without breaking Escape", () => {
+    const onClose = vi.fn();
+    render(<AttachmentLightbox source={attachmentSource} onClose={onClose} title="img-1.png" />);
+    expect(queryByTestId("attachment-lightbox-previous")).toBeNull();
+    expect(queryByTestId("attachment-lightbox-next")).toBeNull();
+    expect(queryByTestId("attachment-lightbox-caption")?.textContent).toBe("img-1.png");
+    act(() => {
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight" }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    const onSelect = vi.fn();
+    render(
+      <AttachmentLightbox
+        source={assistantImageSource}
+        onClose={onClose}
+        title="second.png"
+        paging={makePaging(1, 3, onSelect)}
+      />,
+    );
+    expect(queryByTestId("attachment-lightbox-caption")?.textContent).toBe("second.png2 / 3");
+    click(queryByTestId("attachment-lightbox-previous")!);
+    click(queryByTestId("attachment-lightbox-next")!);
+    act(() => {
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowRight" }));
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft" }));
+      window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+    });
+    expect(onSelect.mock.calls).toEqual([[0], [2], [2], [0]]);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    onSelect.mockReset();
+    render(
+      <AttachmentLightbox
+        source={assistantImageSource}
+        onClose={vi.fn()}
+        paging={makePaging(0, 2, onSelect)}
+      />,
+    );
+    expect(queryByTestId("attachment-lightbox-previous")?.getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+    expect(queryByTestId("attachment-lightbox-next")?.getAttribute("aria-disabled")).toBeNull();
+    click(queryByTestId("attachment-lightbox-previous")!);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(queryByTestId("attachment-lightbox-caption")?.textContent).toBe("1 / 2");
   });
 
   it("closes on Escape key on web", () => {

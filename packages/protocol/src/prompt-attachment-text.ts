@@ -1,5 +1,5 @@
 import type { z } from "zod";
-import { getForgeDefinitionOrNeutral } from "./forge-manifest.js";
+import { getForgeDefinitionOrNeutral, type ForgeDefinition } from "./forge-manifest.js";
 import type { AgentAttachmentSchema } from "./messages.js";
 
 // Shared by built-in providers and the plugin ACP client so every agent reads attachments the same way.
@@ -8,11 +8,14 @@ type RenderableAttachment = z.input<typeof AgentAttachmentSchema>;
 
 const REVIEW_LINE_MARKERS = { add: "+", remove: "-", context: " " } as const;
 
-export function renderPromptAttachmentAsText(attachment: RenderableAttachment): string {
+export function renderPromptAttachmentAsText(
+  attachment: RenderableAttachment,
+  resolveForgeDefinition: (id: string) => ForgeDefinition = getForgeDefinitionOrNeutral,
+): string {
   switch (attachment.type) {
     case "forge_change_request": {
       return renderChangeRequestAttachment({
-        forge: attachment.forge ?? "github",
+        forge: resolveForgeDefinition(attachment.forge ?? "github"),
         number: attachment.number,
         title: attachment.title,
         url: attachment.url,
@@ -26,7 +29,7 @@ export function renderPromptAttachmentAsText(attachment: RenderableAttachment): 
     // 2027-01-17, when supported client and daemon floors are >= v0.2.0.
     case "github_pr": {
       return renderChangeRequestAttachment({
-        forge: "github",
+        forge: resolveForgeDefinition("github"),
         number: attachment.number,
         title: attachment.title,
         url: attachment.url,
@@ -37,7 +40,7 @@ export function renderPromptAttachmentAsText(attachment: RenderableAttachment): 
     }
     case "forge_issue": {
       return renderIssueAttachment({
-        forge: attachment.forge ?? "github",
+        forge: resolveForgeDefinition(attachment.forge ?? "github"),
         number: attachment.number,
         title: attachment.title,
         url: attachment.url,
@@ -49,7 +52,7 @@ export function renderPromptAttachmentAsText(attachment: RenderableAttachment): 
     // 2027-01-17, when supported client and daemon floors are >= v0.2.0.
     case "github_issue": {
       return renderIssueAttachment({
-        forge: "github",
+        forge: resolveForgeDefinition("github"),
         number: attachment.number,
         title: attachment.title,
         url: attachment.url,
@@ -100,7 +103,7 @@ export function renderPromptAttachmentAsText(attachment: RenderableAttachment): 
 }
 
 function renderChangeRequestAttachment(input: {
-  forge: string;
+  forge: ForgeDefinition;
   number: number;
   title: string;
   url: string;
@@ -110,7 +113,7 @@ function renderChangeRequestAttachment(input: {
   headRefName?: string | null;
 }): string {
   const lines = [
-    `${formatForgeLabel(input.forge)} ${formatChangeRequestAbbrev(input.forge)} ${formatChangeRequestNumber(input.forge, input.number)}: ${input.title}`,
+    `${input.forge.displayName} ${input.forge.changeRequestAbbrev} ${input.forge.changeRequestNumberPrefix}${input.number}: ${input.title}`,
     input.url,
   ];
   if (input.projectPath) {
@@ -129,7 +132,7 @@ function renderChangeRequestAttachment(input: {
 }
 
 function renderIssueAttachment(input: {
-  forge: string;
+  forge: ForgeDefinition;
   number: number;
   title: string;
   url: string;
@@ -137,7 +140,7 @@ function renderIssueAttachment(input: {
   projectPath?: string;
 }): string {
   const lines = [
-    `${formatForgeLabel(input.forge)} Issue ${formatIssueNumber(input.forge, input.number)}: ${input.title}`,
+    `${input.forge.displayName} Issue ${input.forge.issueNumberPrefix}${input.number}: ${input.title}`,
     input.url,
   ];
   if (input.projectPath) {
@@ -147,22 +150,6 @@ function renderIssueAttachment(input: {
     lines.push("", input.body);
   }
   return lines.join("\n");
-}
-
-function formatForgeLabel(forge: string): string {
-  return getForgeDefinitionOrNeutral(forge).displayName;
-}
-
-function formatChangeRequestAbbrev(forge: string): string {
-  return getForgeDefinitionOrNeutral(forge).changeRequestAbbrev;
-}
-
-function formatChangeRequestNumber(forge: string, number: number): string {
-  return `${getForgeDefinitionOrNeutral(forge).changeRequestNumberPrefix}${number}`;
-}
-
-function formatIssueNumber(forge: string, number: number): string {
-  return `${getForgeDefinitionOrNeutral(forge).issueNumberPrefix}${number}`;
 }
 
 function padLineNumber(lineNumber: number | null): string {

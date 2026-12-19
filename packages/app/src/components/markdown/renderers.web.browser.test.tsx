@@ -159,6 +159,7 @@ function renderMarkdownWithProviders(
   if (options.forgeShorthand) {
     content = (
       <ForgeShorthandProvider
+        serverId={undefined}
         forge="github"
         remoteUrl="https://github.com/paseo-app/paseo.git"
         forgeWeb={TEST_FORGE_WEB}

@@ -16,6 +16,10 @@ import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
 import { getFileTypeLabel } from "@/attachments/file-types";
 import { isPullRequestContextAttachment } from "@/attachments/workspace-attachment-utils";
 import { getForgePresentation } from "@/git/forge";
+import {
+  BUILTIN_CLIENT_FORGE_HOST,
+  type ClientForgeHostSnapshot,
+} from "@/git/client-forge-registry";
 import { getWorkspaceFileAttachmentSubtitle } from "@/attachments/workspace-file";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 
@@ -60,6 +64,7 @@ function getTextAttachmentSubtitle(
 export function getAgentAttachmentPillContent(
   attachment: AgentAttachment,
   t: TFunction,
+  clientForgeHost: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
 ): AttachmentPillContent {
   switch (attachment.type) {
     case "review":
@@ -69,7 +74,7 @@ export function getAgentAttachmentPillContent(
         subtitle: getReviewSubtitle(attachment.comments.length, t),
       };
     case "forge_change_request": {
-      const presentation = getForgePresentation(attachment.forge ?? "github");
+      const presentation = getForgePresentation(attachment.forge ?? "github", clientForgeHost);
       return {
         icon: attachmentGithubPrIcon,
         title: attachment.title,
@@ -164,12 +169,15 @@ export function getWorkspaceFilePillContent(
 }
 
 /** How a forge item is named: "PR" and "#12", or "issue" and "#12". */
-export function getForgeItemReference(item: ForgeSearchItem): {
+export function getForgeItemReference(
+  item: ForgeSearchItem,
+  clientForgeHost: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
+): {
   isChangeRequest: boolean;
   kindLabel: string;
   numberLabel: string;
 } {
-  const presentation = getForgePresentation(item.forge ?? "github");
+  const presentation = getForgePresentation(item.forge ?? "github", clientForgeHost);
   const isChangeRequest = item.kind === "change_request";
   const numberPrefix = isChangeRequest ? presentation.numberPrefix : presentation.issueNumberPrefix;
   return {
@@ -180,8 +188,11 @@ export function getForgeItemReference(item: ForgeSearchItem): {
 }
 
 /** An issue or change request picked from a forge: its title over "PR #12" or "Issue #12". */
-export function getForgeItemPillContent(item: ForgeSearchItem): AttachmentPillContent {
-  const { isChangeRequest, kindLabel, numberLabel } = getForgeItemReference(item);
+export function getForgeItemPillContent(
+  item: ForgeSearchItem,
+  clientForgeHost: ClientForgeHostSnapshot = BUILTIN_CLIENT_FORGE_HOST,
+): AttachmentPillContent {
+  const { isChangeRequest, kindLabel, numberLabel } = getForgeItemReference(item, clientForgeHost);
   return {
     icon: isChangeRequest ? attachmentGithubPrIcon : attachmentGithubIssueIcon,
     title: item.title,

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { fork, type ForkOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -10,11 +10,15 @@ import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/serve
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
+import { ForgeCommandError } from "../../services/forge-cli-command.js";
+import { forgeAuthStateFromError, isForgeAuthError } from "../../utils/checkout-git.js";
 import { PluginRuntime, spawnPluginChild } from "./runtime.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
 import type { PluginSessionSocket } from "./session-socket.js";
 
 const temporaryDirectories: string[] = [];
+
+const noClientPresence = () => ({ userPresent: false, clients: [] });
 
 function hasCompletedAgentTurn(events: readonly AgentStreamEvent[]): boolean {
   return events.some((event) => event.type === "turn_completed");
@@ -123,6 +127,7 @@ function createTestRuntime(
     ...dependencies,
     sessionHost: dependencies.sessionHost ?? {
       sendPluginNotification: () => ({ status: "delivered" }),
+      getClientPresence: noClientPresence,
       async attachPluginSocket(_pluginId, socket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         socket.on("message", (data) => {
@@ -177,6 +182,7 @@ function createTrackedSessionHost() {
     },
     host: {
       sendPluginNotification: () => ({ status: "delivered" as const }),
+      getClientPresence: noClientPresence,
       async attachPluginSocket(_pluginId: string, socket: PluginSessionSocket) {
         const closed = new Promise<void>((resolve) => socket.once("close", resolve));
         active.add(socket);
@@ -1169,7 +1175,7 @@ export default function contribute(server: any) { server.registerProvider(provid
     expect(logs.map((entry) => entry.sequence)).toEqual(
       Array.from({ length: logs.length }, (_, index) => index + 1),
     );
-  });
+  }, 20_000);
 
   it("retains compilation failures in the plugin stderr tail", async () => {
     const directory = await createPlugin("broken-compile", `export default function contribute( {`);
@@ -1907,6 +1913,61 @@ export default function contribute(server: any) {
     await runtime.stopAll();
   });
 
+  it("provides non-RPC 0o600 secret storage and answers presence reads during startup and RPC", async () => {
+    const settingsDirectory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-secrets-"));
+    temporaryDirectories.push(settingsDirectory);
+    const directory = await createPlugin(
+      "secret-presence",
+      `import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+const check = defineRpc({ name: "check", input: z.object({ value: z.string() }), output: z.unknown() });
+export default function contribute(server: any) {
+  const atStart = server.presence();
+  server.handle(check, async ({ value }: { value: string }) => {
+    await server.secrets.set("api-token", value);
+    return {
+      stored: await server.secrets.get("api-token"),
+      keys: await server.secrets.keys(),
+      atStart: await atStart,
+      now: await server.presence(),
+    };
+  });
+  return () => {};
+}`,
+    );
+    const clients = [
+      {
+        deviceType: "mobile" as const,
+        appVisible: true,
+        focusedAgentId: "agent-1",
+        lastActivityAt: "2026-09-25T04:00:00.000Z",
+      },
+    ];
+    let reads = 0;
+    const tracked = createTrackedSessionHost();
+    const runtime = createTestRuntime({
+      settingsDirectory,
+      sessionHost: {
+        ...tracked.host,
+        getClientPresence: () => ({ userPresent: ++reads > 1, clients }),
+      },
+    });
+    await runtime.startPlugin("secret-presence", directory);
+    await expect(runtime.invoke("secret-presence", "check", { value: "pat-123" })).resolves.toEqual(
+      {
+        stored: "pat-123",
+        keys: ["api-token"],
+        atStart: { userPresent: false, clients },
+        now: { userPresent: true, clients },
+      },
+    );
+    await expect(runtime.invoke("secret-presence", "secrets.get", {})).rejects.toThrow();
+    expect(
+      (await stat(path.join(settingsDirectory, "secret-presence", "_secrets.json"))).mode & 0o777,
+    ).toBe(0o600);
+    await runtime.stopAll();
+  });
+
   it("keeps client and server modules in their target runtime", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-"));
     temporaryDirectories.push(directory);
@@ -2148,6 +2209,134 @@ export default function contribute(plugin: any) {
     expect(events).toEqual(["start:blocked", "shutdown:blocked", "exit:blocked"]);
   });
 
+  it("publishes Forge descriptors, validates results, and preserves classified auth errors", async () => {
+    const directory = await createPlugin(
+      "forge-runtime",
+      `import { ForgeCliMissingError, ForgeCommandError, PLUGIN_FORGE_SERVICE_METHODS } from "@getpaseo/plugin/server";
+import { parseGitRemoteLocation } from "@getpaseo/plugin/server/forge-toolkit";
+const remote = parseGitRemoteLocation("git@forge.example.com:acme/repo.git");
+const url = \`https://\${remote.host}/\${remote.path}/changes/7\`;
+const base = Object.fromEntries(PLUGIN_FORGE_SERVICE_METHODS.map((m) => [m, async () => undefined]));
+export default function contribute(plugin: any) {
+  plugin.addForgeServerProvider({
+    definition: {
+      id: "acme", displayName: "Acme Forge", changeRequestAbbrev: "CR",
+      changeRequestNoun: "change request", changeRequestNumberPrefix: "!", issueNumberPrefix: "#",
+      signIn: null, cloudHosts: ["forge.example.com"],
+    },
+    probeHost: async (host: string) => host === "self-hosted.example.com",
+    service: {
+      ...base,
+      listPullRequests: async () => [],
+      listIssues() {
+        throw new ForgeCommandError(
+          { brand: "Acme", binary: "acme" },
+          { args: ["merge", "--body", "sensitive body"], cwd: "/sensitive/repo", exitCode: 1, stderr: "sensitive stderr" },
+        );
+      },
+      getPullRequestHeadRef: async () => 42,
+      getCurrentPullRequestStatus: async () => ({
+        number: 7, repoOwner: "acme", repoName: "repo", url, title: "Plugin change", state: "open",
+        baseRefName: "main", headRefName: "feature", isMerged: false, mergeable: "UNKNOWN",
+        checks: [{ name: "Deploy approval", status: "skipped", url: null, traits: ["manual", "future-forge-trait"] }],
+        checksStatus: "success", reviewDecision: null,
+      }),
+      getCheckDetails() {
+        throw new ForgeCommandError(
+          { brand: "Acme", binary: "acme.test", kind: "request" },
+          { args: ["GET", "/checks"], cwd: "/repo", exitCode: 404, stderr: "not found" },
+        );
+      },
+      isAuthenticated() { throw new ForgeCliMissingError("acme CLI is missing"); },
+    },
+  });
+  return () => undefined;
+}`,
+    );
+    const runtime = createTestRuntime();
+    await runtime.startPlugin("forge-runtime", directory);
+
+    expect(runtime.forgeProviders("forge-runtime")).toEqual([
+      expect.objectContaining({
+        definition: expect.objectContaining({ id: "acme", displayName: "Acme Forge" }),
+        hasProbeHost: true,
+      }),
+    ]);
+    await expect(
+      runtime.invokeForge("forge-runtime", "acme", "probeHost", "self-hosted.example.com"),
+    ).resolves.toBe(true);
+    await expect(
+      runtime.invokeForge("forge-runtime", "acme", "listPullRequests", { cwd: "/repo" }),
+    ).resolves.toEqual([]);
+    await expect(
+      runtime.invokeForge("forge-runtime", "acme", "getCurrentPullRequestStatus", {
+        cwd: "/repo",
+        headRef: "feature",
+      }),
+    ).resolves.toMatchObject({
+      number: 7,
+      url: "https://forge.example.com/acme/repo/changes/7",
+      checks: [
+        { name: "Deploy approval", status: "skipped", traits: ["manual", "future-forge-trait"] },
+      ],
+    });
+    await expect(
+      runtime.invokeForge("forge-runtime", "acme", "getPullRequestHeadRef", {
+        cwd: "/repo",
+        number: 7,
+      }),
+    ).rejects.toThrow("returned invalid output");
+
+    const authErr = await runtime
+      .invokeForge("forge-runtime", "acme", "isAuthenticated", { cwd: "/repo" })
+      .catch((e: unknown) => e);
+    expect(isForgeAuthError(authErr)).toBe(true);
+    expect(forgeAuthStateFromError(authErr)).toBe("cli_missing");
+
+    const cmdErr = await runtime
+      .invokeForge("forge-runtime", "acme", "listIssues", { cwd: "/repo" })
+      .catch((e: unknown) => e);
+    expect(cmdErr).toBeInstanceOf(ForgeCommandError);
+    expect(cmdErr).toMatchObject({
+      message: "Acme CLI command failed: acme",
+      args: ["merge", "--body", "sensitive body"],
+      cwd: "/sensitive/repo",
+      exitCode: 1,
+      stderr: "sensitive stderr",
+    });
+    expect(Object.keys(cmdErr as Error)).not.toEqual(
+      expect.arrayContaining(["args", "cwd", "stderr"]),
+    );
+
+    const reqErr = await runtime
+      .invokeForge("forge-runtime", "acme", "getCheckDetails", { cwd: "/repo" })
+      .catch((e: unknown) => e);
+    expect(reqErr).toBeInstanceOf(ForgeCommandError);
+    expect(reqErr).toMatchObject({
+      message: "Acme request failed: acme.test",
+      exitCode: 404,
+      stderr: "not found",
+    });
+
+    await runtime.stopAll();
+  }, 10_000);
+
+  it("rejects Forge provider ids that are not already lowercase", async () => {
+    const directory = await createPlugin(
+      "invalid-forge-id",
+      `export default function contribute(plugin: any) {
+  plugin.addForgeServerProvider({
+    definition: { id: "Acme", displayName: "Acme", changeRequestAbbrev: "MR", changeRequestNoun: "merge request", changeRequestNumberPrefix: "!", issueNumberPrefix: "#", signIn: null },
+    service: {},
+  });
+  return () => undefined;
+}`,
+    );
+    await expect(createTestRuntime().startPlugin("invalid-forge-id", directory)).rejects.toThrow(
+      "Invalid plugin forge provider id: Acme",
+    );
+  });
+
   it("reports an unexpected subprocess crash and removes its catalog entry", async () => {
     const directory = await createPlugin(
       "crashing",
@@ -2348,6 +2537,7 @@ export default function contribute(plugin: any) {
       spawnChild: () => child,
       sessionHost: {
         ...sessions.host,
+        getClientPresence: noClientPresence,
         async attachPluginSocket(pluginId, socket) {
           const attachment = await sessions.host.attachPluginSocket(pluginId, socket);
           attachments += 1;

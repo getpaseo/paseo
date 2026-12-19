@@ -1,14 +1,16 @@
 # Adding a Git Forge to Paseo
 
-Paseo's forge layer is a registry/manifest system. A forge is a runtime concern:
-shared protocol messages carry neutral/open facts, the server adapter owns
-behavior, and the app owns bundled presentation/runtime interpretation.
+Paseo's forge layer is a registry/manifest system. Shared protocol messages carry neutral/open facts,
+the server adapter owns behavior, and the app owns presentation and runtime interpretation.
 
-The maintainer litmus test is the rule of thumb:
-
-> Adding a new forge means adding files in a new directory/module that implement
-> an interface, plus one entry in the centralized registry/manifest for that
-> package.
+- Prefer a local plugin (`addForgeServerProvider` / `addForgeClientProvider`, see
+  [the plugin reference](../public-docs/plugins/reference.md#add-a-git-forge-provider)) for private,
+  vendor-specific, or independently shipped Forges.
+- Use built-in modules below when Paseo ships and maintains the Forge or needs custom client panes.
+- Shared Forge plugin data shapes and Zod result schemas live in `packages/plugin/src/forge.ts`
+  (single source of truth validated by `packages/server/src/server/plugins/forge-validation.ts`).
+- Plugin adapters register into each daemon's `ForgeRegistry` and each host's `ClientForgeRegistry`
+  (never process-global maps) and detach on reload, disable, remove, crash, or shutdown.
 
 ## The Three Registrations
 

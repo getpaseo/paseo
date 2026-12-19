@@ -8,6 +8,7 @@ import { getSentWorkspaceFileSubtitle } from "@/attachments/workspace-file";
 import { useDaemonUploadedImages } from "@/attachments/use-daemon-uploaded-image";
 import { CompactAttachments, type AttachmentEntry } from "@/components/compact-attachments";
 import { contentEntry, fileKind, imageEntry } from "@/components/compact-attachments/entries";
+import { type ClientForgeHostSnapshot, useClientForgeHost } from "@/git/client-forge-registry";
 import type { DaemonUploadedImageAttachment, UserMessageImageAttachment } from "@/types/stream";
 
 function isDaemonUpload(image: UserMessageImageAttachment): image is DaemonUploadedImageAttachment {
@@ -30,6 +31,7 @@ export function CompactMessageAttachments({
   availableWidth: number | null;
 }) {
   const { t } = useTranslation();
+  const clientForgeHost = useClientForgeHost(serverId ?? "");
   const uploads = useMemo(() => images.filter(isDaemonUpload), [images]);
   const downloaded = useDaemonUploadedImages({ images: uploads, client, serverId });
   const entries = useMemo(() => {
@@ -51,10 +53,10 @@ export function CompactMessageAttachments({
       });
     });
     const attachmentEntries = attachments.map((attachment, index) =>
-      sentAttachmentEntry(attachment, index, t),
+      sentAttachmentEntry(attachment, index, t, clientForgeHost),
     );
     return [...imageEntries, ...attachmentEntries];
-  }, [attachments, downloaded, images, t, uploads]);
+  }, [attachments, clientForgeHost, downloaded, images, t, uploads]);
   return <CompactAttachments entries={entries} availableWidth={availableWidth} />;
 }
 
@@ -62,8 +64,9 @@ function sentAttachmentEntry(
   attachment: AgentAttachment,
   index: number,
   t: TFunction,
+  clientForgeHost: ClientForgeHostSnapshot,
 ): AttachmentEntry {
-  const pill = getAgentAttachmentPillContent(attachment, t);
+  const pill = getAgentAttachmentPillContent(attachment, t, clientForgeHost);
   const key = `${attachment.type}:${"number" in attachment ? attachment.number : index}`;
   const closed = { open: null, openLabel: pill.title, onRemove: null, removeLabel: "" };
   // A workspace file reads as it did in the draft: its type, with its path for the list.

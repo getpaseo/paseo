@@ -279,11 +279,20 @@ defaulting to the installation's host when `hostId` is omitted; unknown provider
 standard provider fallback. `PluginCatalogSync` hydrates the host's provider snapshot before
 installing client contributions so `ProviderIcon` resolves plugin SVGs on initial render.
 Its controlled modal keeps presentation metadata on `<Modal title="…" icon={…}>` and body UI in
-`<Modal.Content>`. Body layout, sheet-aware scrolling, and clipboard actions follow the
-[host UI contract](../public-docs/plugins/reference.md#host-ui).
-Plugin UI runs on desktop and mobile across multiple themes: color every `Text` from
-`theme.colors.foreground` or `theme.colors.foregroundMuted`, and size layout from `layout.compact`.
-See `public-docs/plugins/reference.md`.
+`<Modal.Content>`. Body layout, overlays, image/file picking, image preview, scrolling, and clipboard
+actions follow the [host UI contract](../public-docs/plugins/reference.md#host-ui):
+
+- `Overlay` (`packages/app/src/plugins/react-native/overlay.tsx`) portals into the shared overlay
+  root on web (avoiding RNW `<Modal>` focus fights) and uses native `<Modal>` on iOS/Android so
+  plugin React contexts and Android Back work naturally.
+- `openOverlay` (`packages/app/src/plugins/overlays/`) and `openImagePreview`
+  (`packages/app/src/plugins/image-preview/`) mount at the app root after opener teardown so they
+  outlive closing popovers/menus; overlays close when their plugin installation changes.
+- `pickFiles` exposes chunked `readBase64(offset, length)` readers; `usePluginLayout` joins
+  safe-area `insets` onto `layout`.
+  Plugin UI runs on desktop and mobile across multiple themes: color every `Text` from
+  `theme.colors.foreground` or `theme.colors.foregroundMuted`, and size layout from `layout.compact`.
+  See `public-docs/plugins/reference.md`.
 
 A plugin reads and arranges panes and tabs through `PluginWorkspaceLayout`. Its host,
 `packages/app/src/plugins/workspace-layout/`, is a facade over the layout store and `workspace-tabs`,
@@ -477,7 +486,17 @@ They use typed plugin RPC only for plugin-specific backend work. Surface and pan
 belongs to the app; plugins do not receive Expo Router or workspace-layout store access.
 See the public [navigation fields](../public-docs/plugins/reference.md#screens-and-sidebar-items)
 and [external links and workspace browsers](../public-docs/plugins/reference.md#external-links-and-workspace-browsers)
-for the author-facing contract.
+for the author-facing contract. Header buttons and timeline renderers use the non-hook
+`buildPluginHostNavigation`; command toasts route through `packages/app/src/contexts/app-toast.ts`;
+`setSidebarBadge` mutates the registered item in place to preserve `register` identity; legacy
+Command Center `shortcut` bindings append after built-ins under `plugin:<pluginId>:<itemId>`.
+`navigation.openAgentLaunch` (`packages/app/src/plugins/agent-launch/`) persists a per-device
+journal and `agentLaunch` draft binding (draft store v6); closing a draft tab before request-start
+is the only explicit discard, while emptying text keeps the draft bound.
+
+Popover `width` and `sheetTitle: false` apply only to a button's own `MenuSurface`. Forge plugin
+wiring is documented in [forge-providers.md](forge-providers.md) and the
+[public reference](../public-docs/plugins/reference.md#add-a-git-forge-provider).
 
 Plugin actions and keybindings join the app's action and keybinding registries. Namespacing, which
 host runs an action, and the Settings sections are in
@@ -1153,9 +1172,15 @@ Its writer lives with the plugin subprocess, while its directory lives outside m
 so updates and reloads retain values. Settings-change notifications must not enter the catalog
 reload path: that path disposes the plugin and would destroy open drafts after every save.
 
-`server.registerSettings(definition)` returns a server-side handle. Use `read()` for the current
-`ready` or `invalid` state and `subscribe()` for successful saves, resets, and migrations. The
-subscription cleanup belongs in the plugin's contribution cleanup when it outlives the entry.
+`server.registerSettings(definition)` returns a server-side handle with `read()`, `subscribe()`, and
+serialized `update(mutator)` (synchronous, deeply frozen input, stable error codes, watchdog
+poisoning); `server.paseo` is available during startup. See the
+[public reference](../public-docs/plugins/reference.md#settings-screens).
+
+- **Secrets (`server.secrets`):** stored in `_secrets.json` (`0o600`, no RPC surface). The leading
+  underscore prevents collision with a client-writable `secrets` settings document (`secrets.json`).
+- **Presence (`server.presence()`):** answered over plugin IPC (`presence.request` / `presence.result`,
+  including before `ready`) using `isClientPresent` in `agent-attention-policy.ts`.
 
 ## Contribute a theme
 

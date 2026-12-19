@@ -10,6 +10,7 @@ import {
   buildAgentBranchNameSeed,
   buildAgentPrompt,
   resolveAgentPrompt,
+  renderPromptAttachmentAsText,
 } from "./prompt-attachments.js";
 
 describe("prompt attachments", () => {
@@ -41,6 +42,37 @@ describe("prompt attachments", () => {
       { type: "image", data: "image-data", mimeType: "image/png" },
       issue,
     ]);
+  });
+
+  it("uses an injected dynamic Forge definition for prompts and branch-name seeds", () => {
+    const attachment = {
+      type: "forge_change_request" as const,
+      mimeType: "application/paseo-forge-change-request",
+      forge: "acme",
+      number: 42,
+      title: "Fix checkout lifecycle",
+      url: "https://forge.example.com/acme/repo/merge_requests/42",
+      body: null,
+      baseRefName: "main",
+      headRefName: "fix/checkout",
+    };
+    const resolveDefinition = () => ({
+      id: "acme",
+      displayName: "Acme",
+      changeRequestAbbrev: "MR",
+      changeRequestNoun: "merge request",
+      changeRequestNumberPrefix: "!",
+      issueNumberPrefix: "#",
+      iconKind: "git",
+      signIn: null,
+    });
+
+    expect(renderPromptAttachmentAsText(attachment, resolveDefinition)).toContain(
+      "Acme MR !42: Fix checkout lifecycle",
+    );
+    expect(buildAgentBranchNameSeed({ attachments: [attachment] }, resolveDefinition)).toContain(
+      "Acme MR !42: Fix checkout lifecycle",
+    );
   });
 
   it("returns undefined when firstAgentContext is empty", () => {

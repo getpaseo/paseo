@@ -45,7 +45,7 @@ import {
   type PluginSurfaceContributionIdentity,
   type PluginSurfacePlaceholderStatus,
 } from "./surface-contribution";
-import { resolvePluginPlatform } from "./platform";
+import { usePluginLayout } from "./layout";
 
 const EMPTY_SHORTCUT_KEYS: ShortcutKey[] = [];
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -118,7 +118,7 @@ function SurfaceRenderer({
   params: PluginScreenParams;
   theme: PluginTheme;
 }) {
-  const navigation = usePluginHostNavigation(host.id);
+  const navigation = usePluginHostNavigation(host.id, plugin.id);
   const openScreen = usePluginOpenScreen(plugin);
   const occurrenceContext = useMemo(
     () => ({
@@ -228,7 +228,7 @@ export function PluginSurfaceScreenView({
     return pluginId || "Plugin";
   }, [params, plugin, pluginId, sidebarItem, surface]);
   const icon = sidebarItem?.icon ?? null;
-  const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
+  const layout = usePluginLayout(compact);
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const headerLeft = useMemo(
     () => (

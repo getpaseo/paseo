@@ -2,6 +2,7 @@ import type { AttachmentMetadata, UserComposerAttachment } from "@/attachments/t
 import { isLegacyNewWorkspaceDraftKey, NEW_WORKSPACE_DRAFT_KEY } from "@/stores/draft-keys";
 import { z } from "zod";
 import {
+  AgentLaunchDraftMetadataSchema,
   AttachmentMetadataSchema,
   LegacyDraftImageSchema,
   normalizeAttachmentMetadata,
@@ -89,11 +90,13 @@ const DraftLifecycleSchema = z.enum(["active", "abandoned", "sent"]);
 const NestedDraftRecordSchema = z.strictObject({
   input: RawDraftInputSchema,
   lifecycle: DraftLifecycleSchema.optional(),
+  agentLaunch: z.unknown().optional(),
   updatedAt: z.number().optional(),
   version: z.number().int().positive().optional(),
 });
 const FlatDraftRecordSchema = RawDraftInputSchema.extend({
   lifecycle: DraftLifecycleSchema.optional(),
+  agentLaunch: z.unknown().optional(),
   updatedAt: z.number().optional(),
   version: z.number().int().positive().optional(),
 });
@@ -183,9 +186,11 @@ async function buildMigratedDraftRecord(
   ports: { migrateLegacyImages: MigrateLegacyImages },
   nowMs: number,
 ): Promise<DraftRecord> {
+  const metadata = AgentLaunchDraftMetadataSchema.safeParse(parsed.agentLaunch);
   return {
     input: await migrateDraftInput({ rawInput: extractRawInput(parsed) }, ports),
     lifecycle: resolvePersistedLifecycle(parsed.lifecycle),
+    ...(metadata.success ? { agentLaunch: metadata.data } : {}),
     updatedAt: parsed.updatedAt ?? nowMs,
     version: parsed.version ?? 1,
   };

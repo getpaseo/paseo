@@ -444,10 +444,19 @@ Use `openSettings` and `openScreen` for your own registered contributions, and t
 ### Server runtime
 
 Paseo provides `@getpaseo/plugin`, `@getpaseo/plugin/server`,
-`@getpaseo/plugin/server/provider`, `@getpaseo/plugin/server/acp`, `@getpaseo/plugin/server/usage`, and `zod` to server code. Backend
+`@getpaseo/plugin/server/provider`, `@getpaseo/plugin/server/acp`,
+`@getpaseo/plugin/server/forge-toolkit`, `@getpaseo/plugin/server/usage`, and `zod` to server code. Backend
 contributions run in a daemon subprocess with Node access to the host machine. Keep filesystem,
 process, credential, and other machine-local work under `server/`. A plugin without
 `index.server.ts` starts no subprocess.
+
+- **`server.secrets`** (`get`, `has`, `keys`, `set`, `delete`; keys match `^[a-z0-9][a-z0-9._-]*$`):
+  daemon-local owner-only storage with no RPC surface. Use it for API tokens instead of settings
+  documents (which are readable by every connected client), paired with write-only/status RPCs.
+- **`server.presence()`**: returns `{ userPresent, clients }` from connected app heartbeats
+  (`userPresent` matches Paseo's 3-minute push-suppression rule). Read right before notifying and
+  guard with `server.presence?.()` for older hosts.
+- **`server.paseo`**: available directly on `contribute(server)` as well as inside handlers/hooks.
 
 ### Providers
 
@@ -1233,6 +1242,14 @@ export default function contribute(client: PluginClientContext) {
 }
 ```
 
+Sidebar items accept an optional numeric `badge` and `client.setSidebarBadge?.(id, count)` (`0` or
+`null` clears it). `layout` also exposes optional safe-area `insets`, and `navigation` exposes
+optional `openSurface`, `openOverlay`, `openAgentLaunch`, `withdrawPendingAgentMessage`, and
+`openAgent({ ..., pendingMessage })`. Command contexts also expose optional `notify`
+(`success`/`info`/`error`), `openSurface`, and `openOverlay`; Command Center items accept an
+optional `shortcut` combo string, and header button popovers accept optional `width` and
+`sheetTitle: false`.
+
 `PluginScreenProps` contains:
 
 | Field        | Meaning                                                                                                                                                                                                                                                                                                                           |
@@ -1487,6 +1504,19 @@ Apps older than this API have no `addWorkspaceRowBadgeItem`; check for it before
 
 See the [workspace row badges example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/workspace-row-badges).
 
+## Native agent launch
+
+`navigation?.openAgentLaunch?.(request)` opens an existing same-project workspace draft or `/new`
+seeded with `seedPrompt`, `labels`, and a stable `clientMessageId` backed by a device-local journal
+keyed by `(host, plugin, documentIncarnationId, launchId)`. Results are `opened`, `restored`
+(`submissionState`: `editable` | `outcome_unknown_readonly`), `completed` (`agent_known` |
+`discarded`), or `rejected` (`wrong_device`, `launch_key_conflict`, `journal_invalid`,
+`journal_persist_failed`, `no_eligible_workspace`). `onEvent` receives `journal_ready`,
+`workspace_request_started`, `workspace_created`, `agent_request_started`, `agent_created`,
+`discarded`, and `failed` (`not_submitted` before request-start, `outcome_unknown` afterwards,
+locking the composer read-only). Closing the draft tab before request-start discards the launch;
+clearing composer text keeps it bound.
+
 ## Host UI
 
 Import Paseo-owned UI from `@getpaseo/plugin/client/ui` in client code. This example
@@ -1669,6 +1699,22 @@ the modal. Dismissal calls `onOpenChange(false)`; the plugin must update `open` 
 
 Modal children keep the plugin runtime context. `usePaseo`, `useRpc`, `useWorkspace`, and
 `useAgent` work inside them.
+
+### Overlay, media pickers, and image preview
+
+Exported from `@getpaseo/plugin/client/ui` (and `@getpaseo/plugin/client/react-native`; guard with
+`typeof` checks on older hosts):
+
+- **`Overlay`**: full-window layer (`open`, `onClose`, `backdrop?: "dim" | "clear"`,
+  `accessibilityLabel?`, `children`) with host-managed focus, Escape, Android Back, and nesting.
+  Pair with `openOverlay(Component)` (on `navigation` and command contexts) when opening from a
+  closing popover or command.
+- **`pickImages({ multiple?, limit? })`**: returns `PickedImage[]` (`uri`, `base64`, `mimeType`,
+  `width`, `height`, `byteLength`, `fileName?`), or `[]` on cancel.
+- **`pickFiles({ multiple? })`**: returns `PickedFile[]` (`fileName`, `mimeType`, `byteLength`,
+  `readBase64(offset, length)` for chunked reads), or `[]` on cancel.
+- **`openImagePreview({ images, index? })`**: opens the host's zoomable image viewer with
+  previous/next paging above all overlays (throws when `images` is empty).
 
 ### Scrolling
 
@@ -2277,11 +2323,12 @@ Call `useSettings(preferences)` in any contributed component. It returns a discr
 | `invalid` | `error` and `revision`; stored data is preserved.                        |
 | `error`   | `error` from the read/connection.                                        |
 
-The server handle exposes `read()` and `subscribe()`. `read()` returns the same `ready` or
-`invalid` state as the client hook, including the opaque revision. `subscribe()` returns a cleanup
-function and receives a new `ready` state after a successful save, reset, or migration. Invalid
-writes and revision conflicts do not notify subscribers. Listener failures are logged without
-turning a committed write into a failed save.
+The server handle exposes `read()`, `subscribe()`, and `update(mutator)`. `read()` returns `ready`
+or `invalid` (with a stable `code`). `update(mutator)` runs a synchronous mutator against a deeply
+frozen copy on the same serialized queue as client CAS writes/resets/migrations, returning `saved`,
+`unchanged`, or `invalid` (`stored_invalid`, `migration_failed`, `mutator_threw`,
+`thenable_returned`, `reentrant_access`, `next_invalid`, `store_poisoned`). `subscribe()` receives
+new `ready` states after saves, resets, migrations, or server updates.
 
 ```ts
 const current = await settings.read();
@@ -4080,6 +4127,26 @@ Subscriptions and binary RPC values need a host that advertises them. Against an
 `useSubscription` reports `error` asking to update the host, `client.subscribe` rejects `ready`
 with the same message, and an RPC with a `Uint8Array` input or output fails. Raise your plugin's
 `requirements.paseo` to the release that ships subscriptions.
+
+## Add a Git Forge provider
+
+Keep one `PluginForgeDefinition` under `shared/`, register the server adapter in `index.server.ts`
+with `server.addForgeServerProvider(defineForgeServerProvider({ definition, service, probeHost? }))`,
+and register client presentation in `index.client.ts` with
+`client.addForgeClientProvider(defineForgeClientProvider({ definition, facts?, urlGrammar?, view?, setup? }))`.
+
+- **Server (`@getpaseo/plugin/server`)**: implement `PluginForgeServerService` and throw
+  `ForgeCliMissingError`, `ForgeAuthenticationError`, or `ForgeCommandError` so auth/setup states
+  survive IPC (set `authProbeCanThrow: true` when `isAuthenticated()` throws). Use
+  `@getpaseo/plugin/server/forge-toolkit` for REST (`createForgeHttpClient`, `resolveTokenFromEnv`),
+  CLI (`createForgeCliRunner`, `createCachedCliPathResolver`, `parseCliJsonOutput`,
+  `redactCommandArgs`, `execCommand`, `findExecutable`), Git remote parsing (`parseGitRemoteLocation`,
+  `defaultResolveRemoteUrl`), and pagination guards (`createForgePageGuard`).
+- **Client (`@getpaseo/plugin`)**: use `defineForgeFacts`, `GITHUB_LINE_ANCHOR` /
+  `GITLAB_LINE_ANCHOR` (or custom `{ single, range }` templates), declarative SVG-path `view`, and
+  `setup: { screenId }` when `definition.signIn` is `null`.
+- **Scoping & IDs**: provider IDs and facts families match `^[a-z0-9][a-z0-9._-]*$`, cannot collide
+  with built-ins or another plugin on the same host, and detach automatically on reload/disable/remove.
 
 ## Debug backend output
 

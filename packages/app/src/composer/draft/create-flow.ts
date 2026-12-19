@@ -10,9 +10,16 @@ import { handoffCreatedAgentMessageSubmission } from "@/composer/submission/writ
 import { useSessionStore } from "@/stores/session-store";
 import { createUserMessage } from "@/types/stream";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import { useDraftStore } from "@/stores/draft-store";
+import {
+  LAUNCH_OUTCOME_UNKNOWN_MESSAGE,
+  markLaunchOutcomeUnknown,
+  resolveDraftLaunchIdentity,
+} from "@/plugins/agent-launch";
 
 interface CreateAttempt {
   clientMessageId: string;
+  labels?: Record<string, string>;
   text: string;
   timestamp: Date;
   images?: AttachmentMetadata[];
@@ -66,6 +73,20 @@ function prepareCreateAttempt<TDraftAgent>(
   } catch (error) {
     return { tag: "draft", errorMessage: error instanceof Error ? error.message : String(error) };
   }
+}
+
+function toPendingCreateAttempt(draftId: string, serverId: string, attempt: CreateAttempt) {
+  return {
+    draftId,
+    serverId,
+    agentId: null,
+    clientMessageId: attempt.clientMessageId,
+    text: attempt.text,
+    timestamp: attempt.timestamp.getTime(),
+    ...(attempt.labels ? { labels: attempt.labels } : {}),
+    ...(attempt.images?.length ? { images: attempt.images } : {}),
+    ...(attempt.attachments?.length ? { attachments: attempt.attachments } : {}),
+  };
 }
 
 interface CreateRequestResult<TCreateResult> {
@@ -204,6 +225,20 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
       } catch (error) {
         const resolved =
           error instanceof Error ? error : new Error(t("composer.errors.failedToCreateAgent"));
+        if (useDraftStore.getState().getAgentLaunchMetadata(draftId)) {
+          await markLaunchOutcomeUnknown({
+            draftId,
+            stage: "agent_create",
+            message: resolved.message,
+          });
+          if (
+            useDraftStore.getState().getAgentLaunchMetadata(draftId)?.submissionState ===
+            "outcome_unknown_readonly"
+          ) {
+            onCreateError?.(resolved);
+            throw error;
+          }
+        }
         dispatch({ type: "CREATE_FAILED", message: resolved.message });
         markPendingCreateLifecycle({
           draftId,
@@ -273,8 +308,15 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         throw error;
       }
 
+      const identity = resolveDraftLaunchIdentity(draftId, () => `${draftId}:initial-message`);
+      if (identity.readOnly) {
+        const error = new Error(LAUNCH_OUTCOME_UNKNOWN_MESSAGE);
+        dispatch({ type: "DRAFT_SET_ERROR", message: error.message });
+        throw error;
+      }
       const attempt: CreateAttempt = {
-        clientMessageId: `${draftId}:initial-message`,
+        clientMessageId: identity.clientMessageId,
+        ...(identity.labels ? { labels: identity.labels } : {}),
         text: trimmedPrompt,
         timestamp: new Date(),
         ...(images.length > 0 ? { images } : {}),
@@ -282,18 +324,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
       };
 
       startCreateAttempt(attempt);
-      setPendingCreateAttempt({
-        draftId,
-        serverId: pendingServerId,
-        agentId: null,
-        clientMessageId: attempt.clientMessageId,
-        text: attempt.text,
-        timestamp: attempt.timestamp.getTime(),
-        ...(attempt.images && attempt.images.length > 0 ? { images: attempt.images } : {}),
-        ...(attempt.attachments && attempt.attachments.length > 0
-          ? { attachments: attempt.attachments }
-          : {}),
-      });
+      setPendingCreateAttempt(toPendingCreateAttempt(draftId, pendingServerId, attempt));
 
       onCreateStart?.();
       await runCreateAttempt({ attempt, cwd });

@@ -30,6 +30,7 @@ import type { CheckSummary, CheckSummaryState } from "./check-summary";
 import { SIDEBAR_ROW_META_LINE } from "@/components/sidebar/sidebar-metrics";
 import { selectMetaRowItems, type MetaRowItem } from "./meta-items";
 import { workspaceServiceLabelKey, type WorkspaceServiceSummary } from "./service-summary";
+import { useClientForgeHost } from "@/git/client-forge-registry";
 
 export { selectWorkspaceMetaFacts, type WorkspaceMetaFacts } from "./workspace-meta-facts";
 export type { MetaRowItem } from "./meta-items";
@@ -67,6 +68,7 @@ const dangerMapping = (theme: Theme) => ({ color: theme.colors.statusDanger });
  * allow. `WorkspaceMetaLine` is the line itself, for a surface that chooses its own items.
  */
 export function WorkspaceMetaRow({
+  serverId,
   currentBranch,
   projectName,
   hostBadge,
@@ -75,6 +77,7 @@ export function WorkspaceMetaRow({
   labels = EMPTY_LABELS,
   workspace = null,
 }: {
+  serverId?: string;
   currentBranch: string | null;
   projectName: string | null;
   hostBadge: HostBadgeModel | null;
@@ -95,7 +98,14 @@ export function WorkspaceMetaRow({
     visible: rowItems,
     checksDisplay,
   });
-  return <WorkspaceMetaLine items={items} hostBadge={hostBadge} workspace={workspace} />;
+  return (
+    <WorkspaceMetaLine
+      items={items}
+      hostBadge={hostBadge}
+      serverId={serverId}
+      workspace={workspace}
+    />
+  );
 }
 
 /**
@@ -119,10 +129,12 @@ export function WorkspaceMetaRow({
 export function WorkspaceMetaLine({
   items,
   hostBadge,
+  serverId,
   workspace = null,
 }: {
   items: readonly MetaRowItem[];
   hostBadge: HostBadgeModel | null;
+  serverId?: string;
   /** The real workspace behind the line; leave it out and the line gets no plugin items. */
   workspace?: { serverId: string; workspaceId: string } | null;
 }) {
@@ -133,7 +145,13 @@ export function WorkspaceMetaLine({
   return (
     <View style={styles.row}>
       {items.map((item, index) => (
-        <MetaItemNode key={item.kind} item={item} hostBadge={hostBadge} leading={index === 0} />
+        <MetaItemNode
+          key={item.kind}
+          item={item}
+          hostBadge={hostBadge}
+          leading={index === 0}
+          serverId={serverId ?? workspace?.serverId}
+        />
       ))}
       {workspace ? (
         <PluginWorkspaceRowBadgeItems targets={pluginItems} workspaceId={workspace.workspaceId} />
@@ -146,11 +164,13 @@ function MetaItemNode({
   item,
   hostBadge,
   leading,
+  serverId,
 }: {
   item: MetaRowItem;
   hostBadge: HostBadgeModel | null;
   /** First on the line, so this item's ink sets the rail the title above it already uses. */
   leading: boolean;
+  serverId?: string;
 }): ReactNode {
   if (item.kind === "branch") {
     return <IdentityItem kind="branch" name={item.name} />;
@@ -162,7 +182,7 @@ function MetaItemNode({
     return hostBadge ? <HostBadge badge={hostBadge} /> : null;
   }
   if (item.kind === "changeRequest") {
-    return <PullRequestItem hint={item.hint} />;
+    return <PullRequestItem hint={item.hint} serverId={serverId} />;
   }
   if (item.kind === "checks") {
     return <ChecksItem summary={item.summary} label={item.label} />;
@@ -239,10 +259,11 @@ function LabelsItem({
  * inside it, so there is no second hover state machine to fight. Both icons are the same
  * size, so the swap can't move the target out from under the cursor.
  */
-function PullRequestItem({ hint }: { hint: PrHint }) {
+function PullRequestItem({ hint, serverId }: { hint: PrHint; serverId?: string }) {
   const { t } = useTranslation();
   const [isHovered, setIsHovered] = useState(false);
-  const presentation = getForgePresentation(normalizeForge(hint.forge));
+  const clientForgeHost = useClientForgeHost(serverId ?? "");
+  const presentation = getForgePresentation(normalizeForge(hint.forge), clientForgeHost);
 
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {

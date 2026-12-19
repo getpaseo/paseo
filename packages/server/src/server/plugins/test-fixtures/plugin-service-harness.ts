@@ -33,6 +33,7 @@ export function createPluginTestStore(
 export function bindTestSessionHost(service: PluginService): PluginService {
   service.bindPaseoSessionHost({
     sendPluginNotification: () => ({ status: "delivered" }),
+    getClientPresence: () => ({ userPresent: false, clients: [] }),
     async attachPluginSocket(_pluginId, socket) {
       const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
       socket.on("message", (data) => {

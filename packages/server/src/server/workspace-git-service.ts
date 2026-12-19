@@ -54,7 +54,7 @@ import type {
   PullRequestCheck,
   PullRequestMergeable,
 } from "../services/forge-service.js";
-import { createForgeService } from "../services/forge-registry.js";
+import { defaultForgeRegistry, type ForgeRegistry } from "../services/forge-registry.js";
 import { createGitHubService } from "../services/github-service.js";
 import {
   createForgeResolver,
@@ -735,6 +735,7 @@ interface WorkspaceGitServiceOptions {
   paseoHome: string;
   worktreesRoot?: string;
   fileObserver?: FileObserver;
+  forgeRegistry?: ForgeRegistry;
   deps?: Partial<WorkspaceGitServiceDependencies>;
   /** How long a workspace target outlives its last listener; 0 releases it immediately. */
   releaseGraceMs?: number;
@@ -784,6 +785,7 @@ interface WorkspaceGitTarget {
   forgePrStatusPollSubscription: { unsubscribe: () => void } | null;
   forgePrStatusPollKey: string | null;
   probingForgeRemoteUrl: string | null;
+  forgePrStatusPollGeneration: number;
   refreshState: WorkspaceGitRefreshState;
   latestGit: WorkspaceGitRuntimeSnapshot["git"] | null;
   latestGitLoadedAtMs: number | null;
@@ -1064,6 +1066,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly fileObserver: FileObserver;
   private readonly deps: WorkspaceGitServiceDependencies;
   private readonly forgeResolver: ForgeResolver;
+  private readonly forgeRegistry: ForgeRegistry;
+  private readonly unsubscribeForgeRegistry: () => void;
   private readonly metadataReader: GitMetadataReader;
   private readonly checkoutReadGit: RunGitCommand;
   private readonly checkoutReadBackgroundGit: RunGitCommand;
@@ -1146,9 +1150,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       logger: this.logger,
       now: () => this.deps.now().getTime(),
     });
+    this.forgeRegistry = options.forgeRegistry ?? defaultForgeRegistry;
     this.forgeResolver =
       this.deps.forgeResolver ??
       createForgeResolver({
+        registry: this.forgeRegistry,
         createService: (forge) => {
           const override = this.deps.forgeOverrides?.[forge];
           if (override) {
@@ -1159,7 +1165,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
               metadataReader: this.metadataReader,
             });
           }
-          return createForgeService(forge);
+          return this.forgeRegistry.create(forge);
         },
         resolveSshHostname: this.deps.resolveSshHostname,
       });
@@ -1186,6 +1192,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       "workspace-observation:packed-refs",
       { priority: "background" },
     );
+    this.unsubscribeForgeRegistry = this.forgeRegistry.subscribe(() => {
+      this.handleForgeRegistryChange();
+    });
   }
 
   resolveForge(cwd: string): Promise<ForgeResolution | null> {
@@ -1892,6 +1901,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.disposeController.abort(new WorkspaceGitServiceDisposedError());
     this.workspaceRefreshLimit.clearQueue();
     this.workspaceObservationSetupLimit.clearQueue();
+    this.unsubscribeForgeRegistry();
+    this.forgeResolver.dispose();
 
     for (const target of this.workspaceTargets.values()) {
       this.closeWorkspaceTarget(target);
@@ -2091,6 +2102,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       forgePrStatusPollSubscription: null,
       forgePrStatusPollKey: null,
       probingForgeRemoteUrl: null,
+      forgePrStatusPollGeneration: 0,
       refreshState: { status: "idle" },
       latestGit: null,
       latestGitLoadedAtMs: null,
@@ -4494,6 +4506,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     const pollKey = buildWorkspaceForgePrStatusPollKey({
       forge: resolution.forge,
+      adapterRevision: resolution.adapterRevision,
       remoteUrl,
       target: pollTarget,
     });
@@ -4507,13 +4520,17 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     this.stopForgePrStatusPollForTarget(target);
     target.forgePrStatusPollKey = pollKey;
+    const pollGeneration = target.forgePrStatusPollGeneration;
     if (resolution.service.retainCurrentPullRequestStatusPoll) {
       target.forgePrStatusPollSubscription = resolution.service.retainCurrentPullRequestStatusPoll({
         cwd: target.cwd,
         ...pollTarget,
         pollRemoteUrl: remoteUrl,
         onStatus: (status) => {
-          if (!this.isActiveForgeObservedWorkspaceTarget(target)) {
+          if (
+            target.forgePrStatusPollGeneration !== pollGeneration ||
+            !this.isActiveForgeObservedWorkspaceTarget(target)
+          ) {
             return;
           }
           this.rememberForgePrStatusSnapshot(
@@ -4523,6 +4540,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           );
         },
         onError: (error) => {
+          if (target.forgePrStatusPollGeneration !== pollGeneration) {
+            return;
+          }
           this.logger.warn(
             {
               err: error,
@@ -4711,9 +4731,36 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private stopForgePrStatusPollForTarget(target: WorkspaceGitTarget): void {
+    target.forgePrStatusPollGeneration += 1;
     target.forgePrStatusPollSubscription?.unsubscribe();
     target.forgePrStatusPollSubscription = null;
     target.forgePrStatusPollKey = null;
+  }
+
+  private handleForgeRegistryChange(): void {
+    if (this.disposed) {
+      return;
+    }
+    for (const target of this.workspaceTargets.values()) {
+      if (target.closed) {
+        continue;
+      }
+      this.stopForgePrStatusPollForTarget(target);
+      target.latestForge = buildForgeUnavailableSnapshot();
+      target.latestForgeWeb = null;
+      target.latestForgeLoadedAtMs = this.deps.now().getTime();
+      if (target.latestGit) {
+        this.rememberSnapshot(target, this.combineSnapshot(target), {
+          forceEmit: false,
+        });
+      }
+      this.scheduleWorkspaceRefresh(target, {
+        origin: "observation",
+        force: true,
+        includeForge: true,
+        reason: "forge-registry-change",
+      });
+    }
   }
 
   /**
@@ -5452,12 +5499,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     facts: CheckoutSnapshotFacts,
     runRefreshGitCommand: RunGitCommand,
   ): Promise<void> {
+    const registryRevision = this.forgeRegistry.revision();
     const remoteUrl = target.latestGit?.remoteUrl ?? null;
     const remoteChangedSinceLastForge =
       target.forgeRefreshedForRemote !== null &&
       target.forgeRefreshedForRemote.remoteUrl !== remoteUrl;
     target.forgeRefreshedForRemote = { remoteUrl };
     const resolution = await this.forgeResolver.resolveFromRemoteUrlAsync(remoteUrl);
+    if (this.forgeRegistry.revision() !== registryRevision) {
+      return;
+    }
     // Every forge gates on the resolver alone: a cloud host matches synchronously
     // and a self-hosted/Enterprise host is recognized by the adapter probe (which
     // this async resolution populates), so GitHub Enterprise is no longer gated
@@ -5485,6 +5536,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       remoteUrl,
       runGitCommand: runRefreshGitCommand,
     });
+    if (this.forgeRegistry.revision() !== registryRevision) {
+      return;
+    }
     // Carry the resolved forge (probe-aware) so the wire projection labels
     // self-managed GitLab hosts correctly instead of falling back to "github".
     // Preserve the last known PR across transient lookup errors on the same remote
@@ -5549,6 +5603,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     return buildWorkspaceForgePrStatusPollKey({
       forge: resolution.forge,
+      adapterRevision: resolution.adapterRevision,
       remoteUrl: git.remoteUrl,
       target: pollTarget,
     });
@@ -7041,15 +7096,18 @@ function buildForgeSnapshotFromStatus(
 
 function buildWorkspaceForgePrStatusPollKey({
   forge,
+  adapterRevision,
   remoteUrl,
   target,
 }: {
   forge: string;
+  adapterRevision: number;
   remoteUrl: string;
   target: WorkspaceForgePrStatusPollTarget;
 }): string {
   return JSON.stringify([
     forge,
+    adapterRevision,
     remoteUrl,
     target.headRef,
     target.currentBranch ?? null,
