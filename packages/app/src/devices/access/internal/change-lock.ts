@@ -18,6 +18,20 @@ export function createChangeLock(): Exclusive {
   };
 }
 
+/**
+ * A change the owner confirms first. Declining ends it without sending anything and frees the lock,
+ * so the next change runs.
+ */
+export async function runConfirmed(
+  exclusive: Exclusive,
+  confirm: () => Promise<boolean>,
+  mutate: () => Promise<void>,
+): Promise<void> {
+  await exclusive(async () => {
+    if (await confirm()) await mutate();
+  });
+}
+
 /** What turning protection on came to, so the sheet that asked renders it without inferring. */
 export type TurnOnOutcome =
   | { status: "done" }

@@ -117,9 +117,8 @@ export function watchDirectory(
   const observation = source.observeAccessAccounts((snapshot) =>
     emit({ epoch, snapshot, receivedAtMs: Date.now(), error: null }),
   );
-  // The listener above receives the answers. This observer only reports a stream that fails.
+  // The listener above receives the answers. This observer reports a failed request or stream.
   const unsubscribe = observation.subscribe({ snapshot: () => {}, update: () => {}, error: fail });
-  observation.ready.catch(fail);
   return () => {
     active = false;
     unsubscribe();

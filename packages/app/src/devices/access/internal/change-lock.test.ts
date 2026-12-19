@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createChangeLock, turnOnProtection } from "./change-lock";
+import { createChangeLock, runConfirmed, turnOnProtection } from "./change-lock";
 
 function deferred() {
   let resolve: () => void = () => {};
@@ -12,26 +12,18 @@ function deferred() {
 }
 
 describe("turnOnProtection", () => {
-  it("tells a second request the first is still running, then finishes the first", async () => {
-    const exclusive = createChangeLock();
-    const first = deferred();
-    const running = turnOnProtection(exclusive, () => first.promise);
-    expect(await turnOnProtection(exclusive, async () => {})).toEqual({ status: "busy" });
-    first.resolve();
-    expect(await running).toEqual({ status: "done" });
-  });
-
-  it("does not send the request of a busy caller", async () => {
+  it("tells a second request the first is still running without sending it, then finishes the first", async () => {
     const exclusive = createChangeLock();
     const first = deferred();
     const running = turnOnProtection(exclusive, () => first.promise);
     let sent = false;
-    await turnOnProtection(exclusive, async () => {
+    const second = await turnOnProtection(exclusive, async () => {
       sent = true;
     });
-    first.resolve();
-    await running;
+    expect(second).toEqual({ status: "busy" });
     expect(sent).toBe(false);
+    first.resolve();
+    expect(await running).toEqual({ status: "done" });
   });
 
   it("reports the host's message when the request fails and accepts a retry", async () => {
@@ -42,10 +34,51 @@ describe("turnOnProtection", () => {
     expect(failed).toEqual({ status: "failed", message: "Only owners can do that." });
     expect(await turnOnProtection(exclusive, async () => {})).toEqual({ status: "done" });
   });
+});
 
-  it("lets the next change run after one that ends early, such as a declined confirmation", async () => {
+describe("runConfirmed", () => {
+  it("sends nothing when the confirmation is declined, and the next change runs", async () => {
     const exclusive = createChangeLock();
-    expect(await exclusive(async () => undefined)).toEqual({ status: "done", value: undefined });
-    expect(await turnOnProtection(exclusive, async () => {})).toEqual({ status: "done" });
+    const sent: string[] = [];
+    await runConfirmed(
+      exclusive,
+      async () => false,
+      async () => {
+        sent.push("revoke");
+      },
+    );
+    expect(sent).toEqual([]);
+
+    await runConfirmed(
+      exclusive,
+      async () => true,
+      async () => {
+        sent.push("revoke");
+      },
+    );
+    expect(sent).toEqual(["revoke"]);
+  });
+
+  it("ignores a change started while another one waits for its confirmation", async () => {
+    const exclusive = createChangeLock();
+    const answer = deferred();
+    const sent: string[] = [];
+    const confirmLater = async () => {
+      await answer.promise;
+      return true;
+    };
+    const first = runConfirmed(exclusive, confirmLater, async () => {
+      sent.push("first");
+    });
+    await runConfirmed(
+      exclusive,
+      async () => true,
+      async () => {
+        sent.push("second");
+      },
+    );
+    answer.resolve();
+    await first;
+    expect(sent).toEqual(["first"]);
   });
 });

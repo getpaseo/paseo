@@ -4,7 +4,12 @@ import type { TFunction } from "i18next";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import type { AccountView, DeviceView, InvitationView } from "./model";
-import { createChangeLock, turnOnProtection, type TurnOnOutcome } from "./change-lock";
+import {
+  createChangeLock,
+  runConfirmed,
+  turnOnProtection,
+  type TurnOnOutcome,
+} from "./change-lock";
 import { messageOf, type DaemonAccess } from "./use-daemon-access";
 
 /** What turning protection off leaves in place, which the confirmation names. */
@@ -75,10 +80,11 @@ export function useAccessActions(
       confirmLabel: string,
       work: () => Promise<unknown>,
     ) =>
-      exclusive(async () => {
-        if (!(await confirmed(title, message, confirmLabel))) return;
-        await attempt(t("devices.access.revokeError"), work);
-      });
+      runConfirmed(
+        lock,
+        () => confirmed(title, message, confirmLabel),
+        () => attempt(t("devices.access.revokeError"), work),
+      );
 
     // Revoking a device or account does not change the host password, which still admits anyone who has it.
     const revokeMessage = (message: string) =>
@@ -87,15 +93,16 @@ export function useAccessActions(
     return {
       turnOnProtection: () => turnOnProtection(lock, () => setPolicy({ mode: "protected" })),
       turnOffProtection: (effect) =>
-        exclusive(async () => {
-          const proceed = await confirmed(
-            t("devices.access.turnOffProtectionTitle"),
-            turnOffProtectionMessage(effect, t),
-            t("devices.access.turnOffProtectionConfirm"),
-          );
-          if (!proceed) return;
-          await attempt(t("devices.access.protectionError"), () => setPolicy({ mode: "open" }));
-        }),
+        runConfirmed(
+          lock,
+          () =>
+            confirmed(
+              t("devices.access.turnOffProtectionTitle"),
+              turnOffProtectionMessage(effect, t),
+              t("devices.access.turnOffProtectionConfirm"),
+            ),
+          () => attempt(t("devices.access.protectionError"), () => setPolicy({ mode: "open" })),
+        ),
       setRelayRequiresAuth: (value) =>
         exclusive(() =>
           attempt(t("devices.access.protectionError"), () =>

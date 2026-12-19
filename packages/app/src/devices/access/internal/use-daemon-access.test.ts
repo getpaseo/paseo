@@ -59,6 +59,10 @@ describe("resolveAccessState", () => {
     // Account A's directory arrived on connection 1; connection 2 signs in as account B.
     const afterReconnect = sources({ epoch: 2, statusData: undefined, directory: directory(1) });
     expect(resolveAccessState(afterReconnect)).toEqual({ status: "loading" });
+    // B's status has arrived but A's successful directory is all there is: it is no answer for B.
+    expect(resolveAccessState({ ...afterReconnect, statusData: status("b") })).toEqual({
+      status: "loading",
+    });
     const failed = directory(1, { error: "closed" });
     expect(
       resolveAccessState({ ...afterReconnect, statusData: status("b"), directory: failed }),
