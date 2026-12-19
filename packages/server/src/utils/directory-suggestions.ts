@@ -411,9 +411,28 @@ async function searchChildren(input: SearchInput): Promise<RankedEntry[]> {
       visiblePath: path.join(visibleParent, entry.name),
       depth: 1,
     };
-    if (shouldSuggest(candidate, input)) ranked.push(rank(candidate, input));
+    const scored = rankSuggestion(candidate, input);
+    if (scored) ranked.push(scored);
   }
   return ranked;
+}
+
+function insertRankedEntry(
+  ranked: RankedEntry[],
+  candidate: RankedEntry,
+  limit: number,
+  compare: typeof compareRank,
+): void {
+  if (ranked.length === limit && compare(candidate, ranked[limit - 1]!) >= 0) return;
+  let low = 0;
+  let high = ranked.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (compare(candidate, ranked[middle]!) < 0) high = middle;
+    else low = middle + 1;
+  }
+  ranked.splice(low, 0, candidate);
+  if (ranked.length > limit) ranked.pop();
 }
 
 async function searchTree(
@@ -426,15 +445,24 @@ async function searchTree(
   const ranked = input.found;
   let scanned = 0;
   const threshold = input.confidentResultScanThreshold;
+  const maxConfidentFuzzyScore =
+    (input.plan.normalizedQuery || input.plan.searchTerm).length *
+    MAX_CONFIDENT_FUZZY_SKIPS_PER_CHARACTER;
+  let foundConfidentMatch = false;
   for await (const entry of roundRobin(branches)) {
     scanned += 1;
-    if (shouldSuggest(entry, input)) ranked.push(rank(entry, input));
+    const scored = rankSuggestion(entry, input);
+    if (scored) {
+      // A match can meet the scan threshold even if it misses the ranked result limit.
+      foundConfidentMatch ||=
+        scored.matchTier < 4 ||
+        (scored.matchTier === 4 && scored.fuzzyScore <= maxConfidentFuzzyScore);
+      insertRankedEntry(ranked, scored, input.limit, compareRank);
+    }
     if (
       input.signal.aborted ||
       scanned >= input.maxEntriesScanned ||
-      (threshold &&
-        scanned >= threshold &&
-        hasConfidentResult(ranked, input.plan.normalizedQuery || input.plan.searchTerm))
+      (threshold && scanned >= threshold && foundConfidentMatch)
     )
       break;
   }
@@ -540,14 +568,22 @@ function isGitIgnoredPath(absolutePath: string, input: SearchInput): boolean {
   return false;
 }
 
-function shouldSuggest(entry: TraversedEntry, input: SearchInput): boolean {
-  if (entry.name.startsWith(".")) return false;
-  if (entry.kind === "directory" && !input.includeDirectories) return false;
-  if (entry.kind === "file" && !input.includeFiles) return false;
-  if (!input.plan.normalizedQuery) return true;
-  if (input.matchMode === "suffix")
-    return suffixMatches(entry.visiblePath, input.root, input.plan.normalizedQuery);
-  return rank(entry, input).matchTier !== NO_MATCH_TIER;
+function rankSuggestion(entry: TraversedEntry, input: SearchInput): RankedEntry | null {
+  if (entry.name.startsWith(".")) return null;
+  if (entry.kind === "directory" && !input.includeDirectories) return null;
+  if (entry.kind === "file" && !input.includeFiles) return null;
+  const query = input.plan.normalizedQuery;
+  if (
+    query &&
+    input.matchMode === "suffix" &&
+    !suffixMatches(entry.visiblePath, input.root, query)
+  ) {
+    return null;
+  }
+  const ranked = rank(entry, input);
+  return query && input.matchMode !== "suffix" && ranked.matchTier === NO_MATCH_TIER
+    ? null
+    : ranked;
 }
 
 function rank(entry: TraversedEntry, input: SearchInput): RankedEntry {
@@ -704,13 +740,6 @@ function compareRank(left: RankedEntry, right: RankedEntry): number {
 function compareKinds(left: DirectorySuggestionKind, right: DirectorySuggestionKind): number {
   if (left === right) return 0;
   return left === "directory" ? -1 : 1;
-}
-
-function hasConfidentResult(entries: RankedEntry[], query: string): boolean {
-  const maxFuzzyScore = query.length * MAX_CONFIDENT_FUZZY_SKIPS_PER_CHARACTER;
-  return entries.some(
-    (entry) => entry.matchTier < 4 || (entry.matchTier === 4 && entry.fuzzyScore <= maxFuzzyScore),
-  );
 }
 
 function suffixMatches(visiblePath: string, root: string, query: string): boolean {

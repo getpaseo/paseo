@@ -620,6 +620,27 @@ describe("absolute directory-path configuration", () => {
     expect(results).toContain(visibleProjectPath);
   });
 
+  it("keeps the confident scan threshold when a lower ranked match is discarded", async () => {
+    const root = path.join(tempRoot, "confidence-limit");
+    for (const name of ["paaaaaaaaaas", "qpas", "z/p/s"]) {
+      mkdirSync(path.join(root, name), { recursive: true });
+    }
+
+    const results = await searchDirectoryEntries({
+      root,
+      query: "p/s",
+      pathFormat: "relative",
+      pathQueryPolicy: "slashes",
+      includeFiles: false,
+      includeDirectories: true,
+      limit: 1,
+      maxDepth: 3,
+      confidentResultScanThreshold: 2,
+    });
+
+    expect(results).toEqual([{ path: "paaaaaaaaaas", kind: "directory" }]);
+  });
+
   it("keeps scanning past weak fuzzy matches for a stronger late result", async () => {
     const largeHome = path.join(tempRoot, "large-home");
     const exactMatchPath = path.join(largeHome, "pso");
