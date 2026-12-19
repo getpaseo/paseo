@@ -2554,6 +2554,84 @@ describe("overflow catch-up replacement", () => {
       chat.owner.dispose();
     }
   });
+
+  it("skips to fetchLatestTail when gap recovery overflows on a chat with no applied history", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const commits: CachedTimeline[] = [];
+    const chat = openChat({
+      readTimeline: async () => undefined,
+      commitTimeline: (_serverId, _agentId, timeline) => commits.push(timeline),
+    });
+
+    try {
+      const initialTail = await chat.nextFetch();
+      expect(initialTail.request.direction).toBe("tail");
+      // Park a gap recovery while the chat still has no applied cursor (!applied).
+      chat.owner.recoverGap(AGENT_ID, { epoch: EPOCH, endSeq: 0 });
+      expect(
+        initialTail.deliver({
+          requestId: "empty-tail",
+          agentId: AGENT_ID,
+          agent: null,
+          direction: "tail",
+          projection: "projected",
+          reset: false,
+          epoch: EPOCH,
+          window: { minSeq: 0, maxSeq: 0, nextSeq: 1 },
+          startCursor: null,
+          endCursor: null,
+          entries: [],
+          error: null,
+          hasNewer: false,
+          hasOlder: false,
+          staleCursor: false,
+          gap: false,
+        }),
+      ).toBe("applied");
+      const commitsAfterEmptyTail = commits.length;
+
+      const gapFetch = await chat.nextFetch();
+      expect(gapFetch.request).toMatchObject({
+        direction: "after",
+        cursor: { epoch: EPOCH, seq: 0 },
+      });
+      expect(
+        gapFetch.deliver(
+          assistantPage({
+            direction: "after",
+            startSeq: 1,
+            endSeq: 40,
+            maxSeq: 90,
+            hasNewer: true,
+            text: "Intermediate throwaway gap page",
+          }),
+        ),
+      ).toBe("overflow");
+      expect(tailTexts()).toEqual([]);
+      expect(commits).toHaveLength(commitsAfterEmptyTail);
+
+      const fallbackTail = await chat.nextFetch();
+      expect(fallbackTail.request).toEqual(planTimelineTailFetch());
+      expect(
+        fallbackTail.deliver(
+          assistantPage({
+            direction: "tail",
+            startSeq: 51,
+            endSeq: 90,
+            maxSeq: 90,
+            hasNewer: false,
+            text: "Authoritative latest tail",
+          }),
+        ),
+      ).toBe("applied");
+
+      await expect.poll(() => chat.owner.getAgentTimelineStatus(AGENT_ID)).toBe("ready");
+      expect(tailTexts()).toEqual(["Authoritative latest tail"]);
+      expect(commits.at(-1)?.range?.endSeq).toBe(90);
+    } finally {
+      chat.owner.dispose();
+    }
+  });
 });
 
 function createSqliteCache() {
