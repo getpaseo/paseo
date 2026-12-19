@@ -494,6 +494,34 @@ function resolveCommandsEmptyText(args: {
   return args.t("agentAutocomplete.noCommands");
 }
 
+interface CommandCatalogInput {
+  serverId: string;
+  agentId: string;
+  draft: DraftCommandTarget | undefined;
+  /** Whether the caller needs the list now. A caller that cannot ask for it keeps the query off. */
+  load: boolean;
+}
+
+/**
+ * The agent's commands, for the menu and for the pills. Who may list commands, and for which
+ * agent or draft, is decided here once; each caller decides only when it needs the list.
+ */
+function useCommandCatalog(input: CommandCatalogInput) {
+  const { serverId, agentId, draft, load } = input;
+  const { isDraftContext, queryDraftConfig, canListCommands } = useMemo(
+    () => resolveDraftCommandContext(draft),
+    [draft],
+  );
+  const canLoadCommands = resolveCanLoadCommands({ serverId, agentId, isDraftContext });
+  const commandsQuery = useAutocompleteCommands({
+    serverId,
+    agentId,
+    enabled: load && canLoadCommands && canListCommands,
+    draftConfig: queryDraftConfig,
+  });
+  return { isDraftContext, queryDraftConfig, canListCommands, canLoadCommands, commandsQuery };
+}
+
 export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAutocompleteResult {
   const { t } = useTranslation();
   const {
@@ -537,11 +565,9 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     return () => clearTimeout(timer);
   }, [fileFilterQuery]);
 
-  const { isDraftContext, queryDraftConfig, canListCommands } = useMemo(
-    () => resolveDraftCommandContext(draft),
-    [draft],
-  );
-  const canLoadCommands = resolveCanLoadCommands({ serverId, agentId, isDraftContext });
+  const mode = resolveAutocompleteMode({ showFileAutocomplete, showCommandAutocomplete });
+  const { isDraftContext, queryDraftConfig, canListCommands, canLoadCommands, commandsQuery } =
+    useCommandCatalog({ serverId, agentId, draft, load: mode === "command" });
 
   const agentCwd = useSessionStore(
     (state) => state.sessions[serverId]?.agents?.get(agentId)?.cwd ?? "",
@@ -556,7 +582,6 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
 
-  const mode = resolveAutocompleteMode({ showFileAutocomplete, showCommandAutocomplete });
   const canShowAutocomplete = resolveAutocompleteIsVisible({
     mode,
     canLoadCommands,
@@ -564,12 +589,6 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     autocompleteCwd,
   });
 
-  const commandsQuery = useAutocompleteCommands({
-    serverId,
-    agentId,
-    enabled: mode === "command" && canLoadCommands && canListCommands,
-    draftConfig: queryDraftConfig,
-  });
   const commandsState = resolveCommandsState({
     canListCommands,
     isLoading: commandsQuery.isLoading,
@@ -800,6 +819,8 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
 // `/` at the start of the text or after whitespace, with a name begun after it.
 const COMMAND_CANDIDATE = /(?:^|\s)\/[^\s/"']/;
 
+const NO_PLUGIN_COMMANDS: readonly PluginClientSlashCommand[] = [];
+
 /** Whether `text` holds something that could be a command or skill once the list is known. */
 export function hasCommandCandidate(text: string): boolean {
   return COMMAND_CANDIDATE.test(text);
@@ -819,34 +840,39 @@ export interface UsePromptTokenizerInput {
  * command, and changes identity only when the set of names changes.
  */
 export function usePromptTokenizer(input: UsePromptTokenizerInput): PromptTokenizer {
-  const { serverId, agentId, draft, pluginClientSlashCommands = [], listCommands } = input;
-  const { isDraftContext, queryDraftConfig, canListCommands } = useMemo(
-    () => resolveDraftCommandContext(draft),
-    [draft],
-  );
-  const canLoadCommands = resolveCanLoadCommands({ serverId, agentId, isDraftContext });
-  const hasCommands = canLoadCommands && canListCommands;
-  const commandsQuery = useAutocompleteCommands({
+  const {
     serverId,
     agentId,
-    enabled: listCommands && hasCommands,
-    draftConfig: queryDraftConfig,
+    draft,
+    pluginClientSlashCommands = NO_PLUGIN_COMMANDS,
+    listCommands,
+  } = input;
+  const { isDraftContext, canListCommands, canLoadCommands, commandsQuery } = useCommandCatalog({
+    serverId,
+    agentId,
+    draft,
+    load: listCommands,
   });
-  let promptCommands = NO_PROMPT_COMMANDS;
-  if (hasCommands) {
-    promptCommands = promptCommandsOf(
-      availableCommandsOf({
-        commands: commandsQuery.commands,
-        pluginCommands: pluginClientSlashCommands,
-        isDraftContext,
-      }),
-    );
-  }
+  const hasCommands = canLoadCommands && canListCommands;
+  const commands = commandsQuery.commands;
+  const promptCommands = useMemo(
+    () =>
+      hasCommands
+        ? promptCommandsOf(
+            availableCommandsOf({
+              commands,
+              pluginCommands: pluginClientSlashCommands,
+              isDraftContext,
+            }),
+          )
+        : NO_PROMPT_COMMANDS,
+    [commands, hasCommands, isDraftContext, pluginClientSlashCommands],
+  );
   return useTokenizerFor(promptCommands);
 }
 
 /**
- * One tokenizer per distinct command list. The list is rebuilt on every render, so it is compared by
+ * One tokenizer per distinct command list. A new list can hold the same names, so it is compared by
  * value: a new tokenizer makes the editor read its pills again.
  */
 function useTokenizerFor(commands: PromptCommands): PromptTokenizer {

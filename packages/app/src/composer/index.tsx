@@ -1144,7 +1144,8 @@ function ComposerContentImpl({
     agentId,
     draft: commandDraft,
     pluginClientSlashCommands,
-    listCommands: mode.showAutocomplete && draftHasCommandCandidate,
+    // Native shows no pills, so its menu loads the commands it needs on its own.
+    listCommands: !isNative && mode.showAutocomplete && draftHasCommandCandidate,
   });
   // Pills are part of the same affordance as the menu: a prompt sent as written shows none.
   const tokenize = mode.showAutocomplete ? promptTokenizer : undefined;
@@ -2204,7 +2205,8 @@ function ComposerContentImpl({
   const autocompleteConfiguration = useMemo(
     () => ({
       // A picked suggestion joins the editor's Undo history.
-      setUserInput: (text: string) => replaceUserInput(text, undefined, { undoable: true }),
+      setUserInput: (text: string, selection?: PromptSelection) =>
+        replaceUserInput(text, selection, { undoable: true }),
       serverId,
       agentId,
       draft: commandDraft,

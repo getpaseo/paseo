@@ -29,6 +29,16 @@ function rectWithin(
   };
 }
 
+function isSameAnchor(a: AnchorRect, b: AnchorRect): boolean {
+  return (
+    a.x === b.x &&
+    a.y === b.y &&
+    a.width === b.width &&
+    a.hostHeight === b.hostHeight &&
+    a.alignAt === b.alignAt
+  );
+}
+
 /**
  * The composer resizes as its text wraps and as the window resizes, and it moves without resizing
  * when a sidebar opens or closes in a window wide enough that the composer is at its maximum width.
@@ -60,8 +70,12 @@ export function PopoverFrame({
     const host = (frameRef.current as unknown as HTMLElement | null)?.parentElement;
     if (!anchorElement || !host) return undefined;
     setAnchor(rectWithin(anchorElement, host, measureAlignX));
+    // An edit that moves nothing leaves the state as it is, so it renders nothing.
     const remeasure = () => {
-      flushSync(() => setAnchor(rectWithin(anchorElement, host, measureAlignX)));
+      const measured = rectWithin(anchorElement, host, measureAlignX);
+      flushSync(() =>
+        setAnchor((current) => (isSameAnchor(current, measured) ? current : measured)),
+      );
     };
     const resizes = new ResizeObserver(remeasure);
     for (

@@ -106,7 +106,7 @@ export interface PromptEditorHandle {
   getOffsetRect(offset: number): PromptRect | null;
 }
 
-export interface PromptEditorProps {
+interface PromptEditorBaseProps {
   ref?: Ref<PromptEditorHandle>;
   /** Text at mount. Uncontrolled afterwards; use the handle to change it. */
   initialText: string;
@@ -131,16 +131,6 @@ export interface PromptEditorProps {
    * inserts one. Where key presses cannot be cancelled, this is the only way to keep Enter.
    */
   reserveEnter: boolean;
-  /** A new identity re-tokenizes the current text without adding an undo step. Omit for plain text. */
-  tokenize?: PromptTokenizer;
-  /**
-   * Renders a pill's content. Required when `tokenize` is set. A pill does not know where it sits
-   * in the text, so the token comes without its offsets.
-   */
-  renderToken?: (
-    token: Omit<PromptToken, "start" | "end">,
-    state: { selected: boolean },
-  ) => ReactElement;
   onChangeText(text: string): void;
   onSelectionChange(selection: PromptSelection): void;
   /** Called before the editor handles a key. Never called during an IME composition. */
@@ -162,3 +152,23 @@ export interface PromptEditorProps {
   onRenderedLinesChange?(lines: number): void;
   testID?: string;
 }
+
+/** Renders a pill's content. A pill does not know where it sits, so the token has no offsets. */
+export type PromptTokenRenderer = (
+  token: Omit<PromptToken, "start" | "end">,
+  state: { selected: boolean },
+) => ReactElement;
+
+/**
+ * A tokenizer comes with the renderer that draws its pills, so no caller can show tokens it has
+ * no way to present. Omitting both leaves the prompt as plain text.
+ */
+export type PromptTokenProps =
+  | {
+      /** A new identity re-tokenizes the current text without adding an undo step. */
+      tokenize: PromptTokenizer;
+      renderToken: PromptTokenRenderer;
+    }
+  | { tokenize?: undefined; renderToken?: PromptTokenRenderer };
+
+export type PromptEditorProps = PromptEditorBaseProps & PromptTokenProps;

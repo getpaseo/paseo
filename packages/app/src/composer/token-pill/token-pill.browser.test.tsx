@@ -3,7 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 import { composerLineHeight } from "@/composer/line-height";
 import { createPromptTokenizer } from "@/composer/prompt-tokens";
-import { renderPromptToken } from "@/composer/token-pill";
+import { renderPromptToken } from "@/composer/token-pill/index.web";
 import { PromptEditor } from "@/rich-text";
 import { lightTheme } from "@/styles/theme";
 

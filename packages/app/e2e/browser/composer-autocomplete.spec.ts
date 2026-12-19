@@ -606,6 +606,37 @@ test.describe("Composer autocomplete", () => {
     }
   });
 
+  test("keeps the caret after a file picked in the middle of a draft", async ({ page }) => {
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "composer-pick-middle-",
+      title: "Composer pick in the middle",
+      repo: { files: [{ path: "docs/release notes.md", content: "# Notes\n" }] },
+    });
+    try {
+      await openAgentRoute(page, session);
+      await expect(composerLocator(page)).toBeEditable({ timeout: 30_000 });
+      await composerLocator(page).click();
+      await page.keyboard.type("Read @re tomorrow", { delay: 40 });
+      for (let step = 0; step < " tomorrow".length; step += 1) {
+        await page.keyboard.press("ArrowLeft");
+      }
+
+      const suggestion = autocompletePopover(page)
+        .getByText("docs/release notes.md", { exact: true })
+        .first();
+      await expect(suggestion).toBeVisible({ timeout: 30_000 });
+      await suggestion.click();
+
+      const picked = 'Read @"docs/release notes.md" ';
+      await expectComposerText(page, `${picked}tomorrow`);
+      await expect
+        .poll(() => readComposerSelection(page))
+        .toEqual({ start: picked.length, end: picked.length });
+    } finally {
+      await session.cleanup();
+    }
+  });
+
   test("inserts suggested commands from assistant messages without sending", async ({ page }) => {
     const requests = recordCommandRequestsByAgentId(page);
     const session = await seedMockAgentWorkspace({

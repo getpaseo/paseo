@@ -8,7 +8,15 @@ import {
   type PromptEditorProps,
   type PromptKeyEvent,
   type PromptSelection,
+  type PromptTokenizer,
 } from "@/rich-text";
+
+type TokenRenderer = NonNullable<PromptEditorProps["renderToken"]>;
+type TokenProps =
+  | { tokenize: PromptTokenizer; renderToken: TokenRenderer }
+  | { tokenize?: undefined; renderToken?: TokenRenderer };
+
+const LABEL_ONLY: TokenRenderer = (token) => <span>{token.label}</span>;
 
 // Mounts a PromptEditor for browser tests and drives it the way a user does.
 
@@ -44,7 +52,11 @@ export interface Recorded {
   focusEvents: string[];
 }
 
-export type EditorOptions = Partial<Omit<PromptEditorProps, "ref">>;
+/** Any prop, with the tokenizer and its renderer free to change one at a time between renders. */
+export type EditorOptions = Partial<Omit<PromptEditorProps, "ref" | "tokenize" | "renderToken">> & {
+  tokenize?: PromptTokenizer;
+  renderToken?: TokenRenderer;
+};
 
 export interface MountedEditor {
   handle: () => PromptEditorHandle;
@@ -158,7 +170,10 @@ function createEditorScreen(initial: EditorOptions, containerStyle?: Partial<CSS
   } satisfies EditorOptions;
 
   function screen() {
-    const { mountKey = "editor", ...props } = current;
+    const { mountKey = "editor", tokenize, renderToken, ...props } = current;
+    const tokens: TokenProps = tokenize
+      ? { tokenize, renderToken: renderToken ?? LABEL_ONLY }
+      : { renderToken };
     return (
       <Suspense fallback={LOADING}>
         <PromptEditor
@@ -177,6 +192,7 @@ function createEditorScreen(initial: EditorOptions, containerStyle?: Partial<CSS
           trailingInset={0}
           reserveEnter={false}
           {...recorders}
+          {...tokens}
           {...props}
         />
         <SuspendWhile loading={loading} />
