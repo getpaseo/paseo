@@ -126,25 +126,31 @@ test("streams chunks without joining and ignores released slots during replay", 
   expect(events.slice(2).map((event) => event.subscriptionId)).toEqual(["new", "new", "new"]);
 });
 
-test("an extreme ReplayBegin delivers no begin event, a sane ReplayBegin still does", () => {
+test("an oversized ReplayBegin suppresses its whole replay, then a sane one recovers", () => {
   const router = new TerminalStreamRouter();
   const events: TerminalStreamEvent[] = [];
   router.attach("subscription-1", "term-1", 4, (event) => events.push(event));
 
-  for (const metadata of [
-    { rows: 1_000_000_000, cols: 80, retainedHistoryLines: 0 },
-    { rows: 24, cols: 1_000_000_000, retainedHistoryLines: 0 },
-    { rows: Number.MAX_SAFE_INTEGER, cols: 80, retainedHistoryLines: 0 },
-    { rows: 24, cols: Number.MAX_SAFE_INTEGER, retainedHistoryLines: 0 },
-    { rows: 10_001, cols: 80, retainedHistoryLines: 0 },
-    { rows: 24, cols: 10_001, retainedHistoryLines: 0 },
-  ]) {
-    router.handleFrame({
-      opcode: TerminalStreamOpcode.ReplayBegin,
-      slot: 4,
-      payload: new TextEncoder().encode(JSON.stringify(metadata)),
-    });
-  }
+  // One extreme frame (the cap boundary itself is pinned in the protocol
+  // suite). Its data/end chunks must be dropped with the begin: consumers
+  // reset on begin, so forwarding them would write restored text over
+  // existing terminal state without a reset.
+  const extreme = { rows: 1_000_000_000, cols: 80, retainedHistoryLines: 0 };
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayBegin,
+    slot: 4,
+    payload: new TextEncoder().encode(JSON.stringify(extreme)),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayData,
+    slot: 4,
+    payload: new TextEncoder().encode("restored screen"),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayEnd,
+    slot: 4,
+    payload: new Uint8Array(),
+  });
   expect(events).toEqual([]);
 
   const sane = { rows: 24, cols: 80, retainedHistoryLines: 1000 };
@@ -153,33 +159,18 @@ test("an extreme ReplayBegin delivers no begin event, a sane ReplayBegin still d
     slot: 4,
     payload: new TextEncoder().encode(JSON.stringify(sane)),
   });
-  expect(events).toEqual([
-    {
-      terminalId: "term-1",
-      subscriptionId: "subscription-1",
-      type: "replay",
-      replay: { type: "begin", ...sane },
-    },
-  ]);
-});
-
-test("a ReplayBegin at exactly the dimension cap still delivers begin", () => {
-  const router = new TerminalStreamRouter();
-  const events: TerminalStreamEvent[] = [];
-  router.attach("subscription-1", "term-1", 4, (event) => events.push(event));
-
-  const atCap = { rows: 10_000, cols: 10_000, retainedHistoryLines: 0 };
   router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayBegin,
+    opcode: TerminalStreamOpcode.ReplayData,
     slot: 4,
-    payload: new TextEncoder().encode(JSON.stringify(atCap)),
+    payload: new TextEncoder().encode("restored screen"),
   });
-  expect(events).toEqual([
-    {
-      terminalId: "term-1",
-      subscriptionId: "subscription-1",
-      type: "replay",
-      replay: { type: "begin", ...atCap },
-    },
-  ]);
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayEnd,
+    slot: 4,
+    payload: new Uint8Array(),
+  });
+  expect(events.map((event) => (event.type === "replay" ? event.replay.type : event.type))).toEqual(
+    ["begin", "data", "end"],
+  );
+  expect(events[0]).toMatchObject({ replay: { type: "begin", ...sane } });
 });

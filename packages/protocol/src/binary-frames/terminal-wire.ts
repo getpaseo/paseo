@@ -12,12 +12,14 @@ export const TerminalStreamOpcode = {
 export type TerminalStreamOpcode = (typeof TerminalStreamOpcode)[keyof typeof TerminalStreamOpcode];
 
 /**
- * Maximum rows/cols accepted in terminal dimensions received from the wire.
- * Real PTY winsizes are ushort-bounded (max 65535) and real displays are far
- * smaller; 10_000 leaves ample headroom while stopping a buggy or hostile
- * peer from forcing the client to resize its terminal grid to an
- * allocation-danger size. Rows and cols share one cap: both are grid
- * dimensions reaching the same resize sink.
+ * Maximum per-axis rows/cols accepted in terminal dimensions received from
+ * the wire. Real PTY winsizes are ushort-bounded (max 65535) and real
+ * displays are far smaller; 10_000 leaves ample headroom while stopping a
+ * buggy or hostile peer from forcing the client to resize its terminal grid
+ * to an allocation-danger size. This is a per-axis bound only: the at-limit
+ * 10_000 x 10_000 grid is still large, so an area budget remains a possible
+ * follow-up. Rows and cols share one cap: both are grid dimensions reaching
+ * the same resize sink.
  */
 export const MAX_TERMINAL_DIMENSION = 10_000;
 

@@ -15,6 +15,11 @@ export type TerminalStreamEvent = { terminalId: string; subscriptionId: string }
 );
 
 export class TerminalStreamRouter {
+  /** Slot -> registration that suppressed its current chunked replay. */
+  private readonly suppressedReplaysBySlot = new Map<
+    number,
+    { subscriptionId: string; terminalId: string; receive: (event: TerminalStreamEvent) => void }
+  >();
   private readonly slots = new Map<
     number,
     Set<{
@@ -44,6 +49,9 @@ export class TerminalStreamRouter {
     registrations.add(registration);
     this.slots.set(slot, registrations);
     return () => {
+      if (this.suppressedReplaysBySlot.get(slot) === registration) {
+        this.suppressedReplaysBySlot.delete(slot);
+      }
       registrations.delete(registration);
       if (this.slots.get(slot) !== registrations) return;
       if (registrations.size === 0) this.slots.delete(slot);
@@ -52,6 +60,7 @@ export class TerminalStreamRouter {
 
   clearSlots(): void {
     this.slots.clear();
+    this.suppressedReplaysBySlot.clear();
   }
 
   handleFrame(frame: TerminalStreamFrame): void {
@@ -82,13 +91,24 @@ export class TerminalStreamRouter {
           return;
         }
         const metadata = parseTerminalReplayMetadata(raw);
-        if (!metadata) return;
+        if (!metadata) {
+          // Drop the whole replay, not just its begin: consumers reset on
+          // begin, so forwarding data/end without it would write restored
+          // text over existing terminal state. Suppress until ReplayEnd.
+          this.suppressedReplaysBySlot.set(frame.slot, registration);
+          return;
+        }
+        this.suppressedReplaysBySlot.delete(frame.slot);
         event = { ...identity, type: "replay", replay: { type: "begin", ...metadata } };
-      } else if (frame.opcode === TerminalStreamOpcode.ReplayData)
+      } else if (frame.opcode === TerminalStreamOpcode.ReplayData) {
+        if (this.suppressedReplaysBySlot.has(frame.slot)) return;
         event = { ...identity, type: "replay", replay: { type: "data", data: frame.payload } };
-      else if (frame.opcode === TerminalStreamOpcode.ReplayEnd)
+      } else if (frame.opcode === TerminalStreamOpcode.ReplayEnd) {
+        if (this.suppressedReplaysBySlot.delete(frame.slot)) {
+          return;
+        }
         event = { ...identity, type: "replay", replay: { type: "end" } };
-      else return;
+      } else return;
       this.deliver(registration.receive, event);
     }
   }

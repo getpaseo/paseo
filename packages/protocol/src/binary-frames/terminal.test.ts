@@ -118,6 +118,12 @@ describe("terminal binary frames", () => {
     expect(snapshot?.grid[0]?.[0]).toEqual({ char: "A" });
   });
 
+  it("pins the exported dimension cap value", () => {
+    // Client boundary tables were trimmed on purpose: this literal is the
+    // single pin a deliberate cap change must update alongside boundary cases.
+    expect(MAX_TERMINAL_DIMENSION).toBe(10_000);
+  });
+
   it("accepts replay metadata at exactly the terminal dimension cap", () => {
     expect(
       parseTerminalReplayMetadata({
