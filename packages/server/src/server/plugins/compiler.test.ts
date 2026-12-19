@@ -676,6 +676,52 @@ export default function contribute(client) {
     expect(serverBundle).toContain('title: "Open');
   });
 
+  it("keeps the server bundle one byte per character when sources have wide characters", async () => {
+    const entries = await createSplitPlugin();
+    await writeFile(
+      entries.server,
+      `/*! Example notice → kept */
+export class Router {
+  // next → previous
+  route(path) {
+    return [
+      /^[→←]$/.test(path),
+      /\\→/.test(path),
+      /^👍$/.test("👍"),
+      /^[👍]$/u.test("👍"),
+      /^(?<π>.)$/u.exec("π")?.groups?.π,
+      { /* inline → */ path }.path,
+    ];
+  }
+}
+export default function contribute() {
+  return new Router().route("→");
+}`,
+    );
+    const { serverBundle } = await compilePlugin({ client: null, server: entries.server });
+    if (serverBundle === null) throw new Error("compilePlugin returned no server bundle");
+
+    const wide = [...serverBundle].filter((char) => char.codePointAt(0)! > 0xff);
+    expect(wide).toEqual([]);
+    const exports = new Function(`return ${serverBundle}`)()(() => undefined);
+    expect(exports.default()).toEqual([true, true, true, true, "π", "→"]);
+  });
+
+  it("leaves tagged template text as written in the server bundle", async () => {
+    const entries = await createSplitPlugin();
+    await writeFile(
+      entries.server,
+      `export default function contribute() {
+  return String.raw\`a→b\\n\`;
+}`,
+    );
+    const { serverBundle } = await compilePlugin({ client: null, server: entries.server });
+    if (serverBundle === null) throw new Error("compilePlugin returned no server bundle");
+
+    const exports = new Function(`return ${serverBundle}`)()(() => undefined);
+    expect(exports.default()).toBe("a→b\\n");
+  });
+
   it("retains dependency license notices while minifying executable client code", async () => {
     const entries = await createSplitPlugin();
     const dependency = path.join(entries.directory, "node_modules/licensed-dependency");
