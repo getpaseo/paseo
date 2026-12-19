@@ -78,7 +78,9 @@ paseo script stop <name> [--cwd <path> | --workspace <workspace-id>]
 
 ## Agents
 
-**`create_agent`** — required: `title`, `provider` (`<provider>/<model>` from `list_profiles` or `list_models`), `initialPrompt`. Optional: `workspaceId`, `detached`, `subscribe`, `settings`, `labels`. Returns `{ agentId, workspaceId, detached, subscribed, guidance, … }`.
+**`create_agent`** — required: `title`, `provider` (`<provider>/<model>`), `initialPrompt`. Optional: `workspaceId`, `detached`, `subscribe`, `settings`, `labels`. Returns `{ agentId, workspaceId, detached, subscribed, guidance, … }`.
+
+For a launch on this daemon, choose a model from `list_profiles` or `list_models`. Both tools query the calling daemon. For a remote launch, check `paseo --host <target> provider models <provider>` on the destination before choosing a model.
 
 Initial runtime settings live under `settings`: `modeId`, `thinkingOptionId`, and provider-specific `features`. Agent profiles are the preferred source for these values. For Codex fast mode, pass `settings: { features: { "fast_mode": true } }` when creating the agent.
 
@@ -168,7 +170,9 @@ The CLI and tools use the same ownership semantics even where their syntax diffe
 paseo workspace create --isolation worktree --mode branch-off --new-branch fix-x --base origin/main
 paseo workspace create --isolation worktree --mode checkout-branch --branch existing-work
 paseo workspace create --isolation worktree --mode checkout-pr --pr-number 42
-# Use a provider/model from a configured profile or `paseo provider models <provider>`.
+# Choose a model from a configured profile or `paseo provider models <provider>`.
+# For workspace-specific models, call list_models from an agent in the target workspace.
+# If the provider chooses its own model, use --provider <provider> without a model ID.
 paseo run --provider <provider>/<model> --workspace <workspace-id> "<prompt>"
 paseo run --provider <provider>/<model> --new-workspace worktree --worktree-mode branch-off --new-branch fix-x --base origin/main "<prompt>"
 paseo send <agent-id> "<follow-up>"

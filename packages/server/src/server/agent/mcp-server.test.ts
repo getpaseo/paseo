@@ -992,14 +992,15 @@ describe("bundled Paseo skill", () => {
       "utf8",
     );
     const lines = skill.split("\n");
-    expect(lines.find((line) => line.startsWith("**`create_agent`**"))).toContain(
-      "<provider>/<model>",
-    );
-    const commands = lines.filter((line) => line.startsWith("paseo run --provider "));
-    expect(commands.length).toBeGreaterThan(0);
+    const createAgent = lines.find((line) => line.startsWith("**`create_agent`**"));
+    expect(createAgent).toContain("<provider>/<model>");
+    expect(createAgent).not.toMatch(/[\w.-]+\/[\w.-]+/);
+    const commands = lines.filter((line) => line.startsWith("paseo run "));
+    expect(commands).toContainEqual(expect.stringContaining("--workspace <workspace-id>"));
+    expect(commands).toContainEqual(expect.stringContaining("--new-workspace worktree"));
     for (const command of commands) {
-      expect(command).toContain("--provider <provider>/<model>");
-      expect(command).not.toContain("--mode ");
+      expect(command.match(/--provider(?:=|\s+)\S+/g)).toEqual(["--provider <provider>/<model>"]);
+      expect(command).not.toMatch(/--mode(?:=|\s)/);
     }
   });
 
