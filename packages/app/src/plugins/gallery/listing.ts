@@ -87,6 +87,26 @@ export function installedListingId(plugin: PluginListItem): string | undefined {
   return identity.registry?.id;
 }
 
+/** Public GitHub installs can resolve the packaged PNG at their installed commit. */
+export function installedPluginIcon(plugin: PluginListItem | undefined): string | undefined {
+  const identity = plugin?.installation?.identity;
+  if (identity?.kind !== "git" || !plugin?.icon) return undefined;
+  const repository = /^https:\/\/github\.com\/([\w-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(
+    identity.remote,
+  );
+  const revision = plugin.installation?.currentRevision;
+  if (!repository || !revision || !/^[0-9a-f]{40,64}$/.test(revision)) return undefined;
+  const path = [identity.pluginPath, plugin.icon].filter((part) => part && part !== ".").join("/");
+  const parts = path.split("/");
+  if (
+    !/\.png$/i.test(path) ||
+    parts.some((part) => !part || part === "." || part === ".." || /[\\:?#%]/.test(part))
+  ) {
+    return undefined;
+  }
+  return `https://raw.githubusercontent.com/${repository[1]}/${repository[2]}/${revision}/${parts.map(encodeURIComponent).join("/")}`;
+}
+
 /** Installed plugins by the listing they came from. */
 export function installedByListing(plugins: readonly PluginListItem[]) {
   const byListing = new Map<string, PluginListItem>();
