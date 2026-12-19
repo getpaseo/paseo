@@ -169,20 +169,36 @@ describe("settings row adaptive layout", () => {
             </Button>
           </View>
         </SettingsRow>
-        <SettingsRow
-          label="Model selection"
-          hint="Choose how models are picked"
-          testID="model-selection-row"
-        >
-          <SegmentedControl value="auto" onValueChange={noop} options={MODEL_SELECTION_OPTIONS} />
-        </SettingsRow>
       </>,
     );
 
-    for (const id of ["sidebar-view-row", "host-direct-row", "model-selection-row"]) {
+    for (const id of ["sidebar-view-row", "host-direct-row"]) {
       assertNoOverlapOrOverflow(id);
       expect(isWrapped(id)).toBe(false);
     }
+  });
+
+  it("keeps Model selection inline whenever the control fits beside its hint", () => {
+    const row = (
+      <SettingsRow
+        label="Model selection"
+        hint="Choose how models are picked"
+        testID="model-selection-row"
+      >
+        <SegmentedControl value="auto" onValueChange={noop} options={MODEL_SELECTION_OPTIONS} />
+      </SettingsRow>
+    );
+    const id = "model-selection-row";
+    mountAtInnerWidth(414, row);
+    assertNoOverlapOrOverflow(id);
+    expect(isWrapped(id)).toBe(false);
+
+    // Automatic and Manual vary in width with the browser font.
+    const controlWidth = rowMetrics(id).controlRect!.width;
+    const requiredWidth = 120 + 12 + controlWidth; // Hinted label and column gap.
+    mountAtInnerWidth(324, row);
+    assertNoOverlapOrOverflow(id);
+    expect(isWrapped(id)).toBe(requiredWidth > 324);
   });
 
   it("wraps wide intrinsic controls on narrow rows (324px/334px) and keeps Content width inline when room exists (414px/654px)", () => {
@@ -428,7 +444,36 @@ describe("settings row adaptive layout", () => {
     expect(accessoryRect.top).toBeLessThan(titleRect.bottom);
     expect(accessoryRect.bottom).toBeGreaterThan(titleRect.top);
   });
+
+  it("draws each link under the hint, side by side on the hint's left rail", () => {
+    mountAtInnerWidth(
+      414,
+      <SettingsRow
+        label="Release channel"
+        hint="Built from main on days it changes. Things may break."
+        links={ROW_LINKS}
+        testID="links-row"
+      />,
+    );
+
+    assertNoOverlapOrOverflow("links-row");
+    const hintRect = textNode(
+      "links-row",
+      "Built from main on days it changes. Things may break.",
+    ).getBoundingClientRect();
+    const reportRect = element("row-link-report").getBoundingClientRect();
+    const changesRect = element("row-link-changes").getBoundingClientRect();
+    expect(reportRect.top).toBeGreaterThanOrEqual(hintRect.bottom);
+    expect(Math.abs(reportRect.left - hintRect.left)).toBeLessThanOrEqual(1);
+    expect(changesRect.left).toBeGreaterThan(reportRect.right);
+    expect(Math.abs(changesRect.top - reportRect.top)).toBeLessThanOrEqual(1);
+  });
 });
+
+const ROW_LINKS = [
+  { href: "https://example.com/report", label: "Report an issue", testID: "row-link-report" },
+  { href: "https://example.com/changes", label: "View changes", testID: "row-link-changes" },
+];
 
 const INLINE_GROUP_STYLE = { flexDirection: "row", alignItems: "center", gap: 8 } as const;
 const ICON_BOX_STYLE = { width: 16, height: 16 } as const;

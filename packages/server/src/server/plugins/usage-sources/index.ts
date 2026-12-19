@@ -25,6 +25,8 @@ export interface UsageSource {
   provider?: string;
   /** Provider IDs associated with this source, used for default visibility and scoped host discovery. */
   providers?: readonly string[];
+  /** Non-secret locator environment variable names forwarded during configured-provider discovery. */
+  locatorEnvKeys?: readonly string[];
   /** "manual" fetches only on an explicit refresh; absent means "automatic". */
   refresh?: "automatic" | "manual";
   /** Per-source cache TTL for automatic fetches, in milliseconds; absent uses the registry default. */
@@ -61,7 +63,7 @@ export interface AgentUsageLookup {
   hasAgent(id: string): boolean;
   usageSession(id: string): AgentUsageSession | null;
   /** Enabled providers configured with usage-locator env vars for scoped host discovery. */
-  providerEnvironments?(): ProviderUsageEnvironment[];
+  providerEnvironments?(): Promise<ProviderUsageEnvironment[]>;
   resolveLaunch?(
     provider: string,
   ): Promise<import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined>;
@@ -101,12 +103,6 @@ function stableJsonStringify(value: unknown): string {
 interface DiscoverOptions {
   scope: UsageScope;
   forceRefresh?: boolean;
-  /** When set, dispatch ONLY to usage sources whose declared `providers` includes this ID. */
-  matchProvider?: string;
-  /** When set, dispatch ONLY to usage sources that own this provider (`source.provider`). */
-  ownerProvider?: string;
-  /** When true with `matchProvider`, skip sources that already received an `ownerProvider` scope. */
-  excludeOwner?: boolean;
   /** Names logins discovered in this scope; defaults to the account's harness or source label. */
   harness?: string;
   /** This scope's last result; a source whose discovery fails keeps its accounts from it. */
@@ -188,6 +184,8 @@ export class UsageSourceRegistry {
   >();
   private readonly discoveryEpochBySource = new Map<string, number>();
   private readonly discoveryKeyEpoch = new Map<string, number>();
+  /** Bumped per source when its cached reports are invalidated, so older in-flight fetches cannot write back. */
+  private readonly cacheEpochBySource = new Map<string, number>();
   private readonly cache = new Map<
     string,
     { at: number; staleAt: number; entry: UsageReportEntry }
@@ -279,6 +277,47 @@ export class UsageSourceRegistry {
     this.discoveryCache.clear();
     this.discoveryInFlight.clear();
     this.discoveryKeyEpoch.clear();
+  }
+
+  private cacheEpoch(sourceId: string): number {
+    return this.cacheEpochBySource.get(sourceId) ?? 0;
+  }
+
+  /**
+   * Drops cached reports, backoff and in-flight results for usage sources tied to any of the given
+   * providers (for example after their account changed). Other sources keep their last results,
+   * including manual ones that only refresh on request.
+   */
+  invalidateProviders(providers: readonly string[]): void {
+    const affected = [...this.sources.values()].filter(
+      (source) =>
+        (source.provider !== undefined && providers.includes(source.provider)) ||
+        (source.providers?.some((provider) => providers.includes(provider)) ?? false),
+    );
+    if (affected.length === 0) return;
+    for (const source of affected) {
+      const prefix = `${source.id}:`;
+      this.cacheEpochBySource.set(source.id, this.cacheEpoch(source.id) + 1);
+      this.invalidateDiscovery(source.id);
+      deletePrefixed(this.cache, prefix);
+      deletePrefixed(this.successful, prefix);
+      deletePrefixed(this.pending, prefix);
+      deletePrefixed(this.failures, prefix);
+      deletePrefixed(this.backoff, prefix);
+      this.clearPrefixedBackoffTimers(prefix);
+      // The old account's locators and fetch inputs must not serve a targeted refresh; the next
+      // listing rediscovers them.
+      deletePrefixed(this.defaults, prefix);
+      for (const reports of this.defaultsByScope.values()) deletePrefixed(reports, prefix);
+      for (const agent of this.byAgent.values()) deletePrefixed(agent.reports, prefix);
+      deletePrefixed(this.known, prefix);
+      for (const bySource of this.observedAgents.values()) bySource.delete(source.id);
+      for (const target of this.byTarget.values()) {
+        deletePrefixed(target.reports, prefix);
+        target.at = Number.NEGATIVE_INFINITY;
+      }
+    }
+    this.targetDiscovery.clear();
   }
 
   /** Called with each report the registry updates on its own, outside any list request. */
@@ -591,7 +630,8 @@ export class UsageSourceRegistry {
     options: ListUsageReportsOptions,
     checkProvider: ((provider: string) => Promise<boolean>) | undefined,
   ): Promise<UsageReportEntry[]> {
-    const hostScopes = this.uniqueHostScopes();
+    const sources = [...this.sources.values()];
+    const { activeScopeKeys, scopesBySource } = await this.resolveHostScopes(sources);
     const previousScopes = new Map(this.defaultsByScope);
     const activeAgents: Array<{
       agentId: string;
@@ -612,8 +652,7 @@ export class UsageSourceRegistry {
 
     // Start discovery in scope order (preserving dispatch ordering across sources) while
     // settling and streaming each source independently so a slow or hung CLI source
-    // (e.g. a stalled OMP command) never delays already-discovered reports from other sources.
-    const sources = [...this.sources.values()];
+    // never delays already-discovered reports from other sources.
     const scopeTasksBySource = new Map<
       string,
       Array<Promise<readonly [string, Map<string, KnownReport>]>>
@@ -634,10 +673,10 @@ export class UsageSourceRegistry {
       agentTasksBySource.set(source.id, []);
       discoveredBySource.set(source.id, new Map());
     }
-    for (const [key, entry] of hostScopes) {
-      for (const source of sources) {
-        if (!this.matchesDiscoveryTarget(source, entry)) continue;
-        const discoveredReports = discoveredBySource.get(source.id)!;
+    for (const source of sources) {
+      const discoveredReports = discoveredBySource.get(source.id)!;
+      const sourceScopes = scopesBySource.get(source.id)!;
+      for (const [key, entry] of sourceScopes) {
         scopeTasksBySource.get(source.id)!.push(
           this.discoverSource(source, {
             ...entry,
@@ -671,6 +710,7 @@ export class UsageSourceRegistry {
     const perSource = await Promise.all(
       sources.map(async (source) => {
         const discoveredReports = discoveredBySource.get(source.id)!;
+        const sourceScopeKeys = scopesBySource.get(source.id)!;
         const [scopeResults, agentResults] = await Promise.all([
           Promise.all(scopeTasksBySource.get(source.id)!),
           Promise.all(agentTasksBySource.get(source.id)!),
@@ -689,7 +729,7 @@ export class UsageSourceRegistry {
           mergeReports({ into: sourceDefaults, reports });
         }
         for (const [key, stored] of this.defaultsByScope) {
-          if (!hostScopes.has(key)) deletePrefixed(stored, prefix);
+          if (!sourceScopeKeys.has(key)) deletePrefixed(stored, prefix);
         }
         replacePrefixed(this.defaults, prefix, sourceDefaults);
 
@@ -710,10 +750,10 @@ export class UsageSourceRegistry {
     );
 
     for (const key of previousScopes.keys()) {
-      if (!hostScopes.has(key)) this.defaultsByScope.delete(key);
+      if (!activeScopeKeys.has(key)) this.defaultsByScope.delete(key);
     }
     const defaults = new Map<string, KnownReport>();
-    for (const key of hostScopes.keys()) {
+    for (const key of activeScopeKeys) {
       const scoped = this.defaultsByScope.get(key);
       if (scoped) mergeReports({ into: defaults, reports: scoped });
     }
@@ -918,68 +958,79 @@ export class UsageSourceRegistry {
     if (removed) this.mergeKnown();
   }
 
-  private configuredProviderScopes(): DiscoverOptions[] {
-    const scopes: DiscoverOptions[] = [];
-    for (const {
-      provider,
-      label,
-      env,
-      configuredEnvKeys,
-      launch,
-    } of this.agents.providerEnvironments?.() ?? []) {
-      const sanitizedEnv = selectProviderUsageEnv({ provider, env, configuredEnvKeys, launch });
-      if (provider === "omp") {
-        // OMP usage executes the configured CLI with its provider environment (e.g. auth broker
-        // or custom binary/profile). Dispatch this launch ONLY to the owning OMP usage source;
-        // non-owner sources still receive only the sanitized locator env below.
-        scopes.push({
-          scope: {
-            kind: "session",
-            provider,
-            env: sanitizedEnv ?? {},
-            launch: {
-              command: launch?.command ?? provider,
-              args: launch?.args ?? [],
-              env,
-            },
-          },
-          ownerProvider: provider,
-          harness: label,
-        });
-      }
-      if (!sanitizedEnv) continue;
-      scopes.push({
-        scope: { kind: "session", provider, env: sanitizedEnv },
-        matchProvider: provider,
-        ...(provider === "omp" ? { excludeOwner: true } : {}),
-        harness: label,
-      });
-    }
-    return scopes;
-  }
-
-  private uniqueHostScopes(): Map<string, DiscoverOptions> {
+  private async resolveHostScopes(sources: readonly UsageSource[]): Promise<{
+    activeScopeKeys: Set<string>;
+    scopesBySource: Map<string, Map<string, DiscoverOptions>>;
+  }> {
     // A configured provider's own locator env can name a login the daemon's default env doesn't,
     // so discover it before any of its agents run. The host's global logins come first in each
     // account's fallback order. Configured-provider scopes are dispatched ONLY to sources whose
-    // declared `providers` includes that provider's base ID and carry ONLY allowlisted locator vars,
-    // except CLI-owned launch scopes which go ONLY to the trusted owning source (`source.provider`).
-    const scopes: DiscoverOptions[] = [
-      { scope: { kind: "global" } },
-      ...this.configuredProviderScopes(),
-    ];
-    // Each launch environment is discovered once, under the first provider that uses it,
-    // and keeps its own last result across transient discovery failures.
-    const unique = new Map<string, DiscoverOptions>();
-    for (const entry of scopes) {
-      const key = canonicalJson({
-        scope: entry.scope,
-        ...(entry.ownerProvider ? { ownerProvider: entry.ownerProvider } : {}),
-        ...(entry.excludeOwner ? { excludeOwner: true } : {}),
-      });
-      if (!unique.has(key)) unique.set(key, entry);
+    // declared `providers` includes that provider's base ID and carry ONLY OS base keys plus that
+    // source's declared `locatorEnvKeys`, except owning sources (`source.provider === provider`)
+    // which also receive the provider's resolved launch.
+    const globalKey = canonicalJson({ scope: { kind: "global" } });
+    const activeScopeKeys = new Set<string>([globalKey]);
+    const scopesBySource = new Map<string, Map<string, DiscoverOptions>>();
+    for (const source of sources) {
+      scopesBySource.set(
+        source.id,
+        new Map<string, DiscoverOptions>([[globalKey, { scope: { kind: "global" } }]]),
+      );
     }
-    return unique;
+
+    const providerEnvironments = (await this.agents.providerEnvironments?.()) ?? [];
+    for (const providerEnv of providerEnvironments) {
+      for (const source of sources) {
+        const isOwner = source.provider === providerEnv.provider;
+        const matchesProviders = Boolean(source.providers?.includes(providerEnv.provider));
+        if (!isOwner && !matchesProviders) continue;
+
+        const sanitizedEnv = selectProviderUsageEnv({
+          env: providerEnv.env,
+          configuredEnvKeys: providerEnv.configuredEnvKeys,
+          locatorEnvKeys: source.locatorEnvKeys,
+        });
+
+        let entry: DiscoverOptions | null = null;
+        let key: string | null = null;
+        if (isOwner) {
+          if (!providerEnv.launch && !sanitizedEnv) continue;
+          const scope: UsageScope = providerEnv.launch
+            ? {
+                kind: "session",
+                provider: providerEnv.provider,
+                env: sanitizedEnv ?? {},
+                launch: {
+                  command: providerEnv.launch.command,
+                  args: providerEnv.launch.args,
+                  env: providerEnv.env,
+                },
+              }
+            : {
+                kind: "session",
+                provider: providerEnv.provider,
+                env: sanitizedEnv!,
+              };
+          key = canonicalJson({ scope, ownerProvider: providerEnv.provider });
+          entry = { scope, harness: providerEnv.label };
+        } else {
+          if (!sanitizedEnv) continue;
+          const scope: UsageScope = {
+            kind: "session",
+            provider: providerEnv.provider,
+            env: sanitizedEnv,
+          };
+          key = canonicalJson({ scope, sourceId: source.id });
+          entry = { scope, harness: providerEnv.label };
+        }
+
+        activeScopeKeys.add(key);
+        const sourceScopes = scopesBySource.get(source.id)!;
+        if (!sourceScopes.has(key)) sourceScopes.set(key, entry);
+      }
+    }
+
+    return { activeScopeKeys, scopesBySource };
   }
 
   private hintedProviders(known: KnownReport): string[] {
@@ -1114,24 +1165,6 @@ export class UsageSourceRegistry {
     );
   }
 
-  private matchesDiscoveryTarget(
-    source: UsageSource,
-    {
-      ownerProvider,
-      matchProvider,
-      excludeOwner,
-    }: Pick<DiscoverOptions, "ownerProvider" | "matchProvider" | "excludeOwner">,
-  ): boolean {
-    if (ownerProvider) return source.provider === ownerProvider;
-    if (matchProvider) {
-      return Boolean(
-        source.providers?.includes(matchProvider) &&
-        !(excludeOwner && source.provider === matchProvider),
-      );
-    }
-    return true;
-  }
-
   private preserveFailedDiscovery(
     source: UsageSource,
     previous: ReadonlyMap<string, KnownReport>,
@@ -1234,6 +1267,19 @@ export class UsageSourceRegistry {
     return pending;
   }
 
+  /** Accounts discovered under the source's current epoch; a result that an invalidation overtook is dropped and discovery runs again. */
+  private async discoverCurrentAccounts(
+    source: UsageSource,
+    sourceScope: UsageScope,
+    forceRefresh: boolean,
+  ): Promise<DiscoveredAccount[]> {
+    for (;;) {
+      const epochAtStart = this.cacheEpoch(source.id);
+      const accounts = await this.resolveDiscoveredAccounts(source, sourceScope, forceRefresh);
+      if (epochAtStart === this.cacheEpoch(source.id)) return accounts;
+    }
+  }
+
   private async discoverSource(
     source: UsageSource,
     {
@@ -1261,7 +1307,7 @@ export class UsageSourceRegistry {
           }
         : scope;
     try {
-      const accounts = await this.resolveDiscoveredAccounts(source, sourceScope, forceRefresh);
+      const accounts = await this.discoverCurrentAccounts(source, sourceScope, forceRefresh);
       for (const account of accounts) {
         const id = `${source.id}:${account.key}`;
         const known = reports.get(id);
@@ -1303,20 +1349,14 @@ export class UsageSourceRegistry {
 
   private async discover({
     scope,
-    matchProvider,
-    ownerProvider,
-    excludeOwner,
-    harness,
     previous = new Map(),
     discoveredReports,
     onSource,
   }: DiscoverOptions): Promise<Map<string, KnownReport>> {
-    const targets = [...this.sources.values()].filter((source) =>
-      this.matchesDiscoveryTarget(source, { ownerProvider, matchProvider, excludeOwner }),
-    );
+    const targets = [...this.sources.values()];
     const discovered = await Promise.all(
       targets.map((source) =>
-        this.discoverSource(source, { scope, harness, previous, discoveredReports, onSource }),
+        this.discoverSource(source, { scope, previous, discoveredReports, onSource }),
       ),
     );
     const merged = new Map<string, KnownReport>();
@@ -1399,6 +1439,7 @@ export class UsageSourceRegistry {
       }
       return Promise.resolve(promoted);
     }
+    const epochAtStart = this.cacheEpoch(known.source.id);
     const request = (async () => {
       const fetchedAt = new Date(this.now()).toISOString();
       const outcome = await this.fetchWithFallback(known, discoveredReports);
@@ -1447,6 +1488,7 @@ export class UsageSourceRegistry {
         }
       }
       if (
+        epochAtStart === this.cacheEpoch(known.source.id) &&
         this.sources.get(known.source.id) === known.source &&
         this.activeCacheKeys().has(cacheKey)
       ) {

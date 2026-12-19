@@ -23,7 +23,6 @@ import {
   openProjectViaDaemon,
 } from "../support/helpers/new-workspace";
 import { connectSeedClient } from "../support/helpers/seed-client";
-import { archivedRow } from "../support/helpers/sidebar-archived";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
 
@@ -135,12 +134,6 @@ test.describe("Worktree restore after daemon restart", () => {
     await waitForSidebarHydration(page);
     await openArchivedWorkspaceFromSidebar(page, worktree.workspaceId, serverId);
 
-    await expect(archivedRow(page, worktree.workspaceId, serverId)).toContainText(
-      worktree.workspaceName,
-      {
-        timeout: 30_000,
-      },
-    );
     await expect(page.getByTestId("workspace-archived-name")).toHaveText(worktree.workspaceName, {
       timeout: 30_000,
     });

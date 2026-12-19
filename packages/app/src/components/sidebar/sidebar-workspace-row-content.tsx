@@ -157,6 +157,58 @@ export type SidebarWorkspaceRowSubject = Pick<
   | "prHint"
 >;
 
+// A selection checkbox while selecting, the project icon on rows that sit outside their project's
+// group, and the workspace status otherwise. A workspace with no project has no icon to show.
+function WorkspaceRowLeadingVisual({
+  workspace,
+  isSelectionMode,
+  isBulkSelected,
+  leadingProjectName,
+  leadingProjectIconDataUri,
+  backdrop,
+  isLoading,
+  isArchived,
+  reserveIdleStatusIndicatorSpace,
+}: {
+  workspace: SidebarWorkspaceRowSubject;
+  isSelectionMode: boolean;
+  isBulkSelected: boolean;
+  leadingProjectName: string | null;
+  leadingProjectIconDataUri: string | null;
+  backdrop: SidebarSurfaceBackdrop;
+  isLoading: boolean;
+  isArchived: boolean;
+  reserveIdleStatusIndicatorSpace: boolean;
+}) {
+  if (isSelectionMode) {
+    return (
+      <WorkspaceSelectionCheckbox checked={isBulkSelected} workspaceKey={workspace.workspaceKey} />
+    );
+  }
+  if (leadingProjectName && workspace.projectViewKey !== null) {
+    return (
+      <ProjectStatusIndicator
+        iconDataUri={leadingProjectIconDataUri}
+        displayName={leadingProjectName}
+        projectViewKey={workspace.projectViewKey}
+        statusBucket={workspace.statusBucket}
+        backdrop={backdrop}
+        loading={isLoading}
+        archived={isArchived}
+        testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
+      />
+    );
+  }
+  return (
+    <WorkspaceStatusIndicator
+      bucket={workspace.statusBucket}
+      workspaceKind={workspace.workspaceKind}
+      loading={isLoading}
+      reserveIdleSpace={reserveIdleStatusIndicatorSpace}
+    />
+  );
+}
+
 export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowContent({
   workspace,
   hostBadge,
@@ -218,39 +270,22 @@ export const SidebarWorkspaceRowContent = memo(function SidebarWorkspaceRowConte
     isArchiving: showArchiveIndicator,
   });
 
-  let leadingVisual: ReactNode;
-  if (isSelectionMode) {
-    leadingVisual = (
-      <WorkspaceSelectionCheckbox checked={isBulkSelected} workspaceKey={workspace.workspaceKey} />
-    );
-  } else if (leadingProjectName) {
-    leadingVisual = (
-      <ProjectStatusIndicator
-        iconDataUri={leadingProjectIconDataUri}
-        displayName={leadingProjectName}
-        projectViewKey={workspace.projectViewKey}
-        statusBucket={workspace.statusBucket}
-        backdrop={backdrop}
-        loading={isLoading}
-        archived={isArchived}
-        testID={`sidebar-row-project-icon-${workspace.workspaceKey}`}
-      />
-    );
-  } else {
-    leadingVisual = (
-      <WorkspaceStatusIndicator
-        bucket={workspace.statusBucket}
-        workspaceKind={workspace.workspaceKind}
-        loading={isLoading}
-        reserveIdleSpace={reserveIdleStatusIndicatorSpace}
-      />
-    );
-  }
-
   return (
     <View style={styles.workspaceRowContent}>
       <View style={styles.workspaceRowMain}>
-        <View style={leadingStyle}>{leadingVisual}</View>
+        <View style={leadingStyle}>
+          <WorkspaceRowLeadingVisual
+            workspace={workspace}
+            isSelectionMode={isSelectionMode}
+            isBulkSelected={isBulkSelected}
+            leadingProjectName={leadingProjectName}
+            leadingProjectIconDataUri={leadingProjectIconDataUri}
+            backdrop={backdrop}
+            isLoading={isLoading}
+            isArchived={isArchived}
+            reserveIdleStatusIndicatorSpace={reserveIdleStatusIndicatorSpace}
+          />
+        </View>
         <View style={styles.workspaceContentColumn}>
           <View style={styles.workspaceTitleRow}>
             {titleEditor ? (

@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { Text } from "react-native";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { definePanel, registerPanel } from "@/panels/panel-registry";
+import { workspaceRef } from "@/workspace/ref";
 import {
   buildWorkspacePaneContentModel,
   WorkspacePaneContent,
@@ -51,8 +52,7 @@ const agentTab: WorkspaceTabDescriptor = {
 function buildContent(tab: WorkspaceTabDescriptor) {
   return buildWorkspacePaneContentModel({
     tab,
-    normalizedServerId: "server-a",
-    normalizedWorkspaceId: "workspace-a",
+    workspace: workspaceRef("server-a", "workspace-a"),
     host: "main",
     onOpenTab: vi.fn(),
     onOpenPreferredTarget: vi.fn(),
