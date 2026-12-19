@@ -17,6 +17,7 @@ import {
 } from "react";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { View, type LayoutChangeEvent } from "react-native";
+import { WorkspacePaneSurface } from "@/components/workspace-pane-surface";
 import Animated, {
   useAnimatedStyle,
   useSharedValue,
@@ -765,12 +766,7 @@ const SplitPaneView = memo(function SplitPaneView({
   );
   return (
     <RenderProfile id={`SplitPaneView:${pane.id}`}>
-      <View
-        ref={paneRef}
-        collapsable={false}
-        style={styles.pane}
-        testID={`workspace-pane-${pane.id}`}
-      >
+      <WorkspacePaneSurface ref={paneRef} collapsable={false} testID={`workspace-pane-${pane.id}`}>
         {compact && hideCompactHeader ? null : (
           <AdaptiveWorkspaceChrome compactHeader={compactHeader}>
             {ownsWorkspaceHeader ? renderMainHeader?.() : null}
@@ -830,7 +826,7 @@ const SplitPaneView = memo(function SplitPaneView({
           />
           <SplitDropZone paneId={pane.id} active={showDropZones} preview={dropPreview} />
         </View>
-      </View>
+      </WorkspacePaneSurface>
     </RenderProfile>
   );
 });
@@ -858,7 +854,7 @@ function wrapRootPaneForStableMount(node: SplitNode): SplitNode {
   };
 }
 
-const styles = StyleSheet.create((theme) => ({
+const styles = StyleSheet.create(() => ({
   workspaceShell: {
     flex: 1,
     minWidth: 0,
@@ -886,14 +882,6 @@ const styles = StyleSheet.create((theme) => ({
     flexBasis: 0,
     minWidth: 0,
     minHeight: 0,
-  },
-  pane: {
-    position: "relative",
-    flex: 1,
-    minWidth: 0,
-    minHeight: 0,
-    backgroundColor: theme.colors.surface0,
-    overflow: "hidden",
   },
   paneTabsDragSurface: {
     position: "relative",
