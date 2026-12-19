@@ -8,7 +8,11 @@ import {
   type PromptEditorProps,
   type PromptKeyEvent,
   type PromptSelection,
+  type PromptTokenizer,
 } from "@/rich-text";
+import type { PromptTokenProps, PromptTokenRenderer } from "./types";
+
+const LABEL_ONLY: PromptTokenRenderer = (token) => <span>{token.label}</span>;
 
 // Mounts a PromptEditor for browser tests and drives it the way a user does.
 
@@ -44,7 +48,11 @@ export interface Recorded {
   focusEvents: string[];
 }
 
-export type EditorOptions = Partial<Omit<PromptEditorProps, "ref">>;
+/** Any prop, with the tokenizer and its renderer free to change one at a time between renders. */
+export type EditorOptions = Partial<Omit<PromptEditorProps, "ref" | "tokenize" | "renderToken">> & {
+  tokenize?: PromptTokenizer;
+  renderToken?: PromptTokenRenderer;
+};
 
 export interface MountedEditor {
   handle: () => PromptEditorHandle;
@@ -158,7 +166,10 @@ function createEditorScreen(initial: EditorOptions, containerStyle?: Partial<CSS
   } satisfies EditorOptions;
 
   function screen() {
-    const { mountKey = "editor", ...props } = current;
+    const { mountKey = "editor", tokenize, renderToken, ...props } = current;
+    const tokens: PromptTokenProps = tokenize
+      ? { tokenize, renderToken: renderToken ?? LABEL_ONLY }
+      : { renderToken };
     return (
       <Suspense fallback={LOADING}>
         <PromptEditor
@@ -177,6 +188,7 @@ function createEditorScreen(initial: EditorOptions, containerStyle?: Partial<CSS
           trailingInset={0}
           reserveEnter={false}
           {...recorders}
+          {...tokens}
           {...props}
         />
         <SuspendWhile loading={loading} />
@@ -239,6 +251,11 @@ export async function composeText(text: string): Promise<void> {
 /** Commits the composition as `text`, as an IME does when the user accepts it. */
 export async function commitComposition(text: string): Promise<void> {
   await cdp().send("Input.insertText", { text });
+}
+
+/** Abandons the composition without committing, as an IME does when the user cancels it. */
+export async function cancelComposition(): Promise<void> {
+  await cdp().send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
 }
 
 /** Presses Enter while composing: the browser reports it as an IME key (`Process`, key code 229). */
