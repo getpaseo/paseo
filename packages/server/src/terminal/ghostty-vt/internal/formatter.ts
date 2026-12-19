@@ -25,10 +25,7 @@ export function formatReplay(
   request: ReplayRequest,
 ): Uint8Array {
   const parts: Uint8Array[] = [encoder.encode(formatMutatedPalette(runtime, terminal))];
-  if (
-    runtime.getEnum(terminal, runtime.abi.data.ACTIVE_SCREEN, "screen") ===
-    runtime.abi.screen.ALTERNATE
-  ) {
+  if (runtime.isAlternateScreenActive(terminal)) {
     // The formatter only sees the active screen. Rebuild the primary screen, and its
     // history, from a copy of the terminal, then let the live alternate screen follow.
     withPrimaryScreen(runtime, terminal, (primary) => {
@@ -44,13 +41,10 @@ export function formatReplay(
 
 /** History lines of the primary screen, also while the alternate screen is active. */
 export function countPrimaryHistory(runtime: GhosttyRuntime, terminal: number): number {
-  const { data } = runtime.abi;
-  if (runtime.getEnum(terminal, data.ACTIVE_SCREEN, "screen") === runtime.abi.screen.PRIMARY) {
-    return runtime.getU32(terminal, data.SCROLLBACK_ROWS, "scrollback rows");
+  if (!runtime.isAlternateScreenActive(terminal)) {
+    return runtime.getScrollbackRows(terminal);
   }
-  return withPrimaryScreen(runtime, terminal, (primary) =>
-    runtime.getU32(primary, data.SCROLLBACK_ROWS, "scrollback rows"),
-  );
+  return withPrimaryScreen(runtime, terminal, (primary) => runtime.getScrollbackRows(primary));
 }
 
 // A program enters the alternate screen with 47, 1047 or 1049, and only the matching
@@ -83,9 +77,8 @@ function formatScreen(
   terminal: number,
   scrollbackLines: number | undefined,
 ): Uint8Array {
-  const { data } = runtime.abi;
-  const totalRows = runtime.getU32(terminal, data.TOTAL_ROWS, "total rows");
-  const rows = runtime.getU32(terminal, data.ROWS, "rows");
+  const totalRows = runtime.getTotalRows(terminal);
+  const rows = runtime.getRows(terminal);
   const firstRow =
     scrollbackLines === undefined ? 0 : Math.max(0, totalRows - rows - scrollbackLines);
   return runtime.format(terminal, {
@@ -118,15 +111,15 @@ function formatMutatedPalette(runtime: GhosttyRuntime, terminal: number): string
 }
 
 export interface PlainRequest {
-  readonly firstRow?: number;
-  readonly lastRow?: number;
+  /** Rows to read, counted from the top of history; the whole buffer when omitted. */
+  readonly rows?: { readonly firstRow: number; readonly lastRow: number };
   /** Join soft-wrapped rows into one logical line. */
   readonly unwrap: boolean;
-  /** Strip the trailing spaces a program wrote at the end of each row. Defaults to true. */
-  readonly trim?: boolean;
+  /** Strip the trailing spaces a program wrote at the end of each row. */
+  readonly trim: boolean;
 }
 
-/** Plain text of the active screen and its history, one entry per line, trailing blanks trimmed. */
+/** Plain text of the active screen and its history, one entry per line, trailing blank rows omitted. */
 export function formatPlainLines(
   runtime: GhosttyRuntime,
   terminal: number,
@@ -135,13 +128,11 @@ export function formatPlainLines(
   const bytes = runtime.format(terminal, {
     format: runtime.abi.formatterFormat.PLAIN,
     unwrap: request.unwrap,
-    trim: request.trim ?? true,
-    selection:
-      request.firstRow === undefined || request.lastRow === undefined
-        ? undefined
-        : { firstRow: request.firstRow, lastRow: request.lastRow },
+    trim: request.trim,
+    selection: request.rows,
   });
-  return decoder.decode(bytes).split("\n");
+  // An all-blank selection formats to nothing, which is no lines rather than one empty line.
+  return bytes.length === 0 ? [] : decoder.decode(bytes).split("\n");
 }
 
 function concat(parts: Uint8Array[]): Uint8Array {

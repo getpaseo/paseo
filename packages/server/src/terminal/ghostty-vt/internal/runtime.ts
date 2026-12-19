@@ -419,21 +419,21 @@ export class GhosttyRuntime {
     this.check(this.fn.ghostty_terminal_set(terminal, option, value), `set ${what}`);
   }
 
-  setBoolOption(terminal: number, option: number, value: boolean, what: string): void {
+  private setBoolOption(terminal: number, option: number, value: boolean, what: string): void {
     this.withBuffer(4, (pointer) => {
       this.view.setUint8(pointer, value ? 1 : 0);
       this.setOption(terminal, option, pointer, what);
     });
   }
 
-  setU32Option(terminal: number, option: number, value: number, what: string): void {
+  private setU32Option(terminal: number, option: number, value: number, what: string): void {
     this.withBuffer(4, (pointer) => {
       this.view.setUint32(pointer, value, true);
       this.setOption(terminal, option, pointer, what);
     });
   }
 
-  setRgbOption(
+  private setRgbOption(
     terminal: number,
     option: number,
     color: { red: number; green: number; blue: number },
@@ -461,15 +461,60 @@ export class GhosttyRuntime {
     this.check(this.fn.ghostty_terminal_get(terminal, data, out), `get ${what}`);
   }
 
-  getU32(terminal: number, data: number, what: string): number {
+  private getU32(terminal: number, data: number, what: string): number {
     return this.withBuffer(4, (pointer) => {
       this.get(terminal, data, pointer, what);
       return this.view.getUint32(pointer, true);
     });
   }
 
-  getEnum(terminal: number, data: number, what: string): number {
+  private getEnum(terminal: number, data: number, what: string): number {
     return this.getU32(terminal, data, what);
+  }
+
+  getTotalRows(terminal: number): number {
+    return this.getU32(terminal, this.abi.data.TOTAL_ROWS, "total rows");
+  }
+
+  getRows(terminal: number): number {
+    return this.getU32(terminal, this.abi.data.ROWS, "rows");
+  }
+
+  getScrollbackRows(terminal: number): number {
+    return this.getU32(terminal, this.abi.data.SCROLLBACK_ROWS, "scrollback rows");
+  }
+
+  isAlternateScreenActive(terminal: number): boolean {
+    return (
+      this.getEnum(terminal, this.abi.data.ACTIVE_SCREEN, "screen") === this.abi.screen.ALTERNATE
+    );
+  }
+
+  setResizePullScrollback(terminal: number, enabled: boolean): void {
+    this.setBoolOption(
+      terminal,
+      this.abi.option.RESIZE_PULL_SCROLLBACK,
+      enabled,
+      "resize pull scrollback",
+    );
+  }
+
+  setUnknownOscMaxBytes(terminal: number, bytes: number): void {
+    this.setU32Option(terminal, this.abi.option.UNKNOWN_MAX_BYTES, bytes, "unknown max bytes");
+  }
+
+  setDefaultColors(
+    terminal: number,
+    colors: {
+      foreground: { red: number; green: number; blue: number };
+      background: { red: number; green: number; blue: number };
+      cursor: { red: number; green: number; blue: number };
+    },
+  ): void {
+    const { option } = this.abi;
+    this.setRgbOption(terminal, option.COLOR_FOREGROUND, colors.foreground, "foreground");
+    this.setRgbOption(terminal, option.COLOR_BACKGROUND, colors.background, "background");
+    this.setRgbOption(terminal, option.COLOR_CURSOR, colors.cursor, "cursor color");
   }
 
   getMode(terminal: number, mode: number): boolean {

@@ -464,6 +464,7 @@ describe("history and capture", () => {
     const harness = open({ rows: 3, cols: 10 });
     expect(harness.terminal.getTotalRows()).toBe(3);
     expect(plainRows(harness.terminal)).toEqual(["", "", ""]);
+    expect(harness.terminal.formatPlainRange({ startRow: 0, endRow: 2 })).toEqual([]);
     expect(harness.terminal.hasOutput()).toBe(false);
     harness.terminal.write("  \r\n  ");
     expect(harness.terminal.hasOutput()).toBe(false);

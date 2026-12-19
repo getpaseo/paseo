@@ -143,7 +143,7 @@ export class GhosttyVtTerminal {
   setDefaultColors(palette: GhosttyVtPalette): void {
     this.palette = palette;
     this.read(() => {
-      this.applyColors(this.session.runtime, this.session.handle);
+      this.session.runtime.setDefaultColors(this.session.handle, this.palette);
     });
   }
 
@@ -178,7 +178,7 @@ export class GhosttyVtTerminal {
   getTotalRows(): number {
     return this.read(() => {
       const { runtime, handle } = this.session;
-      return runtime.getU32(handle, runtime.abi.data.TOTAL_ROWS, "total rows");
+      return runtime.getTotalRows(handle);
     });
   }
 
@@ -189,7 +189,7 @@ export class GhosttyVtTerminal {
   formatPlainRange(range: GhosttyVtPlainRange): string[] {
     return this.read(() => {
       const { runtime, handle } = this.session;
-      const totalRows = runtime.getU32(handle, runtime.abi.data.TOTAL_ROWS, "total rows");
+      const totalRows = runtime.getTotalRows(handle);
       const { startRow, endRow } = range;
       if (
         !Number.isInteger(startRow) ||
@@ -201,8 +201,7 @@ export class GhosttyVtTerminal {
         throw new RangeError(`rows ${startRow}..${endRow} are outside 0..${totalRows - 1}`);
       }
       return formatPlainLines(runtime, handle, {
-        firstRow: startRow,
-        lastRow: endRow,
+        rows: { firstRow: startRow, lastRow: endRow },
         unwrap: range.unwrap ?? false,
         trim: range.trim ?? true,
       });
@@ -213,7 +212,7 @@ export class GhosttyVtTerminal {
   hasOutput(): boolean {
     return this.read(() => {
       const { runtime, handle } = this.session;
-      return formatPlainLines(runtime, handle, { unwrap: false }).some(
+      return formatPlainLines(runtime, handle, { unwrap: false, trim: true }).some(
         (line) => line.trim().length > 0,
       );
     });
@@ -276,32 +275,14 @@ export class GhosttyVtTerminal {
       maxBytes: this.options.scrollbackMaxBytes ?? DEFAULT_SCROLLBACK_MAX_BYTES,
     });
     const handle = runtime.createTerminal(this.cols, this.rows);
-    const { option } = runtime.abi;
     // The official WASM build compiles Kitty graphics out (setting the image storage
     // limit returns UNSUPPORTED), so images are never stored and cost no memory.
-    runtime.setBoolOption(
-      handle,
-      option.RESIZE_PULL_SCROLLBACK,
-      this.options.resizePullScrollback ?? true,
-      "resize pull scrollback",
-    );
+    runtime.setResizePullScrollback(handle, this.options.resizePullScrollback ?? true);
     // Grapheme clustering is a reset default so RIS keeps it.
     runtime.setModeDefault(handle, MODE.GRAPHEME_CLUSTER, true);
-    this.applyColors(runtime, handle);
-    runtime.setU32Option(
-      handle,
-      option.UNKNOWN_MAX_BYTES,
-      UNKNOWN_OSC_MAX_BYTES,
-      "unknown max bytes",
-    );
+    runtime.setDefaultColors(handle, this.palette);
+    runtime.setUnknownOscMaxBytes(handle, UNKNOWN_OSC_MAX_BYTES);
     return { runtime, handle };
-  }
-
-  private applyColors(runtime: GhosttyRuntime, handle: number): void {
-    const { option } = runtime.abi;
-    runtime.setRgbOption(handle, option.COLOR_FOREGROUND, this.palette.foreground, "foreground");
-    runtime.setRgbOption(handle, option.COLOR_BACKGROUND, this.palette.background, "background");
-    runtime.setRgbOption(handle, option.COLOR_CURSOR, this.palette.cursor, "cursor color");
   }
 
   // ---- callbacks from libghostty-vt -------------------------------------------
