@@ -7,6 +7,7 @@ import com.swmansion.enriched.markdown.renderer.SpanStyleCache
 import com.swmansion.enriched.markdown.spans.CodeSpan
 import com.swmansion.enriched.markdown.spans.StrongSpan
 import com.swmansion.enriched.markdown.spans.EmphasisSpan
+import com.swmansion.enriched.markdown.spans.InlineBackgroundGeometry
 import com.swmansion.enriched.markdown.styles.StyleConfig
 import org.junit.Assert.*
 import org.junit.Test
@@ -86,4 +87,35 @@ class InlineCodeFormattingTest {
     }
   }
 
+  // The box must follow the text where the view drew it. Laying the line out again on its own
+  // misses whatever the view's layout did to the line: here centring; on an Android 17 tablet,
+  // shaping after CJK text that moved inline code by up to 40 px.
+  @Test fun inlineBackgroundFollowsTheDrawnLayout() {
+    val text = "aa bb cc dd ee ff gg hh code ii jj kk ll mm"
+    val paint = TextPaint().apply { textSize = 20f }
+    val layout =
+      android.text.StaticLayout.Builder.obtain(text, 0, text.length, paint, 300)
+        .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
+        .build()
+    val code = text.indexOf("code")
+    val line = layout.getLineForOffset(code)
+    assertTrue("code must sit on a wrapped line", line < layout.lineCount - 1)
+    val lineStart = layout.getLineStart(line)
+    val lineEnd = layout.getLineEnd(line)
+    val drawn = layout.getPrimaryHorizontal(code)
+    val reflowed = InlineBackgroundGeometry.horizontalOffset(text, lineStart, lineEnd, code, paint, 0)
+    assertTrue("the fixture must move the code", Math.abs(drawn - reflowed) > 1f)
+
+    var duringDraw = Float.NaN
+    var atLineEnd = Float.NaN
+    InlineBackgroundGeometry.drawing(layout) {
+      duringDraw = InlineBackgroundGeometry.horizontalOffset(text, lineStart, lineEnd, code, paint, 0)
+      atLineEnd = InlineBackgroundGeometry.horizontalOffset(text, lineStart, lineEnd, lineEnd, paint, 0)
+    }
+    assertEquals(drawn, duringDraw, 0.01f)
+    // A box running to a wrapped line's end stops at that line's text, not at the next line's start.
+    assertEquals(layout.getPrimaryHorizontal(lineStart) + layout.getLineMax(line), atLineEnd, 0.01f)
+    // Outside a draw, nothing is left behind.
+    assertEquals(reflowed, InlineBackgroundGeometry.horizontalOffset(text, lineStart, lineEnd, code, paint, 0), 0.01f)
+  }
 }

@@ -24,6 +24,7 @@ import com.swmansion.enriched.markdown.math.LatexErrorReporter
 import com.swmansion.enriched.markdown.parser.Md4cFlags
 import com.swmansion.enriched.markdown.parser.Parser
 import com.swmansion.enriched.markdown.renderer.Renderer
+import com.swmansion.enriched.markdown.spans.InlineBackgroundGeometry
 import com.swmansion.enriched.markdown.spoiler.SpoilerCapable
 import com.swmansion.enriched.markdown.spoiler.SpoilerOverlay
 import com.swmansion.enriched.markdown.spoiler.SpoilerOverlayDrawer
@@ -602,7 +603,7 @@ class EnrichedMarkdownText
     }
 
     override fun onDraw(canvas: Canvas) {
-      super.onDraw(canvas)
+      InlineBackgroundGeometry.drawing(layout) { super.onDraw(canvas) }
       spoilerOverlayDrawer?.draw(canvas)
     }
 
