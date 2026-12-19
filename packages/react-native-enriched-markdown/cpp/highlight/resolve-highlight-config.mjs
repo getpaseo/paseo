@@ -109,7 +109,8 @@ export function resolveHighlightConfig({
 }) {
   const grammars = readJson(manifestPath).grammars ?? {};
   const defaults = Object.keys(grammars).filter((id) => grammars[id]?.default);
-  const { config, watchedFiles } = findConsumerConfig(appPackageJsonPaths, warn);
+  const { config, watchedFiles: appFiles } = findConsumerConfig(appPackageJsonPaths, warn);
+  const watchedFiles = [...appFiles, manifestPath];
   const disabled = { enabled: false, languages: [], registry: "none", generatedDir: "", watchedFiles };
 
   const { requested, explicit } = resolveEnabled(config, legacyEnable, warn);
@@ -177,7 +178,7 @@ export function renderCmakeConfig(result) {
     `set(ENRICHED_MARKDOWN_HIGHLIGHT_LANGUAGES ${cmakeString(result.languages.join(";"))})`,
     `set(ENRICHED_MARKDOWN_HIGHLIGHT_GENERATED_DIR ${cmakeString(result.generatedDir)})`,
     `set(ENRICHED_MARKDOWN_HIGHLIGHT_CONFIGURE_DEPENDS ${cmakeString(
-      [...result.watchedFiles, DEFAULT_MANIFEST_PATH, GEN_REGISTRY_PATH, fileURLToPath(import.meta.url)].join(";"),
+      [...result.watchedFiles, GEN_REGISTRY_PATH, fileURLToPath(import.meta.url)].join(";"),
     )})`,
     "",
   ].join("\n");

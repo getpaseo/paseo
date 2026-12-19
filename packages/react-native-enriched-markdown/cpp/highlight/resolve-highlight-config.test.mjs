@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { renderCmakeConfig, resolveHighlightConfig } from "./resolve-highlight-config.mjs";
+import { resolveHighlightConfig } from "./resolve-highlight-config.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../../../..");
@@ -139,7 +139,7 @@ test("takes the first app package.json that has an enriched-markdown block", () 
     const { result } = resolve(work, { appPackageJsonPaths: [bare, app, other] });
 
     assert.deepEqual(result.languages, ["json", "rust"]);
-    assert.deepEqual(result.watchedFiles, [bare, app, other]);
+    assert.deepEqual(result.watchedFiles, [bare, app, other, manifestPath]);
   });
 });
 
@@ -242,10 +242,18 @@ test("falls back to the deprecated build settings only when package.json sets no
   });
 });
 
-// CMake consumes the fragment, so read it back the way CMakeLists.txt does.
-function readCmakeVariables(work, result) {
+// CMake consumes the fragment, so run the command line the way CMakeLists.txt does
+// and read the variables back through cmake.
+function resolveForCmake(work, args) {
+  const vendorDir = makeVendorDir(work, readManifestDefaults());
   const fragment = path.join(work, "fragment.cmake");
-  writeFileSync(fragment, renderCmakeConfig(result));
+  const resolved = spawnSync(
+    process.execPath,
+    [resolverPath, "--vendor-dir", vendorDir, "--manifest", manifestPath, "--cmake-out", fragment, ...args],
+    { encoding: "utf8" },
+  );
+  assert.equal(resolved.status, 0, resolved.stderr);
+
   const script = path.join(work, "read-config.cmake");
   writeFileSync(
     script,
@@ -254,6 +262,7 @@ function readCmakeVariables(work, result) {
       'message("enabled=${ENRICHED_MARKDOWN_CODE_HIGHLIGHT}")',
       'message("languages=${ENRICHED_MARKDOWN_HIGHLIGHT_LANGUAGES}")',
       'message("generatedDir=${ENRICHED_MARKDOWN_HIGHLIGHT_GENERATED_DIR}")',
+      'message("dependencies=${ENRICHED_MARKDOWN_HIGHLIGHT_CONFIGURE_DEPENDS}")',
     ].join("\n"),
   );
   const { stderr, error, status } = spawnSync("cmake", ["-P", script], { encoding: "utf8" });
@@ -267,23 +276,25 @@ function readCmakeVariables(work, result) {
   );
 }
 
-test("hands CMake the language list and registry directory it should compile", () => {
+test("hands CMake the language list, registry directory and files to watch", () => {
   inTempDir("enriched-md-cmake-", (work) => {
     const app = writeAppPackage(path.join(work, "app"), { codeHighlightLanguages: ["json", "rust"] });
-    const { result, customRegistryDir } = resolve(work, { appPackageJsonPaths: [app] });
+    const customDir = path.join(work, "custom-registry");
 
-    assert.deepEqual(readCmakeVariables(work, result), {
-      enabled: "ON",
-      languages: "json;rust",
-      generatedDir: customRegistryDir.replace(/\\/g, "/"),
-    });
+    const on = resolveForCmake(work, ["--app-package-json", app, "--custom-registry-dir", customDir]);
 
-    const off = resolve(work, { appPackageJsonPaths: [writeAppPackage(path.join(work, "off"), { enableCodeHighlight: false })] });
-    assert.deepEqual(readCmakeVariables(work, off.result), {
-      enabled: "OFF",
-      languages: "",
-      generatedDir: "",
-    });
+    assert.equal(on.enabled, "ON");
+    assert.equal(on.languages, "json;rust");
+    assert.equal(on.generatedDir, customDir.replace(/\\/g, "/"));
+    const watched = on.dependencies.split(";");
+    assert.ok(watched.includes(app.replace(/\\/g, "/")), "watches the app package.json");
+    assert.ok(watched.includes(manifestPath.replace(/\\/g, "/")), "watches the manifest it read");
+
+    const offApp = writeAppPackage(path.join(work, "off"), { enableCodeHighlight: false });
+    const off = resolveForCmake(work, ["--app-package-json", offApp]);
+    assert.equal(off.enabled, "OFF");
+    assert.equal(off.languages, "");
+    assert.equal(off.generatedDir, "");
   });
 });
 

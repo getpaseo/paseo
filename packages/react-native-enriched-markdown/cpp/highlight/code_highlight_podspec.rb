@@ -16,6 +16,7 @@
 
 require 'json'
 require 'open3'
+require 'pathname'
 
 module EnrichedMarkdownConfig
   @warnings_emitted = {}
@@ -78,12 +79,13 @@ module EnrichedMarkdownCodeHighlight
     # Keying by app (not by "generated-custom") means two apps in a hoisted monorepo with
     # different custom sets each get their own registry instead of clobbering a single
     # shared one -- which would leave the other app linking a mismatched grammar list.
-    custom_rel = "cpp/highlight/vendor/generated-#{EnrichedMarkdownConfig.consumer_app_slug}"
-    resolved = resolve(podspec_dir, File.join(podspec_dir, custom_rel))
+    custom_registry_dir = File.join(podspec_dir, "cpp/highlight/vendor/generated-#{EnrichedMarkdownConfig.consumer_app_slug}")
+    resolved = resolve(podspec_dir, custom_registry_dir)
     return disabled unless resolved['enabled']
 
     vendor = File.join(podspec_dir, 'cpp/highlight/vendor')
-    generated_rel = resolved['registry'] == 'committed' ? 'cpp/highlight/vendor/generated' : custom_rel
+    generated_rel = Pathname.new(File.realpath(resolved['generatedDir']))
+                            .relative_path_from(Pathname.new(File.realpath(podspec_dir))).to_s
 
     sources = [
       'cpp/highlight/vendor/tree-sitter/src/lib.c',
