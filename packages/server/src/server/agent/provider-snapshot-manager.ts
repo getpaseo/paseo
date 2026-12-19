@@ -70,7 +70,7 @@ import {
 } from "./agent-configuration-validator.js";
 import { PluginAgentClientRegistry, type HostedProviderRegistration } from "./plugin-provider.js";
 import { convertLegacyClaudeUltracode, resolveAdapter } from "./option-controls.js";
-import { type ProviderInstanceStorage } from "./provider-instances/index.js";
+import { removeSavedInstance, type ProviderInstanceStorage } from "./provider-instances/index.js";
 import { ProviderInstallations } from "./provider-installation/provider-installations.js";
 import {
   ProviderRefreshSchedule,
@@ -1147,10 +1147,7 @@ export class ProviderSnapshotManager {
     // A port the new generation keeps serving is not retired, even if its ID was named.
     const deleted = [...retired].flatMap((provider) => {
       const port = this.generation.definitions[provider]?.instancePort;
-      if (!port) {
-        const cleanup = this.cleanUpSavedInstance(provider);
-        return cleanup ? [cleanup] : [];
-      }
+      if (!port) return this.savedInstanceCleanup(provider);
       return definitions[provider]?.instancePort !== port ? [() => port.cleanup()] : [];
     });
     return {
@@ -1166,23 +1163,19 @@ export class ProviderSnapshotManager {
     };
   }
 
+  /** A provider with no port right now, such as an offline plugin's own ID, may still have saved state. */
+  private savedInstanceCleanup(provider: AgentProvider): Array<() => Promise<void>> {
+    const storage = this.instanceStorage;
+    if (!storage) return [];
+    const baseProvider = this.providerOverrides?.[provider]?.extends ?? provider;
+    return [() => removeSavedInstance({ id: provider, baseProvider, storage })];
+  }
+
   /** A deleted instance takes its directory, secrets and provider-owned state with it. */
   private cleanUpDeletedInstance(cleanup: () => Promise<void>): void {
     cleanup().catch((error: unknown) => {
       this.logger.warn({ err: error }, "Failed to clean up a deleted provider instance");
     });
-  }
-
-  /**
-   * A provider with no port right now, such as a plugin's own ID while the plugin is offline, can
-   * still have stored state. Its saved identity is enough to remove it; the plugin's own cleanup
-   * hook cannot run without the plugin.
-   */
-  private cleanUpSavedInstance(provider: AgentProvider): (() => Promise<void>) | undefined {
-    const storage = this.instanceStorage;
-    if (!storage) return undefined;
-    const base = this.providerOverrides?.[provider]?.extends ?? provider;
-    return () => storage.forInstance(provider, base).retire(async () => {});
   }
 
   /**

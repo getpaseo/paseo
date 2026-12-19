@@ -80,6 +80,24 @@ function isHttpUrl(value: string): boolean {
   }
 }
 
+/**
+ * The operation the daemon calls for each instance hook. Validation and registration both read
+ * this, and a hook added to the SDK fails to compile here until it is mapped.
+ */
+const INSTANCE_HOOK_OPERATIONS = {
+  resolveInstance: "resolve",
+  prepareInstance: "prepare",
+  cleanupInstance: "cleanup",
+  signInCommand: "sign_in_command",
+} as const satisfies Record<
+  Exclude<keyof ProviderInstanceHooks, "instanceSettings">,
+  Exclude<WorkerInstanceOperation, "context">
+>;
+
+const INSTANCE_HOOKS = Object.keys(INSTANCE_HOOK_OPERATIONS) as Array<
+  keyof typeof INSTANCE_HOOK_OPERATIONS
+>;
+
 /** The fields cross to the daemon as data, so each must be a plain, known field descriptor. */
 function validateProviderInstance(
   id: string,
@@ -102,12 +120,7 @@ function validateProviderInstance(
         `Invalid instanceSettings fields for plugin provider ${id}: ${fields.error.message}`,
       );
   }
-  for (const hook of [
-    "resolveInstance",
-    "prepareInstance",
-    "cleanupInstance",
-    "signInCommand",
-  ] as const) {
+  for (const hook of INSTANCE_HOOKS) {
     if (instance[hook] !== undefined && typeof instance[hook] !== "function")
       throw new Error(`Invalid ${hook} callback for plugin provider ${id}`);
   }
@@ -456,10 +469,9 @@ export function createPluginWorker(options: {
     const operations: WorkerInstanceOperation[] = [];
     // The schema lives here, so a provider with settings is also asked to validate them here.
     if (instanceHooks.instanceSettings) operations.push("context");
-    if (instanceHooks.resolveInstance) operations.push("resolve");
-    if (instanceHooks.prepareInstance) operations.push("prepare");
-    if (instanceHooks.cleanupInstance) operations.push("cleanup");
-    if (instanceHooks.signInCommand) operations.push("sign_in_command");
+    for (const hook of INSTANCE_HOOKS) {
+      if (instanceHooks[hook]) operations.push(INSTANCE_HOOK_OPERATIONS[hook]);
+    }
     return {
       ...(instanceHooks.instanceSettings
         ? { fields: instanceHooks.instanceSettings.fields.map((field) => ({ ...field })) }

@@ -29,13 +29,9 @@ import {
   type ProviderInstanceStorage,
   type WorkerInstanceCall,
 } from "./index.js";
-import type {
-  AgentCapabilityFlags,
-  AgentClient,
-  AgentSession,
-  AgentSessionConfig,
-} from "../agent-sdk-types.js";
+import type { AgentCapabilityFlags, AgentClient, AgentSessionConfig } from "../agent-sdk-types.js";
 import { ResolvedInstanceSchema, WorkerInstanceRequestSchema } from "./worker.js";
+import { createIdleAgentSession } from "../test-utils/idle-agent-session.js";
 import { createInstanceDirectories } from "./internal/directories.js";
 import { type InstanceSecrets } from "./internal/secrets.js";
 
@@ -1438,8 +1434,10 @@ describe("an instance runtime client", () => {
     let negotiated: AgentCapabilityFlags = { ...STATIC_CAPABILITIES };
 
     function fakeClient(runtime: ProviderInstanceRuntime | undefined): AgentClient {
-      // The session is never read: the tests assert on what was launched, through `launches`.
-      const session = {} as AgentSession;
+      const session = createIdleAgentSession({
+        provider: "plugin",
+        capabilities: STATIC_CAPABILITIES,
+      });
       const client: AgentClient = {
         provider: "plugin",
         // Like a plugin client, only one that launched has negotiated anything.

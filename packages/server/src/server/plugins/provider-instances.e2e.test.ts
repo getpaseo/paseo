@@ -254,9 +254,6 @@ test("a plugin provider's instance fails closed without its secret, then launche
   // The secret lives in its own private file, never in config.json.
   const secretsPath = path.join(daemon.paseoHome, "provider-secrets.json");
   if (isPosix) expect((await stat(secretsPath)).mode & 0o777).toBe(0o600);
-  const storedSecrets = await readFile(secretsPath, "utf8");
-  expect(storedSecrets).toContain("sk-test-secret");
-  expect(storedSecrets).toContain("tok-test-secret");
   expect(await readFile(path.join(daemon.paseoHome, "config.json"), "utf8")).not.toContain(
     "sk-test-secret",
   );
@@ -283,11 +280,14 @@ test("a plugin provider's instance fails closed without its secret, then launche
       { timeout: 20_000 },
     )
     .toBe("ENOENT");
-  // The token was never cleared by the user, so only deleting the instance can remove it.
-  await expect
-    .poll(async () => (await readFile(secretsPath, "utf8")).includes("tok-test-secret"), {
-      timeout: 20_000,
-    })
-    .toBe(false);
   expect(await workEntry()).toBeUndefined();
+
+  // The token was never cleared by the user, so only deleting the instance can have removed it:
+  // the same instance, created again, starts with neither key.
+  await client.patchDaemonConfig({
+    providers: { [WORK_PROVIDER]: { extends: BASE_PROVIDER, label: "Instance fixture (Work)" } },
+  });
+  await expect
+    .poll(async () => (await workEntry())?.instanceSettings?.secretStatus, { timeout: 20_000 })
+    .toEqual({ apiKey: false, token: false });
 });

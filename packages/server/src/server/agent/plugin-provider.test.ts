@@ -37,11 +37,7 @@ import {
 import { toStoredAgentRecord } from "./agent-projections.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildProviderRegistry } from "./provider-registry.js";
-import {
-  createInProcessInstancePort,
-  createInstanceRuntimeClient,
-  createProviderInstanceStorage,
-} from "./provider-instances/index.js";
+import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { createTempDirSync, removeTempDirSync } from "../../test-utils/temp-dir.js";
 import { ProviderOverrideSchema } from "@getpaseo/protocol/provider-config";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
@@ -360,27 +356,25 @@ test("a replaced instance client is shut down when its only session fails to ope
   await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
 });
 
-test("an instance-enabled plugin client reports the capabilities its launching client negotiated", async () => {
+test("an instance of a plugin provider reports the capabilities its launching client negotiated", async () => {
   const paseoHome = createTempDirSync("plugin-instance-capabilities-");
+  const logger = createTestLogger();
+  const plugins = new PluginAgentClientRegistry(logger);
   try {
     const harness = createProviderHarness();
-    const registry = new PluginAgentClientRegistry(createTestLogger());
-    registry.replace([harness.registration]);
-    const definition = registry.definitions()[harness.registration.id]!;
-    const client = createInstanceRuntimeClient({
-      port: createInProcessInstancePort({
-        id: "work",
-        baseProvider: harness.registration.id,
-        override: { env: { KEY: "one" } },
-        storage: createProviderInstanceStorage({ paseoHome }),
-      }),
-      createClient: (runtime) =>
-        definition.createClient(createTestLogger(), runtime ? { env: runtime.env } : undefined),
+    plugins.replace([harness.registration]);
+    const providers = buildProviderRegistry(logger, {
+      pluginProviders: plugins.definitions(),
+      providerOverrides: {
+        work: { extends: harness.registration.id, label: "Work", instanceDir: true },
+      },
+      instanceStorage: createProviderInstanceStorage({ paseoHome }),
     });
+    const client = providers.work.createClient(logger);
     expect(client.capabilities.supportsDynamicModes).toBe(false);
 
     const session = await client.createSession({
-      provider: harness.registration.id,
+      provider: "work",
       cwd: tmpdir(),
     });
     try {
@@ -389,6 +383,7 @@ test("an instance-enabled plugin client reports the capabilities its launching c
       await session.close();
     }
   } finally {
+    await plugins.shutdown();
     removeTempDirSync(paseoHome);
   }
 });
@@ -1137,6 +1132,45 @@ test("closing during plugin rewind replay closes each native binding once", asyn
       expect(new Set(closes).size).toBe(2);
     },
   );
+});
+
+test("a replaced instance client keeps its connection while a rewind of its only session reopens", async () => {
+  const replayStarted = Promise.withResolvers<void>();
+  const replayAllowed = Promise.withResolvers<void>();
+  const harness = createRewindProviderHarness({
+    handleInput: async (input) => {
+      if (input.type === "session.open" && input.history === "replay") {
+        replayStarted.resolve();
+        await replayAllowed.promise;
+      }
+      return false;
+    },
+  });
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const client = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const session = await client.createSession({ provider: harness.registration.id, cwd: tmpdir() });
+  try {
+    await session.run("A");
+    await session.run("B");
+    const closedBefore = harness.closeCount();
+
+    const rewind = session.revertConversation!({ messageId: "user-B" });
+    await replayStarted.promise;
+    // A key change replaces the client while the rewound session is between native bindings.
+    definition.retireClient!(client);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(harness.closeCount()).toBe(closedBefore);
+    replayAllowed.resolve();
+    await rewind;
+
+    await session.close();
+    await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+  } finally {
+    replayAllowed.resolve();
+    await registry.shutdown();
+  }
 });
 
 test("plugin rewind retries a failed close before reopening the native writer", async () => {

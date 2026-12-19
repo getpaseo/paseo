@@ -1301,6 +1301,8 @@ class PluginAgentClient implements AgentClient {
   private readonly label: string;
   private readonly runtime: ProviderRuntime;
   private readonly rootsBySession = new Map<string, PluginAgentSession>();
+  // A session stays live across a rewind, while it has no root between its old and new binding.
+  private readonly liveSessions = new Set<PluginAgentSession>();
   private readonly pendingChildren: PendingChild[] = [];
   private openingSessions = 0;
   private whenIdleCallback: (() => void) | undefined;
@@ -1492,7 +1494,7 @@ class PluginAgentClient implements AgentClient {
   private runWhenIdle(): void {
     const done = this.whenIdleCallback;
     if (!done || this.openingSessions > 0) return;
-    if (this.rootsBySession.size > 0 || this.pendingChildren.length > 0) return;
+    if (this.liveSessions.size > 0 || this.pendingChildren.length > 0) return;
     this.whenIdleCallback = undefined;
     done();
   }
@@ -1540,6 +1542,7 @@ class PluginAgentClient implements AgentClient {
       bridge,
       () => {
         forget();
+        this.liveSessions.delete(session);
         this.runWhenIdle();
       },
       async (persistence, state, options) => {
@@ -1567,6 +1570,7 @@ class PluginAgentClient implements AgentClient {
           }
         : undefined,
     );
+    this.liveSessions.add(session);
     bind(bridge);
     return session;
   }

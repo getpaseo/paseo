@@ -94,6 +94,17 @@ export function createInProcessInstancePort(
   return createInstancePort({ ...input, adapter: createInProcessAdapter({ id: input.id, hooks }) });
 }
 
+/**
+ * Delete the saved files and secrets of an instance that has no live port, such as a plugin's own
+ * ID while the plugin is offline. The provider's cleanup hook cannot run without the plugin, so
+ * only what the daemon stored is removed.
+ */
+export function removeSavedInstance(
+  input: Pick<CreateProviderInstancePortInput, "id" | "baseProvider" | "storage">,
+): Promise<void> {
+  return createInProcessInstancePort({ ...input, override: {} }).cleanup();
+}
+
 export interface CreateWorkerInstancePortOptions extends CreateProviderInstancePortInput {
   metadata: WorkerInstanceMetadata;
   call: WorkerInstanceCall;
