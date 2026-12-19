@@ -614,6 +614,7 @@ class FakeDaemon {
   private withheldPongs = 0;
   private pingsSentAt: number[] = [];
   private closeEvents: Array<{ code?: number; reason?: string }> = [];
+  private afterNextPong: (() => void) | null = null;
 
   readonly transport: DaemonTransport = {
     send: (data) => {
@@ -649,6 +650,9 @@ class FakeDaemon {
       }
       setTimeout(() => {
         this.onMessage(pong);
+        const afterPong = this.afterNextPong;
+        this.afterNextPong = null;
+        afterPong?.();
       }, this.pongMode.delayMs);
     },
     close: (code?: number, reason?: string) => {
@@ -671,6 +675,10 @@ class FakeDaemon {
       return () => {};
     },
   };
+
+  runAfterNextPong(callback: () => void): void {
+    this.afterNextPong = callback;
+  }
 
   finishTransfer(): void {
     // Four MiB of JSON whitespace precedes this valid application message.
@@ -835,6 +843,12 @@ class DaemonClientSession {
 
   lastLivenessRttMs(): number | null {
     return this.client.getLastLivenessRttMs();
+  }
+
+  measureLatencyAsNextPongArrives(input: { timeoutMs: number }): void {
+    this.daemon.runAfterNextPong(() => {
+      void this.client.measureLatency(input).catch(() => undefined);
+    });
   }
 
   measureLatency(input: { timeoutMs: number }): Promise<number> {
@@ -3907,6 +3921,18 @@ test("sends only one ping while a slow pong is still outstanding", async () => {
   await session.advance(20_000);
 
   expect(session.pingTimestamps()).toEqual(["10s"]);
+});
+
+test("a latency measurement started as a heartbeat pong lands does not stop the heartbeat", async () => {
+  useHeartbeatClock();
+  const session = new DaemonClientSession();
+  session.daemonAnswersPingsAfter("1s");
+  await session.connect();
+  session.measureLatencyAsNextPongArrives({ timeoutMs: 3_000 });
+
+  await session.advance(45_000);
+
+  expect(session.pingTimestamps()).toEqual(["10s", "11s", "21s", "32s", "43s"]);
 });
 
 test("a heartbeat sharing a latency measurement still saves the RTT", async () => {

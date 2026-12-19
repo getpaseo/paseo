@@ -3343,8 +3343,12 @@ export class DaemonClientCore {
         () => probe.receivedActivity,
       )
       .then((alive) => {
-        // A replaced transport, or a probe that superseded this one, owns the next step.
-        if (this.transport !== transport || this.pingProbe) return;
+        // A replaced transport, or a heartbeat or foreground probe that superseded this one,
+        // owns the next step. A latency measurement never schedules a heartbeat, so one that
+        // started as this probe settled must not end the cadence: the daemon closes a socket
+        // that stays silent past its application lease.
+        if (this.transport !== transport) return;
+        if (this.pingProbe && this.pingProbe.role !== "latency") return;
         if (!alive && check === "foreground") {
           // Zero inbound frames in a foreground window: check again now. The second silent
           // window reaches the threshold inside recordLivenessFailure.
