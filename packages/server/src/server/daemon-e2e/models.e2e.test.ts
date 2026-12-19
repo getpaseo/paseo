@@ -879,7 +879,12 @@ test("set_daemon_config_request rejects invalid provider patches and strips unkn
     expect(afterRejectedConfig.config.providers).toEqual(beforeConfig.config.providers);
     const persistedPath = path.join(ctx.daemon.paseoHome, "config.json");
     // The daemon may never have written config.json before this point.
-    const persisted = JSON.parse(await readFile(persistedPath, "utf8").catch(() => "{}"));
+    const persisted = JSON.parse(
+      await readFile(persistedPath, "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return "{}";
+        throw error;
+      }),
+    );
     expect(persisted.agents?.providers).toBeUndefined();
 
     const patched = await ctx.client.patchDaemonConfig({
