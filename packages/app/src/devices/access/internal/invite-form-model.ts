@@ -303,16 +303,21 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     };
   }
 
+  /** A connection counts as shown once the user can see and pick it, not while a spinner stands in. */
+  function recordShownConnection(): void {
+    if (state.connection !== null && state.step === "form" && !state.loading) {
+      inputs = { ...inputs, shownConnection: state.connection };
+    }
+  }
+
   let state = derive(inputs);
-  inputs = { ...inputs, shownConnection: state.connection };
+  recordShownConnection();
 
   function publish(next: Partial<Inputs>): void {
     if (closed) return;
     inputs = { ...inputs, ...next };
     state = derive(inputs);
-    if (state.connection !== null && state.step === "form") {
-      inputs = { ...inputs, shownConnection: state.connection };
-    }
+    recordShownConnection();
     for (const listener of listeners) listener();
   }
 

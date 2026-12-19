@@ -691,6 +691,20 @@ describe("a connection that goes away while the form is open", () => {
     expect(model.getState()).toMatchObject({ connection: null, connectionLost: "relay" });
   });
 
+  it("follows the host while the form is still loading the account", () => {
+    const { model } = open({
+      currentAccountId: null,
+      endpoints: {
+        ...RELAY_ON,
+        relayPairingUrl: null,
+        tailscaleEndpoint: EVERYTHING.tailscaleEndpoint,
+      },
+    });
+    expect(model.getState()).toMatchObject({ loading: true, connection: "tailscale" });
+    model.applyEndpoints(RELAY_ON);
+    expect(model.getState()).toMatchObject({ connection: "relay", connectionLost: null });
+  });
+
   it("follows the host while nothing had been shown yet", () => {
     const { model } = open({ endpoints: null });
     model.applyEndpoints(RELAY_ON);

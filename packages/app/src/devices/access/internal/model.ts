@@ -102,7 +102,7 @@ export type DevicesScreenModel =
   | {
       mode: "owner_open";
       relayRequiresAuth: boolean;
-      /** Set while relay needs authentication, when this account's own devices are enrolled. */
+      /** Set while this account has enrolled devices or relay needs authentication, so they stay revocable. */
       yourAccount: AccountView | null;
       protectionImpact: ProtectionImpact;
       /** Accounts and invites created while protection was on, or by invite over relay. */
@@ -136,7 +136,8 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
     return {
       mode: "owner_open",
       relayRequiresAuth: input.policy.relayRequiresAuth,
-      yourAccount: input.policy.relayRequiresAuth ? yourAccount : null,
+      yourAccount:
+        input.policy.relayRequiresAuth || yourAccount.devices.length > 0 ? yourAccount : null,
       protectionImpact: buildProtectionImpact(input.liveSessions ?? []),
       sharedAccounts,
       pendingInvitations,
@@ -237,7 +238,11 @@ function buildDeviceView(
     label: credential.label,
     lastUsedAt: credential.lastUsedAt,
     isThisDevice,
-    presence: presenceOf(liveSession !== undefined || isThisDevice, input.liveSessions),
+    // A session kept with no sockets is a device that dropped and has not come back yet.
+    presence: presenceOf(
+      (liveSession !== undefined && liveSession.socketCount > 0) || isThisDevice,
+      input.liveSessions,
+    ),
     canRevoke: !isThisDevice && mayChangeAccount(input, accountId),
   };
 }

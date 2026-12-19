@@ -557,6 +557,25 @@ export async function expectPairingOffer(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
 }
 
+/** Leaves the form without creating an invite. */
+export async function cancelPairOrInviteSheet(page: Page): Promise<void> {
+  await page.getByTestId("pair-or-invite-cancel").click();
+  await expect(page.getByTestId("pair-or-invite-sheet")).toHaveCount(0);
+}
+
+/**
+ * Reloads with the saved hosts this test seeded. Without the one-shot opt-out, the fixture resets the
+ * saved registry to the worker's default daemon on every navigation.
+ */
+export async function reloadKeepingSavedHosts(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const nonce = localStorage.getItem("@paseo:e2e-seed-nonce");
+    if (!nonce) throw new Error("Expected e2e seed nonce before reloading with saved hosts.");
+    localStorage.setItem("@paseo:e2e-disable-default-seed-once", nonce);
+  });
+  await page.reload();
+}
+
 export async function closePairOrInviteSheet(page: Page): Promise<void> {
   await page.getByTestId("pair-or-invite-done").click();
   await expect(page.getByTestId("pair-or-invite-sheet")).toHaveCount(0);

@@ -200,6 +200,16 @@ export function isInvitedDirectUri(input: string): boolean {
   }
 }
 
+/**
+ * A `tcp://` link that asks to redeem an invite, whether or not it is well formed. The Direct form
+ * keeps it as a link so a malformed one fails with a message instead of connecting without the invite.
+ */
+export function asksToRedeemInvite(input: string): boolean {
+  const trimmed = input.trim();
+  if (/[\r\n]/.test(trimmed)) return false;
+  return parseDirectConnectionAddress(trimmed).scheme === "tcp" && /[?&]invite=/.test(trimmed);
+}
+
 /** Anything the pair-link modal and the QR scanner can redeem: a pairing link or an invited direct link. */
 export function isImportableConnectionLink(input: string): boolean {
   return isPairingLink(input) || isInvitedDirectUri(input);

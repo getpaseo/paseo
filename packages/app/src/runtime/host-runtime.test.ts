@@ -7989,15 +7989,47 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     // The host redeems an invite before it checks a password, so an invite that conflicts with this
     // device's account would fail every retry that still carries it.
-    await store
-      .beginLinkPairing()
-      .submit("tcp://100.87.114.102:33367?invite=paseo_inv_conflict", "host-password");
+    const pairing = store.beginLinkPairing();
+    const link = "tcp://100.87.114.102:33367?invite=paseo_inv_conflict";
+    await pairing.submit(link).catch(() => undefined);
+    await pairing.submit(link, "host-password");
 
-    expect(probes).toEqual([{ invite: undefined, password: "host-password" }]);
+    expect(probes.at(-1)).toEqual({ invite: undefined, password: "host-password" });
 
     store.dispose();
     store.syncHosts([]);
     useSessionStore.getState().clearSession("srv_direct_password");
+  });
+
+  it("redeems a replacement invite typed after a password was entered for a refused one", async () => {
+    const probes: Array<{ invite: string | undefined; password: string | undefined }> = [];
+    const store = new HostRuntimeStore({
+      storage: createMemoryHostRuntimeStorage(),
+      deps: {
+        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+        connectToDaemon: async ({ host, invite }) => {
+          probes.push({ invite, password: host.password });
+          return {
+            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
+            serverId: "srv_direct_replacement",
+            hostname: "tailnet-host",
+          };
+        },
+        getClientId: async () => "cid_direct_replacement",
+      },
+    });
+
+    const pairing = store.beginLinkPairing();
+    await pairing
+      .submit("tcp://100.87.114.102:33367?invite=paseo_inv_first")
+      .catch(() => undefined);
+    await pairing.submit("tcp://100.87.114.102:33367?invite=paseo_inv_second", "host-password");
+
+    expect(probes.at(-1)).toEqual({ invite: "paseo_inv_second", password: "host-password" });
+
+    store.dispose();
+    store.syncHosts([]);
+    useSessionStore.getState().clearSession("srv_direct_replacement");
   });
 
   it("redeems an invited direct link from a pasted link or a scanned QR code through the direct probe", async () => {

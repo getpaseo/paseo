@@ -1,7 +1,7 @@
 import {
+  asksToRedeemInvite,
   buildDirectConnectionUri,
   defaultPortForDirectScheme,
-  isImportableConnectionLink,
   isPairingLink,
   parseDirectConnectionAddress,
   parseDirectConnectionPaste,
@@ -57,7 +57,7 @@ export function openDirectConnection(): DirectConnectionForm {
 }
 
 function isUriOnlyConnection(input: string): boolean {
-  return isImportableConnectionLink(input);
+  return isPairingLink(input) || asksToRedeemInvite(input);
 }
 
 /** Converts the input to the other mode. A pairing or invited link stays a URI; see `canSwitchToForm`. */

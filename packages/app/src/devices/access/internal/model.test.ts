@@ -673,8 +673,22 @@ describe("open mode with relay authentication", () => {
     expect(model.yourAccount?.devices.map((device) => device.canRevoke)).toEqual([false, true]);
   });
 
-  it("has no account to show while relay needs no authentication", () => {
+  it("keeps showing enrolled devices after relay authentication is turned off", () => {
     const model = expectMode(buildDevicesScreenModel(openWithRelayAuth(false)), "owner_open");
+    expect(model.yourAccount?.devices.map((device) => device.credentialId)).toEqual([
+      "mac",
+      "iphone",
+    ]);
+  });
+
+  it("has no account to show while nothing is enrolled and relay needs no authentication", () => {
+    const model = expectMode(
+      buildDevicesScreenModel({
+        ...openWithRelayAuth(false),
+        accounts: [account({ id: "owner", kind: "owner", label: "Mo", credentials: [] })],
+      }),
+      "owner_open",
+    );
     expect(model.yourAccount).toBeNull();
   });
 });
@@ -736,5 +750,27 @@ describe("device presence", () => {
     const byId = new Map(model.yourAccount.devices.map((device) => [device.credentialId, device]));
     expect(byId.get("phone")?.presence).toBe("online");
     expect(byId.get("laptop")?.presence).toBe("unknown");
+  });
+
+  it("does not call a device online while its session is reconnecting", () => {
+    const model = expectMode(
+      buildDevicesScreenModel(
+        input({
+          accounts: [
+            account({
+              id: "owner",
+              kind: "owner",
+              label: "Mo",
+              permissions: ["daemon.read", "access.manage"],
+              credentials: [credential({ id: "iphone", accountId: "owner" })],
+            }),
+          ],
+          liveSessions: [session({ sessionId: "s1", credentialId: "iphone", socketCount: 0 })],
+        }),
+      ),
+      "owner_protected",
+    );
+    expect(model.yourAccount.devices[0]?.presence).toBe("offline");
+    expect(model.yourAccount.onlineCount).toBe(0);
   });
 });

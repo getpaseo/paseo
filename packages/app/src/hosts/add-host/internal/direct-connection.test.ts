@@ -581,6 +581,17 @@ describe("typing in Host", () => {
   });
 });
 
+describe("invited tcp:// links that cannot be redeemed", () => {
+  it.each([
+    ["has no port", "tcp://100.87.114.102?invite=paseo_inv_test"],
+    ["repeats the invite", "tcp://100.87.114.102:6767?invite=paseo_inv_a&invite=paseo_inv_b"],
+  ])("keeps a pasted link that %s in URI mode and refuses to connect", (_name, link) => {
+    const pasted = pasteDirectConnection(openDirectConnection(), link);
+    expect(pasted).toEqual({ mode: "uri", uri: link, prompt: null });
+    expect(() => resolveConnection(pasted ?? openDirectConnection(), LABELS)).toThrow();
+  });
+});
+
 describe("password prompt", () => {
   it("asks for the host's password and keeps it while the target stays the same", () => {
     const prompted = editPromptPassword(promptForPassword(uri("tcp://h:7000")), "pw");
