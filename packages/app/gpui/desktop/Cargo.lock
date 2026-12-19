@@ -4424,6 +4424,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-location"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca347214e24bc973fc025fd0d36ebb179ff30536ed1f80252706db19ee452009"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-core-text"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4583,6 +4593,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-core-location",
  "objc2-foundation 0.3.2",
 ]
 
@@ -5734,6 +5745,7 @@ dependencies = [
  "react-native-gpui",
  "rn-gpui-enriched-markdown",
  "rn-gpui-fs",
+ "rn-gpui-notifications",
  "rn-gpui-screens",
  "rn-gpui-svg",
 ]
@@ -5778,6 +5790,23 @@ dependencies = [
 [[package]]
 name = "rn-gpui-module-build"
 version = "0.1.0"
+
+[[package]]
+name = "rn-gpui-notifications"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "chrono",
+ "futures",
+ "gpui",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
+ "react-native-gpui",
+ "rn-gpui-module",
+ "rn-gpui-module-build",
+ "rn-gpui-sys",
+]
 
 [[package]]
 name = "rn-gpui-screens"
