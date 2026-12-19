@@ -15,7 +15,11 @@ import {
   resolveHostRefusal,
   type HostRefusalAction,
 } from "@/hosts/host-refusal";
-import { HostRefusalBody, HostRefusalInlineAlert } from "@/hosts/host-refusal-body";
+import {
+  HostRefusalBody,
+  HostRefusalFollowUps,
+  HostRefusalInlineAlert,
+} from "@/hosts/host-refusal-body";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { buildSettingsSectionRoute } from "@/utils/host-routes";
 
@@ -75,19 +79,7 @@ function useHostRefusalBindings(
     runAction(presentation.primaryAction);
   }, [presentation.primaryAction, runAction]);
 
-  const handleSecondary = useCallback(() => {
-    if (presentation.secondaryAction) {
-      runAction(presentation.secondaryAction);
-    }
-  }, [presentation.secondaryAction, runAction]);
-
-  const handleTertiary = useCallback(() => {
-    if (presentation.tertiaryAction) {
-      runAction(presentation.tertiaryAction);
-    }
-  }, [presentation.tertiaryAction, runAction]);
-
-  return { t, presentation, handlePrimary, handleSecondary, handleTertiary };
+  return { t, presentation, handlePrimary, runAction };
 }
 
 export function HostRefusalAlert({
@@ -101,8 +93,11 @@ export function HostRefusalAlert({
   rejection: DaemonHelloRejection;
   testID?: string;
 }) {
-  const { t, presentation, handlePrimary, handleSecondary, handleTertiary } =
-    useHostRefusalBindings(serverId, hostName, rejection);
+  const { t, presentation, handlePrimary, runAction } = useHostRefusalBindings(
+    serverId,
+    hostName,
+    rejection,
+  );
 
   const description = useMemo(
     () =>
@@ -128,26 +123,12 @@ export function HostRefusalAlert({
       >
         {getHostRefusalActionLabel(presentation.primaryAction, t)}
       </Button>
-      {presentation.secondaryAction ? (
-        <Button
-          size="sm"
-          variant="outline"
-          onPress={handleSecondary}
-          testID={testID ? `${testID}-secondary-action` : undefined}
-        >
-          {getHostRefusalActionLabel(presentation.secondaryAction, t)}
-        </Button>
-      ) : null}
-      {presentation.tertiaryAction ? (
-        <Button
-          size="sm"
-          variant="outline"
-          onPress={handleTertiary}
-          testID={testID ? `${testID}-tertiary-action` : undefined}
-        >
-          {getHostRefusalActionLabel(presentation.tertiaryAction, t)}
-        </Button>
-      ) : null}
+      <HostRefusalFollowUps
+        presentation={presentation}
+        onAction={runAction}
+        size="sm"
+        testIDPrefix={testID}
+      />
     </InlineAlert>
   );
 }
@@ -168,8 +149,11 @@ export function HostRefusalEmptyState({
   testID?: string;
   testIDPrefix?: string;
 }) {
-  const { t, presentation, handlePrimary, handleSecondary, handleTertiary } =
-    useHostRefusalBindings(serverId, hostName, rejection);
+  const { t, presentation, handlePrimary, runAction } = useHostRefusalBindings(
+    serverId,
+    hostName,
+    rejection,
+  );
 
   return (
     <View style={styles.emptyState} testID={testID}>
@@ -185,24 +169,11 @@ export function HostRefusalEmptyState({
         >
           {getHostRefusalActionLabel(presentation.primaryAction, t)}
         </Button>
-        {presentation.secondaryAction ? (
-          <Button
-            variant="outline"
-            onPress={handleSecondary}
-            testID={testIDPrefix ? `${testIDPrefix}-secondary-action` : undefined}
-          >
-            {getHostRefusalActionLabel(presentation.secondaryAction, t)}
-          </Button>
-        ) : null}
-        {presentation.tertiaryAction ? (
-          <Button
-            variant="outline"
-            onPress={handleTertiary}
-            testID={testIDPrefix ? `${testIDPrefix}-tertiary-action` : undefined}
-          >
-            {getHostRefusalActionLabel(presentation.tertiaryAction, t)}
-          </Button>
-        ) : null}
+        <HostRefusalFollowUps
+          presentation={presentation}
+          onAction={runAction}
+          testIDPrefix={testIDPrefix}
+        />
         <Button variant="outline" leftIcon={Settings} onPress={onManageHost}>
           {t("workspace.route.manageHost")}
         </Button>

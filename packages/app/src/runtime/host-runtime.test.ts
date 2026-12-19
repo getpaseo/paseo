@@ -7969,31 +7969,55 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     useSessionStore.getState().clearSession("srv_invited");
   });
 
-  /** A host that refuses every connection without its password, as an invited host with one set does. */
-  function createPasswordProtectedDirectStore(
-    probes: Array<{ invite: string | undefined; password: string | undefined }>,
-  ): HostRuntimeStore {
-    return new HostRuntimeStore({
+  interface InviteProbe {
+    invite: string | undefined;
+    password: string | undefined;
+  }
+
+  const invitedStores: HostRuntimeStore[] = [];
+  afterEach(() => {
+    for (const store of invitedStores.splice(0)) {
+      store.dispose();
+      store.syncHosts([]);
+    }
+    useSessionStore.getState().clearSession("srv_invite_probe");
+  });
+
+  /**
+   * A host that answers each probe with `refusal(attemptNumber, password)`, or accepts it when that
+   * returns null. Records what every probe carried. Disposed after the test.
+   */
+  function createInvitedProbeStore(
+    refusal: (attempt: number, password: string | undefined) => Error | null,
+  ): { store: HostRuntimeStore; probes: InviteProbe[] } {
+    const probes: InviteProbe[] = [];
+    const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async ({ host, invite }) => {
           probes.push({ invite, password: host.password });
-          if (!host.password) throw new DaemonAuthenticationError("password_required");
+          const refused = refusal(probes.length, host.password);
+          if (refused) throw refused;
           return {
             client: makeConnectedProbeClient(0) as unknown as DaemonClient,
-            serverId: "srv_direct_password",
+            serverId: "srv_invite_probe",
             hostname: "tailnet-host",
           };
         },
-        getClientId: async () => "cid_direct_password",
+        getClientId: async () => "cid_invite_probe",
       },
     });
+    invitedStores.push(store);
+    return { store, probes };
   }
 
+  /** An invited host with a password set refuses every connection that lacks it. */
+  const refusesWithoutPassword = (_attempt: number, password: string | undefined) =>
+    password ? null : new DaemonAuthenticationError("password_required");
+
   it("retries a refused invited direct link with a password without redeeming the invite again", async () => {
-    const probes: Array<{ invite: string | undefined; password: string | undefined }> = [];
-    const store = createPasswordProtectedDirectStore(probes);
+    const { store, probes } = createInvitedProbeStore(refusesWithoutPassword);
     const pairing = store.beginLinkPairing();
     const link = "tcp://100.87.114.102:33367?invite=paseo_inv_conflict";
 
@@ -8008,15 +8032,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       { invite: "paseo_inv_conflict", password: undefined },
       { invite: undefined, password: "host-password" },
     ]);
-
-    store.dispose();
-    store.syncHosts([]);
-    useSessionStore.getState().clearSession("srv_direct_password");
   });
 
   it("redeems a replacement invite typed after the host refused the first one", async () => {
-    const probes: Array<{ invite: string | undefined; password: string | undefined }> = [];
-    const store = createPasswordProtectedDirectStore(probes);
+    const { store, probes } = createInvitedProbeStore(refusesWithoutPassword);
     const pairing = store.beginLinkPairing();
 
     await expect(
@@ -8027,36 +8046,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     ).resolves.toMatchObject({ status: "connected" });
 
     expect(probes.at(-1)).toEqual({ invite: "paseo_inv_second", password: "host-password" });
-
-    store.dispose();
-    store.syncHosts([]);
-    useSessionStore.getState().clearSession("srv_direct_password");
   });
-
-  /** A host whose first probe fails with `firstFailure`, then accepts any attempt that carries a password. */
-  function createFlakyInvitedStore(
-    probes: Array<{ invite: string | undefined; password: string | undefined }>,
-    firstFailure: Error,
-  ): HostRuntimeStore {
-    let attempts = 0;
-    return new HostRuntimeStore({
-      storage: createMemoryHostRuntimeStorage(),
-      deps: {
-        createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-        connectToDaemon: async ({ host, invite }) => {
-          probes.push({ invite, password: host.password });
-          attempts += 1;
-          if (attempts === 1) throw firstFailure;
-          return {
-            client: makeConnectedProbeClient(0) as unknown as DaemonClient,
-            serverId: "srv_flaky_invited",
-            hostname: "tailnet-host",
-          };
-        },
-        getClientId: async () => "cid_flaky_invited",
-      },
-    });
-  }
 
   it.each([
     ["a network error", new Error("connect ETIMEDOUT")],
@@ -8065,8 +8055,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       new DaemonHelloRejectedError({ reason: "invite_expired", accepts: ["invite"] }),
     ],
   ])("keeps the invite on the retry after %s", async (_name, failure) => {
-    const probes: Array<{ invite: string | undefined; password: string | undefined }> = [];
-    const store = createFlakyInvitedStore(probes, failure);
+    // The first probe fails with `failure`. Later ones need the password.
+    const { store, probes } = createInvitedProbeStore((attempt, password) =>
+      attempt === 1 ? failure : refusesWithoutPassword(attempt, password),
+    );
     const pairing = store.beginLinkPairing();
     const link = "tcp://100.87.114.102:33367?invite=paseo_inv_keep";
 
@@ -8076,18 +8068,10 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     });
 
     expect(probes.at(-1)).toEqual({ invite: "paseo_inv_keep", password: "host-password" });
-
-    store.dispose();
-    store.syncHosts([]);
-    useSessionStore.getState().clearSession("srv_flaky_invited");
   });
 
   it("drops a refused invite from a relay link when the password is retried", async () => {
-    const probes: Array<{ invite: string | undefined; password: string | undefined }> = [];
-    const store = createFlakyInvitedStore(
-      probes,
-      new DaemonAuthenticationError("password_required"),
-    );
+    const { store, probes } = createInvitedProbeStore(refusesWithoutPassword);
     const pairing = store.beginLinkPairing();
     const link = "relay://relay.paseo.sh:443/srv_invited?key=pubkey_b64&ssl=true&invite=inv_relay";
 
@@ -8104,10 +8088,6 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
       { invite: "inv_relay", password: undefined },
       { invite: undefined, password: "host-password" },
     ]);
-
-    store.dispose();
-    store.syncHosts([]);
-    useSessionStore.getState().clearSession("srv_invited");
   });
 
   it("redeems an invited direct link from a pasted link or a scanned QR code through the direct probe", async () => {

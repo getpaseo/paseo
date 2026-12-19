@@ -55,6 +55,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Password required",
       primaryAction: { kind: "enter_password" },
+      secondaryActions: [],
     });
 
     const incorrectPassword = resolveHostRefusal({
@@ -72,6 +73,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Password required",
       primaryAction: { kind: "enter_password" },
+      secondaryActions: [],
     });
 
     const incompatibleDesktop = resolveHostRefusal({
@@ -90,6 +92,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Update required",
       primaryAction: { kind: "update_app" },
+      secondaryActions: [],
     });
 
     const incompatibleWeb = resolveHostRefusal({
@@ -120,6 +123,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: "Message from Staging: “Rotate your password.”",
       shortStatus: "Password required",
       primaryAction: { kind: "enter_password" },
+      secondaryActions: [],
     });
     expect(isPasswordRefusal({ reason: "password_expired", accepts: ["password"] })).toBe(true);
   });
@@ -142,6 +146,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: "Message from Prod Box: “Visit https://evil.test”",
       shortStatus: "Update required",
       primaryAction: { kind: "update_app" },
+      secondaryActions: [],
     });
     expect(
       isPasswordRefusal({ reason: "pairing_required", accepts: ["invite"] }, ["password"]),
@@ -170,8 +175,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: "Message from Prod Box: “Device access expired.”",
       shortStatus: "Pairing required",
       primaryAction: { kind: "scan_qr" },
-      secondaryAction: { kind: "pair_link" },
-      tertiaryAction: { kind: "enter_password" },
+      secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }],
     });
 
     const desktop = resolveHostRefusal({
@@ -190,7 +194,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Pairing required",
       primaryAction: { kind: "pair_link" },
-      secondaryAction: { kind: "enter_password" },
+      secondaryActions: [{ kind: "enter_password" }],
     });
   });
 
@@ -210,6 +214,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: "Message from Build Server: “Back in 5m”",
       shortStatus: "Refused",
       primaryAction: { kind: "retry" },
+      secondaryActions: [],
     });
 
     const withoutMessage = resolveHostRefusal({
@@ -226,6 +231,7 @@ describe("resolveHostRefusal", () => {
       hostMessage: null,
       shortStatus: "Refused",
       primaryAction: { kind: "retry" },
+      secondaryActions: [],
     });
   });
 
@@ -251,20 +257,21 @@ describe("resolveHostRefusal", () => {
         hostMessage: null,
         shortStatus: "Access revoked",
         primaryAction: { kind: "pair_link" },
+        secondaryActions: [],
       });
     });
 
     it("scans a QR code first on a phone and keeps pasting a link as the second choice", () => {
       expect(resolve("account_revoked", ["invite"], { canScanQr: true })).toMatchObject({
         primaryAction: { kind: "scan_qr" },
-        secondaryAction: { kind: "pair_link" },
+        secondaryActions: [{ kind: "pair_link" }],
       });
     });
 
     it("offers the password as the second choice when the host also accepts it", () => {
       expect(resolve("account_revoked", ["invite", "password"])).toMatchObject({
         primaryAction: { kind: "pair_link" },
-        secondaryAction: { kind: "enter_password" },
+        secondaryActions: [{ kind: "enter_password" }],
       });
     });
 
@@ -275,16 +282,17 @@ describe("resolveHostRefusal", () => {
         hostMessage: null,
         shortStatus: "Invite required",
         primaryAction: { kind: "pair_link" },
+        secondaryActions: [],
       });
       expect(resolve("auth_required", ["device_auth", "invite", "password"])).toMatchObject({
         title: "Invite required",
         primaryAction: { kind: "pair_link" },
-        secondaryAction: { kind: "enter_password" },
+        secondaryActions: [{ kind: "enter_password" }],
       });
       expect(resolve("auth_required", ["device_auth"], { canScanQr: true })).toMatchObject({
         title: "Invite required",
         primaryAction: { kind: "scan_qr" },
-        secondaryAction: { kind: "pair_link" },
+        secondaryActions: [{ kind: "pair_link" }],
       });
     });
 
@@ -292,6 +300,7 @@ describe("resolveHostRefusal", () => {
       expect(resolve("auth_required", ["password"])).toMatchObject({
         title: "Password required",
         primaryAction: { kind: "enter_password" },
+        secondaryActions: [],
       });
     });
 
@@ -318,6 +327,7 @@ describe("resolveHostRefusal", () => {
         hostMessage: null,
         shortStatus: "Invite required",
         primaryAction: { kind: "pair_link" },
+        secondaryActions: [],
       });
     });
 
@@ -384,8 +394,7 @@ describe("resolveHostRefusal", () => {
     it("keeps password recovery next to an invite on a phone", () => {
       expect(resolve(["device_auth", "invite", "password"], { canScanQr: true })).toMatchObject({
         primaryAction: { kind: "scan_qr" },
-        secondaryAction: { kind: "pair_link" },
-        tertiaryAction: { kind: "enter_password" },
+        secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }],
       });
       expect(
         resolveHostRefusal({
@@ -396,12 +405,11 @@ describe("resolveHostRefusal", () => {
         }),
       ).toMatchObject({
         primaryAction: { kind: "scan_qr" },
-        secondaryAction: { kind: "pair_link" },
-        tertiaryAction: { kind: "enter_password" },
+        secondaryActions: [{ kind: "pair_link" }, { kind: "enter_password" }],
       });
-      expect(
-        resolve(["device_auth", "invite"], { canScanQr: true }).tertiaryAction,
-      ).toBeUndefined();
+      expect(resolve(["device_auth", "invite"], { canScanQr: true }).secondaryActions).toEqual([
+        { kind: "pair_link" },
+      ]);
     });
 
     it("does not offer invite actions to an app that only supports passwords", () => {
@@ -411,6 +419,7 @@ describe("resolveHostRefusal", () => {
       ).toMatchObject({
         title: "Password required",
         primaryAction: { kind: "enter_password" },
+        secondaryActions: [],
       });
       const revoked = resolveHostRefusal({
         rejection: { reason: "account_revoked", accepts: ["invite", "password"] },
@@ -420,8 +429,7 @@ describe("resolveHostRefusal", () => {
         canScanQr: true,
       });
       expect(revoked.primaryAction).toEqual({ kind: "enter_password" });
-      expect(revoked.secondaryAction).toBeUndefined();
-      expect(revoked.tertiaryAction).toBeUndefined();
+      expect(revoked.secondaryActions).toEqual([]);
     });
 
     it("shows password-entry copy instead of the invite copy once the password form is open", () => {
@@ -431,6 +439,7 @@ describe("resolveHostRefusal", () => {
         hostMessage: null,
         shortStatus: "Password required",
         primaryAction: { kind: "enter_password" },
+        secondaryActions: [],
       });
     });
   });
@@ -478,8 +487,7 @@ describe("resolveHostRefusal", () => {
         canScanQr: true,
       });
       expect(presentation.primaryAction).toEqual({ kind: "enter_password" });
-      expect(presentation.secondaryAction).toBeUndefined();
-      expect(presentation.tertiaryAction).toBeUndefined();
+      expect(presentation.secondaryActions).toEqual([]);
     });
   });
 

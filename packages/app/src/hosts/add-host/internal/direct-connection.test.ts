@@ -624,10 +624,21 @@ describe("password prompt", () => {
   it("asks for the host's password and keeps it while the target stays the same", () => {
     const prompted = editPromptPassword(promptForPassword(uri("tcp://h:7000")), "pw");
     expect(prompted).toMatchObject({ prompt: { host: "h:7000", password: "pw" } });
-    expect(editUri(prompted, "tcp://h:7000?ssl=true")).toMatchObject({
+    expect(editUri(prompted, "tcp://h:7000?foo=bar")).toMatchObject({
       prompt: { host: "h:7000", password: "pw" },
     });
     expect(editUri(prompted, "tcp://h:70")).toMatchObject({ prompt: null });
+  });
+
+  it("drops the password when the TLS setting changes, so it never goes over plaintext", () => {
+    const link = "tcp://h:7000?ssl=true&invite=inv_abc";
+    const prompted = editPromptPassword(promptForPassword(uri(link)), "pw");
+    const plaintext = editUri(prompted, "tcp://h:7000?invite=inv_abc");
+    expect(plaintext).toMatchObject({ prompt: null });
+    expect(resolveConnection(plaintext, LABELS)).not.toHaveProperty("password");
+    expect(editUri(prompted, "tcp://h:7000?ssl=true&invite=inv_other")).toMatchObject({
+      prompt: { password: "pw" },
+    });
   });
 
   it("keeps the prompt while the URI is incomplete", () => {

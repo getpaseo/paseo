@@ -1,10 +1,11 @@
 import {
   buildDirectConnectionUri,
   defaultPortForDirectScheme,
-  isInvitedDirectUri,
+  directEndpoint,
   isPairingLink,
   parseDirectConnectionAddress,
   parseDirectConnectionPaste,
+  readDirectInviteLink,
   resolveDirectHostDraft,
   resolveDirectSchemeTls,
   type DirectConnectionHostLabels,
@@ -36,7 +37,7 @@ export interface DirectConnectionUri {
   mode: "uri";
   uri: string;
   /** The password a host asked for after Connect. Null until a host rejects the connection. */
-  prompt: { host: string; password: string } | null;
+  prompt: { host: string; useTls: boolean; password: string } | null;
 }
 
 export type ResolvedDirectConnection =
@@ -62,7 +63,7 @@ export function openDirectConnection(): DirectConnectionForm {
 }
 
 function isUriOnlyConnection(input: string): boolean {
-  return isPairingLink(input) || isInvitedDirectUri(input);
+  return isPairingLink(input) || readDirectInviteLink(input).status !== "none";
 }
 
 /** Converts the input to the other mode. A pairing or invited link stays a URI; see `canSwitchToForm`. */
@@ -171,17 +172,35 @@ export function editPort(
   return { ...commitDirectFormHost(input), port: text };
 }
 
-/** Editing the URI to point at another host drops the password typed for the previous one. */
+function uriUsesTls(uri: string): boolean {
+  return parseDirectConnectionAddress(uri).sslParam === true;
+}
+
+/**
+ * Editing the URI to point at another host, or to change its TLS setting, drops the password typed
+ * for the previous one: a password typed for a TLS host must not go over plaintext to the same address.
+ */
 export function editUri(input: DirectConnectionInput, text: string): DirectConnectionInput {
   if (input.mode !== "uri") return input;
   const target = uriHostLabel(text);
-  const prompt = input.prompt && target && target !== input.prompt.host ? null : input.prompt;
+  const retargeted =
+    input.prompt &&
+    target &&
+    (target !== input.prompt.host || uriUsesTls(text) !== input.prompt.useTls);
+  const prompt = retargeted ? null : input.prompt;
   return { mode: "uri", uri: text, prompt };
 }
 
 export function promptForPassword(input: DirectConnectionInput): DirectConnectionInput {
   if (input.mode !== "uri" || input.prompt) return input;
-  return { ...input, prompt: { host: uriHostLabel(input.uri) ?? "host", password: "" } };
+  return {
+    ...input,
+    prompt: {
+      host: uriHostLabel(input.uri) ?? "host",
+      useTls: uriUsesTls(input.uri),
+      password: "",
+    },
+  };
 }
 
 export function editPromptPassword(
@@ -214,19 +233,20 @@ function resolveTcpUri(
   labels: DirectConnectionLabels,
   passwordOverride?: string,
 ): ResolvedDirectConnection {
-  const parsed = parseConnectionUri(uri);
   // An empty invite parses as none, which would connect to an open host without enrolling this device.
-  if (isInvitedDirectUri(uri) && !parsed.invite) {
+  const invite = readDirectInviteLink(uri);
+  if (invite.status === "invalid" && invite.reason === "empty") {
     throw new Error(labels.emptyInvite);
   }
+  const parsed = parseConnectionUri(uri);
   const password = passwordOverride ?? parsed.password;
   return {
     kind: "direct",
     uri: serializeConnectionUri(parsed),
-    endpoint: parsed.isIpv6 ? `[${parsed.host}]:${parsed.port}` : `${parsed.host}:${parsed.port}`,
+    endpoint: directEndpoint(parsed),
     useTls: parsed.useTls,
     ...(password ? { password } : {}),
-    ...(parsed.invite ? { inviteLink: uri } : {}),
+    ...(invite.status === "valid" ? { inviteLink: uri } : {}),
   };
 }
 

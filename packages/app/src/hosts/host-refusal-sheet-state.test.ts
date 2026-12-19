@@ -297,32 +297,37 @@ describe("host-refusal-sheet-state", () => {
   });
 
   it("opens on the password form when asked to, and keeps that through a submit", () => {
-    const resolve = (preferPassword: boolean, submittingServerId: string | null) => {
-      const { manualOpen } = useHostRefusalSheetStore.getState();
-      return (
-        resolveHostRefusalSheetTarget({
-          activeServerId: null,
-          activeSnapshot: EMPTY_SNAPSHOT,
-          manualOpen,
-          manualSnapshot: { rejection: INVITE_REJECTION, episode: 1 },
-          submittingServerId,
-          submittingSnapshot: { rejection: INVITE_REJECTION, episode: 1 },
-          failedAction: null,
-          failedSnapshot: EMPTY_SNAPSHOT,
-          dismissedEpisodes: {},
-          hasPendingConfirmation: false,
-        })?.preferPassword === preferPassword
-      );
+    // The store supplies both the manual open and the submitting host, as the sheet reads them.
+    const resolveFromStore = () => {
+      const { manualOpen, submittingServerId } = useHostRefusalSheetStore.getState();
+      return resolveHostRefusalSheetTarget({
+        activeServerId: null,
+        activeSnapshot: EMPTY_SNAPSHOT,
+        manualOpen,
+        manualSnapshot: { rejection: INVITE_REJECTION, episode: 1 },
+        submittingServerId,
+        submittingSnapshot: { rejection: INVITE_REJECTION, episode: 1 },
+        failedAction: null,
+        failedSnapshot: EMPTY_SNAPSHOT,
+        dismissedEpisodes: {},
+        hasPendingConfirmation: false,
+      });
     };
 
     openHostRefusalSheet("srv_invite", { episode: 1, preferPassword: true });
-    expect(resolve(true, null)).toBe(true);
+    expect(resolveFromStore()).toMatchObject({ serverId: "srv_invite", preferPassword: true });
+
     setHostRefusalSubmitting("srv_invite");
-    expect(resolve(true, "srv_invite")).toBe(true);
+    expect(useHostRefusalSheetStore.getState().submittingServerId).toBe("srv_invite");
+    expect(resolveFromStore()).toMatchObject({
+      serverId: "srv_invite",
+      isManual: true,
+      preferPassword: true,
+    });
     setHostRefusalSubmitting(null);
 
     openHostRefusalSheet("srv_invite", { episode: 1 });
-    expect(resolve(false, null)).toBe(true);
+    expect(resolveFromStore()).toMatchObject({ serverId: "srv_invite", preferPassword: false });
   });
 
   it("keeps invite recovery when a refusal that does not accept a password is opened on the password form", () => {

@@ -191,29 +191,44 @@ export function isPairingLink(input: string): boolean {
   );
 }
 
+/** The `host:port` a connection dials, with IPv6 hosts bracketed. */
+export function directEndpoint(address: { host: string; port: number; isIpv6: boolean }): string {
+  return address.isIpv6 ? `[${address.host}]:${address.port}` : `${address.host}:${address.port}`;
+}
+
 /**
- * A `tcp://` link that asks to redeem an invite, well formed or not. The Direct form keeps it as a
- * link so a malformed one fails with a message instead of connecting without the invite.
+ * What a text is as an invited `tcp://` link, as Pair or invite prints for Direct and Tailscale
+ * hosts. `invalid` is a link that asks to redeem an invite but cannot: the Direct form keeps it as a
+ * link so it fails with a message instead of connecting without the invite.
  */
-export function isInvitedDirectUri(input: string): boolean {
+export type DirectInviteLink =
+  | { status: "none" }
+  | { status: "invalid"; reason: "empty" | "malformed" }
+  | { status: "valid"; endpoint: string; useTls: boolean; invite: string; password?: string };
+
+export function readDirectInviteLink(input: string): DirectInviteLink {
   const trimmed = input.trim();
-  if (/[\r\n]/.test(trimmed)) return false;
+  if (/[\r\n]/.test(trimmed)) return { status: "none" };
   const address = parseDirectConnectionAddress(trimmed);
-  return address.scheme === "tcp" && address.hasInvite;
+  if (address.scheme !== "tcp" || !address.hasInvite) return { status: "none" };
+  try {
+    const parsed = parseConnectionUri(trimmed);
+    if (!parsed.invite) return { status: "invalid", reason: "empty" };
+    return {
+      status: "valid",
+      endpoint: directEndpoint(parsed),
+      useTls: parsed.useTls,
+      invite: parsed.invite,
+      ...(parsed.password ? { password: parsed.password } : {}),
+    };
+  } catch {
+    return { status: "invalid", reason: "malformed" };
+  }
 }
 
 /** Anything the pair-link modal and the QR scanner can redeem: a pairing link or a valid invited `tcp://` link. */
 export function isImportableConnectionLink(input: string): boolean {
-  return isPairingLink(input) || isRedeemableDirectUri(input);
-}
-
-function isRedeemableDirectUri(input: string): boolean {
-  if (!isInvitedDirectUri(input)) return false;
-  try {
-    return parseConnectionUri(input).invite !== undefined;
-  } catch {
-    return false;
-  }
+  return isPairingLink(input) || readDirectInviteLink(input).status === "valid";
 }
 
 function shouldNormalizeBareHostPaste(

@@ -17,9 +17,8 @@ export interface HostRefusalPresentation {
   readonly hostMessage: string | null;
   readonly shortStatus: string;
   readonly primaryAction: HostRefusalAction;
-  readonly secondaryAction?: HostRefusalAction;
-  /** A phone offers scan and paste first, so password recovery follows as a third choice. */
-  readonly tertiaryAction?: HostRefusalAction;
+  /** Further ways forward, best first. A phone offers scan, paste, then the password. */
+  readonly secondaryActions: readonly HostRefusalAction[];
 }
 
 export interface ResolveHostRefusalOptions {
@@ -228,24 +227,19 @@ function resolveCopy(
 
 interface LeadActions {
   readonly primaryAction: HostRefusalAction;
-  readonly secondaryAction?: HostRefusalAction;
-  readonly tertiaryAction?: HostRefusalAction;
+  readonly secondaryActions: readonly HostRefusalAction[];
 }
 
 // Scan or paste leads. Entering the password stays reachable behind it when the host accepts one.
 function inviteActions(canScanQr: boolean, acceptsPassword: boolean): LeadActions {
-  const password: HostRefusalAction = { kind: "enter_password" };
+  const password: HostRefusalAction[] = acceptsPassword ? [{ kind: "enter_password" }] : [];
   if (canScanQr) {
     return {
       primaryAction: { kind: "scan_qr" },
-      secondaryAction: { kind: "pair_link" },
-      ...(acceptsPassword ? { tertiaryAction: password } : {}),
+      secondaryActions: [{ kind: "pair_link" }, ...password],
     };
   }
-  return {
-    primaryAction: { kind: "pair_link" },
-    ...(acceptsPassword ? { secondaryAction: password } : {}),
-  };
+  return { primaryAction: { kind: "pair_link" }, secondaryActions: password };
 }
 
 function resolveActions(
@@ -255,13 +249,16 @@ function resolveActions(
 ): LeadActions {
   switch (lead) {
     case "password":
-      return { primaryAction: { kind: "enter_password" } };
+      return { primaryAction: { kind: "enter_password" }, secondaryActions: [] };
     case "invite":
       return inviteActions(options.canScanQr, facts.acceptsPassword);
     case "update":
-      return { primaryAction: options.canUpdateApp ? { kind: "update_app" } : { kind: "retry" } };
+      return {
+        primaryAction: options.canUpdateApp ? { kind: "update_app" } : { kind: "retry" },
+        secondaryActions: [],
+      };
     case "refused":
-      return { primaryAction: { kind: "retry" } };
+      return { primaryAction: { kind: "retry" }, secondaryActions: [] };
   }
 }
 

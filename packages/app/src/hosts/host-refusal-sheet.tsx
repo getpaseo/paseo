@@ -20,9 +20,9 @@ import {
   getHostRefusalActionLabel,
   resolveHostRefusal,
   type HostRefusalAction,
-  type HostRefusalPresentation,
 } from "@/hosts/host-refusal";
 import { useHostRefusalAction } from "@/hosts/host-refusal-alert";
+import { HostRefusalFollowUps } from "@/hosts/host-refusal-body";
 import {
   clearHostRefusalFailed,
   clearManualHostRefusalOpen,
@@ -441,63 +441,16 @@ function HostRefusalSheet({
         ) : null}
 
         {showPasswordForm ? null : (
-          <FollowUpActions
+          <HostRefusalFollowUps
             presentation={presentation}
-            controlSize={controlSize}
+            size={controlSize}
             disabled={isSubmitting}
-            onPress={handleFollowUpPress}
+            onAction={handleFollowUpPress}
+            testIDPrefix="host-refusal-sheet"
           />
         )}
       </View>
     </AdaptiveModalSheet>
-  );
-}
-
-function FollowUpActions({
-  presentation,
-  controlSize,
-  disabled,
-  onPress,
-}: {
-  presentation: HostRefusalPresentation;
-  controlSize: "sm" | "md";
-  disabled: boolean;
-  onPress: (action: HostRefusalAction) => void;
-}) {
-  const { t } = useTranslation();
-  const { secondaryAction, tertiaryAction } = presentation;
-  const handleSecondary = useCallback(() => {
-    if (secondaryAction) onPress(secondaryAction);
-  }, [onPress, secondaryAction]);
-  const handleTertiary = useCallback(() => {
-    if (tertiaryAction) onPress(tertiaryAction);
-  }, [onPress, tertiaryAction]);
-
-  return (
-    <>
-      {secondaryAction ? (
-        <Button
-          variant="outline"
-          size={controlSize}
-          onPress={handleSecondary}
-          disabled={disabled}
-          testID="host-refusal-sheet-secondary-action"
-        >
-          {getHostRefusalActionLabel(secondaryAction, t)}
-        </Button>
-      ) : null}
-      {tertiaryAction ? (
-        <Button
-          variant="outline"
-          size={controlSize}
-          onPress={handleTertiary}
-          disabled={disabled}
-          testID="host-refusal-sheet-tertiary-action"
-        >
-          {getHostRefusalActionLabel(tertiaryAction, t)}
-        </Button>
-      ) : null}
-    </>
   );
 }
 
