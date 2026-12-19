@@ -67,6 +67,69 @@ describe("migrateAppSettings", () => {
     expect(appliedIds(storage)).toEqual(["steer-default"]);
   });
 
+  it("gives a fresh desktop install the queue default", async () => {
+    const storage = createInMemoryKeyValueStorage();
+
+    const result = await migrateAppSettings(settingsWith("steer"), storage, undefined, {
+      desktop: true,
+    });
+
+    expect(result.sendBehavior).toBe("queue");
+    expect(storedSendBehavior(storage)).toBe("queue");
+    expect(appliedIds(storage)).toEqual(["steer-default", "queue-default-desktop"]);
+  });
+
+  it("upgrades a desktop install that stored the old steer default", async () => {
+    const storage = createInMemoryKeyValueStorage({
+      [SETTINGS_MIGRATIONS_KEY]: JSON.stringify({ applied: ["steer-default"] }),
+    });
+
+    const result = await migrateAppSettings(settingsWith("steer"), storage, undefined, {
+      desktop: true,
+    });
+
+    expect(result.sendBehavior).toBe("queue");
+    expect(storedSendBehavior(storage)).toBe("queue");
+    expect(appliedIds(storage)).toEqual(["steer-default", "queue-default-desktop"]);
+  });
+
+  it("keeps the steer default on web and mobile", async () => {
+    const storage = createInMemoryKeyValueStorage({
+      [SETTINGS_MIGRATIONS_KEY]: JSON.stringify({ applied: ["steer-default"] }),
+    });
+
+    const result = await migrateAppSettings(settingsWith("steer"), storage, undefined, {
+      desktop: false,
+    });
+
+    expect(result.sendBehavior).toBe("steer");
+    expect(storage.entries.has(APP_SETTINGS_KEY)).toBe(false);
+    expect(appliedIds(storage)).toEqual(["steer-default"]);
+  });
+
+  it("keeps a steer choice made after the desktop migration ran", async () => {
+    const storage = createInMemoryKeyValueStorage();
+    await migrateAppSettings(settingsWith("steer"), storage, undefined, { desktop: true });
+
+    const result = await migrateAppSettings(settingsWith("steer"), storage, undefined, {
+      desktop: true,
+    });
+
+    expect(result.sendBehavior).toBe("steer");
+  });
+
+  it("keeps a queue choice made before the desktop migration ran", async () => {
+    const storage = createInMemoryKeyValueStorage();
+
+    const result = await migrateAppSettings(settingsWith("queue"), storage, undefined, {
+      desktop: true,
+    });
+
+    expect(result.sendBehavior).toBe("queue");
+    expect(storage.entries.has(APP_SETTINGS_KEY)).toBe(false);
+    expect(appliedIds(storage)).toEqual(["steer-default", "queue-default-desktop"]);
+  });
+
   it("marks itself applied on a fresh install without rewriting settings", async () => {
     const storage = createInMemoryKeyValueStorage();
 

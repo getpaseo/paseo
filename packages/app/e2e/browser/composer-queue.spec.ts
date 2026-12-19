@@ -10,6 +10,8 @@ import {
   expectComposerVisible,
   fillComposerDraft,
   sendDraftToQueue,
+  startRunningMockAgent,
+  submitMessage,
 } from "../support/helpers/composer";
 import {
   cancelQueuedMessage,
@@ -128,6 +130,59 @@ test.describe("Composer queue", () => {
       // would have replaced the turn and dropped it.
       const fetched = await agent.client.fetchAgent({ agentId: agent.agentId });
       expect(fetched?.agent.pendingPermissions).toHaveLength(1);
+    } finally {
+      await agent.cleanup();
+    }
+  });
+
+  test("the desktop send default holds two sends in order until the turn ends", async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(120_000);
+    const first = "First follow-up after the turn.";
+    const second = "Second follow-up after the turn.";
+    await page.addInitScript(() => {
+      window.paseoDesktop = {
+        platform: "linux",
+        events: { on: () => () => {} },
+        invoke: async () => null,
+      };
+    });
+    const agent = await startRunningMockAgent(page, {
+      prefix: `queue-default-${testInfo.workerIndex}-`,
+      model: "ten-second-stream",
+      prompt: "Keep this turn running while two follow-ups queue.",
+    });
+    try {
+      await test.step("a plain Enter queues each send while the turn runs", async () => {
+        await submitMessage(page, first);
+        await expect(queuedRow(page, first)).toBeVisible();
+        await submitMessage(page, second);
+        await expect(queuedRows(page)).toContainText([first, second]);
+        await expect(page.getByTestId("user-message").filter({ hasText: first })).toHaveCount(0);
+        await expect(page.getByTestId("user-message").filter({ hasText: second })).toHaveCount(0);
+      });
+
+      await test.step("both follow-ups land in send order once the turn ends", async () => {
+        await expectDeliveredOnce(page, first);
+        await expectDeliveredOnce(page, second);
+        await expect(queuedRows(page)).toHaveCount(0);
+        await expectAgentIdle(page);
+        const timeline = page.getByTestId(/^(user|assistant)-message$/);
+        await expect(timeline).toContainText([
+          "end of synthetic stream",
+          first,
+          second,
+          "end of synthetic stream",
+        ]);
+      });
+
+      await test.step("a send while idle starts immediately", async () => {
+        const prompt = "Start a turn from idle.";
+        await submitMessage(page, prompt);
+        await expectDeliveredOnce(page, prompt);
+        await expect(queuedRows(page)).toHaveCount(0);
+      });
     } finally {
       await agent.cleanup();
     }

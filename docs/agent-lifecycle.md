@@ -475,6 +475,10 @@ changed, or removed since. A queued message therefore survives a reload, is sent
 every client closed, and shows on every client that views the agent. Files upload to the host before
 the message is queued, so any device can open a row's attachments.
 
+The desktop app's send behavior defaults to `queue`, so a plain send to a busy agent waits for the
+running turn. `steer` and `interrupt` stay selectable, and an install that stored the old `steer`
+default is moved to `queue` once (`packages/app/src/hooks/use-settings/migrations.ts`).
+
 Rows take these commands:
 
 - **Send now** promotes the row as `interrupt` when your send behavior setting is `interrupt`, and as `steer` otherwise (including `queue`, where the row is already waiting and Send now should not cancel the turn).
