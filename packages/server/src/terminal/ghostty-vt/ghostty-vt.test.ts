@@ -9,7 +9,12 @@ import {
 } from "./index.js";
 import { plainRows } from "./plain-rows.js";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
-import { replayIntoXterm, snapshotXterm, textRows, writeAndWait } from "./xterm-receiver.js";
+import {
+  readXtermScreen,
+  replayIntoXterm,
+  textRows,
+  writeAndWait,
+} from "../test-utils/xterm-receiver.js";
 
 const ESC = String.fromCharCode(0x1b);
 
@@ -222,15 +227,15 @@ describe("replay", () => {
       ].join(""),
     );
     const bytes = harness.terminal.serializeReplay();
-    const client = snapshotXterm(await replayIntoXterm(bytes, { rows: 5, cols: 24 }));
+    const client = readXtermScreen(await replayIntoXterm(bytes, { rows: 5, cols: 24 }));
     const rows = textRows(client);
     expect(rows[0]).toBe("truecolor 256 curly");
     expect(rows[1]).toBe("link 界é🙂");
     expect(Buffer.from(bytes).toString()).toMatch(
       new RegExp(`${ESC}\\]8;[^;]*;https://example\\.com${ESC}\\\\link${ESC}\\]8;;${ESC}\\\\`),
     );
-    expect(client.rows[0][0]).toMatchObject({ bold: true, italic: true, fg: "50331648:16744512" });
-    expect(client.rows[0][10]).toMatchObject({ fg: "33554432:196", bg: "33554432:21" });
+    expect(client.rows[0][0]).toMatchObject({ bold: true, italic: true, fg: 16744512, fgMode: 3 });
+    expect(client.rows[0][10]).toMatchObject({ fg: 196, fgMode: 2, bg: 21, bgMode: 2 });
     expect(client.rows[0][14].underline).toBe(true);
     expect(client.cursor).toEqual({ row: 2, col: 3 });
     expect(client.modes).toMatchObject({ applicationCursorKeys: true, bracketedPaste: true });
@@ -251,24 +256,24 @@ describe("replay", () => {
     const harness = open({ rows: 3, cols: 8 });
     harness.terminal.write("12345678");
     const client = await replayIntoXterm(harness.terminal.serializeReplay(), { rows: 3, cols: 8 });
-    expect(snapshotXterm(client).cursor.col).toBe(8);
+    expect(readXtermScreen(client).cursor.col).toBe(8);
     await writeAndWait(client, "X");
     harness.terminal.write("X");
-    expect(textRows(snapshotXterm(client)).slice(0, 2)).toEqual(["12345678", "X"]);
+    expect(textRows(readXtermScreen(client)).slice(0, 2)).toEqual(["12345678", "X"]);
     expect(plainRows(harness.terminal).slice(0, 2)).toEqual(["12345678", "X"]);
   });
 
   it("replays soft wraps as wraps while auto-wrap is on, and as rows while it is off", async () => {
     const wrapping = open({ rows: 4, cols: 8 });
     wrapping.terminal.write("0123456789abcdef");
-    const wrapped = snapshotXterm(
+    const wrapped = readXtermScreen(
       await replayIntoXterm(wrapping.terminal.serializeReplay(), { rows: 4, cols: 8 }),
     );
-    expect(wrapped.wrapped.slice(0, 2)).toEqual([false, true]);
+    expect(wrapped.continuesAbove.slice(0, 2)).toEqual([false, true]);
 
     const clipping = open({ rows: 4, cols: 8 });
     clipping.terminal.write("\x1b[?7l0123456789abcdef");
-    const clipped = snapshotXterm(
+    const clipped = readXtermScreen(
       await replayIntoXterm(clipping.terminal.serializeReplay(), { rows: 4, cols: 8 }),
     );
     expect(textRows(clipped)[0]).toBe("0123456f");
@@ -306,12 +311,12 @@ describe("alternate screen", () => {
   it("replays primary history behind the alternate screen", async () => {
     const harness = openOnAlternateScreen();
     const client = await replayIntoXterm(harness.terminal.serializeReplay(), { rows: 4, cols: 16 });
-    const alternate = snapshotXterm(client);
+    const alternate = readXtermScreen(client);
     expect(alternate.alternateScreen).toBe(true);
     expect(textRows(alternate).slice(0, 2)).toEqual(["ALT-ONE", "ALT-TWO"]);
 
     await writeAndWait(client, "\x1b[?1049l");
-    const primary = textRows(snapshotXterm(client)).filter(Boolean);
+    const primary = textRows(readXtermScreen(client)).filter(Boolean);
     expect(primary[0]).toBe("primary-0");
     expect(primary.at(-1)).toBe("primary-29");
     expect(harness.terminal.getRetainedHistoryLines()).toBe(primary.length - 3);
@@ -324,7 +329,7 @@ describe("alternate screen", () => {
       cols: 16,
     });
     await writeAndWait(client, "\x1b[?1049l");
-    const primary = textRows(snapshotXterm(client)).filter(Boolean);
+    const primary = textRows(readXtermScreen(client)).filter(Boolean);
     expect(primary[0]).toBe("primary-22");
     expect(primary.at(-1)).toBe("primary-29");
   });
@@ -350,9 +355,9 @@ describe("alternate screen", () => {
         rows: 3,
         cols: 10,
       });
-      expect(textRows(snapshotXterm(client)).filter(Boolean)).toEqual([" ALT"]);
+      expect(textRows(readXtermScreen(client)).filter(Boolean)).toEqual([" ALT"]);
       await writeAndWait(client, `\x1b[?${mode}l`);
-      expect(textRows(snapshotXterm(client)).filter(Boolean)).toEqual(["a", "b", "c", "d"]);
+      expect(textRows(readXtermScreen(client)).filter(Boolean)).toEqual(["a", "b", "c", "d"]);
       expect(harness.terminal.getRetainedHistoryLines()).toBe(1);
     },
   );

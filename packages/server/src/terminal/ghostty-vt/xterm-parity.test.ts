@@ -5,14 +5,14 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { plainRows } from "./plain-rows.js";
 import { loadGhosttyVtModule, type GhosttyVtModule } from "./index.js";
 import {
-  createXtermTerminal,
-  type CellSnapshot,
+  createXtermReceiver,
+  readXtermScreen,
   replayIntoXterm,
-  snapshotXterm,
   textRows,
   writeAndWait,
-  type ScreenSnapshot,
-} from "./xterm-receiver.js";
+  type TerminalCell,
+  type XtermScreen,
+} from "../test-utils/xterm-receiver.js";
 
 const ROWS = 8;
 const COLS = 30;
@@ -88,21 +88,22 @@ beforeAll(async () => {
   ghostty = await loadGhosttyVtModule();
 });
 
-const PALETTE_16 = "16777216";
-const PALETTE_256 = "33554432";
+// xterm.js color modes (cell.getFgColorMode() >> 24).
+const PALETTE_16 = 1;
+const PALETTE_256 = 2;
 
 /** Ghostty replays SGR 30-37 as 38;5;n, which draws the same color as xterm.js's 16-color mode. */
-function sameColors(cell: CellSnapshot): CellSnapshot {
-  const unify = (color: string): string =>
-    color.startsWith(`${PALETTE_16}:`) ? color.replace(PALETTE_16, PALETTE_256) : color;
-  return { ...cell, fg: unify(cell.fg), bg: unify(cell.bg) };
+function sameColors(cell: TerminalCell): TerminalCell {
+  const unify = (mode: number | undefined): number | undefined =>
+    mode === PALETTE_16 ? PALETTE_256 : mode;
+  return { ...cell, fgMode: unify(cell.fgMode), bgMode: unify(cell.bgMode) };
 }
 
-function visibleText(snapshot: ScreenSnapshot): string[] {
+function visibleText(snapshot: XtermScreen): string[] {
   return textRows(snapshot).slice(-ROWS);
 }
 
-function historyText(snapshot: ScreenSnapshot): string[] {
+function historyText(snapshot: XtermScreen): string[] {
   return textRows(snapshot).slice(0, -ROWS);
 }
 
@@ -122,17 +123,17 @@ function openGhostty(input: string) {
   return terminal;
 }
 
-async function openXterm(input: string): Promise<ScreenSnapshot> {
-  const reference = createXtermTerminal({ rows: ROWS, cols: COLS });
+async function openXterm(input: string): Promise<XtermScreen> {
+  const reference = createXtermReceiver({ rows: ROWS, cols: COLS });
   await writeAndWait(reference, input);
-  return snapshotXterm(reference);
+  return readXtermScreen(reference);
 }
 
 describe("ghostty replay seen through xterm.js matches xterm.js", () => {
   it.each(CORPUS)("$name", async ({ input }) => {
     const reference = await openXterm(input);
     const terminal = openGhostty(input);
-    const replayed = snapshotXterm(
+    const replayed = readXtermScreen(
       await replayIntoXterm(terminal.serializeReplay(), { rows: ROWS, cols: COLS }),
     );
 
@@ -148,7 +149,7 @@ describe("ghostty replay seen through xterm.js matches xterm.js", () => {
         const expected = reference.rows[screenStart + row][col];
         const actual = replayed.rows[replayed.rows.length - ROWS + row][col];
         // Blank cells only matter where a background shows.
-        if (expected.char === " " && expected.bg === "0:-1") {
+        if (expected.char === " " && expected.bgMode === undefined) {
           continue;
         }
         expect(sameColors(actual), `cell ${row},${col}`).toEqual(sameColors(expected));
