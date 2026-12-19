@@ -694,6 +694,8 @@ describe("WorkspaceScreenModel create commands", () => {
 
     fake.setBrowserSupported(true);
     model.commands.create.browser();
+    // Direct creation is the user action that relinquishes the cover; opening a URL is not.
+    expect(fake.getUserActionCount()).toBe(1);
     model.commands.create.browserUrl("https://example.com", { sourceBrowserId: "browser-src" });
 
     expect(fake.getUserActionCount()).toBe(1);
