@@ -404,16 +404,29 @@ async function searchChildren(input: SearchInput): Promise<RankedEntry[]> {
   const ranked = input.found;
   for await (const entry of readChildren(parent, input)) {
     if (input.signal.aborted) break;
-    if (!isPathInsideRoot(input.root, entry.resolvedPath) || !shouldDiscover(entry, discoveryInput))
-      continue;
+    if (!staysInsideRoot(entry, input.root) || !shouldDiscover(entry, discoveryInput)) continue;
     const candidate: TraversedEntry = {
       ...entry,
       visiblePath: path.join(visibleParent, entry.name),
       depth: 1,
     };
-    if (shouldSuggest(candidate, input)) ranked.push(rank(candidate, input));
+    if (!shouldSuggest(candidate, input)) continue;
+    insertRankedChild(ranked, rank(candidate, input), input.limit);
   }
   return ranked;
+}
+
+function insertRankedChild(ranked: RankedEntry[], candidate: RankedEntry, limit: number): void {
+  if (ranked.length === limit && compareRank(candidate, ranked[limit - 1]!) >= 0) return;
+  let low = 0;
+  let high = ranked.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (compareRank(candidate, ranked[middle]!) < 0) high = middle;
+    else low = middle + 1;
+  }
+  ranked.splice(low, 0, candidate);
+  if (ranked.length > limit) ranked.pop();
 }
 
 async function searchTree(
