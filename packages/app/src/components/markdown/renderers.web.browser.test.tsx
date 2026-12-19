@@ -145,13 +145,21 @@ const TEST_FORGE_WEB = { host: "github.com", referenceRepository: "paseo-app/pas
 
 function renderMarkdownWithProviders(
   text: string,
-  options: { workspaceRoot?: string; forgeShorthand?: boolean; streaming?: boolean } = {},
+  options: {
+    workspaceRoot?: string;
+    projectKind?: "git" | "non_git" | null;
+    forgeShorthand?: boolean;
+    streaming?: boolean;
+  } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let content: ReactNode = <MarkdownRenderer text={text} streaming={options.streaming} />;
-  if (options.workspaceRoot) {
+  if (options.workspaceRoot || options.projectKind) {
     content = (
-      <AssistantFileLinkResolverProvider workspaceRoot={options.workspaceRoot}>
+      <AssistantFileLinkResolverProvider
+        workspaceRoot={options.workspaceRoot}
+        projectKind={options.projectKind ?? undefined}
+      >
         {content}
       </AssistantFileLinkResolverProvider>
     );
@@ -371,6 +379,82 @@ describe("web Markdown link tooltips", () => {
     await page.getByRole("link", { name: "phone", exact: true }).hover();
     await expect.element(tooltip, { timeout: 2000 }).toBeVisible();
     await expect.element(tooltip).toHaveTextContent("tel:5550100");
+  });
+
+  it("renders bare inline code as plain text on a home or non-git root", async () => {
+    const bare = "See `standalone-paper.lua` and `/tmp/keep.ts`.";
+    renderMarkdownWithProviders(bare, { workspaceRoot: "/Users/djbclark" });
+    await expect.element(page.getByText("standalone-paper.lua", { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: "standalone-paper.lua", exact: true }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(page.getByRole("link", { name: "/tmp/keep.ts", exact: true }))
+      .toBeVisible();
+
+    renderMarkdownWithProviders(bare, { workspaceRoot: "/opt/wide", projectKind: "non_git" });
+    await expect
+      .element(page.getByRole("link", { name: "standalone-paper.lua", exact: true }))
+      .not.toBeInTheDocument();
+
+    renderMarkdownWithProviders("`standalone-paper.lua`", {
+      workspaceRoot: "/repo",
+      projectKind: "git",
+    });
+    await expect
+      .element(page.getByRole("link", { name: "standalone-paper.lua", exact: true }))
+      .toBeVisible();
+  });
+
+  it("inherits non-git kind when an inner provider omits projectKind", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    act(() =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <I18nextProvider i18n={i18n}>
+            <ToastApiProvider api={NOOP_TOAST}>
+              <AssistantFileLinkResolverProvider workspaceRoot="/srv/notes" projectKind="non_git">
+                <AssistantFileLinkResolverProvider workspaceRoot="/srv/notes">
+                  <MarkdownRenderer text="See `standalone-paper.lua`." />
+                </AssistantFileLinkResolverProvider>
+              </AssistantFileLinkResolverProvider>
+            </ToastApiProvider>
+          </I18nextProvider>
+        </QueryClientProvider>,
+      ),
+    );
+    await expect.element(page.getByText("standalone-paper.lua", { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: "standalone-paper.lua", exact: true }))
+      .not.toBeInTheDocument();
+  });
+
+  it("propagates a project-kind update through nested providers", async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const markup = (projectKind: "git" | "non_git") => (
+      <QueryClientProvider client={client}>
+        <I18nextProvider i18n={i18n}>
+          <ToastApiProvider api={NOOP_TOAST}>
+            <AssistantFileLinkResolverProvider workspaceRoot="/srv/notes" projectKind={projectKind}>
+              <AssistantFileLinkResolverProvider workspaceRoot="/srv/notes">
+                <MarkdownRenderer text="See `standalone-paper.lua`." />
+              </AssistantFileLinkResolverProvider>
+            </AssistantFileLinkResolverProvider>
+          </ToastApiProvider>
+        </I18nextProvider>
+      </QueryClientProvider>
+    );
+
+    act(() => root.render(markup("non_git")));
+    await expect.element(page.getByText("standalone-paper.lua", { exact: true })).toBeVisible();
+    await expect
+      .element(page.getByRole("link", { name: "standalone-paper.lua", exact: true }))
+      .not.toBeInTheDocument();
+
+    act(() => root.render(markup("git")));
+    await expect
+      .element(page.getByRole("link", { name: "standalone-paper.lua", exact: true }))
+      .toBeVisible();
   });
 });
 

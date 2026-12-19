@@ -658,6 +658,35 @@ it("requires workspace context for relative inline paths and escapes literal reg
   expect(pattern.test("src/ab.ts")).toBe(false);
 });
 
+it("does not link speculative inline-code paths under a home directory or a non-git root", async () => {
+  const source =
+    '`standalone-paper.lua` and `docs/paper/standalone-paper.lua` and `/tmp/keep.ts` and `~/notes.md` and `"~/notes.md"` and `"/tmp/keep.ts":12`';
+  for (const prepared of [
+    prepareMarkdownSource(source, "/Users/djbclark"),
+    prepareMarkdownSource(source, "C:/Users/djbclark"),
+    prepareMarkdownSource(source, "c:/users/djbclark"),
+    prepareMarkdownSource(source, "/opt/wide", { projectKind: "non_git" }),
+  ]) {
+    const tree = recognizeTextLinks(
+      await parseMarkdown(prepared.render(), { latexMath: false }),
+      prepared.linkRecognition.text,
+      prepared.linkRecognition.inlineCode,
+    );
+    const links: string[] = [];
+    function collect(node: ASTNode) {
+      if (node.type === "Link") links.push(String(node.attributes?.url));
+      node.children?.forEach(collect);
+    }
+    collect(tree);
+    expect(links).toEqual(["/tmp/keep.ts", "~/notes.md", '"~/notes.md"', '"/tmp/keep.ts":12']);
+  }
+
+  const gitWorkspace = prepareMarkdownSource("`standalone-paper.lua`", "/repo", {
+    projectKind: "git",
+  });
+  expect(gitWorkspace.linkRecognition.inlineCode.test("standalone-paper.lua")).toBe(true);
+});
+
 it("recognizes bare Unicode filenames and preserves inline-code URLs", () => {
   const prepared = prepareMarkdownSource("Read 说明.md, or `https://example.com`.");
   expect([..."说明.md,".matchAll(prepared.linkRecognition.text)].map(([text]) => text)).toEqual([

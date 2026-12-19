@@ -27,6 +27,11 @@ export interface AssistantFileLinkResolverConfig {
   /** The workspace the Markdown belongs to, for actions that change its panes. */
   workspace?: WorkspaceRef;
   workspaceRoot?: string;
+  /**
+   * `non_git` workspaces are broad directories. Speculative inline-code paths
+   * are not linkified there; see `prepareMarkdownSource`.
+   */
+  projectKind?: "git" | "non_git" | "directory" | null;
   relativePathBase?: string;
   onOpenWorkspaceFile?: (target: InlinePathTarget, disposition: OpenFileDisposition) => void;
   onOpenBrowserUrl?: (url: string) => void;
@@ -40,6 +45,8 @@ export interface AssistantFileLinkResolverProviderProps extends AssistantFileLin
 export interface AssistantFileLinkResolverContextValue {
   configRef: MutableRefObject<AssistantFileLinkResolverConfig>;
   getDirectorySuggestions: GetDirectorySuggestions;
+  /** Part of the value identity: when it changes, nested providers and parts must re-read it. */
+  projectKind: AssistantFileLinkResolverConfig["projectKind"];
 }
 
 const AssistantFileLinkResolverContext =
@@ -62,17 +69,22 @@ export function AssistantFileLinkResolverProvider({
   serverId,
   workspace,
   workspaceRoot,
+  projectKind,
   relativePathBase,
   onOpenWorkspaceFile,
   onOpenBrowserUrl,
   toast,
   children,
 }: AssistantFileLinkResolverProviderProps) {
+  // An inner provider that omits projectKind must not hide the workspace's kind.
+  const inheritedProjectKind = useContext(AssistantFileLinkResolverContext)?.projectKind;
+  const resolvedProjectKind = projectKind === undefined ? inheritedProjectKind : projectKind;
   const configRef = useRef<AssistantFileLinkResolverConfig>({
     client,
     serverId,
     workspace,
     workspaceRoot,
+    projectKind: resolvedProjectKind,
     relativePathBase,
     onOpenWorkspaceFile,
     onOpenBrowserUrl,
@@ -83,6 +95,7 @@ export function AssistantFileLinkResolverProvider({
     serverId,
     workspace,
     workspaceRoot,
+    projectKind: resolvedProjectKind,
     relativePathBase,
     onOpenWorkspaceFile,
     onOpenBrowserUrl,
@@ -100,8 +113,8 @@ export function AssistantFileLinkResolverProvider({
   }, []);
 
   const value = useMemo<AssistantFileLinkResolverContextValue>(
-    () => ({ configRef, getDirectorySuggestions }),
-    [getDirectorySuggestions],
+    () => ({ configRef, getDirectorySuggestions, projectKind: resolvedProjectKind }),
+    [getDirectorySuggestions, resolvedProjectKind],
   );
 
   return (
@@ -121,6 +134,7 @@ export type { AssistantFileLinkContext };
 const EMPTY_CONTEXT: AssistantFileLinkResolverContextValue = {
   configRef: { current: {} },
   getDirectorySuggestions: async () => ({ entries: [], error: null }),
+  projectKind: undefined,
 };
 
 export function useAssistantFileLinkEnvironment() {

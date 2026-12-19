@@ -1,6 +1,7 @@
 import { pluginOverviewUrl } from "@getpaseo/protocol/plugin-overview";
-import { classifyAssistantFileLink } from "@/assistant-file-links";
+import { classifyAssistantFileLink, normalizePathToken } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
+import { isAbsolutePath } from "@/utils/path";
 import { CELL_LINE_BREAK, normalizeMarkdownHtml } from "./html";
 import { adaptMarkdownMath, isOffsetInRanges } from "./math";
 import { gfmTable } from "micromark-extension-gfm-table";
@@ -145,12 +146,38 @@ function linkMetadata(inlineCodePaths: ReadonlySet<string>, forgeReferencePatter
   };
 }
 
+function isHomeDirectoryWorkspaceRoot(workspaceRoot: string | undefined): boolean {
+  if (!workspaceRoot) return false;
+  const normalized = workspaceRoot.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  if (normalized === "~" || normalized === "/root") return true;
+  return (
+    /^\/(?:Users|home)\/[^/]+$/.test(normalized) || /^[A-Za-z]:\/Users\/[^/]+$/i.test(normalized)
+  );
+}
+
+/** Bare and relative inline-code paths. Absolute, `~/`, and `file:` targets stay direct. */
+function isSpeculativeInlineCodeToken(value: string): boolean {
+  // The parser strips path quoting before classifying; normalize the same way so
+  // quoted absolute and home-relative targets stay direct links.
+  const trimmed = normalizePathToken(value);
+  if (!trimmed || trimmed === "~" || trimmed.startsWith("~/")) {
+    return false;
+  }
+  if (isAbsolutePath(trimmed) || /^file:/i.test(trimmed)) return false;
+  return true;
+}
+
 function collectInlineCodePaths(
   source: string,
   workspaceRoot?: string,
   commandNames?: ReadonlySet<string>,
+  projectKind?: "git" | "non_git" | "directory" | null,
 ): ReadonlySet<string> {
   const paths = new Set<string>();
+  // A home directory or a non-git root is too wide for a suffix search. Do not
+  // guess that inline code names a file there; authored links are unchanged.
+  const suppressSpeculative =
+    projectKind === "non_git" || isHomeDirectoryWorkspaceRoot(workspaceRoot);
   const previousEnds = new Map<number, number>();
   // Collect candidates between consecutive runs of equal length. The engine owns
   // Markdown context (escapes, fences, authored links); extra candidates are harmless
@@ -167,8 +194,9 @@ function collectInlineCodePaths(
       value = value.slice(1, -1);
     }
     const classification = classifyAssistantFileLink(value, { workspaceRoot });
+    const speculative = suppressSpeculative && isSpeculativeInlineCodeToken(value);
     if (
-      (classification && classification.kind !== "external") ||
+      (classification && classification.kind !== "external" && !speculative) ||
       (value.startsWith("/") && commandNames?.has(value.slice(1)))
     )
       paths.add(value);
@@ -238,6 +266,8 @@ export function prepareMarkdownSource(
      *   nothing is recognized as a local file path.
      */
     destinations?: MarkdownDestinations;
+    /** From the workspace. `non_git` skips speculative inline-code file links. */
+    projectKind?: "git" | "non_git" | "directory" | null;
   } = {},
 ) {
   source = normalizeMarkdownHtml(source);
@@ -260,7 +290,7 @@ export function prepareMarkdownSource(
         linkSource: markdownLinkSource,
       }
     : linkMetadata(
-        collectInlineCodePaths(source, workspaceRoot, options.commandNames),
+        collectInlineCodePaths(source, workspaceRoot, options.commandNames, options.projectKind),
         options.forgeReferencePattern,
       );
   const edits: { start: number; end: number; text: string }[] = [];

@@ -1,6 +1,7 @@
 export {
   classifyAssistantFileLink,
   normalizeInlinePathTarget,
+  normalizePathToken,
   type InlinePathTarget,
 } from "./parse";
 export {
