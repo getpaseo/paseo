@@ -7,6 +7,7 @@ import { createTestLogger } from "../../../../../test-utils/test-logger.js";
 import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
 import { ProviderSubagentStore } from "../../../provider-subagents/store.js";
 import { AgentTimeline } from "../../../timeline/index.js";
+import { PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS } from "../../../provider-refresh-schedule.js";
 import type { V2RuntimeAcquireOptions } from "./runtime.js";
 import { OpenCodeV2AgentClient } from "./agent.js";
 import { OpenCodeV2Session } from "./session.js";
@@ -99,6 +100,41 @@ describe("OpenCode v2 session lifecycle", () => {
     await client.fetchCatalog({ scope: "workspace", cwd: "/tmp/project", force: false });
     expect(refreshed).toEqual(["/tmp/project"]);
     await client.shutdown();
+  });
+  test("reloads a fetched location again once the reload interval passes, without a forced fetch", async () => {
+    const harness = new V2Harness();
+    const refreshed: string[] = [];
+    harness.connection.refreshLocation = async (directory) => {
+      refreshed.push(directory);
+    };
+    harness.api.model.list = async () => ({ location: harness.info.location, data: [] });
+    harness.api.provider.list = async () => ({
+      location: harness.info.location,
+      data: [{ id: "test", name: "Test", activation: "enabled", package: "test" }],
+    });
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    let now = 1_000_000;
+    const dateNow = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      // The first fetch establishes the location inventory; passive refetches inside the
+      // interval must not reload it again.
+      await client.fetchCatalog({ scope: "workspace", cwd: "/tmp/project", force: false });
+      await client.fetchCatalog({ scope: "workspace", cwd: "/tmp/project", force: false });
+      expect(refreshed).toEqual([]);
+      // Once the interval passes, the next passive fetch reloads the location so on-disk
+      // config changes (e.g. newly enabled providers) become visible without a manual refresh.
+      now += PROVIDER_BACKGROUND_REFRESH_INTERVAL_MS;
+      await client.fetchCatalog({ scope: "workspace", cwd: "/tmp/project", force: false });
+      expect(refreshed).toEqual(["/tmp/project"]);
+      await client.fetchCatalog({ scope: "workspace", cwd: "/tmp/project", force: false });
+      expect(refreshed).toEqual(["/tmp/project"]);
+    } finally {
+      dateNow.mockRestore();
+      await client.shutdown();
+    }
   });
   test("rejects a live auto_accept the creation schema would reject", async () => {
     const harness = new V2Harness();
