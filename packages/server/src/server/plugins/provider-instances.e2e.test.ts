@@ -163,16 +163,18 @@ test("a plugin provider's instance fails closed without its secret, then launche
   });
   await client.connect();
 
-  async function workEntry() {
+  async function snapshotEntry(provider: string) {
     const snapshot = await client.getProvidersSnapshot();
-    return snapshot.entries.find((entry) => entry.provider === WORK_PROVIDER);
+    return snapshot.entries.find((entry) => entry.provider === provider);
   }
-  async function settledWorkEntry() {
-    let entry = await workEntry();
+  const workEntry = () => snapshotEntry(WORK_PROVIDER);
+  const settledWorkEntry = () => settledEntry(WORK_PROVIDER);
+  async function settledEntry(provider: string) {
+    let entry = await snapshotEntry(provider);
     await expect
       .poll(
         async () => {
-          entry = await workEntry();
+          entry = await snapshotEntry(provider);
           return entry?.status;
         },
         { timeout: 20_000 },
@@ -210,6 +212,8 @@ test("a plugin provider's instance fails closed without its secret, then launche
     "token",
   ]);
   // Both the base provider and the instance need an API key, so neither may connect without one.
+  // The base provider's check is separate from the instance's, so wait for it to settle too.
+  await settledEntry(BASE_PROVIDER);
   expect((await readLog(logPath)).filter((entry) => entry.connect)).toEqual([]);
 
   // Saving the secret never echoes it, and the next check launches the instance.

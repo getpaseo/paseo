@@ -336,7 +336,7 @@ test("a replaced instance client with no sessions is shut down at once", async (
 test("a replaced instance client is shut down when its only session fails to open", async () => {
   let retireWhileOpening: () => void = () => {};
   const harness = createProviderHarness({
-    handleInput(input) {
+    async handleInput(input) {
       if (input.type !== "session.open") return false;
       retireWhileOpening();
       throw new Error("open failed");

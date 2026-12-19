@@ -594,24 +594,15 @@ export class ProviderSnapshotManager {
     return Boolean(settings?.env || settings?.command || definition.configuration?.instance);
   }
 
-  private async tryResolveUsageLaunch(provider: AgentProvider, client: AgentClient) {
-    try {
-      return await client.resolveUsageLaunch?.();
-    } catch (error) {
-      this.logger.warn(
-        { provider, err: error },
-        "Failed to resolve provider launch for usage discovery",
-      );
-      return undefined;
-    }
-  }
-
   private async describeUsageEnvironment(
     provider: AgentProvider,
   ): Promise<ProviderUsageEnvironment | null> {
     const definition = this.generation.definitions[provider];
     if (!definition?.enabled || !this.configuresLaunch(definition)) return null;
     const baseProvider = definition.derivedFromProviderId ?? provider;
+    // Taken with the definition, before any hook is awaited: a config change while a hook runs
+    // installs a new generation, and the new client must not answer for the old settings.
+    const client = this.ensureClient(provider, definition);
     let runtimeSettings: ProviderRuntimeSettings | undefined;
     try {
       runtimeSettings = await definition.launchRuntimeSettings();
@@ -620,8 +611,17 @@ export class ProviderSnapshotManager {
       this.logger.warn({ provider, err: error }, "Skipping provider instance for usage discovery");
       return null;
     }
-    const client = this.ensureClient(provider, definition);
-    const resolvedLaunch = await this.tryResolveUsageLaunch(provider, client);
+    let resolvedLaunch: Awaited<ReturnType<NonNullable<AgentClient["resolveUsageLaunch"]>>>;
+    try {
+      resolvedLaunch = await client.resolveUsageLaunch?.();
+    } catch (error) {
+      this.logger.warn(
+        { provider, err: error },
+        "Failed to resolve provider launch for usage discovery",
+      );
+      // An instance whose configuration was replaced while it resolved has no launch to fall back to.
+      if (definition.configuration?.instance) return null;
+    }
     const env = resolvedLaunch?.env ?? createProviderEnv({ baseEnv: process.env, runtimeSettings });
     let launch: ProviderUsageEnvironment["launch"];
     if (resolvedLaunch) {

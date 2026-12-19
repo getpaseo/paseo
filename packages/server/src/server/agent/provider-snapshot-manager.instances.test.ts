@@ -135,7 +135,8 @@ describe("provider snapshot manager instances", () => {
     expect(await manager.resolveTargetUsageScope({ provider: "work" })).toBeNull();
   });
 
-  test("a usage scope resolved across a config change is discarded, and the next one uses the new configuration", async () => {
+  /** An instance whose first launch waits in its prepare hook; `edit` swaps its env key mid-wait. */
+  async function instanceWaitingToPrepare() {
     const preparing = Promise.withResolvers<void>();
     const finishPreparing = Promise.withResolvers<void>();
     manager.replacePluginProviders([
@@ -149,24 +150,44 @@ describe("provider snapshot manager instances", () => {
         }),
       ),
     ]);
-    manager.applyMutableProviderConfig({
-      work: { extends: "inst", label: "Work", env: { MARK: "old" } },
-    });
+    const configure = (env: Record<string, string>) =>
+      manager.applyMutableProviderConfig({ work: { extends: "inst", label: "Work", env } });
+    configure({ OLD_KEY: "1" });
     await manager.setInstanceSecrets("work", { apiKey: "sk" });
+    return {
+      started: preparing.promise,
+      editAndResume: (env: Record<string, string>) => {
+        configure(env);
+        finishPreparing.resolve();
+      },
+    };
+  }
 
+  test("a usage scope resolved across a config change is discarded, and the next one uses the new configuration", async () => {
+    const instance = await instanceWaitingToPrepare();
     const scope = manager.resolveTargetUsageScope({ provider: "work" });
-    await preparing.promise;
-    manager.applyMutableProviderConfig({
-      work: { extends: "inst", label: "Work", env: { MARK: "new" } },
-    });
-    finishPreparing.resolve();
+    await instance.started;
+    instance.editAndResume({ NEW_KEY: "1" });
 
     // The superseded configuration's scope is discarded, never mixed with the new one.
     await expect(scope).resolves.toBeNull();
     await expect(manager.resolveTargetUsageScope({ provider: "work" })).resolves.toMatchObject({
-      env: { MARK: "new" },
-      launch: { env: { MARK: "new" } },
+      env: { NEW_KEY: "1" },
+      launch: { env: { NEW_KEY: "1" } },
     });
+  });
+
+  test("usage discovery across a config change skips the superseded entry, and the next call uses the new keys", async () => {
+    const instance = await instanceWaitingToPrepare();
+    const discovery = manager.listProviderEnvironments();
+    await instance.started;
+    instance.editAndResume({ NEW_KEY: "1" });
+
+    await expect(discovery).resolves.toEqual([]);
+    const [next] = await manager.listProviderEnvironments();
+    expect(next.configuredEnvKeys).toContain("NEW_KEY");
+    expect(next.configuredEnvKeys).not.toContain("OLD_KEY");
+    expect(next.env).toMatchObject({ NEW_KEY: "1" });
   });
 
   test("an unrelated config change leaves a working instance working", async () => {
