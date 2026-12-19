@@ -570,35 +570,39 @@ function resolveFenceState(
 
 function splitTableCells(row: string): { cells: string[]; endsWithUnescapedPipe: boolean } {
   const trimmed = row.trim();
+  const len = trimmed.length;
   const cells: string[] = [];
-  let current = "";
-  let escaped = false;
+  let i = 0;
   let endsWithUnescapedPipe = false;
 
-  for (let i = 0; i < trimmed.length; i++) {
-    const ch = trimmed[i];
+  if (len > 0 && trimmed.charCodeAt(0) === 124) {
+    if (len === 1) {
+      return { cells, endsWithUnescapedPipe: true };
+    }
+    i = 1;
+  }
+
+  let cellStart = i;
+  let escaped = false;
+  for (; i < len; i++) {
+    const code = trimmed.charCodeAt(i);
     if (escaped) {
-      current += ch;
       escaped = false;
       continue;
     }
-    if (ch === "\\") {
-      current += ch;
+    if (code === 92) {
       escaped = true;
       continue;
     }
-    if (ch === "|") {
-      cells.push(current);
-      current = "";
-      if (i === trimmed.length - 1) endsWithUnescapedPipe = true;
-      continue;
+    if (code === 124) {
+      cells.push(trimmed.slice(cellStart, i));
+      cellStart = i + 1;
+      if (i === len - 1) endsWithUnescapedPipe = true;
     }
-    current += ch;
   }
-  cells.push(current);
-
-  if (trimmed.startsWith("|") && cells.length > 0) cells.shift();
-  if (endsWithUnescapedPipe && cells.length > 0) cells.pop();
+  if (!endsWithUnescapedPipe) {
+    cells.push(trimmed.slice(cellStart));
+  }
   return { cells, endsWithUnescapedPipe };
 }
 
@@ -610,23 +614,74 @@ function isPotentialTableSeparator(rest: string): boolean {
   return /^[ \t|:-]+$/.test(rest);
 }
 
-/** Collect contiguous trailing `|`-prefixed lines in the same quote container in O(table rows). */
-function collectTrailingTableLines(source: string, quoteDepth: number): LineSlice[] {
-  const collected: LineSlice[] = [];
-  let cursor = source.length;
+interface TrailingTableScan {
+  count: number;
+  firstStart: number;
+  firstContentEnd: number;
+  firstAfterQuotes: number;
+  secondStart: number;
+  secondContentEnd: number;
+  secondAfterQuotes: number;
+}
+
+/** Collect contiguous trailing `|`-prefixed lines in the same quote container in O(table rows) without per-row slicing. */
+function collectTrailingTableLines(
+  source: string,
+  quoteDepth: number,
+  last: LineSlice,
+  lastAfterQuotes: number,
+): TrailingTableScan {
+  let count = 1;
+  let firstStart = last.start;
+  let firstContentEnd = last.contentEnd;
+  let firstAfterQuotes = lastAfterQuotes;
+  let secondStart = -1;
+  let secondContentEnd = -1;
+  let secondAfterQuotes = -1;
+
+  let cursor = last.start;
   while (cursor > 0) {
-    const line = prevLineSlice(source, cursor);
-    if (!line) break;
-    const text = lineText(source, line);
-    const q = stripBlockquotes(text);
-    if (q.quoteDepth !== quoteDepth) break;
-    const { spaces, offset } = measureIndent(text, q.offset);
-    if (spaces > 3 || text[offset] !== "|") break;
-    collected.push(line);
-    cursor = line.start;
+    let contentEnd = cursor;
+    if (source.charCodeAt(contentEnd - 1) === 10) {
+      contentEnd--;
+      if (contentEnd > 0 && source.charCodeAt(contentEnd - 1) === 13) contentEnd--;
+    } else if (source.charCodeAt(contentEnd - 1) === 13) {
+      contentEnd--;
+    }
+    const prevLf = source.lastIndexOf("\n", contentEnd - 1);
+    const prevCr = lastCrInRange(source, prevLf + 1, contentEnd);
+    const start = Math.max(prevLf, prevCr) + 1;
+
+    let afterQuotes: number;
+    if (quoteDepth === 0 && start < contentEnd && source.charCodeAt(start) === 124) {
+      afterQuotes = start;
+    } else {
+      const q = stripBlockquotesAt(source, start, contentEnd);
+      if (q.quoteDepth !== quoteDepth) break;
+      const { spaces, offset } = measureIndentAt(source, q.offset, contentEnd);
+      if (spaces > 3 || offset >= contentEnd || source.charCodeAt(offset) !== 124) break;
+      afterQuotes = q.offset;
+    }
+
+    secondStart = firstStart;
+    secondContentEnd = firstContentEnd;
+    secondAfterQuotes = firstAfterQuotes;
+    firstStart = start;
+    firstContentEnd = contentEnd;
+    firstAfterQuotes = afterQuotes;
+    count++;
+    cursor = start;
   }
-  collected.reverse();
-  return collected;
+
+  return {
+    count,
+    firstStart,
+    firstContentEnd,
+    firstAfterQuotes,
+    secondStart,
+    secondContentEnd,
+    secondAfterQuotes,
+  };
 }
 
 function isValidTableSeparator(
@@ -650,41 +705,42 @@ function isValidTableSeparator(
 function stabilizeTrailingTable(source: string, endsWithNewline: boolean): string | null {
   const last = prevLineSlice(source, source.length);
   if (!last) return null;
-  const lastText = lineText(source, last);
-  const lastQuote = stripBlockquotes(lastText);
-  if (isBlankRest(lastText, lastQuote.offset)) return null;
+  const lastQuote = stripBlockquotesAt(source, last.start, last.contentEnd);
+  if (isBlankRange(source, lastQuote.offset, last.contentEnd)) return null;
 
-  const { spaces: lastSpaces, offset: lastOffset } = measureIndent(lastText, lastQuote.offset);
-  if (lastSpaces > 3 || lastText[lastOffset] !== "|") return null;
+  const { spaces: lastSpaces, offset: lastOffset } = measureIndentAt(
+    source,
+    lastQuote.offset,
+    last.contentEnd,
+  );
+  if (lastSpaces > 3 || lastOffset >= last.contentEnd || source.charCodeAt(lastOffset) !== 124) {
+    return null;
+  }
 
-  const tableLines = collectTrailingTableLines(source, lastQuote.quoteDepth);
-  if (tableLines.length === 0) return null;
-  if (tableLines.length === 1) return source.slice(0, tableLines[0].start);
+  const table = collectTrailingTableLines(source, lastQuote.quoteDepth, last, lastQuote.offset);
+  if (table.count === 1) return source.slice(0, table.firstStart);
 
-  const restAt = (line: LineSlice) => {
-    const text = lineText(source, line);
-    return text.slice(stripBlockquotes(text).offset).trim();
-  };
-  const header = splitTableCells(restAt(tableLines[0]));
-  const sepRest = restAt(tableLines[1]);
+  const sepRest = source.slice(table.secondAfterQuotes, table.secondContentEnd).trim();
   if (!isPotentialTableSeparator(sepRest)) return null;
 
+  const headerRest = source.slice(table.firstAfterQuotes, table.firstContentEnd).trim();
+  const header = splitTableCells(headerRest);
   const sep = isValidTableSeparator(header.cells.length, sepRest);
-  if (tableLines.length === 2) {
+  if (table.count === 2) {
     const complete =
       sep.valid && (endsWithNewline || !header.endsWithUnescapedPipe || sep.endsWithUnescapedPipe);
-    return complete ? source : source.slice(0, tableLines[0].start);
+    return complete ? source : source.slice(0, table.firstStart);
   }
   if (!sep.valid) return null;
   if (endsWithNewline) return source;
 
-  const lastRowLine = tableLines[tableLines.length - 1];
-  const lastRow = splitTableCells(restAt(lastRowLine));
+  const lastRowRest = source.slice(lastQuote.offset, last.contentEnd).trim();
+  const lastRow = splitTableCells(lastRowRest);
   const lastRowComplete =
     header.endsWithUnescapedPipe &&
     lastRow.endsWithUnescapedPipe &&
     lastRow.cells.length >= header.cells.length;
-  return lastRowComplete ? source : source.slice(0, lastRowLine.start);
+  return lastRowComplete ? source : source.slice(0, last.start);
 }
 
 function isAdmonitionPrefix(rest: string): boolean {
@@ -752,9 +808,10 @@ function isParagraphLineForSetext(
   return true;
 }
 
-function peelListMarkers(
-  text: string,
+function peelListMarkersAt(
+  source: string,
   from: number,
+  limit: number,
 ): {
   cursor: number;
   peeledList: boolean;
@@ -763,15 +820,41 @@ function peelListMarkers(
   let cursor = from;
   let peeledList = false;
   let lastListChar = "";
-  let marker = matchListMarker(text, cursor);
+  let marker = matchListMarkerAt(source, cursor, limit, Number.POSITIVE_INFINITY);
   while (marker) {
-    const firstNonSpace = measureIndent(text, cursor).offset;
-    lastListChar = text[firstNonSpace] ?? "";
+    lastListChar = marker.markerChar;
     peeledList = true;
     cursor = marker.markerEnd;
-    marker = matchListMarker(text, cursor);
+    marker = matchListMarkerAt(source, cursor, limit, Number.POSITIVE_INFINITY);
   }
   return { cursor, peeledList, lastListChar };
+}
+
+function peelListMarkers(
+  text: string,
+  from: number,
+): {
+  cursor: number;
+  peeledList: boolean;
+  lastListChar: string;
+} {
+  return peelListMarkersAt(text, from, text.length);
+}
+
+function isThematicBreakAt(source: string, from: number, limit: number): boolean {
+  if (from >= limit) return false;
+  const marker = source.charCodeAt(from);
+  if (marker !== 45 && marker !== 42 && marker !== 95) return false;
+  let count = 0;
+  for (let i = from; i < limit; i++) {
+    const c = source.charCodeAt(i);
+    if (c === marker) {
+      count++;
+    } else if (c !== 32 && c !== 9) {
+      return false;
+    }
+  }
+  return count >= 3;
 }
 
 function isIncompleteBlockMarker(rest: string): boolean {
@@ -861,57 +944,102 @@ function isAsciiWordChar(ch: string | undefined): boolean {
   );
 }
 
+function matchAtxHeadingContentStart(source: string, offset: number, limit: number): number {
+  let hashEnd = offset;
+  while (hashEnd < limit && source.charCodeAt(hashEnd) === 35 && hashEnd - offset < 7) {
+    hashEnd++;
+  }
+  const hashCount = hashEnd - offset;
+  if (hashCount < 1 || hashCount > 6 || hashEnd >= limit) return -1;
+  let wsEnd = hashEnd;
+  while (wsEnd < limit && (source.charCodeAt(wsEnd) === 32 || source.charCodeAt(wsEnd) === 9)) {
+    wsEnd++;
+  }
+  return wsEnd > hashEnd ? wsEnd : -1;
+}
+
+function skipTaskMarkerAt(source: string, from: number, limit: number): number {
+  if (from + 3 >= limit || source.charCodeAt(from) !== 91 || source.charCodeAt(from + 2) !== 93) {
+    return from;
+  }
+  const mid = source.charCodeAt(from + 1);
+  if (mid !== 32 && mid !== 120 && mid !== 88) return from;
+  let wsEnd = from + 3;
+  while (wsEnd < limit && (source.charCodeAt(wsEnd) === 32 || source.charCodeAt(wsEnd) === 9)) {
+    wsEnd++;
+  }
+  return wsEnd > from + 3 ? wsEnd : from;
+}
+
+function isListMarkerStartCode(code: number): boolean {
+  return code === 45 || code === 42 || code === 43 || (code >= 48 && code <= 57);
+}
+
+function recordLineContentStart(
+  map: Map<number, number> | null,
+  lineStart: number,
+  contentOffset: number,
+): Map<number, number> | null {
+  if (contentOffset === lineStart) return map;
+  const target = map ?? new Map<number, number>();
+  target.set(lineStart, contentOffset);
+  return target;
+}
+
 /** Find the start offset of the current inline block by walking backwards in O(current block). */
 function findActiveInlineBlockStart(
   source: string,
   lastClosedFenceLineStart: number,
-): { blockStart: number; lineContentStarts: Map<number, number> } {
-  const lineContentStarts = new Map<number, number>();
+): { blockStart: number; lineContentStarts: Map<number, number> | null } {
+  let lineContentStarts: Map<number, number> | null = null;
   const last = prevLineSlice(source, source.length);
   if (!last) return { blockStart: 0, lineContentStarts };
 
-  const lastQ = stripBlockquotes(lineText(source, last));
+  const lastQ = stripBlockquotesAt(source, last.start, last.contentEnd);
+  const lastQuoteDepth = lastQ.quoteDepth;
   let blockStart = source.length;
   let cursor = source.length;
   let isLast = true;
 
   while (cursor > 0) {
-    const line = prevLineSlice(source, cursor);
-    if (!line) break;
-    if (line.start === lastClosedFenceLineStart) break;
+    const line = isLast ? last : prevLineSlice(source, cursor);
+    if (!line || line.start === lastClosedFenceLineStart) break;
 
-    const text = lineText(source, line);
-    const q = stripBlockquotes(text);
-    if (q.quoteDepth !== lastQ.quoteDepth || isBlankRest(text, q.offset)) break;
+    const q = isLast ? lastQ : stripBlockquotesAt(source, line.start, line.contentEnd);
+    if (q.quoteDepth !== lastQuoteDepth || isBlankRange(source, q.offset, line.contentEnd)) break;
 
-    const rest = text.slice(q.offset);
-    const { spaces, offset } = measureIndent(rest, 0);
-    const trimmed = rest.slice(offset);
+    const { spaces, offset } = measureIndentAt(source, q.offset, line.contentEnd);
+    const firstCode = source.charCodeAt(offset);
 
-    if (spaces <= 3 && /^#{1,6}[ \t]+/.test(trimmed)) {
-      if (isLast) {
-        const headingMatch = /^#{1,6}[ \t]+/.exec(trimmed)!;
-        const contentOffset = line.start + q.offset + offset + headingMatch[0].length;
-        lineContentStarts.set(line.start, contentOffset);
-        return { blockStart: contentOffset, lineContentStarts };
+    if (spaces <= 3 && firstCode === 35) {
+      const headingStart = matchAtxHeadingContentStart(source, offset, line.contentEnd);
+      if (headingStart !== -1) {
+        if (!isLast) break;
+        lineContentStarts = recordLineContentStart(lineContentStarts, line.start, headingStart);
+        return { blockStart: headingStart, lineContentStarts };
       }
+    } else if (
+      spaces <= 3 &&
+      (firstCode === 124 || isThematicBreakAt(source, offset, line.contentEnd))
+    ) {
       break;
     }
-    if (spaces <= 3 && /^(?:([-*_])(?:[ \t]*\1){2,})[ \t]*$/.test(trimmed)) break;
-    if (spaces <= 3 && trimmed.startsWith("|")) break;
 
-    const { cursor: afterList, peeledList } = peelListMarkers(text, q.offset);
-    if (peeledList) {
-      let contentCursor = afterList;
-      const taskMatch = /^\[[ xX]\][ \t]+/.exec(text.slice(contentCursor));
-      if (taskMatch) contentCursor += taskMatch[0].length;
-      const contentOffset = line.start + contentCursor;
-      lineContentStarts.set(line.start, contentOffset);
-      return { blockStart: contentOffset, lineContentStarts };
+    if (isListMarkerStartCode(firstCode)) {
+      const { cursor: afterList, peeledList } = peelListMarkersAt(
+        source,
+        q.offset,
+        line.contentEnd,
+      );
+      if (peeledList) {
+        const contentOffset = skipTaskMarkerAt(source, afterList, line.contentEnd);
+        lineContentStarts = recordLineContentStart(lineContentStarts, line.start, contentOffset);
+        return { blockStart: contentOffset, lineContentStarts };
+      }
     }
 
-    const contentOffset = line.start + q.offset;
-    lineContentStarts.set(line.start, contentOffset);
+    const contentOffset = q.offset;
+    lineContentStarts = recordLineContentStart(lineContentStarts, line.start, contentOffset);
     blockStart = contentOffset;
     cursor = line.start;
     isLast = false;
@@ -989,19 +1117,52 @@ function findMatchingDestinationParen(source: string, openPos: number): number {
   return -1;
 }
 
-function isKnownHtmlTagPrefix(fragment: string): boolean {
-  if (fragment.includes("\n") || fragment.includes(">")) return false;
-  if (fragment === "</") return true;
-  const match = /^<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(?:$|[\s/])/.exec(fragment);
-  if (!match) return false;
-  const closing = match[1] === "/";
-  const name = match[2].toLowerCase();
-  if (KNOWN_HTML_TAGS.has(name)) return true;
-  if (fragment.length === 1 + match[1].length + name.length) {
-    if (closing || name.length >= 2) {
-      for (const tag of KNOWN_HTML_TAGS) {
-        if (tag.startsWith(name)) return true;
-      }
+const COMPLETE_HTML_TAG_RE =
+  /<(?:[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*|\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?)>/y;
+
+function isAsciiLetterCode(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isHtmlTagNameCharCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 45
+  );
+}
+
+function isHtmlTagBoundaryCharAt(source: string, index: number): boolean {
+  const code = source.charCodeAt(index);
+  if (code === 10) return false;
+  if (code === 47 || code === 32 || code === 9 || code === 13 || code === 11 || code === 12) {
+    return true;
+  }
+  return code >= 128 && /\s/.test(source[index]);
+}
+
+function isKnownHtmlTagPrefixAt(source: string, i: number): boolean {
+  const len = source.length;
+  const next = source.charCodeAt(i + 1);
+  if (next === 47 && i + 2 === len) return true;
+  const closing = next === 47;
+  const nameStart = i + 1 + (closing ? 1 : 0);
+  if (nameStart >= len || !isAsciiLetterCode(source.charCodeAt(nameStart))) return false;
+
+  let nameEnd = nameStart + 1;
+  while (nameEnd < len && isHtmlTagNameCharCode(source.charCodeAt(nameEnd))) {
+    nameEnd++;
+  }
+  if (nameEnd < len && !isHtmlTagBoundaryCharAt(source, nameEnd)) return false;
+
+  const name = source.slice(nameStart, nameEnd).toLowerCase();
+  if (KNOWN_HTML_TAGS.has(name)) {
+    return source.indexOf("\n", nameEnd) === -1 && source.indexOf(">", nameEnd) === -1;
+  }
+  if (nameEnd === len && (closing || name.length >= 2)) {
+    for (const tag of KNOWN_HTML_TAGS) {
+      if (tag.startsWith(name)) return true;
     }
   }
   return false;
@@ -1088,23 +1249,34 @@ function closeMatchingEmph(stack: InlineStackEntry[], ch: "*" | "_" | "~", runLe
 }
 
 function scanHtmlToken(source: string, i: number, state: InlineScanState): number | null {
-  if (source.startsWith("<!--", i)) {
-    const closeComment = source.indexOf("-->", i + 4);
-    if (closeComment !== -1) return closeComment + 3;
-    state.openHtmlPos = i;
-    return null;
+  const len = source.length;
+  if (i + 1 >= len) return i + 1;
+
+  const next = source.charCodeAt(i + 1);
+  if (next === 33) {
+    if (i + 3 < len && source.charCodeAt(i + 2) === 45 && source.charCodeAt(i + 3) === 45) {
+      const closeComment = source.indexOf("-->", i + 4);
+      if (closeComment !== -1) return closeComment + 3;
+      state.openHtmlPos = i;
+      return null;
+    }
+    if (i + 2 === len || (i + 3 === len && source.charCodeAt(i + 2) === 45)) {
+      state.openHtmlPos = i;
+      return null;
+    }
+    return i + 1;
   }
-  const tail = source.slice(i);
-  if (tail === "<!" || tail === "<!-") {
-    state.openHtmlPos = i;
-    return null;
+
+  if (next !== 47 && !isAsciiLetterCode(next)) {
+    return i + 1;
   }
-  const completeTag =
-    /^<(?:[a-zA-Z][a-zA-Z0-9+.-]{1,31}:[^\s<>]*|\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?)>/.exec(
-      tail,
-    );
-  if (completeTag) return i + completeTag[0].length;
-  if (isKnownHtmlTagPrefix(tail)) {
+
+  COMPLETE_HTML_TAG_RE.lastIndex = i;
+  if (COMPLETE_HTML_TAG_RE.test(source)) {
+    return COMPLETE_HTML_TAG_RE.lastIndex;
+  }
+
+  if (isKnownHtmlTagPrefixAt(source, i)) {
     state.openHtmlPos = i;
     return null;
   }
@@ -1437,11 +1609,11 @@ function stepInlineScanner(
   source: string,
   i: number,
   blockStart: number,
-  lineContentStarts: ReadonlyMap<number, number>,
+  lineContentStarts: ReadonlyMap<number, number> | null,
   state: InlineScanState,
 ): number | null {
   const ch = source[i];
-  if (ch === "\n") return lineContentStarts.get(i + 1) ?? i + 1;
+  if (ch === "\n") return lineContentStarts?.get(i + 1) ?? i + 1;
   if (ch === "\\") return scanInlineBackslashToken(source, i, state);
   if (ch === "$") return scanInlineDollarToken(source, i, state);
   if (ch === "`") return scanBacktickToken(source, i, state);
@@ -1458,7 +1630,7 @@ function stepInlineScanner(
 function stabilizeInlineBlock(
   source: string,
   blockStart: number,
-  lineContentStarts: ReadonlyMap<number, number>,
+  lineContentStarts: ReadonlyMap<number, number> | null,
 ): string {
   if (blockStart >= source.length) return source;
 

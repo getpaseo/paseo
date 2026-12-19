@@ -78,18 +78,23 @@ export function isAsciiAlnum(ch: string | undefined): boolean {
   return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 }
 
-export function findLineEnd(source: string, from: number): LineEnd {
-  let i = from;
-  while (i < source.length) {
-    const code = source.charCodeAt(i);
-    if (code === 10) return { contentEnd: i, nextLineStart: i + 1 };
-    if (code === 13) {
-      const next = i + 1 < source.length && source.charCodeAt(i + 1) === 10 ? i + 2 : i + 1;
-      return { contentEnd: i, nextLineStart: next };
-    }
-    i++;
+export function findLineEnd(source: string, from: number, hasCarriageReturn?: boolean): LineEnd {
+  const lf = source.indexOf("\n", from);
+  if (hasCarriageReturn === false) {
+    return lf === -1
+      ? { contentEnd: source.length, nextLineStart: source.length }
+      : { contentEnd: lf, nextLineStart: lf + 1 };
   }
-  return { contentEnd: source.length, nextLineStart: source.length };
+  const limit = lf === -1 ? source.length : lf;
+  const cr = source.indexOf("\r", from);
+  if (cr !== -1 && cr < limit) {
+    return {
+      contentEnd: cr,
+      nextLineStart: cr + 1 === lf ? lf + 1 : cr + 1,
+    };
+  }
+  if (lf === -1) return { contentEnd: source.length, nextLineStart: source.length };
+  return { contentEnd: lf, nextLineStart: lf + 1 };
 }
 
 export function stripBlockquotesAt(source: string, from: number, limit: number): BlockquoteStrip {
@@ -136,8 +141,24 @@ export function isBlankRange(source: string, from: number, limit: number): boole
   return true;
 }
 
+export function isThematicBreakRange(source: string, from: number, limit: number): boolean {
+  if (from >= limit) return false;
+  const first = source.charCodeAt(from);
+  if (first !== 45 && first !== 42 && first !== 95) return false;
+  let count = 0;
+  for (let i = from; i < limit; i++) {
+    const code = source.charCodeAt(i);
+    if (code === first) {
+      count++;
+    } else if (code !== 32 && code !== 9) {
+      return false;
+    }
+  }
+  return count >= 3;
+}
+
 export function isThematicBreakText(trimmed: string): boolean {
-  return /^(?:([-*_])(?:[ \t]*\1){2,})[ \t]*$/.test(trimmed);
+  return isThematicBreakRange(trimmed, 0, trimmed.length);
 }
 
 function parseListMarkerPrefix(
@@ -148,7 +169,7 @@ function parseListMarkerPrefix(
 ): { markerChars: number; after: number; markerChar: string } | null {
   const ch = source[offset];
   if (ch === "-" || ch === "*" || ch === "+") {
-    if ((ch === "-" || ch === "*") && isThematicBreakText(source.slice(offset, limit))) {
+    if ((ch === "-" || ch === "*") && isThematicBreakRange(source, offset, limit)) {
       return null;
     }
     return { markerChars: 1, after: offset + 1, markerChar: ch };
@@ -391,28 +412,60 @@ function classifyBlankBlockLine(
   return { kind: "blank", quoteDepth, afterQuotes };
 }
 
+function isAtxHeadingRange(source: string, from: number, limit: number): boolean {
+  let p = from;
+  while (p < limit && source.charCodeAt(p) === 35) p++;
+  const hashes = p - from;
+  if (hashes < 1 || hashes > 6) return false;
+  if (p === limit) return true;
+  const next = source.charCodeAt(p);
+  return next === 32 || next === 9;
+}
+
+function isSetextUnderlineRange(source: string, from: number, limit: number): boolean {
+  const first = source.charCodeAt(from);
+  let p = from + 1;
+  while (p < limit && source.charCodeAt(p) === first) p++;
+  while (p < limit) {
+    const code = source.charCodeAt(p);
+    if (code !== 32 && code !== 9) return false;
+    p++;
+  }
+  return true;
+}
+
 function classifyTextBlockLine(
   state: BlockScanState,
   source: string,
-  cursor: number,
+  trimmedSpaces: number,
+  trimmedOffset: number,
   contentEnd: number,
   quoteDepth: number,
   afterQuotes: number,
   containerIndent: number,
   peeledList: boolean,
 ): BlockLine {
-  const { spaces: trimmedSpaces, offset: trimmedOffset } = measureIndentAt(
-    source,
-    cursor,
-    contentEnd,
-  );
   const relSpaces = peeledList ? trimmedSpaces : trimmedSpaces - containerIndent;
-  const trimmed = source.slice(trimmedOffset, contentEnd);
-  const endsParagraph =
-    relSpaces <= 3 &&
-    (/^#{1,6}(?:[ \t]|$)/.test(trimmed) ||
-      isThematicBreakText(trimmed) ||
-      (state.inParagraph && !peeledList && /^(?:-+|=+)[ \t]*$/.test(trimmed)));
+  let endsParagraph = false;
+  if (relSpaces <= 3 && trimmedOffset < contentEnd) {
+    const first = source.charCodeAt(trimmedOffset);
+    if (first === 35) {
+      endsParagraph = isAtxHeadingRange(source, trimmedOffset, contentEnd);
+    } else if (first === 45) {
+      endsParagraph =
+        isThematicBreakRange(source, trimmedOffset, contentEnd) ||
+        (state.inParagraph &&
+          !peeledList &&
+          isSetextUnderlineRange(source, trimmedOffset, contentEnd));
+    } else if (first === 42 || first === 95) {
+      endsParagraph = isThematicBreakRange(source, trimmedOffset, contentEnd);
+    } else if (first === 61) {
+      endsParagraph =
+        state.inParagraph &&
+        !peeledList &&
+        isSetextUnderlineRange(source, trimmedOffset, contentEnd);
+    }
+  }
   state.inParagraph = !endsParagraph;
   state.prevQuoteDepth = quoteDepth;
   return { kind: "text", quoteDepth, afterQuotes, containerIndent };
@@ -463,7 +516,8 @@ export function classifyBlockLine(
 ): BlockLine {
   const { quoteDepth, offset: afterQuotes } = stripBlockquotesAt(source, lineStart, contentEnd);
 
-  if (isBlankRange(source, afterQuotes, contentEnd)) {
+  const { spaces, offset: firstNonWsOffset } = measureIndentAt(source, afterQuotes, contentEnd);
+  if (firstNonWsOffset === contentEnd) {
     return classifyBlankBlockLine(state, quoteDepth, afterQuotes);
   }
 
@@ -472,7 +526,6 @@ export function classifyBlockLine(
     state.inIndentedCode = false;
   }
 
-  const { spaces } = measureIndentAt(source, afterQuotes, contentEnd);
   if (isContinuationIndentedCode(state, quoteDepth, spaces)) {
     state.prevQuoteDepth = quoteDepth;
     return { kind: "indented-code", quoteDepth, afterQuotes };
@@ -491,41 +544,51 @@ export function classifyBlockLine(
     quoteDepth,
     baseIndent,
   );
+  let trimmedSpaces = spaces;
+  let trimmedOffset = firstNonWsOffset;
   if (peeledList) {
     state.inParagraph = false;
     const afterMarker = measureIndentAt(source, cursor, contentEnd);
     if (afterMarker.offset < contentEnd && afterMarker.spaces >= 4) {
       return startIndentedCode(state, quoteDepth, afterQuotes, containerIndent);
     }
-    if (isBlankRange(source, cursor, contentEnd)) {
+    if (afterMarker.offset === contentEnd) {
       state.prevQuoteDepth = quoteDepth;
       return { kind: "text", quoteDepth, afterQuotes: cursor, containerIndent };
     }
+    trimmedSpaces = afterMarker.spaces;
+    trimmedOffset = afterMarker.offset;
   }
 
-  const opener = parseFenceOpenerAt(
-    source,
-    cursor,
-    contentEnd,
-    peeledList ? 3 : containerIndent + 3,
-  );
-  if (opener) {
-    return buildFenceBlockLine(
-      state,
-      source,
-      lineStart,
-      afterQuotes,
-      quoteDepth,
-      containerIndent,
-      peeledList,
-      opener,
-    );
+  if (trimmedOffset < contentEnd) {
+    const firstCode = source.charCodeAt(trimmedOffset);
+    if (firstCode === 96 || firstCode === 126) {
+      const opener = parseFenceOpenerAt(
+        source,
+        cursor,
+        contentEnd,
+        peeledList ? 3 : containerIndent + 3,
+      );
+      if (opener) {
+        return buildFenceBlockLine(
+          state,
+          source,
+          lineStart,
+          afterQuotes,
+          quoteDepth,
+          containerIndent,
+          peeledList,
+          opener,
+        );
+      }
+    }
   }
 
   return classifyTextBlockLine(
     state,
     source,
-    cursor,
+    trimmedSpaces,
+    trimmedOffset,
     contentEnd,
     quoteDepth,
     afterQuotes,

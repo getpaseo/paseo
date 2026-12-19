@@ -1,8 +1,10 @@
 import { isHardBlockedExternalProtocol } from "@getpaseo/protocol/link-classification";
 import { ASSISTANT_FILE_EXTENSIONS } from "./extensions";
-import { isAbsolutePath } from "@/utils/path";
 
 function safeDecodeURIComponent(value: string): string {
+  if (!value.includes("%")) {
+    return value;
+  }
   try {
     return decodeURIComponent(value);
   } catch {
@@ -24,6 +26,10 @@ const INLINE_LINE_FRAGMENT = /^L([0-9]+)(?:C[0-9]+)?(?:-L?([0-9]+)(?:C[0-9]+)?)?
 const INLINE_COLON_LINE_SUFFIX = /^(.+?):([0-9]+)(?::[0-9]+)?(?:-([0-9]+)(?::[0-9]+)?)?$/;
 const INLINE_PAREN_LINE_SUFFIX = /^(.+?)\(([0-9]+)(?:,[0-9]+)?(?:-([0-9]+)(?:,[0-9]+)?)?\)$/;
 const INLINE_WORD_LINE_SUFFIX = /^(.+?)\s+lines?\s+([0-9]+)(?:-([0-9]+))?$/i;
+const EMPTY_LINES: Pick<InlinePathTarget, "lineStart" | "lineEnd"> = {
+  lineStart: undefined,
+  lineEnd: undefined,
+};
 export interface AssistantHrefParseOptions {
   workspaceRoot?: string;
   /** Authored document links resolve from this directory, independently of the workspace. */
@@ -60,26 +66,142 @@ export interface NormalizedInlinePathTarget {
   file?: string;
 }
 
-function normalizePathToken(value: string): string | null {
-  const trimmed = value
-    .trim()
-    .replace(/^['"`]/, "")
-    .replace(/['"`]$/, "");
+function isAsciiLetter(code: number): boolean {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
 
+function isQuoteChar(code: number): boolean {
+  return code === 39 || code === 34 || code === 96;
+}
+
+function isDrivePathPrefix(value: string): boolean {
+  if (value.length < 3) {
+    return false;
+  }
+  const c2 = value.charCodeAt(2);
+  return (
+    value.charCodeAt(1) === 58 && (c2 === 47 || c2 === 92) && isAsciiLetter(value.charCodeAt(0))
+  );
+}
+
+function isAbsolutePathFast(value: string): boolean {
+  const len = value.length;
+  if (len === 0) {
+    return false;
+  }
+  const c0 = value.charCodeAt(0);
+  if (c0 === 47) {
+    return true;
+  }
+  if (c0 === 92) {
+    return len >= 2 && value.charCodeAt(1) === 92;
+  }
+  return isDrivePathPrefix(value);
+}
+
+function hasFileProtocolPrefixSlow(value: string): boolean {
+  const len = value.length;
+  let i = 0;
+  while (i < len && value.charCodeAt(i) <= 0x20) {
+    i++;
+  }
+  const target = FILE_PROTOCOL;
+  let matched = 0;
+  while (i < len && matched < 5) {
+    const ch = value.charCodeAt(i++);
+    if (ch === 9 || ch === 10 || ch === 13) {
+      continue;
+    }
+    const lower = ch >= 65 && ch <= 90 ? ch + 32 : ch;
+    if (lower !== target.charCodeAt(matched)) {
+      return false;
+    }
+    matched++;
+  }
+  return matched === 5;
+}
+
+function hasFileProtocolPrefix(value: string): boolean {
+  if (value.length < 5) {
+    return false;
+  }
+  const c0 = value.charCodeAt(0);
+  if (c0 === 102 || c0 === 70) {
+    const c1 = value.charCodeAt(1);
+    const c2 = value.charCodeAt(2);
+    const c3 = value.charCodeAt(3);
+    const c4 = value.charCodeAt(4);
+    if (
+      (c1 === 105 || c1 === 73) &&
+      (c2 === 108 || c2 === 76) &&
+      (c3 === 101 || c3 === 69) &&
+      c4 === 58
+    ) {
+      return true;
+    }
+    if (c1 > 13 && c2 > 13 && c3 > 13 && c4 > 13) {
+      return false;
+    }
+    return hasFileProtocolPrefixSlow(value);
+  }
+  return c0 <= 0x20 && hasFileProtocolPrefixSlow(value);
+}
+
+function hasFileDoubleSlashPrefix(value: string): boolean {
+  if (value.length < 7) {
+    return false;
+  }
+  const c0 = value.charCodeAt(0);
+  const c1 = value.charCodeAt(1);
+  const c2 = value.charCodeAt(2);
+  const c3 = value.charCodeAt(3);
+  return (
+    (c0 === 102 || c0 === 70) &&
+    (c1 === 105 || c1 === 73) &&
+    (c2 === 108 || c2 === 76) &&
+    (c3 === 101 || c3 === 69) &&
+    value.charCodeAt(4) === 58 &&
+    value.charCodeAt(5) === 47 &&
+    value.charCodeAt(6) === 47
+  );
+}
+
+function normalizePathToken(value: string): string | null {
+  let trimmed = value.trim();
   if (!trimmed) {
     return null;
   }
 
-  return trimmed.replace(/\\/g, "/");
+  let start = 0;
+  let end = trimmed.length;
+  if (isQuoteChar(trimmed.charCodeAt(0))) {
+    start = 1;
+  }
+  if (end > start && isQuoteChar(trimmed.charCodeAt(end - 1))) {
+    end -= 1;
+  }
+  if (start >= end) {
+    return null;
+  }
+  if (start !== 0 || end !== trimmed.length) {
+    trimmed = trimmed.slice(start, end);
+  }
+
+  return trimmed.includes("\\") ? trimmed.replaceAll("\\", "/") : trimmed;
 }
 
 function parseLineFragment(value: string): Pick<InlinePathTarget, "lineStart" | "lineEnd"> | null {
   const rawFragment = value.startsWith("#") ? value.slice(1) : value;
   if (!rawFragment) {
-    return { lineStart: undefined, lineEnd: undefined };
+    return EMPTY_LINES;
   }
 
-  const lineMatch = rawFragment.match(INLINE_LINE_FRAGMENT);
+  const c0 = rawFragment.charCodeAt(0);
+  if (c0 !== 76 && c0 !== 108) {
+    return EMPTY_LINES;
+  }
+
+  const lineMatch = INLINE_LINE_FRAGMENT.exec(rawFragment);
   const lineStart = lineMatch?.[1] ? parseInt(lineMatch[1], 10) : undefined;
   const lineEnd = lineMatch?.[2] ? parseInt(lineMatch[2], 10) : undefined;
 
@@ -112,11 +234,46 @@ export function parseInlinePathToken(value: string): InlinePathTarget | null {
   if (!trimmed) {
     return null;
   }
+  return parseInlinePathTokenTrimmed(rawValue, trimmed);
+}
 
-  const match =
-    trimmed.match(INLINE_COLON_LINE_SUFFIX) ??
-    trimmed.match(INLINE_PAREN_LINE_SUFFIX) ??
-    trimmed.match(INLINE_WORD_LINE_SUFFIX);
+function isAsciiDigit(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function matchInlineLineSuffix(trimmed: string): RegExpExecArray | null {
+  const len = trimmed.length;
+  if (len < 3) {
+    return null;
+  }
+
+  const lastCode = trimmed.charCodeAt(len - 1);
+  if (isAsciiDigit(lastCode)) {
+    const lastColon = trimmed.lastIndexOf(":");
+    if (lastColon >= 1 && isAsciiDigit(trimmed.charCodeAt(lastColon + 1))) {
+      const colonMatch = INLINE_COLON_LINE_SUFFIX.exec(trimmed);
+      if (colonMatch) {
+        return colonMatch;
+      }
+    }
+    if (len >= 8 && /\s/.test(trimmed)) {
+      return INLINE_WORD_LINE_SUFFIX.exec(trimmed);
+    }
+    return null;
+  }
+
+  if (lastCode === 41 && len >= 4) {
+    const lastParen = trimmed.lastIndexOf("(");
+    if (lastParen >= 1 && isAsciiDigit(trimmed.charCodeAt(lastParen + 1))) {
+      return INLINE_PAREN_LINE_SUFFIX.exec(trimmed);
+    }
+  }
+
+  return null;
+}
+
+function parseInlinePathTokenTrimmed(rawValue: string, trimmed: string): InlinePathTarget | null {
+  const match = matchInlineLineSuffix(trimmed);
   if (!match) {
     return null;
   }
@@ -164,6 +321,13 @@ export function parseFileProtocolUrl(value: string): InlinePathTarget | null {
   if (!trimmed) {
     return null;
   }
+  return parseFileProtocolUrlTrimmed(value, trimmed);
+}
+
+function parseFileProtocolUrlTrimmed(rawValue: string, trimmed: string): InlinePathTarget | null {
+  if (!hasFileProtocolPrefix(trimmed)) {
+    return null;
+  }
 
   let parsedUrl: URL;
   try {
@@ -187,17 +351,22 @@ export function parseFileProtocolUrl(value: string): InlinePathTarget | null {
   }
 
   return {
-    raw: value,
+    raw: rawValue,
     path: normalizedPath,
     ...lines,
   };
 }
 
-function parseAssistantInlinePathLink(
-  value: string,
-  options: Pick<AssistantHrefParseOptions, "decodeHref"> = {},
+interface ParsedAssistantFileLinkResult {
+  target: InlinePathTarget;
+  relativeLocalPath?: string;
+  resolvedUnderWorkspaceRoot?: boolean;
+}
+
+function parseAssistantInlinePathLinkFromTarget(
+  inlinePathTarget: InlinePathTarget | null,
+  options: Pick<AssistantHrefParseOptions, "decodeHref">,
 ): InlinePathTarget | null {
-  const inlinePathTarget = parseInlinePathToken(value);
   if (!inlinePathTarget) {
     return null;
   }
@@ -207,7 +376,7 @@ function parseAssistantInlinePathLink(
     pathPart = safeDecodeURIComponent(pathPart);
   }
   const normalizedPath = normalizePathToken(pathPart);
-  if (!normalizedPath || !isAbsolutePath(normalizedPath)) {
+  if (!normalizedPath || !isAbsolutePathFast(normalizedPath)) {
     return null;
   }
 
@@ -232,7 +401,8 @@ export function classifyAssistantFileLink(
     return { kind: "directFile", target: sandboxTarget };
   }
 
-  if (isExternalHref(trimmed)) {
+  const externalCheck = checkExternalHref(trimmed);
+  if (externalCheck === true) {
     return {
       kind: "external",
       raw,
@@ -245,21 +415,42 @@ export function classifyAssistantFileLink(
     return null;
   }
 
-  const target = parseAssistantFileLink(trimmed, options);
-  if (!target) {
+  const precomputedInlineTarget = externalCheck === false ? undefined : externalCheck;
+  const parsed = parseAssistantFileLinkInternal(
+    trimmed,
+    trimmed,
+    options,
+    true,
+    precomputedInlineTarget,
+  );
+  if (!parsed) {
     return null;
   }
 
-  if (!options.explicitLink && isAmbiguousWorkspaceCandidate(trimmed, target, options)) {
-    return {
-      kind: "ambiguousFileCandidate",
-      target,
-    };
+  if (!options.explicitLink && parsed.relativeLocalPath !== undefined) {
+    if (!parsed.relativeLocalPath.includes("/")) {
+      if (parsed.resolvedUnderWorkspaceRoot) {
+        return {
+          kind: "ambiguousFileCandidate",
+          target: parsed.target,
+        };
+      }
+      const normalizedWorkspaceRoot = normalizePathInput(options.workspaceRoot);
+      if (
+        normalizedWorkspaceRoot &&
+        isAllowedAbsolutePathNormalized(parsed.target.path, normalizedWorkspaceRoot)
+      ) {
+        return {
+          kind: "ambiguousFileCandidate",
+          target: parsed.target,
+        };
+      }
+    }
   }
 
   return {
     kind: "directFile",
-    target,
+    target: parsed.target,
   };
 }
 
@@ -283,41 +474,62 @@ export function parseAssistantFileLink(
   value: string,
   options: AssistantHrefParseOptions = {},
 ): InlinePathTarget | null {
-  const fileUrlTarget = parseFileProtocolUrl(value);
+  const trimmed = value?.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const parsed = parseAssistantFileLinkInternal(value, trimmed, options, false, undefined);
+  return parsed ? parsed.target : null;
+}
+
+function parseAssistantFileLinkInternal(
+  rawValue: string,
+  trimmedInput: string,
+  options: AssistantHrefParseOptions,
+  skipExternalCheck: boolean,
+  precomputedInlineTarget: InlinePathTarget | null | undefined,
+): ParsedAssistantFileLinkResult | null {
+  const fileUrlTarget = parseFileProtocolUrlTrimmed(rawValue, trimmedInput);
   if (fileUrlTarget) {
-    return fileUrlTarget;
+    return { target: fileUrlTarget };
   }
 
-  const trimmed = normalizeWindowsLinkPath(value?.trim(), options.workspaceRoot);
+  const trimmed = normalizeWindowsLinkPath(trimmedInput, options.workspaceRoot);
   if (!trimmed) {
     return null;
   }
 
-  if (isExternalHref(trimmed)) {
-    return null;
+  let inlineTarget = trimmed === trimmedInput ? precomputedInlineTarget : undefined;
+  if (!skipExternalCheck) {
+    const externalCheck = checkExternalHref(trimmed);
+    if (externalCheck === true) {
+      return null;
+    }
+    if (externalCheck !== false) {
+      inlineTarget = externalCheck;
+    }
   }
 
-  const inlinePathTarget = parseAssistantInlinePathLink(trimmed, options);
+  if (inlineTarget === undefined) {
+    inlineTarget = parseInlinePathTokenTrimmed(trimmed, trimmed);
+  }
+
+  const inlinePathTarget = parseAssistantInlinePathLinkFromTarget(inlineTarget, options);
   if (inlinePathTarget) {
-    return { ...inlinePathTarget, raw: value };
+    return { target: { ...inlinePathTarget, raw: rawValue } };
   }
 
-  const windowsTarget = parseWindowsFileLink(trimmed, value, options);
+  const windowsTarget = parseWindowsFileLink(trimmed, rawValue, options);
   if (windowsTarget) {
-    return windowsTarget;
+    return { target: windowsTarget };
   }
 
-  const relativeTarget = parseWorkspaceRelativeFileLink(trimmed, {
-    workspaceRoot: options.workspaceRoot,
-    decodeHref: options.decodeHref,
-    explicitLink: options.explicitLink,
-    relativePathBase: options.relativePathBase,
-  });
-  if (relativeTarget) {
-    return relativeTarget;
+  const relativeResult = parseWorkspaceRelativeFileLinkInternal(trimmed, options, inlineTarget);
+  if (relativeResult) {
+    return relativeResult;
   }
 
-  if (!isAbsolutePath(trimmed)) {
+  if (!isAbsolutePathFast(trimmed)) {
     return null;
   }
 
@@ -343,19 +555,21 @@ export function parseAssistantFileLink(
   }
 
   const normalizedPath = normalizePathToken(pathPart);
-  if (!normalizedPath || !isAbsolutePath(normalizedPath)) {
+  if (!normalizedPath || !isAbsolutePathFast(normalizedPath)) {
     return null;
   }
 
-  const lines = parseLineFragment(hashPart);
+  const lines = hashPart ? parseLineFragment(hashPart) : EMPTY_LINES;
   if (!lines) {
     return null;
   }
 
   return {
-    raw: value,
-    path: normalizedPath,
-    ...lines,
+    target: {
+      raw: rawValue,
+      path: normalizedPath,
+      ...lines,
+    },
   };
 }
 
@@ -381,17 +595,33 @@ export function isFileLookingAssistantToken(value: string): boolean {
 // A drive-based workspace identifies the target host's path syntax, even when
 // the client runs elsewhere. Preserve the same spelling on POSIX hosts.
 function normalizeWindowsLinkPath(value: string, workspaceRoot?: string): string {
-  return /^[A-Za-z]:[\\/]/.test(workspaceRoot?.trim() ?? "") && /^\/[A-Za-z]:[\\/]/.test(value)
-    ? value.slice(1)
-    : value;
+  if (
+    value.length >= 4 &&
+    value.charCodeAt(0) === 47 &&
+    value.charCodeAt(2) === 58 &&
+    (value.charCodeAt(3) === 47 || value.charCodeAt(3) === 92) &&
+    isAsciiLetter(value.charCodeAt(1))
+  ) {
+    const trimmedRoot = workspaceRoot?.trim();
+    if (trimmedRoot && isDrivePathPrefix(trimmedRoot)) {
+      return value.slice(1);
+    }
+  }
+  return value;
 }
+
+const WINDOWS_FILE_LINK_PATTERN = /^([A-Za-z]:[\\/][^?#]*)(#[^?]+)?$/;
 
 function parseWindowsFileLink(
   trimmed: string,
   raw: string,
   options: Pick<AssistantHrefParseOptions, "decodeHref"> = {},
 ): InlinePathTarget | null {
-  const windowsPathMatch = trimmed.match(/^([A-Za-z]:[\\/][^?#]*)(#[^?]+)?$/);
+  if (!isDrivePathPrefix(trimmed)) {
+    return null;
+  }
+
+  const windowsPathMatch = WINDOWS_FILE_LINK_PATTERN.exec(trimmed);
   if (!windowsPathMatch) {
     return null;
   }
@@ -405,7 +635,8 @@ function parseWindowsFileLink(
     return null;
   }
 
-  const lines = parseLineFragment(windowsPathMatch[2] ?? "");
+  const hashPart = windowsPathMatch[2];
+  const lines = hashPart ? parseLineFragment(hashPart) : EMPTY_LINES;
   if (!lines) {
     return null;
   }
@@ -417,37 +648,47 @@ function parseWindowsFileLink(
   };
 }
 
-function parseWorkspaceRelativeFileLink(
+function parseWorkspaceRelativeFileLinkInternal(
   value: string,
   options: AssistantHrefParseOptions,
-): InlinePathTarget | null {
+  precomputedInlineTarget: InlinePathTarget | null | undefined,
+): ParsedAssistantFileLinkResult | null {
   // cmd.exe variables are shell expressions. The file opener only resolves literal paths.
   if (
     !options.explicitLink &&
+    value.charCodeAt(0) === 37 &&
     /^(?:[A-Za-z]:[\\/]|[\\/]{2})/.test(options.workspaceRoot ?? "") &&
     /^%[^%\\/]+%[\\/]/.test(value)
   ) {
     return null;
   }
-  const parsed = parseLocalPathParts(value, options);
-  if (!parsed || isAbsolutePath(parsed.path)) {
+  const parsed = parseLocalPathParts(value, options, precomputedInlineTarget);
+  if (!parsed || isAbsolutePathFast(parsed.path)) {
     return null;
   }
 
   if (isHomeRelativePath(parsed.path)) {
     return {
-      raw: value,
-      path: parsed.path,
-      ...parsed.lines,
+      target: {
+        raw: value,
+        path: parsed.path,
+        ...parsed.lines,
+      },
+      relativeLocalPath: parsed.path,
+      resolvedUnderWorkspaceRoot: false,
     };
   }
 
   const documentBase = options.explicitLink && normalizePathInput(options.relativePathBase);
   if (documentBase) {
     return {
-      raw: value,
-      path: resolveDocumentRelativePath(parsed.path, documentBase),
-      ...parsed.lines,
+      target: {
+        raw: value,
+        path: resolveDocumentRelativePath(parsed.path, documentBase),
+        ...parsed.lines,
+      },
+      relativeLocalPath: parsed.path,
+      resolvedUnderWorkspaceRoot: false,
     };
   }
 
@@ -462,15 +703,35 @@ function parseWorkspaceRelativeFileLink(
   }
 
   return {
-    raw: value,
-    path: normalizedPath,
-    ...parsed.lines,
+    target: {
+      raw: value,
+      path: normalizedPath,
+      ...parsed.lines,
+    },
+    relativeLocalPath: parsed.path,
+    resolvedUnderWorkspaceRoot: true,
   };
+}
+
+function isPlausibleLocalPathAfterDecode(
+  beforeHash: string,
+  decodedBeforeHash: string,
+  explicitLink: boolean | undefined,
+): boolean {
+  if (explicitLink) {
+    return true;
+  }
+  const plausiblePath =
+    decodedBeforeHash !== beforeHash
+      ? (parseInlinePathToken(decodedBeforeHash)?.path ?? decodedBeforeHash)
+      : decodedBeforeHash;
+  return isPlausibleAssistantLocalPath(plausiblePath);
 }
 
 function parseLocalPathParts(
   value: string,
   options: Pick<AssistantHrefParseOptions, "decodeHref" | "explicitLink"> = {},
+  precomputedInlineTarget?: InlinePathTarget | null,
 ): {
   path: string;
   lines: Pick<InlinePathTarget, "lineStart" | "lineEnd">;
@@ -481,21 +742,30 @@ function parseLocalPathParts(
   }
 
   const hashIndex = normalized.indexOf("#");
-  const beforeHash = hashIndex >= 0 ? normalized.slice(0, hashIndex) : normalized;
-  const hash = hashIndex >= 0 ? normalized.slice(hashIndex) : "";
-  const fragmentLines = parseLineFragment(hash);
-  if (!fragmentLines) {
-    return null;
+  let beforeHash: string;
+  let fragmentLines: Pick<InlinePathTarget, "lineStart" | "lineEnd">;
+  if (hashIndex >= 0) {
+    beforeHash = normalized.slice(0, hashIndex);
+    const parsedFragment = parseLineFragment(normalized.slice(hashIndex));
+    if (!parsedFragment) {
+      return null;
+    }
+    fragmentLines = parsedFragment;
+  } else {
+    beforeHash = normalized;
+    fragmentLines = EMPTY_LINES;
   }
 
   // Split literal line markers before decoding; encoded punctuation belongs
   // to the filename. Raw inline-code/path text stays untouched.
-  const inlinePathTarget = parseInlinePathToken(beforeHash);
+  const inlinePathTarget =
+    hashIndex < 0 && normalized === value && precomputedInlineTarget !== undefined
+      ? precomputedInlineTarget
+      : parseInlinePathToken(beforeHash);
   if (inlinePathTarget) {
-    let pathPart = inlinePathTarget.path;
-    if (options.decodeHref) {
-      pathPart = safeDecodeURIComponent(pathPart);
-    }
+    const pathPart = options.decodeHref
+      ? safeDecodeURIComponent(inlinePathTarget.path)
+      : inlinePathTarget.path;
     if (!options.explicitLink && !isPlausibleAssistantLocalPath(pathPart)) {
       return null;
     }
@@ -512,12 +782,8 @@ function parseLocalPathParts(
     return null;
   }
 
-  let decodedBeforeHash = beforeHash;
-  if (options.decodeHref) {
-    decodedBeforeHash = safeDecodeURIComponent(beforeHash);
-  }
-  const plausiblePath = parseInlinePathToken(decodedBeforeHash)?.path ?? decodedBeforeHash;
-  if (!options.explicitLink && !isPlausibleAssistantLocalPath(plausiblePath)) {
+  const decodedBeforeHash = options.decodeHref ? safeDecodeURIComponent(beforeHash) : beforeHash;
+  if (!isPlausibleLocalPathAfterDecode(beforeHash, decodedBeforeHash, options.explicitLink)) {
     return null;
   }
 
@@ -572,16 +838,15 @@ export function normalizeInlinePathTarget(
   };
 }
 
-function isAllowedAbsolutePath(pathValue: string, workspaceRoot?: string): boolean {
-  const normalizedWorkspaceRoot = normalizePathInput(workspaceRoot);
-  if (!normalizedWorkspaceRoot) {
-    return true;
-  }
-
+function isAllowedAbsolutePathNormalized(
+  pathValue: string,
+  normalizedWorkspaceRoot: string,
+): boolean {
   const comparePath = normalizePathForCompare(pathValue);
-  const compareWorkspaceRoot = normalizePathForCompare(
-    normalizedWorkspaceRoot.replace(/\/+$/, "") || "/",
-  );
+  const rootWithoutTrailing = normalizedWorkspaceRoot.endsWith("/")
+    ? normalizedWorkspaceRoot.replace(/\/+$/, "") || "/"
+    : normalizedWorkspaceRoot;
+  const compareWorkspaceRoot = normalizePathForCompare(rootWithoutTrailing);
   const comparePrefix = compareWorkspaceRoot === "/" ? "/" : `${compareWorkspaceRoot}/`;
 
   return comparePath === compareWorkspaceRoot || comparePath.startsWith(comparePrefix);
@@ -604,51 +869,77 @@ const OPAQUE_EXTERNAL_URI_SCHEMES = new Set([
   "urn:",
 ]);
 
-export function isExternalHref(value: string): boolean {
-  if (value.includes("://")) {
-    return !value.toLowerCase().startsWith(`${FILE_PROTOCOL}//`);
+function hasSchemePrefix(value: string, colonIdx: number): boolean {
+  if (colonIdx < 1 || !isAsciiLetter(value.charCodeAt(0))) {
+    return false;
+  }
+  for (let i = 1; i < colonIdx; i++) {
+    const c = value.charCodeAt(i);
+    if (
+      !(
+        (c >= 97 && c <= 122) ||
+        (c >= 65 && c <= 90) ||
+        (c >= 48 && c <= 57) ||
+        c === 43 ||
+        c === 45 ||
+        c === 46
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Checks whether a trimmed href is external.
+ * Returns `true` when external, `false` when not external, or an already-parsed
+ * `InlinePathTarget` when `parseInlinePathTokenTrimmed` succeeded during disambiguation.
+ */
+function checkExternalHref(value: string): boolean | InlinePathTarget {
+  const colonIdx = value.indexOf(":");
+  if (colonIdx === -1) {
+    return false;
   }
 
-  const schemeMatch = value.match(/^([A-Za-z][A-Za-z0-9+.-]*:)/);
-  if (schemeMatch) {
-    const scheme = schemeMatch[1].toLowerCase();
-    if (isHardBlockedExternalProtocol(scheme) || OPAQUE_EXTERNAL_URI_SCHEMES.has(scheme)) {
-      return true;
+  if (value.includes("://", colonIdx)) {
+    return !hasFileDoubleSlashPrefix(value);
+  }
+
+  if (!hasSchemePrefix(value, colonIdx)) {
+    return false;
+  }
+
+  if (colonIdx === 1) {
+    const c2 = value.charCodeAt(2);
+    if (c2 === 47 || c2 === 92) {
+      return false;
     }
   }
 
-  const inlinePathTarget = parseInlinePathToken(value);
-  if (inlinePathTarget) {
-    return false;
+  const scheme = value.slice(0, colonIdx + 1).toLowerCase();
+  if (isHardBlockedExternalProtocol(scheme) || OPAQUE_EXTERNAL_URI_SCHEMES.has(scheme)) {
+    return true;
   }
 
-  return /^[A-Za-z][A-Za-z0-9+.-]*:/.test(value) && !/^[A-Za-z]:[\\/]/.test(value);
+  const inlinePathTarget = parseInlinePathTokenTrimmed(value, value);
+  return inlinePathTarget ?? true;
 }
 
-function isAmbiguousWorkspaceCandidate(
-  value: string,
-  target: InlinePathTarget,
-  options: AssistantHrefParseOptions = {},
-): boolean {
-  const normalizedWorkspaceRoot = normalizePathInput(options.workspaceRoot);
-  if (!normalizedWorkspaceRoot || !isAllowedAbsolutePath(target.path, normalizedWorkspaceRoot)) {
-    return false;
-  }
-
-  const parsed = parseLocalPathParts(value, options);
-  if (!parsed || isAbsolutePath(parsed.path)) {
-    return false;
-  }
-
-  return !parsed.path.includes("/");
+export function isExternalHref(value: string): boolean {
+  return checkExternalHref(value.trimEnd()) === true;
 }
 
 function getHeuristicLocalPath(value: string): string | null {
   const hashIndex = value.indexOf("#");
-  const beforeHash = hashIndex >= 0 ? value.slice(0, hashIndex) : value;
-  const hash = hashIndex >= 0 ? value.slice(hashIndex) : "";
-  if (!parseLineFragment(hash)) {
-    return null;
+  let beforeHash: string;
+  if (hashIndex >= 0) {
+    beforeHash = value.slice(0, hashIndex);
+    if (!parseLineFragment(value.slice(hashIndex))) {
+      return null;
+    }
+  } else {
+    beforeHash = value;
   }
 
   const inlinePathTarget = parseInlinePathToken(beforeHash);
@@ -669,7 +960,7 @@ function isPlausibleAssistantLocalPath(pathValue: string): boolean {
     return false;
   }
 
-  if (isAbsolutePath(normalized)) {
+  if (isAbsolutePathFast(normalized)) {
     return true;
   }
 
@@ -679,18 +970,23 @@ function isPlausibleAssistantLocalPath(pathValue: string): boolean {
     return true;
   }
 
-  const segments = normalized.split("/").filter(Boolean);
-  const firstSegment = segments[0];
-  if (!firstSegment) {
-    return false;
+  const firstSlash = normalized.indexOf("/");
+  if (firstSlash === -1) {
+    return isPlausibleAssistantFileName(normalized);
   }
 
-  if (segments.length > 1) {
-    const lastSegment = segments[segments.length - 1];
-    return !isDomainLikePathSegment(firstSegment) && isPlausibleAssistantFileName(lastSegment);
+  const firstSegment = normalized.slice(0, firstSlash);
+  let end = normalized.length;
+  while (end > firstSlash && normalized.charCodeAt(end - 1) === 47) {
+    end--;
+  }
+  if (end <= firstSlash) {
+    return isPlausibleAssistantFileName(firstSegment);
   }
 
-  return isPlausibleAssistantFileName(firstSegment);
+  const lastSlash = normalized.lastIndexOf("/", end - 1);
+  const lastSegment = normalized.slice(lastSlash + 1, end);
+  return isPlausibleAssistantFileName(lastSegment) && !isDomainLikePathSegment(firstSegment);
 }
 
 function isPlausibleAssistantFileName(fileName: string | undefined): boolean {
@@ -698,7 +994,7 @@ function isPlausibleAssistantFileName(fileName: string | undefined): boolean {
     return false;
   }
 
-  if (fileName.startsWith(".") && fileName.length > 1) {
+  if (fileName.charCodeAt(0) === 46 && fileName.length > 1) {
     return true;
   }
 
@@ -711,8 +1007,10 @@ function isPlausibleAssistantFileName(fileName: string | undefined): boolean {
   return ASSISTANT_FILE_EXTENSIONS.has(extension);
 }
 
+const DOMAIN_LIKE_SEGMENT = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+
 function isDomainLikePathSegment(segment: string): boolean {
-  return /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(segment);
+  return segment.includes(".") && DOMAIN_LIKE_SEGMENT.test(segment);
 }
 
 function resolveDocumentRelativePath(relativePath: string, baseDirectory: string): string {
@@ -735,11 +1033,27 @@ function resolveDocumentRelativePath(relativePath: string, baseDirectory: string
 
 function resolveRelativePathUnderRoot(pathValue: string, workspaceRoot: string): string | null {
   const normalizedPath = normalizePathToken(pathValue);
-  if (!normalizedPath || isAbsolutePath(normalizedPath)) {
+  if (!normalizedPath || isAbsolutePathFast(normalizedPath)) {
     return null;
   }
 
-  const root = workspaceRoot.replace(/\/+$/, "") || "/";
+  const root = workspaceRoot.endsWith("/")
+    ? workspaceRoot.replace(/\/+$/, "") || "/"
+    : workspaceRoot;
+
+  // Fast path: clean relative path without `.` / `..` segments or duplicate/trailing slashes.
+  if (
+    normalizedPath !== "." &&
+    normalizedPath !== ".." &&
+    !normalizedPath.startsWith("./") &&
+    !normalizedPath.startsWith("../") &&
+    !normalizedPath.endsWith("/") &&
+    !normalizedPath.includes("//") &&
+    !normalizedPath.includes("/.")
+  ) {
+    return root === "/" ? `/${normalizedPath}` : `${root}/${normalizedPath}`;
+  }
+
   const pathSegments = normalizedPath.split("/");
   const resolvedSegments: string[] = [];
   for (const segment of pathSegments) {
@@ -768,41 +1082,53 @@ function normalizeFileUrlPath(pathname: string): string | null {
     return null;
   }
 
-  const decoded = safeDecodeURIComponent(pathname).replace(/\\/g, "/");
+  const decodedRaw = safeDecodeURIComponent(pathname);
+  const decoded = decodedRaw.includes("\\") ? decodedRaw.replaceAll("\\", "/") : decodedRaw;
   if (!decoded) {
     return null;
   }
 
-  if (/^\/[A-Za-z]:\//.test(decoded)) {
+  if (
+    decoded.length >= 4 &&
+    decoded.charCodeAt(0) === 47 &&
+    decoded.charCodeAt(2) === 58 &&
+    decoded.charCodeAt(3) === 47 &&
+    isAsciiLetter(decoded.charCodeAt(1))
+  ) {
     return decoded.slice(1);
   }
 
   return decoded;
 }
 
+let lastPathInputRaw: string | undefined;
+let lastPathInputNormalized: string | null = null;
+
 function normalizePathInput(value: string | undefined): string | null {
   if (!value) {
     return null;
   }
-
-  const trimmed = value
-    .trim()
-    .replace(/^['"`]/, "")
-    .replace(/['"`]$/, "");
-  if (!trimmed) {
-    return null;
+  if (value === lastPathInputRaw) {
+    return lastPathInputNormalized;
   }
 
-  return trimmed.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
+  const normalized = normalizePathToken(value);
+  const result =
+    normalized && normalized.includes("//") ? normalized.replace(/\/{2,}/g, "/") : normalized;
+  lastPathInputRaw = value;
+  lastPathInputNormalized = result;
+  return result;
 }
 
 function resolvePathAgainstCwd(pathValue: string, cwd?: string): string | null {
   const normalizedCwd = normalizePathInput(cwd);
-  if (!normalizedCwd || !isAbsolutePath(pathValue) || !isAbsolutePath(normalizedCwd)) {
+  if (!normalizedCwd || !isAbsolutePathFast(pathValue) || !isAbsolutePathFast(normalizedCwd)) {
     return null;
   }
 
-  const normalizedCwdBase = normalizedCwd.replace(/\/+$/, "") || "/";
+  const normalizedCwdBase = normalizedCwd.endsWith("/")
+    ? normalizedCwd.replace(/\/+$/, "") || "/"
+    : normalizedCwd;
   const comparePath = normalizePathForCompare(pathValue);
   const compareCwd = normalizePathForCompare(normalizedCwdBase);
   const prefix = normalizedCwdBase === "/" ? "/" : `${normalizedCwdBase}/`;
@@ -820,5 +1146,7 @@ function resolvePathAgainstCwd(pathValue: string, cwd?: string): string | null {
 }
 
 function normalizePathForCompare(value: string): string {
-  return /^[A-Za-z]:/.test(value) ? value.toLowerCase() : value;
+  return value.length >= 2 && value.charCodeAt(1) === 58 && isAsciiLetter(value.charCodeAt(0))
+    ? value.toLowerCase()
+    : value;
 }
