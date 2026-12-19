@@ -18,9 +18,19 @@ export interface KeyedLine {
   tokens: KeyedToken[];
 }
 
+/**
+ * One step of a stepped highlight: work done (`undefined`), lines to show so far, or work going on
+ * off the JavaScript thread, to be waited for before the next step.
+ */
+export type HighlightStep = HighlightToken[][] | Promise<void> | undefined;
+
 export interface HighlightEngine {
   highlightCode: typeof import("@getpaseo/highlight").highlightCode;
-  highlightCodeInSteps: typeof import("@getpaseo/highlight").highlightCodeInSteps;
+  highlightCodeInSteps: (
+    code: string,
+    filename: string,
+    options?: { firstLines?: number },
+  ) => Generator<HighlightStep, HighlightToken[][], void>;
   isLanguageSupported: typeof import("@getpaseo/highlight").isLanguageSupported;
 }
 

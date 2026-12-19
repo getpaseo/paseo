@@ -281,21 +281,31 @@ describe("@getpaseo/highlight/themes boundary", () => {
     ]);
   });
 
+  // What a highlighter needs besides its grammars, for one that brings its own.
+  it("reaches no package at all from the rules entry", () => {
+    const reached = walkImports([path.join(packageRoot, "dist/rules.js")], true);
+
+    expect([...reached.keys()]).toEqual([]);
+  });
+
   // The web editor brings its own CodeMirror. Reaching it from here would put the editor's DOM
   // runtime (`@codemirror/view`, `style-mod`'s `new Function`) into the daemon, the CLI and the
   // mobile and desktop-native bundles.
-  it.each(["dist/index.js", "dist/legacy.js", "dist/themes.js", "dist/grammars.js"])(
-    "reaches no CodeMirror editor runtime from %s",
-    (entry) => {
-      const reached = walkImports([path.join(packageRoot, entry)], true);
+  it.each([
+    "dist/index.js",
+    "dist/legacy.js",
+    "dist/rules.js",
+    "dist/themes.js",
+    "dist/grammars.js",
+  ])("reaches no CodeMirror editor runtime from %s", (entry) => {
+    const reached = walkImports([path.join(packageRoot, entry)], true);
 
-      expect(
-        ["@codemirror/language", "@codemirror/view", "@codemirror/state", "style-mod"].filter(
-          (name) => reached.has(name),
-        ),
-      ).toEqual([]);
-    },
-  );
+    expect(
+      ["@codemirror/language", "@codemirror/view", "@codemirror/state", "style-mod"].filter(
+        (name) => reached.has(name),
+      ),
+    ).toEqual([]);
+  });
 
   // The root entry runs on the Pierre engine alone; the Lezer grammars are the legacy entry's.
   it("reaches only the Pierre engine from the root entry", () => {

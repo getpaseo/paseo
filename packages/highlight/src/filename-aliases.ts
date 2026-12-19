@@ -41,3 +41,18 @@ export function filenameAliases<T>(language: Record<AliasedLanguage, () => T>): 
     byFilenameIgnoringCase: { dockerfile },
   };
 }
+
+function named(language: AliasedLanguage): () => string {
+  return () => language;
+}
+
+/** The rules for a registry that knows each of these languages by the name it has here. */
+export const FILENAME_ALIAS_NAMES = filenameAliases<string>({
+  cpp: named("cpp"),
+  ruby: named("ruby"),
+  ini: named("ini"),
+  diff: named("diff"),
+  latex: named("latex"),
+  cmake: named("cmake"),
+  dockerfile: named("dockerfile"),
+});

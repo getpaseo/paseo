@@ -1,7 +1,13 @@
 import { StreamTokenizer, type ThemedToken } from "@pierre/highlights/core";
 import { startEngine } from "./engine.js";
 import { languageForFile } from "./languages.js";
-import { LineTokenWriter, plainLine, previewLineCount, previewOf } from "./line-tokens.js";
+import {
+  diffLine,
+  LineTokenWriter,
+  plainLine,
+  previewLineCount,
+  previewOf,
+} from "./line-tokens.js";
 import { ROLE_THEME, roleOfColor } from "./scope-roles.js";
 import {
   createSteppedHighlighter,
@@ -11,7 +17,7 @@ import {
   type HighlightSteps,
   type HighlightStepsOptions,
 } from "./stepped-highlighter.js";
-import type { HighlightStyle, HighlightToken } from "./types.js";
+import type { HighlightStyle } from "./types.js";
 
 // The engine attaches the whitespace around a token to it. Code tokens give it back, so only text
 // and whole lines carry a style over whitespace.
@@ -94,16 +100,6 @@ function writeToken(
 
 function isBlank(charCode: number): boolean {
   return charCode === 32 || charCode === 9 || charCode === 13;
-}
-
-/**
- * A diff colors whole lines, including the `+` and `-` that mark them, so it needs no engine.
- */
-function diffLine(line: string): HighlightToken[] {
-  if (line.startsWith("+")) return [{ text: line, style: "diffAddition" }];
-  if (line.startsWith("-")) return [{ text: line, style: "diffDeletion" }];
-  if (line.startsWith("@@")) return [{ text: line, style: "meta" }];
-  return plainLine(line);
 }
 
 export const { highlightCode, highlightCodeInSteps, highlightLine } =
