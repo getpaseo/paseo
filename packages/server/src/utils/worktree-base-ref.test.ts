@@ -112,6 +112,44 @@ describe("worktree base refs", () => {
     expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/upstream/main");
   });
 
+  it("prefers upstream over origin on a fork clone whose default branch tracks origin", async () => {
+    const fork = join(dir, "fork.git");
+    const upstream = join(dir, "upstream.git");
+    git(dir, "clone", "--bare", repo, fork);
+    git(dir, "clone", "--bare", repo, upstream);
+    git(repo, "remote", "add", "origin", fork);
+    git(repo, "remote", "add", "upstream", upstream);
+    git(repo, "fetch", "origin");
+    git(repo, "fetch", "upstream");
+    git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    git(repo, "branch", "--set-upstream-to=origin/main", "main");
+
+    // Standard `git clone <fork> && git remote add upstream <parent> && git fetch upstream`
+    // has no `refs/remotes/upstream/HEAD` symref and leaves `main` tracking `origin/main`.
+    expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/upstream/main");
+    expect(await resolveBaseRefInput(repo, "main")).toBe("refs/remotes/upstream/main");
+    expect(await resolveBaseRefInput(repo, "origin/main")).toBe("refs/remotes/origin/main");
+    expect(await resolveBaseRefInput(repo, "refs/remotes/origin/main")).toBe(
+      "refs/remotes/origin/main",
+    );
+    expect(await resolveBaseRefInput(repo, "refs/heads/main")).toBe("refs/heads/main");
+
+    // When `refs/remotes/upstream/HEAD` points to another default branch name, honor it.
+    git(upstream, "branch", "trunk", "main");
+    git(repo, "fetch", "upstream");
+    git(repo, "symbolic-ref", "refs/remotes/upstream/HEAD", "refs/remotes/upstream/trunk");
+    expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/upstream/trunk");
+
+    // Explicit tracking to a third remote still overrides upstream.
+    const company = join(dir, "company.git");
+    git(dir, "clone", "--bare", repo, company);
+    git(repo, "remote", "add", "company", company);
+    git(repo, "fetch", "company");
+    git(repo, "branch", "--set-upstream-to=company/main", "main");
+    expect(await resolveRepositoryDefaultBaseRef(repo)).toBe("refs/remotes/company/main");
+    expect(await resolveBaseRefInput(repo, "main")).toBe("refs/remotes/company/main");
+  });
+
   it("keeps a local branch whose upstream is a differently named remote branch", async () => {
     const remote = join(dir, "remote.git");
     git(dir, "clone", "--bare", repo, remote);

@@ -4943,6 +4943,34 @@ const x = 1;
       expect(againstMain.diff).not.toContain("upstream.txt");
       expect(againstMain.diff).toContain("feature.txt");
     });
+
+    it("compares a fork clone against upstream when origin/HEAD exists and main tracks origin", async () => {
+      setupForkOnFeatureBranch();
+      execFileSync(
+        "git",
+        ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+        { cwd: repoDir },
+      );
+      execFileSync("git", ["branch", "--set-upstream-to=origin/main", "main"], { cwd: repoDir });
+      execFileSync("git", ["merge", "--no-edit", "upstream/main"], { cwd: repoDir });
+
+      expect(await getCheckoutStatus(repoDir, { paseoHome })).toMatchObject({
+        baseRef: "main",
+        defaultBaseRef: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+        aheadBehind: { ahead: 2, behind: 0 },
+      });
+
+      const againstMain = await getCheckoutDiff(repoDir, { mode: "base", baseRef: "main" });
+      expect(againstMain.diff).not.toContain("upstream.txt");
+      expect(againstMain.diff).toContain("feature.txt");
+
+      const againstOrigin = await getCheckoutDiff(repoDir, {
+        mode: "base",
+        baseRef: "origin/main",
+      });
+      expect(againstOrigin.diff).toContain("upstream.txt");
+    });
   });
 
   it("merges to stored baseRefName when baseRef is not provided", async () => {
