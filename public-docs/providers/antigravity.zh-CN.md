@@ -37,6 +37,8 @@ Antigravity 的[条款](https://antigravity.google/terms/)和[常见问题](http
 
 个人 Google 登录（`oauth-personal`）使用你的 Antigravity 套餐配额。如果你希望按用量付费，或者你的 Agent 会达到套餐限额，请配置 API 密钥认证（`GEMINI_API_KEY` 或 `agent-platform`）。
 
+如果需要隔离 Antigravity 的登录状态与应用数据目录（例如多账号切换或插件场景），可在 Provider 或会话环境变量中将 `ANTIGRAVITY_HOME` 设为目标应用数据目录（如 `/path/to/profile/.gemini/antigravity-cli`）。由于 `agy` 本身会忽略 `ANTIGRAVITY_HOME`，只要启动参数中尚未显式指定 `--gemini_dir` / `--gemini-dir` 或 `--app_data_dir` / `--app-data-dir`，Paseo 就会在启动 `agy acp` 和执行 `agy -p "/usage"` 时自动将其转换为 `--gemini_dir`（目录名非 `antigravity-cli` 时附带相对路径 `--app_data_dir`）。
+
 ## 用量 {#usage}
 
 Paseo 在 **Usage** 中显示你的 Antigravity 套餐配额。为了读取配额，Paseo 会运行 `agy -p "/usage" --output-format json`。该命令不会启动模型轮次，也不消耗模型配额，但每次运行都会在 Google 后端刷新你的配额。
