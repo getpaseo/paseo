@@ -1104,49 +1104,8 @@ export class PluginService {
       }
     }
     const registrations = await Promise.all(
-      metadata.map(
-        async (provider): Promise<ProviderRegistration> => ({
-          id: provider.id,
-          label: provider.label,
-          description: provider.description,
-          docsUrl: provider.docsUrl,
-          command: provider.command,
-          launchWrap: provider.launchWrap,
-          requiresConfiguration: provider.requiresConfiguration,
-          catalogRefresh: provider.catalogRefresh,
-          authentication: provider.authentication,
-          instance: provider.instance
-            ? createWorkerInstanceHooks({
-                metadata: provider.instance,
-                call: (input) => {
-                  if (!this.runtime.callProviderInstance)
-                    throw new Error("Plugin runtime cannot run provider instance hooks");
-                  return this.runtime.callProviderInstance(pluginId, provider.id, input);
-                },
-              })
-            : undefined,
-          status: provider.hasStatus
-            ? (request) => {
-                if (!this.runtime.getProviderStatus)
-                  throw new Error("Plugin runtime cannot resolve provider status");
-                return this.runtime.getProviderStatus(pluginId, provider.id, request);
-              }
-            : undefined,
-          getCatalogCacheKey: provider.hasCatalogCacheKey
-            ? (options) => {
-                if (!this.runtime.getProviderCatalogCacheKey)
-                  throw new Error("Plugin runtime cannot resolve catalogue keys");
-                return this.runtime.getProviderCatalogCacheKey(pluginId, provider.id, options);
-              }
-            : undefined,
-          installation: provider.installation
-            ? this.providerInstallation(pluginId, provider.id, provider.installation)
-            : undefined,
-          icon: provider.iconPath
-            ? await readPluginProviderIcon(pluginDirectory, provider.iconPath)
-            : undefined,
-          connect: (request) => this.runtime.connectProvider(pluginId, provider.id, request),
-        }),
+      metadata.map((provider) =>
+        this.workerProviderRegistration(pluginId, pluginDirectory, provider),
       ),
     );
     const ids = registrations.map((provider) => provider.id);
@@ -1159,6 +1118,58 @@ export class PluginService {
       this.providerIdsByPlugin.set(pluginId, ids);
       this.notifyProviderRegistrations();
     }
+  }
+
+  private async workerProviderRegistration(
+    pluginId: string,
+    pluginDirectory: string,
+    provider: PluginProviderMetadata,
+  ): Promise<ProviderRegistration> {
+    return {
+      id: provider.id,
+      label: provider.label,
+      description: provider.description,
+      docsUrl: provider.docsUrl,
+      // The worker refuses instance hooks without a command, so they always arrive together.
+      ...(provider.instance && provider.command
+        ? {
+            command: provider.command,
+            instance: createWorkerInstanceHooks({
+              metadata: provider.instance,
+              call: (input) => {
+                if (!this.runtime.callProviderInstance)
+                  throw new Error("Plugin runtime cannot run provider instance hooks");
+                return this.runtime.callProviderInstance(pluginId, provider.id, input);
+              },
+            }),
+          }
+        : { command: provider.command }),
+      launchWrap: provider.launchWrap,
+      requiresConfiguration: provider.requiresConfiguration,
+      catalogRefresh: provider.catalogRefresh,
+      authentication: provider.authentication,
+      status: provider.hasStatus
+        ? (request) => {
+            if (!this.runtime.getProviderStatus)
+              throw new Error("Plugin runtime cannot resolve provider status");
+            return this.runtime.getProviderStatus(pluginId, provider.id, request);
+          }
+        : undefined,
+      getCatalogCacheKey: provider.hasCatalogCacheKey
+        ? (options) => {
+            if (!this.runtime.getProviderCatalogCacheKey)
+              throw new Error("Plugin runtime cannot resolve catalogue keys");
+            return this.runtime.getProviderCatalogCacheKey(pluginId, provider.id, options);
+          }
+        : undefined,
+      installation: provider.installation
+        ? this.providerInstallation(pluginId, provider.id, provider.installation)
+        : undefined,
+      icon: provider.iconPath
+        ? await readPluginProviderIcon(pluginDirectory, provider.iconPath)
+        : undefined,
+      connect: (request) => this.runtime.connectProvider(pluginId, provider.id, request),
+    };
   }
 
   private providerInstallation(

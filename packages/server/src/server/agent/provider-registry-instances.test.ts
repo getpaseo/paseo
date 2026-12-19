@@ -178,7 +178,7 @@ describe("provider registry instances", () => {
     expect(launches.at(-1)).toEqual({ env: { SHARED: "user", USER_ONLY: "u" } });
   });
 
-  test("only instances of a provider with hooks get a port", () => {
+  test("a provider with instance hooks gets a port, and a built-in provider without instance configuration does not", () => {
     const registry = buildProviderRegistry(createTestLogger(), {
       pluginProviders: { fake: fakeProvider({ withHooks: true }) },
       instanceStorage: storage,

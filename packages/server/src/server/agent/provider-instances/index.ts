@@ -36,7 +36,10 @@ export interface ProviderInstanceStorage {
    * for it, so it never reads or loses state that belongs to the instance being removed.
    */
   retire(id: string, work: () => Promise<void>): Promise<void>;
-  /** Resolves once no instance with this ID is being retired. */
+  /**
+   * Resolves once no instance with this ID is being retired. Rejects when the last retirement
+   * failed, because what it left behind may still belong to the removed instance.
+   */
   whenRetired(id: string): Promise<void>;
 }
 
@@ -45,6 +48,7 @@ export function createProviderInstanceStorage(options: {
   paseoHome: string;
 }): ProviderInstanceStorage {
   const retiring = new Map<string, Promise<void>>();
+  const failed = new Map<string, unknown>();
   return {
     directories: createInstanceDirectories(options.paseoHome),
     secrets: createInstanceSecrets(options.paseoHome),
@@ -53,16 +57,27 @@ export function createProviderInstanceStorage(options: {
       const run = (async () => {
         await previous;
         await work();
+        failed.delete(id);
       })();
       const settled: Promise<void> = run
-        .catch(() => undefined)
+        .catch((error: unknown) => {
+          failed.set(id, error);
+        })
         .finally(() => {
           if (retiring.get(id) === settled) retiring.delete(id);
         });
       retiring.set(id, settled);
       return run;
     },
-    whenRetired: (id) => retiring.get(id) ?? Promise.resolve(),
+    async whenRetired(id) {
+      await (retiring.get(id) ?? Promise.resolve());
+      if (failed.has(id)) {
+        throw new ProviderInstanceConfigurationError(
+          `Provider "${id}" cannot start: removing the previous instance with this ID failed, so its files or keys may remain.`,
+          { cause: failed.get(id) },
+        );
+      }
+    },
   };
 }
 
@@ -227,6 +242,40 @@ export function createInProcessInstancePort(
     return override.instanceDir ? storage.directories.pathFor(id) : undefined;
   }
 
+  /** Delete both even when the first fails, so one stuck file never keeps the keys. */
+  async function removeOwnedState(): Promise<void> {
+    const failures: unknown[] = [];
+    for (const remove of [
+      () => storage.directories.remove(id),
+      () => storage.secrets.deleteInstance(id),
+    ]) {
+      try {
+        await remove();
+      } catch (error) {
+        failures.push(error);
+      }
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) {
+      throw new AggregateError(failures, `Removing provider instance "${id}" failed.`);
+    }
+  }
+
+  /**
+   * What the provider's cleanup receives. Cleanup also runs for an instance that can no longer
+   * launch, such as one whose required key was cleared, and then gets an empty result.
+   */
+  async function resolvedForCleanup(
+    inFlight: Promise<ResolvedRuntime> | undefined,
+    ctx: ProviderInstanceContext,
+  ): Promise<ResolvedProviderInstance> {
+    try {
+      return inFlight ? (await inFlight).resolved : ((await hooks?.resolveInstance?.(ctx)) ?? {});
+    } catch {
+      return {};
+    }
+  }
+
   return {
     async resolveRuntime() {
       return (await resolveOnce()).runtime;
@@ -263,23 +312,24 @@ export function createInProcessInstancePort(
       return storage.secrets.secretStatus(id, secretKeys);
     },
 
-    cleanup() {
+    async cleanup() {
       removed = true;
       // Read before the retirement starts: a launch that begins later must not hold it up.
       const inFlight = pending;
-      return storage.retire(id, async () => {
+      let hookFailure: { error: unknown } | undefined;
+      // Only the deletion blocks a replacement. A provider hook that fails leaves the daemon's
+      // files removed, so the failure is reported once they are.
+      await storage.retire(id, async () => {
         try {
-          const ctx = await buildContext(savedSettings(), instanceDirectory());
-          const resolved = inFlight
-            ? (await inFlight).resolved
-            : ((await hooks?.resolveInstance?.(ctx)) ?? {});
-          await hooks?.cleanupInstance?.(ctx, resolved);
-        } finally {
-          pending = undefined;
-          await storage.directories.remove(id);
-          await storage.secrets.deleteInstance(id);
+          const ctx = await buildContext(parseSettings(), instanceDirectory());
+          await hooks?.cleanupInstance?.(ctx, await resolvedForCleanup(inFlight, ctx));
+        } catch (error) {
+          hookFailure = { error };
         }
+        pending = undefined;
+        await removeOwnedState();
       });
+      if (hookFailure) throw hookFailure.error;
     },
   };
 }

@@ -52,7 +52,7 @@ export const ProviderClientInfoSchema = z
 
 export type ProviderClientInfo = z.infer<typeof ProviderClientInfoSchema>;
 
-export interface ProviderRegistration {
+interface ProviderRegistrationBase {
   /** Activate only while agents.providers contains this provider ID, independently of enabled. */
   requiresConfiguration?: boolean;
   /**
@@ -62,15 +62,8 @@ export interface ProviderRegistration {
    */
   catalogRefresh?: ProviderCatalogRefreshMode;
   authentication?: { sourceId: string; credentialType?: string };
-  /**
-   * Make this provider configurable per instance. Users can add more instances of it, each with its
-   * own settings, secrets and (when it opts in) directory.
-   */
-  instance?: ProviderInstanceHooks;
   /** Equal keys share discovery within this provider. Include effective configuration and execution environment. */
   getCatalogCacheKey?(options: ProviderCatalogOptions): Promise<string | undefined>;
-  /** Default executable and arguments; the daemon resolves overrides before status/connect. */
-  command?: readonly [string, ...string[]];
   /**
    * Sessions can run behind an `agent.open.before` wrap: the connection offers `session.launch_wrap`
    * and spawns each session as `[...config.wrap, command, ...args]`. Paseo publishes it on the
@@ -89,6 +82,23 @@ export interface ProviderRegistration {
   installation?: ProviderInstallation;
   connect(request: ProviderConnectRequest): Promise<ProviderConnection>;
 }
+
+/** Default executable and arguments; the daemon resolves overrides before status/connect. */
+type ProviderLaunchCommand = readonly [string, ...string[]];
+
+export type ProviderRegistration = ProviderRegistrationBase &
+  (
+    | { command?: ProviderLaunchCommand; instance?: undefined }
+    | {
+        /** Instances add their arguments to this command, so a provider with instances declares one. */
+        command: ProviderLaunchCommand;
+        /**
+         * Make this provider configurable per instance. Users can add more instances of it, each
+         * with its own settings, secrets and (when it opts in) directory.
+         */
+        instance: ProviderInstanceHooks;
+      }
+  );
 
 /** What Paseo hands every instance hook. One instance is one configured copy of a provider. */
 export interface ProviderInstanceContext<S = Record<string, JsonValue>> {
@@ -138,7 +148,11 @@ export interface ProviderInstanceHooks<
   ): Promise<ResolvedProviderInstance> | ResolvedProviderInstance;
   /** Create whatever the instance needs on disk. Runs after `resolveInstance`, before first use. */
   prepareInstance?(ctx: ProviderInstanceContext<S>): Promise<void>;
-  /** Remove what the instance left outside `instanceDir`. Paseo then removes the directory and secrets. */
+  /**
+   * Remove what the instance left outside `instanceDir`. Paseo then removes the directory and
+   * secrets. It runs even when the instance can no longer launch, such as after its key was
+   * cleared; `resolved` is then empty.
+   */
   cleanupInstance?(
     ctx: ProviderInstanceContext<S>,
     resolved: ResolvedProviderInstance,

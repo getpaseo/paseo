@@ -252,7 +252,9 @@ test("a plugin provider's instance fails closed without its secret, then launche
     "sk-test-secret",
   );
 
-  // Deleting the instance runs the provider's cleanup, then removes its directory and secrets.
+  // Deleting the instance runs the provider's cleanup, then removes its directory and secrets,
+  // even after the user cleared the key the instance needs to launch.
+  await client.setProviderInstanceSecrets(WORK_PROVIDER, { apiKey: null });
   await client.patchDaemonConfig({ removeProviders: [WORK_PROVIDER] });
   await expect
     .poll(async () => (await readLog(logPath)).find((entry) => entry.cleanup === WORK_PROVIDER), {
@@ -263,14 +265,16 @@ test("a plugin provider's instance fails closed without its secret, then launche
     .poll(
       async () =>
         stat(instanceDir).then(
-          () => true,
-          () => false,
+          () => "present",
+          (error: NodeJS.ErrnoException) => error.code,
         ),
       { timeout: 20_000 },
     )
-    .toBe(false);
+    .toBe("ENOENT");
   await expect
-    .poll(async () => readFile(secretsPath, "utf8").catch(() => ""), { timeout: 20_000 })
-    .not.toContain("sk-test-secret");
+    .poll(async () => (await readFile(secretsPath, "utf8")).includes("sk-test-secret"), {
+      timeout: 20_000,
+    })
+    .toBe(false);
   expect(await workEntry()).toBeUndefined();
 });

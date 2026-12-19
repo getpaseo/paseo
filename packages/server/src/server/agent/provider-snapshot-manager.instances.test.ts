@@ -14,14 +14,6 @@ import {
 } from "./provider-instances/index.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 
-function gate() {
-  let open!: () => void;
-  const opened = new Promise<void>((resolve) => {
-    open = resolve;
-  });
-  return { open, opened };
-}
-
 describe("provider snapshot manager instances", () => {
   let home: string;
   let storage: ProviderInstanceStorage;
@@ -79,11 +71,12 @@ describe("provider snapshot manager instances", () => {
 
   function useInstance(base = "inst", label = "Work") {
     manager.applyMutableProviderConfig({
-      work: { extends: base, label, instanceDir: true } as never,
+      work: { extends: base, label, instanceDir: true },
     });
   }
 
   beforeEach(async () => {
+    process.env.INSTANCE_AMBIENT = "ambient-login";
     home = await createTempDir("snapshot-instances-");
     storage = createProviderInstanceStorage({ paseoHome: home });
     cleaned = [];
@@ -91,6 +84,7 @@ describe("provider snapshot manager instances", () => {
   });
 
   afterEach(() => {
+    delete process.env.INSTANCE_AMBIENT;
     manager.destroy();
   });
 
@@ -108,14 +102,29 @@ describe("provider snapshot manager instances", () => {
     expect(environment.env).not.toHaveProperty("INSTANCE_AMBIENT");
   });
 
+  test("clearing a key stops usage discovery from reusing the scope the key produced", async () => {
+    manager.replacePluginProviders([plugin("inst", hooks())]);
+    useInstance();
+    await manager.setInstanceSecrets("work", { apiKey: "sk-work" });
+    expect(await manager.resolveTargetUsageScope({ provider: "work" })).toMatchObject({
+      env: { INSTANCE_KEY: "sk-work" },
+    });
+
+    await manager.setInstanceSecrets("work", { apiKey: null });
+
+    expect(await manager.resolveTargetUsageScope({ provider: "work" })).toBeNull();
+  });
+
   test("an instance recreated under a deleted ID keeps its own secrets while the old cleanup runs", async () => {
-    const cleanup = gate();
+    const cleanupStarted = Promise.withResolvers<void>();
+    const finishCleanup = Promise.withResolvers<void>();
     manager.replacePluginProviders([
       plugin(
         "inst",
         hooks({
           cleanupInstance: async () => {
-            await cleanup.opened;
+            cleanupStarted.resolve();
+            await finishCleanup.promise;
           },
         }),
       ),
@@ -124,9 +133,10 @@ describe("provider snapshot manager instances", () => {
     await manager.setInstanceSecrets("work", { apiKey: "old" });
 
     manager.applyMutableProviderConfig({}, { removeProviders: ["work"] });
+    await cleanupStarted.promise;
     useInstance();
     const saved = manager.setInstanceSecrets("work", { apiKey: "new" });
-    cleanup.open();
+    finishCleanup.resolve();
 
     await expect(saved).resolves.toEqual({ apiKey: true });
     expect(await storage.secrets.get("work")).toEqual({ apiKey: "new" });

@@ -17,6 +17,7 @@ import {
   applyInstanceRuntime,
   createInProcessInstancePort,
   createProviderInstanceStorage,
+  createWorkerInstanceHooks,
   linkStaticEntries,
   ProviderInstanceConfigurationError,
   SymlinkUnavailableError,
@@ -98,11 +99,11 @@ describe("instance secrets", () => {
   });
 
   test("a string sets a key, null clears it, and omitted keys stay", async () => {
-    await storage.secrets.set("zai", { apiKey: "sk-1", token: "t-1" });
+    await storage.secrets.set("zai", { apiKey: "sk-1", token: "t-1", region: "r-1" });
     await storage.secrets.set("zai", { apiKey: "sk-2", token: null });
 
-    expect(await storage.secrets.get("zai")).toEqual({ apiKey: "sk-2" });
-    await storage.secrets.set("zai", { apiKey: null });
+    expect(await storage.secrets.get("zai")).toEqual({ apiKey: "sk-2", region: "r-1" });
+    await storage.secrets.set("zai", { apiKey: null, region: null });
     expect(JSON.parse(readFileSync(secretsFile(), "utf8")).instances).toEqual({});
   });
 
@@ -546,6 +547,8 @@ describe("instance secrets storage", () => {
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/not valid/);
+    expect((error as Error).message).not.toContain("sk-leaky");
+    expect((error as Error).message).not.toContain("not json");
     expect(JSON.stringify(error)).not.toContain("sk-leaky");
     expect((error as Error).cause).toBeUndefined();
   });
@@ -575,6 +578,97 @@ describe("removing an instance", () => {
     expect(await saved).toEqual({ apiKey: true });
     expect(await storage.secrets.get("work")).toEqual({ apiKey: "new" });
     await expect(removed.resolveRuntime()).rejects.toThrow(/was removed/);
+  });
+
+  test("a replacement is refused, and never reads the old keys, when the old state could not be deleted", async () => {
+    const stuck: ProviderInstanceStorage = {
+      ...storage,
+      directories: {
+        ...storage.directories,
+        remove: async () => {
+          throw new Error("EBUSY: resource busy");
+        },
+      },
+    };
+    const options = { id: "work", baseProvider: "claude", override: {}, storage: stuck };
+    const removed = createInProcessInstancePort({ ...options, hooks: makeSecretHooks() });
+    await storage.secrets.set("work", { apiKey: "old" });
+
+    await expect(removed.cleanup()).rejects.toThrow(/EBUSY/);
+
+    expect(await storage.secrets.get("work")).toEqual({});
+    const replacement = createInProcessInstancePort({ ...options, hooks: makeSecretHooks() });
+    await expect(replacement.setSecrets({ apiKey: "new" })).rejects.toThrow(
+      ProviderInstanceConfigurationError,
+    );
+    await expect(replacement.resolveRuntime()).rejects.toThrow(/removing the previous instance/);
+  });
+
+  test("the provider's cleanup runs even after the required key was cleared", async () => {
+    const cleanedWith: unknown[] = [];
+    const hooks: ProviderInstanceHooks = {
+      ...makeSecretHooks(),
+      instanceSettings: {
+        schema: z.object({}),
+        fields: [{ type: "secret", key: "apiKey", label: "API key", required: true }],
+      },
+      resolveInstance: (ctx) => {
+        if (!ctx.secrets.apiKey) throw new Error("a key is required");
+        return { env: { KEY: ctx.secrets.apiKey } };
+      },
+      cleanupInstance: async (_ctx, resolved) => {
+        cleanedWith.push(resolved);
+      },
+    };
+    const port = createInProcessInstancePort({
+      id: "work",
+      baseProvider: "claude",
+      hooks,
+      override: {},
+      storage,
+    });
+    await port.setSecrets({ apiKey: "sk" });
+    await port.resolveRuntime();
+    await port.setSecrets({ apiKey: null });
+
+    await port.cleanup();
+
+    expect(cleanedWith).toEqual([{}]);
+  });
+
+  test("hooks that call into a worker keep their validation when copied", async () => {
+    const seen: Array<Readonly<Record<string, string>>> = [];
+    const hooks = createWorkerInstanceHooks({
+      metadata: {
+        operations: ["resolve"],
+        fields: [
+          { type: "select", key: "mode", label: "Mode", options: [{ value: "key", label: "Key" }] },
+          {
+            type: "secret",
+            key: "apiKey",
+            label: "API key",
+            visibleWhen: { key: "mode", equals: "key" },
+          },
+        ],
+      },
+      call: async ({ context }) => {
+        seen.push(context.secrets);
+        return {};
+      },
+    });
+    await storage.secrets.set("work", { apiKey: "sk" });
+    const port = createInProcessInstancePort({
+      id: "work",
+      baseProvider: "claude",
+      hooks: { ...hooks },
+      override: {},
+      storage,
+    });
+
+    await port.resolveRuntime();
+
+    // `mode` is unset here, so the worker's schema default decides visibility, not the daemon.
+    expect(seen).toEqual([{ apiKey: "sk" }]);
   });
 });
 

@@ -1154,8 +1154,13 @@ export class ProviderSnapshotManager {
       } else if (isDeepStrictEqual(before.presentation, after.presentation)) {
         definitions[provider] = before;
       } else if (before.instancePort) {
-        // The kept client resolves through this port, so a relabelled provider keeps it too.
-        definitions[provider] = { ...after, instancePort: before.instancePort };
+        // The kept client resolves through this port, so a relabelled provider keeps the port and
+        // the factory that closes over it.
+        definitions[provider] = {
+          ...after,
+          instancePort: before.instancePort,
+          createClient: before.createClient,
+        };
       }
     }
     Object.assign(clients, this.extraClients);
@@ -1196,6 +1201,8 @@ export class ProviderSnapshotManager {
       throw new Error(`Provider "${provider}" has no configurable instance settings`);
     }
     const secretStatus = await port.setSecrets(updates);
+    // A cached usage scope holds the environment the old keys produced.
+    this.targetUsageScopes.delete(provider);
     this.refreshSettingsSnapshot({ providers: [provider] }).catch((error: unknown) => {
       this.logger.warn({ err: error, provider }, "Failed to refresh provider after secret change");
     });

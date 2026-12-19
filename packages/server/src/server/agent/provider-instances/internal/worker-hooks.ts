@@ -19,11 +19,14 @@ export type WorkerInstanceCall = (input: {
 
 const SignInCommandSchema = z.array(z.string()).optional();
 
-const workerHooks = new WeakSet<ProviderInstanceHooks>();
+// A symbol-keyed property travels with the hooks through spreads and copies, unlike object identity.
+const VALIDATED_BY_WORKER = Symbol("validatedByWorker");
+
+type WorkerInstanceHooks = ProviderInstanceHooks & { readonly [VALIDATED_BY_WORKER]: true };
 
 /** Whether these hooks call into a plugin worker, which validates settings with its own schema. */
 export function isWorkerInstanceHooks(hooks: ProviderInstanceHooks | undefined): boolean {
-  return hooks !== undefined && workerHooks.has(hooks);
+  return hooks !== undefined && VALIDATED_BY_WORKER in hooks;
 }
 
 /**
@@ -36,7 +39,8 @@ export function createWorkerInstanceHooks(options: {
 }): ProviderInstanceHooks {
   const { metadata, call } = options;
   const has = (operation: WorkerInstanceOperation) => metadata.operations.includes(operation);
-  const hooks: ProviderInstanceHooks = {
+  const hooks: WorkerInstanceHooks = {
+    [VALIDATED_BY_WORKER]: true,
     ...(metadata.fields
       ? {
           instanceSettings: {
@@ -76,6 +80,5 @@ export function createWorkerInstanceHooks(options: {
         }
       : {}),
   };
-  workerHooks.add(hooks);
   return hooks;
 }

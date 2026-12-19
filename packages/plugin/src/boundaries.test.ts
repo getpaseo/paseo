@@ -2199,6 +2199,16 @@ describe("provider instance SDK boundary", () => {
         server.registerProvider({
           id: "tool",
           label: "Tool",
+          command: ["tool"],
+          instance: hooks,
+          async connect() {
+            throw new Error("unused");
+          },
+        });
+        // @ts-expect-error instances add arguments to the provider's command, so it needs one
+        server.registerProvider({
+          id: "no-command",
+          label: "No command",
           instance: hooks,
           async connect() {
             throw new Error("unused");
