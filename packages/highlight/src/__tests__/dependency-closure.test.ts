@@ -284,7 +284,7 @@ describe("@getpaseo/highlight/themes boundary", () => {
   // The web editor brings its own CodeMirror. Reaching it from here would put the editor's DOM
   // runtime (`@codemirror/view`, `style-mod`'s `new Function`) into the daemon, the CLI and the
   // mobile and desktop-native bundles.
-  it.each(["dist/index.js", "dist/themes.js", "dist/grammars.js"])(
+  it.each(["dist/index.js", "dist/legacy.js", "dist/themes.js", "dist/grammars.js"])(
     "reaches no CodeMirror editor runtime from %s",
     (entry) => {
       const reached = walkImports([path.join(packageRoot, entry)], true);
@@ -297,8 +297,15 @@ describe("@getpaseo/highlight/themes boundary", () => {
     },
   );
 
-  it("walks into dependencies, so the check above can fail", () => {
+  // The root entry runs on the Pierre engine alone; the Lezer grammars are the legacy entry's.
+  it("reaches only the Pierre engine from the root entry", () => {
     const reached = walkImports([path.join(packageRoot, "dist/index.js")], true);
+
+    expect([...reached.keys()]).toEqual(["@pierre/highlights"]);
+  });
+
+  it("walks into dependencies, so the check above can fail", () => {
+    const reached = walkImports([path.join(packageRoot, "dist/legacy.js")], true);
 
     expect(reached.has("@lezer/javascript")).toBe(true);
     expect(reached.has("@codemirror/legacy-modes")).toBe(true);

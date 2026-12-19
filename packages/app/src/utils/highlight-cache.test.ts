@@ -146,3 +146,14 @@ describe("plainToKeyedLines", () => {
     expect(plainToKeyedLines("x".repeat(MAX_HIGHLIGHT_CHARS + 1))).toBeNull();
   });
 });
+
+describe("the web highlight engine", () => {
+  it("highlights languages that only the WebAssembly engine knows", async () => {
+    await ensureHighlightEngineLoaded();
+
+    expect(tokenizeToLines('const std = @import("std");', "main.zig")?.[0][0]).toEqual({
+      text: "const",
+      style: "keyword",
+    });
+  });
+});

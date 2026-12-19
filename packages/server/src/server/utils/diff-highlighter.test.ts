@@ -602,7 +602,7 @@ describe("highlightDiffFromHunks", () => {
 
     const classLine = hunk.lines[1];
     expect(classLine.tokens).toBeDefined();
-    expect(classLine.tokens!.some((t) => t.text === "public" && t.style === "keyword")).toBe(true);
+    expect(classLine.tokens).toContainEqual({ text: "public class", style: "keyword" });
 
     const addedLine = hunk.lines.find(
       (line) => line.type === "add" && line.content.includes("version"),
@@ -630,7 +630,7 @@ describe("highlightDiffFromHunks", () => {
 
     const blockLine = hunk.lines.find((line) => line.content.includes("{#if"));
     expect(blockLine?.tokens).toBeDefined();
-    expect(blockLine!.tokens!.some((t) => t.text === "if" && t.style === "keyword")).toBe(true);
+    expect(blockLine!.tokens).toContainEqual({ text: "#if", style: "keyword" });
     expect(blockLine!.tokens!.some((t) => t.text === "count" && t.style === "variable")).toBe(true);
 
     const markupLine = hunk.lines.find((line) => line.content.includes("<span"));

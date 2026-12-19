@@ -102,7 +102,7 @@ describe("buildSourceLines", () => {
     [
       "ordinary.ts",
       'const values = [{ id: 0, name: "item0" }, { id: 1, name: "item1" }, { id: 2, name: "item2" }];',
-      50,
+      47,
     ],
   ])("keeps %s highlighted within the span budget", async (filename, content, tokenCount) => {
     const original = highlightCode(content, filename);
@@ -120,17 +120,18 @@ describe("buildSourceLines", () => {
   });
 
   it("never reports lines once cancelled", async () => {
-    let reported = false;
+    let reports = 0;
+    // Several slices of work remain after the first lines, so the cancel lands mid-highlight.
+    const content = `${large}\n`.repeat(4);
     const cancel = buildSourceLines(
-      { content: large, filename: "large.ts", presentation: "highlighted", firstLines: 0 },
+      { content, filename: "large.ts", presentation: "highlighted", firstLines: 300 },
       () => {
-        reported = true;
+        reports += 1;
+        cancel();
       },
     );
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    cancel();
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => setTimeout(resolve, 500));
 
-    expect(reported).toBe(false);
+    expect(reports).toBe(1);
   });
 });

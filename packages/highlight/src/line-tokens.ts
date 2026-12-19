@@ -1,7 +1,7 @@
 import type { HighlightStyle, HighlightToken } from "./types.js";
 
-// What the Lezer and the streaming highlighters share, so a change to the token boundaries or to
-// the preview rule reaches both.
+// What the highlighters share, so a change to the token boundaries or to the preview rule reaches
+// all of them.
 
 /** Adds `text` to `tokens`, joining it to the last token when they have the same style. */
 export function appendToken(
@@ -31,4 +31,30 @@ export function previewLineCount(requested: number | undefined, lineCount: numbe
 /** Every line, the first `highlighted.length` highlighted and the rest plain. */
 export function previewOf(highlighted: HighlightToken[][], lines: string[]): HighlightToken[][] {
   return [...highlighted, ...lines.slice(highlighted.length).map(plainLine)];
+}
+
+/** Splits styled ranges of the code into per-line tokens, written in order. */
+export class LineTokenWriter {
+  private line = 0;
+  private lineFrom = 0;
+
+  constructor(
+    private readonly code: string,
+    private readonly lines: string[],
+    private readonly result: HighlightToken[][],
+  ) {}
+
+  write(from: number, to: number, style: HighlightStyle | null): void {
+    while (from < to) {
+      let lineEnd = this.lineFrom + this.lines[this.line].length;
+      while (from > lineEnd) {
+        this.line++;
+        this.lineFrom = lineEnd + 1;
+        lineEnd = this.lineFrom + this.lines[this.line].length;
+      }
+      const end = Math.min(to, lineEnd);
+      if (end > from) appendToken(this.result[this.line], this.code.slice(from, end), style);
+      from = end === lineEnd ? lineEnd + 1 : end;
+    }
+  }
 }

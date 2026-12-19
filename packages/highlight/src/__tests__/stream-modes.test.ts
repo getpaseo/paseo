@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { highlightCode } from "../highlighter.js";
+import { highlightCode } from "../legacy.js";
 import type { HighlightToken } from "../types.js";
 
 function textOf(lines: HighlightToken[][]): string {

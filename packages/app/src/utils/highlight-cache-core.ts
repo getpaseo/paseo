@@ -3,9 +3,9 @@ import type { HighlightToken } from "@getpaseo/highlight/themes";
 
 // Shared, theme-independent tokenization + lazy engine loader for syntax highlighting.
 // Used by markdown code blocks and tool-call detail blocks (Edit diff / Write / Read).
-// The @getpaseo/highlight engine (Lezer) loads asynchronously on the first highlighted block of a
-// session and is cached synchronously afterwards so subsequent blocks highlight on their very
-// first render.
+// The engine loads asynchronously on the first highlighted block of a session and is cached
+// synchronously afterwards so subsequent blocks highlight on their very first render.
+// Each platform's `highlight-cache` file says which engine that is.
 
 export interface KeyedToken {
   key: string;
@@ -165,44 +165,43 @@ function returnNull(): HighlightEngine | null {
   return null;
 }
 
-const defaultHighlightLoader = createHighlightEngineLoader(async () => {
-  const mod = await import("@getpaseo/highlight");
+/** The `highlight-cache` module of one platform, over the engine it loads. */
+export function createHighlightCache(loadEngine: () => Promise<HighlightEngine>) {
+  const loader = createHighlightEngineLoader(loadEngine);
+
+  function useHighlightEngine({
+    enabled = true,
+  }: { enabled?: boolean } = {}): HighlightEngine | null {
+    const subscribe = enabled && !loader.isReady() ? loader.subscribe : noopSubscribe;
+    const getSnapshot = enabled ? loader.getEngine : returnNull;
+    const engine = useSyncExternalStore(subscribe, getSnapshot, returnNull);
+
+    useEffect(() => {
+      if (enabled && !loader.isReady()) {
+        void loader.ensureLoaded();
+      }
+    }, [enabled]);
+
+    return engine;
+  }
+
+  function useKeyedHighlightedLines(
+    code: string,
+    filename: string | null | undefined,
+  ): KeyedLine[] | null {
+    const eligible = canHighlightText(code, filename);
+    const engine = useHighlightEngine({ enabled: eligible });
+    return useMemo(() => {
+      if (!engine || !eligible) return null;
+      return loader.highlightToKeyedLines(code, filename);
+    }, [code, eligible, engine, filename]);
+  }
+
   return {
-    highlightCode: mod.highlightCode,
-    highlightCodeInSteps: mod.highlightCodeInSteps,
-    isLanguageSupported: mod.isLanguageSupported,
+    useHighlightEngine,
+    useKeyedHighlightedLines,
+    getHighlightEngine: loader.getEngine,
+    ensureHighlightEngineLoaded: loader.ensureLoaded,
+    tokenizeToLines: loader.tokenizeToLines,
   };
-});
-
-export function useHighlightEngine({
-  enabled = true,
-}: { enabled?: boolean } = {}): HighlightEngine | null {
-  const subscribe =
-    enabled && !defaultHighlightLoader.isReady() ? defaultHighlightLoader.subscribe : noopSubscribe;
-  const getSnapshot = enabled ? defaultHighlightLoader.getEngine : returnNull;
-  const engine = useSyncExternalStore(subscribe, getSnapshot, returnNull);
-
-  useEffect(() => {
-    if (enabled && !defaultHighlightLoader.isReady()) {
-      void defaultHighlightLoader.ensureLoaded();
-    }
-  }, [enabled]);
-
-  return engine;
 }
-
-export function useKeyedHighlightedLines(
-  code: string,
-  filename: string | null | undefined,
-): KeyedLine[] | null {
-  const eligible = canHighlightText(code, filename);
-  const engine = useHighlightEngine({ enabled: eligible });
-  return useMemo(() => {
-    if (!engine || !eligible) return null;
-    return defaultHighlightLoader.highlightToKeyedLines(code, filename);
-  }, [code, eligible, engine, filename]);
-}
-
-export const getHighlightEngine = defaultHighlightLoader.getEngine;
-export const ensureHighlightEngineLoaded = defaultHighlightLoader.ensureLoaded;
-export const tokenizeToLines = defaultHighlightLoader.tokenizeToLines;

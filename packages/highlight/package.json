@@ -22,6 +22,11 @@
       "source": "./src/index.ts",
       "default": "./dist/index.js"
     },
+    "./legacy": {
+      "types": "./dist/legacy.d.ts",
+      "source": "./src/legacy.ts",
+      "default": "./dist/legacy.js"
+    },
     "./themes": {
       "types": "./dist/themes.d.ts",
       "source": "./src/themes.ts",
@@ -38,10 +43,14 @@
   },
   "scripts": {
     "clean": "node ../../scripts/clean-package-dist.mjs",
+    "generate": "node scripts/generate-pierre-assets.mjs",
+    "prebuild": "npm run generate",
     "build": "tsc -p tsconfig.json --incremental false",
     "build:clean": "npm run clean && npm run build",
     "prepack": "npm run build:clean",
+    "pretest": "npm run generate",
     "test": "vitest run",
+    "pretypecheck": "npm run generate",
     "typecheck": "tsgo --noEmit"
   },
   "dependencies": {
@@ -62,6 +71,7 @@
     "@lezer/rust": "1.0.2",
     "@lezer/xml": "1.0.6",
     "@lezer/yaml": "1.0.4",
+    "@pierre/highlights": "0.7.0",
     "lezer-elixir": "1.1.3"
   },
   "devDependencies": {

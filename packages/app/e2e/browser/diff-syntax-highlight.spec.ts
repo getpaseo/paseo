@@ -55,6 +55,16 @@ const DIFF_FIXTURE = [
   "```sql",
   "SELECT id, name FROM users WHERE active = TRUE;",
   "```",
+  "",
+  "Zig and a JSX component:",
+  "",
+  "```zig",
+  "comptime var total: u32 = 0;",
+  "```",
+  "",
+  "```tsx",
+  'export const Page = () => <HeaderBadge tone="new" />;',
+  "```",
 ].join("\n");
 
 const FILE_DIFF_CONTENT = [
@@ -146,6 +156,12 @@ test.describe("diff and patch syntax highlighting", () => {
         await expect(kotlinVal).toHaveCSS("color", expectedKeyword);
         await expect(tomlHost).toHaveCSS("color", expectedProperty);
         await expect(sqlSelect).toHaveCSS("color", expectedKeyword);
+
+        const zigKeyword = message.getByText("comptime", { exact: true });
+        const jsxComponent = message.getByText("HeaderBadge", { exact: true });
+        const expectedClass = theme === "dark" ? "rgb(229, 192, 123)" : "rgb(193, 132, 1)";
+        await expect(zigKeyword).toHaveCSS("color", expectedKeyword);
+        await expect(jsxComponent).toHaveCSS("color", expectedClass);
 
         await saveScreenshot(page, `chat-diff-patch-${theme}.png`);
       } finally {
