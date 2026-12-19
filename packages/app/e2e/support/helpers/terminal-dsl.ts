@@ -1,5 +1,6 @@
-import type { Page } from "@playwright/test";
+import { closeCommandCenter } from "./command-center";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
+import { expect, type Page } from "@playwright/test";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { createTempGitRepo } from "./workspace";
 import { navigateToTerminal, setupDeterministicPrompt } from "./terminal-perf";
@@ -32,6 +33,7 @@ export class TerminalE2EHarness {
   readonly tempRepo: TempRepo;
   readonly projectId: string;
   readonly workspaceId: string;
+  private readonly otherWorkspaces: TerminalE2EHarness[] = [];
 
   private constructor(input: {
     client: SeedDaemonClient;
@@ -65,6 +67,7 @@ export class TerminalE2EHarness {
   }
 
   async cleanup(): Promise<void> {
+    for (const workspace of this.otherWorkspaces) await workspace.cleanup();
     await this.client.removeProject(this.projectId).catch(() => {});
     await this.client.close().catch(() => {});
     await this.tempRepo.cleanup().catch(() => {});
@@ -128,6 +131,76 @@ export class TerminalE2EHarness {
       workspaceId: this.workspaceId,
       terminalId: input.terminalId,
     });
+  }
+
+  async createOtherWorkspace(): Promise<TerminalE2EHarness> {
+    const workspace = await TerminalE2EHarness.create({
+      tempPrefix: "terminal-workspace-focus-",
+    });
+    this.otherWorkspaces.push(workspace);
+    return workspace;
+  }
+
+  async switchToWorkspaceByShortcut(page: Page): Promise<void> {
+    const rows = page.locator('[data-testid^="sidebar-workspace-row-"]').filter({ visible: true });
+    const rowIds = await rows.evaluateAll((elements) =>
+      elements.map((element) => element.getAttribute("data-testid")),
+    );
+    const index = rowIds.findIndex((id) => id?.endsWith(`:${this.workspaceId}`)) + 1;
+    expect(index).toBeGreaterThan(0);
+    expect(index).toBeLessThanOrEqual(9);
+    // Browser Alt+Digit routes the same workspace action as desktop Cmd+Digit.
+    await page.keyboard.press(`Alt+${index}`);
+    await expect(page).toHaveURL(new RegExp(`/workspace/${this.workspaceId}`));
+  }
+
+  async returnToTerminalUnderCommandCenter(page: Page) {
+    const first = await this.createTerminal({ name: "overlay-first" });
+    const other = await this.createOtherWorkspace();
+    const second = await other.createTerminal({ name: "overlay-second" });
+    await this.openTerminal(page, { terminalId: first.id });
+    await other.openTerminal(page, { terminalId: second.id });
+    await this.switchToWorkspaceByShortcut(page);
+    await this.expectTerminalFocused(page);
+    // Workspace shortcuts replace the current route; preserve an in-app history entry.
+    await page.evaluate(() =>
+      window.history.pushState(window.history.state, "", window.location.href),
+    );
+    await other.switchToWorkspaceByShortcut(page);
+    await page.getByTestId("sidebar-search").press("Enter");
+    const overlay = page.getByTestId("command-center-panel");
+    await expect(overlay.getByTestId("command-center-input")).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`/workspace/${this.workspaceId}`));
+    return { first, overlay };
+  }
+
+  async closeOverlayAndFocusButtonBeforeRetry(page: Page): Promise<void> {
+    // Give the browser clock a fixed origin before pausing it in the future.
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
+    await closeCommandCenter(page);
+    await page.getByTestId("sidebar-settings").focus();
+    // Drain the deferred frame and the emulator's full 1.5s focus retry window.
+    await page.clock.runFor(2_000);
+    await page.clock.resume();
+  }
+
+  async expectTerminalFocused(page: Page): Promise<void> {
+    await expect(
+      this.terminalSurface(page).filter({ visible: true }).locator(":focus"),
+    ).toHaveCount(1);
+  }
+
+  async typeCommandAndExpectOutput(
+    page: Page,
+    input: { terminalId: string; command: string; output: string },
+  ): Promise<void> {
+    await page.keyboard.type(input.command);
+    await page.keyboard.press("Enter");
+    await expect
+      .poll(async () => (await this.client.captureTerminal(input.terminalId)).lines)
+      .toContain(input.output);
   }
 
   terminalSurface(page: Page) {

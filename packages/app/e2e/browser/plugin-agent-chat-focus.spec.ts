@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { openCommandCenter } from "../support/helpers/command-center";
+import { expectComposerText } from "../support/helpers/composer";
 import {
   openAgentRoute,
   seedMockAgentWorkspace,
@@ -306,7 +307,7 @@ test("a full-composer embed applies a slash suggestion picked with the pointer",
         .getByText("/stamp", { exact: true });
       await expect(suggestion).toBeVisible({ timeout: 30_000 });
       await suggestion.click();
-      await expect(box).toHaveValue(/^\/stamp\s*$/);
+      await expectComposerText(box, /^\/stamp\s*$/);
     },
   );
 });

@@ -7,6 +7,8 @@ import {
 
 interface Snapshot {
   query: string;
+  /** The query whose rows are currently painted on screen; trails `query` during deferred renders. */
+  projectedQuery: string;
   activeId: string | null;
   /** True only after real pointer motion since the last open, query edit, arrow key, or scope change. */
   pointerHoverEnabled: boolean;
@@ -43,7 +45,12 @@ interface ResultsInput {
  * query settles, unless cancelled by further typing, arrow keys, scope change, or close.
  */
 export function createCommandCenterInteraction(scrollToOffset: (offset: number) => void) {
-  let snapshot: Snapshot = { query: "", activeId: null, pointerHoverEnabled: false };
+  let snapshot: Snapshot = {
+    query: "",
+    projectedQuery: "",
+    activeId: null,
+    pointerHoverEnabled: false,
+  };
   const listeners = new Set<() => void>();
   let open = false;
   let scopeKey = "";
@@ -66,6 +73,7 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
   function publish(next: Snapshot) {
     if (
       next.query === snapshot.query &&
+      next.projectedQuery === snapshot.projectedQuery &&
       next.activeId === snapshot.activeId &&
       next.pointerHoverEnabled === snapshot.pointerHoverEnabled
     ) {
@@ -108,10 +116,10 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
     pendingMoves = [];
     offset = 0;
     visibleLength = 0;
-    publish({ query: "", activeId: null, pointerHoverEnabled: false });
+    publish({ query: "", projectedQuery: "", activeId: null, pointerHoverEnabled: false });
   }
 
-  function settleProjection(input: ResultsInput) {
+  function settleProjection(input: ResultsInput, resetPointerHover = false) {
     if (!projection || (deferSelectionWhileLoading && loading)) return;
     let nextActiveId = followingFirst
       ? (projection.selectableResults[0]?.id ?? null)
@@ -126,7 +134,12 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
         revealPending = true;
       }
     }
-    publish({ ...snapshot, activeId: nextActiveId });
+    publish({
+      ...snapshot,
+      projectedQuery: input.query,
+      activeId: nextActiveId,
+      pointerHoverEnabled: resetPointerHover ? false : snapshot.pointerHoverEnabled,
+    });
     if (!loading || (nextActiveId !== null && !input.followWhileLoading)) {
       followingFirst = false;
     }
@@ -163,7 +176,6 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
         followingFirst = true;
         confirmPending = false;
         pendingMoves = [];
-        publish({ ...snapshot, activeId: null, pointerHoverEnabled: false });
       }
       // A different tab or sub-list is a different list: start at its top, section label included.
       if (scopeChanged && offset !== 0) {
@@ -171,12 +183,31 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
         scrollToOffset(0);
       }
       // A query command invalidates the old projection until React supplies its new results.
-      if (input.query !== snapshot.query) return;
+      if (input.query !== snapshot.query) {
+        if (resetSelection) {
+          publish({
+            ...snapshot,
+            projectedQuery: input.query,
+            activeId: null,
+            pointerHoverEnabled: false,
+          });
+        }
+        return;
+      }
       projection = input.projection;
       projectionQuery = input.query;
       lastInput = input;
       loading = input.loading;
-      settleProjection(input);
+      if (resetSelection && deferSelectionWhileLoading && loading) {
+        publish({
+          ...snapshot,
+          projectedQuery: "",
+          activeId: null,
+          pointerHoverEnabled: false,
+        });
+        return;
+      }
+      settleProjection(input, resetSelection);
       reveal();
     },
     setQuery(query: string) {
@@ -185,7 +216,14 @@ export function createCommandCenterInteraction(scrollToOffset: (offset: number) 
       followingFirst = true;
       confirmPending = false;
       pendingMoves = [];
-      publish({ query, activeId: null, pointerHoverEnabled: false });
+      publish({
+        ...snapshot,
+        query,
+        // Keep the previous active highlight on the still-mounted rows until the deferred
+        // projection commits, unless stale async rows are waiting for a host search.
+        activeId: deferSelectionWhileLoading ? null : snapshot.activeId,
+        pointerHoverEnabled: false,
+      });
       // When the query reverts before a deferred transition commits, the last committed projection
       // already matches `query` and React's deferred value will not re-fire `update`.
       if (

@@ -46,7 +46,11 @@ export function useQueryHighlightRanges(
   const typoTolerant = options?.typoTolerant ?? false;
   const selectRanges = useCallback(
     (snapshot: ReturnType<CommandCenterInteraction["getSnapshot"]>) =>
-      findHighlightRanges(snapshot.query, text, typoTolerant ? { typoTolerant: true } : undefined),
+      findHighlightRanges(
+        snapshot.projectedQuery,
+        text,
+        typoTolerant ? { typoTolerant: true } : undefined,
+      ),
     [text, typoTolerant],
   );
   return useSyncExternalStoreWithSelector(

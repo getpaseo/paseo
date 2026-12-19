@@ -8,7 +8,7 @@ import type { PaseoToolCatalog } from "../agent/tools/types.js";
 import { parseAgentMessages } from "../agent/agent-messages/index.js";
 import { createTestAgentClient } from "../test-utils/fake-agent-client.js";
 import { createDaemonTestContext } from "../test-utils/index.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { githubWatchFixture } from "./test-utils/github-watch-fixture.js";
 
 const subscribe = "subscribe_change_request";
@@ -98,11 +98,11 @@ test("GitHub PR watches batch with child messages and survive restart", async ({
   async function connectMcp(port: number, agentId: string) {
     const mcp = new Client({ name: "change-request-watch-test", version: "1" });
     connections.add(mcp);
-    const token = readLocalCredential(context!.daemon.paseoHome)!;
+    const requestInit = ownerRequest(context!.daemon.ownerEndpoint!);
     await mcp.connect(
       new StreamableHTTPClientTransport(
-        new URL(`http://127.0.0.1:${port}/mcp/agents?callerAgentId=${agentId}`),
-        { requestInit: { headers: { Authorization: `Bearer ${token}` } } },
+        new URL(`http://127.0.0.1:${port}/_internal/mcp/agents?callerAgentId=${agentId}`),
+        { requestInit },
       ),
     );
     return mcp;
@@ -260,7 +260,7 @@ test("GitHub PR watches batch with child messages and survive restart", async ({
       settings: { modeId: "full-access" },
       workspaceId: childWorkspace.workspace.id,
       initialPrompt: "Reply with OK",
-      notifyOnFinish: false,
+      subscribe: false,
     },
   });
   expect(child.isError, JSON.stringify(child.content)).not.toBe(true);
@@ -274,7 +274,7 @@ test("GitHub PR watches batch with child messages and survive restart", async ({
   async function sendFromChild(prompt: string) {
     const result = await childMcp.callTool({
       name: "send_agent_prompt",
-      arguments: { agentId: busy.id, prompt, notifyOnFinish: false },
+      arguments: { agentId: busy.id, prompt },
     });
     expect(result.isError, JSON.stringify(result.content)).not.toBe(true);
     expect(result.structuredContent).toMatchObject({ success: true, deliveryStatus: "queued" });

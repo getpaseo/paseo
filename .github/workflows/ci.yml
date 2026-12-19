@@ -50,21 +50,21 @@ jobs:
       nix_hash: ${{ steps.filter.outputs.nix_hash }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 0
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
+      # PR paths come from the GitHub API. Every other event already runs every contract.
       - name: Detect affected CI contracts
+        if: github.event_name == 'pull_request'
         id: filter
         uses: dorny/paths-filter@d1c1ffe0248fe513906c8e24db8ea791d46f8590 # v3.0.3
         with:
           filters: .github/ci-paths.yml
 
       - name: Validate CI contracts
-        run: node --test packages/react-native-enriched-markdown/vendor-grammars.test.mjs scripts/ci-workflow.test.mjs scripts/daemon-launch-contract.test.mjs scripts/changelog-utils.test.mjs scripts/release-version-utils.test.mjs scripts/publish-release-packages.test.mjs scripts/push-current-release-tag.test.mjs scripts/reconcile-release.test.mjs scripts/sync-fdroid-changelogs.test.mjs scripts/sync-release-notes-from-changelog.test.mjs scripts/upload-release-assets.test.mjs scripts/release-checksums.test.mjs scripts/precompress-assets.test.mjs scripts/check-web-export-size.test.mjs
+        run: node --test packages/react-native-enriched-markdown/vendor-grammars.test.mjs scripts/ci-workflow.test.mjs scripts/daemon-launch-contract.test.mjs scripts/changelog-utils.test.mjs scripts/release-version-utils.test.mjs scripts/nightly-release.test.mjs scripts/nightly-publish.test.mjs scripts/run-workflow-and-wait.test.mjs scripts/release-triggers.test.mjs scripts/publish-release-packages.test.mjs scripts/push-current-release-tag.test.mjs scripts/reconcile-release.test.mjs scripts/sync-fdroid-changelogs.test.mjs scripts/sync-release-notes-from-changelog.test.mjs scripts/upload-release-assets.test.mjs scripts/release-checksums.test.mjs scripts/precompress-assets.test.mjs scripts/check-web-export-size.test.mjs
 
   quality:
     name: quality
@@ -91,7 +91,7 @@ jobs:
 
       - name: Lint lockfile
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.quality != 'false') }}
-        run: npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --validate-https --validate-integrity
+        run: npm exec --no -- lockfile-lint --path package-lock.json --type npm --allowed-hosts npm --allowed-urls https://github.com/getpaseo/zod-aot/releases/download/v0.21.9-paseo.1/zod-aot-0.21.9-paseo.1.tgz --validate-https --validate-integrity
 
       - name: Lint
         if: ${{ !cancelled() && steps.install.outcome == 'success' && (needs.changes.outputs.full != 'false' || needs.changes.outputs.quality != 'false') }}
@@ -162,6 +162,47 @@ jobs:
     if: ${{ !cancelled() && (needs.changes.outputs.full != 'false' || needs.changes.outputs.sdk != 'false') }}
     runs-on: windows-latest
     steps:
+      - &windows_defender_exclusions
+        name: Configure Windows Defender exclusions
+        if: ${{ runner.os == 'Windows' }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          [string[]]$paths = @(
+            $env:GITHUB_WORKSPACE,
+            $env:RUNNER_TEMP,
+            $env:TEMP,
+            $(if ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "Temp" })
+          ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique
+          $processes = @("node.exe", "git.exe", "sh.exe", "bash.exe", "gh.exe", "esbuild.exe")
+
+          Write-Host "Requested Defender ExclusionPath: $($paths -join '; ')"
+          Write-Host "Requested Defender ExclusionProcess: $($processes -join '; ')"
+
+          try {
+            if ($paths -and $paths.Count -gt 0) {
+              Add-MpPreference -ExclusionPath $paths
+              Write-Host "Add-MpPreference -ExclusionPath succeeded."
+            }
+          } catch {
+            Write-Warning "Add-MpPreference -ExclusionPath failed: $($_.Exception.Message)"
+          }
+
+          try {
+            Add-MpPreference -ExclusionProcess $processes
+            Write-Host "Add-MpPreference -ExclusionProcess succeeded."
+          } catch {
+            Write-Warning "Add-MpPreference -ExclusionProcess failed: $($_.Exception.Message)"
+          }
+
+          try {
+            $pref = Get-MpPreference
+            Write-Host "Effective Defender ExclusionPath: $($pref.ExclusionPath -join '; ')"
+            Write-Host "Effective Defender ExclusionProcess: $($pref.ExclusionProcess -join '; ')"
+          } catch {
+            Write-Warning "Get-MpPreference failed: $($_.Exception.Message)"
+          }
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -170,10 +211,10 @@ jobs:
           cache: "npm"
 
       - name: Install dependencies
-        run: node scripts/npm-retry.mjs ci
+        run: node scripts/npm-retry.mjs ci --include-workspace-root --workspace=@getpaseo/plugin
 
       - name: Build plugin SDK
-        run: npm run build:relay && npm run build:client && npm run build:plugin
+        run: npm run build:client && npm run build:plugin
 
       - name: Run plugin SDK tests
         run: npm run test --workspace=@getpaseo/plugin
@@ -303,9 +344,13 @@ jobs:
         if: ${{ needs.changes.outputs.full != 'false' || needs.changes.outputs.server != 'false' }}
         run: git fetch --no-tags origin main:refs/remotes/origin/main
 
+      # Keep the root tools and the daemon stack. The mobile app alone pulls in
+      # Skia's Android and Apple binaries on every OS, including Windows.
       - &server_install
         name: Install dependencies
-        run: node scripts/npm-retry.mjs ci
+        run: >-
+          node scripts/npm-retry.mjs ci --include-workspace-root
+          --workspace=@getpaseo/server --workspace=@getpaseo/cli --workspace=@getpaseo/builtin-plugins
 
       - &server_agent_clis
         name: Install agent CLIs for provider tests
@@ -339,6 +384,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - *server_capacity
+      - *windows_defender_exclusions
       - *server_checkout
       - *server_node
       - *server_fetch
@@ -363,6 +409,7 @@ jobs:
     runs-on: windows-latest
     steps:
       - *server_capacity
+      - *windows_defender_exclusions
       - *server_checkout
       - *server_node
       - *server_fetch
@@ -392,8 +439,7 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Install dependencies
-        run: node scripts/npm-retry.mjs ci
+      - *server_install
 
       - name: Build server dependencies
         run: npm run build:server-deps
@@ -407,10 +453,12 @@ jobs:
             src/utils/watch-directory.test.ts \
             src/server/workspace-git-service.observation.test.ts \
             src/server/workspace-git-service.observation.integration.test.ts \
+            src/utils/run-git-command.isolation.test.ts \
             src/utils/run-git-command.posix.test.ts \
             src/utils/run-git-command.windows-shell.test.ts \
             src/server/agent/agent-storage.test.ts \
             src/utils/directory-suggestions.test.ts \
+            src/server/plugins/session-socket.test.ts \
             src/server/plugins/session-socket.posix.test.ts \
             --bail=1
 
@@ -429,6 +477,7 @@ jobs:
     permissions:
       contents: read
     steps: &desktop_test_steps
+      - *windows_defender_exclusions
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -463,6 +512,12 @@ jobs:
             metro-cache-desktop-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
             metro-cache-desktop-${{ runner.os }}-
 
+      - name: Export Electron web app
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          npm run build --workspace=@getpaseo/expo-two-way-audio
+          cd packages/app && PASEO_WEB_PLATFORM=electron npx expo export --platform web
+
       - name: Verify Windows daemon process control
         if: ${{ runner.os == 'Windows' }}
         run: npx vitest run packages/cli/src/commands/daemon/lifecycle.e2e.test.ts --bail=1 --maxWorkers=1 -t "Windows unbound|managed two-home"
@@ -489,11 +544,15 @@ jobs:
       - name: Run desktop renderer E2E
         if: ${{ runner.os == 'Linux' }}
         run: npm run test:e2e:renderer --workspace=@getpaseo/desktop
+        env:
+          E2E_WORKERS: "3"
+          E2E_WEB_DIST_DIR: packages/app/dist
 
       - name: Run desktop browser E2E
         if: ${{ runner.os == 'Linux' }}
         run: npm run test:e2e:browser-tabs --workspace=@getpaseo/desktop
         env:
+          E2E_WEB_DIST_DIR: packages/app/dist
           PASEO_DESKTOP_BROWSER_E2E_ARTIFACT_DIR: ${{ runner.temp }}/desktop-browser-e2e
 
       - name: Upload desktop browser diagnostics
@@ -653,14 +712,17 @@ jobs:
       - name: Extract E2E build outputs
         run: tar -xzf "${RUNNER_TEMP}/e2e-build-outputs/e2e-build-outputs.tar.gz"
 
-      - name: Restore Metro transform cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      # Only the development entrypoints (startup and error recovery) start Metro.
+      # Their worker fixtures currently land on the last shard. A move costs a cold build.
+      - name: Cache development Metro transforms
+        if: env.PLAYWRIGHT_SHARD == '8/8'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: /tmp/metro-cache
-          key: metro-cache-web-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
+          key: metro-cache-dev-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-${{ github.sha }}
           restore-keys: |
-            metro-cache-web-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
-            metro-cache-web-${{ runner.os }}-
+            metro-cache-dev-${{ runner.os }}-${{ hashFiles('package-lock.json', 'packages/app/metro.config.cjs', 'packages/app/babel.config.js', 'packages/app/app.config.js') }}-
+            metro-cache-dev-${{ runner.os }}-
 
       - name: Install Playwright browsers
         timeout-minutes: 10
@@ -672,10 +734,11 @@ jobs:
       - name: Run Playwright E2E tests
         run: npm run test:e2e --workspace=@getpaseo/app -- --shard=${{ env.PLAYWRIGHT_SHARD }}
         env:
-          E2E_WORKERS: "2"
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile-cache
+          E2E_WORKERS: "3"
           E2E_WEB_DIST_DIR: packages/app/dist
-          # File groups are weighted from static-export shard timings and verified directly against `playwright test --list --shard=1..8`.
-          PWTEST_SHARD_WEIGHTS: "126:126:142:128:124:126:124:104"
+          # File groups are weighted from 3-worker static-export shard wall-clock timings on CI.
+          PWTEST_SHARD_WEIGHTS: "180:190:158:219:153:180:173:149"
 
       - name: Upload test artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -776,8 +839,7 @@ jobs:
           node-version: "22"
           cache: "npm"
 
-      - name: Install dependencies
-        run: node scripts/npm-retry.mjs ci
+      - *server_install
 
       - name: Install agent CLIs for provider tests
         run: node scripts/npm-retry.mjs install -g @anthropic-ai/claude-code @openai/codex@0.105.0 opencode-ai
@@ -785,6 +847,8 @@ jobs:
       # The local runner builds its dependencies and shards its own E2E files.
       - name: Run CLI E2E tests
         run: npm run test:local --workspace=@getpaseo/cli
+        env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile-cache
 
       # Source tests do not read PASEO_CLI_TEST_SHARD. Run them once, on shard 1/3
       # (shorter than shard 2/3's E2E load), after its runner has built the server stack.

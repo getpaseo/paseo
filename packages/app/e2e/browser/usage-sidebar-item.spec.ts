@@ -22,11 +22,15 @@ import {
   openSidebarNavSettings,
   setFooterItemVisible,
 } from "../support/helpers/sidebar-nav-settings";
-import { installUsageReportsFixture } from "../support/helpers/usage-reports";
+import {
+  installUsageReportsFixture,
+  type UsageReportsFixture,
+} from "../support/helpers/usage-reports";
 import {
   claudeAndCodexReports,
   closeUsage,
   closeUsageFromBackdrop,
+  dragSidebarOuterEdgeTo,
   closeUsageOptions,
   expectNoUsageItem,
   expectPinnedUsage,
@@ -103,6 +107,33 @@ async function setPageVisibility(page: Page, visibility: DocumentVisibilityState
   }, visibility);
 }
 
+/**
+ * Flush React effects and settle in-flight daemon RPCs/pings before jumping the fake clock so
+ * `page.clock.fastForward()` cannot time out a pending request (such as archive sync's
+ * `subscription.release.request` on visibility change) and trigger a WebSocket reconnect.
+ */
+async function fastForwardUsageClock(
+  page: Page,
+  usage: UsageReportsFixture,
+  ms: number,
+): Promise<void> {
+  const flushMacrotask = () =>
+    page.evaluate(
+      () =>
+        new Promise<void>((resolve) => {
+          const channel = new MessageChannel();
+          channel.port1.addEventListener("message", () => resolve(), { once: true });
+          channel.port1.start();
+          channel.port2.postMessage(undefined);
+        }),
+    );
+  await flushMacrotask();
+  await flushMacrotask();
+  await usage.waitForSettledTransport();
+  await flushMacrotask();
+  await page.clock.fastForward(ms);
+}
+
 test.describe("Usage item", () => {
   test("visible summary refreshes every five minutes without opening Usage", async ({ page }) => {
     let usedPct = 31;
@@ -131,7 +162,7 @@ test.describe("Usage item", () => {
     const requestsBeforeRefresh = usage.listRequests();
 
     usedPct = 42;
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     await qaScreenshot(page, "usage-auto-refresh-after-interval", { kind: "footer" });
     await expectPinnedUsage(page, ["42% 5h"]);
     await expect(usageModal(page)).toHaveCount(0);
@@ -144,11 +175,11 @@ test.describe("Usage item", () => {
     await setPageVisibility(page, "hidden");
     const requestsBeforeBackgrounding = usage.listRequests();
     usedPct = 47;
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     expect(usage.listRequests()).toEqual(requestsBeforeBackgrounding);
     await expectPinnedUsage(page, ["42% 5h"]);
     await setPageVisibility(page, "visible");
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     await expectPinnedUsage(page, ["47% 5h"]);
     expect(usage.listRequests()).toEqual([
       ...requestsBeforeBackgrounding,
@@ -158,14 +189,14 @@ test.describe("Usage item", () => {
     await page.setViewportSize(COMPACT);
     await expect(usageItem(page)).toHaveCount(0);
     const requestsBeforeHiding = usage.listRequests();
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     expect(usage.listRequests()).toEqual(requestsBeforeHiding);
 
     await openCompactSidebar(page);
     await expect(page.getByTestId("agent-list-backdrop")).toBeVisible();
     await expectPinnedUsage(page, ["47% 5h"]);
     usedPct = 53;
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     await expectPinnedUsage(page, ["53% 5h"]);
     await expect(usageModal(page)).toHaveCount(0);
 
@@ -175,7 +206,7 @@ test.describe("Usage item", () => {
     await leaveSettings(page);
     await expectNoUsageItem(page);
     const requestsBeforeDisabling = usage.listRequests();
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     expect(usage.listRequests()).toEqual(requestsBeforeDisabling);
   });
 
@@ -193,7 +224,7 @@ test.describe("Usage item", () => {
     await expect(usageItem(page)).toHaveCount(0);
     const requestsBeforeWaiting = usage.listRequests();
 
-    await page.clock.fastForward(5 * 60_000);
+    await fastForwardUsageClock(page, usage, 5 * 60_000);
     expect(usage.listRequests()).toEqual(requestsBeforeWaiting);
     await expect(page.getByTestId("usage-card").getByText("31% used")).toBeVisible();
   });
@@ -823,7 +854,7 @@ test("sidebar usage falls back to period shorthands before dropping all labels",
 
   await expectPinnedUsage(page, ["6% wk", "20% 5h", "100% 5h", "14% wk", "22% wk", "97% wk"]);
 
-  await resizeSidebarTo(page, 600);
+  await dragSidebarOuterEdgeTo(page, 600);
   await expectPinnedUsage(page, [
     "6% Gemini wk",
     "20% Gemini 5h",
@@ -833,7 +864,7 @@ test("sidebar usage falls back to period shorthands before dropping all labels",
     "97% wk",
   ]);
 
-  await resizeSidebarTo(page, 300);
+  await dragSidebarOuterEdgeTo(page, 300);
   await expectPinnedUsage(page, ["6%", "20%", "100%", "14%", "22%", "97%"]);
 });
 
@@ -1020,7 +1051,7 @@ test("a pushed report for one source does not postpone the five-minute poll of o
   const initialRequests = usage.listRequests();
 
   // Push a Claude update 2 minutes into the 5-minute poll window.
-  await page.clock.fastForward(2 * 60_000);
+  await fastForwardUsageClock(page, usage, 2 * 60_000);
   const pushedAt = "2026-11-28T10:02:00.000Z";
   usage.pushReportUpdate({
     ...claude!,
@@ -1039,7 +1070,7 @@ test("a pushed report for one source does not postpone the five-minute poll of o
   // Only 3 minutes later (t = 5m from initial fetch), the scheduled poll still runs for Codex.
   codexUsedPct = 19;
   listFetchedAt = "2026-11-28T10:05:00.000Z";
-  await page.clock.fastForward(3 * 60_000);
+  await fastForwardUsageClock(page, usage, 3 * 60_000);
   await expectPinnedUsage(page, ["31% 5h", "19% 5h"]);
   expect(usage.listRequests()).toHaveLength(initialRequests.length + 1);
 });
@@ -1078,29 +1109,29 @@ test("hiding and showing the sidebar preserves the five-minute poll schedule and
 
   // Hide and reopen the sidebar within the stale window: no extra fetch starts on remount,
   // and the original 5-minute poll slot fires on time rather than restarting from zero.
-  await page.clock.fastForward(20_000);
+  await fastForwardUsageClock(page, usage, 20_000);
   await page.setViewportSize(COMPACT);
   await expect(usageItem(page)).toHaveCount(0);
-  await page.clock.fastForward(15_000);
+  await fastForwardUsageClock(page, usage, 15_000);
   await openCompactSidebar(page);
   await openPhoneMoreSheet(page);
   await expectPinnedUsage(page, ["31% 5h"]);
   expect(usage.listRequests()).toEqual(initialRequests);
 
   usedPct = 44;
-  await page.clock.fastForward(4 * 60_000 + 25_000);
+  await fastForwardUsageClock(page, usage, 4 * 60_000 + 25_000);
   await expectPinnedUsage(page, ["44% 5h"]);
   expect(usage.listRequests()).toHaveLength(initialRequests.length + 1);
 
   // When a report enters error state, the app retries after 1 minute instead of waiting 5 minutes.
   mode = "error";
-  await page.clock.fastForward(5 * 60_000);
+  await fastForwardUsageClock(page, usage, 5 * 60_000);
   const requestsAfterError = usage.listRequests();
   expect(requestsAfterError).toHaveLength(initialRequests.length + 2);
 
   mode = "ok";
   usedPct = 58;
-  await page.clock.fastForward(60_000);
+  await fastForwardUsageClock(page, usage, 60_000);
   await expectPinnedUsage(page, ["58% 5h"]);
   expect(usage.listRequests()).toHaveLength(requestsAfterError.length + 1);
 });
