@@ -1311,6 +1311,12 @@ async function runRegression({
     );
   }
   await callBrowserTool(client, "browser_resize", { browserId, ...requestedViewport });
+  recordViewportMismatch(
+    failures,
+    "browser_resize restores the smaller guest viewport before returning",
+    await readViewport(client, browserId),
+    requestedViewport,
+  );
 
   await selectDeviceSize(page, "Responsive");
   const responsiveViewport = await readViewport(client, browserId);
