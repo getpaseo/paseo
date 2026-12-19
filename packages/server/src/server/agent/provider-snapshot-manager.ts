@@ -1548,12 +1548,15 @@ export class ProviderSnapshotManager {
               const isGlobal =
                 catalogOptions.scope === "global" ||
                 boundTargets.includes(resolveProviderSnapshotTarget().snapshotCwd);
+              const failedRefresh =
+                current.result?.entry.status === "ready" &&
+                (entry.status !== "ready" || incomplete);
               if (
                 background &&
                 current.result &&
-                keepsPublishedResult({ published: current.result, next: result, incomplete })
+                (failedRefresh || current.result.contentHash === result.contentHash)
               ) {
-                if (entry.status !== "ready" || incomplete) {
+                if (failedRefresh) {
                   this.logger.warn(
                     {
                       provider,
@@ -1980,23 +1983,6 @@ function identifyEntry(entry: ProviderSnapshotEntry): ProviderSnapshotRecord {
     .update(JSON.stringify(["paseo.provider-result/1", content]))
     .digest("base64url");
   return { entry, contentHash };
-}
-
-/**
- * A background result replaces neither unchanged content nor a ready catalogue with a result that
- * is not ready or is incomplete. Providers report a failed startup probe as unavailable, so it
- * counts as transient too.
- */
-function keepsPublishedResult(options: {
-  published: ProviderSnapshotRecord;
-  next: ProviderSnapshotRecord;
-  incomplete: boolean;
-}): boolean {
-  const { published, next, incomplete } = options;
-  return (
-    published.contentHash === next.contentHash ||
-    (published.entry.status === "ready" && (next.entry.status !== "ready" || incomplete))
-  );
 }
 
 function toErrorMessage(error: unknown): string {
