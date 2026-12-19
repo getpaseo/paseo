@@ -224,6 +224,9 @@ The provider owns equivalence: equal keys must mean the same availability, model
 including the effective configuration and execution environment. `force` does not change identity.
 Omitting the method or returning `undefined` keeps target-specific caching. Codex and Claude's
 current host clients share across directories; configured provider identities remain isolated.
+The default ACP key covers the resolved command, its arguments and the env Paseo sets for the
+provider, not the daemon environment the provider inherits unchanged: that can differ on every
+boot, and the binary fingerprint already covers upgrades.
 
 The key chooses storage, never execution. Availability and catalogue discovery receive the actual
 `{ scope: "global", force }` or `{ scope: "workspace", cwd, force }` request, including when another
