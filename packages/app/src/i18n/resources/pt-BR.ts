@@ -2182,6 +2182,8 @@ export const ptBR: TranslationResources = {
       name: "Nome",
       role: "Função",
       roleHint: "Proprietários podem convidar pessoas e gerenciar o acesso",
+      openRouteWarning:
+        "A proteção está desativada. Qualquer pessoa com este endereço pode se conectar como proprietária até você ativar a proteção.",
       connection: "Conexão",
       direct: "Direta",
       create: "Criar convite",

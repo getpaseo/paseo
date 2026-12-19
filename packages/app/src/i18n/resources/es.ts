@@ -2198,6 +2198,8 @@ export const es: TranslationResources = {
       name: "Nombre",
       role: "Rol",
       roleHint: "Los propietarios pueden invitar a personas y gestionar el acceso",
+      openRouteWarning:
+        "La protección está desactivada. Cualquiera con esta dirección puede conectarse como propietario hasta que la actives.",
       connection: "Conexión",
       direct: "Directa",
       create: "Crear invitación",

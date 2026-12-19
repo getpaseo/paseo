@@ -17,6 +17,7 @@ const LAN = { hostPort: "192.168.1.20:6767", useTls: false };
 const TAILNET = { hostPort: "100.101.102.103:6767", useTls: false };
 
 const RELAY_ONLY: InviteEndpoints = {
+  admission: null,
   relayPairingUrl: OFFER_URL,
   canEnableRelay: false,
   directEndpoints: [],
@@ -216,6 +217,48 @@ describe("what the creating and share steps describe", () => {
     harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
     await Promise.all([first, second]);
     expect(harness.requests).toHaveLength(1);
+  });
+});
+
+describe("a collaborator link over a route that is open", () => {
+  const OPEN = { protectionOff: true, relayRequiresAuth: false, passwordConfigured: false };
+
+  function warned(
+    admission: InviteEndpoints["admission"],
+    connection: "relay" | "direct" | "tailscale",
+    role: "collaborator" | "owner" = "collaborator",
+  ): boolean {
+    const { model } = openForm({ endpoints: { ...EVERYTHING, admission } });
+    model.setAudience("other");
+    model.setRole(role);
+    model.setConnection(connection);
+    return model.getState().openRouteWarning;
+  }
+
+  it.each(["relay", "direct", "tailscale"] as const)(
+    "warns over %s while Protection is off",
+    (connection) => {
+      expect(warned(OPEN, connection)).toBe(true);
+    },
+  );
+
+  it.each([
+    ["Protection is on", { ...OPEN, protectionOff: false }, "direct"],
+    ["a password is set", { ...OPEN, passwordConfigured: true }, "direct"],
+    ["the relay asks for an invite, over relay", { ...OPEN, relayRequiresAuth: true }, "relay"],
+    ["the host did not say", null, "direct"],
+  ] as const)("does not warn when %s", (_case, admission, connection) => {
+    expect(warned(admission, connection)).toBe(false);
+  });
+
+  it("still warns over Direct when only the relay asks for an invite", () => {
+    expect(warned({ ...OPEN, relayRequiresAuth: true }, "direct")).toBe(true);
+  });
+
+  it("does not warn for an owner, or for My device", () => {
+    expect(warned(OPEN, "direct", "owner")).toBe(false);
+    const { model } = openForm({ endpoints: { ...EVERYTHING, admission: OPEN } });
+    expect(model.getState().openRouteWarning).toBe(false);
   });
 });
 

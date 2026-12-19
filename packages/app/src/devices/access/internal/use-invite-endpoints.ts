@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
 import { useFetchQuery } from "@/data/query";
 import { useRelayPairing } from "@/devices/use-relay-pairing";
+import { useSessionStore } from "@/stores/session-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import type { InviteEndpoints } from "./invite-form-model";
 
@@ -49,6 +50,9 @@ export function useInviteEndpoints(serverId: string): {
   const runtime = useHostRuntimeSnapshot(serverId);
   const isConnected = runtime?.connectionStatus === "online";
   const epoch = runtime?.connectionEpoch ?? 0;
+  const passwordConfigured = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.passwordConfigured === true,
+  );
   const { supportsPairingRpc, canConfigureRelay, pairingQuery, enableRelay } =
     useRelayPairing(serverId);
 
@@ -65,12 +69,24 @@ export function useInviteEndpoints(serverId: string): {
   });
 
   // A query that cannot run (the host is not connected) is not one worth waiting for.
+  const accessQuery = useFetchQuery({
+    queryKey: ["invite-endpoints-access", serverId, epoch],
+    queryFn: async () => {
+      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
+      return client.getAccessStatus();
+    },
+    enabled: Boolean(client && isConnected),
+    dataShape: "value",
+    staleTimeMs: 0,
+    retry: 1,
+  });
+
   const waitingOnRelay =
     supportsPairingRpc && pairingQuery.isPending && pairingQuery.fetchStatus !== "idle";
   // The listeners change while the sheet is closed (Tailscale on Devices, a restart), so the
   // answer cached from the last open is never offered: the form waits for this open's read, and a
   // read that failed leaves no addresses rather than the stale ones.
-  const waitingOnStatus = statusQuery.isFetching;
+  const waitingOnStatus = statusQuery.isFetching || accessQuery.isFetching;
   const offer = pairingQuery.data;
   const status = statusQuery.isError ? undefined : statusQuery.data;
 
@@ -78,13 +94,30 @@ export function useInviteEndpoints(serverId: string): {
     if (waitingOnRelay || waitingOnStatus) return null;
     const tailscale = status?.tailscale;
     const tailscaleAddress = tailscale?.state === "on" ? (tailscale.address ?? null) : null;
+    const policy = accessQuery.isError ? undefined : accessQuery.data?.policy;
     return {
+      admission: policy
+        ? {
+            protectionOff: policy.mode === "open",
+            relayRequiresAuth: policy.relayRequiresAuth,
+            passwordConfigured,
+          }
+        : null,
       relayPairingUrl: offer?.relayEnabled && offer.url ? offer.url : null,
       canEnableRelay: canConfigureRelay && offer?.relayEnabled === false,
       directEndpoints: directEndpointsOf(status, tailscaleAddress),
       tailscaleEndpoint: tailscaleAddress ? { hostPort: tailscaleAddress, useTls: false } : null,
     };
-  }, [canConfigureRelay, offer, status, waitingOnRelay, waitingOnStatus]);
+  }, [
+    accessQuery.data,
+    accessQuery.isError,
+    canConfigureRelay,
+    offer,
+    passwordConfigured,
+    status,
+    waitingOnRelay,
+    waitingOnStatus,
+  ]);
 
   return { endpoints, enableRelay };
 }

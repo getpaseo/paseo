@@ -2169,6 +2169,8 @@ export const ko: TranslationResources = {
       name: "이름",
       role: "역할",
       roleHint: "소유자는 사람을 초대하고 접근을 관리할 수 있습니다",
+      openRouteWarning:
+        "보호가 꺼져 있습니다. 보호를 켤 때까지 이 주소를 아는 사람은 누구나 소유자로 연결할 수 있습니다.",
       connection: "연결",
       direct: "직접",
       create: "초대 만들기",

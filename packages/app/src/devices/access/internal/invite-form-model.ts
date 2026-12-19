@@ -24,7 +24,18 @@ export const INVITE_EXPIRES_IN_MS = 10 * 60_000;
 const MAX_NAME_LENGTH = 128;
 const CONNECTION_ORDER: readonly InviteConnection[] = ["relay", "direct", "tailscale"];
 
+/** How the host admits a connection that has no invite. */
+export interface InviteAdmission {
+  /** Protection is off: an address alone lets a new device in. */
+  protectionOff: boolean;
+  /** Protection is off, but the relay still asks for an invite. */
+  relayRequiresAuth: boolean;
+  passwordConfigured: boolean;
+}
+
 export interface InviteEndpoints {
+  /** Null when the host would not say; no warning is shown then. */
+  admission: InviteAdmission | null;
   /** The relay pairing URL, when relay is on. */
   relayPairingUrl: string | null;
   /** Relay is off and the caller may turn it on. */
@@ -79,6 +90,11 @@ interface InviteFormFields {
   recipient: string | null;
   nameError: InviteNameError | null;
   submitError: InviteSubmitError | null;
+  /**
+   * A collaborator link is going over a route that also lets an uninvited device in as owner, so
+   * the role limits nothing until Protection is on.
+   */
+  openRouteWarning: boolean;
   canSubmit: boolean;
 }
 
@@ -181,6 +197,20 @@ function availableConnections(endpoints: InviteEndpoints | null): Connections {
   return { offered, ready };
 }
 
+/**
+ * Whether a collaborator invite goes over a connection that also admits a device with no invite
+ * as an owner, so its role limits nothing.
+ */
+function letsUninvitedIn(
+  admission: InviteAdmission | null,
+  connection: InviteConnection | null,
+  isCollaboratorInvite: boolean,
+): boolean {
+  if (!isCollaboratorInvite || connection === null || admission === null) return false;
+  if (!admission.protectionOff || admission.passwordConfigured) return false;
+  return !(connection === "relay" && admission.relayRequiresAuth);
+}
+
 function validateName(name: string): InviteNameError | null {
   const trimmed = name.trim();
   if (trimmed.length === 0) return "required";
@@ -233,7 +263,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     return audience === "other" ? name.trim() || null : null;
   }
 
-  function derive(current: Inputs): InviteFormState {
+  function deriveFields(current: Inputs): InviteFormFields {
     const available = availableConnections(current.endpoints);
     const { phase } = current;
     const submitted = phase.step === "form" ? null : phase.submitted;
@@ -252,7 +282,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       current.endpoints.relayPairingUrl === null;
     const loading =
       current.endpoints === null || (needsCurrentAccount && current.currentAccountId === null);
-    const fields: InviteFormFields = {
+    return {
       loading,
       audience,
       name,
@@ -266,8 +296,18 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       recipient: submitted ? submitted.recipient : recipientOf(audience, name),
       nameError: current.nameError,
       submitError: current.submitError,
+      openRouteWarning: letsUninvitedIn(
+        current.endpoints?.admission ?? null,
+        connection,
+        asksWho && role === "collaborator",
+      ),
       canSubmit: phase.step === "form" && !loading && connection !== null && !relayIsOff,
     };
+  }
+
+  function derive(current: Inputs): InviteFormState {
+    const fields = deriveFields(current);
+    const { phase } = current;
     if (phase.step !== "share") return { ...fields, step: phase.step };
     const timeLeftMs = phase.expiresAtMs - now();
     return {

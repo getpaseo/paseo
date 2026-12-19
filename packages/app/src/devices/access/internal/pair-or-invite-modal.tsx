@@ -183,6 +183,14 @@ function FormStep({ form, onSubmit }: { form: InviteForm; onSubmit: () => void }
         <NameAndRoleFields model={model} state={state} onSubmit={onSubmit} />
       ) : null}
       <ConnectionField form={form} />
+      {state.openRouteWarning ? (
+        <Alert
+          size="sm"
+          variant="warning"
+          description={t("devices.invite.openRouteWarning")}
+          testID="pair-or-invite-open-route"
+        />
+      ) : null}
       {state.submitError ? (
         <Alert
           size="sm"

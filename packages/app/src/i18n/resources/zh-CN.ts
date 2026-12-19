@@ -2138,6 +2138,7 @@ export const zhCN: TranslationResources = {
       name: "名称",
       role: "角色",
       roleHint: "所有者可以邀请他人并管理访问权限",
+      openRouteWarning: "保护已关闭。在开启保护之前，任何知道此地址的人都可以以所有者身份连接。",
       connection: "连接",
       direct: "直连",
       create: "创建邀请",

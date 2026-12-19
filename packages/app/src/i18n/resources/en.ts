@@ -2173,6 +2173,8 @@ export const en = {
       name: "Name",
       role: "Role",
       roleHint: "Owners can invite people and manage access",
+      openRouteWarning:
+        "Protection is off. Anyone with this address can connect as an owner until you turn Protection on.",
       connection: "Connection",
       direct: "Direct",
       create: "Create invite",

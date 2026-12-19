@@ -2175,6 +2175,8 @@ export const ar: TranslationResources = {
       name: "الاسم",
       role: "الدور",
       roleHint: "يمكن للمالكين دعوة الأشخاص وإدارة الوصول",
+      openRouteWarning:
+        "الحماية متوقفة. يمكن لأي شخص لديه هذا العنوان الاتصال كمالك إلى أن تفعّل الحماية.",
       connection: "الاتصال",
       direct: "مباشر",
       create: "إنشاء دعوة",

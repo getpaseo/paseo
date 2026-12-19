@@ -2165,6 +2165,8 @@ export const ja: TranslationResources = {
       name: "名前",
       role: "ロール",
       roleHint: "オーナーは人を招待してアクセスを管理できます",
+      openRouteWarning:
+        "保護がオフです。保護をオンにするまで、このアドレスを知っている人は誰でもオーナーとして接続できます。",
       connection: "接続",
       direct: "直接",
       create: "招待を作成",
