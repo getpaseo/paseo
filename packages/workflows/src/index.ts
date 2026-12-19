@@ -544,6 +544,10 @@ export interface WorkflowEngine {
    * that hands execution to a worker). Safe to call on any run: a terminal, waiting, paused or
    * queued run, or one with a step already in flight, is returned unchanged. Resolves to
    * `undefined` when the run does not exist.
+   *
+   * Hosts must not advance the same run from two workers at once: the in-flight guard is local
+   * to one engine, so concurrent advancers over a shared store can both start the current step.
+   * Serialize per run (a lease, queue partition or advisory lock) before calling.
    */
   advance(runId: string): Promise<WorkflowRunSnapshot | undefined>;
   completeAgentStep(input: CompleteAgentStepInput): Promise<WorkflowRunSnapshot>;

@@ -285,7 +285,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     if (latest === undefined) {
       throw new Error(`run "${runId}" not found`);
     }
-    const ctx = buildExpressionContext(workflow, latest, latest.id);
+    const ctx = buildExpressionContext(workflow, latest);
     const terminalOutputs =
       outputsExpr === undefined ? undefined : evaluateExprMap(outputsExpr, ctx);
 
@@ -298,7 +298,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     });
 
     if (terminalStatus === "done" && workflow.publish !== undefined) {
-      const pubCtx = buildExpressionContext(workflow, terminalRun, terminalRun.id);
+      const pubCtx = buildExpressionContext(workflow, terminalRun);
       const outputKey = evaluateStringExpression(workflow.publish.key, pubCtx);
       const rawPayload =
         "kind" in workflow.publish.payload
@@ -392,7 +392,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     step: AgentStepIR,
     attempt: StepAttemptRecord,
   ): Promise<{ readonly done: boolean }> => {
-    const ctx = buildExpressionContext(workflow, run, attempt.executionId);
+    const ctx = buildExpressionContext(workflow, run, attempt);
     const prompt = evaluateStringExpression(step.prompt, ctx);
     const title = step.title === undefined ? undefined : evaluateStringExpression(step.title, ctx);
     const stepEnv = evaluateStringMap(step.env, ctx);
@@ -520,7 +520,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       return { done: false };
     }
 
-    const ctx = buildExpressionContext(workflow, run, attempt.executionId);
+    const ctx = buildExpressionContext(workflow, run, attempt);
     const evaluatedInput = evaluateExprMap(step.input, ctx);
 
     const inputCheck = validateAgainstSchema(stepSpec.inputSchema, evaluatedInput, "input");
@@ -619,7 +619,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     step: WaitWorkflowStepIR,
     attempt: StepAttemptRecord,
   ): Promise<{ readonly done: boolean }> => {
-    const ctx = buildExpressionContext(workflow, run, attempt.executionId);
+    const ctx = buildExpressionContext(workflow, run, attempt);
     const outputKey = evaluateStringExpression(step.outputKey, ctx);
 
     // 1. Race-free cache hit check before registering any wait.
@@ -677,7 +677,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     step: GateStepIR,
     attempt: StepAttemptRecord,
   ): Promise<{ readonly done: boolean }> => {
-    const ctx = buildExpressionContext(workflow, run, attempt.executionId);
+    const ctx = buildExpressionContext(workflow, run, attempt);
     const title = evaluateStringExpression(step.title, ctx);
     const summary =
       step.summary === undefined ? undefined : evaluateStringExpression(step.summary, ctx);
@@ -724,7 +724,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     if (step.durationMs !== undefined) {
       wakeAt = new Date(now.getTime() + step.durationMs);
     } else if (step.until !== undefined) {
-      const ctx = buildExpressionContext(workflow, run, attempt.executionId);
+      const ctx = buildExpressionContext(workflow, run, attempt);
       const iso = evaluateStringExpression(step.until, ctx);
       const parsed = new Date(iso);
       if (Number.isNaN(parsed.getTime())) {
@@ -828,9 +828,7 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
         if (
           step.when !== undefined &&
-          !isTruthyJson(
-            evaluateExpression(step.when, buildExpressionContext(workflow, run, run.id)),
-          )
+          !isTruthyJson(evaluateExpression(step.when, buildExpressionContext(workflow, run)))
         ) {
           const skippedAttempt = await store.beginStepAttempt({
             runId: run.id,
@@ -1177,8 +1175,9 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
     },
 
     async advance(runId: string): Promise<WorkflowRunSnapshot | undefined> {
-      if ((await store.loadRun(runId)) === undefined) {
-        return undefined;
+      const run = await store.loadRun(runId);
+      if (run === undefined || run.status !== "running") {
+        return run;
       }
       return advanceRun(runId);
     },

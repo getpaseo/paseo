@@ -6,10 +6,13 @@ import {
   createWorkflowEngine,
   evaluateExpression,
   evaluateStringExpression,
+  type StepAttemptRecord,
   type WorkflowIR,
   type WorkflowIntegration,
+  type WorkflowRunSnapshot,
 } from "../src/index.js";
 import * as irEntry from "../src/ir.js";
+import type { ExprNode } from "../src/ir.js";
 import {
   createFakeAgentRunner,
   createFakeClock,
@@ -37,30 +40,24 @@ const acme: WorkflowIntegration = {
   },
 };
 
-const roundTrip = (ir: WorkflowIR): WorkflowIR => JSON.parse(JSON.stringify(ir)) as WorkflowIR;
+const quickWorkflow = defineWorkflow({
+  id: "quick",
+  on: { "acme.ping": {} },
+  initial: "check",
+  steps: {
+    check: step.integration("acme.check", {
+      input: { ticket: "ACME-1" },
+      on: { ok: terminal.done() },
+    }),
+  },
+});
 
-const quickWorkflow = roundTrip(
-  defineWorkflow({
-    id: "quick",
-    on: { "acme.ping": {} },
-    initial: "check",
-    steps: {
-      check: step.integration("acme.check", {
-        input: { ticket: "ACME-1" },
-        on: { ok: terminal.done() },
-      }),
-    },
-  }),
-);
-
-const sleepyWorkflow = roundTrip(
-  defineWorkflow({
-    id: "sleepy",
-    on: { "acme.ping": {} },
-    initial: "nap",
-    steps: { nap: step.sleep({ duration: "10m", on: { done: terminal.done() } }) },
-  }),
-);
+const sleepyWorkflow = defineWorkflow({
+  id: "sleepy",
+  on: { "acme.ping": {} },
+  initial: "nap",
+  steps: { nap: step.sleep({ duration: "10m", on: { done: terminal.done() } }) },
+});
 
 function createHarness(workflows: readonly WorkflowIR[]) {
   const clock = createFakeClock();
@@ -147,38 +144,58 @@ describe("engine.advance", () => {
   });
 });
 
+const emptyWorkflow = (values?: Record<string, ExprNode>): WorkflowIR =>
+  defineWorkflow({
+    id: "empty",
+    on: { "acme.ping": {} },
+    initial: "nap",
+    values,
+    steps: { nap: step.sleep({ duration: "1m", on: { done: terminal.done() } }) },
+  });
+
+const baselineRun: WorkflowRunSnapshot = {
+  id: "run_1",
+  workflowId: "empty",
+  status: "running",
+  subjectData: {},
+  inputs: {},
+  currentState: "nap",
+  loopCounts: {},
+  attempts: [],
+  createdAt: new Date(0),
+  updatedAt: new Date(0),
+};
+
 describe("public expression evaluation", () => {
   it("evaluates every namespace the engine exposes, matching the engine's own results", async () => {
-    const workflow = roundTrip(
-      defineWorkflow({
-        id: "parity",
-        on: { "acme.ping": {} },
-        initial: "check",
-        values: { shout: expr.coalesce(ref("steps.check.outputs.seen"), "none") },
-        steps: {
-          check: step.integration("acme.check", {
-            input: { ticket: tpl`T-${ref("inputs.n")}` },
-            on: {
-              ok: terminal.done({
-                outputs: {
-                  seen: ref("steps.check.outputs.seen"),
-                  outcome: ref("steps.check.outcome"),
-                  attempts: ref("steps.check.attempts"),
-                  event_repo: ref("event.repo"),
-                  input_n: ref("inputs.n"),
-                  subject_key: ref("subject.key"),
-                  subject_tier: ref("subject.data.tier"),
-                  shout: ref("values.shout"),
-                  prompt: ref("paseo.prompt"),
-                  label: tpl`${ref("event.repo")}#${ref("inputs.n")}`,
-                  fallback: expr.coalesce(ref("event.missing"), "fallback"),
-                },
-              }),
-            },
-          }),
-        },
-      }),
-    );
+    const workflow = defineWorkflow({
+      id: "parity",
+      on: { "acme.ping": {} },
+      initial: "check",
+      values: { shout: expr.coalesce(ref("steps.check.outputs.seen"), "none") },
+      steps: {
+        check: step.integration("acme.check", {
+          input: { ticket: tpl`T-${ref("inputs.n")}` },
+          on: {
+            ok: terminal.done({
+              outputs: {
+                seen: ref("steps.check.outputs.seen"),
+                outcome: ref("steps.check.outcome"),
+                attempts: ref("steps.check.attempts"),
+                event_repo: ref("event.repo"),
+                input_n: ref("inputs.n"),
+                subject_key: ref("subject.key"),
+                subject_tier: ref("subject.data.tier"),
+                shout: ref("values.shout"),
+                prompt: ref("paseo.prompt"),
+                label: tpl`${ref("event.repo")}#${ref("inputs.n")}`,
+                fallback: expr.coalesce(ref("event.missing"), "fallback"),
+              },
+            }),
+          },
+        }),
+      },
+    });
     const { engine } = createHarness([workflow]);
     const run = await engine.start({
       workflowId: "parity",
@@ -195,13 +212,13 @@ describe("public expression evaluation", () => {
     });
     expect(run.status).toBe("done");
 
-    const context = buildExpressionContext(workflow, run, run.id);
-    const terminalStep = workflow.states["check"];
-    const outputs = (terminalStep?.kind === "integration" ? terminalStep.on["ok"] : undefined) as
-      | { readonly outputs: Record<string, never> }
-      | undefined;
+    const context = buildExpressionContext(workflow, run);
+    const target = workflow.states["check"]?.on["ok"];
+    if (target === undefined || !("terminal" in target)) {
+      throw new Error("expected check.ok to be a terminal target");
+    }
     const evaluated = Object.fromEntries(
-      Object.entries(outputs?.outputs ?? {}).map(([key, node]) => [
+      Object.entries(target.outputs ?? {}).map(([key, node]) => [
         key,
         evaluateExpression(node, context),
       ]),
@@ -223,36 +240,15 @@ describe("public expression evaluation", () => {
     });
   });
 
-  it("evaluates gate and execution fields, missing paths as null, and string rendering", () => {
-    const context = buildExpressionContext(
-      roundTrip(
-        defineWorkflow({
-          id: "empty",
-          on: { "acme.ping": {} },
-          initial: "nap",
-          steps: { nap: step.sleep({ duration: "1m", on: { done: terminal.done() } }) },
-        }),
-      ),
-      {
-        id: "run_1",
-        workflowId: "empty",
-        status: "running",
-        subjectData: {},
-        inputs: {},
-        currentState: "nap",
-        loopCounts: {},
-        attempts: [],
-        lastGate: { choice: "approve", note: null, actor: "alice" },
-        createdAt: new Date(0),
-        updatedAt: new Date(0),
-      },
-      "exec_9",
-    );
+  it("evaluates gate fields, missing paths as null, and string rendering", () => {
+    const context = buildExpressionContext(emptyWorkflow(), {
+      ...baselineRun,
+      lastGate: { choice: "approve", note: null, actor: "alice" },
+    });
 
     expect(evaluateExpression(ref("gate.choice"), context)).toBe("approve");
     expect(evaluateExpression(ref("gate.actor"), context)).toBe("alice");
     expect(evaluateExpression(ref("gate.note"), context)).toBeNull();
-    expect(evaluateExpression(ref("execution.id"), context)).toBe("exec_9");
     expect(evaluateExpression(ref("event.anything.deep"), context)).toBeNull();
     expect(evaluateExpression(ref("steps.ghost.outcome"), context)).toBeNull();
     expect(
@@ -260,34 +256,41 @@ describe("public expression evaluation", () => {
     ).toBe("by alice (approve)");
   });
 
+  it("scopes execution.id to the run, or to the step attempt when one is given", () => {
+    const attempt: StepAttemptRecord = {
+      id: "att_1",
+      runId: baselineRun.id,
+      stepId: "nap",
+      attempt: 1,
+      executionId: "exec_9",
+      status: "running",
+      activeLeases: [],
+      startedAt: new Date(0),
+    };
+
+    const runScope = buildExpressionContext(emptyWorkflow(), baselineRun);
+    const attemptScope = buildExpressionContext(emptyWorkflow(), baselineRun, attempt);
+
+    expect(evaluateExpression(ref("execution.id"), runScope)).toBe("run_1");
+    expect(evaluateExpression(ref("execution.id"), attemptScope)).toBe("exec_9");
+  });
+
   it("terminates on self-referential values", () => {
-    const loop = defineWorkflow({
-      id: "loop",
-      on: { "acme.ping": {} },
-      initial: "nap",
-      values: { a: ref("values.b"), b: ref("values.a") },
-      steps: { nap: step.sleep({ duration: "1m", on: { done: terminal.done() } }) },
-    });
     const context = buildExpressionContext(
-      loop,
+      emptyWorkflow({ a: ref("values.b"), b: ref("values.a") }),
       {
-        id: "run_1",
-        workflowId: "loop",
-        status: "running",
-        subjectData: {},
-        inputs: {},
-        currentState: "nap",
-        loopCounts: {},
-        attempts: [],
-        createdAt: new Date(0),
-        updatedAt: new Date(0),
+        ...baselineRun,
       },
-      null,
     );
     expect(() => evaluateExpression(ref("values.a"), context)).toThrow(/cyclic value reference/);
   });
 
-  it("is available from the browser-safe ./ir entrypoint too", () => {
-    expect(irEntry.evaluateExpression).toBe(evaluateExpression);
+  it("exposes both evaluators from the browser-safe ./ir entrypoint", () => {
+    const context = buildExpressionContext(emptyWorkflow(), {
+      ...baselineRun,
+      inputs: { n: 3 },
+    });
+    expect(irEntry.evaluateExpression(ref("inputs.n"), context)).toBe(3);
+    expect(irEntry.evaluateStringExpression(tpl`n=${ref("inputs.n")}`, context)).toBe("n=3");
   });
 });

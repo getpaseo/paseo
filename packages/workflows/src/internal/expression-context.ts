@@ -1,4 +1,4 @@
-import type { WorkflowRunSnapshot } from "../index.js";
+import type { StepAttemptRecord, WorkflowRunSnapshot } from "../index.js";
 import type { WorkflowIR } from "../ir.js";
 import type { ExpressionContext, StepEvalState } from "./expression.js";
 
@@ -6,11 +6,15 @@ import type { ExpressionContext, StepEvalState } from "./expression.js";
  * The expression scope the engine evaluates a run's expressions against. Hosts that evaluate
  * workflow expressions themselves (previews, UIs) build the scope here so they see exactly what
  * the engine sees.
+ *
+ * `execution.id` is the attempt's execution id when evaluating inside a step attempt (step
+ * inputs, prompts, outcomes), and the run id otherwise (conditions between steps, terminal
+ * outputs, published payloads).
  */
 export function buildExpressionContext(
   workflow: WorkflowIR,
   run: WorkflowRunSnapshot,
-  executionId: string | null,
+  currentAttempt?: StepAttemptRecord,
 ): ExpressionContext {
   const stepMap: Record<string, StepEvalState> = {};
   for (const attempt of run.attempts) {
@@ -47,6 +51,6 @@ export function buildExpressionContext(
     steps: stepMap,
     gate: run.lastGate ?? { choice: null, note: null, actor: null },
     values: workflow.values ?? {},
-    executionId,
+    executionId: currentAttempt?.executionId ?? run.id,
   };
 }
