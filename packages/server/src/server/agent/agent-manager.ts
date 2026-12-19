@@ -2487,27 +2487,29 @@ export class AgentManager {
   }
 
   /**
-   * Whatever the agent started and still waits to hear from: its counted background work plus the
-   * agents it awaits a finish notification from. Clients read this one number.
+   * Whatever the agent started and still waits to hear from: counted background work, running
+   * provider subagents, and agents it awaits a finish notification from. Clients read this one number.
    */
   getAgentWaitingOn(agentId: string): number {
     return (
       countedBackgroundWork(this.backgroundWork.summary(agentId)) +
-      (this.awaitedAgents?.awaitedCount(agentId) ?? 0)
+      (this.awaitedAgents?.awaitedCount(agentId) ?? 0) +
+      (this.runningProviderSubagents.get(agentId)?.size ?? 0)
     );
   }
 
   /**
-   * Subset of `getAgentWaitingOn` backed by work on this host (counted background work plus local
-   * awaited agents, excluding remote-host subscriptions). Used by cross-host subscribers to prevent
-   * mutual cross-host cycles from latching at `waitingOn > 0`.
+   * Subset of `getAgentWaitingOn` backed by work on this host (counted background work, running
+   * provider subagents, plus local awaited agents, excluding remote-host subscriptions). Used by
+   * cross-host subscribers to prevent mutual cross-host cycles from latching at `waitingOn > 0`.
    */
   getAgentLocalWaitingOn(agentId: string): number {
     return (
       countedBackgroundWork(this.backgroundWork.summary(agentId)) +
       (this.awaitedAgents?.localAwaitedCount?.(agentId) ??
         this.awaitedAgents?.awaitedCount(agentId) ??
-        0)
+        0) +
+      (this.runningProviderSubagents.get(agentId)?.size ?? 0)
     );
   }
 
@@ -4058,6 +4060,7 @@ export class AgentManager {
     const running = this.runningProviderSubagents.get(parentAgentId);
     this.runningProviderSubagents.delete(parentAgentId);
     if (!running?.size) return;
+    this.announceProviderSubagentWaitingChange(parentAgentId);
     for (const subagent of await this.providerSubagents.list(parentAgentId, {
       ids: running,
     })) {
@@ -8875,15 +8878,22 @@ export class AgentManager {
     this.dispatch({ type: "provider_subagent", event });
   }
 
+  private announceProviderSubagentWaitingChange(agentId: string): void {
+    this.dispatch({ type: "waiting_on", agentId });
+  }
+
   private markProviderSubagentRunning(parentAgentId: string, subagentId: string): void {
     const running = this.runningProviderSubagents.get(parentAgentId) ?? new Set<string>();
+    if (running.has(subagentId)) return;
     this.runningProviderSubagents.set(parentAgentId, running.add(subagentId));
+    this.announceProviderSubagentWaitingChange(parentAgentId);
   }
 
   private unmarkProviderSubagentRunning(parentAgentId: string, subagentId: string): void {
     const running = this.runningProviderSubagents.get(parentAgentId);
-    if (!running?.delete(subagentId) || running.size > 0) return;
-    this.runningProviderSubagents.delete(parentAgentId);
+    if (!running?.delete(subagentId)) return;
+    if (running.size === 0) this.runningProviderSubagents.delete(parentAgentId);
+    this.announceProviderSubagentWaitingChange(parentAgentId);
   }
 
   /** Children spawned by retired tool calls leave with them, before clients learn of the retirement. */
