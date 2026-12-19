@@ -83,4 +83,18 @@ describe("buildAgentFactsLine", () => {
       buildAgentFactsLine({ ...base, runtimeModelId: null, configuredModelId: " " }),
     ).toBeNull();
   });
+
+  it("prepends the active profile name and shows it even before a model reports", () => {
+    expect(buildAgentFactsLine({ ...base, profileName: "Developer" })).toBe(
+      "Developer · Fable 5.1 · High · Bypass permissions · 56k / 200k tokens (28%)",
+    );
+    expect(
+      buildAgentFactsLine({
+        ...base,
+        profileName: "Team Lead",
+        runtimeModelId: null,
+        configuredModelId: null,
+      }),
+    ).toBe("Team Lead");
+  });
 });

@@ -7,12 +7,13 @@ import {
   SPEED_FEATURE_ID,
 } from "@/agent-controls/policy";
 
-export type ExplainedAgentControl = "mode" | "model" | "thinking";
+export type ExplainedAgentControl = "mode" | "model" | "profile" | "thinking";
 export type FeatureHighlightColor = "blue" | "default" | "green" | "purple" | "yellow";
 export type AgentControlHintKey =
   | "agentControls.hints.thinking"
   | "agentControls.hints.model"
-  | "agentControls.hints.mode";
+  | "agentControls.hints.mode"
+  | "agentControls.hints.profile";
 
 export function getAgentControlHintKey(selector: ExplainedAgentControl): AgentControlHintKey {
   switch (selector) {
@@ -22,6 +23,8 @@ export function getAgentControlHintKey(selector: ExplainedAgentControl): AgentCo
       return "agentControls.hints.model";
     case "mode":
       return "agentControls.hints.mode";
+    case "profile":
+      return "agentControls.hints.profile";
     default:
       throw new Error("unreachable");
   }

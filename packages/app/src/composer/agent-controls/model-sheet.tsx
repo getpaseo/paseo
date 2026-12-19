@@ -9,7 +9,12 @@ import {
 } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
-import type { AgentProfile, AgentProfilePicker, AgentProfileSeed } from "@/agent-profiles";
+import type {
+  AgentProfile,
+  AgentProfilePicker,
+  AgentProfileSeed,
+  ResolvedAgentProfile,
+} from "@/agent-profiles";
 import type { ContextBridge } from "@/components/ui/isolated-bottom-sheet-modal";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import { TailEllipsisText } from "@/components/ui/tail-ellipsis-text";
@@ -41,6 +46,7 @@ interface CompactModelSheetProps {
   effortKeys: ReturnType<typeof useShortcutKeys>;
   onSelect: (provider: string, modelId: string) => void;
   isLoading: boolean;
+  activeProfile?: ResolvedAgentProfile | null;
   profiles?: AgentProfilePicker | null;
   onApplyProfile?: (profileId: string) => void;
   onEditProfiles?: () => void;
@@ -108,6 +114,7 @@ export function CompactModelSheet({
   effortKeys,
   onSelect,
   isLoading,
+  activeProfile = null,
   profiles = null,
   onApplyProfile,
   onEditProfiles,
@@ -194,6 +201,7 @@ export function CompactModelSheet({
         disabled={disabled}
         controls={controls}
         pluginItems={pluginItems}
+        activeProfileName={activeProfile?.name ?? null}
         profiles={profiles}
         onSelect={onSelect}
         onApplyProfile={onApplyProfile}

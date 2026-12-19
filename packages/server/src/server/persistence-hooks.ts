@@ -140,6 +140,7 @@ export function extractTimestamps(record: StoredAgentRecord): {
   metadata?: StoredAgentRecord["metadata"];
   workspaceId?: string;
   owner?: StoredAgentRecord["owner"];
+  profile?: StoredAgentRecord["profile"];
   background?: boolean;
   internal?: boolean;
 } {
@@ -151,6 +152,7 @@ export function extractTimestamps(record: StoredAgentRecord): {
     metadata: record.metadata,
     workspaceId: record.workspaceId,
     owner: record.owner,
+    profile: record.profile,
     background: record.background,
     internal: record.internal,
   };

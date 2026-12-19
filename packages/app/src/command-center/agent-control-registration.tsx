@@ -69,7 +69,13 @@ function buildProfileContributionSource(
   profiles: AgentProfilePicker | null,
 ): Pick<AgentControlContributionSource, "profiles"> {
   if (!profiles) return {};
-  return { profiles: { rows: profiles.rows, apply: profiles.applyProfile } };
+  return {
+    profiles: {
+      rows: profiles.rows,
+      activeProfileId: profiles.activeProfileId,
+      apply: profiles.applyProfile,
+    },
+  };
 }
 
 const NO_OPTION_CONTROLS: ComposerOptionControls = {

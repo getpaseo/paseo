@@ -37,7 +37,14 @@ export interface AgentFormStore {
 
 export function openAgentForm(catalog: () => AgentFormCatalog): AgentFormStore {
   let state: AgentFormReducerState = {
-    form: { provider: null, modeId: "", model: "", thinkingOptionId: "", systemPrompt: "" },
+    form: {
+      provider: null,
+      modeId: "",
+      model: "",
+      thinkingOptionId: "",
+      profileId: "",
+      systemPrompt: "",
+    },
     userModified: INITIAL_USER_MODIFIED,
     resolution: INITIAL_AGENT_FORM_RESOLUTION,
   };

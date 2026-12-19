@@ -75,6 +75,7 @@ export interface ComposerSendClient {
       modeId?: string | null;
       thinkingOptionId?: string | null;
       providerOptions?: ProviderOptions;
+      profileId?: string;
       text: string;
       messageId: string;
       images?: Array<{ data: string; mimeType: string }>;
@@ -251,6 +252,17 @@ function isQueuedDeliveryResult(result: unknown): boolean {
   );
 }
 
+function toSwitchAgentProviderSettings(staged: StagedProviderSwitch) {
+  return {
+    provider: staged.provider,
+    model: staged.model,
+    modeId: staged.modeId,
+    thinkingOptionId: staged.thinkingOptionId,
+    providerOptions: staged.providerOptions,
+    ...(staged.profileId ? { profileId: staged.profileId } : {}),
+  };
+}
+
 export async function dispatchComposerAgentMessage(
   input: DispatchComposerAgentMessageInput,
 ): Promise<void> {
@@ -278,11 +290,7 @@ export async function dispatchComposerAgentMessage(
     const imagePayload = await prepareImagePayload(input, wirePayload.images);
     if (input.stagedProviderSwitch && input.client.switchAgentProvider) {
       const result = await input.client.switchAgentProvider(input.agentId, {
-        provider: input.stagedProviderSwitch.provider,
-        model: input.stagedProviderSwitch.model,
-        modeId: input.stagedProviderSwitch.modeId,
-        thinkingOptionId: input.stagedProviderSwitch.thinkingOptionId,
-        providerOptions: input.stagedProviderSwitch.providerOptions,
+        ...toSwitchAgentProviderSettings(input.stagedProviderSwitch),
         text: input.text,
         messageId: clientMessageId,
         ...(imagePayload.images ? { images: imagePayload.images } : {}),
@@ -433,8 +441,10 @@ export async function enqueueComposerAgentMessage(
       attachments: [...wirePayload.attachments, ...(imagePayload.attachments ?? [])],
     };
     if (input.stagedProviderSwitch && input.client.switchAgentProvider) {
+      const { profileId, ...restSwitch } = input.stagedProviderSwitch;
       await input.client.switchAgentProvider(input.agentId, {
-        ...input.stagedProviderSwitch,
+        ...restSwitch,
+        ...(profileId ? { profileId } : {}),
         ...queued,
         text,
       });

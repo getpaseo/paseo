@@ -4,6 +4,7 @@ import { mergeCreateAgentSelectionPreferences } from "@/create-agent-preferences
 import { applyLiveAgentConfig } from "@/composer/agent-mutations";
 import { useFormPreferences } from "@/hooks/use-form-preferences";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { useHostFeature } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -16,6 +17,7 @@ import {
 } from "./materialize-profile";
 import { selectApplicableProfiles } from "./applicable-profiles";
 import { buildAgentProfileTags } from "./profile-summary";
+import { willAdoptStagedAgentProfile } from "./resolve-active-agent-profile";
 import { useAgentProfiles } from "./use-agent-profiles";
 
 /** The draft composer owns profile application as one state transition. */
@@ -31,7 +33,10 @@ export type AgentProfileApplyTarget =
       currentProvider?: string | null;
       isSwitchInFlight?: () => boolean;
       onApplySameProvider?: () => void;
-      onStageProviderSwitch?: (profile: MaterializedAgentProfile) => void;
+      onStageProviderSwitch?: (
+        profile: MaterializedAgentProfile,
+        options: { adoptProfile: boolean },
+      ) => void;
     }
   | { kind: "draft"; controls: DraftAgentProfileControls };
 
@@ -51,6 +56,7 @@ export interface AgentProfilePickerRow {
 
 export interface AgentProfilePicker {
   rows: AgentProfilePickerRow[];
+  activeProfileId: string | null;
   applyProfile: (profileId: string) => void;
   /** What a picked profile configures: a running agent, or the draft of a new one. */
   target: AgentProfileApplyTarget["kind"];
@@ -65,6 +71,7 @@ export interface UseAgentProfilePickerInput {
    * the draft form ignores a provider the host does not offer.
    */
   availableProviders: readonly string[];
+  activeProfileId?: string | null;
   target: AgentProfileApplyTarget;
 }
 
@@ -77,9 +84,11 @@ export interface UseAgentProfilePickerInput {
 export function useAgentProfilePicker(
   input: UseAgentProfilePickerInput,
 ): AgentProfilePicker | null {
-  const { serverId, availableProviders, target } = input;
+  const { serverId, availableProviders, activeProfileId = null, target } = input;
   const { t } = useTranslation();
   const { profiles, isSupported } = useAgentProfiles(serverId);
+  // COMPAT(agentProfileAttribution): added in v0.22.0, remove gate after 2027-06-14.
+  const attributes = useHostFeature(serverId, "agentProfileAttribution");
   // Profiles are host config, so their labels read from the host-wide catalog
   // rather than a workspace's. That is also the key the settings section uses,
   // so every composer on a host shares one query instead of adding its own.
@@ -150,7 +159,10 @@ export function useAgentProfilePicker(
       if (!profile) {
         return;
       }
-      const resolved = materializeAgentProfile(profile);
+      // Without attribution the daemon drops the id, so keep it out of the draft and staged state.
+      const resolved = attributes
+        ? materializeAgentProfile(profile)
+        : { ...materializeAgentProfile(profile), profileId: "" };
 
       if (target.kind === "draft") {
         target.controls.applyProfile(resolved);
@@ -162,7 +174,21 @@ export function useAgentProfilePicker(
         (target.isSwitchInFlight?.() ||
           (target.currentProvider && resolved.provider !== target.currentProvider))
       ) {
-        target.onStageProviderSwitch(resolved);
+        const currentStoredProfile = serverId
+          ? useSessionStore.getState().sessions[serverId]?.agents.get(target.agentId)?.profile
+          : undefined;
+        const adoptProfile = willAdoptStagedAgentProfile({
+          targetProfile: profile,
+          currentStoredProfile,
+          liveProfiles: profiles,
+        });
+        target.onStageProviderSwitch(resolved, { adoptProfile });
+        if (!adoptProfile && (currentStoredProfile || resolved.systemPrompt.length > 0)) {
+          toast.show(
+            t("modelSelector.profileSettingsAppliedWithoutPrompt", { name: profile.name }),
+            { variant: "info" },
+          );
+        }
         return;
       }
 
@@ -181,17 +207,43 @@ export function useAgentProfilePicker(
         config: toAgentConfigApply(reconciled),
         expectedProvider: target.currentProvider ?? undefined,
       })
-        .then((notice) => showProviderNoticeToast(toast, notice))
+        .then((notice) => {
+          showProviderNoticeToast(toast, notice);
+          const updatedAgent = useSessionStore
+            .getState()
+            .sessions[serverId]?.agents.get(target.agentId);
+          const adopted = updatedAgent?.profile?.id === profile.id;
+          if (!adopted && (updatedAgent?.profile || resolved.systemPrompt.length > 0)) {
+            toast.show(
+              t("modelSelector.profileSettingsAppliedWithoutPrompt", { name: profile.name }),
+              { variant: "info" },
+            );
+          }
+          return undefined;
+        })
         .catch((error) => {
           console.warn("[useAgentProfilePicker] applyAgentConfig failed", error);
           toast.error(toErrorMessage(error));
         });
     },
-    [applicableProfiles, client, persistSelection, serverId, target, toast],
+    [
+      applicableProfiles,
+      attributes,
+      client,
+      persistSelection,
+      profiles,
+      serverId,
+      t,
+      target,
+      toast,
+    ],
   );
 
   return useMemo(
-    () => (isSupported && profiles !== null ? { rows, applyProfile, target: target.kind } : null),
-    [applyProfile, isSupported, profiles, rows, target.kind],
+    () =>
+      isSupported && profiles !== null
+        ? { rows, activeProfileId, applyProfile, target: target.kind }
+        : null,
+    [activeProfileId, applyProfile, isSupported, profiles, rows, target.kind],
   );
 }

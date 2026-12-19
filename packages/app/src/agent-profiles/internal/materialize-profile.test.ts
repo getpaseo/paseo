@@ -28,6 +28,7 @@ describe("materializeAgentProfile", () => {
         }),
       ),
     ).toEqual({
+      profileId: "ui-work",
       provider: "claude",
       modelId: "claude-opus-5",
       modeId: "plan",
@@ -41,6 +42,7 @@ describe("materializeAgentProfile", () => {
     expect(
       materializeAgentProfile(profile({ model: "   ", modeId: "", systemPrompt: "   " })),
     ).toEqual({
+      profileId: "ui-work",
       provider: "claude",
       modelId: "",
       modeId: "",
@@ -71,6 +73,7 @@ describe("toAgentConfigApply", () => {
         ),
       ),
     ).toEqual({
+      profileId: "ui-work",
       modelId: "claude-opus-5",
       modeId: "plan",
       thinkingOptionId: "think-hard",
@@ -80,6 +83,7 @@ describe("toAgentConfigApply", () => {
 
   it("omits what the profile leaves alone rather than clearing it", () => {
     expect(toAgentConfigApply(materializeAgentProfile(profile({ modeId: "plan" })))).toEqual({
+      profileId: "ui-work",
       modeId: "plan",
     });
   });

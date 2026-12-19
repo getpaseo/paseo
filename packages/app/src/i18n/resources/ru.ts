@@ -365,6 +365,12 @@ export const ru: TranslationResources = {
       searchPlaceholder: "Поиск режимов...",
       selectWithValue: "Выбрать режим агента ({{value}})",
     },
+    profile: {
+      title: "Профиль агента",
+      searchPlaceholder: "Поиск профилей агента...",
+      selectWithValue: "Выбрать профиль агента ({{value}})",
+      empty: "Нет сохранённых профилей агента",
+    },
     sheet: {
       title: "Настройки агента",
     },
@@ -372,6 +378,7 @@ export const ru: TranslationResources = {
       thinking: "Режим рассуждений",
       model: "Изменить модель",
       mode: "Изменить режим",
+      profile: "Изменить профиль агента",
     },
   },
   agentStream: {
@@ -2100,6 +2107,8 @@ export const ru: TranslationResources = {
     createProfile: "Создать профиль",
     createProfileFromModel: "Создать профиль из этой модели",
     profileSaved: "Сохранено: «{{name}}»",
+    profileSettingsAppliedWithoutPrompt:
+      "Настройки {{name}} применены. Системные промпты применяются только к новым агентам.",
     undo: "Отменить",
     undoProfileSave: "Отменить сохранение профиля",
     editProfileLabel: "Изменить {{name}}",

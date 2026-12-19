@@ -59,6 +59,7 @@ export function buildDraftAgentControls(input: {
     thinkingOptions: formState.availableThinkingOptions,
     selectedThinkingOptionId: formState.selectedThinkingOptionId,
     onSelectThinkingOption: formState.setThinkingOptionFromUser,
+    selectedProfileId: formState.selectedProfileId,
     onApplyAgentProfile,
     optionControls,
     options,

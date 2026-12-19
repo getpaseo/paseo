@@ -39,6 +39,12 @@ import {
   PARENT_SERVER_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
 import type { Logger } from "pino";
+import type { AgentProfile, AgentProfileRef } from "@getpaseo/protocol/agent-profile";
+import {
+  canAdoptProfileForSystemPrompt,
+  isSameAgentProfileRef,
+  toAgentProfileRef,
+} from "./agent-profile-attribution.js";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
 import { z } from "zod";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
@@ -295,6 +301,7 @@ export interface SwitchAgentProviderInput {
   modeId?: string | null;
   thinkingOptionId?: string | null;
   providerOptions?: ProviderOptions | null;
+  profileId?: string;
   prompt: AgentPromptInput;
   messageId: string;
   /**
@@ -368,6 +375,7 @@ interface ResumeAgentOptions {
   metadata?: AgentMetadata;
   workspaceId?: string;
   owner?: AgentOwner;
+  profile?: AgentProfileRef;
   background?: boolean;
   attention?: AttentionState;
   internal?: boolean;
@@ -645,6 +653,7 @@ export interface CreateAgentOptions {
   // undefined is an explicit decision: the agent never appears in the sidebar.
   workspaceId: string | undefined;
   owner?: AgentOwner;
+  profile?: AgentProfileRef;
   /** Background agents stay out of discovery, tabs, tracks and attention. Fixed at creation. */
   background?: boolean;
 }
@@ -672,6 +681,7 @@ export interface AgentManagerOptions {
   paseoToolCatalogFactory?: PaseoToolCatalogFactory;
   hasActiveVoiceTools?: (agentId: string) => boolean;
   resolvePaseoToolPolicy?: (provider: AgentProvider) => ProviderPaseoToolsPolicy | undefined;
+  resolveAgentProfile?: (profileId: string) => AgentProfile | undefined;
   /** Resolve project-resource trust by opaque workspace ID. Missing/error is untrusted. */
   resolveWorkspaceProjectResourceApproval?: (workspaceId: string, cwd: string) => Promise<boolean>;
   appendSystemPrompt?: string;
@@ -838,6 +848,7 @@ interface ManagedAgentBase {
    */
   workspaceId?: string;
   owner?: AgentOwner;
+  profile?: AgentProfileRef;
   capabilities: AgentCapabilityFlags;
   config: AgentSessionConfig;
   /** Explicit launch overrides, before per-opening hooks and daemon-owned variables. */
@@ -1289,6 +1300,7 @@ function toResumeOptionsFromStored(storedRecord: StoredAgentRecord) {
     metadata: storedRecord.metadata,
     workspaceId: storedRecord.workspaceId,
     owner: storedRecord.owner,
+    profile: storedRecord.profile,
     background: storedRecord.background,
     attention: extractAttention(storedRecord),
     lastSettledTurnId: storedRecord.lastSettledTurnId ?? null,
@@ -1340,6 +1352,7 @@ function extractSwitchSourceFromLive(
     labels: live.labels,
     metadata: live.metadata,
     owner: live.owner,
+    profile: live.profile,
     background: live.background,
     launchEnv: live.launchEnv,
     createdAt: live.createdAt,
@@ -1363,6 +1376,7 @@ function extractSwitchSourceFromStored(storedRecord: StoredAgentRecord) {
     labels: storedRecord.labels ?? {},
     metadata: storedRecord.metadata ?? {},
     owner: storedRecord.owner,
+    profile: storedRecord.profile,
     background: storedRecord.background ?? false,
     launchEnv: storedRecord.launchEnv,
     createdAt: new Date(storedRecord.createdAt),
@@ -1472,6 +1486,7 @@ export class AgentManager {
   private readonly resolvePaseoToolPolicy: (
     provider: AgentProvider,
   ) => ProviderPaseoToolsPolicy | undefined;
+  private readonly resolveAgentProfile: (profileId: string) => AgentProfile | undefined;
   private appendSystemPrompt: string;
   private onAgentAttention?: AgentAttentionCallback;
   private onAgentArchived?: AgentArchivedCallback;
@@ -1500,6 +1515,7 @@ export class AgentManager {
     this.mcpTokenRegistry = options?.mcpTokenRegistry ?? new AgentMcpTokenRegistry();
     this.configurePaseoTools(options);
     this.resolvePaseoToolPolicy = options.resolvePaseoToolPolicy ?? (() => undefined);
+    this.resolveAgentProfile = options.resolveAgentProfile ?? (() => undefined);
     this.resolveWorkspaceProjectResourceApproval = options.resolveWorkspaceProjectResourceApproval;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
@@ -2623,6 +2639,7 @@ export class AgentManager {
             metadata: record.metadata,
             workspaceId: record.workspaceId,
             owner: record.owner,
+            profile: record.profile,
             background: record.background,
             env: record.launchEnv,
           },
@@ -2711,6 +2728,11 @@ export class AgentManager {
     const launchedOptions = this.launchOptionsFor({ client, own: storedConfig.providerOptions });
     const session = await client.createSession(providerLaunchConfig, launchContext, createOptions);
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
+    const resolvedProfile =
+      options.profile ??
+      (storedConfig.profileId
+        ? this.resolveAgentProfileRef(storedConfig.profileId, storedConfig.systemPrompt)
+        : undefined);
     const agent = await this.registerSession(session, storedConfig, resolvedAgentId, {
       launchedOptions,
       labels: options.labels,
@@ -2718,6 +2740,7 @@ export class AgentManager {
       initialTitle: options.initialTitle,
       workspaceId: options.workspaceId,
       owner: options.owner,
+      profile: resolvedProfile,
       background: options.background,
       launchEnv: options.env ? { ...options.env } : undefined,
       publishWhenReady,
@@ -2854,6 +2877,7 @@ export class AgentManager {
       ...(record
         ? {
             metadata: record.metadata,
+            profile: record.profile,
             attention: extractAttention(record),
             // Shown until the reopened session reports its own.
             sessionMetrics: record.sessionMetrics,
@@ -3233,6 +3257,7 @@ export class AgentManager {
         metadata: storedRecord.metadata,
         workspaceId: storedRecord.workspaceId,
         owner: storedRecord.owner,
+        profile: storedRecord.profile,
         background: storedRecord.background,
         env: storedRecord.launchEnv,
       },
@@ -3500,6 +3525,7 @@ export class AgentManager {
         storedRecord?.previousSessions,
         source.fromPersistence,
       );
+      const switchedProfile = this.resolveSwitchedProfile(input.profileId, source);
       handedToRegistration = true;
       const switchedAgent = await this.registerSession(targetSession, storedConfig, agentId, {
         launchedOptions,
@@ -3507,6 +3533,7 @@ export class AgentManager {
         metadata: source.metadata,
         workspaceId: source.workspaceId,
         owner: source.owner,
+        profile: switchedProfile,
         background: source.background,
         launchEnv: source.launchEnv,
         createdAt: source.createdAt,
@@ -3698,6 +3725,7 @@ export class AgentManager {
         metadata: existing.metadata,
         workspaceId: existing.workspaceId,
         owner: existing.owner,
+        profile: existing.profile,
         background: existing.background,
         launchEnv: existing.launchEnv,
         createdAt: existing.createdAt,
@@ -4401,6 +4429,7 @@ export class AgentManager {
         cwd: record.cwd,
         workspaceId: record.workspaceId,
         owner: record.owner,
+        ...(record.profile ? { profile: record.profile } : {}),
         session: null,
         capabilities: STORED_AGENT_CAPABILITIES,
         config: buildStoredAgentConfig(record),
@@ -4493,6 +4522,61 @@ export class AgentManager {
         options,
       ),
     );
+  }
+
+  async adoptAgentProfile(
+    agentId: string,
+    profileId: string,
+    options?: { expectedProvider?: AgentProvider },
+  ): Promise<void> {
+    this.assertSettingsMutationAllowedDuringSwitch(agentId, options);
+    const candidate = this.resolveAgentProfile(profileId);
+    if (!candidate) {
+      return;
+    }
+    return this.runLifecycleMutation(agentId, () =>
+      this.withLiveInteractiveSessionUnlocked(
+        agentId,
+        async (agent) => {
+          if (!canAdoptProfileForSystemPrompt(agent.config.systemPrompt, candidate)) {
+            return;
+          }
+          const nextProfile = toAgentProfileRef(candidate);
+          if (isSameAgentProfileRef(agent.profile, nextProfile)) {
+            return;
+          }
+          agent.profile = nextProfile;
+          this.touchUpdatedAt(agent);
+          this.emitState(agent);
+        },
+        options,
+      ),
+    );
+  }
+
+  private resolveSwitchedProfile(
+    requestedProfileId: string | undefined,
+    source: {
+      baseConfig?: { systemPrompt?: string | null } | null;
+      profile?: AgentProfileRef;
+    },
+  ): AgentProfileRef | undefined {
+    const candidate = requestedProfileId ? this.resolveAgentProfile(requestedProfileId) : undefined;
+    if (candidate && canAdoptProfileForSystemPrompt(source.baseConfig?.systemPrompt, candidate)) {
+      return toAgentProfileRef(candidate);
+    }
+    return source.profile;
+  }
+
+  private resolveAgentProfileRef(
+    profileId: string,
+    systemPrompt?: string | null,
+  ): AgentProfileRef | undefined {
+    const profile = this.resolveAgentProfile(profileId);
+    if (!profile || !canAdoptProfileForSystemPrompt(systemPrompt, profile)) {
+      return undefined;
+    }
+    return toAgentProfileRef(profile);
   }
 
   async setAgentModel(
@@ -7318,6 +7402,7 @@ export class AgentManager {
       publishWhenReady?: boolean;
       workspaceId?: string;
       owner?: AgentOwner;
+      profile?: AgentProfileRef;
       background?: boolean;
       launchEnv?: Record<string, string>;
     },
@@ -7631,6 +7716,7 @@ export class AgentManager {
           persistence?: AgentPersistenceHandle;
           workspaceId?: string;
           owner?: AgentOwner;
+          profile?: AgentProfileRef;
           launchEnv?: Record<string, string>;
         }
       | undefined;
@@ -7642,6 +7728,7 @@ export class AgentManager {
       cwd: config.cwd,
       workspaceId: options.workspaceId,
       owner: options.owner,
+      ...(options.profile ? { profile: options.profile } : {}),
       launchEnv: options.launchEnv,
       session,
       capabilities: { ...session.capabilities },

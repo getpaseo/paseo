@@ -198,6 +198,57 @@ describe("Command Center agent-control contributions", () => {
     expect(applied).toEqual(["reviewer", "reviewer"]);
   });
 
+  it("marks the active profile as selected while keeping it runnable to reset drifted settings", () => {
+    const applied: string[] = [];
+    const contributions = buildAgentControlContributions({
+      ...makeSource({ provider: null }),
+      profiles: {
+        activeProfileId: "reviewer",
+        rows: [
+          {
+            id: "reviewer",
+            name: "Reviewer",
+            summary: "Claude Code · Opus 5 · Plan",
+            icon: "eye",
+            color: "blue",
+          },
+          {
+            id: "developer",
+            name: "Developer",
+            summary: "Claude Code · Opus 5 · Bypass",
+            icon: "code",
+            color: "green",
+          },
+        ],
+        apply: (profileId) => {
+          applied.push(profileId);
+        },
+      },
+    });
+
+    const trigger = contributions[0];
+    expect(trigger.presentation).toMatchObject({
+      kind: "action",
+      title: "Apply profile",
+      value: "Reviewer",
+    });
+    expect(trigger.sublist?.kind).toBe("items");
+    if (trigger.sublist?.kind !== "items") return;
+    expect(trigger.sublist.items[0].presentation).toMatchObject({
+      kind: "action",
+      title: "Reviewer",
+      selected: true,
+    });
+    expect(trigger.sublist.items[1].presentation).toMatchObject({
+      kind: "action",
+      title: "Developer",
+      selected: false,
+    });
+    // Pressing the already-active profile still invokes apply so drifted settings can be reset.
+    trigger.sublist.items[0].run?.();
+    expect(applied).toEqual(["reviewer"]);
+  });
+
   it("omits mode-derived choices when no mode control is available", () => {
     const contributions = buildAgentControlContributions({
       ...makeSource({

@@ -85,6 +85,7 @@ const THEMED_ICONS: Record<AgentProfileIconKey, typeof ThemedDefaultIcon> = {
 };
 
 const mutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const foregroundMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 
 /**
  * One `uniProps` mapping per colour, built once. Building these inline would
@@ -101,6 +102,16 @@ const COLOR_MAPPINGS: Record<AgentProfileColor, (theme: Theme) => { color: strin
   return byColor;
 })();
 
+function resolveGlyphColorMapping(
+  color: AgentProfileColor,
+  tone: "foreground" | "muted",
+): (theme: Theme) => { color: string } {
+  if (color === "none" && tone === "foreground") {
+    return foregroundMapping;
+  }
+  return COLOR_MAPPINGS[color];
+}
+
 export function agentProfileColorMapping(
   color: AgentProfileColor,
 ): (theme: Theme) => { color: string } {
@@ -111,15 +122,17 @@ function ProviderFallbackIcon({
   provider,
   serverId,
   size,
+  strokeWidth,
   color = "",
 }: {
   provider: string;
   serverId?: string | null;
   size: number;
+  strokeWidth?: number;
   color?: string;
 }) {
   const Icon = useProviderIcon(provider, serverId);
-  return <Icon size={size} color={color} />;
+  return <Icon size={size} strokeWidth={strokeWidth} color={color} />;
 }
 
 const ThemedProviderFallbackIcon = withUnistyles(ProviderFallbackIcon);
@@ -136,18 +149,22 @@ export function AgentProfileGlyph({
   provider,
   serverId,
   size = ICON_SIZE.md,
+  strokeWidth,
+  tone = "muted",
 }: {
   icon?: string | undefined;
   color?: string | undefined;
   provider?: string | undefined;
   serverId?: string | null | undefined;
   size?: number;
+  strokeWidth?: number;
+  tone?: "foreground" | "muted";
 }) {
   const iconKey = resolveAgentProfileIconKey(icon);
-  const mapping = COLOR_MAPPINGS[resolveAgentProfileColor(color)];
+  const mapping = resolveGlyphColorMapping(resolveAgentProfileColor(color), tone);
   if (iconKey) {
     const Icon = THEMED_ICONS[iconKey];
-    return <Icon size={size} uniProps={mapping} />;
+    return <Icon size={size} strokeWidth={strokeWidth} uniProps={mapping} />;
   }
   if (provider) {
     return (
@@ -155,9 +172,10 @@ export function AgentProfileGlyph({
         provider={provider}
         serverId={serverId}
         size={size}
+        strokeWidth={strokeWidth}
         uniProps={mapping}
       />
     );
   }
-  return <ThemedDefaultIcon size={size} uniProps={mapping} />;
+  return <ThemedDefaultIcon size={size} strokeWidth={strokeWidth} uniProps={mapping} />;
 }

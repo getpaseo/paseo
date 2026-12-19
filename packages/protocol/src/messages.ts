@@ -117,11 +117,17 @@ export type {
   AuthSource,
   AuthAttempt,
 } from "./authentication.js";
-import { AgentProfileSchema, AgentSkillSelectionSchema } from "./agent-profile.js";
+import {
+  AgentProfileRefSchema,
+  AgentProfileSchema,
+  AgentSkillSelectionSchema,
+} from "./agent-profile.js";
 export {
+  AgentProfileRefSchema,
   AgentProfileSchema,
   AgentSkillSelectionSchema,
   type AgentProfile,
+  type AgentProfileRef,
   type AgentSkillSelection,
 } from "./agent-profile.js";
 import { PluginIdSchema, PluginRequirementsSchema, PluginSourceSchema } from "./plugin-config.js";
@@ -707,6 +713,7 @@ const AgentSessionConfigSchema = z.object({
   title: z.string().trim().min(1).max(MAX_EXPLICIT_AGENT_TITLE_CHARS).optional().nullable(),
   providerOptions: ProviderOptionsSchema.optional(),
   toolPolicy: ToolPolicySchema.optional(),
+  profileId: z.string().optional(),
   systemPrompt: z.string().optional(),
   mcpServers: z.record(z.string(), McpServerConfigSchema).optional(),
 });
@@ -1172,6 +1179,7 @@ export const AgentSnapshotPayloadSchema = z.object({
   sessionMetrics: z.array(AgentMetricSchema).optional(),
   lastError: z.string().optional(),
   title: z.string().nullable(),
+  profile: AgentProfileRefSchema.optional(),
   labels: z.record(z.string(), z.string()).default({}),
   metadata: EntityMetadataSchema.optional(),
   requiresAttention: z.boolean().optional(),
@@ -1633,6 +1641,7 @@ export const QueuedProviderSwitchSchema = z.object({
   modeId: z.string().nullable().optional(),
   thinkingOptionId: z.string().nullable().optional(),
   providerOptions: z.record(z.string(), z.unknown()).optional(),
+  profileId: z.string().optional(),
 });
 export type QueuedProviderSwitch = z.infer<typeof QueuedProviderSwitchSchema>;
 
@@ -2648,6 +2657,8 @@ export const AgentConfigApplySchema = z.object({
   featureValues: z.record(z.string(), z.unknown()).optional(),
   /** Patch of the agent's own options: replaces top-level keys; `null` removes the key. */
   options: ProviderOptionsSchema.optional(),
+  /** Optional host profile ID being applied; adopted only when its system prompt matches the agent's. */
+  profileId: z.string().optional(),
 });
 
 export type AgentConfigApply = z.infer<typeof AgentConfigApplySchema>;
@@ -2711,6 +2722,7 @@ export const AgentProviderSwitchRequestSchema = z.object({
   modeId: z.string().nullable().optional(),
   thinkingOptionId: z.string().nullable().optional(),
   providerOptions: z.record(z.string(), z.unknown()).optional(),
+  profileId: z.string().optional(),
   text: z.string(),
   messageId: z.string().min(1),
   images: z.array(ImageAttachmentSchema).optional(),
@@ -5004,6 +5016,11 @@ export const ServerInfoStatusPayloadSchema = z
         agentProfiles: z.boolean().optional(),
         // COMPAT(agentConfigApply): added in v0.3.2, remove gate after 2027-02-11.
         agentConfigApply: z.boolean().optional(),
+        // COMPAT(agentProfileAttribution): added in v0.22.0, remove gate after 2027-06-14.
+        // Daemons without it drop `profileId` on create, provider switch and config apply and
+        // never project `profile` on agent snapshots, so the client hides the active-profile
+        // pill rather than showing one that vanishes once the agent exists.
+        agentProfileAttribution: z.boolean().optional(),
         // COMPAT(networkTunnel): added in v0.17.6, remove gate after 2027-05-26.
         networkTunnel: z.boolean().optional(),
         // COMPAT(routedNetworkTunnel): added in v0.18.3, remove gate after 2027-06-01.
