@@ -1,6 +1,7 @@
 import { stat } from "node:fs/promises";
 import { execCommand } from "@getpaseo/plugin/server";
 import type { ProviderInstallationLaunch, ProviderLaunch } from "@getpaseo/plugin/server/provider";
+import { findAcpSubcommandIndex } from "./launch.js";
 
 const VERSION_CACHE_LIMIT = 32;
 const VERSION_PROBE_TIMEOUT_MS = 5000;
@@ -17,7 +18,7 @@ export interface AgyLaunchInspection {
 
 /** Arguments configured before `acp`, or all arguments when `acp` is absent. */
 export function agyPrefixArgs(args: readonly string[]): readonly string[] {
-  const acp = args.indexOf("acp");
+  const acp = findAcpSubcommandIndex(args);
   return acp === -1 ? args : args.slice(0, acp);
 }
 

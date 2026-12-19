@@ -11,6 +11,7 @@ import {
   type UsageSourceRegistration,
 } from "@getpaseo/plugin/server/usage";
 import { inspectAgyLaunch, isVersionAtLeast, parseSemverTriplet } from "./agy-cli.js";
+import { resolveAntigravityAppDataDir, resolveAntigravityUsagePrefix } from "./launch.js";
 
 const input = z.object({ launch: z.string() }).strict();
 const response = z.object({
@@ -162,12 +163,15 @@ function emptyQuotaDetail(
     .join(" ");
 }
 
-function accountKey(env: ProviderLaunch["env"]): string {
-  return hashAccountKey(
+function accountKey(launch: ProviderLaunch): string {
+  const { env } = launch;
+  const appDataDir =
+    resolveAntigravityAppDataDir(launch) ??
     path.resolve(
-      env.ANTIGRAVITY_HOME ?? path.join(env.HOME ?? homedir(), ".gemini", "antigravity-cli"),
-    ),
-  );
+      env.ANTIGRAVITY_HOME?.trim() ||
+        path.join(env.HOME || env.USERPROFILE || homedir(), ".gemini", "antigravity-cli"),
+    );
+  return hashAccountKey(appDataDir);
 }
 
 function formatWindowLabel(name: string, window: string | undefined): string {
@@ -275,7 +279,7 @@ export class Usage {
         if (scope.kind === "session" && scope.provider !== "antigravity") return [];
         if (!scope.launch) return [];
         const launch = scope.launch;
-        const key = accountKey(launch.env);
+        const key = accountKey(launch);
         const locator = stableLaunchLocator(launch);
         this.launches.set(locator, launch);
         return [{ key, input: { launch: locator } }];
@@ -284,7 +288,8 @@ export class Usage {
         const { launch: locator } = input.parse(value);
         const launch = this.launches.get(locator);
         if (!launch) throw new Error("Antigravity launch no longer exists");
-        if (!launch.args.includes("acp")) {
+        const usagePrefix = resolveAntigravityUsagePrefix(launch);
+        if (!usagePrefix) {
           throw new Error("Antigravity launch does not contain the acp subcommand");
         }
 
@@ -295,9 +300,12 @@ export class Usage {
           return remaining;
         };
 
-        const inspection = await inspectAgyLaunch(launch, {
-          timeoutMs: requireRemainingMs(),
-        });
+        const inspection = await inspectAgyLaunch(
+          { ...launch, args: usagePrefix },
+          {
+            timeoutMs: requireRemainingMs(),
+          },
+        );
         const { cacheKey: runtimeKey, prefix, version } = inspection;
         const parsedVersion = version ? parseSemverTriplet(version) : null;
         const usePrintFallback =

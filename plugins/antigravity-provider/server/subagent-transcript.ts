@@ -1,9 +1,7 @@
 import { open, stat } from "node:fs/promises";
-import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
-  ProviderLaunch,
   ProviderTimelineItem,
   ProviderToolCallDetail,
 } from "@getpaseo/plugin/server/provider";
@@ -95,72 +93,6 @@ export function omitToolCallPayload(
 
 export function isSafeSessionId(id: string): boolean {
   return id.length > 0 && id !== "." && id !== ".." && !/[\\/]/.test(id) && !id.includes("\0");
-}
-
-function resolveGeminiDir(home: string, geminiDirFlag: string | undefined): string {
-  if (!geminiDirFlag) return path.resolve(home, ".gemini");
-  return path.isAbsolute(geminiDirFlag)
-    ? path.resolve(geminiDirFlag)
-    : path.resolve(home, geminiDirFlag);
-}
-
-function readFlagValue(args: readonly string[], names: readonly string[]): string | undefined {
-  let result: string | undefined;
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index]!;
-    if (names.includes(arg)) {
-      if (index + 1 < args.length) {
-        result = args[index + 1]!;
-        index += 1;
-      }
-      continue;
-    }
-    for (const name of names) {
-      const prefix = `${name}=`;
-      if (arg.startsWith(prefix)) {
-        result = arg.slice(prefix.length);
-      }
-    }
-  }
-  return result;
-}
-
-function hasRemoteAgentFlag(args: readonly string[]): boolean {
-  for (const arg of args) {
-    if (arg === "--remote-agent" || arg === "--remote_agent") return true;
-    if (arg.startsWith("--remote-agent=") || arg.startsWith("--remote_agent=")) {
-      const value = arg
-        .slice(arg.indexOf("=") + 1)
-        .trim()
-        .toLowerCase();
-      if (value !== "false" && value !== "0") return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Resolves Antigravity's local app data directory from launch flags and environment, matching
- * `agy acp` defaults (`~/.gemini/antigravity-cli`). Returns `null` for `--remote-agent` launches.
- */
-export function resolveAntigravityAppDataDir(launch: ProviderLaunch): string | null {
-  if (hasRemoteAgentFlag(launch.args)) return null;
-  const geminiDirFlag = readFlagValue(launch.args, ["--gemini-dir", "--gemini_dir"])?.trim();
-  const appDataDirFlag = readFlagValue(launch.args, ["--app-data-dir", "--app_data_dir"])?.trim();
-  const home = launch.env.HOME || launch.env.USERPROFILE || homedir();
-
-  if (appDataDirFlag && path.isAbsolute(appDataDirFlag)) {
-    return path.resolve(appDataDirFlag);
-  }
-  const geminiDir = resolveGeminiDir(home, geminiDirFlag);
-
-  if (appDataDirFlag) {
-    return path.resolve(geminiDir, appDataDirFlag);
-  }
-  if (!geminiDirFlag && launch.env.ANTIGRAVITY_HOME?.trim()) {
-    return path.resolve(launch.env.ANTIGRAVITY_HOME.trim());
-  }
-  return path.resolve(geminiDir, "antigravity-cli");
 }
 
 export function defaultTranscriptPath(appDataDir: string, sessionId: string): string {
