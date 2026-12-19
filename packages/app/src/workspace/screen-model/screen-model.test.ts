@@ -266,7 +266,7 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     cachedTerminals,
     terminalNotices,
     /** The daemon answers the oldest unanswered terminal create. */
-    async finishTerminalCreate(outcome: { terminalId: string } | { error: string }) {
+    answerTerminalCreate(outcome: { terminalId: string } | { error: string }) {
       const pending = pendingTerminalCreates.shift();
       if (!pending) {
         throw new Error("no terminal create is waiting for the daemon");
@@ -277,7 +277,6 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
         const { terminalId } = outcome;
         pending.resolve({ id: terminalId, name: terminalId, cwd: "/ignored" });
       }
-      await new Promise((resolve) => setTimeout(resolve, 0));
     },
     setClipboardFails(value: boolean) {
       clipboardFails = value;
@@ -1027,11 +1026,24 @@ describe("WorkspaceScreenModel terminals", () => {
     const ws = workspaceRef("srv-1", workspaceId);
     const fake = createFakeWorkspaceHost(layout);
     const model = createWorkspaceScreenModel(ws, fake.host);
-    return { ws, fake, model };
+    /** The daemon answers the oldest create, and the queue has finished with it once it is idle. */
+    async function finish(outcome: { terminalId: string } | { error: string }) {
+      const idle = new Promise<void>((resolve) => {
+        const unsubscribe = model.terminals.subscribe(() => {
+          if (model.terminals.getSnapshot().tag === "idle") {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
+      fake.answerTerminalCreate(outcome);
+      await idle;
+    }
+    return { ws, fake, model, finish };
   }
 
   it("creates a terminal for the observed directory and opens it in the workspace", async () => {
-    const { ws, fake, model } = createTerminalModel();
+    const { ws, fake, model, finish } = createTerminalModel();
     const profile: TerminalProfile = { id: "zsh", name: "zsh", command: "zsh", args: [] };
     model.terminals.observe(READY_TO_CREATE);
 
@@ -1044,7 +1056,7 @@ describe("WorkspaceScreenModel terminals", () => {
       { serverId: "srv-1", workspaceId: "wks-1", directory: "/repo/app", profile },
     ]);
 
-    await fake.finishTerminalCreate({ terminalId: "term-1" });
+    await finish({ terminalId: "term-1" });
 
     expect(fake.cachedTerminals).toEqual([
       { serverId: "srv-1", workspaceId: "wks-1", directory: "/repo/app", terminalId: "term-1" },
@@ -1054,13 +1066,13 @@ describe("WorkspaceScreenModel terminals", () => {
   });
 
   it("replaces the launching tab when the terminal is launched from it", async () => {
-    const { ws, fake, model } = createTerminalModel();
+    const { ws, fake, model, finish } = createTerminalModel();
     model.terminals.observe(READY_TO_CREATE);
     const newTabId = model.commands.tabs.openNewTab()!;
     expect(fake.getUserActionCount()).toBe(1);
 
     model.commands.create.launch({ kind: "terminal" }, { kind: "replace", tabId: newTabId });
-    await fake.finishTerminalCreate({ terminalId: "term-1" });
+    await finish({ terminalId: "term-1" });
 
     expect(fake.getUserActionCount()).toBe(1);
     const launchingTab = collectAllTabs(fake.layout.getState().layoutByWorkspace[ws.key].root).find(
@@ -1070,7 +1082,7 @@ describe("WorkspaceScreenModel terminals", () => {
   });
 
   it("ignores a request while another is queued or running", async () => {
-    const { fake, model } = createTerminalModel();
+    const { fake, model, finish } = createTerminalModel();
 
     model.commands.create.terminal();
     model.commands.create.terminal();
@@ -1080,13 +1092,13 @@ describe("WorkspaceScreenModel terminals", () => {
     model.commands.create.terminal();
     expect(fake.terminalCreates).toHaveLength(1);
 
-    await fake.finishTerminalCreate({ terminalId: "term-1" });
+    await finish({ terminalId: "term-1" });
     model.commands.create.terminal();
     expect(fake.terminalCreates).toHaveLength(2);
   });
 
   it("queues while offline or unfocused and creates once the conditions allow it", async () => {
-    const { ws, fake, model } = createTerminalModel();
+    const { ws, fake, model, finish } = createTerminalModel();
     model.terminals.observe({ ...READY_TO_CREATE, isConnected: false });
 
     model.commands.create.terminal({ paneId: "pane-2" });
@@ -1103,7 +1115,7 @@ describe("WorkspaceScreenModel terminals", () => {
 
     model.terminals.observe(READY_TO_CREATE);
     expect(model.terminals.getSnapshot().tag).toBe("creating");
-    await fake.finishTerminalCreate({ terminalId: "term-1" });
+    await finish({ terminalId: "term-1" });
 
     expect(fake.terminalCreates).toHaveLength(1);
     expect(paneTargets(fake, ws.key)).toEqual([{ kind: "terminal", terminalId: "term-1" }]);
@@ -1122,16 +1134,24 @@ describe("WorkspaceScreenModel terminals", () => {
     expect(fake.terminalCreates).toHaveLength(1);
   });
 
-  it("stops creating once the screen stops observing", () => {
+  it("waits again once the observer that allowed creating stops observing", () => {
     const { fake, model } = createTerminalModel();
-    const stopObserving = model.terminals.observe({ ...READY_TO_CREATE, isConnected: false });
-    model.commands.create.terminal();
+    const stopObserving = model.terminals.observe(READY_TO_CREATE);
 
     stopObserving();
-    // A stale observer's release leaves the newer observer in place.
-    const stopStale = model.terminals.observe({ ...READY_TO_CREATE, isConnected: false });
-    model.terminals.observe(READY_TO_CREATE);
-    stopStale();
+    model.commands.create.terminal();
+
+    expect(model.terminals.getSnapshot().tag).toBe("queued");
+    expect(fake.terminalCreates).toEqual([]);
+  });
+
+  it("keeps creating for the newer observer when an older one stops observing", () => {
+    const { fake, model } = createTerminalModel();
+    const stopOlder = model.terminals.observe(READY_TO_CREATE);
+    model.terminals.observe({ ...READY_TO_CREATE });
+
+    stopOlder();
+    model.commands.create.terminal();
 
     expect(fake.terminalCreates).toHaveLength(1);
   });
@@ -1161,12 +1181,12 @@ describe("WorkspaceScreenModel terminals", () => {
   });
 
   it("creates in the directory the request started with, even when the screen moves on", async () => {
-    const { ws, fake, model } = createTerminalModel();
+    const { ws, fake, model, finish } = createTerminalModel();
     model.terminals.observe(READY_TO_CREATE);
     model.commands.create.terminal();
 
     model.terminals.observe({ ...READY_TO_CREATE, directory: "/repo/moved" });
-    await fake.finishTerminalCreate({ terminalId: "term-1" });
+    await finish({ terminalId: "term-1" });
 
     expect(fake.terminalCreates.map((create) => create.directory)).toEqual(["/repo/app"]);
     expect(fake.cachedTerminals.map((cached) => cached.directory)).toEqual(["/repo/app"]);
@@ -1174,11 +1194,11 @@ describe("WorkspaceScreenModel terminals", () => {
   });
 
   it("tells the user why a create failed and accepts the next request", async () => {
-    const { fake, model } = createTerminalModel();
+    const { fake, model, finish } = createTerminalModel();
     model.terminals.observe(READY_TO_CREATE);
 
     model.commands.create.terminal();
-    await fake.finishTerminalCreate({ error: "spawn zsh ENOENT" });
+    await finish({ error: "spawn zsh ENOENT" });
 
     expect(fake.terminalNotices).toEqual([{ kind: "failed", reason: "spawn zsh ENOENT" }]);
     expect(fake.cachedTerminals).toEqual([]);
@@ -1189,7 +1209,7 @@ describe("WorkspaceScreenModel terminals", () => {
   });
 
   it("tells subscribers when a create starts and ends", async () => {
-    const { fake, model } = createTerminalModel();
+    const { model, finish } = createTerminalModel();
     const tags: string[] = [];
     const unsubscribe = model.terminals.subscribe(() =>
       tags.push(model.terminals.getSnapshot().tag),
@@ -1197,7 +1217,7 @@ describe("WorkspaceScreenModel terminals", () => {
     model.terminals.observe(READY_TO_CREATE);
 
     model.commands.create.terminal();
-    await fake.finishTerminalCreate({ terminalId: "term-1" });
+    await finish({ terminalId: "term-1" });
     unsubscribe();
     model.commands.create.terminal();
 
@@ -1220,7 +1240,7 @@ describe("WorkspaceScreenModel terminals", () => {
     running.model.terminals.observe(READY_TO_CREATE);
     running.model.commands.create.terminal();
     running.model.dispose();
-    await running.fake.finishTerminalCreate({ terminalId: "term-1" });
+    await running.finish({ terminalId: "term-1" });
 
     expect(running.fake.cachedTerminals).toHaveLength(1);
     expect(paneTargets(running.fake, running.ws.key)).toEqual([
@@ -1239,7 +1259,7 @@ describe("WorkspaceScreenModel terminals", () => {
     a.model.commands.create.terminal();
     expect(a.model.terminals.getSnapshot().tag).toBe("creating");
     expect(b.model.terminals.getSnapshot().tag).toBe("idle");
-    await a.fake.finishTerminalCreate({ terminalId: "term-a" });
+    await a.finish({ terminalId: "term-a" });
 
     expect(a.fake.cachedTerminals).toEqual([
       { serverId: "srv-1", workspaceId: "wks-a", directory: "/repo/app", terminalId: "term-a" },

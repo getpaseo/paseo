@@ -19,26 +19,36 @@ export type TerminalCreateState =
   | { tag: "queued"; request: WorkspaceTerminalCreateRequest }
   | { tag: "creating"; request: WorkspaceTerminalCreateRequest };
 
-export interface TerminalCreateQueue extends Readable<TerminalCreateState> {
-  /**
-   * Creates a terminal now, or keeps one request until the conditions allow it. A request made
-   * while another is queued or running is ignored.
-   */
-  request(request: WorkspaceTerminalCreateRequest): void;
+/** What the mounted screen sees of the queue: its state, and the conditions it reports. */
+export interface TerminalCreateView extends Readable<TerminalCreateState> {
   /**
    * Reports the conditions of the mounted screen and runs a queued request they allow. Nothing
    * runs without an observer, so a queued request waits until a screen observes again.
    * Returns the function that stops observing.
    */
   observe(conditions: TerminalCreateConditions): () => void;
+}
+
+export interface TerminalCreateQueue extends TerminalCreateView {
+  /**
+   * Creates a terminal now, or keeps one request until the conditions allow it. A request made
+   * while another is queued or running is ignored. Commands own this entry point.
+   */
+  request(request: WorkspaceTerminalCreateRequest): void;
   /** Drops a queued request and stops observing. A create already running still finishes. */
   dispose(): void;
 }
 
 const IDLE: TerminalCreateState = { tag: "idle" };
 
-function canCreateNow(conditions: TerminalCreateConditions): boolean {
-  return conditions.isFocused && conditions.isConnected && conditions.directory !== null;
+type CreateDecision = { kind: "start"; directory: string } | { kind: "wait" } | { kind: "drop" };
+
+/** Whether a request can start in `conditions`, must keep waiting, or can never run. */
+function decide(conditions: TerminalCreateConditions | null): CreateDecision {
+  if (conditions?.isFocused && conditions.isConnected && conditions.directory !== null) {
+    return { kind: "start", directory: conditions.directory };
+  }
+  return conditions?.directoryUnavailable ? { kind: "drop" } : { kind: "wait" };
 }
 
 /**
@@ -96,14 +106,13 @@ export function createTerminalCreateQueue(
   }
 
   function drain(): void {
-    if (state.tag !== "queued" || !conditions) {
+    if (state.tag !== "queued") {
       return;
     }
-    if (canCreateNow(conditions) && conditions.directory !== null) {
-      void create(state.request, conditions.directory);
-      return;
-    }
-    if (conditions.directoryUnavailable) {
+    const decision = decide(conditions);
+    if (decision.kind === "start") {
+      void create(state.request, decision.directory);
+    } else if (decision.kind === "drop") {
       setState(IDLE);
       host.terminals.notify({ kind: "directoryUnavailable" });
     }
@@ -121,16 +130,15 @@ export function createTerminalCreateQueue(
       if (isDisposed || state.tag !== "idle") {
         return;
       }
-      if (conditions && canCreateNow(conditions) && conditions.directory !== null) {
-        void create(request, conditions.directory);
-        return;
-      }
-      if (conditions?.directoryUnavailable) {
+      const decision = decide(conditions);
+      if (decision.kind === "start") {
+        void create(request, decision.directory);
+      } else if (decision.kind === "drop") {
         host.terminals.notify({ kind: "directoryUnavailable" });
-        return;
+      } else {
+        setState({ tag: "queued", request });
+        host.terminals.notify({ kind: "queued" });
       }
-      setState({ tag: "queued", request });
-      host.terminals.notify({ kind: "queued" });
     },
     observe(next) {
       if (isDisposed) {
@@ -147,9 +155,8 @@ export function createTerminalCreateQueue(
     dispose() {
       isDisposed = true;
       conditions = null;
-      listeners.clear();
       if (state.tag === "queued") {
-        state = IDLE;
+        setState(IDLE);
       }
     },
   };

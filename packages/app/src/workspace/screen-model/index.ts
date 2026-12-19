@@ -26,6 +26,7 @@ export type {
   TerminalCreateConditions,
   TerminalCreateQueue,
   TerminalCreateState,
+  TerminalCreateView,
 } from "./internal/terminal-create-queue";
 export { createWorkspaceScreenModel, type WorkspaceScreenModel } from "./internal/model";
 export { createWorkspaceScreenModels, type WorkspaceScreenModels } from "./internal/models";
