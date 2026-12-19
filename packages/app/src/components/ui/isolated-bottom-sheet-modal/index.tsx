@@ -29,6 +29,10 @@ import {
 import { runOnJS, useAnimatedReaction, useSharedValue } from "react-native-reanimated";
 import { SheetBackdrop } from "./sheet-backdrop";
 
+// Gorhom animates every open, close and snap with `animationConfigs`, and plays an open animation
+// unless `animateOnMount` is off. Both go, or the sheet still travels on one of them.
+const NO_MOTION = { animateOnMount: false, animationConfigs: { duration: 0 } } as const;
+
 type GorhomBottomSheetModalMethods = ElementRef<typeof GorhomBottomSheetModal>;
 
 /**
@@ -68,6 +72,12 @@ type IsolatedBottomSheetModalProps = Omit<
    */
   children?: ReactNode;
   presentation?: "push" | "replace";
+  /**
+   * `none` keeps the sheet in the app-wide stack but never moves it: it appears in place and
+   * closes in place. For a host whose content fades itself, such as a wide dialog, whose dim and
+   * card would otherwise ride the slide together. Default `slide`.
+   */
+  motion?: "slide" | "none";
   /** Show a dismissible backdrop. Its interaction belongs to the modal stack. */
   backdropOpacity?: number;
   /**
@@ -113,6 +123,7 @@ export const IsolatedBottomSheetModal = forwardRef<
   const {
     children,
     presentation = "push",
+    motion = "slide",
     contextBridge,
     backdropOpacity,
     enableDismissOnClose = true,
@@ -155,6 +166,7 @@ export const IsolatedBottomSheetModal = forwardRef<
   const modal = (
     <GorhomBottomSheetModal
       {...bottomSheetProps}
+      {...(motion === "none" ? NO_MOTION : null)}
       ref={modalRef}
       enableDismissOnClose={enableDismissOnClose}
       stackBehavior={presentation}

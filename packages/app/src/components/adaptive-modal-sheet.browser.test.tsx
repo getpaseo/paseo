@@ -112,9 +112,11 @@ function SheetProviders({ children }: { children: ReactNode }) {
 }
 
 function mountSheet(node: ReactNode) {
-  container = document.createElement("div");
-  document.body.appendChild(container);
-  root = createRoot(container);
+  if (!root) {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  }
   act(() => {
     root?.render(
       <SheetProviders>
@@ -183,5 +185,64 @@ describe("AdaptiveModalSheet wide scrollable={false} height contract", () => {
     expect((dialog as HTMLElement).style.height).toBe("");
     // Card stays compact around the 60pt child rather than stretching to 80% of 768px.
     expect((dialog as HTMLElement).getBoundingClientRect().height).toBeLessThan(260);
+  });
+});
+
+describe("AdaptiveModalSheet wide dialog fade", () => {
+  const FADE_MS = 160;
+
+  function dialogSheet(visible: boolean, onDismiss: () => void) {
+    return (
+      <AdaptiveModalSheet
+        visible={visible}
+        onClose={noop}
+        onDismiss={onDismiss}
+        header={BOUNDED_HEADER}
+        testID="fading-sheet"
+      >
+        <Text>Body</Text>
+      </AdaptiveModalSheet>
+    );
+  }
+
+  const overlay = () => document.querySelector<HTMLElement>('[data-testid="fading-sheet"]');
+  const card = () => overlay()?.querySelector<HTMLElement>('[role="dialog"]');
+
+  it("fades the card in", async () => {
+    await page.viewport(1024, 768);
+    mountSheet(dialogSheet(true, noop));
+
+    expect(getComputedStyle(card()!).animationName).toBe("paseo-modal-enter");
+  });
+
+  it("fades the whole dialog out before it dismisses", async () => {
+    await page.viewport(1024, 768);
+    const onDismiss = vi.fn();
+    mountSheet(dialogSheet(true, onDismiss));
+
+    mountSheet(dialogSheet(false, onDismiss));
+
+    expect(overlay()).not.toBeNull();
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    await vi.waitFor(() => expect(overlay()).toBeNull(), { timeout: FADE_MS * 5 });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the dialog when it reopens mid-fade, and fades out again on the next close", async () => {
+    await page.viewport(1024, 768);
+    const onDismiss = vi.fn();
+    mountSheet(dialogSheet(true, onDismiss));
+
+    mountSheet(dialogSheet(false, onDismiss));
+    mountSheet(dialogSheet(true, onDismiss));
+    await new Promise((resolve) => setTimeout(resolve, FADE_MS * 2));
+
+    expect(overlay()).not.toBeNull();
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    mountSheet(dialogSheet(false, onDismiss));
+    await vi.waitFor(() => expect(overlay()).toBeNull(), { timeout: FADE_MS * 5 });
+    expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 });

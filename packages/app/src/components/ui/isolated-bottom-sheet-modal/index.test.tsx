@@ -55,11 +55,15 @@ vi.mock("@gorhom/bottom-sheet", async () => {
         {
           children,
           stackBehavior,
+          animateOnMount,
+          animationConfigs,
           waitFor,
           simultaneousHandlers,
         }: {
           children?: React.ReactNode;
           stackBehavior?: string;
+          animateOnMount?: boolean;
+          animationConfigs?: { duration?: number };
           waitFor?: unknown;
           simultaneousHandlers?: unknown;
         },
@@ -70,7 +74,15 @@ vi.mock("@gorhom/bottom-sheet", async () => {
         return React.createElement(
           Portal,
           null,
-          React.createElement("div", { "data-stack-behavior": stackBehavior }, children),
+          React.createElement(
+            "div",
+            {
+              "data-stack-behavior": stackBehavior,
+              "data-animate-on-mount": String(animateOnMount),
+              "data-animation-duration": String(animationConfigs?.duration),
+            },
+            children,
+          ),
         );
       },
     ),
@@ -158,6 +170,49 @@ describe("IsolatedBottomSheetModal presentation", () => {
     });
 
     expect(stackBehaviors()).toEqual(["replace"]);
+  });
+});
+
+describe("IsolatedBottomSheetModal motion", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    portalStore.reset();
+  });
+
+  function renderSheet(motion?: "slide" | "none") {
+    act(() => {
+      root.render(
+        <>
+          <IsolatedBottomSheetModal contextBridge={null} motion={motion}>
+            Dialog
+          </IsolatedBottomSheetModal>
+          <PortalHostProbe />
+        </>,
+      );
+    });
+    const sheet = container.querySelector("[data-stack-behavior]");
+    return {
+      animateOnMount: sheet?.getAttribute("data-animate-on-mount"),
+      duration: sheet?.getAttribute("data-animation-duration"),
+    };
+  }
+
+  it("slides by default", () => {
+    expect(renderSheet()).toEqual({ animateOnMount: "undefined", duration: "undefined" });
+  });
+
+  it("hosts a stacked dialog without sliding it in or out", () => {
+    expect(renderSheet("none")).toEqual({ animateOnMount: "false", duration: "0" });
   });
 });
 

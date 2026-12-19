@@ -33,6 +33,7 @@ import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
+import { DialogFadeCard, DialogFadeOverlay, useIsDialogPresent } from "@/components/ui/dialog-fade";
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
 import {
   IconButtonChromeProvider,
@@ -260,30 +261,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
 }));
-
-const WEB_EXIT_DURATION_MS = 160;
-const WEB_ENTER_DURATION_MS = 160;
-const WEB_ENTER_ANIMATION_NAME = "paseo-modal-enter";
-
-// The desktop card fades in; the dim lands at once, so the screen behind is never seen undimmed
-// while the dialog arrives. A CSS animation runs from the card's first paint, so a dialog that opens
-// on its own, like first-run setup, never pops in. Closing fades the whole overlay. With reduced
-// motion the keyframes are never defined, so the card appears at once.
-function ensureWebEnterKeyframes() {
-  if (!isWeb || typeof document === "undefined") return;
-  if (document.getElementById(WEB_ENTER_ANIMATION_NAME)) return;
-  const style = document.createElement("style");
-  style.id = WEB_ENTER_ANIMATION_NAME;
-  style.textContent = `@media (prefers-reduced-motion: no-preference) { @keyframes ${WEB_ENTER_ANIMATION_NAME} { from { opacity: 0; } to { opacity: 1; } } }`;
-  document.head.appendChild(style);
-}
-ensureWebEnterKeyframes();
-// The CSS animation props are not part of ViewStyle without the generated expo-env.d.ts.
-const WEB_ENTER_STYLE = {
-  animationName: WEB_ENTER_ANIMATION_NAME,
-  animationDuration: `${WEB_ENTER_DURATION_MS}ms`,
-  animationTimingFunction: "ease-out",
-} as unknown as ViewStyle;
 
 /** The compact sheet's surface: Gorhom's `backgroundComponent` for every bottom sheet. */
 export function SheetBackground({ style }: BottomSheetBackgroundProps) {
@@ -748,6 +725,25 @@ export function getCompactSheetKeyboardBehavior(
   return isShort ? "interactive" : "extend";
 }
 
+/**
+ * What a sheet looks like follows the screen, and where it is hosted follows the platform. A
+ * compact screen shows a bottom sheet and a wide one a centered dialog, on every platform. Wherever
+ * there is no DOM to portal into, and for every bottom sheet, the host is the app-wide sheet stack:
+ * a dialog rendered into a root-owned native modal cannot present over another native dialog.
+ */
+export function getDialogPresentation({
+  isCompact,
+  hasDom,
+}: {
+  isCompact: boolean;
+  hasDom: boolean;
+}): { surface: "sheet" | "dialog"; host: "stack" | "portal" } {
+  return {
+    surface: isCompact ? "sheet" : "dialog",
+    host: hasDom && !isCompact ? "portal" : "stack",
+  };
+}
+
 export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
   const panelActive = useRetainedPanelActive();
   const { visible, onClose, onDismiss } = props;
@@ -821,11 +817,15 @@ function AdaptiveModalSheetPresentation({
   initialFocus,
 }: AdaptiveModalSheetProps) {
   const { t } = useTranslation();
-  const isMobile = useIsCompactFormFactor();
+  const isCompact = useIsCompactFormFactor();
   const resolvedSnapPoints = useMemo(() => snapPoints ?? ["65%", "90%"], [snapPoints]);
-  const isSheet = isMobile || !isWeb;
-  // The sheet registers itself; the desktop dialog does not use it.
-  useDismissibleOverlay(visible && !isSheet, onClose);
+  const { surface, host } = getDialogPresentation({
+    isCompact,
+    hasDom: isWeb && typeof document !== "undefined",
+  });
+  const hostsInStack = host === "stack";
+  // The stack host registers itself; the portal does not.
+  useDismissibleOverlay(visible && !hostsInStack, onClose);
   const footerView = useMemo(
     () => (footer ? <SheetFooter style={footerContainerStyle}>{footer}</SheetFooter> : null),
     [footer, footerContainerStyle],
@@ -844,16 +844,20 @@ function AdaptiveModalSheetPresentation({
     headerBack();
     return true;
   }, [headerBack]);
-  const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
+  // A dialog fades out before it leaves. The portal reports no dismissal of its own, so the end of
+  // the fade is the dismissal; a stack host reports it once the fade lets the sheet close.
+  const isDialogPresent = useIsDialogPresent({
     visible,
-    isEnabled: isSheet,
+    enabled: surface === "dialog",
+    onFadedOut: isWeb ? onDismiss : undefined,
+  });
+  const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
+    visible: surface === "dialog" ? isDialogPresent : visible,
+    isEnabled: hostsInStack,
     onClose,
     onBack: handleBack,
   });
-  const [shouldRenderWeb, setShouldRenderWeb] = useState(visible);
-  const [isWebClosing, setIsWebClosing] = useState(false);
-  const wasDesktopWebRef = useRef(isWeb && !isMobile);
-  const modalLayer = useGlobalOverlayLayer("modal", visible || shouldRenderWeb);
+  const modalLayer = useGlobalOverlayLayer("modal", isDialogPresent);
   const handleDismiss = useCallback(() => {
     handleSheetDismiss();
     onDismiss?.();
@@ -865,22 +869,12 @@ function AdaptiveModalSheetPresentation({
       styles.desktopCard,
       hasFixedDesktopHeight && { height: desktopHeight },
       desktopMaxWidth != null && { maxWidth: desktopMaxWidth },
-      isWeb && WEB_ENTER_STYLE,
     ],
     [desktopMaxWidth, desktopHeight, hasFixedDesktopHeight],
   );
   const desktopOverlayStyle = useMemo(
-    () => [
-      styles.desktopOverlay,
-      isWeb && {
-        zIndex: modalLayer,
-        opacity: isWebClosing ? 0 : 1,
-        transitionDuration: `${WEB_EXIT_DURATION_MS}ms`,
-        transitionProperty: "opacity",
-        transitionTimingFunction: "ease",
-      },
-    ],
-    [isWebClosing, modalLayer],
+    () => [styles.desktopOverlay, host === "portal" && { zIndex: modalLayer }],
+    [host, modalLayer],
   );
 
   const handleOverlayKeyDown = useCallback(
@@ -913,34 +907,7 @@ function AdaptiveModalSheetPresentation({
     initialFocus,
   });
 
-  useEffect(() => {
-    if (!isWeb) return;
-    const wasDesktop = wasDesktopWebRef.current;
-    wasDesktopWebRef.current = !isMobile;
-    if (isMobile) {
-      if (wasDesktop && !visible && shouldRenderWeb) {
-        setShouldRenderWeb(false);
-        setIsWebClosing(false);
-        onDismiss?.();
-      }
-      return;
-    }
-    if (visible) {
-      setShouldRenderWeb(true);
-      setIsWebClosing(false);
-      return;
-    }
-    if (!shouldRenderWeb) return;
-    setIsWebClosing(true);
-    const timeout = window.setTimeout(() => {
-      setShouldRenderWeb(false);
-      setIsWebClosing(false);
-      onDismiss?.();
-    }, WEB_EXIT_DURATION_MS);
-    return () => window.clearTimeout(timeout);
-  }, [visible, isMobile, onDismiss, shouldRenderWeb]);
-
-  if (isMobile) {
+  if (surface === "sheet") {
     return (
       <IsolatedBottomSheetModal
         ref={sheetRef}
@@ -1013,22 +980,29 @@ function AdaptiveModalSheetPresentation({
   );
 
   const desktopContent = (
-    <View style={desktopOverlayStyle} testID={testID}>
+    <DialogFadeOverlay closing={!visible} style={desktopOverlayStyle} testID={testID}>
       <DismissBackdrop label={t("common.actions.dismiss")} onPress={onClose} />
-      <View ref={overlayHandle.ref} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
+      <DialogFadeCard
+        ref={overlayHandle.ref}
+        style={desktopCardStyle}
+        role="dialog"
+        aria-modal
+        tabIndex={-1}
+      >
         <ActionScope activation={overlayHandle.actionScope}>{cardInner}</ActionScope>
-      </View>
-    </View>
+      </DialogFadeCard>
+    </DialogFadeOverlay>
   );
 
   // On web, use portal to overlay root for consistent stacking with toasts
-  if (isWeb && typeof document !== "undefined") {
-    if (!shouldRenderWeb) return null;
+  if (host === "portal") {
+    if (!isDialogPresent) return null;
     return createPortal(desktopContent, getOverlayRoot());
   }
 
   return (
-    // Both native presentations share Gorhom's app-wide stack. Independent RN Modals
+    // Both native presentations share Gorhom's app-wide stack. The dialog does not ride its
+    // slide: the stack only hosts it, and the dialog fades itself. Independent RN Modals
     // present from their React ancestor's controller, so a root-owned sibling dialog
     // cannot present while that controller already has a dialog open on iOS.
     <IsolatedBottomSheetModal
@@ -1048,6 +1022,7 @@ function AdaptiveModalSheetPresentation({
       keyboardBlurBehavior="restore"
       accessible={false}
       presentation={presentation}
+      motion="none"
     >
       <View style={styles.nativeDialogSurface}>{desktopContent}</View>
     </IsolatedBottomSheetModal>
