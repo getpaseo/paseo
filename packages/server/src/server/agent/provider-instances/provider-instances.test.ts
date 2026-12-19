@@ -876,9 +876,6 @@ describe("an instance port over a custom hook adapter", () => {
         await Promise.resolve();
         return { settings, secrets: { ...stored } };
       },
-      assertLaunchable: async () => {
-        await Promise.resolve();
-      },
       resolve: async (ctx) => {
         calls.push(`resolve ${JSON.stringify(ctx.secrets)} ${JSON.stringify(ctx.settings)}`);
         return { env: { REMOTE: "1" } };
@@ -918,8 +915,7 @@ describe("an instance port over a custom hook adapter", () => {
       override: { instanceDir: true },
       storage,
       adapter: {
-        contextFor: ({ settings }) => ({ settings, secrets: {} }),
-        assertLaunchable: async () => {
+        contextFor: async () => {
           await Promise.resolve();
           throw new ProviderInstanceConfigurationError("not ready");
         },
@@ -1117,10 +1113,10 @@ describe("removing an instance while it is in use", () => {
       override: { instanceDir: true },
       storage,
       adapter: {
-        contextFor: ({ settings }) => ({ settings, secrets: {} }),
-        assertLaunchable: async () => {
+        contextFor: async ({ settings }) => {
           paused.resolve();
           await release.promise;
+          return { settings, secrets: {} };
         },
       },
     });

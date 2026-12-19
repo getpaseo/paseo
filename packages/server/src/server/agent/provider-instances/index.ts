@@ -167,19 +167,18 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     return override.instanceDir ? state().directoryPath() : undefined;
   }
 
-  async function assertLaunchable(view: InstanceHookView): Promise<void> {
+  function assertLaunchable(view: InstanceHookView): void {
     const missing = missingRequiredSecrets(fields, view.settings, view.secrets);
     if (missing.length > 0) {
       throw new ProviderInstanceConfigurationError(
         `Provider "${id}" is missing required secrets: ${missing.join(", ")}.`,
       );
     }
-    await adapter.assertLaunchable?.(view);
   }
 
   async function resolve(): Promise<ResolvedRuntime> {
     const view = await readView();
-    await assertLaunchable(view);
+    assertLaunchable(view);
     assertNotRemoved();
     const instanceDir = override.instanceDir ? await state().ensureDirectory() : undefined;
     const ctx = contextFrom(view, instanceDir);
@@ -239,7 +238,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   ): Promise<ResolvedProviderInstance> {
     try {
       if (inFlight) return (await inFlight).resolved;
-      await assertLaunchable(view);
+      assertLaunchable(view);
       return (await adapter.resolve?.(ctx)) ?? {};
     } catch {
       return {};

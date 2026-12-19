@@ -31,11 +31,6 @@ export interface InstanceHookAdapter {
   readonly fields?: readonly ProviderConfigField[];
   /** Validate the saved settings and choose the secrets the hooks see. Throws `ProviderInstanceConfigurationError`. */
   contextFor(input: InstanceHookInput): InstanceHookView | Promise<InstanceHookView>;
-  /**
-   * Extra launch requirements beyond the required secrets of `fields`, which the port enforces.
-   * Throws `ProviderInstanceConfigurationError`.
-   */
-  assertLaunchable?(view: InstanceHookView): void | Promise<void>;
   // The provider's own hook signatures, so a change in the SDK reaches every adapter.
   readonly resolve?: ProviderInstanceHooks["resolveInstance"];
   readonly prepare?: ProviderInstanceHooks["prepareInstance"];

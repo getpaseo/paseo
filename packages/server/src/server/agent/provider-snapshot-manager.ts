@@ -70,10 +70,7 @@ import {
 } from "./agent-configuration-validator.js";
 import { PluginAgentClientRegistry, type HostedProviderRegistration } from "./plugin-provider.js";
 import { convertLegacyClaudeUltracode, resolveAdapter } from "./option-controls.js";
-import {
-  type ProviderInstancePort,
-  type ProviderInstanceStorage,
-} from "./provider-instances/index.js";
+import { type ProviderInstanceStorage } from "./provider-instances/index.js";
 import { ProviderInstallations } from "./provider-installation/provider-installations.js";
 import {
   ProviderRefreshSchedule,
@@ -1150,7 +1147,11 @@ export class ProviderSnapshotManager {
     // A port the new generation keeps serving is not retired, even if its ID was named.
     const deleted = [...retired].flatMap((provider) => {
       const port = this.generation.definitions[provider]?.instancePort;
-      return port && definitions[provider]?.instancePort !== port ? [port] : [];
+      if (!port) {
+        const cleanup = this.cleanUpSavedInstance(provider);
+        return cleanup ? [cleanup] : [];
+      }
+      return definitions[provider]?.instancePort !== port ? [() => port.cleanup()] : [];
     });
     return {
       agentManagerState,
@@ -1159,17 +1160,29 @@ export class ProviderSnapshotManager {
         this.runtimeSettings = runtimeSettings;
         this.providerOverrides = providerOverrides;
         // Retire first: installing the generation can already use a replacement under the same ID.
-        for (const port of deleted) this.cleanUpDeletedInstance(port);
+        for (const cleanup of deleted) this.cleanUpDeletedInstance(cleanup);
         this.installGeneration(generation, clients, changed);
       },
     };
   }
 
   /** A deleted instance takes its directory, secrets and provider-owned state with it. */
-  private cleanUpDeletedInstance(port: ProviderInstancePort): void {
-    port.cleanup().catch((error: unknown) => {
+  private cleanUpDeletedInstance(cleanup: () => Promise<void>): void {
+    cleanup().catch((error: unknown) => {
       this.logger.warn({ err: error }, "Failed to clean up a deleted provider instance");
     });
+  }
+
+  /**
+   * A provider with no port right now, such as a plugin's own ID while the plugin is offline, can
+   * still have stored state. Its saved identity is enough to remove it; the plugin's own cleanup
+   * hook cannot run without the plugin.
+   */
+  private cleanUpSavedInstance(provider: AgentProvider): (() => Promise<void>) | undefined {
+    const storage = this.instanceStorage;
+    if (!storage) return undefined;
+    const base = this.providerOverrides?.[provider]?.extends ?? provider;
+    return () => storage.forInstance(provider, base).retire(async () => {});
   }
 
   /**

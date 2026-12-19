@@ -129,7 +129,7 @@ interface ConnectLog {
 }
 
 async function readLog(logPath: string): Promise<ConnectLog[]> {
-  const text = await readFile(logPath, "utf8").catch(() => "");
+  const text = await readFile(logPath, "utf8");
   return text
     .split("\n")
     .filter(Boolean)
@@ -140,6 +140,8 @@ test("a plugin provider's instance fails closed without its secret, then launche
   const root = await createTempDir("plugin-provider-instances-");
   const logPath = path.join(root, "calls.log");
   const pluginDirectory = await createInstanceFixturePlugin(root, logPath);
+  // The plugin appends to this file when it connects; an unreadable log must fail the test, not look empty.
+  await writeFile(logPath, "");
   vi.stubEnv("FIXTURE_AMBIENT", "ambient-login");
   onTestFinished(() => {
     vi.unstubAllEnvs();
@@ -207,10 +209,8 @@ test("a plugin provider's instance fails closed without its secret, then launche
     "apiKey",
     "token",
   ]);
-  const beforeSecret = await readLog(logPath);
-  expect(beforeSecret.filter((entry) => entry.connect?.env.FIXTURE_ID === WORK_PROVIDER)).toEqual(
-    [],
-  );
+  // Both the base provider and the instance need an API key, so neither may connect without one.
+  expect((await readLog(logPath)).filter((entry) => entry.connect)).toEqual([]);
 
   // Saving the secret never echoes it, and the next check launches the instance.
   const saved = await client.setProviderInstanceSecrets(WORK_PROVIDER, {

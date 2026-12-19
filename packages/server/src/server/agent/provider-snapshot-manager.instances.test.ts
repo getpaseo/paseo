@@ -1,16 +1,13 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
-import type {
-  ProviderEvent,
-  ProviderInstanceHooks,
-  ProviderRegistration,
-} from "@getpaseo/plugin/server/provider";
+import type { ProviderInstanceHooks, ProviderRegistration } from "@getpaseo/plugin/server/provider";
 
 import { createTempDir } from "../../test-utils/temp-dir.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { createProviderInstanceStorage } from "./provider-instances/index.js";
 import { selectProviderUsageEnv } from "../plugins/usage-sources/provider-env.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
+import { catalogConnection } from "./test-utils/catalog-connection.js";
 
 describe("provider snapshot manager instances", () => {
   let home: string;
@@ -37,38 +34,16 @@ describe("provider snapshot manager instances", () => {
   function plugin(
     id: string,
     instance: ProviderInstanceHooks,
-    extra: Partial<ProviderRegistration> = {},
+    extra: Pick<ProviderRegistration, "getCatalogCacheKey" | "requiresConfiguration"> = {},
   ): ProviderRegistration {
     return {
       id,
       label: id,
       command: [process.execPath],
       instance,
+      connect: catalogConnection(),
       ...extra,
-      async connect() {
-        let listener: ((event: ProviderEvent) => void) | undefined;
-        return {
-          version: 1,
-          capabilities: [],
-          async send(input) {
-            if (input.type === "catalog") {
-              listener?.({
-                type: "catalog",
-                requestId: input.requestId,
-                catalog: { models: [{ id: "m", label: "M" }], modes: [] },
-              });
-            }
-          },
-          onEvent(next) {
-            listener = next;
-            return () => {
-              listener = undefined;
-            };
-          },
-          async close() {},
-        };
-      },
-    } as ProviderRegistration;
+    };
   }
 
   function useInstance(base = "inst", label = "Work") {
@@ -262,6 +237,25 @@ describe("provider snapshot manager instances", () => {
     manager.applyMutableProviderConfig({ work: hookOnly });
 
     expect(await workEntry()).toMatchObject({
+      status: "error",
+      instanceSettings: { secretStatus: { apiKey: false } },
+    });
+  });
+
+  test("deleting a configured plugin provider while its plugin is offline still removes its secret", async () => {
+    const own = () => plugin("inst", hooks(), { requiresConfiguration: true });
+    const ownEntry = async () =>
+      (await manager.listProviders({ wait: true })).find((entry) => entry.provider === "inst");
+    manager.replacePluginProviders([own()]);
+    manager.applyMutableProviderConfig({ inst: {} });
+    await manager.setInstanceSecrets("inst", { apiKey: "sk" });
+
+    manager.replacePluginProviders([]);
+    manager.applyMutableProviderConfig({}, { removeProviders: ["inst"] });
+    manager.replacePluginProviders([own()]);
+    manager.applyMutableProviderConfig({ inst: {} });
+
+    expect(await ownEntry()).toMatchObject({
       status: "error",
       instanceSettings: { secretStatus: { apiKey: false } },
     });

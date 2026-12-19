@@ -1,21 +1,13 @@
 import { z } from "zod";
-import { JsonWireValueSchema } from "@getpaseo/protocol/provider-config";
 import { ProviderInstanceConfigurationError, type InstanceHookAdapter } from "./hook-adapter.js";
 import {
   ResolvedInstanceSchema,
+  WorkerContextResultSchema,
   type WorkerInstanceCall,
   type WorkerInstanceMetadata,
 } from "../worker.js";
 
 const SignInCommandSchema = z.array(z.string()).optional();
-
-const WorkerContextResultSchema = z.union([
-  z.object({ invalid: z.string() }),
-  z.object({
-    settings: z.record(z.string(), JsonWireValueSchema),
-    secrets: z.record(z.string(), z.string()),
-  }),
-]);
 
 /**
  * Adapts hooks that run in a plugin's worker. The worker owns the settings schema, so settings

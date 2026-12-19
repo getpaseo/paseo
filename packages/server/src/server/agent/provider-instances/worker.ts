@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { ResolvedProviderInstance } from "@getpaseo/plugin/server/provider";
-import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { JsonWireValueSchema, type ProviderConfigField } from "@getpaseo/protocol/provider-config";
 
 /**
@@ -45,10 +44,18 @@ const resolvedInstanceShape = {
 
 export const ResolvedInstanceSchema = z.object(resolvedInstanceShape);
 
-/** The worker's answer to `context`: the settings it accepts, or why it rejects them. */
-export type WorkerContextResult =
-  | { settings: Record<string, JsonValue>; secrets: Record<string, string> }
-  | { invalid: string };
+/**
+ * The worker's answer to `context`: the settings it accepts, or why it rejects them. The worker
+ * builds it and the daemon parses it with this one schema.
+ */
+export const WorkerContextResultSchema = z.union([
+  z.object({ invalid: z.string() }),
+  z.object({
+    settings: z.record(z.string(), JsonWireValueSchema),
+    secrets: z.record(z.string(), z.string()),
+  }),
+]);
+export type WorkerContextResult = z.infer<typeof WorkerContextResultSchema>;
 
 /** The saved settings and stored secrets the worker turns into what its hooks see. */
 export const WorkerContextInputSchema = z

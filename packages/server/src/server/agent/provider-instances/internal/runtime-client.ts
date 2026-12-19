@@ -33,13 +33,24 @@ function appendArgs(
 }
 
 /**
+ * A "runtime" member is forwarded through an async call, so it must already return a promise;
+ * classifying a synchronous member as "runtime" would change its return type and fails to compile.
+ */
+type MemberPhase<K extends keyof AgentClient> =
+  | "static"
+  | "negotiated"
+  | (NonNullable<AgentClient[K]> extends (...args: never[]) => Promise<unknown>
+      ? "runtime"
+      : never);
+
+/**
  * Where each client member runs. "runtime" members start a process or read the environment, so
  * they wait for the resolved runtime; "static" members answer without launching anything;
  * "negotiated" members describe what a launched client learned, so they read from the client that
  * launched last and fall back to the static one before anything has. The record covers every
  * member, so a new `AgentClient` member fails to compile until classified.
  */
-const MEMBER_PHASE: Record<keyof AgentClient, "runtime" | "static" | "negotiated"> = {
+const MEMBER_PHASE: { [K in keyof AgentClient]-?: MemberPhase<K> } = {
   createSession: "runtime",
   resumeSession: "runtime",
   fetchCatalog: "runtime",
@@ -90,24 +101,17 @@ export interface InstanceRuntimeClientOptions {
 export function createInstanceRuntimeClient(options: InstanceRuntimeClientOptions): AgentClient {
   const { port, createClient, retire } = options;
   const staticClient = createClient(undefined);
-  const launching = new Map<ProviderInstanceRuntime, AgentClient>();
-  let latest: AgentClient | undefined;
+  // Only the client for the newest runtime is current; a new runtime retires the one before it.
+  let launched: { runtime: ProviderInstanceRuntime; client: AgentClient } | undefined;
 
   async function resolvedClient(): Promise<AgentClient> {
     const runtime = await port.resolveRuntime();
-    // A new runtime means the settings or secrets changed; clients built on the old one are stale.
-    for (const [superseded, client] of launching) {
-      if (superseded === runtime) continue;
-      launching.delete(superseded);
-      retire?.(client);
+    if (launched?.runtime !== runtime) {
+      // A new runtime means the settings or secrets changed; the client built on the old one is stale.
+      if (launched) retire?.(launched.client);
+      launched = { runtime, client: createClient(runtime) };
     }
-    let client = launching.get(runtime);
-    if (!client) {
-      client = createClient(runtime);
-      launching.set(runtime, client);
-    }
-    latest = client;
-    return client;
+    return launched.client;
   }
 
   function resolved(member: string | symbol): unknown {
@@ -179,7 +183,7 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
       return (await checkAvailability(...args)).status === "available";
     },
     async shutdown() {
-      await Promise.all([staticClient, ...launching.values()].map((client) => client.shutdown?.()));
+      await Promise.all([staticClient, launched?.client].map((client) => client?.shutdown?.()));
     },
   };
 
@@ -189,7 +193,7 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
       const phase = Object.hasOwn(MEMBER_PHASE, member)
         ? MEMBER_PHASE[member as keyof AgentClient]
         : "static";
-      const source = phase === "negotiated" ? (latest ?? target) : target;
+      const source = phase === "negotiated" ? (launched?.client ?? target) : target;
       const value = Reflect.get(source, member) as unknown;
       if (typeof value !== "function") return value;
       return phase === "runtime" ? resolved(member) : value.bind(source);
