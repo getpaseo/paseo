@@ -512,8 +512,14 @@ interface AuthenticateFlow {
   reject(error: Error): void;
 }
 
-/** Runs a sign-in that admits and acknowledges its save, ends it as told, and reports what callers see. */
-async function endAdmittedSignIn(end: (flow: AuthenticateFlow) => void) {
+/** Runs a sign-in that admits its save (and optionally acknowledges it), ends it as told, and reports what callers see. */
+async function endAdmittedSignIn({
+  acknowledgeSave,
+  end,
+}: {
+  acknowledgeSave: boolean;
+  end: (flow: AuthenticateFlow) => void;
+}) {
   const host = new AuthenticationService();
   const connected = { status: "connected" as const, accountLabel: "Previous Account" };
   let flow!: AuthenticateFlow;
@@ -544,7 +550,7 @@ async function endAdmittedSignIn(end: (flow: AuthenticateFlow) => void) {
     const { id } = host.start({ owner: "owner", sourceId: "fixture", methodId: "key" });
     await started;
     host.admitCommit({ pluginId: "plugin", id });
-    host.saved({ pluginId: "plugin", id });
+    if (acknowledgeSave) host.saved({ pluginId: "plugin", id });
     end(flow);
     await expect
       .poll(() => host.get({ owner: "owner", id }).state, { timeout: 10_000 })
@@ -555,19 +561,22 @@ async function endAdmittedSignIn(end: (flow: AuthenticateFlow) => void) {
   }
 }
 
-test("a sign-in that throws after admitting its save fails and announces an account change", async () => {
-  const { attempt, notifications } = await endAdmittedSignIn((flow) =>
-    flow.reject(new Error("cleanup failed after the new credentials were written")),
-  );
+test("a sign-in that throws before acknowledging its admitted save fails and announces an account change", async () => {
+  const { attempt, notifications } = await endAdmittedSignIn({
+    acknowledgeSave: false,
+    end: (flow) => flow.reject(new Error("failed after the new credentials were written")),
+  });
   expect(attempt.state).toBe("failed");
   expect(attempt.error).toBe("Authentication failed; check source status and retry");
   expect(notifications).toContain("fixture");
 });
 
 test("a failure reported after an acknowledged save wins over success and announces an account change", async () => {
-  const { attempt, notifications } = await endAdmittedSignIn((flow) =>
-    flow.resolve({ failure: "Cleanup failed after the new credentials were written" }),
-  );
+  const { attempt, notifications } = await endAdmittedSignIn({
+    acknowledgeSave: true,
+    end: (flow) =>
+      flow.resolve({ failure: "Cleanup failed after the new credentials were written" }),
+  });
   expect(attempt.state).toBe("failed");
   expect(attempt.error).toBe("Cleanup failed after the new credentials were written");
   expect(notifications).toContain("fixture");
