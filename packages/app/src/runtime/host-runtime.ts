@@ -1109,6 +1109,10 @@ export class HostRuntimeController {
   ensureConnected(options?: { verify?: boolean }): void {
     if (options?.verify) {
       this.resetInactiveOnlineProbeBackoff();
+      if (findConnectionById(this.host, this.snapshot.activeConnectionId)?.type === "directTcp") {
+        this.activeClient?.ensureConnected({ verify: true, directTcp: true });
+        return;
+      }
     }
     this.activeClient?.ensureConnected(options);
   }

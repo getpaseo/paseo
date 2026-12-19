@@ -131,7 +131,7 @@ class FakeDaemonClient {
     return {};
   }
 
-  ensureConnected(options?: { verify?: boolean }): void {
+  ensureConnected(options?: { verify?: boolean; directTcp?: boolean }): void {
     this.ensureConnectedCalls += 1;
     if (options?.verify) this.connectionVerifications += 1;
     if (this.state.status !== "connected") {
@@ -3668,7 +3668,7 @@ describe("HostRuntimeStore", () => {
         relayEndpoint: `relay-${suffix}.paseo.sh:443`,
         daemonPublicKeyB64: `pk_${suffix}`,
       });
-      const hostAConnection = relay("a");
+      const hostAConnection = directA;
       const hostBConnection = relay("b");
       const hostA = makeHost({
         serverId: "srv_a",
@@ -3677,7 +3677,7 @@ describe("HostRuntimeStore", () => {
       });
       const hostB = makeHost({
         serverId: "srv_b",
-        connections: [hostBConnection],
+        connections: [directB, hostBConnection],
         preferredConnectionId: hostBConnection.id,
       });
       const clientA = new FakeDaemonClient();
@@ -3691,7 +3691,7 @@ describe("HostRuntimeStore", () => {
             throw new Error("initial clients are supplied");
           },
           connectToDaemon: async () => {
-            throw new Error("single-connection hosts reuse their active clients");
+            throw new Error("alternate connection unavailable");
           },
           getClientId: async () => "cid_test_runtime",
         },
@@ -3742,7 +3742,12 @@ describe("HostRuntimeStore", () => {
       clientA.setConnectionState({ status: "disconnected", reason: "backgrounded" });
       clientB.setConnectionState({ status: "disconnected", reason: "backgrounded" });
 
+      const directResume = vi.spyOn(clientA, "ensureConnected");
+      const relayResume = vi.spyOn(clientB, "ensureConnected");
       changeAppState("active");
+      expect(store.getSnapshot(hostB.serverId)?.activeConnectionId).toBe(hostBConnection.id);
+      expect(directResume).toHaveBeenCalledWith({ verify: true, directTcp: true });
+      expect(relayResume).toHaveBeenCalledWith({ verify: true });
       expect(clientA.reconnectEnabledChanges.at(-1)).toBe(true);
       expect(clientB.reconnectEnabledChanges.at(-1)).toBe(true);
       expect(clientA.ensureConnectedCalls).toBe(1);

@@ -104,7 +104,7 @@ describe("ensureAgentIsInitialized", () => {
         agentId,
         request: {
           direction: "tail",
-          limit: TIMELINE_FETCH_PAGE_SIZE,
+          limit: 20,
           projection: "projected",
           wholeTurns: true,
         },
@@ -148,7 +148,7 @@ describe("ensureAgentIsInitialized", () => {
         agentId,
         request: {
           direction: "tail",
-          limit: TIMELINE_FETCH_PAGE_SIZE,
+          limit: 20,
           projection: "projected",
           wholeTurns: true,
         },
@@ -285,7 +285,7 @@ describe("refreshAgent", () => {
         agentId,
         request: {
           direction: "tail",
-          limit: TIMELINE_FETCH_PAGE_SIZE,
+          limit: 20,
           projection: "projected",
           wholeTurns: true,
         },
