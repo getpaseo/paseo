@@ -1,6 +1,7 @@
 import { setImmediate } from "node:timers/promises";
 import { ClaudeResultMeter } from "./metrics.js";
 import { ClaudeRuntimeSafety } from "./runtime-safety.js";
+import { isClaudeSendableImageMimeType, type ClaudeNativeImageMimeType } from "./image-mime.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../../provider-options.js";
@@ -405,17 +406,6 @@ function toObjectRecord(value: unknown): Record<string, unknown> | undefined {
 
 function isUnknownArray(value: unknown): value is readonly unknown[] {
   return Array.isArray(value);
-}
-
-function isImageMimeType(
-  value: string,
-): value is "image/jpeg" | "image/png" | "image/gif" | "image/webp" {
-  return (
-    value === "image/jpeg" ||
-    value === "image/png" ||
-    value === "image/gif" ||
-    value === "image/webp"
-  );
 }
 
 type TurnState = "idle" | "foreground" | "autonomous";
@@ -4854,7 +4844,7 @@ class ClaudeAgentSession implements AgentSession {
           type: "image";
           source: {
             type: "base64";
-            media_type: "image/jpeg" | "image/png" | "image/gif" | "image/webp";
+            media_type: ClaudeNativeImageMimeType;
             data: string;
           };
         }
@@ -4874,15 +4864,22 @@ class ClaudeAgentSession implements AgentSession {
           }
           content.push({ type: "text", text: chunk.text });
         } else if (chunk.type === "image") {
-          if (isImageMimeType(chunk.mimeType)) {
+          if (isClaudeSendableImageMimeType(chunk.mimeType)) {
             content.push({
               type: "image",
               source: {
                 type: "base64",
-                media_type: chunk.mimeType,
+                // The SDK types only the four API formats. On macOS the Claude Code CLI also
+                // decodes AVIF/HEIF through the OS codec, so those pass through under their own type.
+                media_type: chunk.mimeType as ClaudeNativeImageMimeType,
                 data: chunk.data,
               },
             });
+          } else {
+            this.logger.warn(
+              { mimeType: chunk.mimeType, platform: process.platform },
+              "Dropping image attachment: Claude cannot receive this image type on this platform",
+            );
           }
         } else {
           content.push({ type: "text", text: renderPromptAttachmentAsText(chunk) });
