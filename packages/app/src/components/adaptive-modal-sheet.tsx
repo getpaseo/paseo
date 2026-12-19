@@ -93,6 +93,7 @@ const SCROLL_CONTENT_GROW = { flexGrow: 1 };
 // content rail and a 44pt touch frame does not grow the row.
 const HEADER_BUTTON_HANG = iconButtonChromeHang("large");
 const NATIVE_DIALOG_SNAP_POINTS = ["100%"];
+const DESKTOP_BACKDROP_COLOR = "rgba(0,0,0,0.55)";
 
 const styles = StyleSheet.create((theme) => ({
   nativeDialogSurface: {
@@ -103,11 +104,13 @@ const styles = StyleSheet.create((theme) => ({
   },
   desktopOverlay: {
     ...StyleSheet.absoluteFill,
-    backgroundColor: "rgba(0,0,0,0.55)",
+    pointerEvents: "auto" as const,
+  },
+  desktopLayer: {
+    ...StyleSheet.absoluteFill,
     justifyContent: "center",
     alignItems: "center",
     padding: theme.spacing[6],
-    pointerEvents: "auto" as const,
   },
   desktopCard: {
     overflow: "hidden",
@@ -990,7 +993,13 @@ function AdaptiveModalSheetPresentation({
   );
 
   const desktopContent = (
-    <DialogFadeOverlay closing={!visible} style={desktopOverlayStyle} testID={testID}>
+    <DialogFadeOverlay
+      closing={!visible}
+      backdropColor={DESKTOP_BACKDROP_COLOR}
+      style={desktopOverlayStyle}
+      layerStyle={styles.desktopLayer}
+      testID={testID}
+    >
       <DismissBackdrop label={t("common.actions.dismiss")} onPress={onClose} />
       <View ref={overlayHandle.ref} style={desktopCardStyle} role="dialog" aria-modal tabIndex={-1}>
         <ActionScope activation={overlayHandle.actionScope}>{cardInner}</ActionScope>

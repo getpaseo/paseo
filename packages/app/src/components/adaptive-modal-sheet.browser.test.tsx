@@ -191,30 +191,33 @@ describe("AdaptiveModalSheet wide scrollable={false} height contract", () => {
 describe("AdaptiveModalSheet wide dialog fade", () => {
   const FADE_MS = 160;
 
-  function dialogSheet(visible: boolean, onDismiss: () => void) {
+  function dialogSheet(visible: boolean, onDismiss: () => void, testID = "fading-sheet") {
     return (
       <AdaptiveModalSheet
         visible={visible}
         onClose={noop}
         onDismiss={onDismiss}
         header={BOUNDED_HEADER}
-        testID="fading-sheet"
+        testID={testID}
       >
         <Text>Body</Text>
       </AdaptiveModalSheet>
     );
   }
 
-  const overlay = () => document.querySelector<HTMLElement>('[data-testid="fading-sheet"]');
-  const card = () => overlay()?.querySelector<HTMLElement>('[role="dialog"]');
+  const overlay = (testID = "fading-sheet") =>
+    document.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
+  const dim = (testID = "fading-sheet") =>
+    document.querySelector<HTMLElement>(`[data-testid="${testID}-backdrop"]`);
+  const layer = (testID = "fading-sheet") => overlay(testID)?.lastElementChild as HTMLElement;
+  const card = (testID = "fading-sheet") =>
+    overlay(testID)?.querySelector<HTMLElement>('[role="dialog"]');
+
+  const fades = () => [...dim()!.getAnimations(), ...layer().getAnimations()];
 
   /** Waits out the enter fade, as a dialog that has been open for a moment has long since done. */
   async function settle() {
-    await Promise.all(
-      overlay()!
-        .getAnimations()
-        .map((animation) => animation.finished),
-    );
+    await Promise.all(fades().map((animation) => animation.finished));
     // Lets the browser compute the open dialog's style, so the next change starts a transition.
     void overlay()!.offsetHeight;
   }
@@ -227,16 +230,17 @@ describe("AdaptiveModalSheet wide dialog fade", () => {
     });
   }
 
-  it("fades the backdrop and the card in together, as one layer", async () => {
+  it("fades the backdrop in with the card", async () => {
     await page.viewport(1024, 768);
     mountSheet(dialogSheet(true, noop));
 
-    expect(opacityRamps(overlay()!)).toContainEqual(["0", "1"]);
-    // The card rides the overlay's fade. Its own fade would multiply with it and lag behind.
+    expect(opacityRamps(dim()!)).toContainEqual(["0", "1"]);
+    expect(opacityRamps(layer())).toContainEqual(["0", "1"]);
+    // The card rides the layer's fade. Its own fade would multiply with it and lag behind.
     expect(card()!.getAnimations()).toHaveLength(0);
   });
 
-  it("fades the whole dialog out before it dismisses", async () => {
+  it("fades the backdrop and the card out before it dismisses", async () => {
     await page.viewport(1024, 768);
     const onDismiss = vi.fn();
     mountSheet(dialogSheet(true, onDismiss));
@@ -246,7 +250,8 @@ describe("AdaptiveModalSheet wide dialog fade", () => {
 
     expect(overlay()).not.toBeNull();
     expect(onDismiss).not.toHaveBeenCalled();
-    expect(opacityRamps(overlay()!)).toContainEqual(["1", "0"]);
+    expect(opacityRamps(dim()!)).toContainEqual(["1", "0"]);
+    expect(opacityRamps(layer())).toContainEqual(["1", "0"]);
 
     await vi.waitFor(() => expect(overlay()).toBeNull(), { timeout: FADE_MS * 5 });
     expect(onDismiss).toHaveBeenCalledTimes(1);
@@ -260,25 +265,54 @@ describe("AdaptiveModalSheet wide dialog fade", () => {
 
     mountSheet(dialogSheet(false, onDismiss));
     // Hold the fade halfway, so the reopen lands in the middle of it, not before or after.
-    const fading = overlay()!.getAnimations();
+    const fading = fades();
     expect(fading).not.toHaveLength(0);
     for (const animation of fading) {
       animation.pause();
       animation.currentTime = FADE_MS / 2;
     }
     mountSheet(dialogSheet(true, onDismiss));
-    await Promise.all(
-      overlay()!
-        .getAnimations()
-        .map((animation) => animation.finished),
-    );
+    await Promise.all(fades().map((animation) => animation.finished));
 
     expect(overlay()).not.toBeNull();
     expect(onDismiss).not.toHaveBeenCalled();
-    expect(getComputedStyle(overlay()!).opacity).toBe("1");
+    expect(getComputedStyle(layer()).opacity).toBe("1");
+    expect(getComputedStyle(dim()!).opacity).toBe("1");
 
     mountSheet(dialogSheet(false, onDismiss));
     await vi.waitFor(() => expect(overlay()).toBeNull(), { timeout: FADE_MS * 5 });
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps one dim up when a second dialog opens over the first, and fades only the card", async () => {
+    await page.viewport(1024, 768);
+    mountSheet(
+      <>
+        {dialogSheet(true, noop, "first")}
+        {dialogSheet(false, noop, "second")}
+      </>,
+    );
+    await Promise.all(
+      [...dim("first")!.getAnimations(), ...layer("first").getAnimations()].map(
+        (animation) => animation.finished,
+      ),
+    );
+    void overlay("first")!.offsetHeight;
+    expect(getComputedStyle(dim("first")!).opacity).toBe("1");
+
+    mountSheet(
+      <>
+        {dialogSheet(true, noop, "first")}
+        {dialogSheet(true, noop, "second")}
+      </>,
+    );
+
+    // The old dim leaves and the new one lands in the same step, with no ramp on either: a ramp
+    // on one would show the screen lighter or darker than a single dim for a moment.
+    expect(getComputedStyle(dim("first")!).opacity).toBe("0");
+    expect(getComputedStyle(dim("second")!).opacity).toBe("1");
+    expect(dim("first")!.getAnimations()).toHaveLength(0);
+    expect(dim("second")!.getAnimations()).toHaveLength(0);
+    expect(opacityRamps(layer("second"))).toContainEqual(["0", "1"]);
   });
 });

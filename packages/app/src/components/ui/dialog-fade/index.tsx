@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import type { ReactNode } from "react";
+import { StyleSheet, View } from "react-native";
 import type { StyleProp, ViewStyle } from "react-native";
 import Animated, {
   ReduceMotion,
@@ -7,35 +8,57 @@ import Animated, {
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
+import { useDialogDim } from "./backdrop";
 import { DIALOG_FADE_MS } from "./presence";
 
 export { DIALOG_FADE_MS, useIsDialogPresent } from "./presence";
 
 const FADE_TIMING = { duration: DIALOG_FADE_MS, reduceMotion: ReduceMotion.System };
+const AT_ONCE = { duration: 0 };
 
 /**
- * The dialog's dimmed layer, card included. The whole layer fades in on its first frame and out
- * when `closing`, so the backdrop and the card move together and the card never fades twice.
+ * A dialog that fades. The card layer fades in on its first frame and out when `closing`. The dim
+ * behind it fades with it when the dialog is alone and never doubles up when dialogs stack; see
+ * `useDialogDim`.
  */
 export function DialogFadeOverlay({
   closing,
+  backdropColor,
   style,
+  layerStyle,
   testID,
   children,
 }: {
   closing: boolean;
+  backdropColor: string;
+  /** The root, which holds the dim and the layer. */
   style: StyleProp<ViewStyle>;
+  /** The layer that holds the dialog and fades with it. */
+  layerStyle: StyleProp<ViewStyle>;
   testID?: string;
   children: ReactNode;
 }) {
-  const opacity = useSharedValue(0);
+  const dim = useDialogDim({ closing });
+  const dimOpacity = useSharedValue(0);
   useEffect(() => {
-    opacity.value = withTiming(closing ? 0 : 1, FADE_TIMING);
-  }, [closing, opacity]);
-  const fadeStyle = useAnimatedStyle(() => ({ opacity: opacity.value }));
+    dimOpacity.value = withTiming(dim.shown ? 1 : 0, dim.animated ? FADE_TIMING : AT_ONCE);
+  }, [dim, dimOpacity]);
+  const dimStyle = useAnimatedStyle(() => ({ opacity: dimOpacity.value }));
+
+  const layerOpacity = useSharedValue(0);
+  useEffect(() => {
+    layerOpacity.value = withTiming(closing ? 0 : 1, FADE_TIMING);
+  }, [closing, layerOpacity]);
+  const layerFade = useAnimatedStyle(() => ({ opacity: layerOpacity.value }));
+
   return (
-    <Animated.View style={[style, fadeStyle]} testID={testID}>
-      {children}
-    </Animated.View>
+    <View style={style} testID={testID}>
+      <Animated.View
+        pointerEvents="none"
+        style={[StyleSheet.absoluteFill, { backgroundColor: backdropColor }, dimStyle]}
+        testID={testID ? `${testID}-backdrop` : undefined}
+      />
+      <Animated.View style={[layerStyle, layerFade]}>{children}</Animated.View>
+    </View>
   );
 }
