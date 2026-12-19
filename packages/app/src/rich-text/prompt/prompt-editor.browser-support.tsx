@@ -339,6 +339,24 @@ export function shownText(element: HTMLElement): string {
   return element.textContent ?? "";
 }
 
+/** A draft taller than the editor, so its end is out of view until the editor scrolls to it. */
+export function longDraft(): string {
+  return Array.from({ length: 30 }, (_, line) => `line ${line}`).join("\n");
+}
+
+/** The caret sits at the end of `text`, on a last line the editor has scrolled into view. */
+export async function expectCaretAtEndInView(mounted: MountedEditor, text: string) {
+  await expect
+    .poll(() => {
+      const lastLine = mounted.editor().lastElementChild?.getBoundingClientRect();
+      const editor = mounted.editor().getBoundingClientRect();
+      const inView = (lastLine?.top ?? 0) >= editor.top && (lastLine?.bottom ?? 0) <= editor.bottom;
+      const { selection } = mounted.handle().getSnapshot();
+      return inView && selection.start === text.length && selection.end === text.length;
+    })
+    .toBe(true);
+}
+
 export function heightOf(element: HTMLElement): number {
   return Math.round(element.getBoundingClientRect().height);
 }

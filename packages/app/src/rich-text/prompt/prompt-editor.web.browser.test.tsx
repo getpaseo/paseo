@@ -8,7 +8,9 @@ import {
   createGate,
   composeText,
   pressEnterWhileComposing,
+  expectCaretAtEndInView,
   focusEditor,
+  longDraft,
   insertTextAsBrowser,
   waitForFrames,
   type MountedEditor,
@@ -281,40 +283,28 @@ describe("PromptEditor on a screen that freezes in the background", () => {
   });
 
   it("scrolls a long draft to its caret when asked to take focus", async () => {
-    const draft = Array.from({ length: 30 }, (_, line) => `line ${line}`).join("\n");
+    const draft = longDraft();
     const mounted = mountEditor({ initialText: draft });
     const handle = mounted.handle();
     handle.setSelection({ start: draft.length, end: draft.length });
 
     handle.focus();
 
-    await expect
-      .poll(() => {
-        const lastLine = mounted.editor().lastElementChild?.getBoundingClientRect();
-        const editor = mounted.editor().getBoundingClientRect();
-        return (lastLine?.top ?? 0) >= editor.top && (lastLine?.bottom ?? 0) <= editor.bottom;
-      })
-      .toBe(true);
+    await expectCaretAtEndInView(mounted, draft);
   });
 
   it("shows the caret of a long draft loaded into the focused editor", async () => {
-    const draft = Array.from({ length: 30 }, (_, line) => `line ${line}`).join("\n");
+    const draft = longDraft();
     const mounted = mountEditor({ initialText: "short", resetKey: "first" });
     await focusEditor(mounted);
 
     mounted.render({ initialText: draft, resetKey: "second" });
 
-    await expect
-      .poll(() => {
-        const lastLine = mounted.editor().lastElementChild?.getBoundingClientRect();
-        const editor = mounted.editor().getBoundingClientRect();
-        return (lastLine?.top ?? 0) >= editor.top && (lastLine?.bottom ?? 0) <= editor.bottom;
-      })
-      .toBe(true);
+    await expectCaretAtEndInView(mounted, draft);
   });
 
   it("shows the caret of a long draft it takes focus in when the screen shows", async () => {
-    const draft = Array.from({ length: 30 }, (_, line) => `line ${line}`).join("\n");
+    const draft = longDraft();
     const mounted = mountEditor({ initialText: draft });
     const handle = mounted.handle();
     handle.setSelection({ start: 0, end: 0 });
@@ -325,10 +315,7 @@ describe("PromptEditor on a screen that freezes in the background", () => {
     handle.setSelection({ start: draft.length, end: draft.length });
     await act(async () => background.settle());
 
-    const lastLine = mounted.editor().lastElementChild?.getBoundingClientRect();
-    const editor = mounted.editor().getBoundingClientRect();
-    expect(lastLine?.top).toBeGreaterThanOrEqual(editor.top);
-    expect(lastLine?.bottom).toBeLessThanOrEqual(editor.bottom);
+    await expectCaretAtEndInView(mounted, draft);
   });
 
   it("stays unfocused when blurred after asking for focus while frozen", async () => {
