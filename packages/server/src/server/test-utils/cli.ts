@@ -5,6 +5,7 @@ import type { TestPaseoDaemon } from "./paseo-daemon.js";
 interface CliOptions {
   daemon: Pick<TestPaseoDaemon, "port" | "paseoHome">;
   args: string[];
+  agentId?: string;
 }
 
 interface CliResult {
@@ -13,7 +14,7 @@ interface CliResult {
   stderr: string;
 }
 
-export function runPaseoCli({ daemon, args }: CliOptions): Promise<CliResult> {
+export function runPaseoCli({ daemon, args, agentId }: CliOptions): Promise<CliResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
@@ -28,7 +29,7 @@ export function runPaseoCli({ daemon, args }: CliOptions): Promise<CliResult> {
         ...args,
       ],
       {
-        env: { ...process.env, PASEO_HOME: daemon.paseoHome },
+        env: { ...process.env, PASEO_AGENT_ID: agentId, PASEO_HOME: daemon.paseoHome },
         stdio: ["ignore", "pipe", "pipe"],
         timeout: 20_000,
         killSignal: "SIGKILL",

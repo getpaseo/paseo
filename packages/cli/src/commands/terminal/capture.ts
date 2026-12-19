@@ -80,7 +80,7 @@ function parseLineNumber(flag: string, value?: string): number | undefined {
     return undefined;
   }
 
-  const parsed = parseSafeInteger(value);
+  const parsed = parseSafeInteger(value, { signed: true });
   if (parsed === undefined) {
     throw {
       code: "INVALID_LINE_NUMBER",

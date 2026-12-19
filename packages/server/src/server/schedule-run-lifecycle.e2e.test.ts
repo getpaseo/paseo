@@ -43,7 +43,37 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+test("CLI heartbeat rejects fractional max-runs without saving a schedule", async () => {
+  const agent = await ctx.client.createAgent({
+    ...getFullAccessConfig("codex"),
+    cwd: makeTempDir("heartbeat-cli-"),
+  });
+  const result = await runPaseoCli({
+    daemon: ctx.daemon,
+    agentId: agent.id,
+    args: ["heartbeat", "create", "Check", "--cron", "0 0 1 1 *", "--max-runs", "2.5", "--json"],
+  });
+  expect(result.exitCode, result.stdout + result.stderr).toBe(1);
+  expect(result.stderr).toContain("--max-runs must be a positive integer");
+  expect((await ctx.client.scheduleList()).schedules).toEqual([]);
+});
+
+test("CLI agent logs rejects fractional tail counts", async () => {
+  const agent = await ctx.client.createAgent({
+    ...getFullAccessConfig("codex"),
+    cwd: makeTempDir("logs-cli-"),
+  });
+  const result = await runPaseoCli({
+    daemon: ctx.daemon,
+    args: ["agent", "logs", agent.id, "--tail", "2.5"],
+  });
+  expect(result.exitCode, result.stdout + result.stderr).toBe(1);
+  expect(result.stderr).toContain("Invalid --tail");
+});
+
 test.each([
+  "3.0",
+  "1e2",
   "4503599627370496.5",
   "1.0000000000000001",
   "2.5",
@@ -116,8 +146,6 @@ test.each(["2.5", "2runs", "4503599627370496.5"])(
 test.each([
   { limitArgs: [], maxRuns: null },
   { limitArgs: ["--max-runs", "3"], maxRuns: 3 },
-  { limitArgs: ["--max-runs", "3.0"], maxRuns: 3 },
-  { limitArgs: ["--max-runs", "1e2"], maxRuns: 100 },
 ])(
   "CLI schedule create stores max-runs $maxRuns from $limitArgs",
   async ({ limitArgs, maxRuns }) => {
