@@ -39,10 +39,6 @@ import {
   useComposerEditingSession,
 } from "@/composer/editing-session";
 import {
-  DiffDocumentWorkspaceCacheProvider,
-  useDiffDocumentWorkspaceCache,
-} from "@/git/diff-document/workspace-cache";
-import {
   AssistantFileLinkResolverProvider,
   useAssistantFileLinkEnvironment,
 } from "@/assistant-file-links";
@@ -185,7 +181,7 @@ it("retains modified panels beyond the LRU cap and evicts them normally after sa
 });
 
 describe("workspace sheet environment", () => {
-  it("shares editing sessions and diff cache across the host, keeping resolver updates live", async () => {
+  it("shares editing sessions and the workspace model across the host, keeping resolver updates live", async () => {
     let bridge: ContextBridge = (children) => children;
     const observations = new Map<string, ReturnType<typeof useEnvironment>>();
     let mounts = 0;
@@ -197,7 +193,6 @@ describe("workspace sheet environment", () => {
         workspace: useWorkspaceRef(),
         model: useWorkspaceScreenModel(),
         session: useComposerEditingSession("chat"),
-        cache: useDiffDocumentWorkspaceCache(),
         files: useAssistantFileLinkEnvironment(),
         active: useRetainedPanelActive(),
         actions: useAssistantFileLinkActions(),
@@ -243,16 +238,14 @@ describe("workspace sheet environment", () => {
               workspaceKey="host:workspace"
               tabIds={["file"]}
             >
-              <DiffDocumentWorkspaceCacheProvider>
-                <AssistantFileLinkResolverProvider
-                  workspaceRoot={workspaceRoot}
-                  onOpenWorkspaceFile={onOpenFile}
-                >
-                  <RetainedPanelActivity active={active}>
-                    <Capture />
-                  </RetainedPanelActivity>
-                </AssistantFileLinkResolverProvider>
-              </DiffDocumentWorkspaceCacheProvider>
+              <AssistantFileLinkResolverProvider
+                workspaceRoot={workspaceRoot}
+                onOpenWorkspaceFile={onOpenFile}
+              >
+                <RetainedPanelActivity active={active}>
+                  <Capture />
+                </RetainedPanelActivity>
+              </AssistantFileLinkResolverProvider>
             </WorkspaceComposerEditingSessionsProvider>
           </ComposerEditingSessionsProvider>
         </QueryClientProvider>
@@ -273,7 +266,6 @@ describe("workspace sheet environment", () => {
     expect(observations.get("sheet")?.model).toBe(workspaceModel);
     expect(observations.get("sheet")?.model).toBe(pane.model);
     expect(observations.get("sheet")?.session).toBe(pane.session);
-    expect(observations.get("sheet")?.cache).toBe(pane.cache);
     expect(observations.get("sheet")?.files.workspaceRoot).toBe("/before");
     const actions = observations.get("sheet")!.actions;
     act(() => pane.session.setFullscreen(true));
@@ -286,7 +278,6 @@ describe("workspace sheet environment", () => {
     );
     expect(observations.get("sheet")?.session).toBe(pane.session);
     expect(observations.get("sheet")?.session.getFullscreen()).toBe(true);
-    expect(observations.get("sheet")?.cache).toBe(pane.cache);
     expect(observations.get("sheet")?.files.workspaceRoot).toBe("/after");
     expect(observations.get("sheet")?.active).toBe(false);
     expect(mounts).toBe(1);

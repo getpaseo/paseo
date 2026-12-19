@@ -10,7 +10,6 @@ import {
 } from "@/composer/editing-session";
 import { PaneProvider, type PaneContextValue } from "@/panels/pane-context";
 import { CoreRegistriesProvider } from "@/core-actions/testing";
-import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
@@ -178,14 +177,12 @@ function WorkspaceEnvironment({ children }: { children: ReactNode }) {
     <QueryClientProvider client={queryClient}>
       <ComposerEditingSessionsProvider>
         <WorkspaceComposerEditingSessionsProvider workspaceKey={WORKSPACE_REF.key} tabIds={[]}>
-          <DiffDocumentWorkspaceCacheProvider>
-            <AssistantFileLinkResolverProvider
-              workspaceRoot="/work/app"
-              onOpenWorkspaceFile={NO_OP_OPEN_FILE}
-            >
-              {children}
-            </AssistantFileLinkResolverProvider>
-          </DiffDocumentWorkspaceCacheProvider>
+          <AssistantFileLinkResolverProvider
+            workspaceRoot="/work/app"
+            onOpenWorkspaceFile={NO_OP_OPEN_FILE}
+          >
+            {children}
+          </AssistantFileLinkResolverProvider>
         </WorkspaceComposerEditingSessionsProvider>
       </ComposerEditingSessionsProvider>
     </QueryClientProvider>

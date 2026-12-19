@@ -34,11 +34,10 @@ import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import { WindowLayoutSurface } from "@/window-layout/surface";
-import {
-  WorkspaceDesktopTabsRow,
-  WorkspaceTabMeasurementScope,
-} from "@/screens/workspace/workspace-desktop-tabs-row";
+import { WorkspaceDesktopTabsRow } from "@/screens/workspace/workspace-desktop-tabs-row";
+import { WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
+import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { type MobilePanelView, usePanelStore } from "@/stores/panel-store";
 import { WindowChromeProvider } from "@/utils/desktop-window";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
@@ -241,30 +240,28 @@ function SingleTabRail({
   tabs: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"];
 }) {
   return (
-    <WorkspaceTabMeasurementScope>
-      <WorkspaceDesktopTabsRow
-        paneId={paneId}
-        isFocused
-        ownsKeyboardShortcuts={false}
-        tabs={tabs}
-        workspace={workspaceRef("srv", "ws")}
-        setHoveredCloseTabKey={NOOP}
-        onNavigateTab={NOOP}
-        onCloseTab={NOOP}
-        onCopyResumeCommand={NOOP}
-        onCopyAgentId={NOOP}
-        onCopyTerminalId={NOOP}
-        onReloadAgent={NOOP}
-        onRenameTab={NOOP}
-        onCloseTabsToLeft={NOOP}
-        onCloseTabsToRight={NOOP}
-        onCloseOtherTabs={NOOP}
-        onCreateNewTab={NOOP}
-        onReorderTabs={NOOP}
-        focusModeEnabled={false}
-        onExitFocusMode={NOOP}
-      />
-    </WorkspaceTabMeasurementScope>
+    <WorkspaceDesktopTabsRow
+      paneId={paneId}
+      isFocused
+      ownsKeyboardShortcuts={false}
+      tabs={tabs}
+      workspace={workspaceRef("srv", "ws")}
+      setHoveredCloseTabKey={NOOP}
+      onNavigateTab={NOOP}
+      onCloseTab={NOOP}
+      onCopyResumeCommand={NOOP}
+      onCopyAgentId={NOOP}
+      onCopyTerminalId={NOOP}
+      onReloadAgent={NOOP}
+      onRenameTab={NOOP}
+      onCloseTabsToLeft={NOOP}
+      onCloseTabsToRight={NOOP}
+      onCloseOtherTabs={NOOP}
+      onCreateNewTab={NOOP}
+      onReorderTabs={NOOP}
+      focusModeEnabled={false}
+      onExitFocusMode={NOOP}
+    />
   );
 }
 
@@ -275,11 +272,12 @@ function TabRailShell({
   showTabs: boolean;
   tabs?: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"];
 }) {
+  const [model] = React.useState(() => createTestWorkspaceScreenModel(workspaceRef("srv", "ws")));
   return (
     <ViewportProvider>
       <ShellLayoutProvider intent={TAB_RAIL_INTENT} reconcileOverlayStore={false}>
         <NewTabLauncherProvider value={TEST_LAUNCHER}>
-          <WorkspaceTabMeasurementScope>
+          <WorkspaceScreenModelProvider model={model}>
             {showTabs ? (
               <>
                 <SingleTabRail paneId="pane-1" tabs={tabs} />
@@ -288,7 +286,7 @@ function TabRailShell({
             ) : (
               <View testID="compact-placeholder" />
             )}
-          </WorkspaceTabMeasurementScope>
+          </WorkspaceScreenModelProvider>
         </NewTabLauncherProvider>
       </ShellLayoutProvider>
     </ViewportProvider>
@@ -999,7 +997,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     await setBrowserViewport(1280, 800);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
-    // Initial mount measures the label text once and caches it inside WorkspaceTabMeasurementScope
+    // Initial mount measures the label text once and caches it on the workspace screen model
     await act(async () => {
       root.render(
         <TabRailProviders queryClient={queryClient}>
@@ -1042,6 +1040,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     ensurePanelsRegistered();
     await setBrowserViewport(1280, 800);
     const queryClient = new QueryClient();
+    const model = createTestWorkspaceScreenModel(workspaceRef("srv", "ws"));
     const tabs = ["first", "second", "active"].map((key) => ({
       tab: { key, tabId: key, kind: "new_tab" as const, target: { kind: "new_tab" as const } },
       isCloseHovered: false,
@@ -1055,7 +1054,9 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
             <ViewportProvider>
               <ShellLayoutProvider intent={TAB_RAIL_INTENT} reconcileOverlayStore={false}>
                 <NewTabLauncherProvider value={TEST_LAUNCHER}>
-                  <SingleTabRail paneId="pane-1" tabs={tabs.slice(start)} />
+                  <WorkspaceScreenModelProvider model={model}>
+                    <SingleTabRail paneId="pane-1" tabs={tabs.slice(start)} />
+                  </WorkspaceScreenModelProvider>
                 </NewTabLauncherProvider>
               </ShellLayoutProvider>
             </ViewportProvider>
@@ -1087,6 +1088,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
       // A locator click would move the mouse and hide the bug.
       await expect.poll(() => second.element().contains(hit())).toBe(true);
     } finally {
+      model.dispose();
       queryClient.clear();
     }
   });
