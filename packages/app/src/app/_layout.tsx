@@ -1,5 +1,6 @@
 import { useHardwareKeyboardPresent } from "@/keyboard";
 import { LaunchScreen, useNativeSplashLaunchCommit } from "@/native-splash";
+import { SelectionCopyBootstrap } from "@/selection-copy/bootstrap";
 import {
   WindowLayoutActionsHost,
   WindowLayoutSurface,
@@ -904,6 +905,7 @@ function AppShell() {
       <MobilePanelsProvider>
         <SettingsRouteEntryBridge />
         <HorizontalScrollProvider>
+          <SelectionCopyBootstrap />
           <OpenProjectListener />
           <AgentNavigationListener />
           <EditCommandListener />
