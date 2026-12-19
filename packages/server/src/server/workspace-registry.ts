@@ -8,7 +8,7 @@ import { writeJsonFileAtomic } from "./atomic-file.js";
 import {
   existsWorkspaceRegistryOnDisk,
   loadWorkspaceRecords,
-  WorkspaceRegistryStorageError,
+  readRegistryRecordsFile,
 } from "./workspace-registry-storage.js";
 import { applyRecordPatch } from "./record-patch.js";
 import { areEquivalentPaths } from "../utils/path.js";
@@ -327,13 +327,8 @@ class FileBackedRegistry<TRecord extends RegistryRecord> {
    * (e.g. the legacy workspace migration) overrides this.
    */
   protected async readStoredRecords(): Promise<TRecord[]> {
-    try {
-      const raw = await fs.readFile(this.filePath, "utf8");
-      return z.array(this.schema).parse(JSON.parse(raw));
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw new WorkspaceRegistryStorageError(this.filePath, "unreadable", { cause: error });
-    }
+    const stored = await readRegistryRecordsFile(this.filePath, this.schema);
+    return stored.found ? stored.records : [];
   }
 
   private async load(): Promise<void> {

@@ -134,7 +134,10 @@ describe("workspace registries", () => {
       const filePath = path.join(tmpDir, "projects", "projects.json");
       mkdirSync(path.dirname(filePath), { recursive: true });
       writeFileSync(filePath, content);
-      const registry = new FileBackedProjectRegistry(filePath, logger);
+      // projectRegistry was constructed in beforeEach for this path but has
+      // not loaded yet: its first read happens on initialize(), so the bad
+      // file written above is what it will see.
+      const registry = projectRegistry;
 
       await expect(registry.initialize()).rejects.toMatchObject({
         name: "WorkspaceRegistryStorageError",
