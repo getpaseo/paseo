@@ -6,7 +6,10 @@ import type {
   FetchAgentTimelinePayload,
   TimelineSubscription,
 } from "@getpaseo/client/internal/daemon-client";
+import { Command } from "commander";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client-core";
+import { projectAgentActivityItems } from "@getpaseo/server/agent-activity";
+import { connectToDaemon } from "../../utils/client.js";
 import { toCommandError } from "../../output/index.js";
 import {
   createFollowJsonWriter,
@@ -14,7 +17,14 @@ import {
   formatAgentActivityTranscript,
   fetchOneShotTimelineItems,
   runFollowMode,
+  runLogsCommand,
 } from "./logs.js";
+
+// Only the one-shot `runLogsCommand` cases below need a mocked daemon connection.
+vi.mock("../../utils/client.js", async (importOriginal: () => Promise<unknown>) => ({
+  ...((await importOriginal()) as Record<string, unknown>),
+  connectToDaemon: vi.fn(),
+}));
 
 function page(seq: number, hasOlder: boolean): FetchAgentTimelinePayload {
   return {
@@ -47,7 +57,109 @@ function page(seq: number, hasOlder: boolean): FetchAgentTimelinePayload {
   };
 }
 
+type FetchOptions = Parameters<DaemonClient["fetchAgentTimeline"]>[1];
+
+function entryItem(seq: number, item: AgentTimelineItem) {
+  return {
+    provider: "codex" as const,
+    item,
+    timestamp: "2026-01-01T00:00:00Z",
+    seqStart: seq,
+    seqEnd: seq,
+    sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+    collapsed: [],
+  };
+}
+
+function pageOf(items: AgentTimelineItem[], seqs: number[], hasOlder: boolean) {
+  const firstSeq = seqs[0]!;
+  return {
+    requestId: "request",
+    agentId: "agent",
+    agent: null,
+    direction: "tail" as const,
+    projection: "projected" as const,
+    epoch: "epoch",
+    reset: false,
+    staleCursor: false,
+    gap: false,
+    window: { minSeq: 1, maxSeq: Math.max(...seqs), nextSeq: Math.max(...seqs) + 1 },
+    startCursor: { epoch: "epoch", seq: firstSeq },
+    endCursor: { epoch: "epoch", seq: seqs[seqs.length - 1]! },
+    hasOlder,
+    hasNewer: false,
+    error: null,
+    entries: items.map((item, index) => entryItem(seqs[index]!, item)),
+  } satisfies FetchAgentTimelinePayload;
+}
+
+function makeBoundedClient(totalRows: number) {
+  let received = 0;
+  const client = {
+    async fetchAgent({ agentId }: { agentId: string }) {
+      return { agent: { id: agentId } };
+    },
+    async fetchAgentTimeline(_agentId: string, options?: FetchOptions) {
+      const limit = options?.limit ?? 0;
+      const all = Array.from({ length: totalRows }, (_, i) => i + 1);
+      const before = options?.cursor ? all.filter((seq) => seq < options.cursor!.seq) : all;
+      const slice = limit === 0 ? before : before.slice(-limit);
+      received += slice.length;
+      const entries = slice.map((seq) => ({
+        provider: "codex" as const,
+        item: { type: "user_message" as const, text: `row ${seq}` },
+        timestamp: "2026-01-01T00:00:00Z",
+        seqStart: seq,
+        seqEnd: seq,
+        sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+        collapsed: [],
+      }));
+      const first = entries[0];
+      return {
+        requestId: "request",
+        agentId: "agent",
+        agent: null,
+        direction: "tail" as const,
+        projection: "projected" as const,
+        epoch: "epoch",
+        reset: false,
+        staleCursor: false,
+        gap: false,
+        window: { minSeq: 1, maxSeq: totalRows, nextSeq: totalRows + 1 },
+        startCursor: first ? { epoch: "epoch", seq: first.seqStart } : null,
+        endCursor: first ? { epoch: "epoch", seq: entries[entries.length - 1]!.seqStart } : null,
+        hasOlder: first !== undefined && first.seqStart > 1,
+        hasNewer: false,
+        error: null,
+        entries,
+      } satisfies FetchAgentTimelinePayload;
+    },
+    async close() {},
+  };
+  return {
+    client,
+    get received() {
+      return received;
+    },
+  };
+}
+
+function toolItem(callId: string, status: "running" | "completed"): AgentTimelineItem {
+  return {
+    type: "tool_call",
+    callId,
+    name: "Bash",
+    status,
+    detail: { type: "unknown", input: "ls", output: null },
+    error: null,
+  };
+}
+
 describe("one-shot timeline paging", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.mocked(connectToDaemon).mockReset();
+  });
   it("retries only oversized pages at the same cursor with a smaller limit", async () => {
     const requests: Array<Parameters<DaemonClient["fetchAgentTimeline"]>[1]> = [];
     const client = {
@@ -144,6 +256,108 @@ describe("one-shot timeline paging", () => {
     expect(
       await fetchOneShotTimelineItems(client, "agent", Date.parse("2050-01-01"), undefined),
     ).toEqual([{ type: "user_message", text: "row 1" }]);
+  });
+
+  it("text tail receives only a bounded number of rows", async () => {
+    const harness = makeBoundedClient(405);
+    vi.mocked(connectToDaemon).mockResolvedValue(harness.client as unknown as DaemonClient);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    await runLogsCommand(
+      "agent",
+      { tail: "5", daemonTarget: { kind: "endpoint", host: "127.0.0.1:1234" } },
+      new Command(),
+    );
+    expect(harness.received).toBe(6);
+    expect(logSpy).toHaveBeenCalledWith(
+      "[User] row 401\n[User] row 402\n[User] row 403\n[User] row 404\n[User] row 405",
+    );
+  });
+
+  it("keeps paging for text tail until projected items reach the tail count", async () => {
+    // Daemon projected rows: reasoning rows stay separate because tool updates
+    // land between them; renumbering on the client merges them back into one.
+    const daemonRows: AgentTimelineItem[] = [
+      { type: "user_message", text: "older one" },
+      { type: "user_message", text: "older two" },
+      { type: "user_message", text: "older three" },
+      toolItem("call_1", "completed"),
+      { type: "reasoning", text: "first " },
+      { type: "reasoning", text: "second " },
+      { type: "reasoning", text: "third" },
+    ];
+    const requests: Array<Parameters<DaemonClient["fetchAgentTimeline"]>[1]> = [];
+    const client = {
+      async fetchAgentTimeline(
+        _agentId: string,
+        options?: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+      ) {
+        requests.push(options);
+        const limit = options?.limit ?? 0;
+        const seqs = daemonRows.map((_, index) => index + 1);
+        const before = options?.cursor ? seqs.filter((seq) => seq < options.cursor!.seq) : seqs;
+        const slice = limit === 0 ? before : before.slice(-limit);
+        const items = slice.map((seq) => daemonRows[seq - 1]!);
+        return pageOf(items, slice, slice[0] !== undefined && slice[0] > 1);
+      },
+    };
+    const fetched = await fetchOneShotTimelineItems(client, "agent", undefined, 5, true);
+    expect(formatAgentActivityTranscript(fetched, 5)).toBe(
+      "[User] older one\n[User] older two\n[User] older three\n[Bash]\n[Thought] first second third",
+    );
+    expect(projectAgentActivityItems(fetched).length).toBe(5);
+    expect(requests).toHaveLength(2);
+    expect(requests.map((request) => request?.direction)).toEqual(["tail", "before"]);
+  });
+
+  it("prints the whole merged reasoning when the tail cuts into its fragments", async () => {
+    const daemonRows: AgentTimelineItem[] = [
+      { type: "user_message", text: "older prompt" },
+      { type: "reasoning", text: "first " },
+      { type: "reasoning", text: "second " },
+      { type: "reasoning", text: "third" },
+    ];
+    const requests: Array<Parameters<DaemonClient["fetchAgentTimeline"]>[1]> = [];
+    const client = {
+      async fetchAgentTimeline(
+        _agentId: string,
+        options?: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+      ) {
+        requests.push(options);
+        const limit = options?.limit ?? 0;
+        const seqs = daemonRows.map((_, index) => index + 1);
+        const before = options?.cursor ? seqs.filter((seq) => seq < options.cursor!.seq) : seqs;
+        const slice = limit === 0 ? before : before.slice(-limit);
+        const items = slice.map((seq) => daemonRows[seq - 1]!);
+        return pageOf(items, slice, slice[0] !== undefined && slice[0] > 1);
+      },
+    };
+    const fetched = await fetchOneShotTimelineItems(client, "agent", undefined, 1, true);
+    expect(formatAgentActivityTranscript(fetched, 1)).toBe("[Thought] first second third");
+    expect(requests.map((request) => request?.direction)).toEqual(["tail", "before"]);
+  });
+
+  it("bounds follow-up requests when a long reasoning run never reaches the tail", async () => {
+    const daemonRows: AgentTimelineItem[] = Array.from({ length: 1000 }, () => ({
+      type: "reasoning" as const,
+      text: "x ",
+    }));
+    let requestCount = 0;
+    const client = {
+      async fetchAgentTimeline(
+        _agentId: string,
+        options?: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
+      ) {
+        requestCount += 1;
+        const limit = options?.limit ?? 0;
+        const seqs = daemonRows.map((_, index) => index + 1);
+        const before = options?.cursor ? seqs.filter((seq) => seq < options.cursor!.seq) : seqs;
+        const slice = limit === 0 ? before : before.slice(-limit);
+        const items = slice.map((seq) => daemonRows[seq - 1]!);
+        return pageOf(items, slice, slice[0] !== undefined && slice[0] > 1);
+      },
+    };
+    await fetchOneShotTimelineItems(client, "agent", undefined, 10, true);
+    expect(requestCount).toBeLessThanOrEqual(12);
   });
 });
 
