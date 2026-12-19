@@ -5769,7 +5769,7 @@ describe("Pi native Paseo tools", () => {
   });
 });
 
-test("live Pi grep keeps the diagnostic only in the structured error", async () => {
+test("live Pi grep shows a multiline diagnostic once as plain text", async () => {
   const { pi, session, events } = await createSession();
   onTestFinished(() => session.close());
   const native = pi.latestSession();
@@ -5780,7 +5780,7 @@ test("live Pi grep keeps the diagnostic only in the structured error", async () 
     toolName: "grep",
     args: { pattern: "needle" },
   });
-  const result = { content: [{ type: "text" as const, text: "Missing path" }] };
+  const result = { content: [{ type: "text" as const, text: "Missing path\nCheck directory" }] };
   native.emit({
     type: "tool_execution_end",
     toolCallId: "missing",
@@ -5793,7 +5793,7 @@ test("live Pi grep keeps the diagnostic only in the structured error", async () 
   expect(
     events.timelineItems().find((item) => item.type === "tool_call" && item.status === "failed"),
   ).toMatchObject({
-    error: result,
+    error: "Missing path\nCheck directory",
     detail: { type: "search", query: "needle", content: undefined },
   });
 });

@@ -1660,7 +1660,7 @@ test("keeps a failed grep diagnostic only in the error on replay", async () => {
       role: "toolResult",
       toolCallId: "missing",
       toolName: "grep",
-      content: [{ type: "text", text: "Missing path" }],
+      content: [{ type: "text", text: "Missing path\n" }],
       isError: true,
     },
   ]);

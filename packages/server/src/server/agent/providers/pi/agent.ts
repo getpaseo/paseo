@@ -2526,7 +2526,7 @@ export class PiRpcAgentSession implements AgentSession {
             turnId: this.currentTurnIdForEvent(),
           });
         }
-        this.emitToolCallEvent(event.toolCallId, toolCall, "running", null, null);
+        this.emitToolCallEvent(event.toolCallId, toolCall, "running", null);
         return;
       }
       case "tool_execution_update": {
@@ -2536,7 +2536,7 @@ export class PiRpcAgentSession implements AgentSession {
         }
 
         const partialResult = parseToolResult(event.partialResult);
-        this.emitToolCallEvent(event.toolCallId, toolCall, "running", partialResult, null);
+        this.emitToolCallEvent(event.toolCallId, toolCall, "running", partialResult);
         return;
       }
       case "tool_execution_end": {
@@ -2614,7 +2614,6 @@ export class PiRpcAgentSession implements AgentSession {
     // each one as an assistant_message markdown image after the tool_call (mirroring the Claude
     // provider, upstream #1717).
     const { images, result } = splitPiToolResultImages(parseToolResult(event.result));
-    const error = event.isError ? result : null;
     const status = event.isError ? "failed" : "completed";
     this.extensionHost.onToolEnd({
       callId: event.toolCallId,
@@ -2623,7 +2622,7 @@ export class PiRpcAgentSession implements AgentSession {
       status,
       result,
     });
-    this.emitToolCallEvent(event.toolCallId, toolCall, status, result, error);
+    this.emitToolCallEvent(event.toolCallId, toolCall, status, result);
     if (images.length === 0) return;
     const turnId = this.currentTurnIdForEvent();
     this.emitAsync(() => this.renderToolResultImages(images, turnId, event.toolCallId));
@@ -2796,7 +2795,6 @@ export class PiRpcAgentSession implements AgentSession {
     toolCall: PiTrackedToolCall,
     status: "running" | "completed" | "failed",
     result: PiToolResult,
-    error: unknown,
   ): boolean {
     const turnId = this.currentTurnIdForEvent();
     const mapping = this.extensionHost.mapToolCall({
@@ -2823,14 +2821,13 @@ export class PiRpcAgentSession implements AgentSession {
       ...(mcp ? { mcp } : {}),
       detail,
     };
+    const error =
+      status === "failed" && detail.type === "search"
+        ? (extractTextFromToolResult(result) ?? result)
+        : result;
     const item =
       status === "failed"
-        ? {
-            ...baseItem,
-            status,
-            error,
-            detail: failedToolDetail(detail, extractTextFromToolResult(result)),
-          }
+        ? { ...baseItem, status, error, detail: failedToolDetail(detail, error) }
         : { ...baseItem, status, error: null };
     this.emit({
       type: "timeline",

@@ -273,7 +273,12 @@ export function coerceToolCallId(params: {
 }
 
 export function failedToolDetail(detail: ToolCallDetail, errorText: unknown): ToolCallDetail {
-  if (detail.type === "search" && detail.content && detail.content === errorText) {
+  if (
+    detail.type === "search" &&
+    detail.content &&
+    typeof errorText === "string" &&
+    detail.content.trim() === errorText.trim()
+  ) {
     return { ...detail, content: undefined };
   }
   return detail;
