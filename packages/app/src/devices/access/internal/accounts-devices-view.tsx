@@ -71,10 +71,9 @@ function useEditProfile(serverId: string, model: DevicesScreenModel | null) {
   const [editing, setEditing] = useState(false);
   const editProfile = useCallback(() => setEditing(true), []);
   const close = useCallback(() => setEditing(false), []);
-  const editProfileSheet =
-    editing && account ? (
-      <EditAccountSheet visible onClose={close} serverId={serverId} account={account} />
-    ) : null;
+  const editProfileSheet = account ? (
+    <EditAccountSheet visible={editing} onClose={close} serverId={serverId} account={account} />
+  ) : null;
   return { editProfile, editProfileSheet };
 }
 

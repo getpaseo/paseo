@@ -153,6 +153,13 @@ export function toDaemonUploadedImageAttachments(
   }));
 }
 
+/** Who wrote a prompt as the screen names them: its stamp, or the account's profile as it is now. */
+export interface ResolvedAuthor {
+  accountId: string;
+  label: string;
+  avatarRevision: string | null;
+}
+
 export interface UserMessageItem {
   /** Attribution added by presentation for received agent messages. */
   sender?: AgentMessage["sender"];

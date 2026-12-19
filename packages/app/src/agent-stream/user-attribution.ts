@@ -1,15 +1,12 @@
-import { isUnreconciledLocalUserMessage, type UserMessageItem } from "@/types/stream";
+import {
+  isUnreconciledLocalUserMessage,
+  type ResolvedAuthor,
+  type UserMessageItem,
+} from "@/types/stream";
 
 /** An account as its host lists it now. */
 export interface AttributionAccount {
   id: string;
-  label: string;
-  avatarRevision: string | null;
-}
-
-/** Who wrote a prompt, as the line above it shows them. */
-export interface ResolvedAuthor {
-  accountId: string;
   label: string;
   avatarRevision: string | null;
 }

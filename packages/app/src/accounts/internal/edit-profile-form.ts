@@ -1,9 +1,14 @@
 import { Buffer } from "buffer";
-import { AccessAvatarSourceSchema, type AccessAvatarSource } from "@getpaseo/protocol/access";
+import {
+  AccessAccountUpdateRequestSchema,
+  AccessAvatarSourceSchema,
+  type AccessAvatarSource,
+} from "@getpaseo/protocol/access";
 import { messageOf } from "@/utils/message-of";
 
-/** Mirrors the host's `AccessAccountUpdateRequestSchema`. */
-export const MAX_NAME_LENGTH = 128;
+/** The host's own rules for a name: trimmed, not blank, not too long. */
+const nameSchema = AccessAccountUpdateRequestSchema.shape.label.unwrap();
+export const MAX_NAME_LENGTH = nameSchema.maxLength ?? undefined;
 
 export interface EditProfileSnapshot {
   label: string;
@@ -75,10 +80,9 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
   const listeners = new Set<() => void>();
 
   function deriveSubmission(): ProfileSubmission {
-    const trimmed = name.trim();
-    const validName = trimmed.length > 0 && trimmed.length <= MAX_NAME_LENGTH;
+    const parsed = nameSchema.safeParse(name);
     return {
-      label: validName && trimmed !== savedLabel ? trimmed : null,
+      label: parsed.success && parsed.data !== savedLabel ? parsed.data : null,
       avatar: deriveAvatar(),
     };
   }
@@ -103,7 +107,9 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
       name,
       previewUri: derivePreview(),
       canUseInitials: hasImage,
-      canSubmit: submission.label !== null || submission.avatar !== null,
+      canSubmit:
+        nameSchema.safeParse(name).success &&
+        (submission.label !== null || submission.avatar !== null),
       error,
     };
   }
@@ -168,6 +174,7 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
       publish();
     },
     save: async (host) => {
+      if (!state.canSubmit) return false;
       const { label, avatar } = deriveSubmission();
       error = null;
       publish();

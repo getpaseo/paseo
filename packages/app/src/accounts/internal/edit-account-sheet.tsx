@@ -24,10 +24,15 @@ export interface EditAccountSheetProps {
 const AVATAR_SIZE = 40;
 
 /**
- * Edits the signed-in account's name and avatar, decided together and saved once. Mount it fresh
- * for each open, so a closed edit never leaks into the next.
+ * Edits the signed-in account's name and avatar, decided together and saved once. The form lives
+ * only while the sheet is open, so a closed edit never comes back on the next open.
  */
-export function EditAccountSheet({ visible, onClose, serverId, account }: EditAccountSheetProps) {
+export function EditAccountSheet(props: EditAccountSheetProps) {
+  if (!props.visible) return null;
+  return <OpenEditAccountSheet key={`${props.serverId}:${props.account.id}`} {...props} />;
+}
+
+function OpenEditAccountSheet({ onClose, serverId, account }: EditAccountSheetProps) {
   const { t } = useTranslation();
   const toast = useToast();
   const client = useHostRuntimeClient(serverId);
@@ -98,7 +103,7 @@ export function EditAccountSheet({ visible, onClose, serverId, account }: EditAc
   return (
     <AdaptiveModalSheet
       header={header}
-      visible={visible}
+      visible
       onClose={handleClose}
       footer={footer}
       desktopMaxWidth={440}

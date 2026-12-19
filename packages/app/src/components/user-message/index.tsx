@@ -9,6 +9,7 @@ import { CONTROL_HEIGHTS } from "@/components/ui/control-geometry";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { useProviderIcon } from "@/components/provider-icons";
 import { useSessionStore } from "@/stores/session-store";
+import type { ResolvedAuthor } from "@/types/stream";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { isNative } from "@/constants/platform";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
@@ -122,7 +123,7 @@ export function MessageAuthor({
   author,
 }: {
   serverId?: string;
-  author: { accountId: string; label: string; avatarRevision: string | null } | null;
+  author: ResolvedAuthor | null;
 }) {
   if (!serverId || !author) {
     return null;

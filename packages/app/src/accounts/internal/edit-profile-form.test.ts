@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  MAX_NAME_LENGTH,
   openEditProfileForm,
   type EditProfileForm,
   type EditProfileSnapshot,
@@ -102,13 +101,36 @@ describe("the name", () => {
 
   it.each([
     ["blank", "   "],
-    ["too long", "x".repeat(MAX_NAME_LENGTH + 1)],
+    ["too long", "x".repeat(129)],
   ])("cannot save a %s name", async (_case, name) => {
     const form = open();
     form.setName(name);
 
     expect(form.getState().canSubmit).toBe(false);
     expect(await sentBySaving(form)).toEqual([]);
+  });
+});
+
+describe("a name at the host's limit", () => {
+  it("is saved as it is", async () => {
+    const form = open();
+    form.setName("x".repeat(128));
+
+    expect(await sentBySaving(form)).toEqual([`name:${"x".repeat(128)}`]);
+  });
+});
+
+describe("a picture picked beside a blank name", () => {
+  it("cannot be saved until the name is valid", async () => {
+    const form = open();
+    form.setName("   ");
+    await pick(form, PNG);
+
+    expect(form.getState().canSubmit).toBe(false);
+    expect(await sentBySaving(form)).toEqual([]);
+
+    form.setName("Moe");
+    expect(await sentBySaving(form)).toEqual(["name:Moe", `avatar:upload:${PNG_BASE64}`]);
   });
 });
 
