@@ -312,22 +312,26 @@ describe("legacy redirects", () => {
     }
   });
 
+  function expectLiveDocTarget(target: string, locale: Locale): void {
+    const [targetPath, targetHash] = target.split("#");
+    const targetSlug = targetPath === "/docs" ? "" : targetPath!.slice("/docs/".length);
+    const doc = getDoc(targetSlug, locale);
+    expect(doc, `target ${target} must exist in ${locale}`).toBeDefined();
+    if (targetHash) {
+      expect(
+        parseAnchorIds(doc!.content).has(targetHash),
+        `target anchor ${target} must exist in ${locale}`,
+      ).toBe(true);
+    }
+  }
+
   it.each(["en", "zh-CN"] as const)(
     "maps every legacy fragment redirect to a live page and anchor in %s",
     (locale) => {
       for (const [legacy, target] of Object.entries(LEGACY_DOCS_FRAGMENT_REDIRECTS)) {
         const [legacyPath, legacyHash] = legacy.split("#");
-        const [targetPath, targetHash] = target.split("#");
         expect(getLegacyDocsFragmentRedirect(legacyPath!, `#${legacyHash!}`)).toBe(target);
-        const targetSlug = targetPath === "/docs" ? "" : targetPath!.slice("/docs/".length);
-        const doc = getDoc(targetSlug, locale);
-        expect(doc, `target ${target} must exist in ${locale}`).toBeDefined();
-        if (targetHash) {
-          expect(
-            parseAnchorIds(doc!.content).has(targetHash),
-            `target anchor ${target} must exist in ${locale}`,
-          ).toBe(true);
-        }
+        expectLiveDocTarget(target, locale);
       }
     },
   );
@@ -335,24 +339,20 @@ describe("legacy redirects", () => {
   it.each(["en", "zh-CN"] as const)(
     "preserves external deep-link anchors and legacy bookmarks across %s docs",
     (locale) => {
-      const expectedDirect: readonly (readonly [string, string])[] = [
-        ["configuration", "password-authentication"],
-        ["security", "direct-connections"],
-        ["reference/plugins", "authentication-sources"],
-        ["reference/cli", "paseo-auth"],
-        ["reference/cli", "paseo-hooks"],
+      const expectedDirect = [
+        "/docs/configuration#password-authentication",
+        "/docs/security#direct-connections",
+        "/docs/reference/plugins#authentication-sources",
+        "/docs/reference/cli#paseo-auth",
+        "/docs/reference/cli#paseo-hooks",
       ];
-      for (const [slug, anchor] of expectedDirect) {
-        const doc = getDoc(slug, locale);
-        expect(doc, `doc ${slug} must exist in ${locale}`).toBeDefined();
-        expect(
-          parseAnchorIds(doc!.content).has(anchor),
-          `anchor ${slug}#${anchor} must exist in ${locale}`,
-        ).toBe(true);
+      for (const target of expectedDirect) {
+        expectLiveDocTarget(target, locale);
       }
 
       // Independent legacy bookmarks checked end-to-end through server + fragment redirects.
       const legacyBookmarks: readonly (readonly [string, string])[] = [
+        ["/docs/cli#quick-reference", "/docs/reference/cli"],
         ["/docs/cli#running-agents", "/docs/reference/cli#paseo-run"],
         ["/docs/cli#viewing-logs", "/docs/reference/cli#paseo-logs"],
         ["/docs/cli#schedules", "/docs/reference/cli#paseo-schedule"],
@@ -376,15 +376,7 @@ describe("legacy redirects", () => {
           getLegacyDocsFragmentRedirect(pathAfterServerRedirect, `#${rawHash!}`) ??
           `${pathAfterServerRedirect}#${rawHash!}`;
         expect(finalTarget).toBe(expectedTarget);
-
-        const [targetPath, targetHash] = finalTarget.split("#");
-        const targetSlug = targetPath === "/docs" ? "" : targetPath!.slice("/docs/".length);
-        const doc = getDoc(targetSlug, locale);
-        expect(doc, `bookmark ${bookmark} target must exist in ${locale}`).toBeDefined();
-        expect(
-          parseAnchorIds(doc!.content).has(targetHash!),
-          `bookmark ${bookmark} anchor ${targetHash} must exist in ${locale}`,
-        ).toBe(true);
+        expectLiveDocTarget(finalTarget, locale);
       }
     },
   );

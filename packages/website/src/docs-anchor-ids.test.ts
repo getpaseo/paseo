@@ -1,4 +1,4 @@
-import { parseFragment } from "parse5";
+import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
@@ -6,27 +6,27 @@ import { describe, expect, it } from "vitest";
 import { parseAnchorIds, parseCollapsibles, parseHeadings } from "~/docs";
 import { docsRehypePlugins, docsRemarkPlugins } from "~/docs-rehype";
 
-interface HtmlNode {
-  nodeName: string;
-  attrs?: Array<{ name: string; value: string }>;
-  childNodes?: HtmlNode[];
-  value?: string;
-}
+type Node = DefaultTreeAdapterMap["node"];
+type Element = DefaultTreeAdapterMap["element"];
 
-function findElements(node: HtmlNode, tagName: string): HtmlNode[] {
-  const results: HtmlNode[] = [];
-  if (node.nodeName === tagName) results.push(node);
-  for (const child of node.childNodes ?? []) results.push(...findElements(child, tagName));
+function findElements(root: Node, tagName: string): Element[] {
+  const results: Element[] = [];
+  function visit(node: Node): void {
+    if ("tagName" in node && node.tagName === tagName) results.push(node);
+    if ("childNodes" in node) node.childNodes.forEach(visit);
+  }
+  visit(root);
   return results;
 }
 
-function getAttr(node: HtmlNode, name: string): string | undefined {
-  return node.attrs?.find((attr) => attr.name === name)?.value;
+function getAttr(element: Element, name: string): string | undefined {
+  return element.attrs.find((attr) => attr.name === name)?.value;
 }
 
-function textContent(node: HtmlNode): string {
-  if (node.nodeName === "#text") return node.value ?? "";
-  return (node.childNodes ?? []).map(textContent).join("");
+function textContent(node: Node): string {
+  if ("value" in node && node.nodeName === "#text") return node.value;
+  if ("childNodes" in node) return node.childNodes.map(textContent).join("");
+  return "";
 }
 
 function render(markdown: string): string {
@@ -58,7 +58,7 @@ const TRANSLATED = [
 describe("{#id} anchors", () => {
   it("pin heading ids and leave no literal syntax in the page", () => {
     const html = render(TRANSLATED);
-    const fragment = parseFragment(html) as unknown as HtmlNode;
+    const fragment = parseFragment(html);
 
     const h2s = findElements(fragment, "h2");
     expect(h2s.map((el) => getAttr(el, "id"))).toEqual(["install", "配置"]);
