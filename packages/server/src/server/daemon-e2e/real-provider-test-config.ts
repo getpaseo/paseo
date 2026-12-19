@@ -142,7 +142,7 @@ export function createRealProviderClient(provider: RealProvider, logger: Logger)
       return new ClaudeAgentClient({ logger, runtimeSettings });
     case "codex":
       return new CodexAppServerAgentClient(logger, runtimeSettings, {
-        customProvider: {
+        providerInstance: {
           id: "codex-openrouter",
           label: "Codex OpenRouter",
           extends: "codex",

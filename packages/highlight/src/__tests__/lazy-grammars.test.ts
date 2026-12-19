@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createLanguageRegistry, once } from "../language-registry.js";
-import { getLanguageForFile, isLanguageSupported } from "../parsers.js";
+import { getGrammarForFile, isLanguageSupported } from "../grammars.js";
 import { highlightCode } from "../highlighter.js";
 import type { HighlightToken } from "../types.js";
 
@@ -101,7 +101,7 @@ describe("real grammars", () => {
   it("returns plain tokens for names that only exist on Object.prototype", () => {
     for (const filename of ["notes.constructor", "notes.__proto__", "notes.toString"]) {
       expect(isLanguageSupported(filename)).toBe(false);
-      expect(getLanguageForFile(filename)).toBeNull();
+      expect(getGrammarForFile(filename)).toBeNull();
       expect(highlightCode("hello", filename)).toEqual([[{ text: "hello", style: null }]]);
     }
   });

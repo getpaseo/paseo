@@ -1,10 +1,14 @@
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { type Animated, Text, View } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { SettingsCard, SettingsRow } from "@/components/settings";
 import { createCardRowGeometry } from "@/components/ui/control-geometry";
-import { SkeletonPulse, useSkeletonPulse } from "@/components/ui/skeleton";
+import {
+  SkeletonPulse,
+  type SkeletonPulseHandle,
+  useSkeletonPulse,
+} from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { useTimeAgo } from "@/hooks/use-time-ago";
 import { projectIconRadius } from "@/components/project-icon-view";
@@ -133,7 +137,7 @@ function SkeletonRows({ afterRows }: { afterRows: boolean }) {
   return rows.map((row, index) => <SkeletonRow key={row} pulse={pulse} bordered={index > 0} />);
 }
 
-function SkeletonRow({ pulse, bordered }: { pulse: Animated.Value; bordered: boolean }) {
+function SkeletonRow({ pulse, bordered }: { pulse: SkeletonPulseHandle; bordered: boolean }) {
   return (
     <View
       style={[styles.skeletonRow, bordered && styles.skeletonRowBorder]}

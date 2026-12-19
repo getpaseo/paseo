@@ -12,7 +12,8 @@ import {
   keymap,
   lineNumbers,
 } from "@codemirror/view";
-import { createCodeMirrorHighlightStyle, type HighlightStyle } from "@getpaseo/highlight";
+import type { HighlightStyle } from "@getpaseo/highlight/themes";
+import { createCodeMirrorHighlightStyle } from "./highlight-style";
 
 export interface EditorVisualTheme {
   colorScheme: "light" | "dark";

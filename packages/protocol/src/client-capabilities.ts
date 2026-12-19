@@ -34,6 +34,9 @@ export const CLIENT_CAPS = {
   // COMPAT(providerSubagents): added in v0.1.107. The daemon emits provider-owned
   // child descriptors and timelines only to clients that understand the new messages.
   providerSubagents: "provider_subagents",
+  // COMPAT(providerSubagentArchive): added in v0.23.0, remove after 2027-06-16 once client floor >= v0.23.0.
+  // Capable clients accept archivedAt on upserts; legacy clients receive remove when a provider child is archived.
+  providerSubagentArchive: "provider_subagent_archive",
   // COMPAT(projectedSubagentTimeline): added after v0.8.0, remove gates after 2027-03-14; retain wire capability.
   projectedSubagentTimeline: "projected_subagent_timeline",
   // COMPAT(projectUpdates): added in v0.1.109, remove gate after 2027-01-15.
@@ -86,6 +89,7 @@ export const CLIENT_CAPS = {
   // Clients without it keep the previous behavior: built-in checks are skipped and non-forced disposal refuses
   // to destroy dirty state (reporting directoryLeftBehind).
   workspaceArchiveWarnings: "workspace_archive_warnings",
+  deviceAuth: "device_auth",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];

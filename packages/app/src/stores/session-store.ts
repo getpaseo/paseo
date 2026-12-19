@@ -1,7 +1,6 @@
 import equal from "fast-deep-equal";
 import { create } from "zustand";
 import { subscribeWithSelector } from "zustand/middleware";
-import { clearUnarchiveAgentPendingForServer } from "./unarchive-agent-store";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ViewedTimelineOwner } from "@/timeline/viewed-timeline-sync";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
@@ -436,6 +435,8 @@ export interface DaemonServerInfo {
   passwordManagedByEnv?: boolean;
   localCredentialAuth?: boolean;
   permissions?: ServerInfoStatusPayload["permissions"];
+  /** The account this connection signed in as. A reconnect can sign in as another one. */
+  currentAccount?: ServerInfoStatusPayload["currentAccount"];
   capabilities?: ServerCapabilities;
   features?: ServerInfoStatusPayload["features"];
 }
@@ -459,6 +460,7 @@ export function toDaemonServerInfo(serverInfo: ServerInfoStatusPayload): DaemonS
       ? { localCredentialAuth: serverInfo.localCredentialAuth }
       : {}),
     ...(serverInfo.permissions ? { permissions: serverInfo.permissions } : {}),
+    ...(serverInfo.currentAccount ? { currentAccount: serverInfo.currentAccount } : {}),
     ...(serverInfo.capabilities ? { capabilities: serverInfo.capabilities } : {}),
     ...(serverInfo.features ? { features: serverInfo.features } : {}),
   };
@@ -1035,13 +1037,19 @@ function areServerInfoAuthFieldsEqual(
     nextPasswordManagedByEnv: boolean | undefined;
     nextLocalCredentialAuth: boolean | undefined;
     nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
+    nextCurrentAccount: ServerInfoStatusPayload["currentAccount"];
   },
 ): boolean {
+  const account = currentServerInfo.currentAccount;
+  const nextAccount = input.nextCurrentAccount;
   return (
     currentServerInfo.passwordConfigured === input.nextPasswordConfigured &&
     currentServerInfo.passwordManagedByEnv === input.nextPasswordManagedByEnv &&
     currentServerInfo.localCredentialAuth === input.nextLocalCredentialAuth &&
-    areServerInfoPermissionsEqual(currentServerInfo.permissions, input.nextPermissions)
+    areServerInfoPermissionsEqual(currentServerInfo.permissions, input.nextPermissions) &&
+    account?.id === nextAccount?.id &&
+    account?.label === nextAccount?.label &&
+    account?.avatarRevision === nextAccount?.avatarRevision
   );
 }
 
@@ -1055,6 +1063,7 @@ function isSessionServerInfoUnchanged(input: {
   nextPasswordManagedByEnv: boolean | undefined;
   nextLocalCredentialAuth: boolean | undefined;
   nextPermissions: ServerInfoStatusPayload["permissions"] | undefined;
+  nextCurrentAccount: ServerInfoStatusPayload["currentAccount"];
   nextCapabilities: ServerCapabilities | undefined;
   nextFeatures: ServerInfoStatusPayload["features"] | undefined;
   nextServerId: string;
@@ -1125,7 +1134,6 @@ export const useSessionStore = create<SessionStore>()(
       },
 
       clearSession: (serverId) => {
-        clearUnarchiveAgentPendingForServer(serverId);
         agentLastActivityCoalescer.flushNow();
         set((prev) => {
           const session = prev.sessions[serverId];
@@ -1216,6 +1224,7 @@ export const useSessionStore = create<SessionStore>()(
           const nextPasswordManagedByEnv = info.passwordManagedByEnv;
           const nextLocalCredentialAuth = info.localCredentialAuth;
           const nextPermissions = info.permissions;
+          const nextCurrentAccount = info.currentAccount;
           const nextCapabilities = info.capabilities;
           const nextFeatures = info.features;
 
@@ -1230,6 +1239,7 @@ export const useSessionStore = create<SessionStore>()(
               nextPasswordManagedByEnv,
               nextLocalCredentialAuth,
               nextPermissions,
+              nextCurrentAccount,
               nextCapabilities,
               nextFeatures,
               nextServerId: info.serverId,
@@ -1262,6 +1272,7 @@ export const useSessionStore = create<SessionStore>()(
                     ? { localCredentialAuth: nextLocalCredentialAuth }
                     : {}),
                   ...(nextPermissions ? { permissions: nextPermissions } : {}),
+                  ...(nextCurrentAccount ? { currentAccount: nextCurrentAccount } : {}),
                   ...(nextCapabilities ? { capabilities: nextCapabilities } : {}),
                   ...(nextFeatures ? { features: nextFeatures } : {}),
                 },

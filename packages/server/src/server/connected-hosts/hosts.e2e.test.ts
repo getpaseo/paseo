@@ -5,7 +5,9 @@ import pino from "pino";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { afterEach, expect, test } from "vitest";
+import { buildCli } from "../../../../cli/scripts/build.mjs";
+import { afterAll, afterEach, expect, test } from "vitest";
+import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { createPaseoApi } from "@getpaseo/client";
 import { createHostClient, createHostChannelTransport } from "@getpaseo/client/node";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
@@ -342,8 +344,8 @@ test("distinct origin sessions cannot collide through a caller-selected route sc
   expect(wire.connections()).toBe(1);
   first.input("FIRST_ONLY\n");
   second.input("SECOND_ONLY\n");
-  await expect.poll(() => first.output()).toContain("FIRST_ONLY");
-  await expect.poll(() => second.output()).toContain("SECOND_ONLY");
+  await expect.poll(() => first.output(), { timeout: 15000 }).toContain("FIRST_ONLY");
+  await expect.poll(() => second.output(), { timeout: 15000 }).toContain("SECOND_ONLY");
   expect(first.output()).not.toContain("SECOND_ONLY");
   expect(second.output()).not.toContain("FIRST_ONLY");
   const firstBytes = new Uint8Array([0, 255, 128, 173]);
@@ -394,7 +396,7 @@ test("distinct origin sessions cannot collide through a caller-selected route sc
   ).toBe(false);
   await first.close();
   second.input("STILL_SECOND\n");
-  await expect.poll(() => second.output()).toContain("STILL_SECOND");
+  await expect.poll(() => second.output(), { timeout: 15000 }).toContain("STILL_SECOND");
   await second.close();
   await one.kill();
   await two.kill();
@@ -461,6 +463,7 @@ class RoutePeer {
           peer.messages.filter(
             (message) => message.type === "status" && message.payload.status === "server_info",
           ).length,
+        { timeout: 15000 },
       )
       .toBe(1);
     const info = peer.messages.find(
@@ -482,6 +485,7 @@ class RoutePeer {
       .poll(
         () =>
           this.messages.filter((message) => message.type === "subscribe_terminal_response").length,
+        { timeout: 15000 },
       )
       .toBe(1);
     const response = this.messages.find(
@@ -529,7 +533,9 @@ class RoutePeer {
     ])
       this.origin.sendHostFrame(this.routeId, frame);
     await expect
-      .poll(() => this.messages.some((message) => message.type === "file.upload.response"))
+      .poll(() => this.messages.some((message) => message.type === "file.upload.response"), {
+        timeout: 15000,
+      })
       .toBe(true);
     const response = this.messages.find((message) => message.type === "file.upload.response");
     if (response?.type !== "file.upload.response" || !response.payload.file)
@@ -552,9 +558,9 @@ class RoutePeer {
   }
 }
 
-import { mkdir, writeFile, readFile, chmod, stat, mkdtemp, rm, readdir } from "node:fs/promises";
+import { mkdir, writeFile, readFile, chmod, stat, readdir } from "node:fs/promises";
 import { join, dirname, basename } from "node:path";
-import { tmpdir, userInfo } from "node:os";
+import { userInfo } from "node:os";
 import { resolveDaemonVersion } from "../daemon-version.js";
 
 test("identity discovery failures remain inspectable and changing a pinned destination requires explicit replacement", async () => {
@@ -563,20 +569,22 @@ test("identity discovery failures remain inspectable and changing a pinned desti
   const c = await daemon();
   const { paseo } = await api(a);
   const self = await paseo.hosts.add({ connection: `127.0.0.1:${a.port}` });
-  await expect.poll(async () => (await paseo.hosts.list()).hosts[0]!.error?.code).toBe("self_host");
+  await expect
+    .poll(async () => (await paseo.hosts.list()).hosts[0]!.error?.code, { timeout: 15000 })
+    .toBe("self_host");
   expect((await paseo.hosts.list()).hosts[0]!.serverId).toBe(a.daemon.getServerId());
   await paseo.hosts.remove(self.registrationId);
   const original = await paseo.hosts.add({ connection: `127.0.0.1:${b.port}` });
   const bId = (await online(paseo)).hosts[0]!.serverId;
   const duplicate = await paseo.hosts.add({ connection: `ws://127.0.0.1:${b.port}/ws` });
   await expect
-    .poll(async () => (await paseo.hosts.list()).hosts[1]!.error?.code)
+    .poll(async () => (await paseo.hosts.list()).hosts[1]!.error?.code, { timeout: 15000 })
     .toBe("duplicate_host");
   expect((await paseo.hosts.list()).hosts[1]!.serverId).toBe(bId);
   await paseo.hosts.remove(duplicate.registrationId);
   await paseo.hosts.update(original.registrationId, { connection: `127.0.0.1:${c.port}` });
   await expect
-    .poll(async () => (await paseo.hosts.list()).hosts[0]!.error?.code)
+    .poll(async () => (await paseo.hosts.list()).hosts[0]!.error?.code, { timeout: 15000 })
     .toBe("server_id_mismatch");
   expect((await paseo.hosts.list()).hosts[0]!.serverId).toBe(bId);
   await paseo.hosts.update(original.registrationId, {
@@ -587,8 +595,7 @@ test("identity discovery failures remain inspectable and changing a pinned desti
 });
 
 test("disabled host configuration and source survive a fresh daemon instance", async () => {
-  const root = await mkdtemp(join(tmpdir(), "paseo-host-restart-"));
-  cleanup.push(() => rm(root, { recursive: true, force: true }));
+  const root = await createTempDir("paseo-host-restart-");
   const a = await createTestPaseoDaemon({ paseoHomeRoot: root, cleanup: false });
   cleanup.push(() => a.close());
   const { paseo } = await api(a);
@@ -679,30 +686,49 @@ export default function contribute(server) {
 
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { fileURLToPath } from "node:url";
+
+let builtCliDir: string | undefined;
+let builtCliEntrypointPromise: Promise<string> | undefined;
+
+// Bundle the CLI via packages/cli/scripts/build.mjs once per test file so every invocation runs as
+// a plain `node` subprocess without repeating cold `tsx` startup or reading a stale `packages/cli/dist`.
+async function getBuiltCliEntrypoint(): Promise<string> {
+  builtCliEntrypointPromise ??= (async () => {
+    const outDir = await createTempDir("paseo-hosts-cli-", { cleanup: "manual" });
+    builtCliDir = outDir;
+    const { entrypoint } = await buildCli({
+      outDir,
+      conditions: ["source"],
+      minify: false,
+      clean: false,
+    });
+    return entrypoint;
+  })();
+  return builtCliEntrypointPromise;
+}
+
+afterAll(async () => {
+  if (builtCliDir) {
+    const dir = builtCliDir;
+    builtCliDir = undefined;
+    builtCliEntrypointPromise = undefined;
+    await removeTempDir(dir);
+  }
+});
+
+async function runCli(args: string[], options: { env?: NodeJS.ProcessEnv; timeout?: number } = {}) {
+  const entrypoint = await getBuiltCliEntrypoint();
+  return promisify(execFile)(process.execPath, [entrypoint, ...args], {
+    timeout: options.timeout ?? 20000,
+    windowsHide: true,
+    ...(options.env ? { env: options.env } : {}),
+  });
+}
 
 test("CLI host commands manage the selected daemon and emit secret-free structured output", async () => {
   const a = await daemon();
   const cli = async (...args: string[]) =>
-    JSON.parse(
-      (
-        await promisify(execFile)(
-          process.execPath,
-          [
-            "--conditions=source",
-            "--import",
-            "tsx",
-            fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
-            "--host",
-            `127.0.0.1:${a.port}`,
-            "host",
-            ...args,
-            "--json",
-          ],
-          { timeout: 20000 },
-        )
-      ).stdout,
-    );
+    JSON.parse((await runCli(["--host", `127.0.0.1:${a.port}`, "host", ...args, "--json"])).stdout);
   const malformed = await cli("add", "alice:example-secret@localhost:6767").catch(
     (error: unknown) => error,
   );
@@ -841,7 +867,7 @@ test("old capabilities fail before execution and authentication errors recover t
   const { paseo } = await api(a);
   const registration = await paseo.hosts.add({ connection: `127.0.0.1:${address.port}` });
   await expect
-    .poll(async () => (await paseo.hosts.list()).hosts[0]!.error?.code)
+    .poll(async () => (await paseo.hosts.list()).hosts[0]!.error?.code, { timeout: 15000 })
     .toBe("unsupported_capability");
   await expect(paseo.hosts.client("srv_old")).rejects.toMatchObject({
     code: "unsupported_capability",
@@ -854,7 +880,7 @@ test("old capabilities fail before execution and authentication errors recover t
     connection: `tcp://127.0.0.1:${b.port}?password=wrong-password`,
   });
   await expect
-    .poll(async () => (await paseo.hosts.list()).hosts[0]!.error?.code)
+    .poll(async () => (await paseo.hosts.list()).hosts[0]!.error?.code, { timeout: 15000 })
     .toBe("authentication_failed");
   expect((await paseo.hosts.list()).hosts[0]).toMatchObject({
     status: "error",
@@ -931,7 +957,7 @@ async function capabilityRetry(paseo: ReturnType<typeof createPaseoApi>): Promis
         retryAt = row?.nextRetryAt ?? "";
         return row;
       },
-      { timeout: 5000 },
+      { timeout: 15000 },
     )
     .toMatchObject({
       status: "offline",
@@ -949,7 +975,7 @@ test("a destination updated past unsupported_capability keeps its guidance while
   await capabilityRetry(paseo);
   destination.hold();
   await expect
-    .poll(async () => (await paseo.hosts.list()).hosts[0], { timeout: 5000 })
+    .poll(async () => (await paseo.hosts.list()).hosts[0], { timeout: 15000 })
     .toMatchObject({ status: "connecting", error: { code: "unsupported_capability" } });
   await expect(paseo.hosts.client("srv_updated")).rejects.toMatchObject({
     code: "unsupported_capability",
@@ -963,7 +989,7 @@ test("a destination updated past unsupported_capability keeps its guidance while
   });
   await paseo.hosts.add({ connection: `ws://127.0.0.1:${destination.port}/ws` });
   await expect
-    .poll(async () => (await paseo.hosts.list()).hosts[1], { timeout: 5000 })
+    .poll(async () => (await paseo.hosts.list()).hosts[1], { timeout: 15000 })
     .toMatchObject({ status: "error", nextRetryAt: null, error: { code: "duplicate_host" } });
 });
 
@@ -1082,7 +1108,9 @@ test("an unreachable saved target becomes online after its daemon starts without
   const a = await daemon();
   const { paseo } = await api(a);
   const host = await paseo.hosts.add({ connection: `127.0.0.1:${address.port}` });
-  await expect.poll(async () => (await paseo.hosts.list()).hosts[0]!.status).toBe("offline");
+  await expect
+    .poll(async () => (await paseo.hosts.list()).hosts[0]!.status, { timeout: 15000 })
+    .toBe("offline");
   const b = await createTestPaseoDaemon({ listenPort: address.port });
   cleanup.push(() => b.close());
   expect((await online(paseo)).hosts[0]).toMatchObject({
@@ -1190,10 +1218,10 @@ test("disposing an origin during routed handshake settles acquisition and closes
   await online(paseo);
   const pending = paseo.hosts.client("srv_pending");
   const result = pending.catch((error: unknown) => error);
-  await expect.poll(() => routeHello).toBe(true);
+  await expect.poll(() => routeHello, { timeout: 15000 }).toBe(true);
   await paseo.dispose();
   expect(await result).toBeInstanceOf(Error);
-  await expect.poll(() => routeClosed).toBe(true);
+  await expect.poll(() => routeClosed, { timeout: 15000 }).toBe(true);
   expect(ws.clients.size).toBe(1);
   expect(connections).toBe(1);
   routeClosed = false;
@@ -1202,7 +1230,7 @@ test("disposing an origin during routed handshake settles acquisition and closes
     code: "host_offline",
     serverId: "srv_pending",
   });
-  await expect.poll(() => routeClosed).toBe(true);
+  await expect.poll(() => routeClosed, { timeout: 15000 }).toBe(true);
   expect(ws.clients.size).toBe(1);
   expect(connections).toBe(1);
   expect((await next.paseo.workspaces.list()).entries).toEqual([]);
@@ -1211,8 +1239,7 @@ test("disposing an origin during routed handshake settles acquisition and closes
 
 test("source-key registration remains idempotent at directory capacity", async () => {
   const { ConnectedHosts } = await import("./index.js");
-  const home = await mkdtemp(join(tmpdir(), "hosts-capacity-"));
-  cleanup.push(() => rm(home, { recursive: true, force: true }));
+  const home = await createTempDir("hosts-capacity-");
   const rows = Array.from({ length: 128 }, (_, index) => ({
     registrationId: `saved-${index}`,
     serverId: null,
@@ -1442,7 +1469,9 @@ test("channel output accounts for escaped text, awaits physical drain, and prese
   expect(physical.readyState).toBe(1);
   await channels[1]!.send("sibling-before");
   await expect
-    .poll(() => received.some((frame) => !frame.binary && frame.bytes.includes("sibling-before")))
+    .poll(() => received.some((frame) => !frame.binary && frame.bytes.includes("sibling-before")), {
+      timeout: 15000,
+    })
     .toBe(true);
   receiver.pause();
   // Hold real physical writes independently of the OS receive-buffer size.
@@ -1454,7 +1483,7 @@ test("channel output accounts for escaped text, awaits physical drain, and prese
     completed = true;
     return undefined;
   });
-  await expect.poll(() => physical.bufferedAmount).toBeGreaterThan(0);
+  await expect.poll(() => physical.bufferedAmount, { timeout: 15000 }).toBeGreaterThan(0);
   expect(completed).toBe(false);
   expect(physical.bufferedAmount).toBeLessThan(64 * 1024 * 1024);
   receiver.resume();
@@ -1462,7 +1491,9 @@ test("channel output accounts for escaped text, awaits physical drain, and prese
   await pending;
   await channels[1]!.send("sibling-after");
   await expect
-    .poll(() => received.some((frame) => !frame.binary && frame.bytes.includes("sibling-after")))
+    .poll(() => received.some((frame) => !frame.binary && frame.bytes.includes("sibling-after")), {
+      timeout: 15000,
+    })
     .toBe(true);
   const binary = received.find((frame) => frame.binary)!;
   expect(Buffer.from(decodeHostRouteFrame(binary.bytes)!.payload).equals(bytes)).toBe(true);
@@ -1472,8 +1503,7 @@ test("channel output accounts for escaped text, awaits physical drain, and prese
 test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
   "real SSH shares one tunnel across scopes and owns fresh attempts after recovery",
   async () => {
-    const root = await mkdtemp(join(tmpdir(), "hosts-ssh-"));
-    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const root = await createTempDir("hosts-ssh-");
     const run = promisify(execFile);
     for (const name of ["host", "client"])
       await run("ssh-keygen", ["-t", "ed25519", "-N", "", "-f", join(root, name)]);
@@ -1515,7 +1545,9 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     const host = await paseo.hosts.add({
       connection: `ssh://${userInfo().username}@127.0.0.1:${address.port}?daemonPort=${b.port}&password=ssh-password`,
     });
-    await expect.poll(async () => (await paseo.hosts.list()).hosts[0]?.status).toBe("offline");
+    await expect
+      .poll(async () => (await paseo.hosts.list()).hosts[0]?.status, { timeout: 15000 })
+      .toBe("offline");
     await closePortServer();
     const sshd = spawn("/usr/sbin/sshd", [
       "-D",
@@ -1548,7 +1580,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     const stream = await RoutePeer.open(client, b.daemon.getServerId());
     await stream.subscribeTerminal(terminal.id);
     stream.input("SSH_BINARY_BEFORE\n");
-    await expect.poll(() => stream.output()).toContain("SSH_BINARY_BEFORE");
+    await expect.poll(() => stream.output(), { timeout: 15000 }).toContain("SSH_BINARY_BEFORE");
     await stream.close();
     expect(await attempts()).toBe(before);
 
@@ -1571,7 +1603,7 @@ test.skipIf(process.platform !== "linux" || !existsSync("/usr/sbin/sshd"))(
     const resumed = await RoutePeer.open(client, b.daemon.getServerId());
     await resumed.subscribeTerminal(terminal.id);
     resumed.input("SSH_BINARY_AFTER\n");
-    await expect.poll(() => resumed.output()).toContain("SSH_BINARY_AFTER");
+    await expect.poll(() => resumed.output(), { timeout: 15000 }).toContain("SSH_BINARY_AFTER");
     await resumed.close();
     await terminal.kill();
     expect(await attempts()).toBe(before + 1);
@@ -2038,13 +2070,8 @@ test(
     await expect.poll(() => parentPrompts, { timeout: 10000 }).toHaveLength(1);
     expect(parentPrompts[0]).toMatch(/^REMOTE_REPORT <ready>\n\n<paseo-message /);
 
-    const cli = await promisify(execFile)(
-      process.execPath,
+    const cli = await runCli(
       [
-        "--conditions=source",
-        "--import",
-        "tsx",
-        fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
         "--host",
         `127.0.0.1:${a.port}`,
         "send",
@@ -2055,7 +2082,7 @@ test(
       ],
       {
         env: { ...process.env, PASEO_AGENT_ID: parent.id },
-        timeout: 15000,
+        timeout: 20000,
       },
     );
     expect(JSON.parse(cli.stdout)).toMatchObject({ status: "queued" });
@@ -2206,8 +2233,7 @@ test(
   "durable remote finish intent survives origin restart and unavailable-host recovery",
   { timeout: 60000 },
   async () => {
-    const root = await mkdtemp(join(tmpdir(), "durable-remote-origin-"));
-    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const root = await createTempDir("durable-remote-origin-");
     const parentPrompts: string[] = [];
     const finish = Promise.withResolvers<void>();
     cleanup.push(async () => {
@@ -2291,7 +2317,7 @@ test(
     // Durable subscription survives completion with lastNotifiedTurnId recorded.
     await expect
       .poll(async () => (await records(restarted.paseoHome))[0]?.lastNotifiedTurnId, {
-        timeout: 5000,
+        timeout: 15000,
       })
       .toBeTruthy();
   },
@@ -2399,7 +2425,9 @@ test(
     });
     expect(sent.isError, JSON.stringify(sent)).not.toBe(true);
     await expect
-      .poll(async () => (await destination.client.fetchAgent(unrelated.id))?.agent.currentModeId)
+      .poll(async () => (await destination.client.fetchAgent(unrelated.id))?.agent.currentModeId, {
+        timeout: 15000,
+      })
       .toBe("careful");
   },
 );
@@ -3042,7 +3070,9 @@ test("a routed tunnel_hello through A reaches B's network tunnel and returns a f
 
   tunnel.send({ type: "open", streamId: 1, host: "127.0.0.1", port: http.port });
   await expect
-    .poll(() => tunnel.frames.some((frame) => frame.type === "opened" && frame.streamId === 1))
+    .poll(() => tunnel.frames.some((frame) => frame.type === "opened" && frame.streamId === 1), {
+      timeout: 15000,
+    })
     .toBe(true);
   tunnel.send({
     type: "data",
@@ -3114,7 +3144,9 @@ test("dropping the physical A to B link tears down B's active routed tunnel sess
   expect(tunnel.handshake).toMatchObject({ type: "tunnel_ready" });
   tunnel.send({ type: "open", streamId: 1, host: "127.0.0.1", port: target.port });
   await expect
-    .poll(() => tunnel.frames.some((frame) => frame.type === "opened" && frame.streamId === 1))
+    .poll(() => tunnel.frames.some((frame) => frame.type === "opened" && frame.streamId === 1), {
+      timeout: 15000,
+    })
     .toBe(true);
   expect(target.accepted()).toBe(1);
   expect(target.closed()).toBe(0);

@@ -3,6 +3,7 @@ import { View, type PointerEvent as RNPointerEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import {
+  resolveResizeHandleCursor,
   resolveResizeHandleInteraction,
   startResizeHandleDrag,
   type ResizeHandleDrag,
@@ -21,7 +22,8 @@ export interface ResizeHandleProps {
   groupId: string;
   index: number;
   sizes: number[];
-  containerSize: number;
+  /** Read when a drag starts, so a container that resizes continuously needs no React state. */
+  readContainerSize: () => number;
   onPreviewResizeSplit: (groupId: string, sizes: number[]) => void;
   onResizeSplit: (groupId: string, sizes: number[]) => void;
 }
@@ -47,7 +49,7 @@ export function ResizeHandle({
   groupId,
   index,
   sizes,
-  containerSize,
+  readContainerSize,
   onPreviewResizeSplit,
   onResizeSplit,
 }: ResizeHandleProps) {
@@ -69,6 +71,7 @@ export function ResizeHandle({
         return;
       }
 
+      const containerSize = readContainerSize();
       if (containerSize <= 0) {
         return;
       }
@@ -95,8 +98,7 @@ export function ResizeHandle({
       if (pointerStatesRef.current.size === 1) {
         cursorBeforeDragRef.current = document.body.style.cursor;
       }
-      const nextCursor = direction === "horizontal" ? "col-resize" : "row-resize";
-      document.body.style.cursor = nextCursor;
+      document.body.style.cursor = resolveResizeHandleCursor(direction);
       event.preventDefault();
       event.stopPropagation();
       const pointerCaptureElement = hitAreaElement;
@@ -151,7 +153,7 @@ export function ResizeHandle({
       window.addEventListener("pointerup", handlePointerUp);
       window.addEventListener("pointercancel", handlePointerUp);
     },
-    [containerSize, direction, groupId, index, onPreviewResizeSplit, onResizeSplit, sizes],
+    [direction, groupId, index, onPreviewResizeSplit, onResizeSplit, readContainerSize, sizes],
   );
 
   const touchGesture = useMemo(() => {
@@ -160,7 +162,7 @@ export function ResizeHandle({
       .onBegin((event) => {
         setDragging(true);
         touchStateRef.current = {
-          containerSize,
+          containerSize: readContainerSize(),
           pointerStart: direction === "horizontal" ? event.absoluteX : event.absoluteY,
           drag: startResizeHandleDrag({
             sizes,
@@ -191,7 +193,7 @@ export function ResizeHandle({
       : gesture
           .activeOffsetY([-SIDEBAR_RESIZE_ACTIVATION_OFFSET, SIDEBAR_RESIZE_ACTIVATION_OFFSET])
           .failOffsetX([-SIDEBAR_RESIZE_FAIL_OFFSET, SIDEBAR_RESIZE_FAIL_OFFSET]);
-  }, [containerSize, direction, groupId, index, onPreviewResizeSplit, onResizeSplit, sizes]);
+  }, [direction, groupId, index, onPreviewResizeSplit, onResizeSplit, readContainerSize, sizes]);
 
   const handlePointerEnter = useCallback(() => {
     hoverTimerRef.current = setTimeout(() => {
@@ -231,12 +233,8 @@ export function ResizeHandle({
         ...(direction === "horizontal"
           ? { left: hitAreaAlignment === "end" ? 0 : -5 }
           : { top: hitAreaAlignment === "end" ? 0 : -5 }),
-        ...(isWeb
-          ? {
-              cursor: direction === "horizontal" ? "col-resize" : "row-resize",
-              touchAction: "none",
-            }
-          : {}),
+        cursor: resolveResizeHandleCursor(direction),
+        ...(isWeb ? { touchAction: "none" } : {}),
       } as object,
     ],
     [direction, hitAreaAlignment],

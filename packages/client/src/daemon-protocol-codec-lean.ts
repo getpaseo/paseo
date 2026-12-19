@@ -51,6 +51,23 @@ function parseServerCapabilities(
   return value as ServerInfoStatusPayload["capabilities"];
 }
 
+function validateHelloRejectedOutbound(input: Record<string, unknown>): OutboundValidationResult {
+  if (typeof input.reason !== "string" || input.reason.length === 0) {
+    return { success: false, error: { message: "Invalid hello.rejected reason" } };
+  }
+  if (
+    input.accepts !== undefined &&
+    (!Array.isArray(input.accepts) ||
+      !input.accepts.every((entry) => typeof entry === "string" && entry.length > 0))
+  ) {
+    return { success: false, error: { message: "Invalid hello.rejected accepts" } };
+  }
+  if (input.message !== undefined && typeof input.message !== "string") {
+    return { success: false, error: { message: "Invalid hello.rejected message" } };
+  }
+  return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
+}
+
 function validateOutbound(input: unknown): OutboundValidationResult {
   if (!isRecord(input) || typeof input.type !== "string") {
     return { success: false, error: { message: "Invalid WebSocket message envelope" } };
@@ -64,21 +81,18 @@ function validateOutbound(input: unknown): OutboundValidationResult {
     }
     return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
   }
-  if (input.type === "hello.rejected") {
-    if (typeof input.reason !== "string" || input.reason.length === 0) {
-      return { success: false, error: { message: "Invalid hello.rejected reason" } };
-    }
+  if (input.type === "hello.challenge") {
     if (
-      input.accepts !== undefined &&
-      (!Array.isArray(input.accepts) ||
-        !input.accepts.every((entry) => typeof entry === "string" && entry.length > 0))
+      typeof input.nonce !== "string" ||
+      typeof input.daemonPublicKeyB64 !== "string" ||
+      (input.serverId !== undefined && typeof input.serverId !== "string")
     ) {
-      return { success: false, error: { message: "Invalid hello.rejected accepts" } };
-    }
-    if (input.message !== undefined && typeof input.message !== "string") {
-      return { success: false, error: { message: "Invalid hello.rejected message" } };
+      return { success: false, error: { message: "Invalid hello.challenge payload" } };
     }
     return { success: true, data: input as unknown as WSOutboundMessage, skipped: [] };
+  }
+  if (input.type === "hello.rejected") {
+    return validateHelloRejectedOutbound(input);
   }
   if (input.type === "session") {
     if (!isRecord(input.message) || typeof input.message.type !== "string") {

@@ -157,6 +157,46 @@ describe("plugin timeline rows", () => {
   });
 });
 
+describe("user message author", () => {
+  const author = { accountId: "alex", label: "Alex", avatarRevision: "custom:1" };
+
+  it("is kept when a prompt arrives from the timeline", () => {
+    const result = applyStreamEvent({
+      tail: [],
+      head: [],
+      event: {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "user_message", text: "hi", messageId: "m1", author },
+      },
+      timestamp: new Date("2026-08-15T10:00:01Z"),
+    });
+
+    expect(result.tail).toMatchObject([{ kind: "user_message", author }]);
+  });
+
+  it("is added to the sender's own pending prompt when the host confirms it", () => {
+    const pending = createUserMessage({
+      clientMessageId: "c1",
+      text: "hi",
+      timestamp: new Date("2026-08-15T10:00:00Z"),
+    });
+
+    const result = applyStreamEvent({
+      tail: [pending],
+      head: [],
+      event: {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "user_message", text: "hi", clientMessageId: "c1", messageId: "m1", author },
+      },
+      timestamp: new Date("2026-08-15T10:00:01Z"),
+    });
+
+    expect(result.tail).toMatchObject([{ kind: "user_message", clientMessageId: "c1", author }]);
+  });
+});
+
 describe("user message identity", () => {
   it("adopts canonical turn membership on an optimistic user message", () => {
     const optimistic = createUserMessage({
@@ -760,33 +800,44 @@ describe("stream reducer canonical tool calls", () => {
     });
   });
 
-  it("keeps repeated call ids in different turns as distinct timeline rows", () => {
-    const callId = "tool-reused-across-turns";
+  it("updates only the matching turn when two turns reuse a call id", () => {
+    const base = {
+      provider: "claude" as const,
+      callId: "shared",
+      name: "Task",
+    };
     const state = hydrateStreamState([
       {
         event: canonicalToolTimeline({
-          provider: "claude",
-          callId,
-          turnId: "autonomous-turn-1",
-          name: "Task",
+          ...base,
+          turnId: "first",
           status: "running",
         }),
-        timestamp: new Date("2025-01-01T09:00:00Z"),
+        timestamp: new Date(0),
       },
       {
         event: canonicalToolTimeline({
-          provider: "claude",
-          callId,
-          turnId: "autonomous-turn-2",
-          name: "Task",
+          ...base,
+          turnId: "second",
+          status: "running",
+        }),
+        timestamp: new Date(1),
+      },
+      {
+        event: canonicalToolTimeline({
+          ...base,
+          turnId: "second",
           status: "completed",
         }),
-        timestamp: new Date("2025-01-01T09:01:00Z"),
+        timestamp: new Date(2),
       },
     ]);
 
     const tools = state.filter(isAgentToolCallItem);
-    expect(tools.map((tool) => tool.turnId)).toEqual(["autonomous-turn-1", "autonomous-turn-2"]);
+    expect(tools.map((tool) => [tool.turnId, tool.payload.data.status])).toEqual([
+      ["first", "running"],
+      ["second", "completed"],
+    ]);
     expect(new Set(tools.map((tool) => tool.id)).size).toBe(2);
   });
 
