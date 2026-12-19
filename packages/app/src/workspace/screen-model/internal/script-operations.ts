@@ -49,6 +49,8 @@ export interface ScriptOperations extends Readable<ScriptOperationsState> {
   restart(script: ScriptTarget): void;
   openTunnel(script: ScriptTarget, providerId: string): void;
   closeTunnel(script: ScriptTarget): void;
+  /** Shows a script's terminal in the focused pane. Starting a script does the same. */
+  viewTerminal(terminalId: string): void;
 }
 
 export interface ScriptOperationsOwner extends ScriptOperations {
@@ -127,12 +129,16 @@ export function createScriptOperations(
     update({ pendingTerminalIds: new Set(next.keys()) });
   }
 
+  function viewTerminal(terminalId: string): void {
+    tabs.open({ kind: "terminal", terminalId }, { placement: FOCUSED_PANE_PLACEMENT });
+  }
+
   function recordStartedTerminal(terminalId: string): void {
     if (observer) {
       const { terminals } = observer.observation;
       setPendingTerminals(new Map(pendingTerminals).set(terminalId, terminals.listedAt));
     }
-    tabs.open({ kind: "terminal", terminalId }, { placement: FOCUSED_PANE_PLACEMENT });
+    viewTerminal(terminalId);
     if (observer) {
       host.scripts.refreshTerminals({
         ...target,
@@ -284,6 +290,7 @@ export function createScriptOperations(
         run: () => host.scripts.closeTunnel({ ...target, scriptName }),
       });
     },
+    viewTerminal,
     observe(observation) {
       if (isDisposed) {
         return () => {};

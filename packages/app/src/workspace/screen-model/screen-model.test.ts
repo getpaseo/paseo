@@ -112,7 +112,7 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
   // Script requests are held until the test answers them, oldest first.
   const scriptRequests: ScriptRequest[] = [];
   const pendingScriptReplies: Array<{
-    kind: ScriptRequest["kind"];
+    request: ScriptRequest;
     resolve: (value: { terminalId: string | null }) => void;
     reject: (error: Error) => void;
   }> = [];
@@ -139,7 +139,7 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
   function holdScriptRequest(request: ScriptRequest): Promise<{ terminalId: string | null }> {
     scriptRequests.push(request);
     return new Promise((resolve, reject) =>
-      pendingScriptReplies.push({ kind: request.kind, resolve, reject }),
+      pendingScriptReplies.push({ request, resolve, reject }),
     );
   }
 
@@ -309,12 +309,12 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     scriptRequests,
     refreshedTerminalLists,
     scriptFailures,
-    /** The daemon answers the oldest unanswered script request of `kind`. */
+    /** The daemon answers the oldest unanswered script request of `kind` and returns it. */
     answerScript(
       kind: ScriptRequest["kind"],
       outcome: { terminalId?: string | null } | { error: string } = {},
-    ) {
-      const index = pendingScriptReplies.findIndex((reply) => reply.kind === kind);
+    ): ScriptRequest {
+      const index = pendingScriptReplies.findIndex((reply) => reply.request.kind === kind);
       if (index === -1) {
         throw new Error(`no ${kind} request is waiting for the daemon`);
       }
@@ -324,6 +324,7 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       } else {
         pending.resolve({ terminalId: outcome.terminalId ?? null });
       }
+      return pending.request;
     },
     /** The daemon answers the oldest unanswered terminal create. */
     answerTerminalCreate(outcome: { terminalId: string } | { error: string }) {
@@ -1374,19 +1375,37 @@ function observation(
   return { scripts, terminals: { directory: "/repo", liveIds: [], listedAt: 1, ...terminals } };
 }
 
-/** Lets the model finish the promise work that follows an answered request. */
-function settle(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
-
 describe("WorkspaceScreenModel scripts", () => {
   function createScriptModel(workspaceId = "wks-1", layout = createTestLayoutStore()) {
     const ws = workspaceRef("srv-1", workspaceId);
     const fake = createFakeWorkspaceHost(layout);
     const model = createWorkspaceScreenModel(ws, fake.host);
+    /** The daemon answers the oldest request of `kind`, and the model has finished with it. */
     async function answer(...args: Parameters<typeof fake.answerScript>) {
-      fake.answerScript(...args);
-      await settle();
+      let isFinished: () => boolean = () => false;
+      const finished = new Promise<void>((resolve) => {
+        const unsubscribe = model.scripts.subscribe(() => {
+          if (isFinished()) {
+            unsubscribe();
+            resolve();
+          }
+        });
+      });
+      const request = fake.answerScript(...args);
+      isFinished = () => {
+        const state = model.scripts.getSnapshot();
+        switch (request.kind) {
+          case "start":
+            return !state.isStarting;
+          case "stop":
+            return !state.isStopping;
+          case "openTunnel":
+            return !state.openingTunnels.has(request.scriptName);
+          case "closeTunnel":
+            return !state.closingTunnels.has(request.scriptName);
+        }
+      };
+      await finished;
     }
     return { ws, fake, model, answer };
   }
@@ -1430,6 +1449,19 @@ describe("WorkspaceScreenModel scripts", () => {
 
     model.scripts.observe(observation([], { listedAt: 6 }));
     expect(model.scripts.getSnapshot().pendingTerminalIds).toEqual(new Set());
+  });
+
+  it("shows a script terminal in the focused pane, the same way a start does", async () => {
+    const { ws, fake, model, answer } = createScriptModel();
+
+    model.scripts.viewTerminal("term-view");
+    model.scripts.start("dev");
+    await answer("start", { terminalId: "term-dev" });
+
+    expect(paneTargets(fake, ws.key)).toEqual([
+      { kind: "terminal", terminalId: "term-view" },
+      { kind: "terminal", terminalId: "term-dev" },
+    ]);
   });
 
   it("tells the user a start failed and opens no tab", async () => {

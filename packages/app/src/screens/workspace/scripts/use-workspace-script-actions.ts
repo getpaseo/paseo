@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import * as Clipboard from "expo-clipboard";
 import { useTranslation } from "react-i18next";
 import type { TunnelProviderInfo } from "@getpaseo/protocol/tunnels";
@@ -11,7 +11,12 @@ import {
   resolveWorkspaceScriptLink,
   type WorkspaceScriptLinkTarget,
 } from "@/utils/workspace-script-links";
-import type { ScriptOperations, ScriptTarget } from "@/workspace/screen-model";
+import type {
+  ScriptOperations,
+  ScriptOperationsState,
+  ScriptTarget,
+} from "@/workspace/screen-model";
+import { resolveTunnelProvidersLoad, supportsWorkspaceScriptTunnels } from "./tunnel-support";
 
 type WorkspaceScript = WorkspaceDescriptor["scripts"][number];
 
@@ -43,6 +48,8 @@ export interface WorkspaceScriptActions {
 export interface UseWorkspaceScriptActionsInput {
   /** The workspace's script operations, from its screen model. They own every pending restart. */
   operations: ScriptOperations;
+  /** The current snapshot of `operations`, read by the screen that owns the subscription. */
+  operationsState: ScriptOperationsState;
   client: Pick<DaemonClient, "listTunnelProviders"> | null;
   serverId: string;
 }
@@ -55,17 +62,16 @@ const TUNNEL_PROVIDERS_STALE_MS = 15_000;
  */
 export function useWorkspaceScriptActions({
   operations,
+  operationsState: state,
   client,
   serverId,
 }: UseWorkspaceScriptActionsInput): WorkspaceScriptActions {
   const { t } = useTranslation();
   const toast = useToast();
   const activeConnection = useHostRuntimeSnapshot(serverId)?.activeConnection ?? null;
-  // COMPAT(workspaceScriptTunnels): added in v0.19.0, remove gate after 2027-06-01.
-  const supportsTunnels = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.features?.workspaceScriptTunnels === true,
+  const supportsTunnels = useSessionStore((store) =>
+    supportsWorkspaceScriptTunnels(store.sessions[serverId]),
   );
-  const state = useSyncExternalStore(operations.subscribe, operations.getSnapshot);
   const [tunnelProvidersRequested, setTunnelProvidersRequested] = useState(false);
 
   const tunnelProvidersQuery = useFetchQuery({
@@ -91,13 +97,17 @@ export function useWorkspaceScriptActions({
 
   const refetchTunnelProviders = tunnelProvidersQuery.refetch;
   const loadTunnelProviders = useCallback(() => {
-    if (!supportsTunnels || !client) return;
-    if (!tunnelProvidersRequestedRef.current) {
+    const load = resolveTunnelProvidersLoad({
+      supportsTunnels,
+      hasClient: client !== null,
+      requested: tunnelProvidersRequestedRef.current,
+      isFetching: tunnelProvidersFetchingRef.current,
+      needsRefresh: tunnelProvidersNeedsRefreshRef.current,
+    });
+    if (load === "request") {
       tunnelProvidersRequestedRef.current = true;
       setTunnelProvidersRequested(true);
-      return;
-    }
-    if (!tunnelProvidersFetchingRef.current && tunnelProvidersNeedsRefreshRef.current) {
+    } else if (load === "refetch") {
       void refetchTunnelProviders();
     }
   }, [client, refetchTunnelProviders, supportsTunnels]);

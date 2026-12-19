@@ -42,6 +42,7 @@ export function createWorkspaceScreenModel(
       restart: scripts.restart,
       openTunnel: scripts.openTunnel,
       closeTunnel: scripts.closeTunnel,
+      viewTerminal: scripts.viewTerminal,
     },
     bindScreen,
     dispose() {
