@@ -985,6 +985,7 @@ function WorkspaceScreenContent({
         fields={headerFields}
         paneTabs={paneTabs}
         liveTerminalIds={liveTerminalIds}
+        createTerminalDisabled={isTerminalCreateActive}
         explorerAction={explorerControls.compactAction}
         inDesktopTitlebar={explorerControls.inDesktopTitlebar}
         showWorkspaceSetup={showWorkspaceSetup}
@@ -996,6 +997,7 @@ function WorkspaceScreenContent({
       isRouteFocused,
       headerFields,
       liveTerminalIds,
+      isTerminalCreateActive,
       explorerControls.compactAction,
       explorerControls.inDesktopTitlebar,
       showWorkspaceSetup,

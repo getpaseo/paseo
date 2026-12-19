@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useCallback, useMemo, type ReactNode } from "react";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
 import type { WorkspaceCompactHeaderTabs } from "@/screens/workspace/adaptive-workspace-chrome";
@@ -8,14 +8,11 @@ import {
   WorkspaceWindowActions,
 } from "@/screens/workspace/compact-workspace-header";
 import { WorkspaceHeaderMenuMobile } from "@/screens/workspace/workspace-header-menu";
-import { WorkspaceHeaderProjectRow } from "@/screens/workspace/workspace-header-project-row";
-import { getWorkspaceScripts } from "@/screens/workspace/workspace-selectors";
 import { usePanelStore } from "@/stores/panel-store";
-import { useWorkspace } from "@/stores/session-store-hooks";
 import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
 import { useCanReopenClosedWorkspaceTab } from "@/workspace-tabs/close";
 import type { WorkspaceHeaderFields } from "./header-fields";
-import { useHeaderMenuActions, useHeaderScriptActions } from "./use-header-bindings";
+import { useHeaderMenuActions, useHeaderProjectRow, useHeaderScripts } from "./use-header-bindings";
 
 export interface WorkspaceCompactHeaderProps {
   /** `"full"` draws only the window actions, for layouts showing the full header. */
@@ -25,6 +22,7 @@ export interface WorkspaceCompactHeaderProps {
   /** The presented pane's tabs, or `null` above a split, whose panes keep their tab rails. */
   paneTabs: WorkspaceCompactHeaderTabs | null;
   liveTerminalIds: readonly string[];
+  createTerminalDisabled: boolean;
   explorerAction: ReactNode;
   inDesktopTitlebar: boolean;
   showWorkspaceSetup: boolean;
@@ -32,13 +30,17 @@ export interface WorkspaceCompactHeaderProps {
   onReloadAgent: (agentId: string) => Promise<void> | void;
 }
 
-/** The compact header of the enclosing workspace. */
+/**
+ * The compact header of the enclosing workspace. Its action slots can render in the window bar,
+ * through a portal that drops the workspace providers: pass them everything they need.
+ */
 export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
   headerVariant,
   isFocused,
   fields,
   paneTabs,
   liveTerminalIds,
+  createTerminalDisabled,
   explorerAction,
   inDesktopTitlebar,
   showWorkspaceSetup,
@@ -47,7 +49,7 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
 }: WorkspaceCompactHeaderProps) {
   const workspace = useWorkspaceRef();
   const { serverId } = workspace;
-  const { commands } = useWorkspaceScreenModel();
+  const { commands, dialogs } = useWorkspaceScreenModel();
   const isCompact = useIsCompactFormFactor();
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
@@ -56,9 +58,8 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
     showWorkspaceSetup,
     onOpenSetupTab,
   });
-  const createTerminalDisabled = useIsCreatingTerminal();
   const canReopenClosedTab = useCanReopenClosedWorkspaceTab(workspace.key);
-  const scripts = useMenuScripts(liveTerminalIds);
+  const scripts = useHeaderScripts(liveTerminalIds);
   const renderWindowActions = useCallback(
     (actions: ReactNode) => (
       <WorkspaceWindowActions isFocused={isFocused} isCompact={isCompact}>
@@ -68,27 +69,32 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
     [isFocused, isCompact],
   );
 
-  const subtitle = useMemo(
-    () => (
-      <WorkspaceHeaderProjectRow
-        subtitle={fields.subtitle}
-        isSubtitleDistinct={fields.isSubtitleDistinct}
-        serverId={serverId}
-      />
-    ),
-    [fields.subtitle, fields.isSubtitleDistinct, serverId],
-  );
+  const subtitle = useHeaderProjectRow(fields);
   const hostNotice = useMemo(() => <HostRefusalHeaderButton serverId={serverId} />, [serverId]);
   const tabSwitcher = useMemo(
     () =>
       paneTabs ? (
-        <CompactTabSwitcher
-          paneTabs={paneTabs}
+        <MobileWorkspaceTabSwitcher
+          paneId={paneTabs.actions.pane?.id}
+          tabs={paneTabs.tabs}
+          activeTabKey={paneTabs.activeTabKey}
+          workspace={workspace}
+          onSelectSwitcherTab={commands.tabs.reveal}
           createTerminalDisabled={createTerminalDisabled}
+          onCreateDraftTab={commands.create.draft}
+          onCreateTerminal={commands.create.terminal}
+          onCopyResumeCommand={commands.copy.resumeCommand}
+          onCopyAgentId={commands.copy.agentId}
+          onCopyTerminalId={commands.copy.terminalId}
           onReloadAgent={onReloadAgent}
+          onRenameTab={dialogs.openRenameTab}
+          onCloseTab={commands.tabs.close}
+          onCloseTabsAbove={paneTabs.actions.closeAbove}
+          onCloseTabsBelow={paneTabs.actions.closeBelow}
+          onCloseOtherTabs={paneTabs.actions.closeOthers}
         />
       ) : null,
-    [paneTabs, createTerminalDisabled, onReloadAgent],
+    [paneTabs, workspace, commands, dialogs, createTerminalDisabled, onReloadAgent],
   );
   const showCreateBrowserTab = commands.create.isBrowserSupported();
   const menu = useMemo(
@@ -136,61 +142,3 @@ export const WorkspaceCompactHeader = memo(function WorkspaceCompactHeader({
     />
   );
 });
-
-function CompactTabSwitcher({
-  paneTabs,
-  createTerminalDisabled,
-  onReloadAgent,
-}: {
-  paneTabs: WorkspaceCompactHeaderTabs;
-  createTerminalDisabled: boolean;
-  onReloadAgent: (agentId: string) => Promise<void> | void;
-}) {
-  const workspace = useWorkspaceRef();
-  const { commands, dialogs } = useWorkspaceScreenModel();
-  const { tabs, activeTabKey, actions } = paneTabs;
-  return (
-    <MobileWorkspaceTabSwitcher
-      paneId={actions.pane?.id}
-      tabs={tabs}
-      activeTabKey={activeTabKey}
-      workspace={workspace}
-      onSelectSwitcherTab={commands.tabs.reveal}
-      createTerminalDisabled={createTerminalDisabled}
-      onCreateDraftTab={commands.create.draft}
-      onCreateTerminal={commands.create.terminal}
-      onCopyResumeCommand={commands.copy.resumeCommand}
-      onCopyAgentId={commands.copy.agentId}
-      onCopyTerminalId={commands.copy.terminalId}
-      onReloadAgent={onReloadAgent}
-      onRenameTab={dialogs.openRenameTab}
-      onCloseTab={commands.tabs.close}
-      onCloseTabsAbove={actions.closeAbove}
-      onCloseTabsBelow={actions.closeBelow}
-      onCloseOtherTabs={actions.closeOthers}
-    />
-  );
-}
-
-function useIsCreatingTerminal(): boolean {
-  const { terminals } = useWorkspaceScreenModel();
-  return useSyncExternalStore(terminals.subscribe, terminals.getSnapshot).tag !== "idle";
-}
-
-/** What the compact menu's Scripts page binds to. */
-function useMenuScripts(liveTerminalIds: readonly string[]) {
-  const { serverId, workspaceId } = useWorkspaceRef();
-  const { commands, scripts } = useWorkspaceScreenModel();
-  const workspaceScripts = getWorkspaceScripts(useWorkspace(serverId, workspaceId));
-  const actions = useHeaderScriptActions();
-  return useMemo(
-    () => ({
-      actions,
-      scripts: workspaceScripts,
-      liveTerminalIds,
-      onViewTerminal: scripts.viewTerminal,
-      onOpenUrlInBrowserTab: commands.create.browserUrl,
-    }),
-    [actions, workspaceScripts, liveTerminalIds, scripts, commands],
-  );
-}

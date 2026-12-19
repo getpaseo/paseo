@@ -6,18 +6,17 @@ import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
 import { PluginHeaderButtons } from "@/plugins";
 import { WorkspaceScriptsButton } from "@/screens/workspace/scripts";
 import { WorkspaceHeaderMenuDesktop } from "@/screens/workspace/workspace-header-menu";
-import { WorkspaceHeaderProjectRow } from "@/screens/workspace/workspace-header-project-row";
 import { getWorkspaceDirectory } from "@/screens/workspace/workspace-selectors";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useCenterChromeLayout } from "@/shell-layout/provider";
 import { usePanelStore } from "@/stores/panel-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { resolveWorkspaceActionPlacement, useWindowLayout } from "@/window-layout";
-import { useWorkspaceRef, useWorkspaceScreenModel } from "@/workspace/context";
+import { useWorkspaceRef } from "@/workspace/context";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
 import { WorkspaceOpenInEditorButton } from "@/workspace/open-in-editor/button";
 import type { WorkspaceHeaderFields } from "./header-fields";
-import { useHeaderMenuActions, useHeaderScriptActions } from "./use-header-bindings";
+import { useHeaderMenuActions, useHeaderProjectRow, useHeaderScripts } from "./use-header-bindings";
 import { WorkspaceHeaderBar } from "./workspace-header-bar";
 
 const SIDEBAR_MENU_TOGGLE = <SidebarMenuToggle />;
@@ -43,7 +42,6 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
 }: WorkspaceHeaderProps) {
   const workspace = useWorkspaceRef();
   const { serverId, workspaceId } = workspace;
-  const { commands, scripts } = useWorkspaceScreenModel();
   const isCompact = useIsCompactFormFactor();
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const actionsInBar = useCenterChromeLayout().actionsPlacement === "vertical-bar";
@@ -56,18 +54,8 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
     showWorkspaceSetup,
     onOpenSetupTab,
   });
-  const scriptActions = useHeaderScriptActions();
-
-  const subtitle = useMemo(
-    () => (
-      <WorkspaceHeaderProjectRow
-        subtitle={fields.subtitle}
-        isSubtitleDistinct={fields.isSubtitleDistinct}
-        serverId={serverId}
-      />
-    ),
-    [fields.subtitle, fields.isSubtitleDistinct, serverId],
-  );
+  const scripts = useHeaderScripts(liveTerminalIds);
+  const subtitle = useHeaderProjectRow(fields);
   const menu = useMemo(
     () =>
       menuInBar ? null : <WorkspaceHeaderMenuDesktop workspace={workspace} {...menuActions} />,
@@ -78,16 +66,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
       <>
         {actionsInBar ? null : <HostRefusalHeaderButton serverId={serverId} />}
         <PluginHeaderButtons serverId={serverId} workspaceId={workspaceId} />
-        {descriptor && descriptor.scripts.length > 0 ? (
-          <WorkspaceScriptsButton
-            actions={scriptActions}
-            scripts={descriptor.scripts}
-            liveTerminalIds={liveTerminalIds}
-            onViewTerminal={scripts.viewTerminal}
-            onOpenUrlInBrowserTab={commands.create.browserUrl}
-            hideLabels
-          />
-        ) : null}
+        {scripts.scripts.length > 0 ? <WorkspaceScriptsButton {...scripts} hideLabels /> : null}
         {workspaceDirectory ? (
           <>
             <WorkspaceOpenInEditorButton
@@ -112,10 +91,7 @@ export const WorkspaceHeader = memo(function WorkspaceHeader({
       serverId,
       workspaceId,
       descriptor,
-      scriptActions,
-      liveTerminalIds,
       scripts,
-      commands,
       workspaceDirectory,
       activeFile,
       explorerAction,
