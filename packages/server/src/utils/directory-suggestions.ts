@@ -162,6 +162,8 @@ const IGNORED_DIRECTORY_NAMES = new Set([
 ]);
 const directoryListCache = new Map<string, DirectoryListCacheEntry>();
 const gitIgnoredPathsCache = new Map<string, GitIgnoredPathsCacheEntry>();
+// Repositories inside ignored repositories are followed this many levels down.
+const MAX_NESTED_REPOSITORY_DEPTH = 2;
 
 // Discovery and retrieval filter differently, on purpose. Discovery — anything that ranks or
 // browses candidates the caller has not named — drops gitignored and hidden entries, so pickers
@@ -873,21 +875,7 @@ async function loadGitIgnoredPaths(root: string): Promise<Set<string>> {
   const cached = gitIgnoredPathsCache.get(root);
   if (cached && cached.expiresAt > now) return cached.paths;
 
-  const paths = runGitCommand(["ls-files", "-o", "-i", "--directory", "--exclude-standard", "-z"], {
-    cwd: root,
-    envOverlay: { GIT_OPTIONAL_LOCKS: "0" },
-    timeout: 10_000,
-  })
-    .then(
-      (result) =>
-        new Set(
-          result.stdout
-            .split("\0")
-            .filter(Boolean)
-            .map((relativePath) => path.resolve(root, relativePath.replace(/\/$/, ""))),
-        ),
-    )
-    .catch(() => new Set<string>());
+  const paths = listGitIgnoredPaths(root).catch(() => new Set<string>());
 
   gitIgnoredPathsCache.set(root, {
     expiresAt: now + GIT_IGNORED_PATHS_CACHE_TTL_MS,
@@ -895,6 +883,34 @@ async function loadGitIgnoredPaths(root: string): Promise<Set<string>> {
   });
   pruneGitIgnoredPathsCache(now);
   return paths;
+}
+
+// An ignored directory that is itself a Git repository is someone's code checked out inside the
+// workspace (a workspace of several repositories ignores each one to keep its own status clean),
+// not build output, so it stays searchable. Its own ignore rules then apply inside it.
+async function listGitIgnoredPaths(root: string, depth = 0): Promise<Set<string>> {
+  const result = await runGitCommand(
+    ["ls-files", "-o", "-i", "--directory", "--exclude-standard", "-z"],
+    { cwd: root, envOverlay: { GIT_OPTIONAL_LOCKS: "0" }, timeout: 10_000 },
+  );
+  const ignored = new Set<string>();
+  for (const relativePath of result.stdout.split("\0").filter(Boolean)) {
+    const absolutePath = path.resolve(root, relativePath.replace(/\/$/, ""));
+    if (!relativePath.endsWith("/") || depth >= MAX_NESTED_REPOSITORY_DEPTH) {
+      ignored.add(absolutePath);
+      continue;
+    }
+    const nestedGit = await lstat(path.join(absolutePath, ".git")).catch(() => null);
+    if (!nestedGit) {
+      ignored.add(absolutePath);
+      continue;
+    }
+    const nested = await listGitIgnoredPaths(absolutePath, depth + 1).catch(
+      () => new Set<string>(),
+    );
+    for (const nestedPath of nested) ignored.add(nestedPath);
+  }
+  return ignored;
 }
 
 function pruneGitIgnoredPathsCache(now: number): void {
