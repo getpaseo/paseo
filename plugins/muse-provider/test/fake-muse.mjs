@@ -483,8 +483,9 @@ function parityDelivery(message) {
       method: "view/gap",
       params: { sessionId: message.params.sessionId, after: "", next: message.params.viewCursor },
     });
-  // A silent host answers the command and then sends nothing on the live view. Any later
-  // notification would restart the plugin's silence timer at an arbitrary point of the test's clock.
+  // A silent host answers the command and then replays no recorded notification on the live view.
+  // A late one would restart the plugin's silence timer at an arbitrary point of the test's clock.
+  // Notifications a test injects itself, such as projectChildApproval(), still go out.
   if (process.env.MUSE_TEST_SILENT && message.method && message.id === undefined) return true;
   if (
     process.env.MUSE_TEST_GAP &&
