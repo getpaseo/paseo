@@ -42,6 +42,10 @@ const INBOUND_PERMISSION = {
   "mcp_server.credentials.revoke.request": "access.manage",
   "mcp_server.approvals.decide.request": "access.manage",
   "mcp_server.approval_codes.create.request": "access.manage",
+  // Local authority is intentionally null for host routes: ConnectedHostSession forwards the
+  // caller's permissions to the remote host (connected-hosts/session.ts), and the remote daemon
+  // enforces the ceiling with applySessionPermissionCeiling (websocket-server.ts). A routed
+  // session cannot open another hop.
   "hosts.link.open.request": null,
   "hosts.link.ack.request": null,
   "hosts.route.open.request": null,
@@ -219,9 +223,9 @@ const INBOUND_PERMISSION = {
   project_icon_request: "workspace.read",
   "provider.installation.inspect.request": "daemon.read",
   "provider.installation.check_updates.request": "daemon.read",
-  // Runs the provider's updater on the host.
+  // Runs the provider's updater on the host and observes its output.
   "provider.installation.update.request": "daemon.manage",
-  "provider.installation.update.subscribe.request": "daemon.read",
+  "provider.installation.update.subscribe.request": "daemon.manage",
   "provider.instance.secrets.set.request": "daemon.manage",
   "provider.usage.list.request": "daemon.read",
   "usage.list_reports.request": "daemon.read",
@@ -336,6 +340,9 @@ const OUTBOUND_PERMISSION = {
   "mcp_server.credentials.revoke.response": "access.manage",
   "mcp_server.approvals.decide.response": "access.manage",
   "mcp_server.approval_codes.create.response": "access.manage",
+  // Mirrors the inbound hosts.route.* entries: connected-hosts/session.ts forwards the caller
+  // permissions, and the remote daemon enforces the ceiling with applySessionPermissionCeiling
+  // (websocket-server.ts).
   "hosts.link.open.response": null,
   "hosts.route.open.response": null,
   "hosts.route.frame": null,
@@ -539,10 +546,10 @@ const OUTBOUND_PERMISSION = {
   "provider.installation.inspect.response": "daemon.read",
   "provider.installation.check_updates.response": "daemon.read",
   "provider.installation.update.response": "daemon.manage",
-  "provider.installation.update.subscribe.response": "daemon.read",
+  "provider.installation.update.subscribe.response": "daemon.manage",
   "provider.instance.secrets.set.response": "daemon.manage",
-  "provider.installation.update.progress": "daemon.read",
-  "provider.installation.update.cleared": "daemon.read",
+  "provider.installation.update.progress": "daemon.manage",
+  "provider.installation.update.cleared": "daemon.manage",
   "provider.usage.list.response": "daemon.read",
   "usage.list_reports.update": "daemon.read",
   "usage.list_reports.response": "daemon.read",
