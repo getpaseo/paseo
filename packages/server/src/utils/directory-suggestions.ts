@@ -422,11 +422,11 @@ async function searchTree(
 ): Promise<RankedEntry[]> {
   if (!(input.maxEntriesScanned > 0)) return [];
   const visited = new Set<string>([start.resolvedPath]);
-  const branches = walkChildren({ parent: start, depth: 1, input, visited });
+  const entries = walkChildren({ parent: start, depth: 1, input, visited });
   const ranked = input.found;
   let scanned = 0;
   const threshold = input.confidentResultScanThreshold;
-  for await (const entry of roundRobin(branches)) {
+  for await (const entry of entries) {
     scanned += 1;
     if (shouldSuggest(entry, input)) ranked.push(rank(entry, input));
     if (
@@ -446,48 +446,37 @@ async function* walkBranch(
   input: SearchInput,
   visited: Set<string>,
 ): AsyncGenerator<TraversedEntry> {
-  yield entry;
-  if (
-    entry.kind !== "directory" ||
-    visited.has(entry.resolvedPath) ||
-    entry.depth >= input.maxDepth
-  )
-    return;
+  if (visited.has(entry.resolvedPath)) return;
   visited.add(entry.resolvedPath);
-  yield* roundRobin(walkChildren({ parent: entry, depth: entry.depth + 1, input, visited }));
+  yield* walkChildren({ parent: entry, depth: entry.depth + 1, input, visited });
 }
 
-// Create a child's path and iterator only when its branch gets a turn. Eagerly constructing every
-// sibling's subtree retained hundreds of thousands of unvisited children beyond the scan budget.
 async function* walkChildren({
   parent,
   depth,
   input,
   visited,
-}: WalkChildrenOptions): AsyncGenerator<AsyncGenerator<TraversedEntry>> {
+}: WalkChildrenOptions): AsyncGenerator<TraversedEntry> {
+  let branches: AsyncGenerator<TraversedEntry>[] = [];
   for await (const child of readChildren(parent.resolvedPath, input)) {
     if (!staysInsideRoot(child, input.root) || !shouldDiscover(child, input)) continue;
-    yield walkBranch(
-      { ...child, visiblePath: path.join(parent.visiblePath, child.name), depth },
-      input,
-      visited,
-    );
+    const entry = { ...child, visiblePath: path.join(parent.visiblePath, child.name), depth };
+    yield entry;
+    if (entry.kind === "directory" && depth < input.maxDepth) {
+      branches.push(walkBranch(entry, input, visited));
+    }
   }
-}
 
-async function* roundRobin<T>(branches: AsyncIterable<AsyncGenerator<T>>): AsyncGenerator<T> {
-  let active: AsyncIterable<AsyncGenerator<T>> | Array<AsyncGenerator<T>> = branches;
-  while (true) {
-    const nextRound: Array<AsyncGenerator<T>> = [];
-    for await (const branch of active) {
+  while (branches.length) {
+    const nextRound: AsyncGenerator<TraversedEntry>[] = [];
+    for (const branch of branches) {
       const next = await branch.next();
       if (!next.done) {
         nextRound.push(branch);
         yield next.value;
       }
     }
-    if (!nextRound.length) return;
-    active = nextRound;
+    branches = nextRound;
   }
 }
 
