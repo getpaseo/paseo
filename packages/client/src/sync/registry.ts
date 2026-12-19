@@ -179,6 +179,8 @@ interface Entry extends Partition {
   unobserve: (() => void) | null;
   /** Live frames held while a catch-up read runs; `null` when none runs. */
   pending: SyncUpdatePayload<unknown>[] | null;
+  /** Serialized bytes held in `pending`; meaningful only while `pending` is non-null. */
+  pendingBytes: number;
   /** Bumped on disconnect and teardown so late results of older reads are dropped. */
   generation: number;
   /** Monotonic counter incremented before every sync request sent for this entry. */
@@ -189,6 +191,28 @@ interface Entry extends Partition {
 
 const DEFAULT_BACKOFF: SyncBackoff = { initialMs: 1_000, maxMs: 30_000 };
 const DEFAULT_CACHE_ENTRIES = 64;
+
+/**
+ * Bounds on frames held in `entry.pending` during one catch-up. A catch-up page can take the
+ * host's 60s RPC timeout and page repeatedly, so a busy daemon could otherwise grow the hold
+ * without limit. Exceeding either budget fails the entry into the normal backoff resubscribe,
+ * which re-syncs from the cursor. 1024 frames is 8x the 128-frame bootstrap buffer in
+ * `connection/owned.ts` (a far shorter window); 4 MiB stays well under one 32 MiB relay frame.
+ */
+export const MAX_PENDING_FRAMES = 1024;
+export const MAX_PENDING_BYTES = 4 * 1024 * 1024;
+const pendingEncoder = new TextEncoder();
+
+/** Retained size of one held frame: UTF-8 bytes of its JSON form, as measured in daemon-client-core. */
+function pendingFrameBytes(frame: SyncUpdatePayload<unknown>): number {
+  return pendingEncoder.encode(JSON.stringify(frame)).byteLength;
+}
+
+function pendingHoldError(): Error {
+  return new Error(
+    `Sync pending hold exceeded ${MAX_PENDING_FRAMES} frames or ${MAX_PENDING_BYTES} bytes during catch-up`,
+  );
+}
 const NO_PENDING: ReadonlySet<string> = Object.freeze(new Set<string>());
 const LOADING: SyncSnapshot<never> = Object.freeze({
   status: "loading",
@@ -292,6 +316,7 @@ export class SyncedStoreRegistry {
     for (const entry of this.entries.values()) {
       entry.generation += 1;
       entry.pending = null;
+      entry.pendingBytes = 0;
       this.clearRetry(entry);
       if (entry.snapshot.status === "error" && !entry.sub) continue;
       this.setSnapshot(entry, { status: entry.view ? "stale" : "loading", loadingOlder: false });
@@ -361,6 +386,7 @@ export class SyncedStoreRegistry {
       sub: null,
       unobserve: null,
       pending: null,
+      pendingBytes: 0,
       generation: 0,
       syncRequestSeq: 0,
       backoffMs: this.backoff.initialMs,
@@ -443,7 +469,16 @@ export class SyncedStoreRegistry {
 
   private receiveFrame(entry: Entry, frame: SyncUpdatePayload<unknown>): void {
     if (entry.pending) {
+      const bytes = pendingFrameBytes(frame);
+      if (
+        entry.pending.length >= MAX_PENDING_FRAMES ||
+        entry.pendingBytes + bytes > MAX_PENDING_BYTES
+      ) {
+        this.fail(entry, pendingHoldError());
+        return;
+      }
       entry.pending.push(frame);
+      entry.pendingBytes += bytes;
       return;
     }
     const view = entry.view;
@@ -451,7 +486,13 @@ export class SyncedStoreRegistry {
     const { cursor } = view;
     if (frame.epoch === cursor.epoch && frame.seq <= cursor.afterSeq) return;
     if (frame.epoch !== cursor.epoch || frame.prevSeq > cursor.afterSeq) {
+      const bytes = pendingFrameBytes(frame);
+      if (bytes > MAX_PENDING_BYTES) {
+        this.fail(entry, pendingHoldError());
+        return;
+      }
       entry.pending = [frame];
+      entry.pendingBytes = bytes;
       void this.catchUp(entry);
       return;
     }
@@ -468,6 +509,7 @@ export class SyncedStoreRegistry {
 
   /** Reads `after` pages until the host has nothing newer, then replays held live frames. */
   private async catchUp(entry: Entry): Promise<void> {
+    if (!entry.pending) entry.pendingBytes = 0;
     entry.pending ??= [];
     const generation = entry.generation;
     try {
@@ -483,6 +525,7 @@ export class SyncedStoreRegistry {
       } while (payload.sync?.hasNewer || this.hasUnreconciledCommit(entry.key, requestSeq));
       const held = entry.pending ?? [];
       entry.pending = null;
+      entry.pendingBytes = 0;
       this.setSnapshot(entry, { status: "ready", error: null });
       for (const frame of held) {
         if (frame.epoch === view.cursor.epoch) this.receiveFrame(entry, frame);
@@ -561,6 +604,7 @@ export class SyncedStoreRegistry {
     entry.unobserve?.();
     entry.unobserve = null;
     entry.pending = null;
+    entry.pendingBytes = 0;
     entry.generation += 1;
     void sub?.release().catch(() => undefined);
     const failure = error instanceof Error ? error : new Error(String(error));
@@ -573,6 +617,7 @@ export class SyncedStoreRegistry {
       return;
     }
     this.setSnapshot(entry, { status: "error", error: failure, loadingOlder: false });
+    this.clearRetry(entry);
     const delay = entry.backoffMs;
     entry.backoffMs = Math.min(entry.backoffMs * 2, this.backoff.maxMs);
     entry.retryTimer = setTimeout(() => {
@@ -587,6 +632,7 @@ export class SyncedStoreRegistry {
     entry.generation += 1;
     entry.listeners.clear();
     entry.pending = null;
+    entry.pendingBytes = 0;
     this.clearRetry(entry);
     entry.unobserve?.();
     entry.unobserve = null;

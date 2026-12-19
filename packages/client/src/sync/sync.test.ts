@@ -32,11 +32,13 @@ import { openSqliteTimelineStore } from "../../../server/src/server/sync/test-ut
 import { DaemonClientCore, type Logger } from "../daemon-client-core.js";
 import {
   createMemorySyncPersistence,
+  SyncedStoreRegistry,
   type SyncPersistence,
   type SyncSnapshot,
   type SyncStatus,
   type SyncStore,
 } from "./index.js";
+import { MAX_PENDING_BYTES, MAX_PENDING_FRAMES } from "./registry.js";
 
 const cleanups: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -682,5 +684,181 @@ describe("optimistic overlays", () => {
     second.commit();
     expect(directory.snapshot().data?.items.map((item) => item.id)).toEqual(["a", "c"]);
     expect(directory.snapshot().pending).toEqual(new Set());
+  });
+});
+
+describe("pending hold bound", () => {
+  interface FakeItem {
+    id: string;
+    text?: string;
+  }
+  interface FakeObserver {
+    snapshot: (payload: never) => void;
+    update: (message: never) => void;
+  }
+
+  function snapshotResponse(epoch: string, headSeq: number, items: FakeItem[]) {
+    return {
+      requestId: `r-${epoch}-${headSeq}`,
+      subscriptionId: "sub-1",
+      sync: { mode: "snapshot", epoch, headSeq },
+      snapshot: {
+        items: items.map((value, index) => ({ seq: headSeq - items.length + index + 1, value })),
+        meta: null,
+      },
+      error: null,
+    };
+  }
+
+  function createFakeHost() {
+    let observer: FakeObserver | null = null;
+    let subscribeCount = 0;
+    const heldCatchUps: Array<(value: never) => void> = [];
+    const host = {
+      request: (message: { subscribe?: unknown }) => {
+        if (message.subscribe) {
+          subscribeCount += 1;
+          return Promise.resolve(
+            subscribeCount === 1
+              ? snapshotResponse("e1", 1, [{ id: "seed" }])
+              : snapshotResponse("e2", 100, [{ id: "base" }]),
+          );
+        }
+        return new Promise<never>((resolve) => {
+          heldCatchUps.push(resolve);
+        });
+      },
+      observe: (request: (accept: (value: never) => void) => Promise<never>) => {
+        const sub = {
+          subscriptionId: null as string | null,
+          ready: Promise.resolve({ subscriptionId: "sub-1" }),
+          subscribe: (obs: FakeObserver) => {
+            observer = obs;
+            void request(((value: never) => {
+              sub.subscriptionId = "sub-1";
+              void value;
+            }) as never).then((payload) => obs.snapshot(payload));
+            // Keep the raw observer callable after unobserve: the registry ignores
+            // frames from a released sub, which is part of what these tests prove.
+            return () => {};
+          },
+          release: async () => {},
+        };
+        return sub;
+      },
+    };
+    const sendFrame = (epoch: string, prevSeq: number, seq: number, value: FakeItem) => {
+      if (!observer) throw new Error("Fake host has no observer");
+      observer.update({
+        type: "test.items.update",
+        payload: {
+          epoch,
+          prevSeq,
+          seq,
+          event: { upserts: [{ seq, value }], removals: [], meta: null },
+        },
+      } as never);
+    };
+    return {
+      host,
+      sendFrame,
+      releaseCatchUp: () => {
+        const resolve = heldCatchUps.shift();
+        if (!resolve) throw new Error("No held catch-up request");
+        resolve(snapshotResponse("e2", 100, [{ id: "base" }]) as never);
+      },
+      get subscribeCount() {
+        return subscribeCount;
+      },
+      get observer() {
+        return observer;
+      },
+    };
+  }
+
+  function startPendingStore() {
+    const fake = createFakeHost();
+    const registry = new SyncedStoreRegistry({
+      host: fake.host as never,
+      backoff: { initialMs: 5, maxMs: 5 },
+    });
+    const resource = {
+      kind: "collection",
+      prefix: "test.items",
+      requestType: "test.items.sync.request",
+      responseType: "test.items.sync.response",
+      updateType: "test.items.update",
+      itemId: (value: FakeItem) => value.id,
+      key: () => "k",
+    };
+    const store = registry.store(resource as never, {});
+    cleanups.push(store.subscribe(() => {}));
+    return { fake, store };
+  }
+
+  const idsOf = (store: SyncStore<never>) =>
+    (store.getSnapshot().data as unknown as { items: FakeItem[] } | null)?.items.map(
+      (item) => item.id,
+    ) ?? [];
+
+  test("fails instead of holding live frames without bound while catch-up is in flight", async () => {
+    const { fake, store } = startPendingStore();
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+    expect(idsOf(store as never)).toEqual(["seed"]);
+
+    // One epoch-mismatched frame starts a catch-up whose request stays held.
+    fake.sendFrame("e2", 100, 101, { id: "flood-0" });
+    for (let index = 1; index <= MAX_PENDING_FRAMES; index += 1) {
+      fake.sendFrame("e2", 100 + index, 101 + index, { id: `flood-${index}` });
+    }
+
+    // The (MAX_PENDING_FRAMES + 1)-th held frame exceeds the count budget: fail(), synchronously.
+    expect(store.getSnapshot().status).toBe("error");
+    expect(store.getSnapshot().error?.message).toContain("pending");
+    expect(idsOf(store as never)).toEqual(["seed"]);
+
+    // Releasing the held request must not resurrect the flood (generation guard in catchUp).
+    fake.releaseCatchUp();
+    // The backoff retry resubscribes and re-syncs from the cursor snapshot, without flood ids.
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+    expect(fake.subscribeCount).toBe(2);
+    expect(idsOf(store as never)).toEqual(["base"]);
+  });
+
+  test("fails instead of holding pending bytes without bound while catch-up is in flight", async () => {
+    const { fake, store } = startPendingStore();
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+
+    fake.sendFrame("e2", 100, 101, { id: "big-0", text: "x".repeat(64 * 1024) });
+    for (let index = 1; index <= MAX_PENDING_BYTES / (64 * 1024); index += 1) {
+      fake.sendFrame("e2", 100 + index, 101 + index, {
+        id: `big-${index}`,
+        text: "x".repeat(64 * 1024),
+      });
+    }
+
+    expect(store.getSnapshot().status).toBe("error");
+    expect(store.getSnapshot().error?.message).toContain("pending");
+    expect(idsOf(store as never)).toEqual(["seed"]);
+
+    fake.releaseCatchUp();
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+    expect(idsOf(store as never)).toEqual(["base"]);
+  });
+
+  test("replays a below-budget hold in order once catch-up completes", async () => {
+    const { fake, store } = startPendingStore();
+    await expect.poll(() => store.getSnapshot().status).toBe("ready");
+
+    fake.sendFrame("e2", 100, 101, { id: "flood-0" });
+    fake.sendFrame("e2", 101, 102, { id: "flood-1" });
+    fake.sendFrame("e2", 102, 103, { id: "flood-2" });
+    fake.releaseCatchUp();
+
+    await expect
+      .poll(() => idsOf(store as never))
+      .toEqual(["base", "flood-0", "flood-1", "flood-2"]);
+    expect(store.getSnapshot().status).toBe("ready");
+    expect(fake.subscribeCount).toBe(1);
   });
 });
