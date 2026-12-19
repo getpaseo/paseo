@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { AccessAccountsSnapshot } from "@getpaseo/client";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
-import { messageOf } from "./message-of";
+import { messageOf } from "@/utils/message-of";
 
 export interface Directory {
   /** The connection this snapshot arrived on. A reconnect can sign in as another account. */

@@ -119,29 +119,25 @@ const AUTHOR_AVATAR_SIZE = 18;
  */
 export function MessageAuthor({
   serverId,
-  accountId,
-  label,
-  avatarRevision,
+  author,
 }: {
   serverId?: string;
-  accountId?: string;
-  label?: string;
-  avatarRevision: string | null;
+  author: { accountId: string; label: string; avatarRevision: string | null } | null;
 }) {
-  if (!serverId || !accountId || !label) {
+  if (!serverId || !author) {
     return null;
   }
   return (
     <View style={styles.author} testID="user-message-author">
       <HostAccountAvatar
         serverId={serverId}
-        accountId={accountId}
-        label={label}
-        avatarRevision={avatarRevision}
+        accountId={author.accountId}
+        label={author.label}
+        avatarRevision={author.avatarRevision}
         size={AUTHOR_AVATAR_SIZE}
       />
       <Text style={styles.authorName} numberOfLines={1}>
-        {label}
+        {author.label}
       </Text>
     </View>
   );

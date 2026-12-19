@@ -13,16 +13,25 @@ function account(id: string, label = id): AccessAccountEntry {
 
 /** A host that records how many streams were opened and closed, and lets the test push answers. */
 function createFakeHost() {
-  const streams: { send(accounts: AccessAccountEntry[]): void; released: boolean }[] = [];
+  const streams: {
+    send(accounts: AccessAccountEntry[]): void;
+    fail(cause: unknown): void;
+    released: boolean;
+  }[] = [];
   const source: DirectorySource = {
     observeAccessAccounts: (listener) => {
+      let onError: (cause: unknown) => void = () => {};
       const stream = {
         send: (accounts: AccessAccountEntry[]) => listener({ accounts }),
+        fail: (cause: unknown) => onError(cause),
         released: false,
       };
       streams.push(stream);
       return {
-        subscribe: () => () => {},
+        subscribe: (handlers) => {
+          onError = handlers.error;
+          return () => {};
+        },
         ready: new Promise(() => {}),
         release: () => {
           stream.released = true;
@@ -35,37 +44,21 @@ function createFakeHost() {
 
 describe("watchDirectory", () => {
   it("tags answers with its connection and drops the ones that arrive after it closes", () => {
-    let send: (accounts: AccessAccountEntry[]) => void = () => {};
-    let released = false;
-    let fail: (cause: unknown) => void = () => {};
-    const source: DirectorySource = {
-      observeAccessAccounts: (listener) => {
-        send = (accounts) => listener({ accounts });
-        return {
-          subscribe: (handlers) => {
-            fail = handlers.error;
-            return () => {};
-          },
-          ready: new Promise(() => {}),
-          release: () => {
-            released = true;
-          },
-        };
-      },
-    };
+    const host = createFakeHost();
     const seen: Directory[] = [];
-    const stop = watchDirectory(source, 1, (published) => seen.push(published));
-    send([]);
+    const stop = watchDirectory(host.source, 1, (published) => seen.push(published));
+    const [stream] = host.streams;
+    stream.send([]);
     expect(seen.map((published) => published.epoch)).toEqual([1]);
 
-    fail(new Error("lost"));
+    stream.fail(new Error("lost"));
     expect(seen.map((published) => published.error)).toEqual([null, "lost"]);
 
     stop();
-    send([]);
-    fail(new Error("late"));
+    stream.send([]);
+    stream.fail(new Error("late"));
     expect(seen).toHaveLength(2);
-    expect(released).toBe(true);
+    expect(stream.released).toBe(true);
   });
 });
 

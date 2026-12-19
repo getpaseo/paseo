@@ -2144,8 +2144,7 @@ export const ko: TranslationResources = {
       useInitials: "이니셜 사용",
       save: "변경 사항 저장",
       saved: "프로필을 업데이트했습니다",
-      imageUnsupported: "PNG, JPEG, GIF, WebP 또는 ICO 이미지를 사용하세요",
-      imageTooLarge: "이미지는 512KB 이하여야 합니다",
+      imageTooLarge: "이미지가 너무 큽니다",
     },
   },
   devices: {

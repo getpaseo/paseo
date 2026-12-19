@@ -2113,8 +2113,7 @@ export const zhCN: TranslationResources = {
       useInitials: "使用首字母",
       save: "保存更改",
       saved: "个人资料已更新",
-      imageUnsupported: "请使用 PNG、JPEG、GIF、WebP 或 ICO 图片",
-      imageTooLarge: "图片不能超过 512 KB",
+      imageTooLarge: "图片太大",
     },
   },
   devices: {

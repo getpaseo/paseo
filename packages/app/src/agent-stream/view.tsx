@@ -803,8 +803,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const renderUserMessageItem = useCallback(
       (layoutItem: StreamLayoutItem, item: Extract<StreamItem, { kind: "user_message" }>) => {
         const canRewindPrompt = isPromptInActiveSegment(item.timelineCursor, activeSegmentStartSeq);
-        const above = layoutItem.aboveItem?.kind === "user_message" ? layoutItem.aboveItem : null;
-        const attribution = userAttribution.describe(item, above);
+        const attribution = userAttribution.describe(
+          item,
+          layoutItem.aboveItem?.kind === "user_message" ? layoutItem.aboveItem : null,
+          layoutItem.belowItem?.kind === "user_message" ? layoutItem.belowItem : null,
+        );
         return (
           <UserMessage
             itemId={item.id}
@@ -813,16 +816,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             messageId={item.messageId}
             message={item.text}
             sender={item.sender}
-            authorAccountId={attribution.author?.accountId}
-            authorLabel={attribution.author?.label}
-            authorAvatarRevision={attribution.author?.avatarRevision}
+            author={attribution.author}
             images={item.images}
             attachments={item.attachments}
             timestamp={item.timestamp.getTime()}
             capabilities={canRewindPrompt ? context.capabilities : undefined}
             client={client}
             isFirstInGroup={layoutItem.isFirstInUserGroup || attribution.startsRun}
-            isLastInGroup={layoutItem.isLastInUserGroup}
+            isLastInGroup={layoutItem.isLastInUserGroup || attribution.endsRun}
             isPending={
               item.clientMessageId !== undefined &&
               pendingClientMessageIds.has(item.clientMessageId)

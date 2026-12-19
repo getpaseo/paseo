@@ -14,6 +14,12 @@ export interface ResolvedAuthor {
   avatarRevision: string | null;
 }
 
+/**
+ * The authors handed out so far. A row that receives the same author object as last time keeps its
+ * memoized render, so keep one pool for as long as the thread is on screen.
+ */
+export type AuthorPool = Map<string, ResolvedAuthor>;
+
 export interface UserAttributionInput {
   /** Every prompt of the thread, so the thread can be told apart as solo or shared. */
   messages: readonly UserMessageItem[];
@@ -21,21 +27,31 @@ export interface UserAttributionInput {
   accounts: readonly AttributionAccount[] | null;
   /** The account signed in on this device, who owns a prompt the host has not confirmed yet. */
   self: ResolvedAuthor | null;
+  pool: AuthorPool;
 }
 
 export interface UserAttributionLine {
   /** The author to draw above the prompt, null when the prompt draws none. */
   author: ResolvedAuthor | null;
-  /** The prompt breaks away from the prompt above it, so it takes a group's spacing again. */
+  /** The prompt above is another author's, so this one opens a group of its own. */
   startsRun: boolean;
+  /** The prompt below is another author's, so this one closes its group. */
+  endsRun: boolean;
 }
 
 export interface UserAttribution {
-  /** `above` is the prompt directly over this one in the stream, null when something else is. */
-  describe(message: UserMessageItem, above: UserMessageItem | null): UserAttributionLine;
+  /**
+   * `above` and `below` are the prompts directly next to this one in the stream, null when
+   * something else is. Both ends of a run are decided here, from the same comparison.
+   */
+  describe(
+    message: UserMessageItem,
+    above: UserMessageItem | null,
+    below: UserMessageItem | null,
+  ): UserAttributionLine;
 }
 
-const NO_LINE: UserAttributionLine = { author: null, startsRun: false };
+const NO_LINE: UserAttributionLine = { author: null, startsRun: false, endsRun: false };
 
 /**
  * Decides which prompts of a thread carry an author line. A thread of one person, on a host with
@@ -45,7 +61,7 @@ const NO_LINE: UserAttributionLine = { author: null, startsRun: false };
  * when the account is gone.
  */
 export function createUserAttribution(input: UserAttributionInput): UserAttribution {
-  const { accounts, self } = input;
+  const { accounts, self, pool } = input;
   const live = new Map(accounts?.map((account) => [account.id, account]));
 
   function stampedAuthor(message: UserMessageItem): ResolvedAuthor | null {
@@ -59,8 +75,20 @@ export function createUserAttribution(input: UserAttributionInput): UserAttribut
   function resolve(message: UserMessageItem): ResolvedAuthor | null {
     const stamped = stampedAuthor(message);
     const current = stamped ? live.get(stamped.accountId) : undefined;
-    if (!stamped || !current) return stamped;
-    return { accountId: current.id, label: current.label, avatarRevision: current.avatarRevision };
+    if (!stamped) return null;
+    return interned(
+      current
+        ? { accountId: current.id, label: current.label, avatarRevision: current.avatarRevision }
+        : stamped,
+    );
+  }
+
+  function interned(author: ResolvedAuthor): ResolvedAuthor {
+    const key = JSON.stringify([author.accountId, author.label, author.avatarRevision]);
+    const known = pool.get(key);
+    if (known) return known;
+    pool.set(key, author);
+    return author;
   }
 
   const authorIds = new Set<string>();
@@ -79,12 +107,13 @@ export function createUserAttribution(input: UserAttributionInput): UserAttribut
   }
 
   return {
-    describe(message, above) {
+    describe(message, above, below) {
       if (!isShared) return NO_LINE;
-      const author = resolve(message);
-      if (above === null) return { author, startsRun: false };
-      const startsRun = runOf(above) !== runOf(message);
-      return { author: startsRun ? author : null, startsRun };
+      const startsRun = above !== null && runOf(above) !== runOf(message);
+      const endsRun = below !== null && runOf(below) !== runOf(message);
+      // The first prompt of a thread has nothing above it, and draws its author like any run's start.
+      const drawsAuthor = above === null || startsRun;
+      return { author: drawsAuthor ? resolve(message) : null, startsRun, endsRun };
     },
   };
 }

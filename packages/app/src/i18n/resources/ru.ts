@@ -2166,8 +2166,7 @@ export const ru: TranslationResources = {
       useInitials: "Использовать инициалы",
       save: "Сохранить изменения",
       saved: "Профиль обновлён",
-      imageUnsupported: "Используйте изображение PNG, JPEG, GIF, WebP или ICO",
-      imageTooLarge: "Размер изображения не должен превышать 512 КБ",
+      imageTooLarge: "Изображение слишком большое",
     },
   },
   devices: {

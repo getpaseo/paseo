@@ -2169,8 +2169,7 @@ export const es: TranslationResources = {
       useInitials: "Usar iniciales",
       save: "Guardar cambios",
       saved: "Perfil actualizado",
-      imageUnsupported: "Usa una imagen PNG, JPEG, GIF, WebP o ICO",
-      imageTooLarge: "La imagen debe pesar 512 KB o menos",
+      imageTooLarge: "La imagen es demasiado grande",
     },
   },
   devices: {

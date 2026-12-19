@@ -2150,8 +2150,7 @@ export const ar: TranslationResources = {
       useInitials: "استخدام الأحرف الأولى",
       save: "حفظ التغييرات",
       saved: "تم تحديث الملف الشخصي",
-      imageUnsupported: "استخدم صورة بصيغة PNG أو JPEG أو GIF أو WebP أو ICO",
-      imageTooLarge: "يجب ألا يتجاوز حجم الصورة 512 كيلوبايت",
+      imageTooLarge: "الصورة كبيرة جدًا",
     },
   },
   devices: {

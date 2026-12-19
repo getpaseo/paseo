@@ -10,7 +10,7 @@ import {
   turnOnProtection,
   type TurnOnOutcome,
 } from "./change-lock";
-import { messageOf } from "@/accounts";
+import { messageOf } from "@/utils/message-of";
 import type { DaemonAccess } from "./use-daemon-access";
 
 /** What turning protection off leaves in place, which the confirmation names. */

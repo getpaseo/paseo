@@ -2140,8 +2140,7 @@ export const ja: TranslationResources = {
       useInitials: "イニシャルを使用",
       save: "変更を保存",
       saved: "プロフィールを更新しました",
-      imageUnsupported: "PNG、JPEG、GIF、WebP、ICO の画像を選択してください",
-      imageTooLarge: "画像は 512 KB 以下にしてください",
+      imageTooLarge: "画像が大きすぎます",
     },
   },
   devices: {

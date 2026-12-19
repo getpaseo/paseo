@@ -2186,8 +2186,7 @@ export const fr: TranslationResources = {
       useInitials: "Utiliser les initiales",
       save: "Enregistrer",
       saved: "Profil mis à jour",
-      imageUnsupported: "Utilisez une image PNG, JPEG, GIF, WebP ou ICO",
-      imageTooLarge: "L’image doit faire 512 Ko maximum",
+      imageTooLarge: "L’image est trop volumineuse",
     },
   },
   devices: {

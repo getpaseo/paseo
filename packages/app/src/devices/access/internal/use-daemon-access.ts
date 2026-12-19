@@ -8,7 +8,8 @@ import {
 } from "@getpaseo/client";
 import type { AccessMode } from "@getpaseo/protocol/access";
 import { useFetchQuery } from "@/data/query";
-import { messageOf, useAccountDirectory, type Directory } from "@/accounts";
+import { useAccountDirectory, type Directory } from "@/accounts";
+import { messageOf } from "@/utils/message-of";
 import { getAppDeviceKeyStore } from "@/devices/device-key-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";

@@ -21,29 +21,45 @@ export async function fetchAccountAvatarUri(
   return avatar ? `data:${avatar.mimeType};base64,${avatar.data}` : null;
 }
 
-/**
- * The image behind an account's mark, or null while it loads, when the account has none (a null
- * revision) and on hosts without accounts. Only an account with an image costs a request.
- */
+export interface AccountAvatarQueryInput {
+  /** Null while the host is not connected. */
+  source: AvatarSource | null;
+  serverId: string;
+  accountId: string;
+  /** Null when the account has no image of its own. */
+  revision: string | null;
+  /** Whether the host serves account images at all. */
+  hostHasAccounts: boolean;
+}
+
+/** One request per image, shared by every reader of it. Only an account with an image costs one. */
+export function accountAvatarQuery(input: AccountAvatarQueryInput) {
+  const { source, serverId, accountId, revision } = input;
+  return {
+    queryKey: accountAvatarQueryKey(serverId, accountId, revision ?? ""),
+    queryFn: () => {
+      // Unreachable while `enabled` holds; the query never runs without a source.
+      if (!source) throw new Error("No host client");
+      return fetchAccountAvatarUri(source, accountId);
+    },
+    enabled: revision !== null && input.hostHasAccounts && source !== null,
+    dataShape: "value" as const,
+    immutableWhen: (uri: string | null) => uri !== null,
+    retry: 1,
+  };
+}
+
+/** The image behind an account's mark, or null while it loads or when the account has none. */
 export function useAccountAvatarUri(
   serverId: string,
   accountId: string,
   avatarRevision: string | null | undefined,
 ): string | null {
-  const client = useHostRuntimeClient(serverId);
-  const daemonAccounts = useHostFeature(serverId, "daemonAccounts");
+  const source = useHostRuntimeClient(serverId);
+  const hostHasAccounts = useHostFeature(serverId, "daemonAccounts");
   const revision = avatarRevision ?? null;
-  const query = useFetchQuery({
-    queryKey: accountAvatarQueryKey(serverId, accountId, revision ?? ""),
-    queryFn: () => {
-      // Unreachable while `enabled` holds; the query never runs without a client.
-      if (!client) throw new Error("No host client");
-      return fetchAccountAvatarUri(client, accountId);
-    },
-    enabled: revision !== null && daemonAccounts && client !== null,
-    dataShape: "value",
-    immutableWhen: (uri) => uri !== null,
-    retry: 1,
-  });
+  const query = useFetchQuery(
+    accountAvatarQuery({ source, serverId, accountId, revision, hostHasAccounts }),
+  );
   return revision === null ? null : (query.data ?? null);
 }

@@ -10,16 +10,14 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useToast } from "@/contexts/toast-context";
 import { useFilePicker } from "@/hooks/use-file-picker";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { messageOf } from "@/utils/message-of";
 import { useAccountAvatarUri } from "./avatar";
 import {
   MAX_NAME_LENGTH,
   ProfileSaveError,
   openEditProfileForm,
-  saveProfile,
   type ProfileFormError,
-  type ProfileSubmission,
 } from "./edit-profile-form";
-import { messageOf } from "./message-of";
 
 export interface EditAccountSheetProps {
   visible: boolean;
@@ -52,9 +50,9 @@ export function EditAccountSheet({ visible, onClose, serverId, account }: EditAc
   const state = useSyncExternalStore(form.subscribe, form.getState, form.getState);
 
   const mutation = useMutation({
-    mutationFn: async (submission: ProfileSubmission) => {
+    mutationFn: async () => {
       if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      await saveProfile(client, submission);
+      await form.save(client);
     },
     onSuccess: () => {
       toast.show(t("accounts.profile.saved"), { variant: "success" });
@@ -72,12 +70,9 @@ export function EditAccountSheet({ visible, onClose, serverId, account }: EditAc
     if (isSaving) return;
     onClose();
   }, [isSaving, onClose]);
-  const handleSubmit = useCallback(() => mutation.mutate(state.submission), [mutation, state]);
+  const handleSubmit = useCallback(() => mutation.mutate(), [mutation]);
   const handleChooseImage = useCallback(() => {
-    void (async () => {
-      const file = (await pickFiles())?.[0];
-      if (file) form.pickImage(await file.readBytes());
-    })();
+    void form.chooseImage(async () => (await pickFiles())?.[0] ?? null);
   }, [form, pickFiles]);
 
   const header = useMemo<SheetHeader>(() => ({ title: t("accounts.profile.title") }), [t]);
@@ -167,10 +162,7 @@ export function EditAccountSheet({ visible, onClose, serverId, account }: EditAc
 }
 
 function errorText(error: ProfileFormError, t: (key: string) => string): string {
-  if ("message" in error) return error.message;
-  return error.reason === "tooLarge"
-    ? t("accounts.profile.imageTooLarge")
-    : t("accounts.profile.imageUnsupported");
+  return "message" in error ? error.message : t("accounts.profile.imageTooLarge");
 }
 
 const styles = StyleSheet.create((theme) => ({

@@ -97,12 +97,10 @@ interface UserMessageProps {
   itemId: string;
   sender?: AgentMessage["sender"];
   /**
-   * Names the human who wrote the prompt above its bubble; absent when the thread is solo. Flat
-   * values rather than one object, so a row that did not change stays memoized.
+   * Names the human who wrote the prompt above its bubble; null when the thread is solo. Pass the
+   * same object for the same author, so a row that did not change stays memoized.
    */
-  authorAccountId?: string;
-  authorLabel?: string;
-  authorAvatarRevision?: string | null;
+  author?: { accountId: string; label: string; avatarRevision: string | null } | null;
   serverId?: string;
   agentId?: string;
   messageId?: string;
@@ -395,9 +393,7 @@ function useAttachmentPreviewStyle(hasText: boolean) {
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
-  authorAccountId,
-  authorLabel,
-  authorAvatarRevision = null,
+  author = null,
   serverId,
   agentId,
   messageId,
@@ -476,12 +472,7 @@ export const UserMessage = memo(function UserMessage({
         onPointerLeave={handlePointerLeave}
       >
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
-        <MessageAuthor
-          serverId={serverId}
-          accountId={authorAccountId}
-          label={authorLabel}
-          avatarRevision={authorAvatarRevision}
-        />
+        <MessageAuthor serverId={serverId} author={author} />
         <View style={userMessageStylesheet.bubble}>
           <MessagePreview itemId={itemId}>
             <UserMessageAttachments

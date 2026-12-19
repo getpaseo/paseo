@@ -1,10 +1,9 @@
 import { Buffer } from "buffer";
-import type { AccessAvatarSource } from "@getpaseo/protocol/access";
-import { messageOf } from "./message-of";
+import { AccessAvatarSourceSchema, type AccessAvatarSource } from "@getpaseo/protocol/access";
+import { messageOf } from "@/utils/message-of";
 
-/** Mirrors the host: `AccessAccountUpdateRequestSchema` and the avatar upload rules. */
+/** Mirrors the host's `AccessAccountUpdateRequestSchema`. */
 export const MAX_NAME_LENGTH = 128;
-export const MAX_AVATAR_BYTES = 512 * 1024;
 
 export interface EditProfileSnapshot {
   label: string;
@@ -21,10 +20,22 @@ export interface ProfileSubmission {
 }
 
 export type ProfileFormError =
-  /** A picked file the host would refuse, caught before anything is sent. */
-  | { scope: "avatar"; reason: "unsupported" | "tooLarge" }
-  /** What the host said when a save failed. */
+  /** A picked file the host would refuse for its size, caught before anything is sent. */
+  | { scope: "avatar"; reason: "tooLarge" }
+  /** What the host or the device said when a pick or a save failed. */
   | { scope: "name" | "avatar"; message: string };
+
+/** A file the user picked. The host decides whether it is an image it accepts. */
+export interface PickedImage {
+  mimeType: string;
+  readBytes(): Promise<Uint8Array>;
+}
+
+/** The part of the host client a save talks to. Both default to the signed-in account. */
+export interface ProfileHost {
+  updateAccessAccount(input: { label: string }): Promise<unknown>;
+  setAccessAccountAvatar(input: { source: AccessAvatarSource }): Promise<unknown>;
+}
 
 export interface EditProfileFormState {
   name: string;
@@ -40,8 +51,14 @@ export interface EditProfileForm {
   getState(): EditProfileFormState;
   subscribe(listener: () => void): () => void;
   setName(name: string): void;
-  pickImage(bytes: Uint8Array): void;
+  /** Opens the picker and takes its file. A cancelled pick changes nothing. */
+  chooseImage(pick: () => Promise<PickedImage | null>): Promise<void>;
   useInitials(): void;
+  /**
+   * Sends what changed, name first. The name counts as saved once the host took it, so a retry
+   * after a refused image compares against it and not against the name the form opened with.
+   */
+  save(host: ProfileHost): Promise<void>;
   setError(error: ProfileFormError | null): void;
 }
 
@@ -50,25 +67,9 @@ type AvatarChoice =
   | { kind: "initials" }
   | { kind: "upload"; mimeType: string; data: string };
 
-const IMAGE_SIGNATURES: { mimeType: string; matches(bytes: Uint8Array): boolean }[] = [
-  { mimeType: "image/png", matches: (b) => startsWith(b, [0x89, 0x50, 0x4e, 0x47]) },
-  { mimeType: "image/jpeg", matches: (b) => startsWith(b, [0xff, 0xd8, 0xff]) },
-  { mimeType: "image/gif", matches: (b) => startsWith(b, [0x47, 0x49, 0x46, 0x38]) },
-  {
-    mimeType: "image/webp",
-    matches: (b) =>
-      startsWith(b, [0x52, 0x49, 0x46, 0x46]) &&
-      startsWith(b.subarray(8), [0x57, 0x45, 0x42, 0x50]),
-  },
-  { mimeType: "image/x-icon", matches: (b) => startsWith(b, [0, 0, 1, 0]) },
-];
-
-function startsWith(bytes: Uint8Array, prefix: number[]): boolean {
-  return prefix.every((byte, index) => bytes[index] === byte);
-}
-
 export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileForm {
   let name = snapshot.label;
+  let savedLabel = snapshot.label;
   let choice: AvatarChoice = { kind: "unchanged" };
   let error: ProfileFormError | null = null;
   const listeners = new Set<() => void>();
@@ -77,7 +78,7 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
     const trimmed = name.trim();
     const validName = trimmed.length > 0 && trimmed.length <= MAX_NAME_LENGTH;
     return {
-      label: validName && trimmed !== snapshot.label ? trimmed : null,
+      label: validName && trimmed !== savedLabel ? trimmed : null,
       avatar: deriveAvatar(),
     };
   }
@@ -108,6 +109,16 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
     };
   }
 
+  function takeImage(mimeType: string, bytes: Uint8Array): void {
+    const data = Buffer.from(bytes).toString("base64");
+    if (!AccessAvatarSourceSchema.safeParse({ type: "upload", data }).success) {
+      error = { scope: "avatar", reason: "tooLarge" };
+      return;
+    }
+    choice = { kind: "upload", mimeType, data };
+    error = null;
+  }
+
   let state = deriveState();
 
   function publish(): void {
@@ -126,15 +137,12 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
       error = null;
       publish();
     },
-    pickImage: (bytes) => {
-      const mimeType = sniff(bytes);
-      if (bytes.length > MAX_AVATAR_BYTES) {
-        error = { scope: "avatar", reason: "tooLarge" };
-      } else if (mimeType === null) {
-        error = { scope: "avatar", reason: "unsupported" };
-      } else {
-        choice = { kind: "upload", mimeType, data: Buffer.from(bytes).toString("base64") };
-        error = null;
+    chooseImage: async (pick) => {
+      try {
+        const file = await pick();
+        if (file) takeImage(file.mimeType, await file.readBytes());
+      } catch (cause) {
+        error = { scope: "avatar", message: messageOf(cause) };
       }
       publish();
     },
@@ -148,17 +156,18 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
       error = next;
       publish();
     },
+    save: async (host) => {
+      const { label, avatar } = state.submission;
+      if (label !== null) {
+        await step("name", () => host.updateAccessAccount({ label }));
+        savedLabel = label;
+        publish();
+      }
+      if (avatar !== null) {
+        await step("avatar", () => host.setAccessAccountAvatar({ source: avatar }));
+      }
+    },
   };
-}
-
-function sniff(bytes: Uint8Array): string | null {
-  return IMAGE_SIGNATURES.find((signature) => signature.matches(bytes))?.mimeType ?? null;
-}
-
-/** The part of the host client a save talks to. Both default to the signed-in account. */
-export interface ProfileHost {
-  updateAccessAccount(input: { label: string }): Promise<unknown>;
-  setAccessAccountAvatar(input: { source: AccessAvatarSource }): Promise<unknown>;
 }
 
 export class ProfileSaveError extends Error {
@@ -176,19 +185,5 @@ async function step<T>(scope: ProfileSaveError["scope"], run: () => Promise<T>):
     return await run();
   } catch (error) {
     throw new ProfileSaveError(scope, error);
-  }
-}
-
-/**
- * Sends what changed, name first. Both calls take the same inputs on a retry, so a failure between
- * them is safe to submit again.
- */
-export async function saveProfile(host: ProfileHost, submission: ProfileSubmission): Promise<void> {
-  const { label, avatar } = submission;
-  if (label !== null) {
-    await step("name", () => host.updateAccessAccount({ label }));
-  }
-  if (avatar !== null) {
-    await step("avatar", () => host.setAccessAccountAvatar({ source: avatar }));
   }
 }

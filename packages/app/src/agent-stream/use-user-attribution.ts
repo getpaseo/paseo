@@ -1,9 +1,9 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useAccountDirectory } from "@/accounts";
 import { useHostFeature } from "@/runtime/host-features";
 import { useSessionStore } from "@/stores/session-store";
 import type { StreamItem, UserMessageItem } from "@/types/stream";
-import { createUserAttribution, type UserAttribution } from "./user-attribution";
+import { createUserAttribution, type AuthorPool, type UserAttribution } from "./user-attribution";
 
 /**
  * Who wrote each prompt of a thread, read against the host's account list. Reads nothing from a
@@ -19,12 +19,14 @@ export function useUserAttribution(
     (state) => state.sessions[serverId]?.serverInfo?.currentAccount ?? null,
   );
   const accounts = directory?.snapshot?.accounts ?? null;
+  const pool = useRef<AuthorPool>(new Map());
   const { tail, head } = rows;
   return useMemo(() => {
     const messages = [...tail, ...head].filter(
       (item): item is UserMessageItem => item.kind === "user_message",
     );
     return createUserAttribution({
+      pool: pool.current,
       messages,
       accounts,
       self: currentAccount

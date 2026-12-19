@@ -1,21 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
-  MAX_AVATAR_BYTES,
   MAX_NAME_LENGTH,
   openEditProfileForm,
-  saveProfile,
+  type EditProfileForm,
   type EditProfileSnapshot,
   type ProfileHost,
 } from "./edit-profile-form";
 
 const PNG = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
-const JPEG = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]);
-const GIF = Uint8Array.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 1]);
-const WEBP = Uint8Array.from([
-  0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
-]);
-const ICO = Uint8Array.from([0, 0, 1, 0, 1, 0, 16, 16]);
-const SVG = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+/** Just inside and just outside what the host takes: 512 KiB of image, and a clearly larger file. */
+const FILE_AT_LIMIT = new Uint8Array(512 * 1024);
+const FILE_OVER_LIMIT = new Uint8Array(600_000);
 
 const mo: EditProfileSnapshot = { label: "Mo", avatarRevision: null, currentAvatarUri: null };
 const moWithImage: EditProfileSnapshot = {
@@ -26,6 +21,10 @@ const moWithImage: EditProfileSnapshot = {
 
 function open(snapshot = mo) {
   return openEditProfileForm(snapshot);
+}
+
+function pick(form: EditProfileForm, bytes: Uint8Array, mimeType = "image/png") {
+  return form.chooseImage(async () => ({ mimeType, readBytes: async () => bytes }));
 }
 
 describe("the name", () => {
@@ -66,48 +65,38 @@ describe("the name", () => {
 });
 
 describe("picking an image", () => {
-  it.each([
-    ["PNG", PNG, "image/png"],
-    ["JPEG", JPEG, "image/jpeg"],
-    ["GIF", GIF, "image/gif"],
-    ["WebP", WEBP, "image/webp"],
-    ["ICO", ICO, "image/x-icon"],
-  ])("accepts a %s and previews it", (_name, bytes, mimeType) => {
+  it("previews the picked image and has it to save", async () => {
     const form = open();
-    form.pickImage(bytes);
+    await pick(form, PNG, "image/png");
 
     const state = form.getState();
+    const data = Buffer.from(PNG).toString("base64");
     expect(state.error).toBeNull();
     expect(state.canSubmit).toBe(true);
-    expect(state.previewUri).toBe(
-      `data:${mimeType};base64,${Buffer.from(bytes).toString("base64")}`,
-    );
-    expect(state.submission.avatar).toEqual({
-      type: "upload",
-      data: Buffer.from(bytes).toString("base64"),
-    });
+    expect(state.previewUri).toBe(`data:image/png;base64,${data}`);
+    expect(state.submission.avatar).toEqual({ type: "upload", data });
   });
 
-  it("refuses an SVG", () => {
+  it("takes an image right at the host's limit", async () => {
     const form = open();
-    form.pickImage(SVG);
+    await pick(form, FILE_AT_LIMIT);
 
-    expect(form.getState().error).toEqual({ scope: "avatar", reason: "unsupported" });
-    expect(form.getState().canSubmit).toBe(false);
+    expect(form.getState().error).toBeNull();
+    expect(form.getState().submission.avatar?.type).toBe("upload");
   });
 
-  it("refuses an image over 512 KB", () => {
+  it("refuses an image over the host's limit before sending it", async () => {
     const form = open();
-    form.pickImage(Uint8Array.from([...PNG, ...new Uint8Array(MAX_AVATAR_BYTES)]));
+    await pick(form, FILE_OVER_LIMIT);
 
     expect(form.getState().error).toEqual({ scope: "avatar", reason: "tooLarge" });
     expect(form.getState().submission.avatar).toBeNull();
   });
 
-  it("keeps the earlier choice when a later pick is refused", () => {
+  it("keeps the earlier choice when a later pick is refused", async () => {
     const form = open();
-    form.pickImage(PNG);
-    form.pickImage(SVG);
+    await pick(form, PNG);
+    await pick(form, FILE_OVER_LIMIT);
 
     expect(form.getState().submission.avatar).toEqual({
       type: "upload",
@@ -115,9 +104,41 @@ describe("picking an image", () => {
     });
   });
 
-  it("clears the refusal once the user changes anything", () => {
+  it("changes nothing when the user cancels the picker", async () => {
     const form = open();
-    form.pickImage(SVG);
+    await form.chooseImage(async () => null);
+
+    expect(form.getState().error).toBeNull();
+    expect(form.getState().canSubmit).toBe(false);
+  });
+
+  it("says so when the picker fails", async () => {
+    const form = open();
+    await form.chooseImage(async () => {
+      throw new Error("Picker unavailable");
+    });
+
+    expect(form.getState().error).toEqual({ scope: "avatar", message: "Picker unavailable" });
+  });
+
+  it("says so when the file cannot be read", async () => {
+    const form = open();
+    await form.chooseImage(async () => ({
+      mimeType: "image/png",
+      readBytes: async () => {
+        throw new Error("File is too large to read");
+      },
+    }));
+
+    expect(form.getState().error).toEqual({
+      scope: "avatar",
+      message: "File is too large to read",
+    });
+  });
+
+  it("clears the refusal once the user changes anything", async () => {
+    const form = open();
+    await pick(form, FILE_OVER_LIMIT);
     form.setName("Moe");
 
     expect(form.getState().error).toBeNull();
@@ -125,11 +146,11 @@ describe("picking an image", () => {
 });
 
 describe("using initials", () => {
-  it("is offered only while an image is set or picked", () => {
+  it("is offered only while an image is set or picked", async () => {
     const form = open();
     expect(form.getState().canUseInitials).toBe(false);
 
-    form.pickImage(PNG);
+    await pick(form, PNG);
     expect(form.getState().canUseInitials).toBe(true);
 
     expect(open(moWithImage).getState().canUseInitials).toBe(true);
@@ -145,20 +166,23 @@ describe("using initials", () => {
     expect(state.submission.avatar).toEqual({ type: "default" });
   });
 
-  it("is a no-op when the account never had an image", () => {
+  it("is a no-op when the account never had an image", async () => {
     const form = open();
-    form.pickImage(PNG);
+    await pick(form, PNG);
     form.useInitials();
 
     expect(form.getState().submission.avatar).toBeNull();
     expect(form.getState().canSubmit).toBe(false);
   });
 
-  it("goes back to the current image when a pick is chosen over it", () => {
+  it("is replaced by an image picked afterwards", async () => {
     const form = open(moWithImage);
     form.useInitials();
-    form.pickImage(PNG);
+    await pick(form, PNG);
 
+    expect(form.getState().previewUri).toBe(
+      `data:image/png;base64,${Buffer.from(PNG).toString("base64")}`,
+    );
     expect(form.getState().submission.avatar?.type).toBe("upload");
   });
 });
@@ -166,9 +190,14 @@ describe("using initials", () => {
 describe("saving", () => {
   function createFakeHost(failures: { update?: Error; avatar?: Error } = {}) {
     const calls: string[] = [];
+    let releaseRename: () => void = () => {};
+    const renameHeld = new Promise<void>((resolve) => {
+      releaseRename = resolve;
+    });
     const host: ProfileHost = {
       updateAccessAccount: async (input) => {
         calls.push(`update:${input.label}`);
+        await renameHeld;
         if (failures.update) throw failures.update;
         return undefined;
       },
@@ -178,37 +207,92 @@ describe("saving", () => {
         return undefined;
       },
     };
-    return { host, calls };
+    return { host, calls, releaseRename };
   }
 
   it("sends only what changed", async () => {
     const renamed = createFakeHost();
-    await saveProfile(renamed.host, { label: "Moe", avatar: null });
+    const renameForm = open();
+    renameForm.setName("Moe");
+    const renaming = renameForm.save(renamed.host);
+    renamed.releaseRename();
+    await renaming;
     expect(renamed.calls).toEqual(["update:Moe"]);
 
     const reset = createFakeHost();
-    await saveProfile(reset.host, { label: null, avatar: { type: "default" } });
+    const resetForm = open(moWithImage);
+    resetForm.useInitials();
+    await resetForm.save(reset.host);
     expect(reset.calls).toEqual(["avatar:default"]);
   });
 
-  it("saves the name before the image", async () => {
+  it("holds the image until the name is saved", async () => {
     const both = createFakeHost();
-    await saveProfile(both.host, { label: "Moe", avatar: { type: "upload", data: "QUJD" } });
+    const form = open();
+    form.setName("Moe");
+    await pick(form, PNG);
 
+    const saving = form.save(both.host);
+    await Promise.resolve();
+    expect(both.calls).toEqual(["update:Moe"]);
+
+    both.releaseRename();
+    await saving;
     expect(both.calls).toEqual(["update:Moe", "avatar:upload"]);
   });
 
-  it("says which field the host refused", async () => {
+  it("leaves the image alone when the name is refused", async () => {
+    const refused = createFakeHost({ update: new Error("Name taken") });
+    const form = open();
+    form.setName("Moe");
+    await pick(form, PNG);
+
+    const saving = form.save(refused.host);
+    refused.releaseRename();
+
+    await expect(saving).rejects.toMatchObject({ scope: "name", message: "Name taken" });
+    expect(refused.calls).toEqual(["update:Moe"]);
+  });
+
+  it("says the image was refused when the host refuses it", async () => {
     const avatar = createFakeHost({ avatar: new Error("Avatar must be a square image") });
+    const form = open();
+    await pick(form, PNG);
 
-    await expect(
-      saveProfile(avatar.host, { label: "Moe", avatar: { type: "upload", data: "QUJD" } }),
-    ).rejects.toMatchObject({ scope: "avatar", message: "Avatar must be a square image" });
-
-    const name = createFakeHost({ update: new Error("Name taken") });
-    await expect(saveProfile(name.host, { label: "Moe", avatar: null })).rejects.toMatchObject({
-      scope: "name",
-      message: "Name taken",
+    await expect(form.save(avatar.host)).rejects.toMatchObject({
+      scope: "avatar",
+      message: "Avatar must be a square image",
     });
+  });
+
+  it("does not send the name twice when only the image is retried", async () => {
+    const first = createFakeHost({ avatar: new Error("Avatar must be a square image") });
+    first.releaseRename();
+    const form = open();
+    form.setName("Moe");
+    await pick(form, PNG);
+    await expect(form.save(first.host)).rejects.toMatchObject({ scope: "avatar" });
+
+    const retry = createFakeHost();
+    await form.save(retry.host);
+
+    expect(retry.calls).toEqual(["avatar:upload"]);
+  });
+
+  it("sends a name changed back after the host took the first one", async () => {
+    const first = createFakeHost({ avatar: new Error("Avatar must be a square image") });
+    first.releaseRename();
+    const form = open();
+    form.setName("Moe");
+    await pick(form, PNG);
+    await expect(form.save(first.host)).rejects.toMatchObject({ scope: "avatar" });
+
+    form.setName("Mo");
+    expect(form.getState().submission.label).toBe("Mo");
+
+    const retry = createFakeHost();
+    retry.releaseRename();
+    await form.save(retry.host);
+    expect(retry.calls).toEqual(["update:Mo", "avatar:upload"]);
   });
 });

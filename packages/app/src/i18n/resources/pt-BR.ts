@@ -2153,8 +2153,7 @@ export const ptBR: TranslationResources = {
       useInitials: "Usar iniciais",
       save: "Salvar alterações",
       saved: "Perfil atualizado",
-      imageUnsupported: "Use uma imagem PNG, JPEG, GIF, WebP ou ICO",
-      imageTooLarge: "A imagem deve ter 512 KB ou menos",
+      imageTooLarge: "A imagem é muito grande",
     },
   },
   devices: {

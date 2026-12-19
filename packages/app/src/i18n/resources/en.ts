@@ -2147,8 +2147,7 @@ export const en = {
       useInitials: "Use initials",
       save: "Save changes",
       saved: "Profile updated",
-      imageUnsupported: "Use a PNG, JPEG, GIF, WebP or ICO image",
-      imageTooLarge: "Image must be 512 KB or smaller",
+      imageTooLarge: "Image is too large",
     },
   },
   devices: {
