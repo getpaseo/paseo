@@ -324,6 +324,24 @@ describe("translation resources", () => {
     }
   });
 
+  it.each([
+    ["ar", ar],
+    ["es", es],
+    ["fr", fr],
+    ["ja", ja],
+    ["ko", ko],
+    ["pt-BR", ptBR],
+    ["ru", ru],
+    ["zh-CN", zhCN],
+  ] as const)("localizes remote daemon update copy in %s", (_locale, resource) => {
+    const english = en.settings.host.daemon.update;
+    const translated = resource.settings.host.daemon.update;
+    for (const key of Object.keys(english) as (keyof typeof english)[]) {
+      expect(translated[key], key).toBeTruthy();
+      expect(translated[key], key).not.toBe(english[key]);
+    }
+  });
+
   it("preserves interpolation placeholders in every language", () => {
     expect(findInterpolationMismatches(ar)).toEqual([]);
     expect(findInterpolationMismatches(es)).toEqual([]);

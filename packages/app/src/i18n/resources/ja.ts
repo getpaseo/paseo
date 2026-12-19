@@ -3782,6 +3782,9 @@ export const ja: TranslationResources = {
           requestFailedTitle: "更新に失敗しました",
           requestFailedMessage: "デーモンの更新に失敗しました: {{error}}",
           dialogFailedMessage: "更新確認ダイアログを開けませんでした。",
+          workerUpdated: "ワーカーを {{version}} に更新しました",
+          supervisorRefresh:
+            "実行中のスーパーバイザーは引き続き更新前のコードを使用します。更新するには、起動元のプログラムから停止して起動し直してください。",
         },
         dangerZone: "危険ゾーン",
         remove: {

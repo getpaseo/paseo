@@ -3795,12 +3795,15 @@ export const ptBR: TranslationResources = {
           unavailableTitle: "Host indisponível",
           unavailableMessage:
             "Este host não está conectado. Aguarde até ele ficar online antes de atualizar.",
-          offlineTitle: "Host offline",
+          offlineTitle: "Host sem conexão",
           offlineMessage:
             "Este host está offline. Aguarde até ele voltar a ficar online antes de atualizar.",
           requestFailedTitle: "Falha na atualização",
           requestFailedMessage: "Falha ao atualizar o daemon: {{error}}",
           dialogFailedMessage: "Não foi possível abrir o diálogo de confirmação da atualização.",
+          workerUpdated: "Processo de trabalho atualizado para a versão {{version}}",
+          supervisorRefresh:
+            "O supervisor em execução ainda usa o código anterior. Para atualizá-lo, o programa que o iniciou precisa interrompê-lo e iniciá-lo novamente.",
         },
         dangerZone: "Zona de perigo",
         remove: {

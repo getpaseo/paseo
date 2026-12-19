@@ -58,7 +58,7 @@ import type { HostProfile } from "@/types/host-connection";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { isVersionMismatch } from "@/desktop/updates/desktop-updates";
 import { resolveAppVersion } from "@/utils/app-version";
-import { formatConnectionStatus, getConnectionStatusTone } from "@/utils/daemons";
+import { getConnectionStatusTone } from "@/utils/daemons";
 import { HostRefusalAlert } from "@/hosts/host-refusal-alert";
 import { ICON_SIZE } from "@/styles/theme";
 import type { Theme } from "@/styles/theme";
@@ -178,7 +178,7 @@ function HostStatusBadges({ serverId }: { serverId: string }) {
 
   const connectionStatus = snapshot?.connectionStatus ?? "connecting";
   const activeConnection = snapshot?.activeConnection ?? null;
-  const statusLabel = formatConnectionStatus(connectionStatus);
+  const statusLabel = t(`common.connectionStatus.${connectionStatus}`);
   const statusTone = getConnectionStatusTone(connectionStatus);
   let statusVariant: StatusBadgeVariant = "muted";
   let statusDotColor = theme.colors.foregroundMuted;
@@ -723,7 +723,7 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
               status: "failed",
               title: t("settings.host.daemon.update.requestFailedTitle"),
               message: t("settings.host.daemon.update.requestFailedMessage", {
-                error: error instanceof Error ? error.message : "Unknown error",
+                error: error instanceof Error ? error.message : String(error),
               }),
             });
           });
@@ -772,10 +772,10 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
         <InlineAlert
           size="sm"
           variant="success"
-          title={t("desktop.daemon.lifecycle.workerUpdated", {
+          title={t("settings.host.daemon.update.workerUpdated", {
             version: updateState.workerVersion,
           })}
-          description={t("desktop.daemon.lifecycle.supervisorRefresh")}
+          description={t("settings.host.daemon.update.supervisorRefresh")}
         />
       ) : null}
       {updateState.status === "failed" ? (

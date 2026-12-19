@@ -3870,6 +3870,9 @@ export const ru: TranslationResources = {
           requestFailedTitle: "Не удалось обновить",
           requestFailedMessage: "Не удалось обновить демон: {{error}}",
           dialogFailedMessage: "Не удалось открыть диалог подтверждения обновления.",
+          workerUpdated: "Рабочий процесс обновлён до версии {{version}}",
+          supervisorRefresh:
+            "Запущенный процесс управления продолжает использовать прежний код. Чтобы обновить его, программа, которая его запустила, должна остановить и заново запустить этот процесс.",
         },
         dangerZone: "Опасная зона",
         remove: {

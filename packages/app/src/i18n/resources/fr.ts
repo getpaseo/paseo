@@ -3891,6 +3891,9 @@ export const fr: TranslationResources = {
           requestFailedMessage: "Impossible de mettre à jour le daemon : {{error}}",
           dialogFailedMessage:
             "Impossible d’ouvrir la boîte de dialogue de confirmation de la mise à jour.",
+          workerUpdated: "Processus de travail mis à jour vers la version {{version}}",
+          supervisorRefresh:
+            "Le superviseur en cours d’exécution utilise toujours l’ancien code. Pour le mettre à jour, le programme qui l’a lancé doit l’arrêter puis le relancer.",
         },
         dangerZone: "Zone dangereuse",
         remove: {
