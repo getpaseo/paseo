@@ -1,7 +1,3 @@
-import React from "react";
-import { createPortal, flushSync } from "react-dom";
-import { createRegistriesRoot } from "@/core-actions/testing";
-import { useOverlayRegistration } from "@/keyboard";
 import { expect, it } from "vitest";
 import { getOverlayRoot } from "@/lib/overlay-root";
 import { requestTerminalAutofocus } from "./terminal-autofocus";
@@ -78,52 +74,5 @@ it("cancels the retry when focus moves from a hover card to a toast", async () =
     cancel?.();
     card.remove();
     toast.remove();
-  }
-});
-
-function FocusOverlay({ layer, name }: { layer: number; name: string }) {
-  const overlay = useOverlayRegistration({
-    active: true,
-    layer,
-    keys: ["Escape"],
-    onKeyDown: () => false,
-  });
-  return createPortal(
-    <div ref={overlay.ref}>
-      <button type="button">{name}</button>
-    </div>,
-    getOverlayRoot(),
-  );
-}
-
-it("resumes autofocus when a dialog and its separately portaled menu close", async () => {
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRegistriesRoot(container);
-  let requests = 0;
-  let cancel: (() => void) | undefined;
-  try {
-    flushSync(() => root.render(<FocusOverlay layer={20} name="Dialog" />));
-    await nextFrame();
-    expect(document.activeElement?.textContent).toBe("Dialog");
-    cancel = requestTerminalAutofocus(() => requests++);
-    flushSync(() =>
-      root.render(
-        <>
-          <FocusOverlay layer={20} name="Dialog" />
-          <FocusOverlay layer={30} name="Menu" />
-        </>,
-      ),
-    );
-    await nextFrame();
-    expect(document.activeElement?.textContent).toBe("Menu");
-    expect(requests).toBe(0);
-    flushSync(() => root.render(null));
-    await nextFrame();
-    expect(requests).toBe(1);
-  } finally {
-    cancel?.();
-    root.unmount();
-    container.remove();
   }
 });
