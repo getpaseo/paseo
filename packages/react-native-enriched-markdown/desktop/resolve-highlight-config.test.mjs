@@ -62,7 +62,9 @@ function readEmittedConfig(cmakeOut) {
       'message("generatedDir=${ENRICHED_MARKDOWN_HIGHLIGHT_GENERATED_DIR}")',
     ].join("\n"),
   );
-  const { stderr } = spawnSync("cmake", ["-P", script], { encoding: "utf8" });
+  const { stderr, error, status } = spawnSync("cmake", ["-P", script], { encoding: "utf8" });
+  assert.ifError(error);
+  assert.equal(status, 0, stderr);
   const values = Object.fromEntries(
     stderr
       .split(/\r?\n/)
