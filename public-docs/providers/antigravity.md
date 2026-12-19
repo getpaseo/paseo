@@ -39,6 +39,8 @@ The Antigravity [Terms](https://antigravity.google/terms/) and [FAQ](https://ant
 
 Personal Google sign-in (`oauth-personal`) uses the quota of your Antigravity plan. Configure API-key authentication (`GEMINI_API_KEY` or `agent-platform`) if you want pay-as-you-go billing, or if your agents reach the limits of your plan.
 
+To isolate an Antigravity sign-in and app data directory (for example across multiple accounts or plugins), set `ANTIGRAVITY_HOME` in the provider or session environment to the target app data directory (such as `/path/to/profile/.gemini/antigravity-cli`). Because `agy` itself ignores `ANTIGRAVITY_HOME`, Paseo translates it into `--gemini_dir` (and a relative `--app_data_dir` when the directory name is not `antigravity-cli`) for both `agy acp` and `agy -p "/usage"`, unless `--gemini_dir` / `--gemini-dir` or `--app_data_dir` / `--app-data-dir` is already set in the command arguments.
+
 ## Usage
 
 Paseo shows the quota of your Antigravity plan in **Usage**. To read it, Paseo runs `agy -p "/usage" --output-format json`. This command starts no model turn and uses no model quota, but each run refreshes your quota on Google's backend.

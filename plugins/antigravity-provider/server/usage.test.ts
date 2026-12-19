@@ -1,7 +1,7 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { Usage } from "./usage.js";
 
 const directories: string[] = [];
@@ -350,4 +350,230 @@ it("orders windows shortest-first (5h, weekly, monthly, untimed) and preserves t
     undefined,
     undefined,
   ]);
+});
+
+async function createCapturingUsageCli(): Promise<{
+  directory: string;
+  cli: string;
+  capturePath: string;
+}> {
+  const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-usage-"));
+  directories.push(directory);
+  const cli = path.join(directory, "cli.cjs");
+  const capturePath = path.join(directory, "argv.json");
+  const payload = {
+    status: "SUCCESS",
+    command: {
+      name: "usage",
+      data: {
+        groups: [
+          {
+            name: "Gemini Models",
+            buckets: [
+              {
+                id: "gemini-5h",
+                name: "Five Hour Limit Remaining",
+                window: "5h",
+                remaining_fraction: 0.5,
+              },
+            ],
+          },
+        ],
+      },
+    },
+  };
+  await writeFile(
+    cli,
+    `
+    const { writeFileSync } = require("node:fs");
+    writeFileSync(process.env.CAPTURE_PATH, JSON.stringify(process.argv.slice(2)));
+    console.log(JSON.stringify(${JSON.stringify(payload)}));
+  `,
+  );
+  return { directory, cli, capturePath };
+}
+
+describe("ANTIGRAVITY_HOME and explicit directory flags on usage fetch", () => {
+  it("passes --gemini_dir from ANTIGRAVITY_HOME when basename is antigravity-cli", async () => {
+    const { directory, cli, capturePath } = await createCapturingUsageCli();
+    const source = new Usage().registration();
+    const home = path.join(directory, "acct-1", ".gemini", "antigravity-cli");
+    const launch = {
+      command: process.execPath,
+      args: [cli, "acp"],
+      env: { HOME: directory, ANTIGRAVITY_HOME: home, CAPTURE_PATH: capturePath },
+    };
+
+    const [account] = await source.discover({
+      kind: "session",
+      provider: "antigravity",
+      env: launch.env,
+      launch,
+    });
+    expect(await source.fetch(account!.input)).toMatchObject({ status: "available" });
+    expect(JSON.parse(await readFile(capturePath, "utf8"))).toEqual([
+      `--gemini_dir=${path.dirname(home)}`,
+      "-p",
+      "/usage",
+      "--output-format",
+      "json",
+    ]);
+  });
+
+  it("passes --gemini_dir and --app_data_dir from ANTIGRAVITY_HOME for custom basenames", async () => {
+    const { directory, cli, capturePath } = await createCapturingUsageCli();
+    const source = new Usage().registration();
+    const defaultHome = path.join(directory, "acct-1", ".gemini", "antigravity-cli");
+    const customHome = path.join(directory, "acct-2", "custom-home");
+
+    const [defaultAccount] = await source.discover({
+      kind: "session",
+      provider: "antigravity",
+      env: { HOME: directory, ANTIGRAVITY_HOME: defaultHome },
+      launch: {
+        command: process.execPath,
+        args: [cli, "acp"],
+        env: { HOME: directory, ANTIGRAVITY_HOME: defaultHome },
+      },
+    });
+    const customLaunch = {
+      command: process.execPath,
+      args: [cli, "acp"],
+      env: { HOME: directory, ANTIGRAVITY_HOME: customHome, CAPTURE_PATH: capturePath },
+    };
+    const [customAccount] = await source.discover({
+      kind: "session",
+      provider: "antigravity",
+      env: customLaunch.env,
+      launch: customLaunch,
+    });
+
+    expect(customAccount!.key).not.toBe(defaultAccount!.key);
+    expect(await source.fetch(customAccount!.input)).toMatchObject({ status: "available" });
+    expect(JSON.parse(await readFile(capturePath, "utf8"))).toEqual([
+      `--gemini_dir=${path.dirname(customHome)}`,
+      "--app_data_dir=custom-home",
+      "-p",
+      "/usage",
+      "--output-format",
+      "json",
+    ]);
+  });
+
+  it("respects an explicit --gemini_dir before acp over ANTIGRAVITY_HOME", async () => {
+    const { directory, cli, capturePath } = await createCapturingUsageCli();
+    const source = new Usage().registration();
+    const envHome = path.join(directory, "acct-1", ".gemini", "antigravity-cli");
+    const explicitGeminiDir = path.join(directory, "explicit-gemini");
+
+    const [envAccount] = await source.discover({
+      kind: "session",
+      provider: "antigravity",
+      env: { HOME: directory, ANTIGRAVITY_HOME: envHome },
+      launch: {
+        command: process.execPath,
+        args: [cli, "acp"],
+        env: { HOME: directory, ANTIGRAVITY_HOME: envHome },
+      },
+    });
+    const explicitLaunch = {
+      command: process.execPath,
+      args: [cli, `--gemini_dir=${explicitGeminiDir}`, "acp"],
+      env: { HOME: directory, ANTIGRAVITY_HOME: envHome, CAPTURE_PATH: capturePath },
+    };
+    const [explicitAccount] = await source.discover({
+      kind: "session",
+      provider: "antigravity",
+      env: explicitLaunch.env,
+      launch: explicitLaunch,
+    });
+
+    expect(explicitAccount!.key).not.toBe(envAccount!.key);
+    expect(await source.fetch(explicitAccount!.input)).toMatchObject({ status: "available" });
+    expect(JSON.parse(await readFile(capturePath, "utf8"))).toEqual([
+      `--gemini_dir=${explicitGeminiDir}`,
+      "-p",
+      "/usage",
+      "--output-format",
+      "json",
+    ]);
+  });
+
+  it("hoists explicit directory flags after acp to underscore flags before -p and shares the account key", async () => {
+    const { directory, cli, capturePath } = await createCapturingUsageCli();
+    const source = new Usage().registration();
+    const ignoredHome = path.join(directory, "acct-ignored", "custom-home");
+    const explicitGeminiDir = path.join(directory, "explicit-gemini");
+
+    const [preAcpAccount] = await source.discover({
+      kind: "session",
+      provider: "antigravity",
+      env: { HOME: directory, ANTIGRAVITY_HOME: ignoredHome },
+      launch: {
+        command: process.execPath,
+        args: [cli, `--gemini_dir=${explicitGeminiDir}`, "--app_data_dir=profile-a", "acp"],
+        env: { HOME: directory, ANTIGRAVITY_HOME: ignoredHome },
+      },
+    });
+    const postAcpLaunch = {
+      command: process.execPath,
+      args: [cli, "acp", "--gemini-dir", explicitGeminiDir, "--app-data-dir=profile-a"],
+      env: { HOME: directory, ANTIGRAVITY_HOME: ignoredHome, CAPTURE_PATH: capturePath },
+    };
+    const [postAcpAccount] = await source.discover({
+      kind: "session",
+      provider: "antigravity",
+      env: postAcpLaunch.env,
+      launch: postAcpLaunch,
+    });
+
+    expect(postAcpAccount!.key).toBe(preAcpAccount!.key);
+    expect(await source.fetch(postAcpAccount!.input)).toMatchObject({ status: "available" });
+    expect(JSON.parse(await readFile(capturePath, "utf8"))).toEqual([
+      `--gemini_dir=${explicitGeminiDir}`,
+      "--app_data_dir=profile-a",
+      "-p",
+      "/usage",
+      "--output-format",
+      "json",
+    ]);
+  });
+
+  it("does not inject --gemini_dir from ANTIGRAVITY_HOME when --app_data_dir is explicitly set", async () => {
+    const { directory, cli, capturePath } = await createCapturingUsageCli();
+    const source = new Usage().registration();
+    const ignoredHome = path.join(directory, "acct-ignored", "custom-home");
+
+    const [withoutEnvAccount] = await source.discover({
+      kind: "session",
+      provider: "antigravity",
+      env: { HOME: directory },
+      launch: {
+        command: process.execPath,
+        args: [cli, "--app_data_dir=preset", "acp"],
+        env: { HOME: directory },
+      },
+    });
+    const withEnvLaunch = {
+      command: process.execPath,
+      args: [cli, "--app_data_dir=preset", "acp"],
+      env: { HOME: directory, ANTIGRAVITY_HOME: ignoredHome, CAPTURE_PATH: capturePath },
+    };
+    const [withEnvAccount] = await source.discover({
+      kind: "session",
+      provider: "antigravity",
+      env: withEnvLaunch.env,
+      launch: withEnvLaunch,
+    });
+
+    expect(withEnvAccount!.key).toBe(withoutEnvAccount!.key);
+    expect(await source.fetch(withEnvAccount!.input)).toMatchObject({ status: "available" });
+    expect(JSON.parse(await readFile(capturePath, "utf8"))).toEqual([
+      "--app_data_dir=preset",
+      "-p",
+      "/usage",
+      "--output-format",
+      "json",
+    ]);
+  });
 });
