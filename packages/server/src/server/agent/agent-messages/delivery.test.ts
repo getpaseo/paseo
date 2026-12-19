@@ -208,10 +208,11 @@ test("explicit interrupt and conflicting session modes retain ordered dispatch b
   ]);
 });
 
-test("dispatch failures hold queued batches instead of discarding them and recover on reopen", async () => {
+test("dispatch failures retry non-human messages with bounded backoff without holding them", async () => {
   const clock = createClock();
   const failed = new Error("provider rejected");
   const errors: unknown[] = [];
+  const failures: Array<{ recipientId: string; ids: string[]; attempts: number }> = [];
   let shouldFail = true;
   const sent: string[][] = [];
   const store = createMemoryAgentMessageQueueStore();
@@ -226,6 +227,13 @@ test("dispatch failures hold queued batches instead of discarding them and recov
     onError: (error) => {
       errors.push(error);
     },
+    onDeliveryFailed: (report) => {
+      failures.push({
+        recipientId: report.recipientId,
+        ids: report.messages.map((m) => m.id),
+        attempts: report.attempts,
+      });
+    },
   });
   const message = {
     recipientId: "parent",
@@ -233,26 +241,242 @@ test("dispatch failures hold queued batches instead of discarding them and recov
     text: "report",
   };
   const bad = await delivery.enqueue({ ...message, messageId: "bad" });
-  const before = delivery.waitForDispatch("parent", new AbortController().signal);
   clock.advance(2000);
-  await before;
-  await delivery.waitForDispatch("parent", new AbortController().signal);
-  // Failed batch stays queued and held rather than being deleted.
-  expect(errors).toEqual([failed]);
+  await vi.waitFor(() => {
+    expect(errors).toEqual([failed]);
+  });
+  // Failed non-human message stays unheld and enters backoff rather than stranding behind a hold.
+  expect(failures).toEqual([]);
   expect(await delivery.list("parent")).toMatchObject({
-    held: true,
-    items: [{ id: "bad", state: "queued", held: true }],
+    held: false,
+    items: [{ id: "bad", state: "queued", held: false }],
   });
 
-  // A new prompt reopens the queue and preserves order: held bad first, then next.
+  // Does not retry before the 5s backoff expires, then retries automatically and succeeds.
   shouldFail = false;
-  const next = await delivery.enqueue({ ...message, messageId: "next" });
+  clock.advance(4999);
+  await Promise.resolve();
+  expect(sent).toEqual([]);
+  clock.advance(1);
+  await expect(bad.dispatched).resolves.toBe("steered");
+  expect(sent).toEqual([["bad"]]);
+  expect(failures).toEqual([]);
+  await delivery.close();
+});
+
+test("dispatch failures drop non-human messages after bounded backoff retries, report failure, and unblock later items", async () => {
+  const clock = createClock();
+  const failed = new Error("provider stuck");
+  const errors: unknown[] = [];
+  const failures: Array<{ recipientId: string; ids: string[]; attempts: number; error: unknown }> =
+    [];
+  const sent: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    dispatch: async (request) => {
+      if (request.messageIds.includes("bad")) throw failed;
+      sent.push([...request.messageIds]);
+      return "turn_started";
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+    onDeliveryFailed: (report) => {
+      failures.push({
+        recipientId: report.recipientId,
+        ids: report.messages.map((m) => m.id),
+        attempts: report.attempts,
+        error: report.error,
+      });
+    },
+  });
+  const source = { kind: "agent-message" as const, agentId: "worker" };
+  const bad = await delivery.enqueue({
+    recipientId: "parent",
+    source,
+    text: "broken",
+    messageId: "bad",
+  });
+  // Initial attempt (t=2s) fails -> retry 1 at +5s, retry 2 at +15s, retry 3 at +45s.
   clock.advance(2000);
-  await Promise.all([
-    expect(bad.dispatched).resolves.toBe("steered"),
-    expect(next.dispatched).resolves.toBe("steered"),
-  ]);
-  expect(sent).toEqual([["bad", "next"]]);
+  await vi.waitFor(() => expect(errors).toHaveLength(1));
+  expect(failures).toHaveLength(0);
+
+  clock.advance(5000);
+  await vi.waitFor(() => expect(errors).toHaveLength(2));
+  expect(failures).toHaveLength(0);
+
+  clock.advance(15_000);
+  await vi.waitFor(() => expect(errors).toHaveLength(3));
+  expect(failures).toHaveLength(0);
+
+  // Enqueue a follow-up item in a different sessionMode group so it stays behind `bad`.
+  const good = await delivery.enqueue({
+    recipientId: "parent",
+    source,
+    text: "follow-up",
+    messageId: "good",
+    sessionMode: "auto",
+  });
+
+  // Final retry (+45s) exhausts budget: `bad` is discarded, sender failure reported, `good` delivers.
+  clock.advance(45_000);
+  await expect(bad.dispatched).rejects.toBe(failed);
+  expect(errors).toHaveLength(4);
+  await vi.waitFor(() =>
+    expect(failures).toEqual([{ recipientId: "parent", ids: ["bad"], attempts: 4, error: failed }]),
+  );
+
+  clock.advance(2000);
+  await expect(good.dispatched).resolves.toBe("turn_started");
+  expect(sent).toEqual([["good"]]);
+  await delivery.close();
+});
+
+test("dispatch failures hold only human prompts while non-human peers still retry without human intervention", async () => {
+  const clock = createClock();
+  const failed = new Error("transient rpc error");
+  let running = true;
+  let failOnce = true;
+  const listeners = new Set<(id: string) => void>();
+  const errors: unknown[] = [];
+  const sent: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => running,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    dispatch: async (request) => {
+      if (failOnce) {
+        failOnce = false;
+        throw failed;
+      }
+      sent.push([...request.messageIds]);
+      return "turn_started";
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+
+  // Queue a human prompt and a peer message while a turn is running so they drain together on idle.
+  const human = await delivery.enqueue({
+    recipientId: "lead",
+    text: "human instruction",
+    messageId: "human-1",
+    activeTurnBehavior: "queue",
+  });
+  const peer = await delivery.enqueue({
+    recipientId: "lead",
+    source: { kind: "agent-message", agentId: "worker" },
+    text: "peer report",
+    messageId: "peer-1",
+  });
+
+  // Turn finishes -> combined dispatch fails once.
+  running = false;
+  for (const listener of listeners) listener("lead");
+  await vi.waitFor(() => expect(errors).toHaveLength(1));
+
+  // Human prompt is held; peer message is NOT held and retries automatically after backoff.
+  const afterFailure = await delivery.list("lead");
+  const humanItem = afterFailure.items.find((item) => item.id === "human-1");
+  const peerItem = afterFailure.items.find((item) => item.id === "peer-1");
+  expect(humanItem?.held).toBe(true);
+  expect(peerItem?.held).toBe(false);
+
+  clock.advance(5000);
+  await expect(peer.dispatched).resolves.toBe("turn_started");
+  expect(sent).toEqual([["peer-1"]]);
+  // Human prompt remains held until explicitly reopened.
+  expect(await delivery.list("lead")).toMatchObject({
+    held: true,
+    items: [{ id: "human-1", held: true }],
+  });
+  await delivery.promote("lead", "human-1", "steer");
+  await expect(human.dispatched).resolves.toBe("turn_started");
+  await delivery.close();
+});
+
+test("promote ahead of a cooling-down peer preserves the peer retry timer, hasReadyFollowUp respects head backoff, and uninvolved human prompts are not held", async () => {
+  const clock = createClock();
+  let running = true;
+  let failPeerOnce = true;
+  const listeners = new Set<(id: string) => void>();
+  const errors: unknown[] = [];
+  const sent: string[][] = [];
+  const delivery = createAgentMessageDelivery({
+    store: createMemoryAgentMessageQueueStore(),
+    schedule: clock.schedule,
+    isRunning: () => running,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    dispatch: async (request) => {
+      if (failPeerOnce && request.messageIds.includes("peer-1")) {
+        failPeerOnce = false;
+        throw new Error("transient peer failure");
+      }
+      sent.push([...request.messageIds]);
+      return "turn_started";
+    },
+    onError: (error) => {
+      errors.push(error);
+    },
+  });
+
+  // 1. Human prompt waits while a peer steer fails -> uninvolved human prompt stays unheld!
+  const human = await delivery.enqueue({
+    recipientId: "lead",
+    text: "human waiting",
+    messageId: "human-1",
+    activeTurnBehavior: "queue",
+  });
+  const peer = await delivery.enqueue({
+    recipientId: "lead",
+    source: { kind: "agent-message", agentId: "worker" },
+    text: "peer steer",
+    messageId: "peer-1",
+    activeTurnBehavior: "steer",
+  });
+  await vi.waitFor(() => expect(errors).toHaveLength(1));
+  const afterPeerFail = await delivery.list("lead");
+  expect(afterPeerFail.items.find((i) => i.id === "human-1")?.held).toBe(false);
+  expect(afterPeerFail.items.find((i) => i.id === "peer-1")?.held).toBe(false);
+
+  // 2. Promote human-1 ahead of cooling-down peer-1 -> human-1 delivers and peer-1's retry timer is NOT stranded!
+  await delivery.promote("lead", "human-1", "steer");
+  await expect(human.dispatched).resolves.toBe("turn_started");
+  expect(sent).toEqual([["human-1"]]);
+
+  // 3. While peer-1 is cooling down at the head, even with a newer peer-2 behind it, hasReadyFollowUp stays false.
+  running = false;
+  const peer2 = await delivery.enqueue({
+    recipientId: "lead",
+    source: { kind: "agent-message", agentId: "worker" },
+    text: "peer follow-up",
+    messageId: "peer-2",
+    sessionMode: "auto",
+  });
+  clock.advance(2000);
+  await Promise.resolve();
+  expect(delivery.hasReadyFollowUp("lead")).toBe(false);
+
+  // After remaining 3s of the 5s backoff, peer-1 retries and succeeds, then peer-2 drains.
+  clock.advance(3000);
+  await expect(peer.dispatched).resolves.toBe("turn_started");
+  // Wait for peer-1's post-dispatch store removal & rest() to arm peer-2's follow-up timer.
+  await vi.waitFor(async () =>
+    expect((await delivery.list("lead")).items.map((i) => i.id)).toEqual(["peer-2"]),
+  );
+  delivery.notifyTurnEnded("lead");
+  await expect(peer2.dispatched).resolves.toBe("turn_started");
+  expect(sent).toEqual([["human-1"], ["peer-1"], ["peer-2"]]);
   await delivery.close();
 });
 
@@ -1215,6 +1439,15 @@ function createRecipient(
       });
       return messageId;
     },
+    sendHuman(activeTurnBehavior: "queue" | "steer" | "interrupt", messageId = `m${next++}`) {
+      void delivery.enqueue({
+        recipientId: "recipient",
+        messageId,
+        text: messageId,
+        activeTurnBehavior,
+      });
+      return messageId;
+    },
     /** A person's queued message that first moves the recipient to another provider. */
     async queueSwitch(messageId: string, provider = "codex") {
       await delivery.enqueue({
@@ -1654,7 +1887,7 @@ test("order and Stop hold for every short interleaving while the provider is slo
         lastStop = -1;
         void recipient.person(`person-${step}`, `person-${step}`);
       } else {
-        const id = recipient.send(action);
+        const id = recipient.sendHuman(action);
         queuedAdmitted.push(id);
         admittedAt.set(id, step);
       }
@@ -1733,22 +1966,22 @@ test("queued messages survive a person's prompt that fails to send", async () =>
   await recipient.delivery.close();
 });
 
-test("Stop holds the messages queued before it until the recipient's next prompt", async () => {
+test("Stop holds human messages queued before it until the recipient's next prompt", async () => {
   const recipient = createRecipient();
-  recipient.send("queue", "go-ahead");
+  recipient.sendHuman("queue", "go-ahead");
   await recipient.tick();
 
   await recipient.stop();
   await recipient.tick();
   await recipient.tick(60_000);
-  // The stopped recipient stays stopped: no queued message starts a turn.
+  // The stopped recipient stays stopped: no held human message starts a turn.
   expect(recipient.sent).toEqual([]);
   // Held messages need a prompt, so neither completion waits nor runtime guards wait for them.
   expect(recipient.delivery.hasPending("recipient")).toBe(false);
   await recipient.delivery.waitForDispatch("recipient", new AbortController().signal);
 
-  // A message admitted after the Stop is a new prompt: the held one goes ahead of it.
-  recipient.send("queue", "later");
+  // A human message admitted after the Stop reopens the queue: the held one goes ahead of it.
+  recipient.sendHuman("queue", "later");
   await recipient.tick();
   expect(recipient.sent).toEqual([
     { ids: ["go-ahead", "later"], behavior: "steer", idleOnly: true, mode: undefined },
@@ -1756,9 +1989,111 @@ test("Stop holds the messages queued before it until the recipient's next prompt
   await recipient.delivery.close();
 });
 
+test("Stop auto-drains queued peer and system messages (source !== null) on idle while keeping human prompts (source === null) held (#12576)", async () => {
+  const store = createMemoryAgentMessageQueueStore();
+  const recipient = createRecipient({ store });
+  const human = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "human-1",
+    text: "Hold me on stop",
+    activeTurnBehavior: "queue",
+  });
+  const peer = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    source: { kind: "agent-message", agentId: "peer-1" },
+    messageId: "peer-1",
+    text: "Peer update",
+    activeTurnBehavior: "queue",
+  });
+  const notif = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    source: { kind: "agent-notification", agentId: "child-1", title: "Child", event: "finished" },
+    messageId: "notif-1",
+    text: "Child finished",
+    activeTurnBehavior: "queue",
+  });
+  const prUpdate = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    source: { kind: "change-request-update", url: "https://github.com/example/repo/pull/16" },
+    messageId: "pr-1",
+    text: "CI passed",
+    activeTurnBehavior: "queue",
+  });
+
+  // Stop holds only `human-1`; once idle, peer/system messages auto-drain in FIFO order.
+  await recipient.stop();
+  await expect(peer.dispatched).resolves.toBe("turn_started");
+  await expect(notif.dispatched).resolves.toBe("turn_started");
+  await expect(prUpdate.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent).toEqual([
+    { ids: ["peer-1", "notif-1", "pr-1"], behavior: "steer", idleOnly: true, mode: undefined },
+  ]);
+  // After peer/system messages drain, `human-1` remains Stop-held.
+  expect(recipient.delivery.hasPending("recipient")).toBe(false);
+  expect(await recipient.delivery.list("recipient")).toMatchObject({
+    held: true,
+    items: [{ id: "human-1", held: true, state: "queued" }],
+  });
+
+  // Another peer message arriving while `human-1` is held drains on idle without reopening `human-1`.
+  const peerAfter = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    source: { kind: "agent-message", agentId: "peer-2" },
+    messageId: "peer-2",
+    text: "Later peer message",
+    activeTurnBehavior: "queue",
+  });
+  await recipient.tick();
+  await recipient.endTurn();
+  await expect(peerAfter.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent).toEqual([
+    { ids: ["peer-1", "notif-1", "pr-1"], behavior: "steer", idleOnly: true, mode: undefined },
+    { ids: ["peer-2"], behavior: "steer", idleOnly: true, mode: undefined },
+  ]);
+  expect(await recipient.delivery.list("recipient")).toMatchObject({
+    held: true,
+    items: [{ id: "human-1", held: true, state: "queued" }],
+  });
+
+  // A direct human prompt reopens `human-1`, which drains after that turn ends.
+  await recipient.endTurn();
+  const next = await recipient.person("Resume human queue", "person-after-stop");
+  expect(next.prompt).toBe("Resume human queue");
+  await recipient.endTurn();
+  await expect(human.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent.at(-1)).toEqual({
+    ids: ["human-1"],
+    behavior: "steer",
+    idleOnly: true,
+    mode: undefined,
+  });
+  await recipient.delivery.close();
+});
+
+test("Stop clears urgency on a peer interrupt and drains it passively on idle (#12576)", async () => {
+  const recipient = createRecipient();
+  const provider = recipient.holdProviderAnswer();
+  const first = recipient.send("interrupt", "first");
+  await recipient.settle();
+  recipient.send("interrupt", "second");
+  await recipient.settle();
+  expect(recipient.ids()).toEqual([first]);
+
+  await recipient.stop();
+  await provider.refuse(new Error("run was canceled before its turn started"));
+  await recipient.tick();
+  expect(recipient.sent.at(-1)).toEqual({
+    ids: ["first", "second"],
+    behavior: "steer",
+    idleOnly: true,
+    mode: undefined,
+  });
+  await recipient.delivery.close();
+});
+
 test("a person's prompt after Stop runs alone and reopens the held messages", async () => {
   const recipient = createRecipient();
-  recipient.send("queue", "go-ahead");
+  recipient.sendHuman("queue", "go-ahead");
   await recipient.stop();
 
   const { prompt } = await recipient.person("continue", "person-1");
@@ -1844,9 +2179,9 @@ test("a queue step already in line picks up an interrupt sent after a non-sweepi
 test("Stop holds an interrupt that was still waiting for the provider", async () => {
   const recipient = createRecipient();
   const provider = recipient.holdProviderAnswer();
-  const first = recipient.send("interrupt", "first");
+  const first = recipient.sendHuman("interrupt", "first");
   await recipient.settle();
-  recipient.send("interrupt", "second");
+  recipient.sendHuman("interrupt", "second");
   await recipient.settle();
   expect(recipient.ids()).toEqual([first]);
 
@@ -1874,16 +2209,14 @@ test("Stop holds an interrupt that was still waiting for the provider", async ()
 test("a held interrupt waits like any other message once a later message releases it", async () => {
   const recipient = createRecipient();
   const provider = recipient.holdProviderAnswer();
-  recipient.send("interrupt", "first");
+  recipient.sendHuman("interrupt", "first");
   await recipient.settle();
-  recipient.send("interrupt", "second");
+  recipient.sendHuman("interrupt", "second");
   await recipient.stop();
   await provider.refuse(new Error("run was canceled before its turn started"));
 
-  recipient.send("queue", "later");
+  recipient.sendHuman("queue", "later");
   await recipient.settle();
-  expect(recipient.ids()).toEqual(["first"]);
-  await recipient.tick();
   expect(recipient.sent.at(-1)).toEqual({
     ids: ["first", "second", "later"],
     behavior: "steer",
@@ -1897,7 +2230,6 @@ test("queued messages remain queued when the provider rejects a direct prompt an
   const recipient = createRecipient();
   const report = await recipient.delivery.enqueue({
     recipientId: "recipient",
-    source: { kind: "agent-message", agentId: "sender" },
     messageId: "report",
     text: "report",
   });
@@ -1921,8 +2253,8 @@ test("queued messages remain queued when the provider rejects a direct prompt an
     items: [{ id: "report", state: "queued", held: true }],
   });
 
-  // A subsequent interrupt carries the older `report` ahead of it.
-  recipient.send("interrupt", "pause");
+  // A subsequent human interrupt carries the older `report` ahead of it.
+  recipient.sendHuman("interrupt", "pause");
   await recipient.settle();
   expect(recipient.sent.map((dispatch) => dispatch.ids)).toEqual([["report", "pause"]]);
   await expect(report.dispatched).resolves.toBe("turn_started");
@@ -2113,12 +2445,12 @@ test("a queue step reserved before Stop releases nothing once the queue reopens"
   await recipient.delivery.close();
 });
 
-test("held messages stay held when the message that reopened the queue is withdrawn", async () => {
+test("held messages stay held when a later peer message is withdrawn", async () => {
   const recipient = createRecipient();
-  recipient.send("queue", "older");
+  recipient.sendHuman("queue", "older");
   await recipient.stop();
 
-  // A later message reopens the queue, then its sender takes it back before the window closes.
+  // A later peer message arrives while the human prompt is held, then is withdrawn before drain.
   recipient.send("queue", "update", "watcher");
   expect(
     recipient.delivery.withdrawPending(
@@ -3277,8 +3609,14 @@ test.each(["steer", "interrupt"] as const)(
   },
 );
 
-test("Stop after an unread direct steer preserves queued items because the steer never swept them", async () => {
+test("Stop after an unread direct steer preserves queued items: human prompts stay held while agent notifications drain on idle", async () => {
   const recipient = createRecipient();
+  const humanQueued = await recipient.delivery.enqueue({
+    recipientId: "recipient",
+    messageId: "human-stop",
+    text: "Human follow-up",
+    activeTurnBehavior: "queue",
+  });
   const finishNotice = await recipient.delivery.enqueue({
     recipientId: "recipient",
     messageId: "notif-stop",
@@ -3308,20 +3646,23 @@ test("Stop after an unread direct steer preserves queued items because the steer
   );
   expect(prompts).toEqual(["Unread steer"]);
 
+  // Stop settles to idle: finish notice drains automatically while human prompt stays held.
   await recipient.stop();
+  await expect(finishNotice.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent).toMatchObject([{ ids: ["notif-stop"], idleOnly: true }]);
   expect(await recipient.delivery.list("recipient")).toMatchObject({
     held: true,
-    items: [{ id: "notif-stop", held: true, state: "queued" }],
+    items: [{ id: "human-stop", held: true, state: "queued" }],
   });
 
-  // Explicit promote still delivers the held notice on demand.
-  const promoted = await recipient.delivery.promote("recipient", "notif-stop", "steer");
+  // Explicit promote still delivers the held human prompt on demand.
+  const promoted = await recipient.delivery.promote("recipient", "human-stop", "steer");
   expect(promoted.status).toBe("promoted");
   if (promoted.status === "promoted") {
-    await expect(promoted.dispatched).resolves.toEqual(["notif-stop"]);
+    await expect(promoted.dispatched).resolves.toEqual(["human-stop"]);
   }
-  await expect(finishNotice.dispatched).resolves.toBe("turn_started");
-  expect(recipient.sent).toMatchObject([{ ids: ["notif-stop"] }]);
+  await expect(humanQueued.dispatched).resolves.toBe("turn_started");
+  expect(recipient.sent.at(-1)).toMatchObject({ ids: ["human-stop"] });
   await recipient.delivery.close();
 });
 
@@ -3330,20 +3671,14 @@ test("a direct prompt while idle with a Stop-held queue runs alone, unpauses the
   const recipient = createRecipient({ store });
   const queued = await recipient.delivery.enqueue({
     recipientId: "recipient",
-    messageId: "held-notif",
-    source: {
-      kind: "agent-notification",
-      agentId: "child-1",
-      title: "Worker",
-      event: "finished",
-    },
-    text: "Held report",
+    messageId: "held-human",
+    text: "Held human prompt",
     activeTurnBehavior: "queue",
   });
   await recipient.stop();
   expect(await recipient.delivery.list("recipient")).toMatchObject({
     held: true,
-    items: [{ id: "held-notif", held: true }],
+    items: [{ id: "held-human", held: true }],
   });
 
   const next = await recipient.person("New direction", "person-after-stop");
@@ -3351,13 +3686,13 @@ test("a direct prompt while idle with a Stop-held queue runs alone, unpauses the
   expect(recipient.sent).toEqual([]);
   expect(await recipient.delivery.list("recipient")).toMatchObject({
     held: false,
-    items: [{ id: "held-notif", held: false, state: "queued" }],
+    items: [{ id: "held-human", held: false, state: "queued" }],
   });
 
   await recipient.endTurn();
   await expect(queued.dispatched).resolves.toBe("turn_started");
   expect(recipient.sent).toEqual([
-    { ids: ["held-notif"], behavior: "steer", idleOnly: true, mode: undefined },
+    { ids: ["held-human"], behavior: "steer", idleOnly: true, mode: undefined },
   ]);
   await recipient.delivery.close();
 });
@@ -3513,18 +3848,17 @@ test("deliver preserves queued batches across AgentTurnBusyError on steer and tr
     });
   });
 
-  // 2. AbortError (120s timeout) preserves batch and holds rather than discarding.
+  // 2. AbortError (120s timeout) preserves non-human batch without holding and enters backoff.
   running = false;
   mode = "abort_timeout";
   for (const listener of listeners) listener("agent");
-  await delivery.waitForDispatch("agent", new AbortController().signal);
+  await vi.waitFor(() => expect(errors).toHaveLength(1));
   expect(await delivery.list("agent")).toMatchObject({
-    held: true,
-    items: [{ id: "steer-1", state: "queued", held: true }],
+    held: false,
+    items: [{ id: "steer-1", state: "queued", held: false }],
   });
-  expect(errors).toHaveLength(1);
 
-  // 3. RPC error on retry also holds instead of discarding.
+  // 3. RPC error on retry also preserves batch unheld instead of discarding immediately.
   mode = "rpc_error";
   const second = await delivery.enqueue({
     recipientId: "agent",
@@ -3533,17 +3867,16 @@ test("deliver preserves queued batches across AgentTurnBusyError on steer and tr
     text: "Follow-up",
     activeTurnBehavior: "steer",
   });
-  await delivery.waitForDispatch("agent", new AbortController().signal);
+  await vi.waitFor(() => expect(errors).toHaveLength(2));
   expect(await delivery.list("agent")).toMatchObject({
-    held: true,
+    held: false,
     items: [
-      { id: "steer-1", state: "queued", held: true },
-      { id: "msg-2", state: "queued", held: true },
+      { id: "steer-1", state: "queued", held: false },
+      { id: "msg-2", state: "queued", held: false },
     ],
   });
-  expect(errors).toHaveLength(2);
 
-  // 4. Reopening delivers all preserved messages cleanly.
+  // 4. Explicit promote (Send now) overrides backoff and delivers all preserved messages cleanly.
   mode = "ok";
   await delivery.promote("agent", "msg-2", "steer");
   await Promise.all([
@@ -3747,7 +4080,7 @@ test("unheld sendDirect does not block a rescue interrupt behind a stalled turn 
 
 test("sendDirect clears lingering held flags even when post-Stop queued activity moved phase out of held", async () => {
   const recipient = createRecipient({ running: true });
-  const preStop = recipient.send("queue", "pre-stop");
+  const preStop = recipient.sendHuman("queue", "pre-stop");
   await recipient.stop();
   expect((await recipient.delivery.list("recipient")).held).toBe(true);
 

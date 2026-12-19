@@ -4637,7 +4637,10 @@ class HeldTurnAgentSession implements AgentSession {
     return { provider: this.provider, sessionId: this.id };
   }
 
+  interruptCalls = 0;
+
   async interrupt(): Promise<void> {
+    this.interruptCalls += 1;
     const gate = this.interruptGate;
     this.interruptGate = null;
     await gate;
@@ -5033,30 +5036,23 @@ describe("send_agent_prompt MCP tool", () => {
         await vi.waitFor(() => expect(session.prompts).toHaveLength(2));
         expect(client.sessions[0]!.prompts).toHaveLength(0);
         release();
-        // A refused turn start keeps the message and holds it, which ends the wait.
+        // A refused non-human turn start is NOT held; bounded backoff retries it automatically
+        // without requiring a manual recovery prompt, keeping completion tied to actual dispatch.
         await dispatch;
-        await expect(serverDeliveries.get(server)!.list(child.id)).resolves.toMatchObject(
-          rejected
-            ? { held: true, items: [{ text: "New message", state: "queued" }] }
-            : { items: [] },
-        );
+        await expect(serverDeliveries.get(server)!.list(child.id)).resolves.toMatchObject({
+          held: false,
+          items: [],
+        });
         if (rejected) {
-          // A durable subscriber receives the start error once while the message stays held,
-          // and receives finished once the recovery turn completes.
-          await vi.waitFor(() => expect(client.sessions[0]!.prompts).toHaveLength(1), {
+          // Durable subscriber receives the start error on attempt 1, then finished after the
+          // automatic bounded retry succeeds (no manual recovery prompt needed).
+          await vi.waitFor(() => expect(client.sessions[0]!.prompts).toHaveLength(2), {
             timeout: 5000,
           });
           expect(parseAgentMessage(client.sessions[0]!.prompts[0])).toMatchObject({
             source: { kind: "agent-notification", agentId: child.id, event: "errored" },
           });
           expect(client.sessions[0]!.prompts[0]).toContain("Error: Start rejected");
-          await sendMcpAndAwaitDispatch(mcpClient, server, {
-            agentId: child.id,
-            prompt: "Recovery",
-          });
-          await vi.waitFor(() => expect(client.sessions[0]!.prompts).toHaveLength(2), {
-            timeout: 5000,
-          });
           expect(parseAgentMessage(client.sessions[0]!.prompts[1])).toMatchObject({
             source: { kind: "agent-notification", agentId: child.id, event: "finished" },
           });
@@ -5385,23 +5381,20 @@ describe("send_agent_prompt MCP tool", () => {
             prompt: "Replacement task",
             activeTurnBehavior: "interrupt",
           });
+          // Non-human interrupt is not held on a one-shot startup failure; bounded backoff
+          // retries it automatically and delivers it without a manual recovery prompt.
           await expect(serverDeliveries.get(server)!.list(child.id)).resolves.toMatchObject({
-            held: true,
-            items: [{ text: "Replacement task", state: "queued" }],
+            held: false,
+            items: [],
           });
-          // Durable subscriber is notified of the start failure without losing the subscription.
+          // Durable subscriber is notified of the start failure without losing the subscription,
+          // and the automatic bounded retry delivers Replacement task without a manual Recovery prompt.
           await vi.waitFor(() => {
             expect(parentClient.sessions[0]!.prompts.join("\n")).toContain(
               "Error: Requested turn could not start",
             );
           });
-          // The next message carries the held one, and the durable subscription reports its completion.
-          await invokeToolWithParsedInput(tool, {
-            agentId: child.id,
-            prompt: "Recovery",
-          });
           expect(String(childClient.sessions[0]!.prompts.at(-1))).toContain("Replacement task");
-          expect(String(childClient.sessions[0]!.prompts.at(-1))).toContain("Recovery");
           childClient.sessions[0]!.finishTurn("Recovered");
           await vi.waitFor(() => {
             const combined = parentClient.sessions[0]!.prompts.join("\n");
@@ -5786,8 +5779,12 @@ describe("message order for one recipient", () => {
       advance,
       settled,
       agentSends,
-      personSends: (prompt: string) =>
-        invokeToolWithParsedInput(personSend, { agentId: recipient.id, prompt }),
+      personSends: (prompt: string, activeTurnBehavior?: "queue" | "steer" | "interrupt") =>
+        invokeToolWithParsedInput(personSend, {
+          agentId: recipient.id,
+          prompt,
+          ...(activeTurnBehavior ? { activeTurnBehavior } : {}),
+        }),
       /** The person's prompts that have taken their place in the recipient's queue. */
       personPromptsAdmitted: () => personPromptsAdmitted,
       /** Stop reached the queue: what it holds waits for the recipient's next prompt. */
@@ -5878,29 +5875,36 @@ describe("message order for one recipient", () => {
     }
   });
 
-  it("Stop holds the queued steer until a later prompt reopens the queue without sweeping it", async () => {
+  it("Stop holds queued human prompts until reopened while queued peer messages auto-drain on idle", async () => {
     const recipient = await setupRecipient();
     try {
+      await recipient.personSends("Queued human follow-up", "queue");
       await recipient.agentSends("Go ahead and cut the release");
       recipient.advance(2000);
 
       await recipient.stop();
 
-      recipient.advance(10 * 60_000);
+      recipient.advance(2000);
       await recipient.settled();
-      expect(recipient.session.prompts).toHaveLength(1);
-      expect(recipient.agentManager.getAgent(recipient.recipientId)?.lifecycle).toBe("idle");
+      // The peer message auto-drained on idle; the human prompt stays held until reopened.
+      expect(recipient.session.prompts).toHaveLength(2);
+      expect(recipient.prompt(1)).toEqual([
+        { from: recipient.senderId, text: "Go ahead and cut the release" },
+      ]);
+      recipient.session.finishTurn();
+      await vi.waitFor(() =>
+        expect(recipient.agentManager.getAgent(recipient.recipientId)?.lifecycle).toBe("idle"),
+      );
+      expect(recipient.queueIsHeld()).toBe(true);
 
       await recipient.personSends("Carry on");
-      expect(recipient.session.prompts).toHaveLength(2);
-      expect(recipient.session.prompts[1]).toBe("Carry on");
+      expect(recipient.session.prompts).toHaveLength(3);
+      expect(recipient.session.prompts[2]).toBe("Carry on");
       recipient.session.finishTurn();
       recipient.advance(2000);
       await recipient.settled();
-      expect(recipient.session.prompts).toHaveLength(3);
-      expect(recipient.prompt(2)).toEqual([
-        { from: recipient.senderId, text: "Go ahead and cut the release" },
-      ]);
+      expect(recipient.session.prompts).toHaveLength(4);
+      expect(recipient.session.prompts[3]).toBe("Queued human follow-up");
     } finally {
       await recipient.cleanup();
     }
@@ -5958,7 +5962,7 @@ describe("message order for one recipient", () => {
     }
   });
 
-  it("Stop during a starting turn holds the interrupt that was waiting to replace it", async () => {
+  it("Stop during a starting turn clears pending peer interrupt urgency and drains it on idle", async () => {
     const recipient = await setupRecipient();
     try {
       recipient.session.holdTurnStart();
@@ -5970,39 +5974,36 @@ describe("message order for one recipient", () => {
       await recipient.stop();
       await person;
 
-      // The next prompt is sent after the interrupt's dispatch has ended, so it runs alone and
-      // reopens the held interrupt to run after this turn finishes.
-      await recipient.personSends("Carry on");
-      expect(recipient.session.prompts).toHaveLength(3);
-      expect(recipient.session.prompts[2]).toBe("Carry on");
-      recipient.session.finishTurn();
+      // Stop cleared the interrupt urgency so it did not replace the stopped turn,
+      // and once idle the peer message drains on its own.
       recipient.advance(2000);
       await recipient.settled();
-      expect(recipient.session.prompts).toHaveLength(4);
-      expect(recipient.prompt(3)).toEqual([{ from: recipient.senderId, text: "Skip the backup" }]);
+      expect(recipient.session.prompts).toHaveLength(3);
+      expect(recipient.prompt(2)).toEqual([{ from: recipient.senderId, text: "Skip the backup" }]);
     } finally {
       await recipient.cleanup();
     }
   });
 
-  it("a steer sent while the provider is still stopping does not release the interrupt Stop held", async () => {
+  it("a peer message sent while stopping does not release a Stop-held human prompt and batches with pre-Stop peer messages", async () => {
     const recipient = await setupRecipient();
     try {
       recipient.session.holdTurnStart();
       const person = recipient.personSends("Run the migration").catch(() => undefined);
       await vi.waitFor(() => expect(recipient.session.prompts).toHaveLength(2));
+      await recipient.personSends("Hold this human check", "queue");
       await recipient.agentSends("Skip the backup", "interrupt", false);
 
       const providerStops = recipient.session.holdInterrupt();
       const stopping = recipient.stop();
-      await vi.waitFor(() => expect(recipient.queueIsHeld()).toBe(true));
+      await vi.waitFor(() => expect(recipient.session.interruptCalls).toBe(1));
       await recipient.agentSends("Use the staging database");
       providerStops();
       await stopping;
       await person;
       expect(recipient.session.prompts).toHaveLength(2);
 
-      // The interrupt from before the Stop waits for the later steer's quiet window.
+      // Both peer messages batch across the quiet window while the human prompt stays held.
       recipient.advance(2000);
       await recipient.settled();
       expect(recipient.session.prompts).toHaveLength(3);
@@ -6010,12 +6011,13 @@ describe("message order for one recipient", () => {
         { from: recipient.senderId, text: "Skip the backup" },
         { from: recipient.senderId, text: "Use the staging database" },
       ]);
+      expect(recipient.queueIsHeld()).toBe(true);
     } finally {
       await recipient.cleanup();
     }
   });
 
-  it("the first interrupt after Stop takes the held messages along in one turn", async () => {
+  it("the first interrupt after Stop takes the queued peer messages along in one turn", async () => {
     const recipient = await setupRecipient();
     try {
       recipient.session.holdTurnStart();
@@ -6028,7 +6030,7 @@ describe("message order for one recipient", () => {
 
       const providerStops = recipient.session.holdInterrupt();
       const stopping = recipient.stop();
-      await vi.waitFor(() => expect(recipient.queueIsHeld()).toBe(true));
+      await vi.waitFor(() => expect(recipient.session.interruptCalls).toBe(1));
       await recipient.agentSends("Stop after the schema step", "interrupt", false);
       providerStops();
       await stopping;
