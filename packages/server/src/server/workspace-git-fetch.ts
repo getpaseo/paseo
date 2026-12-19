@@ -139,11 +139,118 @@ export type WorkspaceGitRemoteRefChange =
   | { kind: "added"; ref: string; afterOid: string }
   | { kind: "deleted"; ref: string; beforeOid: string };
 
+export interface WorkspaceGitFetchTargets {
+  /** Named remotes to fetch (for example `["origin", "upstream"]`). */
+  remotes?: readonly string[];
+  /** Qualified remote-tracking base refs whose remotes should also be fetched. */
+  baseRefs?: readonly string[];
+}
+
+function isSyntheticFetchRemote(remote: string): boolean {
+  return remote.startsWith("paseo-pr-");
+}
+
+async function resolveFetchRemotes(
+  cwd: string,
+  targets: WorkspaceGitFetchTargets | undefined,
+  run: RunGitCommand,
+): Promise<string[]> {
+  if (!targets) {
+    return ["origin"];
+  }
+  const resolved: string[] = [];
+  const seen = new Set<string>();
+  const addRemote = (remote: string) => {
+    const trimmed = remote.trim();
+    if (!trimmed || isSyntheticFetchRemote(trimmed) || seen.has(trimmed)) {
+      return;
+    }
+    seen.add(trimmed);
+    resolved.push(trimmed);
+  };
+  for (const remote of targets.remotes ?? []) {
+    addRemote(remote);
+  }
+  const remoteBaseRefs = (targets.baseRefs ?? []).filter(
+    (ref) =>
+      ref.startsWith("refs/remotes/") &&
+      !resolved.some((remote) => ref.startsWith(`refs/remotes/${remote}/`)),
+  );
+  if (remoteBaseRefs.length > 0) {
+    try {
+      const { stdout } = await run(["remote"], { cwd });
+      // Longest names first so remotes containing slashes (e.g. `team/company`) claim their refs first.
+      const configuredRemotes = stdout
+        .split("\n")
+        .map((line) => line.trim())
+        .filter((remote) => remote.length > 0 && !isSyntheticFetchRemote(remote))
+        .sort((a, b) => b.length - a.length || a.localeCompare(b));
+      for (const baseRef of remoteBaseRefs) {
+        const match = configuredRemotes.find((remote) =>
+          baseRef.startsWith(`refs/remotes/${remote}/`),
+        );
+        if (match) {
+          addRemote(match);
+        }
+      }
+    } catch {
+      // Ignore remote-list read errors; explicit remotes still run.
+    }
+  }
+  return resolved;
+}
+
+// Fetches each remote in turn, sharing one resolved objects directory. Fails only
+// when every remote fails, so one unreachable remote does not hide the others.
+async function fetchRemotesQuarantined(input: {
+  cwd: string;
+  remotes: readonly string[];
+  run: RunGitCommand;
+  options?: WorkspaceGitFetchOptions;
+  beforePublishRefs?: () => Promise<void>;
+}): Promise<{ objectsDir: string | undefined; error: unknown | null }> {
+  let objectsDir = input.options?.objectsDir;
+  let resolvedObjectsDir: string | undefined;
+  if (input.remotes.length === 0) {
+    return { objectsDir: resolvedObjectsDir, error: null };
+  }
+  // Terminal prompting and graphical credential prompting have separate controls.
+  // Keep cached credentials available, but never start a login or D-Bus autolaunch from a passive fetch.
+  const envOverlay = await buildBackgroundFetchEnvOverlay(input.options);
+  let succeededCount = 0;
+  let firstFetchError: unknown | null = null;
+  for (const remote of input.remotes) {
+    try {
+      const fetchResult = await runQuarantinedGitFetch({
+        cwd: input.cwd,
+        remote,
+        prune: true,
+        envOverlay,
+        timeout: 120_000,
+        reflogMessage: `fetch ${remote} --prune (paseo background fetch)`,
+        run: input.run,
+        objectsDir,
+        beforePublishRefs: input.beforePublishRefs,
+      });
+      objectsDir = fetchResult.objectsDir;
+      resolvedObjectsDir = fetchResult.objectsDir;
+      succeededCount += 1;
+    } catch (caught) {
+      firstFetchError ??= caught;
+    }
+  }
+  return {
+    objectsDir: resolvedObjectsDir,
+    error: succeededCount === 0 ? firstFetchError : null,
+  };
+}
+
 export async function fetchWorkspaceGitRemote(
   cwd: string,
   observer: WorkspaceGitFetchObserver,
   run: RunGitCommand = runGitCommand,
   options?: WorkspaceGitFetchOptions,
+  targets?: WorkspaceGitFetchTargets,
 ): Promise<WorkspaceGitFetchResult> {
   const skipRefSnapshotsWhenNoOp = options?.skipRefSnapshotsWhenNoOp === true;
   const beforeSnapshot: { value: Map<string, string> | null } = { value: null };
@@ -165,29 +272,25 @@ export async function fetchWorkspaceGitRemote(
     await captureBeforeSnapshot();
   }
 
-  try {
-    const fetchResult = await runQuarantinedGitFetch({
-      cwd,
-      remote: "origin",
-      prune: true,
-      // Terminal prompting and graphical credential prompting have separate controls.
-      // Keep cached credentials available, but never start a login or D-Bus autolaunch from a passive fetch.
-      envOverlay: await buildBackgroundFetchEnvOverlay(options),
-      timeout: 120_000,
-      reflogMessage: "fetch origin --prune (paseo background fetch)",
-      run,
-      objectsDir: options?.objectsDir,
-      beforePublishRefs: skipRefSnapshotsWhenNoOp
-        ? async () => {
-            didAttemptPublish = true;
-            await captureBeforeSnapshot();
+  const remotes = await resolveFetchRemotes(cwd, targets, run);
+  const fetched = await fetchRemotesQuarantined({
+    cwd,
+    remotes,
+    run,
+    options,
+    // Snapshot once, before the first remote publishes, so the diff spans every remote.
+    beforePublishRefs: skipRefSnapshotsWhenNoOp
+      ? async () => {
+          if (didAttemptPublish) {
+            return;
           }
-        : undefined,
-    });
-    resolvedObjectsDir = fetchResult.objectsDir;
-  } catch (caught) {
-    error ??= caught;
-  }
+          didAttemptPublish = true;
+          await captureBeforeSnapshot();
+        }
+      : undefined,
+  });
+  resolvedObjectsDir = fetched.objectsDir;
+  error ??= fetched.error;
 
   if (skipRefSnapshotsWhenNoOp && !didAttemptPublish) {
     const noOpResult: WorkspaceGitFetchResult = {

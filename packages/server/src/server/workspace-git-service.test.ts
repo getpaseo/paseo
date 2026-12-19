@@ -3509,6 +3509,94 @@ describe("WorkspaceGitServiceImpl background fetch backoff", () => {
     await service.dispose();
   });
 
+  test("passes non-origin base remotes to background fetch and retries when the base remote changes", async () => {
+    const workspace = await createTemporaryFolder();
+    const git = createFolderBackedGit();
+    let currentBaseRef = "refs/remotes/origin/main";
+    let currentBaseRemote: string | null = "origin";
+    git.deps.getCheckoutSnapshotFacts.mockImplementation(async (cwd: string) => ({
+      ...createCheckoutSnapshotFacts(cwd),
+      storedBaseRef: currentBaseRef,
+      resolvedBaseRef: currentBaseRef,
+      comparisonBaseRef: currentBaseRef,
+      defaultBaseRef: currentBaseRef,
+    }));
+    git.deps.getCheckoutStatus.mockImplementation(async (cwd: string) =>
+      createCheckoutStatus(cwd, {
+        baseRef: "main",
+        baseRefExact: currentBaseRef,
+        comparisonBaseRef: currentBaseRef,
+        defaultBaseRef: currentBaseRef,
+        baseRefBranch: { branch: "main", remote: currentBaseRemote, isCurrent: false },
+      }),
+    );
+
+    const service = createService(git.deps);
+    const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
+    await waitForObservationToSettle(service, 1);
+    await settle(() => {
+      expect(git.fetchesIn(workspace)).toBe(1);
+    });
+    expect(git.deps.runGitFetch.mock.calls[0]?.[4]).toEqual({
+      remotes: ["origin"],
+      baseRefs: [],
+    });
+
+    // Switching the workspace's base to upstream triggers a background fetch targeting upstream too.
+    currentBaseRef = "refs/remotes/upstream/main";
+    currentBaseRemote = "upstream";
+    await service.getSnapshot(workspace, { force: true, reason: "base-branch-changed" });
+    await settle(() => {
+      expect(git.fetchesIn(workspace)).toBe(2);
+    });
+    expect(git.deps.runGitFetch.mock.calls[1]?.[4]).toEqual({
+      remotes: ["origin", "upstream"],
+      baseRefs: ["refs/remotes/upstream/main"],
+    });
+
+    subscription.unsubscribe();
+    await service.dispose();
+  });
+
+  test("runs background fetch for a repository whose base ref is on a non-origin remote with no origin", async () => {
+    const workspace = await createTemporaryFolder();
+    const git = createFolderBackedGit();
+    const hasOriginRemote = vi.fn(async () => false);
+    git.deps.getCheckoutSnapshotFacts.mockImplementation(async (cwd: string) => ({
+      ...createCheckoutSnapshotFacts(cwd),
+      remoteUrl: null,
+      storedBaseRef: null,
+      resolvedBaseRef: "main",
+      comparisonBaseRef: "refs/remotes/upstream/main",
+      defaultBaseRef: "refs/remotes/upstream/main",
+    }));
+    git.deps.getCheckoutStatus.mockImplementation(async (cwd: string) =>
+      createCheckoutStatus(cwd, {
+        remoteUrl: null,
+        hasRemote: true,
+        baseRef: "main",
+        baseRefExact: "refs/remotes/upstream/main",
+        comparisonBaseRef: "refs/remotes/upstream/main",
+        defaultBaseRef: "refs/remotes/upstream/main",
+        baseRefBranch: { branch: "main", remote: "upstream", isCurrent: false },
+      }),
+    );
+
+    const service = createService({ ...git.deps, hasOriginRemote });
+    const subscription = service.registerWorkspace({ cwd: workspace }, vi.fn());
+    await waitForObservationToSettle(service, 1);
+    await settle(() => {
+      expect(git.fetchesIn(workspace)).toBe(1);
+    });
+    expect(git.deps.runGitFetch.mock.calls[0]?.[4]).toEqual({
+      remotes: ["upstream"],
+      baseRefs: ["refs/remotes/upstream/main"],
+    });
+
+    subscription.unsubscribe();
+    await service.dispose();
+  });
+
   test("ensureRepoTarget preserves fetchState resolved during async observation setup", async () => {
     const workspace = await createTemporaryFolder();
     const gitDir = join(workspace, ".git");
