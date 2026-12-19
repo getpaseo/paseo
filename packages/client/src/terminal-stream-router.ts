@@ -70,13 +70,16 @@ export class TerminalStreamRouter {
     state.registrations.add(registration);
     this.slots.set(slot, state);
     return () => {
-      // Detach removes only this registration. It must not touch `suppressed`:
-      // the flag belongs to the slot, so it outlives any single listener and
-      // is resolved only by a ReplayBegin/ReplayEnd or by clearSlots()
-      // dropping the whole slot state. (If this state was already orphaned
-      // by clearSlots, the delete above no-ops on the orphan and must not
-      // disturb the rebound slot.)
+      // Detach removes only this registration, never `suppressed` directly:
+      // a surviving listener on the slot must keep the flag. When the last
+      // registration leaves, the whole entry goes — slot reuse then starts
+      // clean instead of inheriting a previous stream's suppression. The
+      // identity check protects a rebound slot (after clearSlots) from a
+      // stale disposer deleting the new state.
       state.registrations.delete(registration);
+      if (state.registrations.size === 0 && this.slots.get(slot) === state) {
+        this.slots.delete(slot);
+      }
     };
   }
 
@@ -108,17 +111,22 @@ export class TerminalStreamRouter {
       // COMPAT(terminalSingleRestore): added after v0.14.0; remove when ANSI host floor supports chunked replay after 2027-04-30.
       // Restore is self-contained: its synthetic begin performs the reset, so
       // it neither consults nor changes the chunked-replay suppression flag.
+      // The three legacy events are decided once, then delivered to each
+      // registration in order — the same single loop every other opcode uses,
+      // so listener identity and ordering cannot drift between paths.
+      const legacyReplay = [
+        { type: "begin" },
+        { type: "data", data: frame.payload },
+        { type: "end" },
+      ] as TerminalReplayEvent[];
       for (const registration of state.registrations) {
-        const identity = {
-          subscriptionId: registration.subscriptionId,
-          terminalId: registration.terminalId,
-        };
-        for (const replay of [
-          { type: "begin" },
-          { type: "data", data: frame.payload },
-          { type: "end" },
-        ] as TerminalReplayEvent[])
-          this.deliver(registration.receive, { ...identity, type: "replay", replay });
+        for (const replay of legacyReplay)
+          this.deliver(registration.receive, {
+            subscriptionId: registration.subscriptionId,
+            terminalId: registration.terminalId,
+            type: "replay",
+            replay,
+          });
       }
     } else if (frame.opcode === TerminalStreamOpcode.ReplayBegin) {
       const metadata = decodeReplayBegin(frame.payload);

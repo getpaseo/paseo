@@ -126,53 +126,54 @@ test("streams chunks without joining and ignores released slots during replay", 
   expect(events.slice(2).map((event) => event.subscriptionId)).toEqual(["new", "new", "new"]);
 });
 
-test("an oversized ReplayBegin suppresses its whole replay, then a sane one recovers", () => {
+function sendReplay(router: TerminalStreamRouter, slot: number, beginPayload: string): void {
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayBegin,
+    slot,
+    payload: new TextEncoder().encode(beginPayload),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayData,
+    slot,
+    payload: new TextEncoder().encode("restored screen"),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayEnd,
+    slot,
+    payload: new Uint8Array(),
+  });
+}
+
+const SANE_REPLAY = { rows: 24, cols: 80, retainedHistoryLines: 1000 };
+
+function expectRecoveredReplay(events: TerminalStreamEvent[]): void {
+  expect(events.map((event) => (event.type === "replay" ? event.replay.type : event.type))).toEqual(
+    ["begin", "data", "end"],
+  );
+  expect(events[0]).toMatchObject({ replay: { type: "begin", ...SANE_REPLAY } });
+}
+
+test.each([
+  [
+    "an oversized ReplayBegin",
+    JSON.stringify({ rows: 1_000_000_000, cols: 80, retainedHistoryLines: 0 }),
+  ],
+  ["a ReplayBegin with malformed JSON", '{"rows":24,"cols":'],
+])("%s suppresses its whole replay, then a sane one recovers", (_name, rejectedPayload) => {
   const router = new TerminalStreamRouter();
   const events: TerminalStreamEvent[] = [];
   router.attach("subscription-1", "term-1", 4, (event) => events.push(event));
 
-  // One extreme frame (the cap boundary itself is pinned in the protocol
-  // suite). Its data/end chunks must be dropped with the begin: consumers
-  // reset on begin, so forwarding them would write restored text over
-  // existing terminal state without a reset.
-  const extreme = { rows: 1_000_000_000, cols: 80, retainedHistoryLines: 0 };
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayBegin,
-    slot: 4,
-    payload: new TextEncoder().encode(JSON.stringify(extreme)),
-  });
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayData,
-    slot: 4,
-    payload: new TextEncoder().encode("restored screen"),
-  });
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayEnd,
-    slot: 4,
-    payload: new Uint8Array(),
-  });
+  // The rejected begin's data/end chunks must be dropped with it:
+  // consumers reset on begin, so forwarding them would write restored
+  // text over existing terminal state without a reset. (The cap boundary
+  // itself is pinned in the protocol suite; one extreme frame suffices
+  // here.)
+  sendReplay(router, 4, rejectedPayload);
   expect(events).toEqual([]);
 
-  const sane = { rows: 24, cols: 80, retainedHistoryLines: 1000 };
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayBegin,
-    slot: 4,
-    payload: new TextEncoder().encode(JSON.stringify(sane)),
-  });
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayData,
-    slot: 4,
-    payload: new TextEncoder().encode("restored screen"),
-  });
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayEnd,
-    slot: 4,
-    payload: new Uint8Array(),
-  });
-  expect(events.map((event) => (event.type === "replay" ? event.replay.type : event.type))).toEqual(
-    ["begin", "data", "end"],
-  );
-  expect(events[0]).toMatchObject({ replay: { type: "begin", ...sane } });
+  sendReplay(router, 4, JSON.stringify(SANE_REPLAY));
+  expectRecoveredReplay(events);
 });
 
 test("suppression survives releasing one of two listeners sharing a slot", () => {
@@ -225,48 +226,4 @@ test("suppression survives releasing one of two listeners sharing a slot", () =>
     "data",
     "end",
   ]);
-});
-
-test("a ReplayBegin with malformed JSON suppresses its whole replay, then a sane one recovers", () => {
-  const router = new TerminalStreamRouter();
-  const events: TerminalStreamEvent[] = [];
-  router.attach("subscription-1", "term-1", 1, (event) => events.push(event));
-
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayBegin,
-    slot: 1,
-    payload: new TextEncoder().encode('{"rows":24,"cols":'),
-  });
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayData,
-    slot: 1,
-    payload: new TextEncoder().encode("restored screen"),
-  });
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayEnd,
-    slot: 1,
-    payload: new Uint8Array(),
-  });
-  expect(events).toEqual([]);
-
-  const sane = { rows: 24, cols: 80, retainedHistoryLines: 1000 };
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayBegin,
-    slot: 1,
-    payload: new TextEncoder().encode(JSON.stringify(sane)),
-  });
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayData,
-    slot: 1,
-    payload: new TextEncoder().encode("restored screen"),
-  });
-  router.handleFrame({
-    opcode: TerminalStreamOpcode.ReplayEnd,
-    slot: 1,
-    payload: new Uint8Array(),
-  });
-  expect(events.map((event) => (event.type === "replay" ? event.replay.type : event.type))).toEqual(
-    ["begin", "data", "end"],
-  );
-  expect(events[0]).toMatchObject({ replay: { type: "begin", ...sane } });
 });
