@@ -138,7 +138,11 @@ before(async () => {
     const object = path.join(workdir, `${path.basename(source, '.cpp')}.o`);
     builds.push(compile(cxx, cxxFlags, source, object));
   }
-  const objects = await Promise.all(builds);
+  // Every compiler finishes before a failure is reported, so cleanup never races one.
+  const results = await Promise.allSettled(builds);
+  const failure = results.find((result) => result.status === 'rejected');
+  if (failure) throw failure.reason;
+  const objects = results.map((result) => result.value);
   driver = path.join(workdir, 'driver');
   await run(cxx, [...objects, '-o', driver, '-lpthread']);
 });
