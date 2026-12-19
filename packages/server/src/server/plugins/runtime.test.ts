@@ -13,8 +13,8 @@ import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
 import {
   invokeSubagentRecords,
   killSubagentRecords,
-  transcriptPath,
-  transcriptText,
+  lateNestedChildOfKilledOwner,
+  writeKilledOwnerHistory,
   writeTranscript,
 } from "../../../../../plugins/antigravity-provider/server/test/transcript-fixtures.js";
 import { PluginRuntime, spawnPluginChild } from "./runtime.js";
@@ -368,11 +368,7 @@ interface AntigravityDaemonHarness {
  * the observer's current poll moves on.
  */
 async function startAntigravityOnDaemon(options: {
-  hook?: {
-    afterClosed: string;
-    appendToTranscriptOf: string;
-    lines: readonly Record<string, unknown>[];
-  };
+  hook?: (appDataDir: string) => { afterClosed: string; transcript: string; text: string };
 }): Promise<{ harness: AntigravityDaemonHarness; runtime: PluginRuntime }> {
   const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-daemon-"));
   temporaryDirectories.push(directory);
@@ -395,15 +391,7 @@ async function startAntigravityOnDaemon(options: {
     `import { appendFileSync } from "node:fs";
 import { createAntigravityProvider } from "./server/provider.js";
 
-const hook = ${JSON.stringify(
-      options.hook
-        ? {
-            afterClosed: options.hook.afterClosed,
-            transcript: transcriptPath(appDataDir, options.hook.appendToTranscriptOf),
-            text: transcriptText(options.hook.lines),
-          }
-        : null,
-    )};
+const hook = ${JSON.stringify(options.hook?.(appDataDir) ?? null)};
 
 export default function contribute(server) {
   const provider = createAntigravityProvider();
@@ -426,8 +414,7 @@ export default function contribute(server) {
   const runtime = createTestRuntime();
   onTestFinished(() => runtime.stopAll());
   await runtime.startPlugin("antigravity-daemon", pluginDirectory);
-  const [registration] = runtime.getProviderRegistrations("antigravity-daemon");
-  const connection = await runtime.connectProvider("antigravity-daemon", registration!.id, {
+  const connection = await runtime.connectProvider("antigravity-daemon", "antigravity", {
     launch: {
       command: process.execPath,
       args: [executable, "acp", "--app-data-dir", appDataDir],
@@ -862,13 +849,7 @@ export default function contribute(server: PluginServerContext) {
   });
 
   it("keeps the Antigravity connection serving other sessions when a kill closes an owner whose nested child becomes readable in the same poll", async () => {
-    const { harness } = await startAntigravityOnDaemon({
-      hook: {
-        afterClosed: "owner-a",
-        appendToTranscriptOf: "owner-a",
-        lines: invokeSubagentRecords(0, "nested-b"),
-      },
-    });
+    const { harness } = await startAntigravityOnDaemon({ hook: lateNestedChildOfKilledOwner });
     const { events, appDataDir } = harness;
     await harness.openSession({ sessionId: "unrelated" });
     await harness.openSession({ sessionId: "race-root" });
@@ -887,14 +868,7 @@ export default function contribute(server: PluginServerContext) {
   it("keeps the Antigravity connection serving other sessions when a historical child's ancestor was already killed", async () => {
     const { harness } = await startAntigravityOnDaemon({});
     const { events, appDataDir } = harness;
-    await writeTranscript(appDataDir, "agy-history", [
-      ...invokeSubagentRecords(0, "owner-a"),
-      ...killSubagentRecords(2, "owner-a"),
-      ...invokeSubagentRecords(4, "sibling-c"),
-    ]);
-    await writeTranscript(appDataDir, "owner-a", invokeSubagentRecords(0, "nested-b"));
-    await writeTranscript(appDataDir, "nested-b", []);
-    await writeTranscript(appDataDir, "sibling-c", []);
+    await writeKilledOwnerHistory(appDataDir, "agy-history");
     await harness.openSession({ sessionId: "unrelated" });
     await harness.openSession({
       sessionId: "history-root",

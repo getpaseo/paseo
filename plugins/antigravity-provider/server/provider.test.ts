@@ -11,8 +11,8 @@ import { createAntigravitySubagentObserver, resolveAntigravityAppDataDir } from 
 import {
   invokeSubagentRecords,
   killSubagentRecords,
-  transcriptPath,
-  transcriptText,
+  lateNestedChildOfKilledOwner,
+  writeKilledOwnerHistory,
   writeTranscript,
 } from "./test/transcript-fixtures.js";
 import { mapToolCall } from "./tool-calls.js";
@@ -6007,11 +6007,9 @@ describe("subagents", () => {
       onEvent(event) {
         // The nested child becomes readable right after the kill closes its owner, before the
         // poll that started with the owner in its snapshot gets to that owner.
-        if (event.type === "session.closed" && event.sessionId === "owner-a") {
-          appendFileSync(
-            transcriptPath(appDataDir, "owner-a"),
-            transcriptText(invokeSubagentRecords(0, "nested-b")),
-          );
+        const late = lateNestedChildOfKilledOwner(appDataDir);
+        if (event.type === "session.closed" && event.sessionId === late.afterClosed) {
+          appendFileSync(late.transcript, late.text);
         }
       },
     });
@@ -6059,14 +6057,7 @@ describe("subagents", () => {
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-antigravity-observer-"));
     directories.push(directory);
     const appDataDir = path.join(directory, "agy-data");
-    await writeTranscript(appDataDir, "agy-root", [
-      ...invokeSubagentRecords(0, "owner-a"),
-      ...killSubagentRecords(2, "owner-a"),
-      ...invokeSubagentRecords(4, "sibling-c"),
-    ]);
-    await writeTranscript(appDataDir, "owner-a", invokeSubagentRecords(0, "nested-b"));
-    await writeTranscript(appDataDir, "nested-b", []);
-    await writeTranscript(appDataDir, "sibling-c", []);
+    await writeKilledOwnerHistory(appDataDir, "agy-root");
     const harness = observeSubagents({ appDataDir, history: "skip" });
     try {
       await harness.observer.onReady?.();

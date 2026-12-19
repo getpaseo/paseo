@@ -1,12 +1,20 @@
 import { appendFile, mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-export interface TranscriptRecord {
+/** A planner step that calls tools. */
+export interface PlannerRecord {
   step_index: number;
-  type: "PLANNER_RESPONSE" | "GENERIC";
+  type: "PLANNER_RESPONSE";
   status: "DONE";
-  content?: string;
-  tool_calls?: { name: string; args: Record<string, unknown> }[];
+  tool_calls: { name: string; args: Record<string, unknown> }[];
+}
+
+/** The output of the oldest tool call still waiting for one. */
+export interface ToolResultRecord {
+  step_index: number;
+  type: "GENERIC";
+  status: "DONE";
+  content: string;
 }
 
 export function transcriptPath(appDataDir: string, conversationId: string): string {
@@ -42,7 +50,7 @@ export async function writeTranscript(
 export function invokeSubagentRecords(
   stepIndex: number,
   conversationId: string,
-): [invoke: TranscriptRecord, created: TranscriptRecord] {
+): [invoke: PlannerRecord, created: ToolResultRecord] {
   return [
     {
       step_index: stepIndex,
@@ -64,7 +72,7 @@ export function invokeSubagentRecords(
 export function killSubagentRecords(
   stepIndex: number,
   conversationId: string,
-): [kill: TranscriptRecord, result: TranscriptRecord] {
+): [kill: PlannerRecord, result: ToolResultRecord] {
   return [
     {
       step_index: stepIndex,
@@ -76,4 +84,39 @@ export function killSubagentRecords(
     },
     { step_index: stepIndex + 1, type: "GENERIC", status: "DONE", content: "Killed" },
   ];
+}
+
+/**
+ * A subagent that was killed after it had spawned its own child, then a sibling that is still
+ * alive. Waking the sibling after the nested child proves the nested wake already ran, because
+ * wakes run in order.
+ */
+export async function writeKilledOwnerHistory(
+  appDataDir: string,
+  rootConversationId: string,
+): Promise<void> {
+  await writeTranscript(appDataDir, rootConversationId, [
+    ...invokeSubagentRecords(0, "owner-a"),
+    ...killSubagentRecords(2, "owner-a"),
+    ...invokeSubagentRecords(4, "sibling-c"),
+  ]);
+  await writeTranscript(appDataDir, "owner-a", invokeSubagentRecords(0, "nested-b"));
+  await writeTranscript(appDataDir, "nested-b", []);
+  await writeTranscript(appDataDir, "sibling-c", []);
+}
+
+/**
+ * The nested child `owner-a` spawns, written to its transcript the moment `owner-a` closes so it
+ * is readable before the poll that was already running reaches `owner-a`.
+ */
+export function lateNestedChildOfKilledOwner(appDataDir: string): {
+  afterClosed: string;
+  transcript: string;
+  text: string;
+} {
+  return {
+    afterClosed: "owner-a",
+    transcript: transcriptPath(appDataDir, "owner-a"),
+    text: transcriptText(invokeSubagentRecords(0, "nested-b")),
+  };
 }
