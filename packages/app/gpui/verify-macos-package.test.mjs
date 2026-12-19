@@ -15,6 +15,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
+  applyMacosInfoPlist,
   renderLinuxLauncher,
   resolveConfiguredAppIcon,
   stageLinuxDesktopAssets,
@@ -25,6 +26,7 @@ import {
   DEFAULT_CLI_ICON_PNG_PATH,
   readBundleInfoPlist,
   verifyMacosAppIcon,
+  verifyMacosMicrophoneAccess,
 } from "./verify-macos-package.mjs";
 
 const gpuiDir = fileURLToPath(new URL(".", import.meta.url));
@@ -150,6 +152,65 @@ test("GPUI desktop config resolves canonical Paseo icons on macOS and Linux via 
     rmSync(brokenProject, { recursive: true, force: true });
   }
 });
+
+test("GPUI macOS config declares microphone access for the packaged app", async () => {
+  const { loadDesktopConfig } = await import(
+    pathToFileURL(path.join(gpuiDir, "node_modules/@react-native-gpui/cli/src/desktop-config.js"))
+      .href
+  );
+  const macConfig = loadDesktopConfig(gpuiDir, "darwin");
+  assert.match(macConfig.bundle.macos.infoPlist.NSMicrophoneUsageDescription, /\S/);
+
+  // Developer ID signing (nightly) uses the first plist; the ad-hoc DMG uses the second.
+  for (const name of ["entitlements.mac.plist", "entitlements.mac.adhoc.plist"]) {
+    const entitlements = readFileSync(path.join(gpuiDir, "desktop", name), "utf8");
+    assert.match(
+      entitlements,
+      /<key>com\.apple\.security\.device\.audio-input<\/key>\s*<true\/>/,
+      `${name} must grant the audio-input entitlement`,
+    );
+  }
+});
+
+test("verifyMacosMicrophoneAccess requires the usage description and the audio-input entitlement", () => {
+  const entitlements = { "com.apple.security.device.audio-input": true };
+  const info = { NSMicrophoneUsageDescription: "Paseo uses the microphone to dictate." };
+  verifyMacosMicrophoneAccess(info, entitlements);
+
+  assert.throws(
+    () => verifyMacosMicrophoneAccess({}, entitlements),
+    /NSMicrophoneUsageDescription/,
+  );
+  assert.throws(
+    () => verifyMacosMicrophoneAccess({ NSMicrophoneUsageDescription: "  " }, entitlements),
+    /NSMicrophoneUsageDescription/,
+  );
+  assert.throws(() => verifyMacosMicrophoneAccess(info, {}), /audio-input/);
+  assert.throws(
+    () => verifyMacosMicrophoneAccess(info, { "com.apple.security.device.audio-input": false }),
+    /audio-input/,
+  );
+});
+
+test(
+  "applyMacosInfoPlist merges the desktop.json Info.plist keys into the bundle",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-mac-info-plist-"));
+    try {
+      const app = createFakeMacosApp(tempDir);
+      assert.equal(readBundleInfoPlist(app.appPath).NSMicrophoneUsageDescription, undefined);
+
+      await applyMacosInfoPlist(app.appPath);
+
+      const info = readBundleInfoPlist(app.appPath);
+      assert.match(info.NSMicrophoneUsageDescription, /microphone/);
+      assert.equal(info.CFBundleIdentifier, "sh.paseo.gpui");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("verifyMacosAppIcon accepts canonical Paseo .icns (with and without Assets.car)", () => {
   const tempDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-mac-icon-ok-"));

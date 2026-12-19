@@ -23,7 +23,8 @@ export interface TwoWayAudioModule {
   initialize(): Promise<boolean>;
   tearDown(): void;
   toggleRecording(value: boolean): boolean;
-  startDictation(): boolean;
+  /** Rejects when the device cannot be opened; a rejection that is an `AudioCaptureStartError` keeps its reason. */
+  startDictation(): boolean | Promise<boolean>;
   releaseAudioSession(): void;
   playPCMData(data: Uint8Array): void;
   getMicrophonePermissionsAsync(): Promise<MicrophonePermission>;
@@ -253,8 +254,11 @@ export function createNativeAudioEngine(
       }
       const isRecording =
         options?.captureMode === "dictation"
-          ? native.startDictation()
+          ? await native.startDictation()
           : native.toggleRecording(true);
+      if (refs.destroyed) {
+        throw new Error("Audio engine destroyed");
+      }
       if (!isRecording) {
         throw new Error("Microphone capture could not start.");
       }
