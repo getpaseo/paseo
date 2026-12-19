@@ -24,32 +24,35 @@ function splitIntoLines(text: string): string[] {
   return text.replace(/\r\n/g, "\n").split("\n");
 }
 
-function splitIntoWords(text: string): string[] {
-  const result: string[] = [];
-  let current = "";
-  let inWord = false;
+function isWordCharCode(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) || // a-z
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 48 && code <= 57) || // 0-9
+    code === 95 // _
+  );
+}
 
-  for (const char of text) {
-    const isWordChar = /\w/.test(char);
-    if (isWordChar) {
-      if (!inWord && current) {
-        result.push(current);
-        current = "";
-      }
-      inWord = true;
-      current += char;
-    } else {
-      if (inWord && current) {
-        result.push(current);
-        current = "";
-      }
-      inWord = false;
-      current += char;
+export function splitIntoWords(text: string): string[] {
+  const len = text.length;
+  if (len === 0) {
+    return [];
+  }
+
+  const result: string[] = [];
+  let start = 0;
+  let inWord = isWordCharCode(text.charCodeAt(0));
+
+  for (let i = 1; i < len; i++) {
+    const isWord = isWordCharCode(text.charCodeAt(i));
+    if (isWord !== inWord) {
+      result.push(text.slice(start, i));
+      start = i;
+      inWord = isWord;
     }
   }
-  if (current) {
-    result.push(current);
-  }
+
+  result.push(text.slice(start, len));
   return result;
 }
 
@@ -219,26 +222,9 @@ export interface TaskEntry {
   completed: boolean;
 }
 
-const TaskStatusSchema = z.enum(["pending", "in_progress", "completed"]);
-
-const ClaudeTodoWriteSchema = z.object({
-  todos: z.array(
-    z.object({
-      content: z.string(),
-      status: TaskStatusSchema,
-      activeForm: z.string().optional(),
-    }),
-  ),
-});
-
-const UpdatePlanSchema = z.object({
-  plan: z.array(
-    z.object({
-      step: z.string(),
-      status: TaskStatusSchema.catch("pending"),
-    }),
-  ),
-});
+function isTaskStatus(value: unknown): value is TaskStatus {
+  return value === "pending" || value === "in_progress" || value === "completed";
+}
 
 function normalizeToolName(toolName: string): string {
   return toolName
@@ -247,46 +233,142 @@ function normalizeToolName(toolName: string): string {
     .toLowerCase();
 }
 
+type TaskToolKind = "todo" | "plan" | null;
+
+function classifyTaskToolName(toolName: string): TaskToolKind {
+  if (toolName === "TodoWrite" || toolName === "todo_write" || toolName === "todowrite") {
+    return "todo";
+  }
+  if (toolName === "update_plan") {
+    return "plan";
+  }
+
+  const len = toolName.length;
+  // Minimum length of "todowrite" is 9; trim + regex replacement never increases ASCII length.
+  if (len < 9) {
+    return null;
+  }
+
+  // Fast-path rejection for non-whitespace ASCII first characters that cannot normalize
+  // to "todowrite", "todo_write", or "update_plan".
+  const c0 = toolName.charCodeAt(0);
+  if (c0 > 32 && c0 < 128) {
+    if (c0 === 84 || c0 === 116) {
+      // 'T' or 't' -> second character must be 'O' or 'o'
+      const c1 = toolName.charCodeAt(1);
+      if (c1 !== 79 && c1 !== 111) {
+        return null;
+      }
+    } else if (c0 === 85 || c0 === 117) {
+      // 'U' or 'u' -> "update_plan" has min length 11 and second character 'P' or 'p'
+      if (len < 11) {
+        return null;
+      }
+      const c1 = toolName.charCodeAt(1);
+      if (c1 !== 80 && c1 !== 112) {
+        return null;
+      }
+    } else {
+      return null;
+    }
+  }
+
+  const normalized = normalizeToolName(toolName);
+  // Claude's plan mode uses ExitPlanMode for the approval prompt; it is not a task list.
+  if (normalized === "todowrite" || normalized === "todo_write") {
+    return "todo";
+  }
+  if (normalized === "update_plan") {
+    return "plan";
+  }
+  return null;
+}
+
+function parseTodoWriteEntries(input: unknown): TaskEntry[] | null {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return null;
+  }
+  const todos = (input as Record<string, unknown>).todos;
+  if (!Array.isArray(todos)) {
+    return null;
+  }
+
+  const len = todos.length;
+  const result: TaskEntry[] = [];
+  for (let i = 0; i < len; i++) {
+    const item = todos[i];
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      return null;
+    }
+    const record = item as Record<string, unknown>;
+    const content = record.content;
+    const status = record.status;
+    const activeForm = record.activeForm;
+    if (
+      typeof content !== "string" ||
+      !isTaskStatus(status) ||
+      (activeForm !== undefined && typeof activeForm !== "string")
+    ) {
+      return null;
+    }
+
+    const activeTrimmed = activeForm !== undefined ? activeForm.trim() : "";
+    const text = activeTrimmed.length > 0 ? activeTrimmed : content.trim();
+    result.push({
+      text: text.length > 0 ? text : content,
+      status,
+      completed: status === "completed",
+    });
+  }
+  return result;
+}
+
+function parseUpdatePlanEntries(input: unknown): TaskEntry[] | null {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    return null;
+  }
+  const plan = (input as Record<string, unknown>).plan;
+  if (!Array.isArray(plan)) {
+    return null;
+  }
+
+  const result: TaskEntry[] = [];
+  for (let i = 0; i < plan.length; i++) {
+    const item = plan[i];
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      return null;
+    }
+    const record = item as Record<string, unknown>;
+    const step = record.step;
+    if (typeof step !== "string") {
+      return null;
+    }
+
+    const trimmed = step.trim();
+    if (trimmed.length === 0) {
+      continue;
+    }
+    const rawStatus = record.status;
+    const status: TaskStatus = isTaskStatus(rawStatus) ? rawStatus : "pending";
+    result.push({
+      text: trimmed,
+      status,
+      completed: status === "completed",
+    });
+  }
+  return result;
+}
+
 export function extractTaskEntriesFromToolCall(
   toolName: string,
   input: unknown,
 ): TaskEntry[] | null {
-  const normalized = normalizeToolName(toolName);
-
-  // Claude's plan mode uses ExitPlanMode for the approval prompt; it is not a task list.
-  if (normalized === "exitplanmode") {
+  const kind = classifyTaskToolName(toolName);
+  if (kind === null) {
     return null;
   }
-
-  if (normalized === "todowrite" || normalized === "todo_write") {
-    const parsed = ClaudeTodoWriteSchema.safeParse(input);
-    if (!parsed.success) {
-      return null;
-    }
-    return parsed.data.todos.map((todo) => {
-      const status = todo.status;
-      const text = todo.activeForm?.trim() || todo.content.trim();
-      return {
-        text: text.length ? text : todo.content,
-        status,
-        completed: status === "completed",
-      };
-    });
+  if (kind === "todo") {
+    return parseTodoWriteEntries(input);
   }
-
-  if (normalized === "update_plan") {
-    const parsed = UpdatePlanSchema.safeParse(input);
-    if (!parsed.success) {
-      return null;
-    }
-    return parsed.data.plan
-      .map((entry) => ({
-        text: entry.step.trim(),
-        status: entry.status,
-        completed: entry.status === "completed",
-      }))
-      .filter((entry) => entry.text.length > 0);
-  }
-
-  return null;
+  return parseUpdatePlanEntries(input);
 }
