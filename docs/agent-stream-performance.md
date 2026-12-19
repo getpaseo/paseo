@@ -80,4 +80,4 @@ Healthy numbers (2026-08, Expo web against a local dev daemon, real Claude Haiku
 
 Total characters painted is roughly the same either way — the reveal changes when they land, not how many arrive.
 
-Measure the **total** length across every `assistant-message` element, not the last one. A turn emits many assistant messages, so the tail element keeps changing identity and its length is not monotonic; sampling only the tail reads those handovers as resets and reports almost no growth. `sampleStreamFrames` does this correctly.
+Measure the **total** length across every `assistant-message` element, not the last one. A turn emits many assistant messages, so the tail element keeps changing identity and its length is not monotonic; sampling only the tail reads those handovers as resets and reports almost no growth.
