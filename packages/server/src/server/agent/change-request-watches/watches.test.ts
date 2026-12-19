@@ -971,7 +971,7 @@ test("wakes the owner once for an edited summary and preserves revisions across 
     expect(h.turns).toEqual([]);
     h.idle("owner");
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(h.turns).toHaveLength(1);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
     expect(h.turns[0]).toMatchObject({ recipientId: "owner" });
     expect(h.turns[0]!.prompt).toContain(`Updated comment: ${comment.url}`);
     expect(h.turns[0]!.prompt.match(/Updated comment:/g)).toHaveLength(1);
@@ -989,7 +989,7 @@ test("wakes the owner once for an edited summary and preserves revisions across 
       activity: [{ ...edited, updatedAt: "2026-11-27T12:00:00Z" }],
     });
     await vi.advanceTimersByTimeAsync(32_000);
-    expect(h.turns).toHaveLength(1);
+    await vi.waitFor(() => expect(h.turns).toHaveLength(1));
     expect(h.turns[0]!.prompt).toContain(`Updated comment: ${comment.url}`);
   } finally {
     await h.close();
