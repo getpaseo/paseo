@@ -5,10 +5,10 @@ import {
   createWorkspaceLayoutWithExplorerSidebar,
   DEFAULT_PANE_ID,
   findPaneContainingTab,
+  findTabMatching,
   resolveExplorerSidebarPaneId,
   useWorkspaceLayoutStore,
 } from "@/stores/workspace-layout-store";
-import { findTabMatching } from "@/stores/workspace-layout-actions";
 import type { OpenInSidePanePreferences, PullRequestOpenLocation } from "@/hooks/use-settings";
 import {
   isExplorerSidebarOpen,

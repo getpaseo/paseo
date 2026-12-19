@@ -35,6 +35,8 @@ import {
   createDefaultLayout,
   createWorkspaceLayoutWithExplorerSidebar,
   findPaneById,
+  findTabById,
+  findTabMatching,
   findPaneContainingTab,
   FOCUSED_PANE_PLACEMENT,
   getFocusedBrowserId,
@@ -353,6 +355,9 @@ describe("workspace-layout-store helpers", () => {
         ],
       },
     };
+    const first = findTabMatching(root, (tab) => tab.target === target);
+    expect(first?.tabId).toBe("first");
+    expect(findTabById(root, "first")).toBe(first);
     const result = openTabInLayoutFocused({
       layout: { root, focusedPaneId: "bottom" },
       target,

@@ -1264,17 +1264,11 @@ export function findPaneById(root: SplitNode, paneId: string | null | undefined)
 }
 
 export function findPaneContainingTab(root: SplitNode, tabId: string): SplitPane | null {
-  const internalRoot = asInternalNode(root);
-  if (internalRoot.kind === "pane") {
-    return internalRoot.pane.tabs.some((tab) => tab.tabId === tabId) ? internalRoot.pane : null;
-  }
-  for (const child of internalRoot.group.children) {
-    const pane = findPaneContainingTab(child, tabId);
-    if (pane) {
-      return pane;
-    }
-  }
-  return null;
+  return findTabWithPane(root, tabId)?.pane ?? null;
+}
+
+export function findTabWithPane(root: SplitNode, tabId: string) {
+  return findMatchingTabWithPane(root, (tab) => tab.tabId === tabId);
 }
 
 export function getTreeDepth(node: SplitNode): number {
@@ -1294,18 +1288,28 @@ export function collectAllTabs(root: SplitNode): WorkspaceTab[] {
 }
 
 export function findTabById(root: SplitNode, tabId: string): WorkspaceTab | undefined {
-  return findTabMatching(root, (tab) => tab.tabId === tabId);
+  return findTabWithPane(root, tabId)?.tab;
 }
 
 export function findTabMatching(
   root: SplitNode,
   predicate: (tab: WorkspaceTab) => boolean,
 ): WorkspaceTab | undefined {
+  return findMatchingTabWithPane(root, predicate)?.tab;
+}
+
+function findMatchingTabWithPane(
+  root: SplitNode,
+  predicate: (tab: WorkspaceTab) => boolean,
+): { pane: SplitPane; tab: WorkspaceTab } | undefined {
   const internal = asInternalNode(root);
-  if (internal.kind === "pane") return internal.pane.tabs.find(predicate);
+  if (internal.kind === "pane") {
+    const tab = internal.pane.tabs.find(predicate);
+    return tab && { pane: internal.pane, tab };
+  }
   for (const child of internal.group.children) {
-    const tab = findTabMatching(child, predicate);
-    if (tab) return tab;
+    const match = findMatchingTabWithPane(child, predicate);
+    if (match) return match;
   }
   return undefined;
 }
@@ -2244,20 +2248,20 @@ export function splitWorkspaceRootRightInLayout(
 
 export function moveTabToPaneInLayout(input: MoveTabToPaneInLayoutInput): WorkspaceLayout | null {
   const layout = asInternalLayout(input.layout);
-  const sourcePane = findPaneContainingTab(layout.root, input.tabId);
+  const source = findTabWithPane(layout.root, input.tabId);
   const targetPane = findPaneById(layout.root, input.toPaneId);
   // The Explorer takes tabs while it is off screen: on a phone its pane is never shown.
   const targetRefusesTabs =
     targetPane?.hidden === true && targetPane.id !== input.explorerSidebarPaneId;
-  if (!sourcePane || !targetPane || targetRefusesTabs) {
+  if (!source || !targetPane || targetRefusesTabs) {
     return null;
   }
 
-  const sourceTab = collectAllTabs(layout.root).find((tab) => tab.tabId === input.tabId);
+  const { pane: sourcePane, tab: sourceTab } = source;
   const isMovingSoleNewTab =
     sourcePane.id !== input.toPaneId &&
     sourcePane.tabIds.length === 1 &&
-    sourceTab?.target.kind === "new_tab";
+    sourceTab.target.kind === "new_tab";
   if (isMovingSoleNewTab && input.toPaneId !== input.explorerSidebarPaneId) {
     return sourcePane.id === input.explorerSidebarPaneId
       ? setPaneHiddenInLayout({ layout, paneId: sourcePane.id, hidden: true })
