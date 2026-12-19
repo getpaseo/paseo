@@ -2936,6 +2936,16 @@ export const ko: TranslationResources = {
       vimKeybindings: "Vim 키 바인딩",
       vimHint: "웹 및 데스크톱의 소스 파일에 적용됩니다.",
     },
+    pullRequests: {
+      title: "풀 리퀘스트",
+      activityOrder: {
+        label: "활동 정렬 순서",
+        options: {
+          oldest: "오래된 순",
+          newest: "최신 순",
+        },
+      },
+    },
     files: {
       title: "파일",
       askEveryTime: "매번 묻기",

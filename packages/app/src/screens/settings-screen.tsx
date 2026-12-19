@@ -56,6 +56,7 @@ import {
 } from "@/components/settings";
 import { AppearanceSection } from "@/screens/settings/appearance/appearance-section";
 import { OpenLocationSection } from "@/screens/settings/open-location/open-location-section";
+import { PullRequestsSection } from "@/screens/settings/pull-requests-section";
 import { TerminalSection } from "@/screens/settings/terminal/terminal-section";
 import { ChatSection } from "@/screens/settings/chat/chat-section";
 import { SidebarNavSection } from "@/screens/settings/sidebar/sidebar-nav-section";
@@ -1793,6 +1794,7 @@ export default function SettingsScreen({ view, onContentLayout }: SettingsScreen
               {isWeb ? <EditorSection /> : null}
               <TerminalSection />
               <FilesSection />
+              <PullRequestsSection />
               {isDesktopApp ? <BrowserDataSection /> : null}
             </>
           );

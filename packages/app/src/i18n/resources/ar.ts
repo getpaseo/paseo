@@ -2936,6 +2936,16 @@ export const ar: TranslationResources = {
       vimKeybindings: "اختصارات Vim",
       vimHint: "تنطبق على ملفات المصدر في الويب وسطح المكتب.",
     },
+    pullRequests: {
+      title: "طلبات الدمج",
+      activityOrder: {
+        label: "ترتيب النشاط",
+        options: {
+          oldest: "الأقدم أولاً",
+          newest: "الأحدث أولاً",
+        },
+      },
+    },
     files: {
       title: "الملفات",
       askEveryTime: "اسأل في كل مرة",

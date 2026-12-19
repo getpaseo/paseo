@@ -2967,6 +2967,16 @@ export const ru: TranslationResources = {
       vimKeybindings: "Сочетания клавиш Vim",
       vimHint: "Применяется к исходным файлам в веб- и настольной версии.",
     },
+    pullRequests: {
+      title: "Pull requests",
+      activityOrder: {
+        label: "Порядок активности",
+        options: {
+          oldest: "Сначала старые",
+          newest: "Сначала новые",
+        },
+      },
+    },
     files: {
       title: "Файлы",
       askEveryTime: "Спрашивать каждый раз",

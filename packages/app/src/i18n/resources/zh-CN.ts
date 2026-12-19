@@ -2891,6 +2891,16 @@ export const zhCN: TranslationResources = {
       vimKeybindings: "Vim 键位",
       vimHint: "适用于网页和桌面端的源文件。",
     },
+    pullRequests: {
+      title: "Pull request",
+      activityOrder: {
+        label: "动态排序",
+        options: {
+          oldest: "最早优先",
+          newest: "最新优先",
+        },
+      },
+    },
     files: {
       title: "文件",
       askEveryTime: "每次询问",

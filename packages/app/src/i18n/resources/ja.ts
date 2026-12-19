@@ -2900,6 +2900,16 @@ export const ja: TranslationResources = {
       vimKeybindings: "Vim キーバインド",
       vimHint: "Web とデスクトップのソースファイルに適用されます。",
     },
+    pullRequests: {
+      title: "プルリクエスト",
+      activityOrder: {
+        label: "アクティビティの並び順",
+        options: {
+          oldest: "古い順",
+          newest: "新しい順",
+        },
+      },
+    },
     files: {
       title: "ファイル",
       askEveryTime: "毎回確認する",

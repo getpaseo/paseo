@@ -79,7 +79,11 @@ describe("pull request activity state", () => {
       threadEntry("thread-outdated", false, true),
     ];
 
-    const visible = getVisibleEntries(getActivityState(), { prNumber: 42, entries });
+    const visible = getVisibleEntries(getActivityState(), {
+      prNumber: 42,
+      entries,
+      order: "oldest",
+    });
 
     expect(visible.map((v) => ({ id: v.entry.id, collapsed: v.collapsed }))).toEqual([
       { id: "normal", collapsed: false },
@@ -96,7 +100,11 @@ describe("pull request activity state", () => {
       { kind: "thread", id: "thread:general", isResolved: true, comments: [activity("g1")] },
     ];
 
-    const visible = getVisibleEntries(getActivityState(), { prNumber: 42, entries });
+    const visible = getVisibleEntries(getActivityState(), {
+      prNumber: 42,
+      entries,
+      order: "oldest",
+    });
 
     expect(visible.map((v) => ({ id: v.entry.id, collapsed: v.collapsed }))).toEqual([
       { id: "thread:general", collapsed: true },
@@ -110,7 +118,7 @@ describe("pull request activity state", () => {
       activityId: "thread:resolved",
     });
 
-    const visible = getVisibleEntries(expanded, { prNumber: 42, entries });
+    const visible = getVisibleEntries(expanded, { prNumber: 42, entries, order: "oldest" });
     expect(visible[0].collapsed).toBe(false);
   });
 
@@ -121,8 +129,37 @@ describe("pull request activity state", () => {
       activityId: "thread:normal",
     });
 
-    const visible = getVisibleEntries(collapsed, { prNumber: 42, entries });
+    const visible = getVisibleEntries(collapsed, { prNumber: 42, entries, order: "oldest" });
     expect(visible[0].collapsed).toBe(true);
+  });
+
+  it("reverses top-level entries most recent first and keeps thread replies in order", () => {
+    const thread: PrTimelineEntry = {
+      kind: "thread",
+      id: "thread:t",
+      location: { path: "a.ts", line: 1 },
+      comments: [activity("root"), activity("reply")],
+    };
+    const entries = [singleEntry("first"), thread, singleEntry("last")];
+
+    const oldest = getVisibleEntries(getActivityState(), {
+      prNumber: 42,
+      entries,
+      order: "oldest",
+    });
+    const newest = getVisibleEntries(getActivityState(), {
+      prNumber: 42,
+      entries,
+      order: "newest",
+    });
+
+    expect(oldest.map((v) => v.entry.id)).toEqual(["first", "thread:t", "last"]);
+    expect(newest.map((v) => v.entry.id)).toEqual(["last", "thread:t", "first"]);
+    const newestThread = newest[1].entry;
+    expect(newestThread.kind === "thread" && newestThread.comments.map((c) => c.id)).toEqual([
+      "root",
+      "reply",
+    ]);
   });
 
   it("includes default-collapsed nested review threads in collapsed IDs", () => {

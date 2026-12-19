@@ -2938,6 +2938,16 @@ export const en = {
       vimKeybindings: "Vim keybindings",
       vimHint: "Applies to source files on web and desktop.",
     },
+    pullRequests: {
+      title: "Pull requests",
+      activityOrder: {
+        label: "Activity order",
+        options: {
+          oldest: "Oldest first",
+          newest: "Most recent",
+        },
+      },
+    },
     files: {
       title: "Files",
       askEveryTime: "Ask every time",

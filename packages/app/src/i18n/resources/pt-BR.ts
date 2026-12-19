@@ -2913,6 +2913,16 @@ export const ptBR: TranslationResources = {
       vimKeybindings: "Atalhos do Vim",
       vimHint: "Aplica-se a arquivos-fonte na web e no desktop.",
     },
+    pullRequests: {
+      title: "Pull requests",
+      activityOrder: {
+        label: "Ordem da atividade",
+        options: {
+          oldest: "Mais antigos primeiro",
+          newest: "Mais recentes",
+        },
+      },
+    },
     files: {
       title: "Arquivos",
       askEveryTime: "Perguntar sempre",

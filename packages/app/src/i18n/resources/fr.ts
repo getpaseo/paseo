@@ -2994,6 +2994,16 @@ export const fr: TranslationResources = {
       vimKeybindings: "Raccourcis Vim",
       vimHint: "S’applique aux fichiers source dans l’app web et l’app de bureau.",
     },
+    pullRequests: {
+      title: "Pull requests",
+      activityOrder: {
+        label: "Ordre de l'activité",
+        options: {
+          oldest: "Plus anciens d'abord",
+          newest: "Plus récents",
+        },
+      },
+    },
     files: {
       title: "Fichiers",
       askEveryTime: "Toujours demander",

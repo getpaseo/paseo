@@ -2932,6 +2932,16 @@ export const es: TranslationResources = {
       vimKeybindings: "Atajos de Vim",
       vimHint: "Se aplica a archivos fuente en web y escritorio.",
     },
+    pullRequests: {
+      title: "Pull requests",
+      activityOrder: {
+        label: "Orden de la actividad",
+        options: {
+          oldest: "Más antiguos primero",
+          newest: "Más recientes",
+        },
+      },
+    },
     files: {
       title: "Archivos",
       askEveryTime: "Preguntar siempre",
