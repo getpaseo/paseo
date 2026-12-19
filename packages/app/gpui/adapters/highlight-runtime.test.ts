@@ -23,8 +23,9 @@ afterAll(() => {
 test("the highlight engine runs on the GPUI adapters", async () => {
   expect(globalThis.TextEncoder).not.toBe(platform.TextEncoder);
   expect(globalThis.TransformStream).toBeUndefined();
-  const { ensureHighlightReady, highlightCode } = await import("@getpaseo/highlight");
-  await ensureHighlightReady();
+  // Started the way the app starts it on GPUI, so the engine compiles on first use.
+  const { loadHighlightEngine } = await import("../../src/utils/highlight-engine.gpui");
+  const { highlightCode } = await loadHighlightEngine();
 
   const code = 'const greeting = "héllo 👋 世界";\nreturn greeting;';
   const lines = highlightCode(code, "greeting.ts");

@@ -25,7 +25,8 @@ function drive(steps: Generator<HighlightToken[][] | undefined, HighlightToken[]
   let step = steps.next();
   while (!step.done) {
     count++;
-    if (step.value) progress.push(step.value);
+    // Copied as delivered: a caller shows these lines before the next step runs.
+    if (step.value) progress.push(structuredClone(step.value));
     step = steps.next();
   }
   return { count, progress, result: step.value };
@@ -100,6 +101,14 @@ describe.each(ENGINES)("$entry", ({ engine }) => {
     expect(lines[1]).toEqual([{ text: "", style: null }]);
     expect(lines[3]).toEqual([{ text: "", style: null }]);
     expect(engine.highlightLine("", file)).toEqual([{ text: "", style: null }]);
+  });
+
+  it.each(["a.ts", "a.rb", "a.patch"])("shows an empty first line of %s complete", (file) => {
+    const { progress } = drive(
+      engine.highlightCodeInSteps("\none\ntwo\nthree", file, { firstLines: 1 }),
+    );
+
+    expect(progress[0]?.[0]).toEqual([{ text: "", style: null }]);
   });
 
   it.each(["changes.diff", "bug.patch", "diff", "patch"])("colors whole lines in %s", (target) => {

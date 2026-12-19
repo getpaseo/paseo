@@ -58,9 +58,13 @@ export class LineTokenWriter {
     }
   }
 
-  /** Every line's tokens. A line nothing was written to gets an empty one. */
-  finish(): HighlightToken[][] {
-    for (const line of this.result) {
+  /**
+   * Every line's tokens. Each of the first `lineCount` lines that nothing was written to gets an
+   * empty one, so call this before handing those lines to a caller.
+   */
+  finish(lineCount = this.result.length): HighlightToken[][] {
+    for (let index = 0; index < lineCount; index++) {
+      const line = this.result[index];
       if (line.length === 0) line.push({ text: "", style: null });
     }
     return this.result;

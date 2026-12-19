@@ -54,7 +54,9 @@ function* highlightInSteps(
       from = to;
       first = last;
 
-      if (first === previewLines) yield previewOf(result.slice(0, previewLines), lines);
+      if (first === previewLines) {
+        yield previewOf(writer.finish(previewLines).slice(0, previewLines), lines);
+      }
       yield;
     }
   } finally {
