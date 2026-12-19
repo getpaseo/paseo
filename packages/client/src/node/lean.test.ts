@@ -11,7 +11,7 @@ import { leanProtocolCodec } from "../daemon-protocol-codec-lean.js";
 import { strictProtocolCodec } from "../daemon-protocol-codec-strict.js";
 import { createLeanHostClient } from "./lean.js";
 
-function handleDirectServerConnection(ws: WebSocket): void {
+function handleDirectServerConnection(ws: WebSocket, beforeHosts: unknown[] = []): void {
   ws.on("message", (raw) => {
     const parsed = JSON.parse(raw.toString("utf8")) as {
       type: string;
@@ -28,7 +28,11 @@ function handleDirectServerConnection(ws: WebSocket): void {
               serverId: "srv_lean_test",
               hostname: "lean-host",
               version: "0.18.1",
-              features: { ownedSubscriptions: true, connectedHosts: true },
+              features: {
+                ownedSubscriptions: true,
+                connectedHosts: true,
+                providerOptionControls: true,
+              },
             },
           },
         }),
@@ -36,6 +40,7 @@ function handleDirectServerConnection(ws: WebSocket): void {
       return;
     }
     if (parsed.type === "session" && parsed.message?.type === "hosts.list.request") {
+      for (const message of beforeHosts) ws.send(JSON.stringify({ type: "session", message }));
       ws.send(
         JSON.stringify({
           type: "session",
@@ -45,53 +50,6 @@ function handleDirectServerConnection(ws: WebSocket): void {
               requestId: parsed.message.requestId,
               directory: { hosts: [] },
             },
-          },
-        }),
-      );
-    }
-  });
-}
-
-function handleMalformedThenHostsConnection(ws: WebSocket): void {
-  ws.on("message", (raw) => {
-    const parsed = JSON.parse(raw.toString("utf8")) as {
-      type: string;
-      message?: { type: string; requestId?: string };
-    };
-    if (parsed.type === "hello") {
-      ws.send(
-        JSON.stringify({
-          type: "session",
-          message: {
-            type: "status",
-            payload: {
-              status: "server_info",
-              serverId: "srv_lean_test",
-              hostname: "lean-host",
-              version: "0.18.1",
-              features: { ownedSubscriptions: true, connectedHosts: true },
-            },
-          },
-        }),
-      );
-      return;
-    }
-    if (parsed.type === "session" && parsed.message?.type === "hosts.list.request") {
-      // No payload at all: rejected by outbound validation.
-      ws.send(JSON.stringify({ type: "session", message: { type: "agent_update" } }));
-      // Payload is a record but has no agent: passes lean validation, crashes event mapping.
-      ws.send(
-        JSON.stringify({
-          type: "session",
-          message: { type: "agent_update", payload: { kind: "upsert" } },
-        }),
-      );
-      ws.send(
-        JSON.stringify({
-          type: "session",
-          message: {
-            type: "hosts.list.response",
-            payload: { requestId: parsed.message.requestId, directory: { hosts: [] } },
           },
         }),
       );
@@ -632,7 +590,7 @@ describe("createLeanHostClient", () => {
     await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
     const address = wss.address();
     if (!address || typeof address === "string") throw new Error("Expected TCP address");
-    wss.on("connection", handleDirectServerConnection);
+    wss.on("connection", (ws) => handleDirectServerConnection(ws));
 
     const client = createLeanHostClient(`127.0.0.1:${address.port}`, {
       clientId: "cid_lean_test",
@@ -704,7 +662,7 @@ describe("createLeanHostClient", () => {
       clientId: "cid_relay_route_test",
       clientType: "cli",
       reconnect: { enabled: false },
-      logger: logger as unknown as Parameters<typeof createLeanHostClient>[1]["logger"],
+      logger,
     });
     try {
       await client.connect();
@@ -722,7 +680,12 @@ describe("createLeanHostClient", () => {
     await new Promise<void>((resolve) => wss.once("listening", () => resolve()));
     const address = wss.address();
     if (!address || typeof address === "string") throw new Error("Expected TCP address");
-    wss.on("connection", handleMalformedThenHostsConnection);
+    const updatesBeforeHosts = [
+      undefined,
+      { kind: "upsert" },
+      { kind: "remove", agentId: "valid" },
+    ].map((payload) => ({ type: "agent_update", payload }));
+    wss.on("connection", (ws) => handleDirectServerConnection(ws, updatesBeforeHosts));
 
     const warnLines: string[] = [];
     const logger = {
@@ -736,11 +699,14 @@ describe("createLeanHostClient", () => {
       clientId: "cid_lean_malformed_test",
       clientType: "cli",
       reconnect: { enabled: false },
-      logger: logger as unknown as Parameters<typeof createLeanHostClient>[1]["logger"],
+      logger,
     });
     try {
       await client.connect();
+      const updates: string[] = [];
+      client.on("agent_update", (message) => updates.push(message.payload.kind));
       const hosts = await client.listHosts();
+      expect(updates).toEqual(["remove"]);
       expect(hosts.hosts).toEqual([]);
       expect(client.getLastServerInfoMessage()?.serverId).toBe("srv_lean_test");
       const warnings = warnLines.join("\n");

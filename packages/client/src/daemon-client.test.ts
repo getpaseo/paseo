@@ -4693,7 +4693,7 @@ test("readFile rejects a binary transfer that exceeds the announced size", async
   const { mock, client } = await connectFileClient("clsk_file_long");
 
   const responsePromise = client.readFile("/tmp/project", "long.bin", "req-long");
-  sendBinaryFile(mock, "req-long", 4, ["hello!"]);
+  sendBinaryFile(mock, "req-long", 4, ["hel", "lo!"]);
 
   // Rejected as soon as the chunk pushes received bytes past the announced size,
   // before any FileEnd arrives; the late FileEnd is then ignored.
@@ -4705,6 +4705,34 @@ test("readFile rejects a binary transfer that exceeds the announced size", async
       encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "req-long" }),
     ),
   ).not.toThrow();
+});
+
+test("readFile treats a zero byte limit as omitted", async () => {
+  const { mock, client } = await connectFileClient("clsk_zero_limit");
+  const read = client.readFile("/tmp/project", "file", "zero", 0);
+  sendBinaryFile(mock, "zero", 2, ["ok"]);
+  mock.triggerMessage(
+    encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "zero" }),
+  );
+  expect((await read).size).toBe(2);
+});
+
+test("readFile releases empty chunks before FileEnd", async () => {
+  const { mock, client } = await connectFileClient("clsk_empty");
+  const read = client.readFile("/tmp/project", "file", "empty");
+  sendBinaryFile(mock, "empty", 0, []);
+  const frame = encodeFileTransferFrame({
+    opcode: FileTransferOpcode.FileChunk,
+    requestId: "empty",
+    payload: new Uint8Array(0),
+  });
+  mock.triggerMessage(frame);
+  // Detach the buffer so any attempt to copy this empty chunk at FileEnd throws.
+  structuredClone(frame.buffer, { transfer: [frame.buffer] });
+  mock.triggerMessage(
+    encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "empty" }),
+  );
+  expect((await read).size).toBe(0);
 });
 
 test("readFile rejects a 1 MiB chunk against a 10-byte announced size without waiting for FileEnd", async () => {

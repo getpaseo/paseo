@@ -6698,10 +6698,11 @@ export class DaemonClientCore {
     },
   ): Promise<ConditionalFileReadResult> {
     const resolvedRequestId = this.createRequestId(options?.requestId);
+    const maxBytes = options?.maxBytes || undefined;
     this.pendingBinaryFileReads.set(resolvedRequestId, {
       cwd,
       path,
-      maxBytes: options?.maxBytes,
+      maxBytes,
     });
     try {
       const payload = await this.requestFileExplorer(
@@ -6710,7 +6711,7 @@ export class DaemonClientCore {
         "file",
         resolvedRequestId,
         true,
-        options?.maxBytes,
+        maxBytes,
         options?.timeout,
         options?.ifRevision,
       );
@@ -6876,9 +6877,6 @@ export class DaemonClientCore {
   }): Promise<boolean> {
     const { bytes, chunkSize, requestId, uploadTransport, isSettled, responsePromise, sendFrame } =
       params;
-    if (!Number.isInteger(chunkSize) || chunkSize <= 0) {
-      throw new Error("Invalid chunkSize: expected a positive integer.");
-    }
     const unpaced = uploadTransport?.supportsDrain === false;
     // On transports without bufferedAmount backpressure (React Native / Android OkHttp),
     // confirm a 1 MiB window has drained via a correlated session ping/pong before queuing
@@ -9544,13 +9542,8 @@ export class DaemonClientCore {
         return;
       }
       const chunkBytes = frame.payload.byteLength;
-      // Compare against the remaining budget instead of summing first, so the check
-      // cannot overflow. Invariant: receivedBytes <= size (and <= maxBytes when the
-      // declared size passed the budget check above).
-      const exceedsAnnouncedSize = chunkBytes > transfer.size - transfer.receivedBytes;
-      const exceedsMaxBytes =
-        transfer.maxBytes !== undefined && chunkBytes > transfer.maxBytes - transfer.receivedBytes;
-      if (exceedsAnnouncedSize || exceedsMaxBytes) {
+      if (chunkBytes === 0) return;
+      if (chunkBytes > transfer.size - transfer.receivedBytes) {
         const receivedBytes = transfer.receivedBytes + chunkBytes;
         this.activeBinaryFileTransfers.delete(frame.requestId);
         transfer.chunks.length = 0;
@@ -9966,6 +9959,18 @@ export class DaemonClientCore {
       }
     }
 
+    let event: DaemonEvent | null;
+    try {
+      event = this.toEvent(consumerMessage);
+    } catch (error) {
+      // Event mapping is pre-delivery: a malformed payload drops the frame here
+      // instead of crashing before listeners/waiters below.
+      if (!this.discardMalformedSessionMessage(consumerMessage, error)) {
+        throw error;
+      }
+      return;
+    }
+
     if (this.rawMessageListeners.size > 0) {
       for (const handler of this.rawMessageListeners) {
         try {
@@ -9985,18 +9990,6 @@ export class DaemonClientCore {
           // no-op
         }
       }
-    }
-
-    let event: DaemonEvent | null;
-    try {
-      event = this.toEvent(consumerMessage);
-    } catch (error) {
-      // Event mapping is pre-delivery: a malformed payload drops the frame here
-      // instead of crashing before listeners/waiters below.
-      if (!this.discardMalformedSessionMessage(consumerMessage, error)) {
-        throw error;
-      }
-      return;
     }
 
     // Application listeners stay outside the dispatch guard: every listener runs,
