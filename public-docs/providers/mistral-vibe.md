@@ -16,24 +16,30 @@ Mistral Vibe is built into Paseo and enabled by default. You do not need a plugi
 
 1. Install [Mistral Vibe](https://docs.mistral.ai/mistral-vibe/introduction/install) 3.2.5 or later on your daemon host.
 
-   On macOS or Linux, run one of these commands:
+   Use one of these methods.
+
+   Install script, on macOS or Linux:
 
    ```bash
    curl -LsSf https://mistral.ai/vibe/install.sh | bash
-   uv tool install mistral-vibe
-   brew install mistral-vibe
    ```
 
-   On Windows, install [uv](https://docs.astral.sh/uv/), then run:
+   [uv](https://docs.astral.sh/uv/), on macOS, Linux or Windows:
 
-   ```powershell
+   ```bash
    uv tool install --python 3.14 mistral-vibe
+   ```
+
+   Homebrew, on macOS or Linux:
+
+   ```bash
+   brew install mistral-vibe
    ```
 
 2. Run `vibe --setup` in a terminal and sign in.
 3. In Paseo, choose **Mistral Vibe** when you start an agent.
 
-Paseo looks for `vibe-acp` on the daemon `PATH`, then in `~/.local/bin` (`%USERPROFILE%\.local\bin` on Windows). On macOS and Linux, it also checks `$XDG_BIN_HOME`. If `vibe-acp` is somewhere else, use a [command override](/docs/providers/custom#custom-binary).
+Paseo looks for `vibe-acp` on the daemon `PATH`. On macOS and Linux, it then checks `$XDG_BIN_HOME` and `~/.local/bin`, in that order. On Windows, it then checks `%USERPROFILE%\.local\bin`. If `vibe-acp` is somewhere else, use a [command override](/docs/providers/custom#custom-binary).
 
 Vibe versions older than 3.2.5 can change your global Vibe configuration when you switch models. Paseo marks these versions as unavailable.
 
@@ -51,14 +57,16 @@ If you set `VIBE_HOME`, Vibe reads `.env` and `config.toml` from that directory 
 
 Paseo shows the approval modes that Vibe offers. **Accept Edits** is Vibe's default.
 
-| Mode          | Effect                                                                            |
-| ------------- | --------------------------------------------------------------------------------- |
-| Ask           | Vibe asks for approval before it runs a tool.                                     |
-| Accept Edits  | Vibe approves file edits automatically.                                           |
-| Smart Approve | Vibe classifies each tool call, runs the safe ones and asks about the risky ones. |
-| Auto Approve  | Vibe approves every tool call. Paseo treats this as an unattended mode.           |
+| Mode          | Effect                                                                                       |
+| ------------- | -------------------------------------------------------------------------------------------- |
+| Ask           | Vibe asks before it edits files or runs most commands. It reads and searches without asking. |
+| Accept Edits  | Vibe approves file edits automatically.                                                      |
+| Smart Approve | Vibe classifies each tool call, runs the safe ones and asks about the risky ones.            |
+| Auto Approve  | Vibe approves every tool call. Paseo treats this as an unattended mode.                      |
 
-Vibe is still rolling out **Smart Approve**. If the mode is missing, add this line to `config.toml`, then refresh the provider in Paseo:
+Vibe is still rolling out **Smart Approve**. If the mode is missing, you can turn it on in `~/.vibe/config.toml`. This setting also makes Smart Approve the default mode for every Vibe session, including `vibe` in a terminal.
+
+Add this line at the top of the file, above the first `[section]` table. If the file already has `default_approval_policy`, change its value instead. Then refresh the provider in Paseo.
 
 ```toml
 default_approval_policy = "smart-approve"
@@ -73,7 +81,7 @@ Vibe hides **Auto Approve** when `enable_auto_approve` is `false`. Your organiza
 - Vibe's questions appear in Paseo as question prompts.
 - Vibe slash commands and skills appear in the slash-command menu.
 - Vibe accepts image attachments.
-- Vibe receives the MCP servers configured for the agent. It supports stdio and HTTP servers, but not SSE servers.
+- Vibe receives the MCP servers configured for the agent. It supports stdio and HTTP servers. If you configure an SSE server, the Mistral Vibe agent fails to start.
 
 ## Usage
 
@@ -91,7 +99,7 @@ Paseo reads your Mistral API key and never changes it. It checks these places in
 2. `$VIBE_HOME/.env`, which is `~/.vibe/.env` by default.
 3. The macOS Keychain.
 
-Paseo does not read the system keyring on Linux or Windows. If your key is only in the keyring, set `MISTRAL_API_KEY` in one of the first two places.
+On Linux and Windows, `vibe --setup` saves your API key to the system keyring. It uses `$VIBE_HOME/.env` only if the keyring fails. Paseo does not read the Linux or Windows keyring. To see the Usage card there, set `MISTRAL_API_KEY` in the daemon environment or add it to `$VIBE_HOME/.env`.
 
 Usage reads the daemon environment, not the `env` settings under `agents.providers.mistral-vibe`.
 
@@ -101,16 +109,28 @@ You do not need to change anything. Paseo uses the built-in provider for your ex
 
 ## Troubleshooting
 
-In Paseo, open **Settings → Providers → Mistral Vibe**. The provider status reports a missing or outdated install, a missing sign-in and configuration errors.
+In Paseo, open **Settings → Host → Providers → Mistral Vibe**. If Vibe is not available, the page shows why, such as an outdated install, a missing sign-in or a configuration error. Select **Diagnostic report** to see the command that Paseo runs and where the daemon found it.
 
 If an agent says that Mistral Vibe is not signed in, run `vibe --setup` on the daemon host. Then refresh the provider.
 
-To upgrade Vibe, use the command that matches your install:
+To upgrade Vibe, use the command that matches your install.
+
+Install script:
 
 ```bash
-uv tool upgrade mistral-vibe
-brew upgrade mistral-vibe
 curl -LsSf https://mistral.ai/vibe/install.sh | bash
 ```
 
-If you change models in `config.toml`, open **Settings → Providers → Mistral Vibe** and select **Refresh**.
+uv:
+
+```bash
+uv tool upgrade mistral-vibe
+```
+
+Homebrew:
+
+```bash
+brew upgrade mistral-vibe
+```
+
+If you change models in `config.toml`, open **Settings → Host → Providers → Mistral Vibe** and select **Refresh**.

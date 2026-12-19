@@ -14,24 +14,30 @@ Mistral Vibe 内置于 Paseo 且默认启用，无需安装插件或额外配置
 
 1. 在 daemon 主机上安装 3.2.5 或更高版本的 [Mistral Vibe](https://docs.mistral.ai/mistral-vibe/introduction/install)。
 
-   在 macOS 或 Linux 上，运行以下任一命令：
+   使用以下任一方式。
+
+   安装脚本，适用于 macOS 或 Linux：
 
    ```bash
    curl -LsSf https://mistral.ai/vibe/install.sh | bash
-   uv tool install mistral-vibe
-   brew install mistral-vibe
    ```
 
-   在 Windows 上，先安装 [uv](https://docs.astral.sh/uv/)，然后运行：
+   [uv](https://docs.astral.sh/uv/)，适用于 macOS、Linux 或 Windows：
 
-   ```powershell
+   ```bash
    uv tool install --python 3.14 mistral-vibe
+   ```
+
+   Homebrew，适用于 macOS 或 Linux：
+
+   ```bash
+   brew install mistral-vibe
    ```
 
 2. 在终端中运行 `vibe --setup` 并登录。
 3. 在 Paseo 中启动 Agent 时选择 **Mistral Vibe**。
 
-Paseo 先在 daemon 的 `PATH` 中查找 `vibe-acp`，然后查找 `~/.local/bin`（Windows 上为 `%USERPROFILE%\.local\bin`）。在 macOS 和 Linux 上还会查找 `$XDG_BIN_HOME`。如果 `vibe-acp` 在其他位置，请使用[命令覆盖](/docs/providers/custom#custom-binary)。
+Paseo 在 daemon 的 `PATH` 中查找 `vibe-acp`。在 macOS 和 Linux 上，接着依次查找 `$XDG_BIN_HOME` 和 `~/.local/bin`。在 Windows 上，接着查找 `%USERPROFILE%\.local\bin`。如果 `vibe-acp` 在其他位置，请使用[命令覆盖](/docs/providers/custom#custom-binary)。
 
 低于 3.2.5 的 Vibe 版本在切换模型时可能改动你的全局 Vibe 配置。Paseo 会将这些版本标记为不可用。
 
@@ -49,14 +55,16 @@ Paseo 先在 daemon 的 `PATH` 中查找 `vibe-acp`，然后查找 `~/.local/bin
 
 Paseo 显示 Vibe 提供的审批模式。**Accept Edits** 是 Vibe 的默认模式。
 
-| 模式          | 效果                                                        |
-| ------------- | ----------------------------------------------------------- |
-| Ask           | Vibe 在运行工具前请求批准。                                 |
-| Accept Edits  | Vibe 自动批准文件编辑。                                     |
-| Smart Approve | Vibe 对每次工具调用进行分类，运行安全的调用，询问有风险的。 |
-| Auto Approve  | Vibe 批准所有工具调用。Paseo 将其视为无人值守模式。         |
+| 模式          | 效果                                                            |
+| ------------- | --------------------------------------------------------------- |
+| Ask           | Vibe 在编辑文件或运行大多数命令前请求批准。读取和搜索无需批准。 |
+| Accept Edits  | Vibe 自动批准文件编辑。                                         |
+| Smart Approve | Vibe 对每次工具调用进行分类，运行安全的调用，询问有风险的。     |
+| Auto Approve  | Vibe 批准所有工具调用。Paseo 将其视为无人值守模式。             |
 
-Vibe 仍在逐步推出 **Smart Approve**。如果没有看到该模式，请在 `config.toml` 中添加下面这一行，然后在 Paseo 中刷新该 Provider：
+Vibe 仍在逐步推出 **Smart Approve**。如果没有看到该模式，你可以在 `~/.vibe/config.toml` 中开启它。此设置也会让 Smart Approve 成为每个 Vibe 会话的默认模式，包括在终端中运行的 `vibe`。
+
+请在文件顶部、第一个 `[section]` 表之前添加下面这一行。如果文件中已有 `default_approval_policy`，请改为修改它的值。然后在 Paseo 中刷新该 Provider。
 
 ```toml
 default_approval_policy = "smart-approve"
@@ -71,7 +79,7 @@ default_approval_policy = "smart-approve"
 - Vibe 的提问会以问题提示的形式显示在 Paseo 中。
 - Vibe 的斜杠命令和技能会显示在斜杠命令菜单中。
 - Vibe 接收图片附件。
-- Vibe 会使用为 Agent 配置的 MCP 服务器。它支持 stdio 和 HTTP 服务器，不支持 SSE 服务器。
+- Vibe 会使用为 Agent 配置的 MCP 服务器。它支持 stdio 和 HTTP 服务器。如果你配置了 SSE 服务器，Mistral Vibe Agent 会启动失败。
 
 ## 用量 {#usage}
 
@@ -89,7 +97,7 @@ Paseo 只读取你的 Mistral API 密钥，从不修改它。查找顺序如下�
 2. `$VIBE_HOME/.env`，默认为 `~/.vibe/.env`。
 3. macOS 钥匙串。
 
-Paseo 不读取 Linux 或 Windows 的系统密钥环。如果你的密钥只保存在密钥环中，请在前两个位置之一设置 `MISTRAL_API_KEY`。
+在 Linux 和 Windows 上，`vibe --setup` 将 API 密钥保存到系统密钥环。只有密钥环写入失败时，它才使用 `$VIBE_HOME/.env`。Paseo 不读取 Linux 或 Windows 的密钥环。要在这些系统上看到用量卡片，请在 daemon 环境中设置 `MISTRAL_API_KEY`，或将它添加到 `$VIBE_HOME/.env`。
 
 用量读取的是 daemon 环境，而不是 `agents.providers.mistral-vibe` 下的 `env` 设置。
 
@@ -99,16 +107,28 @@ Paseo 不读取 Linux 或 Windows 的系统密钥环。如果你的密钥只保�
 
 ## 故障排查 {#troubleshooting}
 
-在 Paseo 中打开 **设置 → Providers → Mistral Vibe**。Provider 状态会报告未安装或版本过旧、未登录以及配置错误。
+在 Paseo 中打开 **设置 → 主机 → Providers → Mistral Vibe**。如果 Vibe 不可用，页面会显示原因，例如版本过旧、未登录或配置错误。选择 **诊断报告** 可查看 Paseo 运行的命令以及 daemon 找到它的位置。
 
 如果 Agent 提示 Mistral Vibe 未登录，请在 daemon 主机上运行 `vibe --setup`，然后刷新该 Provider。
 
-按你的安装方式选择对应的升级命令：
+按你的安装方式选择对应的升级命令。
+
+安装脚本：
 
 ```bash
-uv tool upgrade mistral-vibe
-brew upgrade mistral-vibe
 curl -LsSf https://mistral.ai/vibe/install.sh | bash
 ```
 
-如果你在 `config.toml` 中更改了模型，请打开 **设置 → Providers → Mistral Vibe** 并选择 **刷新**。
+uv：
+
+```bash
+uv tool upgrade mistral-vibe
+```
+
+Homebrew：
+
+```bash
+brew upgrade mistral-vibe
+```
+
+如果你在 `config.toml` 中更改了模型，请打开 **设置 → 主机 → Providers → Mistral Vibe** 并选择 **刷新**。
