@@ -2681,6 +2681,24 @@ const x = 1;
     );
   });
 
+  it.each(["merge", "squash"] as const)(
+    "uses the checked out branch over a same-named tag for %s to base",
+    async (mode) => {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: repoDir, encoding: "utf8", stdio: "pipe" }).trim();
+      git("checkout", "-b", "previous");
+      commitFile(repoDir, "file.txt", "tag\n", "old release");
+      git("tag", "release");
+      git("checkout", "-b", "release", "main");
+      commitFile(repoDir, "file.txt", "branch\n", "new release");
+
+      await mergeToBase(repoDir, { baseRef: "main", mode });
+
+      expect(git("show", "main:file.txt")).toBe("branch");
+      expect(git("symbolic-ref", "HEAD")).toBe("refs/heads/release");
+    },
+  );
+
   it("merges the current branch into base from a worktree checkout", async () => {
     const worktree = await createLegacyWorktreeForTest({
       branchName: "main",
