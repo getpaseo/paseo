@@ -134,6 +134,7 @@ export class PluginService {
   private readonly tunnelProviderIdsByPlugin = new Map<string, string[]>();
   private readonly providerIdsByPlugin = new Map<string, readonly string[]>();
   private readonly providerListeners = new Set<() => void>();
+  private readonly pluginStarts = new Map<string, object>();
   private lifecycle = Promise.resolve();
   private globalStartsBlocked = true;
   private readonly pendingOperations = new Map<
@@ -895,13 +896,22 @@ export class PluginService {
     sourcePath: string,
     publishTurn?: Promise<unknown>,
   ): Promise<void> {
-    await this.runtime.startPlugin(pluginId, sourcePath, () => this.canPublish(pluginId));
+    // Concurrent attempts share a generation until a stop invalidates it.
+    const start = this.pluginStarts.get(pluginId) ?? {};
+    this.pluginStarts.set(pluginId, start);
+    const canStart = () => this.pluginStarts.get(pluginId) === start && this.canPublish(pluginId);
+    await this.runtime.startPlugin(pluginId, sourcePath, canStart);
     await publishTurn;
     try {
-      await this.publishProviderRegistrations(pluginId, sourcePath);
+      const canPublishStart = () =>
+        canStart() && this.runtime.catalog().some((plugin) => plugin.id === pluginId);
+      if (!canPublishStart()) return;
+      await this.publishProviderRegistrations(pluginId, sourcePath, canPublishStart);
+      if (!canPublishStart()) return;
       this.publishUsageSources(pluginId);
       this.publishTunnelProviders(pluginId);
     } catch (error) {
+      if (!canStart()) return;
       try {
         this.removeProviderRegistrations(pluginId);
         this.removeUsageSources(pluginId);
@@ -914,6 +924,7 @@ export class PluginService {
   }
 
   private async stopPlugin(pluginId: string): Promise<boolean> {
+    this.pluginStarts.delete(pluginId);
     this.removeProviderRegistrations(pluginId);
     this.removeUsageSources(pluginId);
     await this.removeTunnelProviders(pluginId);
@@ -928,6 +939,7 @@ export class PluginService {
   }
 
   private async stopAll(): Promise<void> {
+    this.pluginStarts.clear();
     for (const pluginId of this.providerIdsByPlugin.keys()) {
       this.removeProviderRegistrations(pluginId);
     }
@@ -1091,6 +1103,7 @@ export class PluginService {
   private async publishProviderRegistrations(
     pluginId: string,
     pluginDirectory: string,
+    canPublish: () => boolean = () => true,
   ): Promise<void> {
     const metadata = this.runtime.getProviderRegistrations?.(pluginId) ?? [];
     for (const provider of metadata) {
@@ -1137,6 +1150,7 @@ export class PluginService {
         }),
       ),
     );
+    if (!canPublish()) return;
     const ids = registrations.map((provider) => provider.id);
     for (const provider of registrations) {
       this.providers.set(provider.id, {
