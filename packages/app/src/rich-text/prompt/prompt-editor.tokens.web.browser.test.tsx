@@ -259,6 +259,21 @@ describe("PromptEditor pills under the keyboard", () => {
     expect(mounted.recorded.changes.at(-1)).toBe("keep 世界 end");
   });
 
+  it("undoes a composition that replaced a selection holding pills in one step", async () => {
+    const draft = 'keep @"a.ts" @"b.ts" end';
+    const mounted = mountWithPills(draft);
+    await focusEditor(mounted);
+    mounted.handle().setSelection({ start: 5, end: 20 });
+
+    await composeText("世");
+    await commitComposition("世界");
+    await expectText(mounted, "keep 世界 end");
+    undoAsBrowser(mounted.editor());
+
+    await expectText(mounted, draft);
+    await expectPills(mounted, ["file:a.ts", "file:b.ts"]);
+  });
+
   it("keeps a selection holding pills when its composition is cancelled", async () => {
     const mounted = mountWithPills('keep @"a.ts" @"b.ts" end');
     await focusEditor(mounted);
@@ -301,7 +316,7 @@ describe("PromptEditor pills under the keyboard", () => {
     expect(caret(mounted)).toEqual({ start: 4, end: 12 });
   });
 
-  it("does not let undo delete what a cancelled composition cleared and restored", async () => {
+  it("undoes the last edit before a cancelled composition, not the composition", async () => {
     const draft = 'keep @"a.ts" @"b.ts" end';
     const mounted = mountWithPills(draft);
     await focusEditor(mounted);
@@ -315,7 +330,8 @@ describe("PromptEditor pills under the keyboard", () => {
     await expectText(mounted, `${draft}!`);
     undoAsBrowser(mounted.editor());
 
-    expect(mounted.handle().getText()).toContain('@"a.ts" @"b.ts"');
+    await expectText(mounted, draft);
+    await expectPills(mounted, ["file:a.ts", "file:b.ts"]);
   });
 
   it("makes a pill of a token completed by an IME once the composition commits", async () => {

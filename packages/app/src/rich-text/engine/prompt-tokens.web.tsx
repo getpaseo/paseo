@@ -11,6 +11,7 @@ import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import { NodeViewWrapper, ReactNodeViewRenderer, type ReactNodeViewProps } from "@tiptap/react";
 import type { ReactElement } from "react";
 import type { PromptEditorProps, PromptToken, PromptTokenizer } from "../prompt/types";
+import { markEdit } from "./edit-grouping.web";
 import {
   isTokenNode,
   positionAt,
@@ -287,17 +288,65 @@ function restoreClearedSelection(view: EditorView, cleared: ClearedSelection): v
   );
 }
 
+/**
+ * Makes a committed composition one undo step that gives the cleared selection back. The engine
+ * has applied the committed text where the selection was by now. The original is put back without
+ * a history step, then replaced by the committed text with one, so the step undone is exactly the
+ * replacement. Leaves the document as it is when the committed text is not where it is expected.
+ */
+function commitOverClearedSelection(
+  view: EditorView,
+  cleared: ClearedSelection,
+  committed: string,
+  releaseHistory: () => void,
+): void {
+  if (view.isDestroyed || view.composing) return;
+  const to = cleared.from + committed.length;
+  const { doc, schema } = view.state;
+  if (to > doc.content.size || doc.textBetween(cleared.from, to) !== committed) return;
+  view.dispatch(
+    view.state.tr.replaceRange(cleared.from, to, cleared.slice).setMeta("addToHistory", false),
+  );
+  releaseHistory();
+  const replacement = view.state.tr.replaceWith(
+    cleared.from,
+    cleared.from + cleared.slice.size,
+    schema.text(committed),
+  );
+  view.dispatch(
+    markEdit(replacement.setSelection(TextSelection.create(replacement.doc, to)), "replacing"),
+  );
+}
+
 interface TokenBehaviorOptions {
   host: TokenHost | null;
 }
 
-export const TokenBehavior = Extension.create<TokenBehaviorOptions>({
+interface TokenBehaviorStorage {
+  /**
+   * True from the start of a composition over cleared pills until its outcome is settled. The
+   * edits the engine reads from the browser meanwhile are not undo steps: the outcome is, or the
+   * draft is as it was.
+   */
+  holdsHistory: boolean;
+}
+
+export const TokenBehavior = Extension.create<TokenBehaviorOptions, TokenBehaviorStorage>({
   name: "paseoTokenBehavior",
   // Ahead of the engine's own Backspace and Delete, which leave a pill to the browser.
   priority: 1000,
 
   addOptions() {
     return { host: null };
+  },
+
+  addStorage() {
+    return { holdsHistory: false };
+  },
+
+  dispatchTransaction({ transaction, next }) {
+    if (this.storage.holdsHistory) transaction.setMeta("addToHistory", false);
+    next(transaction);
   },
 
   addKeyboardShortcuts() {
@@ -309,7 +358,11 @@ export const TokenBehavior = Extension.create<TokenBehaviorOptions>({
 
   addProseMirrorPlugins() {
     const { host } = this.options;
+    const { storage } = this;
     let cleared: ClearedSelection | null = null;
+    const releaseHistory = () => {
+      storage.holdsHistory = false;
+    };
     return [
       new Plugin({
         key: new PluginKey("paseoTokens"),
@@ -326,14 +379,25 @@ export const TokenBehavior = Extension.create<TokenBehaviorOptions>({
             compositionstart: (view) => {
               // Held before the deletion, so the text left around it is not read as tokens.
               cleared = selectionHoldingTokens(view);
-              if (cleared) clearSelection(view);
+              if (cleared) {
+                storage.holdsHistory = true;
+                clearSelection(view);
+              }
               return false;
             },
             compositionend: (view, event) => {
-              const restoring = cleared;
+              const finished = cleared;
               cleared = null;
+              if (!finished) return false;
               // An empty composition committed nothing, so what it cleared is still the draft.
-              if (restoring && event.data === "") restoreClearedSelection(view, restoring);
+              if (event.data === "") restoreClearedSelection(view, finished);
+              // The engine applies what the browser changed after this event.
+              setTimeout(() => {
+                if (event.data !== "") {
+                  commitOverClearedSelection(view, finished, event.data, releaseHistory);
+                }
+                releaseHistory();
+              }, 0);
               return false;
             },
           },
