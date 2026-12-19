@@ -1,9 +1,16 @@
-import { copyFile, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { ChildProcess } from "node:child_process";
+import { setProcessSpawnBackend } from "./process-internal/process-backend.js";
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { execCommand, spawnProcess, terminateProcess } from "./index.js";
-import { resolveSpawnInvocation, terminateProcessWith, withWindowsChildEnv } from "./process.js";
+import {
+  type SpawnProcessOptions,
+  resolveSpawnInvocation,
+  terminateProcessWith,
+  withWindowsChildEnv,
+} from "./process.js";
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -691,4 +698,120 @@ test.runIf(process.platform === "win32")(
     await expect(terminateProcess(child)).resolves.toBeUndefined();
   },
   15_000,
+);
+
+const npmHeader =
+  "@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n";
+const npmNative = npmHeader + '"%dp0%\\node_modules\\tool\\bin.exe"   %*\n';
+const npmNode =
+  npmHeader +
+  String.raw`
+IF EXIST "%dp0%\node.exe" (
+  SET "_prog=%dp0%\node.exe"
+) ELSE (
+  SET "_prog=node"
+  SET PATHEXT=%PATHEXT:;.JS;=;%
+)
+
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\node_modules\@scope\tool\cli.js" %*
+`;
+
+test.runIf(process.platform === "win32")(
+  "UNC spawn bypasses cmd only for unmodified npm launchers",
+  async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "npm shim "));
+    roots.push(root);
+    const script = path.join(root, "tool.cmd");
+    const native = path.join(root, "node_modules/tool/bin.exe");
+    const js = path.join(root, "node_modules/@scope/tool/cli.js");
+    for (const file of [native, js]) {
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, "");
+    }
+    const cwd = "\\\\host\\share\\repo";
+    const env = { PATH: root, PATHEXT: ".CMD;.EXE", ComSpec: "cmd.exe" };
+    const calls: Array<{ command: string; args: readonly string[]; cwd?: string | URL }> = [];
+    setProcessSpawnBackend({
+      spawn(command, args = [], options) {
+        calls.push({ command, args, cwd: options?.cwd });
+        return new ChildProcess();
+      },
+      async execFile() {
+        throw new Error("unexpected exec");
+      },
+    });
+    const launch = (options: SpawnProcessOptions = {}) => {
+      spawnProcess(script, argumentsToPreserve, { cwd, env, ...options });
+      return calls.pop();
+    };
+    try {
+      await writeFile(script, npmNative.replace(/\n/g, "\r\n"));
+      expect(launch({ shell: false })).toEqual({ command: native, args: argumentsToPreserve, cwd });
+      expect(launch({ cwd: root })?.command).toBe("cmd.exe");
+      expect(launch({ shell: true })?.command).toBe("cmd.exe");
+      expect(launch({ wrap: [script] })?.command).toBe("cmd.exe");
+      expect(launch({ windowsVerbatimArguments: true })?.command).toBe("cmd.exe");
+      expect(launch({ cwd: "\\\\?\\C:\\repo" })?.command).toBe("cmd.exe");
+      await writeFile(script, npmNative.replace("bin.exe", "absent.exe"));
+      expect(launch()?.command).toBe("cmd.exe");
+      await writeFile(script, npmNode);
+      expect(launch()?.command).toBe("cmd.exe");
+      const first = path.join(root, "first runtime");
+      const last = path.join(root, "last");
+      await mkdir(first);
+      await mkdir(last);
+      await writeFile(path.join(first, "node.cmd"), "@echo custom");
+      const node = path.join(last, "node.exe");
+      await writeFile(node, "");
+      for (const overrides of [
+        { PATH: first + ";" + last },
+        { PATH: '"' + first + '";' + last },
+        { PATH: "relative;" + last },
+        { PATH: last, Path: first },
+        { PATH: last, PathExt: ".CMD" },
+      ]) {
+        expect(launch({ env: { ...env, ...overrides } })?.command, JSON.stringify(overrides)).toBe(
+          "cmd.exe",
+        );
+      }
+      expect(launch({ env: { ...env, PATH: last + ";" + first } })?.command.toLowerCase()).toBe(
+        node.toLowerCase(),
+      );
+      await writeFile(path.join(root, "node.exe"), "");
+      expect(launch()).toEqual({
+        command: path.join(root, "node.exe"),
+        args: [js, ...argumentsToPreserve],
+        cwd,
+      });
+      for (const extension of [".cjs", ".mjs"]) {
+        const entry = js.replace(".js", extension);
+        await writeFile(entry, "");
+        await writeFile(script, npmNode.replace(".js", extension));
+        expect(launch()?.args[0]).toBe(entry);
+      }
+      await writeFile(
+        script,
+        npmNode.replaceAll("node.exe", "bun.exe").replace("_prog=node", "_prog=bun"),
+      );
+      await writeFile(path.join(root, "bun.cmd"), npmNative);
+      expect(launch()).toEqual({ command: native, args: [js, ...argumentsToPreserve], cwd });
+      await writeFile(
+        path.join(root, "bun.cmd"),
+        npmNative.replace("SETLOCAL", "SETLOCAL\nset CUSTOM=1"),
+      );
+      expect(launch()?.command).toBe("cmd.exe");
+      for (const custom of [
+        npmNative + "echo custom\n",
+        npmNode.replace("SETLOCAL", "SETLOCAL\nset CUSTOM=1"),
+        npmNode.replace(" %*", " --extra %*"),
+        npmNative.replace("tool", ".."),
+        "@echo off\necho custom %*",
+      ]) {
+        await writeFile(script, custom);
+        expect(launch()?.command).toBe("cmd.exe");
+      }
+    } finally {
+      setProcessSpawnBackend(null);
+    }
+  },
 );

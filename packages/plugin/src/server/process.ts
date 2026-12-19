@@ -16,6 +16,7 @@ import {
   windowsCommandLine,
   windowsCommandShell,
 } from "./process-internal/windows-command.js";
+import { resolveUncNpmShim } from "./process-internal/unc-npm-shim.js";
 import type { PluginLaunchWrap } from "./lifecycle.js";
 const execFileAsync = promisify(execFile);
 export interface ExecCommandOptions {
@@ -226,6 +227,7 @@ function resolveSpawnInvocationWithCacheKey(
   requestedShell: boolean | string | undefined,
   platform: NodeJS.Platform = process.platform,
   env: NodeJS.ProcessEnv = process.env,
+  cwd?: SpawnOptions["cwd"],
 ): { invocation: SpawnInvocation; cacheKey?: string } {
   if (platform !== "win32") {
     return { invocation: { command, args: [...args], shell: requestedShell ?? false } };
@@ -242,14 +244,7 @@ function resolveSpawnInvocationWithCacheKey(
     if (requestedShell === false || !isBuiltinName) {
       throw new MissingCommandError(command);
     }
-    return {
-      invocation: {
-        command: typeof requestedShell === "string" ? requestedShell : windowsCommandShell(env),
-        args: ["/d", "/s", "/c", windowsCommandLine(command, args, { commandScript: false })],
-        shell: false,
-        windowsVerbatimArguments: true,
-      },
-    };
+    return cmdInvocation(command, args, requestedShell, env, false);
   }
   const target = found ?? command;
   const commandScript = isWindowsCommandScript(target, platform);
@@ -259,15 +254,34 @@ function resolveSpawnInvocationWithCacheKey(
       cacheKey: lookup.cacheKey,
     };
   }
+  const prefix = resolveUncNpmShim(target, env, cwd, requestedShell);
+  if (prefix) {
+    const [exe, ...params] = prefix;
+    return {
+      invocation: { command: exe, args: [...params, ...args], shell: false },
+      cacheKey: lookup.cacheKey,
+    };
+  }
+  return cmdInvocation(target, args, requestedShell, env, commandScript, lookup.cacheKey);
+}
+
+function cmdInvocation(
+  target: string,
+  args: readonly string[],
+  requestedShell: boolean | string | undefined,
+  env: NodeJS.ProcessEnv,
+  commandScript: boolean,
+  cacheKey?: string,
+) {
   // A cmd.exe the caller names runs the line; otherwise the child's ComSpec does.
   return {
     invocation: {
       command: typeof requestedShell === "string" ? requestedShell : windowsCommandShell(env),
       args: ["/d", "/s", "/c", windowsCommandLine(target, args, { commandScript })],
-      shell: false,
+      shell: false as const,
       windowsVerbatimArguments: true,
     },
-    cacheKey: lookup.cacheKey,
+    cacheKey,
   };
 }
 
@@ -329,7 +343,14 @@ export function spawnProcess(
           undefined,
           env,
         )
-      : resolveSpawnInvocationWithCacheKey(command, args, spawnOptions.shell, undefined, env);
+      : resolveSpawnInvocationWithCacheKey(
+          command,
+          args,
+          spawnOptions.shell,
+          undefined,
+          env,
+          spawnOptions.windowsVerbatimArguments ? undefined : spawnOptions.cwd,
+        );
   } catch (error) {
     if (error instanceof MissingCommandError) {
       return createMissingCommandChildProcess(error, spawnOptions.stdio);
