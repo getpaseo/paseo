@@ -274,6 +274,38 @@ describe("ProviderCatalogSession", () => {
     expect(response?.payload.models?.map((model) => model.id)).toEqual(["gpt-5.4"]);
   });
 
+  it("retries a stale error entry when listing models", async () => {
+    const getSnapshot = vi.fn(() =>
+      createProviderSnapshot([
+        {
+          provider: "codex",
+          status: "error",
+          enabled: true,
+          error: "Timed out refreshing Codex after 120000ms; pending: get_available_models",
+        },
+      ]),
+    );
+    const warmUpSnapshotForCwd = vi.fn(async () => {});
+    const { subsystem, emitted } = makeSubsystem({
+      snapshot: { getSnapshot, warmUpSnapshotForCwd },
+    });
+
+    await subsystem.handleListProviderModelsRequest({
+      type: "list_provider_models_request",
+      provider: "codex",
+      requestId: "m-retry-error",
+    });
+
+    expect(warmUpSnapshotForCwd).toHaveBeenCalledWith({
+      cwd: undefined,
+      providers: ["codex"],
+      retryError: true,
+    });
+    expect(findByType(emitted, "list_provider_models_response")?.payload.error).toBe(
+      "Timed out refreshing Codex after 120000ms; pending: get_available_models",
+    );
+  });
+
   it("preserves missing cwd as the semantic global snapshot for model list reads", async () => {
     const getSnapshot = vi.fn(() =>
       createProviderSnapshot([{ provider: "codex", status: "loading", enabled: true }]),
@@ -293,6 +325,7 @@ describe("ProviderCatalogSession", () => {
     expect(warmUpSnapshotForCwd).toHaveBeenCalledWith({
       cwd: undefined,
       providers: ["codex"],
+      retryError: true,
     });
   });
 
