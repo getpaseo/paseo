@@ -160,6 +160,23 @@ function collect(items: readonly AgentTimelineItem[], turnId?: string): string {
 }
 
 describe("createFollowTranscriptWriter", () => {
+  it("matches the last printed notification until the stream ends", () => {
+    const notification = { type: "notification", level: "error", message: "Retry." } as const;
+    const echo = { type: "assistant_message", text: "[System Error] Retry." } as const;
+    const chunks: string[] = [];
+    const writer = createFollowTranscriptWriter((chunk) => chunks.push(chunk), undefined, {
+      items: [notification],
+      tailCount: 1,
+    });
+    writer.push(echo);
+    expect(chunks.join("")).toBe("[Error] Retry.\n");
+    writer.push(notification);
+    writer.end();
+    writer.push(echo);
+    writer.end();
+    expect(chunks.join("")).toBe("[Error] Retry.\n[Error] Retry.\n[System Error] Retry.\n");
+  });
+
   it("prints a rejected hook once and preserves a distinct system error", () => {
     const items: AgentTimelineItem[] = [
       { type: "user_message", text: "Disallowed prompt" },

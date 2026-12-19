@@ -1,3 +1,4 @@
+import { formatSystemError } from "./system-error.js";
 import type { AgentTimelineItem, ToolCallTimelineItem } from "./agent-sdk-types.js";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import type { AgentTimelineRow } from "./agent-timeline-store-types.js";
@@ -154,20 +155,25 @@ function appendToolCallEntries(
     appendBody(entries, call.detail.text);
 }
 
-export function repeatsErrorNotification({
-  previous,
-  item,
-}: {
-  previous: AgentTimelineItem | undefined;
-  item: AgentTimelineItem;
-}): boolean {
-  return (
-    previous?.type === "notification" &&
-    previous.level === "error" &&
-    item.type === "assistant_message" &&
-    item.messageId === undefined &&
-    item.text === `[System Error] ${previous.message.trim()}`
-  );
+function expectedSystemError(item: AgentTimelineItem | undefined): string | undefined {
+  return item?.type === "notification" && item.level === "error"
+    ? formatSystemError(item.message)
+    : undefined;
+}
+
+export function createActivityTextFilter(history: readonly AgentTimelineItem[] = []) {
+  let expected = expectedSystemError(history.at(-1));
+  return {
+    accept({ item, included }: { item: AgentTimelineItem; included: boolean }): boolean {
+      const duplicate =
+        item.type === "assistant_message" && item.messageId === undefined && item.text === expected;
+      expected = included ? expectedSystemError(item) : undefined;
+      return included && !duplicate;
+    },
+    reset() {
+      expected = undefined;
+    },
+  };
 }
 
 export function curateProjectedActivityEntries(
@@ -179,15 +185,9 @@ export function curateProjectedActivityEntries(
 
   const entries: ActivityEntry[] = [];
 
-  let previous: AgentTimelineItem | undefined;
+  const filter = createActivityTextFilter();
   for (const item of recentItems) {
-    const prior = previous;
-    previous = item;
-    if (!shouldIncludeItem(item, options)) {
-      previous = undefined;
-      continue;
-    }
-    if (repeatsErrorNotification({ previous: prior, item })) {
+    if (!filter.accept({ item, included: shouldIncludeItem(item, options) })) {
       continue;
     }
 
