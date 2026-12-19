@@ -581,6 +581,29 @@ function extractLastOutputLinesFromText(text: string, limit: number): string[] {
   return lines.slice(-limit);
 }
 
+export interface ExitOutputLinesInput {
+  /** The emulator's view of the screen; it can throw when its engine trapped and was reset. */
+  readEmulatorLines: () => string[];
+  recentOutput: string;
+  limit: number;
+}
+
+/**
+ * The last lines a terminal printed, for its exit event. The emulator's screen is preferred;
+ * when it is empty or fails, the raw recent output stands in so the exit is still published.
+ */
+export function exitOutputLines(input: ExitOutputLinesInput): string[] {
+  try {
+    const lines = input.readEmulatorLines();
+    if (lines.length > 0) {
+      return lines;
+    }
+  } catch {
+    // The engine trapped while reading; it has already been rebuilt empty.
+  }
+  return extractLastOutputLinesFromText(input.recentOutput, input.limit);
+}
+
 function isExecutableFile(path: string): boolean {
   try {
     if (!statSync(path).isFile()) {
@@ -828,17 +851,14 @@ export async function createTerminal(
     exitCode?: number | null;
     signal?: number | null;
   }): TerminalExitInfo {
-    const lastOutputLines = terminal.extractLastOutputLines(TERMINAL_EXIT_OUTPUT_LINE_LIMIT);
     return {
       exitCode: input?.exitCode ?? null,
       signal: input?.signal && input.signal > 0 ? input.signal : null,
-      lastOutputLines:
-        lastOutputLines.length > 0
-          ? lastOutputLines
-          : extractLastOutputLinesFromText(
-              recentOutputChunks.join("").slice(-TERMINAL_EXIT_OUTPUT_CHAR_LIMIT),
-              TERMINAL_EXIT_OUTPUT_LINE_LIMIT,
-            ),
+      lastOutputLines: exitOutputLines({
+        readEmulatorLines: () => terminal.extractLastOutputLines(TERMINAL_EXIT_OUTPUT_LINE_LIMIT),
+        recentOutput: recentOutputChunks.join("").slice(-TERMINAL_EXIT_OUTPUT_CHAR_LIMIT),
+        limit: TERMINAL_EXIT_OUTPUT_LINE_LIMIT,
+      }),
     };
   }
 

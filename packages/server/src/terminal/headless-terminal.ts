@@ -212,6 +212,33 @@ function createPaletteState(initial: ResolvedTerminalPalette) {
   };
 }
 
+const OSC_TERMINATOR_BEL = "\x07";
+const OSC_TERMINATOR_ST = "\x1b\\";
+const DEFAULT_COLOR_OSC_REPLY_PREFIXES = ["\x1b]10;", "\x1b]11;", "\x1b]12;"];
+
+/**
+ * What libghostty-vt answers that the xterm engine, and the clients that follow it, do not.
+ * Returns the reply to send to the program, or undefined to send nothing.
+ *
+ * - OSC 4 and OSC 21 replies carry libghostty's built-in palette, not the theme the user sees,
+ *   and a client that answers them itself would double the reply.
+ * - XTVERSION names libghostty, which programs read as a promise of Ghostty-only features.
+ * - OSC 10/11/12 replies mirror the terminator of the query; the xterm engine always ends them
+ *   with ST, which is what programs and the Paseo app rely on.
+ */
+function toPaseoReply(reply: string): string | undefined {
+  if (reply.startsWith("\x1b]4;") || reply.startsWith("\x1b]21;") || reply.startsWith("\x1bP>|")) {
+    return undefined;
+  }
+  if (
+    DEFAULT_COLOR_OSC_REPLY_PREFIXES.some((prefix) => reply.startsWith(prefix)) &&
+    reply.endsWith(OSC_TERMINATOR_BEL)
+  ) {
+    return reply.slice(0, -OSC_TERMINATOR_BEL.length) + OSC_TERMINATOR_ST;
+  }
+  return reply;
+}
+
 function createGhosttyEmulator(
   ghostty: GhosttyVtModule,
   options: HeadlessTerminalOptions,
@@ -231,7 +258,12 @@ function createGhosttyEmulator(
     resizePullScrollback: options.resizePullScrollback,
     palette: palette.current,
     callbacks: {
-      onWritePty: (data) => callbacks.onWritePty(data),
+      onWritePty: (data) => {
+        const reply = toPaseoReply(data);
+        if (reply !== undefined) {
+          callbacks.onWritePty(reply);
+        }
+      },
       onTitleChange: (title) => callbacks.onTitleChange(title),
       onUnknownOsc: (content) => {
         // OSC 633 is not an OSC libghostty-vt implements, so it arrives here.

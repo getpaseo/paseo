@@ -132,11 +132,16 @@ export class GhosttyVtTerminal {
     if (this.disposed) {
       return;
     }
-    this.mutate(() => {
-      this.session.runtime.resizeTerminal(this.session.handle, cols, rows);
-      this.cols = cols;
-      this.rows = rows;
-    });
+    // A trap during the resize rebuilds the terminal at the size the PTY is being resized to,
+    // not the size it had before.
+    this.mutate(
+      () => {
+        this.session.runtime.resizeTerminal(this.session.handle, cols, rows);
+        this.cols = cols;
+        this.rows = rows;
+      },
+      { cols, rows },
+    );
   }
 
   /**
@@ -242,12 +247,16 @@ export class GhosttyVtTerminal {
   // A WebAssembly.RuntimeError means libghostty-vt trapped (for example an upstream
   // panic). The instance cannot be trusted afterwards, but it is private to this
   // terminal: replace it and keep the process, and every other terminal, running.
-  private mutate(operation: () => void): void {
+  private mutate(operation: () => void, sizeAfterRecovery?: { cols: number; rows: number }): void {
     try {
       operation();
     } catch (error) {
       if (!(error instanceof WebAssembly.RuntimeError)) {
         throw error;
+      }
+      if (sizeAfterRecovery) {
+        this.cols = sizeAfterRecovery.cols;
+        this.rows = sizeAfterRecovery.rows;
       }
       this.recover(error);
     }

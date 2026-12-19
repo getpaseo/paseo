@@ -216,7 +216,7 @@ const timer = setTimeout(() => {
 }, 2500);
 process.stdin.on("data", (chunk) => {
   buf += chunk.toString("binary");
-  const match = buf.match(new RegExp("\\\\x1b\\\\](" + code + ";rgb:[0-9a-f/]+)(?:\\\\x1b\\\\\\\\|\\\\x07)"));
+  const match = buf.match(new RegExp("\\\\x1b\\\\](" + code + ";rgb:[0-9a-f/]+)\\\\x1b\\\\\\\\"));
   if (!match) {
     return;
   }

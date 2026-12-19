@@ -217,6 +217,40 @@ describe.each(["ghostty", "xterm"] as const)("the %s engine", (engine) => {
     }
   });
 
+  it.each([
+    ["OSC 4", "\x1b]4;1;?\x07"],
+    ["OSC 4 terminated by ST", "\x1b]4;1;?\x1b\\"],
+    ["OSC 21", "\x1b]21;foreground=?\x07"],
+    ["XTVERSION", "\x1b[>q"],
+  ])("sends no reply to an %s query", async (_name, query) => {
+    const replies: string[] = [];
+    const terminal = await createEmulator(replies, engine);
+    try {
+      // The status report answers last, so anything the query replied with is already in.
+      await writeAndWait(terminal, `${query}\x1b[5n`);
+
+      expect(replies).toEqual(["\x1b[0n"]);
+    } finally {
+      terminal.dispose();
+    }
+  });
+
+  it.each([10, 11, 12])(
+    "ends the OSC %i color reply with ST for a BEL-terminated query",
+    async (code) => {
+      const replies: string[] = [];
+      const terminal = await createEmulator(replies, engine);
+      try {
+        await writeAndWait(terminal, `\x1b]${code};?\x07`);
+
+        expect(replies).toHaveLength(1);
+        expect(replies[0]).toMatch(new RegExp(`^\\x1b\\]${code};rgb:[0-9a-f/]+\\x1b\\\\$`));
+      } finally {
+        terminal.dispose();
+      }
+    },
+  );
+
   it("reports the input modes the program enabled for replay", async () => {
     const terminal = await createEmulator([], engine);
     try {

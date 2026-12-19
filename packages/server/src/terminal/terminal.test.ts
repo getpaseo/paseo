@@ -16,6 +16,7 @@ import {
   normalizeProcessTitle,
   resolveZshShellIntegrationDir,
   type LocalTerminalSession as TerminalSession,
+  exitOutputLines,
 } from "./terminal.js";
 import {
   chmodSync,
@@ -2211,3 +2212,32 @@ it.each([false, true])(
     }
   },
 );
+
+describe("exitOutputLines", () => {
+  const recentOutput = "building\r\n\x1b[31mfailed\x1b[0m\r\n";
+
+  it("uses the emulator's lines when it has them", () => {
+    expect(
+      exitOutputLines({ readEmulatorLines: () => ["screen"], recentOutput, limit: 5 }),
+    ).toEqual(["screen"]);
+  });
+
+  it("falls back to recent output when the emulator has nothing", () => {
+    expect(exitOutputLines({ readEmulatorLines: () => [], recentOutput, limit: 5 })).toEqual([
+      "building",
+      "failed",
+    ]);
+  });
+
+  it("falls back to recent output when the emulator trapped while reading", () => {
+    expect(
+      exitOutputLines({
+        readEmulatorLines: () => {
+          throw new WebAssembly.RuntimeError("unreachable");
+        },
+        recentOutput,
+        limit: 5,
+      }),
+    ).toEqual(["building", "failed"]);
+  });
+});
