@@ -17,6 +17,7 @@ import { useToast } from "@/contexts/toast-api-context";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { RecentDictationsSection } from "./recent-dictations-section";
 import { SpeechProviderSheet } from "./speech-provider-sheet";
 import { useLocalSpeechModels } from "./use-local-speech-models";
 import {
@@ -40,7 +41,18 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+// Recent dictations live on this device, so they stay reachable while the host is
+// offline or too old for speech settings; only their Retry needs the host.
 export function HostVoicePage({ serverId }: { serverId: string }) {
+  return (
+    <View>
+      <HostSpeechSettings serverId={serverId} />
+      <RecentDictationsSection serverId={serverId} />
+    </View>
+  );
+}
+
+function HostSpeechSettings({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const toast = useToast();
   const isConnected = useHostRuntimeIsConnected(serverId);

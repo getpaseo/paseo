@@ -3,8 +3,11 @@ import { useTranslation } from "react-i18next";
 
 import { AudioCaptureStartError, type AudioCaptureStartFailure } from "@/audio";
 import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
+import { getDictationRecordingStore, type DictationRecordingOutcome } from "@/dictation/recordings";
+import { DictationRecordingKeeper } from "@/dictation/recordings/keeper";
 import { completeDictation } from "@/dictation/result";
 import { useDictationAudioSource } from "@/hooks/use-dictation-audio-source";
+import { i18n } from "@/i18n/i18next";
 import { generateMessageId } from "@/types/stream";
 import { AttemptGuard } from "@/utils/attempt-guard";
 import {
@@ -96,6 +99,23 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     senderRef.current?.setClient(client);
   }, [client]);
 
+  // The device copy of the current recording, so outcomes and retries update one entry.
+  const keeperRef = useRef<DictationRecordingKeeper | null>(null);
+  if (!keeperRef.current) {
+    keeperRef.current = new DictationRecordingKeeper({
+      store: getDictationRecordingStore(),
+      createId: generateMessageId,
+      now: Date.now,
+      onSaveFailed: (saveError) => {
+        const normalized = toError(saveError);
+        console.error("[useDictation] Failed to save dictation recording", normalized);
+        onErrorRef.current?.(
+          new Error(i18n.t("message.dictation.saveFailed", { error: normalized.message })),
+        );
+      },
+    });
+  }
+
   const stopDurationTracking = useCallback(() => {
     if (durationIntervalRef.current) {
       clearInterval(durationIntervalRef.current);
@@ -144,8 +164,22 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     setPartialTranscript("");
   }, []);
 
+  // Saved once per recording, when its transcription is first attempted, so the audio
+  // survives a failure, an empty result or the app quitting mid-transcription.
+  // A failed save is reported and retried by the next call, such as a Retry.
+  const saveRecording = useCallback(() => {
+    keeperRef.current?.keep(senderRef.current?.getSegments() ?? []);
+  }, []);
+
+  const recordOutcome = useCallback((outcome: DictationRecordingOutcome) => {
+    keeperRef.current?.recordOutcome(outcome).catch((outcomeError: unknown) => {
+      console.error("[useDictation] Failed to update dictation recording", outcomeError);
+    });
+  }, []);
+
   const clearStreamingState = useCallback(() => {
     senderRef.current?.clearAll();
+    keeperRef.current?.forget();
     clearTranscriptState();
   }, [clearTranscriptState]);
 
@@ -206,6 +240,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
         partialText: latestPartialTranscriptRef.current,
         recording: senderRef.current!,
       });
+      recordOutcome(result);
       if (result.kind === "empty") {
         setStatus(result);
         return;
@@ -215,7 +250,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       clearTranscriptState();
       onTranscriptRef.current?.(result.text, { requestId });
     },
-    [clearTranscriptState],
+    [clearTranscriptState, recordOutcome],
   );
 
   const handleDictationFailure = useCallback(
@@ -230,6 +265,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
       if (senderRef.current?.hasSegments()) {
         setStatus({ kind: "failed" });
+        saveRecording();
+        recordOutcome({ kind: "failed", error: normalized.message });
         onPermanentFailureRef.current?.(normalized, { requestId: failureId });
       } else {
         setStatus({ kind: "idle" });
@@ -237,7 +274,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
       reportError(normalized, "Failed to complete dictation");
     },
-    [reportError, stopDurationTracking],
+    [recordOutcome, reportError, saveRecording, stopDurationTracking],
   );
 
   const audio = useDictationAudioSource({
@@ -394,6 +431,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
         return;
       }
 
+      saveRecording();
       const transcriptText = await ensureFinalTranscript(finalSeq);
       attemptGuardRef.current.assertCurrent(attemptId);
       handleStreamingTranscriptionSuccess(transcriptText, generateMessageId());
@@ -410,6 +448,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     canConfirm,
     handleDictationFailure,
     handleStreamingTranscriptionSuccess,
+    saveRecording,
     stopDurationTracking,
     ensureFinalTranscript,
   ]);
@@ -427,6 +466,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       if (!client?.isConnected) {
         throw new Error(t("common.errors.daemonClientDisconnected"));
       }
+      saveRecording();
       senderRef.current.resetStreamForReplay();
       const finalSeq = senderRef.current.getFinalSeq();
       const text = await ensureFinalTranscript(finalSeq);
@@ -442,6 +482,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     ensureFinalTranscript,
     handleDictationFailure,
     handleStreamingTranscriptionSuccess,
+    saveRecording,
     t,
   ]);
 
