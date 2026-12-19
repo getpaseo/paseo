@@ -31,8 +31,12 @@ test("Settings language selector switches General labels", async ({ page }) => {
   await expect(page.getByText("默认发送", { exact: true }).first()).toBeVisible();
   await expect(page.getByText(/智能体运行时，Enter/).first()).toBeVisible();
   await page.getByRole("button", { name: "发送快捷键: Enter", exact: true }).click();
-  await page.getByRole("menuitem", { name: /\+Enter$/ }).click();
-  await expect(page.getByText(/智能体运行时，.+\+Enter 会.*Enter 会插入换行/)).toBeVisible();
+  const modifiedEnter = page.getByRole("menuitem", { name: /^(Ctrl|⌘)\+Enter$/ });
+  const shortcut = await modifiedEnter.innerText();
+  await modifiedEnter.click();
+  await expect(
+    page.getByText(`智能体运行时，${shortcut} 会引导当前回合。Enter 会插入换行。`, { exact: true }),
+  ).toBeVisible();
   await sidebar.getByRole("button", { name: "通用", exact: true }).click();
 
   await page.getByRole("button", { name: "简体中文", exact: true }).click();

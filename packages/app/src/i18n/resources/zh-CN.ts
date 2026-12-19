@@ -1089,7 +1089,7 @@ export const zhCN: TranslationResources = {
           pushNoRemote: "此处无法推送，因为此分支尚未连接到远程仓库",
           pushBehind: "暂时无法推送，因为需要先拉取更新的变更",
           pushNothing: "无法推送，因为没有新的内容可发送",
-          pushUpstreamGone: "无法 push，因为此分支跟踪的分支已不存在",
+          pushUpstreamGone: "无法推送，因为此分支跟踪的分支已不存在",
           pullAndPushNoRemote: "此处无法拉取并推送，因为此分支尚未连接到远程仓库",
           pullAndPushDirty: "有本地变更时无法拉取并推送，请先提交或贮藏（stash）",
           pullAndPushNoIncoming: "无法拉取并推送，因为没有需要先拉取的传入变更",
@@ -1533,7 +1533,7 @@ export const zhCN: TranslationResources = {
       confirmations: {
         removeTitle: "移除项目？",
         removeMessage:
-          "移除「{{projectName}}」？\n\n这将从 Paseo 中移除该 project。磁盘上的文件不会被更改。",
+          "移除「{{projectName}}」？\n\n这将从 Paseo 中移除该项目。磁盘上的文件不会被更改。",
         removeMessageWithWorkspaces:
           "移除「{{projectName}}」？\n\n这将归档 {{workspaces}}并关闭终端。磁盘上的文件不会被更改。",
         removeMessageWithAgents:
@@ -1676,8 +1676,8 @@ export const zhCN: TranslationResources = {
       searchPullRequests: "搜索 PR",
       searchPullRequests_mr: "搜索 MR",
       branches: "分支",
-      pullRequests: "Pull request",
-      pullRequests_mr: "Merge request",
+      pullRequests: "拉取请求",
+      pullRequests_mr: "合并请求",
       pullRequestsShort: "PR",
       pullRequestsShort_mr: "MR",
       branchOff: "新建分支",
@@ -3972,7 +3972,7 @@ export const zhCN: TranslationResources = {
         cancel: "取消",
       },
       dangerZone: "危险操作",
-      removeHint: "从 Paseo 移除此 project，不会删除磁盘上的文件",
+      removeHint: "从 Paseo 移除此项目，不会删除磁盘上的文件",
     },
   },
   externalProtocolPrompt: {

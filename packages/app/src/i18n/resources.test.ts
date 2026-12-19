@@ -334,7 +334,9 @@ describe("translation resources", () => {
   it("translates generic product terms inside Chinese sentences", () => {
     const untranslated = Object.entries(flattenStrings(zhCN))
       .filter(([, text]) =>
-        /\b(?:Agent|Host|Provider|Model|Workspace)\b| workspace\b| host\b/.test(text),
+        /\b(?:Agent|Host|Provider|Model|Workspace|Pull requests?|Merge requests?)\b| (?:workspace|host|project|push)\b/.test(
+          text,
+        ),
       )
       .map(([key]) => key);
     expect(untranslated).toEqual([]);
