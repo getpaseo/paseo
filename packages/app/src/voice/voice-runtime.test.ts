@@ -495,7 +495,11 @@ describe("voice runtime", () => {
     const stopping = runtime.stopVoice();
     runtime.onServerSpeechStateChanged("server-1", false);
     runtime.handleCaptureVolume(0.7);
-    expect(runtime.getTelemetrySnapshot()).toMatchObject({ isSpeaking: false, segmentDuration: 0 });
+    expect(runtime.getTelemetrySnapshot()).toMatchObject({
+      isSpeaking: false,
+      segmentDuration: 0,
+      volume: 0,
+    });
     await stopping;
   });
 
@@ -504,14 +508,19 @@ describe("voice runtime", () => {
     const adapter = createSessionAdapter();
     runtime.registerSession(adapter);
     await runtime.startVoice("server-1", "agent-1");
+    const reconnect = Promise.withResolvers<void>();
+    const disable = Promise.withResolvers<void>();
+    adapter.setVoiceMode = (enabled) => (enabled ? reconnect.promise : disable.promise);
     runtime.updateSessionConnection("server-1", false);
     runtime.updateSessionConnection("server-1", true);
 
     const stopping = runtime.stopVoice();
-    await Promise.resolve();
+    reconnect.resolve();
+    await vi.advanceTimersByTimeAsync(0);
     runtime.handleCapturePcm(new Uint8Array(32));
     expect(adapter.sendVoiceAudioChunk).not.toHaveBeenCalled();
     expect(runtime.getSnapshot().isVoiceSwitching).toBe(true);
+    disable.resolve();
     await stopping;
   });
 
