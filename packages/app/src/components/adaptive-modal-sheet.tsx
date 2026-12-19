@@ -33,7 +33,11 @@ import { isWeb } from "@/constants/platform";
 import { BottomSafeAreaInset } from "@/components/ui/bottom-safe-area-inset";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
 import { useDismissibleOverlay } from "@/components/ui/overlay-dismissal";
-import { DialogFadeOverlay, useIsDialogPresent } from "@/components/ui/dialog-fade";
+import {
+  DialogFadeOverlay,
+  useDialogLifetime,
+  type DialogLifetime,
+} from "@/components/ui/dialog-fade";
 import { DismissBackdrop } from "@/components/ui/dismiss-backdrop";
 import {
   IconButtonChromeProvider,
@@ -737,13 +741,19 @@ export function getCompactSheetKeyboardBehavior(
  * `back` is what a Back press does when the header has no back step of its own: a bottom sheet is
  * dismissed where it is, while a dialog is closed through its owner so the fade can run first.
  */
+export interface DialogPresentation {
+  surface: "sheet" | "dialog";
+  host: "stack" | "portal";
+  back: "dismiss" | "close";
+}
+
 export function getDialogPresentation({
   isCompact,
   hasDom,
 }: {
   isCompact: boolean;
   hasDom: boolean;
-}): { surface: "sheet" | "dialog"; host: "stack" | "portal"; back: "dismiss" | "close" } {
+}): DialogPresentation {
   return {
     surface: isCompact ? "sheet" : "dialog",
     host: hasDom && !isCompact ? "portal" : "stack",
@@ -753,8 +763,13 @@ export function getDialogPresentation({
 
 export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
   const panelActive = useRetainedPanelActive();
+  const isCompact = useIsCompactFormFactor();
   const { visible, onClose, onDismiss } = props;
   const canRenderPresentation = !isWeb || panelActive;
+  const layout = getDialogPresentation({
+    isCompact,
+    hasDom: isWeb && typeof document !== "undefined",
+  });
   const [mounted, setMounted] = useState(canRenderPresentation && visible);
   const dismissalPending = useRef(false);
 
@@ -765,22 +780,38 @@ export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
     setMounted(false);
   }
 
-  const finishDismissal = useCallback(() => {
-    setMounted(false);
+  const reportDismissal = useCallback(() => {
     if (!dismissalPending.current) return;
     dismissalPending.current = false;
     onDismiss?.();
   }, [onDismiss]);
 
-  const handleNativeDismiss = useCallback(() => {
+  const finishDismissal = useCallback(() => {
     setMounted(false);
-    onDismiss?.();
-  }, [onDismiss]);
+    reportDismissal();
+  }, [reportDismissal]);
+
+  // A dialog is dismissed once it has faded out. It can stay on screen after that, held to keep
+  // the dim up for a dialog above it, so what it reports and when it unmounts are separate.
+  const handleFadedOut = useCallback(() => {
+    if (layout.host === "portal") setMounted(false);
+    reportDismissal();
+  }, [layout.host, reportDismissal]);
+  const dialog = useDialogLifetime({
+    visible,
+    enabled: layout.surface === "dialog",
+    onFadedOut: handleFadedOut,
+  });
+
+  // The app-wide sheet stack unmounts a presentation once its sheet has left.
+  const handleSheetDismissed = useCallback(() => {
+    setMounted(false);
+    if (layout.surface === "sheet") reportDismissal();
+  }, [layout.surface, reportDismissal]);
 
   useLayoutEffect(() => {
-    if (!isWeb) return;
     if (visible) dismissalPending.current = true;
-    if (panelActive) return;
+    if (!isWeb || panelActive) return;
 
     // Complete dismissal when the inactive commit removes the portal, including when
     // a close animation was already running. Compact portal cleanup can also report dismissal.
@@ -790,10 +821,12 @@ export function AdaptiveModalSheet(props: AdaptiveModalSheetProps) {
 
   // A web portal escapes its hidden panel. Unmount its presentation in the inactive commit
   // so a chat that freezes on the next commit cannot strand the overlay above another screen.
-  return canRenderPresentation && (mounted || visible) ? (
+  return canRenderPresentation && (mounted || visible || dialog.present) ? (
     <AdaptiveModalSheetPresentation
       {...props}
-      onDismiss={isWeb ? finishDismissal : handleNativeDismiss}
+      layout={layout}
+      dialog={dialog}
+      onSheetDismissed={handleSheetDismissed}
     />
   ) : null;
 }
@@ -807,7 +840,9 @@ function AdaptiveModalSheetPresentation({
   showCloseButton = true,
   visible,
   onClose,
-  onDismiss,
+  layout,
+  dialog,
+  onSheetDismissed,
   children,
   footer,
   footerContainerStyle,
@@ -822,14 +857,14 @@ function AdaptiveModalSheetPresentation({
   contextBridge = null,
   keyboard,
   initialFocus,
-}: AdaptiveModalSheetProps) {
+}: AdaptiveModalSheetProps & {
+  layout: DialogPresentation;
+  dialog: DialogLifetime;
+  onSheetDismissed: () => void;
+}) {
   const { t } = useTranslation();
-  const isCompact = useIsCompactFormFactor();
   const resolvedSnapPoints = useMemo(() => snapPoints ?? ["65%", "90%"], [snapPoints]);
-  const { surface, host, back } = getDialogPresentation({
-    isCompact,
-    hasDom: isWeb && typeof document !== "undefined",
-  });
+  const { surface, host, back } = layout;
   const hostsInStack = host === "stack";
   // The stack host registers itself; the portal does not.
   useDismissibleOverlay(visible && !hostsInStack, onClose);
@@ -857,24 +892,20 @@ function AdaptiveModalSheetPresentation({
     }
     return false;
   }, [headerBack, back, onClose]);
-  // A dialog fades out before it leaves. The portal reports no dismissal of its own, so the end of
-  // the fade is the dismissal; a stack host reports it once the fade lets the sheet close.
-  const isDialogPresent = useIsDialogPresent({
-    visible,
-    enabled: surface === "dialog",
-    onFadedOut: isWeb ? onDismiss : undefined,
-  });
+  // A dialog stays on screen while it fades out and while it holds the dim for one above it.
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
-    visible: surface === "dialog" ? isDialogPresent : visible,
+    visible: surface === "dialog" ? dialog.present : visible,
     isEnabled: hostsInStack,
+    // A dialog held only for the dim leaves Back to the dialog above it.
+    handlesBack: !dialog.inert,
     onClose,
     onBack: handleBack,
   });
-  const modalLayer = useGlobalOverlayLayer("modal", isDialogPresent);
+  const modalLayer = useGlobalOverlayLayer("modal", dialog.present);
   const handleDismiss = useCallback(() => {
     handleSheetDismiss();
-    onDismiss?.();
-  }, [handleSheetDismiss, onDismiss]);
+    onSheetDismissed();
+  }, [handleSheetDismiss, onSheetDismissed]);
 
   const hasFixedDesktopHeight = isFixedDesktopHeight(desktopHeight);
   const desktopCardStyle = useMemo(
@@ -995,6 +1026,8 @@ function AdaptiveModalSheetPresentation({
   const desktopContent = (
     <DialogFadeOverlay
       closing={!visible}
+      inert={dialog.inert}
+      dim={dialog.dim}
       backdropColor={DESKTOP_BACKDROP_COLOR}
       style={desktopOverlayStyle}
       layerStyle={styles.desktopLayer}
@@ -1009,7 +1042,7 @@ function AdaptiveModalSheetPresentation({
 
   // On web, use portal to overlay root for consistent stacking with toasts
   if (host === "portal") {
-    if (!isDialogPresent) return null;
+    if (!dialog.present) return null;
     return createPortal(desktopContent, getOverlayRoot());
   }
 

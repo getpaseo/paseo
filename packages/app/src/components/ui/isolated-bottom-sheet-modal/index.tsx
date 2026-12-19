@@ -228,9 +228,12 @@ export function useIsolatedBottomSheetVisibility({
   isEnabled,
   onClose,
   onBack,
+  handlesBack = true,
 }: {
   visible: boolean;
   isEnabled?: boolean;
+  /** False while the sheet stays up without answering Back or dismissal, as a held dialog does. */
+  handlesBack?: boolean;
   onClose: () => void;
   /** Offered Android Back before it closes the sheet; returns true when it handled the press. */
   onBack?: () => boolean;
@@ -265,9 +268,9 @@ export function useIsolatedBottomSheetVisibility({
   const handleSheetDismiss = useCallback(() => tracker.handleSheetDismiss(), [tracker]);
 
   useEffect(() => {
-    tracker.syncDesired({ visible, isEnabled });
-  }, [isEnabled, tracker, visible]);
-  useDismissibleOverlay(visible && isEnabled !== false, onClose);
+    tracker.syncDesired({ visible, isEnabled, handlesBack });
+  }, [handlesBack, isEnabled, tracker, visible]);
+  useDismissibleOverlay(visible && isEnabled !== false && handlesBack, onClose);
 
   return {
     sheetRef: setSheetRef,

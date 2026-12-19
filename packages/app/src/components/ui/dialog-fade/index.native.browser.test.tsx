@@ -19,32 +19,49 @@ afterEach(() => {
   container = null;
 });
 
+const SHOWN = { shown: true, animated: true };
+
+function overlay(props: { inert?: boolean; dim?: typeof SHOWN; testID?: string }) {
+  return (
+    <DialogFadeOverlay
+      closing={false}
+      inert={props.inert ?? false}
+      dim={props.dim ?? SHOWN}
+      backdropColor="rgba(0,0,0,0.55)"
+      style={undefined}
+      layerStyle={undefined}
+      testID={props.testID ?? "overlay"}
+    >
+      <Text>Body</Text>
+    </DialogFadeOverlay>
+  );
+}
+
+function mount(element: React.ReactElement) {
+  container = document.createElement("div");
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => root?.render(element));
+}
+
 describe("DialogFadeOverlay on native", () => {
   // Reanimated's web timeline does not advance under the test runner, so the ramp itself is
   // checked live on a simulator. What a test can pin is the first frame: before this, the
   // dim mounted fully opaque and the backdrop landed in one frame.
   it("mounts transparent, so the backdrop and the card fade in together", () => {
-    container = document.createElement("div");
-    document.body.appendChild(container);
-    root = createRoot(container);
-
-    act(() =>
-      root?.render(
-        <DialogFadeOverlay
-          closing={false}
-          backdropColor="rgba(0,0,0,0.55)"
-          style={undefined}
-          layerStyle={undefined}
-          testID="overlay"
-        >
-          <Text>Body</Text>
-        </DialogFadeOverlay>,
-      ),
-    );
+    mount(overlay({}));
 
     const backdrop = document.querySelector<HTMLElement>('[data-testid="overlay-backdrop"]')!;
     const layer = document.querySelector<HTMLElement>('[data-testid="overlay"]')!.lastElementChild!;
     expect(Number(getComputedStyle(backdrop).opacity)).toBeLessThan(1);
     expect(Number(getComputedStyle(layer).opacity)).toBeLessThan(1);
+  });
+
+  it("takes no input and shows no card while it only holds the dim", () => {
+    mount(overlay({ inert: true }));
+
+    const overlayRoot = document.querySelector<HTMLElement>('[data-testid="overlay"]')!;
+    expect(getComputedStyle(overlayRoot).pointerEvents).toBe("none");
+    expect(getComputedStyle(overlayRoot.lastElementChild!).display).toBe("none");
   });
 });

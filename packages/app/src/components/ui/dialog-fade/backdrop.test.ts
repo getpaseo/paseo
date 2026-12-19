@@ -1,97 +1,173 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createDialogBackdrop } from "./backdrop";
 
 const SHOWN_ANIMATED = { shown: true, animated: true };
 const SHOWN_AT_ONCE = { shown: true, animated: false };
 const HIDDEN_ANIMATED = { shown: false, animated: true };
-const HIDDEN_AT_ONCE = { shown: false, animated: false };
+
+const OPEN = { closing: false };
+const CLOSING = { closing: true };
 
 describe("dialog backdrop", () => {
   it("fades the dim in and out with a dialog that is alone", () => {
     const backdrop = createDialogBackdrop();
 
-    backdrop.join("a");
+    backdrop.show("a", OPEN);
     expect(backdrop.dimOf("a")).toEqual(SHOWN_ANIMATED);
 
-    backdrop.setClosing("a", true);
+    backdrop.show("a", CLOSING);
     expect(backdrop.dimOf("a")).toEqual(HIDDEN_ANIMATED);
   });
 
   it("fades the dim back in when the only dialog reopens mid-fade", () => {
     const backdrop = createDialogBackdrop();
-    backdrop.join("a");
-    backdrop.setClosing("a", true);
+    backdrop.show("a", OPEN);
+    backdrop.show("a", CLOSING);
 
-    backdrop.setClosing("a", false);
+    backdrop.show("a", OPEN);
 
     expect(backdrop.dimOf("a")).toEqual(SHOWN_ANIMATED);
   });
 
-  it("hands the dim from a closing dialog to the one replacing it, never lightening between", () => {
+  it("lets a lone dialog leave once it has faded", () => {
     const backdrop = createDialogBackdrop();
-    backdrop.join("method");
-    backdrop.setClosing("method", true);
-    backdrop.join("direct");
+    backdrop.show("a", OPEN);
+    backdrop.show("a", CLOSING);
+    expect(backdrop.isOnScreen("a")).toBe(true);
 
+    backdrop.hide("a");
+
+    expect(backdrop.holds("a")).toBe(false);
+    expect(backdrop.isOnScreen("a")).toBe(false);
+  });
+
+  it("keeps the dim on the dialog a second one replaces, and adds none of its own", () => {
+    const backdrop = createDialogBackdrop();
+    backdrop.show("method", OPEN);
+    backdrop.show("direct", OPEN);
+    backdrop.show("method", CLOSING);
+
+    expect(backdrop.dimOf("method")).toEqual(SHOWN_ANIMATED);
+    expect(backdrop.dimOf("direct")).toEqual(HIDDEN_ANIMATED);
+  });
+
+  it("keeps the replaced dialog on screen to hold the dim after its own fade", () => {
+    const backdrop = createDialogBackdrop();
+    backdrop.show("method", OPEN);
+    backdrop.show("direct", OPEN);
+    backdrop.show("method", CLOSING);
+
+    backdrop.hide("method");
+
+    expect(backdrop.holds("method")).toBe(true);
+    expect(backdrop.isOnScreen("method")).toBe(true);
+    expect(backdrop.dimOf("method")).toEqual(SHOWN_ANIMATED);
+    expect(backdrop.holds("direct")).toBe(false);
+  });
+
+  it("fades the dim out when the dialog that replaced it closes, then lets the owner go", () => {
+    const backdrop = createDialogBackdrop();
+    backdrop.show("method", OPEN);
+    backdrop.show("direct", OPEN);
+    backdrop.show("method", CLOSING);
+    backdrop.hide("method");
+
+    backdrop.show("direct", CLOSING);
+    expect(backdrop.dimOf("method")).toEqual(HIDDEN_ANIMATED);
+    expect(backdrop.holds("method")).toBe(true);
+
+    backdrop.hide("direct");
+    expect(backdrop.holds("method")).toBe(false);
+  });
+
+  it("never lets the dim lapse when the replacing dialog is removed and the first reopens", () => {
+    const backdrop = createDialogBackdrop();
+    backdrop.show("method", OPEN);
+    backdrop.show("direct", OPEN);
+    backdrop.show("method", CLOSING);
+    backdrop.hide("method");
+    const dimBefore = backdrop.dimOf("method");
+    const seen: unknown[] = [];
+    backdrop.subscribe(() => seen.push(backdrop.dimOf("method")));
+
+    // The replacing dialog unmounts at once and the first one opens in the same step.
+    backdrop.show("method", OPEN);
+    backdrop.drop("direct");
+
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((dim) => dim === dimBefore)).toBe(true);
+    expect(backdrop.holds("method")).toBe(false);
+  });
+
+  it("dims a dialog opening over one that stays open, and fades that dim out with it", () => {
+    const backdrop = createDialogBackdrop();
+    backdrop.show("a", OPEN);
+    backdrop.show("b", OPEN);
+    expect(backdrop.dimOf("a")).toEqual(SHOWN_ANIMATED);
+    expect(backdrop.dimOf("b")).toEqual(SHOWN_ANIMATED);
+
+    backdrop.show("b", CLOSING);
+    expect(backdrop.dimOf("a")).toEqual(SHOWN_ANIMATED);
+    expect(backdrop.dimOf("b")).toEqual(HIDDEN_ANIMATED);
+  });
+
+  it("drops the upper dim when the dialog below it closes under it", () => {
+    const backdrop = createDialogBackdrop();
+    backdrop.show("a", OPEN);
+    backdrop.show("b", OPEN);
+
+    backdrop.show("a", CLOSING);
+
+    expect(backdrop.dimOf("a")).toEqual(SHOWN_ANIMATED);
+    expect(backdrop.dimOf("b")).toEqual(HIDDEN_ANIMATED);
+  });
+
+  it("survives rapid opening and closing over a dialog", () => {
+    const backdrop = createDialogBackdrop();
+    backdrop.show("a", OPEN);
+    for (let i = 0; i < 5; i += 1) {
+      backdrop.show("b", OPEN);
+      backdrop.show("b", CLOSING);
+      backdrop.show("b", OPEN);
+    }
+    expect(backdrop.dimOf("a")).toEqual(SHOWN_ANIMATED);
+    expect(backdrop.dimOf("b")).toEqual(SHOWN_ANIMATED);
+
+    backdrop.show("b", CLOSING);
+    backdrop.hide("b");
+    backdrop.show("a", CLOSING);
+    backdrop.hide("a");
+
+    expect(backdrop.holds("a")).toBe(false);
+    expect(backdrop.holds("b")).toBe(false);
+  });
+
+  it("lands the dim at once on the dialog that takes over when the owner unmounts", () => {
+    const backdrop = createDialogBackdrop();
+    backdrop.show("method", OPEN);
+    backdrop.show("direct", OPEN);
+    backdrop.show("method", CLOSING);
+    backdrop.hide("method");
+
+    backdrop.drop("method");
+
+    expect(backdrop.holds("method")).toBe(false);
     expect(backdrop.dimOf("direct")).toEqual(SHOWN_AT_ONCE);
-    expect(backdrop.dimOf("method")).toEqual(HIDDEN_AT_ONCE);
   });
 
-  it("keeps the dim on the new dialog after the old one is gone", () => {
+  it("tells listeners when a dialog starts to be held and when it is released", () => {
     const backdrop = createDialogBackdrop();
-    const leaveMethod = backdrop.join("method");
-    backdrop.setClosing("method", true);
-    backdrop.join("direct");
+    const listener = vi.fn();
+    backdrop.show("a", OPEN);
+    backdrop.show("b", OPEN);
+    backdrop.show("a", CLOSING);
+    backdrop.subscribe(listener);
 
-    leaveMethod();
+    backdrop.hide("a");
+    expect(listener).toHaveBeenCalledTimes(1);
 
-    expect(backdrop.dimOf("direct")).toEqual(SHOWN_AT_ONCE);
-  });
-
-  it("dims once when a dialog opens over another that stays open, and gives the dim back on close", () => {
-    const backdrop = createDialogBackdrop();
-    backdrop.join("below");
-    backdrop.join("above");
-
-    expect(backdrop.dimOf("above")).toEqual(SHOWN_AT_ONCE);
-    expect(backdrop.dimOf("below")).toEqual(HIDDEN_AT_ONCE);
-
-    backdrop.setClosing("above", true);
-
-    expect(backdrop.dimOf("below")).toEqual(SHOWN_AT_ONCE);
-    expect(backdrop.dimOf("above")).toEqual(HIDDEN_AT_ONCE);
-  });
-
-  it("fades the dim out on the dialog that holds it when every dialog closes together", () => {
-    const backdrop = createDialogBackdrop();
-    backdrop.join("below");
-    backdrop.join("above");
-
-    backdrop.setClosing("above", true);
-    backdrop.setClosing("below", true);
-
-    expect(backdrop.dimOf("below")).toEqual(HIDDEN_ANIMATED);
-    expect(backdrop.dimOf("above")).toEqual(HIDDEN_AT_ONCE);
-  });
-
-  it("does not fade the dim in a second time when the top dialog is removed without closing", () => {
-    const backdrop = createDialogBackdrop();
-    backdrop.join("below");
-    const leaveAbove = backdrop.join("above");
-
-    leaveAbove();
-
-    expect(backdrop.dimOf("below")).toEqual(SHOWN_AT_ONCE);
-  });
-
-  it("tells subscribers when the dim passes to another dialog", () => {
-    const backdrop = createDialogBackdrop();
-    backdrop.join("a");
-    let calls = 0;
-    backdrop.subscribe(() => (calls += 1));
-
-    backdrop.join("b");
-
-    expect(calls).toBeGreaterThan(0);
+    backdrop.drop("b");
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(backdrop.holds("a")).toBe(false);
   });
 });

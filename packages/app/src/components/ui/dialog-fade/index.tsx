@@ -1,44 +1,38 @@
 import { useEffect } from "react";
-import type { ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
-import type { StyleProp, ViewStyle } from "react-native";
 import Animated, {
   ReduceMotion,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
 } from "react-native-reanimated";
-import { useDialogDim } from "./backdrop";
 import { DIALOG_FADE_MS } from "./presence";
+import type { DialogFadeOverlayProps } from "./types";
 
-export { DIALOG_FADE_MS, useIsDialogPresent } from "./presence";
+export { DIALOG_FADE_MS, useDialogLifetime } from "./presence";
+export type { DialogLifetime } from "./presence";
+export type { DialogFadeOverlayProps } from "./types";
 
 const FADE_TIMING = { duration: DIALOG_FADE_MS, reduceMotion: ReduceMotion.System };
 const AT_ONCE = { duration: 0 };
 
+const NO_INPUT = { pointerEvents: "none" } as const;
+const NOT_RENDERED = { display: "none" } as const;
+
 /**
- * A dialog that fades. The card layer fades in on its first frame and out when `closing`. The dim
- * behind it fades with it when the dialog is alone and never doubles up when dialogs stack; see
- * `useDialogDim`.
+ * A dialog that fades. The card layer fades in on its first frame and out when `closing`, and the
+ * dim fades as its `dim` says.
  */
 export function DialogFadeOverlay({
   closing,
+  inert,
+  dim,
   backdropColor,
   style,
   layerStyle,
   testID,
   children,
-}: {
-  closing: boolean;
-  backdropColor: string;
-  /** The root, which holds the dim and the layer. */
-  style: StyleProp<ViewStyle>;
-  /** The layer that holds the dialog and fades with it. */
-  layerStyle: StyleProp<ViewStyle>;
-  testID?: string;
-  children: ReactNode;
-}) {
-  const dim = useDialogDim({ closing });
+}: DialogFadeOverlayProps) {
   const dimOpacity = useSharedValue(0);
   useEffect(() => {
     dimOpacity.value = withTiming(dim.shown ? 1 : 0, dim.animated ? FADE_TIMING : AT_ONCE);
@@ -52,13 +46,15 @@ export function DialogFadeOverlay({
   const layerFade = useAnimatedStyle(() => ({ opacity: layerOpacity.value }));
 
   return (
-    <View style={style} testID={testID}>
+    <View style={[style, inert && NO_INPUT]} testID={testID}>
       <Animated.View
         pointerEvents="none"
         style={[StyleSheet.absoluteFill, { backgroundColor: backdropColor }, dimStyle]}
         testID={testID ? `${testID}-backdrop` : undefined}
       />
-      <Animated.View style={[layerStyle, layerFade]}>{children}</Animated.View>
+      <Animated.View style={[layerStyle, layerFade, inert && NOT_RENDERED]}>
+        {children}
+      </Animated.View>
     </View>
   );
 }
