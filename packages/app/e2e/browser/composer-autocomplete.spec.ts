@@ -476,6 +476,16 @@ async function menuDeviationFromComposer(page: Page): Promise<number> {
   return Math.max(Math.abs(menu.x - composer.x), Math.abs(menu.width - composer.width));
 }
 
+/**
+ * Like `menuDeviationFromComposer`, but Infinity until the composer has moved right by more than the
+ * tolerance from `leftBefore`, so a menu that never followed a moving composer cannot pass.
+ */
+async function menuDeviationAfterComposerMoves(page: Page, leftBefore: number): Promise<number> {
+  const composer = await page.getByTestId("message-input-root").boundingBox();
+  if (!composer || composer.x <= leftBefore + PLACEMENT_TOLERANCE) return Infinity;
+  return menuDeviationFromComposer(page);
+}
+
 test.describe("Composer autocomplete", () => {
   test("leaves a pill for a picked file and skill and sends their source text", async ({
     page,
@@ -958,25 +968,15 @@ test.describe("Composer autocomplete", () => {
         autocompletePopover(page).getByText("/help", { exact: true }).first(),
       ).toBeVisible({ timeout: 30_000 });
 
-      const composer = page.getByTestId("message-input-root");
-      const composerBefore = await composer.boundingBox();
+      const composerBefore = await page.getByTestId("message-input-root").boundingBox();
       expect(composerBefore).not.toBeNull();
 
       await ensureWorkspaceAgentPaneVisible(page);
 
-      // Explorer gives its width back to the agent pane, so the centred composer moves right. The
-      // menu has to match the composer at its new place, in the same poll that sees it there.
+      // Explorer gives its width back to the agent pane, so the centred composer moves right and
+      // the menu has to match it at its new place.
       await expect
-        .poll(
-          async () => {
-            const composerBox = await composer.boundingBox();
-            if (!composerBox || composerBox.x <= composerBefore!.x + PLACEMENT_TOLERANCE) {
-              return Infinity;
-            }
-            return menuDeviationFromComposer(page);
-          },
-          { timeout: 15_000 },
-        )
+        .poll(() => menuDeviationAfterComposerMoves(page, composerBefore!.x), { timeout: 15_000 })
         .toBeLessThanOrEqual(PLACEMENT_TOLERANCE);
     } finally {
       await agent.cleanup();
