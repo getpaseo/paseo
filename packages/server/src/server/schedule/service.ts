@@ -67,6 +67,23 @@ function advanceNextRunAtPast(
   return next;
 }
 
+function nextRunAfterSlot(
+  schedule: StoredSchedule,
+  scheduledFor: string | undefined,
+  now: Date,
+): string | null {
+  // A final slot has no successor until its run limit is raised or cleared.
+  let next: Date;
+  if (schedule.nextRunAt) {
+    next = new Date(schedule.nextRunAt);
+  } else if (scheduledFor) {
+    next = computeNextRunAt(schedule.cadence, new Date(scheduledFor));
+  } else {
+    return null;
+  }
+  return advanceNextRunAtPast(schedule.cadence, next, now).toISOString();
+}
+
 function trimOptionalName(value: string | null | undefined): string | null {
   if (typeof value !== "string") {
     return null;
@@ -770,12 +787,7 @@ export class ScheduleService {
       }
 
       if (updated.status === "active") {
-        // Claiming the final slot clears nextRunAt. Its limit may have changed before restart.
-        const lastRun = updated.runs.at(-1);
-        const next = updated.nextRunAt
-          ? new Date(updated.nextRunAt)
-          : lastRun && computeNextRunAt(updated.cadence, new Date(lastRun.scheduledFor));
-        const nextRunAt = next && advanceNextRunAtPast(updated.cadence, next, now).toISOString();
+        const nextRunAt = nextRunAfterSlot(updated, updated.runs.at(-1)?.scheduledFor, now);
         if (nextRunAt && nextRunAt !== updated.nextRunAt) {
           updated.nextRunAt = nextRunAt;
           dirty = true;
@@ -1002,16 +1014,11 @@ export class ScheduleService {
           nextRunAt: null,
         };
       } else {
-        // A final slot has no successor until its run limit is raised or cleared.
         // Every runner invocation has a recorded run with this id.
         const finishedRun = completedRuns.find((run) => run.id === params.runId)!;
-        const nextRunAt = updated.nextRunAt
-          ? new Date(updated.nextRunAt)
-          : computeNextRunAt(updated.cadence, new Date(finishedRun.scheduledFor));
-        // Move an overdue cursor past a long run without advancing a future one twice.
         updated = {
           ...updated,
-          nextRunAt: advanceNextRunAtPast(updated.cadence, nextRunAt, now).toISOString(),
+          nextRunAt: nextRunAfterSlot(updated, finishedRun.scheduledFor, now),
         };
       }
 

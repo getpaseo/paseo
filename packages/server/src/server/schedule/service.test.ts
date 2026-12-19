@@ -587,7 +587,8 @@ describe("ScheduleService", () => {
     { maxRuns: 1, status: "completed", nextRunAt: null },
     { maxRuns: 2, status: "active", nextRunAt: "2026-01-19T06:00:00.000Z" },
     { maxRuns: null, status: "active", nextRunAt: "2026-01-19T06:00:00.000Z" },
-  ])("recovers an interrupted final slot with maxRuns=$maxRuns", async (expected) => {
+    { maxRuns: 3, status: "active", nextRunAt: "2026-01-12T06:02:00.000Z", interval: true },
+  ])("recovers an interrupted final slot ($maxRuns)", async ({ interval, ...expected }) => {
     const service = createScheduleService({
       paseoHome: tempDir,
       logger: createTestLogger(),
@@ -607,6 +608,7 @@ describe("ScheduleService", () => {
     const store = new ScheduleStore(join(tempDir, "schedules"), createTestLogger());
     await store.update(created.id, (schedule) => ({
       ...schedule,
+      cadence: interval ? { type: "every", everyMs: 60_000 } : schedule.cadence,
       maxRuns: expected.maxRuns,
       nextRunAt: null,
       runs: [
@@ -623,7 +625,7 @@ describe("ScheduleService", () => {
       ],
     }));
     // Restart after the following Monday's slot has also passed.
-    now = new Date("2026-01-12T06:01:00.000Z");
+    now = new Date("2026-01-12T06:01:30.000Z");
     const restartedService = createScheduleService({
       paseoHome: tempDir,
       logger: createTestLogger(),
