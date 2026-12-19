@@ -61,6 +61,7 @@ import {
   decodeOfferFragmentPayload,
   normalizeHostPort,
   parseRelayConnectionUri,
+  readDirectInviteLink,
   shouldUseTlsForDefaultHostedRelay,
 } from "@/utils/daemon-endpoints";
 import { resolveAppVersion } from "@/utils/app-version";
@@ -71,7 +72,8 @@ import { HostConfirmations, type HostConfirmationRequest } from "./host-confirma
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { isWeb } from "@/constants/platform";
 import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemon-connection";
-import { isPasswordRefusal } from "@/hosts/host-refusal";
+import { canRecoverWithPassword } from "@/hosts/host-refusal";
+import { RefusedInviteMemory } from "./refused-invite-memory";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
 import { readValidatedString } from "@/storage/validated-storage";
@@ -142,6 +144,11 @@ export type HostRegistryStatus = "loading" | "ready";
 export interface LinkPairing {
   /** Probes the linked host and saves it. Connection and password errors throw. */
   submit(link: string, password?: string): Promise<LinkPairingResult>;
+  /** Redeems an invite the caller already read from a `tcp://` link, through the same retry memory. */
+  submitDirectInvite(
+    target: { endpoint: string; useTls: boolean; invite: string },
+    password?: string,
+  ): Promise<LinkPairingResult>;
 }
 
 export type LinkPairingResult =
@@ -2169,6 +2176,11 @@ function parseOfferConnectionUrl(input: string): { offer: ConnectionOffer; passw
   return { offer: ConnectionOfferSchema.parse(payload) };
 }
 
+function withInvite(offer: ConnectionOffer, invite: string | undefined): ConnectionOffer {
+  const { invite: _sent, ...rest } = offer;
+  return invite ? { ...rest, invite } : rest;
+}
+
 export function hasConfiguredLocalDaemonOverride(): boolean {
   return readConfiguredLocalDaemonOverride() !== null;
 }
@@ -2713,14 +2725,35 @@ export class HostRuntimeStore {
    */
   beginLinkPairing(): LinkPairing {
     let approvedOffer: ConnectionOffer | null = null;
+    const refusedInvites = new RefusedInviteMemory();
+    const submitDirectInvite: LinkPairing["submitDirectInvite"] = async (target, password) => {
+      const { endpoint, useTls, invite } = target;
+      const result = await refusedInvites.attempt(invite, password, (sentInvite) =>
+        this.probeAndUpsertDirectConnection({
+          endpoint,
+          useTls,
+          ...(sentInvite ? { invite: sentInvite } : {}),
+          password,
+        }),
+      );
+      return { status: "connected", ...result };
+    };
     return {
+      submitDirectInvite,
       submit: async (link, password) => {
+        const directInvite = readDirectInviteLink(link);
+        if (directInvite.status === "valid") {
+          return submitDirectInvite(directInvite, password ?? directInvite.password);
+        }
         const { offer, password: linkPassword } = parseOfferConnectionUrl(link);
         if (!approvedOffer || !isSameLinkedConnection(approvedOffer, offer)) {
           if (!(await this.confirmLink(offer))) return { status: "cancelled" };
           approvedOffer = offer;
         }
-        const result = await this.probeAndUpsertOffer(offer, password ?? linkPassword);
+        const effectivePassword = password ?? linkPassword;
+        const result = await refusedInvites.attempt(offer.invite, effectivePassword, (sentInvite) =>
+          this.probeAndUpsertOffer(withInvite(offer, sentInvite), effectivePassword),
+        );
         return { status: "connected", ...result };
       },
     };
@@ -2747,7 +2780,7 @@ export class HostRuntimeStore {
       return { status: "connected", serverId: result.serverId };
     } catch (error) {
       const rejection = getConnectionHelloRejection(error);
-      if (!rejection || !isPasswordRefusal(rejection)) throw error;
+      if (!rejection || !canRecoverWithPassword(rejection)) throw error;
       return { status: "password_required", link: url, pairing };
     }
   }
