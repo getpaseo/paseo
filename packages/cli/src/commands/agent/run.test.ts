@@ -2,16 +2,14 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import { resolveCallerAgentId as resolveRunCallerAgentId } from "../../utils/caller-agent.js";
-import { connectToDaemon } from "../../utils/client.js";
 import {
   addRunOptions,
   resolveExistingRunWorkspace,
-  runRunCommand,
+  runAgent,
   waitsForFinish,
   type AgentRunOptions,
+  type RunDaemonClient,
 } from "./run";
-
-vi.mock("../../utils/client.js", () => ({ connectToDaemon: vi.fn() }));
 
 const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
 
@@ -106,37 +104,54 @@ describe("existing run workspace resolution", () => {
   });
 });
 
+// A host from before background agents: it reports background workspaces only.
+function olderHostClient() {
+  const createWorkspace = vi.fn<RunDaemonClient["createWorkspace"]>();
+  const createAgent = vi.fn<RunDaemonClient["createAgent"]>();
+  const client: RunDaemonClient = {
+    getLastServerInfoMessage: () => ({
+      status: "server_info",
+      serverId: "older-host",
+      features: { backgroundWorkspaces: true },
+    }),
+    fetchAgent: vi.fn<RunDaemonClient["fetchAgent"]>(),
+    createWorkspace,
+    createAgent,
+    findWorkspace: vi.fn<RunDaemonClient["findWorkspace"]>(),
+    fetchAgentTimeline: vi.fn<RunDaemonClient["fetchAgentTimeline"]>(),
+    sendMessage: vi.fn<RunDaemonClient["sendMessage"]>(),
+    waitForFinish: vi.fn<RunDaemonClient["waitForFinish"]>(),
+    close: vi.fn<RunDaemonClient["close"]>().mockResolvedValue(undefined),
+  };
+  return { client, createWorkspace, createAgent };
+}
+
+async function connectionRefused(): Promise<RunDaemonClient> {
+  throw new Error("No daemon in this test");
+}
+
 describe("run background host compatibility", () => {
   it.each([true, false])(
     "rejects background=%s before creating anything on an older host",
     async (background) => {
-      const client = {
-        getLastServerInfoMessage: () => ({ features: { backgroundWorkspaces: true } }),
-        fetchAgent: vi.fn().mockRejectedValue(new Error("Agent not found")),
-        createWorkspace: vi.fn(),
-        createAgent: vi.fn(),
-        close: vi.fn().mockResolvedValue(undefined),
-      };
-      vi.mocked(connectToDaemon).mockResolvedValueOnce(
-        client as unknown as Awaited<ReturnType<typeof connectToDaemon>>,
-      );
+      const { client, createWorkspace, createAgent } = olderHostClient();
 
       await expect(
-        runRunCommand(
-          "do something",
-          { provider: "claude", background, daemonTarget },
-          new Command(),
-        ),
+        runAgent({
+          prompt: "do something",
+          options: { provider: "claude", background, daemonTarget },
+          connect: async () => client,
+        }),
       ).rejects.toMatchObject({ code: "DAEMON_UPDATE_REQUIRED" });
-      expect(client.createWorkspace).not.toHaveBeenCalled();
-      expect(client.createAgent).not.toHaveBeenCalled();
+      expect(createWorkspace).not.toHaveBeenCalled();
+      expect(createAgent).not.toHaveBeenCalled();
     },
   );
 });
 
 // validateRunOptions runs before the CLI ever connects to a daemon, so these
 // invalid combinations reject without one running.
-describe("runRunCommand option validation", () => {
+describe("run option validation", () => {
   const originalWorkspaceId = process.env.PASEO_WORKSPACE_ID;
 
   beforeEach(() => {
@@ -156,7 +171,11 @@ describe("runRunCommand option validation", () => {
     messageMatch: RegExp,
   ) {
     await expect(
-      runRunCommand("do something", { ...options, daemonTarget }, {} as never),
+      runAgent({
+        prompt: "do something",
+        options: { ...options, daemonTarget },
+        connect: connectionRefused,
+      }),
     ).rejects.toMatchObject({
       code: "INVALID_OPTIONS",
       message: expect.stringMatching(messageMatch),
@@ -175,11 +194,11 @@ describe("runRunCommand option validation", () => {
     // must clear validation. It still fails later (provider resolution), which
     // is enough to prove the new guard did not reject it.
     await expect(
-      runRunCommand(
-        "do something",
-        { newWorkspace: "worktree", provider: undefined, daemonTarget },
-        {} as never,
-      ),
+      runAgent({
+        prompt: "do something",
+        options: { newWorkspace: "worktree", provider: undefined, daemonTarget },
+        connect: connectionRefused,
+      }),
     ).rejects.not.toMatchObject({ code: "INVALID_OPTIONS" });
   });
 
