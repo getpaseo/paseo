@@ -326,6 +326,23 @@ describe("createGitLabService getReferenceRepository", () => {
   });
 });
 
+describe("createGitLabService getWebScheme", () => {
+  const proj = (web_url?: string) => () =>
+    ok(JSON.stringify({ path_with_namespace: "g/p", web_url }));
+  it("reads http from the project web_url of an http-only instance", async () => {
+    const { service } = makeService(proj("http://gitlab.example.test/g/p"));
+    await expect(service.getWebScheme?.({ cwd: "/repo" })).resolves.toBe("http");
+  });
+  it("reads https from the project web_url", async () => {
+    const { service } = makeService(proj("https://gitlab.example.com/g/p"));
+    await expect(service.getWebScheme?.({ cwd: "/repo" })).resolves.toBe("https");
+  });
+  it("is null when the project has no web_url (falls back to the old behavior)", async () => {
+    const { service } = makeService(proj());
+    await expect(service.getWebScheme?.({ cwd: "/repo" })).resolves.toBeNull();
+  });
+});
+
 describe("createGitLabService", () => {
   it("maps a glab merge request view to the neutral current PR status", async () => {
     const { service, calls } = makeService((args) =>

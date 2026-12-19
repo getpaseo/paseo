@@ -526,6 +526,8 @@ export interface ForgeService {
    * has no fork model omit it.
    */
   getReferenceRepository?(options: { cwd: string } & ForgeReadOptions): Promise<string | null>;
+  /** Web scheme for an SSH/scp remote (null if unknown); omit if no lookup. */
+  getWebScheme?(options: { cwd: string } & ForgeReadOptions): Promise<"http" | "https" | null>;
   getCurrentPullRequestStatus(
     options: CurrentPullRequestLookup & ForgeReadOptions,
   ): Promise<CurrentPullRequestStatus | null>;

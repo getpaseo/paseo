@@ -273,6 +273,7 @@ const GitLabApprovalsSchema = z
 const GitLabProjectSchema = z
   .object({
     path_with_namespace: z.string(),
+    web_url: z.string().nullish(),
     default_branch: z.string().nullish(),
     forked_from_project: z
       .object({ path_with_namespace: z.string().optional() })
@@ -1291,6 +1292,17 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     async getReferenceRepository(input): Promise<string | null> {
       const project = await readOriginProject({ cwd: input.cwd, remoteUrl: input.remoteUrl });
       return project?.forked_from_project?.path_with_namespace ?? null;
+    },
+
+    async getWebScheme(input): Promise<"http" | "https" | null> {
+      const project = await readOriginProject({ cwd: input.cwd, remoteUrl: input.remoteUrl });
+      const webUrl = project?.web_url;
+      try {
+        const scheme = webUrl ? new URL(webUrl).protocol.slice(0, -1) : "";
+        return scheme === "http" || scheme === "https" ? scheme : null;
+      } catch {
+        return null;
+      }
     },
 
     async getCurrentPullRequestStatus(input): Promise<CurrentPullRequestStatus | null> {

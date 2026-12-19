@@ -37,12 +37,14 @@ export function forgeWebForResolution(input: {
   if (previous) {
     return previous;
   }
+  const needsLookup =
+    input.resolution.service.getReferenceRepository || input.resolution.service.getWebScheme;
   return {
     remoteUrl: input.remoteUrl,
     remoteKey,
     forgeWeb: { host: forgeWebHost(input.resolution.forge, input.resolution.host) },
     // A lookup that has never run is due now; one that failed keeps its own retry time.
-    retryAtMs: input.resolution.service.getReferenceRepository ? input.nowMs : null,
+    retryAtMs: needsLookup ? input.nowMs : null,
   };
 }
 
@@ -59,18 +61,40 @@ export async function resolveForgeWebReference(input: {
 }): Promise<ForgeWebEntry> {
   const host = input.entry.forgeWeb.host;
   const lookup = input.resolution.service.getReferenceRepository;
-  if (!lookup) {
+  const schemeLookup = input.resolution.service.getWebScheme;
+  if (!lookup && !schemeLookup) {
     return input.entry.retryAtMs === null ? input.entry : { ...input.entry, retryAtMs: null };
   }
   try {
-    const referenceRepository = await lookup.call(input.resolution.service, {
-      cwd: input.cwd,
-      remoteUrl: input.entry.remoteUrl,
-    });
+    const referenceRepository = lookup
+      ? await lookup.call(input.resolution.service, {
+          cwd: input.cwd,
+          remoteUrl: input.entry.remoteUrl,
+        })
+      : null;
+    // A failed scheme lookup must not settle the entry: keep the reference
+    // repository it arrived with and retry the scheme after the delay.
+    let scheme: "http" | "https" | null = null;
+    let schemeFailed = false;
+    if (schemeLookup) {
+      try {
+        scheme = await schemeLookup.call(input.resolution.service, {
+          cwd: input.cwd,
+          remoteUrl: input.entry.remoteUrl,
+        });
+      } catch {
+        schemeFailed = true;
+      }
+    }
+    const forgeWeb: ForgeWeb = {
+      host,
+      ...(referenceRepository ? { referenceRepository } : {}),
+      ...(scheme ? { scheme } : {}),
+    };
     return {
       ...input.entry,
-      forgeWeb: referenceRepository ? { host, referenceRepository } : { host },
-      retryAtMs: null,
+      forgeWeb,
+      retryAtMs: schemeFailed ? input.nowMs + REFERENCE_REPOSITORY_RETRY_MS : null,
     };
   } catch {
     return {

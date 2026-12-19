@@ -5225,6 +5225,11 @@ export const ForgeWebSchema = z.object({
   /** Web host of the forge: the SSH config alias resolved, cloud SSH hosts mapped to their web host. */
   host: z.string(),
   /**
+   * Web scheme for a self-hosted SSH/scp remote (from the forge's `web_url`);
+   * http(s) remotes keep their own scheme.
+   */
+  scheme: z.enum(["http", "https"]).optional(),
+  /**
    * Repository path that owns issue and change-request numbers when it is not
    * the origin repository, such as a fork's parent. Absent: the origin repository.
    */
