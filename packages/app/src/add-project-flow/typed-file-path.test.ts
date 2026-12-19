@@ -62,6 +62,15 @@ describe("findTypedFilePath", () => {
     });
   });
 
+  it("keeps spaces at the start of the final segment", async () => {
+    const { client, getDirectorySuggestions } = fakeClient(async () => suggestionsPayload([]));
+
+    await expect(findTypedFilePath({ query: "/repo/ notes", client })).resolves.toBeNull();
+    expect(getDirectorySuggestions).toHaveBeenCalledWith(
+      expect.objectContaining({ cwd: "/repo", query: " notes" }),
+    );
+  });
+
   it("finds a file at the filesystem root", async () => {
     const { client, getDirectorySuggestions } = fakeClient(async () =>
       suggestionsPayload([{ path: "a.txt", kind: "file" }]),

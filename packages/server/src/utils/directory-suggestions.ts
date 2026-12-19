@@ -245,22 +245,37 @@ function collectResults({ input, exact }: SearchProgress): DirectorySuggestionEn
     : results;
 }
 
-// An exact lookup asks whether one named path exists and what it is. It reads that entry through
-// the shared filesystem limit and nothing else: no Git listing, and no walk when the path is
-// missing, so a caller can ask on every pause while typing.
+// An exact lookup asks whether one entry of the root exists and what it is. The query is that
+// entry's name exactly as sent, with no trimming and no path parsing, so ` notes` and `notes` are
+// different entries. It stats that entry through the shared filesystem limit and nothing else: no
+// Git listing, and no walk when it is missing, so a caller can ask on every pause while typing.
+// `stat` follows a symlink wherever it points. Only the entry's own path inside the root is
+// returned, so this tells the caller what a name in the folder it chose is, and searches still never
+// reach outside their root.
 async function findOnlyExactEntry(
   options: SearchDirectoryEntriesOptions,
   root: string,
 ): Promise<DirectorySuggestionEntry[]> {
-  const input = buildSearchInput({
-    options,
-    root,
-    gitIgnoredPaths: new Set(),
-    excludedDiscoveryPaths: new Set(),
-    signal: new AbortController().signal,
-  });
-  const exact = input ? await findExactEntry(input) : null;
-  return exact ? [exact] : [];
+  const name = options.query;
+  if (!isSingleEntryName(name)) return [];
+  const entryPath = path.join(root, name);
+  const kind = getEntryKind(await stat(entryPath).catch(() => null));
+  const includeDirectories = options.includeDirectories ?? true;
+  const includeFiles = options.includeFiles ?? false;
+  if (
+    !kind ||
+    (kind === "directory" && !includeDirectories) ||
+    (kind === "file" && !includeFiles)
+  ) {
+    return [];
+  }
+  return [formatEntry({ path: entryPath, kind }, root, options.pathFormat)];
+}
+
+function isSingleEntryName(name: string): boolean {
+  return (
+    name !== "" && name !== "." && name !== ".." && !name.includes("/") && !name.includes(path.sep)
+  );
 }
 
 async function searchCandidates(input: SearchInput): Promise<RankedEntry[]> {

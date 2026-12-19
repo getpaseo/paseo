@@ -1194,6 +1194,32 @@ describe("exact lookups", () => {
   it("finds nothing under a directory that does not exist", async () => {
     await expect(lookUp("notes.md", path.join(parent, "missing"))).resolves.toEqual([]);
   });
+
+  it("looks up the name exactly as sent, spaces included", async () => {
+    mkdirSync(path.join(parent, " spaced"));
+    writeFileSync(path.join(parent, "spaced"), "a file\n");
+
+    await expect(lookUp(" spaced")).resolves.toEqual([{ path: " spaced", kind: "directory" }]);
+    await expect(lookUp("spaced")).resolves.toEqual([{ path: "spaced", kind: "file" }]);
+  });
+
+  it("answers only for a single entry name", async () => {
+    await expect(lookUp("nested/deeper")).resolves.toEqual([]);
+    await expect(lookUp("..")).resolves.toEqual([]);
+    await expect(lookUp("")).resolves.toEqual([]);
+  });
+
+  it.skipIf(isWindows)("reports a symlink to a file outside the directory as a file", async () => {
+    const elsewhere = realpathSync(mkdtempSync(path.join(tmpdir(), "directory-exact-target-")));
+    try {
+      writeFileSync(path.join(elsewhere, "config.json"), "{}\n");
+      symlinkSync(path.join(elsewhere, "config.json"), path.join(parent, "config.json"));
+
+      await expect(lookUp("config.json")).resolves.toEqual([{ path: "config.json", kind: "file" }]);
+    } finally {
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("home-tree scan cost", () => {
