@@ -246,6 +246,33 @@ function ownerDeviceLabels(accounts: AccessAccountEntry[]): string[] {
   return credentials.map((credential) => credential.label);
 }
 
+/** The accounts, and the devices on them, that this session is allowed to see. */
+async function directoryOf(session: RawWsSession): Promise<AccessAccountEntry[]> {
+  const list = await session.rpc({ type: "access.accounts.list.request" });
+  return list.payload.accounts as AccessAccountEntry[];
+}
+
+function deviceLabelsOf(accounts: AccessAccountEntry[], accountId: string): string[] {
+  const credentials = accounts.find((entry) => entry.id === accountId)?.credentials ?? [];
+  return credentials.map((credential) => credential.label);
+}
+
+/** Finds a device's credential id, failing loudly when the fixture lacks that device. */
+function credentialIdOf(accounts: AccessAccountEntry[], accountId: string, label: string): string {
+  const credentials = accounts.find((entry) => entry.id === accountId)?.credentials ?? [];
+  const credential = credentials.find((candidate) => candidate.label === label);
+  if (!credential) {
+    throw new Error(`Fixture has no device "${label}" on account ${accountId}`);
+  }
+  return credential.id;
+}
+
+async function expectRevokeDenied(session: RawWsSession, credentialId: string) {
+  const denied = await session.rpc({ type: "access.credential.revoke.request", credentialId });
+  expect(denied.type).toBe("rpc_error");
+  expect(denied.payload.code).toBe("permission_denied");
+}
+
 /** Connects the owner's browser, proving its device key during the handshake. */
 function connectOwnerDevice(options: {
   wsUrl: string;
@@ -909,17 +936,12 @@ describe("daemon accounts & admission integration", () => {
     const sessionA = await connectDevice(deviceA, "Device A");
     const sessionB = await connectDevice(deviceB, "Device B");
 
-    const directory = await ownerIpc.rpc({ type: "access.accounts.list.request" });
-    const credentials = (directory.payload.accounts as AccessAccountEntry[]).find(
-      (account) => account.id === "owner",
-    )?.credentials;
-    const credentialIdOf = (label: string) =>
-      credentials?.find((credential) => credential.label === label)?.id as string;
+    const directory = await directoryOf(ownerIpc);
 
     const closedA = sessionA.waitForClose();
     await ownerIpc.rpc({
       type: "access.credential.revoke.request",
-      credentialId: credentialIdOf("Device A"),
+      credentialId: credentialIdOf(directory, "owner", "Device A"),
     });
     expect((await closedA).code).toBe(4401);
     expect((await sessionB.rpc({ type: "access.status.get.request" })).type).toBe(
@@ -929,7 +951,7 @@ describe("daemon accounts & admission integration", () => {
     const closedB = sessionB.waitForClose();
     await ownerIpc.rpc({
       type: "access.credential.revoke.request",
-      credentialId: credentialIdOf("Device B"),
+      credentialId: credentialIdOf(directory, "owner", "Device B"),
     });
     expect((await closedB).code).toBe(4401);
 
@@ -960,37 +982,13 @@ describe("daemon accounts & admission integration", () => {
     const bob = await connectDevice(await inviteNewAccount(ownerIpc, "Bob"), "Bob Phone");
     const bobId = bob.serverInfo.currentAccount!.id;
 
-    const directoryOf = async (session: typeof phone) => {
-      const list = await session.rpc({ type: "access.accounts.list.request" });
-      return list.payload.accounts as AccessAccountEntry[];
-    };
-    const deviceLabelsOf = (accounts: AccessAccountEntry[], accountId: string) =>
-      (accounts.find((entry) => entry.id === accountId)?.credentials ?? []).map(
-        (credential) => credential.label,
-      );
-    const credentialIdOf = (
-      accounts: AccessAccountEntry[] | undefined,
-      accountId: string,
-      label: string,
-    ) => {
-      const credential = accounts
-        ?.find((entry) => entry.id === accountId)
-        ?.credentials?.find((candidate) => candidate.label === label);
-      if (!credential) {
-        throw new Error(`Fixture has no device "${label}" on account ${accountId}`);
-      }
-      return credential.id;
-    };
     const aliceDirectory = await directoryOf(phone);
     expect(deviceLabelsOf(aliceDirectory, aliceId).sort()).toEqual(["Phone", "Tablet"]);
     const tabletCredentialId = credentialIdOf(aliceDirectory, aliceId, "Tablet");
     const bobCredentialId = credentialIdOf(await directoryOf(ownerIpc), bobId, "Bob Phone");
 
-    for (const credentialId of [bobCredentialId, "cred_does_not_exist"]) {
-      const denied = await phone.rpc({ type: "access.credential.revoke.request", credentialId });
-      expect(denied.type).toBe("rpc_error");
-      expect(denied.payload.code).toBe("permission_denied");
-    }
+    await expectRevokeDenied(phone, bobCredentialId);
+    await expectRevokeDenied(phone, "cred_does_not_exist");
     expect((await bob.rpc({ type: "access.status.get.request" })).type).toBe(
       "access.status.get.response",
     );
