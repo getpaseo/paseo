@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { expect, test } from "vitest";
 import type { AudioCaptureModule } from "./audio-capture-module";
 import { AudioCaptureStartError, type AudioEngineCallbacks } from "./audio-engine-types";
 import { createGpuiAudioEngine } from "./gpui-audio-engine";
@@ -36,12 +36,20 @@ function fakeAudioCapture({
   };
   const log: string[] = [];
   let capturing = false;
-  let releaseStart: (() => void) | undefined;
-  let releaseStop: (() => void) | undefined;
+  // Each held start or stop waits on its own gate; the test opens them in the order it chooses.
+  const pendingStarts: Array<() => void> = [];
+  const pendingStops: Array<() => void> = [];
+  const startBegan: Array<() => void> = [];
+  const stopBegan: Array<() => void> = [];
 
   function subscribe<T>(set: Set<Listener<T>>, listener: Listener<T>) {
     set.add(listener);
     return { remove: () => void set.delete(listener) };
+  }
+
+  function hold(pending: Array<() => void>, began: Array<() => void>) {
+    began.shift()?.();
+    return new Promise<void>((resolve) => pending.push(resolve));
   }
 
   const module: AudioCaptureModule = {
@@ -56,7 +64,7 @@ function fakeAudioCapture({
     async start() {
       log.push("start:begin");
       if (holdStart) {
-        await new Promise<void>((resolve) => (releaseStart = resolve));
+        await hold(pendingStarts, startBegan);
       }
       if (startError) throw startError;
       capturing = true;
@@ -65,7 +73,7 @@ function fakeAudioCapture({
     async stop() {
       log.push("stop:begin");
       if (holdStop) {
-        await new Promise<void>((resolve) => (releaseStop = resolve));
+        await hold(pendingStops, stopBegan);
       }
       capturing = false;
       log.push("stop");
@@ -80,13 +88,22 @@ function fakeAudioCapture({
     log,
     isCapturing: () => capturing,
     listenerCount: () => listeners.data.size + listeners.volume.size + listeners.error.size,
-    finishStart: () => releaseStart?.(),
-    finishStop: () => releaseStop?.(),
+    /** Settles when the module next begins opening the device. */
+    nextStartBegins: () => new Promise<void>((resolve) => startBegan.push(resolve)),
+    /** Settles when the module next begins closing the device. */
+    nextStopBegins: () => new Promise<void>((resolve) => stopBegan.push(resolve)),
+    finishStart: () => pendingStarts.shift()?.(),
+    finishStop: () => pendingStops.shift()?.(),
     emitChunk: (pcm: Uint8Array) =>
       listeners.data.forEach((l) => l({ data: Buffer.from(pcm).toString("base64") })),
     emitVolume: (level: number) => listeners.volume.forEach((l) => l({ data: level })),
     emitFailure: (code: string) => listeners.error.forEach((l) => l({ code, message: code })),
   };
+}
+
+// Lets every already-resolved promise continuation run, so a test knows where async work is parked.
+function untilIdle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 function dictationEngine(
@@ -206,13 +223,14 @@ test("destroying while the device is still opening closes it once it has opened"
   const capture = fakeAudioCapture({ holdStart: true });
   const engine = dictationEngine(capture);
 
+  const opening = capture.nextStartBegins();
   const starting = engine.startCapture();
-  await vi.waitFor(() => expect(capture.log).toContain("start:begin"));
+  await opening;
   const destroying = engine.destroy();
   capture.finishStart();
-  await starting.catch(() => undefined);
-  await destroying;
 
+  await expect(starting).rejects.toThrow("Audio engine destroyed");
+  await destroying;
   expect(capture.isCapturing()).toBe(false);
   expect(capture.log.at(-1)).toBe("stop");
 });
@@ -245,28 +263,15 @@ test("destroying an idle engine keeps the microphone open for another engine", a
   expect(capture.isCapturing()).toBe(false);
 });
 
-test("stopping one of two capturing engines keeps the microphone open for the other", async () => {
-  const capture = fakeAudioCapture();
-  const first = dictationEngine(capture);
-  const second = dictationEngine(capture);
-  await first.startCapture();
-  await second.startCapture();
-
-  await first.stopCapture();
-  expect(capture.isCapturing()).toBe(true);
-
-  await second.stopCapture();
-  expect(capture.isCapturing()).toBe(false);
-});
-
 test("stopCapture settles only after the device has closed", async () => {
   const capture = fakeAudioCapture({ holdStop: true });
   const engine = dictationEngine(capture);
   await engine.startCapture();
 
   let settled = false;
+  const closing = capture.nextStopBegins();
   const stopping = engine.stopCapture().then(() => (settled = true));
-  await vi.waitFor(() => expect(capture.log).toContain("stop:begin"));
+  await closing;
   expect(settled).toBe(false);
 
   capture.finishStop();
@@ -274,68 +279,100 @@ test("stopCapture settles only after the device has closed", async () => {
   expect(capture.isCapturing()).toBe(false);
 });
 
-test("destroy settles only after the device has closed, even while it was still opening", async () => {
+test("a start that outlives its destroyed engine rejects only after it has closed the device", async () => {
   const capture = fakeAudioCapture({ holdStart: true, holdStop: true });
   const engine = dictationEngine(capture);
-  const starting = engine.startCapture().catch(() => undefined);
-  await vi.waitFor(() => expect(capture.log).toContain("start:begin"));
+  const opening = capture.nextStartBegins();
+  const starting = engine.startCapture();
+  await opening;
+  await engine.destroy();
 
-  let settled = false;
-  const destroying = engine.destroy().then(() => (settled = true));
+  let rejected = false;
+  const closing = capture.nextStopBegins();
+  const outcome = starting.catch(() => (rejected = true));
   capture.finishStart();
-  await vi.waitFor(() => expect(capture.log).toContain("stop:begin"));
-  expect(settled).toBe(false);
+  await closing;
+  expect(rejected).toBe(false);
+  expect(capture.isCapturing()).toBe(true);
 
   capture.finishStop();
-  await destroying;
-  // The startup that outlived the engine gives its capture back with a second close.
-  await vi.waitFor(() => {
-    capture.finishStop();
-    expect(capture.log.filter((entry) => entry === "stop")).toHaveLength(2);
-  });
-  await starting;
+  await outcome;
+  expect(rejected).toBe(true);
   expect(capture.isCapturing()).toBe(false);
 });
 
-test("a dictation that outlives its destroyed engine does not leave the microphone open", async () => {
+test("a destroyed engine's late start completion does not close the microphone a newer engine opened", async () => {
   const capture = fakeAudioCapture({ holdStart: true });
-  const closed = dictationEngine(capture);
-  const starting = closed.startCapture().catch(() => undefined);
-  await vi.waitFor(() => expect(capture.log).toContain("start:begin"));
-  const destroying = closed.destroy();
-  capture.finishStart();
-  await starting;
-  await destroying;
-  expect(capture.isCapturing()).toBe(false);
+  const older = dictationEngine(capture);
+  const newer = dictationEngine(capture);
 
-  const next = dictationEngine(capture);
-  const nextStart = next.startCapture();
-  await vi.waitFor(() => expect(capture.log.filter((e) => e === "start:begin")).toHaveLength(2));
+  const olderOpening = capture.nextStartBegins();
+  const olderStart = older.startCapture();
+  await olderOpening;
+  await older.destroy();
+
+  // The newer engine asks to open the device while the older start is still in flight.
+  const newerStart = newer.startCapture();
+  await untilIdle();
+
+  // Device calls run in order, so the older start gives its capture back after the newer start.
   capture.finishStart();
-  await nextStart;
+  await untilIdle();
+  capture.finishStart();
+  await newerStart;
+  await expect(olderStart).rejects.toThrow("Audio engine destroyed");
+
   expect(capture.isCapturing()).toBe(true);
-
-  await next.stopCapture();
+  await newer.stopCapture();
   expect(capture.isCapturing()).toBe(false);
 });
 
 test("a destroyed engine's late start does not take over a microphone another engine holds", async () => {
   const capture = fakeAudioCapture({ holdStart: true });
   const surviving = dictationEngine(capture);
+  const survivingOpening = capture.nextStartBegins();
   const survivingStart = surviving.startCapture();
-  await vi.waitFor(() => expect(capture.log).toContain("start:begin"));
+  await survivingOpening;
   capture.finishStart();
   await survivingStart;
 
   const closed = dictationEngine(capture);
-  const closedStart = closed.startCapture().catch(() => undefined);
-  await vi.waitFor(() => expect(capture.log.filter((e) => e === "start:begin")).toHaveLength(2));
+  const closedOpening = capture.nextStartBegins();
+  const closedStart = closed.startCapture();
+  await closedOpening;
   const destroying = closed.destroy();
   capture.finishStart();
-  await closedStart;
+  await expect(closedStart).rejects.toThrow("Audio engine destroyed");
   await destroying;
   expect(capture.isCapturing()).toBe(true);
 
   await surviving.stopCapture();
   expect(capture.isCapturing()).toBe(false);
+});
+
+test("the microphone stays open until every capturing engine has stopped, in either order", async () => {
+  const capture = fakeAudioCapture();
+  const first = dictationEngine(capture);
+  const second = dictationEngine(capture);
+  await first.startCapture();
+  await second.startCapture();
+
+  await second.stopCapture();
+  expect(capture.isCapturing()).toBe(true);
+  await first.stopCapture();
+  expect(capture.isCapturing()).toBe(false);
+});
+
+test("an engine that stops twice does not close a microphone another engine still holds", async () => {
+  const capture = fakeAudioCapture();
+  const first = dictationEngine(capture);
+  const second = dictationEngine(capture);
+  await first.startCapture();
+  await second.startCapture();
+
+  await first.stopCapture();
+  await first.stopCapture();
+  await first.destroy();
+
+  expect(capture.isCapturing()).toBe(true);
 });

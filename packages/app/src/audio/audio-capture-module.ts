@@ -1,6 +1,6 @@
 import { Buffer } from "buffer";
 
-import { AudioCaptureStartError } from "./audio-engine-types";
+import { AudioCaptureStartError, microphonePermissionDenied } from "./audio-engine-types";
 import type { NativeAudioEngineDeps } from "./native-audio-engine";
 
 type Permission = "granted" | "denied" | "undetermined";
@@ -28,11 +28,7 @@ export const PLAYBACK_UNAVAILABLE = "Voice playback is not available in the GPUI
 function startFailureFor(error: unknown): AudioCaptureStartError {
   const code = (error as { code?: unknown } | null)?.code;
   if (code === "E_AUDIO_CAPTURE_PERMISSION_DENIED") {
-    return new AudioCaptureStartError(
-      "permissionDenied",
-      "Allow microphone access in system settings and try again.",
-      { cause: error },
-    );
+    return microphonePermissionDenied(error);
   }
   if (code === "E_AUDIO_CAPTURE_NO_INPUT_DEVICE") {
     return new AudioCaptureStartError("noMicrophone", "No microphone was found.", {
@@ -44,36 +40,45 @@ function startFailureFor(error: unknown): AudioCaptureStartError {
   });
 }
 
-// The capture module is one session per app, so every engine over it shares one adapter: the
-// engine lease, the device queue and the capture count then span all of them.
-const adapters = new WeakMap<AudioCaptureModule, TwoWayAudio>();
+/**
+ * The microphone is one device per app, shared by every engine over it. Each engine holds it under
+ * its own token, so a stop only gives back what that engine took: a late stop from a destroyed
+ * engine can never close a microphone a newer engine opened.
+ */
+interface CaptureDevice {
+  /** The device opens and closes asynchronously; running those calls in order keeps a stop issued
+   * while it is still opening from being lost. */
+  run<T>(operation: () => Promise<T>): Promise<T>;
+  readonly holders: Set<symbol>;
+}
+
+const devices = new WeakMap<AudioCaptureModule, CaptureDevice>();
+
+function deviceFor(capture: AudioCaptureModule): CaptureDevice {
+  let device = devices.get(capture);
+  if (!device) {
+    let operations: Promise<unknown> = Promise.resolve();
+    device = {
+      holders: new Set(),
+      run<T>(operation: () => Promise<T>): Promise<T> {
+        const result = operations.then(operation);
+        operations = result.catch(() => undefined);
+        return result;
+      },
+    };
+    devices.set(capture, device);
+  }
+  return device;
+}
 
 /**
  * Presents `@react-native-gpui/audio-capture` as the two-way audio module the native audio engine
  * drives, so dictation reuses the engine unchanged. Capture only: playback is not wired.
+ * Each call returns the view one engine owns; views over the same module share its device.
  */
 export function createAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoWayAudio {
-  let adapter = adapters.get(capture);
-  if (!adapter) {
-    adapter = buildAudioCaptureTwoWayAudio(capture);
-    adapters.set(capture, adapter);
-  }
-  return adapter;
-}
-
-function buildAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoWayAudio {
-  // The device opens and closes asynchronously; running those calls in order keeps a stop issued
-  // while the device is still opening from being lost.
-  let deviceOperations: Promise<unknown> = Promise.resolve();
-  function runOnDevice<T>(operation: () => Promise<T>): Promise<T> {
-    const result = deviceOperations.then(operation);
-    deviceOperations = result.catch(() => undefined);
-    return result;
-  }
-
-  // Engines start and stop capture independently. The device closes with the last one. The count
-  // changes only inside the device queue, so it always matches the order the device saw.
-  let activeCaptures = 0;
+  const device = deviceFor(capture);
+  const token = Symbol("audio-capture-holder");
 
   function addListener(
     event: "onMicrophoneData",
@@ -98,11 +103,10 @@ function buildAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoWayAudio 
       case "onInputVolumeLevelData":
         return capture.onInputVolumeLevelData(listener as (event: { data: number }) => void);
       case "onAudioInterruption":
-        // A device that fails while capturing has stopped; the engine treats that as blocked.
+        // A device that fails while capturing has stopped, so nobody holds it any more; the
+        // engine treats that as blocked.
         return capture.onCaptureError(() => {
-          void runOnDevice(async () => {
-            activeCaptures = 0;
-          });
+          device.holders.clear();
           (listener as (event: { data: string }) => void)({ data: "blocked" });
         });
       default:
@@ -114,17 +118,13 @@ function buildAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoWayAudio 
     async initialize() {
       return true;
     },
-    tearDown() {
-      return runOnDevice(async () => {
-        activeCaptures = 0;
-        await capture.stop();
-      }).catch(() => undefined);
-    },
+    // Every engine gives back the capture it took, so there is nothing left to free here.
+    tearDown() {},
     async startDictation() {
       try {
-        await runOnDevice(async () => {
+        await device.run(async () => {
           await capture.start();
-          activeCaptures += 1;
+          device.holders.add(token);
         });
       } catch (error) {
         throw startFailureFor(error);
@@ -135,12 +135,13 @@ function buildAudioCaptureTwoWayAudio(capture: AudioCaptureModule): TwoWayAudio 
       if (value) {
         throw new Error("Conversation capture is not available in the GPUI build yet.");
       }
-      await runOnDevice(async () => {
-        activeCaptures = Math.max(0, activeCaptures - 1);
-        if (activeCaptures === 0) {
-          await capture.stop();
-        }
-      }).catch(() => undefined);
+      await device
+        .run(async () => {
+          if (device.holders.delete(token) && device.holders.size === 0) {
+            await capture.stop();
+          }
+        })
+        .catch(() => undefined);
       return false;
     },
     releaseAudioSession() {},

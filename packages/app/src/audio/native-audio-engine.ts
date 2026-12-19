@@ -5,7 +5,7 @@ import type {
   AudioPlaybackSource,
 } from "./audio-engine-types";
 
-import { AudioCaptureStartError } from "./audio-engine-types";
+import { microphonePermissionDenied } from "./audio-engine-types";
 import { createNativeEngineLease, type NativeEngineLease } from "./native-engine-lease";
 import { createPlaybackQueue } from "./playback";
 import { playPcm16 } from "./pcm";
@@ -182,11 +182,7 @@ export function createNativeAudioEngine(
     } catch (error) {
       cause = error;
     }
-    throw new AudioCaptureStartError(
-      "permissionDenied",
-      "Allow microphone access in system settings and try again.",
-      { cause },
-    );
+    throw microphonePermissionDenied(cause);
   }
 
   async function releaseNativeEngine(): Promise<void> {
