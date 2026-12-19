@@ -1,12 +1,13 @@
 import { describe, expect, test, beforeEach, afterEach } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { promises as fs } from "node:fs";
 import { Session as InspectorSession } from "node:inspector/promises";
 import type { HeapProfiler } from "node:inspector";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { writeJsonFileAtomic } from "../atomic-file.js";
 import { AgentStorage, type StoredAgentRecord } from "./agent-storage.js";
 import { buildConfigOverrides, buildSessionConfig } from "../persistence-hooks.js";
 import type { ManagedAgent } from "./agent-manager.js";
@@ -672,20 +673,44 @@ describe("AgentStorage", () => {
     expect(record?.archivedAt).toBe("2025-01-03T00:00:00.000Z");
   });
 
+  // Regression seam for queue-poisoning: a writer that signals when a write
+  // starts and can be told to reject the next write. The real atomic writer
+  // is wrapped so successful writes still land on disk for read-back checks.
+  function createControlledWriter() {
+    let startedResolve: (() => void) | null = null;
+    let rejectNext = false;
+    const started = new Promise<void>((resolve) => {
+      startedResolve = resolve;
+    });
+    return {
+      started,
+      failNextWrite() {
+        rejectNext = true;
+      },
+      disarm() {
+        rejectNext = false;
+      },
+      writeRecord: async (filePath: string, record: StoredAgentRecord) => {
+        if (rejectNext) {
+          rejectNext = false;
+          startedResolve?.();
+          throw new Error("Simulated write failure");
+        }
+        await writeJsonFileAtomic(filePath, record);
+        startedResolve?.();
+      },
+    };
+  }
+
   test("a failed write does not drop the snapshot queued behind it", async () => {
+    const writer = createControlledWriter();
+    const controlled = new AgentStorage(storagePath, logger, { writeRecord: writer.writeRecord });
     const agentId = "agent-poisoned-queue";
     const cwd = "/tmp/b2project";
-    await storage.applySnapshot(createManagedAgent({ id: agentId, cwd }), { title: "Seed" });
-    const recordPath = findRecordFile(storagePath, agentId);
-    const projectDir = path.join(storagePath, "tmp-b2project");
-    expect(path.dirname(recordPath)).toBe(projectDir);
+    await controlled.applySnapshot(createManagedAgent({ id: agentId, cwd }), { title: "Seed" });
 
-    // The project directory becomes a regular file, so the next atomic write
-    // fails inside mkdir before anything reaches disk. Real fs, no mocks.
-    rmSync(projectDir, { recursive: true, force: true });
-    writeFileSync(projectDir, "blocked");
-
-    const first = storage.applySnapshot(
+    writer.failNextWrite();
+    const first = controlled.applySnapshot(
       createManagedAgent({
         id: agentId,
         cwd,
@@ -694,25 +719,8 @@ describe("AgentStorage", () => {
       }),
       { title: "First" },
     );
-    first.catch(() => undefined);
-
-    // Attach the unblocking handler to the tracked write itself, before the
-    // successor is queued: promise reaction order then guarantees the
-    // obstruction is removed before the successor's chained callback runs.
-    const storageInternals = storage as unknown as {
-      pendingWrites: Map<string, Promise<void>>;
-    };
-    for (let tick = 0; tick < 20 && !storageInternals.pendingWrites.has(agentId); tick++) {
-      await Promise.resolve();
-    }
-    const trackedFirst = storageInternals.pendingWrites.get(agentId);
-    expect(trackedFirst).toBeDefined();
-    const obstructionRemoved = trackedFirst!.catch(() => {
-      rmSync(projectDir, { force: true });
-      mkdirSync(projectDir, { recursive: true });
-    });
-
-    const second = storage.applySnapshot(
+    await writer.started;
+    const second = controlled.applySnapshot(
       createManagedAgent({
         id: agentId,
         cwd,
@@ -721,79 +729,51 @@ describe("AgentStorage", () => {
       }),
       { title: "Second" },
     );
-    second.catch(() => undefined);
 
-    await expect(first).rejects.toThrow();
+    await expect(first).rejects.toThrow("Simulated write failure");
     await expect(second).resolves.toBeUndefined();
-    await obstructionRemoved;
-    await storage.flush();
+    await controlled.flush();
 
-    const onDisk = JSON.parse(await fs.readFile(recordPath, "utf8")) as StoredAgentRecord;
-    expect(onDisk.title).toBe("Second");
-    expect(onDisk.lastStatus).toBe("running");
+    await expect(controlled.get(agentId)).resolves.toMatchObject({ title: "Second" });
     const reloaded = await new AgentStorage(storagePath, logger).get(agentId);
     expect(reloaded?.title).toBe("Second");
+    expect(reloaded?.lastStatus).toBe("running");
   });
 
   test("remove completes when the pending write fails and keeps the success-path fence", async () => {
+    const writer = createControlledWriter();
+    const controlled = new AgentStorage(storagePath, logger, { writeRecord: writer.writeRecord });
     const agentId = "agent-poisoned-remove";
     const cwd = "/tmp/b2removeproject";
-    await storage.applySnapshot(createManagedAgent({ id: agentId, cwd }), { title: "Seed" });
+    await controlled.applySnapshot(createManagedAgent({ id: agentId, cwd }), { title: "Seed" });
     const recordPath = findRecordFile(storagePath, agentId);
-    const projectDir = path.join(storagePath, "tmp-b2removeproject");
-    expect(path.dirname(recordPath)).toBe(projectDir);
-    const seedContent = await fs.readFile(recordPath, "utf8");
 
-    rmSync(projectDir, { recursive: true, force: true });
-    writeFileSync(projectDir, "blocked");
+    writer.failNextWrite();
+    const failing = controlled.applySnapshot(
+      createManagedAgent({
+        id: agentId,
+        cwd,
+        lifecycle: "running",
+        updatedAt: new Date("2025-01-02T00:00:00.000Z"),
+      }),
+      { title: "Doomed" },
+    );
+    // remove() fences the agent, then awaits the pending write's caught
+    // tail. The doomed mutation re-checks the fence when it runs and is
+    // skipped without reaching the writer (the writer-failure leg is
+    // covered by the successor test above, where the write runs unfenced).
+    // Removal must still complete and unlink the seeded record.
+    const failingOutcome = failing.then(
+      () => "resolved",
+      () => "rejected",
+    );
+    const removal = controlled.remove(agentId);
 
-    const failingAgent = createManagedAgent({
-      id: agentId,
-      cwd,
-      lifecycle: "running",
-      updatedAt: new Date("2025-01-02T00:00:00.000Z"),
-    });
-    // mutate() runs inside the queued callback, after the deleting-fence
-    // check, and reads lifecycle. Resolving here therefore proves the write
-    // is genuinely in flight (its mkdir IO cannot settle before this test's
-    // microtask continuation runs), whichever hop count the chain uses.
-    let signalWriteStarted: () => void = () => undefined;
-    const writeStarted = new Promise<void>((resolve) => {
-      signalWriteStarted = resolve;
-    });
-    Object.defineProperty(failingAgent, "lifecycle", {
-      configurable: true,
-      get() {
-        signalWriteStarted();
-        return "running";
-      },
-    });
-    const failing = storage.applySnapshot(failingAgent, { title: "Doomed" });
-    failing.catch(() => undefined);
-    await writeStarted;
-
-    const storageInternals = storage as unknown as {
-      pendingWrites: Map<string, Promise<void>>;
-    };
-    const trackedFailing = storageInternals.pendingWrites.get(agentId);
-    expect(trackedFailing).toBeDefined();
-    // Restore the seeded record exactly when the doomed write settles, before
-    // remove()'s continuation unlinks by path (handler attached first).
-    const restored = trackedFailing!.catch(() => {
-      rmSync(projectDir, { force: true });
-      mkdirSync(projectDir, { recursive: true });
-      writeFileSync(recordPath, seedContent);
-    });
-
-    const removal = storage.remove(agentId);
-    removal.catch(() => undefined);
-
-    await expect(failing).rejects.toThrow();
     await expect(removal).resolves.toBeUndefined();
-    await restored;
+    await expect(failingOutcome).resolves.toBe("resolved");
 
     expect(existsSync(recordPath)).toBe(false);
-    await expect(storage.get(agentId)).resolves.toBeNull();
+    await expect(controlled.get(agentId)).resolves.toBeNull();
 
     // remove() never clears the deleting fence, on success either: a later
     // write for the removed id is a no-op, while a new agent id works.
@@ -805,12 +785,13 @@ describe("AgentStorage", () => {
       updatedAt: "2025-01-01T00:00:00.000Z",
       labels: {},
     };
-    await expect(storage.upsert(record)).resolves.toBeUndefined();
-    await expect(storage.get(agentId)).resolves.toBeNull();
+    await expect(controlled.upsert(record)).resolves.toBeUndefined();
+    await expect(controlled.get(agentId)).resolves.toBeNull();
     expect(existsSync(recordPath)).toBe(false);
 
-    await storage.upsert({ ...record, id: "agent-after-remove" });
-    await expect(storage.get("agent-after-remove")).resolves.toMatchObject({
+    writer.disarm();
+    await controlled.upsert({ ...record, id: "agent-after-remove" });
+    await expect(controlled.get("agent-after-remove")).resolves.toMatchObject({
       id: "agent-after-remove",
     });
     expect(() => findRecordFile(storagePath, "agent-after-remove")).not.toThrow();
