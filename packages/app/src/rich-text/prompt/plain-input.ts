@@ -3,7 +3,7 @@ import type { NativeSyntheticEvent, TextInputKeyPressEventData } from "react-nat
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import type { PromptEditorProps, PromptSnapshot } from "./types";
 
-// Contract rules both plain implementations share, so the native and web adapters cannot drift.
+// Contract rules for the native prompt editor, a plain platform text input.
 
 export type PlainKeyPressEvent = NativeSyntheticEvent<
   TextInputKeyPressEventData & {
@@ -16,16 +16,14 @@ export type PlainKeyPressEvent = NativeSyntheticEvent<
   }
 >;
 
-/** Reloads `initialText` through `replaceText` each time `resetKey` changes after mount. */
-export function useResetKey({
-  resetKey,
-  initialText,
-  replaceText,
-}: {
+interface ResetKeyOptions {
   resetKey: string;
   initialText: string;
   replaceText: (text: string) => void;
-}): void {
+}
+
+/** Reloads `initialText` through `replaceText` each time `resetKey` changes after mount. */
+export function useResetKey({ resetKey, initialText, replaceText }: ResetKeyOptions): void {
   const initialTextRef = useRef(initialText);
   initialTextRef.current = initialText;
   const appliedResetKeyRef = useRef(resetKey);
@@ -36,25 +34,23 @@ export function useResetKey({
   }, [replaceText, resetKey]);
 }
 
+interface KeyPressOptions {
+  getSnapshot: () => PromptSnapshot;
+  onKeyPress: PromptEditorProps["onKeyPress"];
+}
+
 /**
  * Offers each key to the caller with the text before it lands. A key that belongs to an IME
- * composition is never offered. With `reserveEnter`, plain Enter inserts nothing unless the
- * caller handled it.
+ * composition is never offered.
  */
 export function useKeyPress({
   getSnapshot,
   onKeyPress,
-  reserveEnter,
-}: {
-  getSnapshot: () => PromptSnapshot;
-  onKeyPress: PromptEditorProps["onKeyPress"];
-  reserveEnter: boolean;
-}): (event: PlainKeyPressEvent) => void {
+}: KeyPressOptions): (event: PlainKeyPressEvent) => void {
   return useCallback(
     (event: PlainKeyPressEvent) => {
       const { nativeEvent } = event;
       if (isImeComposingKeyboardEvent(nativeEvent)) return;
-      let prevented = false;
       onKeyPress?.({
         key: nativeEvent.key,
         shiftKey: nativeEvent.shiftKey ?? false,
@@ -62,15 +58,9 @@ export function useKeyPress({
         ctrlKey: nativeEvent.ctrlKey ?? false,
         metaKey: nativeEvent.metaKey ?? false,
         snapshot: getSnapshot(),
-        preventDefault: () => {
-          prevented = true;
-          event.preventDefault();
-        },
+        preventDefault: () => event.preventDefault(),
       });
-      if (!prevented && reserveEnter && nativeEvent.key === "Enter" && !nativeEvent.shiftKey) {
-        event.preventDefault();
-      }
     },
-    [getSnapshot, onKeyPress, reserveEnter],
+    [getSnapshot, onKeyPress],
   );
 }

@@ -4,7 +4,9 @@ import {
   expectComposerText,
   expectComposerVisible,
   fillComposerDraft,
+  redoComposerEdit,
   typeIntoFocusedComposer,
+  undoComposerEdit,
 } from "../support/helpers/composer";
 import { expectVisibleAgentSurfacesIdle } from "../support/helpers/agent-stream";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
@@ -62,6 +64,18 @@ test.describe("Composer recall", () => {
         await sendDraftWhenReady(page);
         await expect(userMessages(page)).toHaveCount(3, { timeout: 30_000 });
         await expect(userMessages(page).last()).toContainText("add tests for login");
+      });
+      await test.step("undo and redo carry a recalled message across browsing back to the empty draft", async () => {
+        await expectComposerText(page, "");
+        await pressInComposer(page, "ArrowUp");
+        await expectComposerText(page, "add tests for login");
+        await pressInComposer(page, "ArrowDown");
+        await expectComposerText(page, "");
+
+        await undoComposerEdit(page);
+        await expectComposerText(page, "add tests for login");
+        await redoComposerEdit(page);
+        await expectComposerText(page, "");
       });
       await test.step("recall a slash message without opening its picker, then edit it", async () => {
         await expectComposerText(page, "");

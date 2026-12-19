@@ -69,14 +69,14 @@ async function installNextComposerPaintProbe(page: Page): Promise<void> {
     Reflect.set(
       globalThis,
       "__composerNextPaintHeight",
+      // The editor applies some edits itself, such as a new line, without an input event, so the
+      // probe waits for the edit to reach the page.
       new Promise<number>((resolve) => {
-        element.addEventListener(
-          "input",
-          () => {
-            requestAnimationFrame(() => resolve(element.getBoundingClientRect().height));
-          },
-          { once: true },
-        );
+        const edits = new MutationObserver(() => {
+          edits.disconnect();
+          requestAnimationFrame(() => resolve(element.getBoundingClientRect().height));
+        });
+        edits.observe(element, { subtree: true, childList: true, characterData: true });
       }),
     );
   });
