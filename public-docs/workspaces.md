@@ -1,71 +1,94 @@
 ---
 title: Workspaces
-description: Understand how Paseo groups working directories, agents, terminals, and browsers into workspaces.
+description: Group working directories, agent sessions, terminals, diffs, and browser tabs into workspaces, and run parallel tasks in isolated worktrees.
 nav: Workspaces
 order: 10
-category: Workspaces
+category: Features
 ---
 
 # Workspaces
 
-Paseo is organized around workspaces, not chats.
-
-A workspace is the place where a task happens. It has a working directory and can contain multiple sessions running at the same time. In the app, each session opens as a tab.
+A workspace is the unit of work in Paseo. It points to one working directory on a daemon host and holds all the agent sessions, terminals, file editors, diffs, and browser tabs for that task.
 
 ## Projects contain workspaces
 
-The sidebar starts with projects. A project can be a git repository, a GitHub project, or any directory on a machine running the Paseo daemon.
+The sidebar organizes workspaces under projects. A project is a registered git repository or directory on a daemon host.
 
-Inside each project are workspaces. For example:
-
-```
+```text
 my-app
 ├── main
 ├── fix-login-flow
 └── redesign-settings
 ```
 
-Each workspace is a separate place to work. You can keep one for your main checkout, create another for a feature, or open a GitHub PR as another workspace.
-
-Use the [CLI project commands](/docs/cli#projects) to register, list, rename, or delete projects.
+Each workspace inside a project is a separate place to work. You can keep one workspace on your main checkout, create another for a new feature, and open a pull request in a third.
 
 ## Workspaces contain sessions
 
-Agents run inside a workspace as sessions. A workspace can have one agent session, several agent sessions, terminals, browsers, and diffs open at the same time.
+Agent sessions run inside a workspace, and each session opens as a tab. One workspace can hold several agent sessions, terminals, file previews, diffs, and desktop browser tabs at the same time, all sharing the same working directory.
 
-That matters because real development rarely fits into one long chat. You might ask one agent to implement a feature, open a terminal to run a service, start another agent to review the diff, and keep the browser open next to both. Those belong together because they are all part of the same task.
-
-In Paseo, the workspace is the stable container. The sessions are what you run inside it.
+For example, you can ask one agent session to implement a feature, open a terminal to run tests or a dev server, start a second agent session to review the diff without editing files, and inspect the running app in a split browser pane.
 
 ## Choose the isolation
 
-When you create a workspace, **Isolation** sets the directory it works in:
+When you create a workspace, **Isolation** selects the directory it operates in:
 
-- **Project directory** uses the project's own directory, such as your main checkout. Use it when sessions should share the files already on disk.
-- **New worktree** creates a git worktree with its own directory and branch. Use it when a task needs its own copy of the files.
-- **Existing worktree** uses a git worktree that is already on disk, on the branch it has checked out. Use it to continue work on a branch without a second copy. The list shows every git worktree of the repository, including the ones that Paseo did not create.
+- **Project directory**: uses the project's own directory, such as your main checkout. Choose this when sessions should share the files already on disk.
+- **New worktree**: creates a dedicated git worktree with its own directory and branch. Choose this when a task needs isolated files.
+- **Existing worktree**: opens a git worktree already on disk, using whatever branch it has checked out. The picker lists every git worktree of the repository, including worktrees created outside Paseo.
 
-The workspace is the product concept; a git worktree is one way to isolate its files. More than one workspace can use the same worktree. Paseo removes a worktree that it created after the last workspace that uses it is archived. Paseo does not remove a worktree that it did not create.
+Multiple workspaces can share the same worktree. Paseo removes a worktree that it created only after the last workspace referencing it is archived. Paseo never removes a worktree that it did not create.
 
-## Creating a workspace
+## Create a workspace
 
-For a desktop walkthrough from starting parallel agents to reviewing and testing their changes, see [Run parallel tasks](/docs/parallel-development).
-
-You can create a workspace in the app or from the CLI:
+Create a workspace from the **New workspace** screen in the app, or with the [CLI workspace commands](/docs/reference/cli#paseo-workspace):
 
 ```bash
 paseo workspace create --isolation local --path ~/dev/my-app --title main
 paseo workspace create --isolation worktree --path ~/dev/my-app --base origin/main
 ```
 
-You can also create a workspace without starting an agent right away. The workspace is still there with its working directory ready; you can open terminals, run services, or browse files, then start an agent later.
+You can create a workspace without starting an agent session right away. Its directory is ready immediately, so you can open terminals, start services, or browse files first and add an agent session later.
 
-Either way, once the workspace exists you can add more sessions to it. Open a terminal alongside an agent, start a second agent to review changes, or open a browser tab to check a local service. Every session lives as a tab inside the same workspace.
+Creating a workspace and starting an agent session are separate operations. [The CLI](/docs/cli#context-and-targets) covers how `paseo run` picks or creates a workspace based on flags and caller context.
 
-Creating an agent and creating a workspace are separate actions. Pass a workspace ID when you want an agent in a specific existing workspace. A bare `paseo run` from a human shell creates a new local workspace; when one agent runs it, Paseo recognizes the caller and creates a subagent in the caller's workspace.
+## Run parallel tasks
 
-## Worktrees
+With the [desktop app](/docs/installation), a local git repository, and at least one configured [provider](/docs/providers), you can run independent tasks in parallel worktrees from one window. The steps below use a repository with an `origin/main` branch.
 
-Every workspace in Paseo is backed by a working directory. When that directory is a git worktree, you get a separate branch and isolated environment for each task.
+### Start two tasks
 
-If you want the details on configuring setup hooks, scripts, and services, continue to [Git worktrees](/docs/worktrees).
+1. Open **New workspace** and select your project.
+2. Set **Isolation** to **New worktree** and pick `origin/main` as the starting ref.
+3. Choose a provider and model, then send the first prompt, for example: "Add filtering to the project list. Run the relevant tests."
+4. Create a second workspace with **New worktree** from `origin/main` and send another prompt: "Add keyboard navigation to the settings page. Run the relevant tests."
+
+Both agent sessions run concurrently on separate branches. Select either workspace in the sidebar to check progress or send follow-up prompts. You can use the same provider for both tasks or assign a different provider and model to each.
+
+To compare two approaches to the same problem, give both workspaces the same prompt and compare their diffs before deciding which branch to keep.
+
+### Review diffs and comment
+
+Select a workspace and open **Changes** from the Command Center to inspect its diff, or open **Files** to browse and edit source files directly. Use split panes to view the code beside the agent conversation.
+
+Send follow-up corrections to that workspace's agent session. For an independent review, open **New agent** in the same workspace and ask the second session to review the diff without editing files. Both sessions see the same working directory.
+
+### Test with terminals and browser
+
+In the workspace, open **New terminal** from the Command Center to install dependencies, run tests, or start a local development server.
+
+Because processes across worktrees share the machine's network ports, give each running server its own port. To automate setup commands and allocate distinct service ports automatically for every worktree, configure [`paseo.json`](/docs/worktrees#paseojson).
+
+For a web app, open **New browser** in the desktop app and navigate to that workspace's dev server URL. Verify the first implementation, then switch workspaces to test the second one.
+
+You can also have the agent verify the live page in a browser tab. Enable [browser automation](/docs/browser#enabling), then give the agent the URL and exact steps to check:
+
+> Open http://localhost:3001, filter the project list by name, and verify that clearing the filter restores the full list. Report any failures and take a screenshot of the result.
+
+### Choose what to merge
+
+Once the diff and tests pass, commit and open a pull request from the workspace terminal or through the agent session.
+
+For independent tasks, merge each branch separately. For competing implementations, keep the version you want and [archive the other workspace](/docs/worktrees#manage-the-workspace) to run teardown and remove a Paseo-managed worktree once no workspace references it.
+
+To have an agent create workspaces, launch workers, and collect results automatically, use [orchestration](/docs/orchestration). To automate worktree setup hooks, scripts, and services per repository, configure [Git worktrees](/docs/worktrees).

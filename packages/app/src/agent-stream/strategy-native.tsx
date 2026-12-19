@@ -287,7 +287,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     reportInitialHistoryVisibility(
       isNativeHistoryVisible(isListPlaced, historyStartPaginationState.visible),
     );
-  }, [isListPlaced, historyStartPaginationState.visible, reportInitialHistoryVisibility]);
+  }, [agentId, isListPlaced, historyStartPaginationState.visible, reportInitialHistoryVisibility]);
   const retryHistoryStart = useStableEvent(() => historyStartPagination.rearm());
   const scheduleHistoryStartSettle = useStableEvent(() => {
     let scheduler = historyStartSettleSchedulerRef.current;
@@ -853,6 +853,9 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
         onItemSizeChanged={handleItemSizeChanged}
         onReady={handleListPlaced}
         maintainVisibleContentPosition={maintainVisibleContentPosition}
+        // EndPinnedScrollView pins the native scroll offset on the UI thread; project LegendList's
+        // virtual window to the new end in the same commit so bottom rows mount before teleport.
+        projectWindowToEnd={pinsEnd}
         renderScrollComponent={renderScrollComponent}
         // Keep per-item mounts: rows are heterogeneous (without getItemType) and hold local
         // useState/useRef (PlanCard, TodoListCard, MarkdownRenderer, LabelShimmer); LegendList

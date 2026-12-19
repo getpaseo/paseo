@@ -33,6 +33,7 @@ import {
   FileBackedWorkspaceRegistry,
 } from "../workspace-registry.js";
 import { archiveByScope, type ActiveWorkspaceRef } from "../workspace-archive-service.js";
+import { createTestProjectConfigStore } from "../../test-utils/project-config-store.js";
 import {
   ScheduleService,
   ScheduleTargetGoneError,
@@ -177,6 +178,7 @@ function createScheduleService(options: TestScheduleServiceOptions): ScheduleSer
           killTerminalsForWorkspace: async () => {},
           assertWorkspaceAutomationAllowed: async () => {},
           isCheckoutUntrusted: async () => false,
+          projectConfigStore: createTestProjectConfigStore(),
           sessionLogger: options.logger,
         },
         {
@@ -616,15 +618,24 @@ describe("ScheduleService", () => {
       ],
     }));
     now = new Date("2026-01-05T06:01:00.000Z");
-    await service.start();
+    const restartedService = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "done" }),
+    });
+    await restartedService.start();
     try {
-      const result = await service.inspect(created.id);
+      const result = await restartedService.inspect(created.id);
       expect(result.status).toBe("completed");
       expect(result.nextRunAt).toBeNull();
       expect(result.runs).toHaveLength(1);
       expect(result.runs[0].status).toBe("failed");
     } finally {
-      await service.stop();
+      await restartedService.stop();
     }
   });
 
@@ -2436,21 +2447,32 @@ describe("ScheduleService", () => {
     }));
 
     now = new Date("2026-01-01T03:10:00.000Z");
+    const restartedService = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runner: async () => ({ agentId: null, output: "ok" }),
+    });
     try {
-      await service.start();
-      await service.stop();
-      expect((await service.inspect(created.id)).nextRunAt).toBe("2026-01-01T04:00:00.000Z");
+      await restartedService.start();
+      await restartedService.stop();
+      expect((await restartedService.inspect(created.id)).nextRunAt).toBe(
+        "2026-01-01T04:00:00.000Z",
+      );
 
       now = new Date("2026-01-01T04:00:00.000Z");
-      await service.tick();
-      const inspected = await service.inspect(created.id);
+      await restartedService.tick();
+      const inspected = await restartedService.inspect(created.id);
       expect(inspected.cadence).toEqual({ type: "cron", expression: "0/15 * * * *" });
       expect(inspected.status).toBe("active");
       expect(inspected.nextRunAt).toBe("2026-01-01T05:00:00.000Z");
       expect(inspected.runs).toHaveLength(1);
       expect(inspected.runs[0]).toMatchObject({ status: "succeeded", output: "ok" });
     } finally {
-      await service.stop();
+      await restartedService.stop();
     }
   });
 

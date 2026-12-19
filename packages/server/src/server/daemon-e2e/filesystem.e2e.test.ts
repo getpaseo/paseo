@@ -34,7 +34,7 @@ afterEach(async () => {
 
 describe("checkout discard", () => {
   test.each([".", "apps/web"])(
-    "discards selected Changes from the %s workspace without changing siblings",
+    "discards selected Changes from the %s workspace even when Git hides untracked files",
     async (workspacePath) => {
       const cwd = tmpCwd();
       function git(args: string[]): string {
@@ -45,6 +45,7 @@ describe("checkout discard", () => {
         git(["config", "user.name", "Paseo Test"]);
         git(["config", "user.email", "test@getpaseo.local"]);
         git(["config", "core.autocrlf", "false"]);
+        git(["config", "status.showUntrackedFiles", "no"]);
         const nested = path.join(cwd, "apps", "web");
         mkdirSync(nested, { recursive: true });
         writeFileSync(path.join(nested, "target[ab].txt"), "target base\n");
@@ -95,7 +96,9 @@ describe("checkout discard", () => {
           expect(new TextDecoder().decode(sibling.bytes)).toBe("sibling edited\n");
           await expect(ctx.client.readFile(cwd, "apps/web/staged.txt")).rejects.toThrow(/ENOENT/);
           await expect(ctx.client.readFile(cwd, "apps/web/scratch.txt")).rejects.toThrow(/ENOENT/);
-          expect(git(["status", "--porcelain=v1", "-z"])).toBe(" M apps/web/targeta.txt\0");
+          expect(git(["status", "--porcelain=v1", "-z", "-uall"])).toBe(
+            " M apps/web/targeta.txt\0",
+          );
         } finally {
           await subscription.release();
         }
@@ -670,6 +673,7 @@ describe("commit file diffs", () => {
     git(["config", "user.name", "Test"]);
     git(["config", "user.email", "test@example.com"]);
     git(["config", "core.autocrlf", "false"]);
+    git(["config", "diff.relative", "true"]);
     mkdirSync(path.join(cwd, "apps", "web"), { recursive: true });
     writeFileSync(path.join(cwd, filePath), "before\n");
     writeFileSync(path.join(cwd, "apps/web/untouched.txt"), "unchanged\n");

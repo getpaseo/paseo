@@ -483,6 +483,34 @@ describe("PluginTab.setTitle browser integration", () => {
       .toHaveTextContent("This plugin panel is unavailable");
   });
 
+  it("labels a declined plugin panel as blocked in its tab", async () => {
+    const PluginPanel = pluginPanelRegistration.component;
+    const paneContext = makePaneContext(WORKSPACE_TAB);
+    root.render(
+      <PortalProvider>
+        <PresentationProbe tab={WORKSPACE_TAB} />
+        <CoreRegistriesProvider>
+          <PaneProvider value={paneContext}>
+            <PaneFocusProvider value={FOCUS_VALUE}>
+              <PluginPanel />
+            </PaneFocusProvider>
+          </PaneProvider>
+        </CoreRegistriesProvider>
+      </PortalProvider>,
+    );
+    await expect.element(page.getByTestId("probe-label")).toHaveTextContent("Overview");
+
+    pluginExecutionApprovals.setDecision(SERVER_ID, PLUGIN_ID, "declined");
+    pluginRegistry.pruneDisallowed(SERVER_ID);
+
+    await expect
+      .element(page.getByTestId("probe-label"))
+      .toHaveTextContent("Blocked on this device");
+    await expect
+      .element(page.getByTestId("probe-tooltip"))
+      .toHaveTextContent("App code for this plugin is blocked on this device.");
+  });
+
   it("updates, resets, and clears agent panel title when agent disappears or panel unmounts", async () => {
     const PluginPanel = pluginPanelRegistration.component;
     const paneContext = makePaneContext(AGENT_TAB);

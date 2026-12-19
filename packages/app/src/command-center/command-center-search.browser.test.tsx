@@ -36,12 +36,13 @@ import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import { getLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore, type Agent, type WorkspaceDescriptor } from "@/stores/session-store";
-import { clearUnarchiveAgentPending, isAgentUnarchiving } from "@/stores/unarchive-agent-store";
+import { isAgentUnarchiving } from "@/hooks/use-unarchive-agent";
 import { keepArchiveHead, type KeptArchiveHead } from "@/test/archive-head";
 import { seedSessionWorkspaces } from "@/test/seed-session";
 import type { HostProfile } from "@/types/host-connection";
 import { CommandCenter } from "./command-center";
 import type { CommandCenterContribution } from "./contributions";
+import { getCommandCenterListMetrics } from "./list-metrics";
 import { CommandCenterProvider, useCommandCenterActions } from "./provider";
 
 interface PendingRequest {
@@ -377,7 +378,6 @@ describe("CommandCenter jank-free search", () => {
 
   afterEach(() => {
     routerState.pathname = "/";
-    clearUnarchiveAgentPending({ serverId: SERVER_ID, agentId: "arch-agent-1" });
     useKeyboardShortcutsStore.setState({
       commandCenterOpen: false,
       commandCenterTab: "all",
@@ -1746,8 +1746,12 @@ describe.each([
     expect(second.getBoundingClientRect().height).toBe(latest.getBoundingClientRect().height);
     expect(showAll.getBoundingClientRect().height).toBe(newAgent.getBoundingClientRect().height);
     if (direction === "top-down") {
-      expect(latest.getBoundingClientRect().height).toBe(46);
-      expect(showAll.getBoundingClientRect().height).toBe(32);
+      // Row heights scale from the test theme's base size (pinned at 16 in the
+      // unistyles stub); derive the expectation from the same metrics function
+      // the component uses instead of pinning the baseline-size numbers.
+      const desktopMetrics = getCommandCenterListMetrics(16, false);
+      expect(latest.getBoundingClientRect().height).toBe(desktopMetrics.twoLineRow);
+      expect(showAll.getBoundingClientRect().height).toBe(desktopMetrics.singleLineRow);
     }
   });
 

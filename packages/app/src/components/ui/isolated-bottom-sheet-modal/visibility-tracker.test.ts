@@ -289,6 +289,18 @@ describe("bottom sheet visibility tracker", () => {
     ]);
   });
 
+  it("leaves Back to whatever is underneath while the sheet stays up without answering input", () => {
+    const context = setup();
+    openSheet(context);
+
+    context.tracker.syncDesired({ visible: true, handlesBack: false });
+    expect(context.backPress.press()).toBe(false);
+    expect(context.sheet.events).toEqual([{ type: "present" }]);
+
+    context.tracker.syncDesired({ visible: true, handlesBack: true });
+    expect(context.backPress.press()).toBe(true);
+  });
+
   it("stops claiming Back once the sheet leaves the tree", () => {
     const context = setup();
     openSheet(context);

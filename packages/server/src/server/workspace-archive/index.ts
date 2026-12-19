@@ -512,7 +512,6 @@ async function disposeBackingAfterRecordArchive(input: {
   directoryLeftBehind?: { path: string; reason: string };
 }> {
   const { backing, dependencies, requestId, force, signal, checkpoint } = input;
-  await backing.onRecordsArchived({ requestId });
 
   const archivedWorkspaceIdSet = new Set(input.archivedWorkspaceIds);
   const prepared = await backing.prepareDisposal({
