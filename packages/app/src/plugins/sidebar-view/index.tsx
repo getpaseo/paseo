@@ -3,37 +3,116 @@ import { SidebarViewFrame } from "./frame";
 import type { PluginSidebarViewProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { router } from "expo-router";
-import { useMemo, useCallback, type ReactNode } from "react";
+import { useMemo, useCallback, useSyncExternalStore, type ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
+import { useSidebarListBottomInsets } from "@/components/sidebar/sidebar-list-scroll";
 import { Button } from "@/components/ui/button";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useToast } from "@/contexts/toast-context";
+import { getHostRuntimeStore, useHostRegistryLoaded, useHosts } from "@/runtime/host-runtime";
 import {
   navigateToWorkspace,
   useActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { useSessionStore } from "@/stores/session-store";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import type { Theme } from "@/styles/theme";
 import { createPluginClientStateSource } from "../client-state/source";
 import { entityRefs } from "../client-state/refs";
 import { PluginEnvironmentProvider } from "../popover";
 import { resolvePluginPlatform } from "../platform";
-import { useInstalledPlugins } from "../registry";
+import { pluginRegistry, useInstalledPlugins } from "../registry";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import { toPluginTheme } from "../theme";
-import { sidebarViews, type SidebarViewEntry } from "./catalog";
+import { hasLoadingPluginCatalog, sidebarViews, type SidebarViewEntry } from "./catalog";
 import { useSidebarViewSelection } from "./selection";
 
 const source = createPluginClientStateSource();
 const themeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
 
-export function SidebarViewSlot({ children, dismiss }: { children: ReactNode; dismiss(): void }) {
+function useHasLoadingPluginCatalog(active: boolean): boolean {
+  const hostRegistryLoaded = useHostRegistryLoaded();
+  const hosts = useHosts();
+  const subscribe = useCallback(
+    (listener: () => void) => {
+      if (!active) return () => {};
+      const stopRegistry = pluginRegistry.subscribe(listener);
+      const stopRuntime = getHostRuntimeStore().subscribeAll(listener);
+      return () => {
+        stopRegistry();
+        stopRuntime();
+      };
+    },
+    [active],
+  );
+  const getSnapshot = useCallback(() => {
+    if (!active) return false;
+    const store = getHostRuntimeStore();
+    return hasLoadingPluginCatalog({
+      hosts,
+      hostRegistryLoaded,
+      getConnectionStatus: (serverId) =>
+        store.getSnapshot(serverId)?.connectionStatus ?? "connecting",
+      getCatalogStatus: (serverId) => pluginRegistry.getCatalogStatus(serverId),
+    });
+  }, [active, hostRegistryLoaded, hosts]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+function useResolvedSidebarView() {
   const { t } = useTranslation();
   const installed = useInstalledPlugins();
   const { state, reload, setSelection, pending, error } = useSidebarViewSelection();
   const restoreDefault = useCallback(() => setSelection("default"), [setSelection]);
+  const entry =
+    state.status === "ready"
+      ? sidebarViews(installed).find((view) => view.id === state.selection)
+      : undefined;
+  const waitingForCatalog = useHasLoadingPluginCatalog(
+    state.status === "ready" && state.selection !== "default" && !entry,
+  );
+  const showingDefault = state.status === "ready" && !entry && !waitingForCatalog;
+  return {
+    t,
+    state,
+    reload,
+    restoreDefault,
+    pending,
+    error,
+    entry,
+    waitingForCatalog,
+    showingDefault,
+  };
+}
+
+/** Whether the sidebar is rendering the default Workspaces list rather than a plugin view or load state. */
+export function useIsDefaultSidebarViewShown(): boolean {
+  return useResolvedSidebarView().showingDefault;
+}
+
+export function SidebarViewSlot({
+  children,
+  dismiss,
+  aboveReplacement,
+}: {
+  children: ReactNode;
+  dismiss(): void;
+  /** Drawn above whatever stands in for the default list: a plugin's view or its load states. */
+  aboveReplacement?: ReactNode;
+}) {
+  const { t, state, reload, restoreDefault, pending, error, entry, waitingForCatalog } =
+    useResolvedSidebarView();
+  const bottomInsets = useSidebarListBottomInsets();
+  const contentStyle = useMemo(
+    () =>
+      bottomInsets.toasts > 0
+        ? [styles.content, inlineUnistylesStyle({ paddingBottom: bottomInsets.toasts })]
+        : styles.content,
+    [bottomInsets.toasts],
+  );
   const renderError = useCallback(
     () => (
       <View style={styles.placeholder}>
@@ -46,23 +125,27 @@ export function SidebarViewSlot({ children, dismiss }: { children: ReactNode; di
     ),
     [restoreDefault, pending, error, t],
   );
-  const entry =
-    state.status === "ready"
-      ? sidebarViews(installed).find((view) => view.id === state.selection)
-      : undefined;
   const view = entry ? (
-    <View style={styles.content} testID="plugin-sidebar-view">
-      <SurfaceErrorBoundary
-        installation={entry.plugin}
-        Surface={entry.view.Component}
-        renderError={renderError}
-      >
-        <ThemedSidebarView entry={entry} dismiss={dismiss} uniProps={themeMapping} />
-      </SurfaceErrorBoundary>
+    <View style={contentStyle} testID="plugin-sidebar-view">
+      <View style={styles.content}>
+        <SurfaceErrorBoundary
+          installation={entry.plugin}
+          Surface={entry.view.Component}
+          renderError={renderError}
+        >
+          <ThemedSidebarView entry={entry} dismiss={dismiss} uniProps={themeMapping} />
+        </SurfaceErrorBoundary>
+      </View>
     </View>
   ) : null;
   return (
-    <SidebarViewFrame state={state} fallback={children} reload={reload}>
+    <SidebarViewFrame
+      state={state}
+      loading={waitingForCatalog}
+      fallback={children}
+      reload={reload}
+      aboveReplacement={aboveReplacement}
+    >
       {view}
     </SidebarViewFrame>
   );
@@ -149,23 +232,32 @@ function SidebarView({
     () => ({ workspace: activeWorkspace, agent: activeAgent }),
     [activeWorkspace, activeAgent],
   );
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: `plugin-sidebar-view:${entry.plugin.serverId}:${entry.plugin.id}:${entry.view.id}`,
+      ephemeral: true,
+    }),
+    [entry.plugin.id, entry.plugin.serverId, entry.view.id],
+  );
   const Component = entry.view.Component;
   return (
     <PluginEnvironmentProvider environment={environment}>
-      <Component
-        theme={theme}
-        layout={layout}
-        active={active}
-        navigation={navigation}
-        dismiss={dismiss}
-      />
+      <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+        <Component
+          theme={theme}
+          layout={layout}
+          active={active}
+          navigation={navigation}
+          dismiss={dismiss}
+        />
+      </MarkdownOccurrenceContext.Provider>
     </PluginEnvironmentProvider>
   );
 }
 const ThemedSidebarView = withUnistyles(SidebarView);
 
 const styles = StyleSheet.create((theme) => ({
-  content: { flex: 1 },
+  content: { flex: 1, minHeight: 0 },
   placeholder: { padding: theme.spacing[4], gap: theme.spacing[3] },
   text: { color: theme.colors.foreground },
 }));

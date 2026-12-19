@@ -91,14 +91,15 @@ function resolveWorkerExecArgv(): string[] {
   ];
 }
 
-function forkLocalSpeechWorker(): LocalSpeechWorkerProcess {
+export function forkLocalSpeechWorker(forkChild: typeof fork = fork): LocalSpeechWorkerProcess {
   const env = { ...process.env };
   applySherpaLoaderEnv(env);
-  return fork(fileURLToPath(resolveWorkerUrl()), [], {
+  return forkChild(fileURLToPath(resolveWorkerUrl()), [], {
     env,
     execArgv: resolveWorkerExecArgv(),
     serialization: "advanced",
     stdio: ["ignore", "ignore", "pipe", "ipc"],
+    windowsHide: true,
   }) as LocalSpeechWorkerProcess;
 }
 
@@ -168,9 +169,11 @@ function buildWorkerExitMessage(params: {
           .map(formatPendingRequestForMessage)
           .join(", ")}`
       : "";
+  const crashLogs =
+    process.platform === "darwin" ? "daemon.log and macOS DiagnosticReports" : "daemon.log";
   const stderr = params.stderrTail
     ? ` Last stderr: ${truncateStart(params.stderrTail, USER_ERROR_STDERR_MAX_CHARS)}`
-    : " Check daemon.log and macOS DiagnosticReports for Paseo Voice crash details.";
+    : ` Check ${crashLogs} for Paseo Voice crash details.`;
   return `Local speech worker exited (${formatExitStatus(params.code, params.signal)})${pending}.${stderr}`;
 }
 
@@ -196,7 +199,7 @@ export class LocalSpeechWorkerClient {
     this.logger = options.logger.child({ component: "local-speech-worker-client" });
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.idleTtlMs = options.idleTtlMs ?? DEFAULT_IDLE_TTL_MS;
-    this.forkWorker = options.forkWorker ?? forkLocalSpeechWorker;
+    this.forkWorker = options.forkWorker ?? (() => forkLocalSpeechWorker());
   }
 
   async synthesizeSpeech(text: string): Promise<SpeechStreamResult> {

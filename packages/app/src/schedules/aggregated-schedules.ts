@@ -3,6 +3,12 @@ import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
 
 export const schedulesQueryBaseKey = ["schedules"] as const;
 
+/** A list's key names its hosts right after the base: `["schedules", "host-a|host-b", …]`. */
+export function isScheduleListForHost(queryKey: readonly unknown[], serverId: string): boolean {
+  const [base, hosts] = queryKey;
+  return base === schedulesQueryBaseKey[0] && String(hosts).split("|").includes(serverId);
+}
+
 export const ALL_SCHEDULE_HOSTS_FAILED_MESSAGE = "No connected hosts could load schedules";
 
 export interface ScheduleHostInput {

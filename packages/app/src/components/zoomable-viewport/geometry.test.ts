@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   FIT_TRANSFORM,
+  canPanContent,
   clampTransform,
   fitContentSize,
   isActivePinchUpdate,
@@ -104,5 +105,17 @@ describe("zoomable viewport geometry", () => {
         maxScale: 8,
       }),
     ).toEqual({ scale: 0.25, x: 0, y: 0 });
+  });
+
+  it("can pan only when the scaled content overflows the viewport on some axis", () => {
+    expect(canPanContent(1, fittedContent, viewport)).toBe(false);
+    // Zoomed above 100% but still fits on both axes.
+    expect(canPanContent(1, { width: 400, height: 300 }, viewport)).toBe(false);
+    expect(canPanContent(1.25, { width: 600, height: 400 }, viewport)).toBe(false);
+    // Overflows width only.
+    expect(canPanContent(1.25, fittedContent, viewport)).toBe(true);
+    // Overflows height only.
+    expect(canPanContent(1.25, { width: 400, height: 500 }, viewport)).toBe(true);
+    expect(canPanContent(0.5, fittedContent, viewport)).toBe(false);
   });
 });

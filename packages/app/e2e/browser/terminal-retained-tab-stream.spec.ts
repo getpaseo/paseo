@@ -1,3 +1,7 @@
+import { buildHostAgentDetailRoute } from "@/utils/host-routes";
+import { createIdleAgent } from "../support/helpers/archive-tab";
+import { expectComposerText } from "../support/helpers/composer";
+import { getServerId } from "../support/helpers/server-id";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import {
@@ -6,6 +10,7 @@ import {
   waitForTerminalContent,
 } from "../support/helpers/terminal-perf";
 import { TerminalE2EHarness } from "../support/helpers/terminal-dsl";
+import { closeCommandCenter, focusCommandCenterTab } from "../support/helpers/command-center";
 
 interface AttachOverlayProbeWindow extends Window {
   __terminalAttachOverlaySeen?: boolean;
@@ -125,4 +130,100 @@ test.describe("retained terminal tab streams", () => {
       await expectTerminalCursor(page, input);
     });
   }
+
+  test("workspace shortcuts return typing to chat after visiting a terminal", async ({ page }) => {
+    const other = await harness.createOtherWorkspace();
+    const terminal = await other.createTerminal({ name: "chat-return" });
+    const agent = await createIdleAgent(harness.client, {
+      cwd: harness.tempRepo.path,
+      workspaceId: harness.workspaceId,
+      title: "Shortcut chat",
+    });
+    await other.openTerminal(page, { terminalId: terminal.id });
+    await page.goto(buildHostAgentDetailRoute(getServerId(), agent.id, agent.workspaceId));
+    const composer = page.getByRole("textbox", { name: "Message agent..." });
+    await expect(composer).toBeVisible();
+    let draft = "";
+    for (const word of ["first", "second", "third"]) {
+      await other.switchToWorkspaceByShortcut(page);
+      await other.expectTerminalFocused(page);
+      await harness.switchToWorkspaceByShortcut(page);
+      await page.keyboard.type(word);
+      draft += word;
+      await expectComposerText(composer, draft);
+    }
+  });
+
+  test("workspace number shortcuts refocus a retained terminal", async ({ page }) => {
+    const first = await harness.createTerminal({ name: "focus-first" });
+    const other = await harness.createOtherWorkspace();
+    const second = await other.createTerminal({ name: "focus-second" });
+    await harness.openTerminal(page, { terminalId: first.id });
+    await other.openTerminal(page, { terminalId: second.id });
+    await other.expectTerminalFocused(page);
+    await harness.switchToWorkspaceByShortcut(page);
+    await harness.expectTerminalFocused(page);
+    await other.switchToWorkspaceByShortcut(page);
+    await other.expectTerminalFocused(page);
+    await other.typeCommandAndExpectOutput(page, {
+      terminalId: second.id,
+      command: "printf 'WORKSPACE_FOCUS_OK\\n'",
+      output: "WORKSPACE_FOCUS_OK",
+    });
+  });
+
+  test("workspace selection allows terminal focus after a shortcut", async ({ page }) => {
+    const first = await harness.createTerminal({ name: "selection-first" });
+    const other = await harness.createOtherWorkspace();
+    const second = await other.createTerminal({ name: "selection-second" });
+    await harness.openTerminal(page, { terminalId: first.id });
+    await other.openTerminal(page, { terminalId: second.id });
+    await page
+      .getByTestId(`sidebar-workspace-row-${getServerId()}:${harness.workspaceId}`)
+      .click({ modifiers: ["Shift"] });
+    await expect(page.getByTestId("workspace-selection-count")).toHaveText("1 selected");
+    await harness.switchToWorkspaceByShortcut(page);
+    await harness.expectTerminalFocused(page);
+    await harness.typeCommandAndExpectOutput(page, {
+      terminalId: first.id,
+      command: "echo SELECTION_FOCUS_OK",
+      output: "SELECTION_FOCUS_OK",
+    });
+    await expect(page.getByTestId("workspace-selection-count")).toHaveText("1 selected");
+  });
+
+  test("closing an overlay after returning to a workspace refocuses its terminal", async ({
+    page,
+  }) => {
+    const { first, overlay } = await harness.returnToTerminalUnderCommandCenter(page);
+    await expect(overlay.getByTestId("command-center-input")).toBeFocused();
+    await closeCommandCenter(page);
+    await harness.expectTerminalFocused(page);
+    await harness.typeCommandAndExpectOutput(page, {
+      terminalId: first.id,
+      command: "printf 'OVERLAY_FOCUS_OK\\n'",
+      output: "OVERLAY_FOCUS_OK",
+    });
+  });
+
+  test("moving focus inside an overlay preserves deferred terminal focus", async ({ page }) => {
+    const { first, overlay } = await harness.returnToTerminalUnderCommandCenter(page);
+    await focusCommandCenterTab(overlay, "Workspaces");
+    await closeCommandCenter(page);
+    await harness.expectTerminalFocused(page);
+    await harness.typeCommandAndExpectOutput(page, {
+      terminalId: first.id,
+      command: "printf 'OVERLAY_MOVE_FOCUS_OK\\n'",
+      output: "OVERLAY_MOVE_FOCUS_OK",
+    });
+  });
+
+  test("deferred terminal focus does not steal focus from a button", async ({ page }) => {
+    const { overlay } = await harness.returnToTerminalUnderCommandCenter(page);
+    await expect(overlay.getByTestId("command-center-input")).toBeFocused();
+    await harness.closeOverlayAndFocusButtonBeforeRetry(page);
+    await expect(page.getByTestId("sidebar-settings")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/settings/);
+  });
 });

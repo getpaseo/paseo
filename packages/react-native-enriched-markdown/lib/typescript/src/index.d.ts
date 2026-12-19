@@ -5,6 +5,8 @@ export type { LinkContextMenuItem, LinkRecognition, } from './types/MarkdownText
 export { default as EnrichedMarkdownText } from './native/EnrichedMarkdownText';
 export declare function isMarkdownParserReady(): boolean;
 export declare function preloadMarkdownParser(): Promise<void>;
+export declare function getLoadedKaTeX(): null;
+export declare function registerKaTeXStyleLoader(_loader: () => Promise<void> | void): void;
 export type { EnrichedMarkdownTextProps, StreamingConfig, MarkdownStyle, Md4cFlags, ContextMenuItem as TextContextMenuItem, SelectionMenuConfig as TextSelectionMenuConfig, SelectionMenuPluralLabels as TextSelectionMenuPluralLabels, } from './native/EnrichedMarkdownText';
 export type { LinkPressEvent, LinkLongPressEvent, ImagePressEvent, TaskListItemPressEvent, CopyPressEvent, LatexErrorEvent, CodeBlockPressEvent, } from './types/events';
 export type { AccessibilityLabels, ResolvedAccessibilityLabels, } from './types/AccessibilityLabels';

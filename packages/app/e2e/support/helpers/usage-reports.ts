@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
+import { parseWsJsonFrame } from "./ws-frames";
 
 export interface UsageListRequest {
   forceRefresh: boolean;
@@ -17,6 +18,8 @@ export interface UsageReportsFixture {
   pushReportUpdate(report: UsageReportEntry): void;
   /** Runs `action`, then waits until the app has received the agent's next usage scope. */
   untilUsageScopeChanges(agentId: string, action: () => Promise<unknown>): Promise<void>;
+  /** Waits until all forwarded daemon RPCs and pings on the intercepted socket have settled. */
+  waitForSettledTransport(): Promise<void>;
 }
 
 interface UsageReportsFixtureOptions {
@@ -52,12 +55,7 @@ export type UsageListResponse =
 type WebSocketMessage = string | Buffer;
 
 function parseJson(message: WebSocketMessage): unknown {
-  const raw = typeof message === "string" ? message : message.toString("utf8");
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
+  return parseWsJsonFrame(message);
 }
 
 function getSessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
@@ -182,6 +180,14 @@ export async function installUsageReportsFixture(
   const listCounter = createCounter();
   const usageReportSubscriptions = new Map<string, { send: (payload: string) => void }>();
   const usageReportSubCounter = createCounter();
+  const inFlightRequests = new Set<string>();
+  let inFlightPings = 0;
+  const settledWaiters = new Set<() => void>();
+  const notifyIfSettled = () => {
+    if (inFlightRequests.size > 0 || inFlightPings > 0) return;
+    for (const resolve of settledWaiters) resolve();
+    settledWaiters.clear();
+  };
   const usageScopes = new Map<string, string>();
   const usageScopeChanges = new Map<string, ReturnType<typeof createCounter>>();
   const usageScopeCounts = new Map<string, number>();
@@ -206,13 +212,21 @@ export async function installUsageReportsFixture(
     const server = ws.connectToServer();
     const pendingUsageSubRequestIds = new Set<string>();
     const socketSubIds = new Set<string>();
+    const socketRequestIds = new Set<string>();
+    let socketPings = 0;
 
     ws.onClose(() => {
       for (const id of socketSubIds) usageReportSubscriptions.delete(id);
       socketSubIds.clear();
+      for (const id of socketRequestIds) inFlightRequests.delete(id);
+      socketRequestIds.clear();
+      inFlightPings = Math.max(0, inFlightPings - socketPings);
+      socketPings = 0;
+      notifyIfSettled();
     });
 
     ws.onMessage((message) => {
+      const envelope = parseJson(message) as { type?: unknown } | null;
       const request = getSessionMessage(message);
       const requestId = request?.requestId;
       trackUsageReportSubscriptionMessage(
@@ -304,11 +318,33 @@ export async function installUsageReportsFixture(
         listCounter.increment();
         return;
       }
+      if (envelope?.type === "ping") {
+        socketPings += 1;
+        inFlightPings += 1;
+      } else if (typeof requestId === "string") {
+        socketRequestIds.add(requestId);
+        inFlightRequests.add(requestId);
+      }
       server.send(message);
     });
 
     server.onMessage((message) => {
+      const envelope = parseJson(message) as { type?: unknown } | null;
       const sessionMessage = getSessionMessage(message);
+      const responsePayload = sessionMessage?.payload as { requestId?: unknown } | undefined;
+      const settleOutbound = () => {
+        if (envelope?.type === "pong" && socketPings > 0) {
+          socketPings -= 1;
+          inFlightPings = Math.max(0, inFlightPings - 1);
+          notifyIfSettled();
+        } else if (
+          typeof responsePayload?.requestId === "string" &&
+          socketRequestIds.delete(responsePayload.requestId)
+        ) {
+          inFlightRequests.delete(responsePayload.requestId);
+          notifyIfSettled();
+        }
+      };
       const subPayload =
         sessionMessage?.type === "session.events.set_subscription.response"
           ? (sessionMessage.payload as
@@ -325,6 +361,7 @@ export async function installUsageReportsFixture(
         });
         socketSubIds.add(subPayload.subscriptionId);
         ws.send(message);
+        settleOutbound();
         usageReportSubCounter.increment();
         return;
       }
@@ -344,10 +381,12 @@ export async function installUsageReportsFixture(
         usageScopeCounts.set(scope.agentId, (usageScopeCounts.get(scope.agentId) ?? 0) + 1);
         // The app must hold the new scope before a test acts on it.
         ws.send(serverInfo ?? message);
+        settleOutbound();
         usageScopeCounter(scope.agentId).increment();
         return;
       }
       ws.send(serverInfo ?? message);
+      settleOutbound();
     });
   });
 
@@ -377,5 +416,11 @@ export async function installUsageReportsFixture(
       await action();
       await usageScopeCounter(agentId).waitFor(next);
     },
+    waitForSettledTransport: () =>
+      inFlightRequests.size === 0 && inFlightPings === 0
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            settledWaiters.add(resolve);
+          }),
   };
 }

@@ -1,6 +1,6 @@
 import {
   DaemonConnectionTestError,
-  getConnectionAuthFailureReason,
+  getConnectionHelloRejection,
 } from "@/utils/test-daemon-connection";
 
 interface ConnectionFailureLabels {
@@ -73,7 +73,7 @@ export function buildConnectionFailureCopy(input: {
   const rawLower = raw?.toLowerCase() ?? "";
   let detail: string | null = null;
 
-  if (getConnectionAuthFailureReason(error)) {
+  if (getConnectionHelloRejection(error)) {
     detail = error instanceof Error ? error.message : raw;
   } else if (rawLower.includes("timed out")) {
     detail = labels.timedOut;

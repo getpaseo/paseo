@@ -46,6 +46,9 @@ export function cloneQueuedMessage(record: PersistedQueuedMessage): PersistedQue
     held: record.held,
     state: record.state,
   };
+  if (record.author !== undefined) {
+    cloned.author = structuredClone(record.author);
+  }
   if (record.sessionMode !== undefined) {
     cloned.sessionMode = record.sessionMode;
   }
@@ -156,6 +159,7 @@ export function enqueueIntoQueue(
     urgency: input.urgency,
     held: input.held,
     state: "queued",
+    ...(input.author !== undefined ? { author: structuredClone(input.author) } : {}),
     ...(input.sessionMode !== undefined ? { sessionMode: input.sessionMode } : {}),
     ...(input.providerSwitch !== undefined
       ? { providerSwitch: structuredClone(input.providerSwitch) }
@@ -319,6 +323,32 @@ export function markHeldInQueue(
     nextState: { nextSeq: current.nextSeq, items: nextItems },
     changed: true,
     result: nextItems.map(cloneQueuedMessage),
+  };
+}
+
+export function clearHeldInQueue(current: RecipientQueueState): TransitionOutcome<void> {
+  if (current.items.length === 0) {
+    return { nextState: current, changed: false, result: undefined };
+  }
+
+  let changed = false;
+  const nextItems = current.items.map((item) => {
+    const copy = cloneQueuedMessage(item);
+    if (copy.held) {
+      copy.held = false;
+      changed = true;
+    }
+    return copy;
+  });
+
+  if (!changed) {
+    return { nextState: current, changed: false, result: undefined };
+  }
+
+  return {
+    nextState: { nextSeq: current.nextSeq, items: nextItems },
+    changed: true,
+    result: undefined,
   };
 }
 

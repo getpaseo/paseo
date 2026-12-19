@@ -1,0 +1,419 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import pino from "pino";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { getLocalSpeechModelDir, type LocalSpeechModelId } from "./models.js";
+import { engineFiles, getSherpaOnnxModelSpec } from "./sherpa/model-catalog.js";
+import type { SherpaOnnxNodeModule } from "./sherpa/sherpa-onnx-node-loader.js";
+import { LocalSpeechWorkerRuntime } from "./worker-runtime.js";
+import type {
+  LocalSpeechWorkerConfig,
+  LocalSpeechWorkerToParentMessage,
+} from "./worker-protocol.js";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function makeRootWithKoreanSegment(): string {
+  const root = mkdtempSync(path.join(tmpdir(), "paseo-worker-runtime-"));
+  tempDirs.push(root);
+  return root;
+}
+
+function populateDummyModel(modelsDir: string, modelId: LocalSpeechModelId): void {
+  const spec = getSherpaOnnxModelSpec(modelId);
+  const modelDir = getLocalSpeechModelDir(modelsDir, modelId);
+  mkdirSync(modelDir, { recursive: true });
+  for (const rel of engineFiles(spec.engine)) {
+    const target = path.join(modelDir, rel);
+    if (rel.includes(".")) {
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, "dummy");
+    } else {
+      mkdirSync(target, { recursive: true });
+    }
+  }
+}
+
+function collectStrings(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(collectStrings);
+  if (value && typeof value === "object") {
+    return Object.values(value).flatMap(collectStrings);
+  }
+  return [];
+}
+
+describe("LocalSpeechWorkerRuntime", () => {
+  it("chdirs into non-ASCII modelsDir and passes pure ASCII relative paths for STT, VAD, and TTS", async () => {
+    const parentCwdBefore = process.cwd();
+    const root = makeRootWithKoreanSegment();
+    const modelsDir = path.join(root, "한글사용자", ".paseo", "models", "local-speech");
+    populateDummyModel(modelsDir, "parakeet-tdt-0.6b-v2-int8");
+    populateDummyModel(modelsDir, "piper-en-us-libritts-r");
+
+    const observedChdirs: string[] = [];
+    const capturedRecognizerConfigs: unknown[] = [];
+    const capturedTtsConfigs: unknown[] = [];
+    const capturedVadConfigs: unknown[] = [];
+
+    // Use a lightweight virtual cwd tracker so the Vitest process cwd never drifts,
+    // while verifying the runtime creates missing files relative to the chdir target.
+    let virtualCwd = parentCwdBefore;
+    const fakeNative: SherpaOnnxNodeModule = {
+      OfflineRecognizer: class {
+        config = { featConfig: { sampleRate: 16000 } };
+        constructor(config: unknown) {
+          capturedRecognizerConfigs.push(config);
+        }
+        createStream() {
+          return { acceptWaveform() {}, free() {} };
+        }
+        decode() {}
+        getResult() {
+          return { text: "" };
+        }
+        free() {}
+      } as unknown as SherpaOnnxNodeModule["OfflineRecognizer"],
+      OfflineTts: class {
+        sampleRate = 22050;
+        constructor(config: unknown) {
+          capturedTtsConfigs.push(config);
+        }
+        async generateAsync() {
+          return { samples: Float32Array.from([0, 0.25]), sampleRate: 22050 };
+        }
+        free() {}
+      } as unknown as SherpaOnnxNodeModule["OfflineTts"],
+      Vad: class {
+        constructor(config: unknown) {
+          capturedVadConfigs.push(config);
+        }
+        acceptWaveform() {}
+        isDetected() {
+          return false;
+        }
+        isEmpty() {
+          return true;
+        }
+        flush() {}
+        reset() {}
+      } as unknown as SherpaOnnxNodeModule["Vad"],
+      CircularBuffer: class {
+        push() {}
+        get() {
+          return new Float32Array(0);
+        }
+        pop() {}
+        size() {
+          return 0;
+        }
+        head() {
+          return 0;
+        }
+        reset() {}
+      } as unknown as SherpaOnnxNodeModule["CircularBuffer"],
+    };
+
+    const events: LocalSpeechWorkerToParentMessage[] = [];
+    const runtime = new LocalSpeechWorkerRuntime({
+      logger: pino({ level: "silent" }),
+      sendToParent: (msg) => events.push(msg),
+      loadNative: () => fakeNative,
+      fileExists: (filePath) => {
+        const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(virtualCwd, filePath);
+        return resolved.startsWith(modelsDir) && existsSync(resolved);
+      },
+      chdir: (dir) => {
+        observedChdirs.push(dir);
+        virtualCwd = dir;
+      },
+      ensureVadModel: async (dir) => path.join(dir, "silero-vad", "silero_vad.onnx"),
+    });
+
+    const config: LocalSpeechWorkerConfig = {
+      modelsDir,
+      voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
+      dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
+      voiceTtsModel: "piper-en-us-libritts-r",
+    };
+
+    await runtime.handleRequest({
+      type: "session.create",
+      requestId: "req-stt",
+      config,
+      sessionId: "s-stt",
+      kind: "dictationStt",
+    });
+
+    await runtime.handleRequest({
+      type: "session.create",
+      requestId: "req-vad",
+      config,
+      sessionId: "s-vad",
+      kind: "vad",
+    });
+
+    await runtime.handleRequest({
+      type: "tts.synthesize",
+      requestId: "req-tts",
+      config,
+      text: "Hello world",
+    });
+
+    expect(observedChdirs).toEqual([modelsDir]);
+
+    expect(capturedRecognizerConfigs[0]).toMatchObject({
+      modelConfig: {
+        transducer: {
+          encoder: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/encoder.int8.onnx",
+          decoder: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/decoder.int8.onnx",
+          joiner: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/joiner.int8.onnx",
+        },
+        tokens: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/tokens.txt",
+      },
+    });
+
+    expect(capturedVadConfigs[0]).toMatchObject({
+      sileroVad: {
+        model: "silero-vad/silero_vad.onnx",
+      },
+    });
+
+    expect(capturedTtsConfigs[0]).toMatchObject({
+      model: {
+        vits: {
+          model: "vits-piper-en_US-libritts_r-medium-int8/en_US-libritts_r-medium.onnx",
+          tokens: "vits-piper-en_US-libritts_r-medium-int8/tokens.txt",
+          dataDir: "vits-piper-en_US-libritts_r-medium-int8/espeak-ng-data",
+        },
+      },
+    });
+
+    for (const cfg of [
+      ...capturedRecognizerConfigs,
+      ...capturedVadConfigs,
+      ...capturedTtsConfigs,
+    ]) {
+      for (const str of collectStrings(cfg)) {
+        expect(str).not.toContain("한글사용자");
+      }
+    }
+
+    expect(process.cwd()).toBe(parentCwdBefore);
+    runtime.dispose();
+  });
+
+  it("creates missing modelsDir before chdir, handles multi-lang Kokoro ruleFsts, and falls back when VAD provisioning fails", async () => {
+    const root = makeRootWithKoreanSegment();
+    const missingModelsDir = path.join(root, "한글사용자", "custom-missing-models");
+    const customModelsDirB = path.join(root, "한글사용자", "custom-models-b");
+    populateDummyModel(customModelsDirB, "kokoro-int8-multi-lang-v1_1");
+
+    const chdirCalls: string[] = [];
+    const mkdirCalls: string[] = [];
+    const vadConfigs: unknown[] = [];
+    const ttsConfigs: unknown[] = [];
+    let virtualCwd = process.cwd();
+
+    const fakeNative: SherpaOnnxNodeModule = {
+      OfflineRecognizer: class {
+        free() {}
+      } as unknown as SherpaOnnxNodeModule["OfflineRecognizer"],
+      OfflineTts: class {
+        sampleRate = 24000;
+        constructor(config: unknown) {
+          ttsConfigs.push(config);
+        }
+        async generateAsync() {
+          return { samples: Float32Array.from([0.1, -0.1]), sampleRate: 24000 };
+        }
+        free() {}
+      } as unknown as SherpaOnnxNodeModule["OfflineTts"],
+      Vad: class {
+        constructor(config: unknown) {
+          vadConfigs.push(config);
+        }
+        acceptWaveform() {}
+        isDetected() {
+          return false;
+        }
+        isEmpty() {
+          return true;
+        }
+        flush() {}
+        reset() {}
+      } as unknown as SherpaOnnxNodeModule["Vad"],
+      CircularBuffer: class {
+        push() {}
+        get() {
+          return new Float32Array(0);
+        }
+        pop() {}
+        size() {
+          return 0;
+        }
+        head() {
+          return 0;
+        }
+        reset() {}
+      } as unknown as SherpaOnnxNodeModule["CircularBuffer"],
+    };
+
+    const runtime = new LocalSpeechWorkerRuntime({
+      logger: pino({ level: "silent" }),
+      sendToParent: () => {},
+      loadNative: () => fakeNative,
+      mkdirSync: (dir, opts) => {
+        mkdirCalls.push(dir);
+        mkdirSync(dir, opts);
+      },
+      chdir: (dir) => {
+        chdirCalls.push(dir);
+        virtualCwd = dir;
+      },
+      fileExists: (filePath) => {
+        const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(virtualCwd, filePath);
+        return existsSync(resolved);
+      },
+      ensureVadModel: async () => {
+        throw new Error("read-only modelsDir");
+      },
+    });
+
+    const configA: LocalSpeechWorkerConfig = {
+      modelsDir: missingModelsDir,
+      voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
+      dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
+      voiceTtsModel: "kokoro-en-v0_19",
+    };
+
+    // VAD provisioning fails -> falls back to bundled asset without throwing out-of-root error
+    await runtime.handleRequest({
+      type: "session.create",
+      requestId: "req-vad-fallback",
+      config: configA,
+      sessionId: "s-vad-fallback",
+      kind: "vad",
+    });
+
+    expect(mkdirCalls).toEqual([missingModelsDir]);
+    expect(chdirCalls).toEqual([missingModelsDir]);
+    expect((vadConfigs[0] as { sileroVad: { model: string } }).sileroVad.model).toMatch(
+      /silero_vad\.onnx$/,
+    );
+
+    // Switching to a second custom modelsDir re-chdirs and resolves multi-lang Kokoro relative paths
+    await runtime.handleRequest({
+      type: "tts.synthesize",
+      requestId: "req-tts-b",
+      config: {
+        ...configA,
+        modelsDir: customModelsDirB,
+        voiceTtsModel: "kokoro-int8-multi-lang-v1_1",
+      },
+      text: "Hello",
+    });
+
+    expect(chdirCalls).toEqual([missingModelsDir, customModelsDirB]);
+    expect(ttsConfigs[0]).toMatchObject({
+      model: {
+        kokoro: {
+          model: "kokoro-int8-multi-lang-v1_1/model.int8.onnx",
+          voices: "kokoro-int8-multi-lang-v1_1/voices.bin",
+          tokens: "kokoro-int8-multi-lang-v1_1/tokens.txt",
+          dataDir: "kokoro-int8-multi-lang-v1_1/espeak-ng-data",
+          lexicon:
+            "kokoro-int8-multi-lang-v1_1/lexicon-us-en.txt,kokoro-int8-multi-lang-v1_1/lexicon-zh.txt",
+          dictDir: "kokoro-int8-multi-lang-v1_1/dict",
+        },
+      },
+      ruleFsts:
+        "kokoro-int8-multi-lang-v1_1/date-zh.fst,kokoro-int8-multi-lang-v1_1/phone-zh.fst,kokoro-int8-multi-lang-v1_1/number-zh.fst",
+    });
+
+    runtime.dispose();
+  });
+
+  it("falls back to bundled Silero VAD when modelsDir cannot be created or entered", async () => {
+    const vadConfigs: unknown[] = [];
+    const fakeNative: SherpaOnnxNodeModule = {
+      OfflineRecognizer: class {
+        free() {}
+      } as unknown as SherpaOnnxNodeModule["OfflineRecognizer"],
+      Vad: class {
+        constructor(config: unknown) {
+          vadConfigs.push(config);
+        }
+        acceptWaveform() {}
+        isDetected() {
+          return false;
+        }
+        isEmpty() {
+          return true;
+        }
+        flush() {}
+        reset() {}
+      } as unknown as SherpaOnnxNodeModule["Vad"],
+      CircularBuffer: class {
+        push() {}
+        get() {
+          return new Float32Array(0);
+        }
+        pop() {}
+        size() {
+          return 0;
+        }
+        head() {
+          return 0;
+        }
+        reset() {}
+      } as unknown as SherpaOnnxNodeModule["CircularBuffer"],
+    };
+
+    const responses: LocalSpeechWorkerToParentMessage[] = [];
+    const runtime = new LocalSpeechWorkerRuntime({
+      logger: pino({ level: "silent" }),
+      sendToParent: (msg) => responses.push(msg),
+      loadNative: () => fakeNative,
+      mkdirSync: () => {
+        throw new Error("EROFS: read-only file system");
+      },
+      chdir: () => {
+        throw new Error("should not chdir when mkdir fails");
+      },
+    });
+
+    await runtime.handleMessage({
+      type: "session.create",
+      requestId: "req-vad-ro",
+      config: {
+        modelsDir: "/readonly/한글사용자/models",
+        voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
+        dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
+        voiceTtsModel: "kokoro-en-v0_19",
+      },
+      sessionId: "s-vad-ro",
+      kind: "vad",
+    });
+
+    expect(responses).toContainEqual({
+      type: "response",
+      requestId: "req-vad-ro",
+      ok: true,
+      result: { requiredSampleRate: 16000 },
+    });
+    expect((vadConfigs[0] as { sileroVad: { model: string } }).sileroVad.model).toMatch(
+      /silero_vad\.onnx$/,
+    );
+
+    runtime.dispose();
+  });
+});

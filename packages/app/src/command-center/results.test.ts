@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { CommandCenterContribution } from "./contributions";
-import { COMMAND_CENTER_LIST_METRICS } from "./list-metrics";
+import { getCommandCenterListMetrics } from "./list-metrics";
 import {
   buildContributionSections,
   joinSubtitleParts,
   moveActiveResultId,
+  moveForArrowKey,
   PINNED_SECTION_BAND,
   preserveActiveResultId,
   projectCommandCenterRows,
@@ -139,7 +140,7 @@ function sectionResultIds(sections: ReturnType<typeof buildContributionSections>
   return ids;
 }
 
-const metrics = COMMAND_CENTER_LIST_METRICS.desktop;
+const metrics = getCommandCenterListMetrics(14, false);
 
 describe("Command Center result projection", () => {
   it("query-gates model choices and creates one flat row index", () => {
@@ -221,6 +222,66 @@ describe("Command Center result projection", () => {
       metrics.threeLineRow,
     ]);
     expect(metrics.threeLineRow).toBeGreaterThan(metrics.twoLineRow);
+  });
+
+  it("reads from the field up on a phone: each label above its rows, the rule above every label but the top one", () => {
+    const sections = [
+      {
+        id: "best",
+        band: PINNED_SECTION_BAND,
+        rank: 0,
+        title: "Workspaces",
+        results: [workspace("workspace:best"), workspace("workspace:runner-up")],
+      },
+      {
+        id: "other",
+        band: PINNED_SECTION_BAND,
+        rank: 1,
+        title: "Actions",
+        results: [workspace("workspace:other")],
+      },
+    ];
+    const describeRows = (direction: "top-down" | "bottom-up") =>
+      projectCommandCenterRows(sections, metrics, direction).rows.map((row) =>
+        row.kind === "section" ? `${row.key}${row.divider ? " +rule" : ""}` : row.key,
+      );
+
+    expect(describeRows("top-down")).toEqual([
+      "section:best",
+      "workspace:best",
+      "workspace:runner-up",
+      "section:other +rule",
+      "workspace:other",
+    ]);
+    // Data order starts at the field; the list draws it flipped, so this reads bottom to top.
+    expect(describeRows("bottom-up")).toEqual([
+      "workspace:best",
+      "workspace:runner-up",
+      "section:best +rule",
+      "workspace:other",
+      "section:other",
+    ]);
+
+    const bottomUp = projectCommandCenterRows(sections, metrics, "bottom-up");
+    const twoLine = metrics.twoLineRow;
+    const bestLabel = metrics.sectionDivider + metrics.sectionTitle;
+    expect(bottomUp.offsets).toEqual([
+      0,
+      twoLine,
+      2 * twoLine,
+      2 * twoLine + bestLabel,
+      3 * twoLine + bestLabel,
+    ]);
+    // The best match is the first selectable row and sits at the field's offset.
+    expect(bottomUp.selectableResults[0].id).toBe("workspace:best");
+    expect(bottomUp.offsets[bottomUp.rowIndexByResultId.get("workspace:best")!]).toBe(0);
+  });
+
+  it("moves the selection away from the field with the arrow that points away from it", () => {
+    expect(moveForArrowKey("top-down", "ArrowDown")).toBe("next");
+    expect(moveForArrowKey("top-down", "ArrowUp")).toBe("previous");
+    expect(moveForArrowKey("bottom-up", "ArrowUp")).toBe("next");
+    expect(moveForArrowKey("bottom-up", "ArrowDown")).toBe("previous");
   });
 
   it("preserves active selection by id and falls back to the first result", () => {
@@ -352,6 +413,21 @@ describe("Command Center relevance ordering", () => {
 
     // "Settings" is a prefix match; "Reset device" only matches mid-word.
     expect(sectionResultIds(sections)).toEqual(["settings", "reset"]);
+  });
+
+  it("hands back the same row for a contribution on every keystroke while ranking it anew", () => {
+    const contributions = [
+      action({ id: "reset", group: "actions", groupRank: 0, rank: 0, title: "Reset device" }),
+      action({ id: "settings", group: "actions", groupRank: 0, rank: 1, title: "Settings" }),
+    ];
+    const rowsFor = (query: string) => buildContributionSections(contributions, query)[0]!.results;
+
+    const browsing = rowsFor("");
+    const searching = rowsFor("set");
+    expect(browsing.map((row) => row.id)).toEqual(["reset", "settings"]);
+    expect(searching.map((row) => row.id)).toEqual(["settings", "reset"]);
+    expect(searching[0]).toBe(browsing[1]);
+    expect(searching[1]).toBe(browsing[0]);
   });
 
   it("breaks an equal-score tie with registry order, not alphabetically", () => {
@@ -628,11 +704,36 @@ describe("Command Center query tokenization", () => {
       ).toEqual(["label:design", "schedules"]);
     }
   });
+
+  it("matches hidden keywords by contiguous substring and rejects scattered invisible subsequences", () => {
+    const rows = [
+      choice({
+        id: "pi-haiku",
+        group: "models",
+        groupRank: 0,
+        path: ["Pi", "Claude Haiku Latest"],
+        keywords: ["litellm/anthropic/claude-haiku-latest"],
+      }),
+      choice({
+        id: "mock-ten",
+        group: "models",
+        groupRank: 0,
+        path: ["Mock Load Test", "Ten second stream"],
+        keywords: ["ten-second-stream"],
+      }),
+    ];
+
+    // "ten" should NOT match hidden keyword "litellm/anthropic/claude-haiku-latest" via scattered letters.
+    expect(sectionResultIds(buildContributionSections(rows, "ten"))).toEqual(["mock-ten"]);
+
+    // Contiguous substrings in hidden keywords (like "anthropic" or "litellm") still match.
+    expect(sectionResultIds(buildContributionSections(rows, "anthropic"))).toEqual(["pi-haiku"]);
+  });
 });
 
 describe("workspace ranking", () => {
   const rank = (rows: readonly CommandCenterWorkspaceResult[], query: string) =>
-    createWorkspaceRanker()(rows, query).map((row) => row.id);
+    createWorkspaceRanker()({ workspaces: rows, query }).map((row) => row.id);
 
   it("puts the best match first even when it sorts last alphabetically", () => {
     const rows = [

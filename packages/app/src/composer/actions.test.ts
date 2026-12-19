@@ -1,4 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { createAgentQueueModel } from "@/agent-queue/model";
+import { createLocalFileAttachmentStore } from "@/attachments/local-file-attachment-store";
+import { queuedItem, startAgentQueueDaemon } from "@/test/agent-queue-daemon";
+import { garbageCollectAttachments, persistAttachmentFromBytes } from "@/attachments/service";
+import { __setAttachmentStoreForTests } from "@/attachments/store";
+import { createTestAttachmentFileSystem } from "@/attachments/test-attachment-file-system";
 import type {
   AgentAttachment,
   ForgeSearchItem,
@@ -320,7 +326,6 @@ describe("cancelComposerAgent", () => {
     client: ComposerCancelClient & { canceledIds: string[] };
     agentId: string;
     isAgentRunning: boolean;
-    isCancellingAgent: boolean;
     isConnected: boolean;
   } {
     const canceledIds: string[] = [];
@@ -333,17 +338,23 @@ describe("cancelComposerAgent", () => {
       },
       agentId: "agent",
       isAgentRunning: true,
-      isCancellingAgent: false,
       isConnected: true,
     };
   }
 
-  it("returns the cancel request when the agent is running, connected, and not already canceling", async () => {
+  it("returns the cancel request when the agent is running and connected", async () => {
     const input = baseInput();
     const result = cancelComposerAgent(input);
     expect(result).not.toBeNull();
     await result;
     expect(input.client.canceledIds).toEqual(["agent"]);
+  });
+
+  it("allows a second cancel request while the first is still running", async () => {
+    const input = baseInput();
+    await cancelComposerAgent(input);
+    await cancelComposerAgent(input);
+    expect(input.client.canceledIds).toEqual(["agent", "agent"]);
   });
 
   it("returns a rejected cancel request to the composer", async () => {
@@ -359,13 +370,6 @@ describe("cancelComposerAgent", () => {
   it("does nothing when the agent is not running", () => {
     const input = baseInput();
     const result = cancelComposerAgent({ ...input, isAgentRunning: false });
-    expect(result).toBeNull();
-    expect(input.client.canceledIds).toEqual([]);
-  });
-
-  it("does nothing when the agent is already being canceled", () => {
-    const input = baseInput();
-    const result = cancelComposerAgent({ ...input, isCancellingAgent: true });
     expect(result).toBeNull();
     expect(input.client.canceledIds).toEqual([]);
   });
@@ -442,6 +446,43 @@ describe("pickAndPersistImages", () => {
 });
 
 describe("dispatchComposerAgentMessage", () => {
+  it("awaits waitForAgentArchiveSettled before calling sendAgentMessage", async () => {
+    const events: string[] = [];
+    const baseClient = createFakeSendClient();
+    const client: typeof baseClient = {
+      ...baseClient,
+      sendAgentMessage: async (...args) => {
+        events.push("send");
+        return baseClient.sendAgentMessage(...args);
+      },
+    };
+    const stream = createFakeStream();
+    let resolveSettled!: () => void;
+    const settledPromise = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+
+    const dispatchPromise = dispatchComposerAgentMessage({
+      client,
+      agentId: "agent-reopened",
+      text: "follow up after reopen",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: stream,
+      waitForAgentArchiveSettled: () => settledPromise,
+    });
+
+    setTimeout(() => {
+      events.push("settled");
+      resolveSettled();
+    }, 0);
+
+    await dispatchPromise;
+    expect(events).toEqual(["settled", "send"]);
+    expect(client.calls).toHaveLength(1);
+    expect(client.calls[0]?.agentId).toBe("agent-reopened");
+  });
+
   it("forwards the configured active-turn intent without provider capability checks", async () => {
     const client = createFakeSendClient();
     const stream = createFakeStream();
@@ -459,31 +500,62 @@ describe("dispatchComposerAgentMessage", () => {
     expect(client.calls[0]?.options.activeTurnBehavior).toBe("steer");
   });
 
-  it("stamps only a steer optimistic row with the daemon active turn ID", async () => {
-    const client = createFakeSendClient();
-    const stream = createFakeStream();
+  it("never stamps a client-guessed turnId on optimistic user messages", async () => {
+    const steerClient = createFakeSendClient();
+    const steerStream = createFakeStream();
     await dispatchComposerAgentMessage({
-      client,
+      client: steerClient,
       agentId: "agent",
       text: "hello",
       attachments: [],
       uploadImages: async () => [],
-      submission: stream,
+      submission: steerStream,
       activeTurnBehavior: "steer",
-      activeTurnId: "turn-1",
     });
-    expect(stream.tail.get("agent")?.[0]).toMatchObject({ turnId: "turn-1" });
-    const legacy = createFakeStream();
+    expect(steerStream.tail.get("agent")?.[0]?.turnId).toBeUndefined();
+    expect(steerClient.calls[0]?.options.activeTurnBehavior).toBe("steer");
+
+    const slashStream = createFakeStream();
     await dispatchComposerAgentMessage({
-      client,
-      agentId: "legacy",
-      text: "hello",
+      client: createFakeSendClient(),
+      agentId: "claude-agent",
+      text: "  /compact  ",
       attachments: [],
       uploadImages: async () => [],
-      submission: legacy,
+      submission: slashStream,
       activeTurnBehavior: "steer",
     });
-    expect(legacy.tail.get("legacy")?.[0]?.turnId).toBeUndefined();
+    expect(slashStream.tail.get("claude-agent")?.[0]?.turnId).toBeUndefined();
+
+    const interruptStream = createFakeStream();
+    await dispatchComposerAgentMessage({
+      client: createFakeSendClient(),
+      agentId: "codex-agent",
+      text: "interrupt this turn",
+      attachments: [],
+      uploadImages: async () => [],
+      submission: interruptStream,
+      activeTurnBehavior: "interrupt",
+    });
+    expect(interruptStream.tail.get("codex-agent")?.[0]?.turnId).toBeUndefined();
+  });
+
+  it("rolls back optimistic steer message cleanly on host rejection", async () => {
+    const rejection = new Error("Host rejected mid-turn prompt");
+    const stream = createFakeStream();
+    await expect(
+      dispatchComposerAgentMessage({
+        client: createFakeSendClient({ rejection }),
+        agentId: "acp-agent",
+        text: "rejected follow-up",
+        attachments: [],
+        uploadImages: async () => [],
+        submission: stream,
+        activeTurnBehavior: "steer",
+      }),
+    ).rejects.toBe(rejection);
+    expect(stream.head.get("acp-agent")).toEqual([]);
+    expect(stream.tail.get("acp-agent") ?? []).toEqual([]);
   });
 
   it("removes the submitted prompt when the host rejects it", async () => {
@@ -739,6 +811,94 @@ describe("dispatchComposerAgentMessage", () => {
 });
 
 describe("enqueueComposerAgentMessage", () => {
+  it("awaits archive settlement before sending a queued message", async () => {
+    const events: string[] = [];
+    const baseClient = createFakeSendClient();
+    const client: typeof baseClient = {
+      ...baseClient,
+      sendAgentMessage: async (...args) => {
+        events.push("send");
+        return baseClient.sendAgentMessage(...args);
+      },
+    };
+    let resolveSettled!: () => void;
+    const settledPromise = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+
+    const enqueuePromise = enqueueComposerAgentMessage({
+      client,
+      agentId: "agent-reopened",
+      text: "follow up after reopen",
+      attachments: [],
+      waitForAgentArchiveSettled: () => settledPromise,
+    });
+
+    setTimeout(() => {
+      events.push("settled");
+      resolveSettled();
+    }, 0);
+
+    await enqueuePromise;
+    expect(events).toEqual(["settled", "send"]);
+    expect(client.calls).toHaveLength(1);
+    expect(client.calls[0]?.agentId).toBe("agent-reopened");
+  });
+
+  it("keeps all queued images available when garbage collection runs during upload", async () => {
+    const fileSystem = createTestAttachmentFileSystem();
+    const store = createLocalFileAttachmentStore({
+      storageType: "native-file",
+      baseDirectoryName: "attachments",
+      fileSystem,
+      resolvePreviewUrl: async (attachment) => attachment.storageKey,
+    });
+    __setAttachmentStoreForTests(store);
+    try {
+      const first = await persistAttachmentFromBytes({
+        id: "first",
+        bytes: new Uint8Array([1]),
+        mimeType: "image/png",
+      });
+      const second = await persistAttachmentFromBytes({
+        id: "second",
+        bytes: new Uint8Array([2]),
+        mimeType: "image/png",
+      });
+      const client = createFakeSendClient();
+
+      await enqueueComposerAgentMessage({
+        client: {
+          ...client,
+          async uploadFile(input) {
+            if (client.uploadCalls.length === 0) {
+              // Draft has already been cleared before the queue action runs.
+              await garbageCollectAttachments({ referencedIds: new Set() });
+            }
+            return await client.uploadFile(input);
+          },
+        },
+        agentId: "agent",
+        text: "follow up",
+        attachments: [
+          { kind: "image", metadata: first },
+          { kind: "image", metadata: second },
+        ],
+      });
+
+      expect(client.uploadCalls.map(({ bytes }) => Array.from(bytes))).toEqual([[1], [2]]);
+      expect(client.calls[0]?.options).toMatchObject({
+        activeTurnBehavior: "queue",
+        attachments: [{ role: "image" }, { role: "image" }],
+      });
+
+      await garbageCollectAttachments({ referencedIds: new Set() });
+      expect(fileSystem.files.size).toBe(0);
+    } finally {
+      __setAttachmentStoreForTests(null);
+    }
+  });
+
   it("hands a trimmed message to the host queue without adding a timeline row", async () => {
     const client = createFakeSendClient();
     const review = reviewWorkspaceAttachment("Queued review.");
@@ -840,8 +1000,6 @@ describe("enqueueComposerAgentMessage", () => {
   });
 
   it("shows an optimistic row immediately during upload and send, disables it while pending, and reconciles or rolls back cleanly", async () => {
-    const { createAgentQueueModel } = await import("@/agent-queue/model");
-    const { queuedItem, startAgentQueueDaemon } = await import("@/test/agent-queue-daemon");
     const daemon = await startAgentQueueDaemon();
     try {
       await daemon.publish("agent", {

@@ -101,7 +101,7 @@ describe("shouldAdmitAppUpdate", () => {
     expect(admitsStable({ ageHours: -48, bucket: MAX_BUCKET, rolloutHours: 0 })).toBe(true);
   });
 
-  it("admits beta, missing rollout hours, and a missing or unparseable release date", () => {
+  it("admits Nightly, missing rollout hours, and a missing or unparseable release date", () => {
     const base = {
       intent: "automatic" as const,
       rolloutHours: 18,
@@ -110,7 +110,7 @@ describe("shouldAdmitAppUpdate", () => {
       bucket: MAX_BUCKET,
     };
 
-    expect(shouldAdmitAppUpdate({ ...base, channel: "beta" })).toBe(true);
+    expect(shouldAdmitAppUpdate({ ...base, channel: "nightly" })).toBe(true);
     expect(shouldAdmitAppUpdate({ ...base, channel: "stable", rolloutHours: undefined })).toBe(
       true,
     );
@@ -167,7 +167,7 @@ describe("isPacedRelease", () => {
     expect(isPacedRelease({ channel: "stable", rolloutHours: 0.5 })).toBe(true);
     expect(isPacedRelease({ channel: "stable", rolloutHours: 0 })).toBe(false);
     expect(isPacedRelease({ channel: "stable", rolloutHours: undefined })).toBe(false);
-    expect(isPacedRelease({ channel: "beta", rolloutHours: 18 })).toBe(false);
+    expect(isPacedRelease({ channel: "nightly", rolloutHours: 18 })).toBe(false);
   });
 });
 

@@ -1,6 +1,7 @@
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { WorkspaceFileTabTarget } from "@/workspace/file-open";
+import { parseWorkspaceRef, workspaceRefFromKey } from "@/workspace/ref";
 
 export interface WorkspaceDraftTabSetup {
   provider: AgentProvider;
@@ -24,6 +25,8 @@ export type PluginWorkspaceTabTarget =
       pluginId: string;
       panelId: string;
       context: "workspace";
+      params?: Record<string, string | number>;
+      identityKey?: string;
     }
   | {
       kind: "plugin";
@@ -31,6 +34,8 @@ export type PluginWorkspaceTabTarget =
       panelId: string;
       context: "agent";
       agentId: string;
+      params?: Record<string, string | number>;
+      identityKey?: string;
     };
 
 export type WorkspaceTabTarget =
@@ -60,24 +65,13 @@ export function buildWorkspaceTabPersistenceKey(input: {
   serverId: string;
   workspaceId: string;
 }): string | null {
-  const serverId = input.serverId.trim();
-  const workspaceId = input.workspaceId.trim();
-  if (!serverId || !workspaceId) {
-    return null;
-  }
-  return `${serverId}:${workspaceId}`;
+  return parseWorkspaceRef(input)?.key ?? null;
 }
 
 /** The inverse of {@link buildWorkspaceTabPersistenceKey}. Server ids contain no colon. */
 export function parseWorkspaceTabPersistenceKey(
   workspaceKey: string,
 ): { serverId: string; workspaceId: string } | null {
-  const separator = workspaceKey.indexOf(":");
-  if (separator <= 0 || separator === workspaceKey.length - 1) {
-    return null;
-  }
-  return {
-    serverId: workspaceKey.slice(0, separator),
-    workspaceId: workspaceKey.slice(separator + 1),
-  };
+  const ref = workspaceRefFromKey(workspaceKey);
+  return ref ? { serverId: ref.serverId, workspaceId: ref.workspaceId } : null;
 }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CheckoutStatusUpdate } from "@getpaseo/protocol/messages";
 import {
@@ -119,6 +119,18 @@ describe("fetchCheckoutStatus", () => {
     expect(client.getCheckoutStatus).toHaveBeenCalledExactlyOnceWith(cwd);
   });
 
+  it("normalizes a Windows cwd at the cache boundary", async () => {
+    const windowsCwd = String.raw`C:\repo`;
+    const client = {
+      getCheckoutStatus: vi.fn(async () => checkoutStatus({ cwd: windowsCwd })),
+    };
+
+    const result = await fetchCheckoutStatus({ client, serverId, cwd: "C:/repo" });
+
+    expect(result.cwd).toBe("C:/repo");
+    expect(client.getCheckoutStatus).toHaveBeenCalledExactlyOnceWith("C:/repo");
+  });
+
   it("keeps a manual working-diff comparison when the fetched dirty state flips", async () => {
     selectBaseComparison();
     const client = { getCheckoutStatus: vi.fn(async () => checkoutStatus({ isDirty: false })) };
@@ -161,6 +173,32 @@ describe("ensureCheckoutStatus", () => {
     expect(result.currentBranch).toBe("feature/current");
     expect(client.getCheckoutStatus).toHaveBeenCalledExactlyOnceWith(cwd);
   });
+  it("reuses cached status across mismatched Windows path spellings", async () => {
+    const queryClient = createQueryClient();
+    const fetched = checkoutStatus({
+      cwd: "f:\\repo",
+      currentBranch: "feature/current",
+      isDirty: true,
+    });
+    const client = { getCheckoutStatus: vi.fn(async () => fetched) };
+
+    const first = await ensureCheckoutStatus({
+      queryClient,
+      client,
+      serverId,
+      cwd: "f:/repo",
+    });
+    const second = await ensureCheckoutStatus({
+      queryClient,
+      client,
+      serverId,
+      cwd: "F:\\repo\\",
+    });
+
+    expect(first.cwd).toBe("F:/repo");
+    expect(second).toEqual(first);
+    expect(client.getCheckoutStatus).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("applyCheckoutStatusUpdateFromEvent", () => {
@@ -175,6 +213,239 @@ describe("applyCheckoutStatusUpdateFromEvent", () => {
     });
 
     expect(queryClient.getQueryData(checkoutStatusQueryKey(serverId, cwd))).toEqual(pushed);
+  });
+
+  it("applies a Windows status push to the canonical workspace cache key", () => {
+    const queryClient = createQueryClient();
+    const canonicalCwd = "C:/repo";
+    const windowsCwd = String.raw`C:\repo`;
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, canonicalCwd),
+      checkoutStatus({ cwd: canonicalCwd, isDirty: false }),
+    );
+
+    applyCheckoutStatusUpdateFromEvent({
+      queryClient,
+      serverId,
+      message: checkoutStatusUpdate(checkoutStatus({ cwd: windowsCwd, isDirty: true })),
+    });
+
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(
+        checkoutStatusQueryKey(serverId, canonicalCwd),
+      ),
+    ).toMatchObject({ cwd: canonicalCwd, isDirty: true });
+    expect(queryClient.getQueryData(["checkoutStatus", serverId, windowsCwd])).toBeUndefined();
+  });
+
+  it("updates Push -> Commit when a dirty status push arrives with mismatched Windows path casing and slashes", () => {
+    const queryClient = createQueryClient();
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, "f:/repo"),
+      checkoutStatus({
+        cwd: "F:/repo",
+        isDirty: false,
+        aheadOfOrigin: 1,
+      }),
+    );
+    const observer = new QueryObserver<CheckoutStatusPayload>(queryClient, {
+      queryKey: checkoutStatusQueryKey(serverId, "f:/repo"),
+      staleTime: Infinity,
+      enabled: false,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+
+    applyCheckoutStatusUpdateFromEvent({
+      queryClient,
+      serverId,
+      message: checkoutStatusUpdate(
+        checkoutStatus({
+          cwd: "F:\\repo\\",
+          isDirty: true,
+          aheadOfOrigin: 1,
+        }),
+      ),
+    });
+
+    expect(observer.getCurrentResult().data).toMatchObject({
+      cwd: "F:/repo",
+      isDirty: true,
+      aheadOfOrigin: 1,
+    });
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(checkoutStatusQueryKey(serverId, "f:\\repo")),
+    ).toMatchObject({ cwd: "F:/repo", isDirty: true, aheadOfOrigin: 1 });
+    unsubscribe();
+  });
+
+  it("updates Commit -> Push when the last edit is committed with mismatched Windows path casing and slashes", () => {
+    const queryClient = createQueryClient();
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, "F:\\repo\\"),
+      checkoutStatus({
+        cwd: "F:/repo",
+        isDirty: true,
+        aheadOfOrigin: 0,
+      }),
+    );
+    const observer = new QueryObserver<CheckoutStatusPayload>(queryClient, {
+      queryKey: checkoutStatusQueryKey(serverId, "f:/repo"),
+      staleTime: Infinity,
+      enabled: false,
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+
+    applyCheckoutStatusUpdateFromEvent({
+      queryClient,
+      serverId,
+      message: checkoutStatusUpdate(
+        checkoutStatus({
+          cwd: "f:\\repo",
+          isDirty: false,
+          aheadOfOrigin: 2,
+        }),
+      ),
+    });
+
+    expect(observer.getCurrentResult().data).toMatchObject({
+      cwd: "F:/repo",
+      isDirty: false,
+      aheadOfOrigin: 2,
+    });
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(checkoutStatusQueryKey(serverId, "f:/repo")),
+    ).toMatchObject({ cwd: "F:/repo", isDirty: false, aheadOfOrigin: 2 });
+    unsubscribe();
+  });
+
+  it("keeps distinct Windows worktrees, drive roots, UNC paths, and POSIX case sensitivity separate", () => {
+    const queryClient = createQueryClient();
+    const worktreeA = "F:\\repo\\.paseo\\worktrees\\feat-a\\";
+    const worktreeB = "f:\\repo\\.paseo\\worktrees\\feat-b";
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, worktreeA),
+      checkoutStatus({ cwd: "F:/repo/.paseo/worktrees/feat-a", isDirty: false }),
+    );
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, worktreeB),
+      checkoutStatus({ cwd: "F:/repo/.paseo/worktrees/feat-b", isDirty: false }),
+    );
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, "C:/"),
+      checkoutStatus({ cwd: "C:/", isDirty: false }),
+    );
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, "//server/share/repo"),
+      checkoutStatus({ cwd: "//server/share/repo", isDirty: false }),
+    );
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, "/Repo"),
+      checkoutStatus({ cwd: "/Repo", isDirty: false }),
+    );
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, "/repo"),
+      checkoutStatus({ cwd: "/repo", isDirty: false }),
+    );
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, "/work/team\\repo"),
+      checkoutStatus({ cwd: "/work/team\\repo", isDirty: false }),
+    );
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, "/work/team/repo"),
+      checkoutStatus({ cwd: "/work/team/repo", isDirty: false }),
+    );
+
+    applyCheckoutStatusUpdateFromEvent({
+      queryClient,
+      serverId,
+      message: checkoutStatusUpdate(
+        checkoutStatus({ cwd: "f:/repo/.paseo/worktrees/feat-a", isDirty: true }),
+      ),
+    });
+    applyCheckoutStatusUpdateFromEvent({
+      queryClient,
+      serverId,
+      message: checkoutStatusUpdate(checkoutStatus({ cwd: "c:\\", isDirty: true })),
+    });
+    applyCheckoutStatusUpdateFromEvent({
+      queryClient,
+      serverId,
+      message: checkoutStatusUpdate(
+        checkoutStatus({ cwd: "\\\\server\\share\\repo\\", isDirty: true }),
+      ),
+    });
+    applyCheckoutStatusUpdateFromEvent({
+      queryClient,
+      serverId,
+      message: checkoutStatusUpdate(checkoutStatus({ cwd: "/repo", isDirty: true })),
+    });
+    applyCheckoutStatusUpdateFromEvent({
+      queryClient,
+      serverId,
+      message: checkoutStatusUpdate(checkoutStatus({ cwd: "/work/team\\repo", isDirty: true })),
+    });
+
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(checkoutStatusQueryKey(serverId, worktreeA)),
+    ).toMatchObject({ isDirty: true });
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(checkoutStatusQueryKey(serverId, worktreeB)),
+    ).toMatchObject({ isDirty: false });
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(checkoutStatusQueryKey(serverId, "C:\\")),
+    ).toMatchObject({ cwd: "C:/", isDirty: true });
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(
+        checkoutStatusQueryKey(serverId, "\\\\server\\share\\repo"),
+      ),
+    ).toMatchObject({ cwd: "//server/share/repo", isDirty: true });
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(checkoutStatusQueryKey(serverId, "/repo")),
+    ).toMatchObject({ isDirty: true });
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(checkoutStatusQueryKey(serverId, "/Repo")),
+    ).toMatchObject({ isDirty: false });
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(
+        checkoutStatusQueryKey(serverId, "/work/team\\repo"),
+      ),
+    ).toMatchObject({ cwd: "/work/team\\repo", isDirty: true });
+    expect(
+      queryClient.getQueryData<CheckoutStatusPayload>(
+        checkoutStatusQueryKey(serverId, "/work/team/repo"),
+      ),
+    ).toMatchObject({ cwd: "/work/team/repo", isDirty: false });
+  });
+
+  it("refreshes draft slash commands on Windows branch change and avoids invalidation when branch is unchanged", () => {
+    const queryClient = createQueryClient();
+    queryClient.setQueryData(
+      checkoutStatusQueryKey(serverId, "f:/repo"),
+      checkoutStatus({ cwd: "F:/repo", currentBranch: "chore/build-paseo" }),
+    );
+    const thisCheckout = draftAgentCommandsQueryKey({
+      serverId,
+      draftConfig: { provider: "claude", cwd: "F:\\repo\\", model: "haiku" },
+    });
+    queryClient.setQueryData(thisCheckout, [{ name: "build-paseo" }]);
+
+    // Unchanged branch with mismatched Windows spelling must not spuriously invalidate commands.
+    applyCheckoutStatusUpdateFromEvent({
+      queryClient,
+      serverId,
+      message: checkoutStatusUpdate(
+        checkoutStatus({ cwd: "f:\\repo", currentBranch: "chore/build-paseo", isDirty: true }),
+      ),
+    });
+    expect(queryClient.getQueryState(thisCheckout)?.isInvalidated).toBe(false);
+
+    // Branch change with mismatched Windows spelling must invalidate draft commands.
+    applyCheckoutStatusUpdateFromEvent({
+      queryClient,
+      serverId,
+      message: checkoutStatusUpdate(checkoutStatus({ cwd: "f:\\repo", currentBranch: "main" })),
+    });
+    expect(queryClient.getQueryState(thisCheckout)?.isInvalidated).toBe(true);
   });
 
   it("invalidates recent commits when checkout status is pushed", () => {

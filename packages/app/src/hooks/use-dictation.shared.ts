@@ -1,7 +1,15 @@
 import type { AudioCaptureStartFailure } from "@/audio";
+import type { DictationResult } from "@/dictation/result";
 import { i18n } from "@/i18n/i18next";
 
-export type DictationStatus = "idle" | "recording" | "paused" | "uploading" | "failed";
+export type DictationStatus =
+  | { kind: "idle" }
+  | { kind: "recording" }
+  | { kind: "paused" }
+  | { kind: "uploading" }
+  | { kind: "failed" }
+  // Finished without text; captured audio remains available for retry.
+  | Extract<DictationResult, { kind: "empty" }>;
 
 export interface UseDictationOptions {
   client: import("@getpaseo/client/internal/daemon-client").DaemonClient | null;

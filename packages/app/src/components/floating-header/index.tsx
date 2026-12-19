@@ -1,9 +1,11 @@
-import { createContext, useContext, useCallback, useState, useId, type ReactNode } from "react";
-import { View, type LayoutChangeEvent } from "react-native";
+import { createContext, useContext, useId, type ReactNode } from "react";
+import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { Portal, PortalHost } from "@gorhom/portal";
+import { WINDOW_OVERLAY_HOST_DATASET } from "@/components/desktop/titlebar-drag-region";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { EdgeFade } from "@/components/ui/edge-fade";
+import { useCenterChromeLayout } from "@/shell-layout/provider";
 
 const OverlayClearanceContext = createContext(0);
 const OverlayHostContext = createContext<string | null>(null);
@@ -23,28 +25,31 @@ export function useFloatingHeaderOverlayClearance(): number {
 
 /** How far the fade runs past the header's bottom edge, so content dissolves instead of clipping. */
 const FADE_OVERHANG = 48;
-/** Share of the fade that stays opaque, so the header's title and icons keep contrast. */
-const FADE_SOLID_FRACTION = 0.57;
 
 interface FloatingHeaderLayoutProps {
   header: ReactNode;
   /** Float only when the content supports visual-top clearance. */
   floating: boolean;
+  /** Optional explicit deterministic header height; defaults to `ShellLayout.center.chrome.headerHeight`. */
+  headerHeight?: number;
   children: (topOverlayInset: number) => ReactNode;
 }
 
 /**
  * Stacks a header above content, or floats it over the content behind a fade. Children keep the
  * same tree position in both modes, so toggling `floating` never remounts them.
+ * Header height is owned authoritatively by `ShellLayout` so mount and rotation never bounce from 0.
  */
-export function FloatingHeaderLayout({ header, floating, children }: FloatingHeaderLayoutProps) {
+export function FloatingHeaderLayout({
+  header,
+  floating,
+  headerHeight: headerHeightProp,
+  children,
+}: FloatingHeaderLayoutProps) {
   const overlayHostName = useId();
-  const [headerHeight, setHeaderHeight] = useState(0);
-  const handleHeaderLayout = useCallback((event: LayoutChangeEvent) => {
-    setHeaderHeight(Math.round(event.nativeEvent.layout.height));
-  }, []);
-
-  const overlayClearance = floating ? headerHeight : 0;
+  const centerChrome = useCenterChromeLayout();
+  const resolvedHeaderHeight = headerHeightProp ?? centerChrome.headerHeight;
+  const overlayClearance = floating ? resolvedHeaderHeight : 0;
 
   return (
     <View style={styles.root}>
@@ -52,36 +57,35 @@ export function FloatingHeaderLayout({ header, floating, children }: FloatingHea
       <View style={styles.content}>
         <OverlayClearanceContext.Provider value={overlayClearance}>
           <OverlayHostContext.Provider value={floating ? overlayHostName : null}>
-            {children(floating ? headerHeight : 0)}
+            {children(overlayClearance)}
           </OverlayHostContext.Provider>
         </OverlayClearanceContext.Provider>
       </View>
       {floating ? (
         <View style={styles.overlay} pointerEvents="box-none">
-          <EdgeFade
-            edge="top"
-            solidFraction={FADE_SOLID_FRACTION}
-            backdrop="surfaceWorkspace"
-            style={styles.fade}
-          />
+          <EdgeFade edge="top" solidFraction={0} backdrop="surfaceWorkspace" style={styles.fade} />
           <View
             testID="floating-header"
             collapsable={false}
+            style={styles.header}
             pointerEvents="box-none"
-            onLayout={handleHeaderLayout}
           >
             {header}
           </View>
         </View>
       ) : null}
-      <View style={styles.statusOverlay} pointerEvents="box-none">
+      <View
+        style={styles.statusOverlay}
+        dataSet={WINDOW_OVERLAY_HOST_DATASET}
+        pointerEvents="box-none"
+      >
         <PortalHost name={overlayHostName} />
       </View>
     </View>
   );
 }
 
-const styles = StyleSheet.create({
+const styles = StyleSheet.create((theme) => ({
   root: {
     flex: 1,
     minHeight: 0,
@@ -107,9 +111,12 @@ const styles = StyleSheet.create({
   },
   fade: {
     position: "absolute",
-    top: 0,
     left: 0,
     right: 0,
     bottom: 0,
+    height: FADE_OVERHANG,
   },
-});
+  header: {
+    backgroundColor: theme.colors.surfaceWorkspace,
+  },
+}));

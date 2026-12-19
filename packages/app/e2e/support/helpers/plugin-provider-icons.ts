@@ -6,6 +6,7 @@ import { gotoAppShell, openSettings } from "./app";
 import { openModelPicker } from "./agent-profiles";
 import { openAgentRoute } from "./mock-agent";
 import { connectNewWorkspaceDaemonClient, openGlobalNewWorkspaceComposer } from "./new-workspace";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { copyPluginExample } from "./plugin-fixture";
 import { seedWorkspace, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
@@ -76,6 +77,7 @@ export const test = base.extend<{ providerIcons: ProviderIconJourney }>({
           try {
             await page.setViewportSize(WIDE);
             await gotoAppShell(page);
+            await approveClientPluginsInUi(page, ["provider-direct-example"]);
             const iconPaths = await readIconPaths(page, plugin.directory);
             await provide({ page, testInfo, iconPaths, workspace });
           } finally {

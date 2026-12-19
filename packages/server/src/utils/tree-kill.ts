@@ -16,6 +16,14 @@ export interface TerminateWithTreeKillOptions {
   onForceSignal?: () => void;
   /** Only set for a process spawned as the leader of its own POSIX process group. */
   ownsProcessGroup?: boolean;
+  /** Signal only the owned POSIX process group, without enumerating descendants. */
+  processGroupOnly?: boolean;
+  /**
+   * Scope of the graceful signal. `"tree"` (the default) walks descendants;
+   * `"process"` signals only the direct child, for a launcher that shares
+   * descendants with other owners. The force path still kills the tree.
+   */
+  gracefulSignalScope?: "tree" | "process";
 }
 
 export type TerminateWithTreeKillResult =
@@ -45,7 +53,9 @@ export async function terminateWithTreeKill(
   const waitForExit = createExitWaiter(child, processGroupId);
 
   const gracefulSignal = options.gracefulSignal ?? "SIGTERM";
-  if (launcherExited && processGroupId !== undefined) {
+  if (options.gracefulSignalScope === "process") {
+    signalDirectChild(child, gracefulSignal);
+  } else if ((launcherExited || options.processGroupOnly) && processGroupId !== undefined) {
     signalGroup(processGroupId, gracefulSignal);
   } else {
     await signalProcessTree(child, gracefulSignal);
@@ -56,7 +66,9 @@ export async function terminateWithTreeKill(
 
   options.onForceSignal?.();
   const forceSignal = options.forceSignal ?? "SIGKILL";
-  await signalProcessTree(child, forceSignal);
+  if (!options.processGroupOnly || processGroupId === undefined) {
+    await signalProcessTree(child, forceSignal);
+  }
   if (processGroupId !== undefined) {
     // The tree walk loses sight of children once their launcher exits.
     signalGroup(processGroupId, forceSignal);
@@ -83,7 +95,9 @@ function signalGroup(groupId: number, signal: NodeJS.Signals | 0): boolean {
     process.kill(-groupId, signal);
     return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ESRCH") return false;
+    const code = (error as NodeJS.ErrnoException).code;
+    // macOS reports EPERM for a process group whose remaining members are zombies.
+    if (code === "ESRCH" || (process.platform === "darwin" && code === "EPERM")) return false;
     throw error;
   }
 }

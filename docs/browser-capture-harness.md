@@ -114,6 +114,10 @@ plane stays below the overlay plane regardless of body insertion order; menus ke
 layering inside `overlay-root`. Activating a presented browser also focuses its registered guest
 `WebContents` in main so macOS assigns keyboard first-responder ownership to the page.
 
+Both planes sit above the app, so a `zIndex` inside `#root` cannot paint over a browser page.
+The page also takes the pointer events over it. An app drag that crosses a browser pane holds
+`suspendBrowserSurfacePointerEvents()` until the drag ends.
+
 There is no renderer prep/restore handshake or lifetime background-throttling override.
 Screenshot capture temporarily enables frame production inside the shared serialized queue,
 restores the previous throttling policy on success or failure, and retains a 5-second capture budget.

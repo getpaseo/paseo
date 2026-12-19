@@ -23,13 +23,17 @@ import {
 } from "../../../../../server/src/server/test-utils/paseo-daemon.js";
 import { hashDaemonPassword } from "../../../../../server/src/server/auth.js";
 import { loadOrCreateDaemonKeyPair } from "../../../../../server/src/server/daemon-keypair.js";
-import { readLocalCredential } from "../../../../../server/src/server/local-credential.js";
 import { createBrowserProxyManager, type BrowserProxySessionLike } from "./proxy-manager.js";
 import {
   openTunnelWireConnection,
+  resolveTunnelTarget,
   TunnelHandshakeError,
   type TunnelWireConnection,
 } from "./tunnel-transport.js";
+
+// Every daemon-backed test starts real daemons (two for routed pairs). Windows CI runners take
+// 4-8s for that, past Vitest's 5s default.
+const DAEMON_TEST_TIMEOUT_MS = 30_000;
 
 const cleanup: (() => Promise<unknown> | unknown)[] = [];
 afterEach(async () => {
@@ -250,7 +254,7 @@ async function cuttableForwarder(port: number) {
   };
 }
 
-describe("openTunnelWireConnection", () => {
+describe("openTunnelWireConnection", { timeout: DAEMON_TEST_TIMEOUT_MS }, () => {
   test("direct TCP: tunnel_hello reaches the daemon and carries HTTP", async () => {
     const port = await httpTarget("direct ok");
     const b = await daemon();
@@ -310,22 +314,41 @@ describe("openTunnelWireConnection", () => {
     expect(await httpGetThroughWire(wire, port)).toMatch(/hello from B through A$/);
   });
 
-  test("routed: a local origin authenticates with the desktop-managed local credential", async () => {
+  test("routed: a local origin authenticates with the owner socket", async () => {
     const port = await httpTarget("local origin ok");
     const pair = await routedPair({ originPassword: "origin-secret" });
-    const asked: string[] = [];
     const wire = await open(
-      { via: `tcp://127.0.0.1:${pair.a.port}`, serverId: pair.serverId },
+      { via: pair.a.ownerEndpoint!, serverId: pair.serverId },
       await pair.mintTicket(),
-      {
-        localCredential: (listen: string) => {
-          asked.push(listen);
-          return readLocalCredential(pair.a.paseoHome);
-        },
-      },
     );
-    expect(asked).toEqual([`127.0.0.1:${pair.a.port}`]);
     expect(await httpGetThroughWire(wire, port)).toMatch(/local origin ok$/);
+  });
+
+  test("routed: refreshes a rotated Windows owner pipe for a matching origin identity", async () => {
+    const oldPipe = "\\\\.\\pipe\\paseo-owner-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const newPipe = "\\\\.\\pipe\\paseo-owner-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    const refreshed = await resolveTunnelTarget(
+      { via: `pipe://${oldPipe}`, serverId: "srv_dest", originServerId: "srv_origin" },
+      async (target) => (target.serverId === "srv_origin" ? newPipe : target.transportPath),
+    );
+    expect(refreshed).toEqual({
+      via: `pipe://${newPipe}`,
+      serverId: "srv_dest",
+      originServerId: "srv_origin",
+    });
+
+    // Non-pipe origins pass through unchanged without calling the pipe resolver.
+    const unixTarget = {
+      via: "unix:///tmp/paseo.sock",
+      serverId: "srv_dest",
+      originServerId: "srv_origin",
+    };
+    expect(
+      await resolveTunnelTarget(unixTarget, async () => {
+        throw new Error("should not refresh non-pipe target");
+      }),
+    ).toBe(unixTarget);
   });
 
   test("routed: an invalid ticket rejects with tunnel_error and releases the origin session", async () => {
@@ -416,35 +439,39 @@ async function socks5HttpGet(socksPort: number, host: string, port: number): Pro
   return Buffer.concat(replies).toString("utf8");
 }
 
-test("a routed browser proxy serves B's localhost through A over SOCKS5 and recovers when the tunnel drops", async () => {
-  const port = await httpTarget("served by B");
-  const pair = await routedPair();
-  const forwarder = await cuttableForwarder(pair.a.port);
-  const tickets: string[] = [];
-  const manager = createBrowserProxyManager({
-    verifySocketOwner: async () => true,
-    getSessionForPartition: () => fakeElectronSession(),
-    requestTicket: async (serverId) => {
-      tickets.push(serverId);
-      return await pair.mintTicket();
-    },
-  });
-  cleanup.push(() => manager.disposeAll());
+test(
+  "a routed browser proxy serves B's localhost through A over SOCKS5 and recovers when the tunnel drops",
+  async () => {
+    const port = await httpTarget("served by B");
+    const pair = await routedPair();
+    const forwarder = await cuttableForwarder(pair.a.port);
+    const tickets: string[] = [];
+    const manager = createBrowserProxyManager({
+      verifySocketOwner: async () => true,
+      getSessionForPartition: () => fakeElectronSession(),
+      requestTicket: async (serverId) => {
+        tickets.push(serverId);
+        return await pair.mintTicket();
+      },
+    });
+    cleanup.push(() => manager.disposeAll());
 
-  const ready = await manager.ensureHostProxy({
-    serverId: pair.serverId,
-    target: { via: `tcp://${forwarder.endpoint}`, serverId: pair.serverId },
-  });
-  expect(ready).toMatchObject({ status: "ready", socksPort: expect.any(Number) });
-  expect(await socks5HttpGet(ready.socksPort!, "localhost", port)).toMatch(/served by B$/);
+    const ready = await manager.ensureHostProxy({
+      serverId: pair.serverId,
+      target: { via: `tcp://${forwarder.endpoint}`, serverId: pair.serverId },
+    });
+    expect(ready).toMatchObject({ status: "ready", socksPort: expect.any(Number) });
+    expect(await socks5HttpGet(ready.socksPort!, "localhost", port)).toMatch(/served by B$/);
 
-  forwarder.cut();
-  await expect.poll(() => manager.getHostProxyStatus(pair.serverId)?.status).toBe("reconnecting");
+    forwarder.cut();
+    await expect.poll(() => manager.getHostProxyStatus(pair.serverId)?.status).toBe("reconnecting");
 
-  expect(await socks5HttpGet(ready.socksPort!, "localhost", port)).toMatch(/served by B$/);
-  expect(manager.getHostProxyStatus(pair.serverId)).toMatchObject({
-    status: "ready",
-    socksPort: ready.socksPort,
-  });
-  expect(tickets).toEqual([pair.serverId, pair.serverId]);
-});
+    expect(await socks5HttpGet(ready.socksPort!, "localhost", port)).toMatch(/served by B$/);
+    expect(manager.getHostProxyStatus(pair.serverId)).toMatchObject({
+      status: "ready",
+      socksPort: ready.socksPort,
+    });
+    expect(tickets).toEqual([pair.serverId, pair.serverId]);
+  },
+  DAEMON_TEST_TIMEOUT_MS,
+);

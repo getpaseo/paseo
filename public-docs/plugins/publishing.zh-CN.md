@@ -1,10 +1,10 @@
 ---
 title: 发布插件
-description: 准备、发布 Paseo 插件，并把它提交到经过审查的注册表。
+description: 准备、发布 Paseo 插件，并提交到经过审查的注册表。
 nav: 发布
 ---
 
-# 发布插件 {#publish-a-plugin}
+# 发布插件 {#publishing-plugins}
 
 从一个可用的[插件项目](/docs/plugins)开始。准备好它的展示页，把它发布到 npm 或推送到 GitHub，然后提交到注册表。获得批准后，用户可以用 `paseo plugin add owner/slug` 安装经过审查的版本。
 
@@ -35,26 +35,46 @@ nav: 发布
 
 ### 其他语言 {#other-languages}
 
-展示页以英文和简体中文显示。英文是必需的，翻译是可选的。在 `paseo-plugin.json` 中添加翻译后的 `name` 和 `description`，以语言标签为键：
+展示页以英文和简体中文显示。英文是必需的，翻译是可选的。请在将 Paseo 设为 **设置 → 语言 → English** 后截取默认的 `media` 截图。然后在 `paseo-plugin.json` 的 `translations` 中按语言标签添加翻译后的 `name`、`description` 和 `media`。
+
+添加前（仅英文默认内容）：
 
 ```json
 {
   "id": "review-tools",
   "name": "Review tools",
   "description": "Reviews changes before merge",
+  "media": ["assets/screenshot-en.png"]
+}
+```
+
+添加后（英文默认内容与本地化的简体中文文案和截图）：
+
+```json
+{
+  "id": "review-tools",
+  "name": "Review tools",
+  "description": "Reviews changes before merge",
+  "media": ["assets/screenshot-en.png"],
   "translations": {
-    "zh-CN": { "name": "审查工具", "description": "在合并前审查改动" }
+    "zh-CN": {
+      "name": "审查工具",
+      "description": "在合并前审查改动",
+      "media": ["assets/screenshot-zh-CN.png"]
+    }
   }
 }
 ```
 
-每个字段都是可选的，缺少的字段会显示英文。注册表在发布插件时检查 `translations`：键必须是除 `en` 之外的标准语言标签，每个值只能设置 `name` 或 `description`，且必须是非空字符串。Paseo 本身不读取 `translations`，因此这里的错误会导致发布失败，而不会影响安装。
+每个字段都是可选的。英文访问者始终看到默认字段。其他语言会按字段依次匹配精确语言标签、基础语言标签，最后回退到英文默认值。显式设置空数组 `media: []` 会停止向下回退，直接显示英文默认 `media`。如果 `translations.<locale>.media` 中只列出了视频，卡片和链接预览会使用默认 `media` 中的第一张图片。
+
+注册表在发布插件时检查 `translations`。键必须是除 `en` 之外的标准语言标签，每个条目只能设置 `name`、`description` 或 `media`。其中 `name` 和 `description` 必须是非空字符串，`media` 遵循与顶层 `media` 相同的资源路径和 URL 规则。Paseo 本身不读取 `translations`，因此这里的错误会导致发布失败，而不会影响安装。
 
 要翻译概览，请在 `OVERVIEW.md` 旁边发布一份以语言命名的完整副本，例如 `OVERVIEW.zh-CN.md`。脚手架的 `files` 列表已经包含 `OVERVIEW.*.md`。当标签是语言代码为两个或三个字母、且不是 `en` 的标准语言标签时，注册表会把 `OVERVIEW.<标签>.md` 当作翻译，并忽略 `OVERVIEW.backup.md`、`OVERVIEW.zh-cn.md` 这类其他名称。`OVERVIEW.old.md` 这样的三字母名称会被当作一种语言，因此不要用它命名非翻译文件。使用该语言的读者会看到翻译；其他读者会看到英文概览和一条提示。上面的概览规则同样适用于翻译，因此 `OVERVIEW.md` 变更时请同步更新翻译。审查者可以在注册表中补充或修正翻译。
 
 ## 图标和截图 {#icons-and-screenshots}
 
-主题、面板以及其他带可视界面的插件，需要至少一张展示当前界面的图片。请使用示例数据并隐藏隐私信息。只有图标不满足这项要求；没有自己可视界面的插件不需要截图。
+主题、面板以及其他带可视界面的插件，需要至少一张展示当前界面的图片。请使用示例数据并隐藏隐私信息。请在 **设置 → 语言 → English** 下截取默认的英文 `media` 截图，并按照[其他语言](#other-languages)中的说明将本地化截图放入 `translations.<locale>.media`。只有图标不满足这项要求。没有自己可视界面的插件不需要截图。
 
 发布之前，在 `paseo-plugin.json` 中声明本地图片：
 
@@ -74,7 +94,7 @@ nav: 发布
 | 字段    | 展示行为                                                                                                                       |
 | ------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `name`  | 可选的显示名称；默认是把插件 ID 转换成易读形式。                                                                               |
-| `icon`  | 可选的、相对于包的 PNG 路径。Provider 注册图标有单独的 [SVG 约定](/docs/plugins/reference#providers)。                         |
+| `icon`  | 可选的、相对于包的 PNG 路径。Provider 注册图标有单独的 [SVG 约定](/docs/reference/plugins#providers)。                         |
 | `media` | 相对于包的路径或公开的 HTTPS URL。图片：PNG、JPG、JPEG、WebP 或 GIF。视频：MP4 或 WebM。第一张图片是卡片缩略图；视频作为补充。 |
 
 公开的媒体 URL 需要带有受支持的文件扩展名（不区分大小写），并且必须以对应的图片或视频内容类型返回 HTTP 200。SVG 和没有扩展名的附件 URL 不能作为注册表媒体。
@@ -201,7 +221,7 @@ paseo plugin add git:acme/paseo-review
 paseo plugin add git:acme/monorepo:plugins/review
 ```
 
-使用 `--ref` 为首次安装选择分支、标签或提交。只要 daemon 有访问权限，直接安装也支持私有仓库和其他 Git 托管平台；见[插件来源](/docs/plugins/reference#plugin-sources)。注册表提交接受公开的 GitHub 来源和公开的 npm 包。
+使用 `--ref` 为首次安装选择分支、标签或提交。只要 daemon 有访问权限，直接安装也支持私有仓库和其他 Git 托管平台；见[插件来源](/docs/reference/plugins#plugin-sources)。注册表提交接受公开的 GitHub 来源和公开的 npm 包。
 
 ## 插件注册表 {#plugin-registry}
 
@@ -221,7 +241,7 @@ paseo plugin add git:acme/monorepo:plugins/review
 paseo plugin add owner/slug
 ```
 
-npm 发布会自动收到更新 PR。Git 更新需要手动提交所需的修订。已有的注册表安装使用被批准的固定版本；直接通过 npm/Git 安装的插件遵循[来源参考](/docs/plugins/reference#plugin-sources)中各自的更新规则。
+npm 发布会自动收到更新 PR。Git 更新需要手动提交所需的修订。已有的注册表安装使用被批准的固定版本；直接通过 npm/Git 安装的插件遵循[来源参考](/docs/reference/plugins#plugin-sources)中各自的更新规则。
 
 ## 带构建步骤的插件 {#plugins-with-a-build-step}
 
