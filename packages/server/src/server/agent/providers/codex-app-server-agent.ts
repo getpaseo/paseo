@@ -3722,10 +3722,42 @@ const CodexNotificationSchema = z.union([
     ),
 ]);
 
+// config/read resolves the effective layered config, including a trusted project's
+// .codex/config.toml when given its cwd; getUserSavedConfig predates it.
+async function readResolvedCodexConfig(
+  client: CodexAppServerClient,
+  logger: Logger,
+  cwd: string | null,
+) {
+  try {
+    const response = toObjectRecord(await client.request("config/read", { cwd }));
+    return toObjectRecord(response?.config);
+  } catch (error) {
+    logger.debug({ error }, "Failed to read resolved Codex config");
+    return null;
+  }
+}
+
+function codexConfigDefaults(
+  config: Record<string, unknown> | null | undefined,
+): CodexConfiguredDefaults {
+  return {
+    model: normalizeCodexModelId(typeof config?.model === "string" ? config.model : undefined),
+    thinkingOptionId: normalizeCodexThinkingOptionId(
+      typeof config?.model_reasoning_effort === "string" ? config.model_reasoning_effort : null,
+    ),
+  };
+}
+
 async function readCodexConfiguredDefaults(
   client: CodexAppServerClient,
   logger: Logger,
+  configReadDefaults: CodexConfiguredDefaults,
 ): Promise<CodexConfiguredDefaults> {
+  if (configReadDefaults.model && configReadDefaults.thinkingOptionId) {
+    return configReadDefaults;
+  }
+
   let savedConfigDefaults: CodexConfiguredDefaults = {};
   try {
     const response = toObjectRecord(await client.request("getUserSavedConfig", {}));
@@ -3741,26 +3773,7 @@ async function readCodexConfiguredDefaults(
     logger.debug({ error }, "Failed to read Codex saved config defaults");
   }
 
-  if (savedConfigDefaults.model && savedConfigDefaults.thinkingOptionId) {
-    return savedConfigDefaults;
-  }
-
-  let configReadDefaults: CodexConfiguredDefaults = {};
-  try {
-    const response = toObjectRecord(await client.request("config/read", {}));
-    const config = toObjectRecord(response?.config);
-    const modelValue = typeof config?.model === "string" ? config.model : undefined;
-    const thinkingOptionValue =
-      typeof config?.model_reasoning_effort === "string" ? config.model_reasoning_effort : null;
-    configReadDefaults = {
-      model: normalizeCodexModelId(modelValue),
-      thinkingOptionId: normalizeCodexThinkingOptionId(thinkingOptionValue),
-    };
-  } catch (error) {
-    logger.debug({ error }, "Failed to read Codex config defaults");
-  }
-
-  return mergeCodexConfiguredDefaults(savedConfigDefaults, configReadDefaults);
+  return mergeCodexConfiguredDefaults(configReadDefaults, savedConfigDefaults);
 }
 
 function enabledCodexSkills(
@@ -3997,6 +4010,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private resolvedWorkspaceWrite: NonNullable<
     CodexProviderOptions["sandbox_workspace_write"]
   > | null = null;
+  private configuredDefaults: CodexConfiguredDefaults = {};
   private configuredDeveloperInstructions: string | undefined;
   private resolvedSandboxPolicy: Record<string, unknown> | null = null;
   private currentThreadId: string | null = null;
@@ -4202,7 +4216,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   get controls(): AgentOptionControl[] {
     return buildCodexControls({
-      serviceTiers: this.offeredServiceTiers(),
+      serviceTiers: this.offeredServiceTiers(this.speedModelId()),
       planModeAvailable: this.hasPlanCollaborationMode(),
     });
   }
@@ -4302,8 +4316,8 @@ export class CodexAppServerAgentSession implements AgentSession {
         CodexModelListResponseSchema.parse(
           await readCodexModelPages((params) => client.request("model/list", params)),
         ).data ?? [];
-      if (!this.readImportedSettings) this.normalizeSpeed();
       await this.loadResolvedConfig();
+      if (!this.readImportedSettings) this.normalizeSpeed();
       await this.loadCollaborationModes();
       await this.loadSkills();
 
@@ -4340,19 +4354,13 @@ export class CodexAppServerAgentSession implements AgentSession {
 
   private async loadResolvedConfig(): Promise<void> {
     if (!this.client) return;
-    try {
-      const response = toObjectRecord(
-        await this.client.request("config/read", { cwd: this.config.cwd ?? null }),
-      );
-      const config = toObjectRecord(response?.config);
-      this.resolvedWorkspaceWrite = readSandboxWorkspaceWrite(config?.sandbox_workspace_write);
-      this.configuredDeveloperInstructions =
-        typeof config?.developer_instructions === "string"
-          ? config.developer_instructions
-          : undefined;
-    } catch (error) {
-      this.logger.debug({ error }, "Failed to read resolved Codex config");
-    }
+    const config = await readResolvedCodexConfig(this.client, this.logger, this.config.cwd ?? null);
+    this.configuredDefaults = codexConfigDefaults(config);
+    this.resolvedWorkspaceWrite = readSandboxWorkspaceWrite(config?.sandbox_workspace_write);
+    this.configuredDeveloperInstructions =
+      typeof config?.developer_instructions === "string"
+        ? config.developer_instructions
+        : undefined;
   }
 
   /**
@@ -4547,14 +4555,13 @@ export class CodexAppServerAgentSession implements AgentSession {
     return this.findCollaborationMode("plan") !== null;
   }
 
-  private resolveCollaborationMode(): {
+  private resolveCollaborationMode(planMode = this.planModeEnabled): {
     mode: string;
     settings: Record<string, unknown>;
     name: string;
   } | null {
     const match =
-      this.findCollaborationMode(this.planModeEnabled ? "plan" : "code") ??
-      this.restoredCollaborationMode;
+      this.findCollaborationMode(planMode ? "plan" : "code") ?? this.restoredCollaborationMode;
     if (!match) return null;
 
     const settings: Record<string, unknown> = {};
@@ -4578,12 +4585,22 @@ export class CodexAppServerAgentSession implements AgentSession {
    * the tiers the catalog advertises for the selected model. The Speed control and the checks
    * below all read this, so what the control offers is what the session will run.
    */
-  private offeredServiceTiers(): CodexServiceTier[] {
-    const selectedModel = this.config.model
-      ? this.speedModels.find(
-          (model) => model.id === this.config.model || model.model === this.config.model,
-        )
-      : (this.speedModels.find((model) => model.isDefault) ?? this.speedModels[0]);
+  private speedModelId(mode = this.resolvedCollaborationMode): string | undefined {
+    if (this.config.model) return this.config.model;
+    const modeModel = mode?.settings.model;
+    if (typeof modeModel === "string") return modeModel;
+    return this.configuredDefaults.model;
+  }
+
+  private offeredServiceTiers(modelId: string | undefined): CodexServiceTier[] {
+    let selectedModel;
+    if (modelId) {
+      selectedModel = this.speedModels.find(
+        (model) => model.id === modelId || model.model === modelId,
+      );
+    } else {
+      selectedModel = this.speedModels.find((model) => model.isDefault) ?? this.speedModels[0];
+    }
     return codexSpeedTiers(selectedModel?.serviceTiers ?? [], this.supportsUnadvertisedFlex);
   }
 
@@ -4606,11 +4623,13 @@ export class CodexAppServerAgentSession implements AgentSession {
     return this.resolveServiceTier(this.requestedServiceTier);
   }
 
-  private resolveServiceTier(requested: string | null): string | null {
+  private resolveServiceTier(
+    requested: string | null,
+    tiers = this.offeredServiceTiers(this.speedModelId()),
+  ): string | null {
     if (requested === "default") return requested;
     // Flex needs catalog support or a Codex version that can send it without a catalog entry.
     if (this.speedModels.length === 0 && requested !== "flex") return requested;
-    const tiers = this.offeredServiceTiers();
     // `fast` names whichever tier the model calls Fast.
     if (requested === "fast" && !tiers.some((tier) => tier.id === "fast")) {
       return tiers.find((tier) => tier.name.toLowerCase() === "fast")?.id ?? null;
@@ -5601,17 +5620,14 @@ export class CodexAppServerAgentSession implements AgentSession {
         CodexProviderOptionsSchema,
         applyProviderOptionsPatch({ options: this.providerOptions, patch: options }),
       ) ?? {};
-    const requested = "service_tier" in options ? readCodexServiceTier(options) : null;
-    let accepted = this.requestedServiceTier;
-    if ("service_tier" in options) {
-      if (requested !== accepted && !this.isServiceTierAvailable(requested)) {
-        throw new Error(
-          `Codex speed '${String(requested)}' is not available for model '${this.config.model ?? "default"}'`,
-        );
-      }
-      // The session keeps the catalog's id for the tier, so a later model switch sees what runs.
-      accepted = requested && (this.resolveServiceTier(requested) ?? requested);
-    }
+    let destination = this.resolvedCollaborationMode;
+    if ("plan_mode" in options)
+      destination = this.resolveCollaborationMode(options.plan_mode === true);
+    const explicit = "service_tier" in options;
+    let requested = this.requestedServiceTier;
+    if (explicit) requested = readCodexServiceTier(options);
+    const modelId = this.speedModelId(destination);
+    const accepted = this.acceptServiceTier({ requested, modelId, explicit });
     this.providerOptions = { ...valid, ...(accepted ? { service_tier: accepted } : {}) };
     this.requestedServiceTier = accepted || null;
     if ("plan_mode" in options) this.setPlanMode(options.plan_mode === true);
@@ -5621,9 +5637,29 @@ export class CodexAppServerAgentSession implements AgentSession {
     return tier !== null && requested !== null && tier !== requested ? { service_tier: tier } : {};
   }
 
-  private isServiceTierAvailable(tier: string | null): boolean {
+  private acceptServiceTier(input: {
+    requested: string | null;
+    modelId: string | undefined;
+    explicit: boolean;
+  }): string | null {
+    const { requested, modelId, explicit } = input;
+    if (requested === this.requestedServiceTier && modelId === this.speedModelId())
+      return requested;
+    const tiers = this.offeredServiceTiers(modelId);
+    if (!this.isServiceTierAvailable(requested, tiers)) {
+      if (!explicit) return "default";
+      throw new Error(
+        `Codex speed '${String(requested)}' is not available for model '${modelId ?? "default"}'`,
+      );
+    }
+    return requested && (this.resolveServiceTier(requested, tiers) ?? requested);
+  }
+
+  private isServiceTierAvailable(
+    tier: string | null,
+    tiers = this.offeredServiceTiers(this.speedModelId()),
+  ): boolean {
     if (tier === null || tier === "default") return true;
-    const tiers = this.offeredServiceTiers();
     const namesFast = tier === "fast" && tiers.some((entry) => entry.name.toLowerCase() === "fast");
     return namesFast || tiers.some((entry) => entry.id === tier);
   }
@@ -6611,19 +6647,17 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!this.client) {
       throw new Error("Codex client is not initialized");
     }
-    let configuredDefaults: CodexConfiguredDefaults = {};
     let model = this.config.model;
     let thinkingOptionId = normalizeCodexThinkingOptionId(this.config.thinkingOptionId);
     if (!model || !thinkingOptionId) {
-      configuredDefaults = await readCodexConfiguredDefaults(this.client, this.logger);
+      const defaults = await readCodexConfiguredDefaults(
+        this.client,
+        this.logger,
+        this.configuredDefaults,
+      );
+      model ??= defaults.model;
+      thinkingOptionId ??= defaults.thinkingOptionId;
     }
-    if (!model) {
-      model = configuredDefaults.model;
-    }
-    if (!thinkingOptionId) {
-      thinkingOptionId = configuredDefaults.thinkingOptionId;
-    }
-
     if (!model || !thinkingOptionId) {
       const modelResponse = toObjectRecord(
         await readCodexModelPages((params) => this.client!.request("model/list", params)),
@@ -8948,6 +8982,7 @@ function isCodexCreateConfigUnattended(input: AgentCreateConfigUnattendedInput):
 }
 
 export class CodexAppServerAgentClient implements AgentClient {
+  readonly resolvesModelAtSessionStart = true;
   readonly provider = CODEX_PROVIDER;
   readonly capabilities = CODEX_APP_SERVER_CAPABILITIES;
   readonly isCreateConfigUnattended = isCodexCreateConfigUnattended;
@@ -9433,8 +9468,15 @@ export class CodexAppServerAgentClient implements AgentClient {
       );
       const parsedResponse = CodexModelListResponseSchema.safeParse(rawResponse);
       const models = parsedResponse.success ? (parsedResponse.data.data ?? []) : [];
-      const configuredDefaults = await runProviderRefreshActivity(context, "config/read", () =>
-        readCodexConfiguredDefaults(client!, this.logger),
+      const configuredDefaults = await runProviderRefreshActivity(
+        context,
+        "config/read",
+        async () =>
+          readCodexConfiguredDefaults(
+            client!,
+            this.logger,
+            codexConfigDefaults(await readResolvedCodexConfig(client!, this.logger, null)),
+          ),
       );
       const configuredDefaultModelId = configuredDefaults.model;
       const configuredDefaultThinkingOptionId = configuredDefaults.thinkingOptionId;

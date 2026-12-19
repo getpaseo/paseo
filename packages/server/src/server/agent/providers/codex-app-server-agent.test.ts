@@ -574,6 +574,7 @@ import {
 } from "./codex/test-utils/fake-app-server.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { asInternals as castInternals, createStub } from "../../test-utils/class-mocks.js";
+import type { ProviderOverride } from "../provider-launch-config.js";
 import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
 import { buildProviderRegistry } from "../provider-registry.js";
@@ -1937,6 +1938,7 @@ type CapturedFakeCodexRecord = Record<string, unknown>;
 async function runCustomCodexProviderTurn(
   providerId: string,
   baseUrl: string,
+  profile?: Pick<ProviderOverride, "models" | "additionalModels">,
 ): Promise<CapturedFakeCodexRecord[]> {
   const tempDir = await mkdtemp(path.join(tmpdir(), "codex-custom-provider-"));
   const fakeAppServerPath = path.join(tempDir, "fake-codex-app-server.cjs");
@@ -1995,6 +1997,7 @@ process.stdin.on("data", (chunk) => {
     providerOverrides: {
       [providerId]: {
         extends: "codex",
+        ...profile,
         label: "Custom Codex",
         command: [process.execPath, fakeAppServerPath],
         env: {
@@ -2005,21 +2008,30 @@ process.stdin.on("data", (chunk) => {
       },
     },
   });
-  const session = await registry[providerId].createClient(createTestLogger()).createSession({
-    provider: providerId,
-    cwd: "/workspace/project",
-    modeId: "auto",
-    model: "custom-model",
+  const logger = createTestLogger();
+  const manager = new AgentManager({
+    clients: { [providerId]: registry[providerId].createClient(logger) },
+    logger,
   });
+  const agent = await manager.createAgent(
+    {
+      provider: providerId,
+      cwd: tempDir,
+      modeId: "auto",
+      model: profile ? undefined : "custom-model",
+    },
+    undefined,
+    { workspaceId: undefined },
+  );
 
   try {
-    await session.startTurn("use the custom endpoint");
+    await agent.session.startTurn("use the custom endpoint");
     return readFileSync(capturedRequestsPath, "utf8")
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line) as CapturedFakeCodexRecord);
   } finally {
-    await session.close();
+    await manager.closeAgent(agent.id);
     rmSync(tempDir, { recursive: true, force: true });
   }
 }
@@ -2578,6 +2590,117 @@ describe("Codex app-server provider", () => {
         },
       },
     });
+  });
+
+  test.each([
+    { profile: { models: [{ id: "replacement", label: "Replacement" }] }, expected: "replacement" },
+    {
+      profile: { additionalModels: [{ id: "extra", label: "Extra", isDefault: true }] },
+      expected: "extra",
+    },
+  ])(
+    "starts on the profile default $expected when no model is supplied",
+    async ({ profile, expected }) => {
+      const records = await runCustomCodexProviderTurn(
+        "my-codex",
+        "https://custom-relay.example.com",
+        profile,
+      );
+      for (const method of ["thread/start", "turn/start"]) {
+        expect(records.find((record) => record.method === method)?.params).toMatchObject({
+          model: expected,
+        });
+      }
+    },
+  );
+
+  test("starts a session without a model on the project's Codex model and effort", async () => {
+    const cwd = process.cwd();
+    const appServer = createFakeCodexAppServer({
+      "collaborationMode/list": () => ({
+        data: [
+          { name: "Code", mode: "code", model: "global-model" },
+          { name: "Plan", mode: "plan", model: "project-model" },
+        ],
+      }),
+      "model/list": () => ({
+        data: [
+          { id: "global-model", isDefault: true },
+          {
+            id: "project-model",
+            serviceTiers: [{ id: "priority", name: "Fast", description: "Fast processing" }],
+          },
+        ],
+      }),
+      "config/read": (params) => ({
+        config:
+          (params as { cwd?: unknown }).cwd === cwd
+            ? { model: "project-model", model_reasoning_effort: "high" }
+            : { model: "global-model", model_reasoning_effort: "low" },
+      }),
+      getUserSavedConfig: () => ({
+        config: { model: "global-model", modelReasoningEffort: "low" },
+      }),
+    });
+    const sessionProvider = createProviderWithFakeAppServer(appServer);
+    const client: AgentClient = {
+      provider: "codex",
+      capabilities: sessionProvider.capabilities,
+      resolvesModelAtSessionStart: sessionProvider.resolvesModelAtSessionStart,
+      isAvailable: async () => true,
+      fetchCatalog: async () => ({
+        models: [
+          {
+            provider: "codex",
+            id: "global-model",
+            label: "Global",
+            isDefault: true,
+          },
+        ],
+        modes: [],
+      }),
+      createSession: (...args) => sessionProvider.createSession(...args),
+      resumeSession: (...args) => sessionProvider.resumeSession(...args),
+    };
+    const manager = new AgentManager({
+      clients: { codex: client },
+      logger: createTestLogger(),
+    });
+    const agent = await manager.createAgent(
+      { provider: "codex", cwd, modeId: "auto", providerOptions: { service_tier: "fast" } },
+      undefined,
+      {
+        workspaceId: undefined,
+      },
+    );
+    try {
+      await agent.session.startTurn("use project defaults");
+
+      await expect(appServer.waitForRequest("thread/start")).resolves.toMatchObject({
+        model: "project-model",
+      });
+      await expect(appServer.waitForTurnStart()).resolves.toMatchObject({
+        model: "project-model",
+        effort: "high",
+        serviceTier: "priority",
+      });
+      await agent.session.setModel?.(null);
+      await expect(agent.session.applyOptions?.({ service_tier: "fast" })).rejects.toThrow(
+        "not available",
+      );
+      await expect(
+        agent.session.applyOptions?.({ plan_mode: true, service_tier: "fast" }),
+      ).resolves.toEqual({ service_tier: "priority" });
+      await expect(
+        agent.session.applyOptions?.({ plan_mode: false, service_tier: "fast" }),
+      ).rejects.toThrow("not available");
+      await expect(agent.session.applyOptions?.({ plan_mode: false })).resolves.toEqual({
+        service_tier: "default",
+      });
+      appServer.assertNoErrors();
+    } finally {
+      await manager.closeAgent(agent.id);
+    }
   });
 
   test("preserves cwd-resolved Codex writable roots under an explicit workflow mode", async () => {

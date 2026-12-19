@@ -828,6 +828,8 @@ interface StreamEventDispatch {
 }
 
 interface ManagedAgentBase {
+  /** Model selection policy of the client that opened this session. */
+  resolvesModelAtSessionStart?: boolean;
   id: string;
   provider: AgentProvider;
   cwd: string;
@@ -2712,6 +2714,7 @@ export class AgentManager {
     const session = await client.createSession(providerLaunchConfig, launchContext, createOptions);
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     const agent = await this.registerSession(session, storedConfig, resolvedAgentId, {
+      resolvesModelAtSessionStart: client.resolvesModelAtSessionStart,
       launchedOptions,
       labels: options.labels,
       metadata: options.metadata,
@@ -2847,6 +2850,7 @@ export class AgentManager {
     if (purpose === "history") this.historySessions.add(session);
     await this.requireExternalMcpSupport(session, providerLaunchConfig, launchContext);
     const registered = await this.registerSession(session, storedConfig, resolvedAgentId, {
+      resolvesModelAtSessionStart: client.resolvesModelAtSessionStart,
       launchedOptions,
       ...options,
       // The caller read its metadata and attention before this turn in the lane; a setMetadata
@@ -2958,6 +2962,7 @@ export class AgentManager {
 
       handedToRegistration = true;
       const agent = await this.registerSession(imported.session, importedConfig, resolvedAgentId, {
+        resolvesModelAtSessionStart: client.resolvesModelAtSessionStart,
         launchedOptions,
         labels: input.labels,
         workspaceId: input.workspaceId,
@@ -3502,6 +3507,7 @@ export class AgentManager {
       );
       handedToRegistration = true;
       const switchedAgent = await this.registerSession(targetSession, storedConfig, agentId, {
+        resolvesModelAtSessionStart: targetClient.resolvesModelAtSessionStart,
         launchedOptions,
         labels: source.labels,
         metadata: source.metadata,
@@ -3693,6 +3699,7 @@ export class AgentManager {
       // Preserve existing labels and timeline during reload.
       handedToRegistration = true;
       const registered = this.registerSession(session, storedConfig, agentId, {
+        resolvesModelAtSessionStart: client.resolvesModelAtSessionStart,
         launchedOptions,
         labels: existing.labels,
         metadata: existing.metadata,
@@ -7283,6 +7290,7 @@ export class AgentManager {
     openedConfig: AgentSessionConfig,
     agentId: string,
     options: {
+      resolvesModelAtSessionStart: boolean | undefined;
       createdAt?: Date;
       updatedAt?: Date;
       lastUserMessageAt?: Date | null;
@@ -7367,6 +7375,7 @@ export class AgentManager {
       });
 
       this.assertAcceptingAgentRegistrations();
+      managed.resolvesModelAtSessionStart = options.resolvesModelAtSessionStart;
       this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
       this.agents.set(resolvedAgentId, managed);
       registered = true;
@@ -9415,7 +9424,7 @@ export class AgentManager {
 
   private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
     const client = this.clients.get(config.provider);
-    if (!client) {
+    if (!client || client.resolvesModelAtSessionStart) {
       return undefined;
     }
     try {
