@@ -40,7 +40,11 @@ import {
   useFormPreferences,
   type FormPreferences,
 } from "@/hooks/use-form-preferences";
-import { useScheduleMutations } from "@/hooks/use-schedule-mutations";
+import {
+  useScheduleMutations,
+  type CreateScheduleInput,
+  type UpdateScheduleInput,
+} from "@/hooks/use-schedule-mutations";
 import { useAggregatedAgents } from "@/hooks/use-aggregated-agents";
 import { useProjects } from "@/hooks/use-projects";
 import { useHosts } from "@/runtime/host-runtime";
@@ -58,6 +62,9 @@ import type {
 import { validateCron } from "@/utils/schedule-format";
 import { toErrorMessage } from "@/utils/error-messages";
 import { getDeviceTimeZone } from "@/utils/device-timezone";
+import type { ScheduleBotBinding } from "@/schedules/schedule-bot-binding";
+import { SettingsCard, SettingsRow } from "@/components/settings";
+import { useTranslation } from "react-i18next";
 
 export interface ScheduleFormSheetProps {
   serverId?: string;
@@ -65,6 +72,7 @@ export interface ScheduleFormSheetProps {
   onClose: () => void;
   mode: "create" | "edit";
   schedule?: ScheduleSummary;
+  botBinding?: ScheduleBotBinding;
 }
 
 function parseMaxRuns(raw: string): number | null {
@@ -79,6 +87,48 @@ function requireCronCadence(
     throw new Error("Choose a cron cadence before creating this schedule");
   }
   return cadence;
+}
+
+type CreateNewAgentConfig = Extract<CreateScheduleInput["target"], { type: "new-agent" }>["config"];
+
+function createNewAgentConfig(
+  state: ScheduleFormState,
+  provider: AgentProvider,
+  cwd: string,
+): CreateNewAgentConfig {
+  return {
+    provider,
+    cwd,
+    model: state.selectedModel || undefined,
+    modeId: state.selectedMode || undefined,
+    thinkingOptionId: state.selectedThinkingOptionId || undefined,
+    ...(state.botBinding ? { agentProfileId: state.botBinding.agentProfileId } : {}),
+    systemPrompt: state.systemPrompt || undefined,
+    providerOptions: state.providerOptions,
+    ...(state.submitArchiveOnFinish !== undefined
+      ? { archiveOnFinish: state.submitArchiveOnFinish }
+      : {}),
+    ...(state.submitIsolation !== undefined ? { isolation: state.submitIsolation } : {}),
+    title: state.name.trim() || undefined,
+  };
+}
+
+function updateNewAgentConfig(
+  state: ScheduleFormState,
+  provider: AgentProvider,
+  cwd: string,
+): NonNullable<UpdateScheduleInput["newAgentConfig"]> {
+  return {
+    provider,
+    model: state.selectedModel || null,
+    modeId: state.selectedMode || null,
+    thinkingOptionId: state.selectedThinkingOptionId || null,
+    cwd,
+    ...(state.submitArchiveOnFinish !== undefined
+      ? { archiveOnFinish: state.submitArchiveOnFinish }
+      : {}),
+    ...(state.submitIsolation !== undefined ? { isolation: state.submitIsolation } : {}),
+  };
 }
 
 function resolveCreateServerId(input: {
@@ -110,7 +160,7 @@ function openKey(props: ScheduleFormSheetProps): string {
   if (props.mode === "edit") {
     return `edit:${props.serverId ?? ""}:${props.schedule?.id ?? ""}`;
   }
-  return `create:${props.serverId ?? ""}`;
+  return `create:${props.serverId ?? ""}:${props.botBinding?.agentProfileId ?? ""}`;
 }
 
 function selectScheduleHosts(
@@ -133,6 +183,7 @@ function buildSnapshot(input: {
   projectTargets: ReturnType<typeof buildScheduleProjectTargets>;
   preferences: FormPreferences;
   timezone: string;
+  botBinding?: ScheduleBotBinding;
 }): ScheduleFormSnapshot {
   const schedule = input.schedule
     ? { ...input.schedule, serverId: input.serverId, serverName: undefined }
@@ -150,6 +201,7 @@ function buildSnapshot(input: {
       projectTargets: input.projectTargets,
       preferences: input.preferences,
       timezone: input.timezone,
+      botBinding: input.botBinding,
     },
   };
 }
@@ -239,7 +291,9 @@ function OpenScheduleFormSheet({
   onDismiss,
   mode,
   schedule,
+  botBinding,
 }: ScheduleFormSheetProps & { onDismiss: () => void }): ReactElement {
+  const { t } = useTranslation();
   const controlSize: ControlSize = "md";
   const { projects } = useProjects();
   const hostProfiles = useHosts();
@@ -261,8 +315,9 @@ function OpenScheduleFormSheet({
         projectTargets,
         preferences,
         timezone,
+        botBinding,
       }),
-    [hosts, mode, preferences, projectTargets, schedule, serverId, timezone],
+    [botBinding, hosts, mode, preferences, projectTargets, schedule, serverId, timezone],
   );
   const model = useScheduleFormModel(snapshot);
   const state = useSyncExternalStore(model.subscribe, model.getState, model.getState);
@@ -341,17 +396,7 @@ function OpenScheduleFormSheet({
         name: state.name.trim() || null,
         prompt: state.prompt.trim(),
         ...(state.submitCadence ? { cadence: state.submitCadence } : {}),
-        newAgentConfig: {
-          provider,
-          model: state.selectedModel || null,
-          modeId: state.selectedMode || null,
-          thinkingOptionId: state.selectedThinkingOptionId || null,
-          cwd,
-          ...(state.submitArchiveOnFinish !== undefined
-            ? { archiveOnFinish: state.submitArchiveOnFinish }
-            : {}),
-          ...(state.submitIsolation !== undefined ? { isolation: state.submitIsolation } : {}),
-        },
+        newAgentConfig: updateNewAgentConfig(state, provider, cwd),
         maxRuns,
       });
       return true;
@@ -363,18 +408,7 @@ function OpenScheduleFormSheet({
       cadence: requireCronCadence(state.submitCadence),
       target: {
         type: "new-agent",
-        config: {
-          provider,
-          cwd,
-          model: state.selectedModel || undefined,
-          modeId: state.selectedMode || undefined,
-          thinkingOptionId: state.selectedThinkingOptionId || undefined,
-          ...(state.submitArchiveOnFinish !== undefined
-            ? { archiveOnFinish: state.submitArchiveOnFinish }
-            : {}),
-          ...(state.submitIsolation !== undefined ? { isolation: state.submitIsolation } : {}),
-          title: state.name.trim() || undefined,
-        },
+        config: createNewAgentConfig(state, provider, cwd),
       },
       ...(maxRuns != null ? { maxRuns } : {}),
     });
@@ -452,6 +486,14 @@ function OpenScheduleFormSheet({
         cadenceError={cadenceError}
         mutationServerId={mutationServerId}
       />
+      {mode === "edit" && state.botBinding ? (
+        <SettingsCard>
+          <SettingsRow
+            label={t("botEnhancements.triggers.schedule")}
+            hint={state.botBinding.botName}
+          />
+        </SettingsCard>
+      ) : null}
     </AdaptiveModalSheet>
   );
 }

@@ -241,6 +241,16 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
     [mutateProfiles, profiles, t, toast],
   );
 
+  const handleRestored = useCallback(
+    async (bot: AgentProfile) => {
+      await mutateProfiles((current) =>
+        current.map((entry) => (entry.id === bot.id ? bot : entry)),
+      );
+      setRequest(null);
+    },
+    [mutateProfiles],
+  );
+
   const element = useMemo(
     () => (
       <AgentProfileEditModal
@@ -252,9 +262,10 @@ export function useAgentProfileEditor(serverId: string | null): AgentProfileEdit
         onClose={close}
         onSave={handleSave}
         onRemove={handleRemove}
+        onRestored={handleRestored}
       />
     ),
-    [close, handleRemove, handleSave, request, serverId],
+    [close, handleRemove, handleRestored, handleSave, request, serverId],
   );
 
   return useMemo(

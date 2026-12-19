@@ -111,6 +111,7 @@ import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
 import { BotSidebarTree } from "./sidebar/bot-tree/bot-sidebar-tree";
+import { useSidebarBotActions } from "./sidebar/use-sidebar-bot-actions";
 
 /** The footer icon line's inset; the overflow layout counts it as space the buttons can't use. */
 const FOOTER_ROW_PADDING = SPACING[2];
@@ -118,8 +119,6 @@ const FOOTER_ROW_PADDING = SPACING[2];
 const LIST_INSET = SPACING[2];
 
 const DEV_BUILD_LABEL = process.env.EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL?.trim() || null;
-const EMPTY_BOTS: readonly AgentProfile[] = [];
-
 const ThemedGitBranch = withUnistyles(GitBranch);
 const accentForegroundColorMapping = (theme: Theme) => ({
   color: theme.colors.accentForeground,
@@ -532,9 +531,15 @@ function SidebarWorkspaceBody({
   const activeWorkspace = useActiveWorkspaceSelection();
   const hosts = useHosts();
   const botServerId = activeWorkspace?.serverId ?? hosts[0]?.serverId ?? null;
-  const { profiles } = useAgentProfiles(botServerId);
+  const { profiles, mutateProfiles } = useAgentProfiles(botServerId);
   const profileEditor = useAgentProfileEditor(botServerId);
   const [inspectedLockedBot, setInspectedLockedBot] = useState<AgentProfile | null>(null);
+  const botActions = useSidebarBotActions({
+    closeSidebar,
+    mutateProfiles,
+    profiles,
+    serverId: botServerId,
+  });
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const { projects, unownedWorkspaces, entriesStore, isInitialLoad } = useSidebarListModel();
 
@@ -594,7 +599,6 @@ function SidebarWorkspaceBody({
       }),
     );
   }, [closeSidebar, newWorkspaceServer]);
-
   return (
     <>
       <SidebarViewSlot dismiss={closeSidebar} aboveReplacement={leading}>
@@ -609,16 +613,18 @@ function SidebarWorkspaceBody({
           ) : (
             <BotSidebarTree
               serverId={botServerId}
-              bots={profiles ?? EMPTY_BOTS}
+              bots={botActions.existingBots}
               projects={projects}
               unownedWorkspaces={unownedWorkspaces}
               leading={leading}
               onNewBotManual={handleNewBotManual}
               onNewBotWithBuilder={handleNewBotWithBuilder}
+              onImportBot={botActions.openImport}
               onEditBot={handleEditBot}
               onInspectLockedBot={setInspectedLockedBot}
               onStartNewSession={handleStartNewSession}
               onBeforeNavigate={closeSidebar}
+              onBotAction={botActions.onBotAction}
             />
           )}
           <SidebarSelectionHostConnector active={active} entriesStore={entriesStore} />
@@ -630,7 +636,9 @@ function SidebarWorkspaceBody({
         profile={inspectedLockedBot}
         onClose={handleCloseInspectedBot}
         onStartChat={handleStartInspectedBotChat}
+        serverId={botServerId ?? ""}
       />
+      {botActions.modals}
     </>
   );
 }

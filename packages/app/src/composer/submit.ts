@@ -39,6 +39,8 @@ function collectManagedAttachmentIds(attachments: readonly unknown[]): string[] 
 
 export interface AgentInputSubmitActionInput<TAttachment> {
   message: string;
+  /** Original editor text restored after failure; defaults to the delivered message. */
+  restoreMessage?: string;
   attachments: TAttachment[];
   hasExternalContent?: boolean;
   allowEmptySubmit?: boolean;
@@ -57,6 +59,27 @@ export interface AgentInputSubmitActionInput<TAttachment> {
   setIsProcessing: (isProcessing: boolean) => void;
   onSubmitError?: (error: unknown) => void;
   failedToSendMessage?: string;
+}
+
+function restoreFailedSubmission<TAttachment>(
+  input: AgentInputSubmitActionInput<TAttachment>,
+  error: unknown,
+  trimmedMessage: string,
+  attachments: TAttachment[],
+  submittedRevision: number | null,
+  shouldClearOnSubmit: boolean,
+): void {
+  input.onSubmitError?.(error);
+  if (shouldClearOnSubmit && input.getDraftRevision() === submittedRevision) {
+    input.setUserInput(input.restoreMessage ?? trimmedMessage);
+    input.setAttachments(attachments);
+  }
+  input.setSendError(
+    error instanceof Error
+      ? error.message
+      : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
+  );
+  input.setIsProcessing(false);
 }
 
 export async function submitAgentInput<TAttachment>(
@@ -107,17 +130,14 @@ export async function submitAgentInput<TAttachment>(
       input.setIsProcessing(false);
       return shouldQueue ? "queued" : "submitted";
     } catch (error) {
-      input.onSubmitError?.(error);
-      if (shouldClearOnSubmit && input.getDraftRevision() === submittedRevision) {
-        input.setUserInput(trimmedMessage);
-        input.setAttachments(attachments);
-      }
-      input.setSendError(
-        error instanceof Error
-          ? error.message
-          : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
+      restoreFailedSubmission(
+        input,
+        error,
+        trimmedMessage,
+        attachments,
+        submittedRevision,
+        shouldClearOnSubmit,
       );
-      input.setIsProcessing(false);
       return "failed";
     }
   } finally {

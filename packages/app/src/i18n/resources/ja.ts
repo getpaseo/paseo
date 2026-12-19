@@ -1,8 +1,10 @@
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
+import { botEnhancements } from "./bot-enhancements";
 
 export const ja: TranslationResources = {
+  botEnhancements: botEnhancements.en,
   pluginCombobox: {
     searching: "検索中…",
     empty: "結果がありません",

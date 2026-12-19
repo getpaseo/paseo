@@ -234,6 +234,7 @@ import {
 import { RenderProfile } from "@/utils/render-profiler";
 import { useWorkspaceCheckoutStatus } from "@/screens/workspace/use-workspace-checkout-status";
 import { useWorkspacePullRequestDiscovery } from "@/panels/pull-request";
+import { useWorkspaceBotEnhancements } from "./use-workspace-bot-enhancements";
 
 const NO_SHEETS: readonly SheetTab[] = [];
 const WORKSPACE_FLOATING_PANEL_PORTAL_HOST_PREFIX = "workspace-floating-panels";
@@ -465,6 +466,7 @@ interface WorkspaceHeaderTitleBarProps {
   onCopyWorkspacePath: () => void;
   onCopyBranchName: () => void;
   onOpenSetupTab: () => void;
+  onHandoffToBot?: () => void;
 }
 
 function WorkspaceHeaderTitleBar({
@@ -482,6 +484,7 @@ function WorkspaceHeaderTitleBar({
   onCopyWorkspacePath,
   onCopyBranchName,
   onOpenSetupTab,
+  onHandoffToBot,
 }: WorkspaceHeaderTitleBarProps) {
   const isCompact = useIsCompactFormFactor();
   const actionsInBar = resolveWorkspaceActionPlacement(useWindowLayout()) === "vertical-bar";
@@ -530,6 +533,7 @@ function WorkspaceHeaderTitleBar({
             onCopyWorkspacePath={onCopyWorkspacePath}
             onCopyBranchName={onCopyBranchName}
             onOpenSetupTab={onOpenSetupTab}
+            onHandoffToBot={onHandoffToBot}
           />
         </View>
       )}
@@ -1434,6 +1438,7 @@ function WorkspaceScreenContent({
     () => (workspaceLayout ? collectAllTabs(workspaceLayout.root) : EMPTY_UI_TABS),
     [workspaceLayout],
   );
+  const workspaceBotOpenTargets = useMemo(() => uiTabs.map((tab) => tab.target), [uiTabs]);
   useOpenAgentTabLabels({
     client,
     serverId: normalizedServerId,
@@ -1889,6 +1894,19 @@ function WorkspaceScreenContent({
     },
     [openWorkspaceTabFocused, persistenceKey],
   );
+
+  const botEnhancements = useWorkspaceBotEnhancements({
+    activeTab,
+    createBrowserTab: handleCreateBrowserTab,
+    createTerminal,
+    hasHydratedLayout: hasHydratedWorkspaceLayoutStore,
+    isRouteFocused,
+    openTargets: workspaceBotOpenTargets,
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    workspaceKey: persistenceKey,
+  });
+  const { canHandoff, openHandoff } = botEnhancements;
 
   const handleCreateNewTab = useCallback(
     (input?: { paneId?: string }) => {
@@ -3067,6 +3085,7 @@ function WorkspaceScreenContent({
                 onCopyWorkspacePath={handleCopyWorkspacePath}
                 onCopyBranchName={handleCopyBranchName}
                 onOpenSetupTab={handleOpenSetupTab}
+                onHandoffToBot={canHandoff ? openHandoff : undefined}
               />
             </>
           }
@@ -3086,6 +3105,8 @@ function WorkspaceScreenContent({
       openImportSheet,
       showScreenHeader,
       showWorkspaceSetup,
+      openHandoff,
+      canHandoff,
       workspaceDirectory,
       workspaceHeaderSubtitle,
       workspaceHeaderTitle,
@@ -3191,6 +3212,7 @@ function WorkspaceScreenContent({
             onCopyWorkspacePath={handleCopyWorkspacePath}
             onCopyBranchName={handleCopyBranchName}
             onOpenSetupTab={handleOpenSetupTab}
+            onHandoffToBot={canHandoff ? openHandoff : undefined}
           />
         </CompactWorkspaceHeader>
       );
@@ -3221,6 +3243,8 @@ function WorkspaceScreenContent({
       openImportSheet,
       showCreateBrowserTab,
       showWorkspaceSetup,
+      openHandoff,
+      canHandoff,
       workspaceDirectory,
       workspaceHeaderSubtitle,
       workspaceHeaderTitle,
@@ -3607,6 +3631,7 @@ function WorkspaceScreenContent({
           onSubmit={handleRenameModalSubmit}
           onClose={handleRenameModalClose}
         />
+        {botEnhancements.handoffModal}
       </View>
     </RenderProfile>
   );

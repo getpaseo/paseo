@@ -408,8 +408,12 @@ export function buildHostRootRoute(serverId: string) {
   return `/h/${encodeSegment(normalized)}` as const;
 }
 
-export function buildSchedulesRoute() {
-  return "/schedules" as const;
+export function buildSchedulesRoute(options?: { serverId?: string; botId?: string }) {
+  const params = new URLSearchParams();
+  if (options?.serverId) params.set("serverId", options.serverId);
+  if (options?.botId) params.set("botId", options.botId);
+  const query = params.toString();
+  return query ? (`/schedules?${query}` as const) : ("/schedules" as const);
 }
 
 interface NewWorkspaceRouteOptions {

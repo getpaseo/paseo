@@ -45,6 +45,8 @@ import type {
   AgentProfileFormState,
 } from "../internal/profile-form-model";
 import { AgentProfileIconButton } from "./agent-profile-appearance-field";
+import { BotEnhancementFormFields } from "./bot-enhancement-form-fields";
+import { BotWorkshopActions } from "./bot-workshop-actions";
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 
@@ -134,6 +136,7 @@ export interface AgentProfileFormFieldsProps {
   showInlineIcon?: boolean;
   /** Collapses Mode, Thinking, Notes, and Options behind a SettingsCollapsibleRow until expanded. */
   collapsibleDefaults?: boolean;
+  onRestored?: (bot: import("@getpaseo/client").AgentProfile) => void | Promise<void>;
 }
 
 function ThinkingField({
@@ -258,6 +261,7 @@ function AgentProfileControlRow({
 }
 
 function AgentProfileAdvancedFields({
+  serverId,
   model,
   state,
   controlSize,
@@ -265,6 +269,7 @@ function AgentProfileAdvancedFields({
   onThinkingSelectChange,
   onThinkingSegmentChange,
 }: {
+  serverId: string;
   model: AgentProfileFormModel;
   state: AgentProfileFormState;
   controlSize: ControlSize;
@@ -480,6 +485,8 @@ function AgentProfileAdvancedFields({
           </View>
         </Field>
       ) : null}
+
+      <BotEnhancementFormFields serverId={serverId} model={model} state={state} />
     </>
   );
 }
@@ -499,6 +506,7 @@ export function AgentProfileFormFields({
   controlSize = "md",
   showInlineIcon = true,
   collapsibleDefaults = false,
+  onRestored,
 }: AgentProfileFormFieldsProps): ReactElement {
   const { t } = useTranslation();
   const nameInputRef = useRef<EditingTextInputHandle>(null);
@@ -667,6 +675,7 @@ export function AgentProfileFormFields({
 
   const advancedFields = (
     <AgentProfileAdvancedFields
+      serverId={serverId}
       model={model}
       state={state}
       controlSize={controlSize}
@@ -678,6 +687,9 @@ export function AgentProfileFormFields({
 
   return (
     <View style={styles.body}>
+      {state.draftValue ? (
+        <BotWorkshopActions serverId={serverId} bot={state.draftValue} onRestored={onRestored} />
+      ) : null}
       <Field label={t("settings.host.agentProfiles.modelLabel")} testID="agent-profile-model-field">
         <CombinedModelSelector
           providers={modelSelectorProviders}

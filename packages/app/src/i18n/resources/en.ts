@@ -1,7 +1,9 @@
 import { mcpServer } from "./mcp-server";
 import { pluginGallery } from "./plugin-gallery";
+import { botEnhancements } from "./bot-enhancements";
 
 export const en = {
+  botEnhancements: botEnhancements.en,
   pluginCombobox: {
     searching: "Searching…",
     empty: "No results",

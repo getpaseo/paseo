@@ -91,6 +91,93 @@ function toggledOnOpus(): AgentProfileFormModel {
 }
 
 describe("openAgentProfileForm", () => {
+  it("keeps Bot enhancements in the saved value and unsaved context draft", () => {
+    const model = openWithCatalog({
+      mode: "edit",
+      profile: {
+        id: "bot-1",
+        name: "Release Bot",
+        provider: "claude",
+        localSkillPaths: ["/skills/release"],
+        mcpServers: ["github"],
+        allowedWorkerBots: ["bot-2"],
+        defaultPanel: "diff",
+        projectMemoryEnabled: false,
+      },
+      workerBots: [
+        { id: "bot-1", name: "Release Bot", provider: "claude" },
+        { id: "bot-2", name: "Reviewer", provider: "codex" },
+        { id: "bot-3", name: "Docs", provider: "claude" },
+      ],
+    });
+
+    model.setName("");
+    model.toggleLocalSkillPath("/skills/release");
+    model.toggleLocalSkillPath("/skills/changelog");
+    model.setMcpServers("github, linear\ngithub, ,slack");
+    model.toggleWorkerBot("bot-3");
+    model.setDefaultPanel("terminal");
+    model.setProjectMemoryEnabled(true);
+    model.addLaunchField();
+    const launchField = model.getState().launchFields[0];
+    expect(launchField).toBeDefined();
+    if (!launchField) throw new Error("Expected a launch field");
+    model.updateLaunchField(launchField.id, {
+      label: "Channel",
+      type: "select",
+      optionsText: "stable, beta",
+      defaultValue: "stable",
+      required: true,
+    });
+    model.addQuickPrompt();
+    const quickPrompt = model.getState().quickPrompts[0];
+    expect(quickPrompt).toBeDefined();
+    if (!quickPrompt) throw new Error("Expected a quick prompt");
+    model.updateQuickPrompt(quickPrompt.id, {
+      label: "Prepare release",
+      prompt: "Prepare the stable release",
+    });
+
+    const state = model.getState();
+    expect(state.canSubmit).toBe(false);
+    expect(state.submitValue).toBeNull();
+    expect(state.draftValue).toMatchObject({
+      id: "bot-1",
+      name: "",
+      localSkillPaths: ["/skills/changelog"],
+      mcpServers: ["github", "linear", "slack"],
+      allowedWorkerBots: ["bot-2", "bot-3"],
+      defaultPanel: "terminal",
+      launchFields: [
+        {
+          id: launchField.id,
+          label: "Channel",
+          type: "select",
+          options: ["stable", "beta"],
+          defaultValue: "stable",
+          required: true,
+        },
+      ],
+      quickPrompts: [
+        { id: quickPrompt.id, label: "Prepare release", prompt: "Prepare the stable release" },
+      ],
+      projectMemoryEnabled: true,
+    });
+    expect(state.workerBots.map((bot) => bot.id)).toEqual(["bot-2", "bot-3"]);
+
+    model.setName("Release Bot");
+    expect(model.getState().submitValue).toMatchObject({
+      localSkillPaths: ["/skills/changelog"],
+      mcpServers: ["github", "linear", "slack"],
+      defaultPanel: "terminal",
+      projectMemoryEnabled: true,
+    });
+    model.removeLaunchField(launchField.id);
+    model.removeQuickPrompt(quickPrompt.id);
+    expect(model.getState().launchFields).toEqual([]);
+    expect(model.getState().quickPrompts).toEqual([]);
+  });
+
   it("starts a create form empty and cannot submit", () => {
     const model = openWithCatalog({ mode: "create" });
     const state = model.getState();

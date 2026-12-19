@@ -8,6 +8,7 @@ import {
 } from "react";
 import { ScrollView, Text, View } from "react-native";
 import { useIsFocused } from "expo-router/react-navigation";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import CalendarClock from "lucide-react-native/icons/calendar-clock";
 import Plus from "lucide-react-native/icons/plus";
 import { StyleSheet } from "react-native-unistyles";
@@ -41,10 +42,12 @@ import {
   buildScheduleProjectTargets,
 } from "@/schedules/schedule-project-targets";
 import type { ScheduleSummary } from "@getpaseo/protocol/schedule/types";
+import { useAgentProfiles } from "@/agent-profiles";
+import { seedScheduleBotBinding, type ScheduleBotBinding } from "@/schedules/schedule-bot-binding";
 
 type FormState =
   | { mode: "closed" }
-  | { mode: "create" }
+  | { mode: "create"; botBinding?: ScheduleBotBinding }
   | { mode: "edit"; serverId: string; schedule: ScheduleSummary };
 
 const STATUS_FILTER_OPTIONS: { value: ScheduleBucket; label: string; testID: string }[] = [
@@ -65,6 +68,11 @@ export function SchedulesScreen(): ReactElement {
 }
 
 function SchedulesScreenContent(): ReactElement {
+  const params = useLocalSearchParams<{ serverId?: string; botId?: string }>();
+  const router = useRouter();
+  const routeServerId = typeof params.serverId === "string" ? params.serverId : undefined;
+  const routeBotId = typeof params.botId === "string" ? params.botId : undefined;
+  const { profiles } = useAgentProfiles(routeServerId ?? null);
   const { loadState, hostWarnings, isError, refetch } = useSchedules();
   const schedules = loadState.status === "loaded" ? loadState.data : EMPTY_SCHEDULES;
   const { agents } = useAggregatedAgents({ includeArchived: true });
@@ -111,6 +119,14 @@ function SchedulesScreenContent(): ReactElement {
     setForm({ mode: "edit", serverId: schedule.serverId, schedule });
   }, []);
   const closeForm = useCallback(() => setForm({ mode: "closed" }), []);
+
+  useEffect(() => {
+    if (!routeBotId || form.mode !== "closed") return;
+    const bot = profiles?.find((profile) => profile.id === routeBotId);
+    if (!bot) return;
+    setForm({ mode: "create", botBinding: seedScheduleBotBinding(bot) });
+    router.setParams({ botId: undefined, serverId: undefined });
+  }, [form.mode, profiles, routeBotId, router]);
 
   const agentsByKey = useMemo(() => {
     const map = new Map<string, ScheduleTargetAgent>();
@@ -184,11 +200,12 @@ function SchedulesScreenContent(): ReactElement {
         onEdit={openEdit}
       />
       <ScheduleFormSheet
-        serverId={form.mode === "edit" ? form.serverId : undefined}
+        serverId={form.mode === "edit" ? form.serverId : routeServerId}
         visible={form.mode === "create" || form.mode === "edit"}
         onClose={closeForm}
         mode={form.mode === "edit" ? "edit" : "create"}
         schedule={form.mode === "edit" ? form.schedule : undefined}
+        botBinding={form.mode === "create" ? form.botBinding : undefined}
       />
     </View>
   );

@@ -1,8 +1,10 @@
 import { en, type TranslationResources } from "./en";
 import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
+import { botEnhancements } from "./bot-enhancements";
 
 export const zhCN: TranslationResources = {
+  botEnhancements: botEnhancements.en,
   pluginCombobox: {
     searching: "搜索中…",
     empty: "无结果",

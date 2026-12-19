@@ -540,6 +540,7 @@ interface AgentProfileEditorHostProps {
   onDuplicate: (profileId: string) => void;
   onRemove: (profileId: string) => void;
   onStartChat: () => void;
+  onRestored: (bot: AgentProfile) => void | Promise<void>;
 }
 
 /**
@@ -555,6 +556,8 @@ function AgentProfileEditorHost(props: AgentProfileEditorHostProps): ReactElemen
         profile={props.profile}
         onClose={props.onClose}
         onStartChat={props.onStartChat}
+        serverId={props.serverId}
+        onRestored={props.onRestored}
       />
     );
   }
@@ -579,6 +582,7 @@ function AgentProfileFormHost({
   onSave,
   onDuplicate,
   onRemove,
+  onRestored,
 }: AgentProfileEditorHostProps): ReactElement {
   const sessionToken = serverToken;
   const mode = target.mode;
@@ -625,6 +629,7 @@ function AgentProfileFormHost({
         onSave={onSave}
         onDuplicate={onDuplicate}
         onRemove={onRemove}
+        onRestored={onRestored}
       />
     );
   }
@@ -639,6 +644,7 @@ function AgentProfileFormHost({
       onClose={onClose}
       onSave={onSave}
       onRemove={onRemove}
+      onRestored={onRestored}
     />
   );
 }
@@ -853,6 +859,15 @@ export function AgentProfilesPage({
     (savedToken: number) => applyDelayedEditTarget(savedToken, null),
     [applyDelayedEditTarget],
   );
+  const handleRestored = useCallback(
+    async (bot: AgentProfile) => {
+      await mutateProfiles((current) =>
+        current.map((entry) => (entry.id === bot.id ? bot : entry)),
+      );
+      commitEditTarget(null);
+    },
+    [commitEditTarget, mutateProfiles],
+  );
 
   const handleEditOpen = useCallback(
     (id: string) => {
@@ -1059,6 +1074,7 @@ export function AgentProfilesPage({
           onDuplicate={handleDuplicate}
           onRemove={handleRemove}
           onStartChat={handleStartChatWithLockedBot}
+          onRestored={handleRestored}
         />
       ) : null}
     </View>

@@ -25,6 +25,7 @@ export interface AgentProfileEditModalProps {
   onClose: () => void;
   onSave: (value: AgentProfileValue) => Promise<void>;
   onRemove?: (profileId: string) => void;
+  onRestored?: (bot: AgentProfile) => void | Promise<void>;
 }
 
 function openKey(props: AgentProfileEditModalProps): string {
@@ -133,6 +134,7 @@ function AgentProfileEditModalContent({
   onClose,
   onDismiss,
   onRemove,
+  onRestored,
 }: AgentProfileEditModalProps & {
   session: AgentProfileFormSession;
   onDismiss: () => void;
@@ -232,6 +234,7 @@ function AgentProfileEditModalContent({
         model={model}
         state={state}
         collapsibleDefaults={collapsibleDefaults ?? mode === "create"}
+        onRestored={onRestored}
       />
     </AdaptiveModalSheet>
   );

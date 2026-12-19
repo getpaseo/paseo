@@ -10,6 +10,7 @@ import Globe from "lucide-react-native/icons/globe";
 import ImportIcon from "lucide-react-native/icons/import";
 import RotateCcw from "lucide-react-native/icons/rotate-ccw";
 import Settings from "lucide-react-native/icons/settings";
+import Send from "lucide-react-native/icons/send";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import {
@@ -51,6 +52,7 @@ const ThemedGlobe = withUnistyles(Globe);
 const ThemedImport = withUnistyles(ImportIcon);
 const ThemedRotateCcw = withUnistyles(RotateCcw);
 const ThemedSettings = withUnistyles(Settings);
+const ThemedSend = withUnistyles(Send);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
@@ -60,6 +62,7 @@ const MENU_COPY_ICON = <ThemedCopy size={16} uniProps={mutedColorMapping} />;
 const MENU_REOPEN_CLOSED_ICON = <ThemedRotateCcw size={16} uniProps={mutedColorMapping} />;
 const MENU_ARCHIVE_ICON = <ThemedArchive size={16} uniProps={mutedColorMapping} />;
 const MENU_SETTINGS_ICON = <ThemedSettings size={16} uniProps={mutedColorMapping} />;
+const MENU_HANDOFF_ICON = <ThemedSend size={16} uniProps={mutedColorMapping} />;
 function WorkspaceHeaderMenuTriggerIcon() {
   return (
     <ThemedEllipsis
@@ -99,6 +102,7 @@ export interface WorkspaceHeaderWorkspaceActions {
   onCopyWorkspacePath: () => void;
   onCopyBranchName: () => void;
   onOpenSetupTab: () => void;
+  onHandoffToBot?: () => void;
 }
 
 interface WorkspaceHeaderWorkspaceActionItemsProps extends WorkspaceHeaderWorkspaceActions {
@@ -117,6 +121,7 @@ function WorkspaceHeaderWorkspaceActionItems({
   onCopyWorkspacePath,
   onCopyBranchName,
   onOpenSetupTab,
+  onHandoffToBot,
   reopenClosedTabItem,
   archivedAgentsTrigger,
 }: WorkspaceHeaderWorkspaceActionItemsProps) {
@@ -149,6 +154,15 @@ function WorkspaceHeaderWorkspaceActionItems({
         {t("workspace.header.actions.importSession")}
       </DropdownMenuItem>
       {reopenClosedTabItem}
+      {onHandoffToBot ? (
+        <DropdownMenuItem
+          testID="workspace-header-handoff-bot"
+          leading={MENU_HANDOFF_ICON}
+          onSelect={onHandoffToBot}
+        >
+          {t("botEnhancements.handoff.action")}
+        </DropdownMenuItem>
+      ) : null}
       {archivedAgentsTrigger}
       {showWorkspaceSetup ? (
         <>

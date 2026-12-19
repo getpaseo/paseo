@@ -274,6 +274,38 @@ describe("submitAgentInput", () => {
     expect(clearDraft).not.toHaveBeenCalled();
   });
 
+  it("restores the raw draft instead of a formatted Bot launch prompt after failure", async () => {
+    const setUserInput = vi.fn();
+    const submitMessage = vi.fn(async () => {
+      throw new Error("offline");
+    });
+
+    await expect(
+      submitAgentInput({
+        message: "Topic: v2\n\nPrepare release",
+        restoreMessage: "Prepare release",
+        attachments: [],
+        isAgentRunning: false,
+        canSubmit: true,
+        queueMessage: vi.fn(),
+        submitMessage,
+        getDraftRevision: () => 0,
+        clearDraft: vi.fn(),
+        setUserInput,
+        setAttachments: vi.fn(),
+        setSendError: vi.fn(),
+        setIsProcessing: vi.fn(),
+      }),
+    ).resolves.toBe("failed");
+
+    expect(submitMessage).toHaveBeenCalledWith({
+      message: "Topic: v2\n\nPrepare release",
+      attachments: [],
+    });
+    expect(setUserInput).toHaveBeenNthCalledWith(1, "");
+    expect(setUserInput).toHaveBeenNthCalledWith(2, "Prepare release");
+  });
+
   it("restores a steered active-turn draft after an ambiguous immediate-send error", async () => {
     const error = new Error("connection lost after delivery");
     const setUserInput = vi.fn();
