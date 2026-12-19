@@ -1,9 +1,9 @@
 import { mkdirSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { discover, discoverSession, fetchUsage } from "./usage.js";
-import type { UsageReport } from "@getpaseo/plugin/server/usage";
+import { inputSchema } from "../shared/input.js";
+import { discover, discoverSession, fetchUsage, runGrokUsage } from "./usage.js";
 
 function writeGrokAuth(home: string, auth: Record<string, unknown>): void {
   mkdirSync(join(home, ".grok"), { recursive: true });
@@ -84,14 +84,74 @@ describe("grok usage source", () => {
       },
     };
   }
-  function findProvider(
-    result: { providers: Array<{ providerId: string } & UsageReport> },
-    id: string,
-  ) {
+  function findProvider<T extends { providerId: string }>(result: { providers: T[] }, id: string) {
     const report = result.providers.find((item) => item.providerId === id);
     if (!report) throw new Error(`Missing usage source ${id}`);
     return report;
   }
+  describe.skipIf(process.platform === "win32")("Grok CLI process", () => {
+    function installCli(script: string) {
+      writeFileSync(join(homeDir, "grok"), "#!/bin/sh\n" + script, { mode: 0o755 });
+      process.env.PATH = homeDir + delimiter + process.env.PATH;
+    }
+
+    it("runs usage --json without color and ignores stderr", async () => {
+      installCli(`[ "$*" = "usage --json" ] && [ "$NO_COLOR" = 1 ] || exit 1
+echo diagnostic >&2
+echo '{}'`);
+      await expect(runGrokUsage()).resolves.toBe("{}\n");
+    });
+
+    it("rejects excessive output even if the command exits successfully", async () => {
+      installCli("head -c 262145 /dev/zero");
+      await expect(runGrokUsage()).rejects.toThrow(/output limit/);
+    });
+
+    it("stops a wrapper and its child when they ignore termination", async () => {
+      installCli("trap '' TERM; sleep 10 & wait");
+      await expect(runGrokUsage(150)).rejects.toThrow(/timed out/);
+    });
+  });
+
+  it.each([
+    ["monthly", 23.75],
+    ["weekly", 0],
+  ] as const)(
+    "reads %s unified usage without sending a Cursor session to billing",
+    async (period, usedPercent) => {
+      writeGrokAuth(homeDir, { "cursor::session": { key: "fixture" } });
+      const [account] = await discover();
+      const resetsAt = "2027-03-01T00:00:00Z";
+      const report = await fetchUsage(inputSchema.parse(account.input), fetchApi, async () =>
+        JSON.stringify({ status: "ok", plan: "Team", period, usedPercent, resetsAt }),
+      );
+      expect(fetchApi).not.toHaveBeenCalled();
+      expect(report).toMatchObject({
+        status: "available",
+        planLabel: "Team",
+        windows: [{ id: period, usedPct: usedPercent, resetsAt }],
+        balances: [],
+      });
+    },
+  );
+
+  it("does not report missing CLI usage as zero or expose CLI output", async () => {
+    writeGrokAuth(homeDir, { "cursor::session": { key: "fixture" } });
+    const [account] = await discover();
+    await expect(
+      fetchUsage(inputSchema.parse(account.input), fetchApi, async () => "private output"),
+    ).rejects.toThrow(/^Grok CLI usage unavailable$/);
+    expect(fetchApi).not.toHaveBeenCalled();
+  });
+
+  it("does not substitute the host CLI account for a different home", async () => {
+    const other = join(homeDir, "other");
+    writeGrokAuth(other, { "cursor::session": { key: "fixture" } });
+    expect(
+      await discoverSession({ kind: "session", provider: "grok", env: { HOME: other } }),
+    ).toEqual([]);
+  });
+
   it("fetches Grok usage and preserves zero values", async () => {
     process.env["GROK_API_KEY"] = "grok_test_token";
     fetchApi = mockFetch(
@@ -158,6 +218,7 @@ describe("grok usage source", () => {
 
   it("fetches Grok usage with nested ~/.grok/auth.json key token", async () => {
     writeGrokAuth(homeDir, {
+      "cursor::session": { key: "cursor-fixture" },
       "https://auth.x.ai::test-user-id": {
         key: "nested_jwt_token",
         refresh_token: "rt_nested",

@@ -1,3 +1,4 @@
+import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
 import type { UsageInput } from "../shared/input.js";
 import { promises as fs } from "node:fs";
 import { homedir } from "node:os";
@@ -14,6 +15,16 @@ import {
   type UsageWindow,
   type UsageBalance,
 } from "@getpaseo/plugin/server/usage";
+
+const MAX_STDOUT_BYTES = 256 * 1024;
+
+const GrokCliUsageSchema = z.object({
+  status: z.literal("ok"),
+  plan: z.string().nullish(),
+  period: z.string().nullish(),
+  usedPercent: z.number().finite().nonnegative(),
+  resetsAt: z.string().datetime({ offset: true }).nullish(),
+});
 
 const ApiNumberSchema = z.coerce.number().finite();
 const ApiOptionalStringSchema = z.preprocess(
@@ -60,7 +71,7 @@ export function extractGrokTokenFromAuth(auth: unknown): string | null {
     return topLevel;
   }
 
-  const entries = Object.entries(record);
+  const entries = Object.entries(record).filter(([key]) => key !== "cursor::session");
   const preferred = entries.filter(([key]) => key.startsWith("https://auth.x.ai::"));
   const candidates = preferred.length > 0 ? preferred : entries;
 
@@ -92,33 +103,116 @@ function grokCreditBalance(response: z.infer<typeof GrokUsageResponseSchema>): U
   };
 }
 
-function grokUsageWindow(response: z.infer<typeof GrokUsageResponseSchema>): UsageWindow | null {
-  const percent = response.config?.creditUsagePercent;
-  if (typeof percent !== "number") return null;
-  const period = response.config?.currentPeriod;
-  const names = {
-    USAGE_PERIOD_TYPE_WEEKLY: { id: "weekly", label: "Weekly", shortLabel: "wk" },
-    USAGE_PERIOD_TYPE_MONTHLY: { id: "monthly", label: "Monthly", shortLabel: "mo" },
-  };
-  // An absent or unfamiliar enum does not establish a monthly duration.
-  const name = names[period?.type as keyof typeof names] ?? {
-    id: `period:${period?.type || "unknown"}`,
-    label: period?.type || "Current period",
-    shortLabel: "",
-  };
+function grokUsageWindow(
+  percent: number,
+  period?: string | null,
+  resetsAt?: string | null,
+): UsageWindow {
+  let name;
+  if (period === "USAGE_PERIOD_TYPE_WEEKLY" || period === "weekly") {
+    name = { id: "weekly", label: "Weekly", shortLabel: "wk" };
+  } else if (period === "USAGE_PERIOD_TYPE_MONTHLY" || period === "monthly") {
+    name = { id: "monthly", label: "Monthly", shortLabel: "mo" };
+  } else {
+    name = {
+      id: `period:${period || "unknown"}`,
+      label: period || "Current period",
+      shortLabel: "",
+    };
+  }
   return windowFromUsedPct({
     ...name,
     utilizationPct: percent,
-    resetsAt: period?.end ?? null,
+    resetsAt: resetsAt ?? null,
     tone: toneFromUsedPct(percent),
   });
+}
+
+export async function runGrokUsage(timeoutMs = 18_500): Promise<string> {
+  const child = spawnProcess("grok", ["usage", "--json"], {
+    cwd: homedir(),
+    env: { ...process.env, NO_COLOR: "1" },
+    stdio: ["ignore", "pipe", "ignore"],
+    detached: process.platform !== "win32",
+  });
+
+  function signalTree(signal: NodeJS.Signals) {
+    if (process.platform !== "win32" && child.pid !== undefined) {
+      try {
+        // A wrapper may exit before its descendants release the stdout pipe.
+        process.kill(-child.pid, signal);
+        return;
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ESRCH") return;
+      }
+    }
+    void terminateProcess(child, signal).catch(() => child.kill(signal));
+  }
+
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  let failure: Error | undefined;
+  let forceKill: ReturnType<typeof setTimeout> | undefined;
+  const timeout = setTimeout(() => stop("Grok usage timed out"), timeoutMs);
+  function stop(message: string) {
+    if (failure) return;
+    failure = new Error(message);
+    if (process.platform === "win32") {
+      // The SDK terminates the entire Windows process tree in one call.
+      signalTree("SIGKILL");
+      return;
+    }
+    signalTree("SIGTERM");
+    forceKill = setTimeout(() => signalTree("SIGKILL"), 500);
+  }
+
+  try {
+    return await new Promise<string>((resolve, reject) => {
+      child.once("error", reject);
+      child.stdout?.on("data", (chunk: Buffer) => {
+        if (failure) return;
+        bytes += chunk.length;
+        if (bytes > MAX_STDOUT_BYTES) return stop("Grok usage exceeded output limit");
+        chunks.push(chunk);
+      });
+      child.once("close", (code) => {
+        if (failure) reject(failure);
+        else if (code !== 0) reject(new Error("Grok usage command failed"));
+        else resolve(Buffer.concat(chunks).toString("utf8"));
+      });
+    });
+  } finally {
+    clearTimeout(timeout);
+    clearTimeout(forceKill);
+    if (failure && process.platform !== "win32") signalTree("SIGKILL");
+  }
+}
+
+async function fetchCliUsage(run: () => Promise<string>): Promise<UsageReport> {
+  let data: z.infer<typeof GrokCliUsageSchema>;
+  try {
+    data = GrokCliUsageSchema.parse(JSON.parse(await run()));
+  } catch {
+    // Process errors can contain stdout and stderr with private account data.
+    throw new Error("Grok CLI usage unavailable");
+  }
+  return {
+    status: "available",
+    planLabel: data.plan ?? undefined,
+    windows: [grokUsageWindow(data.usedPercent, data.period?.toLowerCase(), data.resetsAt)],
+    balances: [],
+    details: [],
+  };
 }
 
 export async function fetchUsage(
   input: UsageInput,
   fetchApi: typeof fetch = fetch,
+  runCli: () => Promise<string> = runGrokUsage,
 ): Promise<UsageReport> {
-  const token = await readToken(input);
+  const login = await readLogin(input);
+  if (login?.kind === "cli") return fetchCliUsage(runCli);
+  const token = login?.token;
   if (!token) throw new Error("Grok login store no longer exists");
 
   // The Grok CLI's /usage uses ?format=credits; without it, unified-billing accounts
@@ -138,23 +232,35 @@ export async function fetchUsage(
 
   const resp = GrokUsageResponseSchema.parse(await res.json());
   const balance = grokCreditBalance(resp);
-  const window = grokUsageWindow(resp);
+  const percent = resp.config?.creditUsagePercent;
+  const period = resp.config?.currentPeriod;
 
   return {
     status: "available",
     planLabel: undefined,
-    windows: window ? [window] : [],
+    windows: percent === undefined ? [] : [grokUsageWindow(percent, period?.type, period?.end)],
     balances: balance ? [balance] : [],
     details: [],
   };
 }
 
-async function readToken(input: UsageInput): Promise<string | undefined> {
-  if (input.store === "env") return process.env[input.locator];
+type Login = { kind: "cli" } | { kind: "token"; token: string };
+
+async function readLogin(input: UsageInput): Promise<Login | undefined> {
+  if (input.store === "env") {
+    const token = process.env[input.locator];
+    return token ? { kind: "token", token } : undefined;
+  }
   try {
-    return (
-      extractGrokTokenFromAuth(JSON.parse(await fs.readFile(input.locator, "utf8"))) ?? undefined
-    );
+    const auth = JSON.parse(await fs.readFile(input.locator, "utf8"));
+    const token = extractGrokTokenFromAuth(auth);
+    if (token) return { kind: "token", token };
+    // The CLI owns unified sessions and can only report the host user's account.
+    const key = auth?.["cursor::session"]?.key;
+    if (typeof key === "string" && key && input.locator === join(homedir(), ".grok", "auth.json")) {
+      return { kind: "cli" };
+    }
+    return undefined;
   } catch {
     return undefined;
   }
@@ -175,7 +281,7 @@ async function discoverFromEnv(
   // File store reflects the host CLI login (matching Host -> Usage).
   const home = matchHostEnv ? env.HOME || env.USERPROFILE || homedir() : homedir();
   candidates.push({ store: "file", locator: join(home, ".grok", "auth.json") });
-  for (const input of candidates) if (await readToken(input)) return [{ key: "default", input }];
+  for (const input of candidates) if (await readLogin(input)) return [{ key: "default", input }];
   return [];
 }
 
