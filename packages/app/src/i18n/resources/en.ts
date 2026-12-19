@@ -2173,6 +2173,57 @@ export const en = {
       passwordSetHint: "Required for remote connections",
       passwordEnvSummary: "Set by environment",
       passwordEnvHint: "Controlled by PASEO_PASSWORD on this host",
+      yourAccountTitle: "Your account",
+      sharedTitle: "Shared access",
+      protectionLabel: "Protection",
+      protectionHint: "Only invited accounts can connect",
+      relayOnlyLabel: "Invite only over relay",
+      relayOnlyHint: "Direct and Tailscale stay open",
+      protectionHintPassword: "Invited accounts and anyone with the password can connect",
+      relayOnlyHintPassword: "Relay needs an invite or the password",
+      roleOwner: "Owner",
+      roleCollaborator: "Collaborator",
+      deviceCountNone: "No devices",
+      deviceCount_one: "{{count}} device",
+      deviceCount_other: "{{count}} devices",
+      online: "Online",
+      revoke: "Revoke",
+      revokeAccess: "Revoke access",
+      addDevice: "Add device",
+      inviteExpiresMinutes: "Invite expires in {{count}}m",
+      inviteExpiresHours: "Invite expires in {{count}}h",
+      inviteExpiresDays: "Invite expires in {{count}}d",
+      inviteeUnnamed: "Invited account",
+      loading: "Loading access...",
+      loadError: "Could not load access",
+      turnOffProtectionTitle: "Turn off protection?",
+      turnOffProtectionMessage:
+        "Anyone with a link or network access can connect without an invite.",
+      turnOffProtectionConfirm: "Turn off",
+      turnOffProtectionMessagePassword: "Anyone with the password can connect without an invite.",
+      turnOffProtectionRelayNote: "Invite only over relay stays on.",
+      otherConnectionsTitle: "Other connections",
+      revokeDeviceTitle: "Revoke {{name}}?",
+      revokeDeviceMessage: "This device disconnects and loses its access.",
+      revokeAccountTitle: "Revoke access for {{name}}?",
+      revokeAccountMessage: "All of their devices disconnect and lose their access.",
+      revokeInviteTitle: "Revoke invite for {{name}}?",
+      revokeInviteMessage: "The invite link stops working.",
+      revokePasswordNote: "Anyone with the host password can still connect.",
+      protectionError: "Unable to change protection",
+      revokeError: "Unable to revoke",
+    },
+    protection: {
+      title: "Turn on protection",
+      intro: "Only invited accounts can connect. Others can reconnect with an invite.",
+      staysConnected: "Stays connected",
+      disconnects: "Disconnects",
+      confirm: "Turn on protection",
+      confirming: "Turning on...",
+      introPassword:
+        "Invited accounts and anyone with the password can connect. Others can reconnect with an invite or the password.",
+      clientsLoading: "Checking who is connected...",
+      clientsUnavailable: "Could not check who is connected. Some connections may disconnect.",
     },
     password: {
       setTitle: "Set password",
@@ -4200,6 +4251,7 @@ type ComposerQueuePluralKey = `attachmentCount_${PluralCategory}`;
 type ComposerAttachmentsPluralKey = `kindImage_${PluralCategory}`;
 type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
+type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
 type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
 type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 
@@ -4225,6 +4277,10 @@ export type TranslationResources = TranslationResourcesBase & {
           Partial<Record<ProjectConfirmationPluralKey, string>>;
       };
     };
+  devices: TranslationResourcesBase["devices"] & {
+    access: TranslationResourcesBase["devices"]["access"] &
+      Partial<Record<DeviceCountPluralKey, string>>;
+  };
   workspaceLabels: TranslationResourcesBase["workspaceLabels"] & {
     manage: TranslationResourcesBase["workspaceLabels"]["manage"] &
       Partial<Record<LabelDeletePluralKey, string>>;
