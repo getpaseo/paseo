@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import {
   getAgentStreamEventTurnId,
+  type AgentSession,
   type AgentStreamEvent,
   type TimelineDelivery,
 } from "./agent-sdk-types.js";
@@ -33,6 +34,7 @@ export interface PendingForegroundRun {
   /** A rewind holds the run as a lock and never starts a turn, so it stages events it never replays. */
   holdsRewind: boolean;
   stagedEvents: SessionEvent[];
+  checkingPromptAdmission?: boolean;
   start: ForegroundRunStart;
   turnStartedPromise: Promise<void>;
   resolveTurnStarted: () => void;
@@ -504,6 +506,8 @@ function settleTrackedRun(run: TrackedAgentRun): void {
  */
 export class ForegroundPromptStart {
   readonly started: Promise<void>;
+  /** The session a plugin admitted this prompt on; a stale-session retry is checked again. */
+  admittedSession: AgentSession | null = null;
   private resolveStarted!: () => void;
   private rejectStarted!: (error: Error) => void;
   private run: PendingForegroundRun | null = null;
