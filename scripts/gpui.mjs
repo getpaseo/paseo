@@ -122,7 +122,7 @@ export function verifyLinuxDesktopAssets(extractedDir, binaryName, repoRoot = ro
   }
 }
 
-export async function resolveConfiguredAppIcon(projectRoot = project, platform = process.platform) {
+async function loadGpuiDesktopConfig(projectRoot, platform) {
   const cliConfigPath = path.join(
     projectRoot,
     "node_modules/@react-native-gpui/cli/src/desktop-config.js",
@@ -133,7 +133,11 @@ export async function resolveConfiguredAppIcon(projectRoot = project, platform =
     );
   }
   const { loadDesktopConfig } = await import(pathToFileURL(cliConfigPath).href);
-  const { icon } = loadDesktopConfig(projectRoot, platform);
+  return loadDesktopConfig(projectRoot, platform);
+}
+
+export async function resolveConfiguredAppIcon(projectRoot = project, platform = process.platform) {
+  const { icon } = await loadGpuiDesktopConfig(projectRoot, platform);
   if (!icon) {
     throw new Error(`desktop.json does not configure an icon for ${platform}`);
   }
@@ -142,6 +146,50 @@ export async function resolveConfiguredAppIcon(projectRoot = project, platform =
     throw new Error(`desktop.json names an icon that does not exist: ${resolved}`);
   }
   return resolved;
+}
+
+function adhocResignMacosApp(resolvedApp) {
+  execFileSync(
+    "codesign",
+    [
+      "--force",
+      "--sign",
+      "-",
+      "--options",
+      "runtime",
+      "--entitlements",
+      path.join(project, "desktop/entitlements.mac.adhoc.plist"),
+      resolvedApp,
+    ],
+    { stdio: "inherit" },
+  );
+}
+
+// The CLI parses `bundle.macos.infoPlist` from desktop.json but does not forward it to the
+// packager (@react-native-gpui/cli 0.87.0-alpha.5), so the keys never reach the bundle. Merge them
+// here, before the app is signed. Delete this once the CLI applies `infoPlist` itself.
+export async function applyMacosInfoPlist(
+  appPath,
+  { adhocResign = false, projectRoot = project } = {},
+) {
+  if (process.platform !== "darwin") {
+    throw new Error("gpui apply-macos-info-plist only runs on macOS");
+  }
+  const resolvedApp = path.resolve(appPath);
+  const plistPath = path.join(resolvedApp, "Contents", "Info.plist");
+  if (!existsSync(plistPath)) {
+    throw new Error(`Missing Info.plist in bundle: ${plistPath}`);
+  }
+  const { bundle } = await loadGpuiDesktopConfig(projectRoot, "darwin");
+  for (const [key, value] of Object.entries(bundle.macos.infoPlist)) {
+    if (typeof value !== "string") {
+      throw new Error(`desktop.json bundle.macos.infoPlist.${key} must be a string`);
+    }
+    execFileSync("plutil", ["-replace", key, "-string", value, plistPath], { stdio: "inherit" });
+  }
+  if (adhocResign) {
+    adhocResignMacosApp(resolvedApp);
+  }
 }
 
 function parseActoolMajorVersion(output) {
@@ -384,20 +432,7 @@ function applyMacosAssetCatalogIcon(appPath, { adhocResign = false } = {}) {
     });
 
     if (adhocResign) {
-      execFileSync(
-        "codesign",
-        [
-          "--force",
-          "--sign",
-          "-",
-          "--options",
-          "runtime",
-          "--entitlements",
-          path.join(project, "desktop/entitlements.mac.adhoc.plist"),
-          resolvedApp,
-        ],
-        { stdio: "inherit" },
-      );
+      adhocResignMacosApp(resolvedApp);
     }
     process.stdout.write(`Compiled Liquid Glass Assets.car into ${resolvedApp}\n`);
     return true;
@@ -765,6 +800,11 @@ async function main() {
     const appPath = extra.find((arg) => !arg.startsWith("-"));
     if (!appPath) throw new Error("apply-macos-icon requires an .app bundle path");
     applyMacosAssetCatalogIcon(appPath, { adhocResign });
+  } else if (action === "apply-macos-info-plist") {
+    const adhocResign = extra.includes("--adhoc-resign");
+    const appPath = extra.find((arg) => !arg.startsWith("-"));
+    if (!appPath) throw new Error("apply-macos-info-plist requires an .app bundle path");
+    await applyMacosInfoPlist(appPath, { adhocResign });
   } else if (action === "package-macos-dmg") {
     const [appPath, outDir] = extra;
     if (!appPath || !outDir) {
