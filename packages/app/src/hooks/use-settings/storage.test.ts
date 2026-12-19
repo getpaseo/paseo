@@ -251,6 +251,31 @@ describe("loadAppSettingsFromStorage", () => {
     expect(result.chatOutlineEnabled).toBe(false);
   });
 
+  it("keeps Paseo's subagents pill by default and loads a plugin pick", async () => {
+    expect((await loadAppSettingsFromStorage(makeDeps())).subagentsPill).toBe("paseo");
+
+    const picked = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({
+          subagentsPill: "acme-tree/agents",
+        }),
+      }),
+    });
+    expect((await loadAppSettingsFromStorage(picked)).subagentsPill).toBe("acme-tree/agents");
+  });
+
+  it.each([42, "", "acme-tree", "a/b/c", "acme tree/agents"])(
+    "reads an invalid subagents pill pick %j as Paseo's",
+    async (subagentsPill) => {
+      const deps = makeDeps({
+        storage: createInMemoryKeyValueStorage({
+          [APP_SETTINGS_KEY]: JSON.stringify({ subagentsPill }),
+        }),
+      });
+      expect((await loadAppSettingsFromStorage(deps)).subagentsPill).toBe("paseo");
+    },
+  );
+
   it("uses Enter to send by default", async () => {
     const deps = makeDeps();
 

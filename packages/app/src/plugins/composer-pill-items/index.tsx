@@ -5,10 +5,18 @@ import type {
   PluginOpenScreenInput,
   PluginComposerPillPopoverProps,
 } from "@getpaseo/plugin/client";
-import { useCallback, useMemo, useState, type ComponentType, type RefObject } from "react";
+import {
+  useCallback,
+  useMemo,
+  useState,
+  type ComponentType,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import type { View } from "react-native";
 import { withUnistyles } from "react-native-unistyles";
 import { MenuRoot } from "@/components/ui/menu";
+import { useAppSettings } from "@/hooks/use-settings";
 import { pluginThemeMapping, renderNothing, usePluginItemHost } from "../item-host";
 import { openPluginScreen } from "../navigation";
 import {
@@ -22,15 +30,16 @@ import { useInstalledPlugins } from "../registry";
 import { SurfaceErrorBoundary } from "../surface-error-boundary";
 import type { InstalledPlugin, PluginComposerPillItemContribution } from "../types";
 import { ComposerPillItemFrameContext, type ComposerPillItemFrame } from "./frame";
+import {
+  isPlainComposerPillItem,
+  resolveSubagentsPill,
+  type ComposerPillItemTarget,
+} from "./replacement";
 
 export { ComposerPill } from "./kit";
+export { SubagentsPillPicker } from "./picker";
 
 type PopoverContent = ComponentType<PluginComposerPillPopoverProps>;
-
-interface ComposerPillItemTarget {
-  plugin: InstalledPlugin;
-  item: PluginComposerPillItemContribution;
-}
 
 /**
  * Declarative composer pill items for one visible agent tab. Each item mounts behind its own error
@@ -52,7 +61,11 @@ export function PluginComposerPillItems({
     () =>
       installed
         .filter((plugin) => plugin.serverId === serverId)
-        .flatMap((plugin) => plugin.composerPillItems.map((item) => ({ plugin, item }))),
+        .flatMap((plugin) =>
+          plugin.composerPillItems
+            .filter(isPlainComposerPillItem)
+            .map((item) => ({ plugin, item })),
+        ),
     [installed, serverId],
   );
   return targets.map(({ plugin, item }) => (
@@ -68,12 +81,55 @@ export function PluginComposerPillItems({
   ));
 }
 
+/**
+ * The subagents slot of the composer pill row: the plugin item picked in Settings to replace
+ * Paseo's subagents pill, else `children` (Paseo's own). Fails open: when the pick isn't installed
+ * or enabled on this host, or the item throws while rendering, `children` render instead, so the
+ * slot is never empty because of a plugin.
+ */
+export function PluginSubagentsPillSlot({
+  serverId,
+  workspaceId,
+  agentId,
+  fallbackAnchorRef,
+  children: fallback,
+}: {
+  serverId: string;
+  workspaceId: string;
+  agentId: string;
+  fallbackAnchorRef?: RefObject<View | null>;
+  /** Paseo's own pill. */
+  children: ReactNode;
+}) {
+  const installed = useInstalledPlugins();
+  const choice = useAppSettings().settings.subagentsPill;
+  const target = useMemo(
+    () => resolveSubagentsPill(installed, serverId, choice),
+    [choice, installed, serverId],
+  );
+  const renderFallback = useCallback(() => fallback, [fallback]);
+  if (!target) return fallback;
+  return (
+    <ThemedComposerPillItemHost
+      key={`${target.plugin.id}/${target.item.id}:${workspaceId}:${agentId}`}
+      plugin={target.plugin}
+      item={target.item}
+      workspaceId={workspaceId}
+      agentId={agentId}
+      fallbackAnchorRef={fallbackAnchorRef}
+      renderError={renderFallback}
+      uniProps={pluginThemeMapping}
+    />
+  );
+}
+
 function ComposerPillItemHost({
   plugin,
   item,
   workspaceId,
   agentId,
   fallbackAnchorRef,
+  renderError = renderNothing,
   theme,
 }: {
   plugin: InstalledPlugin;
@@ -81,6 +137,8 @@ function ComposerPillItemHost({
   workspaceId: string;
   agentId: string;
   fallbackAnchorRef?: RefObject<View | null>;
+  /** What the item's place shows once it throws. Nothing by default. */
+  renderError?: (error: string) => ReactNode;
   theme: PluginTheme;
 }) {
   const { environment, props: hostProps } = usePluginItemHost(plugin, theme);
@@ -99,11 +157,7 @@ function ComposerPillItemHost({
   }, []);
 
   return (
-    <SurfaceErrorBoundary
-      installation={plugin}
-      Surface={item.Component}
-      renderError={renderNothing}
-    >
+    <SurfaceErrorBoundary installation={plugin} Surface={item.Component} renderError={renderError}>
       <PluginEnvironmentProvider environment={environment}>
         <MenuRoot compactMode="sheet" open={popoverOpen} onOpenChange={handleOpenChange}>
           <ComposerPillItemContent

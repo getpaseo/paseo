@@ -3507,6 +3507,14 @@ export const fr: TranslationResources = {
         title: "Plan de la discussion",
         description: "Afficher un plan pour naviguer entre les prompts",
       },
+      subagentsPill: {
+        label: "Pastille des sous-agents",
+        description:
+          "Quelle pastille affiche les sous-agents de cet agent au-dessus du compositeur.",
+        paseo: "Paseo",
+        unavailable:
+          "La pastille du plugin choisie est indisponible ou désactivée. Celle de Paseo est affichée.",
+      },
       sidebar: {
         view: {
           title: "Vue de la barre latérale",

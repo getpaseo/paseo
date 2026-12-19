@@ -194,8 +194,6 @@ function ComposerTrackPillTrigger({
     ],
     [],
   );
-  const labelStyle = useMemo(() => [pillStyles.label, open && pillStyles.labelActive], [open]);
-
   return (
     <MenuTrigger
       testID={testID}
@@ -205,21 +203,41 @@ function ComposerTrackPillTrigger({
       {...ariaExpandedProps}
       style={pillStyle}
     >
-      <View style={styles.segments}>
-        {segments.map((segment, index) => (
-          <View
-            key={segment.bucket ?? "plain"}
-            style={styles.segment}
-            testID={`${testID}-segment-${index}`}
-          >
-            <ComposerTrackMark bucket={segment.bucket} />
-            <Text style={labelStyle} numberOfLines={1}>
-              {segment.text}
-            </Text>
-          </View>
-        ))}
-      </View>
+      <ComposerTrackSegments segments={segments} testID={testID} active={open} />
     </MenuTrigger>
+  );
+}
+
+/**
+ * A pill's marks and their words, left to right. Shared with plugin pills (`ComposerPill`
+ * `segments`) so a pill that replaces a built-in one draws the same marks.
+ */
+export function ComposerTrackSegments({
+  segments,
+  testID,
+  active = false,
+}: {
+  segments: readonly ComposerTrackPillSegment[];
+  testID?: string;
+  /** The label reads in the foreground colour while the pill's panel is open. */
+  active?: boolean;
+}): ReactElement {
+  const labelStyle = useMemo(() => [pillStyles.label, active && pillStyles.labelActive], [active]);
+  return (
+    <View style={styles.segments}>
+      {segments.map((segment, index) => (
+        <View
+          key={`${segment.bucket ?? "plain"}:${segment.text}`}
+          style={styles.segment}
+          testID={testID ? `${testID}-segment-${index}` : undefined}
+        >
+          <ComposerTrackMark bucket={segment.bucket} />
+          <Text style={labelStyle} numberOfLines={1}>
+            {segment.text}
+          </Text>
+        </View>
+      ))}
+    </View>
   );
 }
 

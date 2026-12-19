@@ -400,6 +400,30 @@ describe("evaluatePluginClientBundle", () => {
     ).toThrow("Composer pill item inbox is not a component");
   });
 
+  it("keeps a composer pill item's offer to replace the subagents pill and rejects unknown pills", () => {
+    const plugin = evaluatePluginClientBundle(
+      "example",
+      bundle(`
+        function Item() { return null; }
+        plugin.addComposerPillItem({ id: "tree", title: "Agents", Component: Item, replaces: "subagents" });
+        plugin.addComposerPillItem({ id: "inbox", title: "Inbox", Component: Item });
+      `),
+    );
+    expect(plugin.composerPillItems.map(({ id, replaces }) => ({ id, replaces }))).toEqual([
+      { id: "tree", replaces: "subagents" },
+      { id: "inbox", replaces: undefined },
+    ]);
+    expect(() =>
+      evaluatePluginClientBundle(
+        "example",
+        bundle(`
+          function Item() { return null; }
+          plugin.addComposerPillItem({ id: "tree", title: "Agents", Component: Item, replaces: "tasks" });
+        `),
+      ),
+    ).toThrow("Composer pill item tree replaces an unknown pill: tasks");
+  });
+
   it("exposes the footer icon kit, validates registrations, and releases ids on cleanup", async () => {
     const plugin = evaluatePluginClientBundle(
       "footer-icon",

@@ -9,7 +9,7 @@ import { ComposerTrackBar } from "@/composer/tracks";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { usePaneContext } from "@/panels/pane-context";
 import { useSettings } from "@/hooks/use-settings";
-import { PluginComposerPillItems, PluginComposerPills } from "@/plugins";
+import { PluginComposerPillItems, PluginComposerPills, PluginSubagentsPillSlot } from "@/plugins";
 import { AgentHeartbeatsTrack } from "@/schedules/agent-heartbeats-track";
 import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
 import {
@@ -143,19 +143,27 @@ export const AgentTracks = memo(function AgentTracks({
       <AgentHeartbeatsTrack serverId={serverId} agentId={agentId} />
       {parentAgentId ? <ParentAgentPill serverId={serverId} parentAgentId={parentAgentId} /> : null}
       <AgentTaskList tasks={tasks} />
-      <SubagentsTrack
+      {/* A plugin item picked in Settings → Chat takes this slot; Paseo's pill is the fallback. */}
+      <PluginSubagentsPillSlot
         serverId={serverId}
         workspaceId={workspaceId}
-        rows={subagentRows}
-        onOpenSubagent={handleOpenSubagent}
-        onOpenProviderSubagent={handleOpenProviderSubagent}
-        sheetTabFor={sheetTabFor}
-        onArchiveSubagent={archiveSubagent}
-        onArchiveProviderSubagent={archiveProviderSubagent}
-        onArchiveFinished={archiveFinishedSubagents.archiveFinished}
-        archiveFinishedStatus={archiveFinishedSubagents.status}
-        onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
-      />
+        agentId={agentId}
+        fallbackAnchorRef={trackViewportRef}
+      >
+        <SubagentsTrack
+          serverId={serverId}
+          workspaceId={workspaceId}
+          rows={subagentRows}
+          onOpenSubagent={handleOpenSubagent}
+          onOpenProviderSubagent={handleOpenProviderSubagent}
+          sheetTabFor={sheetTabFor}
+          onArchiveSubagent={archiveSubagent}
+          onArchiveProviderSubagent={archiveProviderSubagent}
+          onArchiveFinished={archiveFinishedSubagents.archiveFinished}
+          archiveFinishedStatus={archiveFinishedSubagents.status}
+          onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
+        />
+      </PluginSubagentsPillSlot>
       <PluginComposerPillItems
         serverId={serverId}
         workspaceId={workspaceId}

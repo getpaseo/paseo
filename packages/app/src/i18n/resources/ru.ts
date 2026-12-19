@@ -3480,6 +3480,12 @@ export const ru: TranslationResources = {
         title: "Оглавление чата",
         description: "Показывать оглавление для перехода между запросами",
       },
+      subagentsPill: {
+        label: "Плашка субагентов",
+        description: "Какая плашка показывает субагентов этого агента над полем ввода.",
+        paseo: "Paseo",
+        unavailable: "Выбранная плашка плагина недоступна или отключена. Показана плашка Paseo.",
+      },
       sidebar: {
         view: {
           title: "Вид боковой панели",

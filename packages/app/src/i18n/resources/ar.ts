@@ -3436,6 +3436,12 @@ export const ar: TranslationResources = {
         title: "مخطط المحادثة",
         description: "عرض مخطط للتنقل بين المطالبات",
       },
+      subagentsPill: {
+        label: "شارة الوكلاء الفرعيين",
+        description: "الشارة التي تعرض الوكلاء الفرعيين لهذا الوكيل فوق محرر الرسائل.",
+        paseo: "Paseo",
+        unavailable: "شارة الإضافة المحددة غير متاحة أو معطلة. يتم عرض شارة Paseo.",
+      },
       sidebar: {
         view: {
           title: "عرض الشريط الجانبي",

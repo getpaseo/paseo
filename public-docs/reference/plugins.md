@@ -4681,13 +4681,14 @@ The track above the composer shows pills alongside Tasks and Subagents and keeps
 
 Render `ComposerPill` from `@getpaseo/plugin/client/ui`, or return `null` when there is nothing to show (returning `null` leaves no gap in the track). An item that throws renders nothing; the rest of the track keeps working.
 
-| Prop       | Meaning                                                                                                                                                       |
-| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `icon`     | Required. Any [icon](#icons) form, drawn at the pill's glyph size.                                                                                            |
-| `label`    | Required. Display text shown inside the pill.                                                                                                                 |
-| `title`    | Optional. Tooltip and accessible label; defaults to `label`.                                                                                                  |
-| `disabled` | Optional. Prevents presses when `true`.                                                                                                                       |
-| `onPress`  | Required. `() => void \| Promise<void>`. While a returned promise is pending, the pill shows a spinner and blocks repeat presses; rejections show in a toast. |
+| Prop       | Meaning                                                                                                                                                                                                                                                                                                    |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `icon`     | Required. Any [icon](#icons) form, drawn at the pill's glyph size.                                                                                                                                                                                                                                         |
+| `label`    | Required. Display text shown inside the pill.                                                                                                                                                                                                                                                              |
+| `title`    | Optional. Tooltip and accessible label; defaults to `label`.                                                                                                                                                                                                                                               |
+| `segments` | Optional. `{ mark, text }[]` drawn in place of `icon` and `label`, with Paseo's own status marks (`"running"`, `"waiting"`, `"needs_input"`, `"failed"`, `"attention"`, `"done"`, or `null` for text alone), so the pill reads like Paseo's subagents pill. An unknown mark throws to the item's boundary. |
+| `disabled` | Optional. Prevents presses when `true`.                                                                                                                                                                                                                                                                    |
+| `onPress`  | Required. `() => void \| Promise<void>`. While a returned promise is pending, the pill shows a spinner and blocks repeat presses; rejections show in a toast.                                                                                                                                              |
 
 ```tsx
 import type {
@@ -4728,6 +4729,23 @@ export default function contribute(client: PluginClientContext) {
   });
 }
 ```
+
+#### Replacing the subagents pill {#replacing-the-subagents-pill}
+
+An item can offer to stand in for Paseo's subagents pill with `replaces: "subagents"`:
+
+```tsx
+client.addComposerPillItem({
+  id: "agents",
+  title: "Agent tree",
+  Component: AgentTreePill,
+  replaces: "subagents",
+});
+```
+
+Offering changes nothing on its own. Settings → Chat gains a **Subagents pill** choice (Paseo, or your item's `title`) only while some plugin offers one, and the default stays Paseo's. When the developer picks your item, it renders in the subagents pill's place in the track and Paseo's pill doesn't. An offering item that isn't picked isn't mounted anywhere, so nothing shows twice.
+
+It fails open: if the plugin is disabled or removed, or the item (or its `ComposerPill`) throws while rendering, Paseo's pill renders in the slot instead. Returning `null` is not a failure; it leaves the slot empty, as Paseo's own pill does with no subagents. Use `segments` to draw Paseo's status marks. `replaces` accepts only `"subagents"`; any other value throws at registration.
 
 ### Imperative composer pills {#imperative-composer-pills}
 

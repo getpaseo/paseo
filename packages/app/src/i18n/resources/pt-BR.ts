@@ -3420,6 +3420,13 @@ export const ptBR: TranslationResources = {
         title: "Estrutura do chat",
         description: "Mostrar uma estrutura para navegar entre prompts",
       },
+      subagentsPill: {
+        label: "Pílula de subagentes",
+        description: "Qual pílula mostra os subagentes deste agente acima do compositor.",
+        paseo: "Paseo",
+        unavailable:
+          "A pílula do plugin escolhida está indisponível ou desativada. Mostrando a do Paseo.",
+      },
       sidebar: {
         view: {
           title: "Visualização da barra lateral",

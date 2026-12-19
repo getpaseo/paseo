@@ -3448,6 +3448,13 @@ export const ko: TranslationResources = {
         title: "채팅 개요",
         description: "프롬프트 사이를 이동하기 위한 개요 표시",
       },
+      subagentsPill: {
+        label: "하위 에이전트 필",
+        description: "작성기 위에 이 에이전트의 하위 에이전트를 보여 줄 필입니다.",
+        paseo: "Paseo",
+        unavailable:
+          "선택한 플러그인 필을 사용할 수 없거나 비활성화되었습니다. Paseo의 필을 표시합니다.",
+      },
       sidebar: {
         view: {
           title: "사이드바 보기",

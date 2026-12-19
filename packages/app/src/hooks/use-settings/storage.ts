@@ -56,6 +56,9 @@ export type PullRequestOpenLocation = "main" | "side" | "explorer";
 export type SidebarWorkspaceTrailing = "diff" | "timestamp" | "none";
 /** How much of an agent's work the chat shows between the user's message and the reply. */
 export type ChatDisplay = "full" | "collapseToolCalls" | "collapseTurns";
+/** Paseo's own subagents pill, or `<pluginId>/<itemId>` of a plugin item that replaces it. */
+export type SubagentsPillChoice = "paseo" | `${string}/${string}`;
+export const DEFAULT_SUBAGENTS_PILL: SubagentsPillChoice = "paseo";
 
 const ThemePreferenceSchema = z.enum([
   ...THEME_OPTIONS.map((option) => option.name),
@@ -126,6 +129,12 @@ export interface AppSettings {
   autoExpandReasoning: boolean;
   chatDisplay: ChatDisplay;
   chatOutlineEnabled: boolean;
+  /**
+   * Which pill sits in the subagents slot above the composer: Paseo's own, or a plugin composer
+   * pill item that offers to replace it, by `<pluginId>/<itemId>`. A pick whose item isn't
+   * installed reads as Paseo's.
+   */
+  subagentsPill: SubagentsPillChoice;
   vimKeybindings: boolean;
   sendShortcut: SendShortcut;
   filePanelAssociations: Record<string, string>;
@@ -186,6 +195,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   autoExpandReasoning: false,
   chatDisplay: "collapseTurns",
   chatOutlineEnabled: true,
+  subagentsPill: DEFAULT_SUBAGENTS_PILL,
   vimKeybindings: false,
   sendShortcut: "enter",
   filePanelAssociations: {},
@@ -298,6 +308,12 @@ const StoredAppSettingsSchema = z
     // COMPAT(compactToolCalls): migrated in v0.1.105, remove after 2027-01-12.
     compactToolCalls: z.boolean().optional().catch(undefined),
     chatOutlineEnabled: z.boolean().catch(true),
+    subagentsPill: z
+      .custom<SubagentsPillChoice>(
+        (value) =>
+          value === "paseo" || (typeof value === "string" && /^[^/\s]+\/[^/\s]+$/.test(value)),
+      )
+      .catch(DEFAULT_SUBAGENTS_PILL),
     vimKeybindings: z.boolean().catch(false),
     sendShortcut: z.enum(["enter", "mod-enter"]).catch("enter"),
     filePanelAssociations: z.record(z.string(), z.string()).catch({}),

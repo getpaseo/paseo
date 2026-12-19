@@ -3526,6 +3526,12 @@ export const en = {
         title: "Chat outline",
         description: "Show an outline for jumping between prompts",
       },
+      subagentsPill: {
+        label: "Subagents pill",
+        description: "Which pill shows this agent's subagents above the composer.",
+        paseo: "Paseo",
+        unavailable: "The selected plugin pill is unavailable or disabled. Showing Paseo's.",
+      },
       sidebar: {
         view: {
           title: "Sidebar view",
