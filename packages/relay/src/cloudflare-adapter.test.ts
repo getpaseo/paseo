@@ -239,6 +239,16 @@ describe("RelayDurableObject frame buffering on send failure", () => {
     createdAt: Date.now(),
   });
 
+  function switchingProtocolsError() {
+    try {
+      void new Response(null, { status: 101 });
+      return null;
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      return error;
+    }
+  }
+
   async function connectServerData(
     relay: InstanceType<typeof RelayDurableObject>,
     connectionId: string,
@@ -257,13 +267,13 @@ describe("RelayDurableObject frame buffering on send failure", () => {
       try {
         expect((await relay.fetch(req)).status).toBe(101);
       } catch (error) {
+        // Some runtimes reject 101 after the adapter has attached the socket.
         if (
-          !(
-            error instanceof RangeError &&
-            error.message.includes("must be in the range of 200 to 599")
-          )
-        )
+          !(error instanceof RangeError) ||
+          error.message !== switchingProtocolsError()?.message
+        ) {
           throw error;
+        }
       }
       expect(serverWs.deserializeAttachment()).toMatchObject({
         role: "server",

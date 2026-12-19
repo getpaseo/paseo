@@ -716,7 +716,9 @@ describe("catch-up races against a deferred host", () => {
     };
     return {
       host,
-      requests,
+      get requestCount() {
+        return requests.length;
+      },
       async request(number: number) {
         await expect.poll(() => requests.length).toBe(number);
         return requests[number - 1]!;
@@ -816,36 +818,36 @@ describe("catch-up races against a deferred host", () => {
     // A gap starts catch-up #1; an epoch flip happens while it is in flight, and a live
     // frame in the new epoch arrives behind it.
     fake.emitLive(liveFrame("e1", 2, row(3, "r3")));
-    await fake.request(2);
+    const gap = await fake.request(2);
     fake.emitLive(liveFrame("e2", 1, row(2, "n2")));
 
     // Catch-up #1 was read before the flip and still answers in the old epoch.
-    fake.requests[1]!.resolve(changesResponse("e1", 2, [row(2, "r2")]));
-    await fake.request(3);
-    expect(fake.requests[2]!.message.sync).toEqual({
+    gap.resolve(changesResponse("e1", 2, [row(2, "r2")]));
+    const retry = await fake.request(3);
+    expect(retry.message.sync).toEqual({
       epoch: "e1",
       afterSeq: 3,
     });
 
     // The second catch-up realigns to the new epoch; the held frame then applies.
-    fake.requests[2]!.resolve(snapshotResponse("e2", 1, [row(1, "n1")]));
+    retry.resolve(snapshotResponse("e2", 1, [row(1, "n1")]));
     await expect.poll(ids).toEqual(["n1", "n2"]);
     expect(store.getSnapshot().status).toBe("ready");
-    expect(fake.requests.length).toBe(3);
+    expect(fake.requestCount).toBe(3);
   });
 
   test("drops a held frame whose epoch the host never adopts instead of re-asking forever", async () => {
     const { fake, store, ids } = await startStore();
 
     fake.emitLive(liveFrame("e-future", 1, row(2, "x2")));
-    await fake.request(2);
-    fake.requests[1]!.resolve(changesResponse("e1", 1, []));
-    await fake.request(3);
-    fake.requests[2]!.resolve(changesResponse("e1", 1, []));
+    const gap = await fake.request(2);
+    gap.resolve(changesResponse("e1", 1, []));
+    const retry = await fake.request(3);
+    retry.resolve(changesResponse("e1", 1, []));
     fake.emitLive(liveFrame("e1", 1, row(2)));
     (await fake.request(4)).resolve(changesResponse("e1", 1, []));
     await expect.poll(ids).toEqual(["r1", "r2"]);
-    expect(fake.requests).toHaveLength(4);
+    expect(fake.requestCount).toBe(4);
     expect(store.getSnapshot().status).toBe("ready");
   });
 
@@ -864,31 +866,30 @@ describe("catch-up races against a deferred host", () => {
     });
     expect(store.getSnapshot().pending).toEqual(new Set(["local"]));
 
-    // A gap frame starts catch-up. Committing the overlay during that flight must not
-    // settle until a request issued after the commit confirms the authoritative state.
+    // The overlay stays pending until the gap read returns r5 and satisfies its predicate.
     fake.emitLive(liveFrame("e1", 3, row(5)));
-    await fake.request(2);
+    const gap = await fake.request(2);
     handle.commit();
     expect(store.getSnapshot().pending).toEqual(new Set(["local"]));
 
     // loadOlder observes the epoch replaced while its page was in flight and asks for a
     // catch-up. That trigger joins the running flight instead of issuing a competing one.
     const older = store.loadOlder();
-    await fake.request(3);
-    expect(fake.requests[2]!.message.page?.direction).toBe("before");
-    fake.requests[2]!.resolve(snapshotResponse("e-other", 99, []));
+    const page = await fake.request(3);
+    expect(page.message.page?.direction).toBe("before");
+    page.resolve(snapshotResponse("e-other", 99, []));
     await older;
-    expect(fake.requests.length).toBe(3);
+    expect(fake.requestCount).toBe(3);
 
     // The single flight answers with the newest head and settles the overlay against it.
-    fake.requests[1]!.resolve(changesResponse("e1", 5, [row(2), row(3), row(4), row(5)]));
-    await fake.request(4);
+    gap.resolve(changesResponse("e1", 5, [row(2), row(3), row(4), row(5)]));
+    const refresh = await fake.request(4);
 
     expect(ids()).toEqual(["r1", "r2", "r3", "r4", "r5"]);
     expect(store.getSnapshot().pending).toEqual(new Set());
     expect(store.getSnapshot().status).toBe("ready");
-    expect(fake.requests.length).toBe(4);
-    fake.requests[3]!.resolve(snapshotResponse("e-other", 1, [row(1, "new")]));
+    expect(fake.requestCount).toBe(4);
+    refresh.resolve(snapshotResponse("e-other", 1, [row(1, "new")]));
     await expect.poll(ids).toEqual(["new"]);
   });
 
@@ -897,15 +898,15 @@ describe("catch-up races against a deferred host", () => {
 
     // Head frame belongs to an epoch this host never adopts; a valid frame queues behind it.
     fake.emitLive(liveFrame("e-future", 1, row(2, "x2")));
-    await fake.request(2);
+    const gap = await fake.request(2);
     fake.emitLive(liveFrame("e1", 3, row(4)));
 
     // The producer advances on every pass, so cursor movement alone must not reset the guard.
-    fake.requests[1]!.resolve(changesResponse("e1", 2, [row(2)]));
-    await fake.request(3);
-    fake.requests[2]!.resolve(changesResponse("e1", 3, [row(3)]));
-    await fake.request(4);
-    fake.requests[3]!.resolve(changesResponse("e1", 3, []));
+    gap.resolve(changesResponse("e1", 2, [row(2)]));
+    const retry = await fake.request(3);
+    retry.resolve(changesResponse("e1", 3, [row(3)]));
+    const refresh = await fake.request(4);
+    refresh.resolve(changesResponse("e1", 3, []));
     await expect.poll(ids).toEqual(["r1", "r2", "r3", "r4"]);
     expect(store.getSnapshot().status).toBe("ready");
   });
@@ -938,22 +939,22 @@ describe("catch-up races against a deferred host", () => {
     await expect.poll(ids).toEqual(["new"]);
     fake.emitLive(liveFrame("e2", 1, row(2, "next")));
     expect(ids()).toEqual(["new", "next"]);
-    expect(fake.requests).toHaveLength(3);
+    expect(fake.requestCount).toBe(3);
   });
 
   test("produces no further requests after the registry is cleared mid-flight", async () => {
     const { fake, store, ids, registry } = await startStore();
 
     fake.emitLive(liveFrame("e1", 2, row(3)));
-    await fake.request(2);
+    const gap = await fake.request(2);
 
     registry.clear();
-    fake.requests[1]!.resolve(changesResponse("e1", 3, [row(2), row(3)]));
+    gap.resolve(changesResponse("e1", 3, [row(2), row(3)]));
     const unsubscribe = store.subscribe(() => {});
     cleanups.push(unsubscribe);
     (await fake.request(3)).resolve(snapshotResponse("e2", 1, [row(1, "fresh")]));
     await expect.poll(ids).toEqual(["fresh"]);
-    expect(fake.requests).toHaveLength(3);
+    expect(fake.requestCount).toBe(3);
   });
 
   test("stops replaying held frames when a listener clears the registry during replay", async () => {
@@ -961,7 +962,7 @@ describe("catch-up races against a deferred host", () => {
     const { fake, store, registry } = await startStore({ persistence });
 
     fake.emitLive(liveFrame("e1", 2, row(3)));
-    await fake.request(2);
+    const gap = await fake.request(2);
     fake.emitLive(liveFrame("e1", 3, row(4)));
 
     let armed = true;
@@ -977,7 +978,7 @@ describe("catch-up races against a deferred host", () => {
     });
     cleanups.push(unsubscribe);
 
-    fake.requests[1]!.resolve(changesResponse("e1", 2, [row(2)]));
+    gap.resolve(changesResponse("e1", 2, [row(2)]));
     await expect.poll(() => armed).toBe(false);
     const restored = new SyncedStoreRegistry({ host: fake.host, persistence });
     const cached = restored.store(
