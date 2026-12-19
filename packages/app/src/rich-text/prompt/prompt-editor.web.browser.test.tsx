@@ -397,6 +397,30 @@ describe("PromptEditor text dropped on the web", () => {
     await expectText(mounted, "first\n\n\nsecond");
   });
 
+  it("takes focus when text is dropped into it", async () => {
+    const mounted = mountEditor();
+    addFieldBeside().focus();
+    const editor = mounted.editor();
+    const { left, top } = editor.getBoundingClientRect();
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData("text/plain", "dropped");
+
+    act(() => {
+      editor.dispatchEvent(
+        new DragEvent("drop", {
+          dataTransfer,
+          clientX: left + 2,
+          clientY: top + 2,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+
+    await expectText(mounted, "dropped");
+    expect(mounted.handle().isFocused()).toBe(true);
+  });
+
   it("inserts the plain text of a drop that also carries HTML", async () => {
     const mounted = mountEditor();
     await focusEditor(mounted);

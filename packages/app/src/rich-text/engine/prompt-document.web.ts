@@ -1,7 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 import { Fragment, Slice, type Node, type Schema } from "@tiptap/pm/model";
 import { TextSelection, type EditorState } from "@tiptap/pm/state";
-import type { PromptSelection, PromptSnapshot } from "../prompt/types";
+import type { PromptSelection } from "../prompt/types";
 
 // The prompt document: one paragraph per line, text only. The prompt string is the paragraphs'
 // text joined by "\n", and a UTF-16 offset into that string maps to one document position. Text
@@ -85,10 +85,6 @@ export function promptSelection(state: EditorState): PromptSelection {
   const start = offsetOf(state.doc, from);
   if (from === to) return { start, end: start };
   return { start, end: start + textBetween(state.doc, from, to).length };
-}
-
-export function promptSnapshot(state: EditorState): PromptSnapshot {
-  return { text: promptText(state.doc), selection: promptSelection(state) };
 }
 
 export function selectionAt(doc: Node, selection: PromptSelection): TextSelection {

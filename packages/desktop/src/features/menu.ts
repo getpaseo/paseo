@@ -73,22 +73,37 @@ interface EditCommandContents {
 }
 
 interface RunEditCommandInput {
-  hostContents: EditCommandContents & { send(channel: string, payload: unknown): void };
+  hostContents: EditCommandContents & {
+    send(channel: string, payload: unknown): void;
+    executeJavaScript(code: string): Promise<unknown>;
+  };
   focusedContents: EditCommandContents | null;
   command: EditCommand;
 }
 
+const FOCUS_IS_RICH_EDITOR =
+  "document.activeElement instanceof HTMLElement && document.activeElement.isContentEditable";
+
 /**
- * Undo and Redo belong to the editor that has focus. A browser page keeps Chromium's own history.
- * The app's editors keep theirs in the page, which Chromium's edit commands do not track, so the
- * app runs the command itself.
+ * Undo and Redo belong to the editor that has focus. The app's rich editors keep their history in
+ * the page, which Chromium's edit commands do not track, so the app runs the command for them.
+ * Everything else, such as text fields, embedded frames and browser pages, keeps Chromium's own.
  */
-export function runEditCommand({ hostContents, focusedContents, command }: RunEditCommandInput) {
+export async function runEditCommand({
+  hostContents,
+  focusedContents,
+  command,
+}: RunEditCommandInput): Promise<void> {
   if (focusedContents && focusedContents.id !== hostContents.id) {
     focusedContents[command]();
     return;
   }
-  hostContents.send("paseo:event:edit-command", { command });
+  const appOwnsHistory = await hostContents.executeJavaScript(FOCUS_IS_RICH_EDITOR);
+  if (appOwnsHistory === true) {
+    hostContents.send("paseo:event:edit-command", { command });
+    return;
+  }
+  hostContents[command]();
 }
 
 function editCommandItem(
@@ -100,7 +115,7 @@ function editCommandItem(
     label,
     accelerator,
     click: withBrowserWindow((win) => {
-      runEditCommand({
+      void runEditCommand({
         hostContents: win.webContents,
         focusedContents: webContents.getFocusedWebContents(),
         command,

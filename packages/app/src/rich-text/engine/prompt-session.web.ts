@@ -534,6 +534,8 @@ export class PromptSession {
       .replaceSelection(promptSlice(state.schema, text))
       .scrollIntoView()
       .setMeta("uiEvent", "drop");
+    // The browser drop is cancelled above, so nothing else moves focus to the editor.
+    view.focus();
     view.dispatch(markEdit(transaction, "pasting"));
     return true;
   }
