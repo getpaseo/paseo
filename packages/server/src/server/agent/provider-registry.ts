@@ -160,6 +160,11 @@ export interface RegisteredProviderDefinition extends AgentProviderDefinition {
     runtimeSettings?: ProviderRuntimeSettings,
     providerInstance?: ProviderInstanceIdentity,
   ) => AgentClient;
+  /**
+   * Release a client that an instance's new runtime replaced, once nothing runs on it. Absent for
+   * providers whose clients hold nothing to release.
+   */
+  retireClient?: (client: AgentClient) => void;
 }
 
 export interface BuildProviderRegistryOptions {
@@ -208,6 +213,7 @@ interface ResolvedProvider {
   instancePort?: ProviderInstancePort;
   /** `instanceRuntime` carries what the instance resolved; absent for the static client. */
   createBaseClient: (logger: Logger, instanceRuntime?: ProviderInstanceRuntime) => AgentClient;
+  retireBaseClient?: (client: AgentClient) => void;
   contract: ProviderContract;
 }
 
@@ -862,6 +868,7 @@ function createResolvedProviderClient(
     ? createInstanceRuntimeClient({
         port: resolved.instancePort,
         createClient: (runtime) => resolved.createBaseClient(logger, runtime),
+        retire: resolved.retireBaseClient,
       })
     : resolved.createBaseClient(logger);
   const profileModels = resolveConfiguredModels(provider, inner, resolved.profileModels);
@@ -956,6 +963,7 @@ function pickAgentProviderDefinition(
   const {
     createClient: _createClient,
     createInstancePort: _createInstancePort,
+    retireClient: _retireClient,
     supportsLaunchWrap: _supportsLaunchWrap,
     requiresConfiguration: _requiresConfiguration,
     ...providerDefinition
@@ -1032,6 +1040,7 @@ function resolveRegisteredProvider(input: {
         instanceRuntime ? applyInstanceRuntime(runtimeSettings, instanceRuntime) : runtimeSettings,
         instanceIdentity,
       ),
+    retireBaseClient: definition.retireClient,
     contract: { supportsLaunchWrap: definition.supportsLaunchWrap },
   };
 }
@@ -1195,6 +1204,7 @@ function addDerivedProviders(
             : mergedRuntimeSettings,
           instanceIdentity,
         ),
+      retireBaseClient: baseRegistered.retireClient,
       contract: baseResolved.contract,
     });
   }

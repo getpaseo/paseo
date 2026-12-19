@@ -6,6 +6,8 @@ import { writePrivateFileAtomic } from "../../../private-files.js";
 const SecretsFileSchema = z.object({
   version: z.literal(1),
   instances: z.record(z.string(), z.record(z.string(), z.string())),
+  /** The provider each instance ID was last used with. Its secrets are only ever shown to it. */
+  owners: z.record(z.string(), z.string()).default({}),
 });
 
 type SecretsFile = z.infer<typeof SecretsFileSchema>;
@@ -14,7 +16,11 @@ export interface InstanceSecrets {
   get(id: string): Promise<Record<string, string>>;
   /** A string stores a secret, null clears it, and keys left out stay as they are. */
   set(id: string, updates: Readonly<Record<string, string | null>>): Promise<void>;
+  /** Drops the instance's secrets and its recorded owner. */
   deleteInstance(id: string): Promise<void>;
+  /** The base provider this ID was last used with, or undefined when it never was. */
+  owner(id: string): Promise<string | undefined>;
+  setOwner(id: string, baseProvider: string): Promise<void>;
   /** Whether each of `keys` has a stored value. Never returns a value. */
   secretStatus(id: string, keys: readonly string[]): Promise<Record<string, boolean>>;
 }
@@ -40,7 +46,9 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
     try {
       raw = await readFile(filePath, "utf8");
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { version: 1, instances: {} };
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        return { version: 1, instances: {}, owners: {} };
+      }
       throw error;
     }
     // A file we cannot read is never replaced: writing over it would destroy the user's secrets.
@@ -71,16 +79,27 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
         }
         const { [id]: _previous, ...others } = file.instances;
         await write({
-          version: 1,
+          ...file,
           instances: Object.keys(next).length > 0 ? { ...others, [id]: next } : others,
         });
       }),
     deleteInstance: (id) =>
       serialized(async () => {
         const file = await read();
-        if (!Object.hasOwn(file.instances, id)) return;
-        const { [id]: _removed, ...others } = file.instances;
-        await write({ version: 1, instances: others });
+        if (!Object.hasOwn(file.instances, id) && !Object.hasOwn(file.owners, id)) return;
+        const { [id]: _secrets, ...instances } = file.instances;
+        const { [id]: _owner, ...owners } = file.owners;
+        await write({ version: 1, instances, owners });
+      }),
+    owner: (id) =>
+      serialized(async () => {
+        const { owners } = await read();
+        return Object.hasOwn(owners, id) ? owners[id] : undefined;
+      }),
+    setOwner: (id, baseProvider) =>
+      serialized(async () => {
+        const file = await read();
+        await write({ ...file, owners: { ...file.owners, [id]: baseProvider } });
       }),
     secretStatus: (id, keys) =>
       serialized(async () => {

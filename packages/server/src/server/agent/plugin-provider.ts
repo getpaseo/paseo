@@ -1188,12 +1188,27 @@ export class PluginAgentClientRegistry {
       if (this.providers.has(id)) continue;
       const client = new PluginAgentClient(registration);
       const clients = new Set([client]);
+      const superseded = new Set<PluginAgentClient>();
       const definition = createPluginProviderDefinition(
         registration,
         (_logger, runtimeSettings) => {
           const configuredClient = new PluginAgentClient(registration, runtimeSettings);
           clients.add(configuredClient);
           return configuredClient;
+        },
+        (replaced) => {
+          if (!(replaced instanceof PluginAgentClient)) return;
+          superseded.add(replaced);
+          // A client with sessions stays until a later replacement finds it idle, so a key
+          // rotation never ends a session that still runs under the old key.
+          for (const candidate of superseded) {
+            if (!candidate.isIdle()) continue;
+            superseded.delete(candidate);
+            clients.delete(candidate);
+            candidate.shutdown().catch((error: unknown) => {
+              this.logger.warn({ err: error, provider: id }, "Failed to stop a replaced client");
+            });
+          }
         },
       );
       this.providers.set(id, { registration, client, definition, clients });
@@ -1226,6 +1241,7 @@ export class PluginAgentClientRegistry {
 function createPluginProviderDefinition(
   registration: ProviderRegistration,
   createClient: RegisteredProviderDefinition["createClient"],
+  retireClient: RegisteredProviderDefinition["retireClient"],
 ): RegisteredProviderDefinition {
   return {
     id: registration.id,
@@ -1246,6 +1262,7 @@ function createPluginProviderDefinition(
         }
       : {}),
     createClient,
+    retireClient,
   };
 }
 
@@ -1260,6 +1277,7 @@ class PluginAgentClient implements AgentClient {
   private readonly runtime: ProviderRuntime;
   private readonly rootsBySession = new Map<string, PluginAgentSession>();
   private readonly pendingChildren: PendingChild[] = [];
+  private openingSessions = 0;
 
   readonly catalogRefresh?: ProviderCatalogRefreshMode;
   readonly getCatalogCacheKey?: AgentClient["getCatalogCacheKey"];
@@ -1439,6 +1457,15 @@ class PluginAgentClient implements AgentClient {
     await this.runtime.unarchive(decodePersistence(handle));
   }
 
+  /** No session is open or opening, so shutting down ends nothing the user is running. */
+  isIdle(): boolean {
+    return (
+      this.openingSessions === 0 &&
+      this.rootsBySession.size === 0 &&
+      this.pendingChildren.length === 0
+    );
+  }
+
   async shutdown(): Promise<void> {
     await this.runtime.close();
   }
@@ -1451,12 +1478,18 @@ class PluginAgentClient implements AgentClient {
     persist: boolean;
   }): Promise<PluginAgentSession> {
     const sessionId = randomUUID();
-    const bridge = await this.runtime.openSession({
-      sessionId,
-      config: mapSessionConfig(input.config, input.launchContext, input.persist),
-      persistence: input.persistence,
-      history: input.history,
-    });
+    this.openingSessions += 1;
+    let bridge: ProviderRuntimeSession;
+    try {
+      bridge = await this.runtime.openSession({
+        sessionId,
+        config: mapSessionConfig(input.config, input.launchContext, input.persist),
+        persistence: input.persistence,
+        history: input.history,
+      });
+    } finally {
+      this.openingSessions -= 1;
+    }
     const forget = () => {
       for (const [id, owner] of this.rootsBySession) {
         if (owner === session) this.rootsBySession.delete(id);

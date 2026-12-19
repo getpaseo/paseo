@@ -454,10 +454,7 @@ export function createPluginWorker(options: {
   };
 
   /** What the daemon needs to run this provider's instance hooks: serializable fields and hook names. */
-  function instanceMetadata(
-    instanceHooks: ProviderInstanceHooks | undefined,
-  ): WorkerInstanceMetadata | undefined {
-    if (!instanceHooks) return undefined;
+  function instanceMetadata(instanceHooks: ProviderInstanceHooks): WorkerInstanceMetadata {
     const operations: WorkerInstanceOperation[] = [];
     // Settings are validated in the worker, so a provider with a schema always resolves there.
     if (instanceHooks.resolveInstance || instanceHooks.instanceSettings) operations.push("resolve");
@@ -483,7 +480,7 @@ export function createPluginWorker(options: {
       catalogRefresh: provider.catalogRefresh,
       hasCatalogCacheKey: provider.getCatalogCacheKey !== undefined,
       hasStatus: provider.status !== undefined,
-      instance: instanceMetadata(provider.instance),
+      ...instanceLaunchMetadata(provider),
       installation: provider.installation
         ? {
             installUrl: provider.installation.installUrl,
@@ -493,10 +490,15 @@ export function createPluginWorker(options: {
             hasUpdate: provider.installation.update !== undefined,
           }
         : undefined,
-      command: provider.command,
       launchWrap: provider.launchWrap,
       authentication: provider.authentication,
     };
+  }
+
+  function instanceLaunchMetadata(provider: ProviderRegistration) {
+    return provider.instance
+      ? { command: provider.command, instance: instanceMetadata(provider.instance) }
+      : { command: provider.command };
   }
 
   /** Handles installation requests; returns false for any other message. */

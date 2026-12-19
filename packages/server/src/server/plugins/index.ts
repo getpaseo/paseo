@@ -1130,9 +1130,9 @@ export class PluginService {
       label: provider.label,
       description: provider.description,
       docsUrl: provider.docsUrl,
-      // The worker refuses instance hooks without a command, so they always arrive together.
-      ...(provider.instance && provider.command
-        ? {
+      ...(provider.instance === undefined
+        ? { command: provider.command }
+        : {
             command: provider.command,
             instance: createWorkerInstanceHooks({
               metadata: provider.instance,
@@ -1142,8 +1142,7 @@ export class PluginService {
                 return this.runtime.callProviderInstance(pluginId, provider.id, input);
               },
             }),
-          }
-        : { command: provider.command }),
+          }),
       launchWrap: provider.launchWrap,
       requiresConfiguration: provider.requiresConfiguration,
       catalogRefresh: provider.catalogRefresh,

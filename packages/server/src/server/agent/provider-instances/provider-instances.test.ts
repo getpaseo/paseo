@@ -91,6 +91,7 @@ describe("instance secrets", () => {
     expect(JSON.parse(readFileSync(secretsFile(), "utf8"))).toEqual({
       version: 1,
       instances: { zai: { apiKey: "sk-1" } },
+      owners: {},
     });
     if (isPosix) expect(mode(secretsFile())).toBe(0o600);
     expect(existsSync(path.join(home, "config.json"))).toBe(false);
@@ -634,6 +635,39 @@ describe("removing an instance", () => {
     await port.cleanup();
 
     expect(cleanedWith).toEqual([{}]);
+  });
+
+  test("an ID that now belongs to another provider starts without the old provider's keys and files", async () => {
+    const options = { id: "work", override: { instanceDir: true as const }, storage };
+    const before = createInProcessInstancePort({
+      ...options,
+      baseProvider: "claude",
+      hooks: makeSecretHooks(),
+    });
+    await before.setSecrets({ apiKey: "claude-key" });
+    const directory = await storage.directories.ensure("work");
+    writeFileSync(path.join(directory, "login"), "claude-login");
+
+    // The daemon restarted with `extends` changed, so nothing in memory remembers the old owner.
+    const restarted = createProviderInstanceStorage({ paseoHome: home });
+    const after = createInProcessInstancePort({
+      ...options,
+      storage: restarted,
+      baseProvider: "codex",
+      hooks: makeSecretHooks(),
+    });
+
+    expect(await after.describeSettings()).toMatchObject({ secretStatus: { apiKey: false } });
+    expect(await restarted.secrets.get("work")).toEqual({});
+    expect(existsSync(path.join(directory, "login"))).toBe(false);
+    await expect(after.setSecrets({ apiKey: "codex-key" })).resolves.toEqual({ apiKey: true });
+    const same = createInProcessInstancePort({
+      ...options,
+      storage: createProviderInstanceStorage({ paseoHome: home }),
+      baseProvider: "codex",
+      hooks: makeSecretHooks(),
+    });
+    expect(await same.describeSettings()).toMatchObject({ secretStatus: { apiKey: true } });
   });
 
   test("hooks that call into a worker keep their validation when copied", async () => {

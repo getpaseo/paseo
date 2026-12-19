@@ -41,6 +41,12 @@ export interface ProviderInstanceStorage {
    * failed, because what it left behind may still belong to the removed instance.
    */
   whenRetired(id: string): Promise<void>;
+  /**
+   * Record that `id` belongs to `baseProvider`. An ID last used with another provider, such as
+   * after `extends` changed while the daemon was stopped, starts empty instead of handing that
+   * provider's keys and files to this one.
+   */
+  claim(id: string, baseProvider: string): Promise<void>;
 }
 
 /** The daemon-home files instances own: `providers/<id>/` and `provider-secrets.json`. */
@@ -49,9 +55,11 @@ export function createProviderInstanceStorage(options: {
 }): ProviderInstanceStorage {
   const retiring = new Map<string, Promise<void>>();
   const failed = new Map<string, unknown>();
+  const directories = createInstanceDirectories(options.paseoHome);
+  const secrets = createInstanceSecrets(options.paseoHome);
   return {
-    directories: createInstanceDirectories(options.paseoHome),
-    secrets: createInstanceSecrets(options.paseoHome),
+    directories,
+    secrets,
     retire(id, work) {
       const previous = retiring.get(id) ?? Promise.resolve();
       const run = (async () => {
@@ -68,6 +76,15 @@ export function createProviderInstanceStorage(options: {
         });
       retiring.set(id, settled);
       return run;
+    },
+    async claim(id, baseProvider) {
+      const owner = await secrets.owner(id);
+      if (owner === baseProvider) return;
+      if (owner !== undefined) {
+        await directories.remove(id);
+        await secrets.deleteInstance(id);
+      }
+      await secrets.setOwner(id, baseProvider);
     },
     async whenRetired(id) {
       await (retiring.get(id) ?? Promise.resolve());
@@ -145,6 +162,7 @@ export function createInProcessInstancePort(
   const validatedByWorker = isWorkerInstanceHooks(hooks);
   let pending: Promise<ResolvedRuntime> | undefined;
   let removed = false;
+  let claimed: Promise<void> | undefined;
 
   // Secrets reach hooks only through `ctx.secrets`, so a secret saved in the settings is ignored.
   function savedSettings(): Record<string, JsonValue> {
@@ -204,6 +222,11 @@ export function createInProcessInstancePort(
       throw new ProviderInstanceConfigurationError(`Provider "${id}" was removed.`);
     }
     await storage.whenRetired(id);
+    claimed ??= storage.claim(id, baseProvider).catch((error: unknown) => {
+      claimed = undefined;
+      throw error;
+    });
+    await claimed;
   }
 
   async function resolve(): Promise<ResolvedRuntime> {

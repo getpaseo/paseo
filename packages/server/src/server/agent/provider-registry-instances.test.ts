@@ -43,15 +43,24 @@ describe("provider registry instances", () => {
   let storage: ProviderInstanceStorage;
   let launches: Array<ProviderRuntimeSettings | undefined>;
   let calls: string[];
+  let created: AgentClient[];
+  let retired: AgentClient[];
+  let availabilityArgs: unknown[][];
 
   beforeEach(async () => {
     home = await createTempDir("provider-registry-instances-");
     storage = createProviderInstanceStorage({ paseoHome: home });
     launches = [];
     calls = [];
+    created = [];
+    retired = [];
+    availabilityArgs = [];
   });
 
-  function fakeProvider(options: { withHooks: boolean }): RegisteredProviderDefinition {
+  function fakeProvider(options: {
+    withHooks: boolean;
+    detailedAvailability?: boolean;
+  }): RegisteredProviderDefinition {
     return {
       id: "fake",
       label: "Fake",
@@ -65,16 +74,24 @@ describe("provider registry instances", () => {
             createInstancePort: (input) => createInProcessInstancePort({ ...input, hooks: HOOKS }),
           }
         : {}),
+      retireClient: (client) => retired.push(client),
       createClient: (_logger, runtimeSettings) => {
         launches.push(runtimeSettings);
         const client: AgentClient = {
           provider: "fake",
           capabilities: CAPABILITIES,
-          isAvailable: async () => true,
-          checkAvailability: async () => {
-            calls.push("checkAvailability");
-            return { status: "available" };
+          isAvailable: async (...args) => {
+            availabilityArgs.push(args);
+            return true;
           },
+          ...(options.detailedAvailability === false
+            ? {}
+            : {
+                checkAvailability: async () => {
+                  calls.push("checkAvailability");
+                  return { status: "available" as const };
+                },
+              }),
           fetchCatalog: async () => {
             calls.push("fetchCatalog");
             return { models: [], modes: [] };
@@ -92,6 +109,7 @@ describe("provider registry instances", () => {
             return undefined;
           },
         };
+        created.push(client);
         return client;
       },
     };
@@ -165,6 +183,43 @@ describe("provider registry instances", () => {
 
     await expect(client.fetchCatalog({ scope: "global" })).resolves.toBeDefined();
     expect(launches.at(-1)?.env?.API_KEY).toBe("sk-late");
+  });
+
+  test("a client the instance's new runtime replaced is handed back to its provider", async () => {
+    const registry = buildProviderRegistry(createTestLogger(), {
+      pluginProviders: { fake: fakeProvider({ withHooks: true }) },
+      instanceStorage: storage,
+      providerOverrides: { "fake-work": { extends: "fake", label: "Work", instanceDir: true } },
+    });
+    const definition = registry["fake-work"]!;
+    const client = definition.createClient(createTestLogger());
+    await definition.instancePort!.setSecrets({ apiKey: "first" });
+    await client.fetchCatalog({ scope: "global" });
+    const launchedFirst = created.at(-1);
+
+    await definition.instancePort!.setSecrets({ apiKey: "second" });
+    await client.fetchCatalog({ scope: "global" });
+    await client.fetchCatalog({ scope: "global" });
+
+    expect(created.at(-1)).not.toBe(launchedFirst);
+    expect(retired).toEqual([launchedFirst]);
+  });
+
+  test("an availability check forwards its signal and options when the client has no detailed check", async () => {
+    await storage.secrets.set("fake-work", { apiKey: "sk" });
+    const registry = buildProviderRegistry(createTestLogger(), {
+      pluginProviders: { fake: fakeProvider({ withHooks: true, detailedAvailability: false }) },
+      instanceStorage: storage,
+      providerOverrides: { "fake-work": { extends: "fake", label: "Work", instanceDir: true } },
+    });
+    const signal = new AbortController().signal;
+
+    const availability = await registry["fake-work"]!.createClient(
+      createTestLogger(),
+    ).checkAvailability?.(signal, { scope: "global" });
+
+    expect(availability).toEqual({ status: "available" });
+    expect(availabilityArgs).toEqual([[signal, { scope: "global" }]]);
   });
 
   test("an instance of a provider without instance hooks launches exactly as before", async () => {

@@ -296,6 +296,29 @@ function eventsOfType(events: AgentStreamEvent[], type: AgentStreamEvent["type"]
   return events.filter((event) => event.type === type);
 }
 
+test("a replaced instance client keeps running its sessions and is shut down once idle", async () => {
+  const harness = createProviderHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const session = await replaced.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+
+  definition.retireClient!(replaced);
+  expect(harness.closeCount()).toBe(0);
+
+  await session.close();
+  const closedWithSession = harness.closeCount();
+  definition.retireClient!(definition.createClient(createTestLogger(), { env: { KEY: "new" } }));
+
+  await expect
+    .poll(() => harness.closeCount(), { timeout: 10_000 })
+    .toBeGreaterThan(closedWithSession);
+});
+
 test("forwards the MCP identity on a plugin's tool call and permission request", async () => {
   const harness = createProviderHarness();
   const registry = new PluginAgentClientRegistry(createTestLogger());

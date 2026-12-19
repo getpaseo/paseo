@@ -1,4 +1,4 @@
-import type { AgentClient } from "../../agent-sdk-types.js";
+import type { AgentClient, AgentClientAvailability } from "../../agent-sdk-types.js";
 import type { ProviderCommand, ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import type { ProviderInstancePort, ProviderInstanceRuntime } from "../index.js";
 
@@ -69,6 +69,12 @@ export interface InstanceRuntimeClientOptions {
   port: ProviderInstancePort;
   /** Build the provider's client; `undefined` builds the one that only answers static questions. */
   createClient: (runtime: ProviderInstanceRuntime | undefined) => AgentClient;
+  /**
+   * Called once for each client a new runtime replaced. The wrapper never shuts it down itself:
+   * sessions started under the old runtime may still be running, and a built-in client's
+   * `shutdown()` ends every discovery. The provider releases it when it is idle.
+   */
+  retire?: (client: AgentClient) => void;
 }
 
 /**
@@ -76,15 +82,17 @@ export interface InstanceRuntimeClientOptions {
  * (a missing secret, invalid settings) fails every launching call and starts no process.
  */
 export function createInstanceRuntimeClient(options: InstanceRuntimeClientOptions): AgentClient {
-  const { port, createClient } = options;
+  const { port, createClient, retire } = options;
   const staticClient = createClient(undefined);
   const launching = new Map<ProviderInstanceRuntime, AgentClient>();
 
   async function resolvedClient(): Promise<AgentClient> {
     const runtime = await port.resolveRuntime();
     // A new runtime means the settings or secrets changed; clients built on the old one are stale.
-    for (const superseded of launching.keys()) {
-      if (superseded !== runtime) launching.delete(superseded);
+    for (const [superseded, client] of launching) {
+      if (superseded === runtime) continue;
+      launching.delete(superseded);
+      retire?.(client);
     }
     let client = launching.get(runtime);
     if (!client) {
@@ -102,26 +110,25 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
     };
   }
 
+  async function checkAvailability(
+    ...args: Parameters<NonNullable<AgentClient["checkAvailability"]>>
+  ): Promise<AgentClientAvailability> {
+    try {
+      const client = await resolvedClient();
+      return (
+        (await client.checkAvailability?.(...args)) ?? {
+          status: (await client.isAvailable(...args)) ? "available" : "unavailable",
+        }
+      );
+    } catch (error) {
+      return { status: "error", message: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   const members: Record<string, unknown> = {
-    async checkAvailability(...args: unknown[]) {
-      try {
-        const client = await resolvedClient();
-        return (
-          (await client.checkAvailability?.(
-            ...(args as Parameters<NonNullable<AgentClient["checkAvailability"]>>),
-          )) ?? { status: (await client.isAvailable()) ? "available" : "unavailable" }
-        );
-      } catch (error) {
-        return { status: "error", message: error instanceof Error ? error.message : String(error) };
-      }
-    },
-    async isAvailable(...args: unknown[]) {
-      try {
-        const client = await resolvedClient();
-        return await client.isAvailable(...(args as Parameters<AgentClient["isAvailable"]>));
-      } catch {
-        return false;
-      }
+    checkAvailability,
+    async isAvailable(...args: Parameters<AgentClient["isAvailable"]>) {
+      return (await checkAvailability(...args)).status === "available";
     },
     async shutdown() {
       await Promise.all([staticClient, ...launching.values()].map((client) => client.shutdown?.()));

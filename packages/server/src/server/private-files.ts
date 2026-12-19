@@ -87,9 +87,7 @@ export async function writePrivateFileAtomic(
   filePath: string,
   data: string | NodeJS.ArrayBufferView,
 ): Promise<void> {
-  const directory = path.dirname(filePath);
-  await mkdir(directory, { recursive: true, mode: PRIVATE_DIRECTORY_MODE });
-  if (process.platform !== "win32") await chmod(directory, PRIVATE_DIRECTORY_MODE).catch(() => {});
+  await ensurePrivateDirectoryAsync(path.dirname(filePath));
   const destination = await realpath(filePath).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return filePath;
     throw error;

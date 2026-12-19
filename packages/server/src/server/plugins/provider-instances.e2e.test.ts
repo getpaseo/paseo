@@ -62,6 +62,7 @@ const provider: ProviderRegistration = {
           required: true,
           visibleWhen: { key: "mode", equals: "api_key" },
         },
+        { type: "secret", key: "token", label: "Token" },
       ],
     },
     resolveInstance: (ctx) => ({
@@ -83,7 +84,8 @@ const provider: ProviderRegistration = {
     },
   },
   async connect(request) {
-    log({ connect: request.launch });
+    const { command, args, env } = request.launch;
+    log({ connect: { command, args, env: Object.fromEntries(Object.entries(env).filter(([key]) => key.startsWith("FIXTURE_"))) } });
     let listener: ((event: ProviderEvent) => void) | null = null;
     const emit = (event: ProviderEvent) => listener?.(event);
     return {
@@ -194,13 +196,14 @@ test("a plugin provider's instance fails closed without its secret, then launche
     error: expect.stringContaining("apiKey"),
     instanceSettings: {
       values: { region: "us" },
-      secretStatus: { apiKey: false },
+      secretStatus: { apiKey: false, token: false },
     },
   });
   expect(failed?.instanceSettings?.fields.map((field) => field.key)).toEqual([
     "mode",
     "region",
     "apiKey",
+    "token",
   ]);
   const beforeSecret = await readLog(logPath);
   expect(beforeSecret.filter((entry) => entry.connect?.env.FIXTURE_ID === WORK_PROVIDER)).toEqual(
@@ -210,13 +213,15 @@ test("a plugin provider's instance fails closed without its secret, then launche
   // Saving the secret never echoes it, and the next check launches the instance.
   const saved = await client.setProviderInstanceSecrets(WORK_PROVIDER, {
     apiKey: "sk-test-secret",
+    token: "tok-test-secret",
   });
   expect(saved).toMatchObject({
     provider: WORK_PROVIDER,
-    secretStatus: { apiKey: true },
+    secretStatus: { apiKey: true, token: true },
     error: null,
   });
   expect(JSON.stringify(saved)).not.toContain("sk-test-secret");
+  expect(JSON.stringify(saved)).not.toContain("tok-test-secret");
   expect(
     await client.setProviderInstanceSecrets("no-such-provider", { apiKey: "x" }),
   ).toMatchObject({
@@ -226,7 +231,7 @@ test("a plugin provider's instance fails closed without its secret, then launche
 
   await expect.poll(async () => (await workEntry())?.status, { timeout: 20_000 }).toBe("ready");
   const ready = await workEntry();
-  expect(ready?.instanceSettings?.secretStatus).toEqual({ apiKey: true });
+  expect(ready?.instanceSettings?.secretStatus).toEqual({ apiKey: true, token: true });
   expect(JSON.stringify(ready)).not.toContain("sk-test-secret");
 
   const instanceDir = path.join(daemon.paseoHome, "providers", WORK_PROVIDER);
@@ -247,7 +252,9 @@ test("a plugin provider's instance fails closed without its secret, then launche
   // The secret lives in its own private file, never in config.json.
   const secretsPath = path.join(daemon.paseoHome, "provider-secrets.json");
   if (isPosix) expect((await stat(secretsPath)).mode & 0o777).toBe(0o600);
-  expect(await readFile(secretsPath, "utf8")).toContain("sk-test-secret");
+  const storedSecrets = await readFile(secretsPath, "utf8");
+  expect(storedSecrets).toContain("sk-test-secret");
+  expect(storedSecrets).toContain("tok-test-secret");
   expect(await readFile(path.join(daemon.paseoHome, "config.json"), "utf8")).not.toContain(
     "sk-test-secret",
   );
@@ -255,6 +262,7 @@ test("a plugin provider's instance fails closed without its secret, then launche
   // Deleting the instance runs the provider's cleanup, then removes its directory and secrets,
   // even after the user cleared the key the instance needs to launch.
   await client.setProviderInstanceSecrets(WORK_PROVIDER, { apiKey: null });
+  expect(await readFile(secretsPath, "utf8")).toContain("tok-test-secret");
   await client.patchDaemonConfig({ removeProviders: [WORK_PROVIDER] });
   await expect
     .poll(async () => (await readLog(logPath)).find((entry) => entry.cleanup === WORK_PROVIDER), {
@@ -271,8 +279,9 @@ test("a plugin provider's instance fails closed without its secret, then launche
       { timeout: 20_000 },
     )
     .toBe("ENOENT");
+  // The token was never cleared by the user, so only deleting the instance can remove it.
   await expect
-    .poll(async () => (await readFile(secretsPath, "utf8")).includes("sk-test-secret"), {
+    .poll(async () => (await readFile(secretsPath, "utf8")).includes("tok-test-secret"), {
       timeout: 20_000,
     })
     .toBe(false);
