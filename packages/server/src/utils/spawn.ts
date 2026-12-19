@@ -170,7 +170,9 @@ export function spawnProcess(
 
   // Shells and launch wrappers receive the original command and resolve it themselves.
   const resolvedCommand =
-    spawnOptions.shell || spawnOptions.wrap ? command : resolveSpawnCommand(command, childEnv.PATH);
+    spawnOptions.shell || spawnOptions.wrap
+      ? command
+      : resolveSpawnCommand({ command, pathValue: childEnv.PATH });
 
   const childOptions = { ...spawnOptions, env: childEnv, signal: options?.signal };
   let child: ChildProcess;
@@ -183,7 +185,7 @@ export function spawnProcess(
       // The cached executable may have disappeared. Consume its queued error and retry the PATH
       // search.
       child.once("error", () => {});
-      invalidateSpawnCommandResolution(command, childEnv.PATH);
+      invalidateSpawnCommandResolution({ command, pathValue: childEnv.PATH });
       child = spawnCli(command, args, childOptions);
     }
   }
