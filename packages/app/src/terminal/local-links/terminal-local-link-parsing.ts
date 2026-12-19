@@ -49,20 +49,6 @@ export function getTerminalLinkSuffix(link: string): TerminalLinkSuffix | null {
   return toLinkSuffix(linkSuffixRegexEol.exec(link));
 }
 
-function detectLinkSuffixes(line: string): TerminalLinkSuffix[] {
-  const results: TerminalLinkSuffix[] = [];
-  linkSuffixRegex.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = linkSuffixRegex.exec(line)) !== null) {
-    const suffix = toLinkSuffix(match);
-    if (!suffix) {
-      break;
-    }
-    results.push(suffix);
-  }
-  return results;
-}
-
 function toLinkSuffix(match: RegExpExecArray | null): TerminalLinkSuffix | null {
   const groups = match?.groups;
   if (!groups || match.length < 1) {
@@ -82,8 +68,6 @@ function parseIntOptional(value: string | undefined): number | undefined {
   return value === undefined ? undefined : parseInt(value, 10);
 }
 
-const linkWithSuffixPathCharacters = /(?<path>(?:file:\/\/\/)?[^\s|<>[({][^\s|<>]*)$/;
-
 const enum RegexPathConstants {
   PathPrefix = "(?:\\.\\.?|\\~|file:\\/\\/)",
   PathSeparatorClause = "\\/",
@@ -100,115 +84,223 @@ const unixLocalLinkClause = `(?:(?:${RegexPathConstants.PathPrefix}|(?:${RegexPa
 const winDrivePrefix = "(?:\\\\\\\\\\?\\\\|file:\\/\\/\\/)?[a-zA-Z]:";
 const winLocalLinkClause = `(?:(?:(?:${winDrivePrefix}|${RegexPathConstants.WinOtherPathPrefix})|(?:${RegexPathConstants.WinExcludedStartPathCharactersClause}${RegexPathConstants.WinExcludedPathCharactersClause}*))?(?:${RegexPathConstants.WinPathSeparatorClause}(?:${RegexPathConstants.WinExcludedPathCharactersClause})+)+)`;
 
+const asciiDigitRegex = /\d/;
+
 export function detectTerminalLocalLinks(line: string): TerminalParsedLink[] {
-  const results = detectLinksViaSuffix(line);
-  insertNonConflicting(results, detectPathsNoSuffix(line, unixLocalLinkClause));
-  insertNonConflicting(results, detectPathsNoSuffix(line, winLocalLinkClause));
+  if (line.length < 2) {
+    return [];
+  }
+
+  const hasForwardSlash = line.indexOf("/") !== -1;
+  const hasBackslash = line.indexOf("\\") !== -1;
+  const hasDigit = line.length >= 3 && asciiDigitRegex.test(line);
+
+  let results = hasDigit ? detectLinksViaSuffix(line) : [];
+  if (hasForwardSlash) {
+    results = mergeNonConflicting(results, detectPathsNoSuffix(line, unixLocalLinkRegex));
+  }
+  if (
+    hasBackslash ||
+    (hasForwardSlash && (line.indexOf("|") !== -1 || line.indexOf("//") !== -1))
+  ) {
+    results = mergeNonConflicting(results, detectPathsNoSuffix(line, winLocalLinkRegex));
+  }
   return results;
+}
+
+function isPathDelimiter(code: number): boolean {
+  if (code <= 0x7f) {
+    return (
+      code === 0x20 || // space
+      code === 0x7c || // |
+      code === 0x3c || // <
+      code === 0x3e || // >
+      (code >= 0x09 && code <= 0x0d) // \t \n \v \f \r
+    );
+  }
+  return (
+    code === 0x00a0 ||
+    code === 0x1680 ||
+    (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 ||
+    code === 0x2029 ||
+    code === 0x202f ||
+    code === 0x205f ||
+    code === 0x3000 ||
+    code === 0xfeff
+  );
 }
 
 function detectLinksViaSuffix(line: string): TerminalParsedLink[] {
   const results: TerminalParsedLink[] = [];
-  const suffixes = detectLinkSuffixes(line);
-  for (const suffix of suffixes) {
-    results.push(...detectLinksForSuffix(line, suffix));
+  linkSuffixRegex.lastIndex = 0;
+
+  let scanPos = 0;
+  let pathStart = -1;
+  let prevPathIndex = -1;
+  let isSorted = true;
+
+  let match: RegExpExecArray | null;
+  while ((match = linkSuffixRegex.exec(line)) !== null) {
+    if (!match.groups || match.length < 1) {
+      break;
+    }
+
+    const suffixIndex = match.index;
+    while (scanPos < suffixIndex) {
+      const code = line.charCodeAt(scanPos);
+      if (isPathDelimiter(code)) {
+        pathStart = -1;
+      } else if (pathStart === -1 && code !== 0x5b && code !== 0x28 && code !== 0x7b) {
+        pathStart = scanPos;
+      }
+      scanPos += 1;
+    }
+
+    if (pathStart === -1) {
+      continue;
+    }
+
+    const suffixText = match[0];
+    const trimmed = trimPathPrefix(line, pathStart, suffixIndex, suffixText);
+    if (!trimmed) {
+      continue;
+    }
+
+    const suffix = toLinkSuffix(match);
+    if (!suffix) {
+      break;
+    }
+
+    const pathIndex = trimmed.startIndex + (trimmed.prefix?.text.length ?? 0);
+    if (pathIndex < prevPathIndex) {
+      isSorted = false;
+    }
+    prevPathIndex = pathIndex;
+
+    const pathText = trimmed.path;
+    results.push({
+      path: {
+        index: pathIndex,
+        text: pathText,
+      },
+      prefix: trimmed.prefix,
+      suffix,
+    });
+
+    const lastSubIndex = appendBracketSubLinks(
+      results,
+      pathText,
+      pathIndex,
+      trimmed.prefix,
+      suffix,
+    );
+    if (lastSubIndex !== -1) {
+      prevPathIndex = lastSubIndex;
+    }
+  }
+
+  if (!isSorted) {
+    results.sort((left, right) => left.path.index - right.path.index);
   }
 
   return results;
 }
 
-function detectLinksForSuffix(line: string, suffix: TerminalLinkSuffix): TerminalParsedLink[] {
-  const beforeSuffix = line.substring(0, suffix.suffix.index);
-  const possiblePathMatch = beforeSuffix.match(linkWithSuffixPathCharacters);
-  if (!possiblePathMatch?.groups?.path || possiblePathMatch.index === undefined) {
-    return [];
-  }
-
-  const pathWithPrefix = trimPathPrefix({
-    path: possiblePathMatch.groups.path,
-    startIndex: possiblePathMatch.index,
-    suffix,
-  });
-  if (!pathWithPrefix) {
-    return [];
-  }
-
-  const pathIndex = pathWithPrefix.startIndex + (pathWithPrefix.prefix?.text.length ?? 0);
-  const links: TerminalParsedLink[] = [
-    {
-      path: {
-        index: pathIndex,
-        text: pathWithPrefix.path,
-      },
-      prefix: pathWithPrefix.prefix,
-      suffix,
-    },
-  ];
-
-  for (const match of pathWithPrefix.path.matchAll(/(?<bracket>[[(])/g)) {
-    const bracket = match.groups?.bracket;
-    if (!bracket) {
-      continue;
+function appendBracketSubLinks(
+  results: TerminalParsedLink[],
+  pathText: string,
+  pathIndex: number,
+  prefix: TerminalLinkPartialRange | undefined,
+  suffix: TerminalLinkSuffix,
+): number {
+  let lastSubIndex = -1;
+  for (let i = 0; i < pathText.length; i += 1) {
+    const code = pathText.charCodeAt(i);
+    if (code === 0x5b /* [ */ || code === 0x28 /* ( */) {
+      const nextCode = pathText.charCodeAt(i + 1);
+      if (nextCode === 0x5d /* ] */ || nextCode === 0x29 /* ) */) {
+        continue;
+      }
+      lastSubIndex = pathIndex + i + 1;
+      results.push({
+        path: {
+          index: lastSubIndex,
+          text: pathText.substring(i + 1),
+        },
+        prefix,
+        suffix,
+      });
     }
-    const nextCharacter = pathWithPrefix.path[match.index + bracket.length];
-    if (nextCharacter === "]" || nextCharacter === ")") {
-      continue;
-    }
-    links.push({
-      path: {
-        index: pathIndex + match.index + 1,
-        text: pathWithPrefix.path.substring(match.index + bracket.length),
-      },
-      prefix: pathWithPrefix.prefix,
-      suffix,
-    });
   }
-  return links;
+  return lastSubIndex;
 }
 
-function trimPathPrefix(input: { path: string; startIndex: number; suffix: TerminalLinkSuffix }): {
+function trimPathPrefix(
+  line: string,
+  startIndex: number,
+  endIndex: number,
+  suffixText: string,
+): {
   path: string;
   startIndex: number;
   prefix?: TerminalLinkPartialRange;
 } | null {
-  const prefixMatch = input.path.match(/^(?<prefix>['"]+)/);
-  if (!prefixMatch?.groups?.prefix) {
-    return { path: input.path, startIndex: input.startIndex };
+  let prefixLen = 0;
+  while (startIndex + prefixLen < endIndex) {
+    const code = line.charCodeAt(startIndex + prefixLen);
+    if (code !== 0x27 /* ' */ && code !== 0x22 /* " */) {
+      break;
+    }
+    prefixLen += 1;
   }
 
-  const prefix: TerminalLinkPartialRange = {
-    index: input.startIndex,
-    text: prefixMatch.groups.prefix,
-  };
-  const path = input.path.substring(prefix.text.length);
-  if (path.trim().length === 0) {
+  if (prefixLen === 0) {
+    return { path: line.substring(startIndex, endIndex), startIndex };
+  }
+
+  const pathStart = startIndex + prefixLen;
+  if (pathStart === endIndex) {
     return null;
   }
-  const trimPrefixAmount = getTrimPrefixAmount(prefix.text, input.suffix);
-  if (trimPrefixAmount === 0) {
-    return { path, startIndex: input.startIndex, prefix };
-  }
 
-  prefix.index += trimPrefixAmount;
-  prefix.text = prefix.text[prefix.text.length - 1] ?? prefix.text;
-  return { path, startIndex: input.startIndex + trimPrefixAmount, prefix };
-}
-
-function getTrimPrefixAmount(prefixText: string, suffix: TerminalLinkSuffix): number {
-  const suffixQuote = suffix.suffix.text[0];
+  const path = line.substring(pathStart, endIndex);
+  const suffixQuote = suffixText.charCodeAt(0);
   if (
-    prefixText.length > 1 &&
-    suffixQuote?.match(/['"]/) &&
-    prefixText[prefixText.length - 1] === suffixQuote
+    prefixLen > 1 &&
+    (suffixQuote === 0x27 || suffixQuote === 0x22) &&
+    line.charCodeAt(pathStart - 1) === suffixQuote
   ) {
-    return prefixText.length - 1;
+    const trimPrefixAmount = prefixLen - 1;
+    const adjustedStart = startIndex + trimPrefixAmount;
+    return {
+      path,
+      startIndex: adjustedStart,
+      prefix: {
+        index: adjustedStart,
+        text: line[pathStart - 1] ?? "",
+      },
+    };
   }
-  return 0;
+
+  return {
+    path,
+    startIndex,
+    prefix: {
+      index: startIndex,
+      text: line.substring(startIndex, pathStart),
+    },
+  };
 }
 
-function detectPathsNoSuffix(line: string, clause: string): TerminalParsedLink[] {
+const unixLocalLinkRegex = new RegExp(unixLocalLinkClause, "g");
+const winLocalLinkRegex = new RegExp(winLocalLinkClause, "g");
+
+function detectPathsNoSuffix(line: string, regex: RegExp): TerminalParsedLink[] {
   const results: TerminalParsedLink[] = [];
-  const regex = new RegExp(clause, "g");
+  const isUnifiedDiffHeader = line.startsWith("--- a/") || line.startsWith("+++ b/");
+  const isGitDiffHeader = !isUnifiedDiffHeader && line.startsWith("diff --git");
+  regex.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(line)) !== null) {
     let text = match[0];
@@ -218,8 +310,8 @@ function detectPathsNoSuffix(line: string, clause: string): TerminalParsedLink[]
     }
 
     if (
-      ((line.startsWith("--- a/") || line.startsWith("+++ b/")) && index === 4) ||
-      (line.startsWith("diff --git") && (text.startsWith("a/") || text.startsWith("b/")))
+      (isUnifiedDiffHeader && index === 4) ||
+      (isGitDiffHeader && (text.startsWith("a/") || text.startsWith("b/")))
     ) {
       text = text.substring(2);
       index += 2;
@@ -234,21 +326,66 @@ function detectPathsNoSuffix(line: string, clause: string): TerminalParsedLink[]
   return results;
 }
 
-function insertNonConflicting(list: TerminalParsedLink[], newItems: TerminalParsedLink[]): void {
-  for (const item of newItems) {
+function mergeNonConflicting(
+  existing: TerminalParsedLink[],
+  candidates: TerminalParsedLink[],
+): TerminalParsedLink[] {
+  if (candidates.length === 0) {
+    return existing;
+  }
+  if (existing.length === 0) {
+    return candidates;
+  }
+
+  let accepted: TerminalParsedLink[] | undefined;
+  let existingIdx = 0;
+  let maxExistingEnd = -1;
+
+  for (let i = 0; i < candidates.length; i += 1) {
+    const item = candidates[i]!;
     const start = item.path.index;
-    const end = item.path.index + item.path.text.length;
-    const hasConflict = list.some((existing) => {
-      const existingStart = existing.path.index;
+    const end = start + item.path.text.length;
+
+    while (existingIdx < existing.length && existing[existingIdx]!.path.index < end) {
+      const existingItem = existing[existingIdx]!;
       const existingEnd =
-        existing.suffix?.suffix.index !== undefined
-          ? existing.suffix.suffix.index + existing.suffix.suffix.text.length
-          : existing.path.index + existing.path.text.length;
-      return start < existingEnd && end > existingStart;
-    });
-    if (!hasConflict) {
-      list.push(item);
+        existingItem.suffix !== undefined
+          ? existingItem.suffix.suffix.index + existingItem.suffix.suffix.text.length
+          : existingItem.path.index + existingItem.path.text.length;
+      if (existingEnd > maxExistingEnd) {
+        maxExistingEnd = existingEnd;
+      }
+      existingIdx += 1;
+    }
+
+    if (maxExistingEnd <= start) {
+      if (!accepted) {
+        accepted = [item];
+      } else {
+        accepted.push(item);
+      }
     }
   }
-  list.sort((left, right) => left.path.index - right.path.index);
+
+  if (!accepted) {
+    return existing;
+  }
+
+  const merged: TerminalParsedLink[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < existing.length && j < accepted.length) {
+    if (existing[i]!.path.index <= accepted[j]!.path.index) {
+      merged.push(existing[i++]!);
+    } else {
+      merged.push(accepted[j++]!);
+    }
+  }
+  while (i < existing.length) {
+    merged.push(existing[i++]!);
+  }
+  while (j < accepted.length) {
+    merged.push(accepted[j++]!);
+  }
+  return merged;
 }
