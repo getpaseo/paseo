@@ -2,7 +2,7 @@ import { PortalProvider } from "@gorhom/portal";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import { ToastProvider } from "@/contexts/toast-context";
 import { createCoreRegistries } from "@/core-actions";
@@ -43,12 +43,19 @@ const PANE_TABS: WorkspaceCompactHeaderTabs = {
 };
 const NO_TERMINAL_IDS: string[] = [];
 const PHONE = { width: 390, height: 844 };
-const geometry: WindowLayout = {
-  bounds: { x: 0, y: 0, ...PHONE },
-  verticalBarEdge: "trailing",
-  verticalBar: { x: 20, y: 20, width: 44, height: 400 },
-  divisions: [],
-};
+const WIDE = { width: 1280, height: 800 };
+
+/** A window with a trailing bar. Its bounds have to match the viewport, or it reads as stale. */
+function windowWithBar(size: typeof PHONE): WindowLayout {
+  return {
+    bounds: { x: 0, y: 0, ...size },
+    verticalBarEdge: "trailing",
+    verticalBar: { x: 20, y: 20, width: 44, height: 400 },
+    divisions: [],
+  };
+}
+const PHONE_WINDOW = windowWithBar(PHONE);
+const WIDE_WINDOW = windowWithBar(WIDE);
 
 function draftTarget() {
   return { kind: "draft" as const, draftId: "draft-1" };
@@ -65,7 +72,7 @@ const root = createRoot(container);
 const initialPanel = usePanelStore.getState();
 
 // Panel presentation only hides window actions on a phone-sized window.
-beforeAll(() => page.viewport(PHONE.width, PHONE.height));
+beforeEach(() => page.viewport(PHONE.width, PHONE.height));
 
 afterEach(async () => {
   await act(async () => root.render(null));
@@ -73,13 +80,13 @@ afterEach(async () => {
 });
 
 /** Mirrors the app: the window action host sits above the workspace providers. */
-function App({ children }: { children: ReactNode }) {
+function App({ layout, children }: { layout: WindowLayout; children: ReactNode }) {
   return (
     <QueryClientProvider client={queryClient}>
       <CoreRegistriesProvider registries={core}>
         <ToastProvider>
           <PortalProvider>
-            <WindowLayoutContext.Provider value={geometry}>
+            <WindowLayoutContext.Provider value={layout}>
               <WindowLayoutActionsHost />
               <Workspace>{children}</Workspace>
             </WindowLayoutContext.Provider>
@@ -102,11 +109,12 @@ async function renderHeader({
   isFocused = true,
   headerVariant = "compact" as "compact" | "full",
   paneTabs = null as WorkspaceCompactHeaderTabs | null,
+  layout = PHONE_WINDOW,
 } = {}) {
   ensurePanelsRegistered();
   await act(async () =>
     root.render(
-      <App>
+      <App layout={layout}>
         <WorkspaceCompactHeader
           headerVariant={headerVariant}
           isFocused={isFocused}
@@ -152,7 +160,14 @@ it("updates window actions on panel changes without rendering the header", async
   await showPanel("showMobileFileExplorer");
   await expect.element(menu).not.toBeVisible();
   expect(headerRenders).toBe(rendersBeforePanelChanges);
-  await showPanel("showMobileAgent");
-  await renderHeader({ headerVariant: "full", isFocused: false });
+
+  // A wide window draws the actions whichever panel the phone layout last had open.
+  await page.viewport(WIDE.width, WIDE.height);
+  await renderHeader({ headerVariant: "full", layout: WIDE_WINDOW });
+  await expect.element(menu).toBeVisible();
+  const rendersBeforeFocusChange = headerRenders;
+  await renderHeader({ headerVariant: "full", layout: WIDE_WINDOW, isFocused: false });
   await expect.element(menu).not.toBeVisible();
+  // The counter moves when the header does render, so the equality above measured something.
+  expect(headerRenders).toBeGreaterThan(rendersBeforeFocusChange);
 });
