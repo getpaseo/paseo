@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
-import { access, readdir, rm } from "node:fs/promises";
+import { access, readdir, rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -194,19 +194,25 @@ export function prepareTerminalWorkerRuntime(input: {
   return entry;
 }
 
-// Windows keeps a just-exited worker's files open for a moment, so a delete that fails with one
-// of these codes is retried for a short window. Each attempt is a single rm: rm's own maxRetries
-// repeats at every directory level, so a file that stays locked deep in node-pty would hold
-// daemon start and stop far past any window.
-const TRANSIENT_REMOVE_ERRORS = new Set(["EPERM", "EBUSY", "EACCES", "ENOTEMPTY"]);
+// Windows keeps a just-exited worker's files open for a moment, so there a delete that fails with
+// one of these codes is retried for a short window. On Linux and macOS the same codes mean the
+// daemon user cannot delete the copy, which never clears, so the delete fails at once. Each attempt
+// is a single rm: rm's own maxRetries repeats at every directory level, so a file that stays locked
+// deep in node-pty would hold daemon start and stop far past any window.
+const TRANSIENT_REMOVE_ERRORS = new Set<string>(
+  process.platform === "win32" ? ["EPERM", "EBUSY", "EACCES", "ENOTEMPTY"] : [],
+);
 const TRANSIENT_REMOVE_WINDOW_MS = 3_000;
 const TRANSIENT_REMOVE_PAUSE_MS = 100;
 
-async function removeCopy(directory: string): Promise<void> {
-  const deadline = Date.now() + TRANSIENT_REMOVE_WINDOW_MS;
+async function retryTransientRemoveError(options: {
+  deadline: number;
+  attempt: () => Promise<void>;
+}): Promise<void> {
+  const { deadline, attempt } = options;
   for (;;) {
     try {
-      await rm(directory, { recursive: true, force: true });
+      await attempt();
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
@@ -216,9 +222,36 @@ async function removeCopy(directory: string): Promise<void> {
   }
 }
 
+// rm deletes the marker in the copy root before it reaches a file that is still locked deeper
+// down, and prune skips a directory with neither the marker nor the temporary prefix. So the copy
+// first gets a temporary name: a delete that then fails partway leaves a directory the next prune
+// deletes. A rename that fails leaves the copy and its marker as they were.
+async function removeCopy(directory: string): Promise<void> {
+  const deadline = Date.now() + TRANSIENT_REMOVE_WINDOW_MS;
+  const name = path.basename(directory);
+  let doomed = directory;
+  if (!name.startsWith(TEMP_PREFIX)) {
+    doomed = path.join(path.dirname(directory), `${TEMP_PREFIX}${name}-${randomUUID()}`);
+    try {
+      await retryTransientRemoveError({ deadline, attempt: () => rename(directory, doomed) });
+    } catch (error) {
+      // Another prune can move the same copy after we read its marker.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw error;
+    }
+  }
+  await retryTransientRemoveError({
+    deadline,
+    attempt: () => rm(doomed, { recursive: true, force: true }),
+  });
+}
+
 export interface PruneTerminalWorkerRuntimesResult {
   removed: string[];
-  /** Copies that could not be deleted (a worker that just exited can still hold files on Windows). */
+  /**
+   * Copies that could not be deleted: a worker that just exited can still hold files on Windows, or
+   * the daemon user cannot delete them.
+   */
   failed: Array<{ directory: string; error: string }>;
 }
 

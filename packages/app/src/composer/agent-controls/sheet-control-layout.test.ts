@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Brain } from "lucide-react-native";
+import Brain from "lucide-react-native/icons/brain";
 import type { ComposerControlChoice, ComposerControlItem } from "./composer-control";
 import {
   classifySheetControl,

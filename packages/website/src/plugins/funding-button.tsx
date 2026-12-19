@@ -57,49 +57,49 @@ const ICON_PATHS: Record<
 const PLATFORM_STYLES: Record<KnownPluginFundingPlatform, { button: string; icon: string }> = {
   github: {
     button:
-      "border-[#db61a2]/30 bg-[#db61a2]/[0.09] text-[#f3b6d6] hover:border-[#db61a2]/45 hover:bg-[#db61a2]/[0.15]",
-    icon: "text-[#ea7bb3]",
+      "border-[#db61a2]/35 bg-[#db61a2]/[0.09] text-[#9d2462] hover:border-[#db61a2]/50 hover:bg-[#db61a2]/[0.15] dark:border-[#db61a2]/30 dark:text-[#f3b6d6] dark:hover:border-[#db61a2]/45",
+    icon: "text-[#bf3b7f] dark:text-[#ea7bb3]",
   },
   kofi: {
     button:
-      "border-[#ff5e5b]/30 bg-[#ff5e5b]/[0.09] text-[#ffb5b3] hover:border-[#ff5e5b]/45 hover:bg-[#ff5e5b]/[0.15]",
-    icon: "text-[#ff7a78]",
+      "border-[#ff5e5b]/35 bg-[#ff5e5b]/[0.09] text-[#a3201e] hover:border-[#ff5e5b]/50 hover:bg-[#ff5e5b]/[0.15] dark:border-[#ff5e5b]/30 dark:text-[#ffb5b3] dark:hover:border-[#ff5e5b]/45",
+    icon: "text-[#dc3532] dark:text-[#ff7a78]",
   },
   buymeacoffee: {
     button:
-      "border-[#ffdd00]/28 bg-[#ffdd00]/[0.08] text-[#ffe978] hover:border-[#ffdd00]/45 hover:bg-[#ffdd00]/[0.14]",
-    icon: "text-[#ffdd00]",
+      "border-[#c99600]/35 bg-[#ffdd00]/[0.12] text-[#735500] hover:border-[#c99600]/50 hover:bg-[#ffdd00]/[0.2] dark:border-[#ffdd00]/28 dark:bg-[#ffdd00]/[0.08] dark:text-[#ffe978] dark:hover:border-[#ffdd00]/45 dark:hover:bg-[#ffdd00]/[0.14]",
+    icon: "text-[#9a7200] dark:text-[#ffdd00]",
   },
   opencollective: {
     button:
-      "border-[#7fb3f5]/28 bg-[#7fb3f5]/[0.09] text-[#bfd9fb] hover:border-[#7fb3f5]/45 hover:bg-[#7fb3f5]/[0.15]",
-    icon: "text-[#7fb3f5]",
+      "border-[#3b82f6]/35 bg-[#7fb3f5]/[0.12] text-[#1d4ed8] hover:border-[#3b82f6]/50 hover:bg-[#7fb3f5]/[0.2] dark:border-[#7fb3f5]/28 dark:bg-[#7fb3f5]/[0.09] dark:text-[#bfd9fb] dark:hover:border-[#7fb3f5]/45 dark:hover:bg-[#7fb3f5]/[0.15]",
+    icon: "text-[#2563eb] dark:text-[#7fb3f5]",
   },
   patreon: {
     button:
-      "border-[#ff6b57]/28 bg-[#ff6b57]/[0.09] text-[#ffb6ab] hover:border-[#ff6b57]/45 hover:bg-[#ff6b57]/[0.15]",
-    icon: "text-[#ff6b57]",
+      "border-[#ea4c37]/35 bg-[#ff6b57]/[0.1] text-[#a32a18] hover:border-[#ea4c37]/50 hover:bg-[#ff6b57]/[0.16] dark:border-[#ff6b57]/28 dark:bg-[#ff6b57]/[0.09] dark:text-[#ffb6ab] dark:hover:border-[#ff6b57]/45 dark:hover:bg-[#ff6b57]/[0.15]",
+    icon: "text-[#d93a24] dark:text-[#ff6b57]",
   },
   polar: {
     button:
-      "border-[#5c9cff]/28 bg-[#5c9cff]/[0.09] text-[#b3d1ff] hover:border-[#5c9cff]/45 hover:bg-[#5c9cff]/[0.15]",
-    icon: "text-[#6ea8ff]",
+      "border-[#3b82f6]/35 bg-[#5c9cff]/[0.1] text-[#1d4ed8] hover:border-[#3b82f6]/50 hover:bg-[#5c9cff]/[0.16] dark:border-[#5c9cff]/28 dark:bg-[#5c9cff]/[0.09] dark:text-[#b3d1ff] dark:hover:border-[#5c9cff]/45 dark:hover:bg-[#5c9cff]/[0.15]",
+    icon: "text-[#2563eb] dark:text-[#6ea8ff]",
   },
   liberapay: {
     button:
-      "border-[#f6c915]/28 bg-[#f6c915]/[0.08] text-[#fae282] hover:border-[#f6c915]/45 hover:bg-[#f6c915]/[0.14]",
-    icon: "text-[#f6c915]",
+      "border-[#b89200]/35 bg-[#f6c915]/[0.12] text-[#6d5400] hover:border-[#b89200]/50 hover:bg-[#f6c915]/[0.2] dark:border-[#f6c915]/28 dark:bg-[#f6c915]/[0.08] dark:text-[#fae282] dark:hover:border-[#f6c915]/45 dark:hover:bg-[#f6c915]/[0.14]",
+    icon: "text-[#967300] dark:text-[#f6c915]",
   },
   paypal: {
     button:
-      "border-[#4da3ff]/28 bg-[#4da3ff]/[0.09] text-[#a8d1ff] hover:border-[#4da3ff]/45 hover:bg-[#4da3ff]/[0.15]",
-    icon: "text-[#5eadff]",
+      "border-[#0070ba]/35 bg-[#4da3ff]/[0.1] text-[#004c87] hover:border-[#0070ba]/50 hover:bg-[#4da3ff]/[0.16] dark:border-[#4da3ff]/28 dark:bg-[#4da3ff]/[0.09] dark:text-[#a8d1ff] dark:hover:border-[#4da3ff]/45 dark:hover:bg-[#4da3ff]/[0.15]",
+    icon: "text-[#0064a8] dark:text-[#5eadff]",
   },
 };
 
 const GENERIC_BUTTON_CLASS =
-  "border-white/14 bg-white/[0.04] text-foreground/90 hover:border-white/25 hover:bg-white/[0.08] hover:text-foreground";
-const GENERIC_ICON_CLASS = "text-[#d8847b]";
+  "border-hairline-strong bg-surface-subtle text-foreground/90 hover:border-tick hover:bg-surface-hover hover:text-foreground";
+const GENERIC_ICON_CLASS = "text-status-danger";
 
 export function fundingButtonLabel(entry: ResolvedPluginFundingLink, t: TFunction): string {
   if (entry.label) return entry.label;

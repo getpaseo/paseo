@@ -44,10 +44,8 @@ function outcomeLabel(t: TFunction, outcome: DictationRecordingOutcome): string 
       switch (outcome.reason) {
         case "no-audio":
           return t("message.dictation.empty.noAudio");
-        case "silent-audio":
-          return t("message.dictation.empty.silentAudio");
-        case "no-speech":
-          return t("message.dictation.empty.noSpeech");
+        case "no-transcript":
+          return t("message.dictation.empty.noTranscript");
       }
   }
 }

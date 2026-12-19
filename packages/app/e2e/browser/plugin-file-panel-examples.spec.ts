@@ -3,6 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Frame, TestInfo } from "@playwright/test";
 import { expect, test, type Page } from "../support/fixtures";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { copyPluginExample } from "../support/helpers/plugin-fixture";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -172,6 +173,7 @@ test("directory examples mount the PDF frame and write Markdown through the file
     await page.setViewportSize(WIDE);
     const gate = await installDaemonWebSocketGate(page);
     await gotoWorkspace(page, workspace.workspaceId);
+    await approveClientPluginsInUi(page, ["pdf-panel", "markdown-panel"]);
     await openFileExplorer(page);
     await openFile(page, "report.pdf");
     await expect(page.getByTitle("Document preview", { exact: true })).toHaveAttribute(

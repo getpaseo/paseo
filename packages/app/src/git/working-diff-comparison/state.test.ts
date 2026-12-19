@@ -23,6 +23,12 @@ describe("working diff comparison", () => {
     expect(workingDiffComparisonKey({ ...checkout, workspaceId: null, cwd: "/repo/" })).toBe(
       "working-diff:server=server-1:cwd=%2Frepo",
     );
+    expect(workingDiffComparisonKey({ ...checkout, workspaceId: null, cwd: "f:\\repo" })).toBe(
+      workingDiffComparisonKey({ ...checkout, workspaceId: null, cwd: "F:/repo/" }),
+    );
+    expect(workingDiffComparisonKey({ ...checkout, workspaceId: null, cwd: "c:\\" })).toBe(
+      "working-diff:server=server-1:cwd=C%3A%2F",
+    );
   });
 
   it.each([true, false])("defaults to All changes when checkout dirtiness is %s", (isDirty) => {

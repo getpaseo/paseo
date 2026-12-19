@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
@@ -54,6 +54,22 @@ export function SteppedSlider<T extends string>({
   const travelWidthRef = useRef(0);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
   const scrubIndexRef = useRef<number | null>(null);
+  const suppressNextTapRef = useRef(false);
+  const suppressTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Keep latest callbacks and options off `panGesture`'s deps so a re-render mid-drag never
+  // recreates the Gesture.Pan instance and cancels the active scrub.
+  const latestRef = useRef({ options, value, onValueChange, onPreviewChange });
+  latestRef.current = { options, value, onValueChange, onPreviewChange };
+
+  const clearSuppressNextTap = useCallback(() => {
+    if (suppressTapTimerRef.current !== null) {
+      clearTimeout(suppressTapTimerRef.current);
+      suppressTapTimerRef.current = null;
+    }
+    suppressNextTapRef.current = false;
+  }, []);
+
+  useEffect(() => clearSuppressNextTap, [clearSuppressNextTap]);
 
   const selectedIndex = Math.max(
     0,
@@ -66,51 +82,62 @@ export function SteppedSlider<T extends string>({
     travelWidthRef.current = event.nativeEvent.layout.width;
   }, []);
 
-  const updateScrubFromX = useCallback(
-    (x: number) => {
-      const nextIndex = resolveSliderIndexFromX(
-        x - TRAVEL_EDGE,
-        travelWidthRef.current,
-        options.length,
-      );
-      if (nextIndex === scrubIndexRef.current) return;
-      scrubIndexRef.current = nextIndex;
-      setScrubIndex(nextIndex);
-      const option = options[nextIndex];
-      if (option) {
-        onPreviewChange?.(option.value);
-        triggerSelectionHaptic();
-      }
-    },
-    [onPreviewChange, options],
-  );
+  const updateScrubFromX = useCallback((x: number) => {
+    const { options: currentOptions, onPreviewChange: notifyPreview } = latestRef.current;
+    const nextIndex = resolveSliderIndexFromX(
+      x - TRAVEL_EDGE,
+      travelWidthRef.current,
+      currentOptions.length,
+    );
+    if (nextIndex === scrubIndexRef.current) return;
+    scrubIndexRef.current = nextIndex;
+    setScrubIndex(nextIndex);
+    const option = currentOptions[nextIndex];
+    if (option) {
+      notifyPreview?.(option.value);
+      triggerSelectionHaptic();
+    }
+  }, []);
 
   const commitScrub = useCallback(() => {
     const finalIndex = scrubIndexRef.current;
     scrubIndexRef.current = null;
     setScrubIndex(null);
-    onPreviewChange?.(null);
+    const {
+      options: currentOptions,
+      value: currentValue,
+      onValueChange: notifyChange,
+      onPreviewChange: notifyPreview,
+    } = latestRef.current;
+    notifyPreview?.(null);
     if (finalIndex === null) return;
-    const option = options[finalIndex];
-    if (option && option.value !== value) {
-      onValueChange(option.value);
+    const option = currentOptions[finalIndex];
+    if (option && option.value !== currentValue) {
+      notifyChange(option.value);
     }
-  }, [onPreviewChange, onValueChange, options, value]);
+  }, []);
 
   const cancelScrub = useCallback(() => {
+    if (scrubIndexRef.current === null) return;
     scrubIndexRef.current = null;
     setScrubIndex(null);
-    onPreviewChange?.(null);
-  }, [onPreviewChange]);
+    latestRef.current.onPreviewChange?.(null);
+  }, []);
 
+  const canScrub = !disabled && options.length > 1;
   const panGesture = useMemo(
     () =>
       Gesture.Pan()
-        .enabled(!disabled && options.length > 1)
+        .enabled(canScrub)
         .activeOffsetX([-6, 6])
         .failOffsetY([-12, 12])
         .runOnJS(true)
-        .onBegin((event) => {
+        .onBegin(() => {
+          clearSuppressNextTap();
+        })
+        // Start scrubbing only after horizontal intent wins over vertical scroll and tap.
+        .onStart((event) => {
+          suppressNextTapRef.current = true;
           updateScrubFromX(event.x);
         })
         .onUpdate((event) => {
@@ -121,17 +148,29 @@ export function SteppedSlider<T extends string>({
         })
         .onFinalize((_, success) => {
           if (!success) cancelScrub();
+          if (suppressNextTapRef.current) {
+            // Defer past the click/onPress synthesized from the same pointerup (a microtask drains
+            // between pointerup and click on web).
+            suppressTapTimerRef.current = setTimeout(() => {
+              suppressTapTimerRef.current = null;
+              suppressNextTapRef.current = false;
+            }, 0);
+          }
         }),
-    [cancelScrub, commitScrub, disabled, options.length, updateScrubFromX],
+    [canScrub, cancelScrub, clearSuppressNextTap, commitScrub, updateScrubFromX],
   );
 
   const handleSelectOption = useCallback(
     (optionValue: T) => {
+      if (suppressNextTapRef.current) {
+        clearSuppressNextTap();
+        return;
+      }
       if (disabled || optionValue === value) return;
       triggerSelectionHaptic();
       onValueChange(optionValue);
     },
-    [disabled, onValueChange, value],
+    [clearSuppressNextTap, disabled, onValueChange, value],
   );
 
   const containerStyle = useMemo(() => [styles.container, disabled && styles.disabled], [disabled]);
@@ -165,7 +204,7 @@ export function SteppedSlider<T extends string>({
                   filled={index < activeIndex}
                 />
               ))}
-              <View style={thumbStyle} />
+              <View style={thumbStyle} testID={testID ? `${testID}-thumb` : undefined} />
             </View>
           </View>
           <View style={styles.hitRow}>

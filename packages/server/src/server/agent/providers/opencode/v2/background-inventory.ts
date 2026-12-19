@@ -97,11 +97,20 @@ export class OpenCodeBackgroundInventory {
   snapshot() {
     return this.current;
   }
-  start(client: V2Api) {
+  start(client: V2Api, seededHistory?: readonly SessionMessageInfo[]) {
     this.disconnect();
     this.client = client;
-    this.loading = true;
     this.events = [];
+    if (seededHistory) {
+      this.names = new Map();
+      this.inputs = new Map();
+      this.readHistory(seededHistory);
+      this.loading = false;
+      this.dirty = true;
+      this.refresh();
+      return;
+    }
+    this.loading = true;
     const generation = this.generation;
     void this.bootstrap(client, generation);
   }
@@ -160,10 +169,15 @@ export class OpenCodeBackgroundInventory {
       if (message.type !== "assistant") continue;
       for (const part of message.content) {
         if (part.type !== "tool") continue;
+        const key = `${message.id}:${part.id}`;
         if (part.state.status === "completed") {
           if (part.name === "shell") this.promote(part.state.metadata, part.state.input);
-        } else if (part.state.status !== "error") {
-          const key = `${message.id}:${part.id}`;
+          this.names.delete(key);
+          this.inputs.delete(key);
+        } else if (part.state.status === "error") {
+          this.names.delete(key);
+          this.inputs.delete(key);
+        } else {
           this.names.set(key, part.name);
           if (part.name === "shell") this.inputs.set(key, part.state.input);
         }

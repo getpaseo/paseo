@@ -45,8 +45,8 @@ describe("dictation recording store", () => {
     const store = createDictationRecordingStore(new MemoryBackend());
     await store.save({ id: "a", createdAt: 1, segments: [ONE_SECOND] });
 
-    await store.setOutcome("a", { kind: "empty", reason: "silent-audio" });
-    expect((await store.list())[0].outcome).toEqual({ kind: "empty", reason: "silent-audio" });
+    await store.setOutcome("a", { kind: "empty", reason: "no-transcript" });
+    expect((await store.list())[0].outcome).toEqual({ kind: "empty", reason: "no-transcript" });
 
     await store.setOutcome("a", { kind: "transcribed", text: "hello" });
     expect((await store.list())[0].outcome).toEqual({ kind: "transcribed", text: "hello" });

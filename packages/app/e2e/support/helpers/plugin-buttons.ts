@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Locator, TestInfo } from "@playwright/test";
 import { test, expect, type Page } from "@playwright/test";
 import { gotoAppShell } from "./app";
+import { parseWsJsonFrame } from "./ws-frames";
 import { scrollAgentChatToBottom, waitForScrollableChat } from "./agent-bottom-anchor";
 import { expectTurnCopyButton } from "./agent-stream";
 import { submitMessage } from "./composer";
@@ -17,10 +18,12 @@ import {
 } from "./compact-workspace-scripts";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { seedWorkspace } from "./seed-client";
+import { approveClientPluginsInUi } from "./plugin-execution-approval";
 import { pluginRequirements } from "./plugin-fixture";
 
 const PLUGIN_ID = "button-showcase";
 const WIDE = { width: 1440, height: 900 };
+const STATUS_LABEL = "186 t/s · TTFT 17s";
 const COMPACT = { width: 390, height: 844 };
 
 function clientSource(workspaceId: string, agentId: string): string {
@@ -45,10 +48,13 @@ function Details({ workspaceId, theme, layout, close }) {
     owner.subscribe({ snapshot(value) { setOwnerId(value.subscriptionId); }, update() { setUpdates((n) => n + 1); } });
     return () => { void owner.release(); };
   }, [paseo]);
+  React.useEffect(() => {
+    globalThis.__buttonContentMounts = (globalThis.__buttonContentMounts ?? 0) + 1;
+  }, []);
   const rpc = useRpc(summary);
   const query = useQuery({ queryKey: ["summary"], queryFn: () => rpc({}) });
   if (failed) throw new Error("Button content failed");
-  return <View style={{ gap: 12 }}>
+  return <View style={{ padding: 12, gap: 12 }}>
     <Text accessibilityLabel="Content observation" style={{ color: theme.colors.foreground }}>{ownerId}</Text>
     <Text style={{ color: theme.colors.foreground }}>Observed updates: {updates}</Text>
     <Pressable accessibilityRole="button" accessibilityLabel="Fail button content" onPress={() => setFailed(true)}><Text style={{ color: theme.colors.foreground }}>Fail content</Text></Pressable>
@@ -91,7 +97,7 @@ export default function contribute(client) {
   header("locked", { title: "Production locked", icon: "Lock", disabled: true, behavior: { kind: "action", onPress() {} } });
   const review = pill("review", { title: "Run review", icon: "Scan", label: "Review", behavior: { kind: "action", async onPress() { await new Promise((resolve) => { finishReview = resolve; }); review.update({ label: "Reviewed" }); } } });
   const pillMenu = pill("checks", { title: "Composer checks", icon: "ListChecks", label: "Checks", behavior: menu });
-  const usage = pill("usage", { title: "Composer status", icon: StatusIcon, label: "Status", behavior: { kind: "popover", Content: Details } });
+  const usage = pill("usage", { title: "Composer status", icon: StatusIcon, label: ${JSON.stringify(STATUS_LABEL)}, behavior: { kind: "popover", Content: Details } });
   const command = (id, title, onSelect) => client.addCommandCenterItem({ id, title, icon: "Settings", context: "workspace", onSelect });
   command("finish", "Finish deployment", () => finish());
   command("finish-review", "Finish review", () => finishReview());
@@ -162,6 +168,18 @@ async function press(page: Page, title: string) {
   await page.getByRole("button", { name: title, exact: true }).click();
 }
 
+async function openHeaderPopoverFromTooltip(page: Page) {
+  const title = "Header status";
+  const button = page.getByRole("button", { name: title, exact: true });
+  const tooltip = page.getByRole("tooltip").filter({ hasText: title });
+  await button.hover();
+  await expect(tooltip).toBeVisible();
+  await button.click();
+  await expect(page.getByText("Deployment status", { exact: true })).toBeVisible();
+  expect(await tooltip.isVisible()).toBe(false);
+  await expectDetails(page);
+}
+
 async function openHeaderOverflow(page: Page) {
   await page
     .getByRole("toolbar", { name: "Workspace actions", exact: true })
@@ -198,6 +216,13 @@ async function expectDetails(page: Page) {
   await expect(page.getByText("All systems operational", { exact: true })).toBeInViewport();
 }
 
+/** How many times button content has mounted on the page, counted by the content itself. */
+async function contentMounts(page: Page): Promise<number> {
+  return page.evaluate(
+    () => (globalThis as { __buttonContentMounts?: number }).__buttonContentMounts ?? 0,
+  );
+}
+
 // The details render before the daemon answers their event subscription, and reopened
 // details show the cached summary at once, so wait for the subscription id to arrive.
 async function readContentObservation(page: Page): Promise<string> {
@@ -231,14 +256,17 @@ async function expectCompactDetails(page: Page) {
   await expect(menu.getByText("Presentation: compact", { exact: true })).toBeVisible();
 }
 
-/** Resolves once `subject` renders the same pixels twice in a row: entering animations are done. */
+/**
+ * Resolves once `subject` renders the same pixels twice in a row: entering animations are done.
+ * A remount detaches the element mid-screenshot; that is not still yet, so the poll starts over.
+ */
 async function expectStill(subject: Locator) {
   let previous: Buffer | null = null;
   await expect
     .poll(
       async () => {
-        const current = await subject.screenshot();
-        const still = previous !== null && current.equals(previous);
+        const current = await screenshotAttached(subject);
+        const still = previous !== null && current !== null && current.equals(previous);
         previous = current;
         return still;
       },
@@ -247,8 +275,20 @@ async function expectStill(subject: Locator) {
     .toBe(true);
 }
 
-/** Attaches the screen once per colour scheme, for review alongside the run. */
+async function screenshotAttached(subject: Locator): Promise<Buffer | null> {
+  try {
+    return await subject.screenshot();
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("Element is not attached to the DOM")) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/** Attaches the screen once per colour scheme when explicitly requested for visual QA. */
 async function captureSchemes(page: Page, info: TestInfo, name: string, subject: Locator) {
+  if (process.env.E2E_CAPTURE_QA_SCREENSHOTS !== "1") return;
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
     await expectStill(subject);
@@ -329,15 +369,20 @@ export async function withButtonShowcase(
     openCompactSheets(): Promise<void>;
     useCompactWorkspaceMenu(): Promise<void>;
     hideAndUnloadOpenButtons(): Promise<void>;
+    readComposerStatus(): Promise<void>;
     verifyObservationLifetime(): Promise<void>;
   }) => Promise<void>,
 ) {
   const released = new Set<string>();
   page.on("websocket", (socket) =>
     socket.on("framereceived", ({ payload }) => {
-      if (typeof payload !== "string") return;
-      const frame = JSON.parse(payload);
-      if (frame.message?.type === "subscription.release.response")
+      const frame = parseWsJsonFrame<{
+        message?: { type?: unknown; payload?: { subscriptionId?: string } };
+      }>(payload);
+      if (
+        frame?.message?.type === "subscription.release.response" &&
+        typeof frame.message.payload?.subscriptionId === "string"
+      )
         released.add(frame.message.payload.subscriptionId);
     }),
   );
@@ -354,21 +399,37 @@ export async function withButtonShowcase(
   try {
     await page.setViewportSize(WIDE);
     await gotoAppShell(page);
+    await approveClientPluginsInUi(page, [PLUGIN_ID]);
     await page.goto(buildAgentRoute(workspace.workspaceId, agent.id));
     await expect(page.getByRole("button", { name: "Run review", exact: true })).toBeVisible();
 
     await run({
+      readComposerStatus: () =>
+        test.step("read the full status label in a wide composer", async () => {
+          const label = page
+            .getByRole("button", { name: "Composer status", exact: true })
+            .getByText(STATUS_LABEL, { exact: true });
+          await expect(label).toBeVisible();
+          await expect
+            .poll(() => label.evaluate((element) => element.scrollWidth - element.clientWidth), {
+              message: "The complete status label should be readable",
+            })
+            .toBe(0);
+        }),
       verifyObservationLifetime: () =>
         test.step("closing and crashing content release its owner while sibling buttons and app remain live", async () => {
+          const mountsBefore = await contentMounts(page);
           await press(page, "Header status");
           await expectDetails(page);
           const first = await readContentObservation(page);
+          expect(await contentMounts(page)).toBe(mountsBefore + 1);
           await press(page, "Close deployment details");
           await expect.poll(() => released.has(first)).toBe(true);
           await press(page, "Composer status");
           await expectDetails(page);
           const second = await readContentObservation(page);
           expect(second).not.toBe(first);
+          expect(await contentMounts(page)).toBe(mountsBefore + 2);
           await workspace.client.renameProject(workspace.projectId, "Observer control");
           await expect(page.getByText("Observed updates: 1", { exact: true })).toBeVisible();
           await press(page, "Fail button content");
@@ -391,6 +452,10 @@ export async function withButtonShowcase(
         }),
       openWideMenusAndPopovers: () =>
         test.step("wide buttons have placement-owned labels and chevrons", async () => {
+          // A plugin names its icon as a Lucide string; the host loads the icon catalog on first draw.
+          await expect(
+            page.getByRole("button", { name: "Deploy application", exact: true }).locator("svg"),
+          ).toHaveCount(1);
           await expect(
             page
               .getByRole("button", { name: "Header checks", exact: true })
@@ -436,8 +501,7 @@ export async function withButtonShowcase(
           await choose(page, "Open deployment logs");
           await expectDetails(page);
           await press(page, "Close deployment details");
-          await press(page, "Header status");
-          await expectDetails(page);
+          await openHeaderPopoverFromTooltip(page);
           await expectSurfaceVisible(
             page,
             page.getByRole("button", { name: "Close deployment details", exact: true }),

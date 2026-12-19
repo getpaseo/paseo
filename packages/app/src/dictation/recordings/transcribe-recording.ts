@@ -2,8 +2,7 @@ import {
   DictationStreamSender,
   type DictationStreamClient,
 } from "@/dictation/dictation-stream-sender";
-import { resolveDictationEmptyReason } from "@/dictation/empty-transcript-reason";
-import { pcm16PeakFromBase64 } from "@/dictation/pcm-level";
+import { completeDictation } from "@/dictation/result";
 import { PCM_DICTATION_FORMAT } from "@/hooks/use-dictation.shared";
 import type { DictationRecordingOutcome } from "./types";
 
@@ -18,18 +17,12 @@ export async function transcribeRecording(
       sender.enqueueSegment(segment);
     }
     const { text } = await sender.finish(segments.length - 1);
-    const trimmed = text.trim();
-    if (trimmed) {
-      return { kind: "transcribed", text: trimmed };
-    }
-    const peak = segments.reduce(
-      (loudest, segment) => Math.max(loudest, pcm16PeakFromBase64(segment)),
-      0,
-    );
-    return {
-      kind: "empty",
-      reason: resolveDictationEmptyReason({ segmentCount: segments.length, peak }),
-    };
+    // The saved audio stays on the device whatever comes back, so nothing is cleared here.
+    return completeDictation({
+      finalText: text,
+      partialText: "",
+      recording: { getSegmentCount: () => segments.length, clearAll: () => undefined },
+    });
   } finally {
     sender.dispose();
   }

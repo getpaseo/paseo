@@ -21,6 +21,12 @@ export interface TimelineScope {
   subagentId?: string;
 }
 
+/** Batch descriptor updates returned from an `updateChildren` callback. */
+export interface ChildUpdatePlan<T> {
+  updates: ReadonlyArray<{ subagentId: string; descriptor: ProviderSubagentDescriptor }>;
+  result: T;
+}
+
 export interface TimelineEntry {
   item: AgentTimelineItem;
   /** The provider that wrote the entry. */
@@ -191,6 +197,11 @@ export interface AgentTimelineBackend {
   child(scope: TimelineScope): MaybePromise<TimelineChild | null>;
   /** Stores a child's descriptor, creating its scope when absent. */
   setChild(scope: TimelineScope, descriptor: ProviderSubagentDescriptor): MaybePromise<void>;
+  /** Atomically reads and updates matching non-retired children in one commit. */
+  updateChildren<T>(
+    agentId: string,
+    update: (children: readonly TimelineChild[]) => ChildUpdatePlan<T>,
+  ): MaybePromise<T>;
   attachProviderMessageId(
     scope: TimelineScope,
     clientMessageId: string,
@@ -214,7 +225,7 @@ export interface AgentTimelineBackend {
   readRows(scope: TimelineScope): MaybePromise<ProjectedTimelineRow[]>;
   lastItem(scope: TimelineScope): MaybePromise<AgentTimelineItem | null>;
   /** The trailing run of assistant messages joined, skipping later non-assistant rows. */
-  lastAssistantMessage(scope: TimelineScope): MaybePromise<string | null>;
+  lastAssistantMessage(scope: TimelineScope, turnId?: string): MaybePromise<string | null>;
 }
 
 /** The scope has no history: it was never created, or it was deleted. */

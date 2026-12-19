@@ -97,6 +97,11 @@ function inspect(entry: UsageReportEntry): string {
   const report = entry.report.status === "available" ? entry.report : entry.lastSuccessful?.report;
   const successfulAt = successfulTime(entry);
   lines.push(successfulAt ? `Last successful: ${successfulAt}` : "No successful update");
+  if (entry.report.status === "available" && entry.refreshDeferred) {
+    lines.push(
+      `Refresh deferred: ${entry.refreshDeferred.reason} Retrying at ${entry.refreshDeferred.retryAt}.`,
+    );
+  }
   if (entry.report.status !== "available") lines.push(`Reason: ${failureText(entry.report)}`);
   if (report) {
     if (entry.report.status !== "available") lines.push("Retained usage:");

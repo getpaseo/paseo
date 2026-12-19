@@ -1,4 +1,4 @@
-import type { DictationEmptyReason } from "@/dictation/empty-transcript-reason";
+import type { DictationEmptyReason } from "@/dictation/result";
 
 export type DictationRecordingOutcome =
   // Saved before transcription started; still pending if the app quit or lost the host.
