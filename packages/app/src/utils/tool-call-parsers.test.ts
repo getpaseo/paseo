@@ -62,6 +62,20 @@ describe("tool-call-parsers", () => {
     expect(parsed.find((entry) => entry.type === "add")?.content).toBe("+new");
   });
 
+  it("keeps changed lines that start with two diff markers", () => {
+    const parsed = parseUnifiedDiff(
+      ["--- a/counter.ts", "+++ b/counter.ts", "@@ -1 +1 @@", "---counter;", "+++counter;"].join(
+        "\n",
+      ),
+    );
+
+    expect(parsed).toEqual([
+      { type: "header", content: "@@ -1 +1 @@" },
+      { type: "remove", content: "---counter;" },
+      { type: "add", content: "+++counter;" },
+    ]);
+  });
+
   it("keeps file headers in multi-file diffs", () => {
     const parsed = parseUnifiedDiff(
       [
