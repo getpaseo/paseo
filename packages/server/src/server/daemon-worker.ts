@@ -7,6 +7,7 @@ import { resolvePaseoHome } from "./paseo-home.js";
 import { createRootLogger } from "./logger.js";
 import type { DaemonLifecycleIntent } from "./bootstrap.js";
 import { getProcessDiagnostics } from "./process-diagnostics.js";
+import { publishWorkerOwnerEndpoint } from "./worker-owner-endpoint.js";
 
 process.title = "Paseo Daemon";
 
@@ -20,6 +21,7 @@ type SupervisorLifecycleMessage =
       type: "paseo:ready";
       listen: string;
       serverId: string;
+      ownerEndpoint?: string;
     }
   | {
       type: "paseo:restart";
@@ -146,6 +148,8 @@ async function main() {
     });
   }
   let daemon: Awaited<ReturnType<typeof createPaseoDaemon>> | null = null;
+  // COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
+  let withdrawOwnerEndpoint: (() => Promise<void>) | null = null;
   let shutdownPromise: Promise<number> | null = null;
   let exitHookInstalled = false;
 
@@ -193,7 +197,15 @@ async function main() {
             clearTimeout(forceExit);
             return 1;
           }
-          await daemon.stop({ keepTerminals });
+          try {
+            await daemon.stop({ keepTerminals });
+          } finally {
+            // Withdrawn only once the owner listener is closed, as paseo.pid keeps
+            // ownerEndpoint until the worker exits under a supervisor that publishes it.
+            await withdrawOwnerEndpoint?.().catch((err: unknown) => {
+              logger.warn({ err }, "Failed to withdraw the worker owner endpoint");
+            });
+          }
           clearTimeout(forceExit);
           logger.info("Server closed");
           return options?.successExitCode ?? 0;
@@ -386,10 +398,25 @@ async function main() {
     if (!listen) {
       throw new Error("Daemon did not expose a listen target after startup");
     }
+    const ownerEndpoint = daemon.getOwnerEndpoint();
+    if (ownerEndpoint && typeof process.send === "function") {
+      // COMPAT(legacySupervisorOwnerEndpoint): added in v0.22.0, remove after 2027-06-15.
+      // Published before readiness so a supervisor that drops ownerEndpoint never exposes a
+      // listener that local commands cannot reach.
+      withdrawOwnerEndpoint = await publishWorkerOwnerEndpoint(paseoHome, {
+        ownerEndpoint,
+        serverId: daemon.getServerId(),
+        supervisorPid: process.ppid,
+      }).catch((err: unknown) => {
+        logger.warn({ err }, "Failed to publish the worker owner endpoint");
+        return null;
+      });
+    }
     sendSupervisorLifecycleMessage({
       type: "paseo:ready",
       listen,
       serverId: daemon.getServerId(),
+      ...(ownerEndpoint ? { ownerEndpoint } : {}),
     });
   } catch (err) {
     logger.fatal({ err }, "Daemon failed to start listening");

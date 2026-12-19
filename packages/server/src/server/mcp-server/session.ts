@@ -88,6 +88,31 @@ export class McpServerSession {
         });
         return;
       }
+      case "mcp_server.approvals.decide.request": {
+        if (message.decision === "approve" && !message.permissions) {
+          throw new McpServerError("invalid_config", "Choose what the app may do.");
+        }
+        this.mcpServer.decideApproval(
+          message.approvalId,
+          message.decision === "approve" && message.permissions
+            ? { kind: "approve", permissions: message.permissions }
+            : { kind: "deny" },
+          this.grantor(),
+        );
+        this.emit({
+          type: "mcp_server.approvals.decide.response",
+          payload: { requestId: message.requestId, approvalId: message.approvalId },
+        });
+        return;
+      }
+      case "mcp_server.approval_codes.create.request": {
+        const code = this.mcpServer.createApprovalCode(message.permissions, this.grantor());
+        this.emit({
+          type: "mcp_server.approval_codes.create.response",
+          payload: { requestId: message.requestId, ...code },
+        });
+        return;
+      }
       case "mcp_server.credentials.revoke.request": {
         const revoked = await this.mcpServer.revoke(message.credentialId);
         this.emit({

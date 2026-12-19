@@ -93,6 +93,9 @@ export interface WorkspaceProvisioningService {
   runInImportWorkspace<T>(
     input: ImportWorkspaceInput,
     operation: (workspace: PersistedWorkspaceRecord) => Promise<T>,
+    options?: {
+      resolveTitle?: (value: T) => Promise<string | null> | string | null;
+    },
   ): Promise<ImportWorkspaceResult<T>>;
   findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord>;
   resolveOrCreateWorkspaceIdForCreateAgent(input: ResolveOrCreateWorkspaceIdInput): Promise<string>;
@@ -163,6 +166,9 @@ export function createWorkspaceProvisioningService(deps: {
   async function runInImportWorkspace<T>(
     input: ImportWorkspaceInput,
     operation: (workspace: PersistedWorkspaceRecord) => Promise<T>,
+    options?: {
+      resolveTitle?: (value: T) => Promise<string | null> | string | null;
+    },
   ): Promise<ImportWorkspaceResult<T>> {
     if (input.requestedWorkspaceId) {
       const workspace = await workspaceRegistry.get(input.requestedWorkspaceId);
@@ -198,17 +204,58 @@ export function createWorkspaceProvisioningService(deps: {
     const previousProject =
       projectsBeforeImport.find((project) => project.projectId === workspace.projectId) ?? null;
 
+    let value: T;
     try {
-      return {
-        value: await operation(workspace),
-        createdWorkspace,
-      };
+      value = await operation(workspace);
     } catch (error) {
       if (createdWorkspace) {
         await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
       }
       throw error;
     }
+
+    // The imported agent already references this workspace. A missing title is recoverable.
+    try {
+      return {
+        value,
+        createdWorkspace: await seedCreatedImportWorkspaceTitle(
+          createdWorkspace,
+          value,
+          options?.resolveTitle,
+        ),
+      };
+    } catch (error) {
+      logger.warn(
+        { err: error, workspaceId: workspace.workspaceId },
+        "Failed to set workspace title after provider import",
+      );
+      return { value, createdWorkspace };
+    }
+  }
+
+  async function seedCreatedImportWorkspaceTitle<T>(
+    createdWorkspace: PersistedWorkspaceRecord | null,
+    value: T,
+    resolveTitle?: (value: T) => Promise<string | null> | string | null,
+  ): Promise<PersistedWorkspaceRecord | null> {
+    if (!createdWorkspace || createdWorkspace.title || !resolveTitle) {
+      return createdWorkspace;
+    }
+    const rawTitle = await resolveTitle(value);
+    const title = typeof rawTitle === "string" ? rawTitle.trim() : "";
+    if (!title) {
+      return createdWorkspace;
+    }
+    return (
+      (await workspaceRegistry.update(createdWorkspace.workspaceId, (current) => {
+        if (current.title) return current;
+        return {
+          ...current,
+          title,
+          updatedAt: new Date().toISOString(),
+        };
+      })) ?? createdWorkspace
+    );
   }
 
   async function rollbackFailedImportWorkspace(

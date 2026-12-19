@@ -1,0 +1,368 @@
+#!/usr/bin/env npx tsx
+
+/**
+ * `paseo access`: daemon protection, invitations, accounts, devices, and revocation.
+ *
+ * Every step drives the built CLI against a real isolated daemon. The owner works through the
+ * daemon's local socket (`--home`); a teammate works from their own home over TCP (`--host`),
+ * pairs with a single-use invite and then reconnects with the Ed25519 key the CLI keeps in
+ * `$PASEO_HOME/client-keypair.json`. The offline half runs with the daemon stopped, so the
+ * commands edit `paseo.db` directly and the next daemon start must see the result.
+ */
+
+import assert from "node:assert";
+import { mkdtemp, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createFileDeviceKeyStore, createLeanHostClient } from "@getpaseo/client/node/lean";
+import { connectToDaemon } from "../src/utils/client.js";
+import { runLocalPaseo } from "./helpers/local-cli.ts";
+import { createTempDirs, startTestDaemon } from "./helpers/test-daemon.ts";
+
+console.log("=== Access Commands ===\n");
+
+type CliRun = Awaited<ReturnType<typeof runLocalPaseo>>;
+
+function parseJson<T>(result: CliRun): T {
+  assert.strictEqual(result.exitCode, 0, `exit ${result.exitCode}\n${result.stderr}`);
+  return JSON.parse(result.stdout) as T;
+}
+
+function parseError(result: CliRun): { code: string; message: string; details?: unknown } {
+  assert.notStrictEqual(result.exitCode, 0, `expected failure:\n${result.stdout}`);
+  return JSON.parse(result.stderr).error;
+}
+
+interface PolicyView {
+  mode: "open" | "protected";
+  relayRequiresAuth: boolean;
+  account: { id: string; label: string };
+  offline: boolean;
+}
+interface InviteView {
+  invitationId: string;
+  token: string;
+  expiresAt: string;
+  links: { relay?: string; app?: string; direct?: string };
+}
+interface ListView {
+  accounts: Array<{
+    id: string;
+    label: string;
+    devices: Array<{ id: string; label: string }>;
+  }>;
+  invitations: Array<{ id: string; target: string; expiresAt: string }>;
+}
+interface RevokeView {
+  id: string;
+  kind: "account" | "credential" | "invitation";
+  revoked: boolean;
+}
+
+const teammateHome = await mkdtemp(join(tmpdir(), "paseo-access-teammate-"));
+const offlineDirs = await createTempDirs();
+const offlineHome = offlineDirs.paseoHome;
+const daemon = await startTestDaemon();
+const owner = (...args: string[]) => runLocalPaseo(["access", ...args, "--home", daemon.paseoHome]);
+const remote = (home: string, host: string, ...args: string[]) =>
+  runLocalPaseo([...args, "--host", host], { PASEO_HOME: home });
+const tcp = `tcp://127.0.0.1:${daemon.port}`;
+let restartedDaemon: Awaited<ReturnType<typeof startTestDaemon>> | null = null;
+
+try {
+  {
+    console.log("Test 1: status reports an open daemon and the owner account");
+    const status = parseJson<PolicyView>(await owner("status", "--json"));
+    assert.strictEqual(status.mode, "open");
+    assert.strictEqual(status.relayRequiresAuth, false);
+    assert.strictEqual(status.account.id, "owner");
+    assert.strictEqual(status.offline, false);
+    console.log("✓ status\n");
+  }
+
+  {
+    console.log("Test 2: protect turns protection on and locks out unrecognised remote clients");
+    const protectedStatus = parseJson<PolicyView>(await owner("protect", "--json"));
+    assert.strictEqual(protectedStatus.mode, "protected");
+    const stranger = await remote(teammateHome, tcp, "ls", "--json");
+    assert.strictEqual(parseError(stranger).code, "PAIRING_REQUIRED");
+    console.log("✓ protect\n");
+  }
+
+  let alexAccountId = "";
+  let alexCredentialId = "";
+  let invite: InviteView;
+  {
+    console.log("Test 3: a collaborator invite is redeemed once, then the enrolled key reconnects");
+    invite = parseJson<InviteView>(
+      await owner("invite", "--account", "Alex", "--role", "collaborator", "--json"),
+    );
+    assert.match(invite.invitationId, /^inv_/);
+    assert.ok(invite.token.length >= 20);
+    assert.ok(Date.parse(invite.expiresAt) > Date.now());
+
+    const paired = await remote(teammateHome, `${tcp}?invite=${invite.token}`, "ls", "--json");
+    assert.strictEqual(paired.exitCode, 0, paired.stderr);
+    if (process.platform !== "win32") {
+      const keypairMode = (await stat(join(teammateHome, "client-keypair.json"))).mode & 0o777;
+      assert.strictEqual(keypairMode, 0o600);
+    }
+
+    const status = parseJson<PolicyView>(
+      await remote(teammateHome, tcp, "access", "status", "--json"),
+    );
+    assert.strictEqual(status.account.label, "Alex");
+    alexAccountId = status.account.id;
+    assert.match(alexAccountId, /^acc_/);
+
+    const replay = await remote(offlineHome, `${tcp}?invite=${invite.token}`, "ls", "--json");
+    assert.strictEqual(parseError(replay).code, "INVITE_REJECTED", "an invite is single-use");
+    console.log("✓ invite + redeem + reconnect\n");
+  }
+
+  {
+    console.log("Test 4: a collaborator cannot administer access");
+    const denied = await remote(teammateHome, tcp, "access", "protect", "--off", "--json");
+    assert.strictEqual(parseError(denied).code, "ACCESS_DENIED");
+    console.log("✓ collaborator denied\n");
+  }
+
+  {
+    console.log("Test 5: ls shows accounts, devices, and pending invitations");
+    const pending = parseJson<InviteView>(
+      await owner("invite", "--add-device", "owner", "--expires", "10m", "--json"),
+    );
+    const msUntilExpiry = Date.parse(pending.expiresAt) - Date.now();
+    assert.ok(msUntilExpiry > 9 * 60_000 && msUntilExpiry <= 10 * 60_000, `${msUntilExpiry}`);
+
+    const list = parseJson<ListView>(await owner("ls", "--json"));
+    const alex = list.accounts.find((account) => account.id === alexAccountId);
+    assert.ok(alex, "Alex is listed");
+    assert.strictEqual(alex.devices.length, 1);
+    alexCredentialId = alex.devices[0]!.id;
+    assert.match(alexCredentialId, /^cred_/);
+    assert.ok(list.accounts.some((account) => account.id === "owner"));
+    assert.deepStrictEqual(
+      list.invitations.map((entry) => entry.id),
+      [pending.invitationId],
+    );
+    assert.ok(!JSON.stringify(list).includes(pending.token), "ls never prints invite tokens");
+
+    const human = await owner("ls");
+    assert.strictEqual(human.exitCode, 0, human.stderr);
+    assert.match(human.stdout, /Alex/);
+    assert.match(human.stdout, /inv_/);
+
+    const revokedInvite = parseJson<RevokeView>(
+      await owner("revoke", pending.invitationId, "--json"),
+    );
+    assert.deepStrictEqual(
+      { kind: revokedInvite.kind, revoked: revokedInvite.revoked },
+      { kind: "invitation", revoked: true },
+    );
+    console.log("✓ ls + revoke invitation\n");
+  }
+
+  {
+    console.log("Test 6: revoke dispatches by id prefix and refuses bad targets");
+    assert.strictEqual(
+      parseError(await owner("revoke", "owner", "--json")).code,
+      "CANNOT_REVOKE_OWNER",
+    );
+    assert.strictEqual(parseError(await owner("revoke", "bogus_1", "--json")).code, "INVALID_ID");
+    console.log("✓ revoke validation\n");
+  }
+
+  {
+    console.log("Test 7: revoking an account disconnects its live session and rejects reconnects");
+    const alex = createLeanHostClient(tcp, {
+      clientId: "access-test-alex",
+      clientType: "cli",
+      deviceKeyStore: createFileDeviceKeyStore({ paseoHome: teammateHome }),
+      connectTimeoutMs: 10_000,
+      reconnect: { enabled: false },
+    });
+    await alex.connect();
+    const disconnected = new Promise<void>((resolve) => {
+      alex.subscribeConnectionStatus((state) => {
+        if (state.status === "disconnected" || state.status === "disposed") resolve();
+      });
+    });
+    try {
+      const revoked = parseJson<RevokeView>(await owner("revoke", alexAccountId, "--json"));
+      assert.deepStrictEqual(
+        { kind: revoked.kind, revoked: revoked.revoked },
+        { kind: "account", revoked: true },
+      );
+      // The wait for the disconnect starts only once the revoke has been issued.
+      let giveUp: NodeJS.Timeout | undefined;
+      const gaveUp = new Promise<never>((_, reject) => {
+        giveUp = setTimeout(
+          () => reject(new Error("Alex stayed connected after revocation")),
+          10_000,
+        );
+      });
+      try {
+        await Promise.race([disconnected, gaveUp]);
+      } finally {
+        clearTimeout(giveUp);
+      }
+    } finally {
+      await alex.close();
+    }
+
+    const reconnect = await remote(teammateHome, tcp, "ls", "--json");
+    assert.ok(
+      ["ACCOUNT_REVOKED", "PAIRING_REQUIRED"].includes(parseError(reconnect).code),
+      "a revoked account stays out",
+    );
+    console.log("✓ live revocation\n");
+  }
+
+  {
+    console.log("Test 8: protect --off reopens the daemon");
+    const reopened = parseJson<PolicyView>(await owner("protect", "--off", "--json"));
+    assert.strictEqual(reopened.mode, "open");
+    const relayOnly = parseJson<PolicyView>(await owner("protect", "--relay-only", "--json"));
+    assert.strictEqual(relayOnly.mode, "open");
+    assert.strictEqual(relayOnly.relayRequiresAuth, true);
+    const off = parseJson<PolicyView>(await owner("protect", "--off", "--json"));
+    assert.strictEqual(off.relayRequiresAuth, false);
+    console.log("✓ protect --off / --relay-only\n");
+  }
+
+  {
+    console.log("Test 9: with the daemon stopped, access edits paseo.db and the daemon sees it");
+    const offline = (...args: string[]) =>
+      runLocalPaseo(["access", ...args, "--home", offlineHome]);
+    const status = parseJson<PolicyView>(await offline("status", "--json"));
+    assert.strictEqual(status.offline, true);
+    assert.strictEqual(status.mode, "open");
+
+    assert.strictEqual(parseJson<PolicyView>(await offline("protect", "--json")).mode, "protected");
+    const bob = parseJson<InviteView>(
+      await offline("invite", "--account", "Bob", "--role", "collaborator", "--json"),
+    );
+    const listed = parseJson<ListView>(await offline("ls", "--json"));
+    assert.deepStrictEqual(
+      listed.invitations.map((entry) => entry.id),
+      [bob.invitationId],
+    );
+
+    restartedDaemon = await startTestDaemon({ ...offlineDirs, probeViaHome: true });
+    const offlineTcp = `tcp://127.0.0.1:${restartedDaemon.port}`;
+    const online = (...args: string[]) => runLocalPaseo(["access", ...args, "--home", offlineHome]);
+    assert.strictEqual(parseJson<PolicyView>(await online("status", "--json")).mode, "protected");
+
+    const bobHome = await mkdtemp(join(tmpdir(), "paseo-access-bob-"));
+    const bobPaired = await remote(bobHome, `${offlineTcp}?invite=${bob.token}`, "ls", "--json");
+    assert.strictEqual(bobPaired.exitCode, 0, bobPaired.stderr);
+    const bobAccount = parseJson<ListView>(await online("ls", "--json")).accounts.find(
+      (account) => account.label === "Bob",
+    );
+    assert.ok(bobAccount, "Bob enrolled through the offline-issued invite");
+
+    const stopped = await runLocalPaseo(["daemon", "stop", "--home", offlineHome]);
+    assert.strictEqual(stopped.exitCode, 0, stopped.stderr);
+
+    const revoked = parseJson<RevokeView>(await offline("revoke", bobAccount.id, "--json"));
+    assert.strictEqual(revoked.revoked, true);
+    assert.strictEqual(
+      parseJson<PolicyView>(await offline("protect", "--off", "--json")).mode,
+      "open",
+    );
+
+    restartedDaemon = await startTestDaemon({ ...offlineDirs, probeViaHome: true });
+    assert.strictEqual(parseJson<PolicyView>(await online("status", "--json")).mode, "open");
+    const afterRestart = parseJson<ListView>(await online("ls", "--json"));
+    assert.ok(!afterRestart.accounts.some((account) => account.label === "Bob"));
+    await rm(bobHome, { recursive: true, force: true });
+    console.log("✓ offline status/protect/invite/ls/revoke\n");
+  }
+
+  {
+    console.log("Test 10: password-only remote CLI does not enroll an owner device key");
+    const passwordCliHome = await mkdtemp(join(tmpdir(), "paseo-access-pw-cli-"));
+    const ownerClient = await connectToDaemon({
+      target: { kind: "instance", home: daemon.paseoHome },
+    });
+    try {
+      assert.strictEqual(parseJson<PolicyView>(await owner("protect", "--json")).mode, "protected");
+      const initialPassword = "owner pw initial";
+      const rotatedPassword = "owner pw rotated";
+      await ownerClient.setDaemonPassword({ password: initialPassword });
+      const initialDevices = parseJson<ListView>(await owner("ls", "--json")).accounts.find(
+        (account) => account.id === "owner",
+      )?.devices;
+
+      const envPasswordRun = await runLocalPaseo(["ls", "--host", tcp, "--json"], {
+        PASEO_HOME: passwordCliHome,
+        PASEO_PASSWORD: initialPassword,
+      });
+      assert.strictEqual(envPasswordRun.exitCode, 0, envPasswordRun.stderr);
+
+      const queryPasswordRun = await runLocalPaseo(
+        ["ls", "--host", `${tcp}?password=${encodeURIComponent(initialPassword)}`, "--json"],
+        { PASEO_HOME: passwordCliHome },
+      );
+      assert.strictEqual(queryPasswordRun.exitCode, 0, queryPasswordRun.stderr);
+
+      await assert.rejects(stat(join(passwordCliHome, "client-keypair.json")));
+      const devicesAfterPasswordCli = parseJson<ListView>(
+        await owner("ls", "--json"),
+      ).accounts.find((account) => account.id === "owner")?.devices;
+      assert.deepStrictEqual(
+        devicesAfterPasswordCli,
+        initialDevices,
+        "password-only remote CLI must not enroll a lasting owner device key",
+      );
+
+      await ownerClient.setDaemonPassword({ password: rotatedPassword });
+
+      const withoutPasswordAfterRotate = await remote(passwordCliHome, tcp, "ls", "--json");
+      assert.notStrictEqual(
+        withoutPasswordAfterRotate.exitCode,
+        0,
+        "CLI must not silently authenticate with an enrolled device key after password-only use",
+      );
+      const stalePasswordAfterRotate = await runLocalPaseo(["ls", "--host", tcp, "--json"], {
+        PASEO_HOME: passwordCliHome,
+        PASEO_PASSWORD: initialPassword,
+      });
+      assert.strictEqual(parseError(stalePasswordAfterRotate).code, "AUTH_FAILED");
+
+      // Invite pairing from a separate CLI home DOES enroll a key and reconnects without the invite.
+      const ownerInvite = parseJson<InviteView>(
+        await owner("invite", "--add-device", "owner", "--json"),
+      );
+      const invitedCliHome = await mkdtemp(join(tmpdir(), "paseo-access-invited-cli-"));
+      try {
+        const invitePair = await remote(
+          invitedCliHome,
+          `${tcp}?invite=${ownerInvite.token}`,
+          "ls",
+          "--json",
+        );
+        assert.strictEqual(invitePair.exitCode, 0, invitePair.stderr);
+        const reconnect = await remote(invitedCliHome, tcp, "access", "status", "--json");
+        assert.strictEqual(reconnect.exitCode, 0, reconnect.stderr);
+      } finally {
+        await rm(invitedCliHome, { recursive: true, force: true });
+      }
+    } finally {
+      await ownerClient.setDaemonPassword({ password: null });
+      await owner("protect", "--off", "--json");
+      await ownerClient.close();
+      await rm(passwordCliHome, { recursive: true, force: true });
+    }
+    console.log("✓ password-only remote CLI stays stateless while invite pairing enrolls\n");
+  }
+} finally {
+  await restartedDaemon?.stop();
+  await daemon.stop();
+  await rm(teammateHome, { recursive: true, force: true });
+  await rm(offlineHome, { recursive: true, force: true });
+  await rm(offlineDirs.workDir, { recursive: true, force: true });
+}
+
+console.log("=== Access Command Tests Passed ===");

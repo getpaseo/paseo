@@ -1,20 +1,20 @@
 import { resolveResourceBudgets } from "../../constants/resource-budget-tables";
-import type { ActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import type { WorkspaceRef } from "../../workspace/ref";
 
-// Relative import: Playwright loads this file in plain Node, without the `@/` alias or react-native.
+// Relative imports: Playwright loads this file in plain Node, without the `@/` alias or react-native.
 export const WORKSPACE_DECK_MAX_MOUNTED_WORKSPACES = resolveResourceBudgets({
   isNative: false,
 }).workspaceDeckRetentionLimit;
 export const WORKSPACE_DECK_INACTIVE_TTL_MS = 10 * 60 * 1000;
 
 export interface RetainedWorkspaceSelection {
-  selection: ActiveWorkspaceSelection;
+  selection: WorkspaceRef;
   inactiveSince: number | null;
 }
 
 interface ReconcileRetainedWorkspaceSelectionsInput {
   currentEntries: RetainedWorkspaceSelection[];
-  activeSelection: ActiveWorkspaceSelection | null;
+  activeSelection: WorkspaceRef | null;
   now: number;
   maxMountedWorkspaces?: number;
   inactiveTtlMs?: number;
@@ -22,7 +22,7 @@ interface ReconcileRetainedWorkspaceSelectionsInput {
 
 interface GetNextWorkspaceDeckExpirationDelayInput {
   entries: RetainedWorkspaceSelection[];
-  activeSelection: ActiveWorkspaceSelection | null;
+  activeSelection: WorkspaceRef | null;
   now: number;
   inactiveTtlMs?: number;
 }
@@ -34,19 +34,15 @@ interface WorkspaceDeckEntryMountInput {
 }
 
 interface ResolveWorkspaceDeckEntriesInput {
-  selections: ActiveWorkspaceSelection[];
-  activeSelection: ActiveWorkspaceSelection | null;
-}
-
-export function getWorkspaceSelectionKey(selection: ActiveWorkspaceSelection): string {
-  return `${selection.serverId}:${selection.workspaceId}`;
+  selections: WorkspaceRef[];
+  activeSelection: WorkspaceRef | null;
 }
 
 export function areWorkspaceSelectionsEqual(
-  left: ActiveWorkspaceSelection | null,
-  right: ActiveWorkspaceSelection | null,
+  left: WorkspaceRef | null,
+  right: WorkspaceRef | null,
 ): boolean {
-  return left?.serverId === right?.serverId && left?.workspaceId === right?.workspaceId;
+  return left === right;
 }
 
 export function areRetainedWorkspaceSelectionListsEqual(
@@ -83,7 +79,7 @@ export function reconcileRetainedWorkspaceSelections({
     if (nextEntries.length >= maxSelections) {
       return;
     }
-    const selectionKey = getWorkspaceSelectionKey(entry.selection);
+    const selectionKey = entry.selection.key;
     if (seenSelectionKeys.has(selectionKey)) {
       return;
     }
@@ -138,18 +134,16 @@ export function getNextWorkspaceDeckExpirationDelay({
 }
 
 export function orderWorkspaceSelectionsForStableRender(
-  selections: ActiveWorkspaceSelection[],
-): ActiveWorkspaceSelection[] {
-  return [...selections].sort((left, right) =>
-    getWorkspaceSelectionKey(left).localeCompare(getWorkspaceSelectionKey(right)),
-  );
+  selections: WorkspaceRef[],
+): WorkspaceRef[] {
+  return [...selections].sort((left, right) => left.key.localeCompare(right.key));
 }
 
 export function resolveWorkspaceDeckEntries({
   selections,
   activeSelection,
 }: ResolveWorkspaceDeckEntriesInput): Array<{
-  selection: ActiveWorkspaceSelection;
+  selection: WorkspaceRef;
   active: boolean;
 }> {
   return selections.map((selection) => ({

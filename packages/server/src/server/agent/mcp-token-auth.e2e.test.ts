@@ -8,7 +8,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { hashDaemonPassword } from "../auth.js";
 import { DaemonPasswordStore } from "../auth/daemon-password-store.js";
 import { PasswordAttemptLimiter } from "../auth/password-attempt-limiter.js";
-import { readLocalCredential } from "../local-credential.js";
+import { ownerRequest } from "../test-utils/owner-request.js";
 import { createTestAgentClients } from "../test-utils/fake-agent-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import type { AgentSessionConfig } from "./agent-sdk-types.js";
@@ -24,17 +24,20 @@ const MCP_INIT_BODY = JSON.stringify({
   },
 });
 
-async function connectMcpClient(url: string, token?: string): Promise<Client> {
+async function connectMcpClient(url: string, token?: string | RequestInit): Promise<Client> {
   const client = new Client({ name: "mcp-token-auth-test", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(
     new URL(url),
     token
       ? {
-          requestInit: {
-            headers: {
-              Authorization: `Bearer ${token}`,
-            },
-          },
+          requestInit:
+            typeof token !== "string"
+              ? token
+              : {
+                  headers: {
+                    Authorization: `Bearer ${token}`,
+                  },
+                },
         }
       : undefined,
   );
@@ -90,23 +93,23 @@ describe("Agent MCP per-agent capability token authentication", () => {
       expect(unknownAuth.status).toBe(401);
     }
 
-    const ownerToken = readLocalCredential(passwordless.paseoHome);
+    const ownerInit = ownerRequest(passwordless.ownerEndpoint!);
     const legacy = await fetch(`http://127.0.0.1:${passwordless.port}/mcp/agents`, {
       method: "POST",
-      headers: { "content-type": "application/json", Authorization: `Bearer ${ownerToken}` },
+      ...ownerInit,
+      headers: { "content-type": "application/json" },
       body: MCP_INIT_BODY,
     });
     // /mcp/agents aliases External MCP (off by default here) and never serves the internal agent bridge.
     expect(legacy.status).toBe(404);
 
     // Authenticated owner caller observes 404 when mcpEnabled=false.
-    const disabledLocalToken = readLocalCredential(disabledMcp.paseoHome);
-    expect(disabledLocalToken).toBeTruthy();
+    const disabledInit = ownerRequest(disabledMcp.ownerEndpoint!);
     const disabledAuth = await fetch(`http://127.0.0.1:${disabledMcp.port}/_internal/mcp/agents`, {
       method: "POST",
+      ...disabledInit,
       headers: {
         "content-type": "application/json",
-        Authorization: `Bearer ${disabledLocalToken!}`,
       },
       body: MCP_INIT_BODY,
     });
@@ -336,7 +339,7 @@ describe("Agent MCP per-agent capability token authentication", () => {
     expect(afterDelete.status).toBe(401);
   });
 
-  test("authenticates localCredential and daemon password as owner and returns 429 when password verification is throttled", async () => {
+  test("authenticates local IPC and daemon password as owner and returns 429 when password verification is throttled", async () => {
     let releaseCompare!: () => void;
     let compareStarted!: () => void;
     const compareStartedPromise = new Promise<void>((resolve) => {
@@ -375,11 +378,10 @@ describe("Agent MCP per-agent capability token authentication", () => {
     daemons.push(daemon);
 
     const mcpUrl = `http://127.0.0.1:${daemon.port}/_internal/mcp/agents`;
-    const localToken = readLocalCredential(daemon.paseoHome);
-    expect(localToken).toBeTruthy();
+    const localRequest = ownerRequest(daemon.ownerEndpoint!);
 
-    // Local credential authenticates as owner.
-    const localClient = await connectMcpClient(mcpUrl, localToken!);
+    // Local IPC authenticates as owner.
+    const localClient = await connectMcpClient(mcpUrl, localRequest);
     try {
       const { tools } = await localClient.listTools();
       expect(tools.some((tool) => tool.name === "list_agents")).toBe(true);
