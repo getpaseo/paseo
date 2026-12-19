@@ -10,6 +10,7 @@ export function createTestWorkspaceScreenModel(workspace: WorkspaceRef): Workspa
       onUserAction: () => {},
       reportCopy: () => {},
       reportTerminal: () => {},
+      reportScriptFailure: () => {},
     }),
   );
 }

@@ -51,6 +51,54 @@ function createBrowser(input?: { url?: string; sourceBrowserId?: string }): stri
   return browserId;
 }
 
+function requireClient(serverId: string) {
+  const client = getHostRuntimeStore().getClient(serverId);
+  if (!client) {
+    throw new Error(i18n.t("common.errors.daemonClientUnavailable"));
+  }
+  return client;
+}
+
+const PRODUCTION_SCRIPTS: Omit<WorkspaceHostPort["scripts"], "notifyFailure"> = {
+  async start({ serverId, workspaceId, scriptName }) {
+    const result = await requireClient(serverId).startWorkspaceScript(workspaceId, scriptName);
+    if (result.error) {
+      throw new Error(result.error);
+    }
+    return { terminalId: result.terminalId ?? null };
+  },
+  async stop({ serverId, scriptName, terminalId }) {
+    const client = requireClient(serverId);
+    if (!terminalId || !(await client.killTerminal(terminalId)).success) {
+      throw new Error(i18n.t("workspace.scripts.states.stopFailed", { scriptName }));
+    }
+  },
+  async openTunnel({ serverId, workspaceId, scriptName, providerId }) {
+    const result = await requireClient(serverId).openWorkspaceScriptTunnel({
+      workspaceId,
+      scriptName,
+      providerId,
+    });
+    if (result.error) {
+      throw new Error(result.error);
+    }
+  },
+  async closeTunnel({ serverId, workspaceId, scriptName }) {
+    const result = await requireClient(serverId).closeWorkspaceScriptTunnel({
+      workspaceId,
+      scriptName,
+    });
+    if (result.error) {
+      throw new Error(result.error);
+    }
+  },
+  refreshTerminals({ serverId, workspaceId, directory }) {
+    void queryClient.invalidateQueries({
+      queryKey: buildTerminalsQueryKey(serverId, directory, workspaceId),
+    });
+  },
+};
+
 const PRODUCTION_TERMINALS: Omit<WorkspaceHostPort["terminals"], "notify"> = {
   async create({ serverId, workspaceId, directory, profile }) {
     const client = getHostRuntimeStore().getClient(serverId);
@@ -90,6 +138,7 @@ export function createWorkspaceHostPort(input: {
   onUserAction: () => void;
   reportCopy: WorkspaceHostPort["reportCopy"];
   reportTerminal: WorkspaceHostPort["terminals"]["notify"];
+  reportScriptFailure: WorkspaceHostPort["scripts"]["notifyFailure"];
 }): WorkspaceHostPort {
   return {
     layout: useWorkspaceLayoutStore,
@@ -107,6 +156,7 @@ export function createWorkspaceHostPort(input: {
       },
     },
     terminals: { ...PRODUCTION_TERMINALS, notify: input.reportTerminal },
+    scripts: { ...PRODUCTION_SCRIPTS, notifyFailure: input.reportScriptFailure },
     browsers: { isSupported: getIsElectron, create: createBrowser },
     explorer: { toggle: toggleExplorerSidebar, openView: openExplorerSidebarView },
     openTarget: { preferred: openPreferredWorkspaceTarget, beside: openWorkspaceTargetBeside },

@@ -1190,10 +1190,9 @@ function WorkspaceScreenContent({
 
   const handleScriptTerminalSelected = useWorkspaceScriptTerminalSelection(commands.tabs);
   const queryClient = useQueryClient();
+  const scriptOperations = useSyncExternalStore(model.scripts.subscribe, model.scripts.getSnapshot);
   const {
     canCreateNow: canCreateTerminalNow,
-    handleScriptTerminalStarted,
-    handleViewScriptTerminal,
     hasSettled: terminalsSettledForTabs,
     knownTerminalIds,
     liveTerminalIds,
@@ -1208,7 +1207,7 @@ function WorkspaceScreenContent({
     normalizedWorkspaceId,
     workspaceDirectory,
     workspaceScripts,
-    onScriptTerminalSelected: handleScriptTerminalSelected,
+    pendingScriptTerminalIds: scriptOperations.pendingTerminalIds,
   });
   const terminalCreate = useSyncExternalStore(
     model.terminals.subscribe,
@@ -1225,12 +1224,23 @@ function WorkspaceScreenContent({
       }),
     [model, terminalCreateDirectory, terminalCreateDirectoryUnavailable],
   );
+  const terminalsListedAt = terminalsQuery.dataUpdatedAt;
+  useEffect(
+    () =>
+      model.scripts.observe({
+        scripts: workspaceScripts,
+        terminals: {
+          directory: workspaceDirectory,
+          liveIds: liveTerminalIds,
+          listedAt: terminalsListedAt,
+        },
+      }),
+    [model, workspaceScripts, workspaceDirectory, liveTerminalIds, terminalsListedAt],
+  );
   const scriptActions = useWorkspaceScriptActions({
+    operations: model.scripts,
     client,
     serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
-    scripts: workspaceScripts,
-    onScriptTerminalStarted: handleScriptTerminalStarted,
   });
 
   const { checkoutQuery, isCheckoutStatusLoading } = useWorkspaceCheckoutStatus({
@@ -1945,7 +1955,7 @@ function WorkspaceScreenContent({
             actions={scriptActions}
             scripts={workspaceDescriptor.scripts}
             liveTerminalIds={liveTerminalIds}
-            onViewTerminal={handleViewScriptTerminal}
+            onViewTerminal={handleScriptTerminalSelected}
             onOpenUrlInBrowserTab={commands.create.browserUrl}
             hideLabels
           />
@@ -1980,7 +1990,7 @@ function WorkspaceScreenContent({
       activeFileLocation,
       liveTerminalIds,
       scriptActions,
-      handleViewScriptTerminal,
+      handleScriptTerminalSelected,
       explorerControls.headerAction,
       workspaceActionsInBar,
       isMobile,
@@ -2053,10 +2063,10 @@ function WorkspaceScreenContent({
       actions: scriptActions,
       scripts: workspaceScripts,
       liveTerminalIds,
-      onViewTerminal: handleViewScriptTerminal,
+      onViewTerminal: handleScriptTerminalSelected,
       onOpenUrlInBrowserTab: commands.create.browserUrl,
     }),
-    [commands, workspaceScripts, liveTerminalIds, scriptActions, handleViewScriptTerminal],
+    [commands, workspaceScripts, liveTerminalIds, scriptActions, handleScriptTerminalSelected],
   );
   const renderWorkspaceTabSwitcher = useCallback(
     ({

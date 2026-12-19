@@ -15,6 +15,9 @@ export type {
   WorkspaceCopyOutcome,
   WorkspaceCreatedTerminal,
   WorkspaceScreenLive,
+  WorkspaceScript,
+  WorkspaceScriptsTarget,
+  WorkspaceTerminalListTarget,
   WorkspaceTabCloseHost,
   WorkspaceTabLaunchDestination,
   WorkspaceTerminalCreateRequest,
@@ -22,6 +25,12 @@ export type {
   WorkspaceTerminalTarget,
 } from "./internal/host";
 export type { Readable } from "./internal/readable";
+export type {
+  ScriptObservation,
+  ScriptOperations,
+  ScriptOperationsState,
+  ScriptTarget,
+} from "./internal/script-operations";
 export type {
   TerminalCreateConditions,
   TerminalCreateState,

@@ -1,6 +1,7 @@
 import type { WorkspaceRef } from "@/workspace/ref";
 import { createWorkspaceCommands, type WorkspaceCommands } from "./commands";
 import type { WorkspaceHostPort, WorkspaceScreenLive } from "./host";
+import { createScriptOperations, type ScriptOperations } from "./script-operations";
 import type { TerminalCreateView } from "./terminal-create-queue";
 
 export interface WorkspaceScreenModel {
@@ -8,6 +9,8 @@ export interface WorkspaceScreenModel {
   readonly commands: WorkspaceCommands;
   /** Terminal creation as the mounted screen sees it. Requests go through `commands.create`. */
   readonly terminals: TerminalCreateView;
+  /** Script, tunnel and restart operations. Their state lives and dies with this workspace. */
+  readonly scripts: ScriptOperations;
   /**
    * Publishes what the mounted screen's hooks know. Commands read it when they run. Returns the
    * unbind function, which only unbinds the same `live` object.
@@ -21,6 +24,7 @@ export function createWorkspaceScreenModel(
   host: WorkspaceHostPort,
 ): WorkspaceScreenModel {
   const { commands, terminals, bindScreen, dispose } = createWorkspaceCommands(workspace, host);
+  const scripts = createScriptOperations(workspace, host, commands.tabs);
   return {
     workspace,
     commands,
@@ -29,7 +33,20 @@ export function createWorkspaceScreenModel(
       subscribe: terminals.subscribe,
       observe: terminals.observe,
     },
+    scripts: {
+      getSnapshot: scripts.getSnapshot,
+      subscribe: scripts.subscribe,
+      observe: scripts.observe,
+      start: scripts.start,
+      stop: scripts.stop,
+      restart: scripts.restart,
+      openTunnel: scripts.openTunnel,
+      closeTunnel: scripts.closeTunnel,
+    },
     bindScreen,
-    dispose,
+    dispose() {
+      scripts.dispose();
+      dispose();
+    },
   };
 }

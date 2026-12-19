@@ -17,6 +17,9 @@ import {
   type WorkspaceCopyOutcome,
   type WorkspaceCreatedTerminal,
   type WorkspaceScreenLive,
+  type WorkspaceScript,
+  type WorkspaceTerminalListTarget,
+  type ScriptObservation,
   type WorkspaceTerminalNotice,
   type TerminalCreateConditions,
 } from "@/workspace/screen-model";
@@ -49,6 +52,12 @@ function createTestLayoutStore() {
     createMemoryStorage(),
   );
 }
+
+type ScriptRequest =
+  | ({ kind: "start" } & Parameters<WorkspaceHostPort["scripts"]["start"]>[0])
+  | ({ kind: "stop" } & Parameters<WorkspaceHostPort["scripts"]["stop"]>[0])
+  | ({ kind: "openTunnel" } & Parameters<WorkspaceHostPort["scripts"]["openTunnel"]>[0])
+  | ({ kind: "closeTunnel" } & Parameters<WorkspaceHostPort["scripts"]["closeTunnel"]>[0]);
 
 function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
   let userActionCount = 0;
@@ -100,6 +109,15 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     terminalId: string;
   }> = [];
   const terminalNotices: WorkspaceTerminalNotice[] = [];
+  // Script requests are held until the test answers them, oldest first.
+  const scriptRequests: ScriptRequest[] = [];
+  const pendingScriptReplies: Array<{
+    kind: ScriptRequest["kind"];
+    resolve: (value: { terminalId: string | null }) => void;
+    reject: (error: Error) => void;
+  }> = [];
+  const refreshedTerminalLists: WorkspaceTerminalListTarget[] = [];
+  const scriptFailures: string[] = [];
   const scheduledFrames = new Map<number, () => void>();
   let nextFrameId = 1;
   let cancelledFrameCount = 0;
@@ -116,6 +134,13 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     const stack = closedStackByWorkspace.get(workspaceKey) ?? [];
     stack.push(tab.target);
     closedStackByWorkspace.set(workspaceKey, stack);
+  }
+
+  function holdScriptRequest(request: ScriptRequest): Promise<{ terminalId: string | null }> {
+    scriptRequests.push(request);
+    return new Promise((resolve, reject) =>
+      pendingScriptReplies.push({ kind: request.kind, resolve, reject }),
+    );
   }
 
   const host: WorkspaceHostPort = {
@@ -199,6 +224,22 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
       },
       notify: (notice) => terminalNotices.push(notice),
     },
+    scripts: {
+      start(input) {
+        return holdScriptRequest({ kind: "start", ...input });
+      },
+      async stop(input) {
+        await holdScriptRequest({ kind: "stop", ...input });
+      },
+      async openTunnel(input) {
+        await holdScriptRequest({ kind: "openTunnel", ...input });
+      },
+      async closeTunnel(input) {
+        await holdScriptRequest({ kind: "closeTunnel", ...input });
+      },
+      refreshTerminals: (target) => refreshedTerminalLists.push(target),
+      notifyFailure: (message) => scriptFailures.push(message),
+    },
     browsers: {
       isSupported: () => browserSupported,
       create(input) {
@@ -265,6 +306,25 @@ function createFakeWorkspaceHost(layout = createTestLayoutStore()) {
     terminalCreates,
     cachedTerminals,
     terminalNotices,
+    scriptRequests,
+    refreshedTerminalLists,
+    scriptFailures,
+    /** The daemon answers the oldest unanswered script request of `kind`. */
+    answerScript(
+      kind: ScriptRequest["kind"],
+      outcome: { terminalId?: string | null } | { error: string } = {},
+    ) {
+      const index = pendingScriptReplies.findIndex((reply) => reply.kind === kind);
+      if (index === -1) {
+        throw new Error(`no ${kind} request is waiting for the daemon`);
+      }
+      const [pending] = pendingScriptReplies.splice(index, 1);
+      if ("error" in outcome) {
+        pending.reject(new Error(outcome.error));
+      } else {
+        pending.resolve({ terminalId: outcome.terminalId ?? null });
+      }
+    },
     /** The daemon answers the oldest unanswered terminal create. */
     answerTerminalCreate(outcome: { terminalId: string } | { error: string }) {
       const pending = pendingTerminalCreates.shift();
@@ -1285,3 +1345,360 @@ describe("WorkspaceScreenModel terminals", () => {
     ]);
   });
 });
+
+function scriptEntry(
+  scriptName: string,
+  overrides: Partial<WorkspaceScript> = {},
+): WorkspaceScript {
+  return {
+    scriptName,
+    type: "service",
+    hostname: scriptName,
+    port: 3000,
+    localProxyUrl: null,
+    publicProxyUrl: null,
+    proxyUrl: null,
+    tunnel: null,
+    lifecycle: "running",
+    health: null,
+    exitCode: null,
+    terminalId: `${scriptName}-terminal`,
+    ...overrides,
+  };
+}
+
+function observation(
+  scripts: WorkspaceScript[],
+  terminals: Partial<ScriptObservation["terminals"]> = {},
+): ScriptObservation {
+  return { scripts, terminals: { directory: "/repo", liveIds: [], listedAt: 1, ...terminals } };
+}
+
+/** Lets the model finish the promise work that follows an answered request. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+describe("WorkspaceScreenModel scripts", () => {
+  function createScriptModel(workspaceId = "wks-1", layout = createTestLayoutStore()) {
+    const ws = workspaceRef("srv-1", workspaceId);
+    const fake = createFakeWorkspaceHost(layout);
+    const model = createWorkspaceScreenModel(ws, fake.host);
+    async function answer(...args: Parameters<typeof fake.answerScript>) {
+      fake.answerScript(...args);
+      await settle();
+    }
+    return { ws, fake, model, answer };
+  }
+
+  it("starts a script, reveals its terminal and keeps it known until the list shows it", async () => {
+    const { ws, fake, model, answer } = createScriptModel();
+    model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+
+    model.scripts.start("dev");
+
+    expect(model.scripts.getSnapshot().isStarting).toBe(true);
+    expect(fake.scriptRequests).toEqual([
+      { kind: "start", serverId: "srv-1", workspaceId: "wks-1", scriptName: "dev" },
+    ]);
+
+    await answer("start", { terminalId: "term-dev" });
+
+    const snapshot = model.scripts.getSnapshot();
+    expect(snapshot.isStarting).toBe(false);
+    expect(snapshot.pendingTerminalIds).toEqual(new Set(["term-dev"]));
+    expect(paneTargets(fake, ws.key)).toEqual([{ kind: "terminal", terminalId: "term-dev" }]);
+    expect(fake.refreshedTerminalLists).toEqual([
+      { serverId: "srv-1", workspaceId: "wks-1", directory: "/repo" },
+    ]);
+
+    model.scripts.observe(observation([], { liveIds: [], listedAt: 1 }));
+    expect(model.scripts.getSnapshot().pendingTerminalIds).toEqual(new Set(["term-dev"]));
+
+    model.scripts.observe(observation([], { liveIds: ["term-dev"], listedAt: 1 }));
+    expect(model.scripts.getSnapshot().pendingTerminalIds).toEqual(new Set());
+  });
+
+  it("forgets a started terminal once a fresher list arrives without it", async () => {
+    const { model, answer } = createScriptModel();
+    model.scripts.observe(observation([], { listedAt: 5 }));
+    model.scripts.start("dev");
+    await answer("start", { terminalId: "term-dev" });
+
+    model.scripts.observe(observation([], { listedAt: 5 }));
+    expect(model.scripts.getSnapshot().pendingTerminalIds).toEqual(new Set(["term-dev"]));
+
+    model.scripts.observe(observation([], { listedAt: 6 }));
+    expect(model.scripts.getSnapshot().pendingTerminalIds).toEqual(new Set());
+  });
+
+  it("tells the user a start failed and opens no tab", async () => {
+    const { ws, fake, model, answer } = createScriptModel();
+    model.scripts.observe(observation([]));
+
+    model.scripts.start("dev");
+    await answer("start", { error: "port 3000 is busy" });
+
+    expect(fake.scriptFailures).toEqual(["port 3000 is busy"]);
+    expect(model.scripts.getSnapshot().isStarting).toBe(false);
+    expect(fake.layout.getState().layoutByWorkspace[ws.key]).toBeUndefined();
+  });
+
+  it("stops the script through the terminal of the script it was given", async () => {
+    const { fake, model, answer } = createScriptModel();
+
+    model.scripts.stop({ scriptName: "dev", terminalId: "term-dev" });
+
+    expect(model.scripts.getSnapshot().isStopping).toBe(true);
+    expect(fake.scriptRequests).toEqual([
+      { kind: "stop", serverId: "srv-1", scriptName: "dev", terminalId: "term-dev" },
+    ]);
+    await answer("stop");
+    expect(model.scripts.getSnapshot().isStopping).toBe(false);
+
+    model.scripts.stop({ scriptName: "dev", terminalId: "term-dev" });
+    await answer("stop", { error: "Could not stop dev" });
+    expect(fake.scriptFailures).toEqual(["Could not stop dev"]);
+  });
+
+  it("restarts by stopping, waiting for the stopped report, then starting", async () => {
+    const { fake, model, answer } = createScriptModel();
+    const running = scriptEntry("dev");
+    model.scripts.observe(observation([running]));
+
+    model.scripts.restart(running);
+    expect(model.scripts.getSnapshot().restarting).toEqual(new Set(["dev"]));
+    await answer("stop");
+
+    // Stop answered, but the daemon has not reported the script stopped.
+    model.scripts.observe(observation([running]));
+    expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop"]);
+
+    model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+    expect(model.scripts.getSnapshot().restarting).toEqual(new Set());
+    expect(fake.scriptRequests).toEqual([
+      { kind: "stop", serverId: "srv-1", scriptName: "dev", terminalId: "dev-terminal" },
+      { kind: "start", serverId: "srv-1", workspaceId: "wks-1", scriptName: "dev" },
+    ]);
+
+    // The restart is consumed: the next stopped report does not start it again.
+    model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+    expect(fake.scriptRequests).toHaveLength(2);
+  });
+
+  it("gives up a restart whose stop failed", async () => {
+    const { fake, model, answer } = createScriptModel();
+    const running = scriptEntry("dev");
+    model.scripts.observe(observation([running]));
+
+    model.scripts.restart(running);
+    await answer("stop", { error: "Could not stop dev" });
+
+    expect(model.scripts.getSnapshot().restarting).toEqual(new Set());
+    model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+    expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop"]);
+    expect(fake.scriptFailures).toEqual(["Could not stop dev"]);
+  });
+
+  it("waits for a screen to observe before it advances a restart", async () => {
+    const { fake, model, answer } = createScriptModel();
+    const stopped = scriptEntry("dev", { lifecycle: "stopped" });
+    const release = model.scripts.observe(observation([scriptEntry("dev")]));
+
+    model.scripts.restart(scriptEntry("dev"));
+    await answer("stop");
+    release();
+    expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop"]);
+
+    model.scripts.observe(observation([stopped]));
+    expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["stop", "start"]);
+  });
+
+  it("releases only the observer it was handed", async () => {
+    const { model, answer } = createScriptModel();
+    const first = model.scripts.observe(observation([]));
+    const second = model.scripts.observe(observation([]));
+
+    // The first screen's cleanup runs after the second screen observed. It must not unobserve it.
+    first();
+    model.scripts.start("dev");
+    await answer("start", { terminalId: "term-dev" });
+    expect(model.scripts.getSnapshot().pendingTerminalIds).toEqual(new Set(["term-dev"]));
+
+    // With no observer, a started terminal has no list to wait for.
+    second();
+    model.scripts.start("web");
+    await answer("start", { terminalId: "term-web" });
+    expect(model.scripts.getSnapshot().pendingTerminalIds).toEqual(new Set(["term-dev"]));
+  });
+
+  it("tracks a tunnel being opened, its failure and the error clearing", async () => {
+    const { fake, model, answer } = createScriptModel();
+    const dev = scriptEntry("dev");
+    model.scripts.observe(observation([dev]));
+
+    model.scripts.openTunnel(dev, "cloudflare");
+
+    expect(model.scripts.getSnapshot().openingTunnels).toEqual(new Set(["dev"]));
+    expect(fake.scriptRequests).toEqual([
+      {
+        kind: "openTunnel",
+        serverId: "srv-1",
+        workspaceId: "wks-1",
+        scriptName: "dev",
+        providerId: "cloudflare",
+      },
+    ]);
+    await answer("openTunnel", { error: "cloudflared binary missing" });
+
+    expect(model.scripts.getSnapshot()).toMatchObject({
+      openingTunnels: new Set(),
+      tunnelErrors: { dev: "cloudflared binary missing" },
+    });
+    expect(fake.scriptFailures).toEqual(["cloudflared binary missing"]);
+
+    // Still running without a ready tunnel: the error stays.
+    model.scripts.observe(observation([dev]));
+    expect(model.scripts.getSnapshot().tunnelErrors).toEqual({ dev: "cloudflared binary missing" });
+
+    // A new attempt starts clean.
+    model.scripts.openTunnel(dev, "cloudflare");
+    expect(model.scripts.getSnapshot().tunnelErrors).toEqual({});
+    await answer("openTunnel");
+
+    model.scripts.openTunnel(dev, "cloudflare");
+    await answer("openTunnel", { error: "again" });
+    model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+    expect(model.scripts.getSnapshot().tunnelErrors).toEqual({});
+  });
+
+  it("clears a tunnel error once the tunnel is ready", async () => {
+    const { model, answer } = createScriptModel();
+    const dev = scriptEntry("dev");
+    model.scripts.observe(observation([dev]));
+    model.scripts.openTunnel(dev, "cloudflare");
+    await answer("openTunnel", { error: "tunnel dropped" });
+
+    const ready = scriptEntry("dev", {
+      tunnel: {
+        exposureId: "service:wks-1:dev",
+        providerId: "cloudflare",
+        state: "ready",
+        url: "https://dev.example.com",
+        stability: "ephemeral",
+        detail: null,
+        error: null,
+      },
+    });
+    model.scripts.observe(observation([ready]));
+
+    expect(model.scripts.getSnapshot().tunnelErrors).toEqual({});
+  });
+
+  it("tracks a tunnel being closed and its failure", async () => {
+    const { fake, model, answer } = createScriptModel();
+
+    model.scripts.closeTunnel(scriptEntry("dev"));
+
+    expect(model.scripts.getSnapshot().closingTunnels).toEqual(new Set(["dev"]));
+    expect(fake.scriptRequests).toEqual([
+      { kind: "closeTunnel", serverId: "srv-1", workspaceId: "wks-1", scriptName: "dev" },
+    ]);
+    await answer("closeTunnel", { error: "Could not stop the tunnel" });
+
+    expect(model.scripts.getSnapshot()).toMatchObject({
+      closingTunnels: new Set(),
+      tunnelErrors: { dev: "Could not stop the tunnel" },
+    });
+  });
+
+  it("publishes snapshots that later changes do not touch", async () => {
+    const { model, answer } = createScriptModel();
+    let notified = 0;
+    const unsubscribe = model.scripts.subscribe(() => {
+      notified += 1;
+    });
+    const initial = model.scripts.getSnapshot();
+    expect(model.scripts.getSnapshot()).toBe(initial);
+
+    model.scripts.openTunnel(scriptEntry("dev"), "cloudflare");
+    const opening = model.scripts.getSnapshot();
+    await answer("openTunnel", { error: "failed" });
+
+    expect(notified).toBeGreaterThan(0);
+    expect(initial.openingTunnels).toEqual(new Set());
+    expect(opening.openingTunnels).toEqual(new Set(["dev"]));
+    expect(opening.tunnelErrors).toEqual({});
+    unsubscribe();
+    const before = notified;
+    model.scripts.closeTunnel(scriptEntry("dev"));
+    expect(notified).toBe(before);
+  });
+
+  it("drops pending restarts on dispose, ignores later operations, and lets sent requests finish", async () => {
+    const { ws, fake, model, answer } = createScriptModel();
+    model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+    model.scripts.start("web");
+    model.scripts.restart(scriptEntry("dev"));
+
+    model.dispose();
+    expect(model.scripts.getSnapshot().restarting).toEqual(new Set());
+
+    model.scripts.observe(observation([scriptEntry("dev", { lifecycle: "stopped" })]));
+    model.scripts.start("api");
+    model.scripts.stop(scriptEntry("api"));
+    model.scripts.restart(scriptEntry("api"));
+    model.scripts.openTunnel(scriptEntry("api"), "cloudflare");
+    model.scripts.closeTunnel(scriptEntry("api"));
+    expect(fake.scriptRequests.map((request) => request.kind)).toEqual(["start", "stop"]);
+
+    // The start that was already sent still reveals its terminal.
+    await answer("start", { terminalId: "term-web" });
+    expect(paneTargets(fake, ws.key)).toEqual([{ kind: "terminal", terminalId: "term-web" }]);
+  });
+
+  it("keeps two workspaces' restarts, tunnel spinners and tunnel errors apart", async () => {
+    // Production shares one layout store across every workspace model.
+    const sharedLayout = createTestLayoutStore();
+    const a = createScriptModel("wks-a", sharedLayout);
+    const b = createScriptModel("wks-b", sharedLayout);
+    const dev = scriptEntry("dev");
+    const stoppedDev = scriptEntry("dev", { lifecycle: "stopped" });
+    a.model.scripts.observe(observation([dev]));
+    b.model.scripts.observe(observation([dev]));
+
+    a.model.scripts.restart(dev);
+    a.model.scripts.openTunnel(dev, "cloudflare");
+    await a.answer("stop");
+
+    expect(b.model.scripts.getSnapshot()).toEqual(INITIAL_SCRIPT_STATE_SHAPE);
+    b.model.scripts.observe(observation([stoppedDev]));
+    expect(b.fake.scriptRequests).toEqual([]);
+
+    a.model.scripts.observe(observation([stoppedDev]));
+    expect(a.fake.scriptRequests.at(-1)).toEqual({
+      kind: "start",
+      serverId: "srv-1",
+      workspaceId: "wks-a",
+      scriptName: "dev",
+    });
+
+    await a.answer("openTunnel", { error: "cloudflared binary missing" });
+    expect(a.model.scripts.getSnapshot().tunnelErrors).toEqual({
+      dev: "cloudflared binary missing",
+    });
+    expect(b.model.scripts.getSnapshot().tunnelErrors).toEqual({});
+    expect(b.model.scripts.getSnapshot().openingTunnels).toEqual(new Set());
+    expect(b.fake.scriptFailures).toEqual([]);
+  });
+});
+
+const INITIAL_SCRIPT_STATE_SHAPE = {
+  isStarting: false,
+  isStopping: false,
+  restarting: new Set(),
+  openingTunnels: new Set(),
+  closingTunnels: new Set(),
+  tunnelErrors: {},
+  pendingTerminalIds: new Set(),
+};
