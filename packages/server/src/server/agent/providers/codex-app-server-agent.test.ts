@@ -5313,30 +5313,33 @@ process.stdin.on("data", (chunk) => {
 `,
     );
 
-    const registry = buildProviderRegistry(createTestLogger(), {
-      workspaceGitService: { resolveRepoRoot: async () => repoRoot },
-      providerOverrides: {
-        "codex-work": {
-          extends: "codex",
-          label: "Codex Work",
-          command: [process.execPath, fakeAppServerPath],
-          env: { CODEX_HOME: path.join(tempDir, "codex-home") },
-        },
-      },
-    });
-    const session = await registry["codex-work"]
-      .createClient(createTestLogger())
-      .createSession(createConfig({ cwd, provider: "codex-work" }));
-
     try {
-      await expect(session.listCommands!()).resolves.toContainEqual({
-        name: "derived-shipper",
-        description: "Ship from a derived profile.",
-        argumentHint: "",
-        kind: "skill",
+      const registry = buildProviderRegistry(createTestLogger(), {
+        workspaceGitService: { resolveRepoRoot: async () => repoRoot },
+        providerOverrides: {
+          "codex-work": {
+            extends: "codex",
+            label: "Codex Work",
+            command: [process.execPath, fakeAppServerPath],
+            env: { CODEX_HOME: path.join(tempDir, "codex-home") },
+          },
+        },
       });
+      const session = await registry["codex-work"]
+        .createClient(createTestLogger())
+        .createSession(createConfig({ cwd, provider: "codex-work" }));
+
+      try {
+        await expect(session.listCommands!()).resolves.toContainEqual({
+          name: "derived-shipper",
+          description: "Ship from a derived profile.",
+          argumentHint: "",
+          kind: "skill",
+        });
+      } finally {
+        await session.close();
+      }
     } finally {
-      await session.close();
       rmSync(tempDir, { recursive: true, force: true });
     }
   });

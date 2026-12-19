@@ -1303,11 +1303,11 @@ function mergePatchedProviderOverrides(
     applyMutableProviderConfigToOverrides(currentProviders, providersPatch) ?? {};
   // The wire patch is partial, so completeness rules apply to the merged entries. They are the
   // same rules config.json is loaded with.
-  const patchedProviders = Object.fromEntries(
-    Object.keys(providersPatch).flatMap((providerId) =>
-      mergedProviders[providerId] ? [[providerId, mergedProviders[providerId]]] : [],
-    ),
-  );
+  const patchedProviders: Record<string, ProviderOverride> = {};
+  for (const providerId of Object.keys(providersPatch)) {
+    const merged = mergedProviders[providerId];
+    if (merged) patchedProviders[providerId] = merged;
+  }
   const validation = ProviderOverridesSchema.safeParse(patchedProviders);
   if (!validation.success) {
     throw new Error(validation.error.issues[0]?.message ?? "Invalid provider configuration.");

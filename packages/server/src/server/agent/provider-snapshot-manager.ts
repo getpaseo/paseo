@@ -634,21 +634,29 @@ export class ProviderSnapshotManager {
         previousPlugins[providerId] !== plugins[providerId] &&
         !this.providerOverrides?.[providerId]?.extends,
       );
+    // The first registration after startup has no previous one, and its saved catalog is valid.
+    const pluginRegistrationReplaced = (providerId: string | null | undefined): boolean =>
+      Boolean(providerId && previousPlugins[providerId]) && pluginRegistrationChanged(providerId);
+    const anyRegistrationChanged = (...ids: Array<string | null | undefined>) =>
+      ids.some(pluginRegistrationChanged);
+    const anyRegistrationReplaced = (...ids: Array<string | null | undefined>) =>
+      ids.some(pluginRegistrationReplaced);
     const retiredProviders = Array.from(
       new Set([...Object.keys(previousPlugins), ...this.generation.order]),
     ).filter((provider) => {
       const baseId = this.generation.definitions[provider]?.derivedFromProviderId;
-      return pluginRegistrationChanged(provider) || pluginRegistrationChanged(baseId);
+      return anyRegistrationChanged(provider, baseId);
     });
     const definitions = this.buildRegistry(this.runtimeSettings, this.providerOverrides);
     const changed = new Set<AgentProvider>();
     for (const provider of new Set([...this.generation.order, ...Object.keys(definitions)])) {
       const before = this.generation.definitions[provider];
       const after = definitions[provider];
-      const registrationChanged =
-        pluginRegistrationChanged(provider) ||
-        pluginRegistrationChanged(before?.derivedFromProviderId) ||
-        pluginRegistrationChanged(after?.derivedFromProviderId);
+      const registrationChanged = anyRegistrationChanged(
+        provider,
+        before?.derivedFromProviderId,
+        after?.derivedFromProviderId,
+      );
       if (
         registrationChanged ||
         !before ||
@@ -658,7 +666,15 @@ export class ProviderSnapshotManager {
         changed.add(provider);
         delete clients[provider];
         // A replaced plugin can serve different models under an unchanged cache key.
-        if (registrationChanged) this.catalogCache?.deleteProvider(provider);
+        if (
+          anyRegistrationReplaced(
+            provider,
+            before?.derivedFromProviderId,
+            after?.derivedFromProviderId,
+          )
+        ) {
+          this.catalogCache?.deleteProvider(provider);
+        }
       } else if (isDeepStrictEqual(before.presentation, after.presentation)) {
         definitions[provider] = before;
       }

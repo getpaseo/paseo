@@ -4757,6 +4757,66 @@ test("renaming a provider label preserves its model catalog and does not re-run 
   }
 });
 
+test("a plugin registered after a restart hydrates its saved catalog instead of fetching again", async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-plugin-restart-catalog-"));
+  let catalogRequests = 0;
+  const registration: ProviderRegistration = {
+    id: "restart-plugin",
+    label: "Restart Plugin",
+    catalogRefresh: "on_demand",
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        async send(input) {
+          if (input.type !== "catalog") return;
+          catalogRequests += 1;
+          listener?.({
+            type: "catalog",
+            requestId: input.requestId,
+            catalog: { models: [{ id: "saved-model", label: "Saved Model" }], modes: [] },
+          });
+        },
+        onEvent(next) {
+          listener = next;
+          return () => {
+            listener = undefined;
+          };
+        },
+        async close() {},
+      };
+    },
+  };
+  const startDaemon = () =>
+    new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      catalogCachePath: join(cacheDir, "catalog.json"),
+      providerOverrides: PUBLICATION_PROVIDERS,
+    });
+  const cwd = resolve("/tmp/plugin-restart-catalog");
+
+  try {
+    const firstRun = startDaemon();
+    firstRun.replacePluginProviders([registration]);
+    await firstRun.warmUpSnapshotForCwd({ cwd });
+    expect(catalogRequests).toBe(1);
+    await firstRun.shutdown();
+    firstRun.destroy();
+
+    const secondRun = startDaemon();
+    secondRun.replacePluginProviders([registration]);
+    await secondRun.warmUpSnapshotForCwd({ cwd });
+    const entry = await secondRun.getProvider({ cwd, provider: "restart-plugin", wait: false });
+    expect(entry.models?.map((model) => model.id)).toEqual(["saved-model"]);
+    expect(catalogRequests).toBe(1);
+    await secondRun.shutdown();
+    secondRun.destroy();
+  } finally {
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
 test("replacing a plugin registration replaces clients and refreshes catalogs for derived providers", async () => {
   const closed: string[] = [];
   const cacheDir = mkdtempSync(join(tmpdir(), "paseo-derived-plugin-catalog-"));

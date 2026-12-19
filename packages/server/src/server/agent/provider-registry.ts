@@ -48,7 +48,11 @@ import { PiRpcAgentClient } from "./providers/pi/agent.js";
 import { TraeACPAgentClient } from "./providers/trae-acp-agent.js";
 import { MockLoadTestAgentClient } from "./providers/mock-load-test-agent.js";
 import { MockSlowProviderClient } from "./providers/mock-slow-provider.js";
-import { convertLegacyOptions } from "./option-controls.js";
+import {
+  convertLegacyOptions,
+  MalformedLegacyOptionError,
+  resolveAdapter,
+} from "./option-controls.js";
 import { mergeProviderOptions } from "./provider-options.js";
 import { formatProviderDiagnostic } from "./providers/diagnostic-utils.js";
 import {
@@ -355,6 +359,9 @@ function mapRuntimeInfo(provider: AgentProvider, runtimeInfo: AgentRuntimeInfo):
 }
 
 function mapStreamEvent(provider: AgentProvider, event: AgentStreamEvent): AgentStreamEvent {
+  if (event.type === "model_changed") {
+    return { ...event, provider, runtimeInfo: mapRuntimeInfo(provider, event.runtimeInfo) };
+  }
   return {
     ...event,
     provider,
@@ -1059,9 +1066,13 @@ function addDerivedProviders(
       baseResolved.runtimeSettings,
       toRuntimeSettings(override),
     );
+    const adapter = resolveAdapter({
+      provider: baseProviderId,
+      extendsOf: (id) => resolvedProviders.get(id)?.derivedFromProviderId,
+    });
     const providerOptions = mergeProviderOptions(
       baseResolved.providerOptions,
-      configuredProviderOptions(override),
+      convertLayerOptions(adapter, configuredProviderOptions(override)),
     );
     const instanceIdentity: ProviderInstanceIdentity = {
       id: providerId,
@@ -1187,6 +1198,23 @@ export async function shutdownAgentClients(
       }
     }),
   );
+}
+
+/**
+ * Converts one layer's deprecated option spellings before layers merge, so an explicit value on
+ * a profile beats the base's current spelling of the same option. A malformed value stays as
+ * written and fails the call that reads it.
+ */
+function convertLayerOptions(
+  adapter: string,
+  options: ProviderOptions | undefined,
+): ProviderOptions | undefined {
+  try {
+    return convertLegacyOptions({ provider: adapter, options });
+  } catch (error) {
+    if (error instanceof MalformedLegacyOptionError) return options;
+    throw error;
+  }
 }
 
 function configuredProviderOptions(
