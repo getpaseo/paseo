@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
+import { FORMER_ACP_PROVIDER_IDS } from "./former-acp-providers.js";
 import { PluginSessionHistory } from "./plugin-session-history.js";
-import { resolve as resolvePath } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import type { Logger } from "pino";
 import type { JsonValue, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstallationInspection } from "@getpaseo/protocol/messages";
@@ -193,6 +195,16 @@ class ProviderExecutableNotFoundError extends Error {
   }
 }
 
+function userLocalBinDirs(env: Readonly<Record<string, string>>): string[] {
+  const home = (process.platform === "win32" ? env.USERPROFILE : env.HOME) || homedir();
+  const dirs: string[] = [];
+  if (process.platform !== "win32" && env.XDG_BIN_HOME) {
+    dirs.push(env.XDG_BIN_HOME);
+  }
+  if (home) dirs.push(join(home, ".local", "bin"));
+  return dirs;
+}
+
 class ProviderRuntime {
   private connection: ProviderConnection | null = null;
   connectedLaunch: ProviderLaunch | undefined;
@@ -234,10 +246,17 @@ class ProviderRuntime {
     if (launch.source !== "override") launch.args.unshift(...command.slice(1));
     const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
     launch.env = env;
+    const fallbackDirs =
+      launch.source !== "override" && this.runtimeSettings?.env?.PATH === undefined
+        ? userLocalBinDirs(env)
+        : undefined;
     return {
       launch,
       env,
-      availability: await checkProviderLaunchAvailable(launch, undefined, options),
+      availability: await checkProviderLaunchAvailable(launch, undefined, {
+        ...options,
+        fallbackDirs,
+      }),
     };
   }
 
@@ -2529,20 +2548,12 @@ function encodePersistence(persistence: ProviderPersistence): string {
   return `plugin:${JSON.stringify(persistence)}`;
 }
 
-// Providers whose agents were saved by the generic ACP provider before they became plugins.
-const FORMER_ACP_PROVIDERS = new Set<string>([
-  // COMPAT(gooseProvider): added in v0.17.0, remove after 2027-05-20 once legacy handles have migrated.
-  "goose",
-  // COMPAT(hermesProvider): added in v0.17.4, remove after 2027-05-23 once legacy handles have migrated.
-  "hermes",
-]);
-
 function decodePersistence(handle: AgentPersistenceHandle): ProviderPersistence {
   const fromMetadata = handle.metadata?.pluginProviderPersistence;
   if (fromMetadata !== undefined) {
     return ProviderPersistenceSchema.parse(fromMetadata);
   }
-  if (FORMER_ACP_PROVIDERS.has(handle.provider) && !handle.sessionId.startsWith("plugin:")) {
+  if (FORMER_ACP_PROVIDER_IDS.has(handle.provider) && !handle.sessionId.startsWith("plugin:")) {
     return { version: 1, data: { sessionId: handle.sessionId } };
   }
   return decodePersistenceId(handle.sessionId);
