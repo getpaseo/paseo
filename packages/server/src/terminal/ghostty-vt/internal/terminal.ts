@@ -53,17 +53,15 @@ export interface GhosttyVtReplayOptions {
   scrollbackLines?: number;
 }
 
-export interface GhosttyVtCaptureOptions {
-  /** First line, counted from the top of history. Negative values count from the end. */
-  start?: number;
-  /** Last line, inclusive. Negative values count from the end. */
-  end?: number;
-}
-
-export interface GhosttyVtCapture {
-  lines: string[];
-  /** Lines in history plus the screen. */
-  totalLines: number;
+export interface GhosttyVtPlainRange {
+  /** First row, counted from the top of history (row 0). */
+  startRow: number;
+  /** Last row, inclusive. */
+  endRow: number;
+  /** Join soft-wrapped rows into one line. Defaults to false. */
+  unwrap?: boolean;
+  /** Strip the trailing spaces a program wrote at the end of each row. Defaults to true. */
+  trim?: boolean;
 }
 
 const DEFAULT_SCROLLBACK_LINES = 10_000;
@@ -139,21 +137,21 @@ export class GhosttyVtTerminal {
   }
 
   /**
-   * Updates the reported colors. Returns the unsolicited color scheme report to write
-   * to the PTY when the program enabled DEC mode 2031 and the scheme changed.
+   * Sets the default foreground, background and cursor colors that OSC 10/11/12 queries
+   * report, and the color scheme that DSR `CSI ? 996 n` and DEC mode 2031 report.
    */
-  setPalette(palette: GhosttyVtPalette): { report?: string } {
-    const previousScheme = this.palette.colorScheme;
+  setDefaultColors(palette: GhosttyVtPalette): void {
     this.palette = palette;
-    return this.read(() => {
-      const { runtime, handle } = this.session;
-      this.applyColors(runtime, handle);
-      const reportsSchemeChanges = runtime.getMode(handle, MODE.REPORT_COLOR_SCHEME);
-      if (reportsSchemeChanges && palette.colorScheme !== previousScheme) {
-        return { report: `\x1b[?997;${palette.colorScheme === "dark" ? 1 : 2}n` };
-      }
-      return {};
+    this.read(() => {
+      this.applyColors(this.session.runtime, this.session.handle);
     });
+  }
+
+  /** Whether the program asked to be told when the color scheme changes (DEC mode 2031). */
+  isColorSchemeReportingEnabled(): boolean {
+    return this.read(() =>
+      this.session.runtime.getMode(this.session.handle, MODE.REPORT_COLOR_SCHEME),
+    );
   }
 
   /** History lines on the primary screen, also while the alternate screen is active. */
@@ -179,38 +177,38 @@ export class GhosttyVtTerminal {
     });
   }
 
-  captureLines(options: GhosttyVtCaptureOptions = {}): GhosttyVtCapture {
+  /** Rows in history plus the screen. */
+  getTotalRows(): number {
     return this.read(() => {
       const { runtime, handle } = this.session;
-      const totalLines = runtime.getU32(handle, runtime.abi.data.TOTAL_ROWS, "total rows");
-      const first = resolveLineIndex(options.start, totalLines, "start");
-      const last = resolveLineIndex(options.end, totalLines, "end");
-      if (totalLines === 0 || first > last) {
-        return { lines: [], totalLines };
-      }
-      const lines = formatPlainLines(runtime, handle, {
-        firstRow: first,
-        lastRow: last,
-        unwrap: false,
-      });
-      // The formatter drops trailing blank rows; a capture keeps one entry per row.
-      lines.length = last - first + 1;
-      return { lines: Array.from(lines, (line) => line ?? ""), totalLines };
+      return runtime.getU32(handle, runtime.abi.data.TOTAL_ROWS, "total rows");
     });
   }
 
-  /** The last `limit` logical (unwrapped) output lines, without leading or trailing blanks. */
-  extractLastOutputLines(limit: number): string[] {
+  /**
+   * Plain text of rows `startRow` to `endRow` (0-based, inclusive), one entry per line.
+   * Trailing blank rows are always omitted, so there can be fewer entries than rows.
+   */
+  formatPlainRange(range: GhosttyVtPlainRange): string[] {
     return this.read(() => {
       const { runtime, handle } = this.session;
-      const lines = formatPlainLines(runtime, handle, { unwrap: true });
-      while (lines.length > 0 && lines[0].trim().length === 0) {
-        lines.shift();
+      const totalRows = runtime.getU32(handle, runtime.abi.data.TOTAL_ROWS, "total rows");
+      const { startRow, endRow } = range;
+      if (
+        !Number.isInteger(startRow) ||
+        !Number.isInteger(endRow) ||
+        startRow < 0 ||
+        endRow >= totalRows ||
+        startRow > endRow
+      ) {
+        throw new RangeError(`rows ${startRow}..${endRow} are outside 0..${totalRows - 1}`);
       }
-      while (lines.length > 0 && lines[lines.length - 1].trim().length === 0) {
-        lines.pop();
-      }
-      return lines.slice(-limit);
+      return formatPlainLines(runtime, handle, {
+        firstRow: startRow,
+        lastRow: endRow,
+        unwrap: range.unwrap ?? false,
+        trim: range.trim ?? true,
+      });
     });
   }
 
@@ -357,19 +355,4 @@ export class GhosttyVtTerminal {
       },
     };
   }
-}
-
-function resolveLineIndex(
-  line: number | undefined,
-  totalLines: number,
-  fallback: "start" | "end",
-): number {
-  if (totalLines === 0) {
-    return fallback === "start" ? 0 : -1;
-  }
-  if (line === undefined) {
-    return fallback === "start" ? 0 : totalLines - 1;
-  }
-  const resolved = line < 0 ? totalLines + line : line;
-  return Math.min(Math.max(resolved, 0), totalLines - 1);
 }

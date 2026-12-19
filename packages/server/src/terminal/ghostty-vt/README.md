@@ -9,7 +9,12 @@ const ghostty = await loadGhosttyVtModule();
 const terminal = ghostty.createTerminal({ rows, cols, palette, callbacks });
 terminal.write(ptyOutput);
 const replay = terminal.serializeReplay({ scrollbackLines: 1000 });
+const lines = terminal.formatPlainRange({ startRow: 0, endRow: terminal.getTotalRows() - 1 });
 ```
+
+The module exposes VT primitives only: 0-based row ranges, default colors and whether the program
+enabled color scheme reports (DEC mode 2031). Policy such as negative line indexes, trimming a
+command's output or writing the unsolicited scheme report belongs to the caller.
 
 ## Provenance
 

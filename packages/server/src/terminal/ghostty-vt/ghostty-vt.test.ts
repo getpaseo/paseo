@@ -7,6 +7,7 @@ import {
   type GhosttyVtTerminal,
   type GhosttyVtTerminalOptions,
 } from "./index.js";
+import { plainRows } from "./plain-rows.js";
 import { createTempDir, removeTempDir } from "../../test-utils/temp-dir.js";
 import { replayIntoXterm, snapshotXterm, textRows, writeAndWait } from "./xterm-receiver.js";
 
@@ -99,8 +100,7 @@ describe("grapheme clusters (DEC mode 2027)", () => {
     // 65_535 ASCII bytes then a four-byte emoji: the emoji cannot fit the first chunk.
     const harness = open({ rows: 3, cols: 80 });
     harness.terminal.write(`${"a".repeat(65_535)}😀z`);
-    const capture = harness.terminal.captureLines();
-    const text = capture.lines.join("");
+    const text = plainRows(harness.terminal).join("");
     expect(text.endsWith("a😀z")).toBe(true);
     expect(text.replaceAll("�", "").length).toBe(text.length);
   });
@@ -116,12 +116,12 @@ describe("terminal queries", () => {
     expect(ask(harness, "\x1b[?6n")).toEqual(["\x1b[?3;5;1R"]);
   });
 
-  it("answers color scheme mode and DSR from the palette", () => {
+  it("answers color scheme mode and DSR from the default colors", () => {
     const harness = open();
     expect(ask(harness, "\x1b[?2031$p")).toEqual(["\x1b[?2031;2$y"]);
     expect(ask(harness, "\x1b[?2031h\x1b[?2031$p")).toEqual(["\x1b[?2031;1$y"]);
     expect(ask(harness, "\x1b[?996n")).toEqual(["\x1b[?997;1n"]);
-    harness.terminal.setPalette(LIGHT);
+    harness.terminal.setDefaultColors(LIGHT);
     expect(ask(harness, "\x1b[?996n")).toEqual(["\x1b[?997;2n"]);
   });
 
@@ -130,7 +130,7 @@ describe("terminal queries", () => {
     expect(ask(harness, "\x1b]10;?\x07")).toEqual(["\x1b]10;rgb:e6e6/e6e6/e6e6\x07"]);
     expect(ask(harness, "\x1b]11;?\x1b\\")).toEqual(["\x1b]11;rgb:0b0b/0b0b/0b0b\x1b\\"]);
     expect(ask(harness, "\x1b]12;?\x07")).toEqual(["\x1b]12;rgb:ffff/0000/8080\x07"]);
-    harness.terminal.setPalette(LIGHT);
+    harness.terminal.setDefaultColors(LIGHT);
     expect(ask(harness, "\x1b]11;?\x07")).toEqual(["\x1b]11;rgb:fafa/fafa/fafa\x07"]);
   });
 
@@ -148,17 +148,22 @@ describe("terminal queries", () => {
     expect(harness.replies).toEqual([]);
   });
 
-  it("reports a color scheme change only while the program asked for reports", () => {
+  it("says whether the program asked for color scheme change reports", () => {
     const harness = open();
-    expect(harness.terminal.setPalette(LIGHT)).toEqual({});
+    expect(harness.terminal.isColorSchemeReportingEnabled()).toBe(false);
     harness.terminal.write("\x1b[?2031h");
-    expect(harness.terminal.setPalette(DARK)).toEqual({ report: "\x1b[?997;1n" });
-    expect(harness.terminal.setPalette(DARK)).toEqual({});
-    expect(harness.terminal.setPalette(LIGHT)).toEqual({ report: "\x1b[?997;2n" });
+    expect(harness.terminal.isColorSchemeReportingEnabled()).toBe(true);
     harness.terminal.write("\x1b[?2031l");
-    expect(harness.terminal.setPalette(DARK)).toEqual({});
+    expect(harness.terminal.isColorSchemeReportingEnabled()).toBe(false);
     harness.terminal.write("\x1b[?2031h\x1bc");
-    expect(harness.terminal.setPalette(LIGHT)).toEqual({});
+    expect(harness.terminal.isColorSchemeReportingEnabled()).toBe(false);
+  });
+
+  it("writes no color scheme report of its own when the default colors change", () => {
+    const harness = open();
+    harness.terminal.write("\x1b[?2031h");
+    harness.terminal.setDefaultColors(LIGHT);
+    expect(harness.replies).toEqual([]);
   });
 });
 
@@ -250,7 +255,7 @@ describe("replay", () => {
     await writeAndWait(client, "X");
     harness.terminal.write("X");
     expect(textRows(snapshotXterm(client)).slice(0, 2)).toEqual(["12345678", "X"]);
-    expect(harness.terminal.captureLines().lines.slice(0, 2)).toEqual(["12345678", "X"]);
+    expect(plainRows(harness.terminal).slice(0, 2)).toEqual(["12345678", "X"]);
   });
 
   it("replays soft wraps as wraps while auto-wrap is on, and as rows while it is off", async () => {
@@ -364,13 +369,13 @@ describe("alternate screen", () => {
 
   it("does not disturb the live terminal", () => {
     const harness = openOnAlternateScreen();
-    const before = harness.terminal.captureLines();
+    const before = plainRows(harness.terminal);
     const first = replay(harness.terminal);
     expect(replay(harness.terminal)).toBe(first);
-    expect(harness.terminal.captureLines()).toEqual(before);
-    expect(before.lines.slice(0, 2)).toEqual(["ALT-ONE", "ALT-TWO"]);
+    expect(plainRows(harness.terminal)).toEqual(before);
+    expect(before.slice(0, 2)).toEqual(["ALT-ONE", "ALT-TWO"]);
     harness.terminal.write("\x1b[?1049l");
-    expect(harness.terminal.captureLines().lines.at(-2)).toBe("primary-29");
+    expect(plainRows(harness.terminal).at(-2)).toBe("primary-29");
     expect(replay(harness.terminal)).not.toContain("\x1b[?1049h");
   });
 });
@@ -405,14 +410,13 @@ describe("history and capture", () => {
     expect(byDefault.terminal.getRetainedHistoryLines()).toBeGreaterThan(9_000);
     expect(byDefault.terminal.getRetainedHistoryLines()).toBeLessThan(10_500);
     expect(bounded.terminal.getRetainedHistoryLines()).toBeLessThan(3_000);
-    expect(bounded.terminal.captureLines().lines.at(-2)).toBe("row-19999");
+    expect(plainRows(bounded.terminal).at(-2)).toBe("row-19999");
   });
 
-  it("captures lines by position, from either end", () => {
+  it("formats a range of rows by 0-based index, history first", () => {
     const harness = openWithHistory();
-    const all = harness.terminal.captureLines();
-    expect(all.totalLines).toBe(9);
-    expect(all.lines).toEqual([
+    expect(harness.terminal.getTotalRows()).toBe(9);
+    expect(harness.terminal.formatPlainRange({ startRow: 0, endRow: 8 })).toEqual([
       "row-0",
       "row-1",
       "row-2",
@@ -421,20 +425,45 @@ describe("history and capture", () => {
       "row-5",
       "row-6",
       "row-7",
-      "",
     ]);
-    expect(harness.terminal.captureLines({ start: 2, end: 3 }).lines).toEqual(["row-2", "row-3"]);
-    expect(harness.terminal.captureLines({ start: -3, end: -2 }).lines).toEqual(["row-6", "row-7"]);
-    expect(harness.terminal.captureLines({ start: 100 }).lines).toEqual([""]);
-    expect(harness.terminal.captureLines({ start: 5, end: 2 })).toEqual({
-      lines: [],
-      totalLines: 9,
-    });
+    expect(harness.terminal.formatPlainRange({ startRow: 2, endRow: 3 })).toEqual([
+      "row-2",
+      "row-3",
+    ]);
+    expect(harness.terminal.formatPlainRange({ startRow: 6, endRow: 6 })).toEqual(["row-6"]);
   });
 
-  it("captures a blank terminal as blank rows", () => {
+  it("omits trailing blank rows, and trailing spaces only when asked to trim", () => {
     const harness = open({ rows: 3, cols: 10 });
-    expect(harness.terminal.captureLines()).toEqual({ lines: ["", "", ""], totalLines: 3 });
+    harness.terminal.write("ab  \r\n\r\ncd  ");
+    expect(harness.terminal.formatPlainRange({ startRow: 0, endRow: 2 })).toEqual(["ab", "", "cd"]);
+    expect(harness.terminal.formatPlainRange({ startRow: 0, endRow: 2, trim: false })).toEqual([
+      "ab  ",
+      "",
+      "cd  ",
+    ]);
+    expect(harness.terminal.formatPlainRange({ startRow: 1, endRow: 2 })).toEqual(["", "cd"]);
+    const blank = open({ rows: 3, cols: 10 });
+    blank.terminal.write("ab");
+    expect(blank.terminal.formatPlainRange({ startRow: 0, endRow: 2 })).toEqual(["ab"]);
+  });
+
+  it("rejects rows outside the terminal", () => {
+    const harness = openWithHistory();
+    for (const range of [
+      { startRow: -1, endRow: 2 },
+      { startRow: 0, endRow: 9 },
+      { startRow: 5, endRow: 2 },
+      { startRow: 0.5, endRow: 2 },
+    ]) {
+      expect(() => harness.terminal.formatPlainRange(range)).toThrow(RangeError);
+    }
+  });
+
+  it("reads a blank terminal as blank rows with no output", () => {
+    const harness = open({ rows: 3, cols: 10 });
+    expect(harness.terminal.getTotalRows()).toBe(3);
+    expect(plainRows(harness.terminal)).toEqual(["", "", ""]);
     expect(harness.terminal.hasOutput()).toBe(false);
     harness.terminal.write("  \r\n  ");
     expect(harness.terminal.hasOutput()).toBe(false);
@@ -442,15 +471,21 @@ describe("history and capture", () => {
     expect(harness.terminal.hasOutput()).toBe(true);
   });
 
-  it("extracts the last logical lines, joining soft wraps", () => {
+  it("joins soft-wrapped rows into one line when unwrapping", () => {
     const harness = open({ rows: 4, cols: 10 });
-    harness.terminal.write("\r\n\r\nfirst\r\n0123456789abcdefghij\r\nlast\r\n\r\n");
-    expect(harness.terminal.extractLastOutputLines(12)).toEqual([
+    harness.terminal.write("first\r\n0123456789abcdefghij\r\nlast");
+    const last = harness.terminal.getTotalRows() - 1;
+    expect(harness.terminal.formatPlainRange({ startRow: 0, endRow: last, unwrap: true })).toEqual([
       "first",
       "0123456789abcdefghij",
       "last",
     ]);
-    expect(harness.terminal.extractLastOutputLines(2)).toEqual(["0123456789abcdefghij", "last"]);
+    expect(harness.terminal.formatPlainRange({ startRow: 0, endRow: last })).toEqual([
+      "first",
+      "0123456789",
+      "abcdefghij",
+      "last",
+    ]);
   });
 });
 
@@ -482,7 +517,7 @@ describe("memory", () => {
     expect(retained).toBeGreaterThan(9_000);
     expect(retained).toBeLessThan(10_500);
     expect(harness.terminal.serializeReplay().length).toBeGreaterThan(1_000_000);
-    expect(harness.terminal.captureLines().totalLines).toBe(retained + 24);
+    expect(harness.terminal.getTotalRows()).toBe(retained + 24);
   });
 
   it("keeps terminals independent", () => {
@@ -490,12 +525,12 @@ describe("memory", () => {
     const second = open();
     first.terminal.write("one");
     second.terminal.write("two\x1b[5 q");
-    expect(first.terminal.captureLines().lines[0]).toBe("one");
-    expect(second.terminal.captureLines().lines[0]).toBe("two");
+    expect(plainRows(first.terminal)[0]).toBe("one");
+    expect(plainRows(second.terminal)[0]).toBe("two");
     expect(replay(first.terminal)).not.toContain("\x1b[5 q");
     second.terminal.dispose();
     first.terminal.write("!");
-    expect(first.terminal.captureLines().lines[0]).toBe("one!");
+    expect(plainRows(first.terminal)[0]).toBe("one!");
   });
 });
 
@@ -523,12 +558,12 @@ describe("failures", () => {
 
     expect(trapping.recoveries).toHaveLength(1);
     expect(terminal.getSize()).toEqual({ cols: 20, rows: 5 });
-    expect(terminal.captureLines().lines).toEqual(["", "", "", "", ""]);
+    expect(plainRows(terminal)).toEqual(["", "", "", "", ""]);
     expect(Buffer.from(terminal.serializeReplay()).toString()).not.toContain(" q");
     terminal.write("recovered\x1b[5n");
-    expect(terminal.captureLines().lines[0]).toBe("recovered");
+    expect(plainRows(terminal)[0]).toBe("recovered");
     expect(trapping.replies).toEqual(["\x1b[0n"]);
-    expect(sibling.terminal.captureLines().lines[0]).toBe("sibling");
+    expect(plainRows(sibling.terminal)[0]).toBe("sibling");
   });
 
   it("surfaces an ordinary callback error only after every byte is parsed", () => {
@@ -542,11 +577,11 @@ describe("failures", () => {
     );
     // The query comes before a cursor shape change, which splits the write in two.
     expect(() => harness.terminal.write("A\x1b[5nB\x1b[5 qC")).toThrow("pty is gone");
-    expect(harness.terminal.captureLines().lines[0]).toBe("ABC");
+    expect(plainRows(harness.terminal)[0]).toBe("ABC");
     expect(replay(harness.terminal)).toContain("\x1b[5 q");
     // And before a 64 KiB chunk boundary.
     expect(() => harness.terminal.write(`\x1b[5n${"x".repeat(70_000)}Z`)).toThrow("pty is gone");
-    expect(harness.terminal.captureLines().lines.join("").endsWith("xZ")).toBe(true);
+    expect(plainRows(harness.terminal).join("").endsWith("xZ")).toBe(true);
     // The error is reported once.
     expect(() => harness.terminal.write("ok")).not.toThrow();
   });

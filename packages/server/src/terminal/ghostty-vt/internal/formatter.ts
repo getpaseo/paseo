@@ -130,6 +130,8 @@ export interface PlainRequest {
   readonly lastRow?: number;
   /** Join soft-wrapped rows into one logical line. */
   readonly unwrap: boolean;
+  /** Strip the trailing spaces a program wrote at the end of each row. Defaults to true. */
+  readonly trim?: boolean;
 }
 
 /** Plain text of the active screen and its history, one entry per line, trailing blanks trimmed. */
@@ -141,7 +143,7 @@ export function formatPlainLines(
   const bytes = runtime.format(terminal, {
     format: runtime.abi.formatterFormat.PLAIN,
     unwrap: request.unwrap,
-    trim: true,
+    trim: request.trim ?? true,
     selection:
       request.firstRow === undefined || request.lastRow === undefined
         ? undefined

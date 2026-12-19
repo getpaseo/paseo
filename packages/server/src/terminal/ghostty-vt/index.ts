@@ -10,9 +10,8 @@ import { GhosttyVtTerminal, type GhosttyVtTerminalOptions } from "./internal/ter
 
 export type {
   GhosttyVtCallbacks,
-  GhosttyVtCapture,
-  GhosttyVtCaptureOptions,
   GhosttyVtPalette,
+  GhosttyVtPlainRange,
   GhosttyVtReplayOptions,
   GhosttyVtRgb,
   GhosttyVtTerminalOptions,

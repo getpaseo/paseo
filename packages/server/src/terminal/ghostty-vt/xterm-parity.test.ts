@@ -2,6 +2,7 @@
 // libghostty-vt. Ghostty's replay is then played into a fresh xterm.js, as a Paseo client would,
 // and must show what the xterm.js reference shows.
 import { beforeAll, describe, expect, it } from "vitest";
+import { plainRows } from "./plain-rows.js";
 import { loadGhosttyVtModule, type GhosttyVtModule } from "./index.js";
 import {
   createXtermTerminal,
@@ -160,7 +161,7 @@ describe("ghostty capture matches xterm.js", () => {
   it.each(CORPUS)("$name", async ({ input }) => {
     const expected = textRows(await openXterm(input));
     const terminal = openGhostty(input);
-    const captured = terminal.captureLines().lines.map((line) => line.trimEnd());
+    const captured = plainRows(terminal).map((line) => line.trimEnd());
     expect(captured.slice(-ROWS)).toEqual(expected.slice(-ROWS));
     terminal.dispose();
   });
