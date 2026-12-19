@@ -32,6 +32,7 @@ import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useShortcutKeys } from "@/keyboard";
 import { useWorkspaceArchiveAction } from "@/workspace/use-workspace-archive-action";
+import { reopenClosedWorkspaceTab, useCanReopenClosedWorkspaceTab } from "@/workspace-tabs/close";
 import type { WorkspaceRef } from "@/workspace/ref";
 import {
   getTerminalProfileIcon,
@@ -179,6 +180,29 @@ function workspaceHeaderMenuButtonStyle({
   return iconButtonChromeStyle({ size: "large", state: { hovered, pressed, open } });
 }
 
+function useReopenClosedTabItem(canReopenClosedTab: boolean, onReopenClosedTab: () => void) {
+  const { t } = useTranslation();
+  const reopenShortcutKeys = useShortcutKeys("paseo/workspace.tab.reopen-closed");
+  const reopenShortcut = useMemo(
+    () => (reopenShortcutKeys ? <Shortcut chord={reopenShortcutKeys} /> : undefined),
+    [reopenShortcutKeys],
+  );
+  return useMemo(
+    () => (
+      <DropdownMenuItem
+        testID="workspace-header-reopen-closed-tab"
+        leading={MENU_REOPEN_CLOSED_ICON}
+        trailing={reopenShortcut}
+        disabled={!canReopenClosedTab}
+        onSelect={onReopenClosedTab}
+      >
+        {t("workspace.tabs.actions.reopenClosedTab")}
+      </DropdownMenuItem>
+    ),
+    [canReopenClosedTab, onReopenClosedTab, reopenShortcut, t],
+  );
+}
+
 /**
  * Wide layouts make tabs from the tab strip's `+` menu, so this one carries workspace actions only.
  */
@@ -191,6 +215,11 @@ export function WorkspaceHeaderMenuDesktop({
   ...workspaceActions
 }: WorkspaceHeaderMenuDesktopProps) {
   const { t } = useTranslation();
+  const canReopenClosedTab = useCanReopenClosedWorkspaceTab(workspace.key);
+  const onReopenClosedTab = useCallback(() => {
+    void reopenClosedWorkspaceTab(workspace.key);
+  }, [workspace.key]);
+  const reopenClosedTabItem = useReopenClosedTabItem(canReopenClosedTab, onReopenClosedTab);
   const archivedAgents = useArchivedAgentsMenu(workspace);
   return (
     <DropdownMenu>
@@ -204,12 +233,13 @@ export function WorkspaceHeaderMenuDesktop({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        width={220}
+        width={284}
         testID="workspace-header-menu"
         pages={archivedAgents.pages}
       >
         <WorkspaceHeaderWorkspaceActionItems
           {...workspaceActions}
+          reopenClosedTabItem={reopenClosedTabItem}
           archivedAgentsTrigger={archivedAgents.trigger}
         />
       </DropdownMenuContent>
@@ -311,30 +341,11 @@ export function WorkspaceHeaderMenuMobile({
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
   const pluginMenu = usePluginWorkspaceMenu(serverId, workspaceId);
   const archivedAgents = useArchivedAgentsMenu(workspace);
-  const reopenShortcutKeys = useShortcutKeys("paseo/workspace.tab.reopen-closed");
-  const reopenShortcut = useMemo(
-    () => (reopenShortcutKeys ? <Shortcut chord={reopenShortcutKeys} /> : undefined),
-    [reopenShortcutKeys],
-  );
   const pages = useMemo(
     () => [...scriptsMenu.pages, ...pluginMenu.pages, ...archivedAgents.pages],
     [scriptsMenu.pages, pluginMenu.pages, archivedAgents.pages],
   );
-  const reopenClosedTabItem = useMemo(
-    () => (
-      <DropdownMenuItem
-        testID="workspace-header-reopen-closed-tab"
-        leading={MENU_REOPEN_CLOSED_ICON}
-        trailing={reopenShortcut}
-        disabled={!canReopenClosedTab}
-        onSelect={onReopenClosedTab}
-      >
-        {t("workspace.tabs.actions.reopenClosedTab")}
-      </DropdownMenuItem>
-    ),
-    [canReopenClosedTab, onReopenClosedTab, reopenShortcut, t],
-  );
-
+  const reopenClosedTabItem = useReopenClosedTabItem(canReopenClosedTab, onReopenClosedTab);
   return (
     <DropdownMenu compactMode="sheet">
       <DropdownMenuTrigger
