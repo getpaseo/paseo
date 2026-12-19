@@ -64,6 +64,7 @@ import {
 import { GITLAB_ACTIVE_PIPELINE_STATUS_SET } from "@getpaseo/protocol/gitlab-pipeline";
 import { createGitLabChangeRequestSource } from "./gitlab-change-requests.js";
 import { isGitLabStatusFacts, type GitLabStatusFacts } from "./gitlab-facts.js";
+import { buildForkLocalBranchName } from "../utils/change-request-checkout.js";
 
 const GLAB_ENV = {
   GIT_TERMINAL_PROMPT: "0",
@@ -164,6 +165,12 @@ interface GitLabPipelineDetails {
   web_url?: string | null;
   jobs: GitLabPipelineJob[];
 }
+
+const GitLabSourceProjectSchema = z.object({
+  namespace: z.object({ full_path: z.string() }),
+  ssh_url_to_repo: z.string(),
+  http_url_to_repo: z.string(),
+});
 
 const GitLabMergeRequestSchema = z
   .object({
@@ -622,7 +629,9 @@ const PULL_REQUEST_CHECK_STATUS_BY_PIPELINE_JOB_STATUS = {
   unknown: "pending",
 } as const satisfies Record<PipelineJobStatus, PullRequestCheck["status"]>;
 
-function isCrossRepositoryMergeRequest(mr: GitLabMergeRequest): boolean {
+function isCrossRepositoryMergeRequest(
+  mr: GitLabMergeRequest,
+): mr is GitLabMergeRequest & { source_project_id: number } {
   if (mr.source_project_id == null || mr.target_project_id == null) {
     throw new Error(
       `Cannot tell whether merge request !${mr.iid} comes from a fork: glab returned no source or target project id`,
@@ -1017,6 +1026,29 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
     return runJson(["mr", "view", ref, "-F", "json"], { cwd }, GitLabMergeRequestSchema);
   }
 
+  async function loadSourceProject(input: GetPullRequestOptions, projectId: number) {
+    try {
+      const project = await runJson(
+        ["api", `projects/${projectId}`],
+        { cwd: input.cwd },
+        GitLabSourceProjectSchema,
+      );
+      const origin = await resolveForgeRemoteUrlOrLoad({
+        cwd: input.cwd,
+        remoteUrl: input.remoteUrl,
+        loadRemoteUrl: resolveRemoteUrl,
+      });
+      return {
+        owner: project.namespace.full_path,
+        sshUrl: /^https?:\/\//i.test(origin ?? "") ? null : project.ssh_url_to_repo,
+        url: project.http_url_to_repo,
+      };
+    } catch {
+      // Fork metadata is optional. The target MR ref still identifies the commit.
+      return null;
+    }
+  }
+
   async function listMergeRequestsBySourceBranch(
     cwd: string,
     sourceBranch: string,
@@ -1336,22 +1368,33 @@ export function createGitLabService(options: CreateGitLabServiceOptions = {}): F
       return mr.source_branch;
     },
 
+    buildPrLocalBranchName({ headRef, checkoutTarget }) {
+      return buildForkLocalBranchName({ headRef, ...checkoutTarget });
+    },
+
     async getPullRequestCheckoutTarget(
       input: GetPullRequestOptions,
     ): Promise<PullRequestCheckoutTarget> {
       const mr = await viewMergeRequest(input.cwd, String(input.number));
+      const isCrossRepository = isCrossRepositoryMergeRequest(mr);
+      const sourceProject = isCrossRepository
+        ? await loadSourceProject(input, mr.source_project_id)
+        : null;
+      const checkoutRefs = [
+        { remoteName: "origin", remoteRef: `refs/merge-requests/${mr.iid}/head` },
+      ];
+      if (!isCrossRepository) {
+        checkoutRefs.push({ remoteName: "origin", remoteRef: `refs/heads/${mr.source_branch}` });
+      }
       return {
         number: mr.iid,
         baseRefName: mr.target_branch,
         headRefName: mr.source_branch,
-        checkoutRefs: [
-          { remoteName: "origin", remoteRef: `refs/merge-requests/${mr.iid}/head` },
-          { remoteName: "origin", remoteRef: `refs/heads/${mr.source_branch}` },
-        ],
-        headOwnerLogin: null,
-        headRepositorySshUrl: null,
-        headRepositoryUrl: null,
-        isCrossRepository: isCrossRepositoryMergeRequest(mr),
+        checkoutRefs,
+        headOwnerLogin: sourceProject?.owner ?? null,
+        headRepositorySshUrl: sourceProject?.sshUrl ?? null,
+        headRepositoryUrl: sourceProject?.url ?? null,
+        isCrossRepository,
         headRefKind: "branch",
       };
     },

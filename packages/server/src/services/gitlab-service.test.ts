@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { resolveWorktreeCreationIntent } from "../server/resolve-worktree-creation-intent.js";
+
 import type { PullRequestCommandStatus } from "./forge-service.js";
 import { GITLAB_ACTIVE_PIPELINE_STATUS_SET } from "@getpaseo/protocol/gitlab-pipeline";
 import type { GitLabStatusFacts } from "./gitlab-facts.js";
@@ -581,9 +583,8 @@ describe("createGitLabService", () => {
   it("maps a same-repo merge request view to a checkout target", async () => {
     const { service, calls } = makeService(() => ok(JSON.stringify(OPEN_MR)));
 
-    await expect(
-      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 14 }),
-    ).resolves.toEqual({
+    const target = await service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 14 });
+    expect(target).toEqual({
       number: 14,
       baseRefName: "main",
       headRefName: "release/v0.4.0",
@@ -597,7 +598,13 @@ describe("createGitLabService", () => {
       isCrossRepository: false,
       headRefKind: "branch",
     });
-    expect(calls[0]).toEqual(["mr", "view", "14", "-F", "json"]);
+    expect(
+      service.buildPrLocalBranchName?.({
+        headRef: target.headRefName,
+        checkoutTarget: target,
+      }),
+    ).toBe("release/v0.4.0");
+    expect(calls).toEqual([["mr", "view", "14", "-F", "json"]]);
   });
 
   it("throws instead of classifying a merge request as same-repository when project ids are missing", async () => {
@@ -607,7 +614,7 @@ describe("createGitLabService", () => {
     const { service } = makeService(() => ok(JSON.stringify(withoutIds)));
 
     await expect(
-      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 14 }),
+      service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 14 }),
     ).rejects.toThrow();
   });
 
@@ -617,32 +624,84 @@ describe("createGitLabService", () => {
     );
 
     await expect(
-      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 14 }),
+      service.getPullRequestCheckoutTarget({ cwd: "/repo", number: 14 }),
     ).rejects.toThrow();
   });
 
-  it("marks fork merge request checkout targets as cross-repository", async () => {
-    const { service } = makeService(() =>
-      ok(
-        JSON.stringify({
-          ...OPEN_MR,
-          source_project_id: 202,
-          target_project_id: 101,
-        }),
-      ),
-    );
+  it.each([
+    ["contributor", "contributor", "https://gitlab.example.com/"],
+    ["team", "team", "git@gitlab.example.com:"],
+    ["gitlab-community/gitlab-org", "pr-14", "git@gitlab.example.com:"],
+  ])(
+    "resolves the source project rather than the MR author for %s forks",
+    async (owner, branchPrefix, transport) => {
+      const { service, calls } = makeService(
+        (args) => {
+          if (args[0] === "api")
+            return ok(
+              JSON.stringify({
+                namespace: { full_path: owner },
+                ssh_url_to_repo: `git@gitlab.example.com:${owner}/fork.git`,
+                http_url_to_repo: `https://gitlab.example.com/${owner}/fork.git`,
+              }),
+            );
+          return ok(
+            JSON.stringify({
+              ...OPEN_MR,
+              source_project_id: 202,
+              author: { username: "mr-author" },
+            }),
+          );
+        },
+        { resolveRemoteUrl: async () => `${transport}example-group/example-project.git` },
+      );
+      const intent = await resolveWorktreeCreationIntent(
+        {
+          action: "checkout",
+          checkoutSource: { kind: "change_request", forge: "gitlab", number: 14 },
+        },
+        "/repo",
+        { forge: "gitlab", forgeService: service, resolveDefaultBranch: async () => "main" },
+      );
+      expect(intent).toMatchObject({
+        kind: "checkout-change-request",
+        headRepositoryOwner: owner,
+        headRepository: `${owner}/fork`,
+        pushRemoteUrl: `${transport}${owner}/fork.git`,
+        localBranchName: `${branchPrefix}/release/v0.4.0`,
+        checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/merge-requests/14/head" }],
+      });
+      expect(calls).toEqual([
+        ["mr", "view", "14", "-F", "json"],
+        ["api", "projects/202"],
+      ]);
+    },
+  );
 
-    await expect(
-      service.getPullRequestCheckoutTarget?.({ cwd: "/repo", number: 14 }),
-    ).resolves.toMatchObject({
-      number: 14,
-      headRefName: "release/v0.4.0",
-      isCrossRepository: true,
-      headOwnerLogin: null,
-      headRepositorySshUrl: null,
-      headRepositoryUrl: null,
-    });
-  });
+  it.each([403, 404, 500])(
+    "keeps the fork MR ref usable after project lookup HTTP %i",
+    async (status) => {
+      const { service } = makeService((args) => {
+        if (args[0] === "api") throw { code: 1, stderr: `HTTP ${status}` };
+        return ok(JSON.stringify({ ...OPEN_MR, source_project_id: 202 }));
+      });
+      const intent = await resolveWorktreeCreationIntent(
+        {
+          action: "checkout",
+          checkoutSource: { kind: "change_request", forge: "gitlab", number: 14 },
+        },
+        "/repo",
+        { forge: "gitlab", forgeService: service, resolveDefaultBranch: async () => "main" },
+      );
+      expect(intent).toMatchObject({
+        kind: "checkout-change-request",
+        localBranchName: "pr-14/release/v0.4.0",
+        checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/merge-requests/14/head" }],
+      });
+      expect(intent).not.toHaveProperty("pushRemoteUrl");
+      expect(intent).not.toHaveProperty("trackOriginHead");
+    },
+  );
 
   it("creates a merge request and parses the URL and iid from glab output", async () => {
     const { service, calls } = makeService(() =>
