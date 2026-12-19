@@ -329,7 +329,7 @@
                   "type": "boolean"
                 },
                 "oauth": {
-                  "description": "Let apps sign in over OAuth 2.1, approved by the owner from a connected device. Defaults to false.",
+                  "description": "Accept OAuth 2.1 sign-ins, each approved by the owner from a connected device. Defaults to false.",
                   "type": "boolean"
                 },
                 "defaultPermissions": {

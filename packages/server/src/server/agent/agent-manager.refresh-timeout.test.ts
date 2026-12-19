@@ -1,12 +1,11 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { mkdir, rmdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 
 import { expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
+import { createTempDirSync, removeTempDir } from "../../test-utils/temp-dir.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
 import { startAgentRun } from "./agent-prompt.js";
@@ -271,7 +270,7 @@ async function harness(
   closeBehavior: "finish" | "hang" | "defer",
   initialProvider: "codex" | "claude" = "codex",
 ) {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-refresh-2034-"));
+  const workdir = createTempDirSync("agent-manager-refresh-2034-", { cleanup: "manual" });
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const cwd = join(workdir, "workspace");
   await mkdir(cwd);
@@ -300,7 +299,7 @@ async function harness(
       ]);
       await manager.flush().catch(() => undefined);
       await storage.flush().catch(() => undefined);
-      rmSync(workdir, { recursive: true, force: true });
+      await removeTempDir(workdir);
     },
   };
 }
@@ -585,7 +584,7 @@ test("2034 refresh timeout: a foreground recovery failure can be retried", async
     );
     const stream = h.manager.streamAgent(h.agentId, "while the workspace disappears");
     const failed = stream.next().catch((error: unknown) => error);
-    await rmdir(h.cwd);
+    await removeTempDir(h.cwd);
     h.first().releaseClose();
     expect(await failed).toMatchObject({
       message: expect.stringContaining("Working directory does not exist:"),
@@ -716,7 +715,7 @@ test("2034 refresh timeout: a failed out-of-band recovery does not poison the ne
     await expect(h.manager.reloadAgentSession(h.agentId)).rejects.toThrow(
       "Timed out closing previous session during refresh",
     );
-    await rmdir(h.cwd);
+    await removeTempDir(h.cwd);
     const pending = h.manager.tryRunOutOfBand(h.agentId, "/handled");
     h.first().releaseClose();
     await expect(pending).rejects.toThrow("Working directory does not exist:");
@@ -736,7 +735,7 @@ test("2034 refresh timeout: a failed out-of-band recovery does not poison the ne
 
 // This would reverse the behavior covered in agent-manager.test.ts; leave it unchanged here.
 test.skip("2034 stop: a hung interrupt does not leave the agent running", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stop-2034-"));
+  const workdir = createTempDirSync("agent-manager-stop-2034-", { cleanup: "manual" });
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const session = new HungInterruptSession({ provider: "codex", cwd: workdir }, "stop-hang-2034");
   const client: AgentClient = {
@@ -798,6 +797,6 @@ test.skip("2034 stop: a hung interrupt does not leave the agent running", async 
     ]);
     await manager.flush().catch(() => undefined);
     await storage.flush().catch(() => undefined);
-    rmSync(workdir, { recursive: true, force: true });
+    await removeTempDir(workdir);
   }
 }, 20_000);

@@ -71,7 +71,7 @@ export function PhoneMoreSheet({
   triggerHitSlop = iconButtonChromeHitSlop("floating"),
   glyphSize,
 }: {
-  place: SidebarPlace<PluginSidebarNavItem>;
+  place: SidebarPlace<PluginSidebarNavItem<"footer">>;
   actions: PhoneMoreActions;
   triggerStyle: (state: IconButtonChromeState) => StyleProp<ViewStyle>;
   triggerHitSlop?: Insets;

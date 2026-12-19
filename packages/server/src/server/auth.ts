@@ -1,5 +1,6 @@
 import { compare, hash, hashSync } from "bcryptjs";
 import type { RequestHandler } from "express";
+import type { AccessService } from "./access/index.js";
 import type { DaemonPasswordStore } from "./auth/daemon-password-store.js";
 import { isOwnerSocket } from "./owner-ipc.js";
 
@@ -15,6 +16,7 @@ export interface DaemonAuthConfig {
   password?: string;
   managedByEnv?: boolean;
   passwordStore?: DaemonPasswordStore;
+  accessService?: AccessService;
   getPasswordHash?: () => string | undefined;
   verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
 }
@@ -113,8 +115,48 @@ export function createRequireBearerMiddleware(
   onReject?: (context: BearerAuthRejectContext) => void,
 ): RequestHandler {
   return (req, res, next) => {
+    const localIpc = isOwnerSocket(req.socket);
+    if (localIpc || shouldBypassBearerAuth(req.method, req.path)) {
+      next();
+      return;
+    }
+
+    const accessService = auth?.accessService;
+    if (accessService) {
+      if (!accessService.isProtected() && !resolveDaemonPasswordHash(auth)) {
+        next();
+        return;
+      }
+      void (async () => {
+        try {
+          const token = extractHttpBearerToken(req.header("authorization"));
+          const admission = await accessService.admitHttpRequest({
+            localIpc,
+            bearerToken: token,
+          });
+          if (!admission.ok) {
+            onReject?.({
+              path: req.path,
+              method: req.method,
+              hasToken: token !== null,
+            });
+            if (admission.status === 429) {
+              res.status(429).json({ error: "Too many authentication attempts" });
+            } else {
+              res.status(401).json({ error: "Unauthorized" });
+            }
+            return;
+          }
+          next();
+        } catch (error) {
+          next(error);
+        }
+      })();
+      return;
+    }
+
     const password = resolveDaemonPasswordHash(auth);
-    if (!password || isOwnerSocket(req.socket) || shouldBypassBearerAuth(req.method, req.path)) {
+    if (!password) {
       next();
       return;
     }
@@ -172,6 +214,7 @@ export interface ResolveAgentMcpCallerInput {
   localIpc?: boolean;
   passwordHash: string | undefined;
   verifyPassword?: (token: string) => Promise<DaemonPasswordVerification>;
+  accessService?: AccessService;
 }
 
 /**
@@ -206,6 +249,18 @@ export async function resolveAgentMcpCaller(
       };
     }
     return { kind: "agent", agentId: boundAgentId };
+  }
+
+  if (input.accessService) {
+    const admitted = await input.accessService.admitAgentMcpBearer({
+      localIpc: input.localIpc === true,
+      bearerToken: token,
+      hasAuthorizationHeader: input.authorizationHeader !== undefined,
+    });
+    if (admitted.ok) {
+      return { kind: "owner", callerAgentId: input.queryCallerAgentId || undefined };
+    }
+    return admitted.throttled ? { kind: "throttled" } : { kind: "unauthorized" };
   }
 
   if (input.passwordHash) {

@@ -851,3 +851,54 @@ test("publishes the thinking level returned by a live ACP mode switch", async ()
     },
   );
 }, 60_000);
+
+test("set_daemon_config_request rejects invalid provider patches and strips unknown wire fields without failing siblings", async () => {
+  const ctx = await createDaemonTestContext();
+  try {
+    const beforeConfig = await ctx.client.getDaemonConfig();
+
+    await expect(
+      ctx.client.patchDaemonConfig({
+        providers: { Bad_Id: { enabled: false } },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      ctx.client.patchDaemonConfig({
+        providers: { "my-claude": { extends: "claude" } },
+      }),
+    ).rejects.toThrow();
+
+    await expect(
+      ctx.client.patchDaemonConfig({
+        providers: { "missing-cmd-acp": { extends: "acp", label: "Missing Cmd" } },
+      }),
+    ).rejects.toThrow();
+
+    const afterRejectedConfig = await ctx.client.getDaemonConfig();
+    expect(afterRejectedConfig.config.providers).toEqual(beforeConfig.config.providers);
+    const persistedPath = path.join(ctx.daemon.paseoHome, "config.json");
+    // The daemon may never have written config.json before this point.
+    const persisted = JSON.parse(
+      await readFile(persistedPath, "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return "{}";
+        throw error;
+      }),
+    );
+    expect(persisted.agents?.providers).toBeUndefined();
+
+    const patched = await ctx.client.patchDaemonConfig({
+      providers: {
+        claude: { enabled: false, unknownFutureField: 123 } as Record<string, unknown>,
+      },
+    });
+    expect(patched.config.providers.claude).toEqual({ enabled: false });
+    expect(
+      (patched.config.providers.claude as Record<string, unknown> | undefined)?.unknownFutureField,
+    ).toBeUndefined();
+    const persistedAfterValidPatch = JSON.parse(await readFile(persistedPath, "utf8"));
+    expect(persistedAfterValidPatch.agents?.providers?.claude).toEqual({ enabled: false });
+  } finally {
+    await ctx.cleanup();
+  }
+}, 30_000);

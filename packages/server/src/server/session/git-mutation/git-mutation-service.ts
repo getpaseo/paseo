@@ -40,15 +40,16 @@ export interface GitMutationService {
 
 type GitMutationGitSource = Pick<
   WorkspaceGitService,
-  "validateBranchRef" | "getSnapshot" | "hasLocalBranch" | "invalidateForge"
+  "validateBranchRef" | "getGitSnapshot" | "getSnapshot" | "hasLocalBranch" | "invalidateForge"
 >;
 
 export function createGitMutationService(deps: {
   workspaceGitService: GitMutationGitSource;
   logger: pino.Logger;
   paseoHome?: string;
+  onGitMutation?: (cwd: string) => void;
 }): GitMutationService {
-  const { workspaceGitService, logger, paseoHome } = deps;
+  const { workspaceGitService, logger, paseoHome, onGitMutation } = deps;
   const runGit = paseoHome
     ? withManagedGitDiscoveryCeiling(runGitCommand, paseoHome)
     : runGitCommand;
@@ -61,9 +62,9 @@ export function createGitMutationService(deps: {
   }
 
   async function isWorkingTreeDirty(cwd: string): Promise<boolean> {
-    let snapshot: Awaited<ReturnType<GitMutationGitSource["getSnapshot"]>>;
+    let snapshot: Awaited<ReturnType<GitMutationGitSource["getGitSnapshot"]>>;
     try {
-      snapshot = await workspaceGitService.getSnapshot(cwd);
+      snapshot = await workspaceGitService.getGitSnapshot(cwd);
     } catch (error) {
       throw new Error(`Unable to inspect git status for ${cwd}: ${getErrorMessage(error)}`, {
         cause: error,
@@ -89,11 +90,16 @@ export function createGitMutationService(deps: {
     reason: GitMutationRefreshReason,
     options?: { invalidateForge?: boolean },
   ): Promise<void> {
+    onGitMutation?.(cwd);
     if (options?.invalidateForge) {
       workspaceGitService.invalidateForge(cwd);
     }
     try {
-      await workspaceGitService.getSnapshot(cwd, { force: true, reason });
+      if (options?.invalidateForge) {
+        await workspaceGitService.getSnapshot(cwd, { force: true, includeForge: true, reason });
+      } else {
+        await workspaceGitService.getGitSnapshot(cwd, { force: true, reason });
+      }
     } catch (error) {
       logger.warn(
         { err: error, cwd, reason },

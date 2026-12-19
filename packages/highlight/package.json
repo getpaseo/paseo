@@ -1,6 +1,6 @@
 {
   "name": "@getpaseo/highlight",
-  "version": "0.21.5",
+  "version": "0.22.0",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
@@ -21,6 +21,11 @@
       "types": "./dist/index.d.ts",
       "source": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./themes": {
+      "types": "./dist/themes.d.ts",
+      "source": "./src/themes.ts",
+      "default": "./dist/themes.js"
     }
   },
   "publishConfig": {

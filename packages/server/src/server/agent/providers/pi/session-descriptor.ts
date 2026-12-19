@@ -14,9 +14,8 @@ import { createRealpathAwarePathMatcher } from "../../../../utils/path.js";
 const PI_CONFIG_DIR_NAME = ".pi";
 const PI_AGENT_DIR_ENV = "PI_CODING_AGENT_DIR";
 const PI_SESSION_DIR_ENV = "PI_CODING_AGENT_SESSION_DIR";
-// Import listing intentionally bounds header parsing to this window. Sessions
-// with unusually large preambles may omit their first-prompt preview.
 const HEAD_BYTES = 64 * 1024;
+const PREVIEW_SCAN_BYTES = 1024 * 1024;
 const TAIL_BYTES = 256 * 1024;
 const FULL_SCAN_LINE_LIMIT = 2_000;
 const PI_SESSION_HEADER_SCAN_BYTES = 1024 * 1024;
@@ -68,7 +67,7 @@ interface RankedSessionFile {
 }
 
 interface PiSessionFileReader {
-  readHead(filePath: string): Promise<string | null>;
+  readHead(filePath: string, maxBytes: number): Promise<string | null>;
   readTail(filePath: string): Promise<string>;
 }
 
@@ -81,6 +80,7 @@ interface PiSessionDescriptorReadOptions {
 const sessionFileReader: PiSessionFileReader = { readHead: readHeadChunk, readTail };
 
 export interface PiImportSessionConfig {
+  title?: string;
   model?: string;
   thinkingOptionId?: string;
 }
@@ -174,8 +174,32 @@ async function readSessionFileStart(filePath: string, maxBytes: number): Promise
 
 export async function readPiImportSessionConfig(filePath: string): Promise<PiImportSessionConfig> {
   const descriptor = await readPiSessionDescriptor({ filePath });
-  if (!descriptor) return {};
-  return toPiImportSessionConfig(descriptor);
+  const title = await readExplicitSessionName(filePath);
+  return {
+    ...(title ? { title } : {}),
+    ...(descriptor?.model ? { model: descriptor.model } : {}),
+    ...(descriptor?.thinkingOptionId ? { thinkingOptionId: descriptor.thinkingOptionId } : {}),
+  };
+}
+
+// The preview only samples the head and tail, and Pi's RPC omits autoTitle.
+async function readExplicitSessionName(filePath: string): Promise<string | null> {
+  const file = await open(filePath, "r").catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  });
+  if (!file) return null;
+  let title: string | null = null;
+  try {
+    for await (const line of file.readLines()) {
+      if (!line.includes("session_info")) continue;
+      const entry = parseJsonRecord(line);
+      title = explicitSessionName(entry) ?? title;
+    }
+    return title;
+  } finally {
+    await file.close();
+  }
 }
 
 async function resolvePiSessionsDir(options: PiSessionDescriptorOptions): Promise<string> {
@@ -309,7 +333,7 @@ async function readPiSessionDescriptor({
   reader = sessionFileReader,
   matchesCwd,
 }: PiSessionDescriptorReadOptions): Promise<PiSessionDescriptor | null> {
-  const headChunk = await reader.readHead(filePath);
+  const headChunk = await reader.readHead(filePath, HEAD_BYTES);
   if (!headChunk) return null;
   const header = parseSessionHeader(headChunk.split(/\r?\n/u, 1)[0]?.trim() ?? "");
   if (!header) return null;
@@ -319,7 +343,14 @@ async function readPiSessionDescriptor({
   const tail = await reader.readTail(filePath).catch(() => "");
   const tailInfo = parseSessionTail(tail);
   const headInfo = parseSessionHeadFromChunk(headChunk);
-  const title = tailInfo.title ?? headInfo.title ?? headInfo.firstUserMessage;
+  // Pi can store the entire system prompt before the first user message.
+  // Widen the preview only for matching sessions that filled the initial window.
+  let preview = headInfo;
+  if (!headInfo.firstUserMessage && Buffer.byteLength(headChunk) >= HEAD_BYTES) {
+    const extended = await reader.readHead(filePath, PREVIEW_SCAN_BYTES);
+    if (extended) preview = parseSessionHeadFromChunk(extended);
+  }
+  const title = tailInfo.title ?? preview.title ?? preview.firstUserMessage;
   const model = tailInfo.model ?? headInfo.model;
   const thinkingOptionId = tailInfo.thinkingOptionId ?? headInfo.thinkingOptionId;
   const lastActivityAt =
@@ -328,7 +359,7 @@ async function readPiSessionDescriptor({
   return {
     cwd: header.cwd,
     title,
-    firstUserMessage: headInfo.firstUserMessage,
+    firstUserMessage: preview.firstUserMessage,
     lastUserMessage: tailInfo.lastUserMessage,
     lastActivityAt,
     model,
@@ -336,18 +367,11 @@ async function readPiSessionDescriptor({
   };
 }
 
-function toPiImportSessionConfig(descriptor: PiSessionDescriptor): PiImportSessionConfig {
-  return {
-    ...(descriptor.model ? { model: descriptor.model } : {}),
-    ...(descriptor.thinkingOptionId ? { thinkingOptionId: descriptor.thinkingOptionId } : {}),
-  };
-}
-
-async function readHeadChunk(filePath: string): Promise<string | null> {
+async function readHeadChunk(filePath: string, maxBytes: number): Promise<string | null> {
   const handle = await open(filePath, "r").catch(() => null);
   if (!handle) return null;
   try {
-    const buffer = Buffer.alloc(HEAD_BYTES);
+    const buffer = Buffer.alloc(maxBytes);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     if (bytesRead <= 0) return null;
     return buffer.subarray(0, bytesRead).toString("utf8");
@@ -368,9 +392,7 @@ function parseSessionHeadFromChunk(chunk: string): PiSessionHead {
     const entry = parseJsonRecord(rawLine.trim());
     if (!entry) continue;
 
-    if (entry.type === "session_info") {
-      title = readNonEmptyString(entry.name) ?? title;
-    }
+    title = explicitSessionName(entry) ?? title;
     model = extractModel(entry) ?? model;
     thinkingOptionId = extractThinkingOptionId(entry) ?? thinkingOptionId;
 
@@ -436,9 +458,7 @@ function parseSessionTail(tail: string): PiSessionTail {
     const entry = parseJsonRecord(lines[index].trim());
     if (!entry) continue;
 
-    if (!title && entry.type === "session_info") {
-      title = readNonEmptyString(entry.name);
-    }
+    title ??= explicitSessionName(entry);
     if (!model) {
       model = extractModel(entry);
     }
@@ -509,6 +529,12 @@ function parseJsonRecord(line: string): Record<string, unknown> | null {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function explicitSessionName(entry: Record<string, unknown> | null): string | null {
+  return entry?.type === "session_info" && entry.autoTitle !== true
+    ? readNonEmptyString(entry.name)
+    : null;
 }
 
 function readNonEmptyString(value: unknown): string | null {

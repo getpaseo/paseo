@@ -1,6 +1,6 @@
 import { buildPluginSettingsRoute } from "./settings/routes";
 import { router } from "expo-router";
-import { useCallback } from "react";
+import { createContext, createElement, useCallback, useContext, type ReactNode } from "react";
 import type {
   PluginOpenScreenInput,
   PluginPanelLocation,
@@ -66,15 +66,33 @@ export function openPluginScreen(input: {
   });
 }
 
+const PluginNavigateContext = createContext<((route: string) => void) | undefined>(undefined);
+
+/** Supplies a boundary navigation handler for tests or hosts outside the root router. */
+export function PluginNavigateProvider({
+  navigate,
+  children,
+}: {
+  navigate?: (route: string) => void;
+  children: ReactNode;
+}) {
+  return createElement(PluginNavigateContext.Provider, { value: navigate }, children);
+}
+
+export function usePluginNavigate(): ((route: string) => void) | undefined {
+  return useContext(PluginNavigateContext);
+}
+
 export function usePluginOpenScreen(
   plugin: InstalledPlugin | null,
 ): (input: PluginOpenScreenInput) => void {
+  const navigate = usePluginNavigate();
   return useCallback(
     (screen: PluginOpenScreenInput) => {
       if (!plugin) throw new Error("Plugin is unavailable");
-      openPluginScreen({ plugin, screen });
+      openPluginScreen({ plugin, screen, navigate });
     },
-    [plugin],
+    [navigate, plugin],
   );
 }
 

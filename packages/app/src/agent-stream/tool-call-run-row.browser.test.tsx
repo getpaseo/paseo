@@ -1,3 +1,6 @@
+import { StyleSheet } from "react-native-unistyles";
+import { toCssColor } from "@/test/highlight-dom";
+import { within } from "@testing-library/dom";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -225,4 +228,90 @@ describe("ToolCallRunRow", () => {
     expect(headerBefore.textContent).toContain("Ran 1 command");
     expect(headerBefore.textContent).not.toContain("git status");
   });
+});
+
+function expandRow(
+  render: (expansion: ReturnType<typeof createToolCallExpansion>) => React.ReactNode,
+) {
+  const expansion = createToolCallExpansion();
+  act(() =>
+    root.render(
+      <QueryClientProvider client={queryClient}>
+        <ToolCallSheetProvider>
+          <ToolCallExpansionContext.Provider value={expansion}>
+            <div style={CONTAINER_STYLE}>{render(expansion)}</div>
+          </ToolCallExpansionContext.Provider>
+        </ToolCallSheetProvider>
+      </QueryClientProvider>,
+    ),
+  );
+  const header = container.querySelector<HTMLElement>('[role="button"]')!;
+  act(() => header.click());
+  return header;
+}
+
+function expectSingleFrame(header: HTMLElement) {
+  // Sample the panels at the seam, above any controls inside the detail.
+  const rect = header.getBoundingClientRect();
+  const panels = document
+    .elementsFromPoint(rect.left + rect.width / 2, rect.bottom + 2)
+    .filter((node) => container.contains(node) && node.getBoundingClientRect().top >= rect.bottom);
+  const borders = panels
+    .map((node) => getComputedStyle(node))
+    .filter((style) => style.borderLeftWidth !== "0px");
+  expect(borders).toHaveLength(1);
+  expect(borders[0].borderLeftWidth).toBe("1px");
+  expect(borders[0].borderRightWidth).toBe("1px");
+  for (const panel of panels) {
+    expect(getComputedStyle(panel).borderTopLeftRadius).toBe("0px");
+    expect(getComputedStyle(panel).borderTopRightRadius).toBe("0px");
+  }
+}
+
+it("draws one frame below the expanded Thinking header", () => {
+  const header = expandRow((expansion) => (
+    <ToolCallRunRow
+      item={thoughtCall("thought", "Checking release notes")}
+      group={undefined}
+      isGroupExpanded={false}
+      isLastInSequence
+      autoExpandReasoning={false}
+      onGroupExpandedChange={expansion.setGroupExpanded}
+    />
+  ));
+  expect(container.textContent).toContain("Checking release notes");
+  expectSingleFrame(header);
+});
+
+const readDetail = { type: "read", filePath: "notes.txt", content: "Release notes" } as const;
+const failedDetail = { type: "unknown", input: { text: "Hello" }, output: null } as const;
+it("draws one frame below the expanded Read header", () => {
+  const header = expandRow(() => (
+    <ToolCall
+      itemId="read"
+      toolName="Read"
+      status="completed"
+      detail={readDetail}
+      isLastInSequence
+    />
+  ));
+  expect(container.textContent).toContain("Release notes");
+  expectSingleFrame(header);
+});
+
+it("keeps the inline error heading and message in the destructive color", () => {
+  expandRow(() => (
+    <ToolCall
+      itemId="failed"
+      toolName="Probe"
+      status="failed"
+      error="Request failed"
+      detail={failedDetail}
+      isLastInSequence
+    />
+  ));
+  const expected = StyleSheet.create((theme) => ({ error: { color: theme.colors.destructive } }));
+  const color = toCssColor(container, expected.error.color);
+  expect(getComputedStyle(within(container).getByText("Error")).color).toBe(color);
+  expect(getComputedStyle(within(container).getByText("Request failed")).color).toBe(color);
 });

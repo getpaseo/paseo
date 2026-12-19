@@ -214,7 +214,12 @@ async function createUnobservedWorkspace(journeyOptions?: {
       onSnapshotUpdated: service.onSnapshotUpdated.bind(service),
       getSnapshot: async (
         snapshotCwd: string,
-        readOptions: { force: true; afterInFlight?: boolean; reason: string },
+        readOptions: {
+          force: true;
+          includeForge: boolean;
+          afterInFlight?: boolean;
+          reason: string;
+        },
       ) => {
         if (changeBeforeArchiveRead && readOptions.reason === "auto-archive-on-merge") {
           changeBeforeArchiveRead = false;
@@ -270,7 +275,11 @@ async function createUnobservedWorkspace(journeyOptions?: {
     },
     observe: async (state: PullRequestState) => {
       observation = pullRequest("workspace", state);
-      const snapshot = await service.getSnapshot(cwd, { force: true, reason: "workspace-journey" });
+      const snapshot = await service.getSnapshot(cwd, {
+        force: true,
+        includeForge: true,
+        reason: "workspace-journey",
+      });
       expect(snapshot.forge.pullRequest?.state).toBe(state);
       await settleObservation();
       return snapshot;
