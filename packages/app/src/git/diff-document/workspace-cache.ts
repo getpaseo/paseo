@@ -34,11 +34,14 @@ export interface DiffTypographyResource {
 export interface DiffDocumentWorkspaceCache {
   buildModel(input: Omit<BuildDiffDocumentModelInput, "reuseFrom">): DiffDocumentModel;
   typography(input: TypographyResourceInput): DiffTypographyResource;
+}
+
+export interface DiffDocumentWorkspaceCacheOwner extends DiffDocumentWorkspaceCache {
   /** Drops every cached model and typography resource. */
   clear(): void;
 }
 
-export function createDiffDocumentWorkspaceCache(): DiffDocumentWorkspaceCache {
+export function createDiffDocumentWorkspaceCache(): DiffDocumentWorkspaceCacheOwner {
   let variants: ModelVariant[] = [];
   const typographyResources = new Map<string, DiffTypographyResource>();
 

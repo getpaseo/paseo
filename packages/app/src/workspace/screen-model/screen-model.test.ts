@@ -7,7 +7,7 @@ import {
   findPaneById,
   findPaneContainingTab,
 } from "@/stores/workspace-layout-store";
-import type { DiffDocumentWorkspaceCache } from "@/git/diff-document/workspace-cache";
+import { createTestDiffFile, createTestDiffModelInput } from "@/git/diff-document/testing";
 import type { BulkCloseScope } from "@/workspace-tabs/close";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
 import { workspaceRef } from "@/workspace/ref";
@@ -2057,57 +2057,12 @@ const INITIAL_SCRIPT_STATE_SHAPE = {
 };
 
 describe("WorkspaceScreenModel resource caches", () => {
-  const typography = { family: "monospace", size: 12, lineHeight: 18 };
-  const diffInput: Parameters<DiffDocumentWorkspaceCache["buildModel"]>[0] = {
-    files: [
-      {
-        path: "src/a.ts",
-        isNew: false,
-        isDeleted: false,
-        additions: 1,
-        deletions: 0,
-        hunks: [
-          {
-            oldStart: 1,
-            oldCount: 0,
-            newStart: 1,
-            newCount: 1,
-            lines: [{ type: "add", content: "const answer = 42;" }],
-          },
-        ],
-      },
-    ],
-    collapsedFilePaths: new Set(),
-    layout: "unified",
-    wrapLines: false,
-    viewportWidth: 800,
-    typography,
-    measureText: { measure: (text) => text.length * 8 },
-    palette: {
-      surface: "#000",
-      headerSurface: "#111",
-      border: "#222",
-      foreground: "#fff",
-      foregroundMuted: "#aaa",
-      addition: "green",
-      deletion: "red",
-      additionBackground: "#010",
-      deletionBackground: "#100",
-      emptyBackground: "#111",
-      selection: "blue",
-      headerActiveSurface: "#222",
-      headerBorder: "#333",
-      statusSuccess: "green",
-      statusDanger: "red",
-      statusWarning: "orange",
-      syntax: {},
-    },
-    labels: { binary: "Binary", tooLarge: "Too large" },
-  };
+  const measureText = { measure: (text: string) => text.length * 8 };
+  const diffInput = createTestDiffModelInput([createTestDiffFile()], measureText);
   const typographyInput = {
-    typography,
+    typography: diffInput.typography,
     load: async () => {},
-    createMeasurer: () => diffInput.measureText,
+    createMeasurer: () => measureText,
   };
 
   function createCachingModel(workspaceId: string) {
@@ -2128,10 +2083,10 @@ describe("WorkspaceScreenModel resource caches", () => {
       modelA.diffDocuments.typography(typographyInput),
     );
 
-    modelA.tabMeasurements.set("working_diff", { label: "Changes", width: 60 });
-    expect(modelB.tabMeasurements.has("working_diff")).toBe(false);
-    modelB.tabMeasurements.set("working_diff", { label: "Changes", width: 90 });
-    expect(modelA.tabMeasurements.get("working_diff")?.width).toBe(60);
+    modelA.tabMeasurements.record("working_diff", { label: "Changes", width: 60 });
+    expect(modelB.tabMeasurements.read().has("working_diff")).toBe(false);
+    modelB.tabMeasurements.record("working_diff", { label: "Changes", width: 90 });
+    expect(modelA.tabMeasurements.read().get("working_diff")?.width).toBe(60);
   });
 
   it("drops its diff documents and tab widths on dispose and leaves other workspaces alone", () => {
@@ -2140,15 +2095,17 @@ describe("WorkspaceScreenModel resource caches", () => {
     const documentA = modelA.diffDocuments.buildModel(diffInput);
     const typographyA = modelA.diffDocuments.typography(typographyInput);
     const documentB = modelB.diffDocuments.buildModel(diffInput);
-    modelA.tabMeasurements.set("working_diff", { label: "Changes", width: 60 });
-    modelB.tabMeasurements.set("working_diff", { label: "Changes", width: 90 });
+    modelA.tabMeasurements.record("working_diff", { label: "Changes", width: 60 });
+    modelB.tabMeasurements.record("working_diff", { label: "Changes", width: 90 });
 
     modelA.dispose();
 
-    expect(modelA.tabMeasurements.size).toBe(0);
+    expect(modelA.tabMeasurements.read().size).toBe(0);
+    modelA.tabMeasurements.record("working_diff", { label: "Changes", width: 60 });
+    expect(modelA.tabMeasurements.read().size).toBe(0);
     expect(modelA.diffDocuments.buildModel(diffInput)).not.toBe(documentA);
     expect(modelA.diffDocuments.typography(typographyInput)).not.toBe(typographyA);
     expect(modelB.diffDocuments.buildModel(diffInput)).toBe(documentB);
-    expect(modelB.tabMeasurements.get("working_diff")?.width).toBe(90);
+    expect(modelB.tabMeasurements.read().get("working_diff")?.width).toBe(90);
   });
 });

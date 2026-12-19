@@ -8,13 +8,8 @@ import { createWorkspaceDialogs, type WorkspaceDialogs } from "./dialogs";
 import type { WorkspaceHostPort, WorkspaceScreenLive } from "./host";
 import { createMountedTabs, type MountedTabs } from "./mounted-tabs";
 import { createScriptOperations, type ScriptOperations } from "./script-operations";
+import { createTabMeasurements, type TabMeasurements } from "./tab-measurements";
 import type { TerminalCreateView } from "./terminal-create-queue";
-
-/** The measured width of one tab chip label. It is stale once `label` no longer matches the tab. */
-export interface WorkspaceTabLabelMeasurement {
-  readonly label: string;
-  readonly width: number;
-}
 
 export interface WorkspaceScreenModel {
   readonly workspace: WorkspaceRef;
@@ -29,11 +24,8 @@ export interface WorkspaceScreenModel {
   readonly mountedTabs: MountedTabs;
   /** Parsed diff documents and typography resources. File paths repeat across workspaces. */
   readonly diffDocuments: DiffDocumentWorkspaceCache;
-  /**
-   * Tab chip label widths by tab key, shared by every tab row so a remounted row lays out on its
-   * first frame. Tab keys repeat across workspaces.
-   */
-  readonly tabMeasurements: Map<string, WorkspaceTabLabelMeasurement>;
+  /** Measured tab chip label widths, shared by every tab row of this workspace. */
+  readonly tabMeasurements: TabMeasurements;
   /**
    * Publishes what the mounted screen's hooks know. Commands read it when they run. Returns the
    * unbind function, which only unbinds the same `live` object.
@@ -53,7 +45,7 @@ export function createWorkspaceScreenModel(
   const scripts = createScriptOperations(workspace, host, commands.tabs);
   const mountedTabs = createMountedTabs();
   const diffDocuments = createDiffDocumentWorkspaceCache();
-  const tabMeasurements = new Map<string, WorkspaceTabLabelMeasurement>();
+  const tabMeasurements = createTabMeasurements();
   return {
     workspace,
     commands,
@@ -83,8 +75,11 @@ export function createWorkspaceScreenModel(
       viewTerminal: scripts.viewTerminal,
     },
     mountedTabs: { open: mountedTabs.open },
-    diffDocuments,
-    tabMeasurements,
+    diffDocuments: {
+      buildModel: diffDocuments.buildModel,
+      typography: diffDocuments.typography,
+    },
+    tabMeasurements: { read: tabMeasurements.read, record: tabMeasurements.record },
     bindScreen(next) {
       screenLive = next;
       return () => {
@@ -99,7 +94,7 @@ export function createWorkspaceScreenModel(
       scripts.dispose();
       mountedTabs.dispose();
       diffDocuments.clear();
-      tabMeasurements.clear();
+      tabMeasurements.dispose();
       dispose();
     },
   };

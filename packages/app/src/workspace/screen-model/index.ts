@@ -29,6 +29,7 @@ export type {
 } from "./internal/host";
 export type { MountedTabs, MountedTabSet, MountedTabsInput } from "./internal/mounted-tabs";
 export type { Readable } from "./internal/readable";
+export type { TabLabelMeasurement, TabMeasurements } from "./internal/tab-measurements";
 export type {
   ScriptObservation,
   ScriptOperations,
@@ -40,11 +41,7 @@ export type {
   TerminalCreateState,
   TerminalCreateView,
 } from "./internal/terminal-create-queue";
-export {
-  createWorkspaceScreenModel,
-  type WorkspaceScreenModel,
-  type WorkspaceTabLabelMeasurement,
-} from "./internal/model";
+export { createWorkspaceScreenModel, type WorkspaceScreenModel } from "./internal/model";
 export { createWorkspaceScreenModels, type WorkspaceScreenModels } from "./internal/models";
 export { createWorkspaceHostPort } from "./internal/production-host";
 export { useWorkspaceScreenModels } from "./internal/use-workspace-screen-models";

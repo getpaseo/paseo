@@ -103,7 +103,7 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { usePostUnarchiveRevealHold } from "@/screens/workspace/post-unarchive-reveal-holds";
 import { useWorkspaceScreenModel } from "@/workspace/context";
-import type { WorkspaceTabLabelMeasurement } from "@/workspace/screen-model";
+import type { TabLabelMeasurement } from "@/workspace/screen-model";
 
 const DROPDOWN_WIDTH = 220;
 const DEFAULT_INLINE_ADD_BUTTON_RESERVED_WIDTH = 36;
@@ -498,7 +498,7 @@ function workspaceTabLabelSignature(labels: WorkspaceTabLabel[]): string {
 
 function completeWorkspaceTabLabelWidths(
   labels: WorkspaceTabLabel[],
-  measurements: Map<string, WorkspaceTabLabelMeasurement>,
+  measurements: Map<string, TabLabelMeasurement>,
 ): number[] | null {
   const widths: number[] = [];
   for (const { key, label, modified } of labels) {
@@ -1154,14 +1154,7 @@ function buildWorkspaceTabLayoutMetrics(input: {
 
 function useTabLabelMeasurements(expectedTabKeys: ReadonlySet<string>) {
   const { tabMeasurements } = useWorkspaceScreenModel();
-  const [labelMeasurements, setLabelMeasurements] = useState(() => new Map(tabMeasurements));
-
-  useLayoutEffect(() => {
-    // Merge this row's measurements without clearing the widths other rows cached.
-    for (const [key, value] of labelMeasurements) {
-      tabMeasurements.set(key, value);
-    }
-  }, [tabMeasurements, labelMeasurements]);
+  const [labelMeasurements, setLabelMeasurements] = useState(() => tabMeasurements.read());
 
   useEffect(() => {
     setLabelMeasurements((current) => {
@@ -1183,6 +1176,7 @@ function useTabLabelMeasurements(expectedTabKeys: ReadonlySet<string>) {
       if (width <= 0) {
         return;
       }
+      tabMeasurements.record(key, { label, width });
       setLabelMeasurements((current) => {
         const measurement = current.get(key);
         if (measurement?.label === label && measurement.width === width) {
@@ -1193,7 +1187,7 @@ function useTabLabelMeasurements(expectedTabKeys: ReadonlySet<string>) {
         return next;
       });
     },
-    [],
+    [tabMeasurements],
   );
 
   return { labelMeasurements, handleTabLabelLayout };
@@ -1204,7 +1198,7 @@ function useWorkspaceTabTrackSnapshot(input: {
   tabLabels: WorkspaceTabLabel[];
   tabLabelSignature: string;
   tabsContainerWidth: number;
-  labelMeasurements: Map<string, WorkspaceTabLabelMeasurement>;
+  labelMeasurements: Map<string, TabLabelMeasurement>;
 }): WorkspaceTabTrackSnapshot | null {
   const { tabs, tabLabels, tabLabelSignature, tabsContainerWidth, labelMeasurements } = input;
   const [retainedTrackSnapshot, setRetainedTrackSnapshot] =
