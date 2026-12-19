@@ -673,31 +673,48 @@ describe("AgentStorage", () => {
     expect(record?.archivedAt).toBe("2025-01-03T00:00:00.000Z");
   });
 
-  // Regression seam for queue-poisoning: a writer that signals when a write
-  // starts and can be told to reject the next write. The real atomic writer
-  // is wrapped so successful writes still land on disk for read-back checks.
+  // Regression seam for queue-poisoning: a writer whose next write can be
+  // gated. `gateNextWrite()` arms ONE write: its `started` promise resolves
+  // when that write begins (never on earlier seed writes), and the write
+  // stays pending until the test calls `fail()` (rejects it) or `release()`
+  // (lets it land through the real atomic writer). Tests therefore observe
+  // and control the exact interleaving instead of racing microtasks.
   function createControlledWriter() {
-    let startedResolve: (() => void) | null = null;
-    let rejectNext = false;
-    const started = new Promise<void>((resolve) => {
-      startedResolve = resolve;
-    });
+    interface GatedWrite {
+      started: Promise<void>;
+      fail: () => void;
+      release: () => void;
+    }
+    let armed: { gate: GatedWrite; promise: Promise<void>; resolveStarted: () => void } | null =
+      null;
     return {
-      started,
-      failNextWrite() {
-        rejectNext = true;
-      },
-      disarm() {
-        rejectNext = false;
+      gateNextWrite(): GatedWrite {
+        let resolveStarted!: () => void;
+        let resolveGate!: () => void;
+        let rejectGate!: (error: Error) => void;
+        const started = new Promise<void>((resolve) => {
+          resolveStarted = resolve;
+        });
+        const promise = new Promise<void>((resolve, reject) => {
+          resolveGate = resolve;
+          rejectGate = reject;
+        });
+        const gate: GatedWrite = {
+          started,
+          fail: () => rejectGate(new Error("Simulated write failure")),
+          release: () => resolveGate(),
+        };
+        armed = { gate, promise, resolveStarted };
+        return gate;
       },
       writeRecord: async (filePath: string, record: StoredAgentRecord) => {
-        if (rejectNext) {
-          rejectNext = false;
-          startedResolve?.();
-          throw new Error("Simulated write failure");
+        if (armed) {
+          const current = armed;
+          armed = null;
+          current.resolveStarted();
+          await current.promise;
         }
         await writeJsonFileAtomic(filePath, record);
-        startedResolve?.();
       },
     };
   }
@@ -709,7 +726,9 @@ describe("AgentStorage", () => {
     const cwd = "/tmp/b2project";
     await controlled.applySnapshot(createManagedAgent({ id: agentId, cwd }), { title: "Seed" });
 
-    writer.failNextWrite();
+    // Gate the FIRST title write: it starts, stays pending, then fails. The
+    // second snapshot queues behind it and must still land.
+    const gated = writer.gateNextWrite();
     const first = controlled.applySnapshot(
       createManagedAgent({
         id: agentId,
@@ -719,7 +738,7 @@ describe("AgentStorage", () => {
       }),
       { title: "First" },
     );
-    await writer.started;
+    await gated.started;
     const second = controlled.applySnapshot(
       createManagedAgent({
         id: agentId,
@@ -730,6 +749,7 @@ describe("AgentStorage", () => {
       { title: "Second" },
     );
 
+    gated.fail();
     await expect(first).rejects.toThrow("Simulated write failure");
     await expect(second).resolves.toBeUndefined();
     await controlled.flush();
@@ -748,7 +768,11 @@ describe("AgentStorage", () => {
     await controlled.applySnapshot(createManagedAgent({ id: agentId, cwd }), { title: "Seed" });
     const recordPath = findRecordFile(storagePath, agentId);
 
-    writer.failNextWrite();
+    // The doomed write STARTS (already inside the writer) before remove()
+    // fences: the fence cannot skip it, so it runs to its rejection and
+    // remove()'s caught tail must absorb it. Restoring the old uncaught
+    // wait here makes remove() reject and this test fail.
+    const gated = writer.gateNextWrite();
     const failing = controlled.applySnapshot(
       createManagedAgent({
         id: agentId,
@@ -758,19 +782,14 @@ describe("AgentStorage", () => {
       }),
       { title: "Doomed" },
     );
-    // remove() fences the agent, then awaits the pending write's caught
-    // tail. The doomed mutation re-checks the fence when it runs and is
-    // skipped without reaching the writer (the writer-failure leg is
-    // covered by the successor test above, where the write runs unfenced).
-    // Removal must still complete and unlink the seeded record.
-    const failingOutcome = failing.then(
-      () => "resolved",
-      () => "rejected",
-    );
-    const removal = controlled.remove(agentId);
+    await gated.started;
 
+    const failingRejects = expect(failing).rejects.toThrow("Simulated write failure");
+    const removal = controlled.remove(agentId);
+    gated.fail();
+
+    await failingRejects;
     await expect(removal).resolves.toBeUndefined();
-    await expect(failingOutcome).resolves.toBe("resolved");
 
     expect(existsSync(recordPath)).toBe(false);
     await expect(controlled.get(agentId)).resolves.toBeNull();
@@ -789,7 +808,6 @@ describe("AgentStorage", () => {
     await expect(controlled.get(agentId)).resolves.toBeNull();
     expect(existsSync(recordPath)).toBe(false);
 
-    writer.disarm();
     await controlled.upsert({ ...record, id: "agent-after-remove" });
     await expect(controlled.get("agent-after-remove")).resolves.toMatchObject({
       id: "agent-after-remove",
