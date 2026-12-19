@@ -56,7 +56,7 @@ describe("checkout git diff batching", () => {
     expect(result.diff).toContain("file-19.txt");
     const metrics = stopGitCommandMetrics();
     expect(
-      metrics.commands.filter(({ args }) => args[0] === "diff" && args.includes("--")),
+      metrics.commands.filter(({ args }) => args.includes("diff") && args.includes("--")),
     ).toHaveLength(1);
   });
 

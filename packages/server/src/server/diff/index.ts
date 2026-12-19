@@ -488,6 +488,7 @@ function diffError(error: unknown): DiffError {
   };
 }
 
+export { DiffReadError } from "./git.js";
 export { DiffSession } from "./session.js";
 
 function endpointKey(endpoint: DiffEndpoint): string[] {

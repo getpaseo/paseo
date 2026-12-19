@@ -1,3 +1,4 @@
+import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment, QueuedProviderSwitch } from "@getpaseo/protocol/messages";
 import type { AgentPromptSource } from "./envelope.js";
 
@@ -15,6 +16,8 @@ export interface PersistedQueuedMessage {
   text: string;
   attachments: AgentAttachment[];
   source: AgentPromptSource | null;
+  /** The account that sent a person's message. Absent for agents and the daemon itself. */
+  author?: UserMessageAuthor;
   sessionMode?: string;
   /** The recipient moves to this provider before the message runs there, alone. */
   providerSwitch?: QueuedProviderSwitch;
@@ -30,7 +33,10 @@ export interface PersistedQueuedMessage {
 export type EnqueueStoreInput = Omit<
   PersistedQueuedMessage,
   "seq" | "state" | "dispatchAttemptedAt"
->;
+> & {
+  /** Insert immediately before this queued item when present, preserving its position. */
+  insertBeforeId?: string;
+};
 
 export type EnqueueStoreResult =
   | { status: "inserted"; record: PersistedQueuedMessage }
@@ -70,6 +76,8 @@ export interface AgentMessageQueueStore {
   ): Promise<PersistedQueuedMessage[]>;
   revertDispatching(recipientId: string, ids: readonly string[]): Promise<void>;
   markHeld(recipientId: string): Promise<PersistedQueuedMessage[]>;
+  clearHeld(recipientId: string): Promise<void>;
+  clearUrgency(recipientId: string, ids: readonly string[]): Promise<void>;
   promote(
     recipientId: string,
     targetId: string,

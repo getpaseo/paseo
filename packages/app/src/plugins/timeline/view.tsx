@@ -1,10 +1,13 @@
 import type { PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
-import React, { type ComponentType, useMemo } from "react";
+import React, { type ComponentType, type CSSProperties, useMemo } from "react";
 import { Text } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
+import { MarkdownOccurrenceContext } from "@/components/markdown/occurrence-context";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
+import { isWeb } from "@/constants/platform";
+import { useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { PluginTimelineStreamItem } from "@/types/stream";
 import { useInstalledPlugin } from "../registry";
@@ -14,6 +17,10 @@ import { toPluginTheme } from "../theme";
 import { resolvePluginPlatform } from "../platform";
 
 const pluginThemeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });
+
+// React Native Web's word-wrap: break-word leaves long tokens in the flex minimum size.
+// Inherit breaks that count toward that size, without adding another layout box.
+const webTimelineTextStyle: CSSProperties = { display: "contents", wordBreak: "break-word" };
 
 function TimelineItemUnavailable() {
   return <Text style={styles.unavailable}>Plugin timeline item unavailable.</Text>;
@@ -51,14 +58,21 @@ function PluginTimelineItemBody({
     (candidate) => candidate.kind === item.itemKind && candidate.version === item.version,
   );
   const parsed = parseRendererData(renderer, item.data);
-  const client = useHostRuntimeClient(serverId);
   const compact = useIsCompactFormFactor();
   const hosts = useHosts();
   const hostLabel = hosts.find((host) => host.serverId === serverId)?.label ?? serverId;
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
+  const itemTimestampMs = item.timestamp.getTime();
+  const occurrenceContext = useMemo(
+    () => ({
+      occurrenceKey: createAssistantImageOccurrenceKey({ agentId, itemId: item.id }),
+      itemTimestampMs,
+    }),
+    [agentId, item.id, itemTimestampMs],
+  );
 
-  if (!plugin || !renderer || !parsed || !client) {
+  if (!plugin || !renderer || !parsed) {
     return <TimelineItemUnavailable />;
   }
 
@@ -76,10 +90,13 @@ function PluginTimelineItemBody({
       data: parsed.data,
     },
   };
+  const content = <Component {...props} />;
   return (
     <SurfaceErrorBoundary installation={plugin} resetKey={item.data} Surface={Component}>
       <PluginInstallationProvider plugin={plugin}>
-        <Component {...props} />
+        <MarkdownOccurrenceContext.Provider value={occurrenceContext}>
+          {isWeb ? <div style={webTimelineTextStyle}>{content}</div> : content}
+        </MarkdownOccurrenceContext.Provider>
       </PluginInstallationProvider>
     </SurfaceErrorBoundary>
   );

@@ -1,4 +1,4 @@
-import { useId, useMemo } from "react";
+import { useMemo } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { DensityIcon } from "@/components/ui/density-icon";
@@ -19,8 +19,8 @@ import {
 import type { ComposerControlPresentation } from "@/composer/agent-controls/layout";
 import { getAgentControlHintKey, getFeatureHighlightColor } from "@/composer/agent-controls/utils";
 
-import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { useActionHandler } from "@/actions";
+import { useShortcutKeys } from "@/keyboard";
 import { useComposerInput } from "@/composer/session";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { resolveNextChoiceId } from "./mode";
@@ -89,33 +89,28 @@ export function useModelPickerShortcut(disabled: boolean) {
   const action =
     isActiveComposer && !disabled && input
       ? {
-          id: "message-input.model-toggle" as const,
+          id: "paseo/message-input.model-toggle",
           canOpen: input.isFocused,
         }
       : undefined;
-  const keys = useShortcutKeys(action ? "toggle-model-picker" : null);
+  const keys = useShortcutKeys(action ? "paseo/message-input.model-toggle" : null);
   return { action, keys };
 }
 
 export function useEffortCycleShortcut(thinking: ThinkingControl | null, disabled: boolean) {
   const { isActiveComposer } = useComposerKeyboardScope();
   const input = useComposerInput();
-  const effortHandlerId = useId();
   const nextEffortId = resolveNextChoiceId(thinking?.options ?? [], thinking?.selectedId);
   const canCycleEffort = isActiveComposer && !disabled && nextEffortId !== null && input !== null;
-  useKeyboardActionHandler({
-    handlerId: effortHandlerId,
-    actions: ["message-input.effort-cycle"],
-    enabled: canCycleEffort,
-    isActive: input?.isFocused,
-    priority: 200,
-    handle: () => {
-      if (!thinking || nextEffortId === null) return false;
+  useActionHandler(
+    "paseo/message-input.effort-cycle",
+    () => {
+      if (!thinking || nextEffortId === null) return { handled: false };
       thinking.onSelect(nextEffortId);
-      return true;
     },
-  });
-  return useShortcutKeys(canCycleEffort ? "cycle-effort" : null);
+    { enabled: () => canCycleEffort && (input?.isFocused() ?? false) },
+  );
+  return useShortcutKeys(canCycleEffort ? "paseo/message-input.effort-cycle" : null);
 }
 
 /** The thinking select and the option controls, as the data `ComposerControl` draws. */

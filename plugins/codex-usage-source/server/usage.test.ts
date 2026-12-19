@@ -233,6 +233,7 @@ test("reports the Business individual limit as a window and a spend credits bala
     {
       id: "individual_limit_credits",
       label: "Spend credits",
+      shortLabel: "spend",
       used: 2500,
       remaining: 247500,
       limit: 250000,
@@ -604,7 +605,7 @@ test("a weekly pin means weekly after the provider moves it between slots", asyn
       report,
     };
     expect(resolvePinnedUsage([entry], preferences)).toMatchObject([
-      { windows: [{ key: "codex:account/weekly", percentText: "11%", shortLabel: "wk" }] },
+      { values: [{ key: "codex:account/weekly", valueText: "11%", shortLabel: "wk" }] },
     ]);
     // The old slot ID is ambiguous: do not silently retarget a saved Session pin.
     expect(
@@ -880,13 +881,39 @@ test("suppresses local Codex credentials for env-token overrides and wrapper com
       ),
     ).toEqual([expect.objectContaining({ key: "default-acct" })]);
 
-    // Session scope suppresses local disk fallback for Codex login env overrides and wrappers.
+    // Session scope suppresses local disk fallback for Codex login env overrides and wrappers,
+    // including when overrides arrive via scope.launch.env while scope.env is sanitized.
     for (const override of [
       { env: { CODEX_API_KEY: "sk-codex-key" } },
       { env: { CODEX_ACCESS_TOKEN: "at-codex-token" } },
       { env: { OPENAI_BASE_URL: "https://proxy.example.test/v1" } },
       {
         env: { OPENAI_BASE_URL: "https://proxy.example.test/v1", OPENAI_API_KEY: "sk-openai-key" },
+      },
+      {
+        launch: {
+          command: "codex",
+          args: [],
+          env: { HOME: home, CODEX_HOME: customDir, CODEX_API_KEY: "sk-codex-key" },
+        },
+      },
+      {
+        launch: {
+          command: "codex",
+          args: [],
+          env: { HOME: home, CODEX_HOME: customDir, CODEX_ACCESS_TOKEN: "at-codex-token" },
+        },
+      },
+      {
+        launch: {
+          command: "codex",
+          args: [],
+          env: {
+            HOME: home,
+            CODEX_HOME: customDir,
+            OPENAI_BASE_URL: "https://proxy.example.test/v1",
+          },
+        },
       },
       {
         launch: {
@@ -952,6 +979,82 @@ test("suppresses local Codex credentials for env-token overrides and wrapper com
         await discover({ kind: "global" }, { ...lookup, env: { HOME: home, ...envOverride } }),
       ).toEqual([]);
     }
+
+    // #11529: harmless flags on stock codex (e.g. --search, --no-alt-screen, -C) keep local usage auth.
+    for (const launch of [
+      { command: "codex", args: ["--search"], env: { HOME: home } },
+      {
+        command: "C:\\Users\\alice\\.local\\bin\\codex.exe",
+        args: ["--no-alt-screen", "-C", home],
+        env: { HOME: home },
+      },
+      {
+        command: "/opt/codex-nightly/codex",
+        args: ["--enable", "fast_mode", "--model", "gpt-5.4"],
+        env: { HOME: home },
+      },
+    ]) {
+      expect(
+        await discover({ kind: "session", provider: "codex", env: { HOME: home }, launch }, lookup),
+      ).toEqual([expect.objectContaining({ key: "default-acct" })]);
+      expect(await discover({ kind: "global", launch }, lookup)).toEqual([
+        expect.objectContaining({ key: "default-acct" }),
+      ]);
+    }
+
+    // Stock codex with account/config/provider-switching flags remains isolated.
+    for (const args of [
+      ["-c", "model_provider=azure"],
+      ["-cmodel_provider=azure"],
+      ["--config", "openai_base_url=https://proxy.example.test/v1"],
+      ["--config=profile=work"],
+      ["-p", "work"],
+      ["-pwork"],
+      ["--profile", "work"],
+      ["--profile=work"],
+      ["--oss"],
+      ["--local-provider", "ollama"],
+      ["--remote", "ws://127.0.0.1:9000"],
+      ["--remote-auth-token-env", "REMOTE_TOKEN"],
+      ["--startup-sign-out"],
+    ]) {
+      const launch = { command: "codex", args, env: { HOME: home } };
+      expect(
+        await discover({ kind: "session", provider: "codex", env: { HOME: home }, launch }, lookup),
+      ).toEqual([]);
+      expect(await discover({ kind: "global", launch }, lookup)).toEqual([]);
+    }
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+test("configured pi session scopes without a selected model discover tilde PI_CODING_AGENT_DIR accounts", async () => {
+  const home = await mkdtemp(join(tmpdir(), "usage-codex-pi-tilde-"));
+  try {
+    await mkdir(join(home, "pi-work"), { recursive: true });
+    await writeFile(
+      join(home, "pi-work", "auth.json"),
+      JSON.stringify({
+        "openai-codex": { type: "oauth", access: "pi-codex-token", accountId: "pi-codex-acct" },
+      }),
+    );
+    const lookup = { home: "/unused-default-home", env: {}, platform: "linux" as const };
+    const env = { HOME: home, PI_CODING_AGENT_DIR: "~/pi-work" };
+
+    expect(await discover({ kind: "session", provider: "pi", env }, lookup)).toEqual([
+      expect.objectContaining({
+        key: "pi-codex-acct",
+        provider: "pi",
+        input: { route: { store: "pi", path: join(home, "pi-work", "auth.json") } },
+      }),
+    ]);
+    expect(
+      await discover(
+        { kind: "session", provider: "pi", model: "anthropic/claude-opus-4-6", env },
+        lookup,
+      ),
+    ).toEqual([]);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

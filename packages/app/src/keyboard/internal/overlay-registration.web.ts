@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { overlays, type OverlayEntry, type KeyboardInputEvent } from "./overlays";
-import type { OverlayRegistration } from "./overlay-contract";
+import type { ResolvedOverlayRegistration } from "./overlay-contract";
 type WebOverlayKeyHandler = (event: KeyboardInputEvent) => boolean;
 
 /** A DOM element, or a component handle that knows how to focus itself (such as a text input). */
@@ -49,11 +49,28 @@ interface WebOverlayEntry {
   restoreFocus: FocusTarget | null;
   openerElement: Element | null;
   manageFocus: boolean;
+  initialFocus: "first-control" | "container";
+}
+
+const MAX_FOCUS_TRAP_BOUNCES = 4;
+
+interface ExternalFocusModal {
+  overlay: WebOverlayEntry;
+  modal: Element;
+}
+
+interface FocusTrapBurst {
+  overlay: WebOverlayEntry;
+  count: number;
 }
 
 const focusEntries = new WeakMap<OverlayEntry, WebOverlayEntry>();
+const activeWebEntries = new Set<WebOverlayEntry>();
 let webOverlayListenersAttached = false;
 let webOverlayFocusCheckQueued = false;
+let isEnforcingWebOverlayFocus = false;
+let yieldedExternalModal: ExternalFocusModal | null = null;
+let focusTrapBurst: FocusTrapBurst | null = null;
 
 interface RemoveWebOverlayOptions {
   restoreFocus?: boolean;
@@ -77,37 +94,146 @@ function getFocusableElements(scope: HTMLElement): HTMLElement[] {
 
   return Array.from(scope.querySelectorAll<HTMLElement>(selector)).filter(
     (element) =>
+      element.tabIndex >= 0 &&
       element.getAttribute("aria-hidden") !== "true" &&
       !element.hasAttribute("hidden") &&
       element.getClientRects().length > 0,
   );
 }
 
+function isPlainTabKey(event: KeyboardInputEvent): boolean {
+  return (
+    event.key === "Tab" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing
+  );
+}
+
+/**
+ * What Tab cycles through. A listbox holds focus itself while the arrow keys move through its
+ * options, so it comes first: a button inside it must not take focus, and Enter, on open.
+ */
+function getTabStops(scope: HTMLElement): HTMLElement[] {
+  const focusable = getFocusableElements(scope);
+  return scope.getAttribute("role") === "listbox" ? [scope, ...focusable] : focusable;
+}
+
 function focusFirstElement(scope: HTMLElement): void {
   const firstMenuItem = scope.querySelector<HTMLElement>(
     '[data-menu-item="true"]:not([data-menu-disabled="true"])',
   );
-  const first = firstMenuItem ?? getFocusableElements(scope)[0];
+  const first = firstMenuItem ?? getTabStops(scope)[0];
   (first ?? scope).focus();
 }
 
+function clearExternalFocusYield(entry?: WebOverlayEntry): void {
+  if (!entry || yieldedExternalModal?.overlay === entry) {
+    yieldedExternalModal = null;
+  }
+  if (!entry || focusTrapBurst?.overlay === entry) {
+    focusTrapBurst = null;
+  }
+}
+
+function isRegisteredOverlayModal(modal: Element): boolean {
+  for (const entry of activeWebEntries) {
+    const scope = entry.getScope();
+    if (scope && (modal === scope || modal.contains(scope) || scope.contains(modal))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findExternalAriaModal(target: EventTarget | null): Element | null {
+  if (typeof Element === "undefined" || !(target instanceof Element)) return null;
+  const modal = target.closest('[aria-modal="true"], dialog[open]');
+  if (!modal || isRegisteredOverlayModal(modal)) return null;
+  return modal;
+}
+
+function shouldYieldWebOverlayFocus(entry: WebOverlayEntry, target: EventTarget | null): boolean {
+  if (yieldedExternalModal?.overlay === entry) {
+    const { modal } = yieldedExternalModal;
+    if (
+      typeof document !== "undefined" &&
+      document.contains(modal) &&
+      target instanceof Node &&
+      modal.contains(target)
+    ) {
+      return true;
+    }
+    yieldedExternalModal = null;
+  }
+  return focusTrapBurst?.overlay === entry && focusTrapBurst.count >= MAX_FOCUS_TRAP_BOUNCES;
+}
+
+function recordFocusTrapAttempt(entry: WebOverlayEntry): void {
+  if (focusTrapBurst?.overlay === entry) {
+    focusTrapBurst.count += 1;
+    return;
+  }
+  const burst: FocusTrapBurst = { overlay: entry, count: 1 };
+  focusTrapBurst = burst;
+  window.setTimeout(() => {
+    if (focusTrapBurst === burst) {
+      focusTrapBurst = null;
+    }
+  }, 0);
+}
+
+function enforceFocusWithinOverlay(entry: WebOverlayEntry, scope: HTMLElement): void {
+  isEnforcingWebOverlayFocus = true;
+  try {
+    if (entry.initialFocus === "container") scope.focus();
+    else focusFirstElement(scope);
+  } finally {
+    isEnforcingWebOverlayFocus = false;
+  }
+  if (scope.contains(document.activeElement)) {
+    if (yieldedExternalModal?.overlay === entry) {
+      yieldedExternalModal = null;
+    }
+    return;
+  }
+  // An active external focus trap (e.g. a plugin's react-native-web Modal) synchronously moved
+  // focus back outside this scope; yield to that modal while it stays mounted and holds focus.
+  const externalModal = findExternalAriaModal(document.activeElement);
+  if (externalModal) {
+    yieldedExternalModal = { overlay: entry, modal: externalModal };
+  }
+}
+
 function handleWebOverlayFocus(event: FocusEvent): void {
+  if (isEnforcingWebOverlayFocus) return;
   const top = getTopWebOverlay();
   const scope = top?.getScope();
-  if (!top?.manageFocus || !scope || scope.contains(event.target as Node)) return;
-  if (webOverlayFocusCheckQueued) return;
+  if (!top?.manageFocus || !scope) return;
+  if (scope.contains(event.target as Node)) {
+    clearExternalFocusYield(top);
+    return;
+  }
+  if (shouldYieldWebOverlayFocus(top, event.target) || webOverlayFocusCheckQueued) return;
 
   // React can autofocus a child before its parent scope ref attaches. Defer
   // enforcement until the commit finishes so a newly mounted higher overlay
   // can register without the previous scope stealing the requested focus.
   webOverlayFocusCheckQueued = true;
   queueMicrotask(() => {
-    webOverlayFocusCheckQueued = false;
-    const currentTop = getTopWebOverlay();
-    const currentScope = currentTop?.getScope();
-    if (!currentTop?.manageFocus || !currentScope || currentScope.contains(document.activeElement))
-      return;
-    focusFirstElement(currentScope);
+    try {
+      const currentTop = getTopWebOverlay();
+      const currentScope = currentTop?.getScope();
+      if (
+        !currentTop?.manageFocus ||
+        !currentScope ||
+        currentScope.contains(document.activeElement)
+      ) {
+        return;
+      }
+      if (shouldYieldWebOverlayFocus(currentTop, document.activeElement)) return;
+      recordFocusTrapAttempt(currentTop);
+      enforceFocusWithinOverlay(currentTop, currentScope);
+    } finally {
+      webOverlayFocusCheckQueued = false;
+    }
   });
 }
 
@@ -126,11 +252,12 @@ function dispatchOverlayEntry(entry: WebOverlayEntry, event: KeyboardInputEvent)
   if (!scope) return top.getKeyHandler()(event);
 
   // An overlay that declares Tab owns it (the command center rotates its tabs); the focus trap
-  // only moves focus for overlays that leave Tab alone.
-  if (top.manageFocus && event.key === "Tab" && !top.getKeys().includes("Tab")) {
-    const focusable = getFocusableElements(scope);
-    const first = focusable[0];
-    const last = focusable[focusable.length - 1];
+  // only moves focus for overlays that leave plain Tab navigation alone. Modified chords such as
+  // Ctrl+Tab belong to shortcuts and must not wrap focus.
+  if (top.manageFocus && isPlainTabKey(event) && !top.getKeys().includes("Tab")) {
+    const tabStops = getTabStops(scope);
+    const first = tabStops[0];
+    const last = tabStops[tabStops.length - 1];
     const active = document.activeElement;
     const shouldWrapBackward = event.shiftKey && (!scope.contains(active) || active === first);
     const shouldWrapForward = !event.shiftKey && (!scope.contains(active) || active === last);
@@ -168,11 +295,13 @@ function detachWebOverlayListeners(): void {
 
 function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptions) => void {
   const registration: OverlayEntry = {
+    manageFocus: entry.manageFocus,
     getLayer: entry.getLayer,
     getKeys: entry.getKeys,
     onKeyDown: (event) => dispatchOverlayEntry(entry, event),
   };
   focusEntries.set(registration, entry);
+  activeWebEntries.add(entry);
   const remove = overlays.register(registration);
   attachWebOverlayListeners();
 
@@ -184,7 +313,7 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
       scope &&
       !scope.contains(document.activeElement)
     ) {
-      focusFirstElement(scope);
+      enforceFocusWithinOverlay(entry, scope);
     }
   });
 
@@ -199,6 +328,8 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
       removed = true;
       removedScope = entry.getScope();
       activeAtRemove = typeof document !== "undefined" ? document.activeElement : null;
+      activeWebEntries.delete(entry);
+      clearExternalFocusYield(entry);
       remove();
       topAfterRemove = overlays.getTop();
       detachWebOverlayListeners();
@@ -239,44 +370,46 @@ function addWebOverlay(entry: WebOverlayEntry): (options?: RemoveWebOverlayOptio
  * Only the highest painted overlay receives keyboard input. By default, focus is trapped
  * there and restored to the opener when it closes; hover surfaces preserve focus instead.
  */
-export function useOverlayRegistration({
+export function useOverlayKeys({
   active,
   layer,
   keys,
   onKeyDown,
-  manageFocus = true,
+  manageFocus,
+  initialFocus = "first-control",
   restoreFocusRef: preferredRestoreFocusRef,
-}: OverlayRegistration) {
+}: ResolvedOverlayRegistration) {
   const scopeRef = useRef<HTMLElement | null>(null);
   const keysRef = useRef(keys);
   keysRef.current = keys;
   const layerRef = useRef(layer);
   const keyHandlerRef = useRef(onKeyDown);
-  const capturedRestoreFocusRef = useRef<FocusTarget | null>(null);
-  const capturedOpenerElementRef = useRef<Element | null>(null);
+  const capturedFocusRef = useRef<Pick<WebOverlayEntry, "restoreFocus" | "openerElement"> | null>(
+    null,
+  );
   const removeEntryRef = useRef<((options?: RemoveWebOverlayOptions) => void) | null>(null);
   const detachedRemoveEntryRef = useRef<((options?: RemoveWebOverlayOptions) => void) | null>(null);
   const registeredRef = useRef(false);
   const activeRef = useRef(active);
-  const wasActiveRef = useRef(false);
 
   activeRef.current = active;
   layerRef.current = layer;
   keyHandlerRef.current = onKeyDown;
-  if (active && !wasActiveRef.current && typeof document !== "undefined") {
+  // The registered entry owns its copy through focus restoration, even after scope detach.
+  // A persistent trigger must not keep the previous workspace alive between openings.
+  if (!active || !manageFocus) {
+    capturedFocusRef.current = null;
+  } else if (!capturedFocusRef.current && typeof document !== "undefined") {
     const activeElement =
       typeof HTMLElement !== "undefined" && document.activeElement instanceof HTMLElement
         ? document.activeElement
         : null;
-    capturedOpenerElementRef.current = activeElement;
     const requestedRestoreTarget = preferredRestoreFocusRef?.current;
-    if (isFocusTarget(requestedRestoreTarget)) {
-      capturedRestoreFocusRef.current = requestedRestoreTarget;
-    } else {
-      capturedRestoreFocusRef.current = activeElement;
-    }
+    capturedFocusRef.current = {
+      openerElement: activeElement,
+      restoreFocus: isFocusTarget(requestedRestoreTarget) ? requestedRestoreTarget : activeElement,
+    };
   }
-  wasActiveRef.current = active;
 
   const syncRegistration = useCallback(() => {
     const shouldRegister =
@@ -302,13 +435,14 @@ export function useOverlayRegistration({
       getKeys: () => keysRef.current,
       getScope: () => scopeRef.current,
       getKeyHandler: () => keyHandlerRef.current,
-      restoreFocus: capturedRestoreFocusRef.current,
-      openerElement: capturedOpenerElementRef.current,
+      restoreFocus: capturedFocusRef.current?.restoreFocus ?? null,
+      openerElement: capturedFocusRef.current?.openerElement ?? null,
       manageFocus,
+      initialFocus,
     };
     removeEntryRef.current = addWebOverlay(entry);
     registeredRef.current = true;
-  }, [manageFocus]);
+  }, [initialFocus, manageFocus]);
 
   const setScope = useCallback(
     (node: unknown) => {

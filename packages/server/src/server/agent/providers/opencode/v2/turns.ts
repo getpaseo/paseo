@@ -14,12 +14,11 @@ import type {
 
 import { toDiagnosticErrorMessage } from "../../diagnostic-utils.js";
 
-import { renderPromptAttachmentAsText } from "../../../prompt-attachments.js";
-
 import { usageFromV2 } from "./mapping.js";
 import { latestTurnMetrics } from "./metrics.js";
 
 import { commands } from "./commands.js";
+import { prepareOpenCodePrompt } from "./prompt-input.js";
 
 import type { V2Api } from "./api.js";
 
@@ -47,10 +46,15 @@ function isExecutionEvent(event: { type: string }): event is ExecutionEvent {
   );
 }
 
+interface Failure {
+  error: string;
+  code?: string;
+}
+
 type TurnResolution =
   | { outcome: "succeeded" }
   | { outcome: "interrupted" }
-  | { outcome: "failed"; error: string };
+  | ({ outcome: "failed" } & Failure);
 
 /** OpenCode >= 2.2.2 stamps `time.busy` on execution start; `@opencode/client` 2.0.10 omits it. */
 function sessionBusyTime(info: SessionInfo): number | undefined {
@@ -70,10 +74,15 @@ function isTurnFinalized(info: SessionInfo, turn: Turn): boolean {
   return true;
 }
 
-function readErrorMessage(value: unknown): string | undefined {
+function readFailure(value: unknown): Failure | undefined {
   if (!value || typeof value !== "object") return undefined;
   const message: unknown = Reflect.get(value, "message");
-  return typeof message === "string" && message.length > 0 ? message : undefined;
+  if (typeof message !== "string" || !message) return undefined;
+  const status: unknown = Reflect.get(value, "status");
+  const type: unknown = Reflect.get(value, "type");
+  if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599)
+    return { error: message, code: String(status) };
+  return typeof type === "string" && type ? { error: message, code: type } : { error: message };
 }
 
 /**
@@ -81,24 +90,24 @@ function readErrorMessage(value: unknown): string | undefined {
  * checks `idle.error.message` (OpenCode 2.1+) first, then the latest assistant step's error
  * (OpenCode 2.0.10-2.0.x), stopping at the prior turn boundary.
  */
-function extractFailureMessage(tailDescending: readonly SessionMessageInfo[]): string {
+function extractFailure(tailDescending: readonly SessionMessageInfo[]): Failure {
   let seenIdle = false;
   for (const message of tailDescending) {
     if (message.type === "idle") {
       if (seenIdle) break;
       seenIdle = true;
-      const idleError = readErrorMessage(Reflect.get(message, "error"));
+      const idleError = readFailure(Reflect.get(message, "error"));
       if (idleError) return idleError;
       continue;
     }
     if (message.type === "assistant") {
-      const assistantError = readErrorMessage(message.error);
+      const assistantError = readFailure(message.error);
       if (assistantError) return assistantError;
       continue;
     }
     if (message.type === "user") break;
   }
-  return FALLBACK_EXECUTION_ERROR;
+  return { error: FALLBACK_EXECUTION_ERROR };
 }
 
 async function waitForTurnOrPoll(
@@ -235,7 +244,6 @@ export class SessionTurns {
     await this.stopping;
     if (this.options.signal.aborted) throw new Error("OpenCode session is closed");
     if (this.turn) throw new Error("OpenCode session already has an active turn");
-    const input = this.promptInput(prompt);
     let accept!: () => void;
     const submitted = new Promise<void>((resolve) => {
       accept = resolve;
@@ -243,12 +251,12 @@ export class SessionTurns {
     const output =
       options?.outputSchema === undefined ? undefined : structuredOutput(options.outputSchema);
     const turn = this.createTurn(submitted, false, output);
-    void this.submit(turn, input, accept, options);
+    void this.submit(turn, prompt, accept, options);
     return { turnId: turn.id };
   }
   private async submit(
     turn: Turn,
-    input: ReturnType<SessionTurns["promptInput"]>,
+    prompt: AgentPromptInput,
     accept: () => void,
     options?: AgentRunOptions,
   ) {
@@ -265,7 +273,7 @@ export class SessionTurns {
       } catch {
         // Keep the cached baselineIdleTime if the pre-dispatch read fails transiently.
       }
-      await this.dispatch(input, options, turn.output);
+      await this.dispatch(turn, prompt, options, turn.output);
       if (this.turn !== turn) return;
       turn.accepted = true;
       this.revision += 1;
@@ -332,7 +340,10 @@ export class SessionTurns {
     if (!execution) return null;
     if (execution.type === "session.execution.succeeded") return { outcome: "succeeded" };
     if (execution.type === "session.execution.failed")
-      return { outcome: "failed", error: execution.data.error.message };
+      return {
+        outcome: "failed",
+        ...(readFailure(execution.data.error) ?? { error: execution.data.error.message }),
+      };
     if (
       execution.type === "session.execution.interrupted" &&
       (execution.data.reason !== "shutdown" || turn.requestDenied || turn.interruptRequested)
@@ -340,14 +351,14 @@ export class SessionTurns {
       return { outcome: "interrupted" };
     return null;
   }
-  private async readFailureMessage(): Promise<string> {
+  private async readPersistedFailure(): Promise<Failure> {
     const page = await this.options
       .client()
       .message.list(
         { sessionID: this.options.id, order: "desc", limit: 5 },
         { signal: this.options.signal },
       );
-    return extractFailureMessage(page.data);
+    return extractFailure(page.data);
   }
   private async resolvePersistedOutcome(
     turn: Turn,
@@ -374,12 +385,12 @@ export class SessionTurns {
       return null;
     }
     if (info.outcome === "failed") {
-      const error = await this.readFailureMessage();
+      const failure = await this.readPersistedFailure();
       if (revision !== this.revision) {
         this.logReconcileReturn("revision_changed_after_failure_read", turn);
         return "stale";
       }
-      return { outcome: "failed", error };
+      return { outcome: "failed", ...failure };
     }
     if (info.outcome === "interrupted") return { outcome: "interrupted" };
     return { outcome: "succeeded" };
@@ -415,6 +426,7 @@ export class SessionTurns {
         provider: "opencode",
         turnId: turn.id,
         error: resolution.error,
+        ...(resolution.code ? { code: resolution.code } : {}),
       });
     }
     if (reconcileFailed) this.options.scheduleReconcile();
@@ -472,65 +484,57 @@ export class SessionTurns {
       if (this.turn === turn) this.fail(new Error(toDiagnosticErrorMessage(error)));
     }
   }
+  private preparePrompt(prompt: AgentPromptInput) {
+    return prepareOpenCodePrompt(prompt, () => commands(this.options.client(), this.options.cwd));
+  }
   private async dispatch(
-    input: ReturnType<SessionTurns["promptInput"]>,
+    turn: Turn,
+    prompt: AgentPromptInput,
     options?: AgentRunOptions,
     output?: ReturnType<typeof structuredOutput>,
   ) {
-    const command = input.text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
-    if (command?.[1] === "compact" || command?.[1] === "summarize") {
+    const prepared = await this.preparePrompt(prompt);
+    if (this.turn !== turn) return;
+    if (prepared.kind === "compact") {
       await this.options.client().session.compact({ sessionID: this.options.id });
       return;
     }
-    const selected = command
-      ? (await commands(this.options.client(), this.options.cwd)).find(
-          (item) => item.name === command[1],
-        )
-      : undefined;
-    if (selected && selected.kind !== "skill") {
+    if (prepared.kind === "command") {
       await this.options.client().session.command({
         sessionID: this.options.id,
-        name: selected.name,
-        text: command?.[2] ?? "",
-        files: input.files,
+        name: prepared.name,
+        text: prepared.text,
+        files: prepared.files,
+        ...(prepared.skills ? { skills: prepared.skills } : {}),
       });
       return;
     }
     await this.options.client().session.prompt({
       sessionID: this.options.id,
-      ...input,
-      ...(selected?.kind === "skill"
-        ? {
-            skills: [{ id: selected.name }],
-            text: command?.[2] ?? `Use the ${selected.name} skill.`,
-          }
-        : {}),
+      text: prepared.text,
+      files: prepared.files,
+      ...(prepared.skills ? { skills: prepared.skills } : {}),
       metadata: {
         ...(options?.clientMessageId ? { paseoClientMessageId: options.clientMessageId } : {}),
         ...(output ? { paseoOutputSchema: output.schema } : {}),
       },
     });
   }
-  private promptInput(prompt: AgentPromptInput) {
-    if (typeof prompt === "string") return { text: prompt, files: [] };
-    const text: string[] = [];
-    const files: Array<{ uri: string }> = [];
-    for (const part of prompt) {
-      if (part.type === "text") text.push(part.text);
-      else if (part.type === "image")
-        files.push({ uri: `data:${part.mimeType};base64,${part.data}` });
-      else text.push(renderPromptAttachmentAsText(part));
-    }
-    return { text: text.join("\n"), files };
-  }
   async steerActiveTurn(
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
     if (this.turn?.id !== options.expectedTurnId || this.stopping) return { status: "unavailable" };
+    const prepared = await this.preparePrompt(prompt);
+    // Commands (including compact/summarize) cannot be steered into a running turn; let
+    // AgentManager replace the turn so dispatch() executes them. Skills steer natively.
+    if (prepared.kind !== "prompt") return { status: "unavailable" };
+    if (this.turn?.id !== options.expectedTurnId || this.stopping) return { status: "unavailable" };
     await this.options.client().session.prompt({
       sessionID: this.options.id,
-      ...this.promptInput(prompt),
+      text: prepared.text,
+      files: prepared.files,
+      ...(prepared.skills ? { skills: prepared.skills } : {}),
       delivery: "steer",
       metadata: options.clientMessageId
         ? { paseoClientMessageId: options.clientMessageId }

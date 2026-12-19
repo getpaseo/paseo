@@ -31,19 +31,20 @@ function deriveMountedTabLru(input: DeriveMountedTabLruInput): string[] {
   const maxSize = Math.max(1, cap);
 
   const next: string[] = [];
-  if (activeTabId && availableTabIds.has(activeTabId)) {
-    next.push(activeTabId);
-  }
+  const seen = new Set<string>();
+  const add = (tabId: string | null): void => {
+    if (!tabId || seen.has(tabId) || !availableTabIds.has(tabId)) return;
+    seen.add(tabId);
+    next.push(tabId);
+  };
 
+  add(activeTabId);
   for (const tabId of retainedTabIds) {
-    if (tabId !== activeTabId && availableTabIds.has(tabId)) next.push(tabId);
+    add(tabId);
   }
-
   for (const tabId of previousLru) {
     if (next.length >= maxSize) break;
-    if (tabId !== activeTabId && availableTabIds.has(tabId)) {
-      next.push(tabId);
-    }
+    add(tabId);
   }
   return next;
 }

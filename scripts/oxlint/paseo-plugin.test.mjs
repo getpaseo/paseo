@@ -59,6 +59,77 @@ test("press primitives and pressable types are allowed", () => {
   assert.equal(result.failed, false, result.output);
 });
 
+test("raw EditingTextInput value imports are reported", () => {
+  const result = lint(
+    'import { EditingTextInput } from "@/components/ui/text-input";\nexport { EditingTextInput };\n',
+    "paseo/no-raw-text-input",
+  );
+  assert.equal(result.failed, true);
+  assert.match(result.output, /no-raw-text-input/);
+  assert.match(result.output, /FormTextInput/);
+});
+
+test("aliased, namespace, and SheetAwareTextInput imports are reported", () => {
+  const aliased = lint(
+    'import { EditingTextInput as TextInput } from "@/components/ui/text-input";\nexport { TextInput };\n',
+    "paseo/no-raw-text-input",
+  );
+  assert.equal(aliased.failed, true);
+  assert.match(aliased.output, /no-raw-text-input/);
+
+  const namespace = lint(
+    'import * as Inputs from "@/components/ui/text-input";\nexport { Inputs };\n',
+    "paseo/no-raw-text-input",
+  );
+  assert.equal(namespace.failed, true);
+  assert.match(namespace.output, /no-raw-text-input/);
+
+  const sheetAware = lint(
+    'import { SheetAwareTextInput } from "@/components/ui/text-input/sheet-aware";\nexport { SheetAwareTextInput };\n',
+    "paseo/no-raw-text-input",
+  );
+  assert.equal(sheetAware.failed, true);
+  assert.match(sheetAware.output, /no-raw-text-input/);
+});
+
+test("type-only EditingTextInputHandle imports and FormTextInput imports are allowed", () => {
+  const result = lint(
+    'import type { EditingTextInputHandle } from "@/components/ui/text-input";\n' +
+      'import { type EditingTextInputProps } from "@/components/ui/text-input";\n' +
+      'import { FormTextInput } from "@/components/ui/form-field";\n' +
+      "export type Handle = EditingTextInputHandle;\nexport type Props = EditingTextInputProps;\nexport { FormTextInput };\n",
+    "paseo/no-raw-text-input",
+  );
+  assert.equal(result.failed, false, result.output);
+});
+
+test("repository config enforces no-raw-text-input outside components/ui and bespoke allowlist", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const source =
+    'import { EditingTextInput } from "@/components/ui/text-input";\nexport { EditingTextInput };\n';
+  for (const filename of [
+    "packages/app/src/screens/probe-form.tsx",
+    "packages/app/src/composer/input/input.tsx",
+  ]) {
+    const rejected = lintWithConfig(source, config, filename);
+    assert.equal(rejected.failed, true, rejected.output);
+    assert.match(rejected.output, /no-raw-text-input/);
+  }
+
+  for (const filename of [
+    "packages/app/src/components/ui/probe-field.tsx",
+    "packages/app/src/rich-text/prompt/prompt-editor.tsx",
+    "packages/app/src/rich-text/prompt/prompt-editor.web.tsx",
+    "packages/app/src/screens/probe-form.test.tsx",
+  ]) {
+    const allowed = lintWithConfig(source, config, filename);
+    assert.equal(allowed.failed, false, allowed.output);
+  }
+});
+
 for (const source of [
   'import { readFileSync as read } from "node:fs"; export { read };',
   'import { execSync } from "child_process"; export { execSync };',
@@ -149,4 +220,450 @@ test("sync IO exceptions must be removed when a module stops using the API", () 
   );
   assert.equal(result.failed, true, result.output);
   assert.match(result.output, /Remove the unused sync IO exception for readFileSync/);
+});
+
+for (const source of [
+  'import { settingsStyles } from "@/styles/settings"; export const s = settingsStyles.row;',
+  'import { settingsStyles } from "@/styles/settings"; export const s = settingsStyles.rowContent;',
+  'import { settingsStyles } from "@/styles/settings"; export const s = settingsStyles.rowTitle;',
+  'import { settingsStyles } from "@/styles/settings"; export const s = settingsStyles.rowHint;',
+  'import { settingsStyles as s } from "@/styles/settings"; export const r = s["row"];',
+  'import { settingsStyles } from "@/styles/settings"; const alias = settingsStyles; export const { rowTitle } = alias;',
+]) {
+  test(`raw settings row style usage is reported: ${source}`, () => {
+    const result = lint(source, "paseo/no-raw-settings-row");
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-raw-settings-row/);
+    assert.match(result.output, /SettingsRow/);
+  });
+}
+
+test("non-row settingsStyles tokens and shadowed identifiers are allowed", () => {
+  const result = lint(
+    'import { settingsStyles } from "@/styles/settings";\n' +
+      "export const card = settingsStyles.card;\n" +
+      "export const border = settingsStyles.rowBorder;\n" +
+      "export const err = settingsStyles.rowError;\n" +
+      "export function unrelated(settingsStyles: { row: number }) { return settingsStyles.row; }\n",
+    "paseo/no-raw-settings-row",
+  );
+  assert.equal(result.failed, false, result.output);
+});
+
+test("re-adding raw row keys in packages/app/src/styles/settings.ts is reported", () => {
+  const result = lint(
+    "export const settingsStyles = { card: {}, row: {} };\n",
+    "paseo/no-raw-settings-row",
+    undefined,
+    "packages/app/src/styles/settings.ts",
+  );
+  assert.equal(result.failed, true, result.output);
+  assert.match(result.output, /no-raw-settings-row/);
+});
+
+test("hand-rolled horizontal space-between row styles and createCardRowGeometry are reported in settings screens", () => {
+  const handRolled = lint(
+    'export const styles = { customRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" } };\n',
+    "paseo/no-raw-settings-row",
+    undefined,
+    "packages/app/src/screens/settings/appearance/custom-section.tsx",
+  );
+  assert.equal(handRolled.failed, true, handRolled.output);
+  assert.match(handRolled.output, /no-raw-settings-row/);
+
+  const cardRowHelper = lint(
+    'import { createCardRowGeometry } from "@/components/ui/control-geometry";\nexport { createCardRowGeometry };\n',
+    "paseo/no-raw-settings-row",
+    undefined,
+    "packages/app/src/screens/settings/custom-section.tsx",
+  );
+  assert.equal(cardRowHelper.failed, true, cardRowHelper.output);
+  assert.match(cardRowHelper.output, /no-raw-settings-row/);
+
+  const nonSettings = lint(
+    'import { createCardRowGeometry } from "@/components/ui/control-geometry";\n' +
+      'export const styles = { row: { flexDirection: "row", justifyContent: "space-between" }, createCardRowGeometry };\n',
+    "paseo/no-raw-settings-row",
+    undefined,
+    "packages/app/src/plugins/gallery/custom-row.tsx",
+  );
+  assert.equal(nonSettings.failed, false, nonSettings.output);
+});
+
+test("repository config enforces no-raw-settings-row across packages/app/src with zero burn-down", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const source =
+    'import { settingsStyles } from "@/styles/settings";\nexport const s = settingsStyles.row;\n';
+  for (const filename of [
+    "packages/app/src/screens/settings/probe.tsx",
+    "packages/app/src/components/settings/probe.tsx",
+  ]) {
+    const rejected = lintWithConfig(source, config, filename);
+    assert.equal(rejected.failed, true, rejected.output);
+    assert.match(rejected.output, /no-raw-settings-row/);
+  }
+});
+
+for (const source of [
+  'import { mkdtemp } from "node:fs/promises"; await mkdtemp("/tmp/a-");',
+  'import { mkdtempSync } from "node:fs"; mkdtempSync("/tmp/a-");',
+  'import { mkdtempSync as makeTmp } from "fs"; makeTmp("/tmp/a-");',
+  'import fs from "node:fs"; fs.mkdtempSync("/tmp/a-");',
+  'import fs from "node:fs"; await fs.promises.mkdtemp("/tmp/a-");',
+  'import { promises as fs } from "node:fs"; await fs.mkdtemp("/tmp/a-");',
+  'import * as fsPromises from "node:fs/promises"; await fsPromises.mkdtemp("/tmp/a-");',
+  'import { rmdir, rm } from "node:fs/promises"; await rmdir("/tmp/a");',
+  'import { rmdirSync } from "node:fs"; rmdirSync("/tmp/a");',
+  'import { rm } from "node:fs/promises"; await rm("/tmp/a", { recursive: true, force: true });',
+  'import { rmSync } from "node:fs"; rmSync("/tmp/a", { force: true, recursive: true });',
+  'import fs from "node:fs"; fs.rmSync("/tmp/a", { recursive: true });',
+  'import * as fsPromises from "fs/promises"; const retry = { recursive: true, force: true }; await fsPromises.rm("/tmp/a", retry);',
+  'import { rm } from "node:fs/promises"; await rm("/tmp/a", { recursive: true } as const);',
+  'import { rmSync } from "node:fs"; const retry = { recursive: true, force: true } as const; rmSync("/tmp/a", retry);',
+  'const fs = require("node:fs"); fs.mkdtempSync("/tmp/a-");',
+  'await (await import("node:fs/promises")).mkdtemp("/tmp/a-");',
+]) {
+  test(`raw temp fs is reported: ${source}`, () => {
+    const result = lint(source, "paseo/no-raw-temp-fs", undefined, "probe.test.ts");
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-raw-temp-fs/);
+    assert.match(result.output, /createTempDir/);
+    assert.match(result.output, /test-utils\/temp-dir\.ts/);
+  });
+}
+
+test("temp-dir helpers, single-file rm/unlink, and shadowed identifiers are allowed by no-raw-temp-fs", () => {
+  const result = lint(
+    'import { rm, unlink } from "node:fs/promises";\n' +
+      'import { rmSync, unlinkSync } from "node:fs";\n' +
+      'import { createTempDir, removeTempDir } from "./test-utils/temp-dir.js";\n' +
+      'const dir = await createTempDir("paseo-");\n' +
+      'await unlink("/tmp/file.txt");\n' +
+      'unlinkSync("/tmp/file2.txt");\n' +
+      'await rm("/tmp/file3.txt");\n' +
+      'await rm("/tmp/file4.txt", { force: true });\n' +
+      'rmSync("/tmp/file5.txt", { recursive: false, force: true });\n' +
+      'export async function forwardRm(options: { recursive?: boolean }) { await rm("/tmp/f", options); }\n' +
+      "export function unrelated(fs: { mkdtempSync(p: string): string }) { return fs.mkdtempSync(dir); }\n" +
+      "export async function cleanup() { await removeTempDir(dir); }\n",
+    "paseo/no-raw-temp-fs",
+    undefined,
+    "probe.test.ts",
+  );
+  assert.equal(result.failed, false, result.output);
+});
+
+test("no-raw-temp-fs allowlist grants only named APIs in named files and detects unused entries", () => {
+  const options = { allow: { "server/legacy.test.ts": ["mkdtempSync"] } };
+  const source = 'import { mkdtempSync } from "node:fs"; mkdtempSync("/tmp/a-");';
+  const allowed = lint(
+    source,
+    "paseo/no-raw-temp-fs",
+    options,
+    "packages/server/src/server/legacy.test.ts",
+  );
+  assert.equal(allowed.failed, false, allowed.output);
+
+  const otherApi = lint(
+    'import { mkdtempSync, rmSync } from "node:fs"; const d = mkdtempSync("/tmp/a-"); rmSync(d, { recursive: true });',
+    "paseo/no-raw-temp-fs",
+    options,
+    "packages/server/src/server/legacy.test.ts",
+  );
+  assert.equal(otherApi.failed, true, otherApi.output);
+  assert.match(otherApi.output, /no-raw-temp-fs/);
+
+  const otherFile = lint(
+    source,
+    "paseo/no-raw-temp-fs",
+    options,
+    "packages/server/src/server/new.test.ts",
+  );
+  assert.equal(otherFile.failed, true, otherFile.output);
+
+  const unused = lint(
+    'import { unlinkSync } from "node:fs"; unlinkSync("/tmp/a");',
+    "paseo/no-raw-temp-fs",
+    options,
+    "packages/server/src/server/legacy.test.ts",
+  );
+  assert.equal(unused.failed, true, unused.output);
+  assert.match(unused.output, /Remove the unused raw temp fs exception for mkdtempSync/);
+});
+
+for (const source of [
+  "expect(isAlive(pid)).toBe(false);",
+  "expect(isAlive(pid)).toBeFalsy();",
+  "expect(isAlive(pid)).not.toBe(true);",
+  "expect(isAlive(pid)).not.toBeTruthy();",
+  "expect(isProcessAlive(pid)).toBe(false);",
+  "expect(isProcessAlive(pid)).toBeFalsy();",
+  "expect(isProcessAlive(pid)).not.toBe(true);",
+  "expect(isProcessAlive(pid)).not.toBeTruthy();",
+  "expect(!isAlive(pid)).toBe(true);",
+  "expect(!isProcessAlive(pid)).toBeTruthy();",
+  "await expect.poll(() => isAlive(pid), { timeout: 5_000 }).toBe(false);",
+  "await expect.poll(() => isProcessAlive(pid), { timeout: 5_000 }).toBe(false);",
+  "await expect.poll(async () => await isProcessAlive(pid), { timeout: 5_000 }).toBe(false);",
+  "await expect.poll(() => !isAlive(pid), { timeout: 5_000 }).toBe(true);",
+  "await expect.poll(() => { return isProcessAlive(pid); }, { timeout: 5_000 }).toBe(false);",
+  "expect(() => process.kill(pid, 0)).toThrow();",
+  "await expect((async () => process.kill(pid, 0))()).rejects.toThrow();",
+  "await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 3_000 }).toBe(false);",
+]) {
+  test(`raw PID liveness exit assertion/poll is reported: ${source}`, () => {
+    const result = lint(source, "paseo/no-raw-pid-liveness-assert", undefined, "probe.test.ts");
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /no-raw-pid-liveness-assert/);
+    assert.match(result.output, /waitForProcessExit/);
+    assert.match(result.output, /test-utils\/process-probe\.ts/);
+  });
+}
+
+test("waitForProcessExit, positive liveness checks, and non-zero signals are allowed by no-raw-pid-liveness-assert", () => {
+  const result = lint(
+    'import { waitForProcessExit } from "./test-utils/process-probe.js";\n' +
+      "function isAlive(pid: number) { try { process.kill(pid, 0); return true; } catch { return false; } }\n" +
+      "expect(isAlive(123)).toBe(true);\n" +
+      "expect(isProcessAlive(123)).toBe(true);\n" +
+      "expect(() => process.kill(123, 0)).not.toThrow();\n" +
+      "await expect.poll(() => isAlive(123), { timeout: 5_000 }).toBe(true);\n" +
+      "await expect.poll(() => !isAlive(123), { timeout: 5_000 }).toBe(false);\n" +
+      'expect(() => process.kill(123, "SIGKILL")).not.toThrow();\n' +
+      'await expect.poll(() => "ready", { timeout: 5_000 }).toBe("ready");\n' +
+      'await waitForProcessExit({ kind: "process-identity", pid: 123, startedAt: "now" });\n',
+    "paseo/no-raw-pid-liveness-assert",
+    undefined,
+    "probe.test.ts",
+  );
+  assert.equal(result.failed, false, result.output);
+});
+
+test("no-raw-pid-liveness-assert allowlist permits only named files and detects unused entries", () => {
+  const options = { allow: ["server/legacy.test.ts"] };
+  const source = "expect(isProcessAlive(pid)).toBe(false);";
+  const allowed = lint(
+    source,
+    "paseo/no-raw-pid-liveness-assert",
+    options,
+    "packages/server/src/server/legacy.test.ts",
+  );
+  assert.equal(allowed.failed, false, allowed.output);
+
+  const otherFile = lint(
+    source,
+    "paseo/no-raw-pid-liveness-assert",
+    options,
+    "packages/server/src/server/new.test.ts",
+  );
+  assert.equal(otherFile.failed, true, otherFile.output);
+
+  const unused = lint(
+    'await waitForProcessExit({ kind: "tcp", port: 1234 });',
+    "paseo/no-raw-pid-liveness-assert",
+    options,
+    "packages/server/src/server/legacy.test.ts",
+  );
+  assert.equal(unused.failed, true, unused.output);
+  assert.match(unused.output, /Remove the unused raw PID liveness exception/);
+});
+
+for (const source of [
+  "await expect.poll(() => ready).toBe(true);",
+  "await expect.poll(checkReady, undefined).toBe(true);",
+  "await expect.poll(() => ready, {}).toBe(true);",
+  "await expect.poll(() => ready, { interval: 50 }).toBe(true);",
+  "await expect.poll(() => ready, { interval: 50 } as const).toBe(true);",
+  "const opts = { interval: 50 };\nawait expect.poll(() => ready, opts).toBe(true);",
+  "const opts = { interval: 50 };\nawait expect.poll(() => ready, { ...opts }).toBe(true);",
+]) {
+  test(`expect.poll without explicit timeout is reported: ${source}`, () => {
+    const result = lint(source, "paseo/require-poll-timeout", undefined, "probe.test.ts");
+    assert.equal(result.failed, true, result.output);
+    assert.match(result.output, /require-poll-timeout/);
+    assert.match(result.output, /1,000ms/);
+    assert.match(result.output, /timeout/);
+  });
+}
+
+test("expect.poll with explicit timeout or shared options identifier is allowed by require-poll-timeout", () => {
+  const result = lint(
+    "const timeout = 10_000;\n" +
+      "const POLL_OPTIONS = { timeout: 10_000 };\n" +
+      "await expect.poll(() => true, { timeout: 10_000 }).toBe(true);\n" +
+      "await expect.poll(() => true, { timeout }).toBe(true);\n" +
+      "await expect.poll(() => true, { interval: 50, timeout: 5_000 }).toBe(true);\n" +
+      "await expect.poll(() => true, { timeout: 5_000 } as const).toBe(true);\n" +
+      "await expect.poll(() => true, { ...POLL_OPTIONS }).toBe(true);\n" +
+      "await expect.poll(() => true, POLL_OPTIONS).toBe(true);\n" +
+      "expect(true).toBe(true);\n",
+    "paseo/require-poll-timeout",
+    undefined,
+    "probe.test.ts",
+  );
+  assert.equal(result.failed, false, result.output);
+});
+
+test("require-poll-timeout allowlist permits only named files and detects unused entries", () => {
+  const options = { allow: ["server/legacy.test.ts"] };
+  const source = "await expect.poll(() => ready).toBe(true);";
+  const allowed = lint(
+    source,
+    "paseo/require-poll-timeout",
+    options,
+    "packages/server/src/server/legacy.test.ts",
+  );
+  assert.equal(allowed.failed, false, allowed.output);
+
+  const otherFile = lint(
+    source,
+    "paseo/require-poll-timeout",
+    options,
+    "packages/server/src/server/new.test.ts",
+  );
+  assert.equal(otherFile.failed, true, otherFile.output);
+
+  const unused = lint(
+    "await expect.poll(() => ready, { timeout: 10_000 }).toBe(true);",
+    "paseo/require-poll-timeout",
+    options,
+    "packages/server/src/server/legacy.test.ts",
+  );
+  assert.equal(unused.failed, true, unused.output);
+  assert.match(unused.output, /Remove the unused expect\.poll timeout exception/);
+});
+
+test("repository config enforces server test flake guardrails on server tests only", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const badTempFs = 'import { mkdtemp } from "node:fs/promises";\nawait mkdtemp("/tmp/a-");\n';
+  const badPidAssert = "expect(isProcessAlive(123)).toBe(false);\n";
+  const badPoll = "await expect.poll(() => true).toBe(true);\n";
+
+  const rejectedTemp = lintWithConfig(
+    badTempFs,
+    config,
+    "packages/server/src/server/new-probe.test.ts",
+  );
+  assert.equal(rejectedTemp.failed, true, rejectedTemp.output);
+  assert.match(rejectedTemp.output, /no-raw-temp-fs/);
+
+  const rejectedPid = lintWithConfig(
+    badPidAssert,
+    config,
+    "packages/server/src/server/new-probe.test.ts",
+  );
+  assert.equal(rejectedPid.failed, true, rejectedPid.output);
+  assert.match(rejectedPid.output, /no-raw-pid-liveness-assert/);
+
+  const rejectedPoll = lintWithConfig(
+    badPoll,
+    config,
+    "packages/server/src/server/new-probe.test.ts",
+  );
+  assert.equal(rejectedPoll.failed, true, rejectedPoll.output);
+  assert.match(rejectedPoll.output, /require-poll-timeout/);
+
+  for (const [source, filename] of [
+    [badTempFs, "packages/server/src/test-utils/temp-helper.ts"],
+    [badPoll, "packages/app/src/probe.test.ts"],
+  ]) {
+    const allowed = lintWithConfig(source, config, filename);
+    assert.equal(allowed.failed, false, allowed.output);
+  }
+});
+
+const RICH_TEXT_RULE = "paseo/rich-text-boundary";
+
+// Every way a module can name another module.
+function importForms(specifier) {
+  const quoted = JSON.stringify(specifier);
+  return {
+    import: `import { a } from ${quoted};\nexport { a };\n`,
+    "import type": `import type { A } from ${quoted};\nexport type { A };\n`,
+    "export from": `export { a } from ${quoted};\n`,
+    "export * from": `export * from ${quoted};\n`,
+    "dynamic import": `export const load = () => import(${quoted});\n`,
+    require: `export const a = require(${quoted});\n`,
+    "type import()": `export type A = typeof import(${quoted});\n`,
+  };
+}
+
+function expectRichTextRejected(specifier, filename, message) {
+  for (const [form, source] of Object.entries(importForms(specifier))) {
+    const result = lint(source, RICH_TEXT_RULE, undefined, filename);
+    assert.equal(result.failed, true, `${form} of ${specifier} in ${filename}\n${result.output}`);
+    assert.match(result.output, /rich-text-boundary/, form);
+    assert.match(result.output, message, form);
+  }
+}
+
+function expectRichTextAllowed(specifier, filename) {
+  for (const [form, source] of Object.entries(importForms(specifier))) {
+    const result = lint(source, RICH_TEXT_RULE, undefined, filename);
+    assert.equal(result.failed, false, `${form} of ${specifier} in ${filename}\n${result.output}`);
+  }
+}
+
+test("editor engine packages load only inside rich-text/engine", () => {
+  for (const specifier of ["@tiptap/core", "@tiptap/react", "prosemirror-state"]) {
+    expectRichTextRejected(specifier, "packages/app/src/composer/probe.tsx", /rich-text\/engine/);
+    expectRichTextRejected(
+      specifier,
+      "packages/app/src/rich-text/prompt/probe.tsx",
+      /rich-text\/engine/,
+    );
+    expectRichTextAllowed(specifier, "packages/app/src/rich-text/engine/probe.tsx");
+  }
+});
+
+test("rich-text/engine is internal to the rich text module", () => {
+  expectRichTextRejected(
+    "@/rich-text/engine/editor",
+    "packages/app/src/composer/probe.tsx",
+    /internal to the rich text module/,
+  );
+  expectRichTextRejected(
+    "../rich-text/engine",
+    "packages/app/src/composer/probe.tsx",
+    /internal to the rich text module/,
+  );
+  expectRichTextAllowed("../engine/editor", "packages/app/src/rich-text/prompt/probe.tsx");
+  expectRichTextAllowed("@/rich-text/engine/editor", "packages/app/src/rich-text/probe.tsx");
+});
+
+test("code outside rich-text imports only its entry point", () => {
+  expectRichTextRejected(
+    "@/rich-text/prompt/types",
+    "packages/app/src/composer/input/probe.tsx",
+    /entry point/,
+  );
+  expectRichTextRejected(
+    "../../rich-text/prompt/prompt-editor",
+    "packages/app/src/composer/input/probe.tsx",
+    /entry point/,
+  );
+  expectRichTextAllowed("@/rich-text", "packages/app/src/composer/input/probe.tsx");
+  expectRichTextAllowed("../../rich-text", "packages/app/src/composer/input/probe.tsx");
+  expectRichTextAllowed("./prompt/types", "packages/app/src/rich-text/probe.tsx");
+  expectRichTextAllowed("@/rich-texture/thing", "packages/app/src/composer/probe.tsx");
+});
+
+test("repository config enforces rich-text-boundary across packages/app/src", () => {
+  const config = readFileSync(path.join(repoRoot, ".oxlintrc.json"), "utf8").replace(
+    '"./scripts/oxlint/paseo-plugin.mjs"',
+    JSON.stringify(pluginPath),
+  );
+  const rejected = lintWithConfig(
+    'import { Editor } from "@tiptap/core";\nexport { Editor };\n',
+    config,
+    "packages/app/src/composer/probe.tsx",
+  );
+  assert.equal(rejected.failed, true, rejected.output);
+  assert.match(rejected.output, /rich-text-boundary/);
 });

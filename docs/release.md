@@ -16,26 +16,27 @@ Preparation is reversible and runs on the release branch before the user authori
 4. Run the [pre-release sanity check](#pre-release-sanity-check) for stable releases, and report any findings to the user.
 5. Commit the approved changelog and any requested ACP update, then run `npm run format`, `npm run lint`, and `npm run typecheck`.
 6. Run `npm run release:prep:<mode>` to create the `chore(release): cut <version>` commit without a tag.
-7. Push `release/vX.Y.Z` or `release/vX.Y.Z-beta.N` and wait for `CI` and `Desktop Packages` on that branch to pass (never wait on `main` CI).
-8. Run the [pre-release dependency checks](#pre-release-dependency-checks) on the release commit.
+7. Push `release/vX.Y.Z` or `release/vX.Y.Z-beta.N`.
+8. Right after the push, open the unmerged [reconcile `main`](#reconcile-main) PR from `reconcile/vX.Y.Z` or `reconcile/vX.Y.Z-beta.N`, so its CI runs in parallel with the release branch's `CI` and `Desktop Packages`. Do not merge it during Preparation.
+9. Wait for `CI` and `Desktop Packages` on the release branch to pass (never wait on `main` CI), and run the [pre-release dependency checks](#pre-release-dependency-checks) on the release commit. Because `release:prep:<mode>` updates `package-lock.json`, `CI`'s `quality` job verifies `nix/npm-deps.hash` on `release/**` branches and prints the exact `printf '%s\n' '<hash>' > nix/npm-deps.hash` command if stale.
 
 ### Ship
 
 Ship starts after the user says "go ahead". All tag-triggered GitHub Actions workflows and EAS workflows build from the checked-out tag commit with local workspace packages, so none of them install `@getpaseo/*` from the public npm registry.
 
-1. Run `npm run release:push` first to verify the clean release branch and push `vX.Y.Z` or `vX.Y.Z-beta.N`. Pushing the tag takes a few seconds and starts `Desktop Release`, `Android APK Release`, `Docker`, `Release Notes Sync`, and (for stable tags) `Deploy App` on GitHub Actions, plus `Release Mobile` (stable) or `Release iOS Beta` (beta) on EAS. (`Deploy Website` runs later on the `release: published` event when `Desktop Release` publishes the stable GitHub Release.)
-2. Run `npm run release:publish` (stable) or `npm run release:publish:beta` (beta) in parallel with the remote builds. `scripts/publish-release-packages.mjs` publishes the seven `@getpaseo/*` packages in dependency waves and polls npm visibility between packages to avoid `E409` or `E404` propagation races.
-3. Open the [reconcile `main`](#reconcile-main) PR from `reconcile/vX.Y.Z` or `reconcile/vX.Y.Z-beta.N` right after `npm run release:push` finishes, so its CI run overlaps with npm publication and the release builds.
+1. Run `npm run release:push` first to verify the clean release branch and push `vX.Y.Z` or `vX.Y.Z-beta.N`. Pushing the tag takes a few seconds and starts `NPM Release` (stable tags only), `Desktop Release`, `Android APK Release`, `Docker`, `Release Notes Sync`, and (for stable tags) `Deploy App` on GitHub Actions, plus `Release Mobile` (stable tags only) on EAS. (`Deploy Website` runs later on the `release: published` event when `Desktop Release` publishes the stable GitHub Release.)
+2. Watch `NPM Release`. It publishes the seven `@getpaseo/*` packages through Trusted Publishing and checks npm visibility after publishing all packages.
+3. Check the green [reconcile `main`](#reconcile-main) PR against the pushed tag, then merge it right after `npm run release:push` finishes, in parallel with npm publication and the release builds. Wait for its checks only if the tag check produced changes.
 4. Create the release heartbeat immediately with `create_heartbeat` to track every ship step to completion.
 
 ### Sync gates
 
 Wait until every gate below passes before deleting the remote release branch or reporting the release as shipped:
 
-- All seven `@getpaseo/*` npm packages are visible on `latest` (stable) or `beta` (beta), and on stable the `beta` dist-tag points to the shipped version unless an active newer beta exists.
-- All tag-triggered GitHub Actions workflows are green (`Desktop Release`, `Android APK Release`, `Docker`, `Release Notes Sync`, and `Deploy App` for stable), and `Deploy Website` ran after stable publication.
+- All seven `@getpaseo/*` npm packages are visible on `latest` (stable). A beta publishes no npm packages.
+- All tag-triggered GitHub Actions workflows are green (`NPM Release`, `Desktop Release`, `Android APK Release`, `Docker`, `Release Notes Sync`, and `Deploy App` for stable), and `Deploy Website` ran after stable publication.
 - The GitHub Release is published and non-draft (marked prerelease for beta) with the synced changelog body, all macOS, Linux, and Windows assets, the Android APK asset, and all three channel manifests (`latest-mac.yml`, `latest-linux.yml`, `latest.yml` for stable; `beta-mac.yml`, `beta-linux.yml`, `beta.yml` for beta).
-- The matching EAS workflow is green (`Release Mobile` with all six build, distribution, screenshot, and review-submission jobs for stable; `Release iOS Beta` for beta).
+- For stable releases, EAS `Release Mobile` is green with all six build, distribution, screenshot, and review-submission jobs. Beta tags do not launch EAS iOS builds (`Release iOS Beta` is retired; early iOS builds ship through Nightly).
 - The reconcile PR is merged into `main`.
 
 Once all sync gates pass, delete the remote release branch (`git push origin --delete release/vX.Y.Z` or `release/vX.Y.Z-beta.N`), delete the heartbeat, and report the release as shipped.
@@ -48,6 +49,29 @@ Rules that apply to both steps:
 - Invoking a release skill is intent to start the flow, not blanket authorization to publish.
 - An approval the user already gave covers what it names, such as an explicit PR selection or authorization to release autonomously. Do not ask for it again.
 - If the user asks for a release preview, show the prospective changelog/release contents and answer questions, but do not commit, tag, publish, or run release commands until they explicitly authorize the release.
+
+## npm Trusted Publishing setup
+
+Before the first release using this workflow, configure each of `@getpaseo/highlight`, `@getpaseo/relay`, `@getpaseo/protocol`, `@getpaseo/client`, `@getpaseo/plugin`, `@getpaseo/server`, and `@getpaseo/cli` on npmjs.com:
+
+1. Add a GitHub Actions trusted publisher with organization `getpaseo`, repository `paseo`, and workflow filename `npm-release.yml`.
+2. Enable **Allow npm dist-tag** for the publisher.
+3. Set publishing access to **Require two-factor authentication and disallow tokens**.
+4. Publish within two days of adding the publisher, or recreate it before the first publish.
+
+The tag push starts `NPM Release`. Rerun the failed workflow from GitHub Actions if publication fails. npm generates provenance for successful trusted publishes.
+
+For manual Desktop or Android release runs, select the release tag as the workflow ref. The checked-out commit must match the workflow commit for the GitHub attestation. The Android attestation records the workflow that requested and downloaded the EAS build; it does not independently attest the EAS builder.
+
+### Test Trusted Publishing with a canary
+
+In GitHub Actions, open **NPM Release** and select **Run workflow** on `main`.
+Choose `@getpaseo/highlight` or `all`, then run the workflow. The default suffix uses the run ID and attempt.
+Set `dry_run` to preview publication without publishing. For a live run, verify provenance on npmjs.com.
+
+To clean up, run `npm dist-tag rm <pkg> canary` for each published package.
+Check [npm's unpublish policy](https://docs.npmjs.com/policies/unpublish/) before running `npm unpublish <pkg>@<version>`.
+If npm does not permit removal, run `npm deprecate <pkg>@<version> "Canary test"` instead.
 
 ## Main stays open
 
@@ -62,9 +86,10 @@ The user decides when the changes on `main` warrant a release and how much risk 
 1. **Direct stable release** for a low-risk batch of polish and bug fixes. Stable desktop updates
    start with a 5% canary and ramp over 18 hours (see [Staged rollout](#staged-rollout-stable-channel)), and store
    review often takes about a day, with no guaranteed timing.
-2. **Beta flow**, the default for changes that need testing. Release candidates on the `beta`
-   channel. Each beta folds into the series' single changelog entry, publishes npm only on the
-   explicit `beta` dist-tag, and stays behind the Stable/Beta switch on `/download`.
+2. **[Nightly](#nightly)**, the way testers get changes early. It publishes `main` to desktop,
+   npm, Android APK, and iOS TestFlight each night `main` has changed, with no release decision.
+3. **Beta flow**, only when you need a manual prerelease desktop or Android APK build before
+   promoting to Stable. Nightly replaced Beta for desktop, npm, and iOS TestFlight.
 
 A beta follows these defaults, which the user can explicitly override:
 
@@ -82,12 +107,10 @@ A beta follows these defaults, which the user can explicitly override:
 
 npm dist-tags are independent pointers:
 
-- A beta release publishes with `--tag beta` and moves only `beta`; `latest` remains on the
-  newest stable.
-- A stable release publishes to `latest`. Move `beta` to it as well when the stable version is
-  newer than the version `beta` points to, which covers promotions and direct stable releases, so
-  `@getpaseo/cli@beta` users never sit behind stable. A stable hotfix on an older line leaves
-  `beta` on the active newer beta.
+- A stable release publishes to `latest`.
+- A Nightly publishes to `nightly`.
+- `beta` stays at the last beta it pointed to. `NPM Release` skips beta tags, and stable releases
+  no longer move it. `public-docs/installation.md` documents the Stable and Nightly release tracks.
 
 ## Release base and source
 
@@ -120,23 +143,22 @@ An explicit user instruction can select another base.
    `CI` (all 21 jobs) and `Desktop Packages` (Linux user-namespace smoke) in their own concurrency
    groups, isolated from `main` traffic. Never wait on `main` CI, because `main` runs queue behind
    each other and a newer merge replaces the pending one.
+   Open the [reconcile `main`](#reconcile-main) PR now so its CI runs in parallel with these two.
    Wait for both runs on the release branch commit to pass before shipping.
    Complete the [pre-release dependency checks](#pre-release-dependency-checks) on that commit.
    Pushing a `release/**` branch without a `v*` tag triggers no publish workflows.
 6. After go-ahead, push the tag first with `npm run release:push` so remote builds start right away.
    Because the release branch is already pushed at `HEAD`, no second branch CI run starts, and only
    the tag release workflows run.
-7. Immediately in parallel after `npm run release:push` finishes: publish npm packages with
-   `npm run release:publish` (stable) or `npm run release:publish:beta` (beta), start
-   [Reconcile `main`](#reconcile-main) so its PR checks overlap with desktop and EAS builds, and
-   create the release heartbeat. (`npm run release:ship` and `npm run release:ship:beta` also run
-   `release:push` before `release:publish`, so tag builds never wait behind npm.)
+7. After `npm run release:push` finishes, merge the green [reconcile `main`](#reconcile-main) PR and create the release heartbeat. Watch `NPM Release` alongside the other release workflows.
 
-When promoting or branching from a tag created before `release:prep:*`, `release:ship`, and the
-`release/**` workflow triggers existed (for example `v0.17.0-beta.1`), either cherry-pick the
-release-tooling commit onto the release branch (leaving product code unchanged) or follow the
-older tag's scripts (`version:all:*`, manual `gh workflow run ci.yml --ref <branch>`,
-`release:push`, and `release:publish`) until the next tag carries the new tooling.
+When a release starts from an older tag, check for the npm workflow before pushing the release tag:
+
+```bash
+git cat-file -e HEAD:.github/workflows/npm-release.yml
+```
+
+If the check fails, cherry-pick the release publishing tooling from `main` onto the release branch before preparation and CI. The release tag must include the workflow and package repository metadata.
 
 A stable hotfix can take the version a patch beta line would promote to, such as `0.13.3`
 shipping while `0.13.3-beta.2` soaks. Never republish or reuse a shipped version. Continue the line
@@ -145,7 +167,7 @@ computes that from a prerelease, so run `npm run release:check`, bump with
 `npm version 0.13.4-beta.1 --include-workspace-root --no-git-tag-version && git commit -m "chore(release): cut 0.13.4-beta.1"`,
 push the release branch for `CI` and `Desktop Packages`, and complete the
 [pre-release dependency checks](#pre-release-dependency-checks) before shipping with
-`npm run release:push` and `npm run release:publish:beta` (or `npm run release:ship:beta`).
+`npm run release:push`.
 Record the tested beta tag as its source so its soak still counts for the unchanged content.
 
 ## Release inventory
@@ -174,27 +196,35 @@ For a promotion, every item defaults to defer.
 
 ## Reconcile main
 
-Right after `npm run release:push` pushes the tag (in parallel with npm publication and all desktop, APK, Docker, and EAS builds), open a PR into `main` from a fresh branch off `origin/main` named `reconcile/vX.Y.Z` or `reconcile/vX.Y.Z-beta.N`. Reconcile reads only the tagged git commit, so it does not wait for npm or any release build:
+Open the reconcile PR during Preparation, right after pushing `release/vX.Y.Z` or `release/vX.Y.Z-beta.N`. Its CI takes about 30 minutes and npm publication takes about 5, so opening it at Ship would leave Ship waiting on CI. An unmerged PR changes nothing on `main`. Reconcile reads only the release branch commit, so it does not wait for the release branch's `CI` or `Desktop Packages`:
 
 ```bash
-git fetch origin --tags
+git fetch origin
 git checkout -b reconcile/vX.Y.Z origin/main
-npm run release:reconcile -- --tag vX.Y.Z
+npm run release:reconcile -- --ref origin/release/vX.Y.Z
 ```
+
+Use `release/vX.Y.Z-beta.N` and `reconcile/vX.Y.Z-beta.N` for a beta. `--tag vX.Y.Z` reads a published tag instead, for a release that is already tagged.
 
 `scripts/reconcile-release.mjs` updates the working tree without cherry-picking stale lockfile
 hunks from the release base:
 
-- Copies the tagged `CHANGELOG.md` and `CHANGELOG.zh-CN.md` entries verbatim. A beta or promotion
+- Copies the release branch's `CHANGELOG.md` and `CHANGELOG.zh-CN.md` entries verbatim. A beta or promotion
   entry replaces the series beta entry on `main`. A stable hotfix on an older line is placed below
   any newer entries.
-- Copies the generated F-Droid changelog files from the tag for stable releases.
+- Copies the generated F-Droid changelog files from the release branch for stable releases.
 - Updates every `package.json` version and regenerates `package-lock.json` on top of current `main`
   only when the shipped version is newer than `main`'s version.
 - Leaves unshipped work on `main` untouched and makes no claims about unshipped work in the
   changelog entry.
 
-Commit, open the PR into `main`, and merge once its checks pass. Delete the remote release branch
+Commit and open the PR into `main`, but do not merge it during Preparation:
+
+- If the release is cancelled, close the PR. `main` is untouched.
+- If the release branch changes during Preparation, re-run `npm run release:reconcile -- --ref origin/release/vX.Y.Z` on the same branch and push to the same PR.
+- At Ship, right after `npm run release:push` pushes the tag, run `npm run release:reconcile -- --tag vX.Y.Z` on the reconcile branch. A clean `git status` means the PR already matches the tag, so merge it in parallel with `NPM Release` and the tag builds. If it shows changes, push them and wait for the PR checks before merging.
+
+Delete the remote release branch
 (`git push origin --delete release/vX.Y.Z` or `release/vX.Y.Z-beta.N`) only after the reconcile PR
 merges and every [sync gate](#sync-gates) passes. The tag is the record of shipped source, and
 Paseo maintains no release track besides `main`.
@@ -250,17 +280,15 @@ npm run release:prep:patch
 # or:
 npm run release:prep:minor
 
-# 2. Push the release branch and wait for CI + Desktop Packages on this commit.
+# 2. Push the release branch, then open the reconcile/vX.Y.Z PR into main (do not merge it).
 git push -u origin HEAD
-# Complete the pre-release dependency checks on this commit.
+# Wait for CI + Desktop Packages on this commit and complete the pre-release dependency checks.
 
 # 3. After go-ahead and green release-branch checks: push the tag first to start builds.
 npm run release:push
 
-# 4. Run these in parallel immediately after step 3:
-npm run release:publish
-# Also open the reconcile/vX.Y.Z PR into main and create the release heartbeat.
-# (`npm run release:ship` runs `release:push` before `release:publish` if used standalone.)
+# 4. Merge the green reconcile/vX.Y.Z PR and create the release heartbeat.
+# Watch NPM Release and the other tag workflows.
 ```
 
 `scripts/push-current-release-tag.mjs` refuses non-`release/*` branches, checks that `HEAD` matches `origin/release/*`, tags `HEAD` with `vX.Y.Z`, and pushes the tag. Because `HEAD` is already on the pushed release branch, no second branch CI run starts.
@@ -273,11 +301,11 @@ npm run release:publish
 4. Wave 4: `@getpaseo/server` (depends on `@getpaseo/client`, `@getpaseo/highlight`, `@getpaseo/plugin`, `@getpaseo/protocol`, and `@getpaseo/relay`).
 5. Wave 5: `@getpaseo/cli` (depends on `@getpaseo/client`, `@getpaseo/protocol`, and `@getpaseo/server`).
 
-After each `npm publish`, the script polls `npm view` (up to 12 checks, 5 seconds apart) until the published version is visible on npm before moving to the next package. Waiting for registry visibility prevents dependent publishes and manual retries from hitting `E409` conflicts or `E404` propagation lag. On stable releases, the script also checks `npm view @getpaseo/cli dist-tags` and moves npm's `beta` dist-tag to the new stable version across all seven packages whenever the stable version is newer than `beta` (leaving `beta` untouched during a stable hotfix on an older line).
+After publishing all packages, the script checks their direct version endpoints in parallel for up to 20 minutes. This avoids stale packument caches delaying the publish wave.
 
-The tag push triggers `Desktop Release`, `Android APK Release`, `Docker`, `Release Notes Sync`, and `Deploy App` (`app.paseo.sh`, stable tags only) on GitHub Actions. `Desktop Release` and `Release Notes Sync` create the GitHub Release as a draft while builds and release-note sync run. `Deploy Website` triggers later on `release: published` when `Desktop Release` publishes the non-draft stable GitHub Release. EAS picks up the same tag through the EAS GitHub app and starts `Release Mobile` (iOS and Android store builds) in parallel, with no mobile-release workflow under `.github/workflows`. None of these workflows install `@getpaseo/*` from the public npm registry because all of them build from the checked-out tag commit and workspace packages.
+The tag push triggers `NPM Release`, `Desktop Release`, `Android APK Release`, `Docker`, `Release Notes Sync`, and `Deploy App` (`app.paseo.sh`, stable tags only) on GitHub Actions. `Desktop Release` and `Release Notes Sync` create the GitHub Release as a draft while builds and release-note sync run. `Deploy Website` triggers later on `release: published` when `Desktop Release` publishes the non-draft stable GitHub Release. EAS picks up the same tag through the EAS GitHub app and starts `Release Mobile` (iOS and Android store builds) in parallel, with no mobile-release workflow under `.github/workflows`. None of these workflows install `@getpaseo/*` from the public npm registry because all of them build from the checked-out tag commit and workspace packages.
 
-Confirm that `npm view @getpaseo/cli dist-tags` shows `latest` at the shipped version, and `beta` at the shipped version or an active newer beta, before considering the stable release complete.
+Confirm that `npm view @getpaseo/cli dist-tags` shows `latest` at the shipped version before considering the stable release complete.
 
 The Docker workflow builds images from the checked-out source tree on `main` as non-publishing checks (a running check finishes, and a newer merge replaces the pending one). Stable `vX.Y.Z` tag pushes publish `ghcr.io/getpaseo/paseo:X.Y.Z` and `ghcr.io/getpaseo/paseo:latest`; beta `vX.Y.Z-beta.N` tag pushes publish only `ghcr.io/getpaseo/paseo:X.Y.Z-beta.N` and never move `latest`.
 
@@ -294,13 +322,126 @@ npm run release:check        # Typecheck, build, dry-run pack
 npm run version:all:patch
 npm run version:all:minor
 git push -u origin HEAD      # Trigger CI + Desktop Packages on release/vX.Y.Z
+# Open the reconcile/vX.Y.Z PR into main now (do not merge it).
 # Wait for CI and Desktop Packages and complete the pre-release dependency checks.
 # After go-ahead:
 npm run release:push         # Create tag vX.Y.Z on HEAD and push (starts release builds)
 # In parallel right after release:push:
-npm run release:publish      # Publish to npm (idempotent, with propagation + beta dist-tag sync)
-# Open reconcile/vX.Y.Z PR into main and create the release heartbeat.
+# Merge the green reconcile/vX.Y.Z PR and create the release heartbeat.
 ```
+
+## Nightly
+
+`.github/workflows/nightly.yml` builds `main` at 22:00 UTC (05:00 `Asia/Ho_Chi_Minh`) and publishes it for desktop, npm,
+Android APK, and iOS TestFlight. `scripts/nightly-release.mjs` makes every decision (version, notes,
+which build is newest, what to delete); the workflow only moves files.
+
+- **Off until enabled.** The cron runs only when the repository variable `NIGHTLY_PUBLISH` is
+  `true`. A manual run defaults to `dry_run`, which plans the Nightly and writes its notes to the
+  run summary without building or publishing.
+- **Skips unchanged days.** When the newest Nightly that reached a platform already has `main`'s
+  commit, the run publishes nothing. If an earlier iOS Nightly is still recorded under
+  `pendingPlatforms.ios`, a quiet-day run still checks App Store Connect (`check_only=true`) and
+  backfills newly approved builds without building. A Nightly that failed on every platform does not
+  count: the next run builds again under a new version.
+- **Version.** The next Stable patch plus `-nightly.YYYYMMDD.N`, for example
+  `0.21.5-nightly.20261215.1`. It sorts after the Stable it follows and before the next Stable.
+  `N` increases when a second build runs on the same UTC day.
+- **One prerelease per Nightly.** Each Nightly publishes to its own GitHub prerelease tagged
+  `v<version>` (for example `v0.21.5-nightly.20261215.1`), pointing at the exact Nightly commit.
+  Every `v*` tag-triggered release workflow excludes `!v*-nightly.*` (matching `Release Mobile`),
+  so creating the Nightly tag starts no production release workflows.
+  Web and desktop Nightly exports declare the Nightly version with no native build numbers.
+  Mobile Nightlies derive their native build numbers from the Nightly version; see
+  [Version codes](android.md#version-codes).
+  Desktop builds from before Nightly ignore `v*-nightly.*` because `electron-updater` skips
+  prerelease channels other than `alpha` and `beta`. Current desktop builds read per-Nightly
+  `nightly*.yml` manifests through `electron-updater`'s standard GitHub provider.
+- **Record.** `nightly.json` on each Nightly release carries forward the history of Nightlies with
+  each build's commit, the Stable it follows, its notes, `publishedAt`, and per-platform
+  availability (including npm and iOS TestFlight state that lives outside GitHub Releases).
+- **Notes.** Each Nightly lists the pull requests since the previous published Nightly and since
+  the Stable it follows. A pull request cherry-picked onto the Stable line matches by PR number, so
+  it is not listed as new. "First in Nightly" is the first time a platform offered a Nightly with
+  that pull request.
+- **Atomic Electron / non-blocking extras.** `nightly.yml` stages each Nightly as a draft release
+  and runs `Desktop Release` (macOS, Windows, Linux), `gpui-macos`, `gpui-linux`, `NPM Release`,
+  `Android APK Release` (Nightly mode), and EAS `Nightly iOS` (`packages/app/.eas/workflows/nightly-ios.yml`)
+  in parallel. The draft promotes to a published prerelease only when all three Electron desktop
+  platforms (`macos`, `windows`, `linux`) and their `nightly*.yml` manifests are present — so
+  `electron-updater` never hits a 404 on a partial release. If an Electron platform fails, the
+  release stays a draft and existing testers stay on the previous Nightly. Failures in GPUI,
+  Android, iOS, or npm never block Electron publication. npm publishes under the `nightly` dist-tag.
+- **Android Nightly.** `android-apk-release.yml` runs in Nightly mode when `nightly_version` is
+  set: it skips `ensure-release`, stamps `PASEO_NIGHTLY_VERSION` and `PASEO_NIGHTLY_COMMIT` into
+  the `nightly-apk` EAS profile (`PASEO_ANDROID_NIGHTLY=1`, package ID `sh.paseo.nightly`, app name
+  **Paseo Nightly**, Firebase config secret `GOOGLE_SERVICES_FILE_NIGHTLY`), attests the APK, and
+  uploads it as a workflow artifact. `scripts/nightly-publish.mjs` attaches
+  `Paseo-<version>-android.apk` and `SHA256SUMS-<version>-android.txt` to that Nightly's
+  `v<version>` release. Because the package ID is `sh.paseo.nightly`, Android testers run it
+  side-by-side with Stable `sh.paseo`.
+- **iOS Nightly.** `packages/app/.eas/workflows/nightly-ios.yml` triggers on `workflow_dispatch`
+  only and never submits to App Store review. It builds under `nightly-ios` (`PASEO_IOS_NIGHTLY=1`,
+  bundle ID `sh.paseo`) with pinned marketing version `0.999.0` and build number `YYYYMMDDNN`, and
+  distributes to the existing `Paseo Beta` external TestFlight group with deterministic "What to
+  Test" notes (`renderTestFlightChangelog`). `packages/app/fastlane/ios_review.rb` inspects review
+  state before and after submission (`check_nightly_review`, `distribute_existing_nightly_build`,
+  and `verify_nightly_beta_state`):
+  - If a retry targets a build number already uploaded to App Store Connect as `PROCESSING` or
+    `VALID` (not yet submitted), `nightly-ios.yml` skips rebuilding, waits for processing (up to
+    60 minutes), and distributes that existing build to `Paseo Beta` instead of hitting
+    `ITMS-90189`. Because `retry_version` checks out the Nightly's recorded commit, builds uploaded
+    from commits predating `distribute_existing_nightly_build` still run the old preflight and
+    should recover by planning a new Nightly (or running `distribute_existing_nightly_build` from
+    `main`).
+  - Builds approved immediately are recorded under `platforms.ios`.
+  - Builds queued for Beta App Review are recorded under `pendingPlatforms.ios`, which counts as
+    zero exposure on the website, notes, and retries until a later run backfills approval (or clears
+    rejected/expired builds).
+  - If a `0.999.0` build stays stuck in `WAITING_FOR_REVIEW`, run `nightly-ios.yml` manually with
+    `replace_pending_review=true` to expire it before building a replacement.
+  - `ios_review.rb` keeps `0.999.0` visible in `ios-review-status.yml` (`recent_ios_builds`
+    defaults `exclude_nightly: false`). At the same time, `find_ios_builds` filters out
+    `NIGHTLY_RESERVED_VERSION_PATTERN` (`*.999.*`), `wait_for_valid_build` and `submit_review`
+    refuse Nightly versions, and `native-release-version.js` reserves minor `999`, so no iOS
+    Nightly binary can ever be submitted to App Store review.
+- **Provenance.** The desktop and Android build runs attest their files, and npm attaches provenance
+  to the packages. Both name the commit of the run that built them. Each build run fails when its
+  commit is not the Nightly's commit. The run plans from `main`'s head, not the older commit a
+  scheduled run was queued at, so only a merge in the minute or two between planning and dispatch
+  fails that night's builds. The next run includes the commit.
+- **Retry.** Run the workflow with `retry_version` to finish missing platforms for a recorded
+  Nightly (either completing a draft or attaching missing optional platforms to an already-published
+  Nightly). Already-staged or published platforms are skipped. A retry reuses desktop and Android
+  artifacts while GitHub retains them (7 days); otherwise it rebuilds while `main` is still at the
+  Nightly's commit.
+- **Linux AppImage.** Because each Nightly has its own GitHub release, Nightly Linux builds the
+  same unversioned `Paseo-x86_64.AppImage` as Stable so `electron-updater` replaces it in place and
+  preserves desktop shortcuts and `~/.local/bin/paseo` symlinks.
+- **Pruning.** After publishing a new Nightly, `scripts/nightly-publish.mjs` deletes stale older
+  Nightly drafts and prunes published Nightly releases beyond the newest **5** using
+  `gh release delete <tag> --yes --cleanup-tag` (removing both the release and the git tag). This
+  keeps at least 5 of the 10 slots in GitHub's `releases.atom` feed open for Stable and legacy Beta
+  updaters.
+- **Update mode.** A Nightly skips the staged rollout and the 24-hour cooldown. The user's
+  Automatic updates setting still decides whether it downloads and installs.
+- **GPUI Native (experimental).** `gpui-macos` (macOS arm64, Developer ID signed and notarized) and
+  `gpui-linux` (Ubuntu 24.04 x64) build in parallel inside `.github/workflows/nightly.yml` from the
+  exact Nightly commit. Successful builds are staged and uploaded into the same `v<version>` Nightly
+  prerelease as `Paseo-GPUI-NATIVE-EXPERIMENTAL-macOS-arm64-<version>.dmg`,
+  `Paseo-GPUI-NATIVE-EXPERIMENTAL-Linux-x64-<version>.tar.gz`, and
+  `Paseo-GPUI-NATIVE-EXPERIMENTAL-SHA256SUMS-<version>.txt`. An unsigned macOS build or failed GPUI
+  job never blocks Electron publication.
+
+### Morning Stable decision
+
+The morning Stable release pass weighs Nightly exposure and verification before proposing a release candidate:
+
+- **Evidence per change.** Read `nightly.json` on the newest published `v*-nightly.*` release to see when testers on each affected platform first received a user-facing change (`platforms.<platform>.availableAt`). Pair that timeline with significant follow-up changes since then, relevant user reports, QA, and dogfooding, and mark missing evidence `unknown`.
+- **Exposure window.** Treat roughly two to three days of Nightly exposure on affected platforms as useful evidence for a product change, and explain any reason to ship earlier or wait longer. Reassess a behavior whenever a significant follow-up change lands.
+- **Availability limits.** A pending TestFlight build (`pendingPlatforms.ios`) counts as zero iOS exposure, and build availability alone does not prove anyone used the change.
+- **Bug fixes.** Judge bug fixes by risk and test coverage. A fix can ship to Stable without waiting for a Nightly soak.
+- **Candidate and approval.** Choose the changes to ship first, then cut Stable from the right commit by cherry-picking or reverting as needed. Draft changelog notes strictly for the chosen Stable candidate. Existing Ship approval and the [Stable staged rollout](#staged-rollout-stable-channel) stay unchanged.
 
 ## Beta flow
 
@@ -312,33 +453,31 @@ npm run release:prep:beta:minor  # Start the next minor beta line
 # or for follow-up betas:
 npm run release:prep:beta:next   # Cut X.Y.Z-beta.2, beta.3, ...
 
-# 2. Push the release branch and wait for CI + Desktop Packages to pass:
+# 2. Push the release branch and open the reconcile/vX.Y.Z-beta.N PR into main (do not merge it):
 git push -u origin HEAD
-# Complete the pre-release dependency checks on this commit.
+# Wait for CI + Desktop Packages to pass and complete the pre-release dependency checks.
 
-# 3. After go-ahead: push the tag first, then run npm publish, reconcile, and heartbeat in parallel:
+# 3. After go-ahead, push the tag, merge the reconcile PR, and create the heartbeat:
 npm run release:push
-npm run release:publish:beta
-# (Or run `npm run release:ship:beta` in one shell while opening reconcile/vX.Y.Z-beta.N.)
 
 # Later, after soak, promote on release/vX.Y.Z:
 npm run release:prep:promote
 git push -u origin HEAD
+# Open the reconcile/vX.Y.Z PR into main (do not merge it).
 # Wait for CI + Desktop Packages and complete the pre-release dependency checks.
 # After go-ahead:
 npm run release:push
-npm run release:publish
-# Open reconcile/vX.Y.Z PR into main and create the release heartbeat in parallel.
+# Merge the green reconcile/vX.Y.Z PR and create the release heartbeat in parallel.
 ```
 
 - Beta tags are published GitHub prereleases like `v0.1.41-beta.1`
-- Betas publish npm packages with `--tag beta`, so `npm install @getpaseo/cli@beta` opts in while plain `npm install @getpaseo/cli` stays on `latest`
-- The user-facing beta instructions, including the public TestFlight join link for the `Paseo Beta` group, live in `public-docs/updates.md` and its `zh-CN` pair. Update them when a beta path is added or removed.
-- Betas publish desktop assets and APKs for testing. They also build iOS, upload it to TestFlight, add it to the `Paseo Beta` external group, and submit it for Beta App Review. They do not submit mobile builds to the production stores.
+- Betas publish no npm packages. `NPM Release` skips beta tags.
+- The user-facing Stable and Nightly instructions, including the public TestFlight join link for the `Paseo Beta` group, live in `public-docs/installation.md` and its `zh-CN` pair. Update them when a release track is added or removed.
+- Betas publish desktop assets and APKs for testing without submitting mobile builds to production stores. Manual `Release iOS Beta` (`release-ios-beta.yml`) is retired, so beta tags no longer launch EAS iOS builds.
 - `release:prep:promote` + `release:ship` creates a fresh stable tag like `v0.1.41`; the final release never reuses the beta tag
 - Desktop assets now come from the Electron package at `packages/desktop`
 - Require the Linux artifact CI checks with both restricted and usable user namespaces to pass before publication; see [packaged desktop smoke](testing.md#packaged-desktop-smoke). Keep the installed-package and AppImage checks together.
-- Beta releases use Electron's `beta` update channel. Users on the stable channel only receive stable releases; users on the beta channel receive beta releases and the final stable release when it is published.
+- Betas still publish desktop assets with `beta*.yml` manifests. Desktop builds from before Nightly that are set to Beta read them. Without those manifests a beta prerelease would make those installs fail their update check. Current desktop builds read a stored Beta preference as Stable.
 - **A beta series has one changelog entry.** Each beta folds into it and renames its heading to the new `## X.Y.Z-beta.N`, which `Release Notes Sync` mirrors into that prerelease body. Promotion renames it to the stable heading. See the Changelog policy section.
 
 Use the beta path when you need to:
@@ -473,10 +612,11 @@ Do not leave the fix as a paced release. The installs that took the bad release 
 
 ### Custom ramp on a manually-dispatched build
 
-`desktop-release.yml` accepts `rollout_hours` only on `workflow_dispatch`, which is the path used to rebuild an existing tag (retry a failed release, force a rebuild on a different ref). On that path, you can stamp a different ramp directly:
+`desktop-release.yml` accepts `rollout_hours` only on `workflow_dispatch`, which is the path used to rebuild an existing tag. On that path, you can stamp a different ramp directly:
 
 ```bash
 gh workflow run desktop-release.yml \
+  --ref v0.1.43 \
   -f tag=v0.1.43 \
   -f rollout_hours=6
 ```
@@ -518,9 +658,9 @@ iOS and Android store builds are not in `.github/workflows`. They are triggered 
 - **iOS (TestFlight + App Store)** — EAS builds with profile `production`, uploads once through a `testflight` job, distributes the build to the `Paseo Beta` external group with Beta App Review submission, and a Fastlane lane uploads the store screenshots and submits that same build for App Store review. When an earlier iOS version is already in Apple's review or release queue (`WAITING_FOR_REVIEW`, `IN_REVIEW`, `PENDING_APPLE_RELEASE`, `PENDING_DEVELOPER_RELEASE`, `PROCESSING_FOR_DISTRIBUTION`, `WAITING_FOR_EXPORT_COMPLIANCE`, or `ACCEPTED`), `submit_review` leaves it untouched, logs `IOS_REVIEW_SKIPPED` with the in-review version and the waiting TestFlight build, and exits `0` so `Release Mobile` stays green.
 - **Android APK (GitHub Release asset)** — separate, via `.github/workflows/android-apk-release.yml`. This is the only Android-related workflow that lives in this repo.
 
-EAS uses the local app version source. `packages/app/app.config.js` derives the native version from the package version. Android `versionCode` is `major * 1_000_000 + minor * 1_000 + patch`. iOS reserves 1,000 build slots per app version: beta `N` uses slot `N`, and stable uses slot `999`. For example, `0.2.6-beta.2` appears in App Store Connect as version `0.2.6` build `2006002`; stable uses build `2006999`. Rebuilding the same tag produces the same native build number; if a store has already accepted a binary and you need a different binary, cut the next beta or patch instead of relying on EAS remote auto-increment.
+EAS uses the local app version source: `packages/app/app.config.js` derives native version codes and build numbers from the package version (see [Version codes](android.md#version-codes)). Rebuilding the same tag produces the same native build number; if a store has already accepted a binary and you need a different binary, cut the next beta or patch instead of relying on EAS remote auto-increment.
 
-Stable tags run `Release Mobile`; beta tags run `Release iOS Beta`. Both distribute to the persistent `Paseo Beta` external group and submit for Beta App Review, so testers receive stable releases as well as betas. Testers, the group, and required TestFlight test information are managed once in App Store Connect.
+Stable tags run `Release Mobile`. `Nightly iOS` (`nightly-ios.yml`) runs only on `workflow_dispatch` from `nightly.yml` and never submits to App Store review. Manual `Release iOS Beta` (`release-ios-beta.yml`) is retired. Both `Release Mobile` and `Nightly iOS` distribute to the persistent `Paseo Beta` external group and submit for Beta App Review, so TestFlight testers receive both Nightlies and stable releases. Testers, the group, and required TestFlight test information are managed once in App Store Connect.
 
 Stable iOS releases use one binary for two Apple review paths: Beta App Review for external TestFlight distribution and App Store review. [Apple says](https://developer.apple.com/help/app-store-connect/test-a-beta-version/invite-external-testers) the first submitted build requires a full TestFlight review; later builds for the same version might not. Do not assume a stable patch skips review.
 
@@ -618,9 +758,7 @@ Windows, and Android APK assets are present along with the channel manifests
 
 For stable releases, also confirm every required mobile build, external
 TestFlight distribution, Beta App Review submission, and store submission job
-for the release commit. For betas, confirm
-the beta EAS workflow completed its TestFlight distribution and Beta App Review
-path. Once the reconcile PR merges and every applicable checklist item passes,
+for the release commit. Once the reconcile PR merges and every applicable checklist item passes,
 delete the remote release branch (`git push origin --delete release/vX.Y.Z` or
 `release/vX.Y.Z-beta.N`), delete the heartbeat, and report the release as shipped.
 
@@ -634,7 +772,7 @@ Pattern:
   "timezone": "UTC",
   "maxRuns": 120,
   "expiresIn": "24h",
-  "prompt": "Resume the vX.Y.Z release babysit for commit <sha>. Check npm tags; CI and Desktop Packages on release/vX.Y.Z; every tag-triggered GitHub Actions run (Desktop Release, Android APK Release, Docker, Release Notes Sync, and Deploy App on stable) plus Deploy Website after release publish; the published GitHub Release body, expected desktop/APK assets, and channel manifests; the Docker image; the matching EAS workflow; and the reconcile PR into main. Completion requires every applicable checklist item. For stable, require build_ios, distribute_ios (Paseo Beta external distribution and Beta App Review submission), submit_ios_for_review, build_android, submit_android, and upload_android_screenshots to succeed, and inspect the submit_ios_for_review log for IOS_REVIEW_SKIPPED (if skipped, explicitly report both the in-review version and the waiting TestFlight build to the maintainer). For beta, require the beta TestFlight distribution and Beta App Review path. If work is pending, wait for the next heartbeat. If a failure can be retried safely for the same version, follow the failed-release procedure; otherwise report the blocker. When every applicable completion-checklist item passes and the reconcile PR is merged, delete origin/release/vX.Y.Z, delete THIS heartbeat, report shipped, and stop.",
+  "prompt": "Resume the vX.Y.Z release babysit for commit <sha>. Check npm tags; CI and Desktop Packages on release/vX.Y.Z; every tag-triggered GitHub Actions run (Desktop Release, Android APK Release, Docker, Release Notes Sync, and Deploy App on stable) plus Deploy Website after release publish; the published GitHub Release body, expected desktop/APK assets, and channel manifests; the Docker image; the matching EAS workflow (Release Mobile on stable); and the reconcile PR into main. Completion requires every applicable checklist item. For stable, require build_ios, distribute_ios (Paseo Beta external distribution and Beta App Review submission), submit_ios_for_review, build_android, submit_android, and upload_android_screenshots to succeed, and inspect the submit_ios_for_review log for IOS_REVIEW_SKIPPED (if skipped, explicitly report both the in-review version and the waiting TestFlight build to the maintainer). If work is pending, wait for the next heartbeat. If a failure can be retried safely for the same version, follow the failed-release procedure; otherwise report the blocker. When every applicable completion-checklist item passes and the reconcile PR is merged, delete origin/release/vX.Y.Z, delete THIS heartbeat, report shipped, and stop.",
 }
 ```
 
@@ -648,8 +786,8 @@ The GitHub Release body is populated automatically by the `Release Notes Sync` w
 ## Website behavior
 
 - The website download page defaults to GitHub's latest published **stable** release.
-- A published beta prerelease is offered behind the Stable/Beta switch on `/download` (`?channel=beta`), never as the default. The switch only appears while the newest prerelease leads stable on its core version, so promoting `X.Y.Z-beta.N` to `X.Y.Z` retires the beta channel from the page until the next beta line opens.
-- Homebrew, the Play Store, and `app.paseo.sh` have no beta. The Beta view drops those rows, and the whole Web section, rather than showing an inert "stable only" placeholder. The iOS row swaps the App Store pill for the public TestFlight link (`testFlightBetaUrl` in `packages/website/src/downloads.tsx`). When another surface gains a beta path, add its row back in `packages/website/src/routes/{-$locale}/download.tsx`.
+- Nightly builds are offered behind the Stable/Nightly switch on `/download` (`?channel=nightly`), never as the default. The switch appears once a published `v*-nightly.*` GitHub prerelease has desktop or Android assets.
+- Desktop and Android Nightly links resolve directly from the published `v*-nightly.*` GitHub prereleases (`Paseo-x86_64.AppImage` on Linux, versioned installers on macOS/Windows/Android), while `npm` and `ios` status is enriched from `nightly.json` on the newest published Nightly release (`pendingPlatforms.ios` counts as unavailable until approved). "View changes" links directly to `https://github.com/getpaseo/paseo/releases/tag/v<newest>`. Homebrew, Play Store, App Store, Nix, and the Web section stay Stable-only.
 - The default download target only moves when you publish the final stable release tag like `v0.1.41`.
 - The public `/changelog` page renders `CHANGELOG.md` as-is, so the in-flight `-beta.N` entry shows there once it lands on `main` — that's intended, it's where beta users check what's coming. Only the **default download target** stays pinned to the latest stable; the download links read GitHub's releases API, not the changelog, so a `-beta.N` heading on top never affects them.
 - The download page's "What's new" link deep-links the **minor group** anchor (`/changelog#release-0.3`), not the exact entry: the beta entry is renamed on each beta and on promotion, so the minor group remains the durable target. A version with no entry in the bundled changelog — a tag whose changelog commit hasn't redeployed the site yet — links the plain `/changelog` instead of a dead anchor.
@@ -659,9 +797,9 @@ The GitHub Release body is populated automatically by the `Release Notes Sync` w
 
 **NEVER bump the version to fix a build problem.** New versions are reserved for meaningful product changes (features, fixes, improvements). Build/CI failures are fixed on the current version.
 
-If `npm run release:publish` or `npm run release:publish:beta` fails after `npm run release:push` pushed the tag, fix the npm authentication, OTP, or local build issue and rerun the publish command on the same commit. Do not move or force-push the `v*` tag, because `scripts/publish-release-packages.mjs` skips packages already visible on npm and resumes from the remaining packages.
+If `NPM Release` fails after `npm run release:push` pushed the tag, fix the cause and rerun the failed workflow on the same tag. Do not move or force-push the `v*` tag, because `scripts/publish-release-packages.mjs` skips packages already visible on npm and resumes from the remaining packages. If a newer beta is already published, the script refuses an older beta retry to protect the `beta` dist-tag.
 
-**Do not rely on `workflow_dispatch` for tagged code fixes.** The `workflow_dispatch` trigger runs the workflow file from the default branch but checks out the code at the tag ref (`ref: ${{ inputs.tag }}`). That means fixes committed to `main` won't change the tagged source tree being built. `workflow_dispatch` only helps when the fix lives in the workflow file itself.
+For a manual Desktop or Android rebuild, dispatch the workflow from the release tag. The workflow and checked-out commit must match the tag. A code fix on `main` does not change the tagged source.
 
 For Docker-only retries, **do not push or force-push a `v*` release tag**.
 `v*` tag pushes rebuild desktop assets, the Android APK, Docker, release notes,
@@ -708,14 +846,11 @@ git tag -f desktop-windows-v0.1.28 HEAD && git push origin desktop-windows-v0.1.
 
 # Android APK
 git tag -f android-v0.1.28 HEAD && git push origin android-v0.1.28 --force
-
-# Beta
-git tag -f v0.1.29-beta.2 HEAD && git push origin v0.1.29-beta.2 --force
 ```
 
 This ensures the checkout ref matches the code you want built, with the fix included.
 
-- `vX.Y.Z` or `vX.Y.Z-beta.N` rebuilds the full tagged release
+- Never move a `vX.Y.Z` or `vX.Y.Z-beta.N` tag. Use a new version for code changes that affect npm packages.
 - `desktop-vX.Y.Z` rebuilds desktop for all desktop platforms only
 - `desktop-macos-vX.Y.Z`, `desktop-linux-vX.Y.Z`, and `desktop-windows-vX.Y.Z` rebuild only that desktop platform
 - `android-vX.Y.Z` rebuilds the Android APK release only
@@ -745,7 +880,7 @@ intentionally unavailable to desktop updater clients.
 - The npm `version` lifecycle regenerates F-Droid changelog files from `CHANGELOG.md` for stable releases only (`npm run fdroid:changelogs`) and stages them, so the release commit and tag carry them. Betas are a no-op. A stable run **aborts the release** if `CHANGELOG.md` has no entry for the version being cut — commit the changelog entry first. See [docs/android.md](android.md) for why these files are generated per ABI.
 - `release:prepare` refreshes workspace `node_modules` links to prevent stale types.
 - `npm run dev:desktop` and `npm run build:desktop` target the Electron desktop package in `packages/desktop`.
-- `release:publish` and `release:publish:beta` run `scripts/publish-release-packages.mjs`. They publish the seven `@getpaseo/*` packages in dependency waves, skip versions already visible on npm, retry transient registry errors, and poll `npm view` between packages so dependents do not hit `E409` or `E404` propagation lag. `release:ship` and `release:ship:beta` run `release:push` before `release:publish` or `release:publish:beta`.
+- `NPM Release` runs `scripts/publish-release-packages.mjs` for the pushed tag. It skips versions already visible on npm, retries transient registry errors, and waits for registry propagation. `release:ship` and `release:ship:beta` run `release:push`.
 - The website uses GitHub's latest published release API for download links, so published beta prereleases do not replace the stable download target.
 
 ## Changelog format
@@ -960,6 +1095,8 @@ question.
   you got wrong, rank every highlight again, and then edit the file. Moving only the named item
   leaves the same mistake in the others.
 
+Order sections as `Breaking`, `Security`, `Added`, `Improved`, `Changed`, `Plugins`, `Fixed` (omitting empty sections) so `Security` and `Plugins` stay visible above a long `Fixed` list.
+
 Bullets within each section (Added, Changed, Fixed) follow this order:
 
 1. **User-facing features and changes first** — things users will notice, want to try, or that change their workflow.
@@ -1004,17 +1141,15 @@ Every entry covers `previous stable release → release source`: first beta, lat
 - [ ] Every PR in the release range has been opened, and its full description and every linked issue have been read before drafting the changelog
 - [ ] Fold this beta into the series' single `CHANGELOG.md` entry (heading `## X.Y.Z-beta.N - YYYY-MM-DD`, previous stable → release source), review it against the changelog policy, get approval, and commit it with its [`CHANGELOG.zh-CN.md` translation](#changelog-translations) before running `release:prep:*`
 - [ ] The diff from the previous stable to the resolved release source is classified as patch or minor, with the target version and rationale approved
-- [ ] `npm run release:prep:beta:patch`, `release:prep:beta:minor`, or `release:prep:beta:next` created the version commit on `release/vX.Y.Z-beta.N` without a tag, and the pushed branch passed `CI` and `Desktop Packages` before shipping (never relying on `main` CI)
+- [ ] `npm run release:prep:beta:patch`, `release:prep:beta:minor`, or `release:prep:beta:next` created the version commit on `release/vX.Y.Z-beta.N` without a tag, and the pushed branch passed `CI` and `Desktop Packages` before shipping (never relying on `main` CI), with the unmerged reconcile PR opened right after the branch push
 - [ ] Complete the [pre-release dependency checks](#pre-release-dependency-checks) on the release commit
-- [ ] After go-ahead, `npm run release:push` pushed the `vX.Y.Z-beta.N` tag without triggering a second CI run, while `npm run release:publish:beta`, the `reconcile/vX.Y.Z-beta.N` PR, and the release heartbeat started in parallel
-- [ ] All seven `@getpaseo/*` npm packages show the version under the `beta` dist-tag, not `latest`
+- [ ] After go-ahead, `npm run release:push` pushed the `vX.Y.Z-beta.N` tag without triggering a second CI run, while the merge of the green `reconcile/vX.Y.Z-beta.N` PR and the release heartbeat started in parallel (`NPM Release` skips beta tags)
 - [ ] The GitHub prerelease was published only after the three beta manifests were uploaded, and it has the changelog body and every expected macOS, Linux, Windows, and Android APK asset
 - [ ] GitHub `Desktop Release` workflow for the `v*-beta.N` tag is green
 - [ ] The GitHub prerelease contains `beta-mac.yml`, `beta-linux.yml`, and `beta.yml`
 - [ ] GitHub `Android APK Release` workflow for the same tag is green
 - [ ] GitHub `Docker` workflow is green and the versioned beta image is published without moving `latest`
 - [ ] GitHub `Release Notes Sync` mirrored the beta entry into the prerelease body
-- [ ] EAS `Release iOS Beta` completed its build, TestFlight distribution, external beta group, and Beta App Review path
 - [ ] The [reconcile PR](#reconcile-main) brought the shipped changelog entries and version into `main` and merged before cleanup, and `origin/release/vX.Y.Z-beta.N` was deleted after all sync gates passed
 - [ ] The release heartbeat was created after the tag push and deleted only after every item above passed
 
@@ -1028,9 +1163,9 @@ Every entry covers `previous stable release → release source`: first beta, lat
 - [ ] Update `CHANGELOG.md` with user-facing release notes (features, fixes, not refactors). Promotion renames the series' `## X.Y.Z-beta.N` entry to `## X.Y.Z - YYYY-MM-DD` and re-checks it covers the full release. Commit the matching [`CHANGELOG.zh-CN.md` entry](#changelog-translations) with it
 - [ ] Verify the changelog heading follows strict `## X.Y.Z - YYYY-MM-DD` format
 - [ ] Ensure local format, lint, and typecheck pass and the working tree is clean before running `release:prep:*`
-- [ ] `npm run release:prep:patch`, `release:prep:minor`, or `release:prep:promote` created the version commit on `release/vX.Y.Z` without a tag, and the pushed branch passed `CI` and `Desktop Packages` before shipping (never relying on `main` CI)
+- [ ] `npm run release:prep:patch`, `release:prep:minor`, or `release:prep:promote` created the version commit on `release/vX.Y.Z` without a tag, and the pushed branch passed `CI` and `Desktop Packages` before shipping (never relying on `main` CI), with the unmerged reconcile PR opened right after the branch push
 - [ ] Complete the [pre-release dependency checks](#pre-release-dependency-checks) on the release commit
-- [ ] After go-ahead, `npm run release:push` pushed the `vX.Y.Z` tag without triggering a second CI run, while `npm run release:publish`, the `reconcile/vX.Y.Z` PR, and the release heartbeat started in parallel
+- [ ] After go-ahead, `npm run release:push` pushed the `vX.Y.Z` tag without triggering a second CI run, while `NPM Release`, the merge of the green `reconcile/vX.Y.Z` PR, and the release heartbeat started in parallel
 - [ ] All seven `@getpaseo/*` npm packages show `latest` at the new stable, and `beta` at the new stable too unless an active newer beta holds `beta`
 - [ ] The GitHub Release was published only after the three stable manifests were uploaded, and it has the changelog body and every expected macOS, Linux, Windows, and Android APK asset
 - [ ] GitHub `Desktop Release` workflow for the `v*` tag is green

@@ -11,9 +11,11 @@ import { getActiveTabTestId } from "../support/helpers/launcher";
 import type { Page, Locator } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
 import { expectComposerVisible } from "../support/helpers/composer";
+import { approveClientPluginsInUi } from "../support/helpers/plugin-execution-approval";
 import { withDirectoryPlugin } from "../support/helpers/plugin-timeline";
+import { createWsTextFrameDecoder } from "../support/helpers/ws-frames";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { getE2EDaemonPort } from "../support/helpers/daemon-port";
+import { getE2EDaemonPort, getE2EMcpRequestInit } from "../support/helpers/daemon-port";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
@@ -188,6 +190,7 @@ export default function contribute(client) {
         run: async () => {
           await page.setViewportSize({ width: 1280, height: 1000 });
           await openAgentRoute(page, agent);
+          await approveClientPluginsInUi(page, ["reply-fold-e2e"]);
           await expectComposerVisible(page);
           for (const width of [1280, 390]) {
             await page.setViewportSize({ width, height: 1000 });
@@ -303,7 +306,10 @@ async function callPaseoToolAs(
   const mcp = new Client({ name: "turn-collapse-e2e", version: "1" });
   await mcp.connect(
     new StreamableHTTPClientTransport(
-      new URL(`http://127.0.0.1:${getE2EDaemonPort()}/mcp/agents?callerAgentId=${callerAgentId}`),
+      new URL(
+        `http://127.0.0.1:${getE2EDaemonPort()}/_internal/mcp/agents?callerAgentId=${callerAgentId}`,
+      ),
+      { requestInit: getE2EMcpRequestInit() },
     ),
   );
   try {
@@ -315,13 +321,15 @@ async function callPaseoToolAs(
   }
 }
 
-test("a delegated child reports each turn end as a compact tool call until its own delegate is done", async ({
+test("a delegated child holds its compact finish notice until its own delegate settles", async ({
   page,
 }, testInfo) => {
   const frames: string[] = [];
   page.on("websocket", (socket) => {
+    const decode = createWsTextFrameDecoder();
     socket.on("framereceived", ({ payload }) => {
-      if (typeof payload === "string") frames.push(payload);
+      const text = decode(payload);
+      if (text !== null) frames.push(text);
     });
   });
   const childNoticeFrames = () => frames.filter((frame) => frame.includes('"label":"Child"'));
@@ -348,17 +356,18 @@ test("a delegated child reports each turn end as a compact tool call until its o
     const notices = page.getByRole("button", { name: /^Agent .*Child/ });
     const finished = page.getByRole("button", { name: /^Agent finished.*Child/ });
 
-    // The child ended its turn while waiting on its delegate: the parent hears it now.
-    await expect(finished).toHaveCount(1, { timeout: 30_000 });
+    // While the child is idle waiting on its running delegate, no premature finish notice fires.
+    await parent.client.waitForAgentUpsert(childId, (agent) => agent.status === "idle");
     const delegate = await parent.client.waitForAgentUpsert(String(grandchild.agentId), () => true);
     expect(delegate.status, "the delegate must still be running").toBe("running");
+    await expect(finished).toHaveCount(0);
+
+    // Once the delegate finishes and the child's settled turn ends, one compact notice reaches the parent.
+    await expect(finished).toHaveCount(1, { timeout: 60_000 });
+    await expect(notices).toHaveCount(1);
     expect(
       childNoticeFrames().some((frame) => frame.includes("It still has agents it is waiting on.")),
-    ).toBe(true);
-
-    // The delegate reports to the child, and the child's settled turn reaches the parent.
-    await expect(finished).toHaveCount(2, { timeout: 60_000 });
-    await expect(notices).toHaveCount(2);
+    ).toBe(false);
     await expect(page.getByText(/still working/i)).toHaveCount(0);
     await expect(page.getByText(/Sent by/)).toHaveCount(0);
     await expect(page.getByText(/<agent-response>/)).toHaveCount(0);
@@ -701,63 +710,55 @@ test("loads complete long turns and preserves expansion while revealing older hi
   }
 });
 
-async function useThinkingDisplay(
-  page: Page,
-  autoExpandReasoning: boolean,
-  chatDisplay: ChatDisplay,
-) {
-  await page.addInitScript(
-    (settings) => {
-      localStorage.setItem(
-        "@paseo:app-settings",
-        JSON.stringify({
-          ...settings,
-          chatDisplay: sessionStorage.getItem("e2e-chat-display") ?? settings.chatDisplay,
-        }),
-      );
-    },
-    { autoExpandReasoning, chatDisplay },
-  );
-}
-
-for (const autoExpandReasoning of [false, true]) {
-  test(`reasoning follows Expand thinking (${autoExpandReasoning}) when opening its turn`, async ({
-    page,
-  }) => {
-    await page.setViewportSize({ width: 1280, height: 1000 });
-    await useThinkingDisplay(page, autoExpandReasoning, "collapseToolCalls");
-    const agent = await seedMockAgentWorkspace({
-      repoPrefix: "thinking-group-",
-      title: "Thinking with tools",
-      model: "ten-second-stream",
-      initialPrompt: "Inspect the scroll container",
-    });
-    try {
-      await agent.client.waitForFinish(agent.agentId, 30_000);
-      await openAgentRoute(page, agent);
-      await expectComposerVisible(page);
-      const reasoning = page
-        .getByText(/Need to find the scroll container, the layout effect/)
-        .filter({ visible: true })
-        .first();
-      await expectThinkingPresentation(page, autoExpandReasoning);
-      await switchToCollapsedTurns(page);
-      await expectComposerVisible(page);
-      const summary = page.getByTestId("turn-summary").last().getByRole("button");
-      await expect(summary).toBeVisible();
-      await expect(summary).not.toContainText(/thought/i);
-      await expect(reasoning).toHaveCount(0);
-      await summary.click();
-      await expect(reasoning).toHaveCount(autoExpandReasoning ? 1 : 0);
-      await expect.poll(() => groupedToolsInsideLatestTurn(page)).toEqual([]);
-      await openOneToolOutput(page);
-      await summary.click();
-      await expect(reasoning).toHaveCount(0);
-    } finally {
-      await agent.cleanup();
-    }
+test("reasoning follows Expand thinking when opening its turn", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.addInitScript(() => {
+    const initialSettings = { autoExpandReasoning: false, chatDisplay: "collapseToolCalls" };
+    localStorage.setItem(
+      "@paseo:app-settings",
+      sessionStorage.getItem("e2e-thinking-display") ?? JSON.stringify(initialSettings),
+    );
   });
-}
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "thinking-group-",
+    title: "Thinking with tools",
+    model: "ten-second-stream",
+    initialPrompt: "Inspect the scroll container",
+  });
+  try {
+    await agent.client.waitForFinish(agent.agentId, 30_000);
+    await openAgentRoute(page, agent);
+    const reasoning = page
+      .getByText(/Need to find the scroll container, the layout effect/)
+      .filter({ visible: true })
+      .first();
+
+    for (const autoExpandReasoning of [false, true]) {
+      await test.step(`Expand thinking is ${autoExpandReasoning ? "on" : "off"}`, async () => {
+        if (autoExpandReasoning) {
+          await reloadWithThinkingDisplay(page, autoExpandReasoning, "collapseToolCalls");
+        }
+        await expectComposerVisible(page);
+        await expectThinkingPresentation(page, autoExpandReasoning);
+
+        await reloadWithThinkingDisplay(page, autoExpandReasoning, "collapseTurns");
+        await expectComposerVisible(page);
+        const summary = page.getByTestId("turn-summary").last().getByRole("button");
+        await expect(summary).toBeVisible();
+        await expect(summary).not.toContainText(/thought/i);
+        await expect(reasoning).toHaveCount(0);
+        await summary.click();
+        await expect(reasoning).toHaveCount(autoExpandReasoning ? 1 : 0);
+        await expect.poll(() => groupedToolsInsideLatestTurn(page)).toEqual([]);
+        await openOneToolOutput(page);
+        await summary.click();
+        await expect(reasoning).toHaveCount(0);
+      });
+    }
+  } finally {
+    await agent.cleanup();
+  }
+});
 
 async function openOneToolOutput(page: Page) {
   const output = page.getByText(/\[burst\] tick 1 userIsAtBottom=true/).filter({ visible: true });
@@ -807,10 +808,15 @@ async function expectThinkingPresentation(page: Page, autoExpandReasoning: boole
   }
 }
 
-async function switchToCollapsedTurns(page: Page) {
-  await page.evaluate(() => {
-    sessionStorage.setItem("e2e-chat-display", "collapseTurns");
-  });
+async function reloadWithThinkingDisplay(
+  page: Page,
+  autoExpandReasoning: boolean,
+  chatDisplay: ChatDisplay,
+) {
+  await page.evaluate(
+    (settings) => sessionStorage.setItem("e2e-thinking-display", JSON.stringify(settings)),
+    { autoExpandReasoning, chatDisplay },
+  );
   await page.reload();
 }
 
@@ -827,7 +833,7 @@ test("a scheduled heartbeat opens a separate turn without reopening the previous
   });
   const schedules = agent.client as unknown as Pick<
     DaemonClient,
-    "scheduleCreate" | "scheduleRunOnce" | "scheduleDelete" | "scheduleList"
+    "scheduleCreate" | "scheduleRunOnce" | "scheduleDelete"
   >;
   let scheduleId: string | undefined;
   try {
@@ -851,8 +857,8 @@ test("a scheduled heartbeat opens a separate turn without reopening the previous
     expect(created.error).toBeNull();
     scheduleId = created.schedule!.id;
     const running = page.getByTestId("workspace-status-indicator-running");
-    const tasks = page.getByRole("button", { name: "1 background task", exact: true });
-    await expect(tasks).toBeVisible();
+    const heartbeats = page.getByTestId("agent-heartbeats");
+    await expect(heartbeats).toContainText("1 heartbeat");
     await expect(running).toHaveCount(0);
 
     const [fired] = await Promise.all([
@@ -875,15 +881,7 @@ test("a scheduled heartbeat opens a separate turn without reopening the previous
     await expect(page.getByRole("button", { name: /^Worked for/ })).toHaveCount(2);
     await expect(running).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Stop agent", exact: true })).toHaveCount(0);
-    await tasks.click();
-    const panel = page.getByTestId("background-work-panel");
-    await expect(panel).toContainText("Heartbeat");
-    await panel.getByRole("button", { name: "Stop Check the completed work" }).click();
-    await expect(tasks).toHaveCount(0);
-    await expect(running).toHaveCount(0);
-    const remaining = await schedules.scheduleList();
-    expect(remaining.error).toBeNull();
-    expect(remaining.schedules.map((schedule) => schedule.id)).not.toContain(scheduleId);
+    await expect(heartbeats).toContainText("1 heartbeat");
   } finally {
     if (scheduleId) await schedules.scheduleDelete({ id: scheduleId });
     await agent.cleanup();

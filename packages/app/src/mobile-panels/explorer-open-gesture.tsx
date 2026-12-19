@@ -2,7 +2,7 @@ import { type ReactNode, useCallback } from "react";
 import { View } from "react-native";
 import { GestureDetector } from "react-native-gesture-handler";
 import { useOpenFileExplorerGesture } from "@/mobile-panels/gestures";
-import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
+import { useActiveWorkspaceRef } from "@/stores/navigation-active-workspace-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { showExplorerSidebar } from "@/workspace-tabs/explorer-sidebar";
 import { isWeb } from "@/constants/platform";
@@ -39,13 +39,13 @@ export function WorkspaceExplorerOpenGesture({
   children: ReactNode;
   enabled: boolean;
 }) {
-  const selection = useActiveWorkspaceSelection();
+  const selection = useActiveWorkspaceRef();
   const workspace = useWorkspace(selection?.serverId ?? null, selection?.workspaceId ?? null);
   const handleOpen = useCallback(() => {
     if (!selection || !workspace) return;
     showExplorerSidebar({
       isCompact: true,
-      workspaceKey: `${selection.serverId}:${selection.workspaceId}`,
+      workspaceKey: selection.key,
     });
   }, [selection, workspace]);
   return (

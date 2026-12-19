@@ -4,20 +4,18 @@ import { useTranslation } from "react-i18next";
 import { Pressable, Text, View, ScrollView } from "react-native";
 import { useRouter } from "expo-router";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import {
-  QrCode,
-  Link2,
-  ClipboardPaste,
-  ExternalLink,
-  Settings,
-  Terminal,
-} from "lucide-react-native";
+import QrCode from "lucide-react-native/icons/qr-code";
+import Link2 from "lucide-react-native/icons/link-2";
+import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
+import ExternalLink from "lucide-react-native/icons/external-link";
+import Settings from "lucide-react-native/icons/settings";
+import Terminal from "lucide-react-native/icons/terminal";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { getHostRuntimeStore, isHostRuntimeConnected, useHosts } from "@/runtime/host-runtime";
 import { Button } from "@/components/ui/button";
 import { resolveAppVersion } from "@/utils/app-version";
 import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
-import { buildOpenProjectRoute } from "@/utils/host-routes";
+import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import { PaseoLogo } from "@/components/icons/paseo-logo";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { isFdroidBuild } from "@/constants/build-profile";
@@ -171,12 +169,15 @@ export function WelcomeScreen() {
 
   useEffect(() => {
     if (!anyOnlineServerId) return;
-    router.replace(buildOpenProjectRoute());
+    router.replace(buildNewWorkspaceRoute({ serverId: anyOnlineServerId }));
   }, [anyOnlineServerId, router]);
 
-  const finishOnboarding = useCallback(() => {
-    router.replace(buildOpenProjectRoute());
-  }, [router]);
+  const finishOnboarding = useCallback(
+    (serverId?: string) => {
+      router.replace(buildNewWorkspaceRoute(serverId ? { serverId } : undefined));
+    },
+    [router],
+  );
 
   const handleOpenPaseoSite = useCallback(() => {
     void openExternalUrl("https://paseo.sh");

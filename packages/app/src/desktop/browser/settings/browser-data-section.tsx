@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Text, View } from "react-native";
-import { MoreVertical, Pencil, RotateCcw, Trash2, UserRound } from "lucide-react-native";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
+import Pencil from "lucide-react-native/icons/pencil";
+import RotateCcw from "lucide-react-native/icons/rotate-ccw";
+import Trash2 from "lucide-react-native/icons/trash";
+import UserRound from "lucide-react-native/icons/user-round";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
@@ -27,7 +31,6 @@ import { removeResidentBrowserWebview } from "@/desktop/browser/resident-webview
 import { useBrowserStore } from "@/desktop/browser/store";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { settingsStyles } from "@/styles/settings";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { WorkspaceLabelSwatchRow } from "@/workspace-labels/swatch";
@@ -287,7 +290,7 @@ function CustomProfileRow({
     hint = (
       <View style={styles.busyHint}>
         <ThemedLoadingSpinner size={14} uniProps={mutedIconMapping} />
-        <Text style={settingsStyles.rowHint}>{t("settings.general.browserData.clearing")}</Text>
+        <Text style={styles.busyHintText}>{t("settings.general.browserData.clearing")}</Text>
       </View>
     );
   } else if (openTabCount > 0) {
@@ -577,6 +580,11 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1.5],
+    marginTop: theme.spacing[1],
+  },
+  busyHintText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   modalBody: {
     gap: theme.spacing[4],

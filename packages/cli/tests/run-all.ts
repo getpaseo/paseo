@@ -138,9 +138,12 @@ const allTestFiles = files.filter((f) => f.match(/^\d{2}-.*\.test\.ts$/)).sort()
 const KNOWN_HEAVY_TESTS = new Set([
   "05-agent-run.test.ts",
   "06-agent-send.test.ts",
+  "11-agent-archive.test.ts",
   "11-agent-wait.test.ts",
   "13-permit-allow-deny.test.ts",
   "14-worktree.test.ts",
+  "45-daemon-terminals-survive.test.ts",
+  "46-daemon-terminal-worker-upgrade.test.ts",
 ]);
 const heavyFiles = allTestFiles.filter((f) => KNOWN_HEAVY_TESTS.has(f));
 const otherFiles = allTestFiles.filter((f) => !KNOWN_HEAVY_TESTS.has(f));

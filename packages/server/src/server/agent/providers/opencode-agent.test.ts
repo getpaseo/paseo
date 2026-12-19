@@ -4,6 +4,9 @@ import os from "node:os";
 import path from "node:path";
 
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { AgentManager } from "../agent-manager.js";
+import { createStoredAgentTimeline } from "../timeline/index.js";
+import { openTestTimelineDatabase } from "../timeline/testing.js";
 import type { Event as OpenCodeEvent } from "@opencode-ai/sdk/v2/client";
 import type { OpencodeClient } from "@opencode-ai/sdk/v2/client";
 import type { OpenCodeEventSource } from "./opencode/event-consumer.js";
@@ -1494,7 +1497,7 @@ describe("OpenCode adapter startTurn error handling", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=test-agent",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=test-agent",
           },
         },
       });
@@ -1507,7 +1510,7 @@ describe("OpenCode adapter startTurn error handling", () => {
           name: "paseo",
           config: {
             type: "remote",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=test-agent",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=test-agent",
             enabled: true,
           },
         },
@@ -1545,7 +1548,7 @@ describe("OpenCode adapter startTurn error handling", () => {
         mcpServers: {
           paseo: {
             type: "http",
-            url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=test-agent",
+            url: "http://127.0.0.1:6767/_internal/mcp/agents?callerAgentId=test-agent",
           },
         },
       });
@@ -2343,6 +2346,229 @@ describe("OpenCode adapter startTurn error handling", () => {
     ]);
   });
 
+  test("streamHistory throws when session.messages fails or returns no data", async () => {
+    const errorClient = {
+      session: {
+        get: async () => ({ data: { revert: undefined }, error: undefined }),
+        messages: async () => ({
+          data: undefined,
+          error: { name: "ServerError", message: "backend unavailable" },
+        }),
+      },
+    } as never;
+
+    const errorSession = new __openCodeInternals.OpenCodeAgentSession(
+      { provider: "opencode", cwd: "/tmp/repo" },
+      errorClient,
+      "ses_msg_error",
+      createTestLogger(),
+      {},
+    );
+    await expect(Array.fromAsync(errorSession.streamHistory())).rejects.toThrow(
+      /Failed to load OpenCode session messages for ses_msg_error.*backend unavailable/,
+    );
+
+    const emptyClient = {
+      session: {
+        get: async () => ({ data: { revert: undefined }, error: undefined }),
+        messages: async () => ({ data: undefined, error: undefined }),
+      },
+    } as never;
+
+    const emptySession = new __openCodeInternals.OpenCodeAgentSession(
+      { provider: "opencode", cwd: "/tmp/repo" },
+      emptyClient,
+      "ses_msg_empty",
+      createTestLogger(),
+      {},
+    );
+    await expect(Array.fromAsync(emptySession.streamHistory())).rejects.toThrow(
+      /Failed to load OpenCode session messages for ses_msg_empty.*empty response/,
+    );
+  });
+
+  test("streamHistory throws when session.get fails on a reverted session, then filters reverted turns on retry", async () => {
+    let failGet = true;
+    let messagesCalls = 0;
+    const fakeClient = {
+      session: {
+        get: async () =>
+          failGet
+            ? {
+                data: undefined,
+                error: { name: "NotFoundError", message: "session missing" },
+              }
+            : {
+                data: { revert: { messageID: "msg_reverted" } },
+                error: undefined,
+              },
+        messages: async () => {
+          messagesCalls += 1;
+          return {
+            data: [
+              {
+                info: { id: "msg_kept", sessionID: "ses_get_error", role: "user" },
+                parts: [
+                  {
+                    id: "prt_kept",
+                    sessionID: "ses_get_error",
+                    messageID: "msg_kept",
+                    type: "text",
+                    text: "kept prompt",
+                  },
+                ],
+              },
+              {
+                info: { id: "msg_reverted", sessionID: "ses_get_error", role: "user" },
+                parts: [
+                  {
+                    id: "prt_reverted",
+                    sessionID: "ses_get_error",
+                    messageID: "msg_reverted",
+                    type: "text",
+                    text: "reverted prompt",
+                  },
+                ],
+              },
+            ],
+            error: undefined,
+          };
+        },
+      },
+    } as never;
+
+    const session = new __openCodeInternals.OpenCodeAgentSession(
+      { provider: "opencode", cwd: "/tmp/repo" },
+      fakeClient,
+      "ses_get_error",
+      createTestLogger(),
+      {},
+    );
+
+    await expect(Array.fromAsync(session.streamHistory())).rejects.toThrow(
+      /Failed to load OpenCode session ses_get_error.*session missing/,
+    );
+    expect(messagesCalls).toBe(0);
+
+    failGet = false;
+    expect(await Array.fromAsync(session.streamHistory())).toEqual([
+      {
+        type: "timeline",
+        provider: "opencode",
+        item: { type: "user_message", text: "kept prompt", messageId: "msg_kept" },
+      },
+    ]);
+  });
+
+  test("leaves agent unregistered with no paseo.db row when session.messages fails, then imports on retry", async () => {
+    const cwd = mkdtempSync(path.join(os.tmpdir(), "opencode-history-retry-"));
+    const database = openTestTimelineDatabase();
+    const timeline = createStoredAgentTimeline(database);
+    let failMessages = true;
+
+    const fakeSdkClient = {
+      session: {
+        get: async () => ({ data: { revert: undefined }, error: undefined }),
+        messages: async () => {
+          if (failMessages) {
+            return {
+              data: undefined,
+              error: { name: "NetworkError", message: "temporary RPC outage" },
+            };
+          }
+          return {
+            data: [
+              {
+                info: { id: "msg_user", sessionID: "ses_retry", role: "user" },
+                parts: [
+                  {
+                    id: "prt_user",
+                    sessionID: "ses_retry",
+                    messageID: "msg_user",
+                    type: "text",
+                    text: "hello opencode",
+                  },
+                ],
+              },
+              {
+                info: { id: "msg_assistant", sessionID: "ses_retry", role: "assistant" },
+                parts: [
+                  {
+                    id: "prt_assistant",
+                    sessionID: "ses_retry",
+                    messageID: "msg_assistant",
+                    type: "text",
+                    text: "recovered reply",
+                  },
+                ],
+              },
+            ],
+            error: undefined,
+          };
+        },
+        abort: async () => ({ data: undefined, error: undefined }),
+      },
+      app: {
+        agents: async () => ({ data: [], error: undefined }),
+      },
+      command: {
+        list: async () => ({ data: [], error: undefined }),
+      },
+    } as never;
+
+    const fakeProviderClient = {
+      provider: "opencode" as const,
+      capabilities: {},
+      isAvailable: async () => true,
+      startSession: async () => {
+        throw new Error("not used");
+      },
+      resumeSession: async (handle: { sessionId: string }, overrides?: { cwd?: string }) =>
+        new __openCodeInternals.OpenCodeAgentSession(
+          { provider: "opencode", cwd: overrides?.cwd ?? cwd },
+          fakeSdkClient,
+          handle.sessionId,
+          createTestLogger(),
+          {},
+        ),
+    };
+
+    const manager = new AgentManager({
+      clients: { opencode: fakeProviderClient as never },
+      logger: createTestLogger(),
+      timeline,
+    });
+
+    const agentId = "00000000-0000-4000-8000-000000000010";
+    const handle = { provider: "opencode" as const, sessionId: "ses_retry" };
+
+    try {
+      await expect(manager.resumeAgentFromPersistence(handle, { cwd }, agentId)).rejects.toThrow(
+        /temporary RPC outage/,
+      );
+
+      expect(manager.getAgent(agentId)).toBeNull();
+      expect(await manager.hasStoredHistory(agentId)).toBe(false);
+      expect(
+        database.read((sql) =>
+          sql.all("SELECT agent_id FROM timeline_scopes WHERE agent_id = ?", agentId),
+        ),
+      ).toEqual([]);
+
+      failMessages = false;
+      await manager.resumeAgentFromPersistence(handle, { cwd }, agentId);
+
+      expect(await manager.hasStoredHistory(agentId)).toBe(true);
+      expect(await manager.getTimeline(agentId)).toEqual([
+        { type: "user_message", text: "hello opencode", messageId: "msg_user" },
+        { type: "assistant_message", text: "recovered reply", messageId: "msg_assistant" },
+      ]);
+    } finally {
+      await manager.closeAgent(agentId).catch(() => undefined);
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
   test("emits turn_failed when client.session.promptAsync throws synchronously", async () => {
     // Yield the server-connected event, then park forever. The adapter waits
     // for that first event before sending the prompt.
@@ -2616,9 +2842,9 @@ describe("OpenCode adapter startTurn error handling", () => {
           permission?: Array<{ permission: string; pattern: string; action: string }>;
         };
         expect(created.permission).toEqual([
-          { permission: "hub_finish_execution", pattern: "*", action: "allow" },
           { permission: "bash", pattern: "*", action: "ask" },
           { permission: "question", pattern: "*", action: "deny" },
+          { permission: "hub_finish_execution", pattern: "*", action: "allow" },
         ]);
         expect(created.permission).not.toContainEqual(
           expect.objectContaining({ permission: "bash", action: "allow" }),
@@ -4215,8 +4441,63 @@ describe("OpenCodeAgentClient env", () => {
 });
 
 describe("OpenCode persisted sessions", () => {
-  test("replay hides summaries produced by manual compact", () => {
-    const timeline = __openCodeInternals.buildOpenCodeSessionTimeline([
+  test("shows the screenshot after the tool summary live and in history", async () => {
+    const sessionID = "ses_screenshot";
+    const { parent, openCode } = await createParentSession(sessionID);
+    const png =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const info = { id: "msg_capture", sessionID, role: "assistant" };
+    const part = {
+      type: "tool",
+      id: "part_capture",
+      sessionID,
+      messageID: info.id,
+      callID: "call_capture",
+      tool: "paseo_browser_screenshot",
+      state: {
+        status: "completed",
+        input: {},
+        output: "Captured browser screenshot.",
+        attachments: [{ type: "file", mime: "image/png", url: `data:image/png;base64,${png}` }],
+      },
+    };
+    openCode.sessionMessagesResponse = { data: [{ info, parts: [part] }] };
+    const live: AgentStreamEvent[] = [];
+    try {
+      openCode.sessionPromptAsyncEvents = [];
+      await parent.startTurn("Capture the page");
+      parent.subscribe((event) => {
+        if (event.type === "timeline") live.push(event);
+      });
+      openCode.emitEvent({ type: "message.part.updated", properties: { part } });
+      openCode.emitEvent({ type: "message.part.updated", properties: { part } });
+      const history = await Array.fromAsync(parent.streamHistory());
+      expect(history).toMatchObject([
+        { item: { type: "tool_call", detail: { output: part.state.output } } },
+        {
+          item: {
+            type: "assistant_message",
+            messageId: "tool-image:call_capture:0",
+            text: expect.stringMatching(/!\[Image\]\(file:.*paseo-attachments.*\.png\)/),
+          },
+        },
+      ]);
+      expect(JSON.stringify(history)).not.toContain(png);
+      const liveItemCount = (type: string) =>
+        live.filter((e) => e.type === "timeline" && e.item.type === type).length;
+      await vi.waitFor(() => expect(liveItemCount("tool_call")).toBe(2));
+      expect(liveItemCount("assistant_message")).toBe(1);
+      expect(live[0]).toMatchObject(history[0]);
+      expect(
+        live.find((e) => e.type === "timeline" && e.item.type === "assistant_message"),
+      ).toMatchObject(history[1]);
+    } finally {
+      await parent.close();
+    }
+  });
+
+  test("replay hides summaries produced by manual compact", async () => {
+    const timeline = await __openCodeInternals.buildOpenCodeSessionTimeline([
       {
         info: {
           id: "msg_compact_user",
@@ -4290,8 +4571,8 @@ describe("OpenCode persisted sessions", () => {
     ]);
   });
 
-  test("replay suppresses OpenCode compaction summary messages", () => {
-    const timeline = __openCodeInternals.buildOpenCodeSessionTimeline([
+  test("replay suppresses OpenCode compaction summary messages", async () => {
+    const timeline = await __openCodeInternals.buildOpenCodeSessionTimeline([
       {
         info: {
           id: "msg_compaction_user",
@@ -7048,9 +7329,9 @@ describe("OpenCode session permission rules", () => {
   // drops an unknown `permission` field on prompt_async, so rules sent with a prompt never
   // reach the server.
   const expectedRules = [
-    { permission: "hub_finish_execution", pattern: "*", action: "allow" },
     { permission: "bash", pattern: "*", action: "ask" },
     { permission: "external_directory", pattern: "*", action: "allow" },
+    { permission: "hub_finish_execution", pattern: "*", action: "allow" },
   ];
 
   test("creates the session with the agent's permission rules", async () => {
@@ -7097,6 +7378,73 @@ describe("OpenCode session permission rules", () => {
             permission: expectedRules,
           }),
         );
+      } finally {
+        await session.close();
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  // OpenCode appends PATCH /session/{id} permission rules to the session's list, so resending
+  // rules the session already ends with only grows it.
+  test("does not resend rules a resumed session already ends with", async () => {
+    const cwd = tmpCwd();
+    const runtime = new TestOpenCodeHarness();
+    const openCode = new TestOpenCodeClient();
+    openCode.sessionGetResponse = {
+      data: { id: "ses_resumed_again", directory: cwd, title: null, permission: expectedRules },
+    };
+    runtime.enqueueClient(openCode);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    try {
+      const session = await client.resumeSession(
+        { provider: "opencode", sessionId: "ses_resumed_again", metadata: { cwd } },
+        permissionConfig(cwd),
+      );
+      try {
+        expect(openCode.calls.sessionUpdate).toEqual([]);
+      } finally {
+        await session.close();
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  });
+
+  test("resends the rules when later rules follow them on the session", async () => {
+    const cwd = tmpCwd();
+    const runtime = new TestOpenCodeHarness();
+    const openCode = new TestOpenCodeClient();
+    // OpenCode applies the last matching rule, so the agent's rules must end the list again.
+    openCode.sessionGetResponse = {
+      data: {
+        id: "ses_resumed_changed",
+        directory: cwd,
+        title: null,
+        permission: [...expectedRules, { permission: "bash", pattern: "*", action: "allow" }],
+      },
+    };
+    runtime.enqueueClient(openCode);
+    const client = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+    });
+    try {
+      const session = await client.resumeSession(
+        { provider: "opencode", sessionId: "ses_resumed_changed", metadata: { cwd } },
+        permissionConfig(cwd),
+      );
+      try {
+        expect(openCode.calls.sessionUpdate).toEqual([
+          expect.objectContaining({
+            sessionID: "ses_resumed_changed",
+            permission: expectedRules,
+          }),
+        ]);
       } finally {
         await session.close();
       }

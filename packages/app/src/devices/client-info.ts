@@ -1,47 +1,48 @@
-import type { HelloClientInfo, HelloClientPlatform } from "@getpaseo/protocol/daemon-clients";
 import { getIsElectron } from "@/constants/platform";
 import { getDesktopHost } from "@/desktop/host";
+import {
+  resolveDesktopClientIdentity,
+  resolveWebClientIdentity,
+  type AppClientIdentity,
+  type DesktopIdentityInput,
+  type WebNavigatorUserAgentData,
+} from "./client-info-parsers";
 
-function mapDesktopPlatform(raw: string | undefined): HelloClientPlatform {
-  const normalized = raw?.toLowerCase();
-  if (normalized === "darwin" || normalized === "macos") return "macos";
-  if (normalized === "linux") return "linux";
-  if (normalized === "win32" || normalized === "windows") return "windows";
-  return "unknown";
+interface WebRuntimeEnv {
+  desktop?: DesktopIdentityInput | null;
+  userAgent?: string;
+  userAgentData?: WebNavigatorUserAgentData;
 }
 
-function parseBrowserName(userAgent: string | undefined): string | undefined {
-  if (!userAgent) return undefined;
-  if (/Edg\//.test(userAgent)) return "Edge";
-  if (/Firefox\//.test(userAgent)) return "Firefox";
-  if (/Chrome\//.test(userAgent) && !/Edg\//.test(userAgent)) return "Chrome";
-  if (/Safari\//.test(userAgent) && !/Chrome\//.test(userAgent)) return "Safari";
-  return undefined;
+function readNavigatorUserAgentData(): WebNavigatorUserAgentData | undefined {
+  if (typeof navigator === "undefined") return undefined;
+  const candidate = (navigator as Navigator & { userAgentData?: WebNavigatorUserAgentData })
+    .userAgentData;
+  return candidate && typeof candidate === "object" ? candidate : undefined;
 }
 
-export function resolveAppClientIdentity(): {
-  clientType: "mobile" | "browser";
-  clientInfo: HelloClientInfo;
-} {
-  if (getIsElectron()) {
-    const desktop = getDesktopHost();
-    const label = desktop?.browserHostLabel?.trim();
-    return {
-      clientType: "mobile",
-      clientInfo: {
-        platform: mapDesktopPlatform(desktop?.platform),
-        ...(label ? { name: label.slice(0, 128) } : {}),
-      },
-    };
+function resolveDesktopInput(env?: WebRuntimeEnv): DesktopIdentityInput | null {
+  if (env && "desktop" in env) {
+    return env.desktop ?? null;
+  }
+  return getIsElectron() ? getDesktopHost() : null;
+}
+
+function resolveUserAgentInput(env?: WebRuntimeEnv): string | undefined {
+  if (env && "userAgent" in env) {
+    return env.userAgent;
+  }
+  return typeof navigator !== "undefined" ? navigator.userAgent : undefined;
+}
+
+export function resolveAppClientIdentity(env?: WebRuntimeEnv): AppClientIdentity {
+  const desktop = resolveDesktopInput(env);
+  if (desktop) {
+    return resolveDesktopClientIdentity(desktop);
   }
 
-  const browserName =
-    typeof navigator !== "undefined" ? parseBrowserName(navigator.userAgent) : undefined;
-  return {
-    clientType: "browser",
-    clientInfo: {
-      platform: "web",
-      ...(browserName ? { name: browserName } : {}),
-    },
-  };
+  return resolveWebClientIdentity({
+    userAgent: resolveUserAgentInput(env),
+    userAgentData: env && "userAgentData" in env ? env.userAgentData : readNavigatorUserAgentData(),
+  });
 }

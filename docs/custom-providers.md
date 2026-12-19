@@ -57,7 +57,7 @@ base provider's options unless it sets its own options record.
 }
 ```
 
-See the [SDK provider options guide](../public-docs/sdk/provider-options.md) for
+See the [SDK provider options guide](../public-docs/reference/sdk.md#provider-options) for
 per-agent examples and provider-specific keys.
 
 ---
@@ -79,7 +79,7 @@ per-agent examples and provider-specific keys.
 
 ## Extending a built-in provider
 
-Use `extends` to create a new provider entry that inherits from a built-in provider (claude, codex, copilot, opencode, pi, omp). The new provider gets its own entry in the provider list, with its own label, environment, and model definitions.
+Use `extends` to create a new provider entry that inherits from a registered provider: a built-in (claude, codex, copilot, opencode, pi, omp) or a plugin provider. The new provider gets its own entry in the provider list, with its own label, environment, and model definitions.
 
 ```json
 {
@@ -101,7 +101,7 @@ Use `extends` to create a new provider entry that inherits from a built-in provi
 
 Required fields for custom providers:
 
-- `extends` — which built-in provider to inherit from (or `"acp"`)
+- `extends` — which registered provider to inherit from (or `"acp"`)
 - `label` — display name in the UI
 
 See [Codex with a custom OpenAI-compatible endpoint](#codex-with-a-custom-openai-compatible-endpoint) below for the dedicated Codex example.
@@ -714,7 +714,7 @@ Every entry under `agents.providers` accepts these fields:
 
 | Field              | Type                      | Required          | Description                                                        |
 | ------------------ | ------------------------- | ----------------- | ------------------------------------------------------------------ |
-| `extends`          | `string`                  | Yes (custom only) | Built-in provider ID to inherit from, or `"acp"`                   |
+| `extends`          | `string`                  | Yes (custom only) | Registered provider ID to inherit from, or `"acp"`                 |
 | `label`            | `string`                  | Yes (custom only) | Display name in the UI                                             |
 | `description`      | `string`                  | No                | Short description shown in the UI                                  |
 | `command`          | `string[]`                | Yes (ACP only)    | Command to spawn the agent process                                 |
@@ -780,7 +780,7 @@ Use `disallowedTools` to disable unsupported tools:
 
 ### Valid `extends` values
 
-Built-in providers: `claude`, `codex`, `copilot`, `opencode`, `pi`, `omp`
+Any registered provider: the built-ins `claude`, `codex`, `copilot`, `opencode`, `pi`, `omp`, or a plugin provider's ID. A profile inherits its base's runtime settings, host services, `options` and icon. An unknown base puts only that profile in an error state.
 
 Special value: `acp` — creates a generic ACP provider (requires `command`)
 
