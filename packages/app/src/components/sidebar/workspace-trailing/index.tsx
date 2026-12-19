@@ -1,5 +1,6 @@
 import { Text } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { scaleSidebarMetric, sidebarScale } from "@/components/sidebar/sidebar-metrics";
 import { DiffStat } from "@/components/diff-stat";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -48,7 +49,11 @@ export function SidebarWorkspaceTrailingContent({
 }) {
   if (trailing === "diff" && workspace.diffStat) {
     return (
-      <DiffStat additions={workspace.diffStat.additions} deletions={workspace.diffStat.deletions} />
+      <DiffStat
+        additions={workspace.diffStat.additions}
+        deletions={workspace.diffStat.deletions}
+        testID="sidebar-workspace-diff-stat"
+      />
     );
   }
   if (trailing === "timestamp" && workspace.statusEnteredAt) {
@@ -90,8 +95,8 @@ const styles = StyleSheet.create((theme) => ({
   // you never came looking for, so it sits at the bottom of the muted ramp rather than tying
   // with the label naming the group.
   timestamp: {
-    height: 20,
-    lineHeight: 20,
+    height: scaleSidebarMetric(20, sidebarScale(theme.fontSize.base)),
+    lineHeight: scaleSidebarMetric(20, sidebarScale(theme.fontSize.base)),
     color: theme.colors.foregroundExtraMuted,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,

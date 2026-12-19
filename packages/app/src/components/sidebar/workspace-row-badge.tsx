@@ -2,6 +2,7 @@ import type { WorkspaceRowBadgeTone } from "@getpaseo/plugin/client/ui";
 import type { ReactNode } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { scaleSidebarMetric, sidebarScale } from "@/components/sidebar/sidebar-metrics";
 import { HOST_BADGE_ICON_SIZE } from "@/hosts/host-badge";
 import type { Theme } from "@/styles/theme";
 
@@ -79,7 +80,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   text: {
     fontSize: theme.fontSize.sm,
-    lineHeight: 16,
+    lineHeight: scaleSidebarMetric(16, sidebarScale(theme.fontSize.base)),
     flexShrink: 1,
   },
   muted: { color: toneColor(theme, "muted") },

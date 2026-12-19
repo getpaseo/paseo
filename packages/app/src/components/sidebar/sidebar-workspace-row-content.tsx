@@ -12,6 +12,8 @@ import { bySizing } from "@/components/ui/control-geometry";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { ProjectStatusIndicator } from "@/components/sidebar/project-leading-visual";
 import {
+  sidebarScale,
+  scaleSidebarMetric,
   TRAILING_TEXT_END_MARGIN,
   TRAILING_TEXT_OVERHANG,
 } from "@/components/sidebar/sidebar-metrics";
@@ -552,25 +554,27 @@ export const sidebarWorkspaceRowStyles = StyleSheet.create((theme) => ({
   // anchoring to the same right edge whether or not the slot holds anything.
   trailingActionSlot: {
     position: "relative",
-    minHeight: 20,
+    minHeight: scaleSidebarMetric(20, sidebarScale(theme.fontSize.base)),
     flexShrink: 0,
     alignItems: "flex-end",
-    justifyContent: "flex-start",
+    justifyContent: sidebarScale(theme.fontSize.base) === 1 ? "flex-start" : "center",
   },
   trailingActionSlotReserved: {
     position: "relative",
     minWidth: 18,
-    minHeight: 20,
+    minHeight: scaleSidebarMetric(20, sidebarScale(theme.fontSize.base)),
     flexShrink: 0,
     alignItems: "flex-end",
-    justifyContent: "flex-start",
+    justifyContent: sidebarScale(theme.fontSize.base) === 1 ? "flex-start" : "center",
   },
   trailingActionOverlay: {
     position: "absolute",
     top: 0,
     right: 0,
     flexDirection: "row",
-    alignItems: "flex-start",
+    height: scaleSidebarMetric(20, sidebarScale(theme.fontSize.base)),
+    // Keep the default 18px kebab at its existing top edge; centre it in taller title lines.
+    alignItems: sidebarScale(theme.fontSize.base) === 1 ? "flex-start" : "center",
   },
 }));
 
@@ -801,7 +805,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   archivingSpinnerSlot: {
     width: 18,
-    height: TITLE_LINE_HEIGHT,
+    height: scaleSidebarMetric(TITLE_LINE_HEIGHT, sidebarScale(theme.fontSize.base)),
     alignItems: "center",
     justifyContent: "center",
   },
@@ -824,7 +828,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   // A row badge on the title line: centred on the line, so it never changes the row's height.
   titleLineBadge: {
-    height: TITLE_LINE_HEIGHT,
+    height: scaleSidebarMetric(TITLE_LINE_HEIGHT, sidebarScale(theme.fontSize.base)),
     justifyContent: "center",
   },
   shortcutBadgeOverlay: {
@@ -835,7 +839,7 @@ const styles = StyleSheet.create((theme) => ({
   workspaceStatusDot: {
     position: "relative",
     width: densityIconBox("md"),
-    height: TITLE_LINE_HEIGHT,
+    height: scaleSidebarMetric(TITLE_LINE_HEIGHT, sidebarScale(theme.fontSize.base)),
     borderRadius: theme.borderRadius.full,
     flexShrink: 0,
     alignItems: "center",
@@ -888,13 +892,13 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: "400",
-    lineHeight: TITLE_LINE_HEIGHT,
+    lineHeight: scaleSidebarMetric(TITLE_LINE_HEIGHT, sidebarScale(theme.fontSize.base)),
     opacity: 0.76,
     flex: 1,
     minWidth: 0,
   },
   workspaceTitleEditorSlot: {
-    height: TITLE_LINE_HEIGHT,
+    height: scaleSidebarMetric(TITLE_LINE_HEIGHT, sidebarScale(theme.fontSize.base)),
     flex: 1,
     minWidth: 0,
   },

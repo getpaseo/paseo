@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import { archivedMarkStyles, archivedRowRecedes } from "@/components/archived-mark";
 import { projectIconInitial, ProjectIconView } from "@/components/project-icon-view";
+import { scaleSidebarMetric, sidebarScale } from "@/components/sidebar/sidebar-metrics";
 import { getStatusBucketLabel } from "@/hooks/sidebar-status-view-model";
 import { densityIconBox, densityIconProps } from "@/styles/density";
 import type { Theme } from "@/styles/theme";
@@ -265,7 +266,7 @@ const styles = StyleSheet.create((theme) => {
     // workspace status indicator is as tall as `LEADING_SLOT_HEIGHT`.
     projectLeadingVisualSlot: {
       width: densityIconBox("md"),
-      height: LEADING_SLOT_HEIGHT,
+      height: scaleSidebarMetric(LEADING_SLOT_HEIGHT, sidebarScale(theme.fontSize.base)),
       flexShrink: 0,
       alignItems: "center",
       justifyContent: "center",

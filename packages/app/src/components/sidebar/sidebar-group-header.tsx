@@ -12,6 +12,9 @@ import { PressHighlight } from "@/components/ui/press-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   SIDEBAR_CONTENT_END_INSET,
+  sidebarScale,
+  scaleSidebarMetric,
+  scaleSidebarLayout,
   SIDEBAR_GROUP_HEADER_HEIGHT,
   SIDEBAR_TRAILING_CONTROL_GAP,
   TRAILING_GLYPH_INSET,
@@ -38,7 +41,7 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
     paddingBottom: theme.spacing[3.5],
   },
   header: {
-    minHeight: SIDEBAR_GROUP_HEADER_HEIGHT,
+    minHeight: scaleSidebarLayout(SIDEBAR_GROUP_HEADER_HEIGHT, sidebarScale(theme.fontSize.base)),
     paddingLeft: theme.spacing[2],
     paddingRight: SIDEBAR_CONTENT_END_INSET,
     marginBottom: theme.spacing[0.5],
@@ -58,8 +61,8 @@ export const sidebarGroupStyles = StyleSheet.create((theme) => ({
   // titles' muted colour, never brighter than a row title: the rows are what the list is for.
   name: {
     color: theme.colors.foregroundMuted,
-    fontSize: 13,
-    lineHeight: 16,
+    fontSize: scaleSidebarMetric(13, sidebarScale(theme.fontSize.base)),
+    lineHeight: scaleSidebarMetric(16, sidebarScale(theme.fontSize.base)),
     fontWeight: theme.fontWeight.medium,
     minWidth: 0,
     flexShrink: 1,

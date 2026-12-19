@@ -7,6 +7,7 @@ import {
   type LayoutValue,
   type SizingValue,
 } from "@/components/ui/control-geometry";
+import { initialUiBaseFontSize } from "@/constants/presentation";
 import { ROW_HEIGHTS, TIGHT_ROW_HEIGHTS } from "@/styles/density";
 import { SPACING } from "@/styles/theme";
 
@@ -24,6 +25,26 @@ import { SPACING } from "@/styles/theme";
  * Pointer-sized, a rule sets sections apart, and a folded bar stacks on the next one. Touch-sized
  * there are no rules, and a folded bar ends its section like an open one.
  */
+
+/**
+ * Keep rows at their default size when text is made smaller. Scale 1 is this platform's default
+ * interface size (`initialUiBaseFontSize`), so the sidebar matches the unscaled layout at every
+ * platform's default.
+ */
+export function sidebarScale(
+  baseFontSize: number,
+  defaultFontSize: number = initialUiBaseFontSize,
+): number {
+  return Math.max(1, baseFontSize / defaultFontSize);
+}
+
+export function scaleSidebarMetric(value: number, scale: number): number {
+  return Math.round(value * scale);
+}
+
+export function scaleSidebarLayout(value: LayoutValue, scale: number): LayoutValue {
+  return mapLayout(value, (height) => scaleSidebarMetric(height, scale));
+}
 
 /** What a sidebar list item is, as far as the spacing around it goes. */
 export type SidebarItemKind = "row" | "headerRow" | "groupHeader" | "link";
@@ -126,21 +147,6 @@ const SECTION_HEADER_HEIGHTS = perSizing(
   (sizing) => TITLE_PADDINGS[sizing].above + SIDEBAR_TEXT_LINE + TITLE_PADDINGS[sizing].below,
 );
 
-function lead(first: SidebarItemKind, sizing: ControlSizing): number {
-  return TITLE_TO_CONTENT[sizing] - TITLE_PADDINGS[sizing].below - ITEMS[first].glyphTop[sizing];
-}
-
-/** From the last item's gap to the next bar's top, its rule included. */
-function tail(last: SidebarItemKind, sizing: ControlSizing): number {
-  return (
-    SECTION_TO_TITLE[sizing] -
-    ITEMS[last].contentEnd[sizing] -
-    SIDEBAR_ITEM_GAP -
-    SECTION_RULES[sizing] -
-    TITLE_PADDINGS[sizing].above
-  );
-}
-
 export const SIDEBAR_SECTION_HEADER_HEIGHT = bySizing(SECTION_HEADER_HEIGHTS);
 export const SIDEBAR_SECTION_TITLE_PADDING_TOP = bySizing(
   perSizing((sizing) => TITLE_PADDINGS[sizing].above),
@@ -149,10 +155,6 @@ export const SIDEBAR_SECTION_TITLE_PADDING_BOTTOM = bySizing(
   perSizing((sizing) => TITLE_PADDINGS[sizing].below),
 );
 export const SIDEBAR_SECTION_RULE = bySizing(SECTION_RULES);
-/** A ruled bar draws its rule on top of the bar's height. */
-export const SIDEBAR_RULED_SECTION_HEADER_HEIGHT = bySizing(
-  perSizing((sizing) => SECTION_HEADER_HEIGHTS[sizing] + SECTION_RULES[sizing]),
-);
 /** Under a folded bar: touch-sized its title ends the section as an open section's content does. */
 export const SIDEBAR_FOLDED_SECTION_TAIL = bySizing({
   touch: SECTION_TO_TITLE.touch - TITLE_PADDINGS.touch.below - TITLE_PADDINGS.touch.above,
@@ -170,6 +172,65 @@ export const SIDEBAR_ITEM_HIT_SLOP = { top: SIDEBAR_ITEM_GAP / 2, bottom: SIDEBA
 export function sectionHeaderHitSlop(sizing: ControlSizing): { top: number; bottom: number } {
   const reach = sizing === "touch" ? (TOUCH_TARGET - SECTION_HEADER_HEIGHTS.touch) / 2 : 0;
   return { top: reach, bottom: reach };
+}
+
+function px(value: number, scale: number): number {
+  return scaleSidebarMetric(value, scale);
+}
+
+/**
+ * How far down an item's first glyph starts (`glyphTop`) and how far up its last glyph or text
+ * line ends (`contentEnd`) at `scale`. Scale 1 matches `ITEMS` to the pixel. Glyphs stay at
+ * their default size; the text line and the box around it grow, so a glyph stays centred in a
+ * taller slot.
+ */
+function placed(kind: SidebarItemKind, sizing: ControlSizing, scale: number) {
+  const glyph = LEADING_GLYPH[sizing];
+  if (kind === "row") {
+    const pad = px(SIDEBAR_ROW_PADDING, scale);
+    const title = px(SIDEBAR_ROW_TITLE_LINE, scale);
+    const meta = sizing === "touch" ? px(SIDEBAR_ROW_META_LINE, scale) : 0;
+    const avatarInset = (title - glyph) / 2;
+    return {
+      glyphTop: pad + avatarInset,
+      contentEnd: pad + (meta > 0 ? 0 : avatarInset),
+    };
+  }
+  let height: number;
+  if (kind === "headerRow") {
+    height =
+      sizing === "touch"
+        ? px(SIDEBAR_ROW_PADDING, scale) +
+          px(SIDEBAR_ROW_TITLE_LINE, scale) +
+          px(SIDEBAR_ROW_PADDING, scale)
+        : px(TIGHT_ROW_HEIGHTS.pointer, scale);
+  } else if (kind === "groupHeader") {
+    height = sizing === "touch" ? px(TOUCH_TARGET, scale) : px(30, scale);
+  } else {
+    height = sizing === "touch" ? px(36, scale) : px(24, scale);
+  }
+  const content = kind === "link" ? px(SIDEBAR_TEXT_LINE, scale) : glyph;
+  const inset = (height - content) / 2;
+  return { glyphTop: inset, contentEnd: inset };
+}
+
+function lead(first: SidebarItemKind, sizing: ControlSizing, scale: number): number {
+  return (
+    px(TITLE_TO_CONTENT[sizing], scale) -
+    px(TITLE_PADDINGS[sizing].below, scale) -
+    placed(first, sizing, scale).glyphTop
+  );
+}
+
+/** From the last item's gap to the next bar's top, its rule included. The rule stays 1px. */
+function tail(last: SidebarItemKind, sizing: ControlSizing, scale: number): number {
+  return (
+    px(SECTION_TO_TITLE[sizing], scale) -
+    placed(last, sizing, scale).contentEnd -
+    px(SIDEBAR_ITEM_GAP, scale) -
+    SECTION_RULES[sizing] -
+    px(TITLE_PADDINGS[sizing].above, scale)
+  );
 }
 
 /** How tall the table counts an item of this kind, for code that adds the list up. */
@@ -194,13 +255,15 @@ export function leadingLineGap(height: number, glyph: SizingValue): LayoutValue 
 }
 
 /** Top padding of a section body that starts with this item. */
-export function sectionBodyLead(first: SidebarItemKind): LayoutValue {
-  return bySizing(perSizing((sizing) => lead(first, sizing)));
+export function sectionBodyLead(first: SidebarItemKind, scale = 1): LayoutValue {
+  const factor = scale ?? 1;
+  return bySizing(perSizing((sizing) => lead(first, sizing, factor)));
 }
 
 /** Bottom padding of a section body that ends with this item. */
-export function sectionBodyTail(last: SidebarItemKind): LayoutValue {
-  return bySizing(perSizing((sizing) => tail(last, sizing)));
+export function sectionBodyTail(last: SidebarItemKind, scale = 1): LayoutValue {
+  const factor = scale ?? 1;
+  return bySizing(perSizing((sizing) => tail(last, sizing, factor)));
 }
 
 /** How tall a docked section is with these items above its bar, in order. */
@@ -216,7 +279,21 @@ export function sidebarSectionHeight(
     (sum, item) => sum + ITEMS[item].height[sizing] + SIDEBAR_ITEM_GAP,
     0,
   );
-  return bar + lead(first, sizing) + stacked + tail(last, sizing);
+  return bar + lead(first, sizing, 1) + stacked + tail(last, sizing, 1);
+}
+
+/** A ruled bar: the scaled header, plus the unscaled rule (0 touch-sized, 1 pointer-sized). */
+export function scaledRuledSectionHeaderHeight(scale = 1): LayoutValue {
+  const factor = scale ?? 1;
+  return bySizing(
+    perSizing(
+      (sizing) =>
+        px(TITLE_PADDINGS[sizing].above, factor) +
+        px(SIDEBAR_TEXT_LINE, factor) +
+        px(TITLE_PADDINGS[sizing].below, factor) +
+        SECTION_RULES[sizing],
+    ),
+  );
 }
 
 /**

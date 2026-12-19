@@ -20,6 +20,9 @@ import { Shortcut } from "@/components/ui/shortcut";
 import {
   SIDEBAR_ITEM_HIT_SLOP,
   SIDEBAR_ONE_LINE_ROW_HEIGHT,
+  sidebarScale,
+  scaleSidebarLayout,
+  scaleSidebarMetric,
 } from "@/components/sidebar/sidebar-metrics";
 import { densityIconBox, type DensityIconSizes } from "@/styles/density";
 import type { ShortcutKey } from "@/utils/format-shortcut";
@@ -101,7 +104,11 @@ export function SidebarHeaderRow({
   return (
     <View ref={rowRef} collapsable={false} style={getContainerStyle(variant, isCompact)}>
       <PressRow
-        style={[styles.row, isHighlighted && styles.rowHighlighted]}
+        style={[
+          styles.row,
+          variant === "compact" && styles.rowCompact,
+          isHighlighted && styles.rowHighlighted,
+        ]}
         onPointerEnter={handlePointerEnter}
         onPointerLeave={handlePointerLeave}
         onPress={onPress}
@@ -115,7 +122,7 @@ export function SidebarHeaderRow({
         aria-selected={isActive}
         pressTargetStyle={styles.pressTarget}
         highlightStyle={styles.rowPressed}
-        contentStyle={styles.button}
+        contentStyle={[styles.button, variant === "compact" && styles.buttonCompact]}
         actions={actionSlot}
       >
         <SidebarRowLabel
@@ -227,6 +234,13 @@ const styles = StyleSheet.create((theme) => ({
     // Match the project rows' inner padding so the icons align on one vertical
     // edge with the list below.
     paddingHorizontal: theme.spacing[2],
+  },
+  rowCompact: {
+    minHeight: scaleSidebarLayout(SIDEBAR_ONE_LINE_ROW_HEIGHT, sidebarScale(theme.fontSize.base)),
+  },
+  buttonCompact: {
+    minHeight: scaleSidebarLayout(SIDEBAR_ONE_LINE_ROW_HEIGHT, sidebarScale(theme.fontSize.base)),
+    paddingVertical: scaleSidebarMetric(theme.spacing[1], sidebarScale(theme.fontSize.base)),
   },
   iconSpacer: (size: DensityIconSizes) => ({
     width: densityIconBox(size),

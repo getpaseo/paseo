@@ -1,3 +1,4 @@
+import { sidebarScale, scaleSidebarMetric } from "@/components/sidebar/sidebar-metrics";
 import { PressHighlight as Pressable } from "@/components/ui/press-highlight";
 import { useCallback, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -390,7 +391,7 @@ const styles = StyleSheet.create((theme) => ({
   identityText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
+    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_META_LINE, sidebarScale(theme.fontSize.base)),
     flexShrink: 1,
   },
   diffItem: {
@@ -425,44 +426,44 @@ const styles = StyleSheet.create((theme) => ({
   serviceName: {
     color: theme.colors.statusSuccess,
     fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
+    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_META_LINE, sidebarScale(theme.fontSize.base)),
     flexShrink: 1,
   },
   serviceNameUnhealthy: {
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
+    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_META_LINE, sidebarScale(theme.fontSize.base)),
     flexShrink: 1,
   },
   prText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
+    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_META_LINE, sidebarScale(theme.fontSize.base)),
     flexShrink: 0,
   },
   prTextHovered: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
+    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_META_LINE, sidebarScale(theme.fontSize.base)),
     flexShrink: 0,
   },
   // Matches the indicator — see COLOR_MAPPINGS in check-indicator.tsx.
   checksTextPassed: {
     color: theme.colors.statusSuccess,
     fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
+    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_META_LINE, sidebarScale(theme.fontSize.base)),
     flexShrink: 0,
   },
   checksTextFailed: {
     color: theme.colors.statusDanger,
     fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
+    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_META_LINE, sidebarScale(theme.fontSize.base)),
     flexShrink: 0,
   },
   checksTextRunning: {
     color: theme.colors.statusWarning,
     fontSize: theme.fontSize.sm,
-    lineHeight: SIDEBAR_ROW_META_LINE,
+    lineHeight: scaleSidebarMetric(SIDEBAR_ROW_META_LINE, sidebarScale(theme.fontSize.base)),
     flexShrink: 0,
   },
 }));
