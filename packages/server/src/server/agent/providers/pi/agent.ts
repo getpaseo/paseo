@@ -51,6 +51,7 @@ import {
   type ConversationRewindCut,
   RewindNotAppliedError,
 } from "../../agent-sdk-types.js";
+import type { AgentBackgroundWorkInput } from "../../background-work/index.js";
 import { importSessionFromPersistence } from "../../provider-session-import.js";
 import { StaleProviderSessionError } from "../../stale-provider-session-error.js";
 import { createCliInstallation } from "../cli-installation.js";
@@ -150,6 +151,12 @@ const PASEO_PI_REWIND_ENTRY_TYPE = "paseo_rewind";
 const PASEO_PI_ENTRY_CAPTURE_MARKER = "PASEO_ENTRY_CAPTURE";
 const PASEO_PI_SUBMITTED_USER_ENTRY_MARKER = "PASEO_SUBMITTED_USER_ENTRY";
 const PASEO_PI_COMMAND_RESULT_MARKER = "PASEO_COMMAND_RESULT";
+// Pi extensions publish background work on these `pi.events` channels. The integration extension
+// relays each snapshot as an extension status with the same key.
+const PASEO_PI_BACKGROUND_WORK_KEY = "paseo:background-work";
+const PASEO_PI_BACKGROUND_WORK_STOP_EVENT = "paseo:background-work:stop";
+const PASEO_PI_BACKGROUND_WORK_STOP_COMMAND = "paseo_background_work_stop";
+const PI_BACKGROUND_WORK_STOP_TIMEOUT_MS = 15_000;
 const DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS = 30_000;
 const DEFAULT_PI_RPC_TIMEOUT_MS = 60_000;
 const MAX_PI_MCP_ADAPTER_HINTS = 64;
@@ -158,6 +165,21 @@ const VOLATILE_PI_SESSION_ENV_KEYS = new Set([
   "PASEO_AGENT_CWD",
   "PASEO_WORKSPACE_ID",
 ]);
+
+const PiBackgroundWorkSnapshotSchema = z.object({
+  items: z.array(
+    z.object({
+      id: z.string().min(1),
+      kind: z.string().min(1),
+      description: z
+        .string()
+        .nullish()
+        .transform((description) => description ?? null),
+      command: z.string().optional(),
+      canStop: z.boolean().optional(),
+    }),
+  ),
+});
 
 export const PiProviderOptionsSchema = z
   .object({
@@ -797,7 +819,15 @@ function createPiPaseoExtensionFile({
 	  }
 	  ${paseoTools ? renderPiPaseoToolsExtensionBridge(paseoTools) : ""}
 	  const submittedUserMessages = [];
+	  let backgroundWorkContext;
+	  let backgroundWorkStatus;
 	  ${piExtensionRuntimeBridge}
+
+	  // An extension can publish before session_start gives this extension a UI context.
+	  pi.events.on("${PASEO_PI_BACKGROUND_WORK_KEY}", (snapshot) => {
+	    backgroundWorkStatus = JSON.stringify(snapshot);
+	    backgroundWorkContext?.ui.setStatus("${PASEO_PI_BACKGROUND_WORK_KEY}", backgroundWorkStatus);
+	  });
 
 	  function emitSubmittedUserEntries(ctx) {
 	    const entries = ctx.sessionManager.getEntries();
@@ -839,6 +869,10 @@ function createPiPaseoExtensionFile({
     }
 
 	  pi.on("session_start", async (_event, ctx) => {
+	    backgroundWorkContext = ctx;
+	    if (backgroundWorkStatus !== undefined) {
+	      ctx.ui.setStatus("${PASEO_PI_BACKGROUND_WORK_KEY}", backgroundWorkStatus);
+	    }
 	    emitEntryCapture(ctx, "session_start");
 	  });
 
@@ -864,6 +898,13 @@ function createPiPaseoExtensionFile({
 	    handler: async (args, ctx) => {
 	      const payload = decodePayload(args.trim());
 	      emitEntryCapture(ctx, "command", payload.requestId);
+	    },
+	  });
+
+	  pi.registerCommand("${PASEO_PI_BACKGROUND_WORK_STOP_COMMAND}", {
+	    description: "Internal Paseo background work stop bridge",
+	    handler: async (args) => {
+	      pi.events.emit("${PASEO_PI_BACKGROUND_WORK_STOP_EVENT}", decodePayload(args.trim()));
 	    },
 	  });
 
@@ -1304,6 +1345,8 @@ export class PiRpcAgentSession implements AgentSession {
   // arrive for a turn whose prompt is still unanswered.
   private promptPreflight: { turnId: string; sawCustomMessage: boolean } | null = null;
   private readonly pendingPromptResults = new Map<string, boolean>();
+  private backgroundWorkItems: AgentBackgroundWorkInput[] = [];
+  private readonly backgroundWorkWaiters = new Set<() => void>();
   private readonly pendingSteerSubmissions: PiPendingSteerSubmission[] = [];
   currentLeafOverrideId: string | null | undefined;
   private readonly treeUserEntriesById = new Map<string, PiCapturedEntry>();
@@ -1808,6 +1851,41 @@ export class PiRpcAgentSession implements AgentSession {
     return await resultPromise;
   }
 
+  async stopBackgroundWork(id: string): Promise<void> {
+    if (!this.backgroundWorkItems.some((item) => item.id === id && item.canStop)) {
+      throw new Error("Background work cannot be stopped");
+    }
+    const payload = Buffer.from(JSON.stringify({ id })).toString("base64url");
+    const ack = await this.runtimeSession.prompt(
+      `/${PASEO_PI_BACKGROUND_WORK_STOP_COMMAND} ${payload}`,
+    );
+    if (ack.requestId) this.pendingPromptResults.delete(ack.requestId);
+    await this.waitForBackgroundWorkAbsent(id);
+  }
+
+  private waitForBackgroundWorkAbsent(id: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.backgroundWorkWaiters.delete(check);
+        reject(new Error("Background work did not stop"));
+      }, PI_BACKGROUND_WORK_STOP_TIMEOUT_MS);
+      const check = () => {
+        if (this.backgroundWorkItems.some((item) => item.id === id)) return;
+        clearTimeout(timer);
+        this.backgroundWorkWaiters.delete(check);
+        resolve();
+      };
+      this.backgroundWorkWaiters.add(check);
+      check();
+    });
+  }
+
+  private setBackgroundWork(items: AgentBackgroundWorkInput[]): void {
+    this.backgroundWorkItems = items;
+    this.emit({ type: "background_work", provider: this.provider, items });
+    for (const check of this.backgroundWorkWaiters) check();
+  }
+
   async canStopRuntime(): Promise<boolean> {
     if (
       this.closed ||
@@ -1818,7 +1896,9 @@ export class PiRpcAgentSession implements AgentSession {
       this.pendingOutput ||
       this.pendingSteerSubmissions.length ||
       this.pendingNoTurnOutputs.length ||
-      this.interruptingTurn
+      this.interruptingTurn ||
+      // Stopping Pi also ends the background work its extensions run.
+      this.backgroundWorkItems.length
     )
       return false;
     // The Pi process exit was observed: getState() would throw "process is closed" on every
@@ -2313,9 +2393,28 @@ export class PiRpcAgentSession implements AgentSession {
     return true;
   }
 
+  private handleBackgroundWorkStatus(statusText: unknown): void {
+    let snapshot: unknown;
+    try {
+      snapshot = typeof statusText === "string" ? JSON.parse(statusText) : undefined;
+    } catch {
+      snapshot = undefined;
+    }
+    const parsed = PiBackgroundWorkSnapshotSchema.safeParse(snapshot);
+    if (!parsed.success) {
+      this.logger.warn({ err: parsed.error }, "Ignoring invalid Pi background work snapshot");
+      return;
+    }
+    this.setBackgroundWork(parsed.data.items);
+  }
+
   private handleExtensionUiRequest(
     event: Extract<PiRuntimeEvent, { type: "extension_ui_request" }>,
   ): void {
+    if (event.method === "setStatus" && event.statusKey === PASEO_PI_BACKGROUND_WORK_KEY) {
+      this.handleBackgroundWorkStatus(event.statusText);
+      return;
+    }
     const message = optionalString(event.message);
     if (event.method === "notify" && message) {
       const extensionMapping = this.extensionHost.mapRuntimeNotification(message);
@@ -2427,6 +2526,7 @@ export class PiRpcAgentSession implements AgentSession {
     this.runtimeExit = stopped ? "stopped" : "unexpected";
     this.rejectAllExtensionResults(new Error(error));
     this.interruptingTurn = null;
+    if (this.backgroundWorkItems.length) this.setBackgroundWork([]);
     if (!this.activeTurnId && !this.activeTurnStarted) {
       this.activeAssistantContent.reset();
       return;
