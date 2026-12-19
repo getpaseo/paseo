@@ -39,6 +39,10 @@ function wait(ms: number): Promise<void> {
   return act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 }
 
+function nextScrollEvent(element: HTMLElement): Promise<Event> {
+  return new Promise((resolve) => element.addEventListener("scroll", resolve, { once: true }));
+}
+
 const LIST_STYLE = { flex: 1 };
 const ESTIMATED_LIST_SIZE = { width: 300, height: VIEWPORT_HEIGHT };
 const rowStyles = new Map<number, { height: number }>();
@@ -122,11 +126,25 @@ function mountList(heldRowId: string) {
   };
   // Small steps: a large jump suspends LegendList's anchoring until the rows re-measure.
   const scrollTo = async (offset: number) => {
-    for (let step = 20; step <= offset; step += 20) {
-      scrollElement().scrollTop = step;
-      await expect
-        .poll(() => Math.abs((listRef.current?.getState().scroll ?? -1) - step))
-        .toBeLessThanOrEqual(1);
+    // react-native-web reports the offset again from a 100ms timer after a scroll event. That report
+    // carries the DOM's offset, so one that arrives after a row grows overwrites LegendList's
+    // adjustment. Each step fires the timer itself, so none is pending when this returns.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      for (let step = 20; step <= offset; step += 20) {
+        const scroller = scrollElement();
+        const scrolled = nextScrollEvent(scroller);
+        scroller.scrollTop = step;
+        await scrolled;
+        act(() => {
+          vi.advanceTimersByTime(100);
+        });
+        await expect
+          .poll(() => Math.abs((listRef.current?.getState().scroll ?? -1) - step))
+          .toBeLessThanOrEqual(1);
+      }
+    } finally {
+      vi.useRealTimers();
     }
     await expect.poll(() => listRef.current?.getState().scrollVelocity ?? 1).toBe(0);
   };
