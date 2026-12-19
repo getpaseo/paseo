@@ -673,17 +673,12 @@ function createProviderWithFakeAppServer(
     providerInstance: options?.providerInstance,
     appServerProcess: createFakeCodexAppServerProcess(() => appServer.child),
   });
-  const internals = castInternals<{
-    goalsEnabledPromise: Promise<boolean> | null;
-    autoReviewEnabledPromise: Promise<boolean> | null;
-  }>(provider);
-  internals.goalsEnabledPromise = Promise.resolve(false);
-  internals.autoReviewEnabledPromise = Promise.resolve(false);
   return provider;
 }
 
 function createFakeCodexAppServerProcess(spawn: () => ChildProcessWithoutNullStreams) {
   return {
+    readVersion: async () => "codex-cli 0.114.0",
     resolvePrefix: async () => ({ command: "codex", args: [] }),
     spawn: () => spawn(),
   };
@@ -704,12 +699,6 @@ test.each(["create", "resume"] as const)(
         },
       },
     });
-    const internals = castInternals<{
-      goalsEnabledPromise: Promise<boolean> | null;
-      autoReviewEnabledPromise: Promise<boolean> | null;
-    }>(provider);
-    internals.goalsEnabledPromise = Promise.resolve(false);
-    internals.autoReviewEnabledPromise = Promise.resolve(false);
     const agentId = "00000000-0000-4000-8000-000000000301";
     const launchContext = { agentId, env: { PASEO_AGENT_ID: agentId } };
     const session =
@@ -1827,12 +1816,6 @@ function createReopenableCodexAgent(threads: Record<string, unknown[]>, registry
       return appServer.child;
     }),
   });
-  const internals = castInternals<{
-    goalsEnabledPromise: Promise<boolean> | null;
-    autoReviewEnabledPromise: Promise<boolean> | null;
-  }>(provider);
-  internals.goalsEnabledPromise = Promise.resolve(false);
-  internals.autoReviewEnabledPromise = Promise.resolve(false);
 
   // The fake app-server stands in for the Codex CLI, which test machines may not have.
   const client: AgentClient = {
@@ -2250,24 +2233,16 @@ describe("Codex app-server provider", () => {
         "skills/list": () => ({ data: [] }),
       });
       const launches: string[][] = [];
-      const client = new CodexAppServerAgentClient(
-        createTestLogger(),
-        {
-          command: {
-            mode: "replace",
-            argv: [process.execPath, "-e", 'console.log("codex-cli 0.171.0")', "--"],
+      const client = new CodexAppServerAgentClient(createTestLogger(), undefined, {
+        appServerProcess: {
+          readVersion: async () => "codex-cli 0.171.0",
+          resolvePrefix: async () => ({ command: "codex", args: [] }),
+          spawn: ({ args }) => {
+            launches.push(args);
+            return appServer.child;
           },
         },
-        {
-          appServerProcess: {
-            resolvePrefix: async () => ({ command: "codex", args: [] }),
-            spawn: ({ args }) => {
-              launches.push(args);
-              return appServer.child;
-            },
-          },
-        },
-      );
+      });
       const session = await client.createSession(createConfig(), undefined, { persistSession });
       try {
         const commands = await session.listCommands();
@@ -4111,12 +4086,6 @@ describe("Codex app-server provider", () => {
         return appServer.child;
       }),
     });
-    const internals = castInternals<{
-      goalsEnabledPromise: Promise<boolean> | null;
-      autoReviewEnabledPromise: Promise<boolean> | null;
-    }>(provider);
-    internals.goalsEnabledPromise = Promise.resolve(false);
-    internals.autoReviewEnabledPromise = Promise.resolve(false);
 
     const session = await provider.resumeSession(archivedThreadHandle(), undefined, undefined, {
       purpose: "history",
@@ -4145,6 +4114,7 @@ describe("Codex app-server provider", () => {
       });
       const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
         appServerProcess: {
+          readVersion: async () => "codex-cli 0.114.0",
           resolvePrefix: async () => ({
             command: "/opt/codex/bin/codex",
             args: ["--profile", "x"],
@@ -4155,12 +4125,6 @@ describe("Codex app-server provider", () => {
           },
         },
       });
-      const internals = castInternals<{
-        goalsEnabledPromise: Promise<boolean> | null;
-        autoReviewEnabledPromise: Promise<boolean> | null;
-      }>(provider);
-      internals.goalsEnabledPromise = Promise.resolve(false);
-      internals.autoReviewEnabledPromise = Promise.resolve(false);
 
       const session = await provider.resumeSession(
         archivedThreadHandle(),
@@ -11776,12 +11740,6 @@ describe("Codex interrupt recovery", () => {
     const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
       appServerProcess: createFakeCodexAppServerProcess(spawn),
     });
-    const internals = castInternals<{
-      goalsEnabledPromise: Promise<boolean> | null;
-      autoReviewEnabledPromise: Promise<boolean> | null;
-    }>(provider);
-    internals.goalsEnabledPromise = Promise.resolve(false);
-    internals.autoReviewEnabledPromise = Promise.resolve(false);
 
     return {
       provider: "codex",

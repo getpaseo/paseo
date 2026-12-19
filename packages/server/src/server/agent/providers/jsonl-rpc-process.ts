@@ -28,7 +28,7 @@ export interface JsonlRpcLaunch {
   command: string;
   args: string[];
   cwd: string;
-  env?: Record<string, string>;
+  env: Record<string, string>;
   /** Start the process as `[...wrap, command, ...args]`. */
   wrap?: readonly [string, ...string[]];
 }
@@ -80,7 +80,8 @@ function spawnJsonlRpcProcess(launch: JsonlRpcLaunch): ChildProcessWithoutNullSt
   const child = spawnProcess(launch.command, launch.args, {
     wrap: launch.wrap,
     cwd: launch.cwd,
-    envOverlay: launch.env,
+    env: launch.env,
+    envMode: "internal",
     stdio: ["pipe", "pipe", "pipe"],
   });
   assertChildWithPipes(child);

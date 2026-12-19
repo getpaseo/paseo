@@ -1,5 +1,4 @@
 import type { ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import net from "node:net";
@@ -19,7 +18,7 @@ import type { ManagedProcessRegistry } from "../../../managed-processes/managed-
 import {
   defaultProviderExecutableError,
   createProviderEnv,
-  resolveProviderCommandPrefix,
+  resolveProviderLaunch,
   type ProviderRuntimeSettings,
 } from "../../provider-launch-config.js";
 import { resolveOpenCodeHomeDir } from "./paths.js";
@@ -71,7 +70,10 @@ export interface OpenCodeServerGeneration {
 }
 
 export type OpenCodePortAllocator = () => Promise<number>;
-export type OpenCodeCommandPrefixResolver = () => Promise<{ command: string; args: string[] }>;
+export type OpenCodeCommandPrefixResolver = (
+  env: Record<string, string>,
+  wrap?: LaunchWrap,
+) => Promise<{ command: string; args: string[] }>;
 export type OpenCodeServerProcessSpawner = (
   command: string,
   args: string[],
@@ -92,62 +94,11 @@ export interface OpenCodeServerManagerOptions {
   decorateServerEnv?: (env: Record<string, string>) => Record<string, string>;
 }
 
-interface RuntimeSettingsMismatch {
-  existingRuntimeSettingsFingerprint: string;
-  requestedRuntimeSettingsFingerprint: string;
-  differingFields: string[];
-  differingEnvKeys: string[];
-}
-
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map(canonicalJson).join(",")}]`;
-  }
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, entry]) => entry !== undefined)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([key, entry]) => `${JSON.stringify(key)}:${canonicalJson(entry)}`);
-    return `{${entries.join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
-}
-
-function fingerprintRuntimeSettings(settings: ProviderRuntimeSettings | undefined): string {
-  return createHash("sha256")
-    .update(canonicalJson(settings ?? {}))
-    .digest("hex")
-    .slice(0, 12);
-}
-
-function differingKeys(
-  existing: Record<string, unknown> | undefined,
-  requested: Record<string, unknown> | undefined,
-): string[] {
-  const keys = new Set([...Object.keys(existing ?? {}), ...Object.keys(requested ?? {})]);
-  return [...keys]
-    .filter((key) => canonicalJson(existing?.[key]) !== canonicalJson(requested?.[key]))
-    .sort();
-}
-
-/**
- * Names which runtime settings differ without exposing their values: env values and command
- * arguments can carry credentials and must never reach the daemon log.
- */
-function describeRuntimeSettingsMismatch(
-  existing: ProviderRuntimeSettings | undefined,
-  requested: ProviderRuntimeSettings | undefined,
-): RuntimeSettingsMismatch {
-  return {
-    existingRuntimeSettingsFingerprint: fingerprintRuntimeSettings(existing),
-    requestedRuntimeSettingsFingerprint: fingerprintRuntimeSettings(requested),
-    differingFields: differingKeys(existing, requested),
-    differingEnvKeys: differingKeys(existing?.env, requested?.env),
-  };
-}
-
 export class OpenCodeServerManager implements OpenCodeServerManagerLike {
-  private static instance: OpenCodeServerManager | null = null;
+  private static readonly owners = new Map<
+    string,
+    { owner: OpenCodeServerManager; server: OpenCodeServerGeneration }
+  >();
   private static exitHandlerRegistered = false;
   private currentServer: OpenCodeServerGeneration | null = null;
   private retiredServers = new Set<OpenCodeServerGeneration>();
@@ -164,7 +115,6 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   private readonly logger: Logger;
   private readonly baseEnv?: SpawnProcessOptions["baseEnv"];
   private readonly runtimeSettings?: ProviderRuntimeSettings;
-  private readonly runtimeSettingsKey: string;
   private readonly managedProcesses?: ManagedProcessRegistry;
   private readonly terminateProcess: ProcessTerminator;
   private readonly portAllocator: OpenCodePortAllocator;
@@ -178,43 +128,36 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     this.logger = options.logger;
     this.baseEnv = options.baseEnv;
     this.runtimeSettings = options.runtimeSettings;
-    this.runtimeSettingsKey = JSON.stringify(this.runtimeSettings ?? {});
     this.managedProcesses = options.managedProcesses;
     this.terminateProcess = options.terminateProcess ?? terminateWithTreeKill;
     this.portAllocator = options.portAllocator ?? findAvailablePort;
     this.resolveCommandPrefix =
       options.resolveCommandPrefix ??
-      (() => resolveProviderCommandPrefix(this.runtimeSettings?.command, resolveOpenCodeBinary));
+      (async (env, wrap) => {
+        const launch = await resolveProviderLaunch({
+          runtimeSettings: this.runtimeSettings,
+          defaultBinary: "opencode",
+          env,
+        });
+        if (launch.source === "override") {
+          // Wrappers resolve their own commands. Relative paths belong to the server cwd.
+          if (
+            wrap ||
+            launch.command.includes("/") ||
+            (process.platform === "win32" && launch.command.includes("\\"))
+          )
+            return { command: launch.command, args: launch.args };
+          const command = await findExecutable(launch.command, { env, probe: false });
+          return { command: command ?? launch.command, args: launch.args };
+        }
+        const command = await resolveOpenCodeBinary(env);
+        return { command, args: launch.args };
+      });
     this.resolveHomeDir = options.resolveHomeDir ?? resolveOpenCodeHomeDir;
     this.spawnServerProcess = options.spawnServerProcess ?? spawnProcess;
     this.createEventSource =
       options.createEventSource ?? ((input) => new OpenCodeEventConsumer(input));
     this.decorateServerEnv = options.decorateServerEnv;
-  }
-
-  static getInstance(
-    logger: Logger,
-    runtimeSettings?: ProviderRuntimeSettings,
-    options: Omit<OpenCodeServerManagerOptions, "logger" | "runtimeSettings"> = {},
-  ): OpenCodeServerManager {
-    const nextSettingsKey = JSON.stringify(runtimeSettings ?? {});
-    if (!OpenCodeServerManager.instance) {
-      OpenCodeServerManager.instance = new OpenCodeServerManager({
-        logger,
-        runtimeSettings,
-        ...options,
-      });
-      OpenCodeServerManager.registerExitHandler();
-    } else if (OpenCodeServerManager.instance.runtimeSettingsKey !== nextSettingsKey) {
-      logger.warn(
-        describeRuntimeSettingsMismatch(
-          OpenCodeServerManager.instance.runtimeSettings,
-          runtimeSettings,
-        ),
-        "OpenCode server manager already initialized with different runtime settings",
-      );
-    }
-    return OpenCodeServerManager.instance;
   }
 
   private static registerExitHandler(): void {
@@ -224,8 +167,11 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     OpenCodeServerManager.exitHandlerRegistered = true;
 
     const cleanup = () => {
-      const instance = OpenCodeServerManager.instance;
-      void instance?.shutdown();
+      for (const manager of new Set(
+        Array.from(OpenCodeServerManager.owners.values(), (entry) => entry.owner),
+      )) {
+        void manager.shutdown();
+      }
     };
 
     process.on("exit", cleanup);
@@ -262,16 +208,11 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   }
 
   acquireExisting(url: string): OpenCodeServerAcquisition | null {
-    const server = this.findLiveServerByUrl(url);
-    return server ? this.acquireServer(server) : null;
-  }
-
-  private findLiveServerByUrl(url: string): OpenCodeServerGeneration | null {
-    const servers = [
-      ...(this.currentServer ? [this.currentServer] : []),
-      ...Array.from(this.retiredServers),
-    ];
-    return servers.find((server) => server.url === url && this.isServerLive(server)) ?? null;
+    const entry = OpenCodeServerManager.owners.get(url);
+    if (!entry || entry.server.refCount === 0 || !entry.owner.isServerLive(entry.server)) {
+      return null;
+    }
+    return entry.owner.acquireServer(entry.server);
   }
 
   private isServerLive(server: OpenCodeServerGeneration): boolean {
@@ -409,8 +350,6 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     const launchEnv = options.launch?.env;
     const port = await this.portAllocator();
     const url = `http://127.0.0.1:${port}`;
-    const launchPrefix = await this.resolveCommandPrefix();
-    const serverArgs = [...launchPrefix.args, "serve", "--port", String(port)];
     // Use a neutral OpenCode home as the server cwd. Launching from the user's
     // home directory causes OpenCode to treat it as the default workspace and
     // index the entire home tree.
@@ -431,6 +370,14 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       runtimeSettings: this.runtimeSettings,
       overlays: [launchEnv, bridgeEnv],
     });
+    // The adapter was selected on the provider PATH. Session hooks can change
+    // the child environment but must not switch the server protocol.
+    const providerEnv = createProviderEnv({
+      baseEnv: this.baseEnv,
+      runtimeSettings: this.runtimeSettings,
+    });
+    const launchPrefix = await this.resolveCommandPrefix(providerEnv, options.launch?.wrap);
+    const serverArgs = [...launchPrefix.args, "serve", "--port", String(port)];
     if (options.epoch !== this.epoch) throw new Error("OpenCode server manager shut down");
     const serverProcess = this.spawnServerProcess(launchPrefix.command, serverArgs, {
       cwd: serverCwd,
@@ -438,7 +385,9 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       stdio: ["ignore", "pipe", "pipe"],
       baseEnv: environment,
       wrap: options.launch?.wrap,
+      envMode: "internal",
     });
+    OpenCodeServerManager.registerExitHandler();
     const managedProcessRecord = this.recordManagedServerProcess({
       process: serverProcess,
       command: launchPrefix.command,
@@ -471,6 +420,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       }),
       managedProcessRecord,
     };
+    OpenCodeServerManager.owners.set(server.url, { owner: this, server });
     this.logger.info(
       { ...generationLogContext(server), dedicated: options.launch !== undefined },
       "OpenCode server generation started",
@@ -546,6 +496,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       });
 
       serverProcess.on("exit", (code, signal) => {
+        this.unregister(server);
         this.logger.info(
           { ...generationLogContext(server), code, signal },
           "OpenCode server generation exited",
@@ -581,6 +532,11 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   }
 
   async shutdown(): Promise<void> {
+    for (const [url, entry] of OpenCodeServerManager.owners) {
+      if (entry.owner === this) {
+        OpenCodeServerManager.owners.delete(url);
+      }
+    }
     this.epoch += 1;
     // Startups begun before this point either refuse to spawn or have spawned; collect them.
     const started = await Promise.allSettled(this.pendingStarts);
@@ -608,7 +564,14 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     await Promise.all(cleanup);
   }
 
+  private unregister(server: OpenCodeServerGeneration): void {
+    if (OpenCodeServerManager.owners.get(server.url)?.server === server) {
+      OpenCodeServerManager.owners.delete(server.url);
+    }
+  }
+
   private async killServer(server: OpenCodeServerGeneration): Promise<void> {
+    this.unregister(server);
     await server.events.close();
     if (
       (server.process.exitCode !== null && server.process.exitCode !== undefined) ||
@@ -730,8 +693,8 @@ async function waitForServerAcquisition<T>(
   }
 }
 
-async function resolveOpenCodeBinary(): Promise<string> {
-  const found = await findExecutable("opencode");
+async function resolveOpenCodeBinary(env: Record<string, string>): Promise<string> {
+  const found = await findExecutable("opencode", { env, envMode: "internal" });
   if (!found) {
     throw await defaultProviderExecutableError(
       "opencode",

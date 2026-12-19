@@ -40,6 +40,7 @@ describe("CodexAppServerAgentClient spawn error handling", () => {
     const kill = vi.spyOn(child, "kill");
     const client = new CodexAppServerAgentClient(logger, undefined, {
       appServerProcess: {
+        readVersion: async () => "codex-cli 0.114.0",
         resolvePrefix: async () => ({ command: "codex", args: [] }),
         spawn: () => child,
       },
@@ -85,17 +86,13 @@ describe("CodexAppServerAgentClient spawn error handling", () => {
     const spawned: Array<{ command: string; args: string[]; wrap?: readonly string[] }> = [];
     const client = new CodexAppServerAgentClient(logger, undefined, {
       appServerProcess: {
+        readVersion: async () => "codex-cli 0.114.0",
         resolvePrefix: async () => ({ command: process.execPath, args: ["codex.js"] }),
         spawn: ({ command, args, options }) => {
           spawned.push({ command, args, wrap: options.wrap });
           return spawnProcess(command, args, options);
         },
       },
-    });
-    // Skip the host-side version probes; they are not session spawns.
-    Object.assign(client, {
-      goalsEnabledPromise: Promise.resolve(false),
-      autoReviewEnabledPromise: Promise.resolve(false),
     });
 
     await expect(

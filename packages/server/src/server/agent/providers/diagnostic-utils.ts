@@ -155,12 +155,12 @@ export async function resolveBinaryVersion(
 export interface BinaryDiagnosticVersionCommand {
   command: string;
   args: string[];
-  env?: Record<string, string>;
+  env: Record<string, string>;
 }
 
 export interface BinaryDiagnosticRowsOptions {
   binaryLabel?: string;
-  versionCommand?: BinaryDiagnosticVersionCommand;
+  versionCommand?: Pick<BinaryDiagnosticVersionCommand, "command" | "args">;
 }
 
 export interface CommandResolutionDiagnosticRowsOptions {
@@ -394,7 +394,8 @@ export async function readCommandVersionOutput(
   invocation: BinaryDiagnosticVersionCommand & { signal?: AbortSignal },
 ): Promise<string> {
   const { stdout, stderr } = await execCommand(invocation.command, invocation.args, {
-    ...createProviderEnvSpec({ runtimeSettings: { env: invocation.env } }),
+    env: invocation.env,
+    envMode: "internal",
     timeout: 5_000,
     signal: invocation.signal,
   });
@@ -419,11 +420,12 @@ export async function buildBinaryDiagnosticRows(
   const binaryLabel = options.binaryLabel ?? defaultBinaryLabel;
   let version = "unknown";
   if (options.versionCommand && availability.available) {
-    version = await resolveCommandVersion(options.versionCommand);
+    version = await resolveCommandVersion({ ...options.versionCommand, env: launch.env });
   } else if (availability.available) {
     version = await resolveCommandVersion({
       command: availability.resolvedPath ?? launch.command,
       args: [...launch.args, "--version"],
+      env: launch.env,
     });
   }
   return [

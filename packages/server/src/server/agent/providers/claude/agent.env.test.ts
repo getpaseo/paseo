@@ -45,7 +45,13 @@ describe("Claude SDK env", () => {
       const query = claudeQuery(
         { prompt: "", options: {} },
         {
-          runtimeSettings: { env: { CLAUDE_CODE_ENTRYPOINT: "sdk-ts" } },
+          runtimeSettings: {
+            env: {
+              CLAUDE_CODE_ENTRYPOINT: "sdk-ts",
+              ELECTRON_RUN_AS_NODE: "1",
+              ESBUILD_BINARY_PATH: "/configured/esbuild",
+            },
+          },
           launchEnv: entrypoint === undefined ? {} : { CLAUDE_CODE_ENTRYPOINT: entrypoint },
           queryFactory: ({ options }) => {
             if (!options.spawnClaudeCodeProcess) {
@@ -55,7 +61,7 @@ describe("Claude SDK env", () => {
               command,
               args: [
                 "-e",
-                "process.stdout.write(JSON.stringify({ entrypoint: process.env.CLAUDE_CODE_ENTRYPOINT, parentSession: process.env.CLAUDECODE ?? null, sdkVersion: process.env.CLAUDE_AGENT_SDK_VERSION ?? null }))",
+                "process.stdout.write(JSON.stringify({ entrypoint: process.env.CLAUDE_CODE_ENTRYPOINT, sdkVersion: process.env.CLAUDE_AGENT_SDK_VERSION ?? null, parentSession: process.env.CLAUDECODE ?? null, electronMode: process.env.ELECTRON_RUN_AS_NODE ?? null, esbuild: process.env.ESBUILD_BINARY_PATH ?? null }))",
               ],
               cwd: process.cwd(),
               env: {
@@ -81,6 +87,8 @@ describe("Claude SDK env", () => {
           ...(entrypoint === undefined ? {} : { entrypoint }),
           parentSession: null,
           sdkVersion: "0.3.326",
+          electronMode: "1",
+          esbuild: "/configured/esbuild",
         });
       } finally {
         query.close();

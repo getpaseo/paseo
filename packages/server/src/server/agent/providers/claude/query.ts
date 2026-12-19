@@ -1,3 +1,4 @@
+import { applyLaunchWrap } from "../../../../utils/launch-wrap.js";
 import { type ChildProcess, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { query, type Options, type Query, type SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 
@@ -5,7 +6,7 @@ import {
   createProviderEnvSpec,
   type ProviderRuntimeSettings,
 } from "../../provider-launch-config.js";
-import { buildSelfNodeCommand, createExternalProcessEnv } from "../../../paseo-env.js";
+import { buildSelfNodeCommandFromEnv } from "../../../paseo-env.js";
 import { execCommand, spawnProcess } from "../../../../utils/spawn.js";
 import type { AgentLaunchContext } from "../../agent-sdk-types.js";
 
@@ -64,11 +65,14 @@ function createClaudeSpawnEnvSpec(
 ) {
   const spec = createProviderEnvSpec({ baseEnv, runtimeSettings, overlays: [launchEnv] });
   // Session-open hooks may supply a client identity. Clear inherited SDK/parent identities.
-  spec.envOverlay.CLAUDE_CODE_ENTRYPOINT = launchEnv?.CLAUDE_CODE_ENTRYPOINT;
+  if (launchEnv?.CLAUDE_CODE_ENTRYPOINT !== undefined) {
+    spec.env.CLAUDE_CODE_ENTRYPOINT = launchEnv?.CLAUDE_CODE_ENTRYPOINT;
+  }
   return spec;
 }
 
 export interface ClaudeLaunchVersionProbe extends ClaudeLaunchEnvironment {
+  wrap?: AgentLaunchContext["wrap"];
   executable: string;
   cwd: string;
   env: SpawnOptions["env"];
@@ -77,9 +81,12 @@ export interface ClaudeLaunchVersionProbe extends ClaudeLaunchEnvironment {
 export function probeClaudeLaunchVersion(
   launch: ClaudeLaunchVersionProbe,
 ): Promise<{ stdout: string; stderr: string }> {
-  const { command, args } = resolveClaudeSpawnCommand(
-    { command: launch.executable, args: ["--version"] },
-    launch.runtimeSettings,
+  const { command, args } = applyLaunchWrap(
+    resolveClaudeSpawnCommand(
+      { command: launch.executable, args: ["--version"] },
+      launch.runtimeSettings,
+    ),
+    launch.wrap,
   );
   return execCommand(command, args, {
     ...createClaudeSpawnEnvSpec(launch.env, launch),
@@ -109,11 +116,12 @@ function applyRuntimeSettingsToClaudeOptions(
       // labels the process a bare `claude -p` run (`sdk-cli`) and never writes the automatic
       // chat title (`ai-title`) to the transcript. The SDK sets this to its own version on
       // every query, so the value never comes from a parent Claude Code session.
-      providerEnvSpec.envOverlay.CLAUDE_AGENT_SDK_VERSION =
-        spawnOptions.env.CLAUDE_AGENT_SDK_VERSION;
-      const providerEnv = createExternalProcessEnv(spawnOptions.env, providerEnvSpec.envOverlay);
+      if (spawnOptions.env.CLAUDE_AGENT_SDK_VERSION !== undefined) {
+        providerEnvSpec.env.CLAUDE_AGENT_SDK_VERSION = spawnOptions.env.CLAUDE_AGENT_SDK_VERSION;
+      }
+      const providerEnv = providerEnvSpec.env;
       const selfNodeCommand = isDefaultRuntime
-        ? buildSelfNodeCommand(resolved.args, providerEnv)
+        ? buildSelfNodeCommandFromEnv(resolved.args, providerEnv)
         : null;
       const command = selfNodeCommand?.command ?? resolved.command;
       const args = selfNodeCommand?.args ?? resolved.args;

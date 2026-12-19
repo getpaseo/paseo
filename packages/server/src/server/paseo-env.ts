@@ -4,7 +4,7 @@ const PASEO_NODE_ENV = "PASEO_NODE_ENV";
 const ELECTRON_RUN_AS_NODE = "ELECTRON_RUN_AS_NODE";
 const WINDOWS_NO_DEFAULT_CWD_IN_EXE_PATH = "NoDefaultCurrentDirectoryInExePath";
 
-const RUNTIME_CONTROL_ENV_KEYS = [
+export const RUNTIME_CONTROL_ENV_KEYS = [
   PASEO_NODE_ENV,
   "PASEO_DESKTOP_MANAGED",
   "PASEO_SUPERVISED",
@@ -175,8 +175,11 @@ export function buildSelfNodeCommand(
   args: string[];
   env: ExternalProcessEnv;
 } {
-  const env = buildExternalProcessEnv(baseEnv, []);
-  env[ELECTRON_RUN_AS_NODE] = "1";
+  return buildSelfNodeCommandFromEnv(args, buildExternalProcessEnv(baseEnv, []));
+}
+
+export function buildSelfNodeCommandFromEnv(args: string[], finalizedEnv: ExternalProcessEnv) {
+  const env = { ...finalizedEnv, [ELECTRON_RUN_AS_NODE]: "1" };
   return {
     command: process.execPath,
     args,

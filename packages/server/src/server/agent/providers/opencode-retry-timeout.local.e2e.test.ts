@@ -7,7 +7,6 @@ import { expect, test } from "vitest";
 
 import type { AgentStreamEvent } from "../agent-sdk-types.js";
 import { OpenCodeAgentClient } from "./opencode-agent.js";
-import { OpenCodeServerManager } from "./opencode/server-manager.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 
 function listen(server: http.Server): Promise<number> {
@@ -149,7 +148,7 @@ test("does not fail an active OpenCode provider retry before the advertised retr
     ).toEqual([]);
   } finally {
     await session?.close();
-    await OpenCodeServerManager.getInstance(logger, runtimeSettings).shutdown();
+    await client.shutdown();
     providerServer.close();
     await rm(root, { recursive: true, force: true });
   }

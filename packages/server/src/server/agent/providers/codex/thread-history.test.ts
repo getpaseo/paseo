@@ -33,17 +33,12 @@ async function openCodexThread(
     },
     {
       appServerProcess: {
+        readVersion: async () => "codex-cli 0.114.0",
         resolvePrefix: async () => ({ command: "codex", args: [] }),
         spawn: () => appServer.child,
       },
     },
   );
-  const internals = provider as unknown as {
-    goalsEnabledPromise: Promise<boolean> | null;
-    autoReviewEnabledPromise: Promise<boolean> | null;
-  };
-  internals.goalsEnabledPromise = Promise.resolve(false);
-  internals.autoReviewEnabledPromise = Promise.resolve(false);
   const session = await provider.resumeSession({ sessionId: "saved-thread" });
   return { appServer, session };
 }

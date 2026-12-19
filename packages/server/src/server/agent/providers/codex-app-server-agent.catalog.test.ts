@@ -32,6 +32,7 @@ describe("Codex model catalog reasoning efforts", () => {
     });
     const client = new CodexAppServerAgentClient(createTestLogger(), undefined, {
       appServerProcess: {
+        readVersion: async () => "codex-cli 0.114.0",
         resolvePrefix: async () => ({ command: "codex", args: [] }),
         spawn: () => appServer.child,
       },

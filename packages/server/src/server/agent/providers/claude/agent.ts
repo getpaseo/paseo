@@ -629,7 +629,10 @@ interface ClaudeAgentSessionOptions {
   persistSession?: boolean;
   logger: Logger;
   queryFactory?: ClaudeQueryFactory;
-  resolveBinary: () => Promise<string>;
+  resolveBinary: (
+    env: Record<string, string>,
+    wrap?: AgentLaunchContext["wrap"],
+  ) => Promise<string>;
   independentUltracode: boolean;
   resolveMcpServersLaunchVersion: (launch: ClaudeLaunchVersionProbe) => Promise<string | undefined>;
   rewindSdk?: ClaudeRewindSdk;
@@ -1904,7 +1907,10 @@ export class ClaudeAgentClient implements AgentClient {
   private readonly logger: Logger;
   private readonly runtimeSettings?: ProviderRuntimeSettings;
   private readonly queryFactory?: ClaudeQueryFactory;
-  private readonly resolveBinary: () => Promise<string>;
+  private readonly resolveBinary: (
+    env: Record<string, string>,
+    wrap?: AgentLaunchContext["wrap"],
+  ) => Promise<string>;
   private readonly resolveVersion: (signal?: AbortSignal) => Promise<string>;
   private readonly resolveLaunchVersion: (
     launch: ClaudeLaunchVersionProbe,
@@ -1928,7 +1934,9 @@ export class ClaudeAgentClient implements AgentClient {
     this.logger = options.logger.child({ module: "agent", provider: "claude" });
     this.runtimeSettings = options.runtimeSettings;
     this.queryFactory = options.queryFactory;
-    this.resolveBinary = options.resolveBinary ?? (() => resolveClaudeBinary(this.runtimeSettings));
+    this.resolveBinary =
+      options.resolveBinary ??
+      ((env, wrap) => resolveClaudeBinary({ runtimeSettings: this.runtimeSettings, env, wrap }));
     this.resolveVersion =
       options.resolveVersion ??
       ((signal) => resolveClaudeCodeVersion(this.runtimeSettings, signal));
@@ -2037,7 +2045,7 @@ export class ClaudeAgentClient implements AgentClient {
     try {
       const advertisedModels = await runProviderRefreshActivity(context, "models", () =>
         this.discoverModels({
-          resolveBinary: this.resolveBinary,
+          resolveBinary: () => this.resolveBinary(env),
           runtimeSettings: this.runtimeSettings,
           env,
           signal: context?.signal,
@@ -2205,7 +2213,7 @@ export class ClaudeAgentClient implements AgentClient {
 
   async isAvailable(): Promise<boolean> {
     const launch = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
+      runtimeSettings: this.runtimeSettings,
       defaultBinary: "claude",
     });
     const availability = await checkProviderLaunchAvailable(launch);
@@ -2215,7 +2223,7 @@ export class ClaudeAgentClient implements AgentClient {
   async getDiagnostic(): Promise<{ diagnostic: string }> {
     try {
       const launch = await resolveProviderLaunch({
-        commandConfig: this.runtimeSettings?.command,
+        runtimeSettings: this.runtimeSettings,
         defaultBinary: "claude",
       });
       const availability = await checkProviderLaunchAvailable(launch);
@@ -2255,12 +2263,23 @@ export class ClaudeAgentClient implements AgentClient {
   }
 }
 
-async function resolveClaudeBinary(runtimeSettings?: ProviderRuntimeSettings): Promise<string> {
+async function resolveClaudeBinary({
+  runtimeSettings,
+  env,
+  wrap,
+}: {
+  runtimeSettings?: ProviderRuntimeSettings;
+  env: Record<string, string>;
+  wrap?: AgentLaunchContext["wrap"];
+}): Promise<string> {
   const launch = await resolveProviderLaunch({
-    commandConfig: runtimeSettings?.command,
+    env,
+    runtimeSettings,
     defaultBinary: "claude",
   });
-  const availability = await checkProviderLaunchAvailable(launch);
+  const availability = await checkProviderLaunchAvailable(launch, undefined, {
+    wrap,
+  });
   if (availability.available) {
     return availability.resolvedPath ?? launch.command;
   }
@@ -2332,7 +2351,7 @@ async function resolveInstalledClaude(
   runtimeSettings: ProviderRuntimeSettings | undefined,
 ): Promise<{ executable: string; args: string[] } | null> {
   const launch = await resolveProviderLaunch({
-    commandConfig: runtimeSettings?.command,
+    runtimeSettings,
     defaultBinary: "claude",
   });
   const availability = await checkProviderLaunchAvailable(launch);
@@ -2713,7 +2732,10 @@ class ClaudeAgentSession implements AgentSession {
   private readonly persistSession?: boolean;
   private readonly logger: Logger;
   private readonly queryFactory?: ClaudeQueryFactory;
-  private readonly resolveBinary: () => Promise<string>;
+  private readonly resolveBinary: (
+    env: Record<string, string>,
+    wrap?: AgentLaunchContext["wrap"],
+  ) => Promise<string>;
   private readonly independentUltracode: boolean;
   private readonly resolveMcpServersLaunchVersion: ClaudeAgentSessionOptions["resolveMcpServersLaunchVersion"];
   private query: Query | null = null;
@@ -4620,7 +4642,7 @@ class ClaudeAgentSession implements AgentSession {
     const settingsOptions = await this.buildCliOptions(providerOptions);
     const sdkEnv = this.harnessEnvironment;
 
-    const claudeBinary = await this.resolveBinary();
+    const claudeBinary = await this.resolveBinary(sdkEnv, this.wrap);
     this.logger.debug(
       {
         claudeBinary,
@@ -4742,6 +4764,7 @@ class ClaudeAgentSession implements AgentSession {
         // mid-session Claude Code upgrades are picked up automatically.
         const version = await this.resolveMcpServersLaunchVersion({
           executable: params.claudeBinary,
+          wrap: this.wrap,
           cwd: this.config.cwd,
           env: params.sdkEnv,
           runtimeSettings: this.runtimeSettings,

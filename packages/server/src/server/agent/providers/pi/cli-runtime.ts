@@ -58,7 +58,7 @@ export class PiCliRuntime implements PiRuntime {
       session: input,
     });
     launch.env = createProviderEnv({
-      baseEnv: globalThis.process.env,
+      runtimeSettings: this.options.runtimeSettings,
       overlays: [launch.env],
     });
     const [command, ...args] = launch.argv;

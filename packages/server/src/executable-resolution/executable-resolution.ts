@@ -1,7 +1,7 @@
 import { constants as fsConstants, existsSync } from "node:fs";
 import { access, stat } from "node:fs/promises";
 import { delimiter, dirname, isAbsolute, resolve } from "node:path";
-import type { ProcessEnvRecord } from "../server/paseo-env.js";
+import { RUNTIME_CONTROL_ENV_KEYS, type ProcessEnvRecord } from "../server/paseo-env.js";
 import { execCommand } from "../utils/spawn.js";
 import which from "which";
 import {
@@ -97,11 +97,15 @@ export async function probeExecutable(
   executablePath: string,
   options: number | ExecutableResolutionOptions = PROBE_TIMEOUT_MS,
 ): Promise<boolean> {
-  const { probeTimeoutMs: timeoutMs = PROBE_TIMEOUT_MS, env } =
-    typeof options === "number" ? { probeTimeoutMs: options } : options;
+  const {
+    probeTimeoutMs: timeoutMs = PROBE_TIMEOUT_MS,
+    env,
+    envMode,
+  } = typeof options === "number" ? { probeTimeoutMs: options } : options;
   try {
     await execCommand(executablePath, ["--version"], {
       baseEnv: env,
+      envMode,
       timeout: timeoutMs,
       killSignal: "SIGKILL",
       maxBuffer: 64 * 1024,
@@ -184,6 +188,7 @@ async function isLocalExecutable(candidate: string): Promise<boolean> {
 
 export interface ExecutableResolutionOptions {
   probeTimeoutMs?: number;
+  envMode?: "external" | "internal";
   env?: ProcessEnvRecord;
   /** When false, resolves using the same candidate rules (including Windows WinGet fallback) without spawning `--version`. */
   probe?: boolean;
@@ -191,12 +196,17 @@ export interface ExecutableResolutionOptions {
 
 async function findExecutableUncached(
   trimmed: string,
-  options: { probeTimeoutMs: number; env?: ProcessEnvRecord; probe: boolean },
+  options: {
+    probeTimeoutMs: number;
+    env?: ProcessEnvRecord;
+    envMode?: ExecutableResolutionOptions["envMode"];
+    probe: boolean;
+  },
 ): Promise<string | null> {
-  const { probeTimeoutMs, env, probe } = options;
+  const { probeTimeoutMs, env, envMode, probe } = options;
   const checkCandidate = probe
     ? (command: string, timeout: number) =>
-        probeExecutable(command, { probeTimeoutMs: timeout, env })
+        probeExecutable(command, { probeTimeoutMs: timeout, env, envMode })
     : (command: string) => isLocalExecutable(command);
 
   if (process.platform === "win32") {
@@ -222,6 +232,10 @@ async function findExecutableUncached(
   return null;
 }
 
+function hasConfiguredRuntimeControls(env?: ProcessEnvRecord): boolean {
+  return RUNTIME_CONTROL_ENV_KEYS.some((key) => env?.[key] !== undefined);
+}
+
 export async function findExecutable(
   name: string,
   options: number | ExecutableResolutionOptions = PROBE_TIMEOUT_MS,
@@ -229,6 +243,7 @@ export async function findExecutable(
   const {
     probeTimeoutMs = PROBE_TIMEOUT_MS,
     env,
+    envMode,
     probe = true,
   } = typeof options === "number" ? { probeTimeoutMs: options } : options;
   const trimmed = name.trim();
@@ -236,11 +251,15 @@ export async function findExecutable(
     return null;
   }
 
+  // A configured runtime can change whether --version succeeds for the same path.
+  if (probe && envMode === "internal" && hasConfiguredRuntimeControls(env)) {
+    return findExecutableUncached(trimmed, { probeTimeoutMs, env, envMode, probe });
+  }
   const cacheKey = buildExecutableCacheKey(trimmed, env, probe);
   return getCachedOrInFlightExecutable(
     cacheKey,
     trimmed,
-    () => findExecutableUncached(trimmed, { probeTimeoutMs, env, probe }),
+    () => findExecutableUncached(trimmed, { probeTimeoutMs, env, envMode, probe }),
     isLocalExecutable,
   );
 }

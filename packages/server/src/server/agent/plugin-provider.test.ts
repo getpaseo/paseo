@@ -12,7 +12,8 @@ import { AgentStorage } from "./agent-storage.js";
 import { resolveAgentPrompt } from "./prompt-attachments.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 import { relative } from "node:path";
-import { execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { runAcpProvider, type AcpStreamMessage } from "@getpaseo/plugin/server/acp";
 import type {
@@ -3203,6 +3204,48 @@ describe("timed-out plugin catalogue refresh", () => {
 const NO_INSTALLATION = { inspectInstallation: async () => undefined };
 
 describe("plugin provider launch and status", () => {
+  test("passes configured Electron mode to a real diagnostic child process", async () => {
+    const logger = createTestLogger();
+    const registry = new PluginAgentClientRegistry(logger);
+    registry.replace([
+      {
+        id: "environment-probe",
+        label: "Environment probe",
+        command: [
+          process.execPath,
+          "-e",
+          "console.log(JSON.stringify({ mode: process.env.ELECTRON_RUN_AS_NODE ?? null, internal: process.env.PASEO_NODE_ENV ?? null, parent: process.env.CLAUDECODE ?? null }))",
+        ],
+        async status({ launch }) {
+          if (!launch) throw new Error("Missing provider launch");
+          const { stdout } = await promisify(execFile)(launch.command, launch.args, {
+            env: launch.env,
+            timeout: 5000,
+          });
+          return { available: true, diagnostic: stdout.trim() };
+        },
+        async connect() {
+          throw new Error("A diagnostic does not need a provider connection");
+        },
+      },
+    ]);
+    const definition = registry.definitions()["environment-probe"]!;
+    const client = definition.createClient(
+      logger,
+      ProviderOverrideSchema.parse({ env: { ELECTRON_RUN_AS_NODE: "1" } }),
+    );
+    try {
+      const diagnostic = await client.getDiagnostic!(NO_INSTALLATION);
+      expect(JSON.parse(diagnostic.diagnostic.split("\n").at(-1)!)).toEqual({
+        mode: "1",
+        internal: null,
+        parent: null,
+      });
+    } finally {
+      await registry.shutdown();
+    }
+  });
+
   test("resolves the executable against the provider's PATH override", async () => {
     const harness = createProviderHarness();
     const registration: ProviderRegistration = { ...harness.registration, command: ["node"] };
@@ -3399,7 +3442,12 @@ describe("plugin provider launch and status", () => {
       try {
         const client = registry.definitions()[registration.id]!.createClient(logger, {
           command,
-          env: { PLUGIN_SETTING: "custom", CLAUDECODE: "parent" },
+          env: {
+            PLUGIN_SETTING: "custom",
+            CLAUDECODE: "parent",
+            ELECTRON_RUN_AS_NODE: "1",
+            ESBUILD_BINARY_PATH: "/provider/esbuild",
+          },
         });
         expect(await client.isAvailable()).toBe(true);
         expect(await client.getCatalogCacheKey!({ scope: "global" })).toBe("shared");
@@ -3412,7 +3460,11 @@ describe("plugin provider launch and status", () => {
           expect(launch).toMatchObject({
             command: process.execPath,
             args: expectedArgs,
-            env: { PLUGIN_SETTING: "custom" },
+            env: {
+              PLUGIN_SETTING: "custom",
+              ELECTRON_RUN_AS_NODE: "1",
+              ESBUILD_BINARY_PATH: "/provider/esbuild",
+            },
           });
           expect(launch!.env).not.toHaveProperty("CLAUDECODE");
           expect(launch!.env).not.toHaveProperty("PASEO_NODE_ENV");

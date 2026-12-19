@@ -7,7 +7,6 @@ import { beforeAll, beforeEach, describe, expect, test } from "vitest";
 import pino from "pino";
 
 import { createDaemonTestContext, type DaemonTestContext } from "../../test-utils/index.js";
-import { OpenCodeServerManager } from "./opencode/server-manager.js";
 import {
   canRunRealProvider,
   createRealProviderClients,
@@ -42,6 +41,7 @@ describe("opencode custom command Big Pickle E2E (real)", () => {
 
     const projectDir = await mkdtemp(path.join(tmpdir(), "paseo-opencode-big-pickle-"));
     const logger = pino({ level: "silent" });
+    const agentClients = createRealProviderClients(["opencode"], logger);
     let ctx: DaemonTestContext | undefined;
 
     try {
@@ -62,7 +62,7 @@ describe("opencode custom command Big Pickle E2E (real)", () => {
 
       ctx = await createDaemonTestContext({
         logger,
-        agentClients: createRealProviderClients(["opencode"], logger),
+        agentClients,
       });
 
       const agent = await ctx.client.createAgent({
@@ -97,7 +97,7 @@ describe("opencode custom command Big Pickle E2E (real)", () => {
       expect(state.lastMessage).toContain(EXPECTED_RESPONSE);
     } finally {
       await ctx?.cleanup();
-      await OpenCodeServerManager.getInstance(logger).shutdown();
+      await agentClients.opencode?.shutdown?.();
       await rm(commandFile, { force: true });
       if (!commandDirExisted) {
         await rmdir(commandDir).catch(() => undefined);

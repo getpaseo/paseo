@@ -1,6 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
@@ -331,6 +331,49 @@ describe("OpenCodeServerManager generations", () => {
     await wrapped.release();
   });
 
+  test("a reloaded client can borrow a live child server without owning its shutdown", async () => {
+    const { manager: owner, runtime } = createTestManager([4480]);
+    const { manager: reloaded } = createTestManager([4481]);
+    const parent = await owner.acquireDedicated({ env: { PASEO_AGENT_ID: "parent" } });
+    const child = reloaded.acquireExisting(parent.server.url);
+    try {
+      expect(child?.events).toBe(parent.events);
+      await reloaded.shutdown();
+      await parent.release();
+      expect(runtime.terminatedPorts).toEqual([]);
+      await child?.release();
+      expect(runtime.terminatedPorts).toEqual([4480]);
+      expect(reloaded.acquireExisting(parent.server.url)).toBeNull();
+    } finally {
+      await owner.shutdown();
+      await reloaded.shutdown();
+    }
+  });
+
+  test.each([
+    { command: "./relative-command", wrap: undefined },
+    { command: "wrapper-only-opencode", wrap: ["/sandbox"] as const },
+  ])("passes the replacement $command to its launch context", async ({ command, wrap }) => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "opencode-command-"));
+    const runtime = new FakeOpenCodeServerRuntime([4482], { autoAnnounce: true });
+    const manager = new OpenCodeServerManager({
+      logger: createTestLogger(),
+      runtimeSettings: { command: { mode: "replace", argv: [command] } },
+      resolveHomeDir: () => dir,
+      portAllocator: runtime.allocatePort,
+      spawnServerProcess: runtime.spawnServerProcess,
+      terminateProcess: runtime.terminateProcess,
+    });
+    try {
+      const session = await manager.acquireDedicated({ env: {}, wrap });
+      expect(runtime.spawnCalls[0]).toMatchObject({ command, options: { cwd: dir, wrap } });
+      await session.release();
+    } finally {
+      await manager.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("acquireExisting keeps a retired dedicated server alive until every reference releases", async () => {
     const { manager, runtime } = createTestManager([4475]);
 
@@ -448,6 +491,36 @@ describe("OpenCodeServerManager managed process ledger", () => {
     }
   });
 });
+
+test.skipIf(process.platform === "win32")(
+  "starts the provider PATH binary with the configured probe environment",
+  async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "opencode-provider-"));
+    const binary = path.join(dir, "opencode");
+    writeFileSync(binary, '#!/bin/sh\necho "$ELECTRON_RUN_AS_NODE" > "$0.mode"\n', { mode: 0o755 });
+    const runtime = new FakeOpenCodeServerRuntime([4604], { autoAnnounce: true });
+    const manager = new OpenCodeServerManager({
+      logger: createTestLogger(),
+      runtimeSettings: { env: { PATH: dir, ELECTRON_RUN_AS_NODE: "1" } },
+      managedProcesses: runtime.managedProcesses,
+      resolveHomeDir: () => dir,
+      portAllocator: runtime.allocatePort,
+      spawnServerProcess: runtime.spawnServerProcess,
+      terminateProcess: runtime.terminateProcess,
+    });
+    try {
+      const acquisition = await manager.acquireDedicated({
+        env: { PATH: path.join(dir, "other") },
+      });
+      expect((await runtime.managedProcesses.list())[0]?.command).toBe(binary);
+      expect(readFileSync(binary + ".mode", "utf8").trim()).toBe("1");
+      await acquisition.release();
+    } finally {
+      await manager.shutdown();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 describe.runIf(process.platform === "win32")(
   "OpenCodeServerManager Windows OpenCode npm install",

@@ -10,6 +10,7 @@ function catalog(list: (params: unknown) => unknown) {
   });
   const client = new CodexAppServerAgentClient(createTestLogger(), undefined, {
     appServerProcess: {
+      readVersion: async () => "codex-cli 0.114.0",
       resolvePrefix: async () => ({ command: "codex", args: [] }),
       spawn: () => server.child,
     },

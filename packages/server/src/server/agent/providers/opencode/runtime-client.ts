@@ -114,7 +114,7 @@ export class OpenCodeRuntimeClient implements AgentClient {
       let output: string;
       try {
         const launch = await resolveProviderLaunch({
-          commandConfig: this.settings?.command,
+          runtimeSettings: this.settings,
           defaultBinary: "opencode",
         });
         const result = await execCommand(launch.command, [...launch.args, "--version"], {

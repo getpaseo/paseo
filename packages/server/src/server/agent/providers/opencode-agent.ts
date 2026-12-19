@@ -75,7 +75,6 @@ import {
 } from "../create-agent-mode.js";
 import {
   checkProviderLaunchAvailable,
-  createProviderEnvSpec,
   resolveProviderLaunch,
   type ProviderRuntimeSettings,
 } from "../provider-launch-config.js";
@@ -1476,7 +1475,9 @@ export class OpenCodeAgentClient implements AgentClient {
     this.createOpenCodeClient = deps.createClient ?? createSdkOpenCodeClient;
     this.serverManager =
       deps.serverManager ??
-      OpenCodeServerManager.getInstance(this.logger, runtimeSettings, {
+      new OpenCodeServerManager({
+        logger: this.logger,
+        runtimeSettings,
         managedProcesses: deps.managedProcesses,
         resolveHomeDir: deps.resolveHomeDir,
         createEventSource: ({ serverUrl, processExit, listening, logger: eventLogger }) =>
@@ -1860,7 +1861,7 @@ export class OpenCodeAgentClient implements AgentClient {
 
   async isAvailable(): Promise<boolean> {
     const launch = await resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
+      runtimeSettings: this.runtimeSettings,
       defaultBinary: "opencode",
     });
     const availability = await checkProviderLaunchAvailable(launch);
@@ -1874,7 +1875,7 @@ export class OpenCodeAgentClient implements AgentClient {
   async getDiagnostic(): Promise<{ diagnostic: string }> {
     try {
       const launch = await resolveProviderLaunch({
-        commandConfig: this.runtimeSettings?.command,
+        runtimeSettings: this.runtimeSettings,
         defaultBinary: "opencode",
       });
       const availability = await checkProviderLaunchAvailable(launch);
@@ -1889,7 +1890,8 @@ export class OpenCodeAgentClient implements AgentClient {
             authCommand,
             [...launch.args, "auth", "list"],
             {
-              ...createProviderEnvSpec(),
+              env: launch.env,
+              envMode: "internal",
               timeout: 5_000,
             },
           );

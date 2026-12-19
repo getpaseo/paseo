@@ -2,7 +2,6 @@ import type { ProviderUpdateCheck } from "@getpaseo/plugin/server/provider";
 import type { AgentClientInstallation } from "../agent-sdk-types.js";
 import {
   checkProviderLaunchAvailable,
-  createProviderEnv,
   createProviderEnvSpec,
   resolveProviderLaunch,
   type ProviderRuntimeSettings,
@@ -16,7 +15,7 @@ export interface InstalledCli {
   command: string;
   /** Arguments the configuration puts before any subcommand. */
   args: string[];
-  env: Record<string, string> | undefined;
+  env: Record<string, string>;
 }
 
 export interface CliInstallationOptions {
@@ -53,20 +52,15 @@ export function createCliInstallation(options: CliInstallationOptions): AgentCli
 
   async function resolveCli(): Promise<InstalledCli | null> {
     const launch = await resolveProviderLaunch({
-      commandConfig: runtimeSettings?.command,
+      runtimeSettings,
       defaultBinary: options.defaultBinary,
     });
-    // Agents spawn the bare command with the provider's environment, so look on its PATH. The
-    // OpenCode 1.x legacy server is the exception: it resolves on the daemon's PATH.
-    const availability = await checkProviderLaunchAvailable({
-      ...launch,
-      env: createProviderEnv({ runtimeSettings }),
-    });
+    const availability = await checkProviderLaunchAvailable(launch);
     if (!availability.available) return null;
     return {
       command: availability.resolvedPath ?? launch.command,
       args: [...launch.args],
-      env: runtimeSettings?.env,
+      env: launch.env,
     };
   }
 

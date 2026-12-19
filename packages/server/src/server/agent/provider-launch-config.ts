@@ -1,3 +1,4 @@
+import type { LaunchWrap } from "../../utils/launch-wrap.js";
 import { isAbsolute } from "node:path";
 import {
   executableExists,
@@ -6,6 +7,7 @@ import {
 } from "../../executable-resolution/executable-resolution.js";
 import {
   createExternalProcessEnv,
+  RUNTIME_CONTROL_ENV_KEYS,
   type ProcessEnvRecord,
   type ExternalProcessEnv,
 } from "../paseo-env.js";
@@ -44,7 +46,8 @@ export interface ResolvedProviderLaunch {
   command: string;
   args: string[];
   source: ProviderLaunchSource;
-  env?: ProcessEnvRecord;
+  /** Finalized provider environment from createProviderEnv(), ready for child execution. */
+  env: ExternalProcessEnv;
 }
 
 export interface ProviderLaunchAvailability {
@@ -73,7 +76,7 @@ export async function defaultProviderExecutableError(
 
 export interface ProviderLaunchDefault {
   command: string;
-  resolvePath?: () => Promise<string | null>;
+  resolvePath?: (env: ExternalProcessEnv, options?: { probe?: boolean }) => Promise<string | null>;
 }
 
 function normalizeLaunchDefault(
@@ -87,10 +90,14 @@ function normalizeLaunchDefault(
 
 async function resolveLaunchPath(
   command: string,
-  env?: ProcessEnvRecord,
+  env: ExternalProcessEnv,
   options?: { probe?: boolean },
 ): Promise<string | null> {
-  const found = await findExecutable(command, { env, probe: options?.probe });
+  const found = await findExecutable(command, {
+    env,
+    envMode: "internal",
+    probe: options?.probe,
+  });
   if (found) {
     return found;
   }
@@ -102,27 +109,32 @@ async function resolveLaunchPath(
 
 async function resolveDefaultLaunchPath(
   defaultBinary: ProviderLaunchDefault,
+  env: ExternalProcessEnv,
   options?: { probe?: boolean },
 ): Promise<string | null> {
   return defaultBinary.resolvePath
-    ? await defaultBinary.resolvePath()
-    : await resolveLaunchPath(defaultBinary.command, undefined, options);
+    ? await defaultBinary.resolvePath(env, options)
+    : await resolveLaunchPath(defaultBinary.command, env, options);
 }
 
 export interface ResolveProviderLaunchOptions {
-  commandConfig?: ProviderCommand;
+  env?: ExternalProcessEnv;
+  runtimeSettings?: ProviderRuntimeSettings;
   defaultBinary?: string | ProviderLaunchDefault;
 }
 
 export async function resolveProviderLaunch({
-  commandConfig,
+  runtimeSettings,
+  env = createProviderEnv({ runtimeSettings }),
   defaultBinary,
 }: ResolveProviderLaunchOptions): Promise<ResolvedProviderLaunch> {
+  const commandConfig = runtimeSettings?.command;
   if (commandConfig?.mode === "replace") {
     const command = commandConfig.argv[0];
     return {
       command,
       args: commandConfig.argv.slice(1),
+      env,
       source: "override",
     };
   }
@@ -135,6 +147,7 @@ export async function resolveProviderLaunch({
   return {
     command: normalizedDefault.command,
     args,
+    env,
     source: commandConfig?.mode === "append" ? "append" : "default",
   };
 }
@@ -142,12 +155,18 @@ export async function resolveProviderLaunch({
 export async function checkProviderLaunchAvailable(
   launch: ResolvedProviderLaunch,
   defaultBinary?: ProviderLaunchDefault,
-  options?: { probe?: boolean },
+  options?: { probe?: boolean; wrap?: LaunchWrap },
 ): Promise<ProviderLaunchAvailability> {
+  // A wrapper may interpret a readable script without the executable bit.
+  if (options?.wrap && isAbsolute(launch.command)) {
+    const resolvedPath = executableExists(launch.command);
+    return { available: resolvedPath !== null, resolvedPath };
+  }
+  const lookup = { probe: options?.wrap ? false : options?.probe };
   const resolvedPath =
     defaultBinary && launch.source !== "override"
-      ? await resolveDefaultLaunchPath(defaultBinary, options)
-      : await resolveLaunchPath(launch.command, launch.env, options);
+      ? await resolveDefaultLaunchPath(defaultBinary, launch.env, lookup)
+      : await resolveLaunchPath(launch.command, launch.env, lookup);
   return {
     available: resolvedPath !== null,
     resolvedPath,
@@ -160,7 +179,7 @@ export async function resolveProviderCommandPrefix(
 ): Promise<ProviderCommandPrefix> {
   if (commandConfig?.mode === "replace") {
     const launch = await resolveProviderLaunch({
-      commandConfig,
+      runtimeSettings: { command: commandConfig },
     });
     return {
       command: launch.command,
@@ -170,7 +189,7 @@ export async function resolveProviderCommandPrefix(
 
   const defaultCommand = await resolveDefaultCommand();
   const launch = await resolveProviderLaunch({
-    commandConfig,
+    runtimeSettings: { command: commandConfig },
     defaultBinary: {
       command: defaultCommand,
       resolvePath: async () => defaultCommand,
@@ -249,8 +268,8 @@ export interface ProviderEnvOptions {
 }
 
 export interface ProviderEnvSpec {
-  baseEnv?: ProcessEnvRecord;
-  envOverlay: ProcessEnvRecord;
+  env: ExternalProcessEnv;
+  envMode: "internal";
 }
 
 const LOOPBACK_NO_PROXY_HOSTS = ["127.0.0.1", "localhost", "::1"] as const;
@@ -333,21 +352,40 @@ function collectProviderEnvOverlays(
 }
 
 export function createProviderEnvSpec(options: ProviderEnvOptions = {}): ProviderEnvSpec {
-  const overlays = collectProviderEnvOverlays(options.runtimeSettings, options.overlays ?? []);
-  const envOverlay: ProcessEnvRecord = Object.assign({}, ...overlays);
-  for (const key of PARENT_SESSION_ENV_VARS) {
-    envOverlay[key] = undefined;
+  // Provider env is finalized here so spawning cannot scrub explicit user settings again.
+  return { env: createProviderEnv(options), envMode: "internal" };
+}
+
+function normalizeWindowsSearchKeys(input: ProcessEnvRecord): ProcessEnvRecord {
+  const result: ProcessEnvRecord = {};
+  for (const [key, value] of Object.entries(input)) {
+    const upper = key.toUpperCase();
+    result[upper === "PATH" || upper === "PATHEXT" ? upper : key] = value;
   }
-  applyLoopbackNoProxy(envOverlay, options.baseEnv ?? process.env, options.platform);
-  return {
-    ...(options.baseEnv ? { baseEnv: options.baseEnv } : {}),
-    envOverlay,
-  };
+  return result;
 }
 
 export function createProviderEnv(options: ProviderEnvOptions = {}): ExternalProcessEnv {
-  const spec = createProviderEnvSpec(options);
-  return createExternalProcessEnv(spec.baseEnv ?? process.env, spec.envOverlay);
+  const overlays = collectProviderEnvOverlays(options.runtimeSettings, options.overlays ?? []);
+  const windows = (options.platform ?? process.platform) === "win32";
+  const base = options.baseEnv ?? process.env;
+  const baseEnv = windows ? normalizeWindowsSearchKeys(base) : base;
+  const envOverlay: ProcessEnvRecord = Object.assign(
+    {},
+    ...(windows ? overlays.map(normalizeWindowsSearchKeys) : overlays),
+  );
+  applyLoopbackNoProxy(envOverlay, baseEnv, options.platform);
+  const env = createExternalProcessEnv(baseEnv, envOverlay);
+  for (const key of RUNTIME_CONTROL_ENV_KEYS) {
+    const configured = options.runtimeSettings?.env?.[key];
+    if (configured !== undefined) {
+      env[key] = configured;
+    }
+  }
+  for (const key of PARENT_SESSION_ENV_VARS) {
+    delete env[key];
+  }
+  return env;
 }
 
 /**
@@ -359,7 +397,8 @@ export function sanitizeProviderEnvOverlay(
   overlay: ProcessEnvRecord | undefined,
   platform: NodeJS.Platform = process.platform,
 ): ExternalProcessEnv {
-  const envOverlay: ProcessEnvRecord = overlay ? { ...overlay } : {};
+  const envOverlay: ProcessEnvRecord =
+    platform === "win32" ? normalizeWindowsSearchKeys(overlay ?? {}) : { ...overlay };
   for (const key of PARENT_SESSION_ENV_VARS) {
     envOverlay[key] = undefined;
   }
@@ -406,7 +445,7 @@ export async function isProviderCommandAvailable(
   try {
     if (commandConfig?.mode === "replace") {
       const launch = await resolveProviderLaunch({
-        commandConfig,
+        runtimeSettings: { command: commandConfig },
       });
       const availability = await checkProviderLaunchAvailable(launch);
       return availability.available;
@@ -417,7 +456,10 @@ export async function isProviderCommandAvailable(
       command: defaultCommand,
       resolvePath: async () => defaultCommand,
     };
-    const launch = await resolveProviderLaunch({ commandConfig, defaultBinary });
+    const launch = await resolveProviderLaunch({
+      runtimeSettings: { command: commandConfig },
+      defaultBinary,
+    });
     const availability = await checkProviderLaunchAvailable(launch, defaultBinary);
     return availability.available;
   } catch {

@@ -1,3 +1,4 @@
+import { rpcEnvCommand, expectRpcEnv } from "../test-utils/rpc-env.js";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -244,6 +245,23 @@ describe("OMP CLI runtime", () => {
       }
     },
   );
+
+  test("passes configured runtime controls to the spawned RPC process", async () => {
+    const runtime = new OmpCliRuntime({
+      logger: pino({ level: "silent" }),
+      command: rpcEnvCommand("omp"),
+      runtimeSettings: { env: { ELECTRON_RUN_AS_NODE: "1" } },
+    });
+    const session = await runtime.startSession({
+      cwd: process.cwd(),
+      env: { ELECTRON_RUN_AS_NODE: "session", PASEO_NODE_ENV: "development" },
+    });
+    try {
+      expectRpcEnv(await session.getCommands());
+    } finally {
+      await session.close();
+    }
+  });
 
   test("steer waits for OMP's response and surfaces rejection", async () => {
     const child = createOmpChild();

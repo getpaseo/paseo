@@ -28,6 +28,7 @@ readline.createInterface({ input: process.stdin, crlfDelay: Infinity }).on("line
       value: command.value,
       cwd: process.cwd(),
       env: process.env.JSONL_RPC_TEST_VALUE,
+      mode: process.env.ELECTRON_RUN_AS_NODE,
       args: process.argv.slice(1),
     }), command.delayMs || 0);
     return;
@@ -118,7 +119,7 @@ function startProcess(options: StartProcessOptions = {}): JsonlRpcProcess {
       command: process.execPath,
       args: ["-e", options.source ?? CHILD_SOURCE, "--", "resolved-arg"],
       cwd: process.cwd(),
-      env: { JSONL_RPC_TEST_VALUE: "resolved-env" },
+      env: { ELECTRON_RUN_AS_NODE: "1", JSONL_RPC_TEST_VALUE: "resolved-env" },
     },
     logger: pino({ level: "silent" }),
     defaultRequestTimeoutMs: options.defaultRequestTimeoutMs,
@@ -149,12 +150,14 @@ describe("JsonlRpcProcess", () => {
           value: "first",
           cwd: process.cwd(),
           env: "resolved-env",
+          mode: "1",
           args: ["resolved-arg"],
         },
         {
           value: "second",
           cwd: process.cwd(),
           env: "resolved-env",
+          mode: "1",
           args: ["resolved-arg"],
         },
       ]);

@@ -3294,13 +3294,7 @@ export class OmpAgentClient implements AgentClient {
     try {
       const launch = await this.resolveOmpLaunch();
       const availability = await checkProviderLaunchAvailable(launch);
-      const binaryRows = await buildBinaryDiagnosticRows(launch, availability, {
-        versionCommand: {
-          command: availability.resolvedPath ?? launch.command,
-          args: [...launch.args, "--version"],
-          env: this.runtimeSettings?.env,
-        },
-      });
+      const binaryRows = await buildBinaryDiagnosticRows(launch, availability);
       const version = binaryRows.find((row) => row.label === "Version")?.value ?? "unknown";
       const env = { ...process.env, ...this.runtimeSettings?.env };
       const paths = resolveOmpDiagnosticPaths(env);
@@ -3356,7 +3350,7 @@ export class OmpAgentClient implements AgentClient {
 
   private async resolveOmpLaunch(): Promise<ResolvedProviderLaunch> {
     return resolveProviderLaunch({
-      commandConfig: this.runtimeSettings?.command,
+      runtimeSettings: this.runtimeSettings,
       defaultBinary: "omp",
     });
   }

@@ -1,3 +1,4 @@
+import { rpcEnvCommand, expectRpcEnv } from "../test-utils/rpc-env.js";
 import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -134,6 +135,23 @@ function writePiResponse(
 }
 
 describe("PiCliRuntime", () => {
+  test("passes configured runtime controls to the spawned RPC process", async () => {
+    const runtime = new PiCliRuntime({
+      logger: pino({ level: "silent" }),
+      command: rpcEnvCommand("pi"),
+      runtimeSettings: { env: { ELECTRON_RUN_AS_NODE: "1" } },
+    });
+    const session = await runtime.startSession({
+      cwd: process.cwd(),
+      env: { ELECTRON_RUN_AS_NODE: "session", PASEO_NODE_ENV: "development" },
+    });
+    try {
+      expectRpcEnv(await session.getCommands());
+    } finally {
+      await session.close();
+    }
+  });
+
   test("starts pi in rpc mode and resolves command responses", async () => {
     const child = createPiChild();
     replyToCommands(child, (command) =>

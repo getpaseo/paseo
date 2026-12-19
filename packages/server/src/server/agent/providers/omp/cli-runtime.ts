@@ -122,7 +122,7 @@ export class OmpCliRuntime implements OmpRuntime {
       },
     });
     const env = createProviderEnv({
-      baseEnv: globalThis.process.env,
+      runtimeSettings: this.options.runtimeSettings,
       overlays: [launch.env],
     });
     launch.env = env;

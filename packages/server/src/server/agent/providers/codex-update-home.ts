@@ -17,5 +17,5 @@ function codexStandaloneHome(executablePath: string): string | null {
 /** The updater env: CODEX_HOME follows the standalone install; other installs keep `env`. */
 export function codexUpdateEnv(env: ProviderEnvSpec, executablePath: string): ProviderEnvSpec {
   const home = codexStandaloneHome(executablePath);
-  return home ? { ...env, envOverlay: { ...env.envOverlay, CODEX_HOME: home } } : env;
+  return home ? { ...env, env: { ...env.env, CODEX_HOME: home } } : env;
 }

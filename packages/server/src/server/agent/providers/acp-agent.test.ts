@@ -762,7 +762,6 @@ describe("ACPAgentSession terminal tools", () => {
       shell.args,
       expect.objectContaining({
         cwd: "/repo",
-        envOverlay: expect.objectContaining({ BASH_ENV: undefined }),
         shell: false,
       }),
     );
@@ -790,7 +789,6 @@ describe("ACPAgentSession terminal tools", () => {
         ["/c", "echo %TEMP% && echo ok"],
         expect.objectContaining({
           cwd: "C:\\repo",
-          envOverlay: expect.objectContaining({ BASH_ENV: undefined }),
           shell: false,
         }),
       );
@@ -905,28 +903,19 @@ describe("ACPAgentSession terminal tools", () => {
       ).resolves.toMatchObject({ id: "agent-1", extra: "from-request" });
     });
 
-    test("carries the agent's identity into single-string shell commands", async () => {
-      const child = createTerminalChildStub();
-      const spawn = vi.spyOn(spawnUtils, "spawnProcess").mockReturnValue(child);
-      const session = createSession({ launchEnv: { PASEO_AGENT_ID: "agent-1" } });
-
-      await session.createTerminal({
-        sessionId: "session-1",
-        command: "paseo heartbeat create --every 5m",
-        cwd: "/repo",
-      });
-
-      expect(spawn).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.any(Array),
-        expect.objectContaining({
-          envOverlay: expect.objectContaining({
-            PASEO_AGENT_ID: "agent-1",
-            BASH_ENV: undefined,
+    test.skipIf(process.platform === "win32")(
+      "carries the agent's identity into single-string shell commands",
+      async () => {
+        vi.stubEnv("BASH_ENV", "/unexpected/bash-env");
+        const session = createSession({ launchEnv: { PASEO_AGENT_ID: "agent-1" } });
+        await expect(
+          readLaunchIdentity(session, {
+            command: `"${process.execPath}" -p "JSON.stringify({id:process.env.PASEO_AGENT_ID,bashEnv:process.env.BASH_ENV??null})"`,
+            args: [],
           }),
-        }),
-      );
-    });
+        ).resolves.toEqual({ id: "agent-1", bashEnv: null });
+      },
+    );
   });
 
   test("surfaces spawn errors through terminal output and waitForTerminalExit", async () => {
