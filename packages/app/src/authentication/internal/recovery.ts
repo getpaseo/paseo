@@ -4,6 +4,7 @@ import type { AuthenticationPorts } from "./model";
 interface Storage {
   getItem(key: string): Promise<string | null>;
   setItem(key: string, value: string): Promise<void>;
+  removeItem(key: string): Promise<void>;
 }
 const Receipt = z.object({ id: z.string().min(1), submittedPrompt: z.string().nullable() });
 interface Scope {
@@ -13,7 +14,9 @@ interface Scope {
 const scopes = new WeakMap<Storage, Map<string, Scope>>();
 
 /** Retain IDs only. A command reserves its write before awaiting the host, so a
- * dismissed view's late response cannot replace a newer view's recovery state. */
+ * dismissed view's late response cannot replace a newer view's recovery state.
+ * A receipt is retired once its attempt is observed in a terminal state; the host
+ * forgets terminal attempts, so keeping it only produces failed recoveries. */
 export function openRecoveryStore(
   storage: Storage,
   storageKey: Promise<string>,
@@ -62,6 +65,16 @@ export function openRecoveryStore(
         entry.pending = pending.catch(() => {});
         await pending;
       };
+    },
+    async retire(id) {
+      const { key, entry } = await scope;
+      const pending = entry.pending.then(async () => {
+        // Only the receipt for this attempt goes; a newer attempt's receipt stays.
+        if ((await read(key))?.id === id) await storage.removeItem(key);
+        return undefined;
+      });
+      entry.pending = pending.catch(() => {});
+      await pending;
     },
   };
 }

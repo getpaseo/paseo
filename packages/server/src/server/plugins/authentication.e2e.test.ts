@@ -193,7 +193,7 @@ test("separate workers share credentials; remote clients own challenges and reco
     const renew = await Promise.all([second(), consume()]);
     expect(renew[0]).toMatchObject({ status: "available" });
     expect(renew[1]).toMatchObject({ status: "available" });
-    expect(await control("normal")).toMatchObject({ renewals: 1 });
+    expect(await control("normal")).toMatchObject({ renewals: 1, renewalJoined: 2 });
     await control("revoke-fail");
     await expect(api.authentication.revoke("synthetic-auth")).rejects.toThrow(
       "local login retained",

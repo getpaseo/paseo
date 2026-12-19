@@ -21,5 +21,5 @@ export const control = defineRpc({
     ]),
     url: z.string().url().optional(),
   }),
-  output: z.object({ saved: z.number(), renewals: z.number() }),
+  output: z.object({ saved: z.number(), renewals: z.number(), renewalJoined: z.number() }),
 });

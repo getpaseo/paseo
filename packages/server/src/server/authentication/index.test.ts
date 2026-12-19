@@ -551,6 +551,45 @@ test("registerSource supports login-only in-process sources, isLocalClient, and 
   }
 });
 
+test("revoke reports a failed local cleanup separately from a failed remote revocation", async () => {
+  const host = new AuthenticationService();
+  let revoked = 0;
+  let failRevoke = false;
+  const reg = host.registerSource({
+    id: "revocable",
+    label: "Revocable",
+    methods: [{ id: "flow", label: "Flow" }],
+    async status() {
+      return { status: "sign_in_required", reason: "missing" };
+    },
+    async authenticate() {},
+    async revoke() {
+      revoked++;
+      if (failRevoke) throw new Error("remote down");
+    },
+    async disconnect() {
+      throw new Error("disk locked");
+    },
+  });
+  try {
+    await expect.poll(() => host.list().length, { timeout: 10_000 }).toBe(1);
+    await expect(
+      host.disconnect({ owner: "owner", sourceId: "revocable", revoke: true }),
+    ).rejects.toThrow(
+      "Authentication was revoked, but the local login could not be cleared; disconnect to finish",
+    );
+    expect(revoked).toBe(1);
+
+    failRevoke = true;
+    await expect(
+      host.disconnect({ owner: "owner", sourceId: "revocable", revoke: true }),
+    ).rejects.toThrow("Unable to revoke authentication; local login retained");
+  } finally {
+    reg.unregister();
+    host.close();
+  }
+});
+
 test("credentialBindingKey serializes mutations across siblings and notifies all siblings on change", async () => {
   const host = new AuthenticationService();
   let sharedAccount: string | undefined;

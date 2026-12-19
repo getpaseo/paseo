@@ -714,10 +714,18 @@ export class AuthenticationService {
         source.port.cancel(attempt.snapshot.id);
       }
     source.mutating = true;
+    let revoked = false;
     try {
-      if (revoke) await source.port.call("revoke", {}, source.lifetime.signal);
+      if (revoke) {
+        await source.port.call("revoke", {}, source.lifetime.signal);
+        revoked = true;
+      }
       await source.port.call("disconnect", {}, source.lifetime.signal);
     } catch {
+      if (revoked)
+        throw new Error(
+          "Authentication was revoked, but the local login could not be cleared; disconnect to finish",
+        );
       throw new Error(
         revoke
           ? "Unable to revoke authentication; local login retained"

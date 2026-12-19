@@ -117,6 +117,9 @@ function harness() {
           if (revision === writeRevision) stored = receipt;
         };
       },
+      retire: async (id) => {
+        if (stored?.id === id) stored = null;
+      },
     },
     confirmMutation: async () => true,
     openUrl: async () => {},
@@ -345,7 +348,8 @@ test("rejected retry while a timed-out save still runs keeps its attempt identit
   expect(model.getState().notice?.message).not.toContain("recovery ID");
   expect(model.getState().attempt?.id).toBe("attempt");
   expect(model.getState().attempt?.state).toBe("failed");
-  expect(h.stored?.id).toBe("attempt");
+  // The failed attempt was observed, so reopening settings must not try to recover it again.
+  expect(h.stored).toBeNull();
   model.close();
 });
 
@@ -410,6 +414,9 @@ test("recovery storage rejects older reserved writes across views and preserves 
     setItem: async (key: string, value: string) => {
       records.set(key, value);
     },
+    removeItem: async (key: string) => {
+      records.delete(key);
+    },
   };
   const first = openRecoveryStore(storage, Promise.resolve("host-client-source"));
   const old = first.reserveWrite();
@@ -422,6 +429,35 @@ test("recovery storage rejects older reserved writes across views and preserves 
   expect(
     await openRecoveryStore(storage, Promise.resolve("other-host-client-source")).read(),
   ).toBeNull();
+});
+
+test("a terminal result retires its receipt so reopening does not try to recover it", async () => {
+  const h = harness();
+  const model = await started(h);
+  expect(h.stored?.id).toBe("attempt");
+  h.update({ ...waiting, state: "succeeded", prompt: undefined });
+  await flush();
+  expect(h.stored).toBeNull();
+  model.close();
+});
+test("retiring a receipt keeps a newer attempt's receipt", async () => {
+  const records = new Map<string, string>();
+  const storage = {
+    getItem: async (key: string) => records.get(key) ?? null,
+    setItem: async (key: string, value: string) => {
+      records.set(key, value);
+    },
+    removeItem: async (key: string) => {
+      records.delete(key);
+    },
+  };
+  const store = openRecoveryStore(storage, Promise.resolve("host-client-source"));
+  await store.reserveWrite()({ id: "old", submittedPrompt: null });
+  await store.reserveWrite()({ id: "new", submittedPrompt: null });
+  await store.retire("old");
+  expect(await store.read()).toEqual({ id: "new", submittedPrompt: null });
+  await store.retire("new");
+  expect(await store.read()).toBeNull();
 });
 
 test("repeated terminal snapshots do not release a pending account mutation", async () => {

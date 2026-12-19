@@ -14,6 +14,24 @@ export function registerSource(server: PluginServerContext) {
     renewable = false;
   let release: (() => void) | undefined;
   let renewing: Promise<void> | undefined;
+  // Acquisitions currently waiting on a renewal, and the most that shared one renewal.
+  let awaitingRenewal = 0,
+    renewalJoined = 0;
+  // A renewal holds until a second acquisition joins it, so a test cannot pass by the
+  // second request arriving after the first renewal already finished.
+  let acquisitionsOverlapped: (() => void) | undefined;
+  function holdUntilAcquisitionsOverlap() {
+    return new Promise<void>((resolve) => {
+      const giveUp = setTimeout(resolve, 5_000);
+      acquisitionsOverlapped = () => {
+        clearTimeout(giveUp);
+        resolve();
+      };
+    }).then(() => {
+      renewalJoined = Math.max(renewalJoined, awaitingRenewal);
+      return undefined;
+    });
+  }
   let sharedLoginOnlyAccount: string | undefined;
   let envOverrideActive = false;
   let envOverrideKey: string | undefined;
@@ -133,7 +151,9 @@ export function registerSource(server: PluginServerContext) {
             reason: forceRefresh || rejected ? "rejected" : "expired",
           };
         }
-        renewing ??= new Promise<void>((resolve) => setTimeout(resolve, 30))
+        awaitingRenewal++;
+        if (awaitingRenewal >= 2) acquisitionsOverlapped?.();
+        renewing ??= holdUntilAcquisitionsOverlap()
           .then(() => {
             renewals++;
             rejected = false;
@@ -144,7 +164,11 @@ export function registerSource(server: PluginServerContext) {
           .finally(() => {
             renewing = undefined;
           });
-        await renewing;
+        try {
+          await renewing;
+        } finally {
+          awaitingRenewal--;
+        }
       }
       return { status: "available", value: { ...login }, expiresAt };
     },
@@ -296,13 +320,13 @@ export function registerSource(server: PluginServerContext) {
       release?.();
       releaseSibling?.();
       releaseSibling = undefined;
-      return { saved, renewals };
+      return { saved, renewals, renewalJoined };
     }
     if (operation !== "inspect") {
       registration.changed();
       loginOnlyRegistration.changed();
       siblingRegistration.changed();
     }
-    return { saved, renewals };
+    return { saved, renewals, renewalJoined };
   });
 }

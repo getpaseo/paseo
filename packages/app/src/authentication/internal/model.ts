@@ -11,11 +11,28 @@ export interface AuthenticationPorts {
   attempts: {
     read(): Promise<{ id: string; submittedPrompt: string | null } | null>;
     reserveWrite(): (receipt: { id: string; submittedPrompt: string | null }) => Promise<void>;
+    retire(id: string): Promise<void>;
   };
   confirmMutation(operation: "disconnect" | "revoke"): Promise<boolean>;
   openUrl(url: string): Promise<void>;
   copy(value: string): Promise<boolean>;
 }
+/** The label the view shows while a command runs. Behavior below keys off these constants, never off literals. */
+const PENDING = {
+  start: "Starting sign-in",
+  submit: "Submitting answer",
+  cancel: "Cancelling sign-in",
+  disconnect: "Disconnect",
+  revoke: "Revoke",
+  openLink: "Open link",
+  copy: "Copy",
+} as const;
+type PendingLabel = (typeof PENDING)[keyof typeof PENDING];
+/** Commands launched from the current step: a newer step makes their outcome stale. */
+const STEP_COMMANDS: ReadonlySet<PendingLabel> = new Set([PENDING.openLink, PENDING.copy]);
+/** Commands that neither block cancel nor outlive the step or prompt they were issued for. */
+const STEP_BOUND_COMMANDS: ReadonlySet<PendingLabel> = new Set([PENDING.submit, ...STEP_COMMANDS]);
+
 export interface AuthenticationState {
   online: boolean;
   source: AuthSource | null;
@@ -24,7 +41,7 @@ export interface AuthenticationState {
   attemptId: string | null;
   recovering: boolean;
   methodId: string | null;
-  pending: string | null;
+  pending: PendingLabel | null;
   notice: { kind: "error" | "success" | "info"; message: string } | null;
   submittedPrompt: string | null;
 }
@@ -40,7 +57,7 @@ export function canCancelAttempt(state: AuthenticationState): boolean {
   return (
     state.online &&
     state.attemptId !== null &&
-    (!state.pending || ["Submitting answer", "Open link", "Copy"].includes(state.pending))
+    (!state.pending || STEP_BOUND_COMMANDS.has(state.pending))
   );
 }
 
@@ -91,12 +108,11 @@ export function openAuthentication(
   const applyAttempt = (attempt: AuthAttempt) => {
     if (attempt.id !== state.attemptId || attempt.sourceId !== sourceId) return;
     attemptRevision++;
+    if (!isActiveAttempt(attempt)) void ports.attempts.retire(attempt.id).catch(() => {});
     const promptChanged = state.attempt?.prompt?.id !== attempt.prompt?.id;
     const settled = !isActiveAttempt(attempt) || promptChanged;
     const pending =
-      settled && state.pending && ["Submitting answer", "Open link", "Copy"].includes(state.pending)
-        ? null
-        : state.pending;
+      settled && state.pending && STEP_BOUND_COMMANDS.has(state.pending) ? null : state.pending;
     const methodId =
       state.methodId ??
       (state.source?.methods.some((method) => method.id === attempt.methodId)
@@ -197,7 +213,7 @@ export function openAuthentication(
     });
 
   async function action(
-    label: string,
+    label: PendingLabel,
     operation: () => Promise<void>,
     success?: string,
     failure?: string,
@@ -205,7 +221,7 @@ export function openAuthentication(
     if (closed || !state.online || state.pending) return;
     const epoch = generation;
     const revision = attemptRevision;
-    const tracksStep = label === "Open link" || label === "Copy";
+    const tracksStep = STEP_COMMANDS.has(label);
     const stillCurrent = () =>
       !closed && epoch === generation && (!tracksStep || revision === attemptRevision);
     publish({ pending: label, notice: null });
@@ -228,7 +244,7 @@ export function openAuthentication(
     !closed &&
     epoch === generation &&
     state.online &&
-    state.pending !== "Cancelling sign-in" &&
+    state.pending !== PENDING.cancel &&
     state.attempt?.state === "waiting" &&
     state.attempt.prompt?.id === promptId;
   const canOperate = () => !closed && state.online && !state.pending;
@@ -259,7 +275,7 @@ export function openAuthentication(
       )
         return;
       const save = ports.attempts.reserveWrite();
-      publish({ pending: "Starting sign-in", notice: null });
+      publish({ pending: PENDING.start, notice: null });
       try {
         const { attempt } = await ports.client.authentication.start(sourceId, state.methodId);
         if (closed) {
@@ -282,7 +298,7 @@ export function openAuthentication(
             "Sign-in start was not confirmed. Check account status; retry uses the host's existing attempt if it is still running.",
         );
       } finally {
-        if (state.pending === "Starting sign-in") publish({ pending: null });
+        if (state.pending === PENDING.start) publish({ pending: null });
       }
     },
     async submit(promptId: string, value: string) {
@@ -297,7 +313,7 @@ export function openAuthentication(
       const epoch = generation;
       const revision = attemptRevision;
       const save = ports.attempts.reserveWrite();
-      publish({ pending: "Submitting answer", submittedPrompt: promptId, notice: null });
+      publish({ pending: PENDING.submit, submittedPrompt: promptId, notice: null });
       try {
         await save({ id: attempt.id, submittedPrompt: promptId });
         if (!canContinue(epoch, promptId)) return;
@@ -309,8 +325,7 @@ export function openAuthentication(
             "Answer delivery was not confirmed. It will not be sent again. Check sign-in status to see progress, or explicitly cancel before retrying sign-in.",
           );
       } finally {
-        if (epoch === generation && state.pending === "Submitting answer")
-          publish({ pending: null });
+        if (epoch === generation && state.pending === PENDING.submit) publish({ pending: null });
       }
     },
     async cancel() {
@@ -318,7 +333,7 @@ export function openAuthentication(
       const id = state.attemptId;
       const epoch = generation;
       const revision = attemptRevision;
-      publish({ pending: "Cancelling sign-in", notice: null });
+      publish({ pending: PENDING.cancel, notice: null });
       try {
         const result = await ports.client.authentication.cancel(id);
         if (epoch !== generation || closed) return;
@@ -346,7 +361,7 @@ export function openAuthentication(
     disconnect() {
       if (isEnvOverrideStatus(state.source?.status)) return Promise.resolve();
       return action(
-        "Disconnect",
+        PENDING.disconnect,
         async () => {
           if (await ports.confirmMutation("disconnect"))
             await ports.client.authentication.disconnect(sourceId);
@@ -358,7 +373,7 @@ export function openAuthentication(
     revoke() {
       if (isEnvOverrideStatus(state.source?.status)) return Promise.resolve();
       return action(
-        "Revoke",
+        PENDING.revoke,
         async () => {
           if (await ports.confirmMutation("revoke"))
             await ports.client.authentication.revoke(sourceId);
@@ -369,7 +384,7 @@ export function openAuthentication(
     },
     openUrl(url: string) {
       return action(
-        "Open link",
+        PENDING.openLink,
         () => ports.openUrl(url),
         "Opened in your browser. Return here to follow sign-in progress.",
         "Unable to open link. Copy the displayed URL into your browser, or check whether opening links is blocked and retry.",
@@ -377,7 +392,7 @@ export function openAuthentication(
     },
     copy(value: string) {
       return action(
-        "Copy",
+        PENDING.copy,
         async () => {
           if (!(await ports.copy(value))) throw new Error("Copy failed");
         },
