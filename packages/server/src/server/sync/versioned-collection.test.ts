@@ -2,6 +2,32 @@ import { describe, expect, test } from "vitest";
 import { VersionedCollection } from "./versioned-collection.js";
 
 describe("VersionedCollection", () => {
+  test("keeps recent reads and old cursors consistent when the sequence window wraps", () => {
+    const collection = new VersionedCollection<{ id: string; revision: number }>({
+      getId: (value) => value.id,
+    });
+    collection.replace({ id: "stable", revision: 1 });
+    for (let revision = 0; revision < 8_300; revision++) {
+      collection.replace({ id: "changed", revision });
+    }
+    const cursor = collection.headSeq;
+    collection.replace({ id: "changed", revision: 8_300 });
+    collection.remove("changed");
+    collection.replace({ id: "changed", revision: 8_301 });
+    collection.replace({ id: "deleted", revision: 1 });
+    collection.remove("deleted");
+
+    const recent = collection.readAfter(cursor);
+    const all = collection.readAfter(0);
+    expect(recent.values).toEqual([{ seq: cursor + 3, value: { id: "changed", revision: 8_301 } }]);
+    expect(recent.removals).toEqual([{ seq: cursor + 5, id: "deleted" }]);
+    expect(all.values).toEqual([
+      { seq: 1, value: { id: "stable", revision: 1 } },
+      ...recent.values,
+    ]);
+    expect(all.removals).toEqual(recent.removals);
+  });
+
   test("returns only each entity's latest visible snapshot after a sequence", () => {
     const collection = new VersionedCollection<{ id: string; title: string }>({
       getId: (value) => value.id,
