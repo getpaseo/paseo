@@ -1575,6 +1575,11 @@ const LIVENESS_HEARTBEAT_TIMEOUT_MS = 15_000;
 // Window of each check after the app returns to the foreground. A socket that silently died
 // while the app was suspended stays OPEN and accepts sends, so only inbound frames prove it.
 const FOREGROUND_LIVENESS_TIMEOUT_MS = 5_000;
+const DIRECT_FOREGROUND_TIMEOUT_MS = 2_000;
+const FAST_RESUME_WINDOW_MS = 300;
+const FAST_RESUME_IDLE_MS = 60_000;
+const FAST_RESUME_SEND_GRACE_MS = 1_000;
+const FAST_HEARTBEAT_MAX_RTT_MS = 100;
 // A foreground window whose timer fires this much later than scheduled (wall clock) spanned
 // another suspension or a blocked JS thread, so its silence is no evidence either way.
 const SUSPENDED_WINDOW_SLACK_MS = 2_000;
@@ -1585,6 +1590,14 @@ const DEFAULT_SEND_QUEUE_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
 const DEFAULT_DICTATION_FINISH_ACCEPT_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
 const DEFAULT_DICTATION_FINISH_FALLBACK_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_DICTATION_FINISH_TIMEOUT_GRACE_MS = 5000;
+
+// COMPAT(socketLeaseTiming): added in v0.21.6, remove after 2027-06-19.
+// Physical socket expiry (#2169) predates the conservative v0.14.0 cutoff.
+// Use stable releases only for the shorter timer. No request depends on this hint.
+function hasKnownSocketLease(version: string | null | undefined): boolean {
+  const release = version?.match(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(?:0|[1-9]\d*)$/);
+  return !!release && (Number(release[1]) > 0 || Number(release[2]) >= 14);
+}
 
 function isWaiterTimeoutError(error: unknown): boolean {
   return error instanceof Error && error.message.startsWith("Timeout waiting for message");
@@ -1978,6 +1991,9 @@ export class DaemonClientCore {
   private readonly pongWaiters = new Set<PongWaiter>();
   private livenessHeartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private lastLivenessRttMs: number | null = null;
+  private lastFrameAtMs = 0;
+  private fastHeartbeatAtMs: number | null = null;
+  private firstPostIdleSendAtMs: number | null = null;
   private consecutiveLivenessFailures = 0;
 
   constructor(private config: DaemonClientConfig) {
@@ -2149,6 +2165,9 @@ export class DaemonClientCore {
       });
       this.traceConnectionAttempt += 1;
       this.transport = transport;
+      this.fastHeartbeatAtMs = null;
+      this.firstPostIdleSendAtMs = null;
+      this.lastFrameAtMs = Date.now();
       this.frameTransport = new FrameTransport({
         get supportsDrain() {
           return transport.supportsDrain;
@@ -2156,7 +2175,12 @@ export class DaemonClientCore {
         get frameBytes() {
           return transport.maxFrameBytes ?? 32 * 1024 * 1024;
         },
-        send: (frame) => transport.send(frame),
+        send: (frame) => {
+          const now = Date.now();
+          this.captureIdleEvidence(now);
+          this.lastFrameAtMs = now;
+          return transport.send(frame);
+        },
         onFailure: () => transport.close(4003, "Transport send failed"),
         onProtocolError: () => transport.close(4003, "Invalid frame transport"),
         deliver: (frame) => this.handleTransportMessage(frame),
@@ -2247,6 +2271,8 @@ export class DaemonClientCore {
         }),
         transport.onMessage((data) => {
           if (this.transport !== transport) return;
+          this.firstPostIdleSendAtMs = null;
+          this.lastFrameAtMs = Date.now();
           const bytes = asUint8Array(data);
           try {
             if (typeof data === "string" || bytes) {
@@ -2333,7 +2359,7 @@ export class DaemonClientCore {
     this.terminalStreams.clearSlots();
   }
 
-  ensureConnected(options?: { verify?: boolean }): void {
+  ensureConnected(options?: { verify?: boolean; directTcp?: boolean }): void {
     if (this.connectionState.status === "disposed") {
       return;
     }
@@ -2341,7 +2367,7 @@ export class DaemonClientCore {
       this.shouldReconnect = true;
     }
     if (this.connectionState.status === "connected") {
-      if (options?.verify) this.verifyConnectionOnForeground();
+      if (options?.verify) this.verifyConnectionOnForeground(options.directTcp);
       return;
     }
     if (options?.verify) this.reconnectAttempt = 0;
@@ -3232,7 +3258,8 @@ export class DaemonClientCore {
       probe.reject(error);
       if (
         probe.role === "foreground" &&
-        Date.now() - probe.startedAtWallMs > timeoutMs + SUSPENDED_WINDOW_SLACK_MS
+        Date.now() - probe.startedAtWallMs >
+          timeoutMs + Math.min(timeoutMs, SUSPENDED_WINDOW_SLACK_MS)
       ) {
         // The app was suspended again inside this window. Discard it, any frame it saw and
         // the misses before it; the heartbeat tick that owns this probe starts the cycle over.
@@ -3257,6 +3284,8 @@ export class DaemonClientCore {
       role: params.role,
     };
     this.pingProbe = probe;
+    this.captureIdleEvidence(probe.startedAtWallMs);
+    this.fastHeartbeatAtMs = null;
 
     const rejectSend = (error: unknown) => {
       if (this.pingProbe !== probe) return;
@@ -3272,6 +3301,19 @@ export class DaemonClientCore {
     }
 
     return probe;
+  }
+
+  // AppState heartbeats and overdue ping timers can send before foreground verification.
+  // Save the idle gap once, before the first send overwrites its evidence.
+  private captureIdleEvidence(now: number): void {
+    if (
+      this.fastHeartbeatAtMs !== null &&
+      this.lastFrameAtMs - this.fastHeartbeatAtMs <= LIVENESS_HEARTBEAT_INTERVAL_MS &&
+      now - this.lastFrameAtMs >= FAST_RESUME_IDLE_MS
+    ) {
+      this.firstPostIdleSendAtMs = now;
+      this.fastHeartbeatAtMs = null;
+    }
   }
 
   private startLivenessHeartbeat(): void {
@@ -3304,13 +3346,13 @@ export class DaemonClientCore {
 
   /**
    * The app came back to the foreground. Start a fresh verification cycle: two
-   * FOREGROUND_LIVENESS_TIMEOUT_MS windows back to back, then teardown and an immediate
+   * verification windows back to back, then teardown and an immediate
    * reconnect. Misses recorded before the app was suspended do not count, and a heartbeat
    * probe that straddled the suspension measured the suspension, not the socket, so it is
    * dropped without a miss. Latency measurements wait for the next pong, so replacing the
    * probe they joined does not fail them.
    */
-  private verifyConnectionOnForeground(): void {
+  private verifyConnectionOnForeground(directTcp = false): void {
     // A cycle already running keeps its deadline and its window count.
     if (this.pingProbe?.role === "foreground") return;
     if (this.pingProbe?.role === "heartbeat") {
@@ -3320,16 +3362,31 @@ export class DaemonClientCore {
     // for this check; a latency probe never reads this flag for itself.
     if (this.pingProbe) this.pingProbe.receivedActivity = false;
     this.consecutiveLivenessFailures = 0;
-    this.tickLivenessHeartbeat("foreground");
+    const timeoutMs = directTcp ? DIRECT_FOREGROUND_TIMEOUT_MS : FOREGROUND_LIVENESS_TIMEOUT_MS;
+    // The daemon checks its 45s lease every 10s. After a minute of silence in both
+    // directions a fast direct socket is likely gone, but still gets two chances.
+    const now = Date.now();
+    this.captureIdleEvidence(now);
+    const fastResume =
+      directTcp &&
+      this.firstPostIdleSendAtMs !== null &&
+      now >= this.firstPostIdleSendAtMs &&
+      now - this.firstPostIdleSendAtMs < FAST_RESUME_SEND_GRACE_MS &&
+      hasKnownSocketLease(this.lastServerInfoMessage?.version);
+    this.firstPostIdleSendAtMs = null;
+    this.tickLivenessHeartbeat("foreground", timeoutMs, fastResume);
   }
 
-  private tickLivenessHeartbeat(check: "heartbeat" | "foreground" = "heartbeat"): void {
+  private tickLivenessHeartbeat(
+    check: "heartbeat" | "foreground" = "heartbeat",
+    timeoutMs = LIVENESS_HEARTBEAT_TIMEOUT_MS,
+    fastResume = false,
+  ): void {
     this.stopLivenessHeartbeat();
     const transport = this.transport;
     if (this.connectionState.status !== "connected" || !transport) return;
     const probe = this.ensurePingProbe({
-      timeoutMs:
-        check === "foreground" ? FOREGROUND_LIVENESS_TIMEOUT_MS : LIVENESS_HEARTBEAT_TIMEOUT_MS,
+      timeoutMs: fastResume ? FAST_RESUME_WINDOW_MS : timeoutMs,
       role: check,
     });
     void probe.promise
@@ -3346,7 +3403,13 @@ export class DaemonClientCore {
         if (!alive && check === "foreground") {
           // Zero inbound frames in a foreground window: check again now. The second silent
           // window reaches the threshold inside recordLivenessFailure.
-          this.tickLivenessHeartbeat("foreground");
+          // A slipped timer resets the miss count. Retry at the normal budget
+          // rather than looping on short windows when JS is throttled.
+          this.tickLivenessHeartbeat(
+            "foreground",
+            timeoutMs,
+            fastResume && this.consecutiveLivenessFailures > 0,
+          );
           return;
         }
         this.scheduleNextLivenessHeartbeat();
@@ -9816,7 +9879,18 @@ export class DaemonClientCore {
     }
     this.pingProbe = null;
     clearTimeout(probe.timeoutHandle);
-    probe.resolve(perfNow() - probe.startedAt);
+    const rttMs = perfNow() - probe.startedAt;
+    if (probe.role === "heartbeat") {
+      const now = Date.now();
+      // A zero sample may reflect clock resolution. Keep the longer checks without a measured RTT.
+      this.fastHeartbeatAtMs =
+        rttMs > 0 &&
+        rttMs <= FAST_HEARTBEAT_MAX_RTT_MS &&
+        now - probe.startedAtWallMs <= FAST_HEARTBEAT_MAX_RTT_MS
+          ? now
+          : null;
+    }
+    probe.resolve(rttMs);
   }
 
   private rejectPingProbe(error: Error): void {

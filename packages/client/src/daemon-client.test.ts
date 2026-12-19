@@ -704,7 +704,7 @@ class FakeDaemon {
     this.onMessage(frame);
   }
 
-  openConnection(): void {
+  openConnection(version: string | null = null): void {
     this.onOpen();
     this.onMessage(
       JSON.stringify({
@@ -716,7 +716,7 @@ class FakeDaemon {
             serverId: "srv_heartbeat_test",
             features: { binaryChunkingV1: true },
             hostname: null,
-            version: null,
+            version,
           },
         },
       }),
@@ -3116,6 +3116,179 @@ test("foreground tears down a silently dead socket after two fresh five-second w
   await vi.advanceTimersByTimeAsync(10_000);
   expect(second.pingTimestamps()).toEqual(["20s"]);
   expect(second.closesFromClient()).toEqual([]);
+});
+
+async function idleDirectConnection(
+  delay: "fast" | `${number}s` = "0.04s",
+  version: string | null = "0.21.6",
+  idleMs = 90_000,
+) {
+  const first = new FakeDaemon();
+  first.daemonAnswersPingsAfter(delay);
+  const replacement = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("idle-resume", [first, replacement]);
+  const connection = client.connect();
+  first.openConnection(version);
+  await connection;
+  await vi.advanceTimersByTimeAsync(10_200);
+  first.daemonGoesSilent();
+  await suspendFor(idleMs);
+  return { client, attempts, first, replacement };
+}
+
+test("a fast direct socket silent after sleep recovers in 720ms including a simulated 120ms hello", async () => {
+  useHeartbeatClock();
+  const { client, attempts, first, replacement } = await idleDirectConnection();
+  expect(client.getLastLivenessRttMs()).toBe(40);
+  client.ensureConnected({ verify: true, directTcp: true });
+  await vi.advanceTimersByTimeAsync(599);
+  expect(first.pingTimestamps()).toEqual(["10s", "10.2s", "10.5s"]);
+  expect(attempts()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts()).toBe(2);
+  await vi.advanceTimersByTimeAsync(120);
+  replacement.openConnection("0.21.6");
+  expect(client.getConnectionState().status).toBe("connected");
+  replacement.daemonGoesSilent();
+  await suspendFor(90_000);
+  client.ensureConnected({ verify: true, directTcp: true });
+  await vi.advanceTimersByTimeAsync(3_999);
+  expect(attempts()).toBe(2);
+});
+
+function sendResumeHeartbeat(client: DaemonClient) {
+  client.sendHeartbeat({
+    deviceType: "web",
+    focusedAgentId: null,
+    lastActivityAt: new Date().toISOString(),
+    appVisible: true,
+  });
+}
+
+test.each(["app", "overdue ping"])(
+  "idle evidence survives a pre-verify %s heartbeat",
+  async (kind) => {
+    useHeartbeatClock();
+    const { client, attempts, first } = await idleDirectConnection("0.04s", "0.14.0");
+    if (kind === "overdue ping") {
+      await vi.advanceTimersByTimeAsync(9_840);
+      expect(first.pingTimestamps()).toEqual(["10s", "20.04s"]);
+    }
+    sendResumeHeartbeat(client);
+    await vi.advanceTimersByTimeAsync(999);
+    sendResumeHeartbeat(client);
+    client.ensureConnected({ verify: true, directTcp: true });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(attempts()).toBe(2);
+  },
+);
+
+test.each([null, "unknown", "0.13.99", "0.14.0-beta.1", "0.21.6-dev"])(
+  "idle direct resume keeps regular checks for daemon version %s",
+  async (version) => {
+    useHeartbeatClock();
+    const { client, attempts } = await idleDirectConnection("0.04s", version);
+    client.ensureConnected({ verify: true, directTcp: true });
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(attempts()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(attempts()).toBe(2);
+  },
+);
+
+test.each([250, 550])("inbound progress at %ims rescues a fast idle socket", async (ms) => {
+  useHeartbeatClock();
+  const { client, attempts, first } = await idleDirectConnection();
+  client.ensureConnected({ verify: true, directTcp: true });
+  await vi.advanceTimersByTimeAsync(ms);
+  first.receiveChunk(true);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(attempts()).toBe(1);
+});
+
+test.each([
+  ["slow", "0.101s"],
+  ["zero", "fast"],
+  ["inbound", "0.04s"],
+  ["outbound", "0.04s"],
+  ["grace expired", "0.04s"],
+  ["default", "0.04s"],
+] as const)("idle resume retains longer checks: %s", async (kind, delay) => {
+  useHeartbeatClock();
+  const { client, attempts, first } = await idleDirectConnection(
+    delay,
+    "0.21.6",
+    kind === "outbound" ? 59_000 : 90_000,
+  );
+  if (kind === "inbound" || kind === "outbound" || kind === "grace expired")
+    sendResumeHeartbeat(client);
+  if (kind === "inbound") first.receiveChunk(true);
+  if (kind === "outbound") await suspendFor(1_000);
+  if (kind === "grace expired") {
+    await suspendFor(900);
+    sendResumeHeartbeat(client);
+    await suspendFor(101);
+  }
+  client.ensureConnected(kind === "default" ? { verify: true } : { verify: true, directTcp: true });
+  await vi.advanceTimersByTimeAsync(kind === "default" ? 9_999 : 3_999);
+  expect(attempts()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts()).toBe(2);
+});
+
+test("a slipped fast second window falls back to two regular direct checks", async () => {
+  useHeartbeatClock();
+  const { client, attempts } = await idleDirectConnection();
+  client.ensureConnected({ verify: true, directTcp: true });
+  await vi.advanceTimersByTimeAsync(300);
+  await suspendFor(500);
+  await vi.advanceTimersByTimeAsync(300);
+  await vi.advanceTimersByTimeAsync(3_999);
+  expect(attempts()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(attempts()).toBe(2);
+});
+
+test("short foreground checks replace a silent socket once after two two-second windows", async () => {
+  useHeartbeatClock();
+  const first = new FakeDaemon();
+  first.daemonGoesSilent();
+  const second = new FakeDaemon();
+  const { client, attempts } = connectThroughReplacements("short-resume", [first, second]);
+  const connection = client.connect();
+  first.openConnection();
+  await connection;
+
+  client.ensureConnected({ verify: true, directTcp: true });
+  await vi.advanceTimersByTimeAsync(3_999);
+  expect(first.pingTimestamps()).toEqual(["0s", "2s"]);
+  expect(first.closesFromClient()).toEqual([]);
+  expect(attempts()).toBe(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(first.teardownCount()).toBe(1);
+  expect(attempts()).toBe(2);
+  second.openConnection();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(second.pingTimestamps()).toEqual(["14s"]);
+  expect(attempts()).toBe(2);
+});
+
+test("inbound data in the second short foreground window keeps the socket", async () => {
+  useHeartbeatClock();
+  const daemon = new FakeDaemon();
+  daemon.daemonGoesSilent();
+  const { client, attempts } = connectThroughReplacements("short-resume-data", [daemon]);
+  const connection = client.connect();
+  daemon.openConnection();
+  await connection;
+
+  client.ensureConnected({ verify: true, directTcp: true });
+  await vi.advanceTimersByTimeAsync(3_500);
+  daemon.receiveChunk(true);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(daemon.pingTimestamps()).toEqual(["0s", "2s"]);
+  expect(daemon.closesFromClient()).toEqual([]);
+  expect(attempts()).toBe(1);
 });
 
 test("foreground replaces a stale connect attempt and retries at the base delay if it fails", async () => {
