@@ -1,61 +1,79 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import {
-  beginAgentUnarchive,
-  finishAgentUnarchive,
-  isAgentUnarchiving,
-  subscribeUnarchiveAgentPending,
-  type UnarchiveAgentTarget,
-} from "@/stores/unarchive-agent-store";
+  getHostRuntimeStore,
+  useHostRuntimeClient,
+  useHostRuntimeIsConnected,
+} from "@/runtime/host-runtime";
 
-export type { UnarchiveAgentTarget };
-
-function useIsAgentUnarchiving({ serverId, agentId }: UnarchiveAgentTarget): boolean {
-  const read = useCallback(() => isAgentUnarchiving({ serverId, agentId }), [agentId, serverId]);
-  return useSyncExternalStore(subscribeUnarchiveAgentPending, read, read);
-}
-
-export async function runAgentUnarchive(input: {
+export interface UnarchiveAgentTarget {
   serverId: string;
   agentId: string;
-  client: {
-    refreshAgent: (agentId: string) => Promise<{ historyDiverged?: boolean } | unknown>;
-  } | null;
-  isConnected: boolean;
-  onRefreshed?: (result: { historyDiverged?: boolean }) => void;
-}): Promise<boolean> {
-  const { serverId, agentId, client, isConnected, onRefreshed } = input;
-  if (!client || !isConnected || isAgentUnarchiving({ serverId, agentId })) {
+}
+
+export function isAgentUnarchiving({ serverId, agentId }: UnarchiveAgentTarget): boolean {
+  const trimmedServer = serverId.trim();
+  const trimmedAgent = agentId.trim();
+  if (!trimmedServer || !trimmedAgent) {
     return false;
   }
-  const token = beginAgentUnarchive({ serverId, agentId });
-  try {
-    const refreshed = await client.refreshAgent(agentId);
-    if (refreshed && typeof refreshed === "object" && "historyDiverged" in refreshed) {
-      onRefreshed?.(refreshed as { historyDiverged?: boolean });
-    }
-    return true;
-  } finally {
-    finishAgentUnarchive({ serverId, agentId }, token);
+  return getHostRuntimeStore().isAgentUnarchiving(trimmedServer, trimmedAgent);
+}
+
+export async function unarchiveAgent(input: {
+  serverId: string;
+  agentId: string;
+  optimisticProjection?: boolean;
+  onRefreshed?: (result: { historyDiverged?: boolean }) => void;
+}): Promise<boolean> {
+  const runtime = getHostRuntimeStore();
+  const serverId = input.serverId.trim();
+  const agentId = input.agentId.trim();
+  if (!serverId || !agentId || runtime.isAgentUnarchiving(serverId, agentId)) {
+    return false;
   }
+
+  let capturedError: unknown = null;
+  let hasError = false;
+  runtime.setAgentArchiveDesired(serverId, agentId, "active", {
+    immediate: true,
+    optimisticProjection: input.optimisticProjection ?? false,
+    onHistoryDiverged: () => input.onRefreshed?.({ historyDiverged: true }),
+    onError: (error) => {
+      capturedError = error;
+      hasError = true;
+    },
+  });
+  await runtime.whenAgentArchiveSettled(serverId, agentId);
+  if (hasError) {
+    throw capturedError;
+  }
+  return true;
 }
 
 export function useUnarchiveAgent({ serverId, agentId }: UnarchiveAgentTarget) {
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
-  const isUnarchiving = useIsAgentUnarchiving({ serverId, agentId });
+  const subscribe = useCallback(
+    (listener: () => void) => getHostRuntimeStore().subscribeAgentArchive(listener),
+    [],
+  );
+  const read = useCallback(() => isAgentUnarchiving({ serverId, agentId }), [agentId, serverId]);
+  const isUnarchiving = useSyncExternalStore(subscribe, read, read);
 
   const unarchive = useCallback(
     async (options?: {
       onRefreshed?: (result: { historyDiverged?: boolean }) => void;
-    }): Promise<boolean> =>
-      runAgentUnarchive({
+    }): Promise<boolean> => {
+      if (!client || !isConnected) {
+        return false;
+      }
+      return unarchiveAgent({
         serverId,
         agentId,
-        client,
-        isConnected,
+        optimisticProjection: false,
         onRefreshed: options?.onRefreshed,
-      }),
+      });
+    },
     [agentId, client, isConnected, serverId],
   );
 

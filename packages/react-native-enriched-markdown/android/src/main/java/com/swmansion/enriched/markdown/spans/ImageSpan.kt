@@ -23,25 +23,35 @@ import com.swmansion.enriched.markdown.styles.StyleConfig
 import com.swmansion.enriched.markdown.utils.common.findEnrichedMarkdownAncestor
 import com.swmansion.enriched.markdown.utils.text.ImageCache
 import com.swmansion.enriched.markdown.utils.text.ImageDownloader
+import com.swmansion.enriched.markdown.utils.text.LocalImageAsyncLoader
 import com.swmansion.enriched.markdown.utils.text.LocalImageLoader
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 import android.text.style.ImageSpan as AndroidImageSpan
 import android.text.style.LineHeightSpan as AndroidLineHeightSpan
 
-class ImageSpan(
+class ImageSpan internal constructor(
   private val context: Context,
   val imageUrl: String,
   styleConfig: StyleConfig,
-  val isInline: Boolean = false,
-  val altText: String = "",
-  val measureOnly: Boolean = false,
+  val isInline: Boolean,
+  val altText: String,
+  val measureOnly: Boolean,
+  private val localImageLoader: LocalImageAsyncLoader,
 ) : AndroidImageSpan(
     Color.TRANSPARENT.toDrawable(),
     imageUrl,
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ALIGN_CENTER else ALIGN_BASELINE,
   ),
   AndroidLineHeightSpan {
+  constructor(
+    context: Context,
+    imageUrl: String,
+    styleConfig: StyleConfig,
+    isInline: Boolean = false,
+    altText: String = "",
+    measureOnly: Boolean = false,
+  ) : this(context, imageUrl, styleConfig, isInline, altText, measureOnly, LocalImageLoader.defaultAsyncLoader)
   private var loadedDrawable: Drawable? = null
   private val height: Int = if (isInline) styleConfig.inlineImageStyle.size.toInt() else styleConfig.imageStyle.height.toInt()
 
@@ -70,6 +80,7 @@ class ImageSpan(
   private var sourceDrawable: Drawable? = null
   private var onBoxHeightChanged: (() -> Unit)? = null
   private var measuredIntrinsicSize: Pair<Int, Int>? = null
+  private var loadStarted: Boolean = !measureOnly
 
   private fun intrinsicImageSize(): Pair<Int, Int> {
     sourceDrawable?.let { return it.intrinsicWidth to it.intrinsicHeight }
@@ -138,7 +149,7 @@ class ImageSpan(
         wrapAndAssignDrawable()
       } else {
         val maxDimension = if (isInline) height.coerceAtLeast(1) else null
-        LocalImageLoader.loadAsync(context, imageUrl, maxDimension) { bitmap ->
+        localImageLoader.loadAsync(context, imageUrl, maxDimension) { bitmap ->
           if (bitmap != null) {
             sourceDrawable = bitmap.toDrawable(context.resources)
             wrapAndAssignDrawable()
@@ -234,6 +245,10 @@ class ImageSpan(
         val postWidth = getAvailableWidth(view)
         if (postWidth != cachedWidth) updateWidthAndRecreate(postWidth)
       }
+    }
+    if (!loadStarted) {
+      loadStarted = true
+      loadImage()
     }
   }
 

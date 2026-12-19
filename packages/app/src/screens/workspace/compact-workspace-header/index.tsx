@@ -1,5 +1,5 @@
 import { Fragment, useMemo, type ReactNode } from "react";
-import { usePanelStore } from "@/stores/panel-store";
+import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { CompactHeader } from "@/components/headers/compact-header";
 import { WorkspaceHeaderProjectRow } from "@/screens/workspace/workspace-header-project-row";
 import {
@@ -99,7 +99,7 @@ function WorkspaceWindowActions({
   children: ReactNode;
 }) {
   const active = usePanelStore(
-    (state) => isRouteFocused && (!isCompact || state.mobilePanel.target === "agent"),
+    (state) => isRouteFocused && (!isCompact || selectPresentedMobilePanel(state) === "agent"),
   );
   return <WindowLayoutActions active={active}>{children}</WindowLayoutActions>;
 }

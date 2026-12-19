@@ -19,14 +19,18 @@ import type { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import { startCreatedAgentInitialPrompt } from "../agent-prompt.js";
 import { resolveCreateAgentTitles } from "../create-agent-title.js";
 import { resolveAgentPrompt, type ResolvedAgentPrompt } from "../prompt-attachments.js";
-import { normalizeClientMessageId, resolveClientMessageId } from "../../client-message-id.js";
+import { resolveClientMessageId } from "../../client-message-id.js";
 import { resolveRequiredProviderModel, type ResolvedProviderModel } from "../mcp-shared.js";
 import {
   inheritAgentBackground,
   inheritWorkspaceBackground,
   resolveCreateAgentIntent,
 } from "./intent.js";
-import type { ProviderOptions, UploadedImage } from "@getpaseo/protocol/agent-types";
+import type {
+  ProviderOptions,
+  UploadedImage,
+  UserMessageAuthor,
+} from "@getpaseo/protocol/agent-types";
 import { foldFeatureValues, type LegacyFeatureValues } from "../option-controls.js";
 
 /** How a workspace this creation makes inherits its creator's visibility. */
@@ -65,6 +69,8 @@ export interface CreateAgentFromSessionInput {
   background: boolean;
   initialPrompt?: string;
   source?: AgentPromptSource;
+  /** The account that sent the initial prompt. Leave unset when an agent creates this one. */
+  author?: UserMessageAuthor;
   clientMessageId?: string;
   outputSchema?: Record<string, unknown>;
   images?: Array<{ data: string; mimeType: string }>;
@@ -166,6 +172,7 @@ interface ResolvedCreateAgent {
   prompt?: AgentPromptInput;
   uploadedImages?: readonly UploadedImage[];
   source?: AgentPromptSource;
+  author?: UserMessageAuthor;
   runOptions?: AgentRunOptions;
   promptFailure: CreateAgentPromptFailureMode;
   promptLogger?: Logger;
@@ -261,14 +268,13 @@ async function resolveSessionCreateAgent(
       logger: dependencies.logger,
     }));
   const hasPromptContent = Array.isArray(prompt) ? prompt.length > 0 : prompt.length > 0;
-  const clientMessageId = normalizeClientMessageId(input.clientMessageId);
-  const runOptions: AgentRunOptions | undefined =
-    input.outputSchema || clientMessageId
-      ? {
-          ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
-          ...(clientMessageId ? { clientMessageId } : {}),
-        }
-      : undefined;
+  // The first message is recorded under its id, with its images. Clients that send none (the
+  // CLI, plugins) get one here, as the app's own sends already carry one.
+  const clientMessageId = resolveClientMessageId(input.clientMessageId);
+  const runOptions: AgentRunOptions = {
+    ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
+    clientMessageId,
+  };
   const workspaceId = input.workspaceId;
 
   return {
@@ -289,12 +295,11 @@ async function resolveSessionCreateAgent(
     prompt: hasPromptContent ? prompt : undefined,
     ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
     source: input.source,
+    ...(input.author ? { author: input.author } : {}),
     runOptions,
     // Registration commits creation. First-turn failures belong to the created agent.
     promptFailure: "return-error",
-    promptLogger: dependencies.logger.child({
-      clientMessageId: resolveClientMessageId(input.clientMessageId),
-    }),
+    promptLogger: dependencies.logger.child({ clientMessageId }),
   };
 }
 
@@ -477,6 +482,7 @@ async function sendInitialPrompt(
       prompt,
       ...(resolved.uploadedImages ? { uploadedImages: resolved.uploadedImages } : {}),
       source: resolved.source,
+      author: resolved.author,
       runOptions: resolved.runOptions,
       logger: resolved.promptLogger ?? dependencies.logger,
     });

@@ -21,6 +21,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { setPanelInstanceAttributes } from "@/panels/panel-instance-attributes";
 import { createViewedTimelineSync } from "@/timeline/viewed-timeline-sync";
 import { buildWorkspaceTabPersistenceKey, type WorkspaceTab } from "@/workspace-tabs/model";
+import { workspaceRef } from "@/workspace/ref";
 import { defaultChangesState, type ChangesState } from "@/panels/changes/state";
 import { defaultFileState, type FileState } from "@/panels/file/state";
 import {
@@ -173,8 +174,8 @@ it("feeds restored layout to timeline sync as a release signal, not a subscripti
       return { ready: Promise.resolve(), release: async () => undefined };
     },
     readCursor: () => undefined,
-    fetchPage: async () => ({ hasNewer: false, endCursor: null }),
-    fetchLatestTail: async () => ({ hasNewer: false, endCursor: null }),
+    fetchPage: async () => ({ hasNewer: false, endCursor: null, outcome: "applied" }),
+    fetchLatestTail: async () => undefined,
     onCatchUpEnded: () => undefined,
     reportError: () => undefined,
     onCatchUpOwed: () => undefined,
@@ -3992,6 +3993,161 @@ describe("workspace-layout-store actions", () => {
     expect(workspaceLayoutStore.getState()).toBe(initialized);
   });
 
+  function createStartupReconcileSnapshot(
+    overrides: Partial<
+      Parameters<ReturnType<typeof workspaceLayoutStore.getState>["reconcileTabs"]>[1]
+    > = {},
+  ) {
+    return {
+      agentsHydrated: false,
+      terminalsHydrated: false,
+      activeAgentIds: [] as string[],
+      autoOpenAgentIds: [] as string[],
+      knownTerminalIds: [] as string[],
+      standaloneTerminalIds: [] as string[],
+      hasActivePendingDraftCreate: false,
+      ...overrides,
+    };
+  }
+
+  it("reconcileTabs waits for initial agent hydration before materializing a New tab layout", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+
+    // Cold startup where workspace metadata arrives before initial agent hydration.
+    store.reconcileTabs(workspaceKey, createStartupReconcileSnapshot());
+    expect(workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey]).toBeUndefined();
+
+    // Even if terminals hydrate first, an empty snapshot still waits on agents.
+    store.reconcileTabs(workspaceKey, createStartupReconcileSnapshot({ terminalsHydrated: true }));
+    expect(workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey]).toBeUndefined();
+
+    // Once agents hydrate with an existing agent, land directly on that agent without ever showing New.
+    store.reconcileTabs(
+      workspaceKey,
+      createStartupReconcileSnapshot({
+        agentsHydrated: true,
+        activeAgentIds: ["agent-1"],
+        autoOpenAgentIds: ["agent-1"],
+      }),
+    );
+
+    const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    expect(findPaneById(layout.root, "main")?.tabIds).toEqual(["agent_agent-1"]);
+    expect(findPaneById(layout.root, "main")?.focusedTabId).toBe("agent_agent-1");
+  });
+
+  it("reconcileTabs waits for initial terminal hydration before materializing a New tab for an empty agent list", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+
+    store.reconcileTabs(workspaceKey, createStartupReconcileSnapshot({ agentsHydrated: true }));
+    expect(workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey]).toBeUndefined();
+
+    store.reconcileTabs(
+      workspaceKey,
+      createStartupReconcileSnapshot({
+        agentsHydrated: true,
+        terminalsHydrated: true,
+        knownTerminalIds: ["terminal-1"],
+        standaloneTerminalIds: ["terminal-1"],
+      }),
+    );
+
+    const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    expect(findPaneById(layout.root, "main")?.tabIds).toEqual(["terminal_terminal-1"]);
+    expect(findPaneById(layout.root, "main")?.focusedTabId).toBe("terminal_terminal-1");
+  });
+
+  it("reconcileTabs materializes a New tab once both agents and terminals settle empty", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+
+    store.reconcileTabs(workspaceKey, createStartupReconcileSnapshot());
+    expect(workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey]).toBeUndefined();
+
+    store.reconcileTabs(
+      workspaceKey,
+      createStartupReconcileSnapshot({ agentsHydrated: true, terminalsHydrated: true }),
+    );
+
+    const layout = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    const mainTabs = collectAllTabs(layout.root).filter(
+      (tab) => findPaneContainingTab(layout.root, tab.tabId)?.id === "main",
+    );
+    expect(mainTabs.map((tab) => tab.target)).toEqual([{ kind: "new_tab" }]);
+  });
+
+  it("reconcileTabs reaches New on an empty workspace when terminals settle with an error without pruning saved terminal tabs", () => {
+    const emptyWorkspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+
+    store.reconcileTabs(
+      emptyWorkspaceKey,
+      createStartupReconcileSnapshot({
+        agentsHydrated: true,
+        terminalsHydrated: false,
+        terminalsSettled: true,
+      }),
+    );
+    const emptyLayout = workspaceLayoutStore.getState().layoutByWorkspace[emptyWorkspaceKey];
+    const emptyMainTabs = collectAllTabs(emptyLayout.root).filter(
+      (tab) => findPaneContainingTab(emptyLayout.root, tab.tabId)?.id === "main",
+    );
+    expect(emptyMainTabs.map((tab) => tab.target)).toEqual([{ kind: "new_tab" }]);
+
+    // Existing saved terminal tabs stay open when terminals settle via an error rather than a live list.
+    const savedTerminalWorkspaceKey = buildWorkspaceTabPersistenceKey({
+      serverId: SERVER_ID,
+      workspaceId: "ws-saved-terminal",
+    }) as string;
+    store.openTab({
+      workspaceKey: savedTerminalWorkspaceKey,
+      target: { kind: "terminal", terminalId: "terminal-saved" },
+      intent: "reveal",
+    });
+    store.reconcileTabs(
+      savedTerminalWorkspaceKey,
+      createStartupReconcileSnapshot({
+        agentsHydrated: true,
+        terminalsHydrated: false,
+        terminalsSettled: true,
+      }),
+    );
+    const savedLayout =
+      workspaceLayoutStore.getState().layoutByWorkspace[savedTerminalWorkspaceKey];
+    expect(findPaneById(savedLayout.root, "main")?.tabIds).toEqual(["terminal_terminal-saved"]);
+  });
+
+  it("reconcileTabs preserves a saved layout while unhydrated and opens cached agents immediately", () => {
+    const savedWorkspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    store.openTab({
+      workspaceKey: savedWorkspaceKey,
+      target: { kind: "agent", agentId: "saved-agent" },
+      intent: "reveal",
+    });
+    const savedLayout = workspaceLayoutStore.getState().layoutByWorkspace[savedWorkspaceKey];
+
+    store.reconcileTabs(savedWorkspaceKey, createStartupReconcileSnapshot());
+    expect(workspaceLayoutStore.getState().layoutByWorkspace[savedWorkspaceKey]).toBe(savedLayout);
+
+    // A workspace with no saved layout yet still opens cached agents before live hydration settles.
+    const cachedWorkspaceKey = buildWorkspaceTabPersistenceKey({
+      serverId: SERVER_ID,
+      workspaceId: "ws-cached-only",
+    }) as string;
+    store.reconcileTabs(
+      cachedWorkspaceKey,
+      createStartupReconcileSnapshot({
+        activeAgentIds: ["cached-agent"],
+        autoOpenAgentIds: ["cached-agent"],
+      }),
+    );
+    const cachedLayout = workspaceLayoutStore.getState().layoutByWorkspace[cachedWorkspaceKey];
+    expect(findPaneById(cachedLayout.root, "main")?.tabIds).toEqual(["agent_cached-agent"]);
+  });
+
   it.each([
     ["main", "explorer"],
     ["pane_ordinary", "pane_generated_explorer"],
@@ -5261,9 +5417,9 @@ describe("compact workspace sheet", () => {
   });
 
   describe("unsaved sheet work", () => {
+    const sheetWorkspace = workspaceRef("server-1", "sheet-ws");
     const sheetPanel = (tabId: string) => ({
-      serverId: "server-1",
-      workspaceId: "sheet-ws",
+      workspace: sheetWorkspace,
       tabId,
     });
     let modifiedTabId: string | null = null;
@@ -5924,5 +6080,70 @@ describe("tab departure focus policy", () => {
     expect(
       findPaneById(store.getState().layoutByWorkspace[workspaceKey]!.root, "main")?.focusedTabId,
     ).toBe(tabA);
+  });
+
+  it("closeTabs closes multiple tabs and unpins agents in one Zustand commit and one persist write", async () => {
+    const writes: string[] = [];
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: async (key: string) => values.get(key) ?? null,
+      setItem: async (key: string, value: string) => {
+        writes.push(key);
+        values.set(key, value);
+      },
+      removeItem: async (key: string) => {
+        values.delete(key);
+      },
+    };
+    const store = createWorkspaceLayoutStore(workspaceLayoutIds, storage);
+    await store.persist.rehydrate();
+    const workspaceKey = "server:atomic-bulk-close";
+
+    const stayTab = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "file", path: "/repo/stay.ts" },
+      intent: "reveal",
+    })!;
+    const a1 = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "a1" },
+      intent: "reveal",
+      pin: true,
+    })!;
+    const a2 = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "a2" },
+      intent: "reveal",
+      pin: true,
+    })!;
+    const fileTab = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "file", path: "/repo/close.ts" },
+      intent: "reveal",
+    })!;
+
+    let notifications = 0;
+    const unsubscribe = store.subscribe(() => {
+      notifications += 1;
+    });
+    writes.length = 0;
+
+    store
+      .getState()
+      .closeTabs(workspaceKey, [
+        { tabId: a1, unpinAgent: true, hideAgent: false },
+        { tabId: a2, unpinAgent: true, hideAgent: false },
+        { tabId: fileTab },
+      ]);
+
+    unsubscribe();
+
+    expect(notifications).toBe(1);
+    expect(writes).toHaveLength(1);
+    expect(
+      contentTabs(store.getState().getWorkspaceTabs(workspaceKey)).map((t) => t.tabId),
+    ).toEqual([stayTab]);
+    expect(store.getState().pinnedAgentIdsByWorkspace[workspaceKey]).toBeUndefined();
+    expect(store.getState().hiddenAgentIdsByWorkspace[workspaceKey]).toBeUndefined();
   });
 });

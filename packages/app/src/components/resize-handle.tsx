@@ -3,6 +3,7 @@ import { View, type PointerEvent as RNPointerEvent } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import {
+  resolveResizeHandleCursor,
   resolveResizeHandleInteraction,
   startResizeHandleDrag,
   type ResizeHandleDrag,
@@ -95,8 +96,7 @@ export function ResizeHandle({
       if (pointerStatesRef.current.size === 1) {
         cursorBeforeDragRef.current = document.body.style.cursor;
       }
-      const nextCursor = direction === "horizontal" ? "col-resize" : "row-resize";
-      document.body.style.cursor = nextCursor;
+      document.body.style.cursor = resolveResizeHandleCursor(direction);
       event.preventDefault();
       event.stopPropagation();
       const pointerCaptureElement = hitAreaElement;
@@ -231,12 +231,8 @@ export function ResizeHandle({
         ...(direction === "horizontal"
           ? { left: hitAreaAlignment === "end" ? 0 : -5 }
           : { top: hitAreaAlignment === "end" ? 0 : -5 }),
-        ...(isWeb
-          ? {
-              cursor: direction === "horizontal" ? "col-resize" : "row-resize",
-              touchAction: "none",
-            }
-          : {}),
+        cursor: resolveResizeHandleCursor(direction),
+        ...(isWeb ? { touchAction: "none" } : {}),
       } as object,
     ],
     [direction, hitAreaAlignment],

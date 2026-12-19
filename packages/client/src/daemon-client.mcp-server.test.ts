@@ -129,6 +129,16 @@ function createFakeTransport(features: Record<string, boolean | undefined>): {
             payload: {
               requestId,
               credentials: [],
+              approvals: [
+                {
+                  id: "approval_1",
+                  clientName: "Claude",
+                  redirectHost: "claude.ai",
+                  verificationCode: "123-456",
+                  createdAt: "2026-01-01T00:00:00.000Z",
+                  expiresAt: "2026-01-01T00:03:00.000Z",
+                },
+              ],
               ...(parsed.message.observe ? { subscriptionId: "sub_access" } : {}),
             },
           });
@@ -148,6 +158,18 @@ function createFakeTransport(features: Record<string, boolean | undefined>): {
               },
               token: "pmcp_0000000000000001_secret",
             },
+          });
+          return;
+        case "mcp_server.approvals.decide.request":
+          pushSessionMessage({
+            type: "mcp_server.approvals.decide.response",
+            payload: { requestId, approvalId: parsed.message.approvalId },
+          });
+          return;
+        case "mcp_server.approval_codes.create.request":
+          pushSessionMessage({
+            type: "mcp_server.approval_codes.create.response",
+            payload: { requestId, code: "ABCDE-FGHJK", expiresAt: "2026-01-01T00:10:00.000Z" },
           });
           return;
         case "mcp_server.credentials.revoke.request":
@@ -255,6 +277,58 @@ describe("DaemonClient MCP Server", () => {
     await accessSub.ready;
     expect(observedAccessCount).toEqual([0]);
     await accessSub.release();
+
+    await client.close();
+  });
+
+  test("gates sign-in approvals on server_info.features.mcpServerOAuth", async () => {
+    const { client } = createClient({ mcpServer: true });
+    await client.connect();
+    await expect(
+      client.decideMcpServerApproval({ approvalId: "approval_1", decision: "deny" }),
+    ).rejects.toMatchObject({ code: "unsupported_capability" });
+    await expect(client.createMcpServerApprovalCode(["daemon.read"])).rejects.toMatchObject({
+      code: "unsupported_capability",
+    });
+    await client.close();
+  });
+
+  test("lists waiting sign-ins, decides them, and creates approval codes", async () => {
+    const { client, sent } = createClient({
+      mcpServer: true,
+      mcpServerOAuth: true,
+      ownedSubscriptions: true,
+    });
+    await client.connect();
+
+    const access = await client.listMcpServerAccess();
+    expect(access.approvals).toEqual([
+      expect.objectContaining({ id: "approval_1", verificationCode: "123-456" }),
+    ]);
+
+    await client.decideMcpServerApproval({
+      approvalId: "approval_1",
+      decision: "approve",
+      permissions: ["daemon.read"],
+    });
+    await client.decideMcpServerApproval({ approvalId: "approval_1", decision: "deny" });
+    expect(await client.createMcpServerApprovalCode(["daemon.read"])).toEqual({
+      code: "ABCDE-FGHJK",
+      expiresAt: "2026-01-01T00:10:00.000Z",
+    });
+    const decisions = sent
+      .map((frame) => (frame as { message?: Record<string, unknown> }).message)
+      .filter((message) => message?.type === "mcp_server.approvals.decide.request")
+      .map(({ requestId: _id, ...message }) => message);
+    expect(decisions).toEqual([
+      {
+        type: "mcp_server.approvals.decide.request",
+        approvalId: "approval_1",
+        decision: "approve",
+        permissions: ["daemon.read"],
+      },
+      { type: "mcp_server.approvals.decide.request", approvalId: "approval_1", decision: "deny" },
+    ]);
 
     await client.close();
   });

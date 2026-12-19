@@ -17,9 +17,8 @@ import {
   useState,
   type ComponentType,
   type ReactNode,
-  type RefObject,
 } from "react";
-import { BackHandler, Platform, Pressable, ScrollView, Text, View } from "react-native";
+import { BackHandler, Platform, ScrollView, Text, View } from "react-native";
 import { Gesture, ScrollView as GHScrollView } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
@@ -43,22 +42,32 @@ import {
 import { SidebarSeparator } from "@/components/sidebar/sidebar-separator";
 import { SidebarListTopScrimProvider } from "@/components/sidebar/sidebar-list-scroll";
 import { SidebarToastRegion, SidebarToastStage } from "@/components/sidebar/sidebar-toast-region";
-import { SidebarSelectionHost } from "@/sidebar-selection";
+import { SidebarSelectionHost, useIsSidebarSelectionMode } from "@/sidebar-selection";
 import {
   SidebarNavRows,
   useOpenNewWorkspace,
   useVisibleSidebarNavItems,
 } from "@/components/sidebar/sidebar-nav-rows";
-import { SidebarFooterIconHighlight } from "@/components/sidebar/sidebar-footer-icon-highlight";
+import {
+  FooterIconButton,
+  IconTooltipContent,
+} from "@/components/sidebar/sidebar-footer-icon-button";
 import { SidebarHelpMenu } from "@/components/sidebar/sidebar-help-menu";
 import { SidebarHostPicker } from "@/components/sidebar/sidebar-host-picker";
-import { SidebarFooterOverflowMenu } from "@/components/sidebar/sidebar-footer-overflow-menu";
-import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
+import {
+  SidebarFooterOverflowMenu,
+  type SidebarFooterOverflowEntry,
+} from "@/components/sidebar/sidebar-footer-overflow-menu";
+import {
+  isSidebarFooterAction,
+  resolveSidebarFooterLayout,
+  sidebarFooterActions,
+  type SidebarFooterAction,
+} from "@/components/sidebar-footer-layout";
 import { ICON_BUTTON_SIZES, iconSizeFor, mapLayout } from "@/components/ui/control-geometry";
 import { iconButtonChromeHang, useIconButtonChromeStyle } from "@/components/ui/icon-button-chrome";
 import { SidebarResizeHandle } from "@/components/sidebar-resize-handle";
 import { DensityIcon } from "@/components/ui/density-icon";
-import { Shortcut } from "@/components/ui/shortcut";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { HEADER_INNER_HEIGHT, useIsCompactFormFactor } from "@/constants/layout";
 import { isNative as platformIsNative } from "@/constants/platform";
@@ -69,12 +78,14 @@ import { useShortcutKeys } from "@/keyboard";
 import { density } from "@/styles/density";
 import { SPACING, type Theme } from "@/styles/theme";
 import {
+  SidebarWorkspaceList,
   useSidebarEntriesMap,
-  useSidebarListModel,
+  useSidebarListMeta,
   type SidebarEntriesStore,
-} from "@/components/sidebar/sidebar-model";
+} from "@/components/sidebar/workspaces";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { isPluginSidebarFooterIcon } from "@/plugins/sidebar-groups";
 import { PluginSidebarItem } from "@/plugins/sidebar-items";
 import {
   builtinSidebarNavIcon,
@@ -83,9 +94,11 @@ import {
   shownSidebarItems,
   useSidebarArrangement,
   type BuiltinSidebarItemId,
+  type SidebarNavItem,
+  type PluginSidebarNavItem,
 } from "@/sidebar-nav";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
-import { usePanelStore } from "@/stores/panel-store";
+import { selectPresentedMobilePanel, usePanelStore } from "@/stores/panel-store";
 import { useHasWindowChromeObstruction, WindowChromeSafeArea } from "@/utils/desktop-window";
 import { useCloseAgentListGesture } from "@/mobile-panels/gestures";
 import { MobilePanelOverlay } from "@/mobile-panels/presentation";
@@ -101,7 +114,6 @@ import { UsageSidebarItem, UsageSidebarRoot, useOpenSidebarUsage } from "@/usage
 import { SidebarAgentListSkeleton } from "./sidebar-agent-list-skeleton";
 import { SidebarCalloutSlot } from "./sidebar-callout-slot";
 import { PhoneSidebarChrome, type PhoneMoreActions } from "./sidebar/phone";
-import { SidebarWorkspaceList } from "./sidebar-workspace-list";
 
 /** The footer icon line's inset; the overflow layout counts it as space the buttons can't use. */
 const FOOTER_ROW_PADDING = SPACING[2];
@@ -230,13 +242,14 @@ export const LeftSidebar = memo(function LeftSidebar({ active }: { active: boole
   const isDocked = leading.placement === "dock";
   const isOverlay = leading.placement === "overlay";
   const isCompactSidebarOpen = usePanelStore(
-    (state) => isCompactLayout && isOverlay && state.mobilePanel.target === "agent-list",
+    (state) => isCompactLayout && isOverlay && selectPresentedMobilePanel(state) === "agent-list",
   );
   useEffect(() => {
     if (Platform.OS !== "android" || !isCompactSidebarOpen) {
       return;
     }
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (usePanelStore.getState().mobilePanel.closingWorkspaceSidebar) return false;
       closeSidebar();
       return true;
     });
@@ -515,7 +528,8 @@ function SidebarSelectionHostConnector({
   active: boolean;
   entriesStore: SidebarEntriesStore;
 }) {
-  const workspaceEntriesByKey = useSidebarEntriesMap(entriesStore);
+  const selectionMode = useIsSidebarSelectionMode();
+  const workspaceEntriesByKey = useSidebarEntriesMap(entriesStore, selectionMode && active);
   return <SidebarSelectionHost active={active} workspaceEntriesByKey={workspaceEntriesByKey} />;
 }
 
@@ -532,36 +546,7 @@ function SidebarWorkspaceBody({
   leading: ReactNode;
 }) {
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
-  const {
-    projects,
-    unownedWorkspaces,
-    hasProjectsBeforeFilter,
-    resolvedProjectFilters,
-    entriesStore,
-    workspaceEntriesByKey,
-    isInitialLoad,
-    isRevalidating,
-    refreshAll,
-    workspaceGroups,
-    projectIconTargets,
-    pinnedGroups,
-    collapsedProjectKeys,
-    toggleProjectCollapsed,
-    groupMode,
-    shortcutModel,
-  } = useSidebarListModel();
-  const [isManualRefresh, setIsManualRefresh] = useState(false);
-
-  const handleRefresh = useCallback(() => {
-    setIsManualRefresh(true);
-    refreshAll();
-  }, [refreshAll]);
-
-  useEffect(() => {
-    if (!isRevalidating && isManualRefresh) {
-      setIsManualRefresh(false);
-    }
-  }, [isRevalidating, isManualRefresh]);
+  const { entriesStore, isInitialLoad } = useSidebarListMeta();
 
   const showSkeleton = isInitialLoad && !hasActiveHostFilter;
 
@@ -578,25 +563,10 @@ function SidebarWorkspaceBody({
         ) : (
           <SidebarWorkspaceList
             leading={leading}
-            collapsedProjectKeys={collapsedProjectKeys}
-            onToggleProjectCollapsed={toggleProjectCollapsed}
-            shortcutIndexByWorkspaceKey={shortcutModel.shortcutIndexByWorkspaceKey}
-            groupMode={groupMode}
-            workspaceGroups={workspaceGroups}
-            projectIconTargets={projectIconTargets}
-            pinnedGroups={pinnedGroups}
-            projects={projects}
-            unownedWorkspaces={unownedWorkspaces}
-            hasProjectsBeforeFilter={hasProjectsBeforeFilter}
-            hasActiveProjectFilter={resolvedProjectFilters.length > 0}
-            entriesStore={entriesStore}
-            workspaceEntriesByKey={workspaceEntriesByKey}
-            isRefreshing={isManualRefresh && isRevalidating}
-            onRefresh={handleRefresh}
             onAddProject={onAddProject}
             onImportSession={onImportSession}
             parentGestureRef={parentGestureRef}
-            onWorkspacePress={closeSidebar}
+            onBeforeCreateNavigate={closeSidebar}
             dragGestureHostActive={active}
           />
         )}
@@ -724,58 +694,6 @@ function TopBarIconButton({
     </Tooltip>
   );
 }
-function FooterIconButton({
-  buttonRef,
-  onPress,
-  testID,
-  label,
-  icon,
-  iconSizeAdjustment = 0,
-  shortcutKeys,
-}: {
-  onPress: () => void;
-  testID: string;
-  label: string;
-  icon: LucideIcon;
-  /** Only for a glyph that reads larger than the others at the same size. */
-  iconSizeAdjustment?: number;
-  shortcutKeys?: ReturnType<typeof useShortcutKeys>;
-  buttonRef?: RefObject<View | null>;
-}) {
-  return (
-    <Tooltip delayDuration={300}>
-      <TooltipTrigger asChild>
-        <Pressable
-          ref={buttonRef}
-          style={styles.footerIconButton}
-          testID={testID}
-          nativeID={testID}
-          collapsable={false}
-          accessible
-          accessibilityLabel={label}
-          accessibilityRole="button"
-          onPress={onPress}
-        >
-          {({ hovered, pressed }) => (
-            <>
-              <SidebarFooterIconHighlight visible={pressed} />
-              <DensityIcon
-                icon={icon}
-                size="md"
-                sizeAdjustment={iconSizeAdjustment}
-                color={hovered ? "foreground" : "foregroundMuted"}
-              />
-            </>
-          )}
-        </Pressable>
-      </TooltipTrigger>
-      <TooltipContent side="top" align="center" offset={8} testID={`${testID}-tooltip`}>
-        <IconTooltipContent label={label} shortcutKeys={shortcutKeys} />
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
 function SidebarFooterHostPicker({
   label,
   onAddHost,
@@ -814,21 +732,6 @@ function SidebarFooterHostPicker({
   );
 }
 
-function IconTooltipContent({
-  label,
-  shortcutKeys,
-}: {
-  label: string;
-  shortcutKeys?: ReturnType<typeof useShortcutKeys>;
-}) {
-  return (
-    <View style={styles.tooltipRow}>
-      <Text style={styles.tooltipText}>{label}</Text>
-      {shortcutKeys ? <Shortcut chord={shortcutKeys} /> : null}
-    </View>
-  );
-}
-
 export function SidebarFooter({
   handleOpenProject,
   handleArchived,
@@ -860,7 +763,35 @@ export function SidebarFooter({
 }) {
   const newAgentKeys = useShortcutKeys("paseo/project.open");
   const settingsKeys = useShortcutKeys("paseo/settings.toggle");
-  const { footerInlineActions: inline, footerOverflowActions: overflow } = useLeadingRegionLayout();
+  const geometry = useLeadingRegionLayout();
+  const { arrangement } = useSidebarArrangement("wide");
+  const footerItems = shownSidebarItems(arrangement.footer);
+  const iconItems = footerItems.filter(
+    (item): item is PluginSidebarNavItem<"footer"> =>
+      item.kind === "plugin" && isPluginSidebarFooterIcon(item.group),
+  );
+  const iconKeys = iconItems.map((item) => item.key);
+  const layout = resolveSidebarFooterLayout({
+    rowWidth: geometry.footerRowWidth,
+    controlSize: geometry.footerControlSize,
+    rowPadding: FOOTER_ROW_PADDING,
+    actions: sidebarFooterActions({
+      usageItemShown: footerItems.some((item) => item.kind === "builtin" && item.id === "usage"),
+    }),
+    pluginActions: iconKeys,
+  });
+  const { inline, overflow }: { inline: readonly string[]; overflow: readonly string[] } = layout;
+  const iconItemsByKey = new Map(iconItems.map((item) => [item.key, item] as const));
+  const overflowEntries: SidebarFooterOverflowEntry[] = [];
+  for (const key of overflow) {
+    const pluginItem = iconItemsByKey.get(key);
+    if (pluginItem) {
+      overflowEntries.push({ kind: "plugin", item: pluginItem });
+    } else if (isSidebarFooterAction(key)) {
+      overflowEntries.push({ kind: "action", action: key });
+    }
+  }
+  const iconLineRef = useRef<View | null>(null);
   const isInline = (action: SidebarFooterAction) => inline.includes(action);
 
   // One line of icons: Add project, Usage (unless the Usage item above opens it), Hosts,
@@ -869,8 +800,16 @@ export function SidebarFooter({
   return (
     <UsageSidebarRoot>
       <View style={styles.footerContainer} testID="sidebar-footer">
-        <SidebarFooterRows onBeforeNavigate={onBeforeNavigate} />
-        <View style={styles.sidebarFooter} testID="sidebar-footer-bottom-line">
+        <SidebarFooterRows
+          visibleItems={footerItems.filter((item) => !iconKeys.includes(item.key))}
+          onBeforeNavigate={onBeforeNavigate}
+        />
+        <View
+          ref={iconLineRef}
+          collapsable={false}
+          style={styles.sidebarFooter}
+          testID="sidebar-footer-bottom-line"
+        >
           {isInline("add-project") ? (
             <FooterIconButton
               onPress={handleOpenProject}
@@ -905,11 +844,24 @@ export function SidebarFooter({
               icon={Archive}
             />
           ) : null}
+          {iconItems.map((item) =>
+            inline.includes(item.key) ? (
+              <PluginSidebarItem
+                key={item.key}
+                group={item.group}
+                section="footer"
+                presentation="icon"
+                fallbackAnchorRef={iconLineRef}
+                onBeforeNavigate={onBeforeNavigate}
+              />
+            ) : null,
+          )}
           <View style={styles.footerSpacer} />
           {isInline("help") ? <SidebarHelpMenu /> : null}
-          {overflow.length > 0 ? (
+          {overflowEntries.length > 0 ? (
             <SidebarFooterOverflowMenu
-              actions={overflow}
+              entries={overflowEntries}
+              onBeforePluginNavigate={onBeforeNavigate}
               labels={labels}
               onAddProject={handleOpenProject}
               onArchived={handleArchived}
@@ -956,10 +908,14 @@ const FOOTER_BUILTIN_ROWS: Record<BuiltinSidebarItemId<"footer">, ComponentType>
  * The footer rows in the user's `sidebarFooterItems` order: the Usage item and plugin rows. Each
  * row the user keeps on is there from the first frame, whatever its data.
  */
-function SidebarFooterRows({ onBeforeNavigate }: { onBeforeNavigate?: () => void }) {
-  const { arrangement } = useSidebarArrangement("wide");
+function SidebarFooterRows({
+  visibleItems,
+  onBeforeNavigate,
+}: {
+  visibleItems: readonly SidebarNavItem<"footer">[];
+  onBeforeNavigate?: () => void;
+}) {
   const rowsRef = useRef<View | null>(null);
-  const visibleItems = shownSidebarItems(arrangement.footer);
   if (visibleItems.length === 0) return null;
   return (
     <>
@@ -1115,22 +1071,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   footerRowsSpacer: {
     height: theme.borderWidth[1],
-  },
-  footerIconButton: {
-    width: density.iconButton,
-    height: density.iconButton,
-    alignItems: "center",
-    justifyContent: "center",
-    paddingVertical: theme.spacing[1],
-    paddingHorizontal: theme.spacing[1],
-  },
-  tooltipRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  tooltipText: {
-    fontSize: theme.fontSize.base,
-    color: theme.colors.popoverForeground,
   },
 }));
