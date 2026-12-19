@@ -1,10 +1,19 @@
 import type { WorkspaceRef } from "@/workspace/ref";
 import { createWorkspaceCommands, type WorkspaceCommands } from "./commands";
+import { createWorkspaceDialogs, type WorkspaceDialogs } from "./dialogs";
 import type { WorkspaceHostPort, WorkspaceScreenLive } from "./host";
+import { createScriptOperations, type ScriptOperations } from "./script-operations";
+import type { TerminalCreateView } from "./terminal-create-queue";
 
 export interface WorkspaceScreenModel {
   readonly workspace: WorkspaceRef;
   readonly commands: WorkspaceCommands;
+  /** Terminal creation as the mounted screen sees it. Requests go through `commands.create`. */
+  readonly terminals: TerminalCreateView;
+  /** The import sheet and tab rename dialog. Their state lives and dies with this workspace. */
+  readonly dialogs: WorkspaceDialogs;
+  /** Script, tunnel and restart operations. Their state lives and dies with this workspace. */
+  readonly scripts: ScriptOperations;
   /**
    * Publishes what the mounted screen's hooks know. Commands read it when they run. Returns the
    * unbind function, which only unbinds the same `live` object.
@@ -17,11 +26,52 @@ export function createWorkspaceScreenModel(
   workspace: WorkspaceRef,
   host: WorkspaceHostPort,
 ): WorkspaceScreenModel {
-  const { commands, bindScreen, dispose } = createWorkspaceCommands(workspace, host);
+  let screenLive: WorkspaceScreenLive | null = null;
+  const live = () => screenLive;
+  const { commands, terminals, dispose } = createWorkspaceCommands(workspace, host, live);
+  const dialogs = createWorkspaceDialogs(workspace, host, () => screenLive?.directory ?? null);
+  const scripts = createScriptOperations(workspace, host, commands.tabs);
   return {
     workspace,
     commands,
-    bindScreen,
-    dispose,
+    terminals: {
+      getSnapshot: terminals.getSnapshot,
+      subscribe: terminals.subscribe,
+      observe: terminals.observe,
+    },
+    dialogs: {
+      getSnapshot: dialogs.getSnapshot,
+      subscribe: dialogs.subscribe,
+      openImportSheet: dialogs.openImportSheet,
+      closeImportSheet: dialogs.closeImportSheet,
+      openRenameTab: dialogs.openRenameTab,
+      submitRenameTab: dialogs.submitRenameTab,
+      closeRenameTab: dialogs.closeRenameTab,
+    },
+    scripts: {
+      getSnapshot: scripts.getSnapshot,
+      subscribe: scripts.subscribe,
+      observe: scripts.observe,
+      start: scripts.start,
+      stop: scripts.stop,
+      restart: scripts.restart,
+      openTunnel: scripts.openTunnel,
+      closeTunnel: scripts.closeTunnel,
+      viewTerminal: scripts.viewTerminal,
+    },
+    bindScreen(next) {
+      screenLive = next;
+      return () => {
+        if (screenLive === next) {
+          screenLive = null;
+        }
+      };
+    },
+    dispose() {
+      screenLive = null;
+      dialogs.dispose();
+      scripts.dispose();
+      dispose();
+    },
   };
 }

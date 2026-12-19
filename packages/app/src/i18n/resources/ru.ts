@@ -2156,6 +2156,19 @@ export const ru: TranslationResources = {
       hostDisconnected: "Хост не подключён",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Изменить",
+      title: "Изменить профиль",
+      name: "Имя",
+      avatar: "Аватар",
+      chooseImage: "Выбрать изображение",
+      useInitials: "Использовать инициалы",
+      save: "Сохранить изменения",
+      saved: "Профиль обновлён",
+      imageTooLarge: "Изображение слишком большое",
+    },
+  },
   devices: {
     title: "Устройства",
     waysToConnect: "Способы подключения",
@@ -3073,6 +3086,11 @@ export const ru: TranslationResources = {
         pausedDescription:
           "Все уведомления, включая уведомления от плагинов, приостановлены на этом устройстве",
       },
+      hidePreviews: {
+        label: "Скрывать предпросмотр уведомлений",
+        description: "Отправлять общие push-уведомления без текста сообщений и команд",
+        info: "Мобильные push-уведомления проходят через серверы Expo и Google или Apple без шифрования. Включите этот параметр, чтобы код, промпты, пути и данные плагинов оставались на устройстве.",
+      },
       events: {
         title: "События",
         agentPermission: {
@@ -3107,6 +3125,9 @@ export const ru: TranslationResources = {
       legacyHostTitle: "Обновите хост для настроек push-уведомлений",
       legacyHostHint:
         "Обновите подключённые хосты для синхронизации настроек push-уведомлений с этого устройства",
+      legacyHidePreviewsHostTitle: "Обновите хост для скрытия предпросмотра",
+      legacyHidePreviewsHostHint:
+        "Обновите подключённые хосты, чтобы удалять предпросмотр из push-уведомлений до отправки с вашего компьютера",
       desktop: {
         title: "Система",
       },

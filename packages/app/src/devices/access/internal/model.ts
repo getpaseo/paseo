@@ -67,6 +67,8 @@ export interface DeviceView {
 export interface AccountView {
   id: string;
   label: string;
+  /** Names the account's image; null when it has none. */
+  avatarRevision: string | null;
   role: AccountRole;
   devices: DeviceView[];
   onlineCount: number;
@@ -172,8 +174,11 @@ function roleOfEntry(entry: Pick<AccessAccountEntry, "kind" | "permissions">): A
 function buildYourAccount(context: Context): AccountView {
   const { currentAccount, accounts } = context.access;
   const listed = accounts.find((entry) => entry.id === currentAccount.id);
+  // The directory is pushed on every edit; the status is only read again later.
   const entry: AccessAccountEntry = {
     ...currentAccount,
+    label: listed?.label ?? currentAccount.label,
+    avatarRevision: listed ? listed.avatarRevision : currentAccount.avatarRevision,
     permissions: [...currentAccount.permissions],
     credentials: listed?.credentials,
   };
@@ -193,6 +198,7 @@ function buildAccountView(
   return {
     id: entry.id,
     label: entry.label,
+    avatarRevision: entry.avatarRevision,
     role,
     devices,
     onlineCount: devices.filter((device) => device.presence === "online").length,

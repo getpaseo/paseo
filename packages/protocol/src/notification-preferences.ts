@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export interface NotificationPreferences {
   enabled: boolean;
+  hidePreviews: boolean;
   events: {
     agentPermission: boolean;
     agentError: boolean;
@@ -30,6 +31,7 @@ export const NotificationPluginsPreferencesSchema = z.object({
 
 export const NotificationPreferencesSchema = z.object({
   enabled: z.boolean().optional(),
+  hidePreviews: z.boolean().optional(),
   events: NotificationEventsPreferencesSchema.optional(),
   plugins: NotificationPluginsPreferencesSchema.optional(),
 });
@@ -38,6 +40,7 @@ export type NotificationPreferencesInput = z.infer<typeof NotificationPreference
 
 export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   enabled: true,
+  hidePreviews: false,
   events: {
     agentPermission: true,
     agentError: true,
@@ -60,6 +63,7 @@ export function normalizeNotificationPreferences(raw?: unknown): NotificationPre
   if (!raw || typeof raw !== "object") {
     return {
       enabled: DEFAULT_NOTIFICATION_PREFERENCES.enabled,
+      hidePreviews: DEFAULT_NOTIFICATION_PREFERENCES.hidePreviews,
       events: { ...DEFAULT_NOTIFICATION_PREFERENCES.events },
       plugins: {
         enabled: DEFAULT_NOTIFICATION_PREFERENCES.plugins.enabled,
@@ -70,6 +74,7 @@ export function normalizeNotificationPreferences(raw?: unknown): NotificationPre
 
   const candidate = raw as {
     enabled?: unknown;
+    hidePreviews?: unknown;
     events?: unknown;
     plugins?: unknown;
   };
@@ -98,6 +103,10 @@ export function normalizeNotificationPreferences(raw?: unknown): NotificationPre
       typeof candidate.enabled === "boolean"
         ? candidate.enabled
         : DEFAULT_NOTIFICATION_PREFERENCES.enabled,
+    hidePreviews:
+      typeof candidate.hidePreviews === "boolean"
+        ? candidate.hidePreviews
+        : DEFAULT_NOTIFICATION_PREFERENCES.hidePreviews,
     events: {
       agentPermission:
         typeof eventsCandidate.agentPermission === "boolean"

@@ -2103,6 +2103,19 @@ export const zhCN: TranslationResources = {
       hostDisconnected: "主机未连接",
     },
   },
+  accounts: {
+    profile: {
+      edit: "编辑",
+      title: "编辑个人资料",
+      name: "名称",
+      avatar: "头像",
+      chooseImage: "选择图片",
+      useInitials: "使用首字母",
+      save: "保存更改",
+      saved: "个人资料已更新",
+      imageTooLarge: "图片太大",
+    },
+  },
   devices: {
     title: "设备",
     waysToConnect: "连接方式",
@@ -2987,6 +3000,11 @@ export const zhCN: TranslationResources = {
         description: "在此设备上接收来自智能体、终端和插件的通知",
         pausedDescription: "此设备上的所有通知（包括插件通知）均已暂停",
       },
+      hidePreviews: {
+        label: "隐藏通知预览",
+        description: "发送不包含消息或命令文本的通用推送提醒",
+        info: "移动推送通知会以未加密方式经过 Expo 以及 Google 或 Apple 推送服务器。开启此项可将代码、提示词、路径和插件详情保留在本地设备上。",
+      },
       events: {
         title: "事件",
         agentPermission: {
@@ -3020,6 +3038,8 @@ export const zhCN: TranslationResources = {
       },
       legacyHostTitle: "更新主机以同步推送偏好",
       legacyHostHint: "更新已连接的主机，以同步此设备上的自定义推送通知偏好设置",
+      legacyHidePreviewsHostTitle: "更新主机以隐藏预览",
+      legacyHidePreviewsHostHint: "更新已连接的主机，以便推送通知在离开你的设备前移除预览内容",
       desktop: {
         title: "系统",
       },

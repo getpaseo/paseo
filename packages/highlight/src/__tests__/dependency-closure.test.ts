@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { builtinModules, createRequire } from "node:module";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -36,12 +37,13 @@ function packageNameOf(specifier: string): string {
   return specifier.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0];
 }
 
-function resolvePackageDir(name: string): string | null {
-  for (const base of [packageRoot, repoRoot]) {
-    const dir = path.join(base, "node_modules", name);
-    if (fs.existsSync(path.join(dir, "package.json"))) return dir;
+/** The installed package `name` as Node finds it from `fromDir`: the nearest `node_modules` up. */
+function resolvePackageDir(name: string, fromDir: string = packageRoot): string | null {
+  for (let dir = fromDir; ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, "node_modules", name);
+    if (fs.existsSync(path.join(candidate, "package.json"))) return candidate;
+    if (dir === path.dirname(dir)) return null;
   }
-  return null;
 }
 
 function readManifest(dir: string): Manifest {
@@ -108,30 +110,88 @@ function resolveFile(candidate: string): string | null {
 const IMPORT_PATTERN =
   /(?:\bfrom\s*|\bimport\s*|\brequire\s*\(\s*|\bimport\s*\(\s*)["']([^"'\s]+)["']/g;
 
-/** Bare specifiers reachable from a package's entry points, following its own relative imports. */
-function reachableImports(dir: string, manifest: Manifest): Map<string, string> {
+/**
+ * Walks the imports of `entries`, following relative imports within a package. With
+ * `intoDependencies`, it also enters each bare import's package as Node would resolve it from the
+ * importing file, so a package reached only through another package is found too.
+ * Returns each bare package reached, with the file that imported it first.
+ */
+function walkImports(entries: string[], intoDependencies: boolean): Map<string, string> {
   const bare = new Map<string, string>();
   const seen = new Set<string>();
-  const queue = entryFiles(dir, manifest);
+  const queue = [...entries];
 
   while (queue.length > 0) {
     const file = queue.shift() as string;
     if (seen.has(file)) continue;
     seen.add(file);
 
-    const source = fs.readFileSync(file, "utf8");
-    for (const match of source.matchAll(IMPORT_PATTERN)) {
+    for (const match of fs.readFileSync(file, "utf8").matchAll(IMPORT_PATTERN)) {
       const specifier = match[1];
       if (specifier.startsWith(".")) {
         const target = resolveFile(path.resolve(path.dirname(file), specifier));
         if (target) queue.push(target);
-      } else if (!specifier.startsWith("node:") && !builtins.has(specifier)) {
-        bare.set(packageNameOf(specifier), path.relative(repoRoot, file));
+        continue;
       }
+      if (specifier.startsWith("node:") || builtins.has(specifier)) continue;
+      const name = packageNameOf(specifier);
+      if (!bare.has(name)) bare.set(name, path.relative(repoRoot, file));
+      if (!intoDependencies) continue;
+      const dir = resolvePackageDir(name, path.dirname(file));
+      if (!dir) continue;
+      const target = resolveInPackage(specifier, dir, readManifest(dir));
+      // A walk that quietly stops at a package would pass for want of looking.
+      if (!target) throw new Error(`Cannot resolve ${specifier} (imported by ${file})`);
+      queue.push(target);
     }
   }
 
   return bare;
+}
+
+/** Bare specifiers reachable from a package's entry points, following its own relative imports. */
+function reachableImports(dir: string, manifest: Manifest): Map<string, string> {
+  return walkImports(entryFiles(dir, manifest), false);
+}
+
+/** The file a bare specifier enters its package through, by the package's `exports` map. */
+function resolveInPackage(specifier: string, dir: string, manifest: Manifest): string | null {
+  const subpath = `.${specifier.slice(packageNameOf(specifier).length)}`;
+  const declared = manifest.exports as Record<string, unknown> | string | undefined;
+  if (declared) {
+    // `exports` is either a map of subpaths, or the conditions of the package's main entry.
+    const exportsMap =
+      typeof declared === "object" && Object.keys(declared).every((key) => key.startsWith("."))
+        ? declared
+        : { ".": declared };
+    for (const [key, target] of Object.entries(exportsMap)) {
+      const star = key.indexOf("*");
+      if (star === -1 ? key !== subpath : !subpath.startsWith(key.slice(0, star))) continue;
+      const wildcard = star === -1 ? "" : subpath.slice(star);
+      const file = importTarget(target)?.replace("*", wildcard);
+      if (file) return resolveFile(path.resolve(dir, file));
+    }
+    return null;
+  }
+  if (subpath !== ".") return resolveFile(path.resolve(dir, subpath));
+  return entryFiles(dir, manifest)[0] ?? null;
+}
+
+/** The file Node's ESM loader takes from an export: the first condition it matches, in order. */
+const MATCHED_CONDITIONS = new Set(["node", "import", "default"]);
+
+function importTarget(target: unknown): string | null {
+  if (typeof target === "string") return target;
+  if (Array.isArray(target)) {
+    return target.map(importTarget).find((file) => file !== null) ?? null;
+  }
+  if (!target || typeof target !== "object") return null;
+  for (const [condition, branch] of Object.entries(target)) {
+    if (!MATCHED_CONDITIONS.has(condition)) continue;
+    const file = importTarget(branch);
+    if (file) return file;
+  }
+  return null;
 }
 
 function collectSourceFiles(dir: string): string[] {
@@ -219,5 +279,56 @@ describe("@getpaseo/highlight/themes boundary", () => {
       "lightHighlightColors",
       "resolveSyntaxColors",
     ]);
+  });
+
+  // The web editor brings its own CodeMirror. Reaching it from here would put the editor's DOM
+  // runtime (`@codemirror/view`, `style-mod`'s `new Function`) into the daemon, the CLI and the
+  // mobile and desktop-native bundles.
+  it.each(["dist/index.js", "dist/themes.js", "dist/grammars.js"])(
+    "reaches no CodeMirror editor runtime from %s",
+    (entry) => {
+      const reached = walkImports([path.join(packageRoot, entry)], true);
+
+      expect(
+        ["@codemirror/language", "@codemirror/view", "@codemirror/state", "style-mod"].filter(
+          (name) => reached.has(name),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("walks into dependencies, so the check above can fail", () => {
+    const reached = walkImports([path.join(packageRoot, "dist/index.js")], true);
+
+    expect(reached.has("@lezer/javascript")).toBe(true);
+    expect(reached.has("@codemirror/legacy-modes")).toBe(true);
+  });
+});
+
+describe("walkImports", () => {
+  it("finds a package reached only through another package, resolved from the importing file", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "walk-imports-"));
+    try {
+      const write = (file: string, content: string) => {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), content);
+      };
+      write("entry.js", 'import "pkg-a";\n');
+      write("node_modules/pkg-a/package.json", '{"exports":{"import":"./index.js"}}');
+      write("node_modules/pkg-a/index.js", 'import "pkg-b/sub";\n');
+      // Installed beside pkg-a, so only a lookup from pkg-a's own files finds it.
+      write(
+        "node_modules/pkg-a/node_modules/pkg-b/package.json",
+        '{"exports":{"./sub":"./sub.js"}}',
+      );
+      write("node_modules/pkg-a/node_modules/pkg-b/sub.js", 'import "style-mod";\n');
+
+      const entry = [path.join(root, "entry.js")];
+
+      expect([...walkImports(entry, false).keys()]).toEqual(["pkg-a"]);
+      expect([...walkImports(entry, true).keys()]).toEqual(["pkg-a", "pkg-b", "style-mod"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

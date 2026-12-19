@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
+import { FORMER_ACP_PROVIDER_IDS } from "./former-acp-providers.js";
 import { PluginSessionHistory } from "./plugin-session-history.js";
-import { resolve as resolvePath } from "node:path";
+import { join, resolve as resolvePath } from "node:path";
 import type { Logger } from "pino";
 import type { JsonValue, ProviderOptions } from "@getpaseo/protocol/agent-types";
 import type { ProviderInstallationInspection } from "@getpaseo/protocol/messages";
@@ -94,6 +96,12 @@ import type { RegisteredProviderDefinition } from "./provider-registry.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
+import {
+  createInProcessInstancePort,
+  createWorkerInstancePort,
+  type WorkerInstanceCall,
+  type WorkerInstanceMetadata,
+} from "./provider-instances/index.js";
 
 let cachedPluginClientInfo: ProviderClientInfo | null = null;
 
@@ -193,6 +201,16 @@ class ProviderExecutableNotFoundError extends Error {
   }
 }
 
+function userLocalBinDirs(env: Readonly<Record<string, string>>): string[] {
+  const home = (process.platform === "win32" ? env.USERPROFILE : env.HOME) || homedir();
+  const dirs: string[] = [];
+  if (process.platform !== "win32" && env.XDG_BIN_HOME) {
+    dirs.push(env.XDG_BIN_HOME);
+  }
+  if (home) dirs.push(join(home, ".local", "bin"));
+  return dirs;
+}
+
 class ProviderRuntime {
   private connection: ProviderConnection | null = null;
   connectedLaunch: ProviderLaunch | undefined;
@@ -234,10 +252,17 @@ class ProviderRuntime {
     if (launch.source !== "override") launch.args.unshift(...command.slice(1));
     const env = createProviderEnv({ runtimeSettings: this.runtimeSettings });
     launch.env = env;
+    const fallbackDirs =
+      launch.source !== "override" && this.runtimeSettings?.env?.PATH === undefined
+        ? userLocalBinDirs(env)
+        : undefined;
     return {
       launch,
       env,
-      availability: await checkProviderLaunchAvailable(launch, undefined, options),
+      availability: await checkProviderLaunchAvailable(launch, undefined, {
+        ...options,
+        fallbackDirs,
+      }),
     };
   }
 
@@ -1153,8 +1178,21 @@ function normalizeConnection(connection: ProviderConnection): ProviderConnection
   };
 }
 
+/**
+ * A plugin's registration as the daemon holds it. Instance hooks that run in the plugin's worker
+ * process arrive as the metadata the worker declared and a way to call it, not as functions.
+ */
+export type HostedProviderRegistration =
+  | (ProviderRegistration & { workerInstance?: undefined })
+  | (Omit<ProviderRegistration, "command" | "instance"> & {
+      command: NonNullable<ProviderRegistration["command"]>;
+      /** The hooks run in the worker, so the registration holds no hook functions of its own. */
+      instance?: undefined;
+      workerInstance: { metadata: WorkerInstanceMetadata; call: WorkerInstanceCall };
+    });
+
 interface AdaptedPluginProvider {
-  registration: ProviderRegistration;
+  registration: HostedProviderRegistration;
   client: PluginAgentClient;
   definition: RegisteredProviderDefinition;
   clients: Set<PluginAgentClient>;
@@ -1166,8 +1204,8 @@ export class PluginAgentClientRegistry {
 
   constructor(private readonly logger: Logger) {}
 
-  replace(registrations: readonly ProviderRegistration[]): void {
-    const incoming = new Map<string, ProviderRegistration>();
+  replace(registrations: readonly HostedProviderRegistration[]): void {
+    const incoming = new Map<string, HostedProviderRegistration>();
     for (const registration of registrations) {
       if (incoming.has(registration.id)) {
         throw new Error(`Duplicate plugin provider ID: ${registration.id}`);
@@ -1193,6 +1231,16 @@ export class PluginAgentClientRegistry {
           const configuredClient = new PluginAgentClient(registration, runtimeSettings);
           clients.add(configuredClient);
           return configuredClient;
+        },
+        (replaced) => {
+          if (!(replaced instanceof PluginAgentClient)) return;
+          // Sessions started under the old settings keep running; the client ends with the last.
+          replaced.whenIdle(() => {
+            clients.delete(replaced);
+            replaced.shutdown().catch((error: unknown) => {
+              this.logger.warn({ err: error, provider: id }, "Failed to stop a replaced client");
+            });
+          });
         },
       );
       this.providers.set(id, { registration, client, definition, clients });
@@ -1223,8 +1271,9 @@ export class PluginAgentClientRegistry {
 }
 
 function createPluginProviderDefinition(
-  registration: ProviderRegistration,
+  registration: HostedProviderRegistration,
   createClient: RegisteredProviderDefinition["createClient"],
+  retireClient: RegisteredProviderDefinition["retireClient"],
 ): RegisteredProviderDefinition {
   return {
     id: registration.id,
@@ -1238,7 +1287,9 @@ function createPluginProviderDefinition(
     defaultModeId: null,
     modes: [],
     supportsLaunchWrap: registration.launchWrap === true,
+    ...instancePortFactory(registration),
     createClient,
+    retireClient,
   };
 }
 
@@ -1247,12 +1298,33 @@ interface PendingChild {
   opened: Extract<ProviderEvent, { type: "session.opened" }>;
 }
 
+function instancePortFactory(
+  registration: HostedProviderRegistration,
+): Pick<RegisteredProviderDefinition, "createInstancePort"> {
+  const { workerInstance, instance } = registration;
+  if (workerInstance) {
+    return {
+      createInstancePort: (input) => createWorkerInstancePort({ ...input, ...workerInstance }),
+    };
+  }
+  if (instance) {
+    return {
+      createInstancePort: (input) => createInProcessInstancePort({ ...input, hooks: instance }),
+    };
+  }
+  return {};
+}
+
 class PluginAgentClient implements AgentClient {
   readonly provider: string;
   private readonly label: string;
   private readonly runtime: ProviderRuntime;
   private readonly rootsBySession = new Map<string, PluginAgentSession>();
+  // A session stays live across a rewind, while it has no root between its old and new binding.
+  private readonly liveSessions = new Set<PluginAgentSession>();
   private readonly pendingChildren: PendingChild[] = [];
+  private openingSessions = 0;
+  private whenIdleCallback: (() => void) | undefined;
 
   readonly catalogRefresh?: ProviderCatalogRefreshMode;
   readonly getCatalogCacheKey?: AgentClient["getCatalogCacheKey"];
@@ -1432,6 +1504,20 @@ class PluginAgentClient implements AgentClient {
     await this.runtime.unarchive(decodePersistence(handle));
   }
 
+  /** Run `done` once no session is open or opening, so ending the client ends nothing running. */
+  whenIdle(done: () => void): void {
+    this.whenIdleCallback = done;
+    this.runWhenIdle();
+  }
+
+  private runWhenIdle(): void {
+    const done = this.whenIdleCallback;
+    if (!done || this.openingSessions > 0) return;
+    if (this.liveSessions.size > 0 || this.pendingChildren.length > 0) return;
+    this.whenIdleCallback = undefined;
+    done();
+  }
+
   async shutdown(): Promise<void> {
     await this.runtime.close();
   }
@@ -1444,12 +1530,22 @@ class PluginAgentClient implements AgentClient {
     persist: boolean;
   }): Promise<PluginAgentSession> {
     const sessionId = randomUUID();
-    const bridge = await this.runtime.openSession({
-      sessionId,
-      config: mapSessionConfig(input.config, input.launchContext, input.persist),
-      persistence: input.persistence,
-      history: input.history,
-    });
+    this.openingSessions += 1;
+    let bridge: ProviderRuntimeSession;
+    try {
+      bridge = await this.runtime.openSession({
+        sessionId,
+        config: mapSessionConfig(input.config, input.launchContext, input.persist),
+        persistence: input.persistence,
+        history: input.history,
+      });
+    } catch (error) {
+      // No session will close to signal idleness, so a replaced client must be released here.
+      this.openingSessions -= 1;
+      this.runWhenIdle();
+      throw error;
+    }
+    this.openingSessions -= 1;
     const forget = () => {
       for (const [id, owner] of this.rootsBySession) {
         if (owner === session) this.rootsBySession.delete(id);
@@ -1463,7 +1559,11 @@ class PluginAgentClient implements AgentClient {
     const session = new PluginAgentSession(
       this.provider,
       bridge,
-      forget,
+      () => {
+        forget();
+        this.liveSessions.delete(session);
+        this.runWhenIdle();
+      },
       async (persistence, state, options) => {
         forget();
         return await this.runtime.openSession({
@@ -1489,6 +1589,7 @@ class PluginAgentClient implements AgentClient {
           }
         : undefined,
     );
+    this.liveSessions.add(session);
     bind(bridge);
     return session;
   }
@@ -2530,20 +2631,12 @@ function encodePersistence(persistence: ProviderPersistence): string {
   return `plugin:${JSON.stringify(persistence)}`;
 }
 
-// Providers whose agents were saved by the generic ACP provider before they became plugins.
-const FORMER_ACP_PROVIDERS = new Set<string>([
-  // COMPAT(gooseProvider): added in v0.17.0, remove after 2027-05-20 once legacy handles have migrated.
-  "goose",
-  // COMPAT(hermesProvider): added in v0.17.4, remove after 2027-05-23 once legacy handles have migrated.
-  "hermes",
-]);
-
 function decodePersistence(handle: AgentPersistenceHandle): ProviderPersistence {
   const fromMetadata = handle.metadata?.pluginProviderPersistence;
   if (fromMetadata !== undefined) {
     return ProviderPersistenceSchema.parse(fromMetadata);
   }
-  if (FORMER_ACP_PROVIDERS.has(handle.provider) && !handle.sessionId.startsWith("plugin:")) {
+  if (FORMER_ACP_PROVIDER_IDS.has(handle.provider) && !handle.sessionId.startsWith("plugin:")) {
     return { version: 1, data: { sessionId: handle.sessionId } };
   }
   return decodePersistenceId(handle.sessionId);

@@ -31,12 +31,12 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
   type ReactNode,
 } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { BackHandler, Text, View, type LayoutChangeEvent, type ViewProps } from "react-native";
-import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
@@ -122,10 +122,7 @@ import { getDesktopHost } from "@/desktop/host";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useOpenAgentTabLabels } from "@/subagents/use-open-agent-tab-labels";
 import { WorkspaceTabPresentationResolver } from "@/screens/workspace/workspace-tab-presentation";
-import {
-  useWorkspaceTabRename,
-  WorkspaceTabRenameModal,
-} from "@/screens/workspace/use-workspace-tab-rename";
+import { WorkspaceTabRenameModal } from "@/screens/workspace/workspace-tab-rename-modal";
 import {
   WorkspaceDesktopTabsRow,
   useWorkspaceNewTabKeyboardAction,
@@ -186,11 +183,7 @@ import type { PaneHost } from "@/panels/panel-manifest";
 import { WorkspaceActions } from "@/workspace/actions";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
-import type {
-  WorkspaceScreenModel,
-  WorkspaceTabCommands,
-  WorkspaceTabLaunchDestination,
-} from "@/workspace/screen-model";
+import type { WorkspaceScreenModel } from "@/workspace/screen-model";
 import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
 import { useCanReopenClosedWorkspaceTab, useClosingWorkspaceTabIds } from "@/workspace-tabs/close";
@@ -1013,84 +1006,6 @@ function shouldShowWorkspaceScreenHeader(input: {
   return !input.isFocusModeEnabled || input.isMobile;
 }
 
-interface WorkspaceTerminalTabActionsInput {
-  tabCommands: Pick<WorkspaceTabCommands, "open" | "replace">;
-  labels: {
-    workspacePathUnavailable: string;
-    terminalQueued: string;
-  };
-  toast: {
-    error: (message: string) => void;
-    show: (message: string) => void;
-  };
-}
-
-interface WorkspaceTerminalTabActions {
-  handleTerminalCreated: (input: {
-    terminalId: string;
-    destination: WorkspaceTabLaunchDestination;
-  }) => void;
-  handleScriptTerminalSelected: (terminalId: string) => void;
-  handleWorkspacePathUnavailable: () => void;
-  handleTerminalCreateQueued: () => void;
-  handleTerminalCreateFailed: (reason: string) => void;
-}
-
-function useWorkspaceTerminalTabActions({
-  tabCommands,
-  labels,
-  toast,
-}: WorkspaceTerminalTabActionsInput): WorkspaceTerminalTabActions {
-  const handleTerminalCreated = useCallback(
-    ({
-      terminalId,
-      destination,
-    }: {
-      terminalId: string;
-      destination: WorkspaceTabLaunchDestination;
-    }) => {
-      if (destination.kind === "replace") {
-        tabCommands.replace(destination.tabId, {
-          kind: "terminal",
-          terminalId,
-        });
-        return;
-      }
-      tabCommands.open(
-        { kind: "terminal", terminalId },
-        { placement: paneLocalPlacement(destination.paneId) },
-      );
-    },
-    [tabCommands],
-  );
-  const handleScriptTerminalSelected = useCallback(
-    (terminalId: string) => {
-      tabCommands.open({ kind: "terminal", terminalId }, { placement: FOCUSED_PANE_PLACEMENT });
-    },
-    [tabCommands],
-  );
-  const handleWorkspacePathUnavailable = useCallback(() => {
-    toast.error(labels.workspacePathUnavailable);
-  }, [labels.workspacePathUnavailable, toast]);
-  const handleTerminalCreateQueued = useCallback(() => {
-    toast.show(labels.terminalQueued);
-  }, [labels.terminalQueued, toast]);
-  const handleTerminalCreateFailed = useCallback(
-    (reason: string) => {
-      toast.error(reason);
-    },
-    [toast],
-  );
-
-  return {
-    handleTerminalCreated,
-    handleScriptTerminalSelected,
-    handleWorkspacePathUnavailable,
-    handleTerminalCreateQueued,
-    handleTerminalCreateFailed,
-  };
-}
-
 function useLastMainPane(input: {
   workspaceKey: string;
   layout: WorkspaceLayout | null;
@@ -1193,14 +1108,9 @@ function WorkspaceScreenContent({
   );
   const workspaceDirectory = workspaceDescriptor?.workspaceDirectory || null;
   const isMissingWorkspaceDirectory = Boolean(workspaceDescriptor) && !workspaceDirectory;
-  const [isImportSheetVisible, setIsImportSheetVisible] = useState(false);
+  const dialogs = useSyncExternalStore(model.dialogs.subscribe, model.dialogs.getSnapshot);
+  const { openImportSheet, closeImportSheet, openRenameTab } = model.dialogs;
   const canOpenImportSheet = [client, isConnected, workspaceDirectory].every(Boolean);
-  const openImportSheet = useCallback(() => {
-    setIsImportSheetVisible(true);
-  }, []);
-  const closeImportSheet = useCallback(() => {
-    setIsImportSheetVisible(false);
-  }, []);
 
   useEffect(() => {
     if (
@@ -1260,32 +1170,14 @@ function WorkspaceScreenContent({
     workspaceAgentVisibilityEqual,
   );
 
+  const scriptOperations = useSyncExternalStore(model.scripts.subscribe, model.scripts.getSnapshot);
+  const viewScriptTerminal = model.scripts.viewTerminal;
   const {
-    handleTerminalCreated,
-    handleScriptTerminalSelected,
-    handleWorkspacePathUnavailable,
-    handleTerminalCreateQueued,
-    handleTerminalCreateFailed,
-  } = useWorkspaceTerminalTabActions({
-    tabCommands: commands.tabs,
-    labels: {
-      workspacePathUnavailable: t("workspace.header.toasts.workspacePathUnavailable"),
-      terminalQueued: t("workspace.header.toasts.terminalQueued"),
-    },
-    toast,
-  });
-  const queryClient = useQueryClient();
-  const {
-    createMutation: createTerminalMutation,
-    createTerminal,
-    handleScriptTerminalStarted,
-    handleViewScriptTerminal,
+    canCreateNow: canCreateTerminalNow,
     hasSettled: terminalsSettledForTabs,
     knownTerminalIds,
     liveTerminalIds,
-    pendingCreateInput: pendingTerminalCreateInput,
     query: terminalsQuery,
-    queryKey: terminalsQueryKey,
     standaloneTerminalIds,
   } = useWorkspaceTerminals({
     client,
@@ -1295,20 +1187,41 @@ function WorkspaceScreenContent({
     normalizedWorkspaceId,
     workspaceDirectory,
     workspaceScripts,
-    hasHydratedWorkspaces,
-    isMissingWorkspaceDirectory,
-    onTerminalCreated: handleTerminalCreated,
-    onScriptTerminalSelected: handleScriptTerminalSelected,
-    onWorkspacePathUnavailable: handleWorkspacePathUnavailable,
-    onTerminalCreateQueued: handleTerminalCreateQueued,
-    onTerminalCreateFailed: handleTerminalCreateFailed,
+    pendingScriptTerminalIds: scriptOperations.pendingTerminalIds,
   });
+  const terminalCreate = useSyncExternalStore(
+    model.terminals.subscribe,
+    model.terminals.getSnapshot,
+  );
+  const isTerminalCreateActive = terminalCreate.tag !== "idle";
+  const terminalCreateDirectoryUnavailable = hasHydratedWorkspaces && isMissingWorkspaceDirectory;
+  const terminalCreateDirectory = canCreateTerminalNow ? workspaceDirectory : null;
+  useEffect(
+    () =>
+      model.terminals.observe({
+        readyDirectory: terminalCreateDirectory,
+        directoryUnavailable: terminalCreateDirectoryUnavailable,
+      }),
+    [model, terminalCreateDirectory, terminalCreateDirectoryUnavailable],
+  );
+  const terminalsListedAt = terminalsQuery.dataUpdatedAt;
+  useEffect(
+    () =>
+      model.scripts.observe({
+        scripts: workspaceScripts,
+        terminals: {
+          directory: workspaceDirectory,
+          liveIds: liveTerminalIds,
+          listedAt: terminalsListedAt,
+        },
+      }),
+    [model, workspaceScripts, workspaceDirectory, liveTerminalIds, terminalsListedAt],
+  );
   const scriptActions = useWorkspaceScriptActions({
+    operations: model.scripts,
+    operationsState: scriptOperations,
     client,
     serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
-    scripts: workspaceScripts,
-    onScriptTerminalStarted: handleScriptTerminalStarted,
   });
 
   const { checkoutQuery, isCheckoutStatusLoading } = useWorkspaceCheckoutStatus({
@@ -1582,16 +1495,14 @@ function WorkspaceScreenContent({
         terminalsSettled: terminalsSettledForTabs,
         knownTerminalIds,
         standaloneTerminalIds,
-        hasActivePendingTerminalCreate:
-          createTerminalMutation.isPending || pendingTerminalCreateInput !== null,
+        hasActivePendingTerminalCreate: isTerminalCreateActive,
         hasActivePendingDraftCreate: hasActivePendingDraftCreateInWorkspace,
       }),
     );
   }, [
     agentsHydratedForTabs,
     hasHydratedWorkspaceLayoutStore,
-    pendingTerminalCreateInput,
-    createTerminalMutation.isPending,
+    isTerminalCreateActive,
     isRouteFocused,
     normalizedServerId,
     pendingByDraftId,
@@ -1683,14 +1594,6 @@ function WorkspaceScreenContent({
   ]);
 
   const [effectiveHoveredCloseTabKey, setHoveredCloseTabKey] = useHoveredCloseTabKey(uiTabs);
-  const { handleRenameTab, renamingTab, handleRenameModalSubmit, handleRenameModalClose } =
-    useWorkspaceTabRename({
-      client,
-      normalizedServerId,
-      queryClient,
-      terminalsData: terminalsQuery.data,
-      terminalsQueryKey,
-    });
 
   const activeTabKey = useMemo(() => activeTabId ?? "", [activeTabId]);
   useDesktopBrowserNewTabRequests({
@@ -1716,9 +1619,8 @@ function WorkspaceScreenContent({
         branchName: currentBranchName,
         providers: daemonProviders,
         openInSidePane,
-        createTerminal,
       }),
-    [model, workspaceDirectory, currentBranchName, daemonProviders, openInSidePane, createTerminal],
+    [model, workspaceDirectory, currentBranchName, daemonProviders, openInSidePane],
   );
 
   const handleReloadAgent = useCallback(
@@ -2026,7 +1928,7 @@ function WorkspaceScreenContent({
             actions={scriptActions}
             scripts={workspaceDescriptor.scripts}
             liveTerminalIds={liveTerminalIds}
-            onViewTerminal={handleViewScriptTerminal}
+            onViewTerminal={viewScriptTerminal}
             onOpenUrlInBrowserTab={commands.create.browserUrl}
             hideLabels
           />
@@ -2061,7 +1963,7 @@ function WorkspaceScreenContent({
       activeFileLocation,
       liveTerminalIds,
       scriptActions,
-      handleViewScriptTerminal,
+      viewScriptTerminal,
       explorerControls.headerAction,
       workspaceActionsInBar,
       isMobile,
@@ -2072,20 +1974,16 @@ function WorkspaceScreenContent({
     () => shouldShowWorkspaceScreenHeader({ isFocusModeEnabled, isMobile }),
     [isFocusModeEnabled, isMobile],
   );
-  const createTerminalDisabled = useMemo(
-    () => createTerminalMutation.isPending || pendingTerminalCreateInput !== null,
-    [createTerminalMutation.isPending, pendingTerminalCreateInput],
-  );
   const showCreateBrowserTab = commands.create.isBrowserSupported();
   const newTabLauncher = useMemo<NewTabLauncher>(
     () => ({
       showChanges: isGitCheckout,
       showPullRequest: hasPullRequest,
       showBrowser: showCreateBrowserTab,
-      terminalDisabled: createTerminalDisabled,
+      terminalDisabled: isTerminalCreateActive,
       launch: commands.create.launch,
     }),
-    [commands, createTerminalDisabled, hasPullRequest, isGitCheckout, showCreateBrowserTab],
+    [commands, isTerminalCreateActive, hasPullRequest, isGitCheckout, showCreateBrowserTab],
   );
   const focusedPaneIdOrUndefined = useMemo(() => focusedPaneId ?? undefined, [focusedPaneId]);
   const workspaceFloatingPanelPortalHostName = `${WORKSPACE_FLOATING_PANEL_PORTAL_HOST_PREFIX}:${workspaceKey}`;
@@ -2138,10 +2036,10 @@ function WorkspaceScreenContent({
       actions: scriptActions,
       scripts: workspaceScripts,
       liveTerminalIds,
-      onViewTerminal: handleViewScriptTerminal,
+      onViewTerminal: viewScriptTerminal,
       onOpenUrlInBrowserTab: commands.create.browserUrl,
     }),
-    [commands, workspaceScripts, liveTerminalIds, scriptActions, handleViewScriptTerminal],
+    [commands, workspaceScripts, liveTerminalIds, scriptActions, viewScriptTerminal],
   );
   const renderWorkspaceTabSwitcher = useCallback(
     ({
@@ -2156,14 +2054,14 @@ function WorkspaceScreenContent({
           activeTabKey={headerActiveTabKey}
           workspace={workspace}
           onSelectSwitcherTab={commands.tabs.reveal}
-          createTerminalDisabled={createTerminalDisabled}
+          createTerminalDisabled={isTerminalCreateActive}
           onCreateDraftTab={commands.create.draft}
           onCreateTerminal={commands.create.terminal}
           onCopyResumeCommand={commands.copy.resumeCommand}
           onCopyAgentId={commands.copy.agentId}
           onCopyTerminalId={commands.copy.terminalId}
           onReloadAgent={handleReloadAgent}
-          onRenameTab={handleRenameTab}
+          onRenameTab={openRenameTab}
           onCloseTab={commands.tabs.close}
           onCloseTabsAbove={actions.closeAbove}
           onCloseTabsBelow={actions.closeBelow}
@@ -2171,7 +2069,7 @@ function WorkspaceScreenContent({
         />
       );
     },
-    [workspace, commands, createTerminalDisabled, handleReloadAgent, handleRenameTab],
+    [workspace, commands, isTerminalCreateActive, handleReloadAgent, openRenameTab],
   );
   // Without a pane's tabs (above a split) the header carries workspace controls only: split panes
   // keep their tab rails.
@@ -2200,7 +2098,7 @@ function WorkspaceScreenContent({
             currentBranchName={currentBranchName}
             showWorkspaceSetup={showWorkspaceSetup}
             showCreateBrowserTab={showCreateBrowserTab}
-            createTerminalDisabled={createTerminalDisabled}
+            createTerminalDisabled={isTerminalCreateActive}
             canReopenClosedTab={canReopenClosedTab}
             onReopenClosedTab={commands.tabs.reopenClosed}
             importAgentDisabled={!canOpenImportSheet}
@@ -2224,7 +2122,7 @@ function WorkspaceScreenContent({
       canOpenImportSheet,
       canReopenClosedTab,
       compactHeaderScripts,
-      createTerminalDisabled,
+      isTerminalCreateActive,
       currentBranchName,
       handleOpenSetupTab,
       commands,
@@ -2283,7 +2181,7 @@ function WorkspaceScreenContent({
         onCopyAgentId={commands.copy.agentId}
         onCopyTerminalId={commands.copy.terminalId}
         onReloadAgent={handleReloadAgent}
-        onRenameTab={handleRenameTab}
+        onRenameTab={openRenameTab}
         buildPaneContentModel={buildDesktopPaneContentModel}
       />
     );
@@ -2305,7 +2203,7 @@ function WorkspaceScreenContent({
     setHoveredCloseTabKey,
     closingTabIds,
     handleReloadAgent,
-    handleRenameTab,
+    openRenameTab,
     buildDesktopPaneContentModel,
   ]);
   const rendersDesktopSplitContent = desktopSplitContent !== null;
@@ -2359,7 +2257,7 @@ function WorkspaceScreenContent({
               onCopyAgentId={commands.copy.agentId}
               onCopyTerminalId={commands.copy.terminalId}
               onReloadAgent={handleReloadAgent}
-              onRenameTab={handleRenameTab}
+              onRenameTab={openRenameTab}
               onCloseTabsToLeft={commands.tabs.closeToLeft}
               onCloseTabsToRight={commands.tabs.closeToRight}
               onCloseOtherTabs={commands.tabs.closeOthers}
@@ -2388,7 +2286,7 @@ function WorkspaceScreenContent({
     setHoveredCloseTabKey,
     commands,
     handleReloadAgent,
-    handleRenameTab,
+    openRenameTab,
     handleReorderTabsInFocusedPane,
     desktopFocusModeEnabled,
     toggleFocusMode,
@@ -2434,7 +2332,7 @@ function WorkspaceScreenContent({
         onCopyAgentId={commands.copy.agentId}
         onCopyTerminalId={commands.copy.terminalId}
         onReloadAgent={handleReloadAgent}
-        onRenameTab={handleRenameTab}
+        onRenameTab={openRenameTab}
         onExitFocusMode={toggleFocusMode}
         buildPaneContentModel={buildDesktopPaneContentModel}
         headerAction={explorerControls.dockAction}
@@ -2458,7 +2356,7 @@ function WorkspaceScreenContent({
     effectiveHoveredCloseTabKey,
     setHoveredCloseTabKey,
     handleReloadAgent,
-    handleRenameTab,
+    openRenameTab,
     toggleFocusMode,
     buildDesktopPaneContentModel,
     explorerControls.dockAction,
@@ -2541,7 +2439,7 @@ function WorkspaceScreenContent({
           <FloatingPanelPortalHost name={workspaceFloatingPanelPortalHostName} />
         </WorkspacePanelSurface>
         <ImportSessionSheet
-          visible={isRouteFocused && isImportSheetVisible}
+          visible={isRouteFocused && dialogs.isImportSheetOpen}
           client={client}
           serverId={normalizedServerId}
           cwd={workspaceDirectory}
@@ -2551,9 +2449,9 @@ function WorkspaceScreenContent({
           onImported={navigateToImportedAgent}
         />
         <WorkspaceTabRenameModal
-          renamingTab={isRouteFocused ? renamingTab : null}
-          onSubmit={handleRenameModalSubmit}
-          onClose={handleRenameModalClose}
+          renamingTab={isRouteFocused ? dialogs.renamingTab : null}
+          onSubmit={model.dialogs.submitRenameTab}
+          onClose={model.dialogs.closeRenameTab}
         />
       </View>
     </RenderProfile>
@@ -2592,7 +2490,7 @@ function WorkspaceScreenContent({
         isGitCheckout={isGitCheckout}
         showWorkspaceSetup={showWorkspaceSetup}
         openSetupTab={handleOpenSetupTab}
-        renameTab={handleRenameTab}
+        renameTab={openRenameTab}
         reloadAgent={handleReloadAgent}
         copyFilePath={fileActions.copyPath}
         revealFileInFiles={fileActions.revealInFiles}

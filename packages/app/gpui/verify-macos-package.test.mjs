@@ -15,6 +15,7 @@ import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
+  applyMacosInfoPlist,
   renderLinuxLauncher,
   resolveConfiguredAppIcon,
   stageLinuxDesktopAssets,
@@ -25,6 +26,7 @@ import {
   DEFAULT_CLI_ICON_PNG_PATH,
   readBundleInfoPlist,
   verifyMacosAppIcon,
+  verifyMacosMicrophoneAccess,
 } from "./verify-macos-package.mjs";
 
 const gpuiDir = fileURLToPath(new URL(".", import.meta.url));
@@ -103,7 +105,18 @@ function createFakeMacosApp(
   return { appPath, info };
 }
 
-test("GPUI desktop config resolves canonical Paseo icons on macOS and Linux via CLI loader", async () => {
+// The CLI's own loader, so these tests read desktop.json the way packaging does.
+// Entitlement plists here are flat `<key>` / `<true/>` pairs; comments do not grant anything.
+function parseBooleanEntitlements(xml) {
+  const entitlements = {};
+  const uncommented = xml.replace(/<!--[\s\S]*?-->/g, "");
+  for (const [, key, value] of uncommented.matchAll(/<key>([^<]+)<\/key>\s*<(true|false)\s*\/>/g)) {
+    entitlements[key] = value === "true";
+  }
+  return entitlements;
+}
+
+async function loadGpuiDesktopConfig(platform) {
   const cliConfigModule = path.join(
     gpuiDir,
     "node_modules/@react-native-gpui/cli/src/desktop-config.js",
@@ -112,10 +125,13 @@ test("GPUI desktop config resolves canonical Paseo icons on macOS and Linux via 
     existsSync(cliConfigModule),
     `Missing ${cliConfigModule}; run npm run gpui:install before running GPUI packaging tests`,
   );
-
   const { loadDesktopConfig } = await import(pathToFileURL(cliConfigModule).href);
-  const macConfig = loadDesktopConfig(gpuiDir, "darwin");
-  const linuxConfig = loadDesktopConfig(gpuiDir, "linux");
+  return loadDesktopConfig(gpuiDir, platform);
+}
+
+test("GPUI desktop config resolves canonical Paseo icons on macOS and Linux via CLI loader", async () => {
+  const macConfig = await loadGpuiDesktopConfig("darwin");
+  const linuxConfig = await loadGpuiDesktopConfig("linux");
   assert.equal(
     path.resolve(gpuiDir, "desktop", macConfig.icon),
     path.join(repoRoot, "packages/desktop/assets/icon.icns"),
@@ -150,6 +166,64 @@ test("GPUI desktop config resolves canonical Paseo icons on macOS and Linux via 
     rmSync(brokenProject, { recursive: true, force: true });
   }
 });
+
+test("GPUI macOS config declares microphone access for the packaged app", async () => {
+  const macConfig = await loadGpuiDesktopConfig("darwin");
+  assert.match(macConfig.bundle.macos.infoPlist.NSMicrophoneUsageDescription, /\S/);
+
+  // Developer ID signing (nightly) uses the first plist; the ad-hoc DMG uses the second.
+  for (const name of ["entitlements.mac.plist", "entitlements.mac.adhoc.plist"]) {
+    const entitlements = parseBooleanEntitlements(
+      readFileSync(path.join(gpuiDir, "desktop", name), "utf8"),
+    );
+    assert.equal(
+      entitlements["com.apple.security.device.audio-input"],
+      true,
+      `${name} must grant the audio-input entitlement`,
+    );
+  }
+});
+
+test("verifyMacosMicrophoneAccess requires the usage description and the audio-input entitlement", () => {
+  const entitlements = { "com.apple.security.device.audio-input": true };
+  const info = { NSMicrophoneUsageDescription: "Paseo uses the microphone to dictate." };
+  verifyMacosMicrophoneAccess(info, entitlements);
+
+  assert.throws(
+    () => verifyMacosMicrophoneAccess({}, entitlements),
+    /NSMicrophoneUsageDescription/,
+  );
+  assert.throws(
+    () => verifyMacosMicrophoneAccess({ NSMicrophoneUsageDescription: "  " }, entitlements),
+    /NSMicrophoneUsageDescription/,
+  );
+  assert.throws(() => verifyMacosMicrophoneAccess(info, {}), /audio-input/);
+  assert.throws(
+    () => verifyMacosMicrophoneAccess(info, { "com.apple.security.device.audio-input": false }),
+    /audio-input/,
+  );
+});
+
+test(
+  "applyMacosInfoPlist merges the desktop.json Info.plist keys into the bundle",
+  { skip: process.platform !== "darwin" },
+  async () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-mac-info-plist-"));
+    try {
+      const app = createFakeMacosApp(tempDir);
+      assert.equal(readBundleInfoPlist(app.appPath).NSMicrophoneUsageDescription, undefined);
+
+      await applyMacosInfoPlist(app.appPath);
+
+      const info = readBundleInfoPlist(app.appPath);
+      const configured = (await loadGpuiDesktopConfig("darwin")).bundle.macos.infoPlist;
+      assert.equal(info.NSMicrophoneUsageDescription, configured.NSMicrophoneUsageDescription);
+      assert.equal(info.CFBundleIdentifier, "sh.paseo.gpui");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("verifyMacosAppIcon accepts canonical Paseo .icns (with and without Assets.car)", () => {
   const tempDir = mkdtempSync(path.join(os.tmpdir(), "paseo-gpui-mac-icon-ok-"));

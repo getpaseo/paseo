@@ -7,6 +7,13 @@ import type {
   TunnelTarget,
 } from "@getpaseo/plugin/server";
 import { UsageScopeSchema, type UsageScope } from "@getpaseo/plugin/server/usage";
+import {
+  WORKER_INSTANCE_OPERATIONS,
+  WorkerInstanceRequestSchema,
+  type WorkerInstanceMetadata,
+  type WorkerInstanceRequest,
+} from "../agent/provider-instances/worker.js";
+import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
 import type {
   ProviderCatalogOptions,
   ProviderCatalogRefreshMode,
@@ -32,14 +39,13 @@ import {
   type AuthSource,
 } from "@getpaseo/protocol/messages";
 
-export interface PluginProviderMetadata {
+interface PluginProviderMetadataBase {
   requiresConfiguration?: boolean;
   catalogRefresh?: ProviderCatalogRefreshMode;
   authentication?: { sourceId: string; credentialType?: string };
   hasCatalogCacheKey?: boolean;
   hasStatus?: boolean;
   installation?: PluginProviderInstallationMetadata;
-  command?: readonly [string, ...string[]];
   launchWrap?: boolean;
   id: string;
   label: string;
@@ -47,6 +53,15 @@ export interface PluginProviderMetadata {
   iconPath?: string;
   docsUrl?: string;
 }
+
+type PluginProviderCommand = readonly [string, ...string[]];
+
+/** Instance hooks travel with the command their arguments are added to, as in `ProviderRegistration`. */
+export type PluginProviderMetadata = PluginProviderMetadataBase &
+  (
+    | { command?: PluginProviderCommand; instance?: undefined }
+    | { command: PluginProviderCommand; instance: WorkerInstanceMetadata }
+  );
 
 export interface PluginProviderInstallationMetadata {
   installUrl?: string;
@@ -168,6 +183,12 @@ export type PluginProcessRequest =
       requestId: string;
       providerId: string;
       request: ProviderStatusRequest;
+    }
+  | {
+      type: "provider.instance";
+      requestId: string;
+      providerId: string;
+      request: WorkerInstanceRequest;
     }
   | {
       type: "provider.installation.inspect" | "provider.installation.update";
@@ -314,32 +335,52 @@ const pluginAuthenticationSourceMetadataSchema = AuthSourceSchema.omit({ status:
   credentialBindingKey: z.string().min(1).optional(),
 });
 
-const providerMetadataSchema = z
-  .object({
-    id: z.string().min(1),
-    label: z.string().min(1),
-    description: z.string().optional(),
-    iconPath: z.string().optional(),
-    docsUrl: z.string().optional(),
-    requiresConfiguration: z.boolean().optional(),
-    catalogRefresh: ProviderCatalogRefreshModeSchema.optional(),
-    authentication: AuthenticationLinkSchema.optional(),
-    hasCatalogCacheKey: z.boolean().optional(),
-    hasStatus: z.boolean().optional(),
-    installation: z
-      .object({
-        installUrl: z.string().optional(),
-        updateUrl: z.string().optional(),
-        hasInspect: z.boolean(),
-        hasCheckForUpdates: z.boolean(),
-        hasUpdate: z.boolean().optional(),
-      })
-      .strict()
-      .optional(),
-    command: z.tuple([z.string().min(1)], z.string()).optional(),
-    launchWrap: z.boolean().optional(),
-  })
-  .strict();
+const providerMetadataFields = {
+  id: z.string().min(1),
+  label: z.string().min(1),
+  description: z.string().optional(),
+  iconPath: z.string().optional(),
+  docsUrl: z.string().optional(),
+  requiresConfiguration: z.boolean().optional(),
+  catalogRefresh: ProviderCatalogRefreshModeSchema.optional(),
+  authentication: AuthenticationLinkSchema.optional(),
+  hasCatalogCacheKey: z.boolean().optional(),
+  hasStatus: z.boolean().optional(),
+  installation: z
+    .object({
+      installUrl: z.string().optional(),
+      updateUrl: z.string().optional(),
+      hasInspect: z.boolean(),
+      hasCheckForUpdates: z.boolean(),
+      hasUpdate: z.boolean().optional(),
+    })
+    .strict()
+    .optional(),
+  launchWrap: z.boolean().optional(),
+};
+const providerCommandSchema = z.tuple([z.string().min(1)], z.string());
+// Instance hooks arrive with the command their arguments are added to.
+const providerMetadataSchema = z.union([
+  z
+    .object({
+      ...providerMetadataFields,
+      command: providerCommandSchema,
+      instance: z
+        .object({
+          fields: z.array(ProviderConfigFieldSchema).optional(),
+          operations: z.array(z.enum(WORKER_INSTANCE_OPERATIONS)),
+        })
+        .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      ...providerMetadataFields,
+      command: providerCommandSchema.optional(),
+      instance: z.undefined().optional(),
+    })
+    .strict(),
+]);
 const usageSourceMetadataSchema = z
   .object({
     id: z.string().min(1),
@@ -451,6 +492,14 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         appVersion: z.string(),
         pluginDirectory: z.string(),
         settingsDirectory: z.string().optional(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.instance"),
+        requestId: z.string().min(1),
+        providerId: z.string().min(1),
+        request: WorkerInstanceRequestSchema,
       })
       .strict(),
     z
