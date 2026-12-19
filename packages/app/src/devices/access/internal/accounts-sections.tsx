@@ -115,7 +115,7 @@ export function SharedAccessSection({
   nowMs: number;
   actions: AccountsSectionActions;
   /** Offers `Add device` on each shared account. Without it the button is not drawn. */
-  onAddDeviceForAccount?: (account: AccountView) => void;
+  onAddDeviceForAccount?: (accountId: string) => void;
 }) {
   const { t } = useTranslation();
   if (accounts.length === 0 && invitations.length === 0) return null;
@@ -190,7 +190,7 @@ function AccountRow({
   defaultExpanded?: boolean;
   /** Shared accounts can be extended and revoked as a whole; your own account cannot. */
   manageable?: boolean;
-  onAddDevice?: (account: AccountView) => void;
+  onAddDevice?: (accountId: string) => void;
 }) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
@@ -286,11 +286,11 @@ function AccountActionsRow({
   onRevokeAccess,
 }: {
   account: AccountView;
-  onAddDevice?: (account: AccountView) => void;
+  onAddDevice?: (accountId: string) => void;
   onRevokeAccess?: AccountsSectionActions["revokeAccount"];
 }) {
   const { t } = useTranslation();
-  const handleAddDevice = useCallback(() => onAddDevice?.(account), [account, onAddDevice]);
+  const handleAddDevice = useCallback(() => onAddDevice?.(account.id), [account.id, onAddDevice]);
   const handleRevokeAccess = useCallback(() => {
     void onRevokeAccess?.(account);
   }, [account, onRevokeAccess]);

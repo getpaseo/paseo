@@ -13,8 +13,8 @@ import {
   type AccessSnapshot,
   type DevicesScreenInput,
   type DevicesScreenModel,
-  type LiveClients,
 } from "./model";
+import type { LiveClients } from "@/devices/live-clients";
 
 const NOW = Date.parse("2026-12-19T12:00:00Z");
 const OWNER_PERMISSIONS = [...ACCESS_PERMISSION_PRESETS.owner];
@@ -169,7 +169,7 @@ describe("screen mode", () => {
         },
         accounts: [account("alex", [credential("mac", "alex")])],
       }),
-      clients: { status: "unavailable" },
+      clients: { status: "unavailable", reason: "forbidden" },
     });
     expect(model).toMatchObject({ mode: "collaborator", yourAccount: { id: "alex" } });
   });
@@ -317,14 +317,15 @@ describe("device presence", () => {
     ]);
   });
 
-  it.each<LiveClients>([{ status: "unavailable" }, { status: "loading" }, { status: "error" }])(
-    "is unknown, never offline, while clients are %j",
-    (clients) => {
-      const result = devices(clients);
-      expect(result.find((device) => device.credentialId === "phone")?.presence).toBe("unknown");
-      expect(result.find((device) => device.credentialId === "mac")?.presence).toBe("online");
-    },
-  );
+  it.each<LiveClients>([
+    { status: "unavailable", reason: "forbidden" },
+    { status: "loading" },
+    { status: "error", message: "lost" },
+  ])("is unknown, never offline, while clients are %j", (clients) => {
+    const result = devices(clients);
+    expect(result.find((device) => device.credentialId === "phone")?.presence).toBe("unknown");
+    expect(result.find((device) => device.credentialId === "mac")?.presence).toBe("online");
+  });
 });
 
 describe("pending invitations", () => {
@@ -417,8 +418,8 @@ describe("turning protection on", () => {
 
   it.each([
     [{ status: "loading" }, "loading"],
-    [{ status: "error" }, "error"],
-    [{ status: "unavailable" }, "error"],
+    [{ status: "error", message: "lost" }, "error"],
+    [{ status: "unavailable", reason: "unsupported" }, "error"],
   ] satisfies [LiveClients, string][])(
     "promises nobody anything while clients are %j",
     (clients, status) => {

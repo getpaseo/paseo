@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { DaemonRpcError, type AccessAccountsSnapshot } from "@getpaseo/client";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AccessMode } from "@getpaseo/protocol/access";
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import { useFetchQuery } from "@/data/query";
 import { getAppDeviceKeyStore } from "@/devices/device-key-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
@@ -46,7 +47,7 @@ export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-interface Directory {
+export interface Directory {
   /** The connection this snapshot arrived on. A reconnect can sign in as another account. */
   epoch: number;
   snapshot: AccessAccountsSnapshot | null;
@@ -78,6 +79,53 @@ export function resolveAccessState(sources: AccessSources): DaemonAccessState {
     accounts: directory.snapshot.accounts,
     invitations: directory.snapshot.invitations,
     directoryReceivedAtMs: directory.receivedAtMs,
+  };
+}
+
+/** The part of the host client that streams the accounts directory. */
+export interface DirectorySource {
+  observeAccessAccounts(): {
+    subscribe(handlers: {
+      snapshot(snapshot: AccessAccountsSnapshot): void;
+      update(message: SessionOutboundMessage): void;
+      error(cause: unknown): void;
+    }): () => void;
+    ready: Promise<unknown>;
+    release(): Promise<unknown> | void;
+  };
+}
+
+/**
+ * Streams the directory of one connection, tagging every answer with that connection's epoch. After
+ * the returned function runs nothing is published, so a late answer of a closed connection never
+ * lands on the next one.
+ */
+export function watchDirectory(
+  source: DirectorySource,
+  epoch: number,
+  publish: (next: Directory) => void,
+): () => void {
+  let active = true;
+  const emit = (directory: Directory) => {
+    if (active) publish(directory);
+  };
+  const apply = (snapshot: AccessAccountsSnapshot) =>
+    emit({ epoch, snapshot, receivedAtMs: Date.now(), error: null });
+  const fail = (cause: unknown) =>
+    emit({ epoch, snapshot: null, receivedAtMs: 0, error: messageOf(cause) });
+  const observation = source.observeAccessAccounts();
+  const unsubscribe = observation.subscribe({
+    snapshot: apply,
+    update: (message) => {
+      if (message.type === "access.accounts.changed") apply(message.payload);
+    },
+    error: fail,
+  });
+  observation.ready.catch(fail);
+  return () => {
+    active = false;
+    unsubscribe();
+    void observation.release();
   };
 }
 
@@ -139,33 +187,7 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
 
   useEffect(() => {
     if (!enabled || !client) return;
-    let active = true;
-    const apply = (snapshot: AccessAccountsSnapshot) => {
-      if (active) setDirectory({ epoch, snapshot, receivedAtMs: Date.now(), error: null });
-    };
-    const fail = (cause: unknown) => {
-      if (!active) return;
-      setDirectory((previous) => ({
-        epoch,
-        snapshot: previous?.epoch === epoch ? previous.snapshot : null,
-        receivedAtMs: previous?.receivedAtMs ?? 0,
-        error: messageOf(cause),
-      }));
-    };
-    const observation = client.observeAccessAccounts();
-    const unsubscribe = observation.subscribe({
-      snapshot: apply,
-      update: (message) => {
-        if (message.type === "access.accounts.changed") apply(message.payload);
-      },
-      error: fail,
-    });
-    observation.ready.catch(fail);
-    return () => {
-      active = false;
-      unsubscribe();
-      void observation.release();
-    };
+    return watchDirectory(client, epoch, setDirectory);
   }, [client, enabled, epoch]);
 
   const requireClient = useCallback(() => {

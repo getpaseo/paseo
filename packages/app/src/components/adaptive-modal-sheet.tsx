@@ -983,7 +983,7 @@ function AdaptiveModalSheetPresentation({
         onDismiss={handleDismiss}
         backdropOpacity={0.45}
         enablePanDownToClose={dismissible}
-        dismissible={dismissible}
+        backdropDismissible={dismissible}
         backgroundComponent={SheetBackground}
         handleComponent={SheetHandle}
         keyboardBehavior={getCompactSheetKeyboardBehavior(resolvedSnapPoints)}

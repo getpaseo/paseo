@@ -6,6 +6,8 @@ import type {
 } from "@getpaseo/protocol/access";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import type { DaemonPermission } from "@getpaseo/protocol/daemon-permissions";
+import { canManageAccess } from "@/devices/can-manage-access";
+import type { LiveClients } from "@/devices/live-clients";
 
 /**
  * What the Devices screen shows for a host with accounts. Plain data in, plain data out: the host's
@@ -31,13 +33,6 @@ export interface AccessSnapshot {
   /** Only an account manager receives invitations. */
   invitations: readonly AccessInvitationSummary[] | undefined;
 }
-
-/** `daemon.clients.list`, which a caller without `access.manage` may not read. */
-export type LiveClients =
-  | { status: "ready"; sessions: readonly DaemonSessionSummary[] }
-  | { status: "loading" }
-  | { status: "error" }
-  | { status: "unavailable" };
 
 /** This device's public key, or null when it has never paired. Unknown while it is being read. */
 export type DeviceKeyState =
@@ -156,11 +151,6 @@ export function buildDevicesScreenModel(input: DevicesScreenInput): DevicesScree
 }
 
 type Context = DevicesScreenInput & { access: AccessSnapshot };
-
-/** Hosts that omit permissions predate them and grant the connected owner everything. */
-function canManageAccess(permissions: readonly DaemonPermission[] | undefined): boolean {
-  return permissions === undefined || permissions.includes("access.manage");
-}
 
 function mayChangeAccount(context: Context, accountId: string): boolean {
   return accountId !== BUILT_IN_OWNER_ID || context.access.currentAccount.id === BUILT_IN_OWNER_ID;

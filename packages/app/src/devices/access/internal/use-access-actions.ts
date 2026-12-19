@@ -40,6 +40,7 @@ export function useAccessActions(
     DaemonAccess,
     "setPolicy" | "revokeCredential" | "revokeAccount" | "revokeInvitation"
   >,
+  { passwordConfigured }: { passwordConfigured: boolean },
 ): AccessActions {
   const { t } = useTranslation();
   const toast = useToast();
@@ -48,8 +49,11 @@ export function useAccessActions(
   const busy = useRef(false);
 
   return useMemo<AccessActions>(() => {
-    async function exclusive(work: () => Promise<void>): Promise<void> {
-      if (busy.current) return;
+    async function exclusive(work: () => Promise<void>, whenBusy?: () => Error): Promise<void> {
+      if (busy.current) {
+        if (whenBusy) throw whenBusy();
+        return;
+      }
       busy.current = true;
       try {
         await work();
@@ -83,14 +87,23 @@ export function useAccessActions(
         await attempt(t("devices.access.revokeError"), work);
       });
 
+    // Revoking a device or account does not change the host password, which still admits anyone who has it.
+    const revokeMessage = (message: string) =>
+      passwordConfigured ? `${message} ${t("devices.access.revokePasswordNote")}` : message;
+
     return {
-      async turnOnProtection() {
-        try {
-          await setPolicy({ mode: "protected" });
-        } catch (error) {
-          throw new Error(messageOf(error), { cause: error });
-        }
-      },
+      // The sheet that asked stays open and shows why nothing changed when another change is running.
+      turnOnProtection: () =>
+        exclusive(
+          async () => {
+            try {
+              await setPolicy({ mode: "protected" });
+            } catch (error) {
+              throw new Error(messageOf(error), { cause: error });
+            }
+          },
+          () => new Error(t("devices.access.protectionError")),
+        ),
       turnOffProtection: (effect) =>
         exclusive(async () => {
           const proceed = await confirmed(
@@ -110,14 +123,14 @@ export function useAccessActions(
       revokeDevice: (device) =>
         revokeWithConfirmation(
           t("devices.access.revokeDeviceTitle", { name: device.label }),
-          t("devices.access.revokeDeviceMessage"),
+          revokeMessage(t("devices.access.revokeDeviceMessage")),
           t("devices.access.revoke"),
           () => revokeCredential(device.credentialId),
         ),
       revokeAccount: (account) =>
         revokeWithConfirmation(
           t("devices.access.revokeAccountTitle", { name: account.label }),
-          t("devices.access.revokeAccountMessage"),
+          revokeMessage(t("devices.access.revokeAccountMessage")),
           t("devices.access.revokeAccess"),
           () => revokeAccount(account.id),
         ),
@@ -129,5 +142,5 @@ export function useAccessActions(
           () => revokeInvitation(invitation.id),
         ),
     };
-  }, [revokeAccount, revokeCredential, revokeInvitation, setPolicy, t, toast]);
+  }, [passwordConfigured, revokeAccount, revokeCredential, revokeInvitation, setPolicy, t, toast]);
 }

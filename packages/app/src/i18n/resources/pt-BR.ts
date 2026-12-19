@@ -2213,13 +2213,13 @@ export const ptBR: TranslationResources = {
       turnOffProtectionRelayNote: "Somente com convite via relay continua ativado.",
       otherConnectionsTitle: "Outras conexões",
       revokeDeviceTitle: "Revogar {{name}}?",
-      revokeDeviceMessage:
-        "Este dispositivo é desconectado e precisa de um novo convite para se conectar novamente.",
+      revokeDeviceMessage: "Este dispositivo é desconectado e perde o acesso.",
       revokeAccountTitle: "Revogar o acesso de {{name}}?",
       revokeAccountMessage:
-        "Todos os dispositivos dessa conta são desconectados e precisam de um novo convite para se conectar novamente.",
+        "Todos os dispositivos dessa conta são desconectados e perdem o acesso.",
       revokeInviteTitle: "Revogar o convite de {{name}}?",
       revokeInviteMessage: "O link do convite deixa de funcionar.",
+      revokePasswordNote: "Quem tiver a senha do host ainda pode se conectar.",
       protectionError: "Não foi possível alterar a proteção",
       revokeError: "Não foi possível revogar",
     },

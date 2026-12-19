@@ -2247,13 +2247,13 @@ export const fr: TranslationResources = {
       turnOffProtectionRelayNote: "Invitation uniquement via le relais reste activé.",
       otherConnectionsTitle: "Autres connexions",
       revokeDeviceTitle: "Révoquer {{name}} ?",
-      revokeDeviceMessage:
-        "Cet appareil est déconnecté et a besoin d'une nouvelle invitation pour se reconnecter.",
+      revokeDeviceMessage: "Cet appareil est déconnecté et perd son accès.",
       revokeAccountTitle: "Révoquer l'accès de {{name}} ?",
-      revokeAccountMessage:
-        "Tous ses appareils sont déconnectés et ont besoin d'une nouvelle invitation pour se reconnecter.",
+      revokeAccountMessage: "Tous ses appareils sont déconnectés et perdent leur accès.",
       revokeInviteTitle: "Révoquer l'invitation de {{name}} ?",
       revokeInviteMessage: "Le lien d'invitation cesse de fonctionner.",
+      revokePasswordNote:
+        "Toute personne disposant du mot de passe de l'hôte peut toujours se connecter.",
       protectionError: "Impossible de modifier la protection",
       revokeError: "Impossible de révoquer",
     },

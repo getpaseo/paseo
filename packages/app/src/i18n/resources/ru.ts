@@ -2226,13 +2226,12 @@ export const ru: TranslationResources = {
       turnOffProtectionRelayNote: "Только по приглашению через relay остаётся включённым.",
       otherConnectionsTitle: "Другие подключения",
       revokeDeviceTitle: "Отозвать {{name}}?",
-      revokeDeviceMessage:
-        "Это устройство будет отключено, и для повторного подключения потребуется новое приглашение.",
+      revokeDeviceMessage: "Это устройство будет отключено и потеряет доступ.",
       revokeAccountTitle: "Отозвать доступ для {{name}}?",
-      revokeAccountMessage:
-        "Все устройства этого аккаунта будут отключены, и для повторного подключения потребуется новое приглашение.",
+      revokeAccountMessage: "Все устройства этого аккаунта будут отключены и потеряют доступ.",
       revokeInviteTitle: "Отозвать приглашение для {{name}}?",
       revokeInviteMessage: "Ссылка-приглашение перестанет работать.",
+      revokePasswordNote: "Любой, кто знает пароль хоста, по-прежнему сможет подключиться.",
       protectionError: "Не удалось изменить защиту",
       revokeError: "Не удалось отозвать",
     },

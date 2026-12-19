@@ -68,10 +68,10 @@ type IsolatedBottomSheetModalProps = Omit<
    */
   children?: ReactNode;
   /**
-   * False makes the backdrop inert. The owner also turns off `enablePanDownToClose` and consumes
-   * Back, so nothing closes the sheet. Default true.
+   * False makes the backdrop inert and nothing else: the owner also turns off
+   * `enablePanDownToClose` and consumes Back. Default true.
    */
-  dismissible?: boolean;
+  backdropDismissible?: boolean;
   presentation?: "push" | "replace";
   /** Show a dismissible backdrop. Its interaction belongs to the modal stack. */
   backdropOpacity?: number;
@@ -93,10 +93,10 @@ type IsolatedBottomSheetModalProps = Omit<
 };
 
 function backdropPressBehavior(
-  dismissible: boolean,
+  backdropDismissible: boolean,
   enableDismissOnClose: boolean,
 ): SheetBackdropPress {
-  if (!dismissible) return "none";
+  if (!backdropDismissible) return "none";
   return enableDismissOnClose ? "dismiss" : "close";
 }
 
@@ -128,7 +128,7 @@ export const IsolatedBottomSheetModal = forwardRef<
     presentation = "push",
     contextBridge,
     backdropOpacity,
-    dismissible = true,
+    backdropDismissible = true,
     enableDismissOnClose = true,
     onClosed,
     waitFor,
@@ -161,10 +161,10 @@ export const IsolatedBottomSheetModal = forwardRef<
       <SheetBackdrop
         {...backdropProps}
         opacity={backdropOpacity}
-        pressBehavior={backdropPressBehavior(dismissible, enableDismissOnClose)}
+        pressBehavior={backdropPressBehavior(backdropDismissible, enableDismissOnClose)}
       />
     ),
-    [backdropOpacity, dismissible, enableDismissOnClose],
+    [backdropOpacity, backdropDismissible, enableDismissOnClose],
   );
   const modal = (
     <GorhomBottomSheetModal

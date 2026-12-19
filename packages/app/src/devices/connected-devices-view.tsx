@@ -28,6 +28,8 @@ import {
   formatSessionTitle,
   formatTransportLabel,
 } from "./device-display";
+import { canManageAccess } from "./can-manage-access";
+import type { LiveClients } from "./live-clients";
 import { summarizePermissions } from "./scope-summary";
 import { StatusDot, type StatusDotTone } from "./status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
@@ -392,19 +394,13 @@ const EMPTY_SESSIONS: readonly DaemonSessionSummary[] = [];
 
 function ConnectedClientsCardBody({
   isOnline,
-  hasServerInfo,
-  supportsConnectedClients,
-  canViewClients,
-  clientsState,
+  clients,
   connectedClients,
   hostNameBySessionId,
   nowMs,
 }: {
   isOnline: boolean;
-  hasServerInfo: boolean;
-  supportsConnectedClients: boolean;
-  canViewClients: boolean;
-  clientsState: ConnectedClientsLoadState;
+  clients: LiveClients;
   connectedClients: readonly DaemonSessionSummary[];
   hostNameBySessionId: ReadonlyMap<string, string | null>;
   nowMs: number;
@@ -423,7 +419,7 @@ function ConnectedClientsCardBody({
       />
     );
   }
-  if (hasServerInfo && !supportsConnectedClients) {
+  if (clients.status === "unavailable" && clients.reason === "unsupported") {
     return (
       <SettingsRow
         label={t("devices.connected.updateTitle")}
@@ -432,7 +428,7 @@ function ConnectedClientsCardBody({
       />
     );
   }
-  if (!canViewClients) {
+  if (clients.status === "unavailable") {
     return (
       <SettingsRow
         label={t("devices.connected.permissionTitle")}
@@ -440,11 +436,11 @@ function ConnectedClientsCardBody({
       />
     );
   }
-  if (clientsState.status === "loading") {
+  if (clients.status === "loading") {
     return <SettingsRow label={t("devices.connected.loading")} />;
   }
-  if (clientsState.status === "error") {
-    return <SettingsRow label={t("devices.connected.errorTitle")} error={clientsState.message} />;
+  if (clients.status === "error") {
+    return <SettingsRow label={t("devices.connected.errorTitle")} error={clients.message} />;
   }
   if (connectedClients.length === 0) {
     return <SettingsRow label={t("devices.connected.empty")} />;
@@ -546,6 +542,17 @@ export function DevicesAccessSection({
   );
 }
 
+function liveClientsOf(
+  state: ConnectedClientsLoadState,
+  host: { hasServerInfo: boolean; supportsConnectedClients: boolean; canViewClients: boolean },
+): LiveClients {
+  if (!host.hasServerInfo) return { status: "loading" };
+  if (!host.supportsConnectedClients) return { status: "unavailable", reason: "unsupported" };
+  if (!host.canViewClients) return { status: "unavailable", reason: "forbidden" };
+  if (state.status === "ready") return { status: "ready", sessions: state.snapshot.sessions };
+  return state;
+}
+
 export interface DevicesData {
   serverId: string;
   nowMs: number;
@@ -553,11 +560,7 @@ export interface DevicesData {
   serverInfo: DaemonServerInfo | null;
   /** `server_info.features.daemonAccounts`: the host has accounts, protection and invitations. */
   daemonAccounts: boolean;
-  supportsConnectedClients: boolean;
-  canViewClients: boolean;
-  clientsState: ConnectedClientsLoadState;
-  /** Every live session, host links included. */
-  sessions: readonly DaemonSessionSummary[];
+  clients: LiveClients;
   connectedClients: readonly DaemonSessionSummary[];
   inboundDaemons: readonly DaemonSessionSummary[];
   hostNameBySessionId: ReadonlyMap<string, string | null>;
@@ -577,17 +580,20 @@ export function useDevicesData(serverId: string): DevicesData {
   const supportsConnectedClients = serverInfo?.features?.connectedClients === true;
   const supportsConnectedHosts = serverInfo?.features?.connectedHosts === true;
   const daemonAccounts = serverInfo?.features?.daemonAccounts === true;
-  const canViewClients =
-    !serverInfo?.permissions || serverInfo.permissions.includes("access.manage");
+  const canViewClients = canManageAccess(serverInfo?.permissions);
 
   const clientsState = useConnectedClients(
     serverId,
     isOnline && supportsConnectedClients && canViewClients,
   );
+  const clients = liveClientsOf(clientsState, {
+    hasServerInfo: serverInfo !== null,
+    supportsConnectedClients,
+    canViewClients,
+  });
   const outboundDirectory = useOutboundHosts(serverId, isOnline && supportsConnectedHosts);
 
-  const sessions =
-    clientsState.status === "ready" ? clientsState.snapshot.sessions : EMPTY_SESSIONS;
+  const sessions = clients.status === "ready" ? clients.sessions : EMPTY_SESSIONS;
   const inboundDaemons = useMemo(
     () => sessions.filter((entry) => entry.servesHostLink === true),
     [sessions],
@@ -617,10 +623,7 @@ export function useDevicesData(serverId: string): DevicesData {
     isOnline,
     serverInfo,
     daemonAccounts,
-    supportsConnectedClients,
-    canViewClients,
-    clientsState,
-    sessions,
+    clients,
     connectedClients,
     inboundDaemons,
     hostNameBySessionId,
@@ -636,10 +639,7 @@ export function ConnectedClientsSection({ data }: { data: DevicesData }) {
       <SettingsCard testID="devices-connected-clients-card">
         <ConnectedClientsCardBody
           isOnline={data.isOnline}
-          hasServerInfo={Boolean(data.serverInfo)}
-          supportsConnectedClients={data.supportsConnectedClients}
-          canViewClients={data.canViewClients}
-          clientsState={data.clientsState}
+          clients={data.clients}
           connectedClients={data.connectedClients}
           hostNameBySessionId={data.hostNameBySessionId}
           nowMs={data.nowMs}

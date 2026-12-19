@@ -2230,13 +2230,12 @@ export const es: TranslationResources = {
       turnOffProtectionRelayNote: "Solo con invitación por relay sigue activado.",
       otherConnectionsTitle: "Otras conexiones",
       revokeDeviceTitle: "¿Revocar {{name}}?",
-      revokeDeviceMessage:
-        "Este dispositivo se desconecta y necesita una nueva invitación para volver a conectarse.",
+      revokeDeviceMessage: "Este dispositivo se desconecta y pierde su acceso.",
       revokeAccountTitle: "¿Revocar el acceso de {{name}}?",
-      revokeAccountMessage:
-        "Todos sus dispositivos se desconectan y necesitan una nueva invitación para volver a conectarse.",
+      revokeAccountMessage: "Todos sus dispositivos se desconectan y pierden su acceso.",
       revokeInviteTitle: "¿Revocar la invitación de {{name}}?",
       revokeInviteMessage: "El enlace de invitación deja de funcionar.",
+      revokePasswordNote: "Cualquiera con la contraseña del host puede seguir conectándose.",
       protectionError: "No se pudo cambiar la protección",
       revokeError: "No se pudo revocar",
     },

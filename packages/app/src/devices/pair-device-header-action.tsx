@@ -6,6 +6,7 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Button } from "@/components/ui/button";
 import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
+import { canManageAccess } from "./can-manage-access";
 import { PairDeviceSection } from "./pair-device-section";
 import { DaemonPasswordFormContent } from "./daemon-password-sheet";
 import { WaysToConnect } from "./ways-to-connect";
@@ -26,10 +27,7 @@ type PairStep = "ways" | "relay" | "password";
  */
 export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
-  // A host that predates session permissions omits them and lets everyone manage.
-  const canManageAccess =
-    !serverInfo?.permissions || serverInfo.permissions.includes("access.manage");
-  if (serverInfo?.features?.daemonAccounts === true && !canManageAccess) {
+  if (serverInfo?.features?.daemonAccounts === true && !canManageAccess(serverInfo.permissions)) {
     return null;
   }
   return <PairDeviceButton serverId={serverId} />;

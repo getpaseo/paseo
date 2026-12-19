@@ -1,4 +1,4 @@
-import { AccountsDevicesView, type AccountView } from "./access";
+import { AccountsDevicesView } from "./access";
 import { useDevicesData } from "./connected-devices-view";
 
 /**
@@ -11,7 +11,7 @@ export function ConnectedDevicesView({
 }: {
   serverId: string;
   /** Offers `Add device` on each shared account when the surface that handles it exists. */
-  onAddDeviceForAccount?: (account: AccountView) => void;
+  onAddDeviceForAccount?: (accountId: string) => void;
 }) {
   const data = useDevicesData(serverId);
   return <AccountsDevicesView data={data} onAddDeviceForAccount={onAddDeviceForAccount} />;

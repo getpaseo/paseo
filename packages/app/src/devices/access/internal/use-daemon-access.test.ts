@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { DaemonRpcError } from "@getpaseo/client";
-import { messageOf, resolveAccessState, type AccessSources } from "./use-daemon-access";
+import type { AccessAccountEntry } from "@getpaseo/protocol/access";
+import {
+  messageOf,
+  resolveAccessState,
+  watchDirectory,
+  type AccessSources,
+  type Directory,
+  type DirectorySource,
+} from "./use-daemon-access";
 
 type StatusData = NonNullable<AccessSources["statusData"]>;
 
@@ -51,20 +59,9 @@ describe("resolveAccessState", () => {
     // Account A's directory arrived on connection 1; connection 2 signs in as account B.
     const afterReconnect = sources({ epoch: 2, statusData: undefined, directory: directory(1) });
     expect(resolveAccessState(afterReconnect)).toEqual({ status: "loading" });
-    expect(resolveAccessState({ ...afterReconnect, statusData: status("b") })).toEqual({
-      status: "loading",
-    });
-  });
-
-  it("does not carry a directory failure across a reconnect", () => {
+    const failed = directory(1, { error: "closed" });
     expect(
-      resolveAccessState(
-        sources({
-          epoch: 2,
-          statusData: status("b"),
-          directory: directory(1, { error: "closed" }),
-        }),
-      ),
+      resolveAccessState({ ...afterReconnect, statusData: status("b"), directory: failed }),
     ).toEqual({ status: "loading" });
   });
 
@@ -99,16 +96,48 @@ describe("messageOf", () => {
   it("prefers the message the host wrote for people", () => {
     const error = new DaemonRpcError({
       requestId: "r1",
-      error: "forbidden",
+      error: "Only owners can do that.",
       requestType: "access.policy.set.request",
       code: "forbidden",
     });
     expect(messageOf(error)).not.toContain("requestType");
-    expect(messageOf(error)).toBe(error.userMessage || error.message);
+    expect(messageOf(error)).toBe("Only owners can do that.");
   });
 
   it("falls back to the plain message", () => {
     expect(messageOf(new Error("offline"))).toBe("offline");
     expect(messageOf("boom")).toBe("boom");
+  });
+});
+
+describe("watchDirectory", () => {
+  it("tags answers with its connection and drops the ones that arrive after it closes", () => {
+    let send: (accounts: AccessAccountEntry[]) => void = () => {};
+    let released = false;
+    const source: DirectorySource = {
+      observeAccessAccounts: () => ({
+        subscribe: (handlers) => {
+          send = (accounts) =>
+            handlers.update({
+              type: "access.accounts.changed",
+              payload: { subscriptionId: "sub-1", accounts },
+            });
+          return () => {};
+        },
+        ready: new Promise(() => {}),
+        release: () => {
+          released = true;
+        },
+      }),
+    };
+    const seen: Directory[] = [];
+    const stop = watchDirectory(source, 1, (published) => seen.push(published));
+    send([]);
+    expect(seen.map((published) => published.epoch)).toEqual([1]);
+
+    stop();
+    send([]);
+    expect(seen).toHaveLength(1);
+    expect(released).toBe(true);
   });
 });
