@@ -728,7 +728,8 @@ describe("Codex app-server provider (local e2e)", () => {
   );
 });
 
-test.runIf(installedCodexAtLeast(128))(
+// Codex 0.161 added user attribution to goal mutations.
+test.runIf(installedCodexAtLeast(161))(
   "records all four /goal commands as user edits in the next model request",
   async () => {
     const server = await startMockResponsesServer([]);
