@@ -292,6 +292,10 @@ export class AuthenticationService {
     }
     this.notifySiblings(source);
   }
+  /** Only an admitted save can have changed the account; an ended attempt that never committed cannot have. */
+  private notifyWhenCommitted(attempt: Attempt): void {
+    if (attempt.committed) this.notifyChangedForSource(attempt.source);
+  }
   private notifySiblings(source: Source): void {
     if (!source.credentialBindingKey) return;
     for (const sibling of this.sources.values()) {
@@ -531,7 +535,7 @@ export class AuthenticationService {
           this.forgetRetired(source);
           if (!active(attempt)) {
             this.retain(attempt);
-            this.notifyChangedForSource(source);
+            this.notifyWhenCommitted(attempt);
             return undefined;
           }
           const failure = z.object({ failure: z.string().min(1).max(1024) }).safeParse(output);
@@ -544,7 +548,7 @@ export class AuthenticationService {
               state: "failed",
               error: "Authentication completed without saving",
             });
-          this.notifyChangedForSource(source);
+          this.notifyWhenCommitted(attempt);
           return undefined;
         },
         () => {
@@ -557,7 +561,7 @@ export class AuthenticationService {
               error: "Authentication failed; check source status and retry",
             });
           else this.retain(attempt);
-          this.notifyChangedForSource(source);
+          this.notifyWhenCommitted(attempt);
           return undefined;
         },
       );

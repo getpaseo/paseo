@@ -466,6 +466,47 @@ test("late save settlement after finalization timeout emits change even when sta
   }
 });
 
+test("cancelling a sign-in before it saves does not announce an account change", async () => {
+  const host = new AuthenticationService();
+  let abandon!: (error: Error) => void;
+  let flow!: Promise<void>;
+  const connected = { status: "connected" as const, accountLabel: "Current Account" };
+  host.register({
+    metadata,
+    port: {
+      call: ({ operation }) => {
+        if (operation === "status") return Promise.resolve(connected);
+        flow = new Promise<void>((_, reject) => {
+          abandon = reject;
+        });
+        return flow;
+      },
+      cancel: () => abandon(new Error("cancelled")),
+    },
+    pluginId: "plugin",
+  });
+  try {
+    await expect.poll(() => host.list()[0]?.status, { timeout: 10_000 }).toEqual(connected);
+    const notifications: string[] = [];
+    host.subscribe((sourceId) => {
+      notifications.push(sourceId);
+    });
+    const attempt = host.start({ owner: "owner", sourceId: "fixture", methodId: "key" });
+    const waiting = host.requestInput({
+      pluginId: "plugin",
+      id: attempt.id,
+      raw: { message: "Name", actions: [], input: { label: "Name", secret: false } },
+    });
+    const rejected = expect(waiting).rejects.toThrow();
+    expect(host.cancel({ owner: "owner", id: attempt.id }).outcome).toBe("cancelled");
+    await rejected;
+    await flow.catch(() => {});
+    expect(notifications).toEqual([]);
+  } finally {
+    host.close();
+  }
+});
+
 test("registerSource supports login-only in-process sources, isLocalClient, and unavailable acquire", async () => {
   const { AuthenticationError } = await import("@getpaseo/plugin/server/authentication");
   const host = new AuthenticationService();
