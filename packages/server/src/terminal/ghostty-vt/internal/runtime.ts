@@ -526,7 +526,7 @@ export class GhosttyRuntime {
     });
   }
 
-  getString(terminal: number, data: number, what: string): string {
+  private getString(terminal: number, data: number, what: string): string {
     return this.withBuffer(8, (pointer) => {
       this.get(terminal, data, pointer, what);
       const view = this.view;
@@ -534,8 +534,21 @@ export class GhosttyRuntime {
     });
   }
 
-  /** The 256 palette colors as packed r,g,b bytes. */
-  getPalette(terminal: number, data: number): Uint8Array {
+  getTitle(terminal: number): string {
+    return this.getString(terminal, this.abi.data.TITLE, "title");
+  }
+
+  /** The 256 palette colors as packed r,g,b bytes, including the program's changes. */
+  getColorPalette(terminal: number): Uint8Array {
+    return this.readPalette(terminal, this.abi.data.COLOR_PALETTE);
+  }
+
+  /** The 256 palette colors as packed r,g,b bytes, as they were before the program changed any. */
+  getOriginalColorPalette(terminal: number): Uint8Array {
+    return this.readPalette(terminal, this.abi.data.COLOR_PALETTE_DEFAULT);
+  }
+
+  private readPalette(terminal: number, data: number): Uint8Array {
     const { rgb } = this.abi.layout;
     return this.withBuffer(PALETTE_SIZE * rgb.size, (pointer) => {
       this.get(terminal, data, pointer, "palette");

@@ -92,9 +92,8 @@ function formatScreen(
 }
 
 function formatMutatedPalette(runtime: GhosttyRuntime, terminal: number): string {
-  const { data } = runtime.abi;
-  const current = runtime.getPalette(terminal, data.COLOR_PALETTE);
-  const original = runtime.getPalette(terminal, data.COLOR_PALETTE_DEFAULT);
+  const current = runtime.getColorPalette(terminal);
+  const original = runtime.getOriginalColorPalette(terminal);
   const hex = (value: number): string => value.toString(16).padStart(2, "0");
   let osc = "";
   for (let index = 0; index < PALETTE_SIZE; index++) {

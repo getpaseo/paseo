@@ -294,9 +294,7 @@ export class GhosttyVtTerminal {
       },
       titleChanged: () => {
         const { runtime, handle } = this.session;
-        this.options.callbacks.onTitleChange(
-          runtime.getString(handle, runtime.abi.data.TITLE, "title"),
-        );
+        this.options.callbacks.onTitleChange(runtime.getTitle(handle));
       },
       unknownOsc: (content) => {
         this.options.callbacks.onUnknownOsc(content);

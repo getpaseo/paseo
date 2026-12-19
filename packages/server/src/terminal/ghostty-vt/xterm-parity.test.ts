@@ -148,8 +148,9 @@ describe("ghostty replay seen through xterm.js matches xterm.js", () => {
       for (let col = 0; col < COLS; col++) {
         const expected = reference.rows[screenStart + row][col];
         const actual = replayed.rows[replayed.rows.length - ROWS + row][col];
-        // Blank cells only matter where a background shows.
-        if (expected.char === " " && expected.bgMode === undefined) {
+        // A blank cell only matters where a background shows, on either side.
+        const blank = expected.char === " " && actual.char === " ";
+        if (blank && expected.bgMode === undefined && actual.bgMode === undefined) {
           continue;
         }
         expect(sameColors(actual), `cell ${row},${col}`).toEqual(sameColors(expected));
@@ -164,7 +165,7 @@ describe("ghostty capture matches xterm.js", () => {
     const expected = textRows(await openXterm(input));
     const terminal = openGhostty(input);
     const captured = plainRows(terminal).map((line) => line.trimEnd());
-    expect(captured.slice(-ROWS)).toEqual(expected.slice(-ROWS));
+    expect(captured).toEqual(expected);
     terminal.dispose();
   });
 });
