@@ -144,6 +144,7 @@ export interface ProviderSnapshot {
 }
 
 export interface ProviderSnapshotTransition {
+  invalidatedProviders?: readonly AgentProvider[];
   readonly previous: ProviderSnapshot;
   readonly current: ProviderSnapshot;
 }
@@ -312,6 +313,8 @@ export class ProviderSnapshotManager {
   /** One directory check per cwd at a time, so a stalled mount can't pile up blocked stats. */
   private readonly directoryChecks = new Map<string, Promise<boolean>>();
   private readonly usageActivityCache = new Map<AgentProvider, { at: number; active: boolean }>();
+  /** Bumped when a provider's account changes, so a probe that started earlier cannot cache its result. */
+  private readonly usageActivityEpoch = new Map<AgentProvider, number>();
   private readonly events = new EventEmitter();
   private destroyed = false;
   /** Aborts provider work in flight when the manager stops. */
@@ -404,6 +407,45 @@ export class ProviderSnapshotManager {
     const providers = this.resolveRefreshProviders(options.providers);
     const providersToRefresh = providers ?? this.getProviderIds();
     await this.refreshProviders(target, providersToRefresh, "manual");
+  }
+
+  /** Invalidate credential-dependent discovery without renewing idle logins or replacing sessions. */
+  invalidateProviders(providers: readonly AgentProvider[]): void {
+    for (const provider of providers) {
+      this.catalogCache?.deleteProvider(provider);
+      this.usageActivityCache.delete(provider);
+      this.usageActivityEpoch.set(provider, (this.usageActivityEpoch.get(provider) ?? 0) + 1);
+    }
+    this.clearProviderSnapshots(providers);
+  }
+
+  /**
+   * Invalidate every provider (built-in, plugin, or derived) linked to an authentication source.
+   * Returns the affected providers plus the base providers derived ones run on, which is what usage
+   * sources are keyed by.
+   */
+  invalidateAuthenticationSource(sourceId: string): readonly AgentProvider[] {
+    const linked = Object.entries(this.generation.definitions).filter(
+      ([, definition]) => definition.authentication?.sourceId === sourceId,
+    );
+    const providers = linked.map(([provider]) => provider);
+    if (providers.length === 0) return [];
+    this.invalidateProviders(providers);
+    const bases = linked.flatMap(([, definition]) =>
+      definition.derivedFromProviderId ? [definition.derivedFromProviderId] : [],
+    );
+    return [...new Set([...providers, ...bases])];
+  }
+
+  private clearProviderSnapshots(providers: readonly AgentProvider[]): void {
+    for (const [key, catalogs] of this.catalogs) {
+      for (const provider of providers) catalogs.delete(provider);
+      if (catalogs.size === 0) this.catalogs.delete(key);
+    }
+    for (const target of this.targets.values()) {
+      for (const provider of providers) target.bindings.delete(provider);
+    }
+    this.publishTargets(this.targets.keys(), providers);
   }
 
   async refreshSettingsSnapshot(
@@ -781,6 +823,7 @@ export class ProviderSnapshotManager {
     timeoutMs: number,
   ): Promise<boolean> {
     const generation = this.generation;
+    const epoch = this.usageActivityEpoch.get(provider) ?? 0;
     const controller = new AbortController();
     const timedOut = Symbol("usage-provider-activity-timeout");
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -803,7 +846,11 @@ export class ProviderSnapshotManager {
         // picks up the real status once the provider snapshot finishes loading.
         return true;
       }
-      if (outcome.ok && this.generation === generation) {
+      if (
+        outcome.ok &&
+        this.generation === generation &&
+        (this.usageActivityEpoch.get(provider) ?? 0) === epoch
+      ) {
         this.usageActivityCache.set(provider, { at: Date.now(), active: outcome.active });
       }
       return outcome.active;
@@ -1085,14 +1132,7 @@ export class ProviderSnapshotManager {
     this.generation = generation;
     this.providerClients = clients;
     this.warnUnknownProviderOverrides();
-    for (const [key, catalogs] of this.catalogs) {
-      for (const provider of changed) catalogs.delete(provider);
-      if (catalogs.size === 0) this.catalogs.delete(key);
-    }
-    for (const target of this.targets.values()) {
-      for (const provider of changed) target.bindings.delete(provider);
-    }
-    this.publishTargets(this.targets.keys());
+    this.clearProviderSnapshots([...changed]);
     this.refreshSchedule?.setProviders(this.getBackgroundRefreshProviderIds());
     this.refreshSchedule?.recordRefresh([...changed]);
     const providers = [...changed].filter((provider) => generation.definitions[provider]);
@@ -1327,6 +1367,7 @@ export class ProviderSnapshotManager {
           description: definition.description,
           iconSvg: definition.iconSvg,
           docsUrl: definition.docsUrl,
+          authentication: definition.authentication,
           defaultModeId: definition.defaultModeId ?? null,
           ...(definition.supportsLaunchWrap ? { launchWrap: true } : {}),
         }),
@@ -1755,7 +1796,10 @@ export class ProviderSnapshotManager {
     }
   }
 
-  private publishTargets(cwds: Iterable<string>): void {
+  private publishTargets(
+    cwds: Iterable<string>,
+    invalidatedProviders?: readonly AgentProvider[],
+  ): void {
     if (this.destroyed) return;
     const transitions: ProviderSnapshotTransition[] = [];
     for (const cwd of cwds) {
@@ -1770,10 +1814,10 @@ export class ProviderSnapshotManager {
         );
       });
       const previous = target.snapshot;
-      if (sameSnapshotRecords(previous.records, records)) continue;
+      if (!invalidatedProviders?.length && sameSnapshotRecords(previous.records, records)) continue;
       const current = { cwd, records };
       target.snapshot = current;
-      transitions.push({ previous, current });
+      transitions.push({ previous, current, invalidatedProviders });
     }
     for (const transition of transitions) {
       for (const listener of this.events.listeners("change")) {

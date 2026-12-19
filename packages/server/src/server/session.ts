@@ -26,7 +26,11 @@ import {
   type WorkspaceBaseBranchService,
 } from "./session/workspace-base-branch/service.js";
 import type { WorkspaceBaseBranchSetRequest } from "@getpaseo/protocol/messages";
-
+import {
+  AuthenticationSession,
+  createAuthenticationSession,
+  isAuthenticationRequest,
+} from "./authentication/index.js";
 import { searchTimeline } from "./agent/chat-search/index.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
@@ -587,6 +591,7 @@ export interface SessionOptions {
   mcpServer?: PaseoMcpServer;
   sourceId?: string;
   routed?: boolean;
+  principalId?: string;
   browserToolsBroker?: BrowserToolsBroker | null;
   clientId: string;
   permissions: readonly DaemonPermission[];
@@ -644,6 +649,7 @@ export interface SessionOptions {
   daemonConfigStore: DaemonConfigStore;
   pluginRuntime?: {
     wait: import("./plugins/lifecycle/index.js").PluginLifecycle["wait"];
+    authentication?: import("./authentication/index.js").AuthenticationService;
     before: import("./plugins/lifecycle/index.js").PluginLifecycle["before"];
     emit: import("./plugins/lifecycle/index.js").PluginLifecycle["emit"];
     hasWorktreeManager: import("./plugins/runtime.js").PluginWorktreeManagerRuntime["hasWorktreeManager"];
@@ -749,6 +755,7 @@ export interface SessionOptions {
   daemonVersion?: string;
   daemonRuntimeConfig?: DaemonRuntimeConfig;
   getSourceLocalEndpoint?: (source: object) => string | undefined;
+  isSourceLocalClient?: (source?: object) => boolean;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
   listConnectedClients?: (options?: {
     includeInternal?: boolean;
@@ -1059,6 +1066,7 @@ export class Session {
   private readonly diffSession: DiffSession;
   private readonly scheduleSession: ScheduleSession;
   private readonly providerCatalogSession: ProviderCatalogSession;
+  private readonly authenticationSession: AuthenticationSession;
   private readonly usageSession: UsageSession;
   private readonly speechModelsSession: SpeechModelsSession;
   private readonly workspaceFilesSession: WorkspaceFilesSession;
@@ -1464,6 +1472,14 @@ export class Session {
       },
       providerSnapshotManager,
       logger: this.sessionLogger,
+    });
+    this.authenticationSession = createAuthenticationSession({
+      runtime: pluginRuntime,
+      principalId: options.principalId,
+      clientId,
+      delivery: this.delivery,
+      emit: (msg) => this.emit(msg),
+      isSourceLocalClient: options.isSourceLocalClient,
     });
     this.usageSession = new UsageSession({
       isEnabled: () => daemonConfigStore.get().usage?.enabled !== false,
@@ -3134,7 +3150,8 @@ export class Session {
         return;
       }
       try {
-        await this.dispatchInboundMessage(msg, source);
+        if (isAuthenticationRequest(msg)) await this.authenticationSession.handle(msg, source);
+        else await this.dispatchInboundMessage(msg, source);
       } catch (error) {
         const err = error instanceof Error ? error : new Error(String(error));
         this.sessionLogger.error({ err }, "Error handling message");

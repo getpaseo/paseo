@@ -8158,6 +8158,96 @@ export class DaemonClientCore {
     });
   }
 
+  private requireAuthentication(): void {
+    if (this.lastServerInfoMessage?.features?.pluginAuthentication !== true)
+      throw new Error("Update the host to use plugin authentication.");
+  }
+
+  readonly authentication = {
+    listSources: async () => {
+      this.requireAuthentication();
+      const requestId = this.createRequestId();
+      return this.sendCorrelatedSessionRequest({
+        requestId,
+        message: { type: "authentication.list_sources.request", requestId },
+        responseType: "authentication.list_sources.response",
+      });
+    },
+    start: async (sourceId: string, methodId: string, options?: { isLocalClient?: boolean }) => {
+      this.requireAuthentication();
+      const requestId = this.createRequestId();
+      const effectiveIsLocalClient =
+        options?.isLocalClient === false || this.transport?.local === false
+          ? false
+          : options?.isLocalClient;
+      return this.sendCorrelatedSessionRequest({
+        requestId,
+        message: {
+          type: "authentication.start.request",
+          requestId,
+          sourceId,
+          methodId,
+          ...(effectiveIsLocalClient !== undefined
+            ? { isLocalClient: effectiveIsLocalClient }
+            : {}),
+        },
+        responseType: "authentication.start.response",
+      });
+    },
+    input: async (attemptId: string, promptId: string, value: string) => {
+      this.requireAuthentication();
+      const requestId = this.createRequestId();
+      return this.sendCorrelatedSessionRequest({
+        requestId,
+        message: { type: "authentication.input.request", requestId, attemptId, promptId, value },
+        responseType: "authentication.input.response",
+      });
+    },
+    cancel: async (attemptId: string) => {
+      this.requireAuthentication();
+      const requestId = this.createRequestId();
+      return this.sendCorrelatedSessionRequest({
+        requestId,
+        message: { type: "authentication.cancel.request", requestId, attemptId },
+        responseType: "authentication.cancel.response",
+      });
+    },
+    disconnect: async (sourceId: string) => {
+      this.requireAuthentication();
+      const requestId = this.createRequestId();
+      return this.sendCorrelatedSessionRequest({
+        requestId,
+        message: { type: "authentication.disconnect.request", requestId, sourceId },
+        responseType: "authentication.disconnect.response",
+      });
+    },
+    revoke: async (sourceId: string) => {
+      this.requireAuthentication();
+      const requestId = this.createRequestId();
+      return this.sendCorrelatedSessionRequest({
+        requestId,
+        message: { type: "authentication.revoke.request", requestId, sourceId },
+        responseType: "authentication.revoke.response",
+      });
+    },
+    observeSources: (options?: { signal?: AbortSignal }) => {
+      this.requireAuthentication();
+      return this.observe(
+        "authentication.list_sources.response",
+        { type: "authentication.list_sources.request", subscribe: true },
+        options,
+      );
+    },
+    observeAttempt: (attemptId: string, options?: { signal?: AbortSignal }) => {
+      this.requireAuthentication();
+      return this.observe(
+        "authentication.observe_attempt.response",
+        { type: "authentication.observe_attempt.request", attemptId },
+        options,
+      );
+    },
+  };
+
   async installDirectoryPlugin(path: string, id?: string): Promise<PluginListItem> {
     const requestId = this.createRequestId();
     const payload = await this.sendCorrelatedSessionRequest({

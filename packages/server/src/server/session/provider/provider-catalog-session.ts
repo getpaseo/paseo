@@ -93,6 +93,20 @@ export class ProviderCatalogSession {
       this.host.publishSnapshot(() => {
         const previous = this.visibleSnapshot(transition.previous);
         const current = this.visibleSnapshot(transition.current);
+        // This projection runs only for a live observing consumer. Invalidation is use
+        // even if another invalidation arrived while the public snapshot was already loading.
+        const invalidated = transition.invalidatedProviders?.filter((provider) =>
+          this.host.isProviderVisibleToClient(provider),
+        );
+        if (invalidated?.length)
+          void this.providerSnapshotManager
+            .warmUpSnapshotForCwd({
+              cwd: isGlobalProviderSnapshotKey(current.cwd) ? undefined : current.cwd,
+              providers: invalidated,
+            })
+            .catch((error) =>
+              this.logger.error({ err: error }, "Failed to load observed provider snapshot"),
+            );
         if (sameSnapshotRecords(previous.records, current.records)) return null;
         return { type: "providers_snapshot_update", payload: this.snapshotPayload(current) };
       });

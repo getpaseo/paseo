@@ -12799,3 +12799,67 @@ test("listProviderSubagents passes includeArchived and archiveProviderSubagents 
     error: null,
   });
 });
+
+test.each([
+  {
+    local: false,
+    expectedDefault: {
+      type: "authentication.start.request",
+      sourceId: "demo-source",
+      methodId: "default",
+      isLocalClient: false,
+    },
+    expectDefaultHasKey: true,
+    expectedForced: { isLocalClient: false },
+  },
+  {
+    local: true,
+    expectedDefault: {
+      type: "authentication.start.request",
+      sourceId: "demo-source",
+      methodId: "default",
+    },
+    expectDefaultHasKey: false,
+    expectedForced: { isLocalClient: true },
+  },
+])(
+  "authentication.start forwards locality correctly when transport.local=$local",
+  async ({ local, expectedDefault, expectDefaultHasKey, expectedForced }) => {
+    const mock = createMockTransport();
+    mock.transport.local = local;
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: `clsk_unit_auth_local_${String(local)}`,
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connecting = client.connect();
+    mock.triggerOpen({ preserveSent: true, features: { pluginAuthentication: true } });
+    await connecting;
+
+    const sentBeforeDefault = mock.sent.length;
+    void client.authentication.start("demo-source", "default").catch(() => undefined);
+    await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeDefault));
+    const defaultPayload = parseSentFrame(mock.sent[sentBeforeDefault]) as {
+      type?: string;
+      sourceId?: string;
+      methodId?: string;
+      isLocalClient?: boolean;
+    };
+    expect(defaultPayload).toMatchObject(expectedDefault);
+    expect("isLocalClient" in defaultPayload).toBe(expectDefaultHasKey);
+
+    // Even if a caller passes { isLocalClient: true } on a non-local transport, client still sends false.
+    const sentBeforeForced = mock.sent.length;
+    void client.authentication
+      .start("demo-source", "default", { isLocalClient: true })
+      .catch(() => undefined);
+    await vi.waitFor(() => expect(mock.sent.length).toBeGreaterThan(sentBeforeForced));
+    const forcedPayload = parseSentFrame(mock.sent[sentBeforeForced]) as {
+      isLocalClient?: boolean;
+    };
+    expect(forcedPayload).toMatchObject(expectedForced);
+  },
+);

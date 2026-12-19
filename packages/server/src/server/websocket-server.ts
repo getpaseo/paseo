@@ -281,6 +281,7 @@ interface WebSocketConnectionIdentity {
   transport: "direct" | "relay" | "hub";
   peer: "loopback" | "local_ipc" | "external";
   browserOrigin: boolean;
+  proxyForwarded?: boolean;
   host?: string;
   origin?: string;
   userAgent?: string;
@@ -841,6 +842,7 @@ export class VoiceAssistantWebSocketServer {
   private readonly hostLinks = new Map<WebSocketLike, DaemonLinkEndpoint>();
   private readonly networkTunnel = new NetworkTunnelService();
   private readonly handedOffTunnelSockets = new WeakSet<WebSocketLike>();
+  private readonly ownerIpcSockets = new WeakSet<WebSocketLike>();
   private readonly pendingConnections: Map<WebSocketLike, PendingConnection> = new Map();
   private readonly sessions: Map<WebSocketLike, SessionConnection> = new Map();
   private readonly socketLocalEndpoints = new WeakMap<object, string>();
@@ -1441,6 +1443,7 @@ export class VoiceAssistantWebSocketServer {
       if (upgradeResult === "rejected") {
         return;
       }
+      if (isOwnerSocket(request.socket)) this.ownerIpcSockets.add(ws);
       await this.attachSocket(ws, request, undefined, false, upgradeResult);
     } finally {
       ws.resume();
@@ -2268,6 +2271,7 @@ export class VoiceAssistantWebSocketServer {
       tunnelManager: this.tunnelManager ?? undefined,
       mcpServer: this.mcpServer,
       getSourceLocalEndpoint: (source) => this.socketLocalEndpoints.get(source),
+      isSourceLocalClient: (source) => this.isSourceLocalClient(source),
       getConnectedHostBufferedAmount: () => {
         let total = 0;
         for (const socket of this.sessions.keys()) {
@@ -2281,6 +2285,7 @@ export class VoiceAssistantWebSocketServer {
       sourceId: options.sourceId,
       browserToolsBroker: this.browserToolsBroker,
       clientId: options.clientId,
+      principalId: options.principalId,
       appVersion: options.appVersion,
       clientCapabilities: options.clientCapabilities,
       permissions: options.permissions,
@@ -2390,6 +2395,21 @@ export class VoiceAssistantWebSocketServer {
       getPasswordStatus: options.getPasswordStatus,
       setDaemonPassword: options.setDaemonPassword,
     });
+  }
+
+  private isSourceLocalClient(source?: object): boolean {
+    if (!source) return false;
+    const ws = source as WebSocketLike;
+    if (this.socketViaSessionIds.has(ws) || ws instanceof VirtualHostSocket) return false;
+    if (this.pluginSocketIds.has(ws)) return false;
+    if (this.ownerIpcSockets.has(ws)) return true;
+    const identity = this.socketIdentities.get(ws);
+    if (!identity || identity.transport !== "direct" || identity.peer !== "loopback") {
+      return false;
+    }
+    if (identity.proxyForwarded) return false;
+    if (identity.host !== undefined && !isLoopbackHostHeader(identity.host)) return false;
+    return true;
   }
 
   private toConnectedClientIdentity(
@@ -3086,6 +3106,7 @@ export class VoiceAssistantWebSocketServer {
         // COMPAT(daemonToolsConfig): added in v0.18.2, remove gate after 2027-06-01.
         daemonToolsConfig: true,
         providerInstallation: true,
+        pluginAuthentication: true,
         ownedSubscriptions: true,
         providerOptionControls: true,
         entityMetadata: true,
@@ -4857,6 +4878,7 @@ interface SocketRequestMetadata {
   origin?: string;
   userAgent?: string;
   remoteAddress?: string;
+  proxyForwarded?: boolean;
 }
 
 function createWebSocketConnectionIdentity(
@@ -4868,6 +4890,7 @@ function createWebSocketConnectionIdentity(
     transport: metadata?.transport ?? "direct",
     peer: resolveConnectionPeer(requestMetadata, metadata),
     browserOrigin: requestMetadata.origin !== undefined,
+    ...(requestMetadata.proxyForwarded ? { proxyForwarded: true } : {}),
     ...(requestMetadata.host ? { host: requestMetadata.host } : {}),
     ...(requestMetadata.origin ? { origin: requestMetadata.origin } : {}),
     ...(requestMetadata.userAgent ? { userAgent: requestMetadata.userAgent } : {}),
@@ -4976,11 +4999,7 @@ function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
   }
 
   const record = request as {
-    headers?: {
-      host?: unknown;
-      origin?: unknown;
-      "user-agent"?: unknown;
-    };
+    headers?: Record<string, unknown>;
     url?: unknown;
     socket?: {
       remoteAddress?: unknown;
@@ -4995,6 +5014,7 @@ function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
     typeof record.headers?.["user-agent"] === "string" ? record.headers["user-agent"] : undefined;
   const remoteAddress =
     typeof record.socket?.remoteAddress === "string" ? record.socket.remoteAddress : undefined;
+  const proxyForwarded = hasProxyForwardingHeaders(record.headers);
 
   return {
     ...(typeof record.socket?.localAddress === "string" &&
@@ -5005,7 +5025,37 @@ function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {
     ...(origin ? { origin } : {}),
     ...(userAgent ? { userAgent } : {}),
     ...(remoteAddress ? { remoteAddress } : {}),
+    ...(proxyForwarded ? { proxyForwarded: true } : {}),
   };
+}
+
+const PROXY_FORWARDING_HEADERS = new Set([
+  "forwarded",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-real-ip",
+]);
+
+function hasProxyForwardingHeaders(headers: Record<string, unknown> | undefined): boolean {
+  if (!headers) return false;
+  for (const [key, value] of Object.entries(headers)) {
+    if (!PROXY_FORWARDING_HEADERS.has(key.toLowerCase())) continue;
+    if (typeof value === "string" && value.trim().length > 0) return true;
+    if (
+      Array.isArray(value) &&
+      value.some((entry) => typeof entry === "string" && entry.trim().length > 0)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isLoopbackHostHeader(host: string): boolean {
+  const authority = parseHostAuthority(host);
+  if (!authority) return false;
+  return authority.hostname === "localhost" || isLoopbackAddress(authority.hostname);
 }
 
 interface HostAuthority {

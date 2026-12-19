@@ -4699,6 +4699,41 @@ test("unknown extends target reports error on that instance while all other prov
   }
 });
 
+test("authentication invalidation waits for use and keeps provider sessions", async () => {
+  let checks = 0;
+  const client = createExtraClient("codex", {
+    isAvailable: async () => {
+      checks++;
+      return false;
+    },
+  });
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    extraClients: { codex: client },
+    providerOverrides: PUBLICATION_PROVIDERS,
+  });
+  let invalidations = 0;
+  manager.on("change", (transition) => {
+    if (transition.invalidatedProviders?.includes("codex")) invalidations++;
+  });
+  try {
+    await manager.warmUpSnapshotForCwd({ providers: ["codex"] });
+    expect(checks).toBe(1);
+    const before = manager.getAgentManagerProviderState().clients.codex;
+    manager.invalidateProviders(["codex"]);
+    await Promise.resolve();
+    expect(checks).toBe(1);
+    manager.invalidateProviders(["codex"]);
+    expect(invalidations).toBe(2);
+    expect(manager.getAgentManagerProviderState().clients.codex).toBe(before);
+    await manager.warmUpSnapshotForCwd({ providers: ["codex"] });
+    expect(checks).toBe(2);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
 test("renaming a provider label preserves its model catalog and does not re-run discovery", async () => {
   let fetches = 0;
   const models: AgentModelDefinition[] = [
@@ -4885,5 +4920,338 @@ test("replacing a plugin registration replaces clients and refreshes catalogs fo
     await manager.shutdown();
     manager.destroy();
     rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("authentication invalidation clears persisted on_demand catalog cache", async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-auth-cache-"));
+  const cachePath = join(cacheDir, "provider-catalogs.json");
+  let accountModel = "account-a-model";
+  const createRegistration = (): ProviderRegistration => ({
+    id: "on-demand-auth-plugin",
+    label: "On-demand auth plugin",
+    catalogRefresh: "on_demand",
+    getCatalogCacheKey: async () => "host",
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        onEvent(fn) {
+          listener = fn;
+          return () => {
+            if (listener === fn) listener = undefined;
+          };
+        },
+        async send(input) {
+          if (input.type === "catalog") {
+            listener?.({
+              type: "catalog",
+              requestId: input.requestId,
+              catalog: {
+                models: [{ id: accountModel, label: accountModel }],
+                modes: [],
+              },
+            });
+          }
+        },
+        async close() {},
+      };
+    },
+  });
+  const overrides = {
+    codex: { enabled: false },
+    claude: { enabled: false },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+  };
+  const manager1 = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    catalogCachePath: cachePath,
+    providerOverrides: overrides,
+  });
+  let manager2: ProviderSnapshotManager | undefined;
+  try {
+    manager1.replacePluginProviders([createRegistration()]);
+    const entry1 = await manager1.getProvider({ provider: "on-demand-auth-plugin", wait: true });
+    expect(entry1).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "account-a-model" })],
+    });
+
+    accountModel = "account-b-model";
+    manager1.invalidateProviders(["on-demand-auth-plugin"]);
+    await manager1.shutdown();
+    manager1.destroy();
+
+    manager2 = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      catalogCachePath: cachePath,
+      providerOverrides: overrides,
+    });
+    manager2.replacePluginProviders([createRegistration()]);
+    const entry2 = await manager2.getProvider({ provider: "on-demand-auth-plugin", wait: true });
+    expect(entry2).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "account-b-model" })],
+    });
+  } finally {
+    await manager2?.shutdown();
+    manager2?.destroy();
+    await manager1.shutdown();
+    manager1.destroy();
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("invalidated in-flight on_demand discovery does not overwrite persisted catalog cache", async () => {
+  const cacheDir = mkdtempSync(join(tmpdir(), "paseo-auth-cache-race-"));
+  const cachePath = join(cacheDir, "provider-catalogs.json");
+  let accountModel = "account-a-model";
+  const { promise: catalogStarted, resolve: enteredCatalog } = Promise.withResolvers<void>();
+  const { promise: catalogGate, resolve: releaseCatalog } = Promise.withResolvers<void>();
+  let pauseNextCatalog = true;
+  const createRegistration = (): ProviderRegistration => ({
+    id: "on-demand-auth-plugin",
+    label: "On-demand auth plugin",
+    catalogRefresh: "on_demand",
+    getCatalogCacheKey: async () => "host",
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        onEvent(fn) {
+          listener = fn;
+          return () => {
+            if (listener === fn) listener = undefined;
+          };
+        },
+        async send(input) {
+          if (input.type === "catalog") {
+            const capturedModel = accountModel;
+            if (pauseNextCatalog) {
+              pauseNextCatalog = false;
+              enteredCatalog();
+              await catalogGate;
+            }
+            listener?.({
+              type: "catalog",
+              requestId: input.requestId,
+              catalog: {
+                models: [{ id: capturedModel, label: capturedModel }],
+                modes: [],
+              },
+            });
+          }
+        },
+        async close() {},
+      };
+    },
+  });
+  const overrides = {
+    codex: { enabled: false },
+    claude: { enabled: false },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+  };
+  const manager1 = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    catalogCachePath: cachePath,
+    providerOverrides: overrides,
+  });
+  let manager2: ProviderSnapshotManager | undefined;
+  try {
+    manager1.replacePluginProviders([createRegistration()]);
+    const inFlightRead = manager1.getProvider({ provider: "on-demand-auth-plugin", wait: true });
+    await catalogStarted;
+
+    manager1.invalidateProviders(["on-demand-auth-plugin"]);
+    accountModel = "account-b-model";
+    releaseCatalog();
+    await inFlightRead.catch(() => undefined);
+    await manager1.shutdown();
+    manager1.destroy();
+
+    manager2 = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      catalogCachePath: cachePath,
+      providerOverrides: overrides,
+    });
+    manager2.replacePluginProviders([createRegistration()]);
+    const entry2 = await manager2.getProvider({ provider: "on-demand-auth-plugin", wait: true });
+    expect(entry2).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "account-b-model" })],
+    });
+  } finally {
+    releaseCatalog();
+    await manager2?.shutdown();
+    manager2?.destroy();
+    await manager1.shutdown();
+    manager1.destroy();
+    rmSync(cacheDir, { recursive: true, force: true });
+  }
+});
+
+test("invalidateAuthenticationSource refreshes all providers linked to sourceId and leaves others warm", async () => {
+  let accountModel = "account-a-model";
+  const createPlugin = (id: string, sourceId: string): ProviderRegistration => ({
+    id,
+    label: id,
+    catalogRefresh: "on_demand",
+    authentication: { sourceId },
+    async connect() {
+      let listener: ((event: ProviderEvent) => void) | undefined;
+      return {
+        version: 1,
+        capabilities: [],
+        onEvent(fn) {
+          listener = fn;
+          return () => {
+            if (listener === fn) listener = undefined;
+          };
+        },
+        async send(input) {
+          if (input.type === "catalog") {
+            listener?.({
+              type: "catalog",
+              requestId: input.requestId,
+              catalog: {
+                models: [{ id: `${id}:${accountModel}`, label: `${id}:${accountModel}` }],
+                modes: [],
+              },
+            });
+          }
+        },
+        async close() {},
+      };
+    },
+  });
+
+  const overrides = {
+    codex: { enabled: false },
+    claude: { enabled: false },
+    copilot: { enabled: false },
+    opencode: { enabled: false },
+    pi: { enabled: false },
+  };
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: overrides,
+  });
+
+  try {
+    manager.replacePluginProviders([
+      createPlugin("shared-provider-a", "shared-source"),
+      createPlugin("shared-provider-b", "shared-source"),
+      createPlugin("unrelated-provider", "other-source"),
+    ]);
+
+    const initialA = await manager.getProvider({ provider: "shared-provider-a", wait: true });
+    const initialB = await manager.getProvider({ provider: "shared-provider-b", wait: true });
+    const initialOther = await manager.getProvider({ provider: "unrelated-provider", wait: true });
+
+    expect(initialA).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "shared-provider-a:account-a-model" })],
+    });
+    expect(initialB).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "shared-provider-b:account-a-model" })],
+    });
+    expect(initialOther).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "unrelated-provider:account-a-model" })],
+    });
+
+    accountModel = "account-b-model";
+    manager.invalidateAuthenticationSource("shared-source");
+
+    const updatedA = await manager.getProvider({ provider: "shared-provider-a", wait: true });
+    const updatedB = await manager.getProvider({ provider: "shared-provider-b", wait: true });
+    const updatedOther = await manager.getProvider({ provider: "unrelated-provider", wait: true });
+
+    expect(updatedA).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "shared-provider-a:account-b-model" })],
+    });
+    expect(updatedB).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "shared-provider-b:account-b-model" })],
+    });
+    // Unrelated provider keeps its cached catalog.
+    expect(updatedOther).toMatchObject({
+      status: "ready",
+      models: [expect.objectContaining({ id: "unrelated-provider:account-a-model" })],
+    });
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
+
+test("invalidateAuthenticationSource drops cached usage activity and ignores a probe started before it", async () => {
+  let available = true;
+  let releaseProbe: (() => void) | undefined;
+  let holdNextProbe = false;
+  let probes = 0;
+  const registration: ProviderRegistration = {
+    id: "usage-auth-provider",
+    label: "Usage auth provider",
+    authentication: { sourceId: "usage-source" },
+    async status() {
+      probes += 1;
+      const result = { available };
+      if (holdNextProbe) {
+        holdNextProbe = false;
+        await new Promise<void>((release) => {
+          releaseProbe = release;
+        });
+      }
+      return result;
+    },
+    async connect() {
+      throw new Error("not used");
+    },
+  };
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      codex: { enabled: false },
+      claude: { enabled: false },
+      copilot: { enabled: false },
+      opencode: { enabled: false },
+      pi: { enabled: false },
+    },
+  });
+  try {
+    manager.replacePluginProviders([registration]);
+
+    // The probe result is cached until the account changes.
+    expect(await manager.isProviderActiveForUsage("usage-auth-provider")).toBe(true);
+    const probesAfterFirst = probes;
+    expect(await manager.isProviderActiveForUsage("usage-auth-provider")).toBe(true);
+    expect(probes).toBe(probesAfterFirst);
+    expect(manager.invalidateAuthenticationSource("usage-source")).toEqual(["usage-auth-provider"]);
+    available = false;
+    expect(await manager.isProviderActiveForUsage("usage-auth-provider")).toBe(false);
+
+    // A probe that began before the account changed must not repopulate the cache.
+    available = true;
+    holdNextProbe = true;
+    const stale = manager.isProviderActiveForUsage("usage-auth-provider", { forceRefresh: true });
+    await vi.waitFor(() => expect(releaseProbe).toBeDefined(), { timeout: 2_000 });
+    manager.invalidateAuthenticationSource("usage-source");
+    releaseProbe?.();
+    expect(await stale).toBe(true);
+    available = false;
+    expect(await manager.isProviderActiveForUsage("usage-auth-provider")).toBe(false);
+    expect(manager.invalidateAuthenticationSource("unknown-source")).toEqual([]);
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
   }
 });

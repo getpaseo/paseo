@@ -42,6 +42,23 @@ describe("canonical CLI surface", () => {
     ).rejects.toThrow();
   });
 
+  it("offers source authentication independently of daemon pairing", async () => {
+    const auth = (await createCli()).commands.find((command) => command.name() === "auth");
+    expect(auth?.commands.map((command) => command.name())).toEqual([
+      "ls",
+      "login",
+      "start",
+      "observe",
+      "input",
+      "cancel",
+      "disconnect",
+      "revoke",
+    ]);
+    expect(
+      auth?.commands.find((command) => command.name() === "input")?.helpInformation(),
+    ).toContain("--file <path>");
+  });
+
   it("offers daemon host selection as a global option", async () => {
     expect((await createCli()).helpInformation()).toContain("--host <host>");
   });

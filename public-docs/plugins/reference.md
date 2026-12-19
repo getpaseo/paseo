@@ -444,7 +444,8 @@ Use `openSettings` and `openScreen` for your own registered contributions, and t
 ### Server runtime
 
 Paseo provides `@getpaseo/plugin`, `@getpaseo/plugin/server`,
-`@getpaseo/plugin/server/provider`, `@getpaseo/plugin/server/acp`, `@getpaseo/plugin/server/usage`, and `zod` to server code. Backend
+`@getpaseo/plugin/server/provider`, `@getpaseo/plugin/server/acp`, `@getpaseo/plugin/server/usage`,
+`@getpaseo/plugin/server/authentication`, and `zod` to server code. Backend
 contributions run in a daemon subprocess with Node access to the host machine. Keep filesystem,
 process, credential, and other machine-local work under `server/`. A plugin without
 `index.server.ts` starts no subprocess.
@@ -1033,6 +1034,306 @@ export default function contribute(server: PluginServerContext) {
   reporting `ready`, Paseo fails the exposure and removes it cleanly.
 
 See the complete [tunnel-provider example](https://github.com/getpaseo/paseo/tree/main/plugin-examples/tunnel-provider).
+
+## Authentication sources {#authentication-sources}
+
+For a linked provider, open **Settings → Host → Providers** and select the provider. Its account
+section shows source status separately from provider availability. Choose a sign-in method when
+there is more than one, then follow the source's instructions, browser link, code, or input prompts.
+Links open on your device. Return to the same provider to follow progress; leaving its page does
+not cancel sign-in. **Cancel sign-in** reports the host's outcome, including a save that is too late
+to cancel. Disconnect clears the source's saved login; optional revoke also requests remote revocation.
+
+The app retains attempt and submitted-prompt IDs for recovery, never answers or challenge content.
+Reconnect observes the same attempt. After a host restart or expired result, check account status
+before retrying. An unconfirmed answer is not resent. A timed-out save can still be running:
+rejected retries preserve the recovery ID and explain that you must wait and retry explicitly.
+Source sign-in does not establish binary, platform, or configuration readiness. A provider available
+through its effective configuration does not require the linked source to be signed in.
+
+Use the [CLI authentication commands](../cli.md#plugin-authentication) to exercise your source
+without an app UI.
+
+Register an authentication source in a server plugin when several backends need the same login.
+A panel backend, usage source, or agent provider consumes credentials with
+`server.authentication.acquire()`. Import contracts from `@getpaseo/plugin/server/authentication`
+or `@getpaseo/plugin/server`. Remote clients must check
+`server_info.features.pluginAuthentication` before using lifecycle operations.
+
+The source owns storage, vendor requests, validation, renewal locks, and remote revocation. Choose
+memory, files, a vendor SDK store, or another store appropriate to your plugin. Paseo owns sign-in
+attempts, presentation, ownership, cancellation, and transport. Source IDs are unique across the
+host and independent of provider and usage source IDs. Each source represents one current login.
+
+Start with the two runnable examples in the repository: `plugin-examples/authentication-source`
+creates memory-only synthetic credentials; `plugin-examples/authentication-consumer` acquires them
+in a separate server worker and returns a greeting through `authentication.summary`. Its provider
+registration demonstrates linkage and reports that it does not run agents. The example URL and
+code have no vendor sign-in behavior. Never enter a real credential into the synthetic example.
+
+Register your source from `index.server.ts` and keep its implementation under `server/`:
+
+```ts
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { createSource } from "./server/source";
+
+export default function contribute(server: PluginServerContext) {
+  const registration = server.registerAuthenticationSource(createSource());
+  // Call registration.changed() when your own storage watcher detects a login change.
+  return () => {};
+}
+```
+
+The complete source contract is:
+
+```ts
+interface CredentialType<T extends JsonValue> {
+  id: string;
+  schema: ZodType<T>;
+}
+
+type AuthProblem =
+  | { status: "sign_in_required"; reason: "missing" | "expired" | "rejected" }
+  | { status: "error"; message: string }
+  | { status: "unavailable"; message: string };
+
+type AuthStatus =
+  | {
+      status: "connected";
+      accountLabel?: string;
+      expiresAt?: string;
+      via?: "login" | "env_override";
+      envKey?: string;
+    }
+  | AuthProblem;
+
+type CredentialResult<T> = { status: "available"; value: T; expiresAt?: string } | AuthProblem;
+
+type AuthAction =
+  | { type: "open_url"; url: string; label: string }
+  | { type: "show_code"; code: string; instruction: string }
+  | { type: "copy_command"; command: string; label: string };
+
+interface AuthStep {
+  message: string;
+  actions: readonly AuthAction[];
+  expiresAt?: string;
+}
+
+interface AuthContext {
+  signal: AbortSignal;
+}
+interface AuthFlowContext extends AuthContext {
+  readonly isLocalClient: boolean;
+  publish(step: AuthStep): void;
+  requestInput(
+    step: AuthStep & {
+      input: { label: string; secret: boolean };
+    },
+  ): Promise<string>;
+  commit(save: () => Promise<void>): Promise<void>;
+}
+
+interface AuthenticationSource<T extends JsonValue = never> {
+  id: string;
+  label: string;
+  icon?: string;
+  credential?: CredentialType<T>;
+  credentialBindingKey?: string;
+  methods: readonly { id: string; label: string }[];
+  status(context: AuthContext): Promise<AuthStatus>;
+  authenticate(methodId: string, flow: AuthFlowContext): Promise<void>;
+  acquire?(context: AuthContext & { forceRefresh: boolean }): Promise<CredentialResult<T>>;
+  disconnect(context: AuthContext): Promise<void>;
+  revoke?(context: AuthContext): Promise<void>;
+}
+```
+
+`JsonValue` is JSON-compatible data; `ZodType` comes from `zod`. Methods have unique IDs and at
+least one entry. Omit both `credential` and `acquire` for a login-only source whose CLI or runtime
+manages its own credential store on disk; supply both together when consumers acquire structured
+credentials through `server.authentication.acquire()`. Set optional `credentialBindingKey` when
+multiple sources share the same underlying credential store so login, disconnect, revoke, and change
+notifications serialize and invalidate sibling sources and linked providers together. Set
+`via: "env_override"` with `envKey` when an environment variable overrides local login state so the
+UI and CLI report the active override without presenting local sign-in or disconnect controls.
+`icon`, when supplied, is a plugin-relative SVG path with the provider icon
+restrictions above. Metadata, status, and problem messages are public display data. Use safe
+messages, never a raw vendor response, token, login URL, or verification code in those fields.
+For deliberate sign-in guidance, throw `AuthenticationError` from
+`@getpaseo/plugin/server/authentication` (also exported by `/server`):
+
+```ts
+import { AuthenticationError } from "@getpaseo/plugin/server/authentication";
+// Inside authenticate(), after checking a vendor response:
+throw new AuthenticationError("Team policy forbids API keys. Contact your administrator.");
+```
+
+Its nonempty message (at most 1024 characters) becomes the initiating attempt's `error`, even when
+an older login stays connected. Write credential-free display text; never wrap a raw vendor
+exception in this type. Unclassified thrown errors produce host-owned failure messages.
+
+### Credential formats and acquisition
+
+A credential type ID names a documented format and its intended backend/authority, such as
+`example.user-api-key.v1`. Give consumers useful material only: an API key, signed value,
+access token, account ID, backend URL, or header record. Keep refresh tokens, vendor login
+sessions, OAuth verifiers, and storage locators inside the source. Both workers validate the
+credential with their local schema. Type ID and schema mismatches are programming errors.
+Schemas and save callbacks are never serialized across workers.
+
+`flow.isLocalClient` is `true` only when the client connected directly to the daemon's loopback
+interface without `--no-open` (`isLocalClient: false`); relay, mobile, routed, and non-loopback
+connections always see `false`. Keep in mind that SSH port-forwarding or local reverse proxies
+arrive over loopback on the daemon host, so treat `isLocalClient` as a UX hint rather than proof
+the user's browser runs on the daemon machine. Publish `open_url`, `show_code`, and `copy_command`
+actions as appropriate for the client locality and flow. Calls to `server.authentication.acquire()`
+against a login-only source return `{ status: "unavailable", message: ... }`.
+
+```ts
+import { z } from "zod";
+
+const credential = {
+  id: "synthetic.example-key.v1",
+  schema: z.object({ key: z.string(), displayName: z.string() }),
+};
+const result = await server.authentication.acquire({
+  sourceId: "synthetic-auth",
+  credential,
+  forceRefresh: false, // optional, defaults to false
+  signal: lifetime.signal, // optional caller cancellation
+});
+if (result.status === "available") {
+  // Use result.value.key for a backend request; return derived view data to the app.
+}
+const removeListener = server.authentication.onChanged("synthetic-auth", () => {
+  // Invalidate your own cached view data. Notification contains no credential.
+});
+```
+
+`acquire()` must return a usable credential. Renew it when required, or return
+`sign_in_required`. `expiresAt` is an ISO UTC timestamp for the useful credential, not a refresh
+token. An absent timestamp means unknown lifetime. `status()` must not report a known expired or
+rejected credential as connected. The host removes connected status at published expiry and
+rechecks status; it acquires on use and does not renew idle accounts indefinitely.
+
+After an actual vendor authentication rejection, call `acquire({ ...request, forceRefresh: true })`
+and retry that operation at most once. The source must revalidate or replace the rejected value,
+or require sign-in if it cannot renew. Do not force refresh after network errors or HTTP 5xx.
+Return a safe `error` and preserve the stored login when the network fails. Sources own
+single-flight renewal and storage locking, including coordination with other processes.
+
+Missing or unloaded sources return `unavailable`. Acquisition respects caller cancellation and
+source lifetime. Completed sign-in, disconnect, and revoke recheck status automatically. Call the
+registration's `changed()` for storage changes outside those operations. Notifications invalidate
+linked provider status/catalog and inform server consumers; they do not deliver tokens.
+
+### Present steps and save
+
+`publish()` replaces the current step. Publish an HTTP(S) URL for browser handoff, a `show_code`
+action with an instruction explaining whether to enter or compare it, or both. Source code owns
+polling, callback parsing, state/PKCE checks, and token exchange. Steps allow at most eight actions;
+message, label, URL, code, and instruction lengths are bounded by the protocol. Steps carry no
+HTML or executable actions.
+
+Use `requestInput()` for text or secret input. The host assigns a prompt ID and accepts one answer
+for that exact prompt. Sequential prompts receive distinct IDs. Replacing a step rejects its
+outstanding input waiter; stale and duplicate answers never satisfy another prompt. If automatic
+completion races a manual fallback, handle the fallback promise's rejection. Prompt values never
+appear in observations or routine host logs. A step's optional expiry is separate from credential
+expiry and cannot extend the attempt deadline.
+
+Stage and verify a pending credential without replacing the old login. Then call
+`flow.commit(async () => { /* atomically save the staged credential */ })`. The callback executes
+inside your source worker after host admission. Cancellation before admission rejects commit
+without invoking the callback. During finalization, cancellation returns `too_late`; finish the
+atomic save. A failed save produces a failed attempt, and the host rechecks source status.
+
+A public finalization timeout does not establish that a save stopped. While the source call remains
+in flight, new sign-in, disconnect, and revoke stay blocked, and cancel returns `too_late`. The
+attempt remains failed after a late completion; source status reports the actual stored login.
+Wait for the operation to settle or reload the source plugin to retire its worker before retrying.
+Source IDs cannot be re-registered while a retiring worker has an outstanding mutation. Forked
+workers use the normal shutdown/termination path; in-process built-in workers must settle their
+callbacks before shutdown completes. An abort signal never establishes that a write stopped.
+
+A process crash during save has an interrupted/unknown result until status is read again. There
+is no exactly-once guarantee across crashes. Cancellation during a vendor mint can still leave an
+unused remote credential; local cancellation does not promise remote revocation. Respect the
+flow's `signal` in polling and other source work.
+
+### Public lifecycle and ownership
+
+`PaseoApi.authentication` offers these safe lifecycle methods, gated by
+`server_info.features.pluginAuthentication`:
+
+| Method                                   | Result and authority                                                                          |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `listSources()`                          | `{ sources }`, requires `daemon.read`; metadata/status only                                   |
+| `observeSources({ signal? })`            | Owned source subscription, same authority                                                     |
+| `start(sourceId, methodId)`              | `{ attempt }`, requires `daemon.manage`                                                       |
+| `observeAttempt(attemptId, { signal? })` | Owned attempt subscription, requires `daemon.manage` and matching initiating principal/client |
+| `input(attemptId, promptId, value)`      | `{ attempt }`, same attempt authority                                                         |
+| `cancel(attemptId)`                      | `{ attempt, outcome }`, same attempt authority                                                |
+| `disconnect(sourceId)`                   | Requires `daemon.manage`; clears local login                                                  |
+| `revoke(sourceId)`                       | Requires `daemon.manage`; offered only for a source implementing `revoke`                     |
+
+Owned subscriptions expose `ready`, `subscribe({ snapshot, update, error? })`, and `release()`.
+They restore a fresh snapshot after reconnect. Source updates use
+`authentication.sources.update`; attempt updates use `authentication.attempt.update`.
+The corresponding wire operations use `authentication.<operation>.request/response`, with
+`list_sources` and `observe_attempt` for observations. There is no public acquisition RPC,
+client acquisition method, or MCP credential-export tool.
+
+An attempt snapshot contains `id`, `sourceId`, `methodId`, `state`, and `deadline`, plus its current
+`step`, optional `prompt`, or safe `error`. States are `starting`, `waiting`, `finishing`,
+`succeeded`, `failed`, `cancelled`, and `expired`. One active attempt exists per source. Repeated
+start by its owner returns the same attempt; another owner receives busy. Challenge observation
+and answers require the original principal and client ID, so knowing an attempt ID grants no
+access. Reconnecting with that identity preserves the attempt; releasing a view does not cancel it.
+
+Attempts last at most ten minutes before finalization; admitted saves get a thirty-second
+finalization window. An unresponsive save becomes failed with an instruction to check status,
+because the host cannot establish whether storage committed. Terminal results remain for five
+minutes; timed-out admitted writes retain their attempt until settlement, then for five minutes.
+The host retains at most 100 attempts. Worker unload interrupts pending attempts; daemon
+restart discards them and the source rediscovers saved login through status.
+
+Cancel outcomes are `cancelled`, `too_late`, and `terminal`. Repeated cancel of a terminal attempt
+returns its retained result. Disconnect/revoke cannot interrupt another owner's active attempt
+or an admitted save. Revoke runs remotely before local disconnect; failure retains local state.
+Expose safe failure messages from your source and keep local disconnect independently available.
+
+### Provider linkage and trust
+
+Add optional metadata to a provider registration:
+
+```ts
+server.registerProvider({
+  ...provider,
+  authentication: {
+    sourceId: "synthetic-auth",
+    credentialType: "synthetic.example-key.v1", // Optional for login-only sources.
+  },
+});
+```
+
+Linkage identifies the source for provider configuration and invalidates status/catalog when it changes.
+It grants no access: every server plugin already has acquisition. The provider must acquire through
+the same interface for status, catalog, and session requests that need credentials. Paseo does
+not inject credential values into provider environment variables. Binary/platform/configuration
+availability and external credential overrides remain provider-owned. Identify an effective
+override separately so source status does not falsely describe it.
+
+Credential acquisition returns a snapshot. Disconnect or revoke cannot erase copies already
+handed to consumers, and the host does not stop running agents or requests. Each consumer owns
+its request/session lifetime and re-acquires when needed.
+
+Plugins are trusted, unsandboxed code. Private worker IPC carries acquisition, with plugin
+identity assigned by the host. Host audit entries contain plugin ID, source ID, time, and outcome,
+never credentials, prompt answers, challenge URLs, or codes. A trusted plugin can deliberately
+expose credentials through its own files, logs, or RPCs; type IDs and private transport do not
+create a sandbox. Keep acquisition in backend code and return only derived data to client surfaces.
 
 ## Entry point and cleanup
 

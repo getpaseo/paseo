@@ -494,6 +494,9 @@ export interface PaseoDaemon {
 }
 
 export interface PaseoDaemonDependencies {
+  authenticationOptions?: ConstructorParameters<
+    typeof import("./authentication/index.js").AuthenticationService
+  >[0];
   builtinPlugins?: BuiltinPluginLoader;
   lazyTerminalWorker?: boolean;
   speechService?: SpeechService;
@@ -769,6 +772,7 @@ async function assemblePaseoDaemon({
   const tunnelManager = new TunnelManager({ logger });
   const pluginRuntime: PluginService = new PluginService(logger, daemonConfigStore, daemonVersion, {
     tunnelManager,
+    authenticationOptions: dependencies.authenticationOptions,
     usageAgents: {
       hasAgent: (id) => agentManager.getAgent(id) !== null,
       usageSession: (id) => agentManager.usageSession(id),
@@ -1232,6 +1236,12 @@ async function assemblePaseoDaemon({
       providerSnapshotManager.replacePluginProviders(pluginRuntime.getProviderRegistrations()),
     );
   };
+  const unsubscribeAuthenticationProviders =
+    pluginRuntime.authentication?.subscribe((sourceId) => {
+      const providers = providerSnapshotManager.invalidateAuthenticationSource(sourceId);
+      for (const provider of providers) agentManager.invalidateProviderAvailability(provider);
+      pluginRuntime.invalidateUsageForProviders(providers);
+    }) ?? (() => {});
   const unsubscribePluginProviders =
     pluginRuntime.subscribeProviderRegistrations(syncPluginProviders);
   const unsubscribeObservedUsage = agentManager.onUsageObserved((agentId, observation) =>
@@ -2440,6 +2450,7 @@ async function assemblePaseoDaemon({
       agentMcpTokens.clear();
       await ownerListener?.close().catch(() => undefined);
       ownerListener = null;
+      unsubscribeAuthenticationProviders();
       unsubscribePluginProviders();
       unsubscribeServiceTunnelStatus();
       await mcpServer.stop().catch(() => undefined);
@@ -2477,6 +2488,7 @@ async function assemblePaseoDaemon({
       // down, so plugin shutdown cannot withdraw a provider from under an agent
       // that is still open. Plugins themselves are stopped once every session
       // they serve has been closed, further down.
+      unsubscribeAuthenticationProviders();
       unsubscribePluginProviders();
       unsubscribeObservedUsage();
       unsubscribeRunningAgentInvalidation();
