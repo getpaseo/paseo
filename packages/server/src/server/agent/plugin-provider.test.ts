@@ -1160,11 +1160,10 @@ test("a replaced instance client keeps its connection while a rewind of its only
     await replayStarted.promise;
     // A key change replaces the client while the rewound session is between native bindings.
     definition.retireClient!(client);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(harness.closeCount()).toBe(closedBefore);
     replayAllowed.resolve();
     await rewind;
 
+    expect(harness.closeCount()).toBe(closedBefore);
     await session.close();
     await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
   } finally {
