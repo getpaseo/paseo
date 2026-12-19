@@ -370,11 +370,16 @@ test.skipIf(!endpoint || !markdownFixture)(
       await expectContainedWideImage("image-file", isGreen);
       await expectContainedWideImage("image-http", isBlue);
 
-      // An unreachable URL and a relative path both keep the alt text and never paint a picture.
+      // An unreachable URL and a relative path both end on the alt text and never paint a
+      // picture. The unreachable load fails on its own schedule, so wait for its fallback.
       for (const testID of ["image-unreachable", "image-relative"]) {
-        const frame = await captureRaw((await nodeWithId(testID)).tag);
-        expect(countMatchingPixels(frame, anyImage), testID).toBe(0);
-        expect(countMatchingPixels(frame, isAltLabelInk), testID).toBeGreaterThan(20);
+        const { tag } = await nodeWithId(testID);
+        await expect
+          .poll(async () => countMatchingPixels(await captureRaw(tag), isAltLabelInk), {
+            message: testID,
+          })
+          .toBeGreaterThan(20);
+        expect(countMatchingPixels(await captureRaw(tag), anyImage), testID).toBe(0);
       }
 
       // An inline image sits inside the text line instead of collapsing to its alt text.
