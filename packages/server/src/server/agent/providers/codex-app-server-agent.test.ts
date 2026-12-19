@@ -567,6 +567,7 @@ import { CodexAppServerClient } from "./codex/app-server-transport.js";
 import {
   createCodexAppServerChildProcess,
   createFakeCodexAppServer,
+  createGoalTestProvider,
   fakeCodexThreadHistory,
   type FakeCodexAppServer,
   waitForNextEvent,
@@ -669,7 +670,6 @@ function createSession(
 function createProviderWithFakeAppServer(
   appServer: FakeCodexAppServer,
   options?: {
-    goalsEnabled?: boolean;
     runtimeSettings?: ConstructorParameters<typeof CodexAppServerAgentClient>[1];
     customProvider?: { id: string; label: string; extends: string };
   },
@@ -682,7 +682,7 @@ function createProviderWithFakeAppServer(
     goalsEnabledPromise: Promise<boolean> | null;
     autoReviewEnabledPromise: Promise<boolean> | null;
   }>(provider);
-  internals.goalsEnabledPromise = Promise.resolve(options?.goalsEnabled ?? false);
+  internals.goalsEnabledPromise = Promise.resolve(false);
   internals.autoReviewEnabledPromise = Promise.resolve(false);
   return provider;
 }
@@ -12017,12 +12017,8 @@ describe("Codex interrupt recovery", () => {
 });
 
 test("external MCP, startup recovery and schedules omit user origin on goal edits", async () => {
-  const appServer = createFakeCodexAppServer({
-    "thread/loaded/list": () => ({ data: ["thread-1"] }),
-    "thread/goal/set": () => ({}),
-  });
   const logger = createTestLogger();
-  const client = createProviderWithFakeAppServer(appServer, { goalsEnabled: true });
+  const { client, appServer } = createGoalTestProvider(logger);
   const agentManager = new AgentManager({ clients: { codex: client }, logger });
   const root = createTempDirSync("goal-origin-");
   const context = {

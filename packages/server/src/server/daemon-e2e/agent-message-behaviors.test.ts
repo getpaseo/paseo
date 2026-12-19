@@ -1,5 +1,4 @@
-import { CodexAppServerAgentClient } from "../agent/providers/codex-app-server-agent.js";
-import { createFakeCodexAppServer } from "../agent/providers/codex/test-utils/fake-app-server.js";
+import { createGoalTestProvider } from "../agent/providers/codex/test-utils/fake-app-server.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { createPaseoApi } from "@getpaseo/client";
@@ -501,26 +500,7 @@ test("agent steer falls back to queue on a non-steering provider without interru
 });
 
 test("only marks goal commands from a person as user edits", async () => {
-  const appServer = createFakeCodexAppServer({
-    "thread/loaded/list": () => ({ data: ["thread-1"] }),
-    "thread/goal/set": () => ({}),
-    "thread/goal/clear": () => ({}),
-  });
-  const client = new CodexAppServerAgentClient(
-    createTestLogger(),
-    {
-      command: {
-        mode: "replace",
-        argv: [process.execPath, "-e", "console.log('codex-cli 0.162.1')", "--"],
-      },
-    },
-    {
-      appServerProcess: {
-        resolvePrefix: async () => ({ command: "codex", args: [] }),
-        spawn: () => appServer.child,
-      },
-    },
-  );
+  const { client, appServer } = createGoalTestProvider(createTestLogger());
   const daemon = await createTestPaseoDaemon({
     agentClients: {
       ...createTestAgentClients(),
