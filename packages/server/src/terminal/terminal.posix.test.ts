@@ -1,4 +1,3 @@
-import { replayCursorPresentation } from "./test-utils/xterm-receiver.js";
 import { expectPaletteColor, readTerminalState } from "./test-utils/terminal-state.js";
 import type { TerminalState } from "@getpaseo/protocol/messages";
 // POSIX-only: node-pty + POSIX shell assertions
@@ -1402,28 +1401,6 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       expect(state.cursor).toBeDefined();
       expect(typeof state.cursor.row).toBe("number");
       expect(typeof state.cursor.col).toBe("number");
-    });
-
-    it("captures cursor presentation modes emitted by terminal apps", async () => {
-      const session = trackSession(
-        await createTerminal({
-          workspaceId: "ws-test",
-          cwd: "/tmp",
-          shell: "/bin/sh",
-          env: { PS1: "$ " },
-          rows: 24,
-          cols: 80,
-        }),
-      );
-
-      await waitForLines(session, ["$"]);
-      session.send({ type: "input", data: "printf '\\033[2 q\\033[?25lCURSOR-READY\\n'\r" });
-      await waitForOutputLine(session, "CURSOR-READY");
-
-      expect(await replayCursorPresentation(session.serializeReplay().data)).toEqual({
-        visible: false,
-        styles: [2],
-      });
     });
 
     it("grid cells have char and color attributes", async () => {

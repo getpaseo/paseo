@@ -2229,6 +2229,21 @@ describe("exitOutputLines", () => {
     ]);
   });
 
+  it("asks the emulator for, and keeps from recent output, the same number of lines", () => {
+    const asked: number[] = [];
+    const fromEmulator = exitOutputLines({
+      readEmulatorLines: (limit) => {
+        asked.push(limit);
+        return [];
+      },
+      recentOutput,
+      limit: 1,
+    });
+
+    expect(asked).toEqual([1]);
+    expect(fromEmulator).toEqual(["failed"]);
+  });
+
   it("falls back to recent output when the emulator trapped while reading", () => {
     expect(
       exitOutputLines({

@@ -35,9 +35,10 @@ import {
   resolveTerminalVtEngine,
   type TerminalCommandFinishedInfo,
 } from "./headless-terminal.js";
-import type {
-  CaptureTerminalLinesOptions,
-  CaptureTerminalLinesResult,
+import {
+  lastOutputLines,
+  type CaptureTerminalLinesOptions,
+  type CaptureTerminalLinesResult,
 } from "./terminal-capture.js";
 import type { TerminalReplayOptions, TerminalReplayMetadata } from "./terminal-replay.js";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
@@ -569,21 +570,14 @@ function stripAnsiSequences(input: string): string {
   return input.replace(ANSI_SEQUENCE_PATTERN, "");
 }
 
-function extractLastOutputLinesFromText(text: string, limit: number): string[] {
+function logicalLinesOfOutput(text: string): string[] {
   const normalized = stripAnsiSequences(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  const lines = normalized.split("\n").map((line) => line.trimEnd());
-  while (lines[0]?.trim().length === 0) {
-    lines.shift();
-  }
-  while (lines[lines.length - 1]?.trim().length === 0) {
-    lines.pop();
-  }
-  return lines.slice(-limit);
+  return normalized.split("\n").map((line) => line.trimEnd());
 }
 
 export interface ExitOutputLinesInput {
-  /** The emulator's view of the screen; it can throw when its engine trapped and was reset. */
-  readEmulatorLines: () => string[];
+  /** The emulator's last `limit` lines; it can throw when its engine trapped and was reset. */
+  readEmulatorLines: (limit: number) => string[];
   recentOutput: string;
   limit: number;
 }
@@ -594,14 +588,14 @@ export interface ExitOutputLinesInput {
  */
 export function exitOutputLines(input: ExitOutputLinesInput): string[] {
   try {
-    const lines = input.readEmulatorLines();
+    const lines = input.readEmulatorLines(input.limit);
     if (lines.length > 0) {
       return lines;
     }
   } catch {
     // The engine trapped while reading; it has already been rebuilt empty.
   }
-  return extractLastOutputLinesFromText(input.recentOutput, input.limit);
+  return lastOutputLines(logicalLinesOfOutput(input.recentOutput), input.limit);
 }
 
 function isExecutableFile(path: string): boolean {
@@ -855,7 +849,7 @@ export async function createTerminal(
       exitCode: input?.exitCode ?? null,
       signal: input?.signal && input.signal > 0 ? input.signal : null,
       lastOutputLines: exitOutputLines({
-        readEmulatorLines: () => terminal.extractLastOutputLines(TERMINAL_EXIT_OUTPUT_LINE_LIMIT),
+        readEmulatorLines: (limit) => terminal.extractLastOutputLines(limit),
         recentOutput: recentOutputChunks.join("").slice(-TERMINAL_EXIT_OUTPUT_CHAR_LIMIT),
         limit: TERMINAL_EXIT_OUTPUT_LINE_LIMIT,
       }),
