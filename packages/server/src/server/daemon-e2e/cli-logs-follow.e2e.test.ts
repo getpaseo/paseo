@@ -9,7 +9,10 @@ import { WebSocket, WebSocketServer } from "ws";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "../test-utils/paseo-daemon.js";
 import { DaemonClient } from "../test-utils/daemon-client.js";
 
-function logsCommand({ daemon, agentId }: { daemon: TestPaseoDaemon; agentId: string }) {
+function agentCommand(
+  action: "logs" | "wait",
+  { daemon, agentId }: { daemon: TestPaseoDaemon; agentId: string },
+) {
   const cliArgs = [
     "--conditions=source",
     "--import",
@@ -17,7 +20,7 @@ function logsCommand({ daemon, agentId }: { daemon: TestPaseoDaemon; agentId: st
     fileURLToPath(new URL("../../../../cli/src/index.ts", import.meta.url)),
     "--host",
     `127.0.0.1:${daemon.port}`,
-    "logs",
+    action,
     agentId,
   ];
   const env = { ...process.env, PASEO_HOME: daemon.paseoHome };
@@ -29,7 +32,7 @@ async function expectFollowTranscript({
   emit,
   options = [],
 }: {
-  command: ReturnType<typeof logsCommand>;
+  command: ReturnType<typeof agentCommand>;
   emit: () => Promise<string>;
   options?: string[];
 }) {
@@ -91,7 +94,7 @@ test("logs shows error notifications in text and preserves every level in JSON",
       { type: "notification" as const, level: "info" as const, message: "Ready to retry." },
     ];
     for (const item of history) await daemon.daemon.agentManager.appendTimelineItem(agent.id, item);
-    const command = logsCommand({ daemon, agentId: agent.id });
+    const command = agentCommand("logs", { daemon, agentId: agent.id });
     const { cliArgs, env } = command;
     async function readLogs(...args: string[]) {
       const { stdout } = await promisify(execFile)(process.execPath, [...cliArgs, ...args], {
@@ -106,7 +109,17 @@ test("logs shows error notifications in text and preserves every level in JSON",
       agentId: agent.id,
       items: history,
     });
-    expect(await readLogs("--tail", "1")).not.toContain("Policy rejected.");
+    expect(await readLogs("--tail", "1")).toBe("No activity to display.\n");
+
+    const wait = agentCommand("wait", { daemon, agentId: agent.id });
+    const preview = await promisify(execFile)(
+      process.execPath,
+      [...wait.cliArgs, "--json", "--timeout", "2"],
+      { env },
+    );
+    expect(JSON.parse(preview.stdout).message).toContain(
+      "Last 5 activity items:\nNo activity to display.",
+    );
 
     await expectFollowTranscript({
       command,
@@ -140,7 +153,7 @@ test("logs --follow preserves the same assistant text as one-shot logs", async (
       modeId: "bypassPermissions",
     });
     await expectFollowTranscript({
-      command: logsCommand({ daemon, agentId: agent.id }),
+      command: agentCommand("logs", { daemon, agentId: agent.id }),
       emit: async () => {
         await client.sendMessage(agent.id, "respond with exactly: paseo-pr-cycle 한국어 보고서");
         await client.waitForAgentUpsert(agent.id, (snapshot) => snapshot.status === "idle", 20_000);
