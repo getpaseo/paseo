@@ -463,6 +463,19 @@ function composerPill(page: Page, label: string) {
   return composerLocator(page).getByTestId("composer-token-pill").filter({ hasText: label });
 }
 
+const PLACEMENT_TOLERANCE = 4;
+
+/**
+ * How far the open menu's left edge or width sits from the composer's, or Infinity while either has
+ * no box, so a poll retries through a layout change.
+ */
+async function menuDeviationFromComposer(page: Page): Promise<number> {
+  const composer = await page.getByTestId("message-input-root").boundingBox();
+  const menu = await autocompletePopover(page).boundingBox();
+  if (!composer || !menu) return Infinity;
+  return Math.max(Math.abs(menu.x - composer.x), Math.abs(menu.width - composer.width));
+}
+
 test.describe("Composer autocomplete", () => {
   test("leaves a pill for a picked file and skill and sends their source text", async ({
     page,
@@ -919,18 +932,13 @@ test.describe("Composer autocomplete", () => {
       await expect(input).toBeEditable({ timeout: 30_000 });
 
       await input.fill("/");
-      const popover = page.getByTestId("composer-autocomplete-popover");
-      await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible({
-        timeout: 30_000,
-      });
+      await expect(
+        autocompletePopover(page).getByText("/help", { exact: true }).first(),
+      ).toBeVisible({ timeout: 30_000 });
 
-      const composerBox = await page.getByTestId("message-input-root").boundingBox();
-      const popoverBox = await popover.boundingBox();
-      expect(composerBox).not.toBeNull();
-      expect(popoverBox).not.toBeNull();
-
-      expect(Math.abs(popoverBox!.x - composerBox!.x)).toBeLessThanOrEqual(4);
-      expect(Math.abs(popoverBox!.width - composerBox!.width)).toBeLessThanOrEqual(4);
+      await expect
+        .poll(() => menuDeviationFromComposer(page))
+        .toBeLessThanOrEqual(PLACEMENT_TOLERANCE);
     } finally {
       await agent.cleanup();
     }
@@ -946,30 +954,30 @@ test.describe("Composer autocomplete", () => {
       const input = composerLocator(page);
       await expect(input).toBeEditable({ timeout: 30_000 });
       await input.fill("/");
-      const popover = page.getByTestId("composer-autocomplete-popover");
-      await expect(popover.getByText("/help", { exact: true }).first()).toBeVisible({
-        timeout: 30_000,
-      });
+      await expect(
+        autocompletePopover(page).getByText("/help", { exact: true }).first(),
+      ).toBeVisible({ timeout: 30_000 });
 
       const composer = page.getByTestId("message-input-root");
       const composerBefore = await composer.boundingBox();
+      expect(composerBefore).not.toBeNull();
 
       await ensureWorkspaceAgentPaneVisible(page);
 
-      await expect
-        .poll(async () => (await composer.boundingBox())?.x, { timeout: 10_000 })
-        .not.toBe(composerBefore!.x);
-      // Give the Explorer animation time to settle before comparing positions.
+      // Explorer gives its width back to the agent pane, so the centred composer moves right. The
+      // menu has to match the composer at its new place, in the same poll that sees it there.
       await expect
         .poll(
           async () => {
             const composerBox = await composer.boundingBox();
-            const popoverBox = await popover.boundingBox();
-            return Math.abs(popoverBox!.x - composerBox!.x);
+            if (!composerBox || composerBox.x <= composerBefore!.x + PLACEMENT_TOLERANCE) {
+              return Infinity;
+            }
+            return menuDeviationFromComposer(page);
           },
-          { timeout: 5_000 },
+          { timeout: 15_000 },
         )
-        .toBeLessThanOrEqual(4);
+        .toBeLessThanOrEqual(PLACEMENT_TOLERANCE);
     } finally {
       await agent.cleanup();
     }
