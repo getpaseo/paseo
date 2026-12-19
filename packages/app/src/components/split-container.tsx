@@ -11,9 +11,7 @@ import {
   useMemo,
   useRef,
   useState,
-  type Dispatch,
   type ReactNode,
-  type SetStateAction,
 } from "react";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { View, type LayoutChangeEvent } from "react-native";
@@ -48,11 +46,7 @@ import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-sta
 import type { WorkspacePaneContentModel } from "@/screens/workspace/workspace-pane-content";
 import { WorkspacePanelHost } from "@/screens/workspace/workspace-panel-host";
 import type { WorkspaceRef } from "@/workspace/ref";
-import {
-  WorkspaceDesktopTabsRow,
-  useWorkspaceNewTabKeyboardAction,
-  type WorkspaceDesktopTabRowItem,
-} from "@/screens/workspace/workspace-desktop-tabs-row";
+import { useWorkspaceNewTabKeyboardAction, WorkspaceTabs } from "@/screens/workspace/tabs";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import {
   collectAllPanes,
@@ -83,14 +77,6 @@ interface SplitContainerProps {
   workspace: WorkspaceRef;
   isWorkspaceFocused: boolean;
   uiTabs: WorkspaceTab[];
-  hoveredCloseTabKey: string | null;
-  setHoveredCloseTabKey: Dispatch<SetStateAction<string | null>>;
-  closingTabIds: ReadonlySet<string>;
-  onCopyResumeCommand: (agentId: string) => Promise<void> | void;
-  onCopyAgentId: (agentId: string) => Promise<void> | void;
-  onCopyTerminalId: (terminalId: string) => Promise<void> | void;
-  onReloadAgent: (agentId: string) => Promise<void> | void;
-  onRenameTab: (tab: WorkspaceTabDescriptor) => void;
   buildPaneContentModel: (input: {
     paneId: string;
     tab: WorkspaceTabDescriptor;
@@ -98,7 +84,6 @@ interface SplitContainerProps {
   focusModeEnabled?: boolean;
   compact?: boolean;
   hideCompactHeader?: boolean;
-  onExitFocusMode: () => void;
 }
 
 interface SplitNodeViewProps extends Omit<SplitContainerProps, "layout"> {
@@ -148,19 +133,10 @@ export function SplitContainer({
   workspace,
   isWorkspaceFocused,
   uiTabs,
-  hoveredCloseTabKey,
-  setHoveredCloseTabKey,
-  closingTabIds,
-  onCopyResumeCommand,
-  onCopyAgentId,
-  onCopyTerminalId,
-  onReloadAgent,
-  onRenameTab,
   buildPaneContentModel,
   focusModeEnabled,
   compact = false,
   hideCompactHeader = false,
-  onExitFocusMode,
   renderMainHeader,
   renderCompactHeader,
 }: SplitContainerProps) {
@@ -253,14 +229,6 @@ export function SplitContainer({
                 uiTabs={uiTabs}
                 focusedPaneId={layout.focusedPaneId}
                 isWorkspaceFocused={isWorkspaceFocused}
-                hoveredCloseTabKey={hoveredCloseTabKey}
-                setHoveredCloseTabKey={setHoveredCloseTabKey}
-                closingTabIds={closingTabIds}
-                onCopyResumeCommand={onCopyResumeCommand}
-                onCopyAgentId={onCopyAgentId}
-                onCopyTerminalId={onCopyTerminalId}
-                onReloadAgent={onReloadAgent}
-                onRenameTab={onRenameTab}
                 buildPaneContentModel={buildPaneContentModel}
                 activeDragTabId={activeDragTabId}
                 showDropZones={activeDragTabId !== null}
@@ -279,7 +247,6 @@ export function SplitContainer({
                 focusModeEnabled={focusModeEnabled}
                 compact={compact}
                 hideCompactHeader={hideCompactHeader}
-                onExitFocusMode={onExitFocusMode}
                 renderMainHeader={renderMainHeader}
                 renderCompactHeader={renderCompactHeader}
               />
@@ -380,14 +347,6 @@ function SplitNodeView({
   uiTabs,
   focusedPaneId,
   isWorkspaceFocused,
-  hoveredCloseTabKey,
-  setHoveredCloseTabKey,
-  closingTabIds,
-  onCopyResumeCommand,
-  onCopyAgentId,
-  onCopyTerminalId,
-  onReloadAgent,
-  onRenameTab,
   buildPaneContentModel,
   activeDragTabId,
   showDropZones,
@@ -400,7 +359,6 @@ function SplitNodeView({
   focusModeEnabled,
   compact,
   hideCompactHeader,
-  onExitFocusMode,
   ownsWorkspaceHeader,
   renderMainHeader,
   renderCompactHeader,
@@ -475,14 +433,6 @@ function SplitNodeView({
             isFocused={node.pane.id === focusedPaneId}
             workspace={workspace}
             isWorkspaceFocused={isWorkspaceFocused}
-            hoveredCloseTabKey={hoveredCloseTabKey}
-            setHoveredCloseTabKey={setHoveredCloseTabKey}
-            closingTabIds={closingTabIds}
-            onCopyResumeCommand={onCopyResumeCommand}
-            onCopyAgentId={onCopyAgentId}
-            onCopyTerminalId={onCopyTerminalId}
-            onReloadAgent={onReloadAgent}
-            onRenameTab={onRenameTab}
             buildPaneContentModel={buildPaneContentModel}
             activeDragTabId={activeDragTabId}
             showDropZones={showDropZones}
@@ -494,7 +444,6 @@ function SplitNodeView({
             focusModeEnabled={focusModeEnabled}
             compact={compact}
             hideCompactHeader={hideCompactHeader}
-            onExitFocusMode={onExitFocusMode}
             ownsWorkspaceHeader={ownsWorkspaceHeader}
             renderMainHeader={renderMainHeader}
             renderCompactHeader={renderCompactHeader}
@@ -532,14 +481,6 @@ function SplitNodeView({
                 uiTabs={uiTabs}
                 focusedPaneId={focusedPaneId}
                 isWorkspaceFocused={isWorkspaceFocused}
-                hoveredCloseTabKey={hoveredCloseTabKey}
-                setHoveredCloseTabKey={setHoveredCloseTabKey}
-                closingTabIds={closingTabIds}
-                onCopyResumeCommand={onCopyResumeCommand}
-                onCopyAgentId={onCopyAgentId}
-                onCopyTerminalId={onCopyTerminalId}
-                onReloadAgent={onReloadAgent}
-                onRenameTab={onRenameTab}
                 buildPaneContentModel={buildPaneContentModel}
                 activeDragTabId={activeDragTabId}
                 showDropZones={showDropZones}
@@ -563,7 +504,6 @@ function SplitNodeView({
                 focusModeEnabled={focusModeEnabled}
                 compact={compact}
                 hideCompactHeader={hideCompactHeader}
-                onExitFocusMode={onExitFocusMode}
                 ownsWorkspaceHeader={ownsWorkspaceHeader}
                 renderMainHeader={renderMainHeader}
                 renderCompactHeader={renderCompactHeader}
@@ -597,14 +537,6 @@ const SplitPaneView = memo(function SplitPaneView({
   isFocused,
   workspace,
   isWorkspaceFocused,
-  hoveredCloseTabKey,
-  setHoveredCloseTabKey,
-  closingTabIds,
-  onCopyResumeCommand,
-  onCopyAgentId,
-  onCopyTerminalId,
-  onReloadAgent,
-  onRenameTab,
   buildPaneContentModel,
   activeDragTabId,
   showDropZones,
@@ -616,7 +548,6 @@ const SplitPaneView = memo(function SplitPaneView({
   focusModeEnabled,
   compact,
   hideCompactHeader,
-  onExitFocusMode,
   ownsWorkspaceHeader,
   renderMainHeader,
   renderCompactHeader,
@@ -636,17 +567,6 @@ const SplitPaneView = memo(function SplitPaneView({
   );
   const paneTabs = useMemo(() => paneState.tabs.map((tab) => tab.descriptor), [paneState.tabs]);
   const activeTabDescriptor = paneState.activeTab?.descriptor ?? null;
-  const desktopTabRowItems = useMemo<WorkspaceDesktopTabRowItem[]>(
-    () =>
-      paneTabs.map((tab) => ({
-        tab,
-        isActive: tab.key === activeTabDescriptor?.key,
-        isCloseHovered: hoveredCloseTabKey === tab.key,
-        isClosingTab: closingTabIds.has(tab.tabId),
-      })),
-    [activeTabDescriptor?.key, closingTabIds, hoveredCloseTabKey, paneTabs],
-  );
-
   useEffect(() => {
     if (isNative) {
       return () => {};
@@ -692,15 +612,6 @@ const SplitPaneView = memo(function SplitPaneView({
   );
   const handleCloseOtherTabs = useCallback(
     (tabId: string) => commands.tabs.closeOthers(tabId, paneId),
-    [commands, paneId],
-  );
-  const handleReorderTabs = useCallback(
-    (nextTabs: WorkspaceTabDescriptor[]) => {
-      commands.tabs.reorder(
-        paneId,
-        nextTabs.map((tab) => tab.tabId),
-      );
-    },
     [commands, paneId],
   );
   const handleSplitRight = useCallback(
@@ -782,25 +693,11 @@ const SplitPaneView = memo(function SplitPaneView({
             <WindowChromeRegion corners={focusModeEnabled ? "both" : "none"}>
               <TitlebarDragSurface style={styles.paneTabsDragSurface}>
                 <WindowChromeSafeArea placement="inline" style={styles.paneTabs}>
-                  <WorkspaceDesktopTabsRow
+                  <WorkspaceTabs
                     paneId={pane.id}
                     isFocused={isFocused && isWorkspaceFocused}
-                    tabs={desktopTabRowItems}
-                    workspace={workspace}
-                    setHoveredCloseTabKey={setHoveredCloseTabKey}
-                    onNavigateTab={commands.tabs.reveal}
-                    onCloseTab={commands.tabs.close}
-                    onCopyResumeCommand={onCopyResumeCommand}
-                    onCopyAgentId={onCopyAgentId}
-                    onCopyTerminalId={onCopyTerminalId}
-                    onReloadAgent={onReloadAgent}
-                    onRenameTab={onRenameTab}
-                    onCloseTabsToLeft={handleCloseTabsToLeft}
-                    onCloseTabsToRight={handleCloseTabsToRight}
-                    onCloseOtherTabs={handleCloseOtherTabs}
-                    onCreateNewTab={commands.tabs.openNewTab}
-                    onReorderTabs={handleReorderTabs}
-                    ownsKeyboardShortcuts={false}
+                    tabs={paneTabs}
+                    activeTabId={activeTabDescriptor?.tabId ?? null}
                     externalDndContext
                     activeDragTabId={activeDragTabId}
                     tabDropPreviewIndex={
@@ -813,7 +710,6 @@ const SplitPaneView = memo(function SplitPaneView({
                     onSplitRight={handleSplitRight}
                     onSplitDown={handleSplitDown}
                     focusModeEnabled={Boolean(focusModeEnabled)}
-                    onExitFocusMode={onExitFocusMode}
                     availableWidth={availableWidth}
                   />
                 </WindowChromeSafeArea>

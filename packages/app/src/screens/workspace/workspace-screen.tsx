@@ -2,7 +2,6 @@ import {
   AdaptiveWorkspaceChrome,
   type WorkspaceCompactHeaderTabs,
 } from "./adaptive-workspace-chrome";
-import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   AssistantFileLinkResolverProvider,
@@ -27,12 +26,10 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState,
   useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { Text, View } from "react-native";
-import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { resolveWorkspaceLayoutMode } from "@/shell-layout/layout-mode";
@@ -58,7 +55,7 @@ import {
   openWorkspaceTargetBeside,
 } from "@/workspace-tabs/open-beside";
 import { traceInstant } from "@/performance/native-trace";
-import { useSessionStore, type WorkspaceDescriptor } from "@/stores/session-store";
+import type { WorkspaceDescriptor } from "@/stores/session-store";
 import {
   findPaneById,
   FOCUSED_PANE_PLACEMENT,
@@ -86,22 +83,14 @@ import {
   useWorkspaceAgentVisibility,
   useWorkspaceLayoutTabs,
 } from "@/screens/workspace/workspace-selectors";
-import type { WorkspaceTab } from "@/workspace-tabs/model";
 import { useSettings } from "@/hooks/use-settings";
 import { normalizeWorkspaceTabTarget, workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
-import {
-  getHostRuntimeStore,
-  useHostRuntimeClient,
-  useHostRuntimeIsConnected,
-} from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { shouldShowWorkspaceSetup } from "@/stores/workspace-setup-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import {
-  WorkspaceDesktopTabsRow,
-  useWorkspaceNewTabKeyboardAction,
-  type WorkspaceDesktopTabRowItem,
-} from "@/screens/workspace/workspace-desktop-tabs-row";
+import { useWorkspaceNewTabKeyboardAction, WorkspaceTabs } from "@/screens/workspace/tabs";
+import { useReloadAgent } from "@/screens/workspace/use-reload-agent";
 import {
   SwitchDestinationProvider,
   useScopedSwitchDestination,
@@ -129,7 +118,6 @@ import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/con
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceScreenModel } from "@/workspace/screen-model";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
-import { useClosingWorkspaceTabIds } from "@/workspace-tabs/close";
 import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import { useRegisterAppShellToastChrome } from "@/components/toast-host";
 import { BAR_HEIGHT, supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
@@ -534,16 +522,6 @@ function resolveCenterColumnChromeState(input: {
   return { corners, floating, headerMode };
 }
 
-function useHoveredCloseTabKey(uiTabs: readonly WorkspaceTab[]) {
-  const [hoveredCloseTabKey, setHoveredCloseTabKey] = useState<string | null>(null);
-  const hasHoveredCloseTab =
-    hoveredCloseTabKey !== null && uiTabs.some((tab) => tab.tabId === hoveredCloseTabKey);
-  if (hoveredCloseTabKey !== null && !hasHoveredCloseTab) {
-    setHoveredCloseTabKey(null);
-  }
-  return [hasHoveredCloseTab ? hoveredCloseTabKey : null, setHoveredCloseTabKey] as const;
-}
-
 function WorkspaceScreenContent({
   workspace,
   model,
@@ -555,7 +533,6 @@ function WorkspaceScreenContent({
     workspaceId: normalizedWorkspaceId,
     key: workspaceKey,
   } = workspace;
-  const { t } = useTranslation();
   const centerChrome = useCenterChromeLayout();
   const toast = useToast();
   const isMobile = useIsCompactFormFactor();
@@ -563,7 +540,6 @@ function WorkspaceScreenContent({
   const layoutMode = resolveWorkspaceLayoutMode({ canDockSidebars: !isMobile });
   const isFocusModeEnabled = usePanelStore((state) => state.desktop.focusModeEnabled);
   const desktopFocusModeEnabled = isFocusModeEnabled && !isMobile;
-  const toggleFocusMode = usePanelStore((state) => state.toggleFocusMode);
 
   const layoutTabs = useWorkspaceLayoutTabs(workspaceKey);
   const { workspaceLayout, uiTabs } = layoutTabs;
@@ -653,7 +629,6 @@ function WorkspaceScreenContent({
     workspaceSetupStatus,
     supportsSetupObservation,
   );
-  const closingTabIds = useClosingWorkspaceTabIds(workspaceKey);
   const openInSidePane = useSettings((settings) => settings.openInSidePane);
   const sheets = useWorkspaceLayoutStore(
     (state) => state.sheetsByWorkspace[workspaceKey] ?? NO_SHEETS,
@@ -682,7 +657,6 @@ function WorkspaceScreenContent({
     normalizedWorkspaceId,
     isRouteFocused,
   );
-  const [effectiveHoveredCloseTabKey, setHoveredCloseTabKey] = useHoveredCloseTabKey(uiTabs);
 
   const activeTabKey = useMemo(() => activeTabId ?? "", [activeTabId]);
 
@@ -691,42 +665,7 @@ function WorkspaceScreenContent({
     workspaceRoot: workspaceDirectory ?? "",
   });
 
-  const handleReloadAgent = useCallback(
-    async (agentId: string) => {
-      if (!client || !isConnected) {
-        toast.error(t("workspace.terminal.hostDisconnected"));
-        return;
-      }
-
-      toast.show(t("workspace.tabs.toasts.reloadingAgent"), { durationMs: null });
-      try {
-        const refreshed = await client.refreshAgent(agentId);
-        // Send the existing cursor: Reload agent keeps the history, so the server
-        // returns only the rows it added. When the history was imported again
-        // under a new epoch, the cursor reads as stale and the server resets.
-        const sessionState = useSessionStore.getState().sessions[normalizedServerId];
-        const currentCursor = sessionState?.agentTimelineCursor.get(agentId);
-        await getHostRuntimeStore().fetchAgentTimeline(normalizedServerId, agentId, {
-          ...planTimelineTailFetch(),
-          ...(currentCursor
-            ? { cursor: { epoch: currentCursor.epoch, seq: currentCursor.endSeq } }
-            : {}),
-        });
-        if (refreshed.historyDiverged) {
-          toast.show(t("workspace.tabs.toasts.reloadedAgentHistoryDiverged"), {
-            variant: "warning",
-          });
-        } else {
-          toast.show(t("workspace.tabs.toasts.reloadedAgent"), { variant: "success" });
-        }
-      } catch (error) {
-        toast.error(
-          error instanceof Error ? error.message : t("workspace.tabs.toasts.failedToReloadAgent"),
-        );
-      }
-    },
-    [client, isConnected, normalizedServerId, toast, t],
-  );
+  const handleReloadAgent = useReloadAgent(normalizedServerId);
 
   const handleOpenSetupTab = useCallback(() => {
     const target = normalizeWorkspaceTabTarget({
@@ -908,30 +847,6 @@ function WorkspaceScreenContent({
     [buildPaneContentModel, isMobile],
   );
 
-  const desktopTabRowItems = useMemo<WorkspaceDesktopTabRowItem[]>(
-    () =>
-      tabs.map((tab) => ({
-        tab,
-        isActive: tab.tabId === activeTabDescriptor?.tabId,
-        isCloseHovered: effectiveHoveredCloseTabKey === tab.key,
-        isClosingTab: closingTabIds.has(tab.tabId),
-      })),
-    [activeTabDescriptor?.tabId, closingTabIds, effectiveHoveredCloseTabKey, tabs],
-  );
-
-  const handleReorderTabsInFocusedPane = useCallback(
-    (nextTabs: WorkspaceTabDescriptor[]) => {
-      if (!focusedPaneId) {
-        return;
-      }
-      commands.tabs.reorder(
-        focusedPaneId,
-        nextTabs.map((tab) => tab.tabId),
-      );
-    },
-    [commands, focusedPaneId],
-  );
-
   const containerStyle = useMemo(() => [styles.container, styles.containerWorkspaceBackground], []);
 
   const explorerControls = useWorkspaceExplorerControls({
@@ -1036,23 +951,13 @@ function WorkspaceScreenContent({
         focusModeEnabled={desktopFocusModeEnabled}
         compact={isMobile}
         hideCompactHeader={hideCompactSplitHeader}
-        onExitFocusMode={toggleFocusMode}
         workspace={workspace}
         isWorkspaceFocused={gate.isPaneRouteFocused}
         uiTabs={uiTabs}
-        hoveredCloseTabKey={effectiveHoveredCloseTabKey}
-        setHoveredCloseTabKey={setHoveredCloseTabKey}
-        closingTabIds={closingTabIds}
-        onCopyResumeCommand={commands.copy.resumeCommand}
-        onCopyAgentId={commands.copy.agentId}
-        onCopyTerminalId={commands.copy.terminalId}
-        onReloadAgent={handleReloadAgent}
-        onRenameTab={openRenameTab}
         buildPaneContentModel={buildDesktopPaneContentModel}
       />
     );
   }, [
-    commands,
     canRenderDesktopPaneSplits,
     workspaceLayout,
     isMissingWorkspaceDirectory,
@@ -1061,15 +966,9 @@ function WorkspaceScreenContent({
     desktopFocusModeEnabled,
     isMobile,
     hideCompactSplitHeader,
-    toggleFocusMode,
     workspace,
     gate.isPaneRouteFocused,
     uiTabs,
-    effectiveHoveredCloseTabKey,
-    setHoveredCloseTabKey,
-    closingTabIds,
-    handleReloadAgent,
-    openRenameTab,
     buildDesktopPaneContentModel,
   ]);
   const rendersDesktopSplitContent = desktopSplitContent !== null;
@@ -1108,27 +1007,12 @@ function WorkspaceScreenContent({
 
         {shouldRenderDesktopPaneFallback ? (
           <NewTabLauncherProvider value={newTabLauncher}>
-            <WorkspaceDesktopTabsRow
+            <WorkspaceTabs
               paneId={focusedPaneIdOrUndefined}
-              ownsKeyboardShortcuts={false}
               isFocused={isRouteFocused}
-              tabs={desktopTabRowItems}
-              workspace={workspace}
-              setHoveredCloseTabKey={setHoveredCloseTabKey}
-              onNavigateTab={commands.tabs.reveal}
-              onCloseTab={commands.tabs.close}
-              onCopyResumeCommand={commands.copy.resumeCommand}
-              onCopyAgentId={commands.copy.agentId}
-              onCopyTerminalId={commands.copy.terminalId}
-              onReloadAgent={handleReloadAgent}
-              onRenameTab={openRenameTab}
-              onCloseTabsToLeft={commands.tabs.closeToLeft}
-              onCloseTabsToRight={commands.tabs.closeToRight}
-              onCloseOtherTabs={commands.tabs.closeOthers}
-              onCreateNewTab={commands.tabs.openNewTab}
-              onReorderTabs={handleReorderTabsInFocusedPane}
+              tabs={tabs}
+              activeTabId={activeTabDescriptor?.tabId ?? null}
               focusModeEnabled={desktopFocusModeEnabled}
-              onExitFocusMode={toggleFocusMode}
               availableWidth={centerChrome.tabRailWidth}
             />
           </NewTabLauncherProvider>
@@ -1146,15 +1030,9 @@ function WorkspaceScreenContent({
     newTabLauncher,
     focusedPaneIdOrUndefined,
     isRouteFocused,
-    desktopTabRowItems,
-    workspace,
-    setHoveredCloseTabKey,
-    commands,
-    handleReloadAgent,
-    openRenameTab,
-    handleReorderTabsInFocusedPane,
+    tabs,
+    activeTabDescriptor,
     desktopFocusModeEnabled,
-    toggleFocusMode,
     centerChrome.tabRailWidth,
   ]);
   const compactSheets = useMemo(() => (isMobile ? <SheetTabs /> : null), [isMobile]);
@@ -1190,15 +1068,6 @@ function WorkspaceScreenContent({
         workspace={workspace}
         isWorkspaceFocused={gate.isPaneRouteFocused}
         paneFocusSuspended={gate.paneFocusSuspended}
-        closingTabIds={closingTabIds}
-        hoveredCloseTabKey={effectiveHoveredCloseTabKey}
-        setHoveredCloseTabKey={setHoveredCloseTabKey}
-        onCopyResumeCommand={commands.copy.resumeCommand}
-        onCopyAgentId={commands.copy.agentId}
-        onCopyTerminalId={commands.copy.terminalId}
-        onReloadAgent={handleReloadAgent}
-        onRenameTab={openRenameTab}
-        onExitFocusMode={toggleFocusMode}
         buildPaneContentModel={buildDesktopPaneContentModel}
         headerAction={explorerControls.dockAction}
       />
@@ -1209,7 +1078,6 @@ function WorkspaceScreenContent({
       </ExplorerFrame>
     );
   }, [
-    commands,
     explorerPane,
     workspaceKey,
     uiTabs,
@@ -1217,12 +1085,6 @@ function WorkspaceScreenContent({
     isRouteFocused,
     gate.isPaneRouteFocused,
     gate.paneFocusSuspended,
-    closingTabIds,
-    effectiveHoveredCloseTabKey,
-    setHoveredCloseTabKey,
-    handleReloadAgent,
-    openRenameTab,
-    toggleFocusMode,
     buildDesktopPaneContentModel,
     explorerControls.dockAction,
   ]);
