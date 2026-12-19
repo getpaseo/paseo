@@ -1,5 +1,6 @@
-// Writes the Pierre engine's WebAssembly and language names into a source module, so no runtime has
-// to locate a `.wasm` file: standalone Bun binaries, app.asar, Metro web and GPUI load it as code.
+// Writes the Pierre engine's WebAssembly, language names and scopes into a source module, so no
+// runtime has to locate a `.wasm` file: standalone Bun binaries, app.asar, Metro web and GPUI load
+// it as code. This is the one place that knows how the package lays out its files.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -7,8 +8,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const require = createRequire(import.meta.url);
 const wasmPath = require.resolve("@pierre/highlights/highlights.wasm");
-const languagesPath = path.join(path.dirname(wasmPath), "languages.js");
-const { default: languages } = await import(pathToFileURL(languagesPath).href);
+async function readDefaultExport(file) {
+  const module = await import(pathToFileURL(path.join(path.dirname(wasmPath), file)).href);
+  return module.default;
+}
+const languages = await readDefaultExport("languages.js");
+const scopes = await readDefaultExport("token-types.js");
 // Id 0 is plain text, which highlights nothing.
 const names = Object.keys(languages).filter((name) => languages[name] !== 0);
 
@@ -21,3 +26,5 @@ export const PIERRE_LANGUAGE_NAMES: readonly string[] = ${JSON.stringify(names)}
 const output = path.join(path.dirname(fileURLToPath(import.meta.url)), "../src/generated");
 mkdirSync(output, { recursive: true });
 writeFileSync(path.join(output, "pierre-assets.ts"), source);
+// Only a test reads the scopes, so they stay out of the source the highlighter ships.
+writeFileSync(path.join(output, "pierre-scopes.json"), JSON.stringify(scopes));

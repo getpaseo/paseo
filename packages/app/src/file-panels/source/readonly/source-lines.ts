@@ -1,8 +1,8 @@
 import type { HighlightToken } from "@getpaseo/highlight/themes";
 import {
-  ensureHighlightEngineLoaded,
-  getHighlightEngine,
+  highlightEngineLoader,
   type HighlightEngine,
+  type HighlightEngineLoader,
 } from "@/utils/highlight-cache";
 
 /** JavaScript time per slice; the rest of the frame stays free for input and rendering. */
@@ -14,15 +14,7 @@ const PLAIN_LINES_PER_UNIT = 2000;
 const MAX_HIGHLIGHTED_TOKENS_PER_LINE = 51;
 
 /** Where the highlighter comes from. */
-interface HighlightEngines {
-  getEngine: () => HighlightEngine | null;
-  ensureLoaded: () => Promise<HighlightEngine | null>;
-}
-
-const sessionEngines: HighlightEngines = {
-  getEngine: getHighlightEngine,
-  ensureLoaded: ensureHighlightEngineLoaded,
-};
+type HighlightEngines = Pick<HighlightEngineLoader, "getEngine" | "ensureLoaded">;
 
 type SourceLineSteps = Generator<HighlightToken[][] | undefined, HighlightToken[][], void>;
 
@@ -87,7 +79,7 @@ export function buildSourceLines(
     firstLines: number;
   },
   onLines: (lines: HighlightToken[][]) => void,
-  engines: HighlightEngines = sessionEngines,
+  engines: HighlightEngines = highlightEngineLoader,
 ): () => void {
   let cancelled = false;
   let cancelScheduled: (() => void) | null = null;

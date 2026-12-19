@@ -24,7 +24,7 @@ export interface HighlightEngine {
   isLanguageSupported: typeof import("@getpaseo/highlight").isLanguageSupported;
 }
 
-interface HighlightEngineLoader {
+export interface HighlightEngineLoader {
   isReady: () => boolean;
   getEngine: () => HighlightEngine | null;
   ensureLoaded: () => Promise<HighlightEngine | null>;
@@ -166,19 +166,19 @@ function returnNull(): HighlightEngine | null {
   return null;
 }
 
-const defaultHighlightLoader = createHighlightEngineLoader(loadHighlightEngine);
+export const highlightEngineLoader = createHighlightEngineLoader(loadHighlightEngine);
 
 export function useHighlightEngine({
   enabled = true,
 }: { enabled?: boolean } = {}): HighlightEngine | null {
   const subscribe =
-    enabled && !defaultHighlightLoader.isReady() ? defaultHighlightLoader.subscribe : noopSubscribe;
-  const getSnapshot = enabled ? defaultHighlightLoader.getEngine : returnNull;
+    enabled && !highlightEngineLoader.isReady() ? highlightEngineLoader.subscribe : noopSubscribe;
+  const getSnapshot = enabled ? highlightEngineLoader.getEngine : returnNull;
   const engine = useSyncExternalStore(subscribe, getSnapshot, returnNull);
 
   useEffect(() => {
-    if (enabled && !defaultHighlightLoader.isReady()) {
-      void defaultHighlightLoader.ensureLoaded();
+    if (enabled && !highlightEngineLoader.isReady()) {
+      void highlightEngineLoader.ensureLoaded();
     }
   }, [enabled]);
 
@@ -193,10 +193,8 @@ export function useKeyedHighlightedLines(
   const engine = useHighlightEngine({ enabled: eligible });
   return useMemo(() => {
     if (!engine || !eligible) return null;
-    return defaultHighlightLoader.highlightToKeyedLines(code, filename);
+    return highlightEngineLoader.highlightToKeyedLines(code, filename);
   }, [code, eligible, engine, filename]);
 }
 
-export const getHighlightEngine = defaultHighlightLoader.getEngine;
-export const ensureHighlightEngineLoaded = defaultHighlightLoader.ensureLoaded;
-export const tokenizeToLines = defaultHighlightLoader.tokenizeToLines;
+export const tokenizeToLines = highlightEngineLoader.tokenizeToLines;

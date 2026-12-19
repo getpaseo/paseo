@@ -1,7 +1,4 @@
-import { createRequire } from "node:module";
-import path from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   highlightCodeWithBudget,
@@ -13,6 +10,7 @@ import {
   type HighlightToken,
 } from "../index.js";
 import { getSupportedExtensions as getEditorExtensions } from "../grammars.js";
+import PIERRE_SCOPE_NAMES from "../generated/pierre-scopes.json";
 import { PLAIN_SCOPES, ROLE_SCOPES } from "../scope-roles.js";
 
 function styleOf(lines: HighlightToken[][], text: string): HighlightStyle | null | undefined {
@@ -177,14 +175,10 @@ describe("syntax roles", () => {
     ]);
   });
 
-  it("decides a role for every scope Pierre can emit", async () => {
-    const manifest = createRequire(import.meta.url).resolve("@pierre/highlights/package.json");
-    const file = path.join(path.dirname(manifest), "dist/token-types.js");
-    const scopes = (await import(pathToFileURL(file).href)).default as string[];
-
+  it("decides a role for every scope Pierre can emit", () => {
     const listed = [...Object.values(ROLE_SCOPES).flat(), ...PLAIN_SCOPES];
 
-    expect(listed.sort()).toEqual([...scopes].sort());
+    expect(listed.sort()).toEqual([...PIERRE_SCOPE_NAMES].sort());
   });
 });
 

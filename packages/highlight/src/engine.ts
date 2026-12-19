@@ -29,6 +29,7 @@ export function startEngine(): void {
  * of this size asynchronously, so await this there before the first highlight.
  */
 export function ensureHighlightReady(): Promise<void> {
+  if (ready) return Promise.resolve();
   compiling ??= WebAssembly.compile(wasmBytes())
     .then(start)
     .catch((error: unknown) => {
