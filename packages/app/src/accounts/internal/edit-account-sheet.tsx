@@ -10,14 +10,8 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { useToast } from "@/contexts/toast-context";
 import { useFilePicker } from "@/hooks/use-file-picker";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
-import { messageOf } from "@/utils/message-of";
 import { useAccountAvatarUri } from "./avatar";
-import {
-  MAX_NAME_LENGTH,
-  ProfileSaveError,
-  openEditProfileForm,
-  type ProfileFormError,
-} from "./edit-profile-form";
+import { MAX_NAME_LENGTH, openEditProfileForm, type ProfileFormError } from "./edit-profile-form";
 
 export interface EditAccountSheetProps {
   visible: boolean;
@@ -51,18 +45,17 @@ export function EditAccountSheet({ visible, onClose, serverId, account }: EditAc
 
   const mutation = useMutation({
     mutationFn: async () => {
-      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      await form.save(client);
+      if (!client) {
+        form.setError({ scope: "name", message: t("workspace.terminal.hostDisconnected") });
+        return false;
+      }
+      return form.save(client);
     },
-    onSuccess: () => {
+    onSuccess: (saved) => {
+      if (!saved) return;
       toast.show(t("accounts.profile.saved"), { variant: "success" });
       onClose();
     },
-    onError: (error) =>
-      form.setError({
-        scope: error instanceof ProfileSaveError ? error.scope : "name",
-        message: messageOf(error),
-      }),
   });
   const isSaving = mutation.isPending;
 

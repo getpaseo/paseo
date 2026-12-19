@@ -14,7 +14,7 @@ export interface EditProfileSnapshot {
 }
 
 /** What one save has to send. A null field is a field the user left alone. */
-export interface ProfileSubmission {
+interface ProfileSubmission {
   label: string | null;
   avatar: AccessAvatarSource | null;
 }
@@ -44,7 +44,6 @@ export interface EditProfileFormState {
   canUseInitials: boolean;
   canSubmit: boolean;
   error: ProfileFormError | null;
-  submission: ProfileSubmission;
 }
 
 export interface EditProfileForm {
@@ -55,10 +54,11 @@ export interface EditProfileForm {
   chooseImage(pick: () => Promise<PickedImage | null>): Promise<void>;
   useInitials(): void;
   /**
-   * Sends what changed, name first. The name counts as saved once the host took it, so a retry
-   * after a refused image compares against it and not against the name the form opened with.
+   * Sends what changed, name first, and says whether the host took all of it. A refusal is
+   * published as the error of the field it concerns. The name counts as saved once the host took
+   * it, so a retry after a refused image compares against it and not against the opening name.
    */
-  save(host: ProfileHost): Promise<void>;
+  save(host: ProfileHost): Promise<boolean>;
   setError(error: ProfileFormError | null): void;
 }
 
@@ -105,7 +105,6 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
       canUseInitials: hasImage,
       canSubmit: submission.label !== null || submission.avatar !== null,
       error,
-      submission,
     };
   }
 
@@ -117,6 +116,18 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
     }
     choice = { kind: "upload", mimeType, data };
     error = null;
+  }
+
+  /** Runs one write, and publishes the host's refusal under the field it concerns. */
+  async function send(scope: "name" | "avatar", write: () => Promise<unknown>): Promise<boolean> {
+    try {
+      await write();
+      return true;
+    } catch (cause) {
+      error = { scope, message: messageOf(cause) };
+      publish();
+      return false;
+    }
   }
 
   let state = deriveState();
@@ -157,33 +168,18 @@ export function openEditProfileForm(snapshot: EditProfileSnapshot): EditProfileF
       publish();
     },
     save: async (host) => {
-      const { label, avatar } = state.submission;
+      const { label, avatar } = deriveSubmission();
+      error = null;
+      publish();
       if (label !== null) {
-        await step("name", () => host.updateAccessAccount({ label }));
+        if (!(await send("name", () => host.updateAccessAccount({ label })))) return false;
         savedLabel = label;
         publish();
       }
       if (avatar !== null) {
-        await step("avatar", () => host.setAccessAccountAvatar({ source: avatar }));
+        return send("avatar", () => host.setAccessAccountAvatar({ source: avatar }));
       }
+      return true;
     },
   };
-}
-
-export class ProfileSaveError extends Error {
-  constructor(
-    readonly scope: "name" | "avatar",
-    cause: unknown,
-  ) {
-    super(messageOf(cause));
-    this.name = "ProfileSaveError";
-  }
-}
-
-async function step<T>(scope: ProfileSaveError["scope"], run: () => Promise<T>): Promise<T> {
-  try {
-    return await run();
-  } catch (error) {
-    throw new ProfileSaveError(scope, error);
-  }
 }

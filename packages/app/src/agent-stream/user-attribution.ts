@@ -14,12 +14,6 @@ export interface ResolvedAuthor {
   avatarRevision: string | null;
 }
 
-/**
- * The authors handed out so far. A row that receives the same author object as last time keeps its
- * memoized render, so keep one pool for as long as the thread is on screen.
- */
-export type AuthorPool = Map<string, ResolvedAuthor>;
-
 export interface UserAttributionInput {
   /** Every prompt of the thread, so the thread can be told apart as solo or shared. */
   messages: readonly UserMessageItem[];
@@ -27,7 +21,6 @@ export interface UserAttributionInput {
   accounts: readonly AttributionAccount[] | null;
   /** The account signed in on this device, who owns a prompt the host has not confirmed yet. */
   self: ResolvedAuthor | null;
-  pool: AuthorPool;
 }
 
 export interface UserAttributionLine {
@@ -54,14 +47,31 @@ export interface UserAttribution {
 const NO_LINE: UserAttributionLine = { author: null, startsRun: false, endsRun: false };
 
 /**
+ * The attribution of one thread as it grows. Each `read` takes the thread as it stands and hands
+ * back who wrote what, giving the same author the same object every time, so a row that did not
+ * change keeps its memoized render. Make one for as long as the thread is on screen.
+ */
+export interface ThreadAttribution {
+  read(input: UserAttributionInput): UserAttribution;
+}
+
+export function createThreadAttribution(): ThreadAttribution {
+  const authors = new Map<string, ResolvedAuthor>();
+  return { read: (input) => attribute(input, authors) };
+}
+
+/**
  * Decides which prompts of a thread carry an author line. A thread of one person, on a host with
  * one account, draws none and keeps the spacing it always had. Once several accounts have written
  * in it, every human prompt names its author, your own included. An author is read from the host's
  * list now, so a rename or new image shows on old prompts, and from the stamp the prompt carries
  * when the account is gone.
  */
-export function createUserAttribution(input: UserAttributionInput): UserAttribution {
-  const { accounts, self, pool } = input;
+function attribute(
+  input: UserAttributionInput,
+  authors: Map<string, ResolvedAuthor>,
+): UserAttribution {
+  const { accounts, self } = input;
   const live = new Map(accounts?.map((account) => [account.id, account]));
 
   function stampedAuthor(message: UserMessageItem): ResolvedAuthor | null {
@@ -85,9 +95,9 @@ export function createUserAttribution(input: UserAttributionInput): UserAttribut
 
   function interned(author: ResolvedAuthor): ResolvedAuthor {
     const key = JSON.stringify([author.accountId, author.label, author.avatarRevision]);
-    const known = pool.get(key);
+    const known = authors.get(key);
     if (known) return known;
-    pool.set(key, author);
+    authors.set(key, author);
     return author;
   }
 
