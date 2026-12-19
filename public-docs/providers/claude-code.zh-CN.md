@@ -26,6 +26,28 @@ Claude Code 内置于 Paseo 且默认启用。
 
 你仍然需要一个包含 Claude Code 的 Claude 套餐，套餐原有的用量限制同样适用。
 
+## Artifacts {#artifacts}
+
+Paseo 默认启用 Claude Code 原生的 Artifact 工具，用于读取、创建和更新 Claude artifact。能否使用仍取决于你的 Claude Code 版本和账号。
+
+如需关闭，在 Claude provider 的环境变量中将 `CLAUDE_CODE_ARTIFACT` 设为 `"0"`：
+
+```json
+{
+  "agents": {
+    "providers": {
+      "claude": {
+        "env": {
+          "CLAUDE_CODE_ARTIFACT": "0"
+        }
+      }
+    }
+  }
+}
+```
+
+daemon 环境或 provider 配置中的显式值优先于默认值。启动新会话或重新加载已有会话即可生效。
+
 ## 在 Paseo 终端中使用 Claude Code {#use-claude-code-in-the-paseo-terminal}
 
 Claude Code 也可以在 Paseo 终端中运行。在工作区中打开终端并运行 `claude`，即可获得标准的 CLI 体验。

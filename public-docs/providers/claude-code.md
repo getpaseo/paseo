@@ -28,6 +28,31 @@ No. Claude Code usage in Paseo counts against your normal Claude plan limits. It
 
 You still need a Claude plan that includes Claude Code, and your plan's normal usage limits apply.
 
+## Artifacts
+
+Paseo enables Claude Code's native Artifact tool by default for reading, creating,
+and updating Claude artifacts. Availability still depends on your Claude Code
+version and account.
+
+To opt out, set `CLAUDE_CODE_ARTIFACT` to `"0"` in your Claude provider environment:
+
+```json
+{
+  "agents": {
+    "providers": {
+      "claude": {
+        "env": {
+          "CLAUDE_CODE_ARTIFACT": "0"
+        }
+      }
+    }
+  }
+}
+```
+
+Explicit values in the daemon environment or provider configuration take precedence
+over the default. Start a new session or reload an existing one to apply changes.
+
 ## Use Claude Code in the Paseo terminal
 
 Claude Code also works inside the Paseo terminal. Open a terminal in your workspace and run `claude` for the standard CLI experience.
