@@ -80,17 +80,7 @@ import { useRelease, useVisitorPlatform } from "~/routes/__root";
 import { HeroAtmosphere } from "~/components/hero-atmosphere";
 import { HeroMockup } from "~/components/hero-mockup";
 import { useLocale, useLocalizePath } from "~/i18n";
-import {
-  AntigravityIcon,
-  ClaudeCodeIcon,
-  CodexIcon,
-  CursorIcon,
-  MistralVibeIcon,
-  MuseCodeIcon,
-  OmpIcon,
-  OpenCodeIcon,
-  PiIcon,
-} from "~/components/agent-icons";
+import { AGENT_ICONS } from "~/components/agent-icons";
 import { HubLandingFlow } from "~/components/hub-flow";
 import {
   ChapterBand,
@@ -291,15 +281,15 @@ function HubHeroEyebrow() {
 }
 
 const FEATURED_AGENTS = [
-  { name: "Claude Code", Icon: ClaudeCodeIcon },
-  { name: "Codex", Icon: CodexIcon },
-  { name: "OpenCode", Icon: OpenCodeIcon },
-  { name: "Pi", Icon: PiIcon },
-  { name: "OMP", Icon: OmpIcon },
-  { name: "Cursor", Icon: CursorIcon },
-  { name: "Muse Code", Icon: MuseCodeIcon },
-  { name: "Antigravity", Icon: AntigravityIcon },
-  { name: "Mistral Vibe", Icon: MistralVibeIcon },
+  { name: "Claude Code", Icon: AGENT_ICONS["claude-code"] },
+  { name: "Codex", Icon: AGENT_ICONS.codex },
+  { name: "OpenCode", Icon: AGENT_ICONS.opencode },
+  { name: "Pi", Icon: AGENT_ICONS.pi },
+  { name: "OMP", Icon: AGENT_ICONS.omp },
+  { name: "Cursor", Icon: AGENT_ICONS.cursor },
+  { name: "Muse Code", Icon: AGENT_ICONS["muse-code"] },
+  { name: "Antigravity", Icon: AGENT_ICONS.antigravity },
+  { name: "Mistral Vibe", Icon: AGENT_ICONS["mistral-vibe"] },
 ] as const;
 
 const ADDITIONAL_AGENT_COUNT = AGENT_PAGES.length - FEATURED_AGENTS.length;

@@ -4,28 +4,8 @@
 
 import { Bot } from "lucide-react";
 import type * as React from "react";
-import {
-  AntigravityIcon,
-  ClaudeCodeIcon,
-  CodexIcon,
-  CursorIcon,
-  MistralVibeIcon,
-  MuseCodeIcon,
-  OmpIcon,
-  OpenCodeIcon,
-  PiIcon,
-} from "~/components/agent-icons";
-const AGENT_PAGE_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
-  "claude-code": ClaudeCodeIcon,
-  codex: CodexIcon,
-  opencode: OpenCodeIcon,
-  pi: PiIcon,
-  omp: OmpIcon,
-  cursor: CursorIcon,
-  "muse-code": MuseCodeIcon,
-  antigravity: AntigravityIcon,
-  "mistral-vibe": MistralVibeIcon,
-};
+import { AGENT_ICONS } from "~/components/agent-icons";
+const AGENT_PAGE_ICONS: Record<string, React.ComponentType<{ className?: string }>> = AGENT_ICONS;
 
 // Marks vendored from the app's ACP provider catalog, named by agent page slug.
 const VENDORED_AGENT_PAGE_SVGS = import.meta.glob("../assets/agent-icons/*.svg", {

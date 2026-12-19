@@ -144,3 +144,16 @@ export function AntigravityIcon(props: React.SVGProps<SVGSVGElement>) {
     </svg>
   );
 }
+
+/** The marks built as components, by agent page slug. Every page that shows one reads it here. */
+export const AGENT_ICONS = {
+  "claude-code": ClaudeCodeIcon,
+  codex: CodexIcon,
+  opencode: OpenCodeIcon,
+  pi: PiIcon,
+  omp: OmpIcon,
+  cursor: CursorIcon,
+  "muse-code": MuseCodeIcon,
+  antigravity: AntigravityIcon,
+  "mistral-vibe": MistralVibeIcon,
+};
