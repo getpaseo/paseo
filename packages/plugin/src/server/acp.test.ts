@@ -11,6 +11,7 @@ import {
   type SessionUpdate,
 } from "@agentclientprotocol/sdk";
 import type {
+  ProviderCapability,
   ProviderConnection,
   ProviderEvent,
   ProviderInput,
@@ -41,6 +42,25 @@ async function fakeAcp(source: string): Promise<string> {
   const executable = path.join(directory, "agent.cjs");
   await writeFile(executable, source, "utf8");
   return executable;
+}
+
+/** An ACP agent that only opens and closes sessions, for observer tests that never prompt. */
+async function fakeObserverAcp(): Promise<string> {
+  return fakeAcp(`
+const readline = require("node:readline");
+const lines = readline.createInterface({ input: process.stdin });
+const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
+lines.on("line", (line) => {
+  const message = JSON.parse(line);
+  if (message.method === "initialize") {
+    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
+  } else if (message.method === "session/new") {
+    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-observer" } });
+  } else if (message.method === "session/close") {
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
+  }
+});
+`);
 }
 
 async function connect(
@@ -10611,22 +10631,90 @@ lines.on("line", (line) => {
     }
   });
 
+  it("drops observer session.opened beneath a closed or non-subsession parent and closes orphaned descendants", async () => {
+    const executable = await fakeObserverAcp();
+    const transformer: AcpTransformer = {
+      createSessionObserver(context) {
+        const open = (
+          sessionId: string,
+          parentSessionId: string,
+          capabilities: ProviderCapability[],
+        ) =>
+          context.emit({
+            type: "session.opened",
+            sessionId,
+            parentSessionId,
+            capabilities,
+            restoration: "parent",
+            cwd: context.cwd,
+          });
+        return {
+          onReady() {
+            open("leaf", context.sessionId, []);
+            open("under-leaf", "leaf", []);
+            context.emit({
+              type: "timeline.item",
+              sessionId: "under-leaf",
+              item: { type: "assistant_message", id: "orphan-msg", text: "Never published" },
+            });
+            open("mid", context.sessionId, ["session.subsession"]);
+            open("inner", "mid", ["session.subsession"]);
+            // Re-opening an open session would re-parent it, here into a cycle with its own child.
+            open("mid", "inner", ["session.subsession"]);
+            context.emit({ type: "session.closed", sessionId: "mid" });
+            open("late", "mid", []);
+            open("fresh", context.sessionId, []);
+          },
+        };
+      },
+    };
+    const registration = runAcpProvider({
+      id: "observer-topology",
+      label: "Observer Topology",
+      command: [process.execPath, executable],
+      transformers: [transformer],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message", "session.subsession"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({
+        type: "session.open",
+        requestId: "open-1",
+        sessionId: "session-1",
+        config: { cwd: process.cwd(), env: {}, mcpServers: {}, settings: {}, persist: true },
+        history: "skip",
+      });
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const lifecycle: string[] = [];
+      for (const event of events) {
+        if (event.type === "session.opened" && event.parentSessionId) {
+          lifecycle.push(`opened ${event.sessionId} under ${event.parentSessionId}`);
+        } else if (event.type === "session.closed") {
+          lifecycle.push(`closed ${event.sessionId}`);
+        }
+      }
+      expect(lifecycle).toEqual([
+        "opened leaf under session-1",
+        "opened mid under session-1",
+        "opened inner under mid",
+        "closed inner",
+        "closed mid",
+        "opened fresh under session-1",
+      ]);
+      expect(
+        events.some((event) => event.type === "timeline.item" && event.sessionId === "under-leaf"),
+      ).toBe(false);
+    } finally {
+      await connection.close();
+    }
+  });
+
   it("closes every observer when one onClose throws synchronously", async () => {
-    const executable = await fakeAcp(`
-const readline = require("node:readline");
-const lines = readline.createInterface({ input: process.stdin });
-const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
-lines.on("line", (line) => {
-  const message = JSON.parse(line);
-  if (message.method === "initialize") {
-    send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: message.params.protocolVersion } });
-  } else if (message.method === "session/new") {
-    send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "native-throw" } });
-  } else if (message.method === "session/close") {
-    send({ jsonrpc: "2.0", id: message.id, result: {} });
-  }
-});
-`);
+    const executable = await fakeObserverAcp();
     const closed: string[] = [];
     const throwing: AcpTransformer = {
       createSessionObserver() {
