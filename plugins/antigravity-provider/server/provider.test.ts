@@ -12,6 +12,8 @@ import {
   invokeSubagentRecords,
   killSubagentRecords,
   lateNestedChildOfKilledOwner,
+  transcriptPath,
+  transcriptText,
   writeKilledOwnerHistory,
   writeTranscript,
 } from "./test/transcript-fixtures.js";
@@ -6001,30 +6003,47 @@ describe("subagents", () => {
     const appDataDir = path.join(directory, "agy-data");
     await writeTranscript(appDataDir, "agy-root", []);
     await writeTranscript(appDataDir, "owner-a", []);
+    await writeTranscript(appDataDir, "sibling-s", []);
     const harness = observeSubagents({
       appDataDir,
       history: "skip",
       onEvent(event) {
         // The nested child becomes readable right after the kill closes its owner, before the
-        // poll that started with the owner in its snapshot gets to that owner.
+        // poll that started with the owner in its snapshot gets to that owner. The sibling's
+        // record is read after the owner in that same poll, so seeing it proves the owner's
+        // stale read already happened.
         const late = lateNestedChildOfKilledOwner(appDataDir);
         if (event.type === "session.closed" && event.sessionId === late.afterClosed) {
           appendFileSync(late.transcript, late.text);
+          appendFileSync(
+            transcriptPath(appDataDir, "sibling-s"),
+            transcriptText([
+              { step_index: 0, type: "PLANNER_RESPONSE", status: "DONE", content: "Same poll" },
+            ]),
+          );
         }
       },
     });
     try {
       await harness.observer.onReady?.();
-      await writeTranscript(appDataDir, "agy-root", invokeSubagentRecords(0, "owner-a"), "append");
+      await writeTranscript(
+        appDataDir,
+        "agy-root",
+        [...invokeSubagentRecords(0, "owner-a"), ...invokeSubagentRecords(2, "sibling-s")],
+        "append",
+      );
       harness.observer.onTurnEnd?.({ turnId: "turn-1", state: "completed" });
-      await expect.poll(() => harness.events.some(sessionOpenedFor("owner-a"))).toBe(true);
+      await expect.poll(() => openedSessionIds(harness.events)).toEqual(["owner-a", "sibling-s"]);
 
-      await writeTranscript(appDataDir, "agy-root", killSubagentRecords(2, "owner-a"), "append");
-      await expect.poll(() => harness.events.some(sessionClosed("owner-a"))).toBe(true);
+      await writeTranscript(appDataDir, "agy-root", killSubagentRecords(4, "owner-a"), "append");
+      await expect
+        .poll(() => harness.events.some(timelineAssistantText("sibling-s", "Same poll")))
+        .toBe(true);
     } finally {
       await harness.observer.onClose?.();
     }
-    expect(openedSessionIds(harness.events)).toEqual(["owner-a"]);
+    expect(harness.events.some(sessionClosed("owner-a"))).toBe(true);
+    expect(openedSessionIds(harness.events)).toEqual(["owner-a", "sibling-s"]);
   });
 
   it("stops reading an owner's transcript once it kills itself", async () => {
