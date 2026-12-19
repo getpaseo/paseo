@@ -1047,9 +1047,9 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForLines(session, ["$"]);
 
       session.send({ type: "input", data: `${process.execPath} ${helperPath}\r` });
-      await waitForState(session, hasDaOkLine);
+      const state = await waitForState(session, hasDaOkLine);
 
-      const ack = getLines(await readTerminalState(session)).find(isDaOkLine) ?? "";
+      const ack = getLines(state).find(isDaOkLine) ?? "";
       expect(ack).toMatch(/^DA_OK:\[\?[\d;]+c$/);
     });
 
@@ -1066,11 +1066,11 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForLines(session, ["$"]);
 
       session.send({ type: "input", data: `${process.execPath} ${helperPath}\r` });
-      await waitForState(session, (state) =>
-        getLines(state).some((line) => line.startsWith("KITTY_REPLIES:")),
+      const state = await waitForState(session, (candidate) =>
+        getLines(candidate).some((line) => line.startsWith("KITTY_REPLIES:")),
       );
 
-      expect(getLines(await readTerminalState(session))).toContain("KITTY_REPLIES:1");
+      expect(getLines(state)).toContain("KITTY_REPLIES:1");
     });
 
     it("does not echo DA1 replies onto the prompt after the foreground app exits", async () => {
@@ -1105,9 +1105,9 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForLines(session, ["$"]);
 
       session.send({ type: "input", data: `${process.execPath} ${helperPath} cursor\r` });
-      await waitForState(session, hasDsrOkLine);
+      const state = await waitForState(session, hasDsrOkLine);
 
-      const ack = getLines(await readTerminalState(session)).find(isDsrOkLine) ?? "";
+      const ack = getLines(state).find(isDsrOkLine) ?? "";
       expect(ack).toMatch(/^DSR_OK:\d+:\d+$/);
     });
 
@@ -1133,10 +1133,10 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
         await waitForLines(session, ["$"]);
 
         session.send({ type: "input", data: `${process.execPath} ${helperPath} private-cursor\r` });
-        await waitForState(session, hasDsrOkLine);
+        const state = await waitForState(session, hasDsrOkLine);
 
         // DECXCPR carries a page number only in libghostty-vt's reply.
-        const ack = getLines(await readTerminalState(session)).find(isDsrOkLine) ?? "";
+        const ack = getLines(state).find(isDsrOkLine) ?? "";
         expect(ack).toMatch(expected);
       },
     );
@@ -1155,9 +1155,9 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       await waitForLines(session, ["$"]);
 
       session.send({ type: "input", data: `${process.execPath} ${helperPath} status\r` });
-      await waitForState(session, hasDsrOkLine);
+      const state = await waitForState(session, hasDsrOkLine);
 
-      const ack = getLines(await readTerminalState(session)).find(isDsrOkLine) ?? "";
+      const ack = getLines(state).find(isDsrOkLine) ?? "";
       expect(ack).toBe("DSR_OK:status");
     });
 
@@ -1205,13 +1205,10 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
         [12, "rgb:4444/5555/6666"],
       ] as const) {
         await runAtPrompt(session, `${process.execPath} ${helperPath} ${code}`);
-        await waitForState(session, (state) =>
-          getLines(state).some((line) => line.startsWith(`OSC_COLOR_OK:${code}:`)),
+        const state = await waitForState(session, (candidate) =>
+          getLines(candidate).some((line) => line.startsWith(`OSC_COLOR_OK:${code}:`)),
         );
-        const ack =
-          getLines(await readTerminalState(session)).find((line) =>
-            line.startsWith(`OSC_COLOR_OK:${code}:`),
-          ) ?? "";
+        const ack = getLines(state).find((line) => line.startsWith(`OSC_COLOR_OK:${code}:`)) ?? "";
         expect(ack).toBe(`OSC_COLOR_OK:${code}:ESC]${code};${expected}`);
       }
     });
@@ -1240,13 +1237,10 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
         [12, "rgb:3737/4949/5c5c"],
       ] as const) {
         await runAtPrompt(session, `${process.execPath} ${helperPath} ${code}`);
-        await waitForState(session, (state) =>
-          getLines(state).some((line) => line.startsWith(`OSC_COLOR_OK:${code}:`)),
+        const state = await waitForState(session, (candidate) =>
+          getLines(candidate).some((line) => line.startsWith(`OSC_COLOR_OK:${code}:`)),
         );
-        const ack =
-          getLines(await readTerminalState(session)).find((line) =>
-            line.startsWith(`OSC_COLOR_OK:${code}:`),
-          ) ?? "";
+        const ack = getLines(state).find((line) => line.startsWith(`OSC_COLOR_OK:${code}:`)) ?? "";
         expect(ack).toBe(`OSC_COLOR_OK:${code}:ESC]${code};${response}`);
       }
     });
