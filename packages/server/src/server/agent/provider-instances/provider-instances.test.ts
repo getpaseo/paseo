@@ -27,7 +27,7 @@ import {
 } from "./index.js";
 import { ResolvedInstanceSchema } from "./worker.js";
 import { createInstanceDirectories } from "./internal/directories.js";
-import { createInstanceSecrets } from "./internal/secrets.js";
+import { type InstanceSecrets } from "./internal/secrets.js";
 
 const isPosix = process.platform !== "win32";
 let home: string;
@@ -647,25 +647,61 @@ describe("instance secrets storage", () => {
   });
 });
 
-/** Storage that counts every time an ID's owner is read, which is how a claim begins. */
-function storageCountingOwnerReads(): {
-  observed: ProviderInstanceStorage;
-  ownerReads: () => number;
-} {
-  const secrets = createInstanceSecrets(home);
-  let reads = 0;
+/**
+ * Storage over in-memory secrets, so everything before its first deletion or write needs no file
+ * I/O. `changes` lists each of those operations in the order they happened.
+ */
+function storageRecordingChanges(): { observed: ProviderInstanceStorage; changes: string[] } {
+  const changes: string[] = [];
+  const instances = new Map<string, Record<string, string>>();
+  const owners = new Map<string, string>();
+  const pending = new Set<string>();
+  const directories = createInstanceDirectories(home);
+  const secrets: InstanceSecrets = {
+    get: async (id) => ({ ...instances.get(id) }),
+    set: async (id, updates) => {
+      changes.push("secrets set");
+      const next = { ...instances.get(id) };
+      for (const [key, value] of Object.entries(updates)) {
+        if (value === null) delete next[key];
+        else next[key] = value;
+      }
+      instances.set(id, next);
+    },
+    deleteInstance: async (id) => {
+      changes.push("secrets deleted");
+      instances.delete(id);
+      owners.delete(id);
+      pending.delete(id);
+    },
+    abandon: async (id) => {
+      changes.push("secrets abandoned");
+      instances.delete(id);
+      owners.delete(id);
+      pending.add(id);
+    },
+    hasPendingDeletion: async (id) => pending.has(id),
+    owner: async (id) => owners.get(id),
+    setOwner: async (id, baseProvider) => {
+      changes.push("owner set");
+      owners.set(id, baseProvider);
+    },
+    secretStatus: async (id, keys) =>
+      Object.fromEntries(keys.map((key) => [key, Boolean(instances.get(id)?.[key])])),
+  };
   return {
+    changes,
     observed: createProviderInstanceStorage({
       paseoHome: home,
-      secrets: {
-        ...secrets,
-        owner: (id) => {
-          reads += 1;
-          return secrets.owner(id);
+      secrets,
+      directories: {
+        ...directories,
+        remove: async (id) => {
+          changes.push("directory removed");
+          await directories.remove(id);
         },
       },
     }),
-    ownerReads: () => reads,
   };
 }
 
@@ -1013,7 +1049,7 @@ describe("removing an instance while it is in use", () => {
   test.each(["prepareInstance", "signInCommand"] as const)(
     "a replacement for the ID waits for a paused %s hook, so the old hook cannot overwrite its login",
     async (pausedHook) => {
-      const { observed, ownerReads } = storageCountingOwnerReads();
+      const { observed, changes } = storageRecordingChanges();
       const events: string[] = [];
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
@@ -1055,12 +1091,13 @@ describe("removing an instance while it is in use", () => {
         override: { instanceDir: true },
         storage: observed,
       });
-      const readsBefore = ownerReads();
+      changes.length = 0;
 
       const launchingCodex = codex.resolveRuntime();
-      // A claim that does not wait for Claude reads the owner at once, while Claude is paused.
-      await yieldUntil(() => ownerReads() > readsBefore);
-      expect(ownerReads()).toBe(readsBefore);
+      // A claim that does not wait for Claude changes the ID's state at once, while Claude is
+      // paused. Reading it first is fine.
+      await yieldUntil(() => changes.length > 0);
+      expect(changes).toEqual([]);
       release.resolve();
       await running;
       await launchingCodex;
