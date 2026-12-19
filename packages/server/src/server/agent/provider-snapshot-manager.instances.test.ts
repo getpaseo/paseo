@@ -135,7 +135,7 @@ describe("provider snapshot manager instances", () => {
     expect(await manager.resolveTargetUsageScope({ provider: "work" })).toBeNull();
   });
 
-  test("a usage scope resolved across a config change describes one configuration", async () => {
+  test("a usage scope resolved across a config change is discarded, and the next one uses the new configuration", async () => {
     const preparing = Promise.withResolvers<void>();
     const finishPreparing = Promise.withResolvers<void>();
     manager.replacePluginProviders([
@@ -161,8 +161,12 @@ describe("provider snapshot manager instances", () => {
     });
     finishPreparing.resolve();
 
-    const resolved = await scope;
-    expect(resolved?.env.MARK).toBe(resolved?.launch?.env?.MARK);
+    // The superseded configuration's scope is discarded, never mixed with the new one.
+    await expect(scope).resolves.toBeNull();
+    await expect(manager.resolveTargetUsageScope({ provider: "work" })).resolves.toMatchObject({
+      env: { MARK: "new" },
+      launch: { env: { MARK: "new" } },
+    });
   });
 
   test("an unrelated config change leaves a working instance working", async () => {
