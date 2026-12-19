@@ -38,6 +38,7 @@ import {
   type AgentSlashCommand,
   type AgentSlashCommandKind,
   type AgentStreamEvent,
+  type AgentTimelineItem,
   type FetchCatalogOptions,
   type SteerActiveTurnOptions,
   type SteerResult,
@@ -2821,14 +2822,16 @@ export class PiRpcAgentSession implements AgentSession {
       ...(mcp ? { mcp } : {}),
       detail,
     };
-    const error =
-      status === "failed" && detail.type === "search"
-        ? (extractTextFromToolResult(result) ?? result)
-        : result;
-    const item =
-      status === "failed"
-        ? { ...baseItem, status, error, detail: failedToolDetail(detail, error) }
-        : { ...baseItem, status, error: null };
+    let item: AgentTimelineItem;
+    if (status === "failed") {
+      let error = result;
+      if (detail.type === "search") {
+        error = extractTextFromToolResult(result) ?? result;
+      }
+      item = { ...baseItem, status, error, detail: failedToolDetail(detail, error) };
+    } else {
+      item = { ...baseItem, status, error: null };
+    }
     this.emit({
       type: "timeline",
       provider: this.provider,
