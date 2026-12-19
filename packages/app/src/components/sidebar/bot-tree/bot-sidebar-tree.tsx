@@ -11,6 +11,9 @@ import Lock from "lucide-react-native/icons/lock";
 import Plus from "lucide-react-native/icons/plus";
 import Settings2 from "lucide-react-native/icons/settings-2";
 import Sparkles from "lucide-react-native/icons/sparkles";
+import ImportIcon from "lucide-react-native/icons/import";
+import Brain from "lucide-react-native/icons/brain";
+import Send from "lucide-react-native/icons/send";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -58,11 +61,21 @@ export interface BotSidebarTreeProps {
   leading?: ReactNode;
   onNewBotManual: () => void;
   onNewBotWithBuilder: () => void;
+  onImportBot: () => void;
   onEditBot: (bot: AgentProfile) => void;
   onInspectLockedBot: (bot: AgentProfile) => void;
   onStartNewSession: (input: { botId: string; projectId?: string; noProject?: boolean }) => void;
   onBeforeNavigate?: () => void;
+  onBotAction: (action: BotSidebarAction) => void;
 }
+
+export type BotSidebarAction =
+  | { type: "memory"; bot: AgentProfile; projectId?: string; projectName?: string }
+  | { type: "triggers"; bot: AgentProfile }
+  | {
+      type: "handoff";
+      source: { serverId: string; agentId: string; workspaceId: string };
+    };
 
 interface BotRowToggleProps {
   bot: BotSidebarTreeBotNode;
@@ -90,10 +103,12 @@ export function BotSidebarTree({
   leading,
   onNewBotManual,
   onNewBotWithBuilder,
+  onImportBot,
   onEditBot,
   onInspectLockedBot,
   onStartNewSession,
   onBeforeNavigate,
+  onBotAction,
 }: BotSidebarTreeProps) {
   const { t } = useTranslation();
   const sessions = useSessionStore((state) => state.sessions);
@@ -170,6 +185,12 @@ export function BotSidebarTree({
             onPress={onNewBotManual}
           />
           <IconAction
+            label={t("botEnhancements.workshop.import")}
+            icon={ImportIcon}
+            testID="sidebar-bot-import"
+            onPress={onImportBot}
+          />
+          <IconAction
             label={t("sidebar.view.bots.createWithBuilder", "Bot Builder")}
             icon={Sparkles}
             testID="sidebar-bot-builder"
@@ -193,6 +214,7 @@ export function BotSidebarTree({
             onStartNewSession={onStartNewSession}
             onBeforeNavigate={onBeforeNavigate}
             serverId={serverId}
+            onBotAction={onBotAction}
           />
         ))}
       </ScrollView>
@@ -212,6 +234,7 @@ function BotSection({
   onStartNewSession,
   onBeforeNavigate,
   serverId,
+  onBotAction,
 }: {
   bot: BotSidebarTreeBotNode;
   projects: readonly SidebarProjectEntry[];
@@ -224,6 +247,7 @@ function BotSection({
   onStartNewSession: BotSidebarTreeProps["onStartNewSession"];
   onBeforeNavigate?: () => void;
   serverId: string | null;
+  onBotAction: BotSidebarTreeProps["onBotAction"];
 }) {
   const { t } = useTranslation();
   return (
@@ -234,12 +258,13 @@ function BotSection({
         expanded={expanded}
         onEdit={bot.locked ? onInspectLockedBot : onEditBot}
         onStartNewSession={onStartNewSession}
+        onBotAction={onBotAction}
       />
       {expanded
         ? bot.projects.map((project) => (
             <ProjectSection
               key={project.key}
-              botId={bot.id}
+              bot={bot}
               project={project}
               expanded={expandedProjectKeys.has(projectExpandKey(bot.id, project.key))}
               expandedAgentKeys={expandedAgentKeys}
@@ -247,6 +272,7 @@ function BotSection({
               onStartNewSession={onStartNewSession}
               onBeforeNavigate={onBeforeNavigate}
               serverId={serverId}
+              onBotAction={onBotAction}
             />
           ))
         : null}
@@ -265,12 +291,14 @@ function BotRow({
   expanded,
   onEdit,
   onStartNewSession,
+  onBotAction,
 }: {
   bot: BotSidebarTreeBotNode;
   projects: readonly SidebarProjectEntry[];
   expanded: boolean;
   onEdit: (bot: AgentProfile) => void;
   onStartNewSession: BotSidebarTreeProps["onStartNewSession"];
+  onBotAction: BotSidebarTreeProps["onBotAction"];
 }) {
   const revealsWithoutHover = useRevealsWithoutHover();
   const [isHovered, setIsHovered] = useState(false);
@@ -298,6 +326,7 @@ function BotRow({
           onEdit={onEdit}
           onOpenChange={setStarterOpen}
           onStartNewSession={onStartNewSession}
+          onBotAction={onBotAction}
         />
         <View style={styles.botStatus}>
           <StatusDot bucket={bot.statusBucket} />
@@ -315,6 +344,7 @@ function BotActions({
   onEdit,
   onOpenChange,
   onStartNewSession,
+  onBotAction,
 }: {
   bot: BotSidebarTreeBotNode;
   projects: readonly SidebarProjectEntry[];
@@ -323,7 +353,17 @@ function BotActions({
   onEdit: (bot: AgentProfile) => void;
   onOpenChange: (open: boolean) => void;
   onStartNewSession: BotSidebarTreeProps["onStartNewSession"];
+  onBotAction: BotSidebarTreeProps["onBotAction"];
 }) {
+  const { t } = useTranslation();
+  const handleMemory = useCallback(
+    () => onBotAction({ type: "memory", bot: bot.bot }),
+    [bot.bot, onBotAction],
+  );
+  const handleTriggers = useCallback(
+    () => onBotAction({ type: "triggers", bot: bot.bot }),
+    [bot.bot, onBotAction],
+  );
   return (
     <View style={[styles.actions, !actionsVisible ? styles.hiddenActions : styles.visibleActions]}>
       <BotStartAction
@@ -334,6 +374,18 @@ function BotActions({
         onStartNewSession={onStartNewSession}
       />
       <BotConfigAction bot={bot} onEdit={onEdit} />
+      <IconAction
+        label={t("botEnhancements.memory.title")}
+        icon={Brain}
+        testID={`sidebar-bot-memory-${bot.id}`}
+        onPress={handleMemory}
+      />
+      <IconAction
+        label={t("botEnhancements.triggers.title")}
+        icon={Settings2}
+        testID={`sidebar-bot-triggers-${bot.id}`}
+        onPress={handleTriggers}
+      />
     </View>
   );
 }
@@ -475,7 +527,7 @@ function BotConfigAction({
 }
 
 function ProjectSection({
-  botId,
+  bot,
   project,
   expanded,
   expandedAgentKeys,
@@ -483,8 +535,9 @@ function ProjectSection({
   onStartNewSession,
   onBeforeNavigate,
   serverId,
+  onBotAction,
 }: {
-  botId: string;
+  bot: BotSidebarTreeBotNode;
   project: BotSidebarTreeProjectNode;
   expanded: boolean;
   expandedAgentKeys: ReadonlySet<string>;
@@ -492,26 +545,29 @@ function ProjectSection({
   onStartNewSession: BotSidebarTreeProps["onStartNewSession"];
   onBeforeNavigate?: () => void;
   serverId: string | null;
+  onBotAction: BotSidebarTreeProps["onBotAction"];
 }) {
   return (
     <View style={styles.projectBlock}>
       <ProjectRow
-        botId={botId}
+        bot={bot}
         project={project}
         expanded={expanded}
         onStartNewSession={onStartNewSession}
+        onBotAction={onBotAction}
       />
       {expanded
         ? project.agents.map((agent) => (
             <AgentSection
               key={agent.key}
-              botId={botId}
+              botId={bot.id}
               projectKey={project.key}
               agent={agent}
               active={activeAgentIds.has(agent.agentId)}
-              expanded={expandedAgentKeys.has(agentExpandKey(botId, project.key, agent.key))}
+              expanded={expandedAgentKeys.has(agentExpandKey(bot.id, project.key, agent.key))}
               onBeforeNavigate={onBeforeNavigate}
               serverId={serverId}
+              onBotAction={onBotAction}
             />
           ))
         : null}
@@ -520,15 +576,17 @@ function ProjectSection({
 }
 
 function ProjectRow({
-  botId,
+  bot,
   project,
   expanded,
   onStartNewSession,
+  onBotAction,
 }: {
-  botId: string;
+  bot: BotSidebarTreeBotNode;
   project: BotSidebarTreeProjectNode;
   expanded: boolean;
   onStartNewSession: BotSidebarTreeProps["onStartNewSession"];
+  onBotAction: BotSidebarTreeProps["onBotAction"];
 }) {
   const revealsWithoutHover = useRevealsWithoutHover();
   const [isHovered, setIsHovered] = useState(false);
@@ -541,13 +599,14 @@ function ProjectRow({
       onPointerLeave={handlePointerLeave}
     >
       <View style={styles.projectRow}>
-        <ProjectRowToggle botId={botId} project={project} expanded={expanded} />
+        <ProjectRowToggle botId={bot.id} project={project} expanded={expanded} />
         <ProjectTrailing
-          botId={botId}
+          bot={bot}
           project={project}
           expanded={expanded}
           actionsVisible={isHovered || revealsWithoutHover}
           onStartNewSession={onStartNewSession}
+          onBotAction={onBotAction}
         />
       </View>
     </View>
@@ -555,22 +614,42 @@ function ProjectRow({
 }
 
 function ProjectTrailing({
-  botId,
+  bot,
   project,
   expanded,
   actionsVisible,
   onStartNewSession,
+  onBotAction,
 }: {
-  botId: string;
+  bot: BotSidebarTreeBotNode;
   project: BotSidebarTreeProjectNode;
   expanded: boolean;
   actionsVisible: boolean;
   onStartNewSession: BotSidebarTreeProps["onStartNewSession"];
+  onBotAction: BotSidebarTreeProps["onBotAction"];
 }) {
+  const { t } = useTranslation();
+  const handleMemory = useCallback(() => {
+    onBotAction({
+      type: "memory",
+      bot: bot.bot,
+      ...(project.projectId ? { projectId: project.projectId, projectName: project.name } : {}),
+    });
+  }, [bot.bot, onBotAction, project.name, project.projectId]);
   return (
     <>
       <View style={[styles.projectAction, !actionsVisible && styles.hiddenActions]}>
-        <ProjectStartAction botId={botId} project={project} onStartNewSession={onStartNewSession} />
+        <ProjectStartAction
+          botId={bot.id}
+          project={project}
+          onStartNewSession={onStartNewSession}
+        />
+        <IconAction
+          label={t("botEnhancements.memory.title")}
+          icon={Brain}
+          testID={`sidebar-bot-project-memory-${bot.id}-${project.key}`}
+          onPress={handleMemory}
+        />
       </View>
       <View style={styles.projectTrailing}>
         <Text style={styles.count}>{project.sessionCount}</Text>
@@ -640,6 +719,7 @@ function AgentSection({
   expanded,
   onBeforeNavigate,
   serverId,
+  onBotAction,
 }: {
   botId: string;
   projectKey: string;
@@ -648,16 +728,36 @@ function AgentSection({
   expanded: boolean;
   onBeforeNavigate?: () => void;
   serverId: string | null;
+  onBotAction: BotSidebarTreeProps["onBotAction"];
 }) {
+  const { t } = useTranslation();
   const toggleAgent = useBotTreeExpandStore((state) => state.toggleAgent);
   const handleToggle = useCallback(
     () => toggleAgent(agentExpandKey(botId, projectKey, agent.key)),
     [agent.key, botId, projectKey, toggleAgent],
   );
+  const handleHandoff = useCallback(
+    () =>
+      onBotAction({
+        type: "handoff",
+        source: {
+          serverId: agent.serverId,
+          agentId: agent.agentId,
+          workspaceId: agent.workspaceId,
+        },
+      }),
+    [agent.agentId, agent.serverId, agent.workspaceId, onBotAction],
+  );
   return (
     <View style={styles.agentBlock}>
       <View style={[styles.agentRow, active && styles.activeRow]}>
         <AgentRowToggle agent={agent} active={active} onBeforeNavigate={onBeforeNavigate} />
+        <IconAction
+          label={t("botEnhancements.handoff.action")}
+          icon={Send}
+          testID={`sidebar-bot-agent-handoff-${agent.agentId}`}
+          onPress={handleHandoff}
+        />
         {agent.subagents.length > 0 ? (
           <AgentDisclosureAction expanded={expanded} onToggle={handleToggle} />
         ) : null}

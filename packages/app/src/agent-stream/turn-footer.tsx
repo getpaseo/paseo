@@ -54,6 +54,7 @@ export const TurnFooter = memo(function TurnFooter({
   supportsTimelineCursor,
   onForkAssistantTurn,
   onForkInFlightTurn,
+  onSaveRule,
 }: {
   isRunning: boolean;
   inFlightTurnStartedAt: Date | null;
@@ -62,6 +63,7 @@ export const TurnFooter = memo(function TurnFooter({
   supportsTimelineCursor: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
   onForkInFlightTurn?: InFlightTurnForkHandler;
+  onSaveRule?: () => void;
 }) {
   if (isRunning) {
     return (
@@ -85,6 +87,7 @@ export const TurnFooter = memo(function TurnFooter({
       turnMetrics={host.turnMetrics}
       supportsTimelineCursor={supportsTimelineCursor}
       onForkAssistantTurn={onForkAssistantTurn}
+      onSaveRule={onSaveRule}
     />
   );
 });
@@ -97,6 +100,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   turnMetrics,
   supportsTimelineCursor,
   onForkAssistantTurn,
+  onSaveRule,
 }: {
   strategy: TurnContentStrategy;
   items: StreamItem[];
@@ -105,6 +109,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   turnMetrics?: AgentMetric[];
   supportsTimelineCursor: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
+  onSaveRule?: () => void;
 }) {
   return (
     <TurnFooterRow>
@@ -116,6 +121,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
         turnMetrics={turnMetrics}
         supportsTimelineCursor={supportsTimelineCursor}
         onForkAssistantTurn={onForkAssistantTurn}
+        onSaveRule={onSaveRule}
       />
     </TurnFooterRow>
   );
@@ -173,6 +179,7 @@ function CompletedTurnFooter({
   turnMetrics,
   supportsTimelineCursor,
   onForkAssistantTurn,
+  onSaveRule,
 }: {
   strategy: TurnContentStrategy;
   items: StreamItem[];
@@ -181,6 +188,7 @@ function CompletedTurnFooter({
   turnMetrics?: AgentMetric[];
   supportsTimelineCursor: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
+  onSaveRule?: () => void;
 }) {
   const getContent = useCallback(
     () =>
@@ -213,6 +221,7 @@ function CompletedTurnFooter({
         durationMs={timing?.durationMs}
         onFork={boundary && onForkAssistantTurn ? handleFork : undefined}
         metrics={turnMetrics}
+        onSaveRule={onSaveRule}
       />
     </View>
   );

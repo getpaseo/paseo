@@ -64,6 +64,7 @@ export interface AgentProfileDrawerProps {
   onSave: (value: AgentProfileValue) => Promise<void>;
   onDuplicate?: (profileId: string) => void;
   onRemove?: (profileId: string) => void;
+  onRestored?: (bot: AgentProfile) => void | Promise<void>;
 }
 
 /**
@@ -297,6 +298,7 @@ function AgentProfileDrawerContent({
   onClose,
   onDuplicate,
   onRemove,
+  onRestored,
 }: AgentProfileDrawerProps & { session: AgentProfileFormSession }): ReactElement {
   const { t } = useTranslation();
   const { model, state, save } = session;
@@ -394,6 +396,7 @@ function AgentProfileDrawerContent({
                 state={state}
                 showInlineIcon={false}
                 collapsibleDefaults={false}
+                onRestored={onRestored}
               />
             </View>
           </ScrollView>

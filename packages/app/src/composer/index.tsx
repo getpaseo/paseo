@@ -218,6 +218,8 @@ import {
   resolveWorkspaceFileDrop,
   type WorkspaceFileDragPayload,
 } from "@/attachments/workspace-file-drag";
+import { useAgentProfiles } from "@/agent-profiles";
+import { BotLaunchBar, useBotLaunchSubmission } from "./bot-launch-bar";
 
 const composerImageAttachmentPersister: Pick<
   AttachmentPersister,
@@ -1255,6 +1257,19 @@ function ComposerContentImpl({
   const { settings: appSettings } = useAppSettings();
 
   const agentState = useSessionStore(useShallow(buildAgentStateSelector(serverId, agentId)));
+  const { profiles: agentProfiles } = useAgentProfiles(serverId);
+  const supportsBotEnhancements = useHostFeature(serverId, "botEnhancements");
+  const liveAgentProfileId = useSessionStore((state) => {
+    const value =
+      state.sessions[serverId]?.agents.get(agentId)?.metadata?.agentProfileId ??
+      state.sessions[serverId]?.agentDetails.get(agentId)?.metadata?.agentProfileId;
+    return typeof value === "string" ? value : null;
+  });
+  const selectedBotId = agentControls?.selectedAgentProfileId ?? liveAgentProfileId;
+  const selectedBot = supportsBotEnhancements
+    ? (agentProfiles?.find((profile) => profile.id === selectedBotId) ?? null)
+    : null;
+  const botLaunch = useBotLaunchSubmission(selectedBot);
   const supportsProviderSwitching = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.providerSwitching === true,
   );
@@ -1816,11 +1831,17 @@ function ComposerContentImpl({
       outgoingAttachments: ComposerAttachment[],
       forceSend?: boolean,
     ) => {
+      const launchSubmission = botLaunch.format(outgoingMessage);
+      if (launchSubmission.missingRequired.length > 0) {
+        return;
+      }
+      const hasLaunchContent = launchSubmission.text.trim().length > 0;
       const result = await submitAgentInput({
-        message: outgoingMessage,
+        message: launchSubmission.text,
+        restoreMessage: outgoingMessage,
         attachments: outgoingAttachments,
-        hasExternalContent,
-        allowEmptySubmit,
+        hasExternalContent: hasExternalContent || hasLaunchContent,
+        allowEmptySubmit: allowEmptySubmit || hasLaunchContent,
         forceSend: stagedSwitch && isAgentRunning ? false : forceSend,
         submitBehavior,
         isAgentRunning: isAgentRunning && supportsQueue,
@@ -1860,6 +1881,7 @@ function ComposerContentImpl({
     [
       allowEmptySubmit,
       beginSubmit,
+      botLaunch,
       clearDraft,
       completeSubmit,
       enqueueMessage,
@@ -2488,6 +2510,7 @@ function ComposerContentImpl({
     isProcessing || isSubmitLoading || isUploadingFile || pendingNativeImagePastes > 0;
   const isSubmitDisabled =
     isSubmitBlocked ||
+    botLaunch.missingRequired.length > 0 ||
     isSubmitLoadingVisible ||
     (waitForForgeAutoAttachOnSubmit && isForgeResolving);
 
@@ -2679,6 +2702,14 @@ function ComposerContentImpl({
             ) : null}
             {isFullscreen ? null : stagedSwitchBannerNode}
             {!isFullscreen && sendErrorNode}
+            {!isFullscreen ? (
+              <BotLaunchBar
+                profile={selectedBot}
+                launch={botLaunch}
+                disabled={isComposerLocked}
+                onQuickPrompt={replaceUserInput}
+              />
+            ) : null}
 
             <ComposerInputCap fullscreen={isFullscreen}>
               <ComposerAutocompleteBinding

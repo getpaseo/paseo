@@ -7,6 +7,12 @@ import type {
   ProviderSnapshotEntry,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentProfile, BuiltInToolGroup } from "@getpaseo/protocol/messages";
+import {
+  botProfileSubmitFields,
+  initialBotProfileFields,
+  type AgentProfileLaunchFieldDraft,
+  type BotProfileFormFields,
+} from "./bot-profile-form-model";
 import { withoutLostControls } from "@/agent-controls/lost-controls";
 import { formatAgentModeLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
@@ -41,6 +47,8 @@ export interface AgentProfileFormOption {
   testID: string;
 }
 
+export type { AgentProfileLaunchFieldDraft } from "./bot-profile-form-model";
+
 export interface AgentProfileUnifiedModelOption {
   id: string;
   provider: string;
@@ -67,6 +75,8 @@ export interface AgentProfileFormSnapshot {
   seed?: AgentProfileSeed;
   /** Optional cached host catalog so the first render is already hydrated without a layout flash. */
   entries?: readonly ProviderSnapshotEntry[];
+  /** Other saved Bots that may be selected as workers. */
+  workerBots?: readonly AgentProfile[];
 }
 
 /**
@@ -108,6 +118,17 @@ export interface AgentProfileFormState {
   hasToolGroupRestriction: boolean;
   placeholder: string;
   notes: string;
+  localSkillPaths: BotProfileFormFields["localSkillPaths"];
+  manualSkillPath: string;
+  mcpServers: BotProfileFormFields["mcpServers"];
+  mcpServersInput: string;
+  allowedWorkerBots: BotProfileFormFields["allowedWorkerBots"];
+  workerBots: BotProfileFormFields["workerBots"];
+  defaultPanel: BotProfileFormFields["defaultPanel"];
+  launchFields: BotProfileFormFields["launchFields"];
+  quickPrompts: BotProfileFormFields["quickPrompts"];
+  projectMemoryEnabled: boolean;
+  hasProjectMemoryPreference: boolean;
   provider: string;
   modelId: string;
   modeId: string;
@@ -149,12 +170,15 @@ export interface AgentProfileFormState {
   submitError: string | null;
   canSubmit: boolean;
   submitValue: AgentProfileValue | null;
+  /** Includes the current id and unsaved edits, including incomplete drafts. */
+  draftValue: AgentProfile | null;
 }
 
 export interface AgentProfileFormModel {
   getState: () => AgentProfileFormState;
   subscribe: (listener: () => void) => () => void;
   close: () => void;
+  applyWorkerBots: (bots: readonly AgentProfile[]) => void;
   /** Late input: the host-scoped provider catalog. Never touches selections. */
   applyProviderCatalog: (entries: readonly ProviderSnapshotEntry[]) => void;
   /** Late input: the feature list for one request. Stale keys are ignored. */
@@ -172,6 +196,22 @@ export interface AgentProfileFormModel {
   setAppearance: (value: { icon: string; color: string }) => void;
   setSystemPrompt: (value: string) => void;
   setNotes: (value: string) => void;
+  setManualSkillPath: (value: string) => void;
+  addManualSkillPath: () => void;
+  toggleLocalSkillPath: (path: string) => void;
+  setMcpServers: (value: string) => void;
+  toggleWorkerBot: (botId: string) => void;
+  setDefaultPanel: (value: BotProfileFormFields["defaultPanel"]) => void;
+  addLaunchField: () => void;
+  updateLaunchField: (id: string, patch: Partial<Omit<AgentProfileLaunchFieldDraft, "id">>) => void;
+  removeLaunchField: (id: string) => void;
+  addQuickPrompt: () => void;
+  updateQuickPrompt: (
+    id: string,
+    patch: Partial<Omit<BotProfileFormFields["quickPrompts"][number], "id">>,
+  ) => void;
+  removeQuickPrompt: (id: string) => void;
+  setProjectMemoryEnabled: (value: boolean) => void;
   setProvider: (providerId: string, display: AgentProfileFormDisplay) => void;
   setProviderModel: (
     providerId: string,
@@ -476,6 +516,25 @@ function stableOptionsKey(record: ProviderOptions): string {
   return JSON.stringify(keys.map((key) => [key, record[key]]));
 }
 
+function normalizeNameList(value: string): string[] {
+  return [
+    ...new Set(
+      value
+        .split(/[\n,]/)
+        .map((entry) => entry.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+function createBotItemId(prefix: "launch" | "prompt", existing: readonly { id: string }[]): string {
+  let suffix = existing.length + 1;
+  while (existing.some((entry) => entry.id === `${prefix}-${suffix}`)) {
+    suffix += 1;
+  }
+  return `${prefix}-${suffix}`;
+}
+
 function formDraftFingerprint(state: AgentProfileFormState): string {
   return JSON.stringify([
     state.name.trim(),
@@ -494,17 +553,28 @@ function formDraftFingerprint(state: AgentProfileFormState): string {
     [...state.toolGroups].sort(),
     state.placeholder.trim(),
     state.notes.trim(),
+    [...state.localSkillPaths].sort(),
+    [...state.mcpServers].sort(),
+    [...state.allowedWorkerBots].sort(),
+    state.defaultPanel,
+    state.launchFields,
+    state.quickPrompts,
+    state.projectMemoryEnabled,
+    state.hasProjectMemoryPreference,
     stableOptionsKey(ownOptionsOf(state)),
   ]);
 }
 
-function buildSubmitValue(state: AgentProfileFormState): AgentProfileValue | null {
+function buildSubmitValue(
+  state: AgentProfileFormState,
+  includeIncomplete = false,
+): AgentProfileValue | null {
   const name = state.name.trim();
   const systemPrompt = state.systemPrompt.trim();
   const skillInstructions = state.skillInstructions.trim();
   const placeholder = state.placeholder.trim();
   const notes = state.notes.trim();
-  if (!name || !state.provider || state.locked) {
+  if ((!includeIncomplete && (!name || !state.provider)) || state.locked) {
     return null;
   }
   return {
@@ -528,6 +598,22 @@ function buildSubmitValue(state: AgentProfileFormState): AgentProfileValue | nul
     ...(state.hasToolGroupRestriction ? { toolGroups: [...state.toolGroups] } : {}),
     ...(placeholder ? { placeholder } : {}),
     ...(notes ? { notes } : {}),
+    ...botProfileSubmitFields(state, includeIncomplete),
+  };
+}
+
+function buildDraftValue(
+  state: AgentProfileFormState,
+  profile: AgentProfile | undefined,
+): AgentProfile | null {
+  if (!profile && state.mode === "edit") {
+    return null;
+  }
+  return {
+    ...(profile ?? { id: "draft" }),
+    ...buildSubmitValue({ ...state, locked: false }, true),
+    name: state.name,
+    provider: state.provider,
   };
 }
 
@@ -541,7 +627,7 @@ function resolveControlsStatus(
   return featuresAreCurrent ? "complete" : "pending";
 }
 
-const BLANK_PROFILE: AgentProfileValue = { name: "", provider: "" };
+const BLANK_PROFILE: AgentProfile = { id: "draft", name: "", provider: "" };
 
 /** A stored id doubles as its own label until the catalog can upgrade it. */
 function seedDisplay(value: string | undefined): AgentProfileFormDisplay | null {
@@ -572,6 +658,7 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
     hasToolGroupRestriction: profile.toolGroups !== undefined,
     placeholder: profile.placeholder ?? "",
     notes: profile.notes ?? "",
+    ...initialBotProfileFields(profile, snapshot.workerBots),
     provider,
     modelId,
     modeId: profile.modeId ?? "",
@@ -608,6 +695,7 @@ function buildInitialState(snapshot: AgentProfileFormSnapshot): AgentProfileForm
     submitError: null,
     canSubmit: false,
     submitValue: null,
+    draftValue: null,
   };
 }
 
@@ -804,9 +892,10 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
       !withOptions.isSubmitting;
     const resolved: AgentProfileFormState = { ...withOptions, disclosure, canSubmit };
     const submitValue = canSubmit ? buildSubmitValue(resolved) : null;
+    const draftValue = buildDraftValue(resolved, snapshot.profile);
     const isDirty =
       baselineFingerprint.length > 0 && formDraftFingerprint(resolved) !== baselineFingerprint;
-    return { ...resolved, isDirty, draftRevision, submitValue };
+    return { ...resolved, isDirty, draftRevision, submitValue, draftValue };
   }
 
   let state: AgentProfileFormState = derive(buildInitialState(snapshot));
@@ -854,6 +943,11 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
       closed = true;
       listeners = new Set();
     },
+    applyWorkerBots: (bots) =>
+      publish((current) => ({
+        ...current,
+        workerBots: bots.filter((bot) => bot.id !== snapshot.profile?.id),
+      })),
     applyProviderCatalog: (nextEntries) => {
       entries = [...nextEntries];
       catalogResolution = "complete";
@@ -937,6 +1031,126 @@ export function openAgentProfileForm(snapshot: AgentProfileFormSnapshot): AgentP
     setSystemPrompt: (value) =>
       publish((current) => ({ ...current, systemPrompt: value }), { userEdit: true }),
     setNotes: (value) => publish((current) => ({ ...current, notes: value }), { userEdit: true }),
+    setManualSkillPath: (value) =>
+      publish((current) => ({ ...current, manualSkillPath: value }), { userEdit: true }),
+    addManualSkillPath: () =>
+      publish(
+        (current) => {
+          const path = current.manualSkillPath.trim();
+          return path && !current.localSkillPaths.includes(path)
+            ? {
+                ...current,
+                localSkillPaths: [...current.localSkillPaths, path],
+                manualSkillPath: "",
+              }
+            : current;
+        },
+        { userEdit: true },
+      ),
+    toggleLocalSkillPath: (path) =>
+      publish(
+        (current) => ({
+          ...current,
+          localSkillPaths: current.localSkillPaths.includes(path)
+            ? current.localSkillPaths.filter((candidate) => candidate !== path)
+            : [...current.localSkillPaths, path],
+        }),
+        { userEdit: true },
+      ),
+    setMcpServers: (value) =>
+      publish(
+        (current) => ({
+          ...current,
+          mcpServersInput: value,
+          mcpServers: normalizeNameList(value),
+        }),
+        { userEdit: true },
+      ),
+    toggleWorkerBot: (botId) =>
+      publish(
+        (current) => ({
+          ...current,
+          allowedWorkerBots: current.allowedWorkerBots.includes(botId)
+            ? current.allowedWorkerBots.filter((candidate) => candidate !== botId)
+            : [...current.allowedWorkerBots, botId],
+        }),
+        { userEdit: true },
+      ),
+    setDefaultPanel: (value) =>
+      publish((current) => ({ ...current, defaultPanel: value }), { userEdit: true }),
+    addLaunchField: () =>
+      publish(
+        (current) => ({
+          ...current,
+          launchFields: [
+            ...current.launchFields,
+            {
+              id: createBotItemId("launch", current.launchFields),
+              label: "",
+              type: "text",
+              optionsText: "",
+              required: false,
+            },
+          ],
+        }),
+        { userEdit: true },
+      ),
+    updateLaunchField: (id, patch) =>
+      publish(
+        (current) => ({
+          ...current,
+          launchFields: current.launchFields.map((field) =>
+            field.id === id ? { ...field, ...patch, id } : field,
+          ),
+        }),
+        { userEdit: true },
+      ),
+    removeLaunchField: (id) =>
+      publish(
+        (current) => ({
+          ...current,
+          launchFields: current.launchFields.filter((field) => field.id !== id),
+        }),
+        { userEdit: true },
+      ),
+    addQuickPrompt: () =>
+      publish(
+        (current) => ({
+          ...current,
+          quickPrompts: [
+            ...current.quickPrompts,
+            { id: createBotItemId("prompt", current.quickPrompts), label: "", prompt: "" },
+          ],
+        }),
+        { userEdit: true },
+      ),
+    updateQuickPrompt: (id, patch) =>
+      publish(
+        (current) => ({
+          ...current,
+          quickPrompts: current.quickPrompts.map((prompt) =>
+            prompt.id === id ? { ...prompt, ...patch, id } : prompt,
+          ),
+        }),
+        { userEdit: true },
+      ),
+    removeQuickPrompt: (id) =>
+      publish(
+        (current) => ({
+          ...current,
+          quickPrompts: current.quickPrompts.filter((prompt) => prompt.id !== id),
+        }),
+        { userEdit: true },
+      ),
+    setProjectMemoryEnabled: (value) =>
+      publish(
+        (current) => ({
+          ...current,
+          projectMemoryEnabled: value,
+          hasProjectMemoryPreference: true,
+        }),
+        { userEdit: true },
+      ),
     setProvider: (providerId, display) =>
       publish(
         (current) => {

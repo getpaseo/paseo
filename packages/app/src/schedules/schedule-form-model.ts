@@ -29,6 +29,7 @@ import { buildProviderDefinitions } from "@/utils/provider-definitions";
 import { shortenPath } from "@/utils/shorten-path";
 import { normalizeScheduleFormCadence } from "./schedule-cadence-options";
 import { PROJECT_OPTION_PREFIX, type ScheduleProjectTarget } from "./schedule-project-targets";
+import { scheduleBotBindingFromConfig, type ScheduleBotBinding } from "./schedule-bot-binding";
 
 export interface ScheduleFormDisplay {
   label: string;
@@ -50,6 +51,7 @@ export interface ScheduleFormSnapshot {
     projectTargets: readonly ScheduleProjectTarget[];
     preferences?: FormPreferences;
     timezone?: string;
+    botBinding?: ScheduleBotBinding;
   };
 }
 
@@ -117,6 +119,9 @@ export interface ScheduleFormState {
   disclosure: ScheduleDisclosureState;
   canSubmit: boolean;
   submitError: string | null;
+  botBinding: ScheduleBotBinding | null;
+  systemPrompt: string;
+  providerOptions: Record<string, unknown>;
 }
 
 export interface ScheduleFormModel {
@@ -152,6 +157,60 @@ function newAgentConfig(schedule: ScheduleFormSnapshot["schedule"]) {
   }
   return null;
 }
+
+function initialBotBinding(snapshot: ScheduleFormSnapshot): ScheduleBotBinding | null {
+  if (snapshot.defaults.botBinding) return snapshot.defaults.botBinding;
+  const config = newAgentConfig(snapshot.schedule);
+  if (!config?.agentProfileId) return null;
+  return scheduleBotBindingFromConfig(config);
+}
+
+function initialRuntimeSelection(
+  config: ReturnType<typeof newAgentConfig>,
+  botBinding: ScheduleBotBinding | null,
+): Pick<
+  ScheduleFormState,
+  | "selectedProvider"
+  | "selectedModel"
+  | "selectedMode"
+  | "selectedThinkingOptionId"
+  | "systemPrompt"
+  | "providerOptions"
+> {
+  const runtime = botBinding ?? config;
+  if (!runtime) {
+    return {
+      selectedProvider: null,
+      selectedModel: "",
+      selectedMode: "",
+      selectedThinkingOptionId: "",
+      systemPrompt: "",
+      providerOptions: {},
+    };
+  }
+  const model = "model" in runtime ? runtime.model : undefined;
+  const modeId = "modeId" in runtime ? runtime.modeId : undefined;
+  const thinkingOptionId = "thinkingOptionId" in runtime ? runtime.thinkingOptionId : undefined;
+  const systemPrompt = "systemPrompt" in runtime ? runtime.systemPrompt : undefined;
+  const providerOptions = "providerOptions" in runtime ? runtime.providerOptions : undefined;
+  return {
+    selectedProvider: runtime.provider,
+    selectedModel: model ?? "",
+    selectedMode: modeId ?? "",
+    selectedThinkingOptionId: thinkingOptionId ?? "",
+    systemPrompt: systemPrompt ?? "",
+    providerOptions: { ...providerOptions },
+  };
+}
+
+const INITIAL_DISCLOSURE: ScheduleDisclosureState = {
+  showProjectField: false,
+  showModelField: false,
+  showThinkingField: false,
+  showModeField: false,
+  showIsolationField: false,
+  showArchiveOnFinishField: false,
+};
 
 function buildProjectOptionTestId(optionId: string): string {
   const targetKey = optionId.slice(PROJECT_OPTION_PREFIX.length).replace(/^[^:]+:/, "");
@@ -356,6 +415,7 @@ function normalizeInitialValues(input: {
     model: config.model ?? null,
     modeId: config.modeId ?? null,
     thinkingOptionId: config.thinkingOptionId ?? null,
+    systemPrompt: config.systemPrompt ?? null,
   };
 }
 
@@ -656,9 +716,11 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
     snapshot.schedule?.cadence ?? DEFAULT_CADENCE,
     snapshot.defaults.timezone ?? DEFAULT_TIMEZONE,
   );
-  const initialModel = config?.model ?? "";
-  const initialMode = config?.modeId ?? "";
-  const initialThinking = config?.thinkingOptionId ?? "";
+  const botBinding = initialBotBinding(snapshot);
+  const runtimeSelection = initialRuntimeSelection(config, botBinding);
+  const initialModel = runtimeSelection.selectedModel;
+  const initialMode = runtimeSelection.selectedMode;
+  const initialThinking = runtimeSelection.selectedThinkingOptionId;
   const state: ScheduleFormState = {
     mode: snapshot.mode,
     targetKind,
@@ -670,10 +732,8 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
     hosts: [...snapshot.hosts],
     projectOptions: buildProjectOptions(snapshot.defaults.projectTargets, selectedServerId),
     selectedServerId,
-    selectedProvider: config?.provider ?? null,
-    selectedModel: initialModel,
-    selectedMode: initialMode,
-    selectedThinkingOptionId: initialThinking,
+    ...runtimeSelection,
+    botBinding,
     workingDir,
     projectDisplay: buildInitialProjectDisplay({
       config,
@@ -695,14 +755,7 @@ function buildInitialState(snapshot: ScheduleFormSnapshot): ScheduleFormState {
     canUseWorktreeIsolation: false,
     providerResolutionByServerId: buildInitialProviderResolution(providerSnapshotRequest),
     providerSnapshotRequest,
-    disclosure: {
-      showProjectField: false,
-      showModelField: false,
-      showThinkingField: false,
-      showModeField: false,
-      showIsolationField: false,
-      showArchiveOnFinishField: false,
-    },
+    disclosure: INITIAL_DISCLOSURE,
     canSubmit: false,
     submitError: null,
   };
@@ -720,7 +773,7 @@ function toFormState(state: ScheduleFormState): FormState {
     modeId: state.selectedMode,
     model: state.selectedModel,
     thinkingOptionId: state.selectedThinkingOptionId,
-    systemPrompt: "",
+    systemPrompt: state.systemPrompt,
   };
 }
 

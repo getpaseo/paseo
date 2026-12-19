@@ -619,6 +619,7 @@ interface AssistantTurnFooterProps {
   onFork?: (target: AssistantForkTarget) => Promise<void> | void;
   /** What the provider reported about the turn. Without any, the footer has no stats button. */
   metrics?: AgentMetric[];
+  onSaveRule?: () => void;
 }
 
 const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
@@ -668,6 +669,45 @@ const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
 
 const TIMESTAMP_REVEAL_MS = 3000;
 
+interface AssistantTurnFooterActionsProps {
+  getContent?: () => string;
+  metrics?: AgentMetric[];
+  onFork?: (target: AssistantForkTarget) => Promise<void> | void;
+  onSaveRule?: () => void;
+}
+
+function AssistantTurnFooterActions({
+  getContent,
+  metrics,
+  onFork,
+  onSaveRule,
+}: AssistantTurnFooterActionsProps) {
+  const { t } = useTranslation();
+  const handleFork = useCallback((target: AssistantForkTarget) => onFork?.(target), [onFork]);
+  const canFork = Boolean(onFork);
+  const hasMetrics = metrics !== undefined && metrics.length > 0;
+  if (!getContent && !canFork && !hasMetrics && !onSaveRule) {
+    return null;
+  }
+  return (
+    <View style={assistantTurnFooterStylesheet.actions}>
+      {onSaveRule ? (
+        <Button variant="ghost" size="sm" onPress={onSaveRule} testID="assistant-save-rule">
+          {t("botEnhancements.sop.saveRule")}
+        </Button>
+      ) : null}
+      {getContent ? (
+        <TurnCopyButton
+          getContent={getContent}
+          containerStyle={assistantTurnFooterStylesheet.copyButton}
+        />
+      ) : null}
+      {canFork ? <AssistantForkMenu onFork={handleFork} /> : null}
+      {hasMetrics ? <TurnMetricsButton metrics={metrics} /> : null}
+    </View>
+  );
+}
+
 /**
  * Footer rendered next to the copy button at the end of an assistant turn.
  * Shows the turn duration and swaps to the end timestamp when both are known.
@@ -679,6 +719,7 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   durationMs,
   onFork,
   metrics,
+  onSaveRule,
 }: AssistantTurnFooterProps) {
   const { t } = useTranslation();
   const { finePointer } = usePointerCapabilities();
@@ -722,29 +763,14 @@ export const AssistantTurnFooter = memo(function AssistantTurnFooter({
       revealTimerRef.current = null;
     }, TIMESTAMP_REVEAL_MS);
   }, [canSwap, finePointer]);
-  const handleFork = useCallback(
-    (target: AssistantForkTarget) => {
-      return onFork?.(target);
-    },
-    [onFork],
-  );
-  const canFork = Boolean(onFork);
-  const hasMetrics = metrics !== undefined && metrics.length > 0;
-
   return (
     <View style={assistantTurnFooterStylesheet.container}>
-      {getContent || canFork || hasMetrics ? (
-        <View style={assistantTurnFooterStylesheet.actions}>
-          {getContent ? (
-            <TurnCopyButton
-              getContent={getContent}
-              containerStyle={assistantTurnFooterStylesheet.copyButton}
-            />
-          ) : null}
-          {canFork ? <AssistantForkMenu onFork={handleFork} /> : null}
-          {hasMetrics ? <TurnMetricsButton metrics={metrics} /> : null}
-        </View>
-      ) : null}
+      <AssistantTurnFooterActions
+        getContent={getContent}
+        metrics={metrics}
+        onFork={onFork}
+        onSaveRule={onSaveRule}
+      />
       {primaryLabel ? (
         <Pressable
           style={assistantTurnFooterStylesheet.labelButton}

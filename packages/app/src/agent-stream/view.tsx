@@ -131,6 +131,7 @@ import { useStreamHistoryWindow } from "./use-stream-history-window";
 import { PluginTimelineItemView, useInstalledTimelineTransform } from "@/plugins/timeline";
 import { PluginChatFooterItems, useInsidePluginChatFooter } from "@/plugins/chat-footer-items";
 import { useInstalledPlugins } from "@/plugins/registry";
+import { useBotStreamEnhancements } from "./use-bot-stream-enhancements";
 
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
@@ -189,6 +190,7 @@ function renderStreamItemWithTurnFooter(input: {
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
   onForkAssistantTurn?: AssistantTurnForkHandler;
+  onSaveRule?: () => void;
 }): ReactNode {
   if (!input.content) {
     return null;
@@ -204,6 +206,7 @@ function renderStreamItemWithTurnFooter(input: {
       turnMetrics={footerHost.turnMetrics}
       supportsTimelineCursor={input.supportsTimelineCursor}
       onForkAssistantTurn={input.onForkAssistantTurn}
+      onSaveRule={input.onSaveRule}
     />
   ) : null;
   const content = (
@@ -476,6 +479,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const transformTimelineItem = useInstalledTimelineTransform(resolvedServerId);
 
     const client = useSessionStore((state) => state.sessions[resolvedServerId]?.client ?? null);
+    const botEnhancements = useBotStreamEnhancements({
+      agentId,
+      serverId: resolvedServerId,
+      workspaceId: context.workspaceId,
+      readOnly,
+    });
+    const { canSaveRule, openSaveRule, renderSopProposal } = botEnhancements;
     const sessionStreamHead = useSessionStore((state) =>
       state.sessions[resolvedServerId]?.agentStreamHead?.get(agentId),
     );
@@ -884,6 +894,11 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         if (payload.source === "agent") {
           const data = payload.data;
 
+          const sopProposal = renderSopProposal(data);
+          if (sopProposal) {
+            return sopProposal;
+          }
+
           if (
             data.name === "speak" &&
             data.detail.type === "unknown" &&
@@ -935,7 +950,14 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           />
         );
       },
-      [agentId, context.cwd, resolvedServerId, setInlineDetailsExpanded, handleToolCallOpenFile],
+      [
+        agentId,
+        context.cwd,
+        renderSopProposal,
+        resolvedServerId,
+        setInlineDetailsExpanded,
+        handleToolCallOpenFile,
+      ],
     );
 
     // Read through a stable event so live group updates do not change the renderer identity
@@ -1088,6 +1110,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           strategy: streamRenderStrategy,
           supportsTimelineCursor: supportsAgentForkContextCursor,
           onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
+          onSaveRule: canSaveRule ? openSaveRule : undefined,
         });
       },
       [
@@ -1097,6 +1120,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         renderStreamItemContent,
         streamRenderStrategy,
         supportsAgentForkContextCursor,
+        openSaveRule,
+        canSaveRule,
       ],
     );
 
@@ -1124,6 +1149,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             supportsTimelineCursor={supportsAgentForkContextCursor}
             onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
             onForkInFlightTurn={readOnly ? undefined : handleForkInFlightTurn}
+            onSaveRule={canSaveRule ? openSaveRule : undefined}
           />
         ) : null,
       [
@@ -1135,6 +1161,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         bottomTurnFooterHost,
         streamRenderStrategy,
         supportsAgentForkContextCursor,
+        openSaveRule,
+        canSaveRule,
       ],
     );
     const renderModel = useMemo<AgentStreamRenderModel>(() => {
@@ -1353,6 +1381,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             />
           </AssistantSelectionCopySurface>
         </ToolCallSheetProvider>
+        {botEnhancements.saveRuleModal}
       </ChatFind>
     );
   },

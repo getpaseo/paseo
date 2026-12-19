@@ -12,6 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { AgentProfileGlyph } from "../internal/agent-profile-glyph";
+import { BotWorkshopActions } from "./bot-workshop-actions";
 
 const ThemedLock = withUnistyles(Lock);
 const mutedIconColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -22,6 +23,8 @@ export interface BotSpecReadOnlyModalProps {
   onClose: () => void;
   /** Shown as the primary action when the caller can open a chat with the Bot. */
   onStartChat?: () => void;
+  serverId?: string;
+  onRestored?: (bot: AgentProfile) => void | Promise<void>;
 }
 
 function SpecRow({ label, children }: { label: string; children: ReactNode }): ReactElement {
@@ -70,6 +73,8 @@ export function BotSpecReadOnlyModal({
   profile,
   onClose,
   onStartChat,
+  serverId,
+  onRestored,
 }: BotSpecReadOnlyModalProps): ReactElement | null {
   const handleStartChat = useCallback(() => {
     onStartChat?.();
@@ -85,6 +90,8 @@ export function BotSpecReadOnlyModal({
       visible={visible}
       onClose={onClose}
       onStartChat={onStartChat}
+      serverId={serverId}
+      onRestored={onRestored}
       handleStartChat={handleStartChat}
     />
   );
@@ -95,6 +102,8 @@ function BotSpecSheet({
   profile,
   onClose,
   onStartChat,
+  serverId,
+  onRestored,
   handleStartChat,
 }: BotSpecReadOnlyModalProps & {
   profile: AgentProfile;
@@ -140,6 +149,9 @@ function BotSpecSheet({
       testID="bot-spec-readonly-modal"
     >
       <View style={styles.body}>
+        {serverId ? (
+          <BotWorkshopActions serverId={serverId} bot={profile} onRestored={onRestored} />
+        ) : null}
         <View style={styles.identityRow}>
           <View style={styles.iconTile}>
             <AgentProfileGlyph
