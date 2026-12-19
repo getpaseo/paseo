@@ -517,7 +517,11 @@ export function DiffSurface(props: DiffSurfaceProps) {
     // to reveal the whole thread while the clicked line stays inside the viewport.
     const deficit = threadTop + row.reviewHeight - (viewportTop + viewport.height);
     const maxDelta = Math.max(0, row.top - viewportTop - 8);
-    const delta = Math.min(deficit, maxDelta);
+    // A wrapped line can be taller than the viewport: holding its top edge in view would leave
+    // the thread and its editor offscreen, so reveal the whole thread when it fits instead.
+    const revealThread =
+      maxDelta < deficit && row.height > viewport.height && row.reviewHeight <= viewport.height;
+    const delta = revealThread ? deficit : Math.min(deficit, maxDelta);
     if (delta <= 0) return;
     scroller.scrollTop = viewportTop + delta;
     scrollTopRef.current = scroller.scrollTop;
@@ -841,7 +845,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
           alreadyDragging: drag.moved,
         });
       }
-      const hit = pointHit(event);
+      const hit = isReviewThreadTarget(event.target) ? null : pointHit(event);
       if (hit?.kind === "cell") {
         updateHoveredAffordance(hit, event.clientX);
       } else {
@@ -1240,6 +1244,10 @@ function WebFileHeaderSection({
       <div data-testid={`diff-file-${file.fileIndex}-body`} style={BODY_MARKER_STYLE} />
     </div>
   );
+}
+
+function isReviewThreadTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('[data-diff-review="true"]') !== null;
 }
 
 function preventDocumentMouseSelection(event: React.MouseEvent): void {

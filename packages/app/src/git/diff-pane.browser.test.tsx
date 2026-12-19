@@ -39,6 +39,10 @@ import {
   INLINE_REVIEW_VERTICAL_PADDING,
 } from "@/review/geometry";
 import {
+  CHANGES_PREFERENCES_QUERY_KEY,
+  DEFAULT_CHANGES_PREFERENCES,
+} from "@/hooks/use-changes-preferences/storage";
+import {
   parseWorkspaceFileDragPayload,
   WORKSPACE_FILE_DRAG_MIME,
 } from "@/attachments/workspace-file-drag";
@@ -863,6 +867,30 @@ describe("ChangesSurface worktree path translation", () => {
     expect(addedToChat).toEqual(["note.txt"]);
   });
 });
+const WRAPPED_REVIEW_FILE: ParsedDiffFile = {
+  ...SAMPLE_FILE,
+  path: "src/wrapped.ts",
+  additions: 80,
+  deletions: 0,
+  hunks: [
+    {
+      oldStart: 1,
+      oldCount: 1,
+      newStart: 1,
+      newCount: 81,
+      lines: [
+        { type: "header", content: "@@ -1,1 +1,81 @@" },
+        { type: "context", content: "export const start = 0;" },
+        { type: "add", content: `export const wrapped = "${"w".repeat(12000)}";` },
+        ...Array.from({ length: 80 }, (_, idx) => ({
+          type: "add" as const,
+          content: `export const row_${idx} = ${idx};`,
+        })),
+      ],
+    },
+  ],
+};
+
 const REVIEW_BOTTOM_HOVER_OFFSETS = [20, 26, 32, 14, 38, 44, 8];
 const REVIEW_EXISTING_COMMENTS = 4;
 const REVIEW_LAST_LINE_NUMBER = 91;
@@ -1117,5 +1145,100 @@ describe("inline review comment placement", () => {
     expect(document.activeElement).toBe(editorInput);
     expectReviewPlacement({ scroller, addBounds, lineHeight, scrollDelta, placement: "below" });
     expect(scrollDelta, "supplemental scroll").toBeGreaterThan(0);
+  });
+
+  it("keeps the draft and hides the add affordance inside a flipped review thread", async () => {
+    await page.viewport(1280, 900);
+    const opened = await openReviewEditorAtBottom();
+    const thread = container!.querySelector<HTMLElement>('[data-diff-review="true"]')!;
+    await cdp().send("Input.insertText", { text: "keep this draft" });
+    const threadBox = thread.getBoundingClientRect();
+    await dispatchReviewMouse(
+      "mouseMoved",
+      toPagePoint(threadBox.left + 120, threadBox.top + 24),
+      0,
+    );
+    await afterPaint();
+    const affordance = container!.querySelector<HTMLElement>(
+      '[role="button"][aria-label="Add review comment"]',
+    );
+    const affordanceCount = container!.querySelectorAll(
+      '[role="button"][aria-label="Add review comment"]',
+    ).length;
+    if (affordance) {
+      const box = affordance.getBoundingClientRect();
+      const point = toPagePoint(box.left + box.width / 2, box.top + box.height / 2);
+      await dispatchReviewMouse("mouseMoved", point, 0);
+      await dispatchReviewMouse("mousePressed", point, 1);
+      await dispatchReviewMouse("mouseReleased", point, 0);
+      await afterPaint();
+    }
+    const currentInput = page
+      .getByTestId("inline-review-editor-input")
+      .query() as HTMLTextAreaElement | null;
+    expect(affordanceCount, "add affordance over a flipped review thread").toBe(0);
+    expect(currentInput?.value ?? "", "draft preserved").toBe("keep this draft");
+
+    // Hovering a real diff line still offers the add-comment affordance.
+    const scrollerBox = opened.scroller.getBoundingClientRect();
+    const scrollDelta = opened.scroller.scrollTop - opened.beforeScrollTop;
+    const lineCenter = clickedLineTop(opened.addBounds, opened.lineHeight) + opened.lineHeight / 2;
+    await dispatchReviewMouse(
+      "mouseMoved",
+      toPagePoint(scrollerBox.left + 120, lineCenter - scrollDelta),
+      0,
+    );
+    await afterPaint();
+    expect(
+      container!.querySelector('[role="button"][aria-label="Add review comment"]'),
+      "affordance over a diff line",
+    ).not.toBeNull();
+  });
+
+  it("reveals the editor when a wrapped line is taller than the diff viewport", async () => {
+    await page.viewport(1280, 900);
+    const queryClient = seedWorkingDiffQueryClient([WRAPPED_REVIEW_FILE]);
+    queryClient.setQueryData(CHANGES_PREFERENCES_QUERY_KEY, {
+      ...DEFAULT_CHANGES_PREFERENCES,
+      wrapLines: true,
+    });
+    renderReviewChangesSurface(queryClient);
+    const scroller = await waitForReviewScroller();
+    const scrollerBox = scroller.getBoundingClientRect();
+    const beforeScrollTop = scroller.scrollTop;
+    const canvas = container!.querySelector<HTMLCanvasElement>('[data-testid="git-diff-canvas"]')!;
+    const lineHeight = reviewLineHeight(canvas);
+    const { addBounds, editorInput } = await openReviewEditor(
+      scroller,
+      [120, 100, 140, 160].map((offset) => scrollerBox.top + offset),
+    );
+    const scrollDelta = scroller.scrollTop - beforeScrollTop;
+    const rowTop = clickedLineTop(addBounds, lineHeight);
+    const thread = container!.querySelector<HTMLElement>('[data-diff-review="true"]')!;
+    const threadRect = thread.getBoundingClientRect();
+    const textHeight = threadRect.top + scrollDelta - rowTop;
+    expect(document.activeElement).toBe(editorInput);
+    expect(textHeight + threadRect.height, "line and thread overflow the viewport").toBeGreaterThan(
+      scrollerBox.height,
+    );
+    for (const testId of [
+      "inline-review-editor",
+      "inline-review-editor-save",
+      "inline-review-editor-cancel",
+    ]) {
+      const rect = page.getByTestId(testId).query()!.getBoundingClientRect();
+      expect(rect.top, `${testId} top`).toBeGreaterThanOrEqual(scrollerBox.top - 1);
+      expect(rect.bottom, `${testId} bottom`).toBeLessThanOrEqual(scrollerBox.bottom + 1);
+      expect(rect.left, `${testId} left`).toBeGreaterThanOrEqual(scrollerBox.left - 1);
+      expect(rect.right, `${testId} right`).toBeLessThanOrEqual(scrollerBox.right + 1);
+    }
+    expect(threadRect.bottom, "thread bottom").toBeLessThanOrEqual(scrollerBox.bottom + 1);
+    expect(Math.abs(threadRect.bottom - scrollerBox.bottom), "thread revealed").toBeLessThanOrEqual(
+      1,
+    );
+    expect(threadRect.top, "thread top").toBeGreaterThanOrEqual(scrollerBox.top - 1);
+    expect(threadRect.top, "clicked line stays partly visible").toBeGreaterThan(
+      scrollerBox.top + lineHeight,
+    );
   });
 });
