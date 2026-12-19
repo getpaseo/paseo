@@ -2137,6 +2137,19 @@ export const en = {
       hostDisconnected: "Host is not connected",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Edit",
+      title: "Edit profile",
+      name: "Name",
+      avatar: "Avatar",
+      chooseImage: "Choose image",
+      useInitials: "Use initials",
+      save: "Save changes",
+      saved: "Profile updated",
+      imageTooLarge: "Image is too large",
+    },
+  },
   devices: {
     title: "Devices",
     waysToConnect: "Ways to connect",
@@ -3537,6 +3550,7 @@ export const en = {
         },
         moveUp: "Move up",
         moveDown: "Move down",
+        reorderItem: "Reorder {{name}}",
       },
       fonts: {
         title: "Fonts",

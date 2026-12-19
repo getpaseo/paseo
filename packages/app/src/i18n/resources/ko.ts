@@ -2134,6 +2134,19 @@ export const ko: TranslationResources = {
       hostDisconnected: "호스트가 연결되어 있지 않습니다",
     },
   },
+  accounts: {
+    profile: {
+      edit: "편집",
+      title: "프로필 편집",
+      name: "이름",
+      avatar: "아바타",
+      chooseImage: "이미지 선택",
+      useInitials: "이니셜 사용",
+      save: "변경 사항 저장",
+      saved: "프로필을 업데이트했습니다",
+      imageTooLarge: "이미지가 너무 큽니다",
+    },
+  },
   devices: {
     title: "기기",
     waysToConnect: "연결 방법",
@@ -3460,6 +3473,7 @@ export const ko: TranslationResources = {
         },
         moveUp: "위로 이동",
         moveDown: "아래로 이동",
+        reorderItem: "{{name}} 순서 변경",
       },
       fonts: {
         title: "글꼴",

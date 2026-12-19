@@ -2159,6 +2159,19 @@ export const es: TranslationResources = {
       hostDisconnected: "Hostno está conectado",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Editar",
+      title: "Editar perfil",
+      name: "Nombre",
+      avatar: "Avatar",
+      chooseImage: "Elegir imagen",
+      useInitials: "Usar iniciales",
+      save: "Guardar cambios",
+      saved: "Perfil actualizado",
+      imageTooLarge: "La imagen es demasiado grande",
+    },
+  },
   devices: {
     title: "Dispositivos",
     waysToConnect: "Formas de conectarse",
@@ -3453,6 +3466,7 @@ export const es: TranslationResources = {
         },
         moveUp: "Mover hacia arriba",
         moveDown: "Mover hacia abajo",
+        reorderItem: "Reordenar {{name}}",
       },
       fonts: {
         title: "Fuentes",

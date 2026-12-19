@@ -2130,6 +2130,19 @@ export const ja: TranslationResources = {
       hostDisconnected: "ホストが接続されていません",
     },
   },
+  accounts: {
+    profile: {
+      edit: "編集",
+      title: "プロフィールを編集",
+      name: "名前",
+      avatar: "アバター",
+      chooseImage: "画像を選択",
+      useInitials: "イニシャルを使用",
+      save: "変更を保存",
+      saved: "プロフィールを更新しました",
+      imageTooLarge: "画像が大きすぎます",
+    },
+  },
   devices: {
     title: "デバイス",
     waysToConnect: "接続方法",
@@ -3411,6 +3424,7 @@ export const ja: TranslationResources = {
         },
         moveUp: "上に移動",
         moveDown: "下に移動",
+        reorderItem: "{{name}} を並べ替え",
       },
       fonts: {
         title: "フォント",

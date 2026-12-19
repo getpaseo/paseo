@@ -2143,6 +2143,19 @@ export const ptBR: TranslationResources = {
       hostDisconnected: "Host não está conectado",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Editar",
+      title: "Editar perfil",
+      name: "Nome",
+      avatar: "Avatar",
+      chooseImage: "Escolher imagem",
+      useInitials: "Usar iniciais",
+      save: "Salvar alterações",
+      saved: "Perfil atualizado",
+      imageTooLarge: "A imagem é muito grande",
+    },
+  },
   devices: {
     title: "Dispositivos",
     waysToConnect: "Formas de conexão",
@@ -3432,6 +3445,7 @@ export const ptBR: TranslationResources = {
         },
         moveUp: "Mover para cima",
         moveDown: "Mover para baixo",
+        reorderItem: "Reordenar {{name}}",
       },
       fonts: {
         title: "Fontes",

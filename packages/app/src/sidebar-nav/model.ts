@@ -223,3 +223,36 @@ export function moveSidebarNavItem(input: {
   });
   return toPreferences(items, input.previous);
 }
+
+/**
+ * Reorders the items named by `among` into `orderedKeys` order. Items outside `among` keep
+ * their positions, so a built-in between two reordered items keeps its stored slot. Unknown
+ * and duplicate keys are ignored; an order that does not cover every `among` item present in
+ * `items` is partial and leaves the order alone, so a reorder never drops a key.
+ */
+export function reorderSidebarNavItems(input: {
+  items: readonly SidebarNavItem[];
+  among: readonly string[];
+  orderedKeys: readonly string[];
+  previous: readonly SidebarNavPreference[];
+}): SidebarNavPreference[] {
+  const byKey = new Map(input.items.map((item) => [item.key, item] as const));
+  const amongSet = new Set(input.among);
+  const present = input.among.filter((key) => byKey.has(key));
+  const requested: string[] = [];
+  const seen = new Set<string>();
+  for (const key of input.orderedKeys) {
+    if (!amongSet.has(key) || !byKey.has(key) || seen.has(key)) continue;
+    seen.add(key);
+    requested.push(key);
+  }
+  if (requested.length !== present.length) {
+    return toPreferences(input.items, input.previous);
+  }
+  const queue = requested.map((key) => byKey.get(key) as SidebarNavItem);
+  let next = 0;
+  const items = input.items.map((item) =>
+    amongSet.has(item.key) ? (queue[next++] as SidebarNavItem) : item,
+  );
+  return toPreferences(items, input.previous);
+}
