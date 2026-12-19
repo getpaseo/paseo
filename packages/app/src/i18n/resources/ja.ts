@@ -4,6 +4,10 @@ import { pluginSettings } from "./plugin-settings";
 
 export const ja: TranslationResources = {
   schedules: {
+    searchPlaceholder: "スケジュールを検索",
+    searchEmpty: "検索に一致するスケジュールがありません",
+    clearSearch: "検索をクリア",
+    clearSearchLabel: "スケジュールの検索をクリア",
     title: "スケジュール",
     active: "有効",
     ended: "終了",

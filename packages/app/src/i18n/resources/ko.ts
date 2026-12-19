@@ -4,6 +4,10 @@ import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
   schedules: {
+    searchPlaceholder: "예약 작업 검색",
+    searchEmpty: "검색과 일치하는 예약 작업이 없습니다",
+    clearSearch: "검색 지우기",
+    clearSearchLabel: "예약 작업 검색 지우기",
     title: "예약 작업",
     active: "활성",
     ended: "종료됨",

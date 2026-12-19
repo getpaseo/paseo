@@ -4,6 +4,10 @@ import { pluginSettings } from "./plugin-settings";
 
 export const ptBR: TranslationResources = {
   schedules: {
+    searchPlaceholder: "Buscar agendamentos",
+    searchEmpty: "Nenhum agendamento corresponde à sua busca",
+    clearSearch: "Limpar busca",
+    clearSearchLabel: "Limpar busca de agendamentos",
     title: "Agendamentos",
     active: "Ativos",
     ended: "Encerrados",

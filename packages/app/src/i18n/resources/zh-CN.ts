@@ -4,6 +4,10 @@ import { pluginSettings } from "./plugin-settings";
 
 export const zhCN: TranslationResources = {
   schedules: {
+    searchPlaceholder: "搜索计划任务",
+    searchEmpty: "没有符合搜索条件的计划任务",
+    clearSearch: "清除搜索",
+    clearSearchLabel: "清除计划任务搜索",
     title: "计划任务",
     active: "生效中",
     ended: "已结束",

@@ -4,6 +4,10 @@ import { pluginSettings } from "./plugin-settings";
 
 export const ru: TranslationResources = {
   schedules: {
+    searchPlaceholder: "Поиск расписаний",
+    searchEmpty: "Нет расписаний, соответствующих запросу",
+    clearSearch: "Очистить поиск",
+    clearSearchLabel: "Очистить поиск расписаний",
     title: "Расписания",
     active: "Активные",
     ended: "Завершённые",
