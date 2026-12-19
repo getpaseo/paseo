@@ -10,7 +10,8 @@ import {
   turnOnProtection,
   type TurnOnOutcome,
 } from "./change-lock";
-import { messageOf, type DaemonAccess } from "./use-daemon-access";
+import { messageOf } from "./message-of";
+import type { DaemonAccess } from "./use-daemon-access";
 
 /** What turning protection off leaves in place, which the confirmation names. */
 export interface TurnOffProtectionEffect {

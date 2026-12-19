@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { DaemonRpcError } from "@getpaseo/client";
 import type { AccessAccountEntry } from "@getpaseo/protocol/access";
 import {
-  messageOf,
   resolveAccessState,
   watchDirectory,
   type AccessSources,
@@ -93,24 +91,6 @@ describe("resolveAccessState", () => {
         }),
       ).status,
     ).toBe("ready");
-  });
-});
-
-describe("messageOf", () => {
-  it("prefers the message the host wrote for people", () => {
-    const error = new DaemonRpcError({
-      requestId: "r1",
-      error: "Only owners can do that.",
-      requestType: "access.policy.set.request",
-      code: "forbidden",
-    });
-    expect(messageOf(error)).not.toContain("requestType");
-    expect(messageOf(error)).toBe("Only owners can do that.");
-  });
-
-  it("falls back to the plain message", () => {
-    expect(messageOf(new Error("offline"))).toBe("offline");
-    expect(messageOf("boom")).toBe("boom");
   });
 });
 

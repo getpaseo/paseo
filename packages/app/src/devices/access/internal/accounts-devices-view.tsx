@@ -9,13 +9,17 @@ import {
   LegacyDevicesView,
   type DevicesData,
 } from "@/devices/connected-devices-view";
+import { canManageDaemon } from "@/devices/can-manage-access";
+import { TailscaleSection } from "@/devices/ways-to-connect";
 import { useHosts } from "@/runtime/host-runtime";
 import {
   OtherConnectionsSection,
   SharedAccessSection,
   YourAccountSection,
 } from "./accounts-sections";
+import type { InviteTargetAccount } from "./invite-form-model";
 import { buildDevicesScreenModel } from "./model";
+import { PairOrInviteModal } from "./pair-or-invite-modal";
 import { ProtectionRows } from "./protection-rows";
 import { TurnOnProtectionSheet } from "./turn-on-protection-sheet";
 import { useAccessActions } from "./use-access-actions";
@@ -60,13 +64,7 @@ function AccessLoadRow({ state }: { state: DaemonAccess["state"] }) {
  * The Devices screen of a host with accounts: who may connect, which accounts and devices exist,
  * and the switches that change it. A host without accounts keeps the screen it always had.
  */
-export function AccountsDevicesView({
-  data,
-  onAddDeviceForAccount,
-}: {
-  data: DevicesData;
-  onAddDeviceForAccount?: (accountId: string) => void;
-}) {
+export function AccountsDevicesView({ data }: { data: DevicesData }) {
   const { t } = useTranslation();
   const { serverId, serverInfo } = data;
   const access = useDaemonAccess(serverId, data.isOnline && data.daemonAccounts);
@@ -76,6 +74,8 @@ export function AccountsDevicesView({
   const [turnOnOpen, setTurnOnOpen] = useState(false);
   const handleRequestTurnOn = useCallback(() => setTurnOnOpen(true), []);
   const handleCloseTurnOn = useCallback(() => setTurnOnOpen(false), []);
+  const [inviteFor, setInviteFor] = useState<InviteTargetAccount | null>(null);
+  const handleCloseInvite = useCallback(() => setInviteFor(null), []);
   // A directory that just arrived is newer than the minute tick, so a fresh invite reads its full
   // time instead of a minute less.
   const nowMs = Math.max(
@@ -94,10 +94,14 @@ export function AccountsDevicesView({
       </View>
     );
   }
+  const connectivity = canManageDaemon(serverInfo?.permissions) ? (
+    <TailscaleSection serverId={serverId} />
+  ) : null;
   if (model.mode === "collaborator") {
     return (
       <View>
         <YourAccountSection account={model.yourAccount} nowMs={nowMs} actions={actions} />
+        {connectivity}
       </View>
     );
   }
@@ -126,13 +130,20 @@ export function AccountsDevicesView({
         invitations={model.pendingInvitations}
         nowMs={nowMs}
         actions={actions}
-        onAddDeviceForAccount={onAddDeviceForAccount}
+        onAddDeviceForAccount={setInviteFor}
       />
       {model.mode === "owner_protected" ? (
         <OtherConnectionsSection sessions={model.otherConnections} />
       ) : null}
+      {connectivity}
       {model.mode === "owner_open" ? <ConnectedClientsSection data={data} /> : null}
       <HostsSectionIfAny data={data} />
+      <PairOrInviteModal
+        serverId={serverId}
+        visible={inviteFor !== null}
+        targetAccount={inviteFor}
+        onClose={handleCloseInvite}
+      />
       {model.mode === "owner_open" ? (
         <TurnOnProtectionSheet
           visible={turnOnOpen}

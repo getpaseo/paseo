@@ -25,6 +25,7 @@ import {
 } from "@/devices/device-display";
 import { StatusDot } from "@/devices/status-dot";
 import { ICON_SIZE } from "@/styles/theme";
+import type { InviteTargetAccount } from "./invite-form-model";
 import {
   describeInviteExpiry,
   type AccountRole,
@@ -113,7 +114,7 @@ export function SharedAccessSection({
   nowMs: number;
   actions: AccountsSectionActions;
   /** Offers `Add device` on each shared account. Without it the button is not drawn. */
-  onAddDeviceForAccount?: (accountId: string) => void;
+  onAddDeviceForAccount?: (account: InviteTargetAccount) => void;
 }) {
   const { t } = useTranslation();
   if (accounts.length === 0 && invitations.length === 0) return null;
@@ -182,7 +183,7 @@ function AccountRow({
   nowMs: number;
   actions: AccountsSectionActions;
   defaultExpanded?: boolean;
-  onAddDevice?: (accountId: string) => void;
+  onAddDevice?: (account: InviteTargetAccount) => void;
 }) {
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
@@ -278,11 +279,11 @@ function AccountActionsRow({
   onRevokeAccess,
 }: {
   account: AccountView;
-  onAddDevice?: (accountId: string) => void;
+  onAddDevice?: (account: InviteTargetAccount) => void;
   onRevokeAccess?: AccountsSectionActions["revokeAccount"];
 }) {
   const { t } = useTranslation();
-  const handleAddDevice = useCallback(() => onAddDevice?.(account.id), [account.id, onAddDevice]);
+  const handleAddDevice = useCallback(() => onAddDevice?.(account), [account, onAddDevice]);
   const handleRevokeAccess = useCallback(() => {
     void onRevokeAccess?.(account);
   }, [account, onRevokeAccess]);

@@ -2,13 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
-  DaemonRpcError,
   type AccessAccountsSnapshot,
   type AccessPolicySetResponse,
   type AccessStatusGetResponse,
 } from "@getpaseo/client";
 import type { AccessMode } from "@getpaseo/protocol/access";
 import { useFetchQuery } from "@/data/query";
+import { messageOf } from "./message-of";
 import { getAppDeviceKeyStore } from "@/devices/device-key-store";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
@@ -42,12 +42,6 @@ export interface DaemonAccess {
   revokeCredential(credentialId: string): Promise<void>;
   revokeAccount(accountId: string): Promise<void>;
   revokeInvitation(invitationId: string): Promise<void>;
-}
-
-/** What the host said, never a request type or a code. */
-export function messageOf(error: unknown): string {
-  if (error instanceof DaemonRpcError) return error.userMessage || error.message;
-  return error instanceof Error ? error.message : String(error);
 }
 
 export interface Directory {
@@ -132,36 +126,17 @@ function accessStatusQueryKey(serverId: string, connectionEpoch: number) {
 }
 
 /**
- * The host's access policy, accounts and invitations, kept current while mounted. The policy and who
- * is signed in are fetched again whenever the host reconnects or its server info changes; accounts
- * arrive as pushes.
+ * The host's access status (policy and who is signed in) for this connection, fetched again when
+ * the host reconnects or its server info changes. One query per host connection: every reader of
+ * the policy shares it, and `setPolicy` writes it.
  */
-export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAccess {
+export function useAccessStatus(serverId: string, enabled: boolean) {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId);
   const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
   const isConnected = runtimeSnapshot?.connectionStatus === "online";
   const epoch = runtimeSnapshot?.connectionEpoch ?? 0;
-  const [directory, setDirectory] = useState<Directory | null>(null);
-  const [deviceKey, setDeviceKey] = useState<DeviceKeyState>({ status: "loading" });
-
-  useEffect(() => {
-    let active = true;
-    // A device with no readable key cannot be told apart by key. The live session still names it
-    // when the host lists clients, so no key is a state, not a failure.
-    void (async () => {
-      const publicKeyB64 = await getAppDeviceKeyStore()
-        .peekPublicKeyB64()
-        .catch(() => null);
-      if (active) setDeviceKey({ status: "ready", publicKeyB64 });
-    })();
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const statusQuery = useFetchQuery({
     queryKey: accessStatusQueryKey(serverId, epoch),
     queryFn: async () => {
@@ -181,6 +156,39 @@ export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAcces
     previousServerInfo.current = serverInfo;
     if (enabled && client && isConnected) void refetchStatus();
   }, [client, enabled, isConnected, refetchStatus, serverInfo]);
+  return statusQuery;
+}
+
+/**
+ * The host's access policy, accounts and invitations, kept current while mounted. The policy and who
+ * is signed in are fetched again whenever the host reconnects or its server info changes; accounts
+ * arrive as pushes.
+ */
+export function useDaemonAccess(serverId: string, enabled: boolean): DaemonAccess {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const client = useHostRuntimeClient(serverId);
+  const runtimeSnapshot = useHostRuntimeSnapshot(serverId);
+  const epoch = runtimeSnapshot?.connectionEpoch ?? 0;
+  const [directory, setDirectory] = useState<Directory | null>(null);
+  const [deviceKey, setDeviceKey] = useState<DeviceKeyState>({ status: "loading" });
+
+  useEffect(() => {
+    let active = true;
+    // A device with no readable key cannot be told apart by key. The live session still names it
+    // when the host lists clients, so no key is a state, not a failure.
+    void (async () => {
+      const publicKeyB64 = await getAppDeviceKeyStore()
+        .peekPublicKeyB64()
+        .catch(() => null);
+      if (active) setDeviceKey({ status: "ready", publicKeyB64 });
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const statusQuery = useAccessStatus(serverId, enabled);
 
   useEffect(() => {
     if (!enabled || !client) return;
