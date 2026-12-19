@@ -94,6 +94,12 @@ import type { RegisteredProviderDefinition } from "./provider-registry.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
+import {
+  createInProcessInstancePort,
+  createWorkerInstancePort,
+  type WorkerInstanceCall,
+  type WorkerInstanceMetadata,
+} from "./provider-instances/index.js";
 
 let cachedPluginClientInfo: ProviderClientInfo | null = null;
 
@@ -1153,8 +1159,16 @@ function normalizeConnection(connection: ProviderConnection): ProviderConnection
   };
 }
 
+/**
+ * A plugin's registration as the daemon holds it. Instance hooks that run in the plugin's worker
+ * process arrive as the metadata the worker declared and a way to call it, not as functions.
+ */
+export type HostedProviderRegistration = ProviderRegistration & {
+  workerInstance?: { metadata: WorkerInstanceMetadata; call: WorkerInstanceCall };
+};
+
 interface AdaptedPluginProvider {
-  registration: ProviderRegistration;
+  registration: HostedProviderRegistration;
   client: PluginAgentClient;
   definition: RegisteredProviderDefinition;
   clients: Set<PluginAgentClient>;
@@ -1166,8 +1180,8 @@ export class PluginAgentClientRegistry {
 
   constructor(private readonly logger: Logger) {}
 
-  replace(registrations: readonly ProviderRegistration[]): void {
-    const incoming = new Map<string, ProviderRegistration>();
+  replace(registrations: readonly HostedProviderRegistration[]): void {
+    const incoming = new Map<string, HostedProviderRegistration>();
     for (const registration of registrations) {
       if (incoming.has(registration.id)) {
         throw new Error(`Duplicate plugin provider ID: ${registration.id}`);
@@ -1193,6 +1207,16 @@ export class PluginAgentClientRegistry {
           const configuredClient = new PluginAgentClient(registration, runtimeSettings);
           clients.add(configuredClient);
           return configuredClient;
+        },
+        (replaced) => {
+          if (!(replaced instanceof PluginAgentClient)) return;
+          // Sessions started under the old settings keep running; the client ends with the last.
+          replaced.whenIdle(() => {
+            clients.delete(replaced);
+            replaced.shutdown().catch((error: unknown) => {
+              this.logger.warn({ err: error, provider: id }, "Failed to stop a replaced client");
+            });
+          });
         },
       );
       this.providers.set(id, { registration, client, definition, clients });
@@ -1223,8 +1247,9 @@ export class PluginAgentClientRegistry {
 }
 
 function createPluginProviderDefinition(
-  registration: ProviderRegistration,
+  registration: HostedProviderRegistration,
   createClient: RegisteredProviderDefinition["createClient"],
+  retireClient: RegisteredProviderDefinition["retireClient"],
 ): RegisteredProviderDefinition {
   return {
     id: registration.id,
@@ -1238,7 +1263,9 @@ function createPluginProviderDefinition(
     defaultModeId: null,
     modes: [],
     supportsLaunchWrap: registration.launchWrap === true,
+    ...instancePortFactory(registration),
     createClient,
+    retireClient,
   };
 }
 
@@ -1247,12 +1274,31 @@ interface PendingChild {
   opened: Extract<ProviderEvent, { type: "session.opened" }>;
 }
 
+function instancePortFactory(
+  registration: HostedProviderRegistration,
+): Pick<RegisteredProviderDefinition, "createInstancePort"> {
+  const { workerInstance, instance } = registration;
+  if (workerInstance) {
+    return {
+      createInstancePort: (input) => createWorkerInstancePort({ ...input, ...workerInstance }),
+    };
+  }
+  if (instance) {
+    return {
+      createInstancePort: (input) => createInProcessInstancePort({ ...input, hooks: instance }),
+    };
+  }
+  return {};
+}
+
 class PluginAgentClient implements AgentClient {
   readonly provider: string;
   private readonly label: string;
   private readonly runtime: ProviderRuntime;
   private readonly rootsBySession = new Map<string, PluginAgentSession>();
   private readonly pendingChildren: PendingChild[] = [];
+  private openingSessions = 0;
+  private whenIdleCallback: (() => void) | undefined;
 
   readonly catalogRefresh?: ProviderCatalogRefreshMode;
   readonly getCatalogCacheKey?: AgentClient["getCatalogCacheKey"];
@@ -1432,6 +1478,20 @@ class PluginAgentClient implements AgentClient {
     await this.runtime.unarchive(decodePersistence(handle));
   }
 
+  /** Run `done` once no session is open or opening, so ending the client ends nothing running. */
+  whenIdle(done: () => void): void {
+    this.whenIdleCallback = done;
+    this.runWhenIdle();
+  }
+
+  private runWhenIdle(): void {
+    const done = this.whenIdleCallback;
+    if (!done || this.openingSessions > 0) return;
+    if (this.rootsBySession.size > 0 || this.pendingChildren.length > 0) return;
+    this.whenIdleCallback = undefined;
+    done();
+  }
+
   async shutdown(): Promise<void> {
     await this.runtime.close();
   }
@@ -1444,12 +1504,18 @@ class PluginAgentClient implements AgentClient {
     persist: boolean;
   }): Promise<PluginAgentSession> {
     const sessionId = randomUUID();
-    const bridge = await this.runtime.openSession({
-      sessionId,
-      config: mapSessionConfig(input.config, input.launchContext, input.persist),
-      persistence: input.persistence,
-      history: input.history,
-    });
+    this.openingSessions += 1;
+    let bridge: ProviderRuntimeSession;
+    try {
+      bridge = await this.runtime.openSession({
+        sessionId,
+        config: mapSessionConfig(input.config, input.launchContext, input.persist),
+        persistence: input.persistence,
+        history: input.history,
+      });
+    } finally {
+      this.openingSessions -= 1;
+    }
     const forget = () => {
       for (const [id, owner] of this.rootsBySession) {
         if (owner === session) this.rootsBySession.delete(id);
@@ -1463,7 +1529,10 @@ class PluginAgentClient implements AgentClient {
     const session = new PluginAgentSession(
       this.provider,
       bridge,
-      forget,
+      () => {
+        forget();
+        this.runWhenIdle();
+      },
       async (persistence, state, options) => {
         forget();
         return await this.runtime.openSession({

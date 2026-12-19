@@ -296,6 +296,40 @@ function eventsOfType(events: AgentStreamEvent[], type: AgentStreamEvent["type"]
   return events.filter((event) => event.type === type);
 }
 
+test("a replaced instance client keeps running its sessions and is shut down when the last one ends", async () => {
+  const harness = createProviderHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  const session = await replaced.createSession({
+    provider: harness.registration.id,
+    cwd: tmpdir(),
+  });
+  const closedBefore = harness.closeCount();
+
+  definition.retireClient!(replaced);
+  expect(harness.closeCount()).toBe(closedBefore);
+
+  await session.close();
+
+  await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
+test("a replaced instance client with no sessions is shut down at once", async () => {
+  const harness = createProviderHarness();
+  const registry = new PluginAgentClientRegistry(createTestLogger());
+  registry.replace([harness.registration]);
+  const definition = registry.definitions()[harness.registration.id]!;
+  const replaced = definition.createClient(createTestLogger(), { env: { KEY: "old" } });
+  await replaced.isAvailable();
+  const closedBefore = harness.closeCount();
+
+  definition.retireClient!(replaced);
+
+  await expect.poll(() => harness.closeCount()).toBeGreaterThan(closedBefore);
+});
+
 test("forwards the MCP identity on a plugin's tool call and permission request", async () => {
   const harness = createProviderHarness();
   const registry = new PluginAgentClientRegistry(createTestLogger());

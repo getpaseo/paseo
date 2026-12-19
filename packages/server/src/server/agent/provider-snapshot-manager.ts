@@ -48,8 +48,10 @@ import {
   createProviderEnv,
   type AgentProviderRuntimeSettingsMap,
   type ProviderOverride,
+  type ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
 import {
+  applyPresentationEdit,
   buildProviderRegistry,
   shutdownAgentClients,
   type ProviderDefinition,
@@ -66,9 +68,13 @@ import {
   type AgentConfigurationValidationInput,
   validateAgentConfigurationAgainstProvider,
 } from "./agent-configuration-validator.js";
-import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
-import { PluginAgentClientRegistry } from "./plugin-provider.js";
+import { PluginAgentClientRegistry, type HostedProviderRegistration } from "./plugin-provider.js";
 import { convertLegacyClaudeUltracode, resolveAdapter } from "./option-controls.js";
+import {
+  applyInstanceRuntime,
+  type ProviderInstancePort,
+  type ProviderInstanceStorage,
+} from "./provider-instances/index.js";
 import { ProviderInstallations } from "./provider-installation/provider-installations.js";
 import {
   ProviderRefreshSchedule,
@@ -163,6 +169,8 @@ export interface ProviderSnapshotManagerOptions {
   diagnosticTimeoutMs?: number;
   statWorkspaceDirectory?: (cwd: string) => Promise<unknown>;
   openCodeBridge?: OpenCodeBridge;
+  /** Where provider instances keep their directories and secrets; without it they cannot be configured. */
+  instanceStorage?: ProviderInstanceStorage;
   /** Optional path to persist non-background provider catalogs across daemon restarts. */
   catalogCachePath?: string;
   /** Refreshes enabled providers in the background; omitted, catalogues refresh only on request. */
@@ -326,6 +334,7 @@ export class ProviderSnapshotManager {
   private readonly workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
   private readonly managedProcesses?: ManagedProcessRegistry;
   private readonly openCodeBridge?: OpenCodeBridge;
+  private readonly instanceStorage?: ProviderInstanceStorage;
   private readonly isDev: boolean;
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
@@ -358,6 +367,7 @@ export class ProviderSnapshotManager {
     this.workspaceGitService = options.workspaceGitService;
     this.managedProcesses = options.managedProcesses;
     this.openCodeBridge = options.openCodeBridge;
+    this.instanceStorage = options.instanceStorage;
     this.isDev = options.isDev === true;
     this.extraClients = options.extraClients ?? {};
     this.runtimeSettings = options.runtimeSettings;
@@ -574,46 +584,78 @@ export class ProviderSnapshotManager {
     return this.createAgentManagerState(this.generation.definitions, this.providerClients);
   }
 
+  /**
+   * The settings a launch of this provider uses: what the user configured, plus what the instance
+   * adds. Rejects when the instance cannot resolve (a missing secret), so no caller falls back to
+   * the ambient environment.
+   */
+  private async launchRuntimeSettings(
+    definition: ProviderDefinition,
+  ): Promise<ProviderRuntimeSettings | undefined> {
+    const configured = definition.configuration?.runtimeSettings;
+    if (!definition.instancePort || definition.configuration?.instance === undefined) {
+      return configured;
+    }
+    return applyInstanceRuntime(configured, await definition.instancePort.resolveRuntime());
+  }
+
   /** Enabled providers that configure their own env or command, for host usage discovery. */
   async listProviderEnvironments(): Promise<ProviderUsageEnvironment[]> {
     const environments = await Promise.all(
-      this.generation.order.map(async (provider): Promise<ProviderUsageEnvironment | null> => {
-        const definition = this.generation.definitions[provider];
-        const runtimeSettings = definition?.configuration?.runtimeSettings;
-        if (!definition?.enabled || (!runtimeSettings?.env && !runtimeSettings?.command)) {
-          return null;
-        }
-        const baseProvider = definition.derivedFromProviderId ?? provider;
-        const client = this.ensureClient(provider, definition);
-        let resolvedLaunch: Awaited<ReturnType<NonNullable<AgentClient["resolveUsageLaunch"]>>>;
-        if (client.resolveUsageLaunch) {
-          try {
-            resolvedLaunch = await client.resolveUsageLaunch();
-          } catch (error) {
-            this.logger.warn(
-              { provider, err: error },
-              "Failed to resolve provider launch for usage discovery",
-            );
-          }
-        }
-        const env =
-          resolvedLaunch?.env ?? createProviderEnv({ baseEnv: process.env, runtimeSettings });
-        let launch: ProviderUsageEnvironment["launch"];
-        if (resolvedLaunch) {
-          launch = { command: resolvedLaunch.command, args: resolvedLaunch.args };
-        } else if (!client.resolveUsageLaunch) {
-          launch = buildProviderUsageLaunch(baseProvider, runtimeSettings, env);
-        }
-        return {
-          provider: baseProvider,
-          label: definition.label,
-          env,
-          configuredEnvKeys: Object.keys(runtimeSettings.env ?? {}),
-          ...(launch ? { launch } : {}),
-        };
-      }),
+      this.generation.order.map((provider) => this.describeUsageEnvironment(provider)),
     );
     return environments.filter((entry): entry is ProviderUsageEnvironment => entry !== null);
+  }
+
+  /** Whether the user gave this provider its own env, command or instance settings. */
+  private configuresLaunch(definition: ProviderDefinition): boolean {
+    const settings = definition.configuration?.runtimeSettings;
+    return Boolean(settings?.env || settings?.command || definition.configuration?.instance);
+  }
+
+  private async tryResolveUsageLaunch(provider: AgentProvider, client: AgentClient) {
+    try {
+      return await client.resolveUsageLaunch?.();
+    } catch (error) {
+      this.logger.warn(
+        { provider, err: error },
+        "Failed to resolve provider launch for usage discovery",
+      );
+      return undefined;
+    }
+  }
+
+  private async describeUsageEnvironment(
+    provider: AgentProvider,
+  ): Promise<ProviderUsageEnvironment | null> {
+    const definition = this.generation.definitions[provider];
+    if (!definition?.enabled || !this.configuresLaunch(definition)) return null;
+    const configuredSettings = definition.configuration?.runtimeSettings;
+    const baseProvider = definition.derivedFromProviderId ?? provider;
+    let runtimeSettings: ProviderRuntimeSettings | undefined;
+    try {
+      runtimeSettings = await this.launchRuntimeSettings(definition);
+    } catch (error) {
+      // An instance that cannot resolve must not be discovered under the ambient environment.
+      this.logger.warn({ provider, err: error }, "Skipping provider instance for usage discovery");
+      return null;
+    }
+    const client = this.ensureClient(provider, definition);
+    const resolvedLaunch = await this.tryResolveUsageLaunch(provider, client);
+    const env = resolvedLaunch?.env ?? createProviderEnv({ baseEnv: process.env, runtimeSettings });
+    let launch: ProviderUsageEnvironment["launch"];
+    if (resolvedLaunch) {
+      launch = { command: resolvedLaunch.command, args: resolvedLaunch.args };
+    } else if (!client.resolveUsageLaunch) {
+      launch = buildProviderUsageLaunch(baseProvider, runtimeSettings, env);
+    }
+    return {
+      provider: baseProvider,
+      label: definition.label,
+      env,
+      configuredEnvKeys: Object.keys(configuredSettings?.env ?? {}),
+      ...(launch ? { launch } : {}),
+    };
   }
 
   private createAgentManagerState(
@@ -657,7 +699,7 @@ export class ProviderSnapshotManager {
   }
 
   replacePluginProviders(
-    registrations: readonly ProviderRegistration[],
+    registrations: readonly HostedProviderRegistration[],
   ): AgentManagerProviderState {
     for (const registration of registrations) {
       if (BUILTIN_PROVIDER_IDS.includes(registration.id) || this.extraClients[registration.id]) {
@@ -719,6 +761,8 @@ export class ProviderSnapshotManager {
         }
       } else if (isDeepStrictEqual(before.presentation, after.presentation)) {
         definitions[provider] = before;
+      } else {
+        definitions[provider] = applyPresentationEdit(before, after);
       }
     }
     for (const client of Object.values(clients)) this.ownedClients.add(client);
@@ -750,18 +794,21 @@ export class ProviderSnapshotManager {
   }
 
   async resolveTargetUsageScope(target: { provider: string; model?: string }) {
+    const definition = this.generation.definitions[target.provider];
     let cached = this.targetUsageScopes.get(target.provider);
     if (!cached || Date.now() - cached.at >= 60_000) {
-      const definition = this.generation.definitions[target.provider];
       if (!definition?.enabled) return null;
-      const runtimeSettings = definition.configuration?.runtimeSettings;
-      const env = createProviderEnv({ baseEnv: process.env, runtimeSettings });
-      const scope = this.resolveUsageLaunch(target.provider).then((launch) => ({
-        kind: "session" as const,
-        provider: definition.derivedFromProviderId ?? target.provider,
-        env,
-        ...(launch ? { launch } : {}),
-      }));
+      const scope = (async () => {
+        const runtimeSettings = await this.launchRuntimeSettings(definition);
+        const env = createProviderEnv({ baseEnv: process.env, runtimeSettings });
+        const launch = await this.resolveUsageLaunch(target.provider);
+        return {
+          kind: "session" as const,
+          provider: definition.derivedFromProviderId ?? target.provider,
+          env,
+          ...(launch ? { launch } : {}),
+        };
+      })();
       cached = { at: Date.now(), scope };
       this.targetUsageScopes.set(target.provider, cached);
       void scope.catch(() => {
@@ -769,8 +816,16 @@ export class ProviderSnapshotManager {
           this.targetUsageScopes.delete(target.provider);
       });
     }
-    const scope = await cached.scope;
-    return { ...scope, model: target.model };
+    try {
+      return { ...(await cached.scope), model: target.model };
+    } catch (error) {
+      if (definition?.configuration?.instance === undefined) throw error;
+      this.logger.warn(
+        { provider: target.provider, err: error },
+        "Skipping provider instance scope",
+      );
+      return null;
+    }
   }
 
   /**
@@ -1087,28 +1142,72 @@ export class ProviderSnapshotManager {
     const definitions = this.buildRegistry(runtimeSettings, providerOverrides);
     const changed = new Set<AgentProvider>();
     const clients = { ...this.providerClients };
+    const retired = new Set(options.removeProviders ?? []);
     for (const provider of new Set([...this.generation.order, ...Object.keys(definitions)])) {
       const before = this.generation.definitions[provider];
       const after = definitions[provider];
       if (!before || !after || !isDeepStrictEqual(before.configuration, after.configuration)) {
         changed.add(provider);
         delete clients[provider];
+        // The saved base provider changing makes the ID a new instance of another provider.
+        if (
+          this.providerOverrides?.[provider]?.extends !== providerOverrides?.[provider]?.extends
+        ) {
+          retired.add(provider);
+        }
       } else if (isDeepStrictEqual(before.presentation, after.presentation)) {
         definitions[provider] = before;
+      } else {
+        definitions[provider] = applyPresentationEdit(before, after);
       }
     }
     Object.assign(clients, this.extraClients);
     const generation = this.createGeneration(definitions, providerOverrides);
     const agentManagerState = this.createAgentManagerState(definitions, clients);
+    // A port the new generation keeps serving is not retired, even if its ID was named.
+    const deleted = [...retired].flatMap((provider) => {
+      const port = this.generation.definitions[provider]?.instancePort;
+      return port && definitions[provider]?.instancePort !== port ? [port] : [];
+    });
     return {
       agentManagerState,
       commit: () => {
         this.baseProviderOverrides = baseProviderOverrides;
         this.runtimeSettings = runtimeSettings;
         this.providerOverrides = providerOverrides;
+        // Retire first: installing the generation can already use a replacement under the same ID.
+        for (const port of deleted) this.cleanUpDeletedInstance(port);
         this.installGeneration(generation, clients, changed);
       },
     };
+  }
+
+  /** A deleted instance takes its directory, secrets and provider-owned state with it. */
+  private cleanUpDeletedInstance(port: ProviderInstancePort): void {
+    port.cleanup().catch((error: unknown) => {
+      this.logger.warn({ err: error }, "Failed to clean up a deleted provider instance");
+    });
+  }
+
+  /**
+   * Store or clear secrets of a provider instance, then re-check the provider with them. Returns
+   * which secret fields now have a value, never the values.
+   */
+  async setInstanceSecrets(
+    provider: AgentProvider,
+    updates: Readonly<Record<string, string | null>>,
+  ): Promise<Record<string, boolean>> {
+    const port = this.generation.definitions[provider]?.instancePort;
+    if (!port) {
+      throw new Error(`Provider "${provider}" has no configurable instance settings`);
+    }
+    const secretStatus = await port.setSecrets(updates);
+    // A cached usage scope holds the environment the old keys produced.
+    this.targetUsageScopes.delete(provider);
+    this.refreshSettingsSnapshot({ providers: [provider] }).catch((error: unknown) => {
+      this.logger.warn({ err: error, provider }, "Failed to refresh provider after secret change");
+    });
+    return secretStatus;
   }
 
   private installGeneration(
@@ -1207,6 +1306,7 @@ export class ProviderSnapshotManager {
       workspaceGitService: this.workspaceGitService,
       managedProcesses: this.managedProcesses,
       openCodeBridge: this.openCodeBridge,
+      instanceStorage: this.instanceStorage,
       isDev: this.isDev,
     });
 
@@ -1466,9 +1566,10 @@ export class ProviderSnapshotManager {
   ): Promise<void> {
     const { provider, snapshotCwd, refresh } = options;
     const definition = this.generation.definitions[provider]!;
-    const initial = this.generation.providerStates.get(provider)!.initial.entry;
     this.getOrCreateTarget(snapshotCwd);
     if (!definition.enabled) return;
+    // Every outcome carries the settings, so a client can ask for a missing secret.
+    const initial = await this.describedInitialEntry(provider, definition);
     const currentBinding = () => this.targets.get(snapshotCwd)?.bindings.get(provider);
     const client = this.ensureClient(provider, definition);
     // Only a requested refresh asks the provider to bypass its own caches or rotate servers.
@@ -1492,7 +1593,7 @@ export class ProviderSnapshotManager {
       binding.retryError = undefined;
       binding.key = undefined;
       binding.failure = identifyEntry({
-        ...this.generation.providerStates.get(provider)!.initial.entry,
+        ...initial,
         status: "error",
         error: toErrorMessage(error),
       });
@@ -1602,6 +1703,21 @@ export class ProviderSnapshotManager {
     const forget = () => this.runningProbes.delete(probe);
     probe.then(forget, forget);
     return probe;
+  }
+
+  /** The provider's initial entry, with the instance's settings when it has any. */
+  private async describedInitialEntry(
+    provider: AgentProvider,
+    definition: ProviderDefinition,
+  ): Promise<ProviderSnapshotEntry> {
+    const initial = this.generation.providerStates.get(provider)!.initial.entry;
+    try {
+      const instanceSettings = await definition.instancePort?.describeSettings();
+      return instanceSettings ? { ...initial, instanceSettings } : initial;
+    } catch (error) {
+      this.logger.warn({ err: error, provider }, "Failed to describe provider instance settings");
+      return initial;
+    }
   }
 
   private async refreshProvider(options: {

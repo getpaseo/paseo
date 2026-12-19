@@ -1,5 +1,9 @@
 import { z } from "zod";
-import type { ResolvedProviderInstance } from "@getpaseo/plugin/server/provider";
+import type {
+  ProviderInstanceContext,
+  ResolvedProviderInstance,
+} from "@getpaseo/plugin/server/provider";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 
 /**
@@ -8,8 +12,12 @@ import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
  */
 export { missingRequiredSecrets, visibleSecrets } from "./internal/fields.js";
 
-/** The instance hooks that run in a plugin's worker process, by the name they travel under. */
+/**
+ * What the daemon asks of a plugin's worker, by the name it travels under. `context` is not a
+ * hook: the worker applies its settings schema and secret visibility, which only it holds.
+ */
 export const WORKER_INSTANCE_OPERATIONS = [
+  "context",
   "resolve",
   "prepare",
   "cleanup",
@@ -39,3 +47,41 @@ const resolvedInstanceShape = {
 };
 
 export const ResolvedInstanceSchema = z.object(resolvedInstanceShape);
+
+/** The saved settings and stored secrets the worker turns into what its hooks see. */
+export interface WorkerContextInput {
+  settings: Record<string, JsonValue>;
+  stored: Record<string, string>;
+}
+
+/** The worker's answer to `context`: the settings it accepts, or why it rejects them. */
+export type WorkerContextResult =
+  | { settings: Record<string, JsonValue>; secrets: Record<string, string> }
+  | { invalid: string };
+
+/** One request to a plugin's worker; each operation carries what the worker needs to answer it. */
+export type WorkerInstanceRequest =
+  | { operation: "context"; input: WorkerContextInput; context?: undefined; resolved?: undefined }
+  | {
+      operation: "resolve" | "prepare";
+      context: ProviderInstanceContext;
+      input?: undefined;
+      resolved?: undefined;
+    }
+  | {
+      operation: "cleanup" | "sign_in_command";
+      context: ProviderInstanceContext;
+      resolved: ResolvedProviderInstance;
+      input?: undefined;
+    };
+
+/** The same request as it crosses the process boundary, where the operation selects the fields. */
+export interface WorkerInstanceWireRequest {
+  operation: WorkerInstanceOperation;
+  context?: ProviderInstanceContext;
+  input?: WorkerContextInput;
+  resolved?: ResolvedProviderInstance;
+}
+
+/** Sends a request to a plugin's worker and returns the hook's result. */
+export type WorkerInstanceCall = (request: WorkerInstanceRequest) => Promise<unknown>;

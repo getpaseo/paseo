@@ -2305,6 +2305,29 @@ describe("Codex app-server provider", () => {
     await expect(client.resolveDefaultModeId({ config: createConfig({}) })).resolves.toBe(mode);
   });
 
+  test("reads the wrapped Codex version without the environment the instance unsets", async () => {
+    process.env.AMBIENT_CODEX_VERSION = "codex-cli 0.114.0";
+    try {
+      const client = new CodexAppServerAgentClient(createTestLogger(), {
+        command: {
+          mode: "replace",
+          argv: [
+            process.execPath,
+            "-e",
+            "if (process.argv[1] === '--version') console.log(process.env.AMBIENT_CODEX_VERSION ?? 'codex-cli 0.128.0')",
+            "--",
+          ],
+        },
+        unsetEnv: ["AMBIENT_CODEX_VERSION"],
+      });
+      await expect(client.resolveDefaultModeId({ config: createConfig({}) })).resolves.toBe(
+        "auto-review",
+      );
+    } finally {
+      delete process.env.AMBIENT_CODEX_VERSION;
+    }
+  });
+
   test("getAvailableModes includes auto-review when the Codex version supports it", async () => {
     const session = createSession({}, { autoReviewEnabled: true });
 

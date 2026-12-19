@@ -38,6 +38,18 @@ import {
 } from "./subscription-handlers.js";
 import { fileURLToPath } from "node:url";
 import type { ZodType } from "zod";
+import type {
+  ProviderInstanceContext,
+  ProviderInstanceHooks,
+} from "@getpaseo/plugin/server/provider";
+import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
+import {
+  visibleSecrets,
+  type WorkerContextInput,
+  type WorkerContextResult,
+  type WorkerInstanceMetadata,
+  type WorkerInstanceOperation,
+} from "../agent/provider-instances/worker.js";
 import {
   ProviderCatalogRefreshModeSchema,
   parseProviderEvent,
@@ -68,6 +80,39 @@ function isHttpUrl(value: string): boolean {
     return protocol === "https:" || protocol === "http:";
   } catch {
     return false;
+  }
+}
+
+/** The fields cross to the daemon as data, so each must be a plain, known field descriptor. */
+function validateProviderInstance(
+  id: string,
+  provider: Pick<ProviderRegistration, "instance" | "command">,
+): void {
+  const instance = provider.instance;
+  if (instance === undefined) return;
+  // `connect()` receives the instance's env, unset keys and args only through the launch command.
+  if (provider.command === undefined)
+    throw new Error(`Plugin provider ${id} declares instance hooks and so requires a command`);
+  const settings = instance.instanceSettings;
+  if (settings !== undefined) {
+    if (typeof settings.schema?.safeParse !== "function")
+      throw new Error(`Plugin provider ${id} instanceSettings requires a schema`);
+    const fields = ProviderConfigFieldSchema.array().safeParse(
+      JSON.parse(JSON.stringify(settings.fields ?? null)),
+    );
+    if (!fields.success)
+      throw new Error(
+        `Invalid instanceSettings fields for plugin provider ${id}: ${fields.error.message}`,
+      );
+  }
+  for (const hook of [
+    "resolveInstance",
+    "prepareInstance",
+    "cleanupInstance",
+    "signInCommand",
+  ] as const) {
+    if (instance[hook] !== undefined && typeof instance[hook] !== "function")
+      throw new Error(`Invalid ${hook} callback for plugin provider ${id}`);
   }
 }
 
@@ -251,6 +296,7 @@ export function createPluginWorker(options: {
     )
       throw new Error(`Plugin provider ${id} docsUrl must be an http(s) URL`);
     validateProviderInstallation(id, provider.installation);
+    validateProviderInstance(id, provider);
     if (
       provider.command !== undefined &&
       (provider.command.length === 0 ||
@@ -408,6 +454,23 @@ export function createPluginWorker(options: {
     },
   };
 
+  /** What the daemon needs to run this provider's instance hooks: serializable fields and hook names. */
+  function instanceMetadata(instanceHooks: ProviderInstanceHooks): WorkerInstanceMetadata {
+    const operations: WorkerInstanceOperation[] = [];
+    // The schema lives here, so a provider with settings is also asked to validate them here.
+    if (instanceHooks.instanceSettings) operations.push("context");
+    if (instanceHooks.resolveInstance) operations.push("resolve");
+    if (instanceHooks.prepareInstance) operations.push("prepare");
+    if (instanceHooks.cleanupInstance) operations.push("cleanup");
+    if (instanceHooks.signInCommand) operations.push("sign_in_command");
+    return {
+      ...(instanceHooks.instanceSettings
+        ? { fields: instanceHooks.instanceSettings.fields.map((field) => ({ ...field })) }
+        : {}),
+      operations,
+    };
+  }
+
   function providerMetadata(provider: ProviderRegistration) {
     return {
       id: provider.id,
@@ -419,6 +482,7 @@ export function createPluginWorker(options: {
       catalogRefresh: provider.catalogRefresh,
       hasCatalogCacheKey: provider.getCatalogCacheKey !== undefined,
       hasStatus: provider.status !== undefined,
+      ...instanceLaunchMetadata(provider),
       installation: provider.installation
         ? {
             installUrl: provider.installation.installUrl,
@@ -428,10 +492,15 @@ export function createPluginWorker(options: {
             hasUpdate: provider.installation.update !== undefined,
           }
         : undefined,
-      command: provider.command,
       launchWrap: provider.launchWrap,
       authentication: provider.authentication,
     };
+  }
+
+  function instanceLaunchMetadata(provider: ProviderRegistration) {
+    return provider.instance
+      ? { command: provider.command, instance: instanceMetadata(provider.instance) }
+      : { command: provider.command };
   }
 
   /** Handles installation requests; returns false for any other message. */
@@ -746,6 +815,7 @@ export function createPluginWorker(options: {
       message.type === "provider.installation.check_updates" ||
       message.type === "provider.installation.update" ||
       message.type === "provider.catalog_key" ||
+      message.type === "provider.instance" ||
       message.type === "usage.fetch" ||
       message.type === "usage.discover" ||
       message.type === "worktree.create" ||
@@ -841,6 +911,7 @@ export function createPluginWorker(options: {
       type:
         | "provider.status"
         | "provider.catalog_key"
+        | "provider.instance"
         | "provider.installation.inspect"
         | "provider.installation.check_updates"
         | "provider.installation.update"
@@ -859,6 +930,14 @@ export function createPluginWorker(options: {
       );
       return true;
     }
+    if (message.type === "provider.instance") {
+      void runProviderInstanceHook(message).then(
+        (output) => send({ type: "result", requestId: message.requestId, output }),
+        (error) =>
+          send({ type: "error", requestId: message.requestId, error: describeError(error) }),
+      );
+      return true;
+    }
     if (message.type === "provider.catalog_key") {
       void (async () => {
         const provider = providers.get(message.providerId);
@@ -873,6 +952,41 @@ export function createPluginWorker(options: {
       return true;
     }
     return handleInstallationMessage(message);
+  }
+
+  async function runProviderInstanceHook(
+    message: Extract<PluginProcessRequest, { type: "provider.instance" }>,
+  ): Promise<unknown> {
+    const instanceHooks = providers.get(message.providerId)?.instance;
+    if (!instanceHooks) throw new Error(`Provider has no instance hooks: ${message.providerId}`);
+    if (message.operation === "context") {
+      return instanceContext(instanceHooks, message.input);
+    }
+    // The daemon sent what `context` returned, so the hooks see validated settings.
+    const context = message.context as ProviderInstanceContext;
+    const resolved = message.resolved ?? {};
+    switch (message.operation) {
+      case "resolve":
+        return (await instanceHooks.resolveInstance?.(context)) ?? {};
+      case "prepare":
+        return await instanceHooks.prepareInstance?.(context);
+      case "cleanup":
+        return await instanceHooks.cleanupInstance?.(context, resolved);
+      case "sign_in_command":
+        return await instanceHooks.signInCommand?.(context, resolved);
+    }
+  }
+
+  /** Apply the settings schema and show hooks only the secrets of visible fields. */
+  function instanceContext(
+    instanceHooks: ProviderInstanceHooks,
+    input: WorkerContextInput | undefined,
+  ): WorkerContextResult {
+    const { schema, fields } = instanceHooks.instanceSettings ?? {};
+    const { settings: saved, stored } = input ?? { settings: {}, stored: {} };
+    const parsed = schema ? schema.safeParse(saved) : { success: true as const, data: saved };
+    if (!parsed.success) return { invalid: parsed.error.message };
+    return { settings: parsed.data, secrets: visibleSecrets(fields ?? [], parsed.data, stored) };
   }
 
   function handleNotificationMessage(

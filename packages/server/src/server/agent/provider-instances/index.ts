@@ -14,6 +14,8 @@ import {
   type InstanceHookView,
 } from "./internal/hook-adapter.js";
 import { createInProcessAdapter } from "./internal/in-process-adapter.js";
+import { createWorkerInstanceAdapter } from "./internal/worker-adapter.js";
+import type { WorkerInstanceCall, WorkerInstanceMetadata } from "./worker.js";
 import {
   createProviderInstanceStorage,
   type InstanceState,
@@ -21,6 +23,9 @@ import {
   type ProviderInstanceStorage,
 } from "./internal/storage.js";
 
+export { applyInstanceRuntime, createInstanceRuntimeClient } from "./internal/runtime-client.js";
+export type { InstanceRuntimeClientOptions } from "./internal/runtime-client.js";
+export type { WorkerInstanceCall, WorkerInstanceMetadata } from "./worker.js";
 export { linkStaticEntries, SymlinkUnavailableError } from "./internal/symlinks.js";
 export type { StaticEntryResult, StaticEntryStatus } from "./internal/symlinks.js";
 export { createProviderInstanceStorage, ProviderInstanceConfigurationError };
@@ -88,6 +93,22 @@ export function createInProcessInstancePort(
   return createInstancePort({ ...input, adapter: createInProcessAdapter({ id: input.id, hooks }) });
 }
 
+export interface CreateWorkerInstancePortOptions extends CreateProviderInstancePortInput {
+  metadata: WorkerInstanceMetadata;
+  call: WorkerInstanceCall;
+}
+
+/** The port of an instance whose hooks run in a plugin's worker, which validates its settings. */
+export function createWorkerInstancePort(
+  options: CreateWorkerInstancePortOptions,
+): ProviderInstancePort {
+  const { metadata, call, ...input } = options;
+  return createInstancePort({
+    ...input,
+    adapter: createWorkerInstanceAdapter({ id: input.id, metadata, call }),
+  });
+}
+
 interface ResolvedRuntime {
   runtime: ProviderInstanceRuntime;
   resolved: ResolvedProviderInstance;
@@ -100,9 +121,15 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   const secretKeys = fields.filter((field) => field.type === "secret").map((field) => field.key);
   const secretKeySet = new Set(secretKeys);
   let pending: Promise<ResolvedRuntime> | undefined;
-  const state = storage.forInstance(id, baseProvider);
+  // Claimed on first use: building a port must not displace the one in service for this ID, since
+  // a rebuilt registry keeps the old definition of every provider that did not change.
+  let claimed: InstanceState | undefined;
+  function state(): InstanceState {
+    claimed ??= storage.forInstance(id, baseProvider);
+    return claimed;
+  }
   function assertNotRemoved(): void {
-    if (state.isRetired()) {
+    if (state().isRetired()) {
       throw new ProviderInstanceConfigurationError(`Provider "${id}" was removed.`);
     }
   }
@@ -117,7 +144,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   async function readView(): Promise<InstanceHookView> {
     return await adapter.contextFor({
       settings: savedSettings(),
-      stored: await state.readSecrets(),
+      stored: await state().readSecrets(),
     });
   }
 
@@ -136,14 +163,14 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   }
 
   function instanceDirectory(): string | undefined {
-    return override.instanceDir ? state.directoryPath() : undefined;
+    return override.instanceDir ? state().directoryPath() : undefined;
   }
 
   async function resolve(): Promise<ResolvedRuntime> {
     const view = await readView();
     await adapter.assertLaunchable(view);
     assertNotRemoved();
-    const instanceDir = override.instanceDir ? await state.ensureDirectory() : undefined;
+    const instanceDir = override.instanceDir ? await state().ensureDirectory() : undefined;
     const ctx = contextFrom(view, instanceDir);
     const resolved = (await adapter.resolve?.(ctx)) ?? {};
     assertNotRemoved();
@@ -168,7 +195,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
         if (pending === attempt) pending = undefined;
         throw error;
       });
-      pending = state.track(attempt);
+      pending = state().track(attempt);
     }
     return pending;
   }
@@ -216,7 +243,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
     async signInCommand() {
       if (!adapter.signInCommand) return undefined;
       const signInCommand = adapter.signInCommand;
-      return state.track(
+      return state().track(
         (async () => {
           const { resolved } = await resolveOnce();
           const ctx = contextFrom(await readView(), instanceDirectory());
@@ -234,7 +261,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
             fields.some((field) => field.key === key),
           ),
         ),
-        secretStatus: await state.secretStatus(secretKeys),
+        secretStatus: await state().secretStatus(secretKeys),
       };
     },
 
@@ -243,11 +270,11 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       if (unknown.length > 0) {
         throw new Error(`Provider "${id}" has no secret fields named: ${unknown.join(", ")}.`);
       }
-      return state.track(
+      return state().track(
         (async () => {
-          await state.setSecrets(updates);
+          await state().setSecrets(updates);
           pending = undefined;
-          return state.secretStatus(secretKeys);
+          return state().secretStatus(secretKeys);
         })(),
       );
     },
@@ -257,7 +284,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       const inFlight = pending;
       // Only the deletion blocks a replacement. A provider hook that fails leaves the daemon's
       // files removed, and the failure is reported once they are.
-      await state.retire(async (owned) => {
+      await state().retire(async (owned) => {
         try {
           await runCleanupHook(inFlight, owned);
         } finally {
