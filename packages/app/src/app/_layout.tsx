@@ -101,6 +101,7 @@ import {
   type StartupBlocker,
 } from "@/navigation/host-runtime-bootstrap";
 import { registerWorkspaceRouteNavigationRef } from "@/navigation/workspace-route-navigation";
+import { startWorkspaceTabUrlSync } from "@/navigation/workspace-tab-url-sync";
 import {
   isSettingsPathname,
   resolveSettingsSidebarGesturesEnabled,
@@ -860,6 +861,7 @@ function WorkspaceRouteNavigationBridge() {
   useEffect(() => {
     return registerWorkspaceRouteNavigationRef(navigationRef);
   }, [navigationRef]);
+  useEffect(() => startWorkspaceTabUrlSync(navigationRef), [navigationRef]);
 
   return null;
 }

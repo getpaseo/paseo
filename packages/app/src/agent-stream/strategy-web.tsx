@@ -467,6 +467,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     onInitialHistoryVisibilityChange,
     onNearBottomChange,
     onReadingPositionChange,
+    onFollowOutputChange,
     onNearHistoryStart,
     isLoadingOlderHistory,
     hasOlderHistory,
@@ -502,9 +503,13 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const [followOutput, setFollowOutputr] = useState(true);
   const [rangeProjectionEpoch, setRangeProjectionEpoch] = useState(0);
   const followOutputRef = useRef(followOutput);
+  // Read through a ref so setFollowOutput stays out of every effect's dependencies.
+  const onFollowOutputChangeRef = useRef(onFollowOutputChange);
+  onFollowOutputChangeRef.current = onFollowOutputChange;
   const setFollowOutput = (value: boolean) => {
     followOutputRef.current = value;
     setFollowOutputr(value);
+    onFollowOutputChangeRef.current?.(value);
     return value;
   };
   const lastKnownScrollTopRef = useRef(0);

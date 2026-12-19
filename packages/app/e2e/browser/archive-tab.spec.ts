@@ -36,6 +36,7 @@ import {
 import { expectComposerDraft, fillComposerDraft, submitMessage } from "../support/helpers/composer";
 import { awaitAssistantMessage, expectAgentIdle } from "../support/helpers/agent-stream";
 import { expectAgentTabActive } from "../support/helpers/launcher";
+import { expectAppRoute } from "../support/helpers/route-assertions";
 
 test.describe("Archive tab reconciliation", () => {
   let client: Awaited<ReturnType<typeof connectSeedClient>>;
@@ -184,9 +185,11 @@ test.describe("Archive tab reconciliation", () => {
     await expectAgentTabActive(page, archived.id);
     expect(await fetchAgentArchivedAt(client, archived.id)).toBe(archivedAt);
 
-    await expect(page).toHaveURL(buildHostWorkspaceRoute(getServerId(), archived.workspaceId), {
-      timeout: 30_000,
-    });
+    await expectAppRoute(
+      page,
+      `${buildHostWorkspaceRoute(getServerId(), archived.workspaceId)}?agent=${archived.id}`,
+      { timeout: 30_000 },
+    );
   });
 
   test("closing a read-only archived preview tab fires no archive RPC and shows no Undo toast", async ({

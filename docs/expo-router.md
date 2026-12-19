@@ -133,6 +133,21 @@ then lose the query parameter. Internal navigation does not use the query as a
 handoff. Read matched route params locally; global search params let retained
 workspace screens observe requests for other workspaces.
 
+On web, the workspace route also names its focused tab in `?agent=`,
+`?terminal=` or `?file=`, and the prompt read in an agent tab in `&prompt=<seq>`,
+so the address bar can be copied and reloaded.
+`src/navigation/workspace-tab-url-sync.web.ts` writes the params with
+`setParams`. A param it did not write (a pasted link, a reload, Back to any
+entry) opens that tab through the pending open above, as a tab even on compact
+layouts, and files the prompt in `src/navigation/prompt-link-store.ts` for the
+chat to jump to once its timeline loads. A chat that follows new output at the
+end names no prompt, so a plain reload still opens at the end. A legacy `?open=`
+beside these params wins. Write route state through the router, not
+`history.replaceState`: Back to a URL the router did not record rebuilds
+navigation state from the path and remounts the root layout. E2E route
+assertions use `expectAppRoute`, which ignores each of these params unless the
+expected route names one.
+
 ## Params
 
 Required dynamic params belong to the matched route.

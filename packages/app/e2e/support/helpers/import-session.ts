@@ -3,6 +3,7 @@ import { buildHostWorkspaceRoute, parseHostWorkspaceRouteFromPathname } from "@/
 import { gotoAppShell } from "./app";
 import { openCommandCenter } from "./command-center";
 import { openGlobalNewWorkspaceComposer } from "./new-workspace";
+import { expectAppRoute } from "./route-assertions";
 import { getServerId } from "./server-id";
 import { expectMobileAgentSidebarVisible, openMobileAgentSidebar } from "./sidebar";
 
@@ -186,7 +187,7 @@ export class ImportSessionFlow {
     await expect(this.page.getByTestId("import-session-scope")).toContainText("Sessions on");
   }
   async expectImportedIntoWorkspace(workspaceId: string, userText: string) {
-    await expect(this.page).toHaveURL(buildHostWorkspaceRoute(getServerId(), workspaceId), {
+    await expectAppRoute(this.page, buildHostWorkspaceRoute(getServerId(), workspaceId), {
       timeout: 30_000,
     });
     const workspace = this.page.getByTestId(`workspace-deck-entry-${getServerId()}:${workspaceId}`);

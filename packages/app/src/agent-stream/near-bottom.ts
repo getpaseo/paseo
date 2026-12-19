@@ -30,13 +30,25 @@ function createNearBottom(): NearBottom {
   };
 }
 
-/** One per viewed agent; a newly viewed agent starts at the end. */
-export function useNearBottom(agentId: string): NearBottom {
+function useAgentViewportFlag(agentId: string): NearBottom {
   const [owner, setOwner] = useState(() => ({ agentId, nearBottom: createNearBottom() }));
   if (owner.agentId === agentId) return owner.nearBottom;
   const next = { agentId, nearBottom: createNearBottom() };
   setOwner(next);
   return next.nearBottom;
+}
+
+/** One per viewed agent; a newly viewed agent starts at the end. */
+export function useNearBottom(agentId: string): NearBottom {
+  return useAgentViewportFlag(agentId);
+}
+
+/**
+ * Whether the viewport follows new output at the end, which a jump or an upward scroll ends.
+ * The web viewport writes it and prompt links read it. One per viewed agent, starting true.
+ */
+export function useFollowOutput(agentId: string): NearBottom {
+  return useAgentViewportFlag(agentId);
 }
 
 export function useIsNearBottom(nearBottom: NearBottom): boolean {

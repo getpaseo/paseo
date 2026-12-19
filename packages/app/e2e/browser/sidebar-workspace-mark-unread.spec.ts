@@ -10,6 +10,7 @@ import { expectOpenTabCount } from "../support/helpers/sheet";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { expectReconnectingToastGone } from "../support/helpers/workspace-ui";
 import { getServerId } from "../support/helpers/server-id";
+import { routeWithoutWorkspaceTab } from "../support/helpers/route-assertions";
 import {
   closeMobileAgentSidebar,
   openMobileAgentSidebar,
@@ -244,7 +245,8 @@ test("manual unread survives leaving the current workspace on compact layout", a
 });
 
 async function reopenWorkspaceAfterBackgroundTurn(page: Page, workspace: MockAgentWorkspace) {
-  const route = page.url();
+  // The address bar names the focused agent, which would reopen it like an open intent.
+  const route = routeWithoutWorkspaceTab(page.url());
   // End this app session before the turn, so its cached transcript cannot contain the new prompt.
   await page.goto("about:blank");
   await workspace.client.sendAgentMessage(
