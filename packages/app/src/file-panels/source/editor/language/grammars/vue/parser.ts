@@ -8,7 +8,7 @@ import {
 import { parser as cssParser } from "@lezer/css";
 import { parser as htmlParser } from "@lezer/html";
 import { parser as jsParser } from "@lezer/javascript";
-import { findClosingBrace } from "../js-scanner.js";
+import { findClosingBrace } from "../js-scanner";
 
 interface Range {
   from: number;

@@ -11,8 +11,8 @@ import {
   styleTokens,
   tagStart,
   textareaTokens,
-} from "./tokens.js";
-import { svelteHighlighting } from "./highlight.js";
+} from "./tokens";
+import { svelteHighlighting } from "./highlight";
 
 const spec_BlockPrefix: Record<string, number> = { "#": 41, ":": 51, "/": 59, "@": 109 };
 const spec_BlockType = new Map<string, number>([

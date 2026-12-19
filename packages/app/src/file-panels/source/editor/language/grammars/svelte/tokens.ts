@@ -20,7 +20,7 @@ import {
   StartTextareaTag,
   styleText,
   textareaText,
-} from "./terms.js";
+} from "./terms";
 
 const selfClosers: Record<string, boolean> = {
   area: true,

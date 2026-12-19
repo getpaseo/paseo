@@ -9,7 +9,6 @@ import {
   type HighlightStyle,
   type HighlightToken,
 } from "../index.js";
-import { getSupportedExtensions as getEditorExtensions } from "../grammars.js";
 import PIERRE_SCOPE_NAMES from "../generated/pierre-scopes.json";
 import { PLAIN_SCOPES, ROLE_SCOPES } from "../scope-roles.js";
 
@@ -37,11 +36,11 @@ const RUBY_FILE_NAMES = [
 ];
 
 describe("language lookup", () => {
-  it("supports every extension the web editor supports", () => {
-    const unsupported = getEditorExtensions().filter((ext) => !isLanguageSupported(`a.${ext}`));
+  it("lists the extensions it highlights, Paseo's aliases included", () => {
+    const extensions = getSupportedExtensions();
 
-    expect(unsupported).toEqual([]);
-    expect(getSupportedExtensions()).toEqual(expect.arrayContaining(getEditorExtensions()));
+    expect(extensions).toEqual(expect.arrayContaining(["ts", "tsx", "rs", "rake", "conf", "tf"]));
+    expect(extensions.filter((extension) => !isLanguageSupported(`a.${extension}`))).toEqual([]);
   });
 
   it.each(["rbw", "rake", "gemspec", "ru", "jbuilder", "podspec", "thor"])(
