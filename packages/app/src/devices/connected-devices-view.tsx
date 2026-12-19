@@ -17,39 +17,34 @@ import {
   SettingsSection,
 } from "@/components/settings";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
 import { useSessionStore, type DaemonServerInfo } from "@/stores/session-store";
 import {
   formatAppDetail,
   formatAuthMethodLabel,
   formatDeviceDetail,
+  formatDurationLabel,
   formatSessionHint,
   formatSessionTitle,
   formatTransportLabel,
 } from "./device-display";
-import { formatConnectedDuration, summarizePermissions } from "./scope-summary";
+import { summarizePermissions } from "./scope-summary";
+import { StatusDot, type StatusDotTone } from "./status-dot";
 import { DaemonPasswordSheet } from "./daemon-password-sheet";
+import {
+  ProtectionRows,
+  SharedAccessSection,
+  TurnOnProtectionSheet,
+  YourAccountSection,
+  buildDevicesScreenModel,
+  useAccessActions,
+  useDaemonAccess,
+  type AccountView,
+  type DevicesScreenModel,
+} from "./access";
 
 const UPDATES_DOCS_URL = "https://paseo.sh/docs/updates";
 const RELATIVE_TIME_REFRESH_MS = 60_000;
-
-type StatusDotTone = "online" | "warning" | "error" | "offline";
-
-function StatusDot({ tone }: { tone: StatusDotTone }) {
-  return (
-    <View style={styles.dotSlot}>
-      <View
-        style={[
-          styles.dot,
-          tone === "online" && styles.dotOnline,
-          tone === "warning" && styles.dotWarning,
-          tone === "error" && styles.dotError,
-          tone === "offline" && styles.dotOffline,
-        ]}
-      />
-    </View>
-  );
-}
 
 const STATUS_DOTS: Record<StatusDotTone, React.ReactNode> = {
   online: <StatusDot tone="online" />,
@@ -112,20 +107,6 @@ function AccessDetailRow({
       </View>
     </SettingsRow>
   );
-}
-
-function formatDurationLabel(
-  isoTimestamp: string | null | undefined,
-  nowMs: number,
-  t: TFunction,
-): string | null {
-  if (!isoTimestamp) return null;
-  const duration = formatConnectedDuration(isoTimestamp, nowMs);
-  if (!duration) return null;
-  if (duration.kind === "just_now") return t("devices.time.justNow");
-  if (duration.kind === "minutes") return t("devices.time.minutesAgo", { count: duration.count });
-  if (duration.kind === "hours") return t("devices.time.hoursAgo", { count: duration.count });
-  return t("devices.time.daysAgo", { count: duration.count });
 }
 
 function ConnectedClientRow({
@@ -419,6 +400,7 @@ function useOutboundHosts(serverId: string, enabled: boolean): HostDirectory | n
 }
 
 const EMPTY_SESSIONS: readonly DaemonSessionSummary[] = [];
+const EMPTY_HOSTS: readonly HostSummary[] = [];
 
 function ConnectedClientsCardBody({
   isOnline,
@@ -499,10 +481,13 @@ function DevicesAccessSection({
   serverId,
   isOnline,
   serverInfo,
+  children,
 }: {
   serverId: string;
   isOnline: boolean;
   serverInfo: DaemonServerInfo | null;
+  /** Rows above the password row, such as the protection switches. */
+  children?: React.ReactNode;
 }) {
   const { t } = useTranslation();
   const [passwordSheetMode, setPasswordSheetMode] = useState<"set" | "change" | null>(null);
@@ -521,8 +506,9 @@ function DevicesAccessSection({
     !serverInfo?.permissions ||
     (serverInfo.permissions.includes("daemon.manage") &&
       serverInfo.permissions.includes("access.manage"));
+  const showPassword = supportsPasswordManagement && canManagePassword;
 
-  if (!isOnline || !supportsPasswordManagement || !canManagePassword) {
+  if (!isOnline || (!showPassword && !children)) {
     return null;
   }
 
@@ -543,28 +529,98 @@ function DevicesAccessSection({
     <>
       <SettingsSection title={t("devices.access.title")}>
         <SettingsCard testID="devices-access-card">
-          <SettingsDetailRow
-            label={t("devices.access.passwordLabel")}
-            summary={passwordSummary}
-            hint={passwordHint}
-            disabled={passwordManagedByEnv}
-            onPress={handleOpenPasswordSheet}
-            testID="devices-password-row"
-          />
+          {children}
+          {showPassword ? (
+            <SettingsDetailRow
+              label={t("devices.access.passwordLabel")}
+              summary={passwordSummary}
+              hint={passwordHint}
+              disabled={passwordManagedByEnv}
+              onPress={handleOpenPasswordSheet}
+              testID="devices-password-row"
+            />
+          ) : null}
         </SettingsCard>
       </SettingsSection>
-      <DaemonPasswordSheet
-        serverId={serverId}
-        visible={passwordSheetMode !== null}
-        initialMode={passwordSheetMode ?? "set"}
-        onClose={handleClosePasswordSheet}
-      />
+      {showPassword ? (
+        <DaemonPasswordSheet
+          serverId={serverId}
+          visible={passwordSheetMode !== null}
+          initialMode={passwordSheetMode ?? "set"}
+          onClose={handleClosePasswordSheet}
+        />
+      ) : null}
     </>
   );
 }
 
-export function ConnectedDevicesView({ serverId }: { serverId: string }) {
+function ConnectedHostsSection({
+  inboundDaemons,
+  outboundHosts,
+  routedByHostSessionId,
+  nowMs,
+}: {
+  inboundDaemons: readonly DaemonSessionSummary[];
+  outboundHosts: readonly HostSummary[];
+  routedByHostSessionId: ReadonlyMap<string, DaemonSessionSummary[]>;
+  nowMs: number;
+}) {
   const { t } = useTranslation();
+  return (
+    <SettingsSection title={t("devices.hosts.title")}>
+      <SettingsCard testID="devices-connected-hosts-card">
+        {inboundDaemons.map((daemon) => (
+          <InboundDaemonRow
+            key={daemon.sessionId}
+            daemon={daemon}
+            routedSessions={routedByHostSessionId.get(daemon.sessionId) ?? EMPTY_SESSIONS}
+            nowMs={nowMs}
+          />
+        ))}
+        {outboundHosts.map((host) => (
+          <OutboundHostRow key={host.registrationId} host={host} nowMs={nowMs} />
+        ))}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+function AccountsLoadRow({
+  state,
+}: {
+  state: { status: "loading" } | { status: "error"; message: string };
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsSection title={t("devices.access.title")}>
+      <SettingsCard testID="devices-access-card">
+        {state.status === "loading" ? (
+          <SettingsRow label={t("devices.access.loading")} />
+        ) : (
+          <SettingsRow label={t("devices.access.loadError")} error={state.message} />
+        )}
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+interface DevicesData {
+  serverId: string;
+  nowMs: number;
+  isOnline: boolean;
+  serverInfo: DaemonServerInfo | null;
+  daemonAccounts: boolean;
+  supportsConnectedClients: boolean;
+  canViewClients: boolean;
+  clientsState: ConnectedClientsLoadState;
+  connectedClients: readonly DaemonSessionSummary[];
+  inboundDaemons: readonly DaemonSessionSummary[];
+  hostNameBySessionId: ReadonlyMap<string, string | null>;
+  routedByHostSessionId: ReadonlyMap<string, DaemonSessionSummary[]>;
+  outboundHosts: readonly HostSummary[];
+}
+
+function useDevicesData(serverId: string): DevicesData {
   const nowMs = useMinuteTick();
   const connectionStatus = useHostRuntimeSnapshot(serverId)?.connectionStatus;
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
@@ -573,6 +629,7 @@ export function ConnectedDevicesView({ serverId }: { serverId: string }) {
   // COMPAT(connectedClients): added in v0.19.0, remove gate after 2027-06-01.
   const supportsConnectedClients = serverInfo?.features?.connectedClients === true;
   const supportsConnectedHosts = serverInfo?.features?.connectedHosts === true;
+  const daemonAccounts = serverInfo?.features?.daemonAccounts === true;
   const canViewClients =
     !serverInfo?.permissions || serverInfo.permissions.includes("access.manage");
 
@@ -607,72 +664,198 @@ export function ConnectedDevicesView({ serverId }: { serverId: string }) {
     return grouped;
   }, [sessions]);
 
-  const outboundHosts = outboundDirectory?.hosts ?? [];
-  const hasConnectedHosts = inboundDaemons.length > 0 || outboundHosts.length > 0;
+  return {
+    serverId,
+    nowMs,
+    isOnline,
+    serverInfo,
+    daemonAccounts,
+    supportsConnectedClients,
+    canViewClients,
+    clientsState,
+    connectedClients,
+    inboundDaemons,
+    hostNameBySessionId,
+    routedByHostSessionId,
+    outboundHosts: outboundDirectory?.hosts ?? EMPTY_HOSTS,
+  };
+}
 
+function ConnectedClientsSection({ data }: { data: DevicesData }) {
+  const { t } = useTranslation();
+  return (
+    <SettingsSection title={t("devices.connected.title")}>
+      <SettingsCard testID="devices-connected-clients-card">
+        <ConnectedClientsCardBody
+          isOnline={data.isOnline}
+          hasServerInfo={Boolean(data.serverInfo)}
+          supportsConnectedClients={data.supportsConnectedClients}
+          canViewClients={data.canViewClients}
+          clientsState={data.clientsState}
+          connectedClients={data.connectedClients}
+          hostNameBySessionId={data.hostNameBySessionId}
+          nowMs={data.nowMs}
+        />
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
+
+function HostsSectionIfAny({ data }: { data: DevicesData }) {
+  const hasConnectedHosts = data.inboundDaemons.length > 0 || data.outboundHosts.length > 0;
+  if (!data.isOnline || !hasConnectedHosts) return null;
+  return (
+    <ConnectedHostsSection
+      inboundDaemons={data.inboundDaemons}
+      outboundHosts={data.outboundHosts}
+      routedByHostSessionId={data.routedByHostSessionId}
+      nowMs={data.nowMs}
+    />
+  );
+}
+
+/** The Devices screen of a daemon that has no accounts. */
+function LegacyDevicesView({ data }: { data: DevicesData }) {
   return (
     <View>
-      <DevicesAccessSection serverId={serverId} isOnline={isOnline} serverInfo={serverInfo} />
-
-      <SettingsSection title={t("devices.connected.title")}>
-        <SettingsCard testID="devices-connected-clients-card">
-          <ConnectedClientsCardBody
-            isOnline={isOnline}
-            hasServerInfo={Boolean(serverInfo)}
-            supportsConnectedClients={supportsConnectedClients}
-            canViewClients={canViewClients}
-            clientsState={clientsState}
-            connectedClients={connectedClients}
-            hostNameBySessionId={hostNameBySessionId}
-            nowMs={nowMs}
-          />
-        </SettingsCard>
-      </SettingsSection>
-
-      {isOnline && hasConnectedHosts ? (
-        <SettingsSection title={t("devices.hosts.title")}>
-          <SettingsCard testID="devices-connected-hosts-card">
-            {inboundDaemons.map((daemon) => (
-              <InboundDaemonRow
-                key={daemon.sessionId}
-                daemon={daemon}
-                routedSessions={routedByHostSessionId.get(daemon.sessionId) ?? EMPTY_SESSIONS}
-                nowMs={nowMs}
-              />
-            ))}
-            {outboundHosts.map((host) => (
-              <OutboundHostRow key={host.registrationId} host={host} nowMs={nowMs} />
-            ))}
-          </SettingsCard>
-        </SettingsSection>
-      ) : null}
+      <DevicesAccessSection
+        serverId={data.serverId}
+        isOnline={data.isOnline}
+        serverInfo={data.serverInfo}
+      />
+      <ConnectedClientsSection data={data} />
+      <HostsSectionIfAny data={data} />
     </View>
   );
 }
 
+function AccountsDevicesView({
+  data,
+  onAddDeviceForAccount,
+}: {
+  data: DevicesData;
+  onAddDeviceForAccount?: (account: AccountView) => void;
+}) {
+  const { t } = useTranslation();
+  const { serverId, serverInfo, isOnline, nowMs } = data;
+  const access = useDaemonAccess(serverId, isOnline);
+  const actions = useAccessActions(access);
+  const hostLabel = useHosts().find((host) => host.serverId === serverId)?.label ?? null;
+  const [turnOnProtectionOpen, setTurnOnProtectionOpen] = useState(false);
+  const handleRequestTurnOn = useCallback(() => setTurnOnProtectionOpen(true), []);
+  const handleCloseTurnOn = useCallback(() => setTurnOnProtectionOpen(false), []);
+  const { turnOnProtection } = actions;
+  const handleConfirmTurnOn = useCallback(async () => {
+    await turnOnProtection();
+    setTurnOnProtectionOpen(false);
+  }, [turnOnProtection]);
+
+  const model = useMemo<DevicesScreenModel | null>(() => {
+    if (access.state.status !== "ready") return null;
+    return buildDevicesScreenModel({
+      daemonAccounts: true,
+      serverPermissions: serverInfo?.permissions,
+      policy: access.state.policy,
+      currentAccount: access.state.currentAccount,
+      accounts: access.state.accounts,
+      invitations: access.state.invitations,
+      liveSessions: data.canViewClients ? data.connectedClients : EMPTY_SESSIONS,
+      currentDevicePublicKeyB64: access.currentDevicePublicKeyB64,
+      nowMs,
+    });
+  }, [
+    access.currentDevicePublicKeyB64,
+    access.state,
+    data.canViewClients,
+    data.connectedClients,
+    nowMs,
+    serverInfo?.permissions,
+  ]);
+
+  if (!isOnline) {
+    return <LegacyDevicesView data={data} />;
+  }
+  if (access.state.status !== "ready") {
+    return (
+      <View>
+        <AccountsLoadRow state={access.state} />
+      </View>
+    );
+  }
+  if (!model) return null;
+
+  switch (model.mode) {
+    case "legacy":
+      return <LegacyDevicesView data={data} />;
+    case "collaborator":
+      return (
+        <View>
+          <YourAccountSection account={model.yourAccount} nowMs={nowMs} actions={actions} />
+        </View>
+      );
+    case "owner_open":
+      return (
+        <View>
+          <DevicesAccessSection serverId={serverId} isOnline={isOnline} serverInfo={serverInfo}>
+            <ProtectionRows
+              protectionOn={false}
+              relayRequiresAuth={model.relayRequiresAuth}
+              actions={actions}
+              onRequestTurnOn={handleRequestTurnOn}
+            />
+          </DevicesAccessSection>
+          <ConnectedClientsSection data={data} />
+          <HostsSectionIfAny data={data} />
+          <TurnOnProtectionSheet
+            visible={turnOnProtectionOpen}
+            hostName={hostLabel ?? serverInfo?.hostname ?? t("devices.hosts.unnamed")}
+            impact={model.protectionImpact}
+            onConfirm={handleConfirmTurnOn}
+            onClose={handleCloseTurnOn}
+          />
+        </View>
+      );
+    case "owner_protected":
+      return (
+        <View>
+          <DevicesAccessSection serverId={serverId} isOnline={isOnline} serverInfo={serverInfo}>
+            <ProtectionRows
+              protectionOn
+              relayRequiresAuth={null}
+              actions={actions}
+              onRequestTurnOn={handleRequestTurnOn}
+            />
+          </DevicesAccessSection>
+          <YourAccountSection account={model.yourAccount} nowMs={nowMs} actions={actions} />
+          <SharedAccessSection
+            accounts={model.sharedAccounts}
+            invitations={model.pendingInvitations}
+            nowMs={nowMs}
+            actions={actions}
+            onAddDeviceForAccount={onAddDeviceForAccount}
+          />
+          <HostsSectionIfAny data={data} />
+        </View>
+      );
+  }
+}
+
+export function ConnectedDevicesView({
+  serverId,
+  onAddDeviceForAccount,
+}: {
+  serverId: string;
+  /** Offers "Add device" on shared accounts when the caller can handle it. */
+  onAddDeviceForAccount?: (account: AccountView) => void;
+}) {
+  const data = useDevicesData(serverId);
+  if (!data.daemonAccounts) {
+    return <LegacyDevicesView data={data} />;
+  }
+  return <AccountsDevicesView data={data} onAddDeviceForAccount={onAddDeviceForAccount} />;
+}
+
 const styles = StyleSheet.create((theme) => ({
-  dotSlot: {
-    width: 10,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  dot: {
-    width: 7,
-    height: 7,
-    borderRadius: theme.borderRadius.full,
-  },
-  dotOnline: {
-    backgroundColor: theme.colors.statusDotSuccess,
-  },
-  dotWarning: {
-    backgroundColor: theme.colors.statusDotWarning,
-  },
-  dotError: {
-    backgroundColor: theme.colors.statusDotDanger,
-  },
-  dotOffline: {
-    backgroundColor: theme.colors.foregroundExtraMuted,
-  },
   scopePills: {
     flexDirection: "row",
     flexWrap: "wrap",
