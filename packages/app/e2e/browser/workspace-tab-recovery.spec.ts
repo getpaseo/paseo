@@ -459,7 +459,7 @@ test.describe("tab recovery reconciliation", () => {
       await selectWorkspaceAgentTab(page, agentTarget.id);
 
       gate.holdNextClientRequest("archive_agent_request");
-      await pressShortcutsWithinArchiveGrace(page, [CLOSE_WEB_SHORTCUT]);
+      await page.keyboard.press(CLOSE_WEB_SHORTCUT);
       await gate.waitForHeldClientRequest();
 
       await page.keyboard.press(REOPEN_WEB_SHORTCUT);
