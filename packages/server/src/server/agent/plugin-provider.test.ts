@@ -4850,7 +4850,7 @@ lines.on("line", (line) => {
               sessionId: "child-1",
               parentSessionId: context.sessionId,
               toolCallId: "spawn-1",
-              capabilities: [],
+              capabilities: ["session.subsession"],
               restoration: "parent",
               title: "Researcher",
               description: "Find docs",
