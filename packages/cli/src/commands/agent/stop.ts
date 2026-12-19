@@ -46,9 +46,21 @@ export async function runStopCommand(
   options: AgentStopOptions,
   _command: Command,
 ): Promise<AgentStopResult> {
+  return stopAgents(id, options, connectToDaemon);
+}
+
+export async function stopAgents(
+  id: string | undefined,
+  options: AgentStopOptions,
+  connect: (
+    options: Parameters<typeof connectToDaemon>[0],
+  ) => Promise<
+    AgentLookupClient & { cancelAgent(id: string): Promise<void> } & { close(): Promise<void> }
+  >,
+): Promise<AgentStopResult> {
   const selection = parseAgentSelection("stop", id, options);
 
-  const client = await connectToDaemon({ target: options.daemonTarget });
+  const client = await connect({ target: options.daemonTarget });
 
   try {
     const runningIds = await runningAgentIds(client, selection);
@@ -99,7 +111,7 @@ export async function runStopCommand(
   }
 }
 
-export async function runningAgentIds(
+async function runningAgentIds(
   client: AgentLookupClient,
   selection: ReturnType<typeof parseAgentSelection>,
 ) {

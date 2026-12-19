@@ -1,18 +1,55 @@
 import { expect, it } from "vitest";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type { AgentLookupClient } from "../utils/agent-directory.js";
-import { runningAgentIds } from "./agent/stop.js";
-import { worktreeAgents } from "./worktree/ls.js";
+import { stopAgents } from "./agent/stop.js";
+import { listWorktrees } from "./worktree/ls.js";
 
-function directory(): AgentLookupClient {
-  const agents = [
-    { id: "outside", cwd: "/other", status: "running" },
-    { id: "z-agent", cwd: "/topic", status: "running" },
-    { id: "a-agent", cwd: "/topic", status: "idle" },
-    { id: "updated", cwd: "/other", status: "idle", updatedAt: "2026-01-03" },
-    { id: "archive", cwd: "/old", status: "closed", archivedAt: "2026-01-02" },
-  ].map((agent) => Object.assign({ updatedAt: "2026-01-01" }, agent) as AgentSnapshotPayload);
-  return {
+const daemonTarget = { kind: "endpoint" as const, host: "example.test:12345" };
+function directory() {
+  const cancelled: string[] = [];
+  const defaults = {
+    provider: "codex",
+    title: null,
+    archivedAt: null,
+    updatedAt: "2026-01-01",
+    model: null,
+    lastUserMessageAt: null,
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+
+    capabilities: {
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: false,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+    },
+  } satisfies Partial<AgentSnapshotPayload>;
+  const agents: AgentSnapshotPayload[] = [
+    { ...defaults, createdAt: "2025-12-05", id: "outside", cwd: "/other", status: "running" },
+    { ...defaults, createdAt: "2025-12-04", id: "z-agent", cwd: "/topic", status: "running" },
+    { ...defaults, createdAt: "2025-12-03", id: "a-agent", cwd: "/topic", status: "idle" },
+    {
+      ...defaults,
+      createdAt: "2025-12-02",
+      id: "updated",
+      cwd: "/other",
+      status: "idle",
+      updatedAt: "2026-01-03",
+    },
+    {
+      ...defaults,
+      createdAt: "2025-12-01",
+      id: "archive",
+      cwd: "/old",
+      status: "closed",
+      archivedAt: "2026-01-02",
+    },
+  ];
+  const lookup: AgentLookupClient = {
     async fetchAgent({ agentId }) {
       const agent = agents.find((a) => a.id === agentId);
       return agent ? { agent } : null;
@@ -30,25 +67,45 @@ function directory(): AgentLookupClient {
       };
     },
   };
+  return {
+    cancelled,
+    connect: async () => ({
+      ...lookup,
+      async close() {},
+      async cancelAgent(id: string) {
+        cancelled.push(id);
+      },
+      async getPaseoWorktreeList() {
+        return {
+          worktrees: ["topic", "other", "old"].map((branchName) => ({
+            branchName,
+            worktreePath: "/" + branchName,
+          })),
+        };
+      },
+    }),
+  };
 }
-
-it("selects running agents across pages and skips idle agents in scope", async () => {
-  expect(await runningAgentIds(directory(), { kind: "all" })).toEqual(["outside", "z-agent"]);
-  expect(await runningAgentIds(directory(), { kind: "cwd", cwd: "/topic" })).toEqual(["z-agent"]);
+it.each([
+  { options: { all: true }, ids: ["outside", "z-agent"] },
+  { options: { cwd: "/topic" }, ids: ["z-agent"] },
+])("interrupts running agents across pages for $options", async ({ options, ids }) => {
+  const { connect, cancelled } = directory();
+  const result = await stopAgents(undefined, { daemonTarget, ...options }, connect);
+  expect(cancelled).toEqual(ids);
+  expect(result.data).toEqual({ stoppedCount: ids.length, agentIds: ids });
 });
-
 it("leaves an idle agent alone by ID", async () => {
-  expect(await runningAgentIds(directory(), { kind: "id", id: "a-agent" })).toEqual([]);
+  const { connect, cancelled } = directory();
+  const result = await stopAgents("a-agent", { daemonTarget }, connect);
+  expect(cancelled).toEqual([]);
+  expect(result.data).toEqual({ stoppedCount: 0, agentIds: [] });
 });
-
-it("includes archived agents on later pages", async () => {
-  expect((await worktreeAgents(directory())).get("/old")).toBe("archive");
-});
-
-it("keeps the last ID in directory order when update times tie", async () => {
-  expect((await worktreeAgents(directory())).get("/topic")).toBe("z-agent");
-});
-
-it("preserves update order on shared paths", async () => {
-  expect((await worktreeAgents(directory())).get("/other")).toBe("outside");
+it("lists archived agents and preserves update and ID order on shared paths", async () => {
+  const result = await listWorktrees({ daemonTarget, cwd: "/repo" }, directory().connect);
+  expect(result.data).toMatchObject([
+    { branch: "topic", agent: "z-agent" },
+    { branch: "other", agent: "outside" },
+    { branch: "old", agent: "archive" },
+  ]);
 });

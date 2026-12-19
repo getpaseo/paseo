@@ -41,8 +41,22 @@ export async function runLsCommand(
   options: WorktreeLsOptions,
   _command: Command,
 ): Promise<WorktreeLsResult> {
+  return listWorktrees(options, connectToDaemon);
+}
+
+export async function listWorktrees(
+  options: WorktreeLsOptions,
+  connect: (options: Parameters<typeof connectToDaemon>[0]) => Promise<
+    AgentDirectoryClient & {
+      getPaseoWorktreeList(options: { cwd: string }): Promise<{
+        error?: { message: string } | null;
+        worktrees: { worktreePath: string; branchName?: string | null }[];
+      }>;
+    } & { close(): Promise<void> }
+  >,
+): Promise<WorktreeLsResult> {
   const cwd = resolveRepositoryDirectory(options);
-  const client = await connectToDaemon({ target: options.daemonTarget });
+  const client = await connect({ target: options.daemonTarget });
 
   try {
     const worktreeAgentMap = await worktreeAgents(client);
@@ -88,7 +102,7 @@ export async function runLsCommand(
   }
 }
 
-export async function worktreeAgents(client: AgentDirectoryClient) {
+async function worktreeAgents(client: AgentDirectoryClient) {
   const agents = await fetchAllAgents(client, { filter: { includeArchived: true } });
 
   // Restore the directory's update order before resolving shared worktree paths.
