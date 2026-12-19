@@ -2156,6 +2156,20 @@ export const ru: TranslationResources = {
       hostDisconnected: "Хост не подключён",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Изменить",
+      title: "Изменить профиль",
+      name: "Имя",
+      avatar: "Аватар",
+      chooseImage: "Выбрать изображение",
+      useInitials: "Использовать инициалы",
+      save: "Сохранить изменения",
+      saved: "Профиль обновлён",
+      imageUnsupported: "Используйте изображение PNG, JPEG, GIF, WebP или ICO",
+      imageTooLarge: "Размер изображения не должен превышать 512 КБ",
+    },
+  },
   devices: {
     title: "Устройства",
     waysToConnect: "Способы подключения",

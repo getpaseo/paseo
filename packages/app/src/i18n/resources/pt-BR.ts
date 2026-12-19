@@ -2143,6 +2143,20 @@ export const ptBR: TranslationResources = {
       hostDisconnected: "Host não está conectado",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Editar",
+      title: "Editar perfil",
+      name: "Nome",
+      avatar: "Avatar",
+      chooseImage: "Escolher imagem",
+      useInitials: "Usar iniciais",
+      save: "Salvar alterações",
+      saved: "Perfil atualizado",
+      imageUnsupported: "Use uma imagem PNG, JPEG, GIF, WebP ou ICO",
+      imageTooLarge: "A imagem deve ter 512 KB ou menos",
+    },
+  },
   devices: {
     title: "Dispositivos",
     waysToConnect: "Formas de conexão",

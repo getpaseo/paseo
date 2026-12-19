@@ -2176,6 +2176,20 @@ export const fr: TranslationResources = {
       hostDisconnected: "L’hôte n’est pas connecté",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Modifier",
+      title: "Modifier le profil",
+      name: "Nom",
+      avatar: "Avatar",
+      chooseImage: "Choisir une image",
+      useInitials: "Utiliser les initiales",
+      save: "Enregistrer",
+      saved: "Profil mis à jour",
+      imageUnsupported: "Utilisez une image PNG, JPEG, GIF, WebP ou ICO",
+      imageTooLarge: "L’image doit faire 512 Ko maximum",
+    },
+  },
   devices: {
     title: "Appareils",
     waysToConnect: "Moyens de connexion",

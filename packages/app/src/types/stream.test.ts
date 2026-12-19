@@ -157,6 +157,46 @@ describe("plugin timeline rows", () => {
   });
 });
 
+describe("user message author", () => {
+  const author = { accountId: "alex", label: "Alex", avatarRevision: "custom:1" };
+
+  it("is kept when a prompt arrives from the timeline", () => {
+    const result = applyStreamEvent({
+      tail: [],
+      head: [],
+      event: {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "user_message", text: "hi", messageId: "m1", author },
+      },
+      timestamp: new Date("2026-08-15T10:00:01Z"),
+    });
+
+    expect(result.tail).toMatchObject([{ kind: "user_message", author }]);
+  });
+
+  it("is added to the sender's own pending prompt when the host confirms it", () => {
+    const pending = createUserMessage({
+      clientMessageId: "c1",
+      text: "hi",
+      timestamp: new Date("2026-08-15T10:00:00Z"),
+    });
+
+    const result = applyStreamEvent({
+      tail: [pending],
+      head: [],
+      event: {
+        type: "timeline",
+        provider: "codex",
+        item: { type: "user_message", text: "hi", clientMessageId: "c1", messageId: "m1", author },
+      },
+      timestamp: new Date("2026-08-15T10:00:01Z"),
+    });
+
+    expect(result.tail).toMatchObject([{ kind: "user_message", clientMessageId: "c1", author }]);
+  });
+});
+
 describe("user message identity", () => {
   it("adopts canonical turn membership on an optimistic user message", () => {
     const optimistic = createUserMessage({

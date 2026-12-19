@@ -1,6 +1,6 @@
 import { AppearanceText } from "@/appearance/text";
 import { useDisclosureHold } from "@/agent-stream/disclosure";
-import { MessagePreview, MessageSender } from "@/components/user-message";
+import { MessageAuthor, MessagePreview, MessageSender } from "@/components/user-message";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { TurnMetricsButton } from "@/components/turn-metrics";
@@ -96,6 +96,13 @@ interface UserMessageProps {
   /** The timeline item's id, which keeps the message's expanded state. */
   itemId: string;
   sender?: AgentMessage["sender"];
+  /**
+   * Names the human who wrote the prompt above its bubble; absent when the thread is solo. Flat
+   * values rather than one object, so a row that did not change stays memoized.
+   */
+  authorAccountId?: string;
+  authorLabel?: string;
+  authorAvatarRevision?: string | null;
   serverId?: string;
   agentId?: string;
   messageId?: string;
@@ -388,6 +395,9 @@ function useAttachmentPreviewStyle(hasText: boolean) {
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
+  authorAccountId,
+  authorLabel,
+  authorAvatarRevision = null,
   serverId,
   agentId,
   messageId,
@@ -466,6 +476,12 @@ export const UserMessage = memo(function UserMessage({
         onPointerLeave={handlePointerLeave}
       >
         {sender ? <MessageSender sender={sender} serverId={serverId} /> : null}
+        <MessageAuthor
+          serverId={serverId}
+          accountId={authorAccountId}
+          label={authorLabel}
+          avatarRevision={authorAvatarRevision}
+        />
         <View style={userMessageStylesheet.bubble}>
           <MessagePreview itemId={itemId}>
             <UserMessageAttachments

@@ -2134,6 +2134,20 @@ export const ko: TranslationResources = {
       hostDisconnected: "호스트가 연결되어 있지 않습니다",
     },
   },
+  accounts: {
+    profile: {
+      edit: "편집",
+      title: "프로필 편집",
+      name: "이름",
+      avatar: "아바타",
+      chooseImage: "이미지 선택",
+      useInitials: "이니셜 사용",
+      save: "변경 사항 저장",
+      saved: "프로필을 업데이트했습니다",
+      imageUnsupported: "PNG, JPEG, GIF, WebP 또는 ICO 이미지를 사용하세요",
+      imageTooLarge: "이미지는 512KB 이하여야 합니다",
+    },
+  },
   devices: {
     title: "기기",
     waysToConnect: "연결 방법",

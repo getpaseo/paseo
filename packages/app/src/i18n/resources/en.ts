@@ -2137,6 +2137,20 @@ export const en = {
       hostDisconnected: "Host is not connected",
     },
   },
+  accounts: {
+    profile: {
+      edit: "Edit",
+      title: "Edit profile",
+      name: "Name",
+      avatar: "Avatar",
+      chooseImage: "Choose image",
+      useInitials: "Use initials",
+      save: "Save changes",
+      saved: "Profile updated",
+      imageUnsupported: "Use a PNG, JPEG, GIF, WebP or ICO image",
+      imageTooLarge: "Image must be 512 KB or smaller",
+    },
+  },
   devices: {
     title: "Devices",
     waysToConnect: "Ways to connect",

@@ -2130,6 +2130,20 @@ export const ja: TranslationResources = {
       hostDisconnected: "ホストが接続されていません",
     },
   },
+  accounts: {
+    profile: {
+      edit: "編集",
+      title: "プロフィールを編集",
+      name: "名前",
+      avatar: "アバター",
+      chooseImage: "画像を選択",
+      useInitials: "イニシャルを使用",
+      save: "変更を保存",
+      saved: "プロフィールを更新しました",
+      imageUnsupported: "PNG、JPEG、GIF、WebP、ICO の画像を選択してください",
+      imageTooLarge: "画像は 512 KB 以下にしてください",
+    },
+  },
   devices: {
     title: "デバイス",
     waysToConnect: "接続方法",

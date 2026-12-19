@@ -5,7 +5,7 @@ import {
 } from "@getpaseo/protocol/access";
 import { composeInviteLinks, type DirectEndpoint } from "@getpaseo/protocol/invite-links";
 import { describeInviteExpiry, type InviteExpiry } from "./model";
-import { messageOf } from "./message-of";
+import { messageOf } from "@/accounts";
 
 /**
  * The `+ Pair or invite` form: who the invite is for, how they reach this host, and the link that
