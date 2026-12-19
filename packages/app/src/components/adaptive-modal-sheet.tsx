@@ -730,6 +730,9 @@ export function getCompactSheetKeyboardBehavior(
  * compact screen shows a bottom sheet and a wide one a centered dialog, on every platform. Wherever
  * there is no DOM to portal into, and for every bottom sheet, the host is the app-wide sheet stack:
  * a dialog rendered into a root-owned native modal cannot present over another native dialog.
+ *
+ * `back` is what a Back press does when the header has no back step of its own: a bottom sheet is
+ * dismissed where it is, while a dialog is closed through its owner so the fade can run first.
  */
 export function getDialogPresentation({
   isCompact,
@@ -737,10 +740,11 @@ export function getDialogPresentation({
 }: {
   isCompact: boolean;
   hasDom: boolean;
-}): { surface: "sheet" | "dialog"; host: "stack" | "portal" } {
+}): { surface: "sheet" | "dialog"; host: "stack" | "portal"; back: "dismiss" | "close" } {
   return {
     surface: isCompact ? "sheet" : "dialog",
     host: hasDom && !isCompact ? "portal" : "stack",
+    back: isCompact ? "dismiss" : "close",
   };
 }
 
@@ -819,7 +823,7 @@ function AdaptiveModalSheetPresentation({
   const { t } = useTranslation();
   const isCompact = useIsCompactFormFactor();
   const resolvedSnapPoints = useMemo(() => snapPoints ?? ["65%", "90%"], [snapPoints]);
-  const { surface, host } = getDialogPresentation({
+  const { surface, host, back } = getDialogPresentation({
     isCompact,
     hasDom: isWeb && typeof document !== "undefined",
   });
@@ -840,10 +844,16 @@ function AdaptiveModalSheetPresentation({
 
   const headerBack = header?.back?.onPress;
   const handleBack = useCallback(() => {
-    if (!headerBack) return false;
-    headerBack();
-    return true;
-  }, [headerBack]);
+    if (headerBack) {
+      headerBack();
+      return true;
+    }
+    if (back === "close") {
+      onClose();
+      return true;
+    }
+    return false;
+  }, [headerBack, back, onClose]);
   // A dialog fades out before it leaves. The portal reports no dismissal of its own, so the end of
   // the fade is the dismissal; a stack host reports it once the fade lets the sheet close.
   const isDialogPresent = useIsDialogPresent({

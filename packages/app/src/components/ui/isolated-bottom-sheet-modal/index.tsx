@@ -32,8 +32,8 @@ import { SheetBackdrop } from "./sheet-backdrop";
 // Gorhom animates every open, close and snap with `animationConfigs`, so zero duration removes the
 // travel. `animateOnMount` stays on: a sheet that skips its open animation starts already at the
 // open index and never reports it, and the visibility tracker only holds Android Back once it has
-// heard that index.
-const NO_MOTION = { animationConfigs: { duration: 0 } } as const;
+// heard that index. The preset sets both, so a caller's own value for either cannot undo it.
+const NO_MOTION = { animateOnMount: true, animationConfigs: { duration: 0 } } as const;
 
 type GorhomBottomSheetModalMethods = ElementRef<typeof GorhomBottomSheetModal>;
 

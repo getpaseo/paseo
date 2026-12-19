@@ -60,6 +60,11 @@ describe("getDialogPresentation", () => {
     }
   });
 
+  it("closes a dialog on Back through its owner so the fade runs, and dismisses a bottom sheet in place", () => {
+    expect(getDialogPresentation({ isCompact: false, hasDom: false }).back).toBe("close");
+    expect(getDialogPresentation({ isCompact: true, hasDom: false }).back).toBe("dismiss");
+  });
+
   it("keeps the app-wide sheet stack as the host wherever there is no DOM to portal into", () => {
     expect(getDialogPresentation({ isCompact: false, hasDom: false }).host).toBe("stack");
     expect(getDialogPresentation({ isCompact: true, hasDom: false }).host).toBe("stack");
