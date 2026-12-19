@@ -196,6 +196,146 @@ describe("session OS notification filtering", () => {
     expect(recorder.sent.map((item) => item.title)).toEqual(["Agent finished", "Command finished"]);
   });
 
+  it("does not consume the dedupe when the notification cannot be resolved, so a later resolvable call delivers", () => {
+    const recorder = createNotificationRecorder();
+    const attentionNotified = new Map<string, number>();
+    const preferences = DEFAULT_NOTIFICATION_PREFERENCES;
+    const params = makeAgentAttentionParams("permission", 7);
+
+    expect(
+      deliverAgentAttentionOsNotification({
+        serverId: "srv-1",
+        params: { ...params, notification: undefined },
+        isActivelyVisible: false,
+        session: undefined,
+        attentionNotified,
+        preferences,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(false);
+    expect(attentionNotified.has(params.agentId)).toBe(false);
+
+    expect(
+      deliverAgentAttentionOsNotification({
+        serverId: "srv-1",
+        params,
+        isActivelyVisible: false,
+        session: undefined,
+        attentionNotified,
+        preferences,
+        sendNotification: recorder.sendNotification,
+      }),
+    ).toBe(true);
+    expect(recorder.sent.map((item) => item.title)).toEqual(["Agent permission"]);
+  });
+
+  it("rolls back the dedupe when sending fails, so a retry delivers", async () => {
+    const sent: Array<{ title: string }> = [];
+    let attempts = 0;
+    const sendNotification = async (payload: { title: string }) => {
+      attempts += 1;
+      if (attempts === 1) {
+        return false;
+      }
+      sent.push(payload);
+      return true;
+    };
+    const attentionNotified = new Map<string, number>();
+    const input = {
+      serverId: "srv-1",
+      params: makeAgentAttentionParams("error", 8),
+      isActivelyVisible: false,
+      session: undefined,
+      attentionNotified,
+      preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+      sendNotification,
+    };
+
+    expect(deliverAgentAttentionOsNotification(input)).toBe(true);
+    // The send settles on a microtask; the rollback must land before a retry is deduped.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(attentionNotified.has(input.params.agentId)).toBe(false);
+
+    expect(deliverAgentAttentionOsNotification(input)).toBe(true);
+    expect(attempts).toBe(2);
+    expect(sent).toEqual([expect.objectContaining({ title: "Agent error" })]);
+  });
+
+  it("rolls back the dedupe when sending rejects, so a retry delivers", async () => {
+    const sent: Array<{ title: string }> = [];
+    let attempts = 0;
+    const sendNotification = async (payload: { title: string }) => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new Error("os notification failed");
+      }
+      sent.push(payload);
+      return true;
+    };
+    const attentionNotified = new Map<string, number>();
+    const input = {
+      serverId: "srv-1",
+      params: makeAgentAttentionParams("permission", 9),
+      isActivelyVisible: false,
+      session: undefined,
+      attentionNotified,
+      preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+      sendNotification,
+    };
+
+    expect(deliverAgentAttentionOsNotification(input)).toBe(true);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(attentionNotified.has(input.params.agentId)).toBe(false);
+
+    expect(deliverAgentAttentionOsNotification(input)).toBe(true);
+    expect(attempts).toBe(2);
+    expect(sent).toEqual([expect.objectContaining({ title: "Agent permission" })]);
+  });
+
+  it("dedupes a concurrent delivery while the first send is pending and never rolls back a newer entry", async () => {
+    let resolveFirst: (delivered: boolean) => void = () => {};
+    const firstSend = new Promise<boolean>((resolve) => {
+      resolveFirst = resolve;
+    });
+    let attempts = 0;
+    const sendNotification = async () => {
+      attempts += 1;
+      return attempts === 1 ? firstSend : true;
+    };
+    const attentionNotified = new Map<string, number>();
+    const base = makeAgentAttentionParams("error", 10);
+    const laterTimestamp = new Date(new Date(base.timestamp).getTime() + 1000).toISOString();
+    const deliver = (timestamp: string) =>
+      deliverAgentAttentionOsNotification({
+        serverId: "srv-1",
+        params: { ...base, timestamp },
+        isActivelyVisible: false,
+        session: undefined,
+        attentionNotified,
+        preferences: DEFAULT_NOTIFICATION_PREFERENCES,
+        sendNotification,
+      });
+
+    // First delivery is in flight; the same timestamp is deduped without a second send.
+    expect(deliver(base.timestamp)).toBe(true);
+    expect(deliver(base.timestamp)).toBe(false);
+    expect(attempts).toBe(1);
+
+    // A newer timestamp supersedes the pending entry and delivers.
+    expect(deliver(laterTimestamp)).toBe(true);
+    expect(attempts).toBe(2);
+
+    // The first send now reports failure: its rollback must not delete the newer entry.
+    resolveFirst(false);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(attentionNotified.get(base.agentId)).toBe(new Date(laterTimestamp).getTime());
+    expect(deliver(laterTimestamp)).toBe(false);
+    expect(attempts).toBe(2);
+  });
+
   it("blocks all agent and terminal notifications when master enabled is false", () => {
     const recorder = createNotificationRecorder();
     const attentionNotified = new Map<string, number>();
