@@ -389,6 +389,24 @@ describe("toAgentPayload", () => {
     expect(stored.lastErrorAuthRequired).toBe(true);
   });
 
+  it("marks an expired Codex login on a custom provider that extends Codex", () => {
+    const lastError = "Your access token could not be refreshed. Please log out and sign in again.";
+    const agent = createManagedAgent({
+      provider: "work-codex",
+      config: { provider: "work-codex" },
+      lifecycle: "error",
+      lastError,
+    });
+
+    expect(toAgentPayload(agent).lastErrorAuthRequired).toBe(true);
+    const stored = buildStoredAgentPayload(
+      toStoredAgentRecord(agent),
+      ["work-codex"],
+      ownOptionsOnly,
+    );
+    expect(stored.lastErrorAuthRequired).toBe(true);
+  });
+
   it("strips MCP metadata from stored wire payloads while preserving private persistence", () => {
     const record = toStoredAgentRecord(
       createManagedAgent({

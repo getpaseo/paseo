@@ -1,4 +1,3 @@
-import { ANTIGRAVITY_LOGIN } from "./provider-login/login-definitions.js";
 import { randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -83,6 +82,7 @@ import {
   sanitizeProviderEnvOverlay,
   type ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
+import { ANTIGRAVITY_LOGIN } from "./provider-login/login-definitions.js";
 import { ImportedHistory } from "./provider-session-import.js";
 import { readPluginOptionState } from "./plugin-provider-options.js";
 import {
