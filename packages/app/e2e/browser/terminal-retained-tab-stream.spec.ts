@@ -42,6 +42,76 @@ async function terminalAttachOverlayWasSeen(page: Page): Promise<boolean> {
   });
 }
 
+const SCROLLBACK_LIMIT = 10_000;
+// libghostty-vt prunes scrollback a memory page at a time, so a full 10k buffer keeps >= 9,500 lines
+// (matching packages/server/src/terminal/headless-terminal.test.ts).
+const GHOSTTY_RETAINED_FLOOR = 9_500;
+const HISTORY_PAYLOAD_PATTERN =
+  /history-(\d{4,5})界🙂 payload-abcdefghijklmnopqrstuvwxyz0123456789/g;
+
+async function readRestoredHistory(
+  page: Page,
+  markers: readonly string[],
+): Promise<{
+  text: string;
+  rows: number;
+  markerStyles: Array<{ marker: string; isRedPalette: boolean }>;
+}> {
+  return page.evaluate((targetMarkers) => {
+    const term = (
+      window as Window & {
+        __paseoTerminal?: {
+          rows: number;
+          buffer: {
+            active: {
+              length: number;
+              getLine: (index: number) => {
+                translateToString: (trim: boolean) => string;
+                getCell: (col: number) =>
+                  | {
+                      isFgPalette: () => boolean;
+                      getFgColor: () => number;
+                    }
+                  | undefined;
+              } | null;
+            };
+          };
+        };
+      }
+    ).__paseoTerminal;
+    if (!term) {
+      throw new Error("__paseoTerminal not available");
+    }
+    const buffer = term.buffer.active;
+    const lines: string[] = [];
+    const markerStylesByMarker = new Map<string, { isRedPalette: boolean }>();
+    for (let i = 0; i < buffer.length; i++) {
+      const line = buffer.getLine(i);
+      if (!line) {
+        continue;
+      }
+      const text = line.translateToString(true);
+      lines.push(text);
+      for (const marker of targetMarkers) {
+        if (text.includes(marker)) {
+          const cell = line.getCell(0);
+          markerStylesByMarker.set(marker, {
+            isRedPalette: Boolean(cell?.isFgPalette() && cell.getFgColor() === 1),
+          });
+        }
+      }
+    }
+    return {
+      text: lines.join("\n"),
+      rows: term.rows,
+      markerStyles: targetMarkers.map((marker) => ({
+        marker,
+        isRedPalette: markerStylesByMarker.get(marker)?.isRedPalette ?? false,
+      })),
+    };
+  }, markers);
+}
+
 test.describe("retained terminal tab streams", () => {
   let harness: TerminalE2EHarness;
 
@@ -70,18 +140,23 @@ test.describe("retained terminal tab streams", () => {
     expect(await terminalAttachOverlayWasSeen(page)).toBe(false);
   });
 
-  for (const { count, retainedMarker } of [
-    { count: 3000, retainedMarker: "history-0001界🙂" },
-    { count: 12050, retainedMarker: "history-3000界🙂" },
+  for (const { count, retainedMarker, minLines, minFirstLine } of [
+    { count: 3000, retainedMarker: "history-0001界🙂", minLines: 3000, minFirstLine: 1 },
+    {
+      count: 12050,
+      retainedMarker: "history-3000界🙂",
+      minLines: GHOSTTY_RETAINED_FLOOR,
+      minFirstLine: 2,
+    },
   ]) {
     test(`reattach restores retained styled Unicode history from ${count} lines`, async ({
       page,
     }) => {
-      await page.addInitScript(() => {
+      await page.addInitScript((limit) => {
         const key = "@paseo:app-settings";
         const settings = JSON.parse(localStorage.getItem(key) ?? "{}");
-        localStorage.setItem(key, JSON.stringify({ ...settings, terminalScrollbackLines: 10000 }));
-      });
+        localStorage.setItem(key, JSON.stringify({ ...settings, terminalScrollbackLines: limit }));
+      }, SCROLLBACK_LIMIT);
       const terminal = await harness.createTerminal({
         name: `history-${count}`,
         command: "/bin/sh",
@@ -94,14 +169,28 @@ test.describe("retained terminal tab streams", () => {
       await harness.openTerminal(page, { terminalId: terminal.id });
       await waitForTerminalContent(page, (text) => text.includes(last), 10000);
       expect(await getTerminalBufferText(page)).toContain(retainedMarker);
+
       await page.reload();
       await waitForTerminalContent(page, (text) => text.includes(last), 10000);
-      const restored = await getTerminalBufferText(page);
-      expect(restored).toContain(retainedMarker);
-      expect(restored.match(/history-\d{4,5}/g)?.length).toBeGreaterThanOrEqual(
-        Math.min(count, 10000),
+
+      const restored = await readRestoredHistory(page, [retainedMarker, last]);
+      const numbers = Array.from(restored.text.matchAll(HISTORY_PAYLOAD_PATTERN), (m) =>
+        Number(m[1]),
       );
-      if (count > 10000) expect(restored).not.toContain("history-0001界🙂");
+      const gaps = numbers.filter((value, index) => index > 0 && value !== numbers[index - 1]! + 1);
+
+      expect(restored.text).toContain(retainedMarker);
+      expect(restored.text.includes("history-0001界🙂")).toBe(count <= SCROLLBACK_LIMIT);
+      expect(restored.markerStyles).toEqual([
+        { marker: retainedMarker, isRedPalette: true },
+        { marker: last, isRedPalette: true },
+      ]);
+      expect(gaps).toEqual([]);
+      expect(numbers.at(-1)).toBe(count);
+      expect(numbers[0]).toBeGreaterThanOrEqual(minFirstLine);
+      expect(numbers[0]).toBeLessThanOrEqual(count - minLines + 1);
+      expect(numbers.length).toBeGreaterThanOrEqual(minLines);
+      expect(numbers.length).toBeLessThanOrEqual(Math.min(count, SCROLLBACK_LIMIT + restored.rows));
     });
   }
   for (const input of [
