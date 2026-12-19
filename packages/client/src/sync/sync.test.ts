@@ -31,7 +31,7 @@ import {
 } from "../../../server/src/server/sync/test-utils/timeline.js";
 import { openSqliteTimelineStore } from "../../../server/src/server/sync/test-utils/sqlite-timeline.js";
 import { DaemonClientCore, type Logger } from "../daemon-client-core.js";
-import type { OwnedSubscription, SubscriptionObserver } from "../connection/owned.js";
+import { OwnedSubscriptions } from "../connection/owned.js";
 import {
   createMemorySyncPersistence,
   SyncedStoreRegistry,
@@ -700,42 +700,32 @@ describe("catch-up races against a deferred host", () => {
   /** A SyncHost whose settlements the test orders by hand, so response order is deterministic. */
   function createDeferredHost() {
     const requests: PendingRequest[] = [];
-    let observer: SubscriptionObserver<SyncResponse & { subscriptionId: string }> | null = null;
-    let accepted: (SyncResponse & { subscriptionId: string }) | null = null;
+    const subscriptions = new OwnedSubscriptions({
+      release: async () => {},
+      failed(error) {
+        throw error;
+      },
+    });
+    subscriptions.restore();
     const host: SyncHost = {
       request: (message) =>
         new Promise<SyncResponse>((resolve) => {
           requests.push({ message, resolve });
         }),
-      observe: (requestFn) => {
-        const sub = {
-          subscriptionId: "sub-1",
-          ready: Promise.resolve({ subscriptionId: "sub-1" }),
-          subscribe: (next: SubscriptionObserver<SyncResponse & { subscriptionId: string }>) => {
-            observer = next;
-            if (accepted) next.snapshot(accepted);
-            return () => {
-              if (observer === next) observer = null;
-            };
-          },
-          release: async () => {},
-        };
-        void requestFn((value) => {
-          accepted = value as SyncResponse & { subscriptionId: string };
-          observer?.snapshot(accepted);
-          return undefined as never;
-        }).catch(() => undefined);
-        return sub as unknown as OwnedSubscription<SyncResponse & { subscriptionId: string }>;
-      },
+      observe: (request) => subscriptions.observe(request),
     };
     return {
       host,
       requests,
       emitLive(frame: SyncUpdatePayload<unknown>) {
-        observer?.update({ type: TestTimeline.updateType, payload: frame } as never);
+        subscriptions.receive({
+          type: TestTimeline.updateType,
+          payload: frame,
+        } as Parameters<OwnedSubscriptions["receive"]>[0]);
       },
-      emitSnapshot(payload: SyncResponse) {
-        observer?.snapshot(payload as SyncResponse & { subscriptionId: string });
+      reconnect() {
+        subscriptions.disconnected();
+        subscriptions.restore();
       },
     };
   }
@@ -757,7 +747,13 @@ describe("catch-up races against a deferred host", () => {
       requestId: "req",
       subscriptionId: "sub-1",
       error: null,
-      sync: { mode: "snapshot", epoch, headSeq, startSeq: rows[0]?.seq, hasOlder },
+      sync: {
+        mode: "snapshot",
+        epoch,
+        headSeq,
+        startSeq: rows[0]?.seq,
+        hasOlder,
+      },
       snapshot: { rows },
     }) as SyncResponse;
 
@@ -783,7 +779,7 @@ describe("catch-up races against a deferred host", () => {
   });
 
   const flush = async () => {
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await new Promise<void>((resolve) => setImmediate(resolve));
   };
 
   function startStore(options: { persistence?: SyncPersistence } = {}) {
@@ -824,7 +820,10 @@ describe("catch-up races against a deferred host", () => {
     // Catch-up #1 was read before the flip and still answers in the old epoch.
     fake.requests[1]!.resolve(changesResponse("e1", 2, [row(2, "r2")]));
     await expect.poll(() => fake.requests.length).toBe(3);
-    expect(fake.requests[2]!.message.sync).toEqual({ epoch: "e1", afterSeq: 3 });
+    expect(fake.requests[2]!.message.sync).toEqual({
+      epoch: "e1",
+      afterSeq: 3,
+    });
 
     // The second catch-up realigns to the new epoch; the held frame then applies.
     fake.requests[2]!.resolve(snapshotResponse("e2", 1, [row(1, "n1")]));
@@ -845,7 +844,6 @@ describe("catch-up races against a deferred host", () => {
     fake.requests[1]!.resolve(changesResponse("e1", 1, []));
     await expect.poll(() => fake.requests.length).toBe(3);
     fake.requests[2]!.resolve(changesResponse("e1", 1, []));
-    await flush();
     await flush();
 
     expect(fake.requests.length).toBe(3);
@@ -895,7 +893,9 @@ describe("catch-up races against a deferred host", () => {
     expect(ids()).toEqual(["r1", "r2", "r3", "r4", "r5"]);
     expect(store.getSnapshot().pending).toEqual(new Set());
     expect(store.getSnapshot().status).toBe("ready");
-    expect(fake.requests.length).toBe(3);
+    expect(fake.requests.length).toBe(4);
+    fake.requests[3]!.resolve(snapshotResponse("e-other", 1, [row(1, "new")]));
+    await expect.poll(ids).toEqual(["new"]);
   });
 
   test("drops only the stuck head frame when the producer keeps advancing, keeping valid frames behind it", async () => {
@@ -907,7 +907,7 @@ describe("catch-up races against a deferred host", () => {
     // Head frame belongs to an epoch this host never adopts; a valid frame queues behind it.
     fake.emitLive(liveFrame("e-future", 1, row(2, "x2")));
     await expect.poll(() => fake.requests.length).toBe(2);
-    fake.emitLive(liveFrame("e1", 2, row(3)));
+    fake.emitLive(liveFrame("e1", 3, row(4)));
 
     // The producer advances on every pass, so cursor movement alone must not reset the guard.
     fake.requests[1]!.resolve(changesResponse("e1", 2, [row(2)]));
@@ -916,10 +916,9 @@ describe("catch-up races against a deferred host", () => {
     await expect.poll(() => fake.requests.length).toBe(4);
     fake.requests[3]!.resolve(changesResponse("e1", 3, []));
     await flush();
-    await flush();
 
     expect(fake.requests.length).toBe(4);
-    expect(ids()).toEqual(["r1", "r2", "r3"]);
+    expect(ids()).toEqual(["r1", "r2", "r3", "r4"]);
     expect(store.getSnapshot().status).toBe("ready");
   });
 
@@ -933,21 +932,26 @@ describe("catch-up races against a deferred host", () => {
     await expect.poll(() => fake.requests.length).toBe(2);
 
     // A snapshot commits a newer view while the catch-up request is still in flight.
-    fake.emitSnapshot(changesResponse("e1", 2, [row(2)]));
+    fake.reconnect();
+    await expect.poll(() => fake.requests.length).toBe(3);
+    fake.requests[2]!.resolve(changesResponse("e1", 2, [row(2)]));
     await flush();
     expect(ids()).toEqual(["r1", "r2"]);
 
     // The in-flight response was read against the pre-snapshot base: it must be discarded
     // and re-asked from the committed view instead of folding over it.
     fake.requests[1]!.resolve(snapshotResponse("e1", 2, [row(1), row(2, "r2stale")]));
-    await expect.poll(() => fake.requests.length).toBe(3);
-    expect(fake.requests[2]!.message.sync).toEqual({ epoch: "e1", afterSeq: 2 });
-    fake.requests[2]!.resolve(changesResponse("e1", 3, [row(3)]));
+    await expect.poll(() => fake.requests.length).toBe(4);
+    expect(fake.requests[3]!.message.sync).toEqual({
+      epoch: "e1",
+      afterSeq: 2,
+    });
+    fake.requests[3]!.resolve(changesResponse("e1", 3, [row(3)]));
     await flush();
 
     expect(ids()).toEqual(["r1", "r2", "r3"]);
     expect(store.getSnapshot().status).toBe("ready");
-    expect(fake.requests.length).toBe(3);
+    expect(fake.requests.length).toBe(4);
   });
 
   test("produces no further requests after the registry is cleared mid-flight", async () => {
@@ -961,7 +965,6 @@ describe("catch-up races against a deferred host", () => {
 
     registry.clear();
     fake.requests[1]!.resolve(changesResponse("e1", 3, [row(2), row(3)]));
-    await flush();
     await flush();
 
     expect(fake.requests.length).toBe(2);
@@ -993,7 +996,6 @@ describe("catch-up races against a deferred host", () => {
     cleanups.push(unsubscribe);
 
     fake.requests[1]!.resolve(changesResponse("e1", 2, [row(2)]));
-    await flush();
     await flush();
 
     expect(fake.requests.length).toBe(2);

@@ -180,7 +180,7 @@ interface Entry extends Partition {
   /** Live frames held while a catch-up read runs; `null` when none runs. */
   pending: SyncUpdatePayload<unknown>[] | null;
   /** The single in-flight catch-up for this entry, when one runs. */
-  catchUpInFlight: Promise<void> | null;
+  catchUpInFlight: { refresh: boolean } | null;
   /** Bumped on disconnect and teardown so late results of older reads are dropped. */
   generation: number;
   /** Monotonic counter incremented before every sync request sent for this entry. */
@@ -476,30 +476,23 @@ export class SyncedStoreRegistry {
    * Runs one catch-up for the entry. Later triggers join the flight instead of issuing a
    * competing read whose older response could commit over a newer cursor.
    */
-  private catchUp(entry: Entry): Promise<void> {
-    if (entry.catchUpInFlight) return entry.catchUpInFlight;
-    const inFlight = this.runCatchUp(entry);
-    entry.catchUpInFlight = inFlight;
-    const clear = () => {
-      if (entry.catchUpInFlight === inFlight) entry.catchUpInFlight = null;
-    };
-    void inFlight.then(clear, clear);
-    return inFlight;
-  }
-
-  /** Reads `after` pages until the host has nothing newer, then replays held live frames. */
-  private async runCatchUp(entry: Entry): Promise<void> {
-    entry.pending ??= [];
+  private async catchUp(entry: Entry): Promise<void> {
+    if (entry.catchUpInFlight) return;
+    const flight = { refresh: false };
+    entry.catchUpInFlight = flight;
     const generation = entry.generation;
     try {
       let stuckHead: string | null = null;
       let stuckPasses = 0;
       for (;;) {
         if (generation !== entry.generation) return;
+        flight.refresh = false;
+        entry.pending ??= [];
         if (!(await this.fetchCatchUpPages(entry, generation))) return;
         if (!this.replayHeldFrames(entry, generation)) return;
         if (generation !== entry.generation) return;
-        const remaining = entry.pending as SyncUpdatePayload<unknown>[] | null;
+        if (flight.refresh) continue;
+        const remaining: SyncUpdatePayload<unknown>[] | null = entry.pending;
         if (!remaining || remaining.length === 0) {
           // An overlay committed during replay is reconciled by one more pass before returning.
           if (this.hasUnreconciledCommit(entry.key, entry.syncRequestSeq)) continue;
@@ -524,6 +517,8 @@ export class SyncedStoreRegistry {
       }
     } catch (error) {
       if (generation === entry.generation) this.fail(entry, error);
+    } finally {
+      if (entry.catchUpInFlight === flight) entry.catchUpInFlight = null;
     }
   }
 
@@ -590,7 +585,8 @@ export class SyncedStoreRegistry {
       if (!current || meta.epoch !== current.cursor.epoch || payload.snapshot === undefined) {
         // The history was replaced while the page was in flight; catch up instead.
         this.setSnapshot(entry, { loadingOlder: false });
-        if (current) void this.catchUp(entry);
+        if (entry.catchUpInFlight) entry.catchUpInFlight.refresh = true;
+        else if (current) void this.catchUp(entry);
         return;
       }
       this.commit(

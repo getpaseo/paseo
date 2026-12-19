@@ -260,6 +260,15 @@ export class RelayDurableObject {
     this.pendingFrames.set(connectionId, existing);
   }
 
+  // Server close triggers the existing client reconnect and handshake path.
+  private restartSession(server: WebSocket): void {
+    try {
+      server.close(1011, "Send failed");
+    } catch {
+      // The socket may already be closed.
+    }
+  }
+
   private flushFrames(connectionId: string, serverWs: WebSocket): void {
     const frames = this.pendingFrames.get(connectionId);
     if (!frames || frames.length === 0) return;
@@ -272,6 +281,7 @@ export class RelayDurableObject {
         for (const remaining of frames.slice(index)) {
           this.bufferFrame(connectionId, remaining);
         }
+        this.restartSession(serverWs);
         break;
       }
     }
@@ -498,7 +508,10 @@ export class RelayDurableObject {
           console.error(`[Relay DO] Failed to forward client->server(${connectionId}):`, error);
         }
       }
-      if (!delivered) this.bufferFrame(connectionId, message);
+      if (!delivered) {
+        this.bufferFrame(connectionId, message);
+        for (const server of servers) this.restartSession(server);
+      }
       return;
     }
 
