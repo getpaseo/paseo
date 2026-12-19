@@ -1,0 +1,87 @@
+import { useMemo } from "react";
+import { useTranslation } from "react-i18next";
+import type { DirectEndpoint } from "@getpaseo/protocol/invite-links";
+import { useFetchQuery } from "@/data/query";
+import { useRelayPairing } from "@/devices/use-relay-pairing";
+import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import type { InviteEndpoints } from "./invite-form-model";
+
+/** A TCP listener is `host:port`; anything else (a socket path) has no address to share. */
+const TCP_ADDRESS = /^[^\s/]+:\d+$/;
+
+interface ListenerStatus {
+  listen: string | null;
+  extraListeners?: { address: string; state: string }[];
+}
+
+/**
+ * Every TCP address the host serves: its main listeners (`listen` is comma separated) and the
+ * extra ones that are up. The Tailscale listener is its own connection, so it is left out here.
+ */
+function directEndpointsOf(
+  status: ListenerStatus | undefined,
+  tailscaleAddress: string | null,
+): DirectEndpoint[] {
+  if (!status) return [];
+  const addresses = [
+    ...(status.listen?.split(",") ?? []),
+    ...(status.extraListeners ?? [])
+      .filter((listener) => listener.state === "listening")
+      .map((listener) => listener.address),
+  ]
+    .map((address) => address.trim())
+    .filter((address) => TCP_ADDRESS.test(address) && address !== tailscaleAddress);
+  return [...new Set(addresses)].map((hostPort) => ({ hostPort, useTls: false }));
+}
+
+/**
+ * How an invitee can reach this host: its relay offer, its TCP listeners and its tailnet address.
+ * Null while the host is still answering. A source that fails is the same as one the host does not
+ * have, so its connection is left out of the form rather than shown broken. The answers are read
+ * when the form opens and again after a reconnect.
+ */
+export function useInviteEndpoints(serverId: string): {
+  endpoints: InviteEndpoints | null;
+  enableRelay: ReturnType<typeof useRelayPairing>["enableRelay"];
+} {
+  const { t } = useTranslation();
+  const client = useHostRuntimeClient(serverId);
+  const runtime = useHostRuntimeSnapshot(serverId);
+  const isConnected = runtime?.connectionStatus === "online";
+  const epoch = runtime?.connectionEpoch ?? 0;
+  const { supportsPairingRpc, canConfigureRelay, pairingQuery, enableRelay } =
+    useRelayPairing(serverId);
+
+  const statusQuery = useFetchQuery({
+    queryKey: ["invite-endpoints-status", serverId, epoch],
+    queryFn: async () => {
+      if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
+      return client.getDaemonStatus({ includeProviders: false });
+    },
+    enabled: Boolean(client && isConnected),
+    dataShape: "value",
+    staleTimeMs: 0,
+    retry: 1,
+  });
+
+  // A query that cannot run (the host is not connected) is not one worth waiting for.
+  const waitingOnRelay =
+    supportsPairingRpc && pairingQuery.isPending && pairingQuery.fetchStatus !== "idle";
+  const waitingOnStatus = statusQuery.isPending && statusQuery.fetchStatus !== "idle";
+  const offer = pairingQuery.data;
+  const status = statusQuery.data;
+
+  const endpoints = useMemo<InviteEndpoints | null>(() => {
+    if (waitingOnRelay || waitingOnStatus) return null;
+    const tailscale = status?.tailscale;
+    const tailscaleAddress = tailscale?.state === "on" ? (tailscale.address ?? null) : null;
+    return {
+      relayPairingUrl: offer?.relayEnabled && offer.url ? offer.url : null,
+      canEnableRelay: canConfigureRelay && offer?.relayEnabled === false,
+      directEndpoints: directEndpointsOf(status, tailscaleAddress),
+      tailscaleEndpoint: tailscaleAddress ? { hostPort: tailscaleAddress, useTls: false } : null,
+    };
+  }, [canConfigureRelay, offer, status, waitingOnRelay, waitingOnStatus]);
+
+  return { endpoints, enableRelay };
+}

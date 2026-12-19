@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { PairOrInviteModal } from "@/devices/access";
 import { useSessionStore } from "@/stores/session-store";
 import type { Theme } from "@/styles/theme";
 import { canManageAccess } from "./can-manage-access";
@@ -22,18 +23,40 @@ const plusIcon = <ThemedPlus uniProps={iconProps} />;
 type PairStep = "ways" | "relay" | "password";
 
 /**
- * The Devices header action. On a host with accounts only someone who may manage access can pair,
- * so a collaborator sees nothing.
+ * The Devices header action. A host with accounts offers `Pair or invite` to whoever may manage
+ * access and nothing to anyone else; an older host keeps `Pair a device`.
  */
 export function PairDeviceHeaderAction({ serverId }: { serverId: string }) {
   const serverInfo = useSessionStore((state) => state.sessions[serverId]?.serverInfo ?? null);
-  if (serverInfo?.features?.daemonAccounts === true && !canManageAccess(serverInfo.permissions)) {
-    return null;
+  if (serverInfo?.features?.daemonAccounts !== true) {
+    return <LegacyPairDeviceAction serverId={serverId} />;
   }
-  return <PairDeviceButton serverId={serverId} />;
+  return canManageAccess(serverInfo.permissions) ? (
+    <PairOrInviteAction serverId={serverId} />
+  ) : null;
 }
 
-function PairDeviceButton({ serverId }: { serverId: string }) {
+function PairOrInviteAction({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
+  const [visible, setVisible] = useState(false);
+  const handleOpen = useCallback(() => setVisible(true), []);
+  const handleClose = useCallback(() => setVisible(false), []);
+  return (
+    <>
+      <Button
+        variant="secondary"
+        leftIcon={plusIcon}
+        onPress={handleOpen}
+        testID="devices-pair-button"
+      >
+        {t("devices.invite.title")}
+      </Button>
+      <PairOrInviteModal serverId={serverId} visible={visible} onClose={handleClose} />
+    </>
+  );
+}
+
+function LegacyPairDeviceAction({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const [visible, setVisible] = useState(false);
   const [step, setStep] = useState<PairStep>("ways");

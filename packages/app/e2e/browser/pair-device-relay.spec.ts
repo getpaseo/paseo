@@ -27,15 +27,18 @@ import {
   expectTailscaleUpdateRequired,
   expectCompletePairingQr,
   expectConnectedClientRow,
-  expectRelayConsent,
   expandConnectedClientRow,
+  cancelPairOrInviteSheet,
+  closePairOrInviteSheet,
+  createInviteForMyDevice,
+  enableRelayInPairOrInvite,
+  expectRelayOffInPairOrInvite,
   openDevicesPage,
-  openPairDeviceModal,
+  openPairOrInviteSheet,
   preparePairingHost,
-  returnFromRelayToWaysToConnect,
 } from "../support/helpers/pair-device";
 
-test("lists connected clients with scopes and navigates Pair a device → Relay → Back", async ({
+test("lists connected clients with scopes and creates a relay invite from Pair or invite", async ({
   page,
 }) => {
   const daemon = await startIsolatedHostDaemon("pair-device-connected-clients", {
@@ -64,14 +67,15 @@ test("lists connected clients with scopes and navigates Pair a device → Relay 
     await expect(card.getByText("daemon.read", { exact: true })).toBeVisible();
     await expect(card.getByText("workspace.read", { exact: true })).toBeVisible();
 
-    await openPairDeviceModal(page);
+    await openPairOrInviteSheet(page);
+    await createInviteForMyDevice(page);
     await expectPairingOffer(page);
-    await returnFromRelayToWaysToConnect(page);
+    await closePairOrInviteSheet(page);
 
     await test.step("keeps the pairing QR code inside its compact tile", async () => {
-      await page.keyboard.press("Escape");
       await page.setViewportSize({ width: 320, height: 568 });
-      await openPairDeviceModal(page);
+      await openPairOrInviteSheet(page);
+      await createInviteForMyDevice(page);
       await expectPairingOffer(page);
       await expectCompletePairingQr(page);
     });
@@ -81,14 +85,21 @@ test("lists connected clients with scopes and navigates Pair a device → Relay 
   }
 });
 
-test("opens relay consent in browser web", async ({ page }) => {
+test("turns relay on from Pair or invite and creates an invite", async ({ page }) => {
   const daemon = await startIsolatedHostDaemon("pair-device-browser-relay-off", {
     mutableRelay: { enabled: false },
   });
   try {
     await preparePairingHost(page, daemon);
-    await openPairDeviceModal(page);
-    await expectRelayConsent(page);
+    await openPairOrInviteSheet(page);
+    await expectRelayOffInPairOrInvite(page);
+    await cancelPairOrInviteSheet(page);
+
+    await openPairOrInviteSheet(page);
+    await enableRelayInPairOrInvite(page);
+    await createInviteForMyDevice(page);
+    await expectPairingOffer(page);
+    await closePairOrInviteSheet(page);
   } finally {
     await daemon.close();
   }

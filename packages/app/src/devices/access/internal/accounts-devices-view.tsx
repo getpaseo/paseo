@@ -9,12 +9,15 @@ import {
   LegacyDevicesView,
   type DevicesData,
 } from "@/devices/connected-devices-view";
+import { canManageDaemon } from "@/devices/can-manage-access";
+import { TailscaleSection } from "@/devices/ways-to-connect";
 import { useHosts } from "@/runtime/host-runtime";
 import {
   OtherConnectionsSection,
   SharedAccessSection,
   YourAccountSection,
 } from "./accounts-sections";
+import type { InviteTargetAccount } from "./invite-form-model";
 import { buildDevicesScreenModel } from "./model";
 import { ProtectionRows } from "./protection-rows";
 import { TurnOnProtectionSheet } from "./turn-on-protection-sheet";
@@ -65,7 +68,7 @@ export function AccountsDevicesView({
   onAddDeviceForAccount,
 }: {
   data: DevicesData;
-  onAddDeviceForAccount?: (accountId: string) => void;
+  onAddDeviceForAccount?: (account: InviteTargetAccount) => void;
 }) {
   const { t } = useTranslation();
   const { serverId, serverInfo } = data;
@@ -94,14 +97,19 @@ export function AccountsDevicesView({
       </View>
     );
   }
+  const connectivity = canManageDaemon(serverInfo?.permissions) ? (
+    <TailscaleSection serverId={serverId} />
+  ) : null;
   if (model.mode === "collaborator") {
     return (
       <View>
         <YourAccountSection account={model.yourAccount} nowMs={nowMs} actions={actions} />
+        {connectivity}
       </View>
     );
   }
   const protectionOn = model.mode === "owner_protected";
+
   return (
     <View>
       <DevicesAccessSection
@@ -131,6 +139,7 @@ export function AccountsDevicesView({
       {model.mode === "owner_protected" ? (
         <OtherConnectionsSection sessions={model.otherConnections} />
       ) : null}
+      {connectivity}
       {model.mode === "owner_open" ? <ConnectedClientsSection data={data} /> : null}
       <HostsSectionIfAny data={data} />
       {model.mode === "owner_open" ? (

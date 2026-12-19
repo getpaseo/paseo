@@ -34,7 +34,7 @@ import {
   TerminalProfileEditModal,
 } from "@/screens/settings/terminal-profile-edit-modal";
 import { LocalDaemonSection } from "@/desktop/components/desktop-updates-section";
-import { ConnectedDevicesView } from "@/devices";
+import { ConnectedDevicesView, PairOrInviteModal, type InviteTargetAccount } from "@/devices";
 import { useActiveRefusalHost } from "@/hosts/host-refusal-sheet-state";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
@@ -266,6 +266,8 @@ export function HostConnectionError({ serverId }: { serverId: string }) {
 
 export function HostDevicesPage({ serverId }: { serverId: string }) {
   const host = useHostProfile(serverId);
+  const [inviteFor, setInviteFor] = useState<InviteTargetAccount | null>(null);
+  const handleCloseInvite = useCallback(() => setInviteFor(null), []);
 
   if (!host) {
     return <HostNotFound />;
@@ -274,7 +276,13 @@ export function HostDevicesPage({ serverId }: { serverId: string }) {
   return (
     <View>
       <HostConnectionError serverId={serverId} />
-      <ConnectedDevicesView serverId={serverId} />
+      <ConnectedDevicesView serverId={serverId} onAddDeviceForAccount={setInviteFor} />
+      <PairOrInviteModal
+        serverId={serverId}
+        visible={inviteFor !== null}
+        targetAccount={inviteFor}
+        onClose={handleCloseInvite}
+      />
     </View>
   );
 }
