@@ -3,7 +3,7 @@ import type { HighlightStyle } from "@getpaseo/highlight/themes";
 import { tags, type Tag } from "@lezer/highlight";
 
 /** The Paseo role each Lezer tag is painted as. */
-export const syntaxRoleTags: ReadonlyArray<{ tag: Tag; role: HighlightStyle }> = [
+const syntaxRoleTags: ReadonlyArray<{ tag: Tag; role: HighlightStyle }> = [
   { tag: tags.keyword, role: "keyword" },
   { tag: tags.controlKeyword, role: "keyword" },
   { tag: tags.operatorKeyword, role: "keyword" },

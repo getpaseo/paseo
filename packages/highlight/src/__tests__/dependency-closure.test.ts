@@ -289,16 +289,22 @@ describe("@getpaseo/highlight entry points", () => {
   it("publishes three entry points", () => {
     const { exports } = readManifest(packageRoot);
 
-    expect(Object.keys(exports as Record<string, unknown>)).toEqual([".", "./rules", "./themes"]);
+    expect(Object.keys(exports as Record<string, unknown>).sort()).toEqual([
+      ".",
+      "./rules",
+      "./themes",
+    ]);
   });
 
   // `./rules` is what a highlighter needs besides its grammars, for one that brings its own.
   it.each<[string, string[]]>([
-    ["dist/index.js", ["@pierre/highlights"]],
-    ["dist/rules.js", []],
-    ["dist/themes.js", []],
-  ])("reaches only its own engine from %s", (entry, packages) => {
-    const reached = walkImports([path.join(packageRoot, entry)], true);
+    [".", ["@pierre/highlights"]],
+    ["./rules", []],
+    ["./themes", []],
+  ])("reaches only its own engine from %s", (subpath, packages) => {
+    const exports = readManifest(packageRoot).exports as Record<string, { default: string }>;
+
+    const reached = walkImports([path.join(packageRoot, exports[subpath].default)], true);
 
     expect([...reached.keys()]).toEqual(packages);
   });
