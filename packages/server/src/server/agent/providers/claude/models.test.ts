@@ -20,6 +20,7 @@ import {
   getClaudeContextWindowMaxTokens,
   getClaudeModels,
   normalizeClaudeRuntimeModelId,
+  resolveConfiguredClaudeModel,
 } from "./models.js";
 
 describe("getClaudeContextWindowMaxTokens", () => {
@@ -469,7 +470,9 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
         id: "us.anthropic.claude-opus-4-7[1m]",
         label: "us.anthropic.claude-opus-4-7[1m]",
         description: "From Claude settings.json model",
-        thinkingOptions: customModelThinkingOptions,
+        thinkingOptions: getClaudeModels()
+          .find((model) => model.id === "claude-opus-4-7[1m]")
+          ?.thinkingOptions?.filter((option) => option.id !== CLAUDE_DISABLED_THINKING_OPTION_ID),
       },
       {
         provider: "claude",
@@ -669,6 +672,19 @@ describe("ClaudeAgentClient.fetchCatalog", () => {
       await fs.rm(wrapperDir, { recursive: true, force: true });
     }
   });
+});
+
+describe("resolveConfiguredClaudeModel", () => {
+  it.each(["gateway/claude-opus-5-5[1m]", "proxy/claude-opus-5-5"])(
+    "gives gateway-prefixed %s the manifest thinking options, including xhigh",
+    (id) => {
+      const resolved = resolveConfiguredClaudeModel({ provider: "claude", id, label: id });
+      expect(resolved.thinkingOptions?.map((option) => option.id)).toContain("xhigh");
+      expect(resolved.thinkingOptions?.map((option) => option.id)).not.toContain(
+        CLAUDE_DISABLED_THINKING_OPTION_ID,
+      );
+    },
+  );
 });
 
 describe("normalizeClaudeRuntimeModelId", () => {
