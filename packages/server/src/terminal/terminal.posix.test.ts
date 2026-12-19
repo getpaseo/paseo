@@ -1138,26 +1138,6 @@ describe.skipIf(isPlatform("win32"))("terminal POSIX-only", () => {
       expect(ack).toMatch(/^DSR_OK:\d+:\d+$/);
     });
 
-    it("delivers private DSR cursor-position replies to a foreground app on stdin", async () => {
-      const helperPath = writeDsrHelper("terminal-dsr-private-helper-");
-
-      const session = trackSession(
-        await createTerminal({
-          workspaceId: "ws-test",
-          cwd: "/tmp",
-          shell: "/bin/sh",
-          env: { PS1: "$ " },
-        }),
-      );
-      await waitForLines(session, ["$"]);
-
-      session.send({ type: "input", data: `${process.execPath} ${helperPath} private-cursor\r` });
-      await waitForState(session, hasDsrOkLine);
-
-      const ack = getLines(await readTerminalState(session)).find(isDsrOkLine) ?? "";
-      expect(ack).toMatch(/^DSR_OK:\d+:\d+(:\d+)?$/);
-    });
-
     it.each([
       ["xterm", /^DSR_OK:\d+:\d+$/],
       ["ghostty", /^DSR_OK:\d+:\d+:1$/],

@@ -1526,11 +1526,17 @@ describe("resize", () => {
         command: process.execPath,
         args: [
           "-e",
-          'for (let i = 0; i < 20; i++) console.log("history-" + i); setInterval(() => {}, 1000)',
+          // One line at a time, so a PTY that forwards only what changed still scrolls history.
+          'let i = 0; const timer = setInterval(() => { console.log("history-" + i); if (++i === 20) clearInterval(timer); }, 10); setInterval(() => {}, 1000)',
         ],
       }),
     );
-    await waitForState(session, (state) => getLines(state).includes("history-19"));
+    await waitForState(
+      session,
+      (state) =>
+        getLines(state).includes("history-19") &&
+        session.serializeReplay().metadata.retainedHistoryLines >= 10,
+    );
     const before = session.serializeReplay().metadata.retainedHistoryLines;
     session.send({ type: "resize", rows: 12, cols: 40 });
     await waitForState(session, (state) => state.rows === 12);
