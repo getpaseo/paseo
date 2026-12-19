@@ -50,6 +50,34 @@ import type {
 } from "@getpaseo/protocol/messages";
 import { DaemonClient, type CreateAgentRequestOptions } from "./daemon-client.js";
 export { DaemonRpcError } from "./daemon-client.js";
+export type {
+  BotContextPreviewInput,
+  BotContextPreviewPayload,
+  BotHandoffInput,
+  BotHandoffPayload,
+  BotMemoryGetPayload,
+  BotMemorySetPayload,
+  BotProjectMemorySetInput,
+  BotRequestOptions,
+  BotRevisionsListPayload,
+  BotRevisionsRollbackPayload,
+  BotSkillsDiscoverPayload,
+  BotSopApplyInput,
+  BotSopApplyPayload,
+  BotTriggersDeletePayload,
+  BotTriggersListPayload,
+  BotTriggersUpsertPayload,
+} from "./daemon-client-core.js";
+export type {
+  AgentProfile,
+  BotDefaultPanel,
+  BotLaunchField,
+  BotQuickPrompt,
+  BotRevisionEntry,
+  BotTrigger,
+  BotTriggerInput,
+  DiscoveredLocalSkill,
+} from "@getpaseo/protocol/messages";
 export {
   AgentQueueCollection,
   ARCHIVE_HEAD_LIMIT,
@@ -673,8 +701,35 @@ export interface PaseoConfigActions {
   ): Promise<{ requestId: string; config: MutableDaemonConfig }>;
 }
 
+export interface PaseoBotActions {
+  readonly revisions: {
+    list: DaemonClient["listBotRevisions"];
+    rollback: DaemonClient["rollbackBotRevision"];
+  };
+  readonly context: {
+    preview: DaemonClient["previewBotContext"];
+  };
+  readonly skills: {
+    discover: DaemonClient["discoverBotLocalSkills"];
+  };
+  readonly memory: {
+    get: DaemonClient["getBotProjectMemory"];
+    set: DaemonClient["setBotProjectMemory"];
+  };
+  readonly sop: {
+    apply: DaemonClient["applyBotSopUpdate"];
+  };
+  readonly handoff: DaemonClient["handoffToBot"];
+  readonly triggers: {
+    list: DaemonClient["listBotTriggers"];
+    upsert: DaemonClient["upsertBotTrigger"];
+    delete: DaemonClient["deleteBotTrigger"];
+  };
+}
+
 export interface PaseoApi {
   readonly hosts: PaseoHostActions;
+  readonly bots: PaseoBotActions;
   dispose(): Promise<void>;
   observeEvents: DaemonClient["observeEvents"];
   readonly terminals: PaseoTerminalActions;
@@ -913,6 +968,32 @@ export function createPaseoApi(
     hosts: createHostActions(daemonClient, { own, signal: lifetime.signal, api: createPaseoApi }),
     observeEvents,
     terminals,
+    bots: {
+      revisions: {
+        list: (botId, options) => daemonClient.listBotRevisions(botId, options),
+        rollback: (botId, revisionId, options) =>
+          daemonClient.rollbackBotRevision(botId, revisionId, options),
+      },
+      context: {
+        preview: (input, options) => daemonClient.previewBotContext(input, options),
+      },
+      skills: {
+        discover: (options) => daemonClient.discoverBotLocalSkills(options),
+      },
+      memory: {
+        get: (botId, options) => daemonClient.getBotProjectMemory(botId, options),
+        set: (input, options) => daemonClient.setBotProjectMemory(input, options),
+      },
+      sop: {
+        apply: (input, options) => daemonClient.applyBotSopUpdate(input, options),
+      },
+      handoff: (input, options) => daemonClient.handoffToBot(input, options),
+      triggers: {
+        list: (options) => daemonClient.listBotTriggers(options),
+        upsert: (trigger, options) => daemonClient.upsertBotTrigger(trigger, options),
+        delete: (triggerId, options) => daemonClient.deleteBotTrigger(triggerId, options),
+      },
+    },
     projects: {
       list: (options) => daemonClient.listProjects(options),
       subscribe: (handler) => {

@@ -79,12 +79,24 @@ import { AgentProfileSchema, AgentSkillSelectionSchema } from "./agent-profile.j
 export {
   AgentProfileSchema,
   AgentSkillSelectionSchema,
+  BotDefaultPanelSchema,
+  BotLaunchFieldSchema,
+  BotQuickPromptSchema,
   BUNDLED_STUDIO_SKILLS,
   BUILTIN_BOT_BUILDER_ID,
   BUILTIN_VIDEO_BOT_ID,
   type AgentProfile,
   type AgentSkillSelection,
+  type BotDefaultPanel,
+  type BotLaunchField,
+  type BotQuickPrompt,
 } from "./agent-profile.js";
+export {
+  ScheduleNewAgentConfigSchema,
+  ScheduleTargetSchema,
+  type ScheduleNewAgentConfig,
+  type ScheduleTarget,
+} from "./schedule/types.js";
 import { PluginIdSchema, PluginRequirementsSchema, PluginSourceSchema } from "./plugin-config.js";
 export {
   PluginIdSchema,
@@ -4051,6 +4063,263 @@ export const SubscriptionReleaseResponseSchema = z.object({
   payload: z.object({ requestId: z.string(), subscriptionId: z.string() }),
 });
 
+export const BotRevisionEntrySchema = z.object({
+  revisionId: z.string(),
+  botId: z.string(),
+  createdAt: z.string(),
+  source: z.enum(["manual", "builder", "sop_proposal", "rollback", "import"]),
+  summary: z.string().optional(),
+  snapshot: AgentProfileSchema,
+});
+export type BotRevisionEntry = z.infer<typeof BotRevisionEntrySchema>;
+
+export const BotRevisionsListRequestSchema = z.object({
+  type: z.literal("bot.revisions.list.request"),
+  botId: z.string(),
+  requestId: z.string(),
+});
+export const BotRevisionsListResponseSchema = z.object({
+  type: z.literal("bot.revisions.list.response"),
+  payload: z.object({
+    botId: z.string(),
+    revisions: z.array(BotRevisionEntrySchema),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const BotRevisionsRollbackRequestSchema = z.object({
+  type: z.literal("bot.revisions.rollback.request"),
+  botId: z.string(),
+  revisionId: z.string(),
+  requestId: z.string(),
+});
+export const BotRevisionsRollbackResponseSchema = z.object({
+  type: z.literal("bot.revisions.rollback.response"),
+  payload: z.object({
+    botId: z.string(),
+    bot: AgentProfileSchema.nullable(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const BotContextPreviewRequestSchema = z.object({
+  type: z.literal("bot.context.preview.request"),
+  botId: z.string(),
+  projectId: z.string().optional(),
+  projectPath: z.string().optional(),
+  profileOverride: AgentProfileSchema.optional(),
+  requestId: z.string(),
+});
+export const BotContextPreviewResponseSchema = z.object({
+  type: z.literal("bot.context.preview.response"),
+  payload: z.object({
+    botId: z.string(),
+    systemPromptPreview: z.string(),
+    skillsPromptPreview: z.string(),
+    projectMemoryPreview: z.string(),
+    delegationPromptPreview: z.string(),
+    enabledTools: z.array(z.string()),
+    disabledTools: z.array(z.string()),
+    localSkills: z.array(z.string()),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const DiscoveredLocalSkillSchema = z.object({
+  name: z.string(),
+  path: z.string(),
+  description: z.string().optional(),
+  source: z.enum(["host", "project"]),
+});
+export type DiscoveredLocalSkill = z.infer<typeof DiscoveredLocalSkillSchema>;
+
+export const BotSkillsDiscoverRequestSchema = z.object({
+  type: z.literal("bot.skills.discover.request"),
+  projectPath: z.string().optional(),
+  requestId: z.string(),
+});
+export const BotSkillsDiscoverResponseSchema = z.object({
+  type: z.literal("bot.skills.discover.response"),
+  payload: z.object({
+    skills: z.array(DiscoveredLocalSkillSchema),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const BotMemoryGetRequestSchema = z.object({
+  type: z.literal("bot.memory.get.request"),
+  botId: z.string(),
+  projectId: z.string().optional(),
+  requestId: z.string(),
+});
+export const BotMemoryGetResponseSchema = z.object({
+  type: z.literal("bot.memory.get.response"),
+  payload: z.object({
+    botId: z.string(),
+    projectId: z.string().nullable(),
+    content: z.string(),
+    updatedAt: z.string().nullable(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const BotMemorySetRequestSchema = z.object({
+  type: z.literal("bot.memory.set.request"),
+  botId: z.string(),
+  projectId: z.string().optional(),
+  content: z.string(),
+  requestId: z.string(),
+});
+export const BotMemorySetResponseSchema = z.object({
+  type: z.literal("bot.memory.set.response"),
+  payload: z.object({
+    botId: z.string(),
+    projectId: z.string().nullable(),
+    ok: z.boolean(),
+    updatedAt: z.string().nullable(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const BotSopApplyRequestSchema = z.object({
+  type: z.literal("bot.sop.apply.request"),
+  botId: z.string(),
+  skillInstructions: z.string().optional(),
+  placeholder: z.string().optional(),
+  notes: z.string().optional(),
+  summary: z.string().optional(),
+  requestId: z.string(),
+});
+export const BotSopApplyResponseSchema = z.object({
+  type: z.literal("bot.sop.apply.response"),
+  payload: z.object({
+    botId: z.string(),
+    bot: AgentProfileSchema.nullable(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const BotHandoffRequestSchema = z.object({
+  type: z.literal("bot.handoff.request"),
+  sourceAgentId: z.string(),
+  targetBotId: z.string(),
+  mode: z.enum(["same_workspace", "new_workspace"]),
+  summary: z.string().optional(),
+  prompt: z.string().optional(),
+  artifactPaths: z.array(z.string()).optional(),
+  requestId: z.string(),
+});
+export const BotHandoffResponseSchema = z.object({
+  type: z.literal("bot.handoff.response"),
+  payload: z.object({
+    agentId: z.string().nullable(),
+    workspaceId: z.string().nullable(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const BotTriggerSchema = z.object({
+  id: z.string(),
+  botId: z.string(),
+  projectId: z.string().optional(),
+  watchPath: z.string(),
+  glob: z.string().optional(),
+  debounceMs: z.number().optional(),
+  promptTemplate: z.string(),
+  enabled: z.boolean(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+  lastTriggeredAt: z.string().nullable().optional(),
+  lastError: z.string().nullable().optional(),
+});
+export type BotTrigger = z.infer<typeof BotTriggerSchema>;
+
+export const BotTriggerInputSchema = z.object({
+  id: z.string().optional(),
+  botId: z.string(),
+  projectId: z.string().optional(),
+  watchPath: z.string(),
+  glob: z.string().optional(),
+  debounceMs: z.number().optional(),
+  promptTemplate: z.string(),
+  enabled: z.boolean().optional(),
+});
+export type BotTriggerInput = z.infer<typeof BotTriggerInputSchema>;
+
+export const BotTriggersListRequestSchema = z.object({
+  type: z.literal("bot.triggers.list.request"),
+  botId: z.string().optional(),
+  requestId: z.string(),
+});
+export const BotTriggersListResponseSchema = z.object({
+  type: z.literal("bot.triggers.list.response"),
+  payload: z.object({
+    triggers: z.array(BotTriggerSchema),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const BotTriggersUpsertRequestSchema = z.object({
+  type: z.literal("bot.triggers.upsert.request"),
+  trigger: BotTriggerInputSchema,
+  requestId: z.string(),
+});
+export const BotTriggersUpsertResponseSchema = z.object({
+  type: z.literal("bot.triggers.upsert.response"),
+  payload: z.object({
+    trigger: BotTriggerSchema.nullable(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export const BotTriggersDeleteRequestSchema = z.object({
+  type: z.literal("bot.triggers.delete.request"),
+  triggerId: z.string(),
+  requestId: z.string(),
+});
+export const BotTriggersDeleteResponseSchema = z.object({
+  type: z.literal("bot.triggers.delete.response"),
+  payload: z.object({
+    triggerId: z.string(),
+    deleted: z.boolean(),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
+export type BotRevisionsListRequest = z.infer<typeof BotRevisionsListRequestSchema>;
+export type BotRevisionsListResponse = z.infer<typeof BotRevisionsListResponseSchema>;
+export type BotRevisionsRollbackRequest = z.infer<typeof BotRevisionsRollbackRequestSchema>;
+export type BotRevisionsRollbackResponse = z.infer<typeof BotRevisionsRollbackResponseSchema>;
+export type BotContextPreviewRequest = z.infer<typeof BotContextPreviewRequestSchema>;
+export type BotContextPreviewResponse = z.infer<typeof BotContextPreviewResponseSchema>;
+export type BotSkillsDiscoverRequest = z.infer<typeof BotSkillsDiscoverRequestSchema>;
+export type BotSkillsDiscoverResponse = z.infer<typeof BotSkillsDiscoverResponseSchema>;
+export type BotMemoryGetRequest = z.infer<typeof BotMemoryGetRequestSchema>;
+export type BotMemoryGetResponse = z.infer<typeof BotMemoryGetResponseSchema>;
+export type BotMemorySetRequest = z.infer<typeof BotMemorySetRequestSchema>;
+export type BotMemorySetResponse = z.infer<typeof BotMemorySetResponseSchema>;
+export type BotSopApplyRequest = z.infer<typeof BotSopApplyRequestSchema>;
+export type BotSopApplyResponse = z.infer<typeof BotSopApplyResponseSchema>;
+export type BotHandoffRequest = z.infer<typeof BotHandoffRequestSchema>;
+export type BotHandoffResponse = z.infer<typeof BotHandoffResponseSchema>;
+export type BotTriggersListRequest = z.infer<typeof BotTriggersListRequestSchema>;
+export type BotTriggersListResponse = z.infer<typeof BotTriggersListResponseSchema>;
+export type BotTriggersUpsertRequest = z.infer<typeof BotTriggersUpsertRequestSchema>;
+export type BotTriggersUpsertResponse = z.infer<typeof BotTriggersUpsertResponseSchema>;
+export type BotTriggersDeleteRequest = z.infer<typeof BotTriggersDeleteRequestSchema>;
+export type BotTriggersDeleteResponse = z.infer<typeof BotTriggersDeleteResponseSchema>;
+
 export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonClientsListRequestSchema,
   HostsListRequestSchema,
@@ -4078,6 +4347,17 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   BrowserHostRegisterRequestSchema,
   SubscriptionReleaseRequestSchema,
   SessionEventsSetSubscriptionRequestSchema,
+  BotRevisionsListRequestSchema,
+  BotRevisionsRollbackRequestSchema,
+  BotContextPreviewRequestSchema,
+  BotSkillsDiscoverRequestSchema,
+  BotMemoryGetRequestSchema,
+  BotMemorySetRequestSchema,
+  BotSopApplyRequestSchema,
+  BotHandoffRequestSchema,
+  BotTriggersListRequestSchema,
+  BotTriggersUpsertRequestSchema,
+  BotTriggersDeleteRequestSchema,
   HubExecutionAgentCreateRequestSchema,
   HubExecutionAgentValidateRequestSchema,
   HubExecutionControlRequestSchema,
@@ -4494,6 +4774,8 @@ export const ServerInfoStatusPayloadSchema = z
     // COMPAT(providersSnapshot): added in v0.1.48, remove gating when all clients use snapshot
     features: z
       .object({
+        // COMPAT(botEnhancements): added in v0.21.4; remove gate after 2027-06-19 once the daemon floor supports Bot enhancements.
+        botEnhancements: z.boolean().optional(),
         // COMPAT(agentRequestReceipts): added in v0.8.0; remove gate after 2027-03-05.
         agentRequestReceipts: z.boolean().optional(),
         // COMPAT(workspaceRequestReceipts): added in v0.8.0; remove gate after 2027-03-07.
@@ -8566,6 +8848,17 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   BrowserHostRegisterResponseSchema,
   SubscriptionReleaseResponseSchema,
   SessionEventsSetSubscriptionResponseSchema,
+  BotRevisionsListResponseSchema,
+  BotRevisionsRollbackResponseSchema,
+  BotContextPreviewResponseSchema,
+  BotSkillsDiscoverResponseSchema,
+  BotMemoryGetResponseSchema,
+  BotMemorySetResponseSchema,
+  BotSopApplyResponseSchema,
+  BotHandoffResponseSchema,
+  BotTriggersListResponseSchema,
+  BotTriggersUpsertResponseSchema,
+  BotTriggersDeleteResponseSchema,
   HubExecutionAgentCreateResponseSchema,
   HubExecutionAgentValidateResponseSchema,
   HubExecutionControlResponseSchema,

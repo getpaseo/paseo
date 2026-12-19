@@ -17,6 +17,24 @@ export const ScheduleCadenceSchema = z.discriminatedUnion("type", [
 ]);
 export type ScheduleCadence = z.infer<typeof ScheduleCadenceSchema>;
 
+export const ScheduleNewAgentConfigSchema = z.object({
+  provider: AgentProviderSchema,
+  cwd: z.string().trim().min(1),
+  modeId: z.string().trim().min(1).optional(),
+  model: z.string().trim().min(1).optional(),
+  thinkingOptionId: z.string().trim().min(1).optional(),
+  archiveOnFinish: z.boolean().optional(),
+  isolation: z.enum(["local", "worktree"]).optional(),
+  title: z.string().trim().min(1).nullable().optional(),
+  providerOptions: z.record(z.string(), z.unknown()).optional(),
+  // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Folded into providerOptions.
+  featureValues: z.record(z.string(), z.unknown()).optional(),
+  systemPrompt: z.string().optional(),
+  mcpServers: z.record(z.string(), z.unknown()).optional(),
+  agentProfileId: z.string().optional(),
+});
+export type ScheduleNewAgentConfig = z.infer<typeof ScheduleNewAgentConfigSchema>;
+
 export const ScheduleTargetSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("agent"),
@@ -24,21 +42,7 @@ export const ScheduleTargetSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("new-agent"),
-    config: z.object({
-      provider: AgentProviderSchema,
-      cwd: z.string().trim().min(1),
-      modeId: z.string().trim().min(1).optional(),
-      model: z.string().trim().min(1).optional(),
-      thinkingOptionId: z.string().trim().min(1).optional(),
-      archiveOnFinish: z.boolean().optional(),
-      isolation: z.enum(["local", "worktree"]).optional(),
-      title: z.string().trim().min(1).nullable().optional(),
-      providerOptions: z.record(z.string(), z.unknown()).optional(),
-      // COMPAT(featureValues): added in v0.15.0, remove after 2027-05-01. Folded into providerOptions.
-      featureValues: z.record(z.string(), z.unknown()).optional(),
-      systemPrompt: z.string().optional(),
-      mcpServers: z.record(z.string(), z.unknown()).optional(),
-    }),
+    config: ScheduleNewAgentConfigSchema,
   }),
 ]);
 export type ScheduleTarget = z.infer<typeof ScheduleTargetSchema>;

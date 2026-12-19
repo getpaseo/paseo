@@ -4,10 +4,11 @@ import {
   ScheduleRunSchema,
   ScheduleSummarySchema,
   StoredScheduleSchema,
-  ScheduleTargetSchema,
+  ScheduleNewAgentConfigSchema,
 } from "./types.js";
 
-const ScheduleCreateNewAgentConfigSchema = ScheduleTargetSchema.options[1].shape.config;
+export { ScheduleNewAgentConfigSchema } from "./types.js";
+export type { ScheduleNewAgentConfig } from "./types.js";
 
 const ScheduleCreateTargetSchema = z.discriminatedUnion("type", [
   z.object({
@@ -20,7 +21,7 @@ const ScheduleCreateTargetSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     type: z.literal("new-agent"),
-    config: ScheduleCreateNewAgentConfigSchema,
+    config: ScheduleNewAgentConfigSchema,
   }),
 ]);
 

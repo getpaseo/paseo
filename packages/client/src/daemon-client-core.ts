@@ -180,6 +180,11 @@ import type {
   AgentSkillSelection,
   AgentSkillsStatus,
   AgentSkillsSaveResult,
+  BotContextPreviewRequest,
+  BotHandoffRequest,
+  BotMemorySetRequest,
+  BotSopApplyRequest,
+  BotTriggerInput,
 } from "@getpaseo/protocol/messages";
 import type {
   AgentOptionControl,
@@ -1379,6 +1384,27 @@ type CorrelatedResponsePayload<TType extends CorrelatedResponseType> =
 export type AgentBackgroundWorkListPayload =
   CorrelatedResponsePayload<"agent.background_work.list.response">;
 export type AgentBackgroundWorkItem = AgentBackgroundWorkListPayload["items"][number];
+export type BotRevisionsListPayload = CorrelatedResponsePayload<"bot.revisions.list.response">;
+export type BotRevisionsRollbackPayload =
+  CorrelatedResponsePayload<"bot.revisions.rollback.response">;
+export type BotContextPreviewPayload = CorrelatedResponsePayload<"bot.context.preview.response">;
+export type BotSkillsDiscoverPayload = CorrelatedResponsePayload<"bot.skills.discover.response">;
+export type BotMemoryGetPayload = CorrelatedResponsePayload<"bot.memory.get.response">;
+export type BotMemorySetPayload = CorrelatedResponsePayload<"bot.memory.set.response">;
+export type BotSopApplyPayload = CorrelatedResponsePayload<"bot.sop.apply.response">;
+export type BotHandoffPayload = CorrelatedResponsePayload<"bot.handoff.response">;
+export type BotTriggersListPayload = CorrelatedResponsePayload<"bot.triggers.list.response">;
+export type BotTriggersUpsertPayload = CorrelatedResponsePayload<"bot.triggers.upsert.response">;
+export type BotTriggersDeletePayload = CorrelatedResponsePayload<"bot.triggers.delete.response">;
+export interface BotRequestOptions {
+  requestId?: string;
+  signal?: AbortSignal;
+  timeout?: number;
+}
+export type BotContextPreviewInput = Omit<BotContextPreviewRequest, "type" | "requestId">;
+export type BotProjectMemorySetInput = Omit<BotMemorySetRequest, "type" | "requestId">;
+export type BotSopApplyInput = Omit<BotSopApplyRequest, "type" | "requestId">;
+export type BotHandoffInput = Omit<BotHandoffRequest, "type" | "requestId">;
 export type AgentQueueItem = QueuedAgentMessagePayload;
 export interface AgentQueueListResult {
   held: boolean;
@@ -5748,6 +5774,169 @@ export class DaemonClientCore {
 
   async audioPlayed(id: string): Promise<void> {
     this.sendSessionMessage({ type: "audio_played", id });
+  }
+
+  // ============================================================================
+  // Bot enhancements
+  // ============================================================================
+
+  private assertBotEnhancementsSupported(): void {
+    // COMPAT(botEnhancements): added in v0.21.4; remove gate after 2027-06-19 once the daemon floor supports Bot enhancements.
+    if (this.getLastServerInfoMessage()?.features?.botEnhancements !== true) {
+      throw new Error("Update the host to use Bot enhancements.");
+    }
+  }
+
+  async listBotRevisions(
+    botId: string,
+    options: BotRequestOptions = {},
+  ): Promise<BotRevisionsListPayload> {
+    this.assertBotEnhancementsSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"bot.revisions.list.response">({
+      requestId: options.requestId,
+      signal: options.signal,
+      timeout: options.timeout,
+      message: { type: "bot.revisions.list.request", botId },
+    });
+  }
+
+  async rollbackBotRevision(
+    botId: string,
+    revisionId: string,
+    options: BotRequestOptions = {},
+  ): Promise<BotRevisionsRollbackPayload> {
+    this.assertBotEnhancementsSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"bot.revisions.rollback.response">({
+      requestId: options.requestId,
+      signal: options.signal,
+      timeout: options.timeout,
+      message: { type: "bot.revisions.rollback.request", botId, revisionId },
+    });
+  }
+
+  async previewBotContext(
+    input: BotContextPreviewInput,
+    options: BotRequestOptions = {},
+  ): Promise<BotContextPreviewPayload> {
+    this.assertBotEnhancementsSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"bot.context.preview.response">({
+      requestId: options.requestId,
+      signal: options.signal,
+      timeout: options.timeout,
+      message: { type: "bot.context.preview.request", ...input },
+    });
+  }
+
+  async discoverBotLocalSkills(
+    options: BotRequestOptions & { projectPath?: string } = {},
+  ): Promise<BotSkillsDiscoverPayload> {
+    this.assertBotEnhancementsSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"bot.skills.discover.response">({
+      requestId: options.requestId,
+      signal: options.signal,
+      timeout: options.timeout,
+      message: {
+        type: "bot.skills.discover.request",
+        ...(options.projectPath !== undefined ? { projectPath: options.projectPath } : {}),
+      },
+    });
+  }
+
+  async getBotProjectMemory(
+    botId: string,
+    options: BotRequestOptions & { projectId?: string } = {},
+  ): Promise<BotMemoryGetPayload> {
+    this.assertBotEnhancementsSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"bot.memory.get.response">({
+      requestId: options.requestId,
+      signal: options.signal,
+      timeout: options.timeout,
+      message: {
+        type: "bot.memory.get.request",
+        botId,
+        ...(options.projectId !== undefined ? { projectId: options.projectId } : {}),
+      },
+    });
+  }
+
+  async setBotProjectMemory(
+    input: BotProjectMemorySetInput,
+    options: BotRequestOptions = {},
+  ): Promise<BotMemorySetPayload> {
+    this.assertBotEnhancementsSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"bot.memory.set.response">({
+      requestId: options.requestId,
+      signal: options.signal,
+      timeout: options.timeout,
+      message: { type: "bot.memory.set.request", ...input },
+    });
+  }
+
+  async applyBotSopUpdate(
+    input: BotSopApplyInput,
+    options: BotRequestOptions = {},
+  ): Promise<BotSopApplyPayload> {
+    this.assertBotEnhancementsSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"bot.sop.apply.response">({
+      requestId: options.requestId,
+      signal: options.signal,
+      timeout: options.timeout,
+      message: { type: "bot.sop.apply.request", ...input },
+    });
+  }
+
+  async handoffToBot(
+    input: BotHandoffInput,
+    options: BotRequestOptions = {},
+  ): Promise<BotHandoffPayload> {
+    this.assertBotEnhancementsSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"bot.handoff.response">({
+      requestId: options.requestId,
+      signal: options.signal,
+      timeout: options.timeout,
+      message: { type: "bot.handoff.request", ...input },
+    });
+  }
+
+  async listBotTriggers(
+    options: BotRequestOptions & { botId?: string } = {},
+  ): Promise<BotTriggersListPayload> {
+    this.assertBotEnhancementsSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"bot.triggers.list.response">({
+      requestId: options.requestId,
+      signal: options.signal,
+      timeout: options.timeout,
+      message: {
+        type: "bot.triggers.list.request",
+        ...(options.botId !== undefined ? { botId: options.botId } : {}),
+      },
+    });
+  }
+
+  async upsertBotTrigger(
+    trigger: BotTriggerInput,
+    options: BotRequestOptions = {},
+  ): Promise<BotTriggersUpsertPayload> {
+    this.assertBotEnhancementsSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"bot.triggers.upsert.response">({
+      requestId: options.requestId,
+      signal: options.signal,
+      timeout: options.timeout,
+      message: { type: "bot.triggers.upsert.request", trigger },
+    });
+  }
+
+  async deleteBotTrigger(
+    triggerId: string,
+    options: BotRequestOptions = {},
+  ): Promise<BotTriggersDeletePayload> {
+    this.assertBotEnhancementsSupported();
+    return this.sendNamespacedCorrelatedSessionRequest<"bot.triggers.delete.response">({
+      requestId: options.requestId,
+      signal: options.signal,
+      timeout: options.timeout,
+      message: { type: "bot.triggers.delete.request", triggerId },
+    });
   }
 
   // ============================================================================

@@ -17,6 +17,7 @@ describe("schedule RPC schemas", () => {
             thinkingOptionId: "think-hard",
             archiveOnFinish: false,
             isolation: "worktree",
+            agentProfileId: "bot-1",
           },
         },
       }),
@@ -33,6 +34,7 @@ describe("schedule RPC schemas", () => {
           thinkingOptionId: "think-hard",
           archiveOnFinish: false,
           isolation: "worktree",
+          agentProfileId: "bot-1",
         },
       },
     });

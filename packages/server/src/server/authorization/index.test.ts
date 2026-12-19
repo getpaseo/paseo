@@ -175,6 +175,27 @@ describe("SessionAuthorization", () => {
     expect(hub.allowsOutbound(outboundMessage("agent.queue.promote.response"))).toBe(true);
   });
 
+  test("separates Bot reads from configuration changes and handoffs", () => {
+    const reader = new SessionAuthorization(["daemon.read", "workspace.read"]);
+    expect(reader.allowsInbound(inboundMessage("bot.revisions.list.request"))).toBe(true);
+    expect(reader.allowsInbound(inboundMessage("bot.context.preview.request"))).toBe(true);
+    expect(reader.allowsInbound(inboundMessage("bot.revisions.rollback.request"))).toBe(false);
+    expect(reader.allowsInbound(inboundMessage("bot.memory.set.request"))).toBe(false);
+    expect(reader.allowsInbound(inboundMessage("bot.handoff.request"))).toBe(false);
+    expect(reader.allowsOutbound(outboundMessage("bot.revisions.list.response"))).toBe(true);
+    expect(reader.allowsOutbound(outboundMessage("bot.revisions.rollback.response"))).toBe(false);
+
+    const manager = new SessionAuthorization(["daemon.manage"]);
+    expect(manager.allowsInbound(inboundMessage("bot.revisions.rollback.request"))).toBe(true);
+    expect(manager.allowsInbound(inboundMessage("bot.memory.set.request"))).toBe(true);
+    expect(manager.allowsInbound(inboundMessage("bot.triggers.upsert.request"))).toBe(true);
+    expect(manager.allowsOutbound(outboundMessage("bot.triggers.delete.response"))).toBe(true);
+
+    const writer = new SessionAuthorization(["workspace.write"]);
+    expect(writer.allowsInbound(inboundMessage("bot.handoff.request"))).toBe(true);
+    expect(writer.allowsOutbound(outboundMessage("bot.handoff.response"))).toBe(true);
+  });
+
   test("requires both daemon.manage and access.manage for daemon.auth.password.set", () => {
     const daemonOnly = new SessionAuthorization(["daemon.manage"]);
     expect(daemonOnly.allowsInbound(inboundMessage("daemon.auth.password.set.request"))).toBe(

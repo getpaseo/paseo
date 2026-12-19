@@ -1,6 +1,34 @@
 import { z } from "zod";
 import { BUILTIN_TOOL_GROUPS } from "./tool-groups.js";
 
+export const BotDefaultPanelSchema = z.enum([
+  "none",
+  "files",
+  "diff",
+  "browser",
+  "terminal",
+  "video",
+]);
+export type BotDefaultPanel = z.infer<typeof BotDefaultPanelSchema>;
+
+export const BotLaunchFieldSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  type: z.enum(["text", "select", "toggle"]),
+  placeholder: z.string().optional(),
+  options: z.array(z.string()).optional(),
+  defaultValue: z.string().optional(),
+  required: z.boolean().optional(),
+});
+export type BotLaunchField = z.infer<typeof BotLaunchFieldSchema>;
+
+export const BotQuickPromptSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  prompt: z.string(),
+});
+export type BotQuickPrompt = z.infer<typeof BotQuickPromptSchema>;
+
 /** Id of the built-in Video Studio Bot preset. */
 export const BUILTIN_VIDEO_BOT_ID = "video-studio";
 
@@ -54,6 +82,13 @@ export const AgentProfileSchema = z
     toolGroups: z.array(z.enum(BUILTIN_TOOL_GROUPS)).optional(),
     /** Composer input placeholder override while this Bot is active. */
     placeholder: z.string().optional(),
+    localSkillPaths: z.array(z.string()).optional(),
+    mcpServers: z.array(z.string()).optional(),
+    allowedWorkerBots: z.array(z.string()).optional(),
+    defaultPanel: BotDefaultPanelSchema.optional(),
+    launchFields: z.array(BotLaunchFieldSchema).optional(),
+    quickPrompts: z.array(BotQuickPromptSchema).optional(),
+    projectMemoryEnabled: z.boolean().optional(),
   })
   .passthrough();
 
