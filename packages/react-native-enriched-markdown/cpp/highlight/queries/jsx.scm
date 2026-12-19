@@ -12,8 +12,7 @@
 (jsx_closing_element (["</" ">"]) @punctuation.bracket)
 (jsx_self_closing_element (["<" "/>"]) @punctuation.bracket)
 
-; Components. TypeScript's query calls every capitalized name a type, so tsx
-; needs them said here.
+; Components.
 (jsx_opening_element name: (identifier) @constructor (#match? @constructor "^[A-Z]"))
 (jsx_closing_element name: (identifier) @constructor (#match? @constructor "^[A-Z]"))
 (jsx_self_closing_element name: (identifier) @constructor (#match? @constructor "^[A-Z]"))

@@ -274,6 +274,18 @@ describe('highlighting', () => {
     assert.deepEqual(rolesOf('const a: Foo = 1;', 'ts', 'const'), ['keyword']);
   });
 
+  test('does not take a capital letter in TypeScript to mean a type', () => {
+    const code = 'const MAX_COUNT: Limit = new Foo(LIMIT_0);\nfunction App(props: P) {}';
+    for (const language of ['ts', 'tsx']) {
+      assert.deepEqual(rolesOf(code, language, 'MAX_COUNT'), ['literal'], language);
+      assert.deepEqual(rolesOf(code, language, 'LIMIT_0'), ['literal'], language);
+      assert.deepEqual(rolesOf(code, language, 'Foo'), ['class'], language);
+      assert.deepEqual(rolesOf(code, language, 'App'), ['function'], language);
+      assert.deepEqual(rolesOf(code, language, 'Limit'), ['type'], language);
+      assert.deepEqual(rolesOf('enum Color { A }', language, 'Color'), ['type'], language);
+    }
+  });
+
   test('paints markdown headings and links', () => {
     const md = '# Title\n\n[ref]: http://example.com\n';
     assert.deepEqual(rolesOf(md, 'md', 'Title'), ['heading']);
