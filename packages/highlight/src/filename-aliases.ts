@@ -5,7 +5,7 @@ import type { LanguageTable } from "./language-registry.js";
 
 type AliasedLanguage = "cpp" | "ruby" | "ini" | "diff" | "latex" | "cmake" | "dockerfile";
 
-function named(language: AliasedLanguage): () => string {
+function named(language: AliasedLanguage): () => AliasedLanguage {
   return () => language;
 }
 
@@ -17,7 +17,7 @@ const latex = named("latex");
 const cmake = named("cmake");
 const dockerfile = named("dockerfile");
 
-export const FILENAME_ALIAS_NAMES: LanguageTable<string> = {
+export const FILENAME_ALIAS_NAMES: LanguageTable<AliasedLanguage> = {
   byExtension: {
     // A `.h` header may hold C++, whose keywords C would leave plain.
     h: cpp,

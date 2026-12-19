@@ -1,11 +1,30 @@
-import { highlightTree, tagHighlighter } from "@lezer/highlight";
+import { highlightTree } from "@lezer/highlight";
 import { LineTokenWriter } from "@getpaseo/highlight/rules";
-import type { HighlightStyle, HighlightToken } from "@getpaseo/highlight/themes";
+import {
+  darkHighlightColors,
+  type HighlightStyle,
+  type HighlightToken,
+} from "@getpaseo/highlight/themes";
 import { describe, expect, it, vi } from "vitest";
-import { syntaxRoleTags } from "../../highlight-style";
+import { createCodeMirrorHighlightStyle } from "../../highlight-style";
 import { getLanguageForFile } from "..";
 
-const roles = tagHighlighter(syntaxRoleTags.map(({ tag, role }) => ({ tag, class: role })));
+// The editor's own style, with each role's name standing in for its color.
+const roleColors = Object.fromEntries(
+  Object.keys(darkHighlightColors).map((role) => [role, role]),
+) as Record<HighlightStyle, string>;
+const editorStyle = createCodeMirrorHighlightStyle(roleColors);
+/** Its CSS rules in stylesheet order: the class each one selects and the role it paints. */
+const rules = Array.from(
+  editorStyle.module?.getRules().matchAll(/\.([^\s{]+) \{color: (\w+);\}/g) ?? [],
+  ([, className, role]) => ({ className, role: role as HighlightStyle }),
+);
+
+/** The role that wins on an element with these classes: the last matching rule, as in CSS. */
+function roleOf(classes: string): HighlightStyle | null {
+  const names = classes.split(" ");
+  return rules.findLast((rule) => names.includes(rule.className))?.role ?? null;
+}
 
 function languageOf(filename: string) {
   const language = getLanguageForFile(filename);
@@ -17,9 +36,9 @@ function languageOf(filename: string) {
 function paint(code: string, filename: string): HighlightToken[][] {
   const writer = new LineTokenWriter(code, code.split("\n"));
   let written = 0;
-  highlightTree(languageOf(filename).parser.parse(code), roles, (from, to, role) => {
+  highlightTree(languageOf(filename).parser.parse(code), editorStyle, (from, to, classes) => {
     writer.write(written, from, null);
-    writer.write(from, to, role as HighlightStyle);
+    writer.write(from, to, roleOf(classes));
     written = to;
   });
   writer.write(written, code.length, null);

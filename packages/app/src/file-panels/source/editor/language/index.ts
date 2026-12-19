@@ -226,12 +226,13 @@ const EXTENSIONS: Record<string, LanguageName> = {
   mdx: "mdx",
 };
 
-const registry = createLanguageRegistry({
+// Typed by builder name, so a shared alias for a language the editor cannot build does not compile.
+const registry = createLanguageRegistry<LanguageName>({
   byExtension: {
     ...Object.fromEntries(
       Object.entries(EXTENSIONS).map(([extension, name]) => [extension, () => name]),
     ),
-    // The names every Paseo highlighter reads the same way; each is a key of `LANGUAGES`.
+    // The names every Paseo highlighter reads the same way.
     ...FILENAME_ALIAS_NAMES.byExtension,
   },
   byFilename: FILENAME_ALIAS_NAMES.byFilename,
@@ -240,9 +241,14 @@ const registry = createLanguageRegistry({
 
 const built = new Map<LanguageName, Language>();
 
+/** The extensions the editor has a language for. */
+export function getEditorExtensions(): string[] {
+  return registry.extensions();
+}
+
 /** The editor language of a file, or null when Paseo has no grammar for it. */
 export function getLanguageForFile(filename: string): Language | null {
-  const name = registry.find(filename) as LanguageName | null;
+  const name = registry.find(filename);
   if (!name) return null;
   let language = built.get(name);
   if (!language) {

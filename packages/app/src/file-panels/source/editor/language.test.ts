@@ -1,7 +1,7 @@
 import { EditorState, type Transaction } from "@codemirror/state";
 import { toggleComment } from "@codemirror/commands";
 import { isLanguageSupported } from "@getpaseo/highlight";
-import { getLanguageForFile } from "./language";
+import { getEditorExtensions, getLanguageForFile } from "./language";
 import { expect, test } from "vitest";
 
 const HIGHLIGHTED_FILES = [
@@ -18,11 +18,18 @@ const HIGHLIGHTED_FILES = [
     ["Brewfile", "Berksfile", "Thorfile", "Fastfile", "Appfile", "Dangerfile"],
   );
 
-// The diff and read-only views highlight with `@getpaseo/highlight`, so it must cover these too.
-test.each(HIGHLIGHTED_FILES)("edits and highlights %s", (filename) => {
+test.each(HIGHLIGHTED_FILES)("edits %s", (filename) => {
   expect(getLanguageForFile(filename)).not.toBeNull();
-  expect(isLanguageSupported(filename)).toBe(true);
 });
+
+// The diff and read-only views highlight with `@getpaseo/highlight`, so it must cover whatever the
+// editor opens.
+test.each([...getEditorExtensions().map((extension) => `a.${extension}`), ...HIGHLIGHTED_FILES])(
+  "highlights %s outside the editor too",
+  (filename) => {
+    expect(isLanguageSupported(filename)).toBe(true);
+  },
+);
 
 test.each([
   "test.xyz",
