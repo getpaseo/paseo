@@ -149,7 +149,7 @@ export interface ProviderInstanceHooks<
   signInCommand?(
     ctx: ProviderInstanceContext<S>,
     resolved: ResolvedProviderInstance,
-  ): readonly string[] | undefined;
+  ): Promise<readonly string[] | undefined> | readonly string[] | undefined;
   /** How users sign this instance in. Absent when the instance needs no sign-in. */
   createAuthentication?(
     ctx: ProviderInstanceContext<S>,

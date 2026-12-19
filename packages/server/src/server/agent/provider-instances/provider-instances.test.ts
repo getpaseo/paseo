@@ -213,7 +213,6 @@ describe("static entry links", () => {
 });
 
 describe("instance port", () => {
-  const baseEnv = { KEEP: "base", AMBIENT: "login", SHARED: "base", CLAUDECODE: "1" };
   const settingsSchema = z.object({
     authMode: z.enum(["login", "api_key"]).default("login"),
     baseUrl: z.string().optional(),
@@ -266,7 +265,6 @@ describe("instance port", () => {
       hooks: options.hooks ?? makeHooks(),
       override: options.override ?? {},
       storage,
-      baseEnv,
     });
   }
 
@@ -364,30 +362,41 @@ describe("instance port", () => {
     await expect(port.resolveRuntime()).resolves.toBeDefined();
   });
 
-  test("layers env: base, unset, resolved, explicit, then strips parent-session vars", async () => {
+  test("reports what the instance adds to a launch, leaving layering to the launcher", async () => {
     const port = makePort({
       hooks: makeHooks({
         resolveInstance: () => ({
-          unsetEnv: ["AMBIENT", "SHARED"],
-          env: { SHARED: "resolved", ONLY_RESOLVED: "r", EXPLICIT: "resolved" },
+          unsetEnv: ["AMBIENT"],
+          env: { CLAUDE_CONFIG_DIR: "/instance" },
           args: ["--home", "x"],
           credentialBindingKey: "key-1",
         }),
       }),
-      override: { env: { EXPLICIT: "user", AMBIENT: "user-restored", CLAUDECODE: "user" } },
+      override: { env: { EXPLICIT: "user" } },
     });
 
-    const runtime = await port.resolveRuntime();
-
-    expect(runtime.env).toEqual({
-      KEEP: "base",
-      SHARED: "resolved",
-      ONLY_RESOLVED: "r",
-      EXPLICIT: "user",
-      AMBIENT: "user-restored",
+    await expect(port.resolveRuntime()).resolves.toEqual({
+      env: { CLAUDE_CONFIG_DIR: "/instance" },
+      unsetEnv: ["AMBIENT"],
+      args: ["--home", "x"],
+      credentialBindingKey: "key-1",
     });
-    expect(runtime.args).toEqual(["--home", "x"]);
-    expect(runtime.credentialBindingKey).toBe("key-1");
+  });
+
+  test("runs the sign-in command hook with the resolved launch", async () => {
+    const port = makePort({
+      hooks: makeHooks({
+        resolveInstance: () => ({ env: { HOME_DIR: "/instance" } }),
+        signInCommand: (_ctx, resolved) => [
+          "claude",
+          "auth",
+          "login",
+          resolved.env?.HOME_DIR ?? "",
+        ],
+      }),
+    });
+
+    await expect(port.signInCommand()).resolves.toEqual(["claude", "auth", "login", "/instance"]);
   });
 
   test("hooks see the directory only when the user turned it on, and only visible secrets", async () => {
@@ -426,18 +435,15 @@ describe("instance port", () => {
     expect(seen[1].settings).not.toHaveProperty("apiKey");
   });
 
-  test("an instance without hooks still layers the user's env", async () => {
+  test("an instance without hooks adds nothing to a launch", async () => {
     const port = createInProcessInstancePort({
       id: "proxy",
       baseProvider: "claude",
       override: { env: { ANTHROPIC_BASE_URL: "https://proxy" } },
       storage,
-      baseEnv,
     });
 
-    await expect(port.resolveRuntime()).resolves.toMatchObject({
-      env: { KEEP: "base", ANTHROPIC_BASE_URL: "https://proxy" },
-    });
+    await expect(port.resolveRuntime()).resolves.toEqual({ env: {}, unsetEnv: [], args: [] });
     expect(await port.describeSettings()).toBeUndefined();
   });
 

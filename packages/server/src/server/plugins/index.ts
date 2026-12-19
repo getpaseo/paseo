@@ -1,3 +1,4 @@
+import { createWorkerInstanceHooks } from "../agent/provider-instances/index.js";
 import type { PluginSessionsRuntime } from "./agent-tools.js";
 import type { PluginLifecycle } from "./lifecycle/index.js";
 import path from "node:path";
@@ -75,6 +76,7 @@ interface PluginRuntimePort {
   connectProvider: PluginRuntime["connectProvider"];
   getProviderCatalogCacheKey?: PluginRuntime["getProviderCatalogCacheKey"];
   getProviderStatus?: PluginRuntime["getProviderStatus"];
+  callProviderInstance?: PluginRuntime["callProviderInstance"];
   inspectProviderInstallation?: PluginRuntime["inspectProviderInstallation"];
   checkProviderUpdates?: PluginRuntime["checkProviderUpdates"];
   updateProvider?: PluginRuntime["updateProvider"];
@@ -1113,6 +1115,16 @@ export class PluginService {
           requiresConfiguration: provider.requiresConfiguration,
           catalogRefresh: provider.catalogRefresh,
           authentication: provider.authentication,
+          instance: provider.instance
+            ? createWorkerInstanceHooks({
+                metadata: provider.instance,
+                call: (input) => {
+                  if (!this.runtime.callProviderInstance)
+                    throw new Error("Plugin runtime cannot run provider instance hooks");
+                  return this.runtime.callProviderInstance(pluginId, provider.id, input);
+                },
+              })
+            : undefined,
           status: provider.hasStatus
             ? (request) => {
                 if (!this.runtime.getProviderStatus)

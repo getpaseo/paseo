@@ -8,10 +8,17 @@ import type {
   ProviderInstanceSettingsSnapshot,
 } from "@getpaseo/protocol/provider-config";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { PARENT_SESSION_ENV_VARS } from "../provider-launch-config.js";
 import { createInstanceDirectories, type InstanceDirectories } from "./internal/directories.js";
 import { createInstanceSecrets, type InstanceSecrets } from "./internal/secrets.js";
 
+export { applyInstanceRuntime, createInstanceRuntimeClient } from "./internal/runtime-client.js";
+export {
+  createWorkerInstanceHooks,
+  WORKER_INSTANCE_OPERATIONS,
+  type WorkerInstanceCall,
+  type WorkerInstanceMetadata,
+  type WorkerInstanceOperation,
+} from "./internal/worker-hooks.js";
 export { linkStaticEntries, SymlinkUnavailableError } from "./internal/symlinks.js";
 export type { StaticEntryResult, StaticEntryStatus } from "./internal/symlinks.js";
 
@@ -45,9 +52,13 @@ export interface ProviderInstanceOverride {
   env?: Readonly<Record<string, string>>;
 }
 
-/** How to launch the instance: the final environment and the arguments to add. */
+/**
+ * What the instance adds to a launch. The launcher layers it: inherited environment, then
+ * `unsetEnv`, then `env`, then the user's explicit `agents.providers.<id>.env`.
+ */
 export interface ProviderInstanceRuntime {
   env: Readonly<Record<string, string>>;
+  unsetEnv: readonly string[];
   args: readonly string[];
   credentialBindingKey?: string;
 }
@@ -59,6 +70,8 @@ export interface ProviderInstancePort {
    * the settings are invalid or a required secret is missing.
    */
   resolveRuntime(): Promise<ProviderInstanceRuntime>;
+  /** The command a user runs in a terminal to sign this instance in, when the provider has one. */
+  signInCommand(): Promise<readonly string[] | undefined>;
   /** What a client needs to edit this instance. Undefined when the provider declares no settings. */
   describeSettings(): Promise<ProviderInstanceSettingsSnapshot | undefined>;
   /** Store (string) or clear (null) secrets of declared secret fields. Returns which are set. */
@@ -67,14 +80,16 @@ export interface ProviderInstancePort {
   cleanup(): Promise<void>;
 }
 
-export interface CreateInProcessInstancePortOptions {
+/** What a provider needs to build the port of one configured instance. */
+export interface CreateProviderInstancePortInput {
   id: string;
   baseProvider: string;
-  hooks?: ProviderInstanceHooks;
   override: ProviderInstanceOverride;
   storage: ProviderInstanceStorage;
-  /** The environment the instance's own layers are applied over, normally `process.env`. */
-  baseEnv: Readonly<Record<string, string | undefined>>;
+}
+
+export interface CreateInProcessInstancePortOptions extends CreateProviderInstancePortInput {
+  hooks?: ProviderInstanceHooks;
 }
 
 interface ResolvedRuntime {
@@ -85,7 +100,7 @@ interface ResolvedRuntime {
 export function createInProcessInstancePort(
   options: CreateInProcessInstancePortOptions,
 ): ProviderInstancePort {
-  const { id, baseProvider, hooks, override, storage, baseEnv } = options;
+  const { id, baseProvider, hooks, override, storage } = options;
   const fields = hooks?.instanceSettings?.fields ?? [];
   const secretKeys = fields.filter((field) => field.type === "secret").map((field) => field.key);
   const secretKeySet = new Set(secretKeys);
@@ -164,16 +179,6 @@ export function createInProcessInstancePort(
     }
   }
 
-  function layerEnv(resolved: ResolvedProviderInstance): Record<string, string> {
-    const env: Record<string, string | undefined> = { ...baseEnv };
-    for (const key of resolved.unsetEnv ?? []) delete env[key];
-    Object.assign(env, resolved.env, override.env);
-    for (const key of PARENT_SESSION_ENV_VARS) delete env[key];
-    return Object.fromEntries(
-      Object.entries(env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-    );
-  }
-
   async function resolve(): Promise<ResolvedRuntime> {
     const settings = parseSettings();
     const instanceDir = override.instanceDir ? await storage.directories.ensure(id) : undefined;
@@ -184,7 +189,8 @@ export function createInProcessInstancePort(
     return {
       resolved,
       runtime: {
-        env: layerEnv(resolved),
+        env: resolved.env ?? {},
+        unsetEnv: resolved.unsetEnv ?? [],
         args: resolved.args ?? [],
         ...(resolved.credentialBindingKey
           ? { credentialBindingKey: resolved.credentialBindingKey }
@@ -193,16 +199,31 @@ export function createInProcessInstancePort(
     };
   }
 
+  function resolveOnce(): Promise<ResolvedRuntime> {
+    if (!pending) {
+      const attempt: Promise<ResolvedRuntime> = resolve().catch((error: unknown) => {
+        if (pending === attempt) pending = undefined;
+        throw error;
+      });
+      pending = attempt;
+    }
+    return pending;
+  }
+
+  function instanceDirectory(): string | undefined {
+    return override.instanceDir ? storage.directories.pathFor(id) : undefined;
+  }
+
   return {
-    resolveRuntime() {
-      if (!pending) {
-        const attempt: Promise<ResolvedRuntime> = resolve().catch((error: unknown) => {
-          if (pending === attempt) pending = undefined;
-          throw error;
-        });
-        pending = attempt;
-      }
-      return pending.then((result) => result.runtime);
+    async resolveRuntime() {
+      return (await resolveOnce()).runtime;
+    },
+
+    async signInCommand() {
+      if (!hooks?.signInCommand) return undefined;
+      const { resolved } = await resolveOnce();
+      const ctx = await buildContext(parseSettings(), instanceDirectory());
+      return hooks.signInCommand(ctx, resolved);
     },
 
     async describeSettings() {
@@ -228,10 +249,8 @@ export function createInProcessInstancePort(
     },
 
     async cleanup() {
-      const instanceDir = override.instanceDir ? storage.directories.pathFor(id) : undefined;
       try {
-        const settings = savedSettings();
-        const ctx = await buildContext(settings, instanceDir);
+        const ctx = await buildContext(savedSettings(), instanceDirectory());
         const resolved = pending
           ? (await pending).resolved
           : ((await hooks?.resolveInstance?.(ctx)) ?? {});

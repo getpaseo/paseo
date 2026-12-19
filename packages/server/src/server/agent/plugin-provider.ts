@@ -94,6 +94,7 @@ import type { RegisteredProviderDefinition } from "./provider-registry.js";
 import { runProviderTurn } from "./providers/provider-runner.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { resolveDaemonVersion } from "../daemon-version.js";
+import { createInProcessInstancePort } from "./provider-instances/index.js";
 
 let cachedPluginClientInfo: ProviderClientInfo | null = null;
 
@@ -1238,6 +1239,12 @@ function createPluginProviderDefinition(
     defaultModeId: null,
     modes: [],
     supportsLaunchWrap: registration.launchWrap === true,
+    ...(registration.instance
+      ? {
+          createInstancePort: (input) =>
+            createInProcessInstancePort({ ...input, hooks: registration.instance }),
+        }
+      : {}),
     createClient,
   };
 }

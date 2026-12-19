@@ -17,6 +17,7 @@ import {
   type ToolPolicy,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
 import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
 import type {
@@ -175,6 +176,8 @@ export interface ProviderSnapshotEntry {
   launchWrap?: boolean;
   /** User-picked model IDs, in display order. Pickers show these first and fold the rest. */
   shownModels?: string[];
+  /** Settings schema, non-secret values and secret presence for provider instances. */
+  instanceSettings?: ProviderInstanceSettingsSnapshot;
 }
 
 export interface AgentCreateConfigParent {

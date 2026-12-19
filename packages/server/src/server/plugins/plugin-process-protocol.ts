@@ -8,6 +8,16 @@ import type {
 } from "@getpaseo/plugin/server";
 import { UsageScopeSchema, type UsageScope } from "@getpaseo/plugin/server/usage";
 import type {
+  ProviderInstanceContext,
+  ResolvedProviderInstance,
+} from "@getpaseo/plugin/server/provider";
+import {
+  WORKER_INSTANCE_OPERATIONS,
+  type WorkerInstanceMetadata,
+  type WorkerInstanceOperation,
+} from "../agent/provider-instances/index.js";
+import { JsonWireValueSchema, ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
+import type {
   ProviderCatalogOptions,
   ProviderCatalogRefreshMode,
   ProviderConnectRequest,
@@ -38,6 +48,7 @@ export interface PluginProviderMetadata {
   authentication?: { sourceId: string; credentialType?: string };
   hasCatalogCacheKey?: boolean;
   hasStatus?: boolean;
+  instance?: WorkerInstanceMetadata;
   installation?: PluginProviderInstallationMetadata;
   command?: readonly [string, ...string[]];
   launchWrap?: boolean;
@@ -168,6 +179,14 @@ export type PluginProcessRequest =
       requestId: string;
       providerId: string;
       request: ProviderStatusRequest;
+    }
+  | {
+      type: "provider.instance";
+      requestId: string;
+      providerId: string;
+      operation: WorkerInstanceOperation;
+      context: ProviderInstanceContext;
+      resolved?: ResolvedProviderInstance;
     }
   | {
       type: "provider.installation.inspect" | "provider.installation.update";
@@ -326,6 +345,13 @@ const providerMetadataSchema = z
     authentication: AuthenticationLinkSchema.optional(),
     hasCatalogCacheKey: z.boolean().optional(),
     hasStatus: z.boolean().optional(),
+    instance: z
+      .object({
+        fields: z.array(ProviderConfigFieldSchema).optional(),
+        operations: z.array(z.enum(WORKER_INSTANCE_OPERATIONS)),
+      })
+      .strict()
+      .optional(),
     installation: z
       .object({
         installUrl: z.string().optional(),
@@ -451,6 +477,33 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
         appVersion: z.string(),
         pluginDirectory: z.string(),
         settingsDirectory: z.string().optional(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("provider.instance"),
+        requestId: z.string().min(1),
+        providerId: z.string().min(1),
+        operation: z.enum(WORKER_INSTANCE_OPERATIONS),
+        context: z
+          .object({
+            id: z.string().min(1),
+            baseProvider: z.string().min(1),
+            instanceDir: z.string().min(1).optional(),
+            settings: z.record(z.string(), JsonWireValueSchema),
+            secrets: z.record(z.string(), z.string()),
+            env: z.record(z.string(), z.string()),
+          })
+          .strict(),
+        resolved: z
+          .object({
+            env: z.record(z.string(), z.string()).optional(),
+            unsetEnv: z.array(z.string()).optional(),
+            args: z.array(z.string()).optional(),
+            credentialBindingKey: z.string().optional(),
+          })
+          .strict()
+          .optional(),
       })
       .strict(),
     z

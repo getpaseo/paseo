@@ -29,6 +29,8 @@ export const ProviderCommandSchema = z.discriminatedUnion("mode", [
 export const ProviderRuntimeSettingsSchema = z.object({
   command: ProviderCommandSchema.optional(),
   env: z.record(z.string(), z.string()).optional(),
+  /** Removed from the inherited environment before `env` applies, so `env` can set them again. */
+  unsetEnv: z.array(z.string()).optional(),
   disallowedTools: z.array(z.string()).optional(),
 });
 

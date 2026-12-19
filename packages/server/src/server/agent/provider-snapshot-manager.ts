@@ -69,6 +69,7 @@ import {
 import type { ProviderRegistration } from "@getpaseo/plugin/server/provider";
 import { PluginAgentClientRegistry } from "./plugin-provider.js";
 import { convertLegacyClaudeUltracode, resolveAdapter } from "./option-controls.js";
+import type { ProviderInstancePort, ProviderInstanceStorage } from "./provider-instances/index.js";
 import { ProviderInstallations } from "./provider-installation/provider-installations.js";
 import {
   ProviderRefreshSchedule,
@@ -163,6 +164,8 @@ export interface ProviderSnapshotManagerOptions {
   diagnosticTimeoutMs?: number;
   statWorkspaceDirectory?: (cwd: string) => Promise<unknown>;
   openCodeBridge?: OpenCodeBridge;
+  /** Where provider instances keep their directories and secrets; without it they cannot be configured. */
+  instanceStorage?: ProviderInstanceStorage;
   /** Optional path to persist non-background provider catalogs across daemon restarts. */
   catalogCachePath?: string;
   /** Refreshes enabled providers in the background; omitted, catalogues refresh only on request. */
@@ -326,6 +329,7 @@ export class ProviderSnapshotManager {
   private readonly workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
   private readonly managedProcesses?: ManagedProcessRegistry;
   private readonly openCodeBridge?: OpenCodeBridge;
+  private readonly instanceStorage?: ProviderInstanceStorage;
   private readonly isDev: boolean;
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
@@ -358,6 +362,7 @@ export class ProviderSnapshotManager {
     this.workspaceGitService = options.workspaceGitService;
     this.managedProcesses = options.managedProcesses;
     this.openCodeBridge = options.openCodeBridge;
+    this.instanceStorage = options.instanceStorage;
     this.isDev = options.isDev === true;
     this.extraClients = options.extraClients ?? {};
     this.runtimeSettings = options.runtimeSettings;
@@ -1103,12 +1108,42 @@ export class ProviderSnapshotManager {
     return {
       agentManagerState,
       commit: () => {
+        const deleted = (options.removeProviders ?? []).flatMap(
+          (provider) => this.generation.definitions[provider]?.instancePort ?? [],
+        );
         this.baseProviderOverrides = baseProviderOverrides;
         this.runtimeSettings = runtimeSettings;
         this.providerOverrides = providerOverrides;
         this.installGeneration(generation, clients, changed);
+        for (const port of deleted) this.cleanUpDeletedInstance(port);
       },
     };
+  }
+
+  /** A deleted instance takes its directory, secrets and provider-owned state with it. */
+  private cleanUpDeletedInstance(port: ProviderInstancePort): void {
+    port.cleanup().catch((error: unknown) => {
+      this.logger.warn({ err: error }, "Failed to clean up a deleted provider instance");
+    });
+  }
+
+  /**
+   * Store or clear secrets of a provider instance, then re-check the provider with them. Returns
+   * which secret fields now have a value, never the values.
+   */
+  async setInstanceSecrets(
+    provider: AgentProvider,
+    updates: Readonly<Record<string, string | null>>,
+  ): Promise<Record<string, boolean>> {
+    const port = this.generation.definitions[provider]?.instancePort;
+    if (!port) {
+      throw new Error(`Provider "${provider}" has no configurable instance settings`);
+    }
+    const secretStatus = await port.setSecrets(updates);
+    this.refreshSettingsSnapshot({ providers: [provider] }).catch((error: unknown) => {
+      this.logger.warn({ err: error, provider }, "Failed to refresh provider after secret change");
+    });
+    return secretStatus;
   }
 
   private installGeneration(
@@ -1207,6 +1242,7 @@ export class ProviderSnapshotManager {
       workspaceGitService: this.workspaceGitService,
       managedProcesses: this.managedProcesses,
       openCodeBridge: this.openCodeBridge,
+      instanceStorage: this.instanceStorage,
       isDev: this.isDev,
     });
 
@@ -1604,6 +1640,18 @@ export class ProviderSnapshotManager {
     return probe;
   }
 
+  private async describeInstanceSettings(
+    provider: AgentProvider,
+    definition: ProviderDefinition,
+  ): Promise<ProviderSnapshotEntry["instanceSettings"]> {
+    try {
+      return await definition.instancePort?.describeSettings();
+    } catch (error) {
+      this.logger.warn({ err: error, provider }, "Failed to describe provider instance settings");
+      return undefined;
+    }
+  }
+
   private async refreshProvider(options: {
     cacheKey: string;
     refresh?: RefreshReason;
@@ -1620,10 +1668,12 @@ export class ProviderSnapshotManager {
       catalogOptions,
       provider,
       definition,
-      initial: base,
+      initial,
       client,
       publish: setEntry,
     } = options;
+    const instanceSettings = await this.describeInstanceSettings(provider, definition);
+    const base = instanceSettings ? { ...initial, instanceSettings } : initial;
     const refreshMode = definition.catalogRefresh ?? "background";
     const persistedCacheKey = buildPersistedCatalogKey(
       cacheKey,
