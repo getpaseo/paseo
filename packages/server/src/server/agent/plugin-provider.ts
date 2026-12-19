@@ -83,6 +83,7 @@ import {
   sanitizeProviderEnvOverlay,
   type ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
+import { executableExists } from "../../executable-resolution/executable-resolution.js";
 import { ImportedHistory } from "./provider-session-import.js";
 import { readPluginOptionState } from "./plugin-provider-options.js";
 import {
@@ -469,6 +470,7 @@ class ProviderRuntime {
     if (this.sessions.has(input.sessionId)) {
       throw new Error(`Provider session already exists: ${input.sessionId}`);
     }
+    await this.dropStaleLaunchConnection();
     const connection = await this.getConnection();
     input = { ...input, config: configFor(connection.capabilities, input.config) };
     requireProviderCapabilities(connection.capabilities, {
@@ -593,6 +595,34 @@ class ProviderRuntime {
   removeSession(sessionId: string, providerSessionId: string): void {
     this.sessions.delete(sessionId);
     this.providerSessions.delete(providerSessionId);
+  }
+
+  /**
+   * The plugin spawns every session from the launch the connection was opened with, so a CLI
+   * that moved while the daemon ran keeps failing with ENOENT until a restart (#10860).
+   * Drop that connection once its command is gone, so the next open resolves the command again
+   * on PATH. Its sessions end the way a provider-side close ends them, failing a turn that was
+   * still running.
+   */
+  private async dropStaleLaunchConnection(): Promise<void> {
+    const launch = this.connectedLaunch;
+    if (!launch || !this.connection || executableExists(launch.command)) return;
+    this.generation += 1;
+    const connection = this.connection;
+    this.connection = null;
+    this.connectedLaunch = undefined;
+    // A listing probe can still hold the dropped connection.
+    this.listingConnect = null;
+    this.unsubscribe?.();
+    this.unsubscribe = null;
+    for (const session of Array.from(this.sessions.values())) session.connectionDropped();
+    this.sessions.clear();
+    this.providerSessions.clear();
+    for (const request of this.requests.values()) {
+      request.reject(new Error("Provider connection closed"));
+    }
+    this.requests.clear();
+    void connection.close().catch(() => undefined);
   }
 
   private ensureConnectionForListing(): Promise<ProviderConnection | null> {
@@ -1118,6 +1148,13 @@ class ProviderRuntimeSession {
     }
     this.terminal = true;
     this.rejectPending(error);
+  }
+
+  /** The connection this session ran on is gone: end its turn, then treat its close as done. */
+  connectionDropped(error = new Error("Provider connection closed")): void {
+    // The native session died with that connection, so close() has nothing left to release.
+    this.closedByProvider = true;
+    this.connectionClosed(error);
   }
 
   private rejectPending(error: Error): void {
