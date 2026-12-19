@@ -3505,6 +3505,7 @@ export const ru: TranslationResources = {
         },
         moveUp: "Переместить вверх",
         moveDown: "Переместить вниз",
+        reorderItem: "Изменить порядок {{name}}",
       },
       fonts: {
         title: "Шрифты",

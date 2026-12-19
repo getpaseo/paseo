@@ -3473,6 +3473,7 @@ export const ko: TranslationResources = {
         },
         moveUp: "위로 이동",
         moveDown: "아래로 이동",
+        reorderItem: "{{name}} 순서 변경",
       },
       fonts: {
         title: "글꼴",

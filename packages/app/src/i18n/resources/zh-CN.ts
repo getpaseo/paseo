@@ -3400,6 +3400,7 @@ export const zhCN: TranslationResources = {
         },
         moveUp: "上移",
         moveDown: "下移",
+        reorderItem: "调整 {{name}} 顺序",
       },
       fonts: {
         title: "字体",

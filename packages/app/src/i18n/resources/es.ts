@@ -3466,6 +3466,7 @@ export const es: TranslationResources = {
         },
         moveUp: "Mover hacia arriba",
         moveDown: "Mover hacia abajo",
+        reorderItem: "Reordenar {{name}}",
       },
       fonts: {
         title: "Fuentes",

@@ -3424,6 +3424,7 @@ export const ja: TranslationResources = {
         },
         moveUp: "上に移動",
         moveDown: "下に移動",
+        reorderItem: "{{name}} を並べ替え",
       },
       fonts: {
         title: "フォント",

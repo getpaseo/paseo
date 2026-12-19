@@ -13,6 +13,7 @@ import { groupPluginSidebarItems, scopePluginSidebarFooterGroup } from "@/plugin
 import {
   arrangeSidebarItems,
   moveSidebarItem,
+  reorderSidebarItems,
   setSidebarItemVisible,
   type SidebarArrangement,
   type SidebarItemSources,
@@ -85,6 +86,7 @@ export interface UseSidebarArrangementReturn<L extends SidebarLayout> {
   arrangement: SidebarArrangement<L>;
   setVisible: (place: SidebarPlace, item: SidebarNavItem, visible: boolean) => void;
   move: (place: SidebarPlace, item: SidebarNavItem, direction: "up" | "down") => void;
+  reorder: (place: SidebarPlace, orderedKeys: readonly string[]) => void;
 }
 
 /**
@@ -141,7 +143,23 @@ export function useSidebarArrangement<L extends SidebarLayout>(
     [layout, pluginGroups, updateSettings],
   );
 
-  return { arrangement, setVisible, move };
+  const reorder = useCallback(
+    (place: SidebarPlace, orderedKeys: readonly string[]) => {
+      void updateSettings((current) =>
+        toSettings(
+          reorderSidebarItems({
+            layout,
+            sources: sourcesFrom(current, pluginGroups),
+            placeId: place.id,
+            orderedKeys: [...orderedKeys],
+          }),
+        ),
+      );
+    },
+    [layout, pluginGroups, updateSettings],
+  );
+
+  return { arrangement, setVisible, move, reorder };
 }
 
 export interface UseSidebarNavItemsReturn<Section extends SidebarSection> {

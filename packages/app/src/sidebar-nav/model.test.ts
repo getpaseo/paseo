@@ -3,6 +3,7 @@ import {
   builtinSidebarNavShortcutAction,
   moveSidebarNavItem,
   pluginSidebarNavKey,
+  reorderSidebarNavItems,
   resolveSidebarNavItems,
   setSidebarNavItemVisible,
   type SidebarNavItem,
@@ -298,6 +299,74 @@ describe("moveSidebarNavItem", () => {
 
     expect(next.filter((preference) => preference.key === notesKey)).toEqual([
       { key: notesKey, visible: false },
+    ]);
+  });
+});
+
+describe("reorderSidebarNavItems", () => {
+  const items = resolveSidebarNavItems({
+    section: "header",
+    pluginGroups: [kanban, notes],
+    preferences: [
+      { key: "new-workspace", visible: true },
+      { key: kanbanKey, visible: true },
+      { key: "search", visible: false },
+      { key: notesKey, visible: true },
+      { key: "schedules", visible: true },
+    ],
+  });
+
+  it("reorders among the given keys and leaves the rest in place", () => {
+    const next = reorderSidebarNavItems({
+      items,
+      among: [kanbanKey, notesKey],
+      orderedKeys: [notesKey, kanbanKey],
+      previous: [],
+    });
+
+    expect(next.map((preference) => preference.key)).toEqual([
+      "new-workspace",
+      notesKey,
+      "search",
+      kanbanKey,
+      "schedules",
+    ]);
+    expect(next.find((preference) => preference.key === "search")).toEqual({
+      key: "search",
+      visible: false,
+    });
+  });
+
+  it("leaves the order alone for a partial order and keeps unavailable keys", () => {
+    const previous: SidebarNavPreference[] = [{ key: "plugin:ghost:ghost", visible: false }];
+
+    const next = reorderSidebarNavItems({
+      items,
+      among: [kanbanKey, notesKey],
+      orderedKeys: [notesKey],
+      previous,
+    });
+
+    expect(next.map((preference) => preference.key)).toContain("plugin:ghost:ghost");
+    expect(next.filter((preference) => preference.key !== "plugin:ghost:ghost")).toEqual(
+      summarize(items),
+    );
+  });
+
+  it("ignores unknown and duplicate keys", () => {
+    const next = reorderSidebarNavItems({
+      items,
+      among: [kanbanKey, notesKey],
+      orderedKeys: [notesKey, "bogus", kanbanKey, notesKey],
+      previous: [],
+    });
+
+    expect(next.map((preference) => preference.key)).toEqual([
+      "new-workspace",
+      notesKey,
+      "search",
+      kanbanKey,
+      "schedules",
     ]);
   });
 });

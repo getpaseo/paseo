@@ -3550,6 +3550,7 @@ export const en = {
         },
         moveUp: "Move up",
         moveDown: "Move down",
+        reorderItem: "Reorder {{name}}",
       },
       fonts: {
         title: "Fonts",
