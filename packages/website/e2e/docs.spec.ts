@@ -90,8 +90,8 @@ test("reads one product's docs at a time, deep-links collapsible reference entri
     expect(response?.status()).toBe(200);
     await expect(page).toHaveURL(/\/docs\/server\/remote-access$/);
 
-    await openDoc(page, "/docs/cli#running-agents");
-    await expect(page).toHaveURL(/\/docs\/reference\/cli#paseo-run$/);
+    await openDoc(page, "/docs/cli?source=guide#running-agents");
+    await expect(page).toHaveURL(/\/docs\/reference\/cli\?source=guide#paseo-run$/);
     await expect(page.locator("details#paseo-run")).toHaveAttribute("open", "");
 
     await openDoc(page, "/zh-CN/docs/cli#running-agents");

@@ -183,7 +183,9 @@ function revealHashTarget(locale: Locale): void {
     const [targetPath, targetHash] = redirected.split("#");
     const nextHash = targetHash ? `#${targetHash}` : "";
     if (targetPath && targetPath !== currentPath) {
-      window.location.replace(`${localizePath(targetPath, locale)}${nextHash}`);
+      window.location.replace(
+        `${localizePath(targetPath, locale)}${window.location.search}${nextHash}`,
+      );
       return;
     }
     if (nextHash && window.location.hash !== nextHash) {

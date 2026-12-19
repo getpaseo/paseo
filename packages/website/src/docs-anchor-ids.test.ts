@@ -1,9 +1,33 @@
+import { parseFragment } from "parse5";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ReactMarkdown from "react-markdown";
 import { describe, expect, it } from "vitest";
 import { parseAnchorIds, parseCollapsibles, parseHeadings } from "~/docs";
 import { docsRehypePlugins, docsRemarkPlugins } from "~/docs-rehype";
+
+interface HtmlNode {
+  nodeName: string;
+  attrs?: Array<{ name: string; value: string }>;
+  childNodes?: HtmlNode[];
+  value?: string;
+}
+
+function findElements(node: HtmlNode, tagName: string): HtmlNode[] {
+  const results: HtmlNode[] = [];
+  if (node.nodeName === tagName) results.push(node);
+  for (const child of node.childNodes ?? []) results.push(...findElements(child, tagName));
+  return results;
+}
+
+function getAttr(node: HtmlNode, name: string): string | undefined {
+  return node.attrs?.find((attr) => attr.name === name)?.value;
+}
+
+function textContent(node: HtmlNode): string {
+  if (node.nodeName === "#text") return node.value ?? "";
+  return (node.childNodes ?? []).map(textContent).join("");
+}
 
 function render(markdown: string): string {
   return renderToStaticMarkup(
@@ -34,17 +58,29 @@ const TRANSLATED = [
 describe("{#id} anchors", () => {
   it("pin heading ids and leave no literal syntax in the page", () => {
     const html = render(TRANSLATED);
+    const fragment = parseFragment(html) as unknown as HtmlNode;
 
-    expect(html).toContain('<h2 id="install">');
-    expect(html).toContain('<h3 id="paseo-run">');
-    expect(html).toContain("<code>paseo run</code>");
-    expect(html).toContain('<h2 id="配置">');
-    expect(html).toContain('<details class="docs-example" id="answer-a-slack-mention">');
-    expect(html).toContain('<summary class="docs-example-summary">回复 Slack 提及</summary>');
-    expect(html).toContain('<details class="docs-ref-entry" id="paseo-schedule">');
-    expect(html).toContain(
-      '<summary class="docs-ref-summary"><span class="docs-ref-title"><code>paseo schedule</code> — 管理定时任务</span><a class="docs-ref-anchor" href="#paseo-schedule" aria-label="链接到本节"><span class="docs-ref-anchor-icon" aria-hidden="true">#</span></a></summary>',
-    );
+    const h2s = findElements(fragment, "h2");
+    expect(h2s.map((el) => getAttr(el, "id"))).toEqual(["install", "配置"]);
+
+    const h3 = findElements(fragment, "h3")[0]!;
+    expect(getAttr(h3, "id")).toBe("paseo-run");
+    expect(findElements(h3, "code").map(textContent)).toContain("paseo run");
+
+    const details = findElements(fragment, "details");
+    const example = details.find((el) => getAttr(el, "id") === "answer-a-slack-mention");
+    expect(example).toBeDefined();
+    expect(textContent(findElements(example!, "summary")[0]!)).toBe("回复 Slack 提及");
+
+    const entry = details.find((el) => getAttr(el, "id") === "paseo-schedule");
+    expect(entry).toBeDefined();
+    const entrySummary = findElements(entry!, "summary")[0]!;
+    const entryLink = findElements(entrySummary, "a")[0]!;
+    expect(getAttr(entryLink, "href")).toBe("#paseo-schedule");
+    expect(getAttr(entryLink, "aria-label")).toBe("链接到本节");
+    expect(findElements(entrySummary, "code").map(textContent)).toContain("paseo schedule");
+    expect(textContent(entrySummary)).toContain("paseo schedule — 管理定时任务");
+
     expect(html).not.toContain("{#");
   });
 

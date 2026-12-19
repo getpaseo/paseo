@@ -333,21 +333,57 @@ describe("legacy redirects", () => {
   );
 
   it.each(["en", "zh-CN"] as const)(
-    "preserves external deep-link anchors across %s docs",
+    "preserves external deep-link anchors and legacy bookmarks across %s docs",
     (locale) => {
-      const expected: readonly (readonly [string, string])[] = [
+      const expectedDirect: readonly (readonly [string, string])[] = [
         ["configuration", "password-authentication"],
         ["security", "direct-connections"],
         ["reference/plugins", "authentication-sources"],
         ["reference/cli", "paseo-auth"],
         ["reference/cli", "paseo-hooks"],
       ];
-      for (const [slug, anchor] of expected) {
+      for (const [slug, anchor] of expectedDirect) {
         const doc = getDoc(slug, locale);
         expect(doc, `doc ${slug} must exist in ${locale}`).toBeDefined();
         expect(
           parseAnchorIds(doc!.content).has(anchor),
           `anchor ${slug}#${anchor} must exist in ${locale}`,
+        ).toBe(true);
+      }
+
+      // Independent legacy bookmarks checked end-to-end through server + fragment redirects.
+      const legacyBookmarks: readonly (readonly [string, string])[] = [
+        ["/docs/cli#running-agents", "/docs/reference/cli#paseo-run"],
+        ["/docs/cli#viewing-logs", "/docs/reference/cli#paseo-logs"],
+        ["/docs/cli#schedules", "/docs/reference/cli#paseo-schedule"],
+        ["/docs/cli#global-options", "/docs/reference/cli#global-options"],
+        ["/docs/cli#waiting-for-agents", "/docs/reference/cli#paseo-wait"],
+        ["/docs/mcp#mental-model", "/docs/mcp#built-in-paseo-tools"],
+        ["/docs/browser-tools#interacting", "/docs/reference/mcp#browser-tools"],
+        [
+          "/docs/worktrees/worktreeinclude#copy-your-local-configuration",
+          "/docs/worktrees#copy-local-files-with-worktreeinclude",
+        ],
+        [
+          "/docs/worktrees/worktreeinclude#run-commands-during-setup",
+          "/docs/worktrees#setup-and-teardown",
+        ],
+      ];
+      for (const [bookmark, expectedTarget] of legacyBookmarks) {
+        const [rawPath, rawHash] = bookmark.split("#");
+        const pathAfterServerRedirect = getLegacyDocsRedirect(rawPath!) ?? rawPath!;
+        const finalTarget =
+          getLegacyDocsFragmentRedirect(pathAfterServerRedirect, `#${rawHash!}`) ??
+          `${pathAfterServerRedirect}#${rawHash!}`;
+        expect(finalTarget).toBe(expectedTarget);
+
+        const [targetPath, targetHash] = finalTarget.split("#");
+        const targetSlug = targetPath === "/docs" ? "" : targetPath!.slice("/docs/".length);
+        const doc = getDoc(targetSlug, locale);
+        expect(doc, `bookmark ${bookmark} target must exist in ${locale}`).toBeDefined();
+        expect(
+          parseAnchorIds(doc!.content).has(targetHash!),
+          `bookmark ${bookmark} anchor ${targetHash} must exist in ${locale}`,
         ).toBe(true);
       }
     },

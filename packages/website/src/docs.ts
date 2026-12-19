@@ -268,26 +268,92 @@ const LEGACY_DOCS_REDIRECTS: Record<string, string> = {
 };
 
 export const LEGACY_DOCS_FRAGMENT_REDIRECTS: Record<string, string> = {
-  "/docs/cli#running-agents": "/docs/reference/cli#paseo-run",
-  "/docs/cli#plugin-authentication": "/docs/reference/cli#paseo-auth",
-  "/docs/cli#projects": "/docs/reference/cli#paseo-project",
-  "/docs/cli#workspace-scripts": "/docs/reference/cli#paseo-script",
-  "/docs/cli#sending-messages": "/docs/reference/cli#paseo-send",
-  "/docs/cli#hub": "/docs/reference/cli#paseo-hub",
-  "/docs/cli#agent-modes": "/docs/reference/cli#paseo-agent",
-  "/docs/cli#connecting-to-a-remote-daemon": "/docs/cli#selecting-a-daemon",
-  "/docs/cli#select-one-daemon": "/docs/cli#selecting-a-daemon",
-  "/docs/cli#daemon-management": "/docs/reference/cli#paseo-daemon",
+  // Legacy CLI guide sections moved to the CLI reference or renamed in /docs/cli.
+  "/docs/cli#quick-reference": "/docs/reference/cli",
+  "/docs/cli#account-usage": "/docs/reference/cli#paseo-usage",
+  "/docs/cli#usage-in-scripts": "/docs/cli#machine-readable-output-and-scripting",
   "/docs/cli#connected-hosts": "/docs/reference/cli#paseo-host",
+  "/docs/cli#provider-diagnostics": "/docs/reference/cli#paseo-provider",
+  "/docs/cli#plugin-authentication": "/docs/reference/cli#paseo-auth",
+  "/docs/cli#running-agents": "/docs/reference/cli#paseo-run",
+  "/docs/cli#projects": "/docs/reference/cli#paseo-project",
+  "/docs/cli#workspaces": "/docs/reference/cli#paseo-workspace",
+  "/docs/cli#terminals": "/docs/reference/cli#paseo-terminal",
+  "/docs/cli#workspace-scripts": "/docs/reference/cli#paseo-script",
+  "/docs/cli#plugins": "/docs/reference/cli#paseo-plugin",
+  "/docs/cli#listing-agents": "/docs/reference/cli#paseo-ls",
+  "/docs/cli#streaming-output": "/docs/reference/cli#paseo-attach",
+  "/docs/cli#sending-messages": "/docs/reference/cli#paseo-send",
+  "/docs/cli#viewing-logs": "/docs/reference/cli#paseo-logs",
+  "/docs/cli#waiting-for-agents": "/docs/reference/cli#paseo-wait",
+  "/docs/cli#schedules": "/docs/reference/cli#paseo-schedule",
+  "/docs/cli#permissions": "/docs/reference/cli#paseo-permit",
+  "/docs/cli#agent-modes": "/docs/reference/cli#paseo-agent",
+  "/docs/cli#daemon-management": "/docs/reference/cli#paseo-daemon",
+  "/docs/cli#foreground-deployments-and-migration": "/docs/server/running-the-daemon",
+  "/docs/cli#select-one-daemon": "/docs/cli#selecting-a-daemon",
+  "/docs/cli#hub": "/docs/reference/cli#paseo-hub",
+  "/docs/cli#connecting-to-a-remote-daemon": "/docs/cli#selecting-a-daemon",
+  "/docs/cli#access-control": "/docs/reference/cli#paseo-access",
+  "/docs/cli#multi-agent-workflows": "/docs/orchestration",
+  "/docs/cli#output-formats": "/docs/cli#machine-readable-output-and-scripting",
+  "/docs/cli#global-options": "/docs/reference/cli#global-options",
+
+  // Legacy MCP guide sections moved to /docs/reference/mcp or renamed in /docs/mcp.
+  "/docs/mcp#configuration": "/docs/mcp#built-in-paseo-tools",
+  "/docs/mcp#connect-other-mcp-clients": "/docs/mcp#external-mcp-server",
+  "/docs/mcp#tokens": "/docs/mcp#authentication",
+  "/docs/mcp#oauth": "/docs/mcp#authentication",
   "/docs/mcp#mental-model": "/docs/mcp#built-in-paseo-tools",
-  "/docs/mcp#agent-profiles": "/docs/reference/mcp#list_profiles",
+  "/docs/mcp#tools": "/docs/reference/mcp",
+  "/docs/mcp#agents": "/docs/reference/mcp#agents",
+  "/docs/mcp#workspaces": "/docs/reference/mcp#workspaces",
   "/docs/mcp#workspace-scripts": "/docs/reference/mcp#workspace-scripts",
+  "/docs/mcp#terminals": "/docs/reference/mcp#terminals",
+  "/docs/mcp#schedules-and-heartbeats": "/docs/reference/mcp#schedules-and-heartbeats",
+  "/docs/mcp#agent-profiles": "/docs/reference/mcp#list_profiles",
+  "/docs/mcp#providers": "/docs/reference/mcp#hosts-providers-and-profiles",
+  "/docs/mcp#permissions": "/docs/reference/mcp#permissions",
+  "/docs/mcp#browser": "/docs/reference/mcp#browser-tools",
+  "/docs/mcp#voice": "/docs/reference/mcp#voice",
+
+  // Legacy /docs/browser-tools fragments after server redirect to /docs/reference/mcp.
+  "/docs/reference/mcp#tabs": "/docs/reference/mcp#browser-tools",
+  "/docs/reference/mcp#reading-the-page": "/docs/reference/mcp#browser-tools",
   "/docs/reference/mcp#interacting": "/docs/reference/mcp#browser-tools",
   "/docs/reference/mcp#inspecting": "/docs/reference/mcp#browser-tools",
   "/docs/reference/mcp#navigation": "/docs/reference/mcp#browser-tools",
+  "/docs/reference/mcp#scripting": "/docs/reference/mcp#browser-tools",
+  "/docs/reference/mcp#errors": "/docs/reference/mcp#browser-tools",
+
+  // Legacy /docs/worktrees/worktreeinclude fragments after server redirect to /docs/worktrees.
   "/docs/worktrees#copy-your-local-configuration":
     "/docs/worktrees#copy-local-files-with-worktreeinclude",
   "/docs/worktrees#run-commands-during-setup": "/docs/worktrees#setup-and-teardown",
+
+  // Legacy configuration fragments moved or renamed.
+  "/docs/configuration#where-config-lives": "/docs/configuration#where-configuration-lives",
+  "/docs/configuration#example": "/docs/configuration#minimal-example",
+  "/docs/configuration#agent-providers": "/docs/configuration#agent-providers-and-idle-runtimes",
+  "/docs/configuration#idle-runtimes": "/docs/configuration#agent-providers-and-idle-runtimes",
+  "/docs/configuration#voice": "/docs/configuration#bundled-web-ui-logging-and-voice",
+  "/docs/configuration#bundled-web-ui": "/docs/configuration#bundled-web-ui-logging-and-voice",
+  "/docs/configuration#logging": "/docs/configuration#bundled-web-ui-logging-and-voice",
+  "/docs/configuration#connecting-with-a-password":
+    "/docs/server/access-and-permissions#daemon-password",
+  "/docs/configuration#relay": "/docs/configuration#password-authentication",
+  "/docs/configuration#common-env-vars": "/docs/reference/configuration#environment-variables",
+  "/docs/configuration#schema": "/docs/reference/configuration#configjson",
+
+  // Legacy security fragments moved to relay-encryption or access-and-permissions.
+  "/docs/security#relay-connections-recommended": "/docs/security/relay-encryption",
+  "/docs/security#how-it-works": "/docs/security/relay-encryption",
+  "/docs/security#why-the-relay-cant-attack-you": "/docs/security/relay-encryption",
+  "/docs/security#trust-model": "/docs/security#trust-boundary",
+  "/docs/security#password-authentication": "/docs/server/access-and-permissions#daemon-password",
+  "/docs/security#docker-self-hosting": "/docs/security#docker-isolation-boundary",
+  "/docs/security#agent-authentication": "/docs/security#agent-credentials",
+  "/docs/security#hub-identities-and-credentials": "/docs/security#hub-credential-boundary",
 };
 
 /**
