@@ -306,6 +306,32 @@ describe("EncryptedChannel", () => {
     expect(transport.close).toHaveBeenCalledWith(1011, "backlog send failed");
   });
 
+  it("rejects sends beyond the pre-open queue instead of evicting queued frames", async () => {
+    const [daemonTransport, clientTransport] = createMockTransportPair();
+    const daemonKeyPair = generateKeyPair();
+    const daemonMessages: (string | ArrayBuffer)[] = [];
+
+    const daemonChannelPromise = createDaemonChannel(daemonTransport, daemonKeyPair, {
+      onmessage: (data) => daemonMessages.push(data),
+    });
+    const clientChannel = await createClientChannel(
+      clientTransport,
+      exportPublicKey(daemonKeyPair.publicKey),
+    );
+
+    const expected = Array.from({ length: 200 }, (_, i) => `frame-${i}`);
+    for (const frame of expected) {
+      await expect(clientChannel.send(frame)).resolves.toBeUndefined();
+    }
+    await expect(clientChannel.send("frame-200")).rejects.toThrow(/queue full/i);
+    expect(clientChannel.isOpen()).toBe(false);
+    expect(clientTransport.close).not.toHaveBeenCalled();
+
+    await daemonChannelPromise;
+    await vi.waitFor(() => expect(daemonMessages).toHaveLength(200));
+    expect(daemonMessages).toEqual(expected);
+  });
+
   it("fails handshake on invalid hello", async () => {
     const [daemonTransport] = createMockTransportPair();
 

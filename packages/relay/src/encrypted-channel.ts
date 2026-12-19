@@ -116,6 +116,10 @@ function buildInvalidHelloError(rawText: string, parsed?: unknown): Error {
 }
 
 const HANDSHAKE_RETRY_MS = 1000;
+// Count-only bound on sends queued before open. No byte budget: binaryCiphertext
+// is not known until the ready arrives, so pre-open wire size is ambiguous, and
+// the maximum frame size belongs to the caller's transport. A send beyond this
+// cap rejects instead of evicting an accepted frame.
 const MAX_PENDING_SENDS = 200;
 const REHANDSHAKE_REJECTION_CODE = 1008;
 const ENCRYPTED_PAYLOAD_OVERHEAD_BYTES = 40;
@@ -150,6 +154,9 @@ function hasUnref(timeout: unknown): timeout is TimeoutWithUnref {
  * 2. Generates own keypair
  * 3. Sends e2ee_hello with own public key
  * 4. Derives shared key and starts encrypted communication
+ *
+ * Sends queued before open are flushed in order after the handshake, capped
+ * at {@link MAX_PENDING_SENDS}; a send beyond the cap rejects and is not queued.
  */
 export async function createClientChannel(
   transport: Transport,
@@ -462,7 +469,9 @@ export class EncryptedChannel {
   async send(data: string | ArrayBuffer): Promise<void> {
     if (this.state === "handshaking") {
       if (this.pendingSends.length >= MAX_PENDING_SENDS) {
-        this.pendingSends.shift();
+        throw new Error(
+          `Pre-open send queue full (${MAX_PENDING_SENDS} sends already queued); retry after the channel opens`,
+        );
       }
       this.pendingSends.push(data);
       return;
