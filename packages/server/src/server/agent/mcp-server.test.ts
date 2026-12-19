@@ -999,8 +999,10 @@ describe("bundled Paseo skill", () => {
     expect(commands).toContainEqual(expect.stringContaining("--workspace <workspace-id>"));
     expect(commands).toContainEqual(expect.stringContaining("--new-workspace worktree"));
     for (const command of commands) {
-      expect(command.match(/--provider(?:=|\s+)\S+/g)).toEqual(["--provider <provider>/<model>"]);
-      expect(command).not.toMatch(/--mode(?:=|\s)/);
+      expect(command.match(/--provider(?:=|\s+)\S+/g)).toEqual([
+        expect.stringMatching(/^--provider(?:=|\s+)<provider>(?:\/<model>)?$/),
+      ]);
+      expect(command).not.toMatch(/--(?:mode|model)(?:=|\s)/);
     }
   });
 
