@@ -260,51 +260,56 @@ async function testRemoteTimeout() {
     "paseo status slow provider remote ",
     async ({ daemon: remoteDaemon, marker }) => {
       console.log("Test 5: explicit endpoint status remains an error when details time out");
-      // Allow authentication through, then hold the reply once the provider probe starts.
-      // Provider probes have their own shorter deadline, so sleeping in the provider alone
-      // cannot keep the request pending for the full endpoint budget.
-      let socketError: Error | undefined;
-      const proxy = createServer((client) => {
-        const upstream = connect(remoteDaemon.port, "127.0.0.1");
-        for (const socket of [client, upstream]) {
-          socket.on("error", (error) => {
-            socketError ??= error;
-            socket.destroy();
-          });
-        }
-        client.pipe(upstream);
-        upstream.on("data", (chunk) => {
-          if (existsSync(marker)) upstream.pause();
-          else client.write(chunk);
-        });
-        client.on("close", () => upstream.destroy());
-        upstream.on("close", () => client.destroy());
-      });
-      proxy.listen(0, "127.0.0.1");
-      await once(proxy, "listening");
-      try {
-        const address = proxy.address();
-        assert(address && typeof address === "object");
-        const remote = await runLocalPaseo(
-          ["daemon", "status", "--host", `127.0.0.1:${address.port}`, "--json"],
-          { PASEO_PASSWORD: "shared-secret" },
-        );
-        if (socketError) throw socketError;
-        assert.notStrictEqual(remote.exitCode, 0);
-        const { error } = JSON.parse(remote.stderr);
-        assert.strictEqual(error.code, "DAEMON_REQUEST_TIMEOUT");
-        assert.match(error.message, /Status details unavailable/);
-        assert.strictEqual(error.details.connectedDaemon, "reachable");
-        assert.strictEqual(typeof error.details.serverId, "string");
-        assert.match(await readFile(marker, "utf8"), /\["--version"\]/);
-        assert(!("home" in error.details), "endpoint observation must not invent local ownership");
-        assert(!("workerPid" in error.details));
-        assert(!("providers" in error.details));
-        console.log("✓ failed remote query retains its error and authenticated connection fact\n");
-        return error.details.serverId;
-      } finally {
-        proxy.close();
-      }
+      const remote = await runStatusWithReplyHeld({ port: remoteDaemon.port, marker });
+      assert.notStrictEqual(remote.exitCode, 0);
+      const { error } = JSON.parse(remote.stderr);
+      assert.strictEqual(error.code, "DAEMON_REQUEST_TIMEOUT");
+      assert.match(error.message, /Status details unavailable/);
+      assert.strictEqual(error.details.connectedDaemon, "reachable");
+      assert.strictEqual(typeof error.details.serverId, "string");
+      assert.match(await readFile(marker, "utf8"), /\["--version"\]/);
+      assert(!("home" in error.details), "endpoint observation must not invent local ownership");
+      assert(!("workerPid" in error.details));
+      assert(!("providers" in error.details));
+      console.log("✓ failed remote query retains its error and authenticated connection fact\n");
+      return error.details.serverId;
     },
   );
+}
+
+async function runStatusWithReplyHeld({ port, marker }: { port: number; marker: string }) {
+  // Allow authentication through, then hold the reply once the provider probe starts.
+  // Provider probes have their own shorter deadline, so sleeping in the provider alone
+  // cannot keep the request pending for the full endpoint budget.
+  let socketError: Error | undefined;
+  const proxy = createServer((client) => {
+    const upstream = connect(port, "127.0.0.1");
+    for (const socket of [client, upstream]) {
+      socket.on("error", (error) => {
+        socketError ??= error;
+        socket.destroy();
+      });
+    }
+    client.pipe(upstream);
+    upstream.on("data", (chunk) => {
+      if (existsSync(marker)) upstream.pause();
+      else client.write(chunk);
+    });
+    client.on("close", () => upstream.destroy());
+    upstream.on("close", () => client.destroy());
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  try {
+    const address = proxy.address();
+    assert(address && typeof address === "object");
+    const remote = await runLocalPaseo(
+      ["daemon", "status", "--host", `127.0.0.1:${address.port}`, "--json"],
+      { PASEO_PASSWORD: "shared-secret" },
+    );
+    if (socketError) throw socketError;
+    return remote;
+  } finally {
+    proxy.close();
+  }
 }
