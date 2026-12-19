@@ -3,11 +3,21 @@ import { flushSync } from "react-dom";
 import { View } from "react-native";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { placeAboveAnchor, type AnchorAtRest, type PopoverFrameProps } from "./placement";
+import {
+  alignWithin,
+  placeAboveAnchor,
+  placeAlongAnchor,
+  type AnchorAtRest,
+  type PopoverFrameProps,
+} from "./placement";
 
 type AnchorRect = Omit<AnchorAtRest, "height">;
 
-function rectWithin(anchor: HTMLElement, host: HTMLElement): AnchorRect {
+function rectWithin(
+  anchor: HTMLElement,
+  host: HTMLElement,
+  measureAlignX: PopoverFrameProps["measureAlignX"],
+): AnchorRect {
   const anchorRect = anchor.getBoundingClientRect();
   const hostRect = host.getBoundingClientRect();
   return {
@@ -15,6 +25,7 @@ function rectWithin(anchor: HTMLElement, host: HTMLElement): AnchorRect {
     y: anchorRect.y - hostRect.y,
     width: anchorRect.width,
     hostHeight: hostRect.height,
+    alignAt: alignWithin(anchorRect.x, measureAlignX?.()),
   };
 }
 
@@ -23,11 +34,15 @@ function rectWithin(anchor: HTMLElement, host: HTMLElement): AnchorRect {
  * when a sidebar opens or closes in a window wide enough that the composer is at its maximum width.
  * Only the composer's ancestors resize then, so the observer watches the whole chain. ResizeObserver
  * callbacks run after layout and before paint, so committing the new placement synchronously there
- * paints the popover against the composer's new rect in the same frame.
+ * paints the popover against the composer's new rect in the same frame. The point the rows line up
+ * with is read again with each rect, since a resize can rewrap the text that holds it. Typing can
+ * rewrap that text without resizing anything, once the composer stops growing and scrolls, so an
+ * edit inside the composer reads it again too when the rows line up with a point.
  */
 export function PopoverFrame({
   anchorRef,
   anchorAtRest,
+  measureAlignX,
   reservedLift,
   children,
 }: PopoverFrameProps): ReactElement {
@@ -44,25 +59,37 @@ export function PopoverFrame({
     // The frame's parent is the portal layer, which covers the host.
     const host = (frameRef.current as unknown as HTMLElement | null)?.parentElement;
     if (!anchorElement || !host) return undefined;
-    setAnchor(rectWithin(anchorElement, host));
-    const observer = new ResizeObserver(() => {
-      flushSync(() => setAnchor(rectWithin(anchorElement, host)));
-    });
+    setAnchor(rectWithin(anchorElement, host, measureAlignX));
+    const remeasure = () => {
+      flushSync(() => setAnchor(rectWithin(anchorElement, host, measureAlignX)));
+    };
+    const resizes = new ResizeObserver(remeasure);
     for (
       let element: HTMLElement | null = anchorElement;
       element;
       element = element.parentElement
     ) {
-      observer.observe(element);
+      resizes.observe(element);
     }
-    observer.observe(host);
-    return () => observer.disconnect();
-  }, [anchorAtRest, anchorRef]);
+    resizes.observe(host);
+    // Without a point to line up with, an edit moves nothing that a resize does not.
+    const edits = new MutationObserver(remeasure);
+    if (measureAlignX) {
+      edits.observe(anchorElement, { subtree: true, childList: true, characterData: true });
+    }
+    return () => {
+      resizes.disconnect();
+      edits.disconnect();
+    };
+  }, [anchorAtRest, anchorRef, measureAlignX]);
 
   const style = inlineUnistylesStyle({
     position: "absolute" as const,
-    left: anchor.x,
-    width: anchor.width,
+    ...placeAlongAnchor({
+      anchorX: anchor.x,
+      anchorWidth: anchor.width,
+      alignAt: anchor.alignAt,
+    }),
     ...placeAboveAnchor({
       anchorTop: anchor.y,
       hostHeight: anchor.hostHeight,

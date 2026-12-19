@@ -1,4 +1,4 @@
-import type { Ref } from "react";
+import type { ReactElement, Ref } from "react";
 
 /** UTF-16 offsets into the prompt string. */
 export interface PromptSelection {
@@ -10,6 +10,22 @@ export interface PromptSnapshot {
   text: string;
   selection: PromptSelection;
 }
+
+export type PromptTokenKind = "file" | "command" | "skill";
+
+export interface PromptToken {
+  kind: PromptTokenKind;
+  /** The token's source text is text.slice(start, end). A pill always serializes to exactly that. */
+  start: number;
+  end: number;
+  /** Text shown in the pill. */
+  label: string;
+  /** Full value for the tooltip and accessible name, such as the relative path. */
+  title: string;
+}
+
+/** Pure and synchronous. Tokens are sorted, do not overlap and never span a line break. */
+export type PromptTokenizer = (text: string) => readonly PromptToken[];
 
 export interface PromptKeyEvent {
   key: string;
@@ -54,6 +70,13 @@ export interface PromptEditorAppearance {
   selectionColor: string;
 }
 
+export interface PromptRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 /**
  * Handle methods change the prompt for the caller. They never call `onChangeText` or
  * `onSelectionChange`; the caller already knows what it asked for.
@@ -79,6 +102,8 @@ export interface PromptEditorHandle {
   setSelection(selection: PromptSelection): void;
   /** Clears text and undo history. Keeps focus intent. */
   reset(): void;
+  /** Viewport rectangle of a character offset. Null when the implementation cannot measure. */
+  getOffsetRect(offset: number): PromptRect | null;
 }
 
 export interface PromptEditorProps {
@@ -106,6 +131,16 @@ export interface PromptEditorProps {
    * inserts one. Where key presses cannot be cancelled, this is the only way to keep Enter.
    */
   reserveEnter: boolean;
+  /** A new identity re-tokenizes the current text without adding an undo step. Omit for plain text. */
+  tokenize?: PromptTokenizer;
+  /**
+   * Renders a pill's content. Required when `tokenize` is set. A pill does not know where it sits
+   * in the text, so the token comes without its offsets.
+   */
+  renderToken?: (
+    token: Omit<PromptToken, "start" | "end">,
+    state: { selected: boolean },
+  ) => ReactElement;
   onChangeText(text: string): void;
   onSelectionChange(selection: PromptSelection): void;
   /** Called before the editor handles a key. Never called during an IME composition. */

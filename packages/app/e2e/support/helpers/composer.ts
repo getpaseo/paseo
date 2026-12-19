@@ -89,6 +89,7 @@ export async function readComposerText(target: ComposerTarget): Promise<string> 
 
 declare global {
   interface Window {
+    __composerTextOf?: (node: Node) => string;
     __readComposerText?: (element: Element | null | undefined) => string | null;
     __readComposerSelection?: (element: Element | null | undefined) => ComposerSelection | null;
     __selectComposerRange?: (element: Element, selection: ComposerSelection) => void;
@@ -101,8 +102,8 @@ declare global {
  * `window.__readComposerSelection(element)`, `window.__selectComposerRange(element, selection)` and
  * `window.__typeInComposer(element, edit)`. They are the one place that knows how the editor lays
  * out its text and selection: one paragraph per line, text offsets counting each line break as
- * one. Code that runs inside the browser, such as a frame recorder or a read in the same task as
- * an action, calls them directly. Install them after the page has loaded and before that code
+ * one, and each pill as the source text it stands for. Code that runs inside the browser, such as
+ * a frame recorder or a read in the same task as an action, calls them directly. Install them after the page has loaded and before that code
  * runs.
  */
 export async function exposeComposerToPage(page: Page): Promise<void> {
@@ -111,16 +112,23 @@ export async function exposeComposerToPage(page: Page): Promise<void> {
     const editorOf = (element: Element | null | undefined): HTMLElement | null =>
       element instanceof HTMLElement && element.matches("[data-prompt-editor]") ? element : null;
     const linesOf = (editor: HTMLElement) => Array.from(editor.children);
+    // A pill reads as the exact source text it stands for, such as `@"src/app.ts"`.
+    const tokenSourceOf = (node: Node): string | null => {
+      if (!(node instanceof Element)) return null;
+      return node.getAttribute("data-token-source");
+    };
+    const textOf = (node: Node): string => {
+      if (!window.__composerTextOf) throw new Error("The composer text reader is not installed");
+      return window.__composerTextOf(node);
+    };
     const offsetOf = (editor: HTMLElement, node: Node, offset: number): number => {
       const lines = linesOf(editor);
       if (node === editor) {
         return (
           lines
             .slice(0, offset)
-            .reduce(
-              (total, line, index) => total + (index > 0 ? 1 : 0) + (line.textContent ?? "").length,
-              0,
-            ) + (offset > 0 && offset < lines.length ? 1 : 0)
+            .reduce((total, line, index) => total + (index > 0 ? 1 : 0) + textOf(line).length, 0) +
+          (offset > 0 && offset < lines.length ? 1 : 0)
         );
       }
       const lineIndex = lines.findIndex((line) => line.contains(node));
@@ -132,23 +140,40 @@ export async function exposeComposerToPage(page: Page): Promise<void> {
       return (
         lines
           .slice(0, lineIndex)
-          .reduce((total, previous) => total + (previous.textContent ?? "").length + 1, 0) +
-        before.toString().length
+          .reduce((total, previous) => total + textOf(previous).length + 1, 0) +
+        textOf(before.cloneContents()).length
       );
+    };
+    // The DOM point `remaining` characters into `parent`, stepping over each pill as a whole.
+    const pointIn = (parent: Node, remaining: number): [Node, number] | number => {
+      for (const [index, child] of Array.from(parent.childNodes).entries()) {
+        const source = tokenSourceOf(child);
+        if (source !== null) {
+          if (remaining === 0) return [parent, index];
+          if (remaining <= source.length) return [parent, index + 1];
+          remaining -= source.length;
+          continue;
+        }
+        if (child.nodeType === Node.TEXT_NODE) {
+          const length = (child.textContent ?? "").length;
+          if (remaining <= length) return [child, remaining];
+          remaining -= length;
+          continue;
+        }
+        const inner = pointIn(child, remaining);
+        if (typeof inner !== "number") return inner;
+        remaining = inner;
+      }
+      return remaining;
     };
     const pointAt = (editor: HTMLElement, offset: number): [Node, number] => {
       let remaining = offset;
       const lines = linesOf(editor);
       for (const line of lines) {
-        const length = (line.textContent ?? "").length;
+        const length = textOf(line).length;
         if (remaining <= length) {
-          const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
-          for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-            const textLength = (text.textContent ?? "").length;
-            if (remaining <= textLength) return [text, remaining];
-            remaining -= textLength;
-          }
-          return [line, 0];
+          const point = pointIn(line, remaining);
+          return typeof point === "number" ? [line, 0] : point;
         }
         remaining -= length + 1;
       }
