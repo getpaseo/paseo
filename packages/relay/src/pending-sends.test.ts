@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   createClientChannel,
@@ -6,7 +6,7 @@ import {
   openClientSecureChannel,
   openDaemonSecureChannel,
 } from "./e2ee.js";
-import { createPausableLink, type TestLink } from "./test-links.js";
+import { createPausableLink, type TestLink } from "./test-support/test-links.js";
 import { exportPublicKey, generateKeyPair } from "./crypto.js";
 
 /**
@@ -48,7 +48,11 @@ async function runPreOpenOverflowScenario(openPair: OpenPair): Promise<void> {
 
   link.resume();
   await daemon;
-  await vi.waitFor(() => expect(received).toHaveLength(200), { timeout: 10_000 });
+  // Drain to quiescence before comparing the full array: a length poll could
+  // pass at 200 while a wrongly queued 201st frame is still in flight, but
+  // after drain() every delivery has landed, so an extra frame would make
+  // `received` longer than `expected` and fail the equality below.
+  await link.drain();
   expect(received).toEqual(expected);
 }
 

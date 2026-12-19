@@ -19,14 +19,10 @@ import {
   MAX_CHUNK_DATA_BYTES,
   protectedRecordByteLength,
 } from "./protected-records.js";
-import { createLink, type TestLink } from "./test-links.js";
+import { createLink, type TestLink } from "./test-support/test-links.js";
 
 /** Delivers a frame to a transport a few milliseconds later, like a relay retry. */
-function deliverLater(
-  transport: Transport,
-  frame: { data: string | ArrayBuffer; isBinary: boolean },
-  ms = 5,
-): void {
+function deliverLater(transport: Transport, frame: TransportMessage, ms = 5): void {
   setTimeout(() => transport.onmessage?.(frame), ms);
 }
 
@@ -150,7 +146,7 @@ describe("secure channel: protected mode", () => {
   });
 
   it("interoperates with older peers sending base64 text frames in both directions", async () => {
-    const toBase64TextFrame = (frame: Frame): Frame => {
+    const toBase64TextFrame = (frame: TransportMessage): TransportMessage => {
       if (!frame.isBinary) return frame;
       return {
         data: Buffer.from(frame.data as ArrayBuffer).toString("base64"),
@@ -259,7 +255,7 @@ describe("secure channel: protected mode", () => {
     expect(selectedPayload).toEqual(new Uint8Array([0x01, 0x00]));
     const { send: clientSend, receive: clientReceive } = initiator.split();
 
-    const daemonWireFrames: Frame[] = [];
+    const daemonWireFrames: TransportMessage[] = [];
     Object.assign(link.client, {
       onmessage: (message: TransportMessage) => {
         daemonWireFrames.push({ data: message.data, isBinary: message.isBinary });
@@ -335,7 +331,7 @@ describe("secure channel: protected mode", () => {
 
   it("rejects an exact duplicate record and delivers nothing twice", async () => {
     const pair = await openProtectedPair();
-    let captured: Frame | null = null;
+    let captured: TransportMessage | null = null;
     pair.link.setToDaemon((frame) => {
       captured ??= frame;
       return frame;
@@ -352,7 +348,7 @@ describe("secure channel: protected mode", () => {
 
   it("rejects a reflected record", async () => {
     const pair = await openProtectedPair();
-    let captured: Frame | null = null;
+    let captured: TransportMessage | null = null;
     pair.link.setToDaemon((frame) => {
       captured ??= frame;
       return frame;
@@ -387,7 +383,7 @@ describe("secure channel: protected mode", () => {
 
   it("rejects out-of-order records and delivers nothing from them", async () => {
     const pair = await openProtectedPair();
-    const held: Frame[] = [];
+    const held: TransportMessage[] = [];
     pair.link.setToDaemon((frame) => {
       held.push(frame);
       return null;
@@ -466,12 +462,10 @@ describe("secure channel: protected mode", () => {
   it("answers an identical hello that arrives while the ready send is in flight", async () => {
     const link = createLink();
     const daemonKeyPair = generateKeyPair();
-    const originalDaemonSend = (
-      link.daemon.send as ReturnType<typeof vi.fn>
-    ).getMockImplementation();
+    const originalDaemonSend = link.daemon.send;
     link.daemon.send = vi.fn(async (data: string | ArrayBuffer) => {
       await settle(20);
-      await originalDaemonSend?.(data);
+      await originalDaemonSend(data);
     });
     link.setToDaemon((frame) => {
       // The relay delivers the client's 1s retry while the daemon is still sending ready.
@@ -499,12 +493,10 @@ describe("secure channel: protected mode", () => {
   it("closes when a different hello arrives while the ready send is in flight", async () => {
     const link = createLink();
     const daemonKeyPair = generateKeyPair();
-    const originalDaemonSend = (
-      link.daemon.send as ReturnType<typeof vi.fn>
-    ).getMockImplementation();
+    const originalDaemonSend = link.daemon.send;
     link.daemon.send = vi.fn(async (data: string | ArrayBuffer) => {
       await settle(20);
-      await originalDaemonSend?.(data);
+      await originalDaemonSend(data);
     });
     link.setToDaemon((frame) => {
       if (typeof frame.data === "string" && frame.data.includes('"e2ee_hello"')) {
