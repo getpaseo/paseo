@@ -72,6 +72,7 @@ import { connectToDaemon, getConnectionHelloRejection } from "@/utils/test-daemo
 import { isPasswordRefusal } from "@/hosts/host-refusal";
 import { getOrCreateClientId } from "@/utils/client-id";
 import { z } from "zod";
+import { credentialStorage } from "@/storage/credential-storage";
 import { readValidatedString } from "@/storage/validated-storage";
 import {
   isLocalIpcConnection,
@@ -2139,6 +2140,8 @@ export class HostRuntimeStore {
   private hostRegistryLoaded = false;
   private hosts: HostProfile[] = [];
   private unreadableHosts: UnreadableHostEntries = { hosts: [], connectionsByServerId: new Map() };
+  // Set while the stored registry has not been read. A change to the hosts reads it first.
+  private storedRegistryUnread = false;
   private hostAppearanceMutationTail: Promise<void> = Promise.resolve();
   private hostRegistryStatus: HostRegistryStatus = "loading";
   private deps: HostRuntimeControllerDeps;
@@ -2153,6 +2156,8 @@ export class HostRuntimeStore {
   private registryLoad: Promise<void> | null = null;
   private readonly hostConfirmations = new HostConfirmations();
   private storage: HostRuntimeStorage;
+  // Saved hosts carry passwords and daemon keys, so the registry never goes to plain storage.
+  private credentialStorage: HostRuntimeStorage;
   private replicaCache: ReplicaCache;
   private readonly revokePushNotifications: typeof revokePushNotifications;
   private readonly onHostTrustReset: (serverId: string) => void;
@@ -2162,12 +2167,14 @@ export class HostRuntimeStore {
   constructor(input?: {
     deps?: HostRuntimeControllerDeps;
     storage?: HostRuntimeStorage;
+    credentialStorage?: HostRuntimeStorage;
     replicaRowStore?: ReplicaRowStore;
     revokePushNotifications?: typeof revokePushNotifications;
     onHostTrustReset?: (serverId: string) => void;
   }) {
     this.deps = input?.deps ?? createDefaultDeps((serverId) => this.getClient(serverId));
     this.storage = input?.storage ?? AsyncStorage;
+    this.credentialStorage = input?.credentialStorage ?? credentialStorage;
     this.replicaCache = new ReplicaCache(input?.replicaRowStore ?? createReplicaRowStore());
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
     this.onHostTrustReset =
@@ -2276,7 +2283,9 @@ export class HostRuntimeStore {
     let shouldPersistHosts = false;
     let profiles: HostProfile[] = [];
     try {
+      this.storedRegistryUnread = true;
       const stored = await this.readStoredRegistry();
+      this.storedRegistryUnread = false;
       if (stored) {
         // An entry this build can't read skips only that host or connection, and stays stored.
         const registry = readHostRegistry(stored);
@@ -2529,6 +2538,8 @@ export class HostRuntimeStore {
     if (input.connection.type === "relay") {
       throw new Error("Cannot probe a relay connection without a server id.");
     }
+    // Fails before the probe opens a client the upsert would then not take.
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     const probeHost: HostProfile = {
       serverId: "",
       ...(input.password ? { password: input.password } : {}),
@@ -2596,6 +2607,7 @@ export class HostRuntimeStore {
   // TLS setting. The answer needs the saved hosts, so it waits for them to load.
   private async confirmLink(offer: ConnectionOffer): Promise<boolean> {
     await this.loadRegistry();
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     return this.hostConfirmations.confirmLink(offer, this.hosts);
   }
 
@@ -2737,6 +2749,7 @@ export class HostRuntimeStore {
   }
 
   private async pinRelayProtectedSecurity(input: RelaySecurityPin): Promise<void> {
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     const next = pinRelayProtectedSecurityInProfiles({ profiles: this.hosts, ...input });
     if (next === this.hosts) return;
     this.setHostsAndSync(next);
@@ -2747,6 +2760,7 @@ export class HostRuntimeStore {
     serverId: string,
     apply: (host: HostProfile) => HostProfile,
   ): Promise<void> {
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     const updatedAt = new Date().toISOString();
     const next = this.hosts.map((host) =>
       host.serverId === serverId ? { ...apply(host), updatedAt } : host,
@@ -2846,6 +2860,7 @@ export class HostRuntimeStore {
     serverId: string,
     apply: (host: HostProfile) => HostProfile,
   ): Promise<void> {
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     const updatedAt = new Date().toISOString();
     const next = this.hosts.map((host) =>
       host.serverId === serverId ? { ...apply(host), updatedAt } : host,
@@ -2855,6 +2870,7 @@ export class HostRuntimeStore {
   }
 
   async removeHost(serverId: string): Promise<void> {
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     await this.revokePushNotifications({ client: this.getClient(serverId), serverId });
     this.onHostTrustReset(serverId);
     const remaining = this.hosts.filter((daemon) => daemon.serverId !== serverId);
@@ -2864,6 +2880,7 @@ export class HostRuntimeStore {
   }
 
   async removeConnection(serverId: string, connectionId: string): Promise<void> {
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     const host = this.hosts.find((candidate) => candidate.serverId === serverId);
     if (host?.connections.length === 1 && host.connections[0]?.id === connectionId) {
       await this.removeHost(serverId);
@@ -2901,6 +2918,7 @@ export class HostRuntimeStore {
     preferConnection?: boolean;
     existingClient?: DaemonClient;
   }): Promise<HostProfile> {
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
     const now = new Date().toISOString();
     const { profiles: next, identityReplaced } = upsertHostConnectionInProfiles({
       profiles: this.hosts,
@@ -2927,9 +2945,8 @@ export class HostRuntimeStore {
           ])
         : undefined,
     });
-    void this.persistHosts().catch((error) =>
-      console.error("[HostRuntime] Failed to persist host registry", error),
-    );
+    // A host that is shown but not saved is gone after a restart, so the caller hears about it.
+    await this.persistHosts();
     const profile = next.find((daemon) => daemon.serverId === input.serverId);
     if (!profile) {
       throw new Error(`Host ${input.serverId} was not inserted`);
@@ -2951,11 +2968,32 @@ export class HostRuntimeStore {
     this.emitHostList();
   }
 
-  private async persistHosts(hosts = this.hosts): Promise<void> {
-    await this.storage.setItem(
+  /** Saves `hosts`, which default to the current list. */
+  private async persistHosts(hosts?: HostProfile[]): Promise<void> {
+    if (this.storedRegistryUnread) await this.loadMissedRegistry();
+    await this.credentialStorage.setItem(
       REGISTRY_STORAGE_KEY,
-      JSON.stringify(writeHostRegistry(hosts, this.unreadableHosts)),
+      JSON.stringify(writeHostRegistry(hosts ?? this.hosts, this.unreadableHosts)),
     );
+  }
+
+  /**
+   * Reads the stored registry that a failed startup load missed, so a change runs on the saved
+   * hosts. A saved host replaces an in-memory one with the same server ID, and hosts the app found
+   * since startup, such as routed hosts, stay. Throws while the registry still can't be read, so
+   * the change fails instead of replacing hosts it never saw.
+   */
+  private async loadMissedRegistry(): Promise<void> {
+    const stored = await this.readStoredRegistry();
+    if (!this.storedRegistryUnread) return;
+    this.storedRegistryUnread = false;
+    if (!stored) return;
+    const registry = readHostRegistry(stored);
+    this.unreadableHosts = registry.unreadable;
+    const saved = registry.hosts.filter((host) => !isPlaceholderServerId(host.serverId));
+    const savedServerIds = new Set(saved.map((host) => host.serverId));
+    const added = this.hosts.filter((host) => !savedServerIds.has(host.serverId));
+    this.setHostsAndSync([...saved, ...added]);
   }
 
   /**
@@ -2963,7 +3001,7 @@ export class HostRuntimeStore {
    * `<key>:unreadable` first, because the next save overwrites the key.
    */
   private async readStoredRegistry(): Promise<unknown[] | null> {
-    const raw = await this.storage.getItem(REGISTRY_STORAGE_KEY);
+    const raw = await this.credentialStorage.getItem(REGISTRY_STORAGE_KEY);
     if (raw === null) return null;
     try {
       const value: unknown = JSON.parse(raw);
@@ -2971,7 +3009,7 @@ export class HostRuntimeStore {
     } catch {
       // Not JSON: copied aside below.
     }
-    await this.storage.setItem(`${REGISTRY_STORAGE_KEY}:unreadable`, raw);
+    await this.credentialStorage.setItem(`${REGISTRY_STORAGE_KEY}:unreadable`, raw);
     return null;
   }
 

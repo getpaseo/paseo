@@ -654,7 +654,7 @@ These small files are not validated as full Zod schemas but are persisted under 
 
 ## Client-side stores (App)
 
-These live in React Native `AsyncStorage` or browser `IndexedDB`, not on the daemon filesystem.
+These live in React Native `AsyncStorage` or browser `IndexedDB`, not on the daemon filesystem. Saved hosts are the exception: see [Saved hosts](#saved-hosts).
 
 ### Keying convention: directory-backed vs workspace-owned
 
@@ -703,13 +703,27 @@ source code, prompts, and tool output; encrypted-at-rest storage is a separate s
 
 ### Saved hosts
 
-**AsyncStorage key:** `@paseo:daemon-registry`, an array of host profiles.
+**Key:** `@paseo:daemon-registry` in `credentialStorage` (`packages/app/src/storage/credential-storage`), an array of host profiles.
 
-Every app build on a device shares this key, including an older build after a downgrade and a newer
-one that saves a connection kind this build doesn't know. The key holds every saved host and its
-password, so never remove it. Read each host and connection on its own, skip the ones this build
-can't read, and write them back on every save. A value that isn't a JSON array is copied to
-`@paseo:daemon-registry:unreadable` before the next save overwrites it.
+A saved host holds what a client needs to reach and sign in to a daemon, so the registry lives in
+the platform secret store where one exists. Callers see one key-value store on every platform.
+[SECURITY.md](../SECURITY.md#saved-hosts-in-the-app) lists where each platform keeps it.
+
+Every app build on a device that reads this key shares it, including an older build after a
+downgrade and a newer one that saves a connection kind this build doesn't know. The key holds every
+saved host and its password, so never remove it. Read each host and connection on its own, skip the
+ones this build can't read, and write them back on every save. A value that isn't a JSON array is
+copied to `@paseo:daemon-registry:unreadable` before the next save overwrites it.
+
+Builds before v0.21.7 kept the registry in AsyncStorage on iOS and Android. When both copies exist,
+the secret store wins: every write goes there first, so an AsyncStorage copy is either the same
+value or an older one. An older build installed over a newer one, which TestFlight allows, finds no
+saved hosts, and the hosts it saves are dropped when the newer build starts again.
+
+If the secret store can't be read at startup, the host list loads empty but the registry is marked
+unread. The next change to the hosts, such as pairing or removing one, reads the registry first and
+applies to the saved hosts. While the store stays unreadable, the change fails, so a save never
+replaces hosts the app did not load.
 
 ### Draft Store
 

@@ -564,6 +564,7 @@ function createPairingStore(
     relayDials?: Array<{ daemonPublicKeyB64: string; password: string | undefined }>;
     serverIdForHost?: (host: HostProfile) => string;
     storage?: HostRuntimeStorage;
+    credentialStorage?: HostRuntimeStorage;
     probeSecurityFloor?: "legacy" | "protected";
   } = {},
 ): HostRuntimeStore {
@@ -576,6 +577,7 @@ function createPairingStore(
   };
   return new HostRuntimeStore({
     storage: input.storage ?? createMemoryHostRuntimeStorage(),
+    credentialStorage: input.credentialStorage ?? input.storage ?? createMemoryHostRuntimeStorage(),
     deps: {
       createClient: ({ host, connection }) => {
         recordRelayDial(host, connection);
@@ -661,6 +663,7 @@ function createMemoryReplicaRowStore(): ReplicaRowStore {
 function createAppearanceStore(storage: HostRuntimeStorage): HostRuntimeStore {
   return new HostRuntimeStore({
     storage,
+    credentialStorage: storage,
     deps: {
       createClient: () => {
         throw new Error("createClient should not be called");
@@ -2285,6 +2288,7 @@ describe("HostRuntimeController", () => {
     };
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: makeDeps(latencies, clients),
     });
     const queryKey = checkoutStatusQueryKey(host.serverId, "/repo");
@@ -2357,6 +2361,7 @@ describe("HostRuntimeController", () => {
       });
       const store = new HostRuntimeStore({
         storage,
+        credentialStorage: storage,
         deps: makeDeps(latencies, clients),
       });
 
@@ -3301,13 +3306,20 @@ const storedWithUnreadableEntries = [
 async function bootWithRegistry(registry: string): Promise<{
   store: HostRuntimeStore;
   storage: HostRuntimeStorage;
+  plainStorage: HostRuntimeStorage;
 }> {
-  const storage = createMemoryHostRuntimeStorage({
-    [REGISTRY_KEY]: registry,
-    "@paseo:e2e": "1",
-  });
+  const storage = createMemoryHostRuntimeStorage({ [REGISTRY_KEY]: registry });
+  return { ...(await bootWithCredentialStorage(storage)), storage };
+}
+
+async function bootWithCredentialStorage(credentialStorage: HostRuntimeStorage): Promise<{
+  store: HostRuntimeStore;
+  plainStorage: HostRuntimeStorage;
+}> {
+  const plainStorage = createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" });
   const store = new HostRuntimeStore({
-    storage,
+    storage: plainStorage,
+    credentialStorage,
     deps: {
       createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
       connectToDaemon: async ({ host }) => ({
@@ -3320,7 +3332,54 @@ async function bootWithRegistry(registry: string): Promise<{
     revokePushNotifications: async () => undefined,
   });
   await store.boot();
-  return { store, storage };
+  return { store, plainStorage };
+}
+
+const unreadSavedRelay: HostConnection = {
+  id: "relay:relay.paseo.sh:443",
+  type: "relay",
+  relayEndpoint: "relay.paseo.sh:443",
+  daemonPublicKeyB64: "pk_saved",
+};
+
+async function bootWhileUnreadable() {
+  const saved = createMemoryHostRuntimeStorage({
+    [REGISTRY_KEY]: JSON.stringify([
+      makeHost({ serverId: "srv_saved", password: "saved", connections: [unreadSavedRelay] }),
+    ]),
+  });
+  const { storage, vault } = refusingReads(saved);
+  const { store } = await bootWithCredentialStorage(storage);
+  expect(store.getHosts()).toEqual([]);
+  return { store, saved, vault };
+}
+
+/** `saved`, behind a vault that refuses reads until `vault.refuseReads` is cleared. */
+function refusingReads(saved: HostRuntimeStorage): {
+  storage: HostRuntimeStorage;
+  vault: { refuseReads: boolean };
+} {
+  const vault = { refuseReads: true };
+  const storage: HostRuntimeStorage = {
+    getItem: async (key) => {
+      if (vault.refuseReads) throw new Error("Keychain is locked");
+      return saved.getItem(key);
+    },
+    setItem: (key, value) => saved.setItem(key, value),
+    removeItem: (key) => saved.removeItem(key),
+  };
+  return { storage, vault };
+}
+
+async function restart(saved: HostRuntimeStorage): Promise<HostProfile[]> {
+  const { store } = await bootWithCredentialStorage(saved);
+  const hosts = store.getHosts();
+  store.syncHosts([]);
+  return hosts;
+}
+
+function serverIds(hosts: HostProfile[]): string[] {
+  return hosts.map((host) => host.serverId);
 }
 
 async function readRegistry(storage: HostRuntimeStorage): Promise<unknown> {
@@ -3389,8 +3448,8 @@ describe("HostRuntimeStore", () => {
       }),
     ];
     const store = new HostRuntimeStore({
-      storage: createMemoryHostRuntimeStorage({
-        "@paseo:e2e": "1",
+      storage: createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" }),
+      credentialStorage: createMemoryHostRuntimeStorage({
         "@paseo:daemon-registry": JSON.stringify(hosts),
       }),
       deps: {
@@ -3479,6 +3538,7 @@ describe("HostRuntimeStore", () => {
       origin.hostDirectory = directory.promise;
       const store = new HostRuntimeStore({
         storage: createMemoryHostRuntimeStorage(),
+        credentialStorage: createMemoryHostRuntimeStorage(),
         deps: {
           createClient: ({ host }) =>
             (host.serverId === "srv_a"
@@ -3613,8 +3673,8 @@ describe("HostRuntimeStore", () => {
       }),
     ];
     const store = new HostRuntimeStore({
-      storage: createMemoryHostRuntimeStorage({
-        "@paseo:e2e": "1",
+      storage: createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" }),
+      credentialStorage: createMemoryHostRuntimeStorage({
         "@paseo:daemon-registry": JSON.stringify(hosts),
       }),
       deps: {
@@ -3677,6 +3737,7 @@ describe("HostRuntimeStore", () => {
       clientB.setConnectionState({ status: "connected" });
       const store = new HostRuntimeStore({
         storage: createMemoryHostRuntimeStorage(),
+        credentialStorage: createMemoryHostRuntimeStorage(),
         deps: {
           createClient: () => {
             throw new Error("initial clients are supplied");
@@ -3757,6 +3818,7 @@ describe("HostRuntimeStore", () => {
     });
     const store = new HostRuntimeStore({
       storage,
+      credentialStorage: storage,
       deps: makeDeps({}, []),
       revokePushNotifications: async ({ serverId }) => {
         expect(serverId).toBe(host.serverId);
@@ -3783,6 +3845,7 @@ describe("HostRuntimeStore", () => {
     });
     const store = new HostRuntimeStore({
       storage,
+      credentialStorage: storage,
       deps: makeDeps({}, []),
       revokePushNotifications: async ({ serverId }) => {
         revokedServerIds.push(serverId);
@@ -3814,6 +3877,7 @@ describe("HostRuntimeStore", () => {
 
     const store = new HostRuntimeStore({
       storage,
+      credentialStorage: storage,
       replicaRowStore,
       deps: {
         createClient: () => {
@@ -3858,6 +3922,7 @@ describe("HostRuntimeStore", () => {
     };
     const store = new HostRuntimeStore({
       storage,
+      credentialStorage: storage,
       replicaRowStore,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
@@ -3891,10 +3956,8 @@ describe("HostRuntimeStore", () => {
     const fakeClient = new FakeDaemonClient();
     fakeClient.setConnectionState({ status: "connected" });
     const store = new HostRuntimeStore({
-      storage: createMemoryHostRuntimeStorage({
-        [REGISTRY_KEY]: JSON.stringify([host]),
-        "@paseo:e2e": "1",
-      }),
+      storage: createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" }),
+      credentialStorage: createMemoryHostRuntimeStorage({ [REGISTRY_KEY]: JSON.stringify([host]) }),
       deps: {
         createClient: () => fakeClient as unknown as DaemonClient,
         connectToDaemon: async ({ host: hostProfile }) => ({
@@ -3993,6 +4056,132 @@ describe("HostRuntimeStore", () => {
     store.syncHosts([]);
   });
 
+  it("keeps saved hosts, passwords and daemon keys in credential storage only", async () => {
+    const relay: HostConnection = {
+      id: "relay:relay.paseo.sh:443",
+      type: "relay",
+      relayEndpoint: "relay.paseo.sh:443",
+      daemonPublicKeyB64: "pk_saved_daemon",
+    };
+    const { store, storage, plainStorage } = await bootWithRegistry(
+      JSON.stringify([makeHost({ serverId: "srv_relay", connections: [relay] })]),
+    );
+    expect(store.getHosts().map((host) => host.serverId)).toEqual(["srv_relay"]);
+
+    await store.setHostPassword("srv_relay", "relay-secret");
+
+    expect(await readRegistry(storage)).toMatchObject([
+      {
+        serverId: "srv_relay",
+        password: "relay-secret",
+        connections: [{ daemonPublicKeyB64: "pk_saved_daemon" }],
+      },
+    ]);
+    expect(await plainStorage.getItem(REGISTRY_KEY)).toBeNull();
+    expect(await plainStorage.getItem(`${REGISTRY_KEY}:unreadable`)).toBeNull();
+
+    store.syncHosts([]);
+  });
+
+  it("keeps saved hosts it failed to read at startup when you pair a new host", async () => {
+    const { store, saved, vault } = await bootWhileUnreadable();
+    vault.refuseReads = false;
+
+    await store.upsertDirectConnection({ serverId: "srv_new", endpoint: directA.endpoint });
+    await vi.waitFor(async () =>
+      expect(await readRegistry(saved)).toMatchObject([
+        { serverId: "srv_saved" },
+        { serverId: "srv_new" },
+      ]),
+    );
+    store.syncHosts([]);
+
+    expect(serverIds(await restart(saved))).toEqual(["srv_saved", "srv_new"]);
+  });
+
+  it("adds a new address to a saved host it failed to read at startup", async () => {
+    const { store, saved, vault } = await bootWhileUnreadable();
+    vault.refuseReads = false;
+
+    await store.upsertDirectConnection({ serverId: "srv_saved", endpoint: directA.endpoint });
+    await vi.waitFor(async () =>
+      expect(await readRegistry(saved)).toMatchObject([
+        { serverId: "srv_saved", connections: [{ id: unreadSavedRelay.id }, { id: directA.id }] },
+      ]),
+    );
+    store.syncHosts([]);
+
+    expect(await restart(saved)).toMatchObject([
+      {
+        serverId: "srv_saved",
+        password: "saved",
+        connections: [{ id: unreadSavedRelay.id }, { id: directA.id }],
+      },
+    ]);
+  });
+
+  it("removes a saved host it failed to read at startup for good", async () => {
+    const { store, saved, vault } = await bootWhileUnreadable();
+    vault.refuseReads = false;
+
+    await store.removeHost("srv_saved");
+    store.syncHosts([]);
+
+    expect(await restart(saved)).toEqual([]);
+  });
+
+  it("warns about a changed key when a link pairs a saved host it failed to read at startup", async () => {
+    const saved = createMemoryHostRuntimeStorage({
+      [REGISTRY_KEY]: JSON.stringify([
+        makeHost({ serverId: "srv_offer", label: "MacBook Pro", connections: [unreadSavedRelay] }),
+      ]),
+    });
+    const { storage, vault } = refusingReads(saved);
+    const store = createPairingStore({
+      storage: createMemoryHostRuntimeStorage({ "@paseo:e2e": "1" }),
+      credentialStorage: storage,
+    });
+    await store.boot();
+    expect(store.getHosts()).toEqual([]);
+    vault.refuseReads = false;
+    const requests = answerHostConfirmations(store, false);
+
+    await expect(
+      store.importConnectionLink(
+        encodeOfferUrl(makeOffer({ daemonPublicKeyB64: "pk_new_key" })),
+        "openProject",
+      ),
+    ).resolves.toEqual({ status: "cancelled" });
+
+    expect(requests).toMatchObject([{ kind: "keyChanged", savedLabel: "MacBook Pro" }]);
+    store.syncHosts([]);
+  });
+
+  it("tells the caller when a paired host could not be saved", async () => {
+    const { store } = await bootWithCredentialStorage({
+      ...createMemoryHostRuntimeStorage(),
+      setItem: async () => {
+        throw new Error("Keychain refused the write");
+      },
+    });
+
+    await expect(
+      store.upsertDirectConnection({ serverId: "srv_new", endpoint: directA.endpoint }),
+    ).rejects.toThrow("Keychain refused the write");
+    store.syncHosts([]);
+  });
+
+  it("refuses to pair while saved hosts still can't be read", async () => {
+    const { store, saved } = await bootWhileUnreadable();
+
+    await expect(
+      store.upsertDirectConnection({ serverId: "srv_new", endpoint: directA.endpoint }),
+    ).rejects.toThrow("Keychain is locked");
+    expect(store.getHosts()).toEqual([]);
+    store.syncHosts([]);
+
+    expect(serverIds(await restart(saved))).toEqual(["srv_saved"]);
+  });
   it("forgets an entry it can't read once that host is paired again and removed", async () => {
     const { store, storage } = await bootWithRegistry(
       JSON.stringify([{ serverId: "srv_future", connections: [futureConnection] }]),
@@ -5268,6 +5457,7 @@ describe("HostRuntimeStore", () => {
         getClientId: async () => "cid_test_runtime",
       },
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
     });
 
     try {
@@ -5838,6 +6028,7 @@ describe("HostRuntimeStore", () => {
       const probeDials: Array<{ connection: HostConnection; password: string | undefined }> = [];
       const store = new HostRuntimeStore({
         storage,
+        credentialStorage: storage,
         deps: {
           createClient: ({ connection }) => {
             dialedConnections.push(connection);
@@ -5929,6 +6120,7 @@ describe("HostRuntimeStore", () => {
       const dialedConnections: HostConnection[] = [];
       const store = new HostRuntimeStore({
         storage,
+        credentialStorage: storage,
         deps: {
           createClient: ({ connection }) => {
             dialedConnections.push(connection);
@@ -5995,6 +6187,7 @@ describe("HostRuntimeStore", () => {
       const dialedConnections: HostConnection[] = [];
       const store = new HostRuntimeStore({
         storage,
+        credentialStorage: storage,
         deps: {
           createClient: ({ connection }) => {
             dialedConnections.push(connection);
@@ -6456,6 +6649,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     });
     const store = new HostRuntimeStore({
       storage,
+      credentialStorage: storage,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async () => {
@@ -6500,6 +6694,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const probes: string[] = [];
     const store = new HostRuntimeStore({
       storage,
+      credentialStorage: storage,
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async ({ host: probeHost, connection }) => {
@@ -6534,6 +6729,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     });
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => client as unknown as DaemonClient,
         connectToDaemon: async () => ({
@@ -6588,6 +6784,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const probeAttempts: string[] = [];
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async ({ connection }) => {
@@ -6639,6 +6836,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     let probeAttempts = 0;
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async () => {
@@ -6670,6 +6868,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
   it("imports a deep link without waiting for admission, then leaves a rejected saved host red", async () => {
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async () => {
@@ -6699,6 +6898,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     let connectCalls = 0;
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async ({ host }) => {
@@ -6728,6 +6928,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
   it("saves and reconnects a rejected saved host after changing its password", async () => {
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async ({ host }) => {
@@ -6769,6 +6970,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     let probeAttempts = 0;
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async () => {
@@ -6850,6 +7052,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const initialClient = makeConnectedProbeClient(5);
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: ({ host: currentHost }) => {
           const client = makeConnectedProbeClient(5);
@@ -6910,6 +7113,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const initialClient = makeConnectedProbeClient(5);
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => {
           const client = new FakeDaemonClient();
@@ -6951,6 +7155,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const seenPasswords: Array<string | undefined> = [];
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: ({ host: currentHost }) => {
           seenPasswords.push(currentHost.password);
@@ -7006,6 +7211,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const hangingClients: FakeDaemonClient[] = [];
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: ({ connection }) => {
           const client = new FakeDaemonClient();
@@ -7081,6 +7287,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const activeClient = makeConnectedProbeClient(5);
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async ({ host: currentHost, connection }) => {
@@ -7133,6 +7340,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     });
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async () => {
@@ -7181,6 +7389,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         }),
       },
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
     });
 
     const hostAdded = onceHostListMatches(store, () => store.getHosts().length > 0);
@@ -7216,6 +7425,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
         readInitialConnectionHint: () => null,
       },
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
     });
 
     (globalThis as { window?: unknown }).window = {
@@ -7232,6 +7442,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const resetHosts: string[] = [];
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       onHostTrustReset: (serverId) => resetHosts.push(serverId),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
@@ -7285,6 +7496,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => {
           createCount += 1;
@@ -7457,6 +7669,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
 
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: ({ host: currentHost, clientId }) =>
           new DaemonClient({
@@ -7862,6 +8075,7 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const host = makeHost({ preferredConnectionId: "direct:lan:6767" });
     const store = new HostRuntimeStore({
       storage: createMemoryHostRuntimeStorage(),
+      credentialStorage: createMemoryHostRuntimeStorage(),
       deps: {
         createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
         connectToDaemon: async () => ({

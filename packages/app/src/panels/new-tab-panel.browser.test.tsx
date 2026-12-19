@@ -61,6 +61,7 @@ function createConnectedRuntimeStore(daemonClient: DaemonClient): HostRuntimeSto
   };
   const runtimeStore = new HostRuntimeStore({
     storage: createMemoryHostRuntimeStorage(),
+    credentialStorage: createMemoryHostRuntimeStorage(),
     deps,
   });
   runtimeStore.syncHosts([

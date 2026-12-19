@@ -23,6 +23,13 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/expo-modules-core",
     patchPrefix: "expo-modules-core+",
   },
+  // Android: reject a write when SharedPreferences.commit() fails instead of resolving, so the app
+  // does not delete the AsyncStorage copy of saved hosts that the secret store never saved
+  // (expo/expo#48988). Remove when the installed expo-secure-store checks the commit result.
+  {
+    nodeModulesPath: "node_modules/expo-secure-store",
+    patchPrefix: "expo-secure-store+",
+  },
   // Registry cleanup: remove after react-native-unistyles ships
   // https://github.com/jpudysz/react-native-unistyles/pull/1203.
   // Adaptive themes: keep until colorScheme reads no longer consume listener-owned media changes.
