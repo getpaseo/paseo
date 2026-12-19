@@ -1,3 +1,7 @@
+import {
+  createDiffDocumentWorkspaceCache,
+  type DiffDocumentWorkspaceCache,
+} from "@/git/diff-document/workspace-cache";
 import type { WorkspaceRef } from "@/workspace/ref";
 import { createWorkspaceCommands, type WorkspaceCommands } from "./commands";
 import { createWorkspaceDialogs, type WorkspaceDialogs } from "./dialogs";
@@ -5,6 +9,12 @@ import type { WorkspaceHostPort, WorkspaceScreenLive } from "./host";
 import { createMountedTabs, type MountedTabs } from "./mounted-tabs";
 import { createScriptOperations, type ScriptOperations } from "./script-operations";
 import type { TerminalCreateView } from "./terminal-create-queue";
+
+/** The measured width of one tab chip label. It is stale once `label` no longer matches the tab. */
+export interface WorkspaceTabLabelMeasurement {
+  readonly label: string;
+  readonly width: number;
+}
 
 export interface WorkspaceScreenModel {
   readonly workspace: WorkspaceRef;
@@ -17,6 +27,13 @@ export interface WorkspaceScreenModel {
   readonly scripts: ScriptOperations;
   /** Which panels each pane host keeps mounted. Tab ids repeat across workspaces; these do not. */
   readonly mountedTabs: MountedTabs;
+  /** Parsed diff documents and typography resources. File paths repeat across workspaces. */
+  readonly diffDocuments: DiffDocumentWorkspaceCache;
+  /**
+   * Tab chip label widths by tab key, shared by every tab row so a remounted row lays out on its
+   * first frame. Tab keys repeat across workspaces.
+   */
+  readonly tabMeasurements: Map<string, WorkspaceTabLabelMeasurement>;
   /**
    * Publishes what the mounted screen's hooks know. Commands read it when they run. Returns the
    * unbind function, which only unbinds the same `live` object.
@@ -35,6 +52,8 @@ export function createWorkspaceScreenModel(
   const dialogs = createWorkspaceDialogs(workspace, host, () => screenLive?.directory ?? null);
   const scripts = createScriptOperations(workspace, host, commands.tabs);
   const mountedTabs = createMountedTabs();
+  const diffDocuments = createDiffDocumentWorkspaceCache();
+  const tabMeasurements = new Map<string, WorkspaceTabLabelMeasurement>();
   return {
     workspace,
     commands,
@@ -64,6 +83,8 @@ export function createWorkspaceScreenModel(
       viewTerminal: scripts.viewTerminal,
     },
     mountedTabs: { open: mountedTabs.open },
+    diffDocuments,
+    tabMeasurements,
     bindScreen(next) {
       screenLive = next;
       return () => {
@@ -77,6 +98,8 @@ export function createWorkspaceScreenModel(
       dialogs.dispose();
       scripts.dispose();
       mountedTabs.dispose();
+      diffDocuments.clear();
+      tabMeasurements.clear();
       dispose();
     },
   };

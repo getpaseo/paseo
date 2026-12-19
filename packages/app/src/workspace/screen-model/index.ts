@@ -40,7 +40,11 @@ export type {
   TerminalCreateState,
   TerminalCreateView,
 } from "./internal/terminal-create-queue";
-export { createWorkspaceScreenModel, type WorkspaceScreenModel } from "./internal/model";
+export {
+  createWorkspaceScreenModel,
+  type WorkspaceScreenModel,
+  type WorkspaceTabLabelMeasurement,
+} from "./internal/model";
 export { createWorkspaceScreenModels, type WorkspaceScreenModels } from "./internal/models";
 export { createWorkspaceHostPort } from "./internal/production-host";
 export { useWorkspaceScreenModels } from "./internal/use-workspace-screen-models";

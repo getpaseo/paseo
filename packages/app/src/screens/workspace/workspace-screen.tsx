@@ -184,7 +184,6 @@ import { WorkspaceActions } from "@/workspace/actions";
 import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceScreenModel } from "@/workspace/screen-model";
-import { DiffDocumentWorkspaceCacheProvider } from "@/git/diff-document/workspace-cache";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
 import { useCanReopenClosedWorkspaceTab, useClosingWorkspaceTabIds } from "@/workspace-tabs/close";
 import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
@@ -850,28 +849,6 @@ function WorkspaceScreenGateFrame({ children }: { children: ReactNode }) {
   );
 }
 
-function WorkspaceContentProviders({
-  children,
-  workspace,
-  model,
-  sheetPaneHost,
-}: {
-  children: ReactNode;
-  workspace: WorkspaceRef;
-  model: WorkspaceScreenModel;
-  sheetPaneHost: SheetPaneHost;
-}) {
-  return (
-    <WorkspaceProvider workspace={workspace}>
-      <WorkspaceScreenModelProvider model={model}>
-        <DiffDocumentWorkspaceCacheProvider>
-          <SheetPaneHostProvider value={sheetPaneHost}>{children}</SheetPaneHostProvider>
-        </DiffDocumentWorkspaceCacheProvider>
-      </WorkspaceScreenModelProvider>
-    </WorkspaceProvider>
-  );
-}
-
 function WorkspacePanelSurface({
   launcher,
   children,
@@ -897,8 +874,6 @@ function WorkspacePanelSurface({
 
 function renderWorkspaceScreenGateShell(input: {
   gate: ReactNode;
-  workspace: WorkspaceRef;
-  model: WorkspaceScreenModel;
   switchDestination: SwitchDestination | null;
 }): ReactElement | null {
   if (!input.gate) {
@@ -907,17 +882,13 @@ function renderWorkspaceScreenGateShell(input: {
 
   return (
     <SwitchDestinationProvider value={input.switchDestination}>
-      <WorkspaceProvider workspace={input.workspace}>
-        <WorkspaceScreenModelProvider model={input.model}>
-          <View style={styles.container}>
-            <View style={styles.threePaneRow}>
-              <View style={styles.centerColumn}>
-                <WorkspaceScreenGateFrame>{input.gate}</WorkspaceScreenGateFrame>
-              </View>
-            </View>
+      <View style={styles.container}>
+        <View style={styles.threePaneRow}>
+          <View style={styles.centerColumn}>
+            <WorkspaceScreenGateFrame>{input.gate}</WorkspaceScreenGateFrame>
           </View>
-        </WorkspaceScreenModelProvider>
-      </WorkspaceProvider>
+        </View>
+      </View>
     </SwitchDestinationProvider>
   );
 }
@@ -1834,8 +1805,6 @@ function WorkspaceScreenContent({
   });
   const gatedWorkspaceScreen = renderWorkspaceScreenGateShell({
     gate: workspaceScreenGate,
-    workspace,
-    model,
     switchDestination: workspaceSwitchDestination,
   });
 
@@ -2458,8 +2427,6 @@ function WorkspaceScreenContent({
       isHoldingHandoff={isHoldingHandoff}
       revealHolds={revealHolds}
       overlay={gatedWorkspaceScreen}
-      workspace={workspace}
-      model={model}
       sheetPaneHost={sheetPaneHost}
       onLayout={handleWorkspaceLayout}
     >
@@ -2501,8 +2468,6 @@ function PostUnarchiveOverlayShell({
   isHoldingHandoff,
   revealHolds,
   overlay,
-  workspace,
-  model,
   sheetPaneHost,
   onLayout,
   children,
@@ -2510,9 +2475,7 @@ function PostUnarchiveOverlayShell({
   isHoldingHandoff: boolean;
   revealHolds: PostUnarchiveRevealHolds;
   overlay: ReactNode;
-  workspace: WorkspaceRef;
-  model: WorkspaceScreenModel;
-  sheetPaneHost: Parameters<typeof WorkspaceContentProviders>[0]["sheetPaneHost"];
+  sheetPaneHost: SheetPaneHost;
   onLayout?: ViewProps["onLayout"];
   children: ReactNode;
 }) {
@@ -2531,14 +2494,7 @@ function PostUnarchiveOverlayShell({
           importantForAccessibility={isHoldingHandoff ? "no-hide-descendants" : "auto"}
         >
           <PostUnarchiveRevealHoldsProvider holds={isHoldingHandoff ? revealHolds : null}>
-            <WorkspaceContentProviders
-              key={workspace.key}
-              workspace={workspace}
-              model={model}
-              sheetPaneHost={sheetPaneHost}
-            >
-              {children}
-            </WorkspaceContentProviders>
+            <SheetPaneHostProvider value={sheetPaneHost}>{children}</SheetPaneHostProvider>
           </PostUnarchiveRevealHoldsProvider>
         </View>
       ) : null}

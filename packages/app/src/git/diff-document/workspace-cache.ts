@@ -1,5 +1,3 @@
-import React, { createContext, useCallback, useContext, useState, type ReactNode } from "react";
-import invariant from "tiny-invariant";
 import { buildDiffDocumentModel, retainReusableModels, reviewGeometryKey } from "./model";
 import type {
   BuildDiffDocumentModelInput,
@@ -36,6 +34,8 @@ export interface DiffTypographyResource {
 export interface DiffDocumentWorkspaceCache {
   buildModel(input: Omit<BuildDiffDocumentModelInput, "reuseFrom">): DiffDocumentModel;
   typography(input: TypographyResourceInput): DiffTypographyResource;
+  /** Drops every cached model and typography resource. */
+  clear(): void;
 }
 
 export function createDiffDocumentWorkspaceCache(): DiffDocumentWorkspaceCache {
@@ -88,6 +88,10 @@ export function createDiffDocumentWorkspaceCache(): DiffDocumentWorkspaceCache {
         typographyResources.delete(oldestKey);
       }
       return resource;
+    },
+    clear() {
+      variants = [];
+      typographyResources.clear();
     },
   };
 }
@@ -160,27 +164,4 @@ function paletteKey(palette: DiffPalette): string {
     palette.statusWarning,
     syntax,
   ]);
-}
-
-const WorkspaceCacheContext = createContext<DiffDocumentWorkspaceCache | null>(null);
-
-export function useDiffDocumentWorkspaceCacheBridge() {
-  const cache = useDiffDocumentWorkspaceCache();
-  return useCallback(
-    (children: ReactNode) => (
-      <WorkspaceCacheContext.Provider value={cache}>{children}</WorkspaceCacheContext.Provider>
-    ),
-    [cache],
-  );
-}
-
-export function DiffDocumentWorkspaceCacheProvider({ children }: { children: ReactNode }) {
-  const [cache] = useState(createDiffDocumentWorkspaceCache);
-  return <WorkspaceCacheContext.Provider value={cache}>{children}</WorkspaceCacheContext.Provider>;
-}
-
-export function useDiffDocumentWorkspaceCache(): DiffDocumentWorkspaceCache {
-  const cache = useContext(WorkspaceCacheContext);
-  invariant(cache, "DiffDocumentWorkspaceCacheProvider is required");
-  return cache;
 }

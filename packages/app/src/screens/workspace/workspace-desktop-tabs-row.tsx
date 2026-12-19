@@ -102,6 +102,8 @@ import {
 } from "@/components/ui/horizontal-scroll-boundary";
 import { useSessionStore } from "@/stores/session-store";
 import { usePostUnarchiveRevealHold } from "@/screens/workspace/post-unarchive-reveal-holds";
+import { useWorkspaceScreenModel } from "@/workspace/context";
+import type { WorkspaceTabLabelMeasurement } from "@/workspace/screen-model";
 
 const DROPDOWN_WIDTH = 220;
 const DEFAULT_INLINE_ADD_BUTTON_RESERVED_WIDTH = 36;
@@ -481,23 +483,6 @@ interface WorkspaceTabLabel {
   key: string;
   label: string;
   modified: boolean;
-}
-
-interface WorkspaceTabLabelMeasurement {
-  label: string;
-  width: number;
-}
-
-const TabMeasurementCache = createContext<Map<string, WorkspaceTabLabelMeasurement> | null>(null);
-
-export function WorkspaceTabMeasurementScope({ children }: { children: React.ReactNode }) {
-  const parentCache = useContext(TabMeasurementCache);
-  const localCache = useMemo(() => new Map<string, WorkspaceTabLabelMeasurement>(), []);
-  return (
-    <TabMeasurementCache.Provider value={parentCache ?? localCache}>
-      {children}
-    </TabMeasurementCache.Provider>
-  );
 }
 
 interface WorkspaceTabTrackSnapshot {
@@ -1168,17 +1153,15 @@ function buildWorkspaceTabLayoutMetrics(input: {
 }
 
 function useTabLabelMeasurements(expectedTabKeys: ReadonlySet<string>) {
-  const measurementCache = useContext(TabMeasurementCache);
-  const [labelMeasurements, setLabelMeasurements] = useState(() => new Map(measurementCache ?? []));
+  const { tabMeasurements } = useWorkspaceScreenModel();
+  const [labelMeasurements, setLabelMeasurements] = useState(() => new Map(tabMeasurements));
 
   useLayoutEffect(() => {
-    if (!measurementCache) return;
-    // Merge this row's measurements without clearing sibling panes' cached widths inside a shared
-    // WorkspaceTabMeasurementScope (e.g. split panes + Explorer dock).
+    // Merge this row's measurements without clearing the widths other rows cached.
     for (const [key, value] of labelMeasurements) {
-      measurementCache.set(key, value);
+      tabMeasurements.set(key, value);
     }
-  }, [measurementCache, labelMeasurements]);
+  }, [tabMeasurements, labelMeasurements]);
 
   useEffect(() => {
     setLabelMeasurements((current) => {
