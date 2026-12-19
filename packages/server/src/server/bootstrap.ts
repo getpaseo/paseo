@@ -410,6 +410,7 @@ export interface PaseoDaemonConfig {
   mcpInjectIntoAgents?: boolean;
   usageEnabled?: boolean;
   browserToolsEnabled?: boolean;
+  workspaceSplitSync?: MutableDaemonConfig["workspaceSplitSync"];
   git?: {
     maxProcessesPerSecond: number;
     maxProcessConcurrency: number;
@@ -611,6 +612,7 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
       ? { catalogRefreshTimeoutMs: config.providerCatalogRefreshTimeoutMs }
       : {}),
     usage: { enabled: config.usageEnabled !== false },
+    workspaceSplitSync: config.workspaceSplitSync,
     // COMPAT(legacyToolsConfig): added in v0.18.2, keep legacy field synced for older clients.
     browserTools: { enabled: tools.groups.browser },
     providers,

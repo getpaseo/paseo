@@ -61,6 +61,7 @@ describe("openInternalLink", () => {
           navigateToWorkspace(workspaceInput, {
             getSessionWorkspaces: () => new Map([["ws-1", {} as never]]),
             isWorkspaceLayoutHydrated: () => true,
+            shouldWaitForTabSync: () => false,
             deferOpenTab: () => null,
             openTab: (request) => layoutStore.getState().openTab(request),
             revealTab: () => {},

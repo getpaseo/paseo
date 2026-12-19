@@ -20,23 +20,27 @@ import { PluginFilePanelHost } from "./plugin-host";
 type Props = Pick<PluginFilePanelProps, "file" | "params" | "revision"> & {
   panel: FilePanel;
   suspendPendingSave?: () => () => void;
+  onSaved?: () => void;
 };
 
 function BuiltinFilePanelHost({
   panel,
   suspendPendingSave,
+  onSaved,
   ...props
 }: Omit<BuiltinFilePanelProps, "tab"> & {
   panel: RenderingFilePanel | SourceFilePanel;
   suspendPendingSave?: () => () => void;
+  onSaved?: () => void;
 }) {
-  const tab = usePanelTab({ suspendPendingSave });
+  const tab = usePanelTab({ suspendPendingSave, onSaved });
   return <BuiltinFilePanelView {...props} tab={tab} panel={panel} />;
 }
 
 function FilePanelHost({
   panel,
   suspendPendingSave,
+  onSaved,
   theme,
   ...input
 }: Props & { theme: PluginTheme }) {
@@ -60,10 +64,22 @@ function FilePanelHost({
   if (panel.builtin)
     return (
       <PluginClientStateProvider source={stateSource}>
-        <BuiltinFilePanelHost {...props} panel={panel} suspendPendingSave={suspendPendingSave} />
+        <BuiltinFilePanelHost
+          {...props}
+          panel={panel}
+          suspendPendingSave={suspendPendingSave}
+          onSaved={onSaved}
+        />
       </PluginClientStateProvider>
     );
-  return <PluginFilePanelHost {...props} panel={panel} suspendPendingSave={suspendPendingSave} />;
+  return (
+    <PluginFilePanelHost
+      {...props}
+      panel={panel}
+      suspendPendingSave={suspendPendingSave}
+      onSaved={onSaved}
+    />
+  );
 }
 const ThemedHost = withUnistyles(FilePanelHost);
 const themeMapping = (theme: Theme) => ({ theme: toPluginTheme(theme) });

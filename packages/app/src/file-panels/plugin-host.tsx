@@ -14,17 +14,20 @@ import type { BuiltinFilePanelProps, PluginFilePanel } from "./panels";
 type PluginFilePanelHostProps = Omit<BuiltinFilePanelProps, "tab"> & {
   panel: PluginFilePanel;
   suspendPendingSave?: () => () => void;
+  onSaved?: () => void;
 };
 
 function MountedPluginFilePanel({
   panel,
   suspendPendingSave,
+  onSaved,
   ...props
 }: Omit<PluginFilePanelProps, "tab"> & {
   panel: PluginFilePanel;
   suspendPendingSave?: () => () => void;
+  onSaved?: () => void;
 }) {
-  const tab = usePanelTab({ suspendPendingSave });
+  const tab = usePanelTab({ suspendPendingSave, onSaved });
   const Component = panel.contribution.Component;
   return <Component {...props} tab={tab} />;
 }
@@ -32,6 +35,7 @@ function MountedPluginFilePanel({
 export function PluginFilePanelHost({
   panel,
   suspendPendingSave,
+  onSaved,
   ...props
 }: PluginFilePanelHostProps) {
   const { plugin, contribution } = panel;
@@ -56,6 +60,7 @@ export function PluginFilePanelHost({
                 openScreen={openScreen}
                 panel={panel}
                 suspendPendingSave={suspendPendingSave}
+                onSaved={onSaved}
               />
             </PluginSurfaceScope>
           </MarkdownOccurrenceContext.Provider>

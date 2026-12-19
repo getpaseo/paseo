@@ -686,10 +686,11 @@ const SplitPaneView = memo(function SplitPaneView({
     [commands, paneId],
   );
   const handleReorderTabs = useCallback(
-    (nextTabs: WorkspaceTabDescriptor[]) => {
+    (nextTabs: WorkspaceTabDescriptor[], movedTabId: string) => {
       commands.tabs.reorder(
         paneId,
         nextTabs.map((tab) => tab.tabId),
+        movedTabId,
       );
     },
     [commands, paneId],

@@ -92,10 +92,11 @@ export function ExplorerSidebarDock({
     [commands, pane.id],
   );
   const handleReorderTabs = useCallback(
-    (nextTabs: WorkspaceTabDescriptor[]) => {
+    (nextTabs: WorkspaceTabDescriptor[], movedTabId: string) => {
       commands.tabs.reorder(
         pane.id,
         nextTabs.map((tab) => tab.tabId),
+        movedTabId,
       );
     },
     [commands, pane.id],

@@ -1,5 +1,5 @@
 import type { PluginTab } from "@getpaseo/plugin/client";
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { usePaneContext } from "@/panels/pane-context";
 import type { WorkspaceRef } from "@/workspace/ref";
@@ -173,10 +173,21 @@ export function getComponentMountKey(component: object): number {
  * `tab.state` re-renders on every write. `setTitle`, `setModified`, and `setState` never change
  * identity, so a plugin can destructure them and list them as effect dependencies.
  */
-export function usePanelTab(options?: { suspendPendingSave?: () => () => void }): PluginTab {
+export function usePanelTab(options?: {
+  suspendPendingSave?: () => () => void;
+  /** Called when the panel reports its changes saved, not when it unmounts. */
+  onSaved?: () => void;
+}): PluginTab {
   const { tabId, state, setCurrentTabState } = usePaneContext();
   const setState = useStableEvent(setCurrentTabState);
   const [modified, setModified] = useState(false);
+  const onSaved = useStableEvent(() => options?.onSaved?.());
+  const wasModified = useRef(false);
+  useEffect(() => {
+    const saved = wasModified.current && !modified;
+    wasModified.current = modified;
+    if (saved) onSaved();
+  }, [modified, onSaved]);
   const [title, setTitleState] = useState<string | undefined>(undefined);
   const setTitle = useCallback((nextTitle: string | null) => {
     setTitleState(normalizePanelTitle(nextTitle));

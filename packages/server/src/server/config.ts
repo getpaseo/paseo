@@ -567,6 +567,12 @@ function resolveUsageEnabled(persisted: ReturnType<typeof loadPersistedConfig>):
   return persisted.daemon?.usage?.enabled !== false;
 }
 
+function resolveWorkspaceSplitSync(
+  persisted: PersistedConfig,
+): PaseoDaemonConfig["workspaceSplitSync"] {
+  return persisted.daemon?.workspaceSplitSync ?? "off";
+}
+
 function resolveToolsEnabledFromCli(cli: CliConfigOverrides | undefined): boolean | undefined {
   if (cli?.toolsEnabled !== undefined) return cli.toolsEnabled;
   // COMPAT(legacyMcpCliFlags): added in v0.18.2, remove after 2027-06-01.
@@ -629,6 +635,7 @@ function resolveStaticLoadConfigSettings(
     mcpInjectIntoAgents: tools.enabled,
     usageEnabled: resolveUsageEnabled(persisted),
     browserToolsEnabled: tools.groups.browser,
+    workspaceSplitSync: resolveWorkspaceSplitSync(persisted),
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
     appendSystemPrompt: resolveAppendSystemPrompt(persisted),
     ...resolveProfileLists(persisted),
@@ -659,6 +666,7 @@ export type ResolvedDaemonSettings = Pick<
   | "mcpInjectIntoAgents"
   | "usageEnabled"
   | "browserToolsEnabled"
+  | "workspaceSplitSync"
   | "git"
   | "autoArchiveAfterMerge"
   | "enableTerminalAgentHooks"

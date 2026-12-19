@@ -3,6 +3,7 @@ import {
   type WorkspaceCompactHeaderTabs,
 } from "./adaptive-workspace-chrome";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
+import { useWorkspaceTabSync } from "@/hooks/use-workspace-tab-sync";
 import { useHostFeature } from "@/runtime/host-features";
 import {
   AssistantFileLinkResolverProvider,
@@ -1269,7 +1270,19 @@ function WorkspaceScreenContent({
   const hasHydratedWorkspaces = useSessionStore(
     (state) => state.sessions[normalizedServerId]?.hasHydratedWorkspaces ?? false,
   );
+  const hasHydratedWorkspaceLayoutStore = useWorkspaceLayoutStoreHydrated();
+  const { ready: tabSyncReady, allowsAutoOpenTerminal } = useWorkspaceTabSync({
+    serverId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    workspaceKey,
+    client,
+    connected: isConnected,
+    hydrated: hasHydratedWorkspaceLayoutStore,
+    compact: isMobile,
+    workspace: workspaceDescriptor,
+  });
   const pendingOpenTarget = usePendingWorkspaceOpen({
+    tabSyncReady,
     onOpened: revealWorkspaceTab,
     workspaceKey,
     hasHydratedWorkspaces,
@@ -1444,7 +1457,6 @@ function WorkspaceScreenContent({
     explorerSidebarPaneId,
   });
   const lastMainPaneId = lastMainPaneRef.current.paneId;
-  const hasHydratedWorkspaceLayoutStore = useWorkspaceLayoutStoreHydrated();
   const workspaceSetupStatus = getWorkspaceSetupStatus(workspaceDescriptor);
   const claimFailedSetupSurface = useWorkspaceSetupStore((state) => state.claimFailedSetupSurface);
   const supportsSetupObservation = useHostFeature(normalizedServerId, "workspaceSetupObservation");
@@ -1603,7 +1615,7 @@ function WorkspaceScreenContent({
     if (!isRouteFocused) {
       return;
     }
-    if (!hasHydratedWorkspaceLayoutStore) {
+    if (!hasHydratedWorkspaceLayoutStore || !tabSyncReady) {
       return;
     }
 
@@ -1623,7 +1635,7 @@ function WorkspaceScreenContent({
         terminalsHydrated: terminalsQuery.isSuccess,
         terminalsSettled: terminalsSettledForTabs,
         knownTerminalIds,
-        standaloneTerminalIds,
+        standaloneTerminalIds: [...standaloneTerminalIds].filter(allowsAutoOpenTerminal),
         hasActivePendingTerminalCreate:
           createTerminalMutation.isPending || pendingTerminalCreateInput !== null,
         hasActivePendingDraftCreate: hasActivePendingDraftCreateInWorkspace,
@@ -1632,6 +1644,8 @@ function WorkspaceScreenContent({
   }, [
     agentsHydratedForTabs,
     hasHydratedWorkspaceLayoutStore,
+    tabSyncReady,
+    allowsAutoOpenTerminal,
     pendingTerminalCreateInput,
     createTerminalMutation.isPending,
     isRouteFocused,
@@ -2389,13 +2403,14 @@ function WorkspaceScreenContent({
   );
 
   const handleReorderTabsInFocusedPane = useCallback(
-    (nextTabs: WorkspaceTabDescriptor[]) => {
+    (nextTabs: WorkspaceTabDescriptor[], movedTabId: string) => {
       if (!focusedPaneId) {
         return;
       }
       commands.tabs.reorder(
         focusedPaneId,
         nextTabs.map((tab) => tab.tabId),
+        movedTabId,
       );
     },
     [commands, focusedPaneId],
