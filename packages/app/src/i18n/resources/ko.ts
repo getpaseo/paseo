@@ -490,6 +490,10 @@ export const ko: TranslationResources = {
       insertAndSend: "전사 삽입 후 보내기",
       failed: "받아쓰기 실패: {{error}}",
       failedRetry: "받아쓰기에 실패했습니다. 다시 시도하려면 누르세요.",
+      empty: {
+        noAudio: "녹음된 오디오가 없습니다. 다른 앱이 마이크를 사용 중인가요?",
+        noTranscript: "전사 결과가 없습니다. 다시 시도하려면 누르세요.",
+      },
     },
     question: {
       responseFailed: "응답을 보내지 못했습니다. 다시 시도해 주세요.",
@@ -2523,6 +2527,7 @@ export const ko: TranslationResources = {
       both: "대화와 파일 되감기",
     },
     errors: {
+      missingImages: "일부 이미지를 복원할 수 없습니다.",
       failed: "에이전트를 되감지 못했습니다",
     },
   },

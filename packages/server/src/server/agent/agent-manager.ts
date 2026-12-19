@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers/promises";
 import type {
   AttachedAgentTool,
   PluginSessionsRuntime,
@@ -70,6 +71,7 @@ import {
   type SteerResult,
   type AgentStreamEvent,
   type AgentTimelineItem,
+  type TimelineDelivery,
   type AgentMetric,
   type AgentUsage,
   type AgentRuntimeInfo,
@@ -145,6 +147,7 @@ import {
   type ForegroundPromptStart,
   type ForegroundTurnWaiter,
   type PendingForegroundRun,
+  type SessionEvent,
 } from "./agent-run-state.js";
 import {
   invokeRewindCapability,
@@ -810,6 +813,7 @@ interface StreamEventFlags {
 type ActiveTurnTerminalDisposition = "closed_current" | "stale" | "untracked";
 
 interface HandleStreamEventOptions {
+  delivery?: TimelineDelivery;
   fromHistory?: boolean;
 }
 
@@ -1015,7 +1019,7 @@ interface AgentMetadataPatch {
 }
 
 type SessionEventQueueItem =
-  | { kind: "event"; event: AgentStreamEvent }
+  | ({ kind: "event" } & SessionEvent)
   | { kind: "barrier"; wait: Promise<unknown> };
 
 const MAX_PROVIDER_SUBAGENT_TIMELINE_BATCH = 256;
@@ -1053,7 +1057,7 @@ interface SubscriptionRecord {
 }
 
 interface SteerEventBarrier {
-  events: AgentStreamEvent[];
+  events: SessionEvent[];
 }
 
 const STARTING_OR_RUNNING: Set<AgentLifecycleStatus> = new Set(["initializing", "running"]);
@@ -1404,6 +1408,7 @@ export class AgentManager {
    * is only the last report, possibly from provider history or an earlier runtime, so workspace
    * activity and idle cleanup read this instead.
    */
+  private readonly pendingProviderStarts = new Set<Promise<unknown>>();
   private readonly runningProviderSubagents = new Map<string, Set<string>>();
   private readonly backgroundWork = new AgentBackgroundWorkStore();
   private awaitedAgents?: AwaitedAgents;
@@ -2527,15 +2532,36 @@ export class AgentManager {
 
   /** The children each loaded public agent's current runtime reports running. */
   async listProviderSubagentActivity(): Promise<ProviderSubagentDescriptor[]> {
-    const publicParents = Array.from(this.agents.values()).filter((agent) => !agent.internal);
-    const children = await Promise.all(
-      publicParents.map(async (agent) => {
-        const listed = await this.providerSubagents.list(agent.id);
-        const running = this.runningProviderSubagents.get(agent.id);
-        return listed.filter((child) => running?.has(child.id));
-      }),
+    // A provider can already be persisting a start before it enters the live set.
+    if (this.pendingProviderStarts.size) await Promise.allSettled(this.pendingProviderStarts);
+    if (!this.runningProviderSubagents.size) return [];
+    interface ParentActivity {
+      ids: ReadonlySet<string>;
+      children: ProviderSubagentDescriptor[];
+    }
+    const reads: ParentActivity[] = [];
+    const batch: Promise<ParentActivity>[] = [];
+    for (const parent of this.agents.values()) {
+      if (parent.internal) continue;
+      const ids = this.runningProviderSubagents.get(parent.id);
+      if (!ids?.size) continue;
+      batch.push(
+        this.providerSubagents.list(parent.id, { ids }).then((children) => ({ ids, children })),
+      );
+      if (batch.length === 128) {
+        reads.push(...(await Promise.all(batch)));
+        batch.length = 0;
+        await setImmediate();
+      }
+    }
+    reads.push(...(await Promise.all(batch)));
+    // Closing a runtime detaches its set, even if a replacement reports the same child IDs.
+    return reads.flatMap(({ ids, children }) =>
+      children.filter(
+        (child) =>
+          this.runningProviderSubagents.get(child.parentAgentId) === ids && ids.has(child.id),
+      ),
     );
-    return children.flat();
   }
 
   async getProviderSubagent(
@@ -4031,8 +4057,10 @@ export class AgentManager {
   private async cancelRunningProviderSubagents(parentAgentId: string): Promise<void> {
     const running = this.runningProviderSubagents.get(parentAgentId);
     this.runningProviderSubagents.delete(parentAgentId);
-    for (const subagent of await this.providerSubagents.list(parentAgentId)) {
-      if (!running?.has(subagent.id)) continue;
+    if (!running?.size) return;
+    for (const subagent of await this.providerSubagents.list(parentAgentId, {
+      ids: running,
+    })) {
       const event = await this.providerSubagents.apply(parentAgentId, subagent.provider, {
         type: "upsert",
         id: subagent.id,
@@ -5770,12 +5798,14 @@ export class AgentManager {
     const { agent, pendingRun, effectivePrompt, turnId, turnStartedAt, options, promptStart } =
       params;
     const stagedSubmittedPromptEcho = options?.clientMessageId
-      ? pendingRun.stagedEvents.find(
-          (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
-            event.type === "timeline" &&
-            event.item.type === "user_message" &&
-            event.item.clientMessageId === options.clientMessageId,
-        )
+      ? pendingRun.stagedEvents
+          .map(({ event }) => event)
+          .find(
+            (event): event is Extract<AgentStreamEvent, { type: "timeline" }> =>
+              event.type === "timeline" &&
+              event.item.type === "user_message" &&
+              event.item.clientMessageId === options.clientMessageId,
+          )
       : undefined;
     let submittedPromptReady: Promise<void> | undefined;
     if (options?.clientMessageId) {
@@ -5799,13 +5829,13 @@ export class AgentManager {
       );
     }
     this.runs.settleForegroundStart(pendingRun, { status: "started", turnId });
-    for (const stagedEvent of pendingRun.stagedEvents.splice(0)) {
+    for (const { event: stagedEvent, delivery } of pendingRun.stagedEvents.splice(0)) {
       const isAcceptedTurnStart =
         stagedEvent.type === "turn_started" && getAgentStreamEventTurnId(stagedEvent) === turnId;
       if (isAcceptedTurnStart || stagedEvent === stagedSubmittedPromptEcho) {
         continue;
       }
-      this.enqueueSessionEvent(agent.id, stagedEvent);
+      this.enqueueSessionEvent(agent.id, stagedEvent, delivery);
     }
     if (!submittedPromptReady) {
       this.emitState(agent);
@@ -6100,8 +6130,8 @@ export class AgentManager {
         if (this.steerEventBarriers.get(agent.id) === barrier) {
           this.steerEventBarriers.delete(agent.id);
         }
-        for (const event of barrier.events) {
-          this.enqueueSessionEvent(agent.id, event);
+        for (const { event, delivery } of barrier.events) {
+          this.enqueueSessionEvent(agent.id, event, delivery);
         }
         await this.drainSessionEvents(agent.id);
       }
@@ -7723,13 +7753,18 @@ export class AgentManager {
       return;
     }
     const agentId = agent.id;
-    const unsubscribe = agent.session.subscribe((event: AgentStreamEvent) => {
-      this.enqueueSessionEvent(agentId, event);
-    });
+    const unsubscribe = agent.session.subscribe(
+      (event, delivery) => this.enqueueSessionEvent(agentId, event, delivery),
+      { timelineOwner: true },
+    );
     agent.unsubscribeSession = unsubscribe;
   }
 
-  private enqueueSessionEvent(agentId: string, event: AgentStreamEvent): void {
+  private enqueueSessionEvent(
+    agentId: string,
+    event: AgentStreamEvent,
+    delivery?: TimelineDelivery,
+  ): void {
     this.logger.trace(
       {
         agentId,
@@ -7742,7 +7777,7 @@ export class AgentManager {
     );
     const steerBarrier = this.steerEventBarriers.get(agentId);
     if (steerBarrier) {
-      steerBarrier.events.push(event);
+      steerBarrier.events.push({ event, delivery });
       return;
     }
     const pendingRun = this.runs.getPendingRun(agentId);
@@ -7750,13 +7785,13 @@ export class AgentManager {
       // A question raised mid-rewind blocks the provider until answered, and the rewind ends only
       // after that, so it must reach the client now instead of waiting for a turn that never starts.
       if (pendingRun.holdsRewind && event.type === "permission_requested") {
-        this.enqueueSessionQueueItem(agentId, { kind: "event", event });
+        this.enqueueSessionQueueItem(agentId, { kind: "event", event, delivery });
         return;
       }
-      pendingRun.stagedEvents.push(event);
+      pendingRun.stagedEvents.push({ event, delivery });
       return;
     }
-    this.enqueueSessionQueueItem(agentId, { kind: "event", event });
+    this.enqueueSessionQueueItem(agentId, { kind: "event", event, delivery });
   }
 
   private enqueueSessionQueueItem(agentId: string, item: SessionEventQueueItem): void {
@@ -7801,7 +7836,7 @@ export class AgentManager {
   private async dispatchQueuedEvent(
     agentId: string,
     current: ActiveManagedAgent,
-    event: AgentStreamEvent,
+    { event, delivery }: SessionEvent,
     queue: SessionEventQueueItem[],
   ): Promise<void> {
     if (event.type === "provider_subagent" && event.event.type === "timeline") {
@@ -7830,7 +7865,7 @@ export class AgentManager {
       },
       "agent.manager.dequeue",
     );
-    await this.dispatchSessionEvent(current, event);
+    await this.dispatchSessionEvent(current, event, delivery);
   }
 
   private async pumpSessionEventQueue(agentId: string): Promise<void> {
@@ -7851,7 +7886,7 @@ export class AgentManager {
           continue;
         }
         try {
-          await this.dispatchQueuedEvent(agentId, current, head.event, queue);
+          await this.dispatchQueuedEvent(agentId, current, head, queue);
         } catch (err) {
           this.logger.error(
             { err, agentId, eventType: head.event.type },
@@ -7893,13 +7928,20 @@ export class AgentManager {
   private async dispatchSessionEvent(
     agent: ActiveManagedAgent,
     event: AgentStreamEvent,
+    delivery?: TimelineDelivery,
   ): Promise<void> {
     if (event.type === "provider_subagent") {
-      const update = await this.providerSubagents.apply(agent.id, event.provider, event.event);
-      if (!update) return;
-      if (event.event.type === "upsert" && event.event.status === "running") {
-        this.markProviderSubagentRunning(agent.id, event.event.id);
+      const write = this.providerSubagents.apply(agent.id, event.provider, event.event);
+      const starting = event.event.type === "upsert" && event.event.status === "running";
+      if (starting) this.pendingProviderStarts.add(write);
+      let update;
+      try {
+        update = await write;
+        if (update && starting) this.markProviderSubagentRunning(agent.id, event.event.id);
+      } finally {
+        if (starting) this.pendingProviderStarts.delete(write);
       }
+      if (!update) return;
       this.publishProviderSubagent(update);
       return;
     }
@@ -7933,7 +7975,7 @@ export class AgentManager {
       "agent.manager.dispatch_session_event",
     );
 
-    const shouldNotifyWaiters = await this.handleStreamEvent(agent, event);
+    const shouldNotifyWaiters = await this.handleStreamEvent(agent, event, { delivery });
 
     if (!shouldNotifyWaiters) {
       return;
@@ -8436,7 +8478,7 @@ export class AgentManager {
   private async onStreamTimelineEvent(params: {
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "timeline" }>;
-    options: { fromHistory?: boolean } | undefined;
+    options: HandleStreamEventOptions | undefined;
     flags: StreamEventFlags;
   }): Promise<void> {
     const { agent, event, options, flags } = params;
@@ -8456,8 +8498,12 @@ export class AgentManager {
         continue;
       }
 
-      await this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId);
-      flags.shouldNotifyWaiters = true;
+      await this.recordAndDispatchTimelineItem(agent.id, item, event.provider, event.turnId, {
+        delivery: options?.delivery,
+        onRecorded: () => {
+          flags.shouldNotifyWaiters = true;
+        },
+      });
     }
   }
 
@@ -8759,6 +8805,7 @@ export class AgentManager {
       rejected?: boolean;
       notifyWaiters?: boolean;
       onRecorded?: () => void;
+      delivery?: TimelineDelivery;
     },
   ): Promise<void> {
     const event: AgentStreamEvent = {
@@ -8780,6 +8827,7 @@ export class AgentManager {
         ...(options?.rejected ? { rejected: true } : {}),
       },
       {
+        delivery: options?.delivery,
         publish: (commit) => {
           options?.onRecorded?.();
           this.publishTimelineEvent(agentId, event, commit);

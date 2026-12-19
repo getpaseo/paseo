@@ -40,6 +40,36 @@ const response = z.object({
     .optional(),
 });
 
+const USAGE_FETCH_FAILED_MESSAGE =
+  "Antigravity usage command failed or timed out. Check that agy is signed in.";
+
+function readFailedResponse(error: unknown): z.infer<typeof response> {
+  const failure = z
+    .object({ code: z.number(), killed: z.literal(false), stdout: z.string() })
+    .safeParse(error);
+  if (!failure.success) throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+  let data;
+  try {
+    data = response.parse(JSON.parse(failure.data.stdout));
+  } catch {
+    throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+  }
+  if (data.status === "SUCCESS") throw new Error(USAGE_FETCH_FAILED_MESSAGE);
+  return data;
+}
+
+function handleUsageError(data: z.infer<typeof response>) {
+  const message = data.error || data.response || `agy usage returned ${data.status}`;
+  if (isApiKeySignIn(message)) {
+    return unavailable({
+      kind: "no_quota",
+      detail:
+        "Antigravity reports quota only for Google sign-in. API key billing has no subscription quota.",
+    });
+  }
+  throw new Error(message);
+}
+
 function accountKey(env: ProviderLaunch["env"]): string {
   return hashAccountKey(
     path.resolve(
@@ -96,6 +126,8 @@ function formatShortLabel(groupLabel: string, window: string): string {
 }
 
 export class Usage {
+  constructor(private readonly options: { commandTimeoutMs?: number } = {}) {}
+
   private readonly launches = new Map<string, ProviderLaunch>();
 
   registration(): UsageSourceRegistration {
@@ -131,27 +163,16 @@ export class Usage {
             [...launch.args.slice(0, acpIndex), "-p", "/usage", "--output-format", "json"],
             {
               env: launch.env,
-              timeout: 18_000,
+              timeout: this.options.commandTimeoutMs ?? 18_000,
               maxBuffer: 1024 * 1024,
             },
           );
-        } catch {
-          throw new Error(
-            "Antigravity usage command failed or timed out. Check that agy is signed in.",
-          );
+        } catch (error) {
+          // agy can print a structured error before exiting non-zero.
+          return handleUsageError(readFailedResponse(error));
         }
         const data = response.parse(JSON.parse(result.stdout));
-        if (data.status !== "SUCCESS") {
-          const message = data.error || data.response || `agy usage returned ${data.status}`;
-          if (isApiKeySignIn(message)) {
-            return unavailable({
-              kind: "no_quota",
-              detail:
-                "Antigravity reports quota only for Google sign-in. API key billing has no subscription quota.",
-            });
-          }
-          throw new Error(message);
-        }
+        if (data.status !== "SUCCESS") return handleUsageError(data);
         if (!data.command) throw new Error("agy did not return usage data");
         const groups = data.command.data.groups;
         const includeGroup = groups.length > 1;

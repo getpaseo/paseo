@@ -375,7 +375,7 @@ export async function openGithubWorkspace(
   };
 }
 
-const COMPOSER_TEST_IMAGE_BASE64 =
+export const COMPOSER_TEST_IMAGE_BASE64 =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 export async function attachComposerTestImage(page: Page): Promise<void> {
@@ -630,27 +630,33 @@ export async function roundTripComposerTabBeforePaint(
   expect(result.focused, "returning on touch must leave the composer unfocused").toBe(false);
 }
 
-/** Paste both clipboard representations through the browser's normal paste command. */
-export async function pasteRichTextIntoComposer({
+/** Paste the supplied clipboard formats through the browser's normal paste command. */
+export async function pasteClipboardIntoComposer({
   page,
   html,
   text,
+  png,
 }: {
   page: Page;
-  html: string;
-  text: string;
+  html?: string;
+  text?: string;
+  png?: Buffer;
 }): Promise<void> {
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.evaluate(
-    async ({ html: richHtml, text: plainText }) => {
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          "text/html": new Blob([richHtml], { type: "text/html" }),
-          "text/plain": new Blob([plainText], { type: "text/plain" }),
-        }),
-      ]);
+    async ({ text: plainText, html: richHtml, pngBase64 }) => {
+      const formats: Record<string, Blob> = {};
+      if (plainText !== undefined)
+        formats["text/plain"] = new Blob([plainText], { type: "text/plain" });
+      if (richHtml !== undefined)
+        formats["text/html"] = new Blob([richHtml], { type: "text/html" });
+      if (pngBase64 !== undefined) {
+        const bytes = Uint8Array.from(atob(pngBase64), (char) => char.charCodeAt(0));
+        formats["image/png"] = new Blob([bytes], { type: "image/png" });
+      }
+      await navigator.clipboard.write([new ClipboardItem(formats)]);
     },
-    { html, text },
+    { text, html, pngBase64: png?.toString("base64") },
   );
   await composerInput(page).press("ControlOrMeta+v");
 }

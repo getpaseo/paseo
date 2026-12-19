@@ -1,3 +1,4 @@
+import { installSyntheticMicrophone, sessionMessage } from "../support/helpers/dictation";
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
@@ -37,11 +38,6 @@ function parseEnvelope(message: WebSocketMessage): {
   return parseWsJsonFrame<{ type?: unknown; message?: Record<string, unknown> }>(message);
 }
 
-function sessionMessage(message: WebSocketMessage): Record<string, unknown> | null {
-  const envelope = parseEnvelope(message);
-  return envelope?.type === "session" && envelope.message ? envelope.message : null;
-}
-
 function sendSessionMessage(
   ws: { send(message: string): void },
   message: Record<string, unknown>,
@@ -70,24 +66,7 @@ function enableDictationCapability(message: WebSocketMessage): WebSocketMessage 
   return JSON.stringify(envelope);
 }
 
-async function installSyntheticMicrophone(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    const mediaDevices = navigator.mediaDevices;
-    Object.defineProperty(mediaDevices, "getUserMedia", {
-      configurable: true,
-      value: async () => {
-        const context = new AudioContext();
-        const oscillator = context.createOscillator();
-        const destination = context.createMediaStreamDestination();
-        oscillator.connect(destination);
-        oscillator.start();
-        return destination.stream;
-      },
-    });
-  });
-}
-
-async function installDictationFailureHarness(page: Page) {
+async function installDictationFailureHarness(page: Page, beforeFinal?: () => Promise<void>) {
   let resolveAudioChunk!: () => void;
   let resolveCreateRequest!: () => void;
   const audioChunk = new Promise<void>((resolve) => {
@@ -101,7 +80,7 @@ async function installDictationFailureHarness(page: Page) {
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     const server = ws.connectToServer();
 
-    ws.onMessage((message) => {
+    ws.onMessage(async (message) => {
       const request = sessionMessage(message);
       const type = request?.type;
       const dictationId = typeof request?.dictationId === "string" ? request.dictationId : null;
@@ -127,6 +106,7 @@ async function installDictationFailureHarness(page: Page) {
           type: "dictation_stream_finish_accepted",
           payload: { dictationId, timeoutMs: 5_000 },
         });
+        await beforeFinal?.();
         sendSessionMessage(ws, {
           type: "dictation_stream_final",
           payload: { dictationId, text: TRANSCRIPT },
@@ -334,5 +314,29 @@ test("shows dictation failure when the terminal prompt starts it by shortcut", a
   } finally {
     await profiles.restore();
     await workspace.cleanup();
+  }
+});
+
+test("keeps Find focused when dictation finishes", async ({ page }) => {
+  const agent = await seedMockAgentWorkspace({
+    repoPrefix: "dictation-find-",
+    title: "Dictation Find",
+  });
+  const find = page.getByRole("textbox", { name: "Find in pane", exact: true });
+  await installSyntheticMicrophone(page);
+  const harness = await installDictationFailureHarness(page, async () => {
+    await page.keyboard.press("ControlOrMeta+f");
+    await expect(find).toBeFocused();
+  });
+  try {
+    await openAgentRoute(page, agent);
+    await expectComposerVisible(page);
+    await composerLocator(page).press("ControlOrMeta+d");
+    await harness.waitForAudio();
+    await page.getByRole("button", { name: "Insert transcription", exact: true }).click();
+    await expect(composerLocator(page)).toHaveValue(TRANSCRIPT);
+    await expect(find).toBeFocused();
+  } finally {
+    await agent.cleanup();
   }
 });
