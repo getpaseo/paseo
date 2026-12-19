@@ -17,8 +17,15 @@ interface BillingRequest {
   accept: string | null;
 }
 
+interface CredentialStores {
+  environment(overrides?: Partial<UsageEnvironment>): UsageEnvironment;
+  envFile(): string;
+  setEnvKey(key: string): void;
+  writeEnvFile(content: string): void;
+}
+
 /** A billing API that answers every request, recording what it was sent. */
-function fakeBilling(body: unknown, status = 200) {
+function fakeBilling(stores: CredentialStores, body: unknown, status = 200) {
   const requests: BillingRequest[] = [];
   const answer: typeof fetch = async (input, init) => {
     const headers = new Headers(init?.headers);
@@ -31,64 +38,59 @@ function fakeBilling(body: unknown, status = 200) {
     });
     return new Response(JSON.stringify(body), { status });
   };
-  return { requests, env: testEnvironment({ fetch: answer }) };
+  return { requests, env: stores.environment({ fetch: answer }) };
 }
 
-/** A machine with no macOS Keychain, so a developer's real login can never leak into a test. */
-function testEnvironment(overrides: Partial<UsageEnvironment> = {}): UsageEnvironment {
-  return {
-    fetch: async () => {
-      throw new Error("unexpected network request");
-    },
-    platform: "linux",
-    readKeychain: async () => undefined,
-    ...overrides,
-  };
-}
-
-function billingEnv(body: unknown, status = 200): UsageEnvironment {
-  return fakeBilling(body, status).env;
+function billingEnv(stores: CredentialStores, body: unknown, status = 200): UsageEnvironment {
+  return fakeBilling(stores, body, status).env;
 }
 
 /**
- * Owns every store the credential lookup reads: `MISTRAL_API_KEY`, `$VIBE_HOME/.env` and (via
- * `testEnvironment`) the Keychain. Restores only the variables it changed.
+ * One machine per test: its own environment variables, its own temporary home with a real
+ * `.env` file, and a Keychain that holds nothing, so a developer's real login can never leak in
+ * and nothing process-wide is touched.
  */
-function useCredentialStores() {
-  const names = ["MISTRAL_API_KEY", "VIBE_HOME"] as const;
-  let vibeHome = "";
-  let saved: Record<string, string | undefined> = {};
+function useCredentialStores(): CredentialStores {
+  let homeDir = "";
+  let variables: Record<string, string | undefined> = {};
 
   beforeEach(() => {
-    saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
-    vibeHome = mkdtempSync(join(tmpdir(), "vibe-home-"));
-    process.env["VIBE_HOME"] = vibeHome;
-    delete process.env["MISTRAL_API_KEY"];
+    homeDir = mkdtempSync(join(tmpdir(), "vibe-home-"));
+    variables = { VIBE_HOME: homeDir };
   });
   afterEach(() => {
-    rmSync(vibeHome, { recursive: true, force: true });
-    for (const name of names) {
-      if (saved[name] === undefined) delete process.env[name];
-      else process.env[name] = saved[name];
-    }
+    rmSync(homeDir, { recursive: true, force: true });
   });
 
   return {
-    envFile: () => join(vibeHome, ".env"),
-    setEnvKey(key: string) {
-      process.env["MISTRAL_API_KEY"] = key;
+    environment: (overrides = {}) => ({
+      fetch: async () => {
+        throw new Error("unexpected network request");
+      },
+      platform: "linux",
+      variables,
+      homeDir,
+      readKeychain: async () => undefined,
+      ...overrides,
+    }),
+    envFile: () => join(homeDir, ".env"),
+    setEnvKey(key) {
+      variables["MISTRAL_API_KEY"] = key;
     },
-    writeEnvFile(content: string) {
-      writeFileSync(join(vibeHome, ".env"), content);
+    writeEnvFile(content) {
+      writeFileSync(join(homeDir, ".env"), content);
     },
   };
 }
 
 /** The key a fetch would send after discovering it, or undefined when nothing was discovered. */
-async function discoveredKey(env: UsageEnvironment): Promise<string | undefined> {
+async function discoveredKey(
+  stores: CredentialStores,
+  env: UsageEnvironment,
+): Promise<string | undefined> {
   const [account] = await discover(env);
   if (!account) return undefined;
-  const billing = fakeBilling({ vibe_budget: { usage_percentage: 1 } });
+  const billing = fakeBilling(stores, { vibe_budget: { usage_percentage: 1 } });
   await fetchUsage(inputSchema.parse(account.input), { ...env, fetch: billing.env.fetch });
   return billing.requests[0]?.authorization?.replace(/^Bearer /, "");
 }
@@ -98,7 +100,7 @@ describe("mistral vibe credential discovery", () => {
 
   it("reports the monthly Vibe budget using the discovered login", async () => {
     stores.setEnvKey("test-key");
-    const billing = fakeBilling({
+    const billing = fakeBilling(stores, {
       vibe_budget: {
         usage_percentage: 0.35560608,
         initial_budget: 255,
@@ -128,7 +130,7 @@ describe("mistral vibe credential discovery", () => {
 
   it("prefers the process env over VIBE_HOME/.env, and exposes neither key", async () => {
     stores.writeEnvFile('# comment\nexport MISTRAL_API_KEY="dotenv-key"\n');
-    const env = testEnvironment();
+    const env = stores.environment();
     const fromDotenv = await discover(env);
     expect(fromDotenv).toEqual([
       expect.objectContaining({
@@ -136,7 +138,7 @@ describe("mistral vibe credential discovery", () => {
         input: { store: "dotenv", locator: stores.envFile() },
       }),
     ]);
-    expect(await discoveredKey(env)).toBe("dotenv-key");
+    expect(await discoveredKey(stores, env)).toBe("dotenv-key");
 
     stores.setEnvKey("env-key");
     const fromEnv = await discover(env);
@@ -146,7 +148,7 @@ describe("mistral vibe credential discovery", () => {
 
   it("falls back to the macOS Keychain after the env and .env", async () => {
     const services: string[] = [];
-    const mac = testEnvironment({
+    const mac = stores.environment({
       platform: "darwin",
       readKeychain: async (service) => {
         services.push(service);
@@ -159,15 +161,15 @@ describe("mistral vibe credential discovery", () => {
       store: "keychain",
       locator: "ai.mistral.vibe",
     });
-    expect(await discoveredKey(mac)).toBe("keychain-key");
+    expect(await discoveredKey(stores, mac)).toBe("keychain-key");
 
     stores.writeEnvFile("MISTRAL_API_KEY=dotenv-key\n");
-    expect(await discoveredKey(mac)).toBe("dotenv-key");
+    expect(await discoveredKey(stores, mac)).toBe("dotenv-key");
     expect(services.every((service) => service === "ai.mistral.vibe")).toBe(true);
   });
 
   it("never reads the Keychain off macOS", async () => {
-    const linux = testEnvironment({
+    const linux = stores.environment({
       readKeychain: async () => {
         throw new Error("Keychain read off macOS");
       },
@@ -193,7 +195,7 @@ describe("mistral vibe credential discovery", () => {
     ],
   ])("reads the .env key like Vibe does: %s", async (_name, content, expected) => {
     stores.writeEnvFile(content);
-    expect(await discoveredKey(testEnvironment())).toBe(expected);
+    expect(await discoveredKey(stores, stores.environment())).toBe(expected);
   });
 
   it.each([
@@ -205,20 +207,20 @@ describe("mistral vibe credential discovery", () => {
     ["no assignment", "MISTRAL_API_KEY\n"],
   ])("discovers no account when the .env is %s", async (_name, content) => {
     stores.writeEnvFile(content);
-    expect(await discover(testEnvironment())).toEqual([]);
+    expect(await discover(stores.environment())).toEqual([]);
   });
 
   it("returns no account for a custom-provider setup without a Mistral key", async () => {
     // OpenRouter-style Vibe: config.toml names OPENROUTER_API_KEY, never MISTRAL_API_KEY.
     stores.writeEnvFile("OPENROUTER_API_KEY=or-key\n");
-    expect(await discover(testEnvironment())).toEqual([]);
+    expect(await discover(stores.environment())).toEqual([]);
   });
 
   it.skipIf(process.platform === "win32")(
     "does not block on a .env that is not a regular file",
     async () => {
       await execCommand("mkfifo", [stores.envFile()]);
-      expect(await discover(testEnvironment())).toEqual([]);
+      expect(await discover(stores.environment())).toEqual([]);
     },
   );
 });
@@ -233,7 +235,7 @@ describe("mistral vibe credential safety", () => {
     ["a key with non-ASCII characters", `${secret}é`],
   ])("rejects %s without sending or quoting it", async (_name, key) => {
     stores.setEnvKey(key);
-    const billing = fakeBilling({ vibe_budget: { usage_percentage: 1 } });
+    const billing = fakeBilling(stores, { vibe_budget: { usage_percentage: 1 } });
 
     await expect(fetchUsage(ENV_KEY, billing.env)).rejects.toMatchObject({
       message: "Mistral Vibe login is not a valid API key (check for stray whitespace)",
@@ -243,7 +245,7 @@ describe("mistral vibe credential safety", () => {
 
   it("does not forward a fetch error that echoes the request headers", async () => {
     stores.setEnvKey(secret);
-    const echoing = testEnvironment({
+    const echoing = stores.environment({
       fetch: async (_input, init) => {
         throw new TypeError(`Invalid header ${JSON.stringify(init?.headers)}`);
       },
@@ -256,9 +258,9 @@ describe("mistral vibe credential safety", () => {
 
   it("reports HTTP and body failures without the key", async () => {
     stores.setEnvKey(secret);
-    const html = testEnvironment({ fetch: async () => new Response("<html>", { status: 200 }) });
+    const html = stores.environment({ fetch: async () => new Response("<html>", { status: 200 }) });
 
-    await expect(fetchUsage(ENV_KEY, billingEnv({}, 500))).rejects.toMatchObject({
+    await expect(fetchUsage(ENV_KEY, billingEnv(stores, {}, 500))).rejects.toMatchObject({
       message: "Mistral billing API returned 500",
     });
     await expect(fetchUsage(ENV_KEY, html)).rejects.toMatchObject({
@@ -277,7 +279,7 @@ describe("Mistral billing quotas", () => {
   it("reports independent Vibe and API allowances without changing the Vibe window identity", async () => {
     const report = await fetchUsage(
       ENV_KEY,
-      billingEnv({
+      billingEnv(stores, {
         vibe_budget: {
           usage_percentage: 3.65,
           reset_at: "2026-12-01T00:00:00Z",
@@ -321,7 +323,7 @@ describe("Mistral billing quotas", () => {
   it("preserves Vibe-only reports and does not invent an API allowance", async () => {
     const report = await fetchUsage(
       ENV_KEY,
-      billingEnv({ vibe_budget: { usage_percentage: 0, payg_enabled: null } }),
+      billingEnv(stores, { vibe_budget: { usage_percentage: 0, payg_enabled: null } }),
     );
     expect(report).toEqual({
       status: "available",
@@ -344,7 +346,7 @@ describe("Mistral billing quotas", () => {
   it("shows an API-only allowance even when no Vibe budget is present", async () => {
     const report = await fetchUsage(
       ENV_KEY,
-      billingEnv({ vibe_budget: null, api_budget: { usage_percentage: 110 } }),
+      billingEnv(stores, { vibe_budget: null, api_budget: { usage_percentage: 110 } }),
     );
     expect(report).toEqual({
       status: "available",
@@ -367,7 +369,10 @@ describe("Mistral billing quotas", () => {
   it("keeps a valid API allowance visible when the Vibe allowance is malformed", async () => {
     const report = await fetchUsage(
       ENV_KEY,
-      billingEnv({ vibe_budget: { usage_percentage: "0" }, api_budget: { usage_percentage: 70 } }),
+      billingEnv(stores, {
+        vibe_budget: { usage_percentage: "0" },
+        api_budget: { usage_percentage: 70 },
+      }),
     );
     expect(report).toEqual({
       status: "available",
@@ -401,7 +406,7 @@ describe("Mistral billing quotas", () => {
     { api_budget: { usage_percentage: "0" } },
     { api_budget: { usage_percentage: 0, reset_at: "not-a-date" } },
   ])("reports missing or invalid quota as unavailable, never zero usage (%j)", async (budget) => {
-    expect(await fetchUsage(ENV_KEY, billingEnv(budget))).toEqual({
+    expect(await fetchUsage(ENV_KEY, billingEnv(stores, budget))).toEqual({
       status: "unavailable",
       problem: {
         kind: "no_quota",
@@ -411,7 +416,7 @@ describe("Mistral billing quotas", () => {
   });
 
   it("distinguishes billing permission denial from invalid credentials", async () => {
-    expect(await fetchUsage(ENV_KEY, billingEnv({}, 403))).toEqual({
+    expect(await fetchUsage(ENV_KEY, billingEnv(stores, {}, 403))).toEqual({
       status: "unavailable",
       problem: {
         kind: "no_quota",
@@ -419,27 +424,27 @@ describe("Mistral billing quotas", () => {
           "Mistral denied billing access (403). The key may lack see_org_inference_usage permission.",
       },
     });
-    expect(await fetchUsage(ENV_KEY, billingEnv({}, 401))).toEqual({
+    expect(await fetchUsage(ENV_KEY, billingEnv(stores, {}, 401))).toEqual({
       status: "unavailable",
       problem: { kind: "rejected", status: 401, refreshedBy: "vibe" },
     });
   });
 
   it("reports unsupported billing endpoints and transient HTTP failures explicitly", async () => {
-    expect(await fetchUsage(ENV_KEY, billingEnv({}, 404))).toEqual({
+    expect(await fetchUsage(ENV_KEY, billingEnv(stores, {}, 404))).toEqual({
       status: "unavailable",
       problem: {
         kind: "no_quota",
         detail: "Mistral's billing allowance endpoint is unavailable for this account (404).",
       },
     });
-    await expect(fetchUsage(ENV_KEY, billingEnv({}, 429))).rejects.toThrow(
+    await expect(fetchUsage(ENV_KEY, billingEnv(stores, {}, 429))).rejects.toThrow(
       "Mistral billing API returned 429",
     );
   });
 
   it("uses a read-only request to the fixed billing host without following redirects", async () => {
-    const billing = fakeBilling({ vibe_budget: { usage_percentage: 1 } });
+    const billing = fakeBilling(stores, { vibe_budget: { usage_percentage: 1 } });
     const report = await fetchUsage(ENV_KEY, billing.env);
     expect(billing.requests).toEqual([
       {

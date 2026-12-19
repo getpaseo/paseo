@@ -50,8 +50,8 @@ const BUDGETS = [
   },
 ] as const;
 
-function vibeHome(): string {
-  return process.env["VIBE_HOME"] || join(homedir(), ".vibe");
+function vibeHome(env: UsageEnvironment): string {
+  return env.variables["VIBE_HOME"] || join(env.homeDir, ".vibe");
 }
 
 // Vibe reads `$VIBE_HOME/.env` with python-dotenv, so a line here means what it means there:
@@ -79,14 +79,19 @@ function parseDotenvValue(content: string, name: string): string | undefined {
 export interface UsageEnvironment {
   fetch: typeof fetch;
   platform: NodeJS.Platform;
+  /** The environment variables Vibe would see: `MISTRAL_API_KEY` and `VIBE_HOME`. */
+  variables: Readonly<Record<string, string | undefined>>;
+  /** The user's home directory, where Vibe keeps `.vibe` unless `VIBE_HOME` says otherwise. */
+  homeDir: string;
   /** The Keychain password Vibe stored under `service` for `MISTRAL_API_KEY`, if any. */
   readKeychain(service: string): Promise<string | undefined>;
 }
 
 async function readMacKeychain(service: string): Promise<string | undefined> {
   try {
+    // The absolute path, as Vibe uses: a `security` planted on PATH must not see Keychain queries.
     const { stdout } = await execCommand(
-      "security",
+      "/usr/bin/security",
       ["find-generic-password", "-a", API_KEY_ENV, "-w", "-s", service],
       { timeout: KEYCHAIN_TIMEOUT_MS },
     );
@@ -99,11 +104,13 @@ async function readMacKeychain(service: string): Promise<string | undefined> {
 const systemEnvironment: UsageEnvironment = {
   fetch: (input, init) => fetch(input, init),
   platform: process.platform,
+  variables: process.env,
+  homeDir: homedir(),
   readKeychain: readMacKeychain,
 };
 
 async function readApiKey(input: UsageInput, env: UsageEnvironment): Promise<string | undefined> {
-  if (input.store === "env") return process.env[input.locator] || undefined;
+  if (input.store === "env") return env.variables[input.locator] || undefined;
   if (input.store === "keychain") return env.readKeychain(input.locator);
   try {
     // Vibe never reads a FIFO (e.g. a 1Password environment file): opening one blocks.
@@ -209,7 +216,7 @@ export async function fetchUsage(
 export async function discover(env: UsageEnvironment = systemEnvironment): Promise<UsageAccount[]> {
   const candidates: UsageInput[] = [
     { store: "env", locator: API_KEY_ENV },
-    { store: "dotenv", locator: join(vibeHome(), ".env") },
+    { store: "dotenv", locator: join(vibeHome(env), ".env") },
   ];
   if (env.platform === "darwin") {
     candidates.push({ store: "keychain", locator: KEYCHAIN_SERVICE });
