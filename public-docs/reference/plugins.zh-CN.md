@@ -1984,18 +1984,19 @@ export default function contribute(client: PluginClientContext) {
 
 `PluginScreenProps` 包含：
 
-| 字段         | 含义                                                                                                                                                                                                                                                                                   |
-| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `theme`      | 当前 Paseo 主题的带类型 `PluginTheme` 颜色和字体大小令牌。                                                                                                                                                                                                                             |
-| `host`       | 所选主机的 `id` 和显示用的 `label`。                                                                                                                                                                                                                                                   |
-| `layout`     | `compact` 以及 `ios`、`android` 或 `web` 平台。                                                                                                                                                                                                                                        |
-| `params`     | 打开界面时传入的参数，键和值都是字符串。没有参数时为 `{}`。                                                                                                                                                                                                                            |
-| `openScreen` | 在该界面所属主机上打开此插件的某个界面：`{ screenId, params? }`。未知的界面 ID 会抛出错误。需要高于 0.19.1 的 Paseo 应用；请在 [`requirements.app`](#requirements) 中声明应用版本要求，或在旧版应用上先检查 `typeof openScreen === "function"`。                                       |
-| `navigation` | 可选的客户端导航。`openAgent({ agentId, serverId? })` 和 `openWorkspace({ workspaceId, serverId? })` 在 `serverId` 上打开目标，省略时在所选主机上打开。`openBrowser({ url, workspaceId, serverId? })` 仅在 Electron 上可用；见[链接和浏览器](#external-links-and-workspace-browsers)。 |
+| 字段             | 含义                                                                                                                                                                                                                                                                                   |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `theme`          | 当前 Paseo 主题的带类型 `PluginTheme` 颜色和字体大小令牌。                                                                                                                                                                                                                             |
+| `host`           | 所选主机的 `id` 和显示用的 `label`。                                                                                                                                                                                                                                                   |
+| `layout`         | `compact` 以及 `ios`、`android` 或 `web` 平台。                                                                                                                                                                                                                                        |
+| `params`         | 打开界面时传入的参数，键和值都是字符串。没有参数时为 `{}`。                                                                                                                                                                                                                            |
+| `openScreen`     | 在该界面所属主机上打开此插件的某个界面：`{ screenId, params? }`。未知的界面 ID 会抛出错误。需要高于 0.19.1 的 Paseo 应用；请在 [`requirements.app`](#requirements) 中声明应用版本要求，或在旧版应用上先检查 `typeof openScreen === "function"`。                                       |
+| `safeAreaInsets` | 以 pt 为单位的 `{ bottom }`。当 Paseo 负责底部安全区（默认）或嵌套在已处理安全区的宿主容器中时恒为 `0`；使用 `safeAreaBottom: false` 注册时携带剩余底部安全区高度。旧版宿主上为 `undefined`。                                                                                          |
+| `navigation`     | 可选的客户端导航。`openAgent({ agentId, serverId? })` 和 `openWorkspace({ workspaceId, serverId? })` 在 `serverId` 上打开目标，省略时在所选主机上打开。`openBrowser({ url, workspaceId, serverId? })` 仅在 Electron 上可用；见[链接和浏览器](#external-links-and-workspace-browsers)。 |
 
 路由、标题栏、关闭操作、主机选择器、错误边界和 query client 由 Paseo 负责。界面主体由插件负责。
 
-`addScreen({ id, title, Component })` 注册一个界面。`title` 是界面标题栏的[显示文本](#runtime-translations)，也可以是接收界面参数并返回显示文本的函数。参数或语言变化时，该函数会再次运行。无效标题和空字符串标题会被拒绝。如果标题函数抛出错误或解析为空字符串，会改为显示界面 ID；界面仍然会渲染。
+`addScreen({ id, title, Component, safeAreaBottom? })` 注册一个界面。`title` 是界面标题栏的[显示文本](#runtime-translations)，也可以是接收界面参数并返回显示文本的函数。参数或语言变化时，该函数会再次运行。无效标题和空字符串标题会被拒绝。如果标题函数抛出错误或解析为空字符串，会改为显示界面 ID；界面仍然会渲染。默认情况下（`safeAreaBottom: true`），Paseo 会在界面主体底部留出系统安全区（Home Indicator 或系统导航栏）的间距。若界面需要铺满到底部并自行处理滚动内容或底部控件的避让，可设为 `safeAreaBottom: false` 并读取 `safeAreaInsets?.bottom`。
 
 `openScreen({ screenId, params })` 以参数打开一个界面，例如机器人界面要显示的那个机器人。参数保存在界面 URL 的查询字符串中，因此重新加载、前进后退以及指向该界面的链接都会保留它们。任何字符串键都可以；值必须是字符串，其他类型会抛出错误。用其他参数打开同一个界面会显示新的参数。
 

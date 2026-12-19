@@ -453,10 +453,19 @@ export function runPluginClientBundle(
       if (!isComponentType(contribution.Component)) {
         throw new Error(`Screen ${normalizedId} is not a component`);
       }
+      if (
+        contribution.safeAreaBottom !== undefined &&
+        typeof contribution.safeAreaBottom !== "boolean"
+      ) {
+        throw new Error(`Screen ${normalizedId} safeAreaBottom must be a boolean`);
+      }
+      const safeAreaBottom = contribution.safeAreaBottom;
       surfaceIds.add(normalizedId);
       return register(
         collector.surfaces,
-        { id: normalizedId, title, Component: contribution.Component },
+        safeAreaBottom === undefined
+          ? { id: normalizedId, title, Component: contribution.Component }
+          : { id: normalizedId, title, Component: contribution.Component, safeAreaBottom },
         () => surfaceIds.delete(normalizedId),
       );
     },

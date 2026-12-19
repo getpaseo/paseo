@@ -2416,14 +2416,15 @@ export default function contribute(client: PluginClientContext) {
 
 `PluginScreenProps` contains:
 
-| Field        | Meaning                                                                                                                                                                                                                                                                                                                           |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `theme`      | Typed `PluginTheme` color and font-size tokens for the active Paseo theme.                                                                                                                                                                                                                                                        |
-| `host`       | Selected host `id` and display `label`.                                                                                                                                                                                                                                                                                           |
-| `layout`     | `compact` and the `ios`, `android`, or `web` platform.                                                                                                                                                                                                                                                                            |
-| `params`     | The params the screen was opened with, as string keys and values. `{}` when none.                                                                                                                                                                                                                                                 |
-| `openScreen` | Opens one of this plugin's screens on the screen's host: `{ screenId, params? }`. Unknown screen IDs throw. Requires a Paseo app newer than 0.19.1; set [`requirements.app`](#requirements) or check `typeof openScreen === "function"` on older apps.                                                                            |
-| `navigation` | Optional client navigation. `openAgent({ agentId, serverId? })` and `openWorkspace({ workspaceId, serverId? })` open targets on `serverId`, or on the selected host when omitted. `openBrowser({ url, workspaceId, serverId? })` is available only on Electron; see [links and browsers](#external-links-and-workspace-browsers). |
+| Field            | Meaning                                                                                                                                                                                                                                                                                                                           |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `theme`          | Typed `PluginTheme` color and font-size tokens for the active Paseo theme.                                                                                                                                                                                                                                                        |
+| `host`           | Selected host `id` and display `label`.                                                                                                                                                                                                                                                                                           |
+| `layout`         | `compact` and the `ios`, `android`, or `web` platform.                                                                                                                                                                                                                                                                            |
+| `params`         | The params the screen was opened with, as string keys and values. `{}` when none.                                                                                                                                                                                                                                                 |
+| `openScreen`     | Opens one of this plugin's screens on the screen's host: `{ screenId, params? }`. Unknown screen IDs throw. Requires a Paseo app newer than 0.19.1; set [`requirements.app`](#requirements) or check `typeof openScreen === "function"` on older apps.                                                                            |
+| `safeAreaInsets` | `{ bottom }` in points. Always `0` when Paseo owns the bottom safe area (the default) or when nested inside a host container that already applied it; carries the remaining bottom inset when registered with `safeAreaBottom: false`. Undefined on older hosts.                                                                  |
+| `navigation`     | Optional client navigation. `openAgent({ agentId, serverId? })` and `openWorkspace({ workspaceId, serverId? })` open targets on `serverId`, or on the selected host when omitted. `openBrowser({ url, workspaceId, serverId? })` is available only on Electron; see [links and browsers](#external-links-and-workspace-browsers). |
 
 If `navigation?.supportsFocusHost` is true, pass `focusHost: true` to `openAgent` or `openWorkspace`.
 Paseo selects only the destination host in the workspace sidebar, clears the project and label
@@ -2437,11 +2438,14 @@ if (navigation?.supportsFocusHost) {
 
 Paseo owns the route, header, close action, host picker, error boundary, and query client. The plugin owns the screen body.
 
-`addScreen({ id, title, Component })` registers a screen. `title` is the screen header's title: a
-[display text](#runtime-translations), or a function that takes the screen's params and returns
-display text. The function runs again when params or language change. Invalid or empty literal
-titles are rejected. A title function that throws or resolves to an empty string shows the screen
-ID instead; the screen still renders.
+`addScreen({ id, title, Component, safeAreaBottom? })` registers a screen. `title` is the screen
+header's title: a [display text](#runtime-translations), or a function that takes the screen's
+params and returns display text. The function runs again when params or language change. Invalid or
+empty literal titles are rejected. A title function that throws or resolves to an empty string shows
+the screen ID instead; the screen still renders. By default (`safeAreaBottom: true`), Paseo pads the
+screen body above the bottom safe area (home indicator or system navigation bar). Set
+`safeAreaBottom: false` for edge-to-edge screens that paint their own background to the bottom edge
+and clear `safeAreaInsets?.bottom` inside scrollable content or bottom controls.
 
 `openScreen({ screenId, params })` opens a screen with params, such as the bot a bot screen shows.
 Params live in the screen's URL query, so a reload, back and forward, and a link to the screen keep

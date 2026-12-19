@@ -97,6 +97,15 @@ export interface PluginScreenProps extends PluginSurfaceProps {
   /** The params the screen was opened with; `{}` when none. */
   params: PluginScreenParams;
   openScreen(input: PluginOpenScreenInput): void;
+  /**
+   * Bottom safe-area inset in points that this screen should clear when registered with
+   * `safeAreaBottom: false`. Always `0` when Paseo owns the bottom safe area (the default) or
+   * when the screen is nested inside a host container that already applied it. Undefined on older
+   * hosts.
+   */
+  readonly safeAreaInsets?: {
+    readonly bottom: number;
+  };
 }
 
 export interface PluginPopoverProps extends PluginHostProps {
@@ -517,6 +526,13 @@ export interface PluginScreenContribution<Text extends PluginText = string> {
   id: string;
   title: PluginScreenTitle<Text>;
   Component: ComponentType<PluginScreenProps>;
+  /**
+   * Whether Paseo pads the screen body above the bottom safe area (home indicator / system
+   * navigation bar). Defaults to `true`. Set to `false` for edge-to-edge screens that paint their
+   * own background to the bottom edge and clear `safeAreaInsets?.bottom` inside scrollable content
+   * or bottom controls.
+   */
+  safeAreaBottom?: boolean;
 }
 
 export interface PluginSurfaceContribution {
