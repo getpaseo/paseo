@@ -65,7 +65,7 @@ export interface WorkspaceTabCloseHost {
     scope: BulkCloseScope,
   ): Promise<boolean>;
   closePane(workspaceKey: string, paneId: string): Promise<boolean>;
-  reopenClosedTab(workspaceKey: string): Promise<boolean>;
+  reopenClosedTab(workspaceKey: string): Promise<boolean> | boolean;
 }
 
 /** External capabilities required by a `WorkspaceScreenModel`. */

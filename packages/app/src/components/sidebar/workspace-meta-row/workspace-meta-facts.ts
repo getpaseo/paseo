@@ -1,5 +1,5 @@
 import { selectPrHintFromStatus, type PrHint } from "@/git/pr-hint";
-import type { WorkspaceDescriptor } from "@/stores/session-store";
+import { resolveWorkspaceBranch, type WorkspaceDescriptor } from "@/stores/session-store";
 import { projectDisplayNameFromProjectId } from "@/utils/project-display-name";
 
 /**
@@ -29,22 +29,13 @@ export function projectNameForWorkspace(workspace: WorkspaceDescriptor): string 
   );
 }
 
-/** A detached HEAD has no branch to name. */
-export function normalizeCurrentBranch(currentBranch: string | null | undefined): string | null {
-  if (!currentBranch) {
-    return null;
-  }
-  const trimmed = currentBranch.trim();
-  return trimmed.length === 0 || trimmed === "HEAD" ? null : trimmed;
-}
-
 export function selectWorkspaceMetaFacts(workspace: WorkspaceDescriptor): WorkspaceMetaFacts {
   const { diffStat } = workspace;
   return {
     projectId: workspace.projectId,
     projectName: projectNameForWorkspace(workspace),
     workspaceName: workspace.name,
-    currentBranch: normalizeCurrentBranch(workspace.gitRuntime?.currentBranch),
+    currentBranch: resolveWorkspaceBranch(workspace),
     prHint: selectPrHintFromStatus(workspace.githubRuntime?.pullRequest, workspace.forge),
     diffStat: diffStat && (diffStat.additions > 0 || diffStat.deletions > 0) ? diffStat : null,
   };

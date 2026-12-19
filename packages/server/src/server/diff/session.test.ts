@@ -46,7 +46,9 @@ test("a failed physical send releases that subscriber while its sibling complete
   );
   delivery.attach(first, true);
   delivery.attach(second, true);
-  const session = new DiffSession(subscriptions, pino({ level: "silent" }));
+  const session = new DiffSession(subscriptions, pino({ level: "silent" }), {
+    retainWorkspaceDemand: () => () => {},
+  });
   try {
     git("init", "-b", "main");
     git("config", "user.email", "test@example.com");
