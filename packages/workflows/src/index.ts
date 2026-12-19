@@ -25,7 +25,14 @@ export type {
   TerminalStatus,
   WorkflowIR,
 };
-export { validateWorkflowIR, WorkflowValidationError } from "./ir.js";
+export {
+  evaluateExpression,
+  evaluateStringExpression,
+  validateWorkflowIR,
+  WorkflowValidationError,
+} from "./ir.js";
+export type { ExpressionContext, GateEvalState, StepEvalState } from "./ir.js";
+export { buildExpressionContext } from "./internal/expression-context.js";
 
 export interface Clock {
   now(): Date;
@@ -532,6 +539,13 @@ export interface WorkflowEngine {
   registerWorkflow(workflow: WorkflowIR): void;
   ingest(event: NormalizedIntegrationEvent): Promise<IngestResult>;
   start(input: StartWorkflowInput): Promise<WorkflowRunSnapshot>;
+  /**
+   * Continues a run that was accepted durably but not yet executed (for example by an ingress
+   * that hands execution to a worker). Safe to call on any run: a terminal, waiting, paused or
+   * queued run, or one with a step already in flight, is returned unchanged. Resolves to
+   * `undefined` when the run does not exist.
+   */
+  advance(runId: string): Promise<WorkflowRunSnapshot | undefined>;
   completeAgentStep(input: CompleteAgentStepInput): Promise<WorkflowRunSnapshot>;
   resolveGate(gateId: string, resolution: GateResolutionInput): Promise<WorkflowRunSnapshot>;
   publishOutput(input: PublishOutputInput): Promise<PublishOutputResult>;

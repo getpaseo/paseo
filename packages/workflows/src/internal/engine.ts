@@ -41,8 +41,8 @@ import {
   evaluateStringExpression,
   isJsonObject,
   type ExpressionContext,
-  type StepEvalState,
 } from "./expression.js";
+import { buildExpressionContext } from "./expression-context.js";
 import { validateAgainstSchema } from "./json-schema.js";
 import { resolveTransition } from "./machine.js";
 
@@ -244,50 +244,6 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
       await revokeLeases(attemptId, minted);
       throw error;
     }
-  };
-
-  const buildExpressionContext = (
-    workflow: WorkflowIR,
-    run: WorkflowRunSnapshot,
-    executionId: string | null,
-  ): ExpressionContext => {
-    const stepMap: Record<string, StepEvalState> = {};
-    for (const attempt of run.attempts) {
-      const prev = stepMap[attempt.stepId];
-      const attemptsCount = Math.max(prev?.attempts ?? 0, attempt.attempt);
-      if (attempt.status === "completed") {
-        stepMap[attempt.stepId] = {
-          outcome: attempt.outcome ?? null,
-          outputs: attempt.output ?? null,
-          attempts: attemptsCount,
-        };
-      } else if (prev === undefined) {
-        stepMap[attempt.stepId] = {
-          outcome: null,
-          outputs: null,
-          attempts: attemptsCount,
-        };
-      } else {
-        stepMap[attempt.stepId] = {
-          ...prev,
-          attempts: attemptsCount,
-        };
-      }
-    }
-
-    return {
-      event: run.event?.payload ?? null,
-      prompt: run.event?.prompt ?? "",
-      inputs: run.inputs,
-      subject: {
-        key: run.subjectKey ?? null,
-        data: run.subjectData,
-      },
-      steps: stepMap,
-      gate: run.lastGate ?? { choice: null, note: null, actor: null },
-      values: workflow.values ?? {},
-      executionId,
-    };
   };
 
   const evaluateExprMap = (
@@ -1218,6 +1174,13 @@ export function createWorkflowEngineImpl(options: WorkflowEngineOptions): Workfl
 
     async start(input: StartWorkflowInput): Promise<WorkflowRunSnapshot> {
       return startInternal(input);
+    },
+
+    async advance(runId: string): Promise<WorkflowRunSnapshot | undefined> {
+      if ((await store.loadRun(runId)) === undefined) {
+        return undefined;
+      }
+      return advanceRun(runId);
     },
 
     async ingest(event: NormalizedIntegrationEvent): Promise<IngestResult> {
