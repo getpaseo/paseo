@@ -56,6 +56,8 @@ const TERMINAL_TITLE_DEBOUNCE_MS = 150;
 const TERMINAL_EXIT_OUTPUT_LINE_LIMIT = 12;
 const TERMINAL_EXIT_OUTPUT_CHAR_LIMIT = 16000;
 
+export type { TerminalCommandFinishedInfo };
+
 export interface TerminalExitInfo {
   exitCode: number | null;
   signal: number | null;
