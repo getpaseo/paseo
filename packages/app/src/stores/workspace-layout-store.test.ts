@@ -6422,6 +6422,93 @@ describe("shared workspace tab layouts", () => {
     controller.dispose();
   });
 
+  it("keeps syncing after a timed-out tab request and does not resend its move", async () => {
+    vi.useFakeTimers();
+    const store = makeStore();
+    const [a, b, c, d, e] = ["A", "B", "C", "D", "E"].map(file);
+    const initial = sharedLayout([a, b, c]);
+    const sync = mockSync(store, initial);
+    const apply = sync.client.applyWorkspaceTabLayout;
+    const reachDaemon = apply.getMockImplementation()!;
+    // The daemon applies the batch, but the answer never arrives.
+    apply.mockImplementationOnce(async (request) => {
+      await reachDaemon(request);
+      throw new Error("Request timed out");
+    });
+    const controller = sync.create();
+    try {
+      controller.update({ ...onlineWriter, state: initial });
+      store.getState().reorderTabsInPane(
+        workspaceKey,
+        "main",
+        [b, a, c].map(({ tabId }) => tabId),
+        a.tabId,
+      );
+      store.getState().openTab({ workspaceKey, target: d.target, intent: "background" });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(apply).toHaveBeenCalledOnce();
+      expect(sync.onError).toHaveBeenCalledOnce();
+      expect(store.getState().projectSharedTabLayout(workspaceKey, false).tabs).toEqual([
+        b,
+        a,
+        c,
+        d,
+      ]);
+
+      await vi.advanceTimersByTimeAsync(1_050);
+      expect(apply).toHaveBeenCalledTimes(2);
+      expect(apply.mock.calls[1][0].operations).toEqual([{ kind: "open", tab: d }]);
+
+      store.getState().openTab({ workspaceKey, target: e.target, intent: "background" });
+      await vi.advanceTimersByTimeAsync(50);
+      expect(apply).toHaveBeenCalledTimes(3);
+      expect(apply.mock.calls[2][0].operations).toEqual([{ kind: "open", tab: e }]);
+      expect(await apply.mock.results[2].value).toMatchObject({ tabs: [b, a, c, d, e] });
+      expect(store.getState().projectSharedTabLayout(workspaceKey, false).tabs).toEqual([
+        b,
+        a,
+        c,
+        d,
+        e,
+      ]);
+      expect(sync.onError).toHaveBeenCalledOnce();
+    } finally {
+      controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the daemon's order when a failed move never reached it", async () => {
+    vi.useFakeTimers();
+    const store = makeStore();
+    const [a, b, c] = ["A", "B", "C"].map(file);
+    const initial = sharedLayout([a, b, c]);
+    const sync = mockSync(store, initial);
+    const apply = sync.client.applyWorkspaceTabLayout;
+    apply.mockRejectedValueOnce(new Error("Request timed out"));
+    const controller = sync.create();
+    try {
+      controller.update({ ...onlineWriter, state: initial });
+      store.getState().reorderTabsInPane(
+        workspaceKey,
+        "main",
+        [b, a, c].map(({ tabId }) => tabId),
+        a.tabId,
+      );
+      await vi.advanceTimersByTimeAsync(50);
+      expect(apply).toHaveBeenCalledOnce();
+      expect(store.getState().projectSharedTabLayout(workspaceKey, false).tabs).toEqual([b, a, c]);
+
+      await vi.advanceTimersByTimeAsync(1_050);
+      expect(apply).toHaveBeenCalledTimes(2);
+      expect(apply.mock.calls[1][0].operations).toEqual([]);
+      expect(store.getState().projectSharedTabLayout(workspaceKey, false).tabs).toEqual([a, b, c]);
+    } finally {
+      controller.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it("focuses a shared agent when the main pane starts with a launcher alone", () => {
     const store = makeStore();
     expect(store.getState().layoutByWorkspace[workspaceKey]).toBeUndefined();

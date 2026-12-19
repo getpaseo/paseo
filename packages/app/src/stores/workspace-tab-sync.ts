@@ -9,6 +9,8 @@ import { useWorkspaceLayoutStore } from "./workspace-layout-store";
 import { diffWorkspaceTabLayout } from "./workspace-tab-sync-layout";
 
 const COALESCE_MS = 50;
+const RETRY_MIN_MS = 1_000;
+const RETRY_MAX_MS = 30_000;
 
 interface WorkspaceTabSyncStatus {
   connected: boolean;
@@ -35,6 +37,13 @@ export function createWorkspaceTabSync(input: {
   let busy = false;
   let stopped = false;
   let failed = false;
+  // A failed request may or may not have reached the daemon, so the shared state is uncertain
+  // until the daemon answers again.
+  let stale = false;
+  // Moves from a failed request stay on screen until the daemon answers, but are never resent.
+  let unconfirmedMoves: WorkspaceTabLayoutOperation[] = [];
+  let retryDelay = 0;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const suppressedTerminals = new Set<string>();
 
@@ -51,7 +60,7 @@ export function createWorkspaceTabSync(input: {
     const { canWrite, syncSplits } = status;
     const projected = applyWorkspaceTabLayoutOperations(
       remote,
-      canWrite ? [...sending, ...pending()] : localEdits(),
+      canWrite ? [...unconfirmedMoves, ...sending, ...pending()] : localEdits(),
       syncSplits,
     );
     const local = store.getState().projectSharedTabLayout(workspaceKey, syncSplits);
@@ -91,13 +100,13 @@ export function createWorkspaceTabSync(input: {
     return Boolean(
       !busy &&
       !stopped &&
-      !failed &&
+      !retryTimer &&
       status?.connected &&
       status.hasWorkspace &&
       status.canWrite &&
       // The session replica can still hold the previous handshake during reconnect.
       client.getLastServerInfoMessage()?.permissions?.includes("workspace.write") &&
-      (!remote || pending().length > 0),
+      (!remote || stale || pending().length > 0),
     );
   }
 
@@ -109,6 +118,20 @@ export function createWorkspaceTabSync(input: {
     }, COALESCE_MS);
   }
 
+  function retryLater() {
+    retryDelay = Math.min(retryDelay ? retryDelay * 2 : RETRY_MIN_MS, RETRY_MAX_MS);
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      schedule();
+    }, retryDelay);
+  }
+
+  function clearRetry() {
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = undefined;
+    retryDelay = 0;
+  }
+
   async function flush() {
     if (!canFlush() || !status) return;
     const { desktop, syncSplits } = status;
@@ -116,20 +139,42 @@ export function createWorkspaceTabSync(input: {
       ? undefined
       : store.getState().projectSharedTabLayout(workspaceKey, syncSplits);
     const queued = pending();
-    sending = queued.slice(0, MAX_WORKSPACE_SHARED_TABS);
+    const batch = queued.slice(0, MAX_WORKSPACE_SHARED_TABS);
+    sending = batch;
     busy = true;
-    // Keep unsent operations across navigation. An in-flight move has an ambiguous outcome on
-    // disconnect, so replaying it could undo a later move from another client.
-    if (sending.length) {
-      store.getState().setPendingSharedTabEdits(workspaceKey, queued.slice(sending.length));
+    // Unsent operations stay queued in the store, so they survive navigation.
+    if (batch.length) {
+      store.getState().setPendingSharedTabEdits(workspaceKey, queued.slice(batch.length));
     }
     try {
+      // With nothing queued, this asks for the current state after a failed request.
       accept(
-        await client.applyWorkspaceTabLayout({ workspaceId, desktop, seed, operations: sending }),
+        await client.applyWorkspaceTabLayout({ workspaceId, desktop, seed, operations: batch }),
       );
+      failed = false;
+      stale = false;
+      unconfirmedMoves = [];
+      clearRetry();
     } catch (error) {
+      // The daemon may have applied the batch before the request failed. Opens, closes, hides,
+      // pins and splits leave the same layout when applied twice, so send them again ahead of
+      // later edits. A move is relative to its neighbours, so a second copy could undo a later
+      // move from another client: keep it on screen until the daemon answers, and never resend it.
+      store
+        .getState()
+        .setPendingSharedTabEdits(workspaceKey, [
+          ...batch.filter((operation) => operation.kind !== "move"),
+          ...pending(),
+        ]);
+      unconfirmedMoves = [
+        ...unconfirmedMoves,
+        ...batch.filter((operation) => operation.kind === "move"),
+      ];
+      stale = true;
+      // Report the first failure of a run, not every retry.
+      if (!stopped && status.connected && !failed) input.onError(error);
       failed = true;
-      if (!stopped && status.connected) input.onError(error);
+      if (!stopped) retryLater();
     } finally {
       busy = false;
       sending = [];
@@ -207,7 +252,10 @@ export function createWorkspaceTabSync(input: {
       const reconnect = !status?.connected && next.connected;
       const wasWritable = status?.canWrite;
       status = next;
-      if (reconnect) failed = false;
+      if (reconnect) {
+        failed = false;
+        clearRetry();
+      }
       if (next.canWrite && !wasWritable && localEdits().length) {
         store.getState().setLocalSharedTabEdits(workspaceKey, []);
       }
@@ -226,6 +274,7 @@ export function createWorkspaceTabSync(input: {
     },
     dispose() {
       if (timer) clearTimeout(timer);
+      if (retryTimer) clearTimeout(retryTimer);
       // A gesture can change routes in the same tick. Flush now, or leave unsent edits queued.
       void flush();
       stopped = true;
