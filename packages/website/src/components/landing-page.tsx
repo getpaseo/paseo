@@ -1561,11 +1561,11 @@ const FAQ_ENTRIES = [
 ] as const;
 
 const FAQ_LINKS = {
-  relay: "/docs/security",
+  relay: "/docs/security/relay-encryption",
   agents: "/agents",
-  muse: "/docs/supported-providers/muse-code",
+  muse: "/docs/providers/muse-code",
   voice: "/docs/voice",
-  connectivity: "/docs/connectivity",
+  connectivity: "/docs/server/remote-access",
   worktrees: "/docs/worktrees",
 };
 

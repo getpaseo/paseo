@@ -65,6 +65,8 @@
   },
   "docs": {
     "headingAnchor": "链接到此部分",
+    "linkCopied": "已复制链接",
+    "copyLinkFailed": "无法复制链接，请从地址栏复制。",
     "onThisPage": "本页内容",
     "copyMarkdown": "复制为 Markdown",
     "copied": "已复制",
@@ -83,34 +85,26 @@
     "productMenu": "产品",
     "products": {
       "core": {
-        "name": "核心",
-        "description": "应用、daemon 和 CLI"
+        "name": "Paseo",
+        "description": "应用、daemon、CLI、SDK 和插件"
       },
       "hub": {
         "name": "Hub",
         "description": "由事件触发的 Agent"
-      },
-      "plugins": {
-        "name": "插件",
-        "description": "扩展应用"
-      },
-      "sdk": {
-        "name": "TypeScript SDK",
-        "description": "用代码驱动 Paseo"
       }
     },
     "categories": {
+      "Features": "功能",
+      "Automate": "自动化",
+      "Extend": "扩展",
+      "Server": "服务器",
+      "References": "参考",
+      "Security & Privacy": "安全与隐私",
+      "Community": "社区",
       "Getting started": "快速上手",
-      "Workspaces": "工作区",
-      "Providers": "Provider",
-      "Orchestration": "编排",
-      "Browser": "浏览器",
-      "Schedules": "定时任务",
-      "Configuration": "配置",
-      "Troubleshooting": "故障排查",
       "Triggers": "触发器",
+      "Configuration": "配置",
       "Operations": "运维",
-      "Guides": "指南",
       "Reference": "参考"
     }
   },
