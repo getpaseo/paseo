@@ -11,6 +11,42 @@ const it = test.runIf(process.platform === "linux");
 const require = createRequire(import.meta.url);
 const afterPack = require("../../scripts/after-pack.js").default;
 
+function installStatusGrep(commands: string, noNewPrivs: boolean) {
+  writeFileSync(join(commands, "status"), `NoNewPrivs:\t${noNewPrivs ? 1 : 0}\n`);
+  writeFileSync(
+    join(commands, "grep"),
+    `#!/bin/sh
+for arg do
+  shift
+  if [ "$arg" = /proc/self/status ]; then
+    arg="$(dirname "$0")/status"
+  fi
+  set -- "$@" "$arg"
+done
+command -p grep "$@"
+`,
+  );
+  chmodSync(join(commands, "grep"), 0o755);
+}
+
+it("reads the fixture status with an explicit grep pattern argument", () => {
+  const commands = mkdtempSync(join(tmpdir(), "paseo-grep-"));
+  try {
+    for (const restricted of [false, true]) {
+      installStatusGrep(commands, restricted);
+      const result = spawnSync(join(commands, "grep"), [
+        "-q",
+        "-e",
+        "^NoNewPrivs:[[:space:]]*0$",
+        "/proc/self/status",
+      ]);
+      expect(result.status).toBe(restricted ? 1 : 0);
+    }
+  } finally {
+    rmSync(commands, { recursive: true, force: true });
+  }
+});
+
 async function launch(
   options: {
     namespaces?: boolean;
@@ -37,18 +73,7 @@ async function launch(
     // The command interface represents the host's userns policy, independent of CI's host.
     writeFileSync(join(commands, "unshare"), `#!/bin/sh\nexit ${options.namespaces ? 0 : 1}\n`);
     chmodSync(join(commands, "unshare"), 0o755);
-    // Give the launcher's real grep pattern a controlled process status.
-    writeFileSync(
-      join(commands, "grep"),
-      String.raw`#!/bin/sh
-if [ "$3" = /proc/self/status ]; then
-  printf 'NoNewPrivs:\t%s\n' '${options.noNewPrivs ? 1 : 0}' | command -p grep "$1" "$2"
-else
-  command -p grep "$@"
-fi
-`,
-    );
-    chmodSync(join(commands, "grep"), 0o755);
+    installStatusGrep(commands, options.noNewPrivs ?? false);
     for (const [name, output] of Object.entries({
       stat: options.helper ?? "1000:755",
       findmnt: options.mount ?? "rw",
