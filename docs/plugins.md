@@ -293,15 +293,14 @@ so add behavior to those owners and keep layout mechanics out of the SDK types.
 
 The [public authentication contract](../public-docs/plugins/reference.md#authentication-sources)
 owns source registration, general server consumption, lifecycle observation, and source/consumer
-examples. The daemon module is `server/authentication/`; its nested worker boundary keeps
-source schemas and save callbacks inside plugin processes. Its plugin bridge owns private request
-parsing, source calls, and pending lifetimes; the generic runtime wires channels and registration.
-A public save timeout never releases mutation exclusion while its source call is running.
-Public sessions use owned subscriptions;
-credential acquisition uses private worker IPC with host-assigned plugin identity. The app authentication module (`packages/app/src/authentication/`) owns recovery and public
-observations behind the provider-settings integration. Dismissal releases view subscriptions, not
-the daemon attempt. Provider linkage
-invalidates cached status/catalog through the snapshot manager without replacing provider sessions.
+examples. The daemon module is `server/authentication/` and the app module is
+`packages/app/src/authentication/`.
+
+Three rules the code does not make obvious:
+
+- A public save timeout never releases mutation exclusion while the source's save call is still running.
+- Dismissing the sign-in UI releases view subscriptions, not the daemon attempt.
+- Provider linkage invalidates cached status and catalogs through the snapshot manager without replacing provider sessions.
 
 ### SDK import boundaries
 
