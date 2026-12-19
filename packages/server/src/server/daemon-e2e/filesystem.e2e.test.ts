@@ -696,6 +696,7 @@ describe("commit file diffs", () => {
     git(["config", "user.name", "Test"]);
     git(["config", "user.email", "test@example.com"]);
     git(["config", "core.autocrlf", "false"]);
+    git(["config", "diff.relative", "true"]);
     mkdirSync(path.join(cwd, "apps", "web"), { recursive: true });
     writeFileSync(path.join(cwd, filePath), "before\n");
     writeFileSync(path.join(cwd, "apps/web/untouched.txt"), "unchanged\n");
