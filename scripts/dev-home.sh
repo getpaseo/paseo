@@ -44,6 +44,19 @@ resolve_dev_daemon_endpoint() {
 }
 
 configure_dev_paseo_home() {
+  local inherited_paseo_home=""
+  # PASEO_DEV_HOME picks the dev home in any shell, including an agent shell. Like an explicit
+  # PASEO_HOME, its config.json is left alone.
+  if [ -n "${PASEO_DEV_HOME:-}" ]; then
+    PASEO_HOME="$PASEO_DEV_HOME"
+    unset PASEO_DEV_MANAGED_HOME
+  elif [ -n "${PASEO_AGENT_ID:-}" ]; then
+    # A Paseo agent inherits PASEO_HOME from the daemon running it. Using that home would point the
+    # dev daemon and desktop at live state and can restart the daemon the agent runs on.
+    inherited_paseo_home="${PASEO_HOME:-}"
+    unset PASEO_HOME
+  fi
+
   if [ -n "${PASEO_HOME:-}" ]; then
     export PASEO_HOME
     if [ -n "${PASEO_DEV_SEED_HOME:-}" ]; then
@@ -61,6 +74,9 @@ configure_dev_paseo_home() {
   dev_root="${PASEO_DEV_ROOT:-$(default_dev_paseo_root)}"
   PASEO_HOME="$dev_root/.dev/paseo-home"
   export PASEO_DEV_MANAGED_HOME=1
+  if [ -n "$inherited_paseo_home" ] && [ "$inherited_paseo_home" != "$PASEO_HOME" ]; then
+    echo "Ignoring PASEO_HOME inherited from the Paseo agent's daemon; using $PASEO_HOME. Set PASEO_DEV_HOME to choose a home." >&2
+  fi
 
   if [ -n "${PASEO_DEV_SEED_HOME:-}" ]; then
     seed_worktree_paseo_home "$PASEO_HOME"
