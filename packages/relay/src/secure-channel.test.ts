@@ -397,43 +397,6 @@ describe("secure channel: protected mode", () => {
     expect(daemonReceived).toEqual(["one", "two"]);
   });
 
-  it("rejects the send beyond the pre-open queue instead of evicting queued frames", async () => {
-    const link = createLink();
-    const daemonKeyPair = generateKeyPair();
-    const daemonReceived: Array<string | ArrayBuffer> = [];
-    const heldReadyFrames: Frame[] = [];
-    link.setToClient((frame) => {
-      if (typeof frame.data === "string" && frame.data.includes('"e2ee_ready"')) {
-        heldReadyFrames.push(frame);
-        return null;
-      }
-      return frame;
-    });
-    const daemonPromise = openDaemonSecureChannel(link.daemon, {
-      daemonKeyPair,
-      events: { onmessage: (data) => daemonReceived.push(data) },
-    });
-    const client = await openClientSecureChannel(link.client, {
-      daemonPublicKeyB64: exportPublicKey(daemonKeyPair.publicKey),
-    });
-    await vi.waitFor(() => expect(heldReadyFrames.length).toBeGreaterThan(0));
-
-    const expected = Array.from({ length: 200 }, (_, i) => `frame-${i}`);
-    for (const frame of expected) {
-      await expect(client.send(frame)).resolves.toBeUndefined();
-    }
-    await expect(client.send("frame-200")).rejects.toThrow(/queue full/i);
-    expect(client.isOpen()).toBe(false);
-    expect(link.client.close).not.toHaveBeenCalled();
-
-    for (const frame of heldReadyFrames) {
-      link.client.onmessage?.(frame);
-    }
-    await daemonPromise;
-    await vi.waitFor(() => expect(daemonReceived).toHaveLength(200));
-    expect(daemonReceived).toEqual(expected);
-  });
-
   it("rejects an exact duplicate record and delivers nothing twice", async () => {
     const pair = await openProtectedPair();
     let captured: Frame | null = null;

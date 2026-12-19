@@ -38,6 +38,7 @@ import {
   type KeyPair,
 } from "./crypto.js";
 import { arrayBufferToBase64, base64ToArrayBuffer } from "./base64.js";
+import { enqueuePendingSend } from "./pending-sends.js";
 import {
   createNoiseInitiator,
   createNoiseResponder,
@@ -117,12 +118,6 @@ const PARAMS_VERSION = 0x01;
 const PARAM_FLAG_BINARY_CIPHERTEXT = 0x01;
 const PARAM_FLAGS_KNOWN = PARAM_FLAG_BINARY_CIPHERTEXT;
 const HANDSHAKE_RETRY_MS = 1000;
-// Count-only bound on sends queued before open. No byte budget: the pre-open
-// wire size depends on the mode not yet negotiated, and the maximum frame
-// size belongs to the caller's transport (32 MiB relay vs larger direct
-// sockets), so a byte cap here would reject frames the transport can carry.
-// A send beyond this cap rejects instead of evicting an accepted frame.
-const MAX_PENDING_SENDS = 200;
 
 interface ProtectedEnvelope {
   v: number;
@@ -153,8 +148,8 @@ interface NegotiatedParams {
 /**
  * Secures a transport as the initiator. Resolves once the hello has been sent;
  * `events.onopen` fires when the channel is usable. Sends queued before open
- * are flushed in order after the handshake, capped at {@link MAX_PENDING_SENDS};
- * a send beyond the cap rejects and is not queued.
+ * are flushed in order after the handshake; a send beyond the pre-open cap
+ * rejects and is not queued (see pending-sends.ts).
  */
 export async function openClientSecureChannel(
   transport: Transport,
@@ -360,12 +355,7 @@ class ClientSecureChannel implements SecureChannel {
 
   async send(data: string | ArrayBuffer): Promise<void> {
     if (this.state === "handshaking") {
-      if (this.pendingSends.length >= MAX_PENDING_SENDS) {
-        throw new Error(
-          `Pre-open send queue full (${MAX_PENDING_SENDS} sends already queued); retry after the channel opens`,
-        );
-      }
-      this.pendingSends.push(data);
+      enqueuePendingSend(this.pendingSends, data);
       return;
     }
     if (this.state !== "open" || !this.inner) throw new Error("Channel not open");
