@@ -70,6 +70,90 @@ function hasCompletedChild(events: AgentStreamEvent[]) {
 }
 
 describe("pi-subagents adapter", () => {
+  test("a foreground workflow with two results leaves no running launch row", () => {
+    const host = createPiExtensionHost();
+    const call = {
+      callId: "review",
+      toolName: "subagent",
+      args: { workflow: "review.js", async: false },
+    };
+    try {
+      const launch = host.mapToolCall({ ...call, status: "running", result: null });
+      const output = host.mapToolCall({
+        ...call,
+        status: "completed",
+        result: {
+          details: {
+            mode: "workflow",
+            results: [
+              { agent: "reviewer", exitCode: 0 },
+              { agent: "scout", exitCode: 0 },
+            ],
+          },
+        },
+      });
+      const rows = new Map();
+      for (const row of [...(launch?.subagents ?? []), ...(output?.subagents ?? [])]) {
+        if (row.type === "upsert") rows.set(row.id, row.status);
+      }
+      expect([...rows.values()]).toEqual(["completed", "completed"]);
+    } finally {
+      host.close();
+    }
+  });
+
+  test("maps a reported workflowScript run to its reviewer row and saved timeline", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "paseo-pi-workflow-script-"));
+    const host = createPiExtensionHost();
+    try {
+      const sessionFile = join(dir, "child.jsonl");
+      await writeFile(
+        sessionFile,
+        JSON.stringify({
+          type: "message",
+          message: { role: "assistant", content: [{ type: "text", text: "README summary" }] },
+        }) + "\n",
+      );
+      const args = {
+        workflowScript:
+          "return await runs.run('review', { agent: 'reviewer', task: 'Read README.md' });",
+        async: false,
+      };
+      expect(
+        host.mapToolCall({
+          callId: "reported-workflow",
+          toolName: "subagent",
+          args,
+          status: "running",
+          result: null,
+        })?.subagents,
+      ).toEqual([
+        expect.objectContaining({ id: "reported-workflow", title: "workflow", status: "running" }),
+      ]);
+      const output = host.mapToolCall({
+        callId: "reported-workflow",
+        toolName: "subagent",
+        args,
+        status: "completed",
+        result: {
+          details: {
+            mode: "workflow",
+            runId: "reported-run",
+            results: [{ index: 0, agent: "reviewer", exitCode: 0, sessionFile }],
+          },
+        },
+      });
+      expect(output?.subagents).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: "upsert", title: "reviewer", status: "completed" }),
+        ]),
+      );
+      expect(hasChildTimeline(await output!.hydration)).toBe(true);
+    } finally {
+      host.close();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
   test("registers a successful resume as a new async attempt without spawn arguments", () => {
     const host = createPiExtensionHost();
     const resumed = host.mapToolCall({

@@ -8,11 +8,22 @@ const Args = z
   .object({
     agent: z.string().trim().min(1).optional(),
     task: z.string().trim().min(1).optional(),
+    workflowScript: z.string().trim().min(1).optional(),
+    workflow: z.string().trim().min(1).optional(),
     async: z.boolean().optional(),
     action: z.unknown().optional(),
     message: z.string().optional(),
   })
   .passthrough();
+function spawnTarget(args: z.infer<typeof Args>) {
+  if (args.action !== undefined) return undefined;
+  if (!args.async && (args.workflowScript || args.workflow)) {
+    return { agent: "workflow", task: args.workflow ?? "Workflow", workflow: true };
+  }
+  if (!args.agent || !args.task) return undefined;
+  return { agent: args.agent, task: args.task, workflow: false };
+}
+
 const Row = z
   .object({
     index: z.number().int().nonnegative().optional(),
@@ -91,11 +102,15 @@ export const piSubagents: PiExtension = {
       rows: z.infer<typeof Row>[],
       description?: string,
       failed = false,
+      reuseLaunchRow = false,
     ) => {
       const subagents: NonNullable<PiExtensionToolMapping["subagents"]> = [];
       const childSessions: NonNullable<PiExtensionToolMapping["childSessions"]> = [];
       for (const [index, row] of rows.entries()) {
-        const id = rows.length === 1 ? owner : `${owner}:${row.index ?? index}`;
+        const id =
+          rows.length === 1 || (reuseLaunchRow && index === 0)
+            ? owner
+            : `${owner}:${row.index ?? index}`;
         subagents.push({
           type: "upsert",
           id,
@@ -165,19 +180,21 @@ export const piSubagents: PiExtension = {
       if (!args.success) return undefined;
       if (args.data.action === "resume")
         return mapResume(call, args.data.message ?? args.data.task);
-      if (args.data.action !== undefined || !args.data.agent || !args.data.task) return undefined;
+      const target = spawnTarget(args.data);
+      if (!target) return undefined;
+      const { agent, task, workflow } = target;
       const detail = {
         type: "sub_agent" as const,
-        subAgentType: args.data.agent,
-        description: args.data.task,
+        subAgentType: agent,
+        description: task,
         // COMPAT(subagent-log): remove after 2027-04-30.
         log: "",
       };
       const base = {
         type: "upsert" as const,
         id: call.callId,
-        title: args.data.agent,
-        description: args.data.task,
+        title: agent,
+        description: task,
         toolCallId: call.callId,
       };
       if (call.status === "running")
@@ -206,7 +223,7 @@ export const piSubagents: PiExtension = {
         return { detail, subagents: [{ ...base, status: "failed" as const }] };
       return {
         detail,
-        ...collectRows(call.callId, details.data.results, args.data.task, call.status === "failed"),
+        ...collectRows(call.callId, details.data.results, task, call.status === "failed", workflow),
       };
     };
     return {
