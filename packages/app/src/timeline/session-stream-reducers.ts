@@ -795,7 +795,12 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   const identityMerge = mergeTimelineIdentityBoundary(olderTail, currentTail);
   if (identityMerge) return identityMerge;
 
-  if (olderLast?.kind !== "assistant_message" || currentFirst?.kind !== "assistant_message") {
+  if (
+    olderLast?.kind !== "assistant_message" ||
+    currentFirst?.kind !== "assistant_message" ||
+    olderLast.turnId !== currentFirst.turnId ||
+    (currentFirst.messageId !== undefined && currentFirst.messageId !== olderLast.messageId)
+  ) {
     return [...olderTail, ...currentTail];
   }
 

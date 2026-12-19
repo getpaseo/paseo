@@ -368,6 +368,7 @@ export type ProjectedTimelineRow = AgentTimelineRow & TimelineProjectionEntry;
 
 export interface ProjectedTimelinePageOptions {
   wholeTurns?: boolean;
+  strictBefore?: boolean;
   bounds: { minSeq: number; maxSeq: number };
   direction: TimelineLimitDirection;
   cursorSeq?: number;
@@ -802,13 +803,12 @@ export class TimelineProjection {
       const start = input.wholeTurns ? this.wholeTurnWindowStart(requestedStart) : requestedStart;
       // Choose the window before extending the right edge, so a prompt jump
       // cannot lose its target when the next turn is arbitrarily large.
-      if (input.wholeTurns && low > 0) {
+      let selectedEnd = endSeq;
+      if (input.wholeTurns && !input.strictBefore) {
         while (low < this.rows.length && continuesProjectedTurn(this.rows[low - 1], this.rows[low]))
           low++;
-      }
-      let selectedEnd = endSeq;
-      if (input.wholeTurns)
         selectedEnd = low === this.rows.length ? input.bounds.maxSeq : this.rows[low].seqStart - 1;
+      }
       const pageStart = this.rows[start]?.seqStart ?? null;
       return {
         entries: this.rows.slice(start, low),
