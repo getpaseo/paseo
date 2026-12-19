@@ -14,6 +14,7 @@ import {
   expectPairingOffer,
   expectRelayOffInPairOrInvite,
   expectNoAddressToShare,
+  expectNoPendingInvites,
   observePairingOfferRequests,
   openPairOrInviteSheet,
   prepareLocalPairingHost,
@@ -66,6 +67,7 @@ test.describe("local device relay pairing", () => {
     await openPairOrInviteSheet(page);
     await expectRelayOffInPairOrInvite(page);
     await cancelPairOrInviteSheet(page);
+    await expectNoPendingInvites(page);
     await openPairOrInviteSheet(page);
     await expectRelayOffInPairOrInvite(page);
   });
@@ -81,7 +83,7 @@ test.describe("local device relay pairing", () => {
     await selectDevicesHost(page, relayEnabledDaemon.serverId);
     await openPairOrInviteSheet(page);
     await createInviteForMyDevice(page);
-    await expectPairingOffer(page);
+    await expectPairingOffer(page, relayEnabledDaemon);
     await closePairOrInviteSheet(page);
   });
 
@@ -91,13 +93,13 @@ test.describe("local device relay pairing", () => {
     await openPairOrInviteSheet(page);
     await enableRelayInPairOrInvite(page);
     await createInviteForMyDevice(page);
-    await expectPairingOffer(page);
+    await expectPairingOffer(page, relayEnableDaemon);
     expectDaemonPidUnchanged(daemonPid, relayEnableDaemon.getPid());
     await closePairOrInviteSheet(page);
     await reloadPreservingHostRegistry(page);
     await openPairOrInviteSheet(page);
     await createInviteForMyDevice(page);
-    await expectPairingOffer(page);
+    await expectPairingOffer(page, relayEnableDaemon);
     await closePairOrInviteSheet(page);
   });
 
@@ -121,7 +123,7 @@ test.describe("local device relay pairing", () => {
     await prepareLocalPairingHost(page, relayEnabledDaemon);
     await openPairOrInviteSheet(page);
     await createInviteForMyDevice(page);
-    await expectPairingOffer(page);
+    await expectPairingOffer(page, relayEnabledDaemon);
     await closePairOrInviteSheet(page);
   });
 

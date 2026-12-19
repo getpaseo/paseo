@@ -2210,6 +2210,9 @@ export const es: TranslationResources = {
       connectionLost: "{{connection}} ya no está disponible. Elige otra conexión.",
       shareHint: "Escanéalo con Paseo o abre el enlace",
       shareHintNamed: "{{name}} puede escanearlo con Paseo o abrir el enlace",
+      shareHintAddress: "Escanéalo con Paseo o pega el enlace en Agregar anfitrión",
+      shareHintAddressNamed:
+        "{{name}} puede escanearlo con Paseo o pegar el enlace en Agregar anfitrión",
       expiresMinutes: "Un solo uso · Caduca en {{count}} min",
       expiresHours: "Un solo uso · Caduca en {{count}} h",
       expiresDays: "Un solo uso · Caduca en {{count}} d",

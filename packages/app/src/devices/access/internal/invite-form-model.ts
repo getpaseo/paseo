@@ -59,8 +59,7 @@ export interface InviteFormDeps {
 /** Why no invite came back. A failure without a message of its own is worded by the view. */
 export type InviteSubmitError = { kind: "failed"; message: string } | { kind: "noLink" };
 
-export interface InviteFormState {
-  step: "form" | "creating" | "share";
+interface InviteFormFields {
   /** Waiting for the host to say how it can be reached, or who is signed in. */
   loading: boolean;
   audience: InviteAudience;
@@ -81,13 +80,19 @@ export interface InviteFormState {
   nameError: InviteNameError | null;
   submitError: InviteSubmitError | null;
   canSubmit: boolean;
-  /** Set on the share step. */
-  link: string | null;
-  /** Time left on the share step, counted from the clock as of the last `refresh`. */
-  expiry: InviteExpiry | null;
-  /** The invite on the share step can no longer be used. */
-  expired: boolean;
 }
+
+/** The share step always has its link and the time left; the other steps have neither. */
+export type InviteFormState =
+  | (InviteFormFields & { step: "form" | "creating" })
+  | (InviteFormFields & {
+      step: "share";
+      link: string;
+      /** Time left, counted from the clock as of the last `refresh`. */
+      expiry: InviteExpiry;
+      /** The invite can no longer be used. */
+      expired: boolean;
+    });
 
 export interface InviteFormModel {
   getState(): InviteFormState;
@@ -116,6 +121,12 @@ interface Submitted {
   recipient: string | null;
 }
 
+/** Where the form is. Each step carries what only it has. */
+type Phase =
+  | { step: "form" }
+  | { step: "creating"; submitted: Submitted }
+  | { step: "share"; submitted: Submitted; link: string; expiresAtMs: number };
+
 interface Inputs {
   audience: InviteAudience;
   name: string;
@@ -125,12 +136,9 @@ interface Inputs {
   shownConnection: InviteConnection | null;
   currentAccountId: string | null;
   endpoints: InviteEndpoints | null;
-  step: InviteFormState["step"];
+  phase: Phase;
   nameError: InviteNameError | null;
   submitError: InviteSubmitError | null;
-  submitted: Submitted | null;
-  link: string | null;
-  expiresAtMs: number | null;
 }
 
 type Links = Record<InviteConnection, string | undefined>;
@@ -180,8 +188,8 @@ function validateName(name: string): InviteNameError | null {
   return null;
 }
 
-function sameExpiry(a: InviteExpiry | null, b: InviteExpiry | null): boolean {
-  return a === b || (a !== null && b !== null && a.unit === b.unit && a.count === b.count);
+function sameExpiry(a: InviteExpiry, b: InviteExpiry): boolean {
+  return a.unit === b.unit && a.count === b.count;
 }
 
 export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): InviteFormModel {
@@ -196,12 +204,9 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     shownConnection: null,
     currentAccountId: seed.currentAccountId,
     endpoints: seed.endpoints,
-    step: "form",
+    phase: { step: "form" },
     nameError: null,
     submitError: null,
-    submitted: null,
-    link: null,
-    expiresAtMs: null,
   };
 
   /**
@@ -230,7 +235,8 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
 
   function derive(current: Inputs): InviteFormState {
     const available = availableConnections(current.endpoints);
-    const { submitted } = current;
+    const { phase } = current;
+    const submitted = phase.step === "form" ? null : phase.submitted;
     const resolved = submitted
       ? { connection: submitted.connection, lost: null }
       : resolveConnection(current, available);
@@ -246,9 +252,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       current.endpoints.relayPairingUrl === null;
     const loading =
       current.endpoints === null || (needsCurrentAccount && current.currentAccountId === null);
-    const timeLeftMs = current.expiresAtMs === null ? null : current.expiresAtMs - now();
-    return {
-      step: current.step,
+    const fields: InviteFormFields = {
       loading,
       audience,
       name,
@@ -262,10 +266,16 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
       recipient: submitted ? submitted.recipient : recipientOf(audience, name),
       nameError: current.nameError,
       submitError: current.submitError,
-      canSubmit: current.step === "form" && !loading && connection !== null && !relayIsOff,
-      link: current.link,
-      expiry: timeLeftMs === null ? null : describeInviteExpiry(timeLeftMs),
-      expired: timeLeftMs !== null && timeLeftMs <= 0,
+      canSubmit: phase.step === "form" && !loading && connection !== null && !relayIsOff,
+    };
+    if (phase.step !== "share") return { ...fields, step: phase.step };
+    const timeLeftMs = phase.expiresAtMs - now();
+    return {
+      ...fields,
+      step: "share",
+      link: phase.link,
+      expiry: describeInviteExpiry(timeLeftMs),
+      expired: timeLeftMs <= 0,
     };
   }
 
@@ -326,7 +336,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     };
     const request = buildRequest(submitted);
     if (request === null) return;
-    publish({ step: "creating", submitted, submitError: null, nameError: null });
+    publish({ phase: { step: "creating", submitted }, submitError: null, nameError: null });
     try {
       const created = await deps.createInvitation(request);
       const link = inputs.endpoints
@@ -334,18 +344,17 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
         : undefined;
       if (link === undefined) {
         // The address went away while the invite was made. The unused invite expires on its own.
-        publish({ step: "form", submitted: null, submitError: { kind: "noLink" } });
+        publish({ phase: { step: "form" }, submitError: { kind: "noLink" } });
         return;
       }
       // The daemon's two timestamps share one clock, so their difference is the invite's lifetime
       // whatever this device's clock says. It is counted from now, when the invite arrived.
       const lifetimeMs =
         Date.parse(created.invitation.expiresAt) - Date.parse(created.invitation.createdAt);
-      publish({ step: "share", link, expiresAtMs: now() + lifetimeMs });
+      publish({ phase: { step: "share", submitted, link, expiresAtMs: now() + lifetimeMs } });
     } catch (error) {
       publish({
-        step: "form",
-        submitted: null,
+        phase: { step: "form" },
         submitError: { kind: "failed", message: messageOf(error) },
       });
     }
@@ -353,7 +362,7 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
 
   /** Edits count only while the form is open; the creating and share steps describe what was sent. */
   function editForm(next: Partial<Inputs>): void {
-    if (inputs.step === "form") publish(next);
+    if (inputs.phase.step === "form") publish(next);
   }
 
   return {
@@ -376,14 +385,15 @@ export function openInviteForm(seed: InviteFormSeed, deps: InviteFormDeps): Invi
     },
     submit,
     refresh() {
-      if (inputs.step !== "share") return;
+      if (inputs.phase.step !== "share" || state.step !== "share") return;
       const next = derive(inputs);
+      if (next.step !== "share") return;
       if (next.expired === state.expired && sameExpiry(next.expiry, state.expiry)) return;
       publish({});
     },
     startOver() {
-      if (inputs.step !== "share") return;
-      publish({ step: "form", submitted: null, link: null, expiresAtMs: null, submitError: null });
+      if (inputs.phase.step !== "share") return;
+      publish({ phase: { step: "form" }, submitError: null });
     },
   };
 }

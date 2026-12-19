@@ -2150,6 +2150,8 @@ export const zhCN: TranslationResources = {
       connectionLost: "{{connection}}已不可用。请选择其他连接。",
       shareHint: "用 Paseo 扫描，或打开链接",
       shareHintNamed: "{{name}}可以用 Paseo 扫描，或打开链接",
+      shareHintAddress: "用 Paseo 扫描，或将链接粘贴到“添加主机”",
+      shareHintAddressNamed: "{{name}}可以用 Paseo 扫描，或将链接粘贴到“添加主机”",
       expiresMinutes: "一次性 · {{count}} 分钟后过期",
       expiresHours: "一次性 · {{count}} 小时后过期",
       expiresDays: "一次性 · {{count}} 天后过期",

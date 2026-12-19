@@ -2181,6 +2181,9 @@ export const ko: TranslationResources = {
       connectionLost: "{{connection}}을(를) 더 이상 사용할 수 없습니다. 다른 연결을 선택하세요.",
       shareHint: "Paseo로 스캔하거나 링크를 여세요",
       shareHintNamed: "{{name}}님이 Paseo로 스캔하거나 링크를 열 수 있습니다",
+      shareHintAddress: "Paseo로 스캔하거나 링크를 호스트 추가에 붙여넣으세요",
+      shareHintAddressNamed:
+        "{{name}}님이 Paseo로 스캔하거나 링크를 호스트 추가에 붙여넣을 수 있습니다",
       expiresMinutes: "1회용 · {{count}}분 후 만료",
       expiresHours: "1회용 · {{count}}시간 후 만료",
       expiresDays: "1회용 · {{count}}일 후 만료",

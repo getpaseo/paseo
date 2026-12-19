@@ -2185,6 +2185,8 @@ export const en = {
       connectionLost: "{{connection}} is no longer available. Choose another connection.",
       shareHint: "Scan this with Paseo or open the link",
       shareHintNamed: "{{name}} can scan this with Paseo or open the link",
+      shareHintAddress: "Scan this with Paseo or paste the link into Add host",
+      shareHintAddressNamed: "{{name}} can scan this with Paseo or paste the link into Add host",
       expiresMinutes: "Single-use · Expires in {{count}}m",
       expiresHours: "Single-use · Expires in {{count}}h",
       expiresDays: "Single-use · Expires in {{count}}d",

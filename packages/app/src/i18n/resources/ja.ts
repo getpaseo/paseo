@@ -2177,6 +2177,9 @@ export const ja: TranslationResources = {
       connectionLost: "{{connection}}は利用できなくなりました。別の接続を選んでください。",
       shareHint: "Paseoでスキャンするか、リンクを開いてください",
       shareHintNamed: "{{name}}はPaseoでスキャンするか、リンクを開けます",
+      shareHintAddress: "Paseoでスキャンするか、リンクを「ホストを追加」に貼り付けてください",
+      shareHintAddressNamed:
+        "{{name}}はPaseoでスキャンするか、リンクを「ホストを追加」に貼り付けられます",
       expiresMinutes: "1回限り · {{count}}分後に期限切れ",
       expiresHours: "1回限り · {{count}}時間後に期限切れ",
       expiresDays: "1回限り · {{count}}日後に期限切れ",

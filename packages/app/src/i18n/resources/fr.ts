@@ -2226,6 +2226,9 @@ export const fr: TranslationResources = {
       connectionLost: "{{connection}} n'est plus disponible. Choisissez une autre connexion.",
       shareHint: "Scannez ceci avec Paseo ou ouvrez le lien",
       shareHintNamed: "{{name}} peut scanner ceci avec Paseo ou ouvrir le lien",
+      shareHintAddress: "Scannez ceci avec Paseo ou collez le lien dans Ajouter un hôte",
+      shareHintAddressNamed:
+        "{{name}} peut scanner ceci avec Paseo ou coller le lien dans Ajouter un hôte",
       expiresMinutes: "Usage unique · Expire dans {{count}} min",
       expiresHours: "Usage unique · Expire dans {{count}} h",
       expiresDays: "Usage unique · Expire dans {{count}} j",

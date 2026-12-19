@@ -211,9 +211,10 @@ describe("what the creating and share steps describe", () => {
   it("sends one request when submitted twice", async () => {
     const harness = openForm();
     const first = harness.model.submit();
-    await harness.model.submit();
+    const second = harness.model.submit();
+    expect(harness.requests).toHaveLength(1);
     harness.settle({ lifetimeMs: INVITE_EXPIRES_IN_MS });
-    await first;
+    await Promise.all([first, second]);
     expect(harness.requests).toHaveLength(1);
   });
 });
@@ -277,18 +278,18 @@ describe("connections", () => {
     });
     harness.model.setConnection("direct");
     await submitAndShare(harness);
-    expect(harness.model.getState().link).toBe(linkOver({ direct: LAN }));
+    expect(harness.model.getState()).toMatchObject({ link: linkOver({ direct: LAN }) });
   });
 
   it("hands out the link of the chosen connection", async () => {
     const relay = openForm();
     await submitAndShare(relay);
-    expect(relay.model.getState().link).toBe(linkOver({ relay: true }));
+    expect(relay.model.getState()).toMatchObject({ link: linkOver({ relay: true }) });
 
     const tailscale = openForm();
     tailscale.model.setConnection("tailscale");
     await submitAndShare(tailscale);
-    expect(tailscale.model.getState().link).toBe(linkOver({ direct: TAILNET }));
+    expect(tailscale.model.getState()).toMatchObject({ link: linkOver({ direct: TAILNET }) });
   });
 
   it("ignores a connection the host does not offer", () => {
@@ -379,7 +380,6 @@ describe("a connection that goes away while the form is open", () => {
     expect(harness.model.getState()).toMatchObject({
       step: "form",
       submitError: { kind: "noLink" },
-      link: null,
     });
   });
 });
@@ -414,7 +414,7 @@ describe("how long the invite lasts", () => {
 
     harness.clock.now += 4 * 60_000;
     harness.model.refresh();
-    expect(harness.model.getState().expiry).toEqual({ unit: "minutes", count: 6 });
+    expect(harness.model.getState()).toMatchObject({ expiry: { unit: "minutes", count: 6 } });
 
     harness.clock.now += 6 * 60_000;
     harness.model.refresh();
@@ -457,9 +457,6 @@ describe("how long the invite lasts", () => {
     harness.model.startOver();
     expect(harness.model.getState()).toMatchObject({
       step: "form",
-      link: null,
-      expiry: null,
-      expired: false,
       canSubmit: true,
     });
   });

@@ -2187,6 +2187,8 @@ export const ar: TranslationResources = {
       connectionLost: "{{connection}} لم يعد متاحًا. اختر اتصالًا آخر.",
       shareHint: "امسح هذا بتطبيق Paseo أو افتح الرابط",
       shareHintNamed: "يمكن لـ {{name}} مسح هذا بتطبيق Paseo أو فتح الرابط",
+      shareHintAddress: "امسح هذا بتطبيق Paseo أو الصق الرابط في «أضف مضيفًا»",
+      shareHintAddressNamed: "يمكن لـ {{name}} مسح هذا بتطبيق Paseo أو لصق الرابط في «أضف مضيفًا»",
       expiresMinutes: "استخدام واحد · تنتهي خلال {{count}} د",
       expiresHours: "استخدام واحد · تنتهي خلال {{count}} س",
       expiresDays: "استخدام واحد · تنتهي خلال {{count}} يوم",

@@ -69,14 +69,14 @@ test("lists connected clients with scopes and creates a relay invite from Pair o
 
     await openPairOrInviteSheet(page);
     await createInviteForMyDevice(page);
-    await expectPairingOffer(page);
+    await expectPairingOffer(page, daemon);
     await closePairOrInviteSheet(page);
 
     await test.step("keeps the pairing QR code inside its compact tile", async () => {
       await page.setViewportSize({ width: 320, height: 568 });
       await openPairOrInviteSheet(page);
       await createInviteForMyDevice(page);
-      await expectPairingOffer(page);
+      await expectPairingOffer(page, daemon);
       await expectCompletePairingQr(page);
     });
   } finally {
@@ -98,7 +98,7 @@ test("turns relay on from Pair or invite and creates an invite", async ({ page }
     await openPairOrInviteSheet(page);
     await enableRelayInPairOrInvite(page);
     await createInviteForMyDevice(page);
-    await expectPairingOffer(page);
+    await expectPairingOffer(page, daemon);
     await closePairOrInviteSheet(page);
   } finally {
     await daemon.close();

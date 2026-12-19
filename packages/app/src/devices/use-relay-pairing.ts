@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { canManageDaemon } from "@/devices/can-manage-access";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
 import { useFetchQuery } from "@/data/query";
-import { daemonConfigQueryKey } from "@/data/daemon-config";
+import { patchDaemonConfig } from "@/data/daemon-config";
 import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 
@@ -41,8 +41,12 @@ export function useRelayPairing(serverId: string) {
         throw new Error(t("pairing.device.updateRequired"));
       }
       if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      const result = await client.patchDaemonConfig({ relay: { enabled: true } });
-      queryClient.setQueryData(daemonConfigQueryKey(serverId), result.config);
+      await patchDaemonConfig({
+        client,
+        queryClient,
+        serverId,
+        patch: { relay: { enabled: true } },
+      });
       return pairingQuery.refetch({ throwOnError: true });
     },
   });

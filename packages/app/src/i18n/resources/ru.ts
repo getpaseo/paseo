@@ -2206,6 +2206,9 @@ export const ru: TranslationResources = {
       connectionLost: "{{connection}} больше недоступно. Выберите другое подключение.",
       shareHint: "Отсканируйте это в Paseo или откройте ссылку",
       shareHintNamed: "{{name}} может отсканировать это в Paseo или открыть ссылку",
+      shareHintAddress: "Отсканируйте это в Paseo или вставьте ссылку в «Добавить хост»",
+      shareHintAddressNamed:
+        "{{name}} может отсканировать это в Paseo или вставить ссылку в «Добавить хост»",
       expiresMinutes: "Одноразовое · Истекает через {{count}} мин",
       expiresHours: "Одноразовое · Истекает через {{count}} ч",
       expiresDays: "Одноразовое · Истекает через {{count}} д",

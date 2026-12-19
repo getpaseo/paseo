@@ -135,7 +135,7 @@ function PairOrInviteSheet({
       desktopMaxWidth={480}
       testID="pair-or-invite-sheet"
     >
-      {sharing ? (
+      {state.step === "share" ? (
         <ShareStep model={model} state={state} />
       ) : (
         <FormStep form={form} onSubmit={handleCreate} />
@@ -357,10 +357,15 @@ function connectionLabel(connection: InviteConnection, t: TFunction): string {
   }
 }
 
-function ShareStep({ model, state }: { model: InviteFormModel; state: InviteFormState }) {
+function ShareStep({
+  model,
+  state,
+}: {
+  model: InviteFormModel;
+  state: Extract<InviteFormState, { step: "share" }>;
+}) {
   const { t } = useTranslation();
   const { link, expiry, expired, recipient } = state;
-  if (!link || !expiry) return null;
   if (expired) {
     return (
       <View style={styles.share}>
@@ -382,9 +387,19 @@ function ShareStep({ model, state }: { model: InviteFormModel; state: InviteForm
       </View>
     );
   }
-  const hint = recipient
-    ? t("devices.invite.shareHintNamed", { name: recipient })
-    : t("devices.invite.shareHint");
+  // Relay hands out a web link. Direct and Tailscale hand out a host address, which only Add host
+  // understands.
+  const opensAsLink = state.connection === "relay";
+  let hint: string;
+  if (opensAsLink) {
+    hint = recipient
+      ? t("devices.invite.shareHintNamed", { name: recipient })
+      : t("devices.invite.shareHint");
+  } else {
+    hint = recipient
+      ? t("devices.invite.shareHintAddressNamed", { name: recipient })
+      : t("devices.invite.shareHintAddress");
+  }
   return (
     <View style={styles.share}>
       <Text style={styles.hint}>{hint}</Text>

@@ -12,6 +12,7 @@ import { expectAppRoute } from "./route-assertions";
 import { wsRoutePatternForPort } from "./daemon-port";
 import { decodeWsTextFrame } from "./ws-frames";
 import { goToSetupStep, showSetupAgainFromSettings } from "./onboarding";
+import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
 interface PairingHostInput {
@@ -564,9 +565,14 @@ export async function createInviteForMyDevice(page: Page): Promise<void> {
   await expect(page.getByRole("button", { name: "Done", exact: true })).toBeVisible();
 }
 
-export async function expectPairingOffer(page: Page): Promise<void> {
+/** The shared link opens Paseo paired to this host and carries the invite the host just made. */
+export async function expectPairingOffer(page: Page, host: { serverId: string }): Promise<void> {
   await expect(page.getByRole("img", { name: "Pairing QR code" })).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Pairing link" })).toHaveValue(/#offer=/);
+  const link = page.getByRole("textbox", { name: "Pairing link" });
+  await expect(link).toHaveValue(/#offer=/);
+  const offer = parseConnectionOfferFromUrl(await link.inputValue());
+  expect(offer?.serverId).toBe(host.serverId);
+  expect(offer?.invite).toBeTruthy();
   await expect(page.getByTestId("pair-or-invite-expiry")).toHaveText(/Expires in \d+m/);
   await expect(page.getByRole("button", { name: "Copy", exact: true })).toBeVisible();
 }
@@ -574,6 +580,11 @@ export async function expectPairingOffer(page: Page): Promise<void> {
 export async function cancelPairOrInviteSheet(page: Page): Promise<void> {
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(page.getByRole("button", { name: "Create invite", exact: true })).toHaveCount(0);
+}
+
+/** Cancelling must not leave an invite behind: pending invites are listed under Shared access. */
+export async function expectNoPendingInvites(page: Page): Promise<void> {
+  await expect(page.getByText("Shared access", { exact: true })).toHaveCount(0);
 }
 
 export async function closePairOrInviteSheet(page: Page): Promise<void> {

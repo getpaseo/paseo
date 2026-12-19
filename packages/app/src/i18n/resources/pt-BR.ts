@@ -2194,6 +2194,8 @@ export const ptBR: TranslationResources = {
       connectionLost: "{{connection}} não está mais disponível. Escolha outra conexão.",
       shareHint: "Escaneie com o Paseo ou abra o link",
       shareHintNamed: "{{name}} pode escanear com o Paseo ou abrir o link",
+      shareHintAddress: "Escaneie com o Paseo ou cole o link em Adicionar host",
+      shareHintAddressNamed: "{{name}} pode escanear com o Paseo ou colar o link em Adicionar host",
       expiresMinutes: "Uso único · Expira em {{count}} min",
       expiresHours: "Uso único · Expira em {{count}} h",
       expiresDays: "Uso único · Expira em {{count}} d",

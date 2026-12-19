@@ -67,9 +67,12 @@ export function useInviteEndpoints(serverId: string): {
   // A query that cannot run (the host is not connected) is not one worth waiting for.
   const waitingOnRelay =
     supportsPairingRpc && pairingQuery.isPending && pairingQuery.fetchStatus !== "idle";
-  const waitingOnStatus = statusQuery.isPending && statusQuery.fetchStatus !== "idle";
+  // The listeners change while the sheet is closed (Tailscale on Devices, a restart), so the
+  // answer cached from the last open is never offered: the form waits for this open's read, and a
+  // read that failed leaves no addresses rather than the stale ones.
+  const waitingOnStatus = statusQuery.isFetching;
   const offer = pairingQuery.data;
-  const status = statusQuery.data;
+  const status = statusQuery.isError ? undefined : statusQuery.data;
 
   const endpoints = useMemo<InviteEndpoints | null>(() => {
     if (waitingOnRelay || waitingOnStatus) return null;
