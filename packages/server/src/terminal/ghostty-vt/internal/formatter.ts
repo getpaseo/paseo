@@ -11,8 +11,6 @@ const decoder = new TextDecoder();
 export interface ReplayRequest {
   /** History lines to include above the screen; all of it when omitted. */
   readonly scrollbackLines?: number;
-  /** Applies the owner's scrollback limits to the scratch terminal used for alternate-screen replay. */
-  readonly configureScratch: (scratch: number) => void;
   /** Appended after the screen, e.g. the cursor shape, so the caller never copies the replay. */
   readonly suffix?: string;
 }
@@ -33,7 +31,7 @@ export function formatReplay(
   ) {
     // The formatter only sees the active screen. Rebuild the primary screen, and its
     // history, from a copy of the terminal, then let the live alternate screen follow.
-    withPrimaryScreen(runtime, terminal, request.configureScratch, (primary) => {
+    withPrimaryScreen(runtime, terminal, (primary) => {
       parts.push(formatScreen(runtime, primary, request.scrollbackLines));
     });
   }
@@ -45,16 +43,12 @@ export function formatReplay(
 }
 
 /** History lines of the primary screen, also while the alternate screen is active. */
-export function countPrimaryHistory(
-  runtime: GhosttyRuntime,
-  terminal: number,
-  configureScratch: (scratch: number) => void,
-): number {
+export function countPrimaryHistory(runtime: GhosttyRuntime, terminal: number): number {
   const { data } = runtime.abi;
   if (runtime.getEnum(terminal, data.ACTIVE_SCREEN, "screen") === runtime.abi.screen.PRIMARY) {
     return runtime.getU32(terminal, data.SCROLLBACK_ROWS, "scrollback rows");
   }
-  return withPrimaryScreen(runtime, terminal, configureScratch, (primary) =>
+  return withPrimaryScreen(runtime, terminal, (primary) =>
     runtime.getU32(primary, data.SCROLLBACK_ROWS, "scrollback rows"),
   );
 }
@@ -73,12 +67,10 @@ function leaveAlternateScreen(runtime: GhosttyRuntime, terminal: number): string
 function withPrimaryScreen<T>(
   runtime: GhosttyRuntime,
   terminal: number,
-  configureScratch: (scratch: number) => void,
   body: (primary: number) => T,
 ): T {
   const scratch = runtime.cloneTerminal(terminal);
   try {
-    configureScratch(scratch);
     runtime.write(scratch, leaveAlternateScreen(runtime, terminal));
     return body(scratch);
   } finally {

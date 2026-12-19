@@ -147,7 +147,8 @@ describe("ghostty replay seen through xterm.js matches xterm.js", () => {
       for (let col = 0; col < COLS; col++) {
         const expected = reference.rows[screenStart + row][col];
         const actual = replayed.rows[replayed.rows.length - ROWS + row][col];
-        if (expected.char === " ") {
+        // Blank cells only matter where a background shows.
+        if (expected.char === " " && expected.bg === "0:-1") {
           continue;
         }
         expect(sameColors(actual), `cell ${row},${col}`).toEqual(sameColors(expected));

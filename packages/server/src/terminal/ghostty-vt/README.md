@@ -28,7 +28,7 @@ command's output or writing the unsolicited scheme report belongs to the caller.
   JS import. `--check` verifies it still matches the generator.
 
 Struct layouts and enum values are read from `ghostty_type_json()` at load time (`internal/abi.ts`),
-so upgrading the pinned version surfaces a changed ABI as an error instead of a wrong offset.
+so upgrading the pinned version surfaces a renamed type, field or enum value as an error instead of a wrong offset. A field that keeps its name but changes width is not caught at load time: check the 2-byte device attribute features and the 4-byte feature count in `internal/runtime.ts` against the new header.
 
 ## Behavior to know about
 

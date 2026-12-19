@@ -158,9 +158,7 @@ export class GhosttyVtTerminal {
   getRetainedHistoryLines(): number {
     return this.read(() => {
       const { runtime, handle } = this.session;
-      return countPrimaryHistory(runtime, handle, (scratch) =>
-        this.configureScrollback(runtime, scratch),
-      );
+      return countPrimaryHistory(runtime, handle);
     });
   }
 
@@ -171,7 +169,6 @@ export class GhosttyVtTerminal {
       const style = this.cursorStyle.style;
       return formatReplay(runtime, handle, {
         scrollbackLines: options.scrollbackLines,
-        configureScratch: (scratch) => this.configureScrollback(runtime, scratch),
         suffix: style === undefined ? undefined : `\x1b[${style} q`,
       });
     });
@@ -274,10 +271,12 @@ export class GhosttyVtTerminal {
   // ---- session ---------------------------------------------------------------
 
   private createSession(): Session {
-    const runtime = new GhosttyRuntime(this.modules, this.handlers);
+    const runtime = new GhosttyRuntime(this.modules, this.handlers, {
+      lines: this.options.scrollbackLines ?? DEFAULT_SCROLLBACK_LINES,
+      maxBytes: this.options.scrollbackMaxBytes ?? DEFAULT_SCROLLBACK_MAX_BYTES,
+    });
     const handle = runtime.createTerminal(this.cols, this.rows);
     const { option } = runtime.abi;
-    this.configureScrollback(runtime, handle);
     // The official WASM build compiles Kitty graphics out (setting the image storage
     // limit returns UNSUPPORTED), so images are never stored and cost no memory.
     runtime.setBoolOption(
@@ -295,29 +294,7 @@ export class GhosttyVtTerminal {
       UNKNOWN_OSC_MAX_BYTES,
       "unknown max bytes",
     );
-    runtime.setCallback(handle, option.WRITE_PTY, "write_pty", "write_pty");
-    runtime.setCallback(handle, option.TITLE_CHANGED, "title_changed", "title_changed");
-    runtime.setCallback(handle, option.UNKNOWN_SEQUENCE, "unknown_sequence", "unknown_sequence");
-    runtime.setCallback(handle, option.DEVICE_ATTRIBUTES, "device_attributes", "device_attributes");
-    runtime.setCallback(handle, option.COLOR_SCHEME, "color_scheme", "color_scheme");
-    runtime.setCallback(handle, option.RESET, "reset", "reset");
     return { runtime, handle };
-  }
-
-  private configureScrollback(runtime: GhosttyRuntime, handle: number): void {
-    const { option } = runtime.abi;
-    runtime.setU32Option(
-      handle,
-      option.SCROLLBACK_MAX_LINES,
-      this.options.scrollbackLines ?? DEFAULT_SCROLLBACK_LINES,
-      "scrollback max lines",
-    );
-    runtime.setU32Option(
-      handle,
-      option.SCROLLBACK_MAX_BYTES,
-      this.options.scrollbackMaxBytes ?? DEFAULT_SCROLLBACK_MAX_BYTES,
-      "scrollback max bytes",
-    );
   }
 
   private applyColors(runtime: GhosttyRuntime, handle: number): void {

@@ -51,6 +51,22 @@ export interface GhosttyCompiledModules {
   readonly abi: GhosttyAbi;
 }
 
+/** Limits on the history every terminal this runtime creates or clones retains. */
+export interface GhosttyScrollbackLimits {
+  readonly lines: number;
+  readonly maxBytes: number;
+}
+
+// The terminal option that carries each callback.
+const CALLBACK_OPTION: Record<CallbackName, keyof GhosttyAbi["option"]> = {
+  write_pty: "WRITE_PTY",
+  title_changed: "TITLE_CHANGED",
+  unknown_sequence: "UNKNOWN_SEQUENCE",
+  device_attributes: "DEVICE_ATTRIBUTES",
+  color_scheme: "COLOR_SCHEME",
+  reset: "RESET",
+};
+
 export interface DeviceAttributesReply {
   conformanceLevel: number;
   features: readonly number[];
@@ -147,7 +163,11 @@ export class GhosttyRuntime {
   private pendingCallbackError: unknown;
   private callDepth = 0;
 
-  constructor(compiled: GhosttyCompiledModules, handlers: GhosttyCallbackHandlers) {
+  constructor(
+    compiled: GhosttyCompiledModules,
+    handlers: GhosttyCallbackHandlers,
+    private readonly scrollback: GhosttyScrollbackLimits,
+  ) {
     this.abi = compiled.abi;
     const instance = new WebAssembly.Instance(compiled.vt, {});
     this.fn = bindFunctions(instance.exports);
@@ -334,10 +354,37 @@ export class GhosttyRuntime {
     }
   }
 
+  /** A terminal with this runtime's scrollback limits whose callbacks call the handlers. */
   createTerminal(cols: number, rows: number): number {
-    return this.takeHandle(
+    const terminal = this.takeHandle(
       (slot) => this.fn.ghostty_terminal_new(0, slot, cols, rows),
       "terminal_new",
+    );
+    this.applyScrollbackLimits(terminal);
+    for (const name of CALLBACK_NAMES) {
+      this.setOption(
+        terminal,
+        this.abi.option[CALLBACK_OPTION[name]],
+        this.callbackIndex[name],
+        name,
+      );
+    }
+    return terminal;
+  }
+
+  private applyScrollbackLimits(terminal: number): void {
+    const { option } = this.abi;
+    this.setU32Option(
+      terminal,
+      option.SCROLLBACK_MAX_LINES,
+      this.scrollback.lines,
+      "scrollback max lines",
+    );
+    this.setU32Option(
+      terminal,
+      option.SCROLLBACK_MAX_BYTES,
+      this.scrollback.maxBytes,
+      "scrollback max bytes",
     );
   }
 
@@ -408,11 +455,6 @@ export class GhosttyRuntime {
       this.view.setUint8(pointer + modeConfig.value, value ? 1 : 0);
       this.setOption(terminal, this.abi.option.MODE_DEFAULT, pointer, `mode ${mode}`);
     });
-  }
-
-  /** Installs a callback by name, or clears it. */
-  setCallback(terminal: number, option: number, name: CallbackName | null, what: string): void {
-    this.setOption(terminal, option, name === null ? 0 : this.callbackIndex[name], what);
   }
 
   private get(terminal: number, data: number, out: number, what: string): void {
@@ -548,7 +590,11 @@ export class GhosttyRuntime {
 
   // ---- snapshot --------------------------------------------------------------
 
-  /** Copies the whole terminal, both screens, into a new terminal in this instance. */
+  /**
+   * Copies the whole terminal, both screens, into a new terminal in this instance. The
+   * copy has no callbacks and carries this runtime's scrollback limits, which a snapshot
+   * does not preserve.
+   */
   cloneTerminal(terminal: number): number {
     const { pointer, length } = this.withBuffer(8, (slots) => {
       this.check(
@@ -566,10 +612,12 @@ export class GhosttyRuntime {
         "snapshot_decoder_new",
       );
       try {
-        return this.takeHandle(
+        const clone = this.takeHandle(
           (slot) => this.fn.ghostty_snapshot_decoder_decode(snapshotDecoder, slot),
           "snapshot_decode",
         );
+        this.applyScrollbackLimits(clone);
+        return clone;
       } finally {
         this.fn.ghostty_snapshot_decoder_free(snapshotDecoder);
       }
