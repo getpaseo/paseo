@@ -42,6 +42,13 @@ async function listDeclarationFiles(directory: string): Promise<string[]> {
   return nested.flat();
 }
 
+async function typeCheck(tsconfigPath: string, cwd: string) {
+  return run(process.execPath, [tscBin, "-p", tsconfigPath], { cwd }).then(
+    () => ({ exitCode: 0, output: "" }),
+    (error: { code: number; stdout: string }) => ({ exitCode: error.code, output: error.stdout }),
+  );
+}
+
 function packageNameOf(specifier: string): string {
   const [scope, name] = specifier.split("/");
   return specifier.startsWith("@") ? `${scope}/${name}` : scope;
@@ -141,14 +148,7 @@ describe("published @getpaseo/protocol declarations", () => {
       }),
     );
 
-    const result = await run(process.execPath, [tscBin, "-p", "tsconfig.json"], {
-      cwd: consumer,
-    }).then(
-      () => ({ exitCode: 0, output: "" }),
-      (error: { code: number; stdout: string }) => ({ exitCode: error.code, output: error.stdout }),
-    );
-
-    expect(result).toEqual({ exitCode: 0, output: "" });
+    expect(await typeCheck("tsconfig.json", consumer)).toEqual({ exitCode: 0, output: "" });
   });
 
   it("declare the same validator contract as zod-aot's CompiledSchema", async () => {
@@ -183,17 +183,10 @@ describe("published @getpaseo/protocol declarations", () => {
         }),
       );
 
-      const result = await run(process.execPath, [tscBin, "-p", join(checkDir, "tsconfig.json")], {
-        cwd: protocolRoot,
-      }).then(
-        () => ({ exitCode: 0, output: "" }),
-        (error: { code: number; stdout: string }) => ({
-          exitCode: error.code,
-          output: error.stdout,
-        }),
-      );
-
-      expect(result).toEqual({ exitCode: 0, output: "" });
+      expect(await typeCheck(join(checkDir, "tsconfig.json"), protocolRoot)).toEqual({
+        exitCode: 0,
+        output: "",
+      });
     } finally {
       await rm(checkDir, { recursive: true, force: true });
     }
