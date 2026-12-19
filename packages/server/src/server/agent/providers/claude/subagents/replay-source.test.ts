@@ -747,3 +747,380 @@ it("awaits image materialization before publishing replay observations", async (
   expect(source).toBeTruthy();
   expect(await readFile(fileURLToPath(source!))).toEqual(bytes);
 });
+
+describe("observeReplaySubagents indexed resolution equivalence", () => {
+  interface BaselineParentLink {
+    id: string;
+    toolCallId: string;
+    status: "completed" | "failed" | "canceled" | "running" | null;
+  }
+
+  function baselineResolveParentLink(
+    subagent: { agentId: string; meta: { toolUseId?: string } | null },
+    parent: ClaudeReplayParentFacts,
+  ): BaselineParentLink | null {
+    const metaToolUseId = subagent.meta?.toolUseId?.trim();
+    const toolCallId =
+      metaToolUseId && parent.toolCalls.has(metaToolUseId)
+        ? metaToolUseId
+        : parent.linksByAgentId.get(subagent.agentId)?.toolCallId;
+    if (!toolCallId || !parent.toolCalls.has(toolCallId)) return null;
+    const status = parent.outcomesByToolCallId.get(toolCallId)?.status ?? null;
+    return { id: toolCallId, toolCallId, status };
+  }
+
+  function baselineResolveReplayOwner(
+    subagent: { agentId: string; meta: { toolUseId?: string } | null },
+    rootParent: ClaudeReplayParentFacts,
+    resolvedParents: ReadonlyMap<string, ClaudeReplayParentFacts>,
+  ): { ownerId?: string; parent: ClaudeReplayParentFacts; link: BaselineParentLink } | null {
+    const rootLink = baselineResolveParentLink(subagent, rootParent);
+    if (rootLink) return { parent: rootParent, link: rootLink };
+    for (const [ownerId, parent] of resolvedParents) {
+      const link = baselineResolveParentLink(subagent, parent);
+      if (link) return { ownerId, parent, link };
+    }
+    return null;
+  }
+
+  /** Reference implementation of the pre-optimization backwards-sweep algorithm. */
+  async function baselineObserveReplaySubagents(input: {
+    subagents: Parameters<typeof observeReplaySubagents>[0]["subagents"];
+    parent: ClaudeReplayParentFacts;
+    convertEntry: Parameters<typeof observeReplaySubagents>[0]["convertEntry"];
+  }) {
+    const observations: SubagentObservation[] = [];
+    const toolOwners = new Map<string, string>();
+    const restored: Array<{
+      taskId: string;
+      id: string;
+      presentation: { title?: string };
+    }> = [];
+    const unresolved = [...input.subagents].sort(
+      (left, right) => (left.meta?.spawnDepth ?? 1) - (right.meta?.spawnDepth ?? 1),
+    );
+    const resolvedParents = new Map<string, ClaudeReplayParentFacts>();
+
+    let madeProgress = true;
+    while (unresolved.length > 0 && madeProgress) {
+      madeProgress = false;
+      for (let index = unresolved.length - 1; index >= 0; index--) {
+        const subagent = unresolved[index];
+        if (!subagent) continue;
+        const resolved = baselineResolveReplayOwner(subagent, input.parent, resolvedParents);
+        if (!resolved) continue;
+        const { ownerId, parent, link } = resolved;
+
+        // Delegate single-subagent observation by invoking observeReplaySubagents on a 1-element
+        // slice against the resolved parent, then attach parentSubagentId to match baseline.
+        const single = await observeReplaySubagents({
+          subagents: [{ ...subagent, parentFacts: undefined }],
+          parent,
+          convertEntry: input.convertEntry,
+        });
+        for (const obs of single.observations) {
+          if (obs.kind === "declared" && ownerId) {
+            observations.push({ ...obs, parentSubagentId: ownerId });
+          } else {
+            observations.push(obs);
+          }
+        }
+        for (const [toolId, subId] of single.toolOwners) {
+          toolOwners.set(toolId, subId);
+        }
+        for (const r of single.restored) {
+          restored.push(r);
+        }
+        if (subagent.parentFacts) resolvedParents.set(link.id, subagent.parentFacts);
+        unresolved.splice(index, 1);
+        madeProgress = true;
+      }
+    }
+    return { observations, toolOwners, restored };
+  }
+
+  async function expectMatchesBaseline(input: {
+    subagents: Parameters<typeof observeReplaySubagents>[0]["subagents"];
+    parent: ClaudeReplayParentFacts;
+  }) {
+    const convertEntry = () => [];
+    const actual = await observeReplaySubagents({ ...input, convertEntry });
+    const expected = await baselineObserveReplaySubagents({ ...input, convertEntry });
+    expect(actual.observations).toEqual(expected.observations);
+    expect([...actual.toolOwners.entries()]).toEqual([...expected.toolOwners.entries()]);
+    expect(actual.restored).toEqual(expected.restored);
+    return actual;
+  }
+
+  it("handles empty and all-ambient inputs", async () => {
+    const empty = await expectMatchesBaseline({ subagents: [], parent: emptyParent() });
+    expect(empty.observations).toEqual([]);
+    expect(empty.restored).toEqual([]);
+
+    const ambient = await expectMatchesBaseline({
+      subagents: [
+        { agentId: "amb-1", meta: { toolUseId: "missing-1", spawnDepth: 1 }, entries: [] },
+        { agentId: "amb-2", meta: null, entries: [] },
+      ],
+      parent: emptyParent(),
+    });
+    expect(ambient.observations).toEqual([]);
+  });
+
+  it("matches baseline on wide fanout with mixed meta, legacy links, and ambient sidecars", async () => {
+    const toolCalls = new Map<string, { title?: string; description?: string }>();
+    const linksByAgentId = new Map<string, { toolCallId: string }>();
+    const outcomesByToolCallId = new Map<string, { status: "completed" | "failed" }>();
+    const subagents: Array<Parameters<typeof observeReplaySubagents>[0]["subagents"][number]> = [];
+
+    for (let i = 0; i < 60; i++) {
+      const toolId = `toolu_wide_${i}`;
+      const agentId = `agent_wide_${i}`;
+      toolCalls.set(toolId, { title: `Worker-${i}`, description: `Task ${i}` });
+      outcomesByToolCallId.set(toolId, { status: i % 5 === 0 ? "failed" : "completed" });
+      if (i % 3 === 0) {
+        linksByAgentId.set(agentId, { toolCallId: toolId });
+        subagents.push({
+          agentId,
+          meta: i % 6 === 0 ? null : { toolUseId: "   ", spawnDepth: 1 },
+          entries: [
+            {
+              type: "assistant",
+              message: { content: [{ type: "tool_use", id: `nested_tool_${i}` }] },
+            },
+          ],
+        });
+      } else {
+        subagents.push({
+          agentId,
+          meta: { toolUseId: i % 4 === 0 ? `  ${toolId}  ` : toolId, spawnDepth: 1 },
+          entries: [
+            {
+              type: "assistant",
+              message: { content: [{ type: "tool_use", id: `nested_tool_${i}` }] },
+            },
+          ],
+        });
+      }
+      if (i % 4 === 0) {
+        subagents.push({
+          agentId: `ambient_${i}`,
+          meta: { toolUseId: `unlinked_${i}`, spawnDepth: (i % 3) + 1 },
+          entries: [],
+        });
+      }
+    }
+
+    const result = await expectMatchesBaseline({
+      subagents,
+      parent: { toolCalls, linksByAgentId, outcomesByToolCallId },
+    });
+    expect(result.restored).toHaveLength(60);
+    expect(result.toolOwners.size).toBe(60);
+  });
+
+  it("matches baseline on deep multi-level chains with out-of-order and inverted spawnDepth", async () => {
+    const depth = 20;
+    const rootParent: ClaudeReplayParentFacts = {
+      toolCalls: new Map([["toolu_chain_0", { title: "Level-0" }]]),
+      linksByAgentId: new Map(),
+      outcomesByToolCallId: new Map([["toolu_chain_0", { status: "completed" }]]),
+    };
+
+    const nodes: Array<Parameters<typeof observeReplaySubagents>[0]["subagents"][number]> = [];
+    for (let level = 0; level < depth; level++) {
+      const toolId = `toolu_chain_${level}`;
+      const nextToolId = `toolu_chain_${level + 1}`;
+      // Deliberately mix normal, missing, and inverted spawnDepths to exercise both
+      // same-pass (childPos < currentPos) and next-pass (childPos > currentPos) unlocking.
+      let spawnDepth: number | undefined;
+      if (level % 4 === 0) {
+        spawnDepth = depth - level;
+      } else if (level % 3 !== 0) {
+        spawnDepth = level + 1;
+      }
+      nodes.push({
+        agentId: `agent_chain_${level}`,
+        meta: { toolUseId: toolId, ...(spawnDepth !== undefined ? { spawnDepth } : {}) },
+        entries: [],
+        parentFacts:
+          level < depth - 1
+            ? {
+                toolCalls: new Map([[nextToolId, { title: `Level-${level + 1}` }]]),
+                linksByAgentId: new Map(),
+                outcomesByToolCallId: new Map([[nextToolId, { status: "completed" }]]),
+              }
+            : undefined,
+      });
+    }
+
+    // Add an orphan chain whose root is ambient (must be completely dropped).
+    nodes.push(
+      {
+        agentId: "orphan_0",
+        meta: { toolUseId: "toolu_orphan_0", spawnDepth: 1 },
+        entries: [],
+        parentFacts: {
+          toolCalls: new Map([["toolu_orphan_1", { title: "Orphan-1" }]]),
+          linksByAgentId: new Map(),
+          outcomesByToolCallId: new Map(),
+        },
+      },
+      {
+        agentId: "orphan_1",
+        meta: { toolUseId: "toolu_orphan_1", spawnDepth: 2 },
+        entries: [],
+      },
+    );
+
+    // Deterministic permutation so children appear before parents in input order.
+    const shuffled = nodes.toReversed();
+    const result = await expectMatchesBaseline({ subagents: shuffled, parent: rootParent });
+    expect(result.restored).toHaveLength(depth);
+    expect(result.restored.some((r) => r.taskId.startsWith("orphan_"))).toBe(false);
+  });
+
+  it("preserves exact tie-breaking for duplicate and ambiguous parent links", async () => {
+    const rootParent: ClaudeReplayParentFacts = {
+      toolCalls: new Map([
+        ["toolu_p1", { title: "P1" }],
+        ["toolu_p2", { title: "P2" }],
+        ["toolu_root_wins", { title: "RootWins" }],
+      ]),
+      linksByAgentId: new Map(),
+      outcomesByToolCallId: new Map(),
+    };
+
+    // P2 has higher index in sorted order (same spawnDepth=1), so P2 resolves BEFORE P1.
+    // P2 links child_ambiguous via legacy linksByAgentId; P1 links it via meta.toolUseId.
+    // Because P2 enters resolvedParents first, P2 MUST win!
+    // Also P2 has a dangling linksByAgentId entry whose toolCallId is NOT in toolCalls (must be ignored).
+    const subagents: Array<Parameters<typeof observeReplaySubagents>[0]["subagents"][number]> = [
+      {
+        agentId: "agent_p1",
+        meta: { toolUseId: "toolu_p1", spawnDepth: 1 },
+        entries: [],
+        parentFacts: {
+          toolCalls: new Map([
+            ["toolu_shared", { title: "From-P1" }],
+            ["toolu_meta_link", { title: "Meta-From-P1" }],
+            ["toolu_root_wins", { title: "Shadow-Root" }],
+            ["toolu_dangling_fallback", { title: "Valid-Fallback-P1" }],
+          ]),
+          linksByAgentId: new Map([["agent_dangling", { toolCallId: "toolu_dangling_fallback" }]]),
+          outcomesByToolCallId: new Map(),
+        },
+      },
+      {
+        agentId: "agent_p2",
+        meta: { toolUseId: "toolu_p2", spawnDepth: 1 },
+        entries: [],
+        parentFacts: {
+          toolCalls: new Map([
+            ["toolu_shared", { title: "From-P2" }],
+            ["toolu_legacy_link", { title: "Legacy-From-P2" }],
+          ]),
+          linksByAgentId: new Map([
+            ["agent_ambiguous", { toolCallId: "toolu_legacy_link" }],
+            ["agent_dangling", { toolCallId: "toolu_not_in_tool_calls" }],
+          ]),
+          outcomesByToolCallId: new Map(),
+        },
+      },
+      {
+        agentId: "agent_shared_child",
+        meta: { toolUseId: "toolu_shared", spawnDepth: 2 },
+        entries: [],
+      },
+      {
+        agentId: "agent_ambiguous",
+        meta: { toolUseId: "toolu_meta_link", spawnDepth: 2 },
+        entries: [],
+      },
+      {
+        agentId: "agent_root_wins",
+        meta: { toolUseId: "toolu_root_wins", spawnDepth: 2 },
+        entries: [],
+      },
+      {
+        agentId: "agent_dangling",
+        meta: null,
+        entries: [],
+      },
+    ];
+
+    const result = await expectMatchesBaseline({ subagents, parent: rootParent });
+    const declared = result.observations.filter((o) => o.kind === "declared");
+    expect(declared.find((d) => d.id === "toolu_shared")).toMatchObject({
+      parentSubagentId: "toolu_p2",
+      title: "From-P2",
+    });
+    expect(declared.find((d) => d.id === "toolu_legacy_link")).toMatchObject({
+      parentSubagentId: "toolu_p2",
+      title: "Legacy-From-P2",
+    });
+    expect(declared.find((d) => d.id === "toolu_root_wins")).toMatchObject({
+      title: "RootWins",
+    });
+    expect(declared.find((d) => d.id === "toolu_root_wins")?.parentSubagentId).toBeUndefined();
+    expect(declared.find((d) => d.id === "toolu_dangling_fallback")).toMatchObject({
+      parentSubagentId: "toolu_p1",
+      title: "Valid-Fallback-P1",
+    });
+  });
+
+  it("matches baseline when a duplicate ownerId overwrites parentFacts and removes a toolCall", async () => {
+    const rootParent: ClaudeReplayParentFacts = {
+      toolCalls: new Map([["toolu_dup", { title: "Dup" }]]),
+      linksByAgentId: new Map(),
+      outcomesByToolCallId: new Map(),
+    };
+
+    // Sorted order (all depth 1 except child_c at depth 2 and helper_d at depth 2):
+    // index 0: dup_b (resolves SECOND in pass 1, overwrites toolu_dup's parentFacts, removing toolu_c and adding toolu_d)
+    // index 1: dup_a (resolves FIRST in pass 1, advertises toolu_c)
+    // index 2: helper_d (resolved in pass 2 by toolu_d, advertises toolu_c)
+    // index 3: child_c (visited first in pass 2 -> cannot resolve yet because dup_b removed toolu_c; resolves in pass 3 via helper_d!)
+    const subagents: Array<Parameters<typeof observeReplaySubagents>[0]["subagents"][number]> = [
+      {
+        agentId: "dup_b",
+        meta: { toolUseId: "toolu_dup", spawnDepth: 1 },
+        entries: [],
+        parentFacts: {
+          toolCalls: new Map([["toolu_d", { title: "HelperD" }]]),
+          linksByAgentId: new Map(),
+          outcomesByToolCallId: new Map(),
+        },
+      },
+      {
+        agentId: "dup_a",
+        meta: { toolUseId: "toolu_dup", spawnDepth: 1 },
+        entries: [],
+        parentFacts: {
+          toolCalls: new Map([["toolu_c", { title: "StaleC" }]]),
+          linksByAgentId: new Map(),
+          outcomesByToolCallId: new Map(),
+        },
+      },
+      {
+        agentId: "helper_d",
+        meta: { toolUseId: "toolu_d", spawnDepth: 2 },
+        entries: [],
+        parentFacts: {
+          toolCalls: new Map([["toolu_c", { title: "FreshC" }]]),
+          linksByAgentId: new Map(),
+          outcomesByToolCallId: new Map(),
+        },
+      },
+      {
+        agentId: "child_c",
+        meta: { toolUseId: "toolu_c", spawnDepth: 2 },
+        entries: [],
+      },
+    ];
+
+    const result = await expectMatchesBaseline({ subagents, parent: rootParent });
+    const childC = result.observations.find((o) => o.kind === "declared" && o.id === "toolu_c");
+    expect(childC).toMatchObject({ parentSubagentId: "toolu_d", title: "FreshC" });
+  });
+});
