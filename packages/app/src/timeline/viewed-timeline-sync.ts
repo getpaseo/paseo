@@ -207,24 +207,15 @@ export function createTimelineReplica(input: {
 export interface TimelinePageResult {
   hasNewer: boolean;
   endCursor: { epoch: string; seq: number } | null;
-  error?: string | null;
+  outcome?: TimelineResponseOutcome;
 }
 
 export interface TimelineResponseApplyOptions {
   /**
-   * Discard an overflowing `after` page instead of committing it, because the caller will
-   * immediately supersede it with a fresh tail fetch.
+   * Discard an overflowing `after` page instead of committing it, returning `"overflow"` so the
+   * caller immediately supersedes it with a fresh tail fetch.
    */
   discardOnOverflow?: boolean;
-}
-
-function isOverflowingAfterPage(page: {
-  direction?: TimelineResponsePayload["direction"];
-  hasNewer: boolean;
-  endCursor: { epoch: string; seq: number } | null;
-  error?: string | null;
-}): boolean {
-  return page.direction === "after" && page.hasNewer && page.endCursor !== null && !page.error;
 }
 
 export type TimelineResponsePayload = Extract<
@@ -546,11 +537,11 @@ export type ViewedTimelineOwnerPorts = Omit<
 /**
  * `stale`: the page was served before a rewind this client already applied, so it can hold rows
  * that rewind retired. Nothing was applied; request the page again.
- * `discarded`: the archived chat was released while the page was in flight, or an overflowing
- * resume after-page was discarded because `fetchLatestTail` immediately supersedes it. Nothing was
- * applied.
+ * `discarded`: the archived chat was released while the page was in flight. Nothing was applied.
+ * `overflow`: an overflowing resume `after` page was skipped so the sync loop immediately
+ * supersedes it with `fetchLatestTail`. Nothing was applied.
  */
-export type TimelineResponseOutcome = "applied" | "stale" | "discarded";
+export type TimelineResponseOutcome = "applied" | "stale" | "discarded" | "overflow";
 
 export interface ViewedTimelineOwner extends ViewedTimelineSync {
   applyTimelineResponse(
@@ -689,9 +680,15 @@ export function createViewedTimelineOwner(input: {
       if (retirements.servedBefore(receivedPayload)) return "stale";
       retirements.notePage(receivedPayload);
       // An overflowing resume after-page is immediately superseded by fetchLatestTail.
-      // Discarding it keeps the cached timeline stable until the authoritative tail lands.
-      if (options?.discardOnOverflow && isOverflowingAfterPage(receivedPayload)) {
-        return "discarded";
+      // Signaling "overflow" keeps the cached timeline stable until the authoritative tail lands.
+      if (
+        options?.discardOnOverflow &&
+        receivedPayload.direction === "after" &&
+        receivedPayload.hasNewer &&
+        receivedPayload.endCursor !== null &&
+        !receivedPayload.error
+      ) {
+        return "overflow";
       }
       const payload = consumeForcedTimelineTailReplacement(receivedPayload, forcedTailReplacements);
       const accepted = applyAuthoritativeTimelineResponse({
@@ -998,16 +995,21 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     try {
       const discardOnOverflow =
         request.page.direction === "after" && fallbackToLatestTailOnOverflow;
-      const page = await ports.fetchPage(agentId, request.page, { discardOnOverflow });
+      const page = await ports.fetchPage(
+        agentId,
+        request.page,
+        discardOnOverflow ? { discardOnOverflow: true } : undefined,
+      );
       if (!ownsCatchUp(agentId, generation)) return;
-      if (
-        discardOnOverflow &&
-        isOverflowingAfterPage({ ...page, direction: request.page.direction })
-      ) {
+      if (page.outcome === "overflow") {
         await ports.fetchLatestTail(agentId);
         if (!ownsCatchUp(agentId, generation)) return;
         catchUps.set(agentId, { generation, status: "complete" });
         setVisibilityCatchUpReady(agentId);
+        return;
+      }
+      if (page.outcome === "discarded") {
+        catchUps.delete(agentId);
         return;
       }
       if (page.hasNewer && page.endCursor) {

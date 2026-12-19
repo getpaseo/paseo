@@ -6,7 +6,7 @@ import {
   consumeForcedTimelineTailReplacement,
   createViewedTimelineSync,
   FRESHNESS_CHECK_QUIET_MS,
-  type TimelineResponseApplyOptions,
+  type TimelineResponseOutcome,
   type TimelineResponsePayload,
   type ViewedTimelineStatus,
   type ViewedTimelineSyncPorts,
@@ -43,8 +43,7 @@ interface TimelineCurrentReport {
 interface TimelineFetch {
   agentId: string;
   request: ProjectedTimelineForwardFetchPlan;
-  options?: TimelineResponseApplyOptions;
-  respond(input: { hasNewer: boolean; seq?: number }): void;
+  respond(input: { hasNewer: boolean; seq?: number; outcome?: TimelineResponseOutcome }): void;
   fail(message: string): void;
 }
 
@@ -243,15 +242,20 @@ class TimelineWorld {
       const result = deferred<{
         hasNewer: boolean;
         endCursor: { epoch: string; seq: number } | null;
+        outcome?: TimelineResponseOutcome;
       }>();
       this.fetches.push({
         agentId,
         request,
-        options,
-        respond: ({ hasNewer, seq = 1 }) =>
+        respond: ({ hasNewer, seq = 1, outcome }) =>
           result.resolve({
             hasNewer,
             endCursor: { epoch: `epoch-${agentId}`, seq },
+            outcome:
+              outcome ??
+              (options?.discardOnOverflow && request.direction === "after" && hasNewer
+                ? "overflow"
+                : "applied"),
           }),
         fail: (message) => result.reject(new Error(message)),
       });
@@ -1879,28 +1883,37 @@ test("without the daemon capability nothing changes: no cursors, no checking, fe
   world.sync.dispose();
 });
 
-test("passes discardOnOverflow on resume after-fetches and disables it for gap recovery", async () => {
+test("sync loop replaces with latest tail only on overflow outcome and stops on discarded", async () => {
   const world = new TimelineWorld();
   world.cursors.set("agent-a", { epoch: "epoch-agent-a", endSeq: 16 });
   world.show("pane", ["agent-a"]);
   world.sync.setConnected(true);
   (await world.nextMembership()).succeed();
 
+  // 1. Overflow outcome supersedes with a fresh tail fetch.
   const resumeFetch = await world.nextFetch("agent-a");
   expect(resumeFetch.request.direction).toBe("after");
-  expect(resumeFetch.options).toEqual({ discardOnOverflow: true });
-  resumeFetch.respond({ hasNewer: true, seq: 56 });
+  resumeFetch.respond({ hasNewer: true, seq: 56, outcome: "overflow" });
 
   const tailFetch = await world.nextFetch("agent-a");
   expect(tailFetch.request.direction).toBe("tail");
   tailFetch.respond({ hasNewer: false, seq: 100 });
   await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
 
+  // 2. Discarded outcome (e.g. archive release) does not request a tail replacement.
   world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 100 });
-  const gapFetch = await world.nextFetch("agent-a");
-  expect(gapFetch.request.direction).toBe("after");
-  expect(gapFetch.options).toEqual({ discardOnOverflow: false });
-  gapFetch.respond({ hasNewer: false, seq: 120 });
+  const discardedFetch = await world.nextFetch("agent-a");
+  discardedFetch.respond({ hasNewer: true, seq: 140, outcome: "discarded" });
+  await Promise.resolve();
+  world.expectNoPendingFetch();
+
+  // 3. Applied outcome with hasNewer continues paging forward without requesting a tail.
+  world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 100 });
+  const gapPage1 = await world.nextFetch("agent-a");
+  gapPage1.respond({ hasNewer: true, seq: 140, outcome: "applied" });
+  const gapPage2 = await world.nextFetch("agent-a");
+  expect(gapPage2.request.direction).toBe("after");
+  gapPage2.respond({ hasNewer: false, seq: 160, outcome: "applied" });
   await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
   world.sync.dispose();
 });

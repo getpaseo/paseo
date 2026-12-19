@@ -2034,7 +2034,7 @@ function openChat(
     new Promise<{
       hasNewer: boolean;
       endCursor: { epoch: string; seq: number } | null;
-      error?: string | null;
+      outcome: TimelineResponseOutcome;
     }>((resolve) => {
       fetches.push({
         request,
@@ -2044,7 +2044,7 @@ function openChat(
           resolve({
             hasNewer: page.hasNewer,
             endCursor: page.endCursor,
-            error: page.error,
+            outcome,
           });
           return outcome;
         },
@@ -2437,7 +2437,7 @@ describe("overflow catch-up replacement", () => {
           text: "Intermediate throwaway phase 28",
         }),
       );
-      expect(overflowOutcome).toBe("discarded");
+      expect(overflowOutcome).toBe("overflow");
 
       const tailFetch = await chat.nextFetch();
       expect(tailFetch.request.direction).toBe("tail");

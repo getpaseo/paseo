@@ -344,7 +344,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           setAgentInitializing(agentId, true);
         }
         try {
-          const page = await getHostRuntimeStore().fetchAgentTimeline(
+          const { page, outcome } = await getHostRuntimeStore().fetchAgentTimelinePage(
             serverId,
             agentId,
             request,
@@ -353,7 +353,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
           if (shouldInitialize && getInitDeferred(initKey)) {
             refreshAgentInitializationTimeout({ key: initKey, agentId, setAgentInitializing });
           }
-          return page;
+          return { hasNewer: page.hasNewer, endCursor: page.endCursor, outcome };
         } catch (error) {
           if (shouldInitialize) {
             setAgentInitializing(agentId, false);
