@@ -109,6 +109,7 @@ const PluginTimelineDataSchema: z.ZodType<PluginTimelineData> = z.lazy(() =>
 const TimelineItemBaseShape = {
   id: z.string(),
   timelineCursor: TimelinePositionSchema.optional(),
+  turnMetrics: z.array(AgentMetricSchema).optional(),
   // COMPAT(active-turn-membership): absent on caches written before turn membership.
   turnId: z.string().optional(),
   timestamp: IsoDateSchema,
@@ -142,7 +143,6 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     ...TimelineItemBaseShape,
     kind: z.literal("assistant_message"),
     messageId: z.string().optional(),
-    turnMetrics: z.array(AgentMetricSchema).optional(),
     text: z.string(),
     // Reject old caches containing display fragments; refetch the complete source text.
   }),
@@ -194,7 +194,6 @@ const StoredTimelineItemSchema = z.discriminatedUnion("kind", [
     ...TimelineItemBaseShape,
     kind: z.literal("tool_call"),
     provider: AgentProviderSchema,
-    turnMetrics: z.array(AgentMetricSchema).optional(),
     item: AgentTimelineItemPayloadSchema.refine((item) => item.type === "tool_call"),
   }),
   z.strictObject({
@@ -219,6 +218,7 @@ const AgentCapabilitiesSchema = z.strictObject({
   supportsRewindConversation: z.boolean().optional(),
   supportsRewindFiles: z.boolean().optional(),
   supportsRewindBoth: z.boolean().optional(),
+  // COMPAT(supportsActiveTurnSteering): written by v0.21.1 caches, remove after 2027-06-16.
   supportsActiveTurnSteering: z.boolean().optional(),
 });
 
@@ -309,7 +309,8 @@ const StoredAgentSchema = z.strictObject({
       }),
     ])
     .optional(),
-  projectPlacement: StoredProjectPlacementSchema.nullable(),
+  // Null: the agent's workspace belongs to no project. Absent: no placement has arrived yet.
+  projectPlacement: StoredProjectPlacementSchema.nullable().optional(),
   lastActivityAt: IsoDateSchema,
 });
 
@@ -346,19 +347,21 @@ const StoredWorkspaceSchema = z.strictObject({
   createdAt: IsoDateSchema.nullable(),
   lastUserMessageAt: IsoDateSchema.nullable(),
   id: z.string(),
-  projectId: z.string(),
-  projectDisplayName: z.string(),
+  // Null on a workspace that belongs to no project.
+  projectId: z.string().nullable(),
+  projectDisplayName: z.string().nullable(),
   projectCustomName: z.string().nullable(),
   projectCustomIconRevision: z.string().nullable(),
-  projectRootPath: z.string(),
+  projectRootPath: z.string().nullable(),
   workspaceDirectory: z.string(),
   worktreeSlug: z.string().optional(),
-  projectKind: z.enum(["git", "non_git", "directory"]),
+  projectKind: z.enum(["git", "non_git", "directory"]).nullable(),
   workspaceKind: z.enum(["directory", "local_checkout", "checkout", "worktree"]),
   // Require the flag so older rows that lost background visibility invalidate the workspace cursor.
   background: z.boolean(),
   name: z.string(),
   title: z.string().nullable(),
+  branch: z.string().nullable().optional(),
   pinnedAt: z.string().nullable(),
   // Optional because entries written before labels existed have none. A cached workspace that
   // dropped them painted its row without its chips and stayed that way: the directory cursor is
@@ -444,9 +447,11 @@ const DirectoryCheckpointSchema = z.strictObject({
 
 // A checkpoint is trusted only when this version wrote it. Earlier writers could store one for a
 // directory the cache no longer held: unversioned ones after an overlapping refresh, version 1
-// after an eviction, version 2 after another tab evicted the host. Rejecting them revalidates
-// directory contents once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 3;
+// after an eviction, version 2 after another tab evicted the host. Version 3 was written before
+// the app received workspaces with no project: the daemon left them out of those responses but
+// still advanced the cursor past them, so catching up from it would never send them. Rejecting
+// them revalidates directory contents once without evicting cached rows or timelines.
+const DIRECTORY_CHECKPOINT_VERSION = 4;
 
 const StoredDirectoryCheckpointSchema = z.strictObject({
   version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
@@ -492,6 +497,7 @@ function timelineBase(item: StreamItem) {
     id: item.id,
     ...(item.timelineCursor ? { timelineCursor: item.timelineCursor } : {}),
     ...(item.turnId ? { turnId: item.turnId } : {}),
+    ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
     timestamp: item.timestamp.toISOString(),
   };
 }
@@ -552,7 +558,6 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         ...base,
         kind: item.kind,
         ...(item.messageId ? { messageId: item.messageId } : {}),
-        ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
         text: item.text,
       };
     case "thought":
@@ -589,7 +594,6 @@ function serializeTimelineItem(item: StreamItem): StoredTimelineItem | null {
         ...base,
         kind: item.kind,
         provider: item.payload.data.provider,
-        ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
         item: serializeAgentToolCall(item.payload.data),
       };
     case "plugin":
@@ -623,6 +627,7 @@ function deserializeTimelineItem(item: StoredTimelineItem): StreamItem {
       id: item.id,
       ...anchoredPosition(item.timelineCursor),
       ...(item.turnId ? { turnId: item.turnId } : {}),
+      ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
       timestamp: new Date(item.timestamp),
       kind: item.kind,
       pluginId: item.pluginId,
@@ -667,6 +672,7 @@ function deserializeBuiltinTimelineItem(
     id: item.id,
     ...anchoredPosition(item.timelineCursor),
     ...(item.turnId ? { turnId: item.turnId } : {}),
+    ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
     timestamp: new Date(item.timestamp),
   };
   switch (item.kind) {
@@ -684,7 +690,6 @@ function deserializeBuiltinTimelineItem(
         ...base,
         kind: item.kind,
         ...(item.messageId ? { messageId: item.messageId } : {}),
-        ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
         text: item.text,
       };
     case "thought":
@@ -719,7 +724,6 @@ function deserializeBuiltinTimelineItem(
       return {
         ...base,
         kind: item.kind,
-        ...(item.turnMetrics ? { turnMetrics: item.turnMetrics } : {}),
         payload: { source: "agent", data: deserializeAgentToolCall(item) },
       };
   }
@@ -743,10 +747,6 @@ function deserializeAgentToolCall(
     ...(tool.metadata ? { metadata: tool.metadata } : {}),
     ...(tool.agentMessage ? { agentMessage: tool.agentMessage } : {}),
   };
-}
-
-function serializeProjectPlacement(agent: Agent): StoredAgent["projectPlacement"] {
-  return agent.projectPlacement ?? null;
 }
 
 function serializeAgentTurn(agent: Agent): NonNullable<StoredAgent["turn"]> {
@@ -779,9 +779,6 @@ function serializeAgentCapabilities(
       : {}),
     ...(capabilities.supportsRewindBoth !== undefined
       ? { supportsRewindBoth: capabilities.supportsRewindBoth }
-      : {}),
-    ...(capabilities.supportsActiveTurnSteering !== undefined
-      ? { supportsActiveTurnSteering: capabilities.supportsActiveTurnSteering }
       : {}),
   };
 }
@@ -826,7 +823,7 @@ function serializeAgent(agent: Agent): StoredAgent {
   return {
     snapshot,
     turn: serializeAgentTurn(agent),
-    projectPlacement: serializeProjectPlacement(agent),
+    projectPlacement: agent.projectPlacement,
     lastActivityAt: agent.lastActivityAt.toISOString(),
   };
 }
@@ -878,6 +875,7 @@ function serializeWorkspace(workspace: WorkspaceDescriptor): StoredWorkspace {
     background: workspace.background ?? false,
     name: workspace.name,
     title: workspace.title ?? null,
+    branch: workspace.branch ?? null,
     pinnedAt: workspace.pinnedAt ?? null,
     labels: workspace.labels,
     metadata: workspace.metadata ?? {},
@@ -1152,6 +1150,9 @@ export class ReplicaCache {
       return undefined;
     }
 
+    if (workspace.projectId === null) {
+      return { workspace };
+    }
     let project: ProjectDescriptor | undefined;
     const projectRow = (await this.readRows(serverId, ["project"], [workspace.projectId]))[0];
     if (projectRow) {

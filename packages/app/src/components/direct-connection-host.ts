@@ -1,4 +1,4 @@
-import { serializeConnectionUriForStorage } from "@/utils/daemon-endpoints";
+import { readDirectInviteLink, serializeConnectionUriForStorage } from "@/utils/daemon-endpoints";
 
 export interface DirectConnectionHostInput {
   host: string;
@@ -177,14 +177,24 @@ export function parseDirectConnectionAddress(input: string): ParsedDirectConnect
   };
 }
 
-/** The three link formats a daemon prints for pairing: `relay://`, `#connect=`, and `#offer=`. */
+/**
+ * The three link formats a daemon prints for pairing: `relay://`, `#connect=`, and `#offer=`. An
+ * invited `tcp://` link is never one, even with a pairing fragment: it dials its own endpoint, so its
+ * label, password tracking and submission all read it as direct.
+ */
 export function isPairingLink(input: string): boolean {
+  if (readDirectInviteLink(input).status !== "none") return false;
   const trimmed = input.trim();
   return (
     trimmed.toLowerCase().startsWith("relay://") ||
     trimmed.includes("#connect=") ||
     trimmed.includes("#offer=")
   );
+}
+
+/** Anything the pair-link modal and the QR scanner can redeem: a pairing link or a valid invited `tcp://` link. */
+export function isImportableConnectionLink(input: string): boolean {
+  return isPairingLink(input) || readDirectInviteLink(input).status === "valid";
 }
 
 function shouldNormalizeBareHostPaste(

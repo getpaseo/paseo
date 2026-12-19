@@ -5,6 +5,7 @@ import type {
   AgentOptionControlSchema,
   AgentOptionSelectControlSchema,
   AgentOptionToggleControlSchema,
+  UserMessageAuthorSchema,
 } from "./messages.js";
 import type { z } from "zod";
 
@@ -135,10 +136,12 @@ export function normalizeAgentModelCatalog(models: AgentModelDefinition[]): Agen
 }
 
 export interface ProviderSnapshotEntry {
+  authentication?: { sourceId: string; credentialType?: string };
   provider: AgentProvider;
   status: ProviderStatus;
   enabled: boolean;
   source?: "builtin" | "custom";
+  extends?: string;
   error?: string;
   models?: AgentModelDefinition[];
   modes?: AgentMode[];
@@ -206,7 +209,6 @@ export interface AgentCapabilityFlags {
   supportsRewindConversation?: boolean;
   supportsRewindFiles?: boolean;
   supportsRewindBoth?: boolean;
-  supportsActiveTurnSteering?: boolean;
 }
 
 export interface AgentPersistenceHandle {
@@ -457,6 +459,7 @@ export interface UploadedImage {
 
 /** An uploaded audio file the model heard. Same shape as an uploaded image. */
 export type UploadedAudio = UploadedImage;
+export type UserMessageAuthor = z.infer<typeof UserMessageAuthorSchema>;
 
 export type AgentTimelineItem =
   | {
@@ -466,6 +469,7 @@ export type AgentTimelineItem =
       clientMessageId?: string;
       images?: UploadedImage[];
       audio?: UploadedAudio[];
+      author?: UserMessageAuthor;
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }

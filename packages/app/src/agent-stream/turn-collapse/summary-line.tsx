@@ -18,9 +18,7 @@ export const TurnSummaryLine = memo(function TurnSummaryLine({
   onExpandedChange: (hostId: string, expanded: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const label =
-    useOverviewSummaryLabel(item.tools) ||
-    t(item.isLive ? "turnSummary.working" : "turnSummary.details");
+  const label = useOverviewSummaryLabel(item.tools) || t("turnSummary.details");
   const hold = useDisclosureHold();
   const toggle = useCallback(
     () => hold(() => onExpandedChange(item.hostId, !item.expanded)),
@@ -33,7 +31,6 @@ export const TurnSummaryLine = memo(function TurnSummaryLine({
       label={label}
       icon={Summary}
       isExpanded={item.expanded}
-      isLoading={Boolean(item.isLive && !item.expanded)}
       onToggle={toggle}
       borderlessWhenExpanded
     />

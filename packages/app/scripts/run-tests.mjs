@@ -7,10 +7,11 @@ import { dirname, join } from "node:path";
 const require = createRequire(import.meta.url);
 const vitestEntry = join(dirname(require.resolve("vitest/package.json")), "vitest.mjs");
 
-// Running unit tests separately and splitting the browser project across three shards keeps each
-// Chromium instance bounded; on CI runners (4 CPUs, 16 GiB RAM) running two shards at a time with
-// isolated Vite cache dirs gives each Chromium two cores without starving rendering tests.
-const BROWSER_SHARDS = 3;
+// Running unit tests separately and splitting the browser project across two shards keeps each
+// Chromium instance bounded (paired with VITEST_CHROMIUM_GC_DISK_THRESHOLD_GB=Infinity below); on
+// CI runners (4 CPUs, 16 GiB RAM) running both shards in one parallel wave with isolated Vite cache
+// dirs gives each Chromium two cores without waiting for a second wave.
+const BROWSER_SHARDS = 2;
 const CI_BROWSER_CONCURRENCY = 2;
 
 // Vitest loads each browser test file in a fresh iframe that revalidates the module graph as 304s,

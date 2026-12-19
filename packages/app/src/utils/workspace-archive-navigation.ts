@@ -17,8 +17,14 @@ export function buildWorkspaceArchiveRedirectRoute(input: {
 
   const archivedWorkspace =
     Array.from(input.workspaces).find((workspace) => workspace.id === archivedWorkspaceId) ?? null;
-  const sourceDirectory =
-    archivedWorkspace?.projectRootPath || archivedWorkspace?.workspaceDirectory;
+  if (!archivedWorkspace) {
+    return buildHostRootRoute(input.serverId);
+  }
+  // A workspace with no project has no project to start the next one in.
+  if (archivedWorkspace.projectId === null) {
+    return buildNewWorkspaceRoute({ serverId: input.serverId });
+  }
+  const sourceDirectory = archivedWorkspace.projectRootPath || archivedWorkspace.workspaceDirectory;
   if (!sourceDirectory) {
     return buildHostRootRoute(input.serverId);
   }
@@ -26,7 +32,7 @@ export function buildWorkspaceArchiveRedirectRoute(input: {
   return buildNewWorkspaceRoute({
     serverId: input.serverId,
     sourceDirectory,
-    displayName: archivedWorkspace.projectDisplayName,
+    displayName: archivedWorkspace.projectDisplayName ?? undefined,
     projectId: archivedWorkspace.projectId,
   });
 }

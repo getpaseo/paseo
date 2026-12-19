@@ -9,13 +9,13 @@ import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-
 import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
 import { workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
 import { RenderProfile } from "@/utils/render-profiler";
+import type { WorkspaceRef } from "@/workspace/ref";
 
 interface WorkspacePanelHostProps {
   paneId: string;
   tabs: WorkspaceTabDescriptor[];
   activeTabId: string | null;
-  normalizedServerId: string;
-  normalizedWorkspaceId: string;
+  workspace: WorkspaceRef;
   isWorkspaceFocused: boolean;
   isPaneFocused: boolean;
   onFocusPane?: (paneId: string) => void;
@@ -93,8 +93,7 @@ export function WorkspacePanelHost({
   paneId,
   tabs,
   activeTabId,
-  normalizedServerId,
-  normalizedWorkspaceId,
+  workspace,
   isWorkspaceFocused,
   isPaneFocused,
   onFocusPane,
@@ -102,8 +101,7 @@ export function WorkspacePanelHost({
 }: WorkspacePanelHostProps) {
   const tabIds = useMemo(() => tabs.map((tab) => tab.tabId), [tabs]);
   const retainedTabIds = useModifiedPanelTabIds({
-    serverId: normalizedServerId,
-    workspaceId: normalizedWorkspaceId,
+    workspace,
     tabIds,
   });
   const stableTabs = useStableTabs(tabs);

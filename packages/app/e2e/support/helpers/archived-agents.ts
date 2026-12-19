@@ -137,6 +137,13 @@ export async function openArchivedAgentFromList(panel: Locator, agentId: string)
   await expect(panel).not.toBeVisible();
 }
 
+/** The untyped Archived tab shows the latest few agents, and Show all lists the rest in place. */
+export async function expandArchivedAgents(panel: Locator, cap: number): Promise<void> {
+  await expect(archivedAgentResults(panel)).toHaveCount(cap, { timeout: 30_000 });
+  await panel.getByRole("button", { name: "Show all archived agents" }).click();
+  await expect(archivedAgentResults(panel)).not.toHaveCount(cap, { timeout: 30_000 });
+}
+
 /** Scrolls the sub-list down until the host's later pages bring in this agent. */
 export async function scrollArchivedAgentsUntil(panel: Locator, agentId: string): Promise<void> {
   const results = panel.getByTestId("command-center-results");

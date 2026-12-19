@@ -1,0 +1,736 @@
+name: Nightly
+# Builds main once a day as the next Stable patch plus -nightly.YYYYMMDD.N and
+# publishes it to its own `v<version>` GitHub prerelease (Electron desktop,
+# GPUI NATIVE-EXPERIMENTAL, Android APK, and nightly.json), TestFlight, and
+# npm's `nightly` dist-tag. Tag-triggered release workflows exclude v*-nightly.*.
+# scripts/nightly-release.mjs decides versions, notes, and pruning;
+# scripts/nightly-publish.mjs handles atomic draft promotion and uploads.
+# See docs/release.md#nightly.
+
+on:
+  schedule:
+    - cron: "0 22 * * *" # 05:00 Asia/Ho_Chi_Minh (UTC+7)
+  workflow_dispatch:
+    inputs:
+      retry_version:
+        description: Rebuild a recorded Nightly from its recorded commit instead of planning a new one.
+        type: string
+        required: false
+      dry_run:
+        description: Plan the Nightly and show its notes without building or publishing.
+        type: boolean
+        default: true
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  plan:
+    # Scheduled runs stay off until the repository variable NIGHTLY_PUBLISH is true.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.NIGHTLY_PUBLISH == 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      action: ${{ steps.plan.outputs.action }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      target_version: ${{ steps.plan.outputs.target_version }}
+      commit: ${{ steps.plan.outputs.commit }}
+      platforms: ${{ steps.plan.outputs.platforms }}
+      has_pending_ios: ${{ steps.plan.outputs.has_pending_ios }}
+      publish: ${{ steps.mode.outputs.publish }}
+      state_artifact_name: ${{ steps.upload_state.outcome == 'success' && format('nightly-state-{0}-{1}', github.run_id, github.run_attempt) || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Decide whether this run publishes
+        id: mode
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          ENABLED: ${{ vars.NIGHTLY_PUBLISH }}
+        run: |
+          if [[ "$ENABLED" == true && "$DRY_RUN" != true ]]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read the Nightly record
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p nightly
+          node scripts/nightly-release.mjs find-state-release --repository "$GH_REPO" > nightly/state-release.txt
+          state_lookup="$(sed -n 's/^lookup=//p' nightly/state-release.txt)"
+          existing_tags="$(sed -n 's/^existing_tags=//p' nightly/state-release.txt)"
+          draft_tags="$(sed -n 's/^draft_tags=//p' nightly/state-release.txt)"
+          echo "EXISTING_TAGS=$existing_tags" >> "$GITHUB_ENV"
+          echo "DRAFT_TAGS=$draft_tags" >> "$GITHUB_ENV"
+          if [[ -n "$state_lookup" ]]; then
+            gh release download "$state_lookup" --pattern nightly.json --dir nightly --repo "$GH_REPO"
+          else
+            : > nightly/nightly.json
+          fi
+          echo "STABLE_TAG=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" >> "$GITHUB_ENV"
+
+      - name: Plan
+        id: plan
+        env:
+          RETRY_VERSION: ${{ inputs.retry_version }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$RETRY_VERSION" ]]; then
+            node scripts/nightly-release.mjs retry \
+              --state nightly/nightly.json \
+              --version "$RETRY_VERSION" \
+              --existing-tags "$EXISTING_TAGS" \
+              --draft-tags "$DRAFT_TAGS" > nightly/plan.txt
+          else
+            # The builds run on main's head when they are dispatched and refuse any other
+            # commit. A scheduled run's own commit is main when GitHub queued it, which can
+            # be many minutes old, so plan resolves origin's main head now.
+            node scripts/nightly-release.mjs plan \
+              --state nightly/nightly.json \
+              --stable-tag "$STABLE_TAG" \
+              --existing-tags "$EXISTING_TAGS" \
+              --draft-tags "$DRAFT_TAGS" > nightly/plan.txt
+          fi
+          cat nightly/plan.txt | tee -a "$GITHUB_OUTPUT"
+          version="$(sed -n 's/^version=//p' nightly/plan.txt)"
+          if [[ -n "$version" ]]; then
+            node scripts/nightly-release.mjs notes --state nightly/nightly.json --repository "$GH_REPO" --version "$version" > nightly/notes.md
+            cat nightly/notes.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Stage a draft prerelease before building, so a partial failure keeps its
+      # version and commit, and the next run on the same day takes the next build number.
+      - name: Save the draft release
+        id: save
+        if: steps.mode.outputs.publish == 'true' && steps.plan.outputs.action == 'build'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          COMMIT: ${{ steps.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          existing_lookup="$(node scripts/nightly-release.mjs find-release --repository "$GH_REPO" --tag "$TAG")"
+          if [[ -n "$existing_lookup" ]]; then
+            gh release upload "$existing_lookup" nightly/nightly.json --clobber --repo "$GH_REPO"
+          else
+            gh release create "$TAG" nightly/nightly.json \
+              --draft --prerelease --latest=false --target "$COMMIT" \
+              --title "Paseo Nightly $TAG" --notes-file nightly/notes.md \
+              --repo "$GH_REPO"
+          fi
+
+      # Pass nightly.json via workflow artifact so least-privilege downstream jobs
+      # (contents: read) never need to read an unpublished draft release.
+      # Scoped to iOS builds with continue-on-error so an artifact upload outage
+      # only fails the iOS job and never blocks Electron, Android, GPUI, or npm.
+      - name: Upload Nightly state artifact
+        id: upload_state
+        if: steps.mode.outputs.publish == 'true' && steps.plan.outputs.action == 'build' && contains(format(' {0} ', steps.plan.outputs.platforms), ' ios ')
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nightly-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: nightly/nightly.json
+          retention-days: 7
+
+  desktop:
+    needs: plan
+    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && (contains(format(' {0} ', needs.plan.outputs.platforms), ' macos ') || contains(format(' {0} ', needs.plan.outputs.platforms), ' windows ') || contains(format(' {0} ', needs.plan.outputs.platforms), ' linux '))
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      run_id: ${{ steps.build.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: scripts
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Build desktop apps
+        id: build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          PLATFORMS: ${{ needs.plan.outputs.platforms }}
+        run: |
+          set -euo pipefail
+          # A retry after a failed upload reuses the builds of an earlier run for this
+          # Nightly, which were attested at its commit, instead of rebuilding after main moved.
+          previous="$(node scripts/nightly-release.mjs find-desktop-run --repository "$GH_REPO" --version "$VERSION" --platforms "$PLATFORMS")"
+          if [[ -n "$previous" ]]; then
+            echo "Reusing the builds from run $previous."
+            echo "run_id=$previous" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          missing=()
+          for candidate in $PLATFORMS; do
+            case "$candidate" in
+              macos|windows|linux) missing+=("$candidate") ;;
+            esac
+          done
+          platform=all
+          if [[ "${#missing[@]}" -eq 1 ]]; then
+            platform="${missing[0]}"
+          fi
+          # desktop-release.yml refuses to build when main is no longer at the Nightly's commit.
+          run_id="$(scripts/run-workflow-and-wait.sh desktop-release.yml "Desktop Nightly $VERSION" \
+            -f tag="$TAG" -f checkout_ref="$COMMIT" -f publish=false -f nightly_version="$VERSION" \
+            -f platform="$platform")" || true
+          test -n "$run_id"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+  gpui-macos:
+    name: GPUI Native Experimental (macos-latest, arm64)
+    needs: plan
+    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(format(' {0} ', needs.plan.outputs.platforms), ' gpui-macos ')
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+      NPM_CONFIG_AUDIT: "false"
+      NPM_CONFIG_FUND: "false"
+      RN_GPUI_JS_ENGINE: v8
+    outputs:
+      signed_notarized: ${{ steps.signing_secrets.outputs.enabled == 'true' && steps.sign_notarize.outcome == 'success' }}
+      artifact_id: ${{ steps.upload_macos.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+
+      - name: Verify checked-out Nightly commit
+        env:
+          EXPECTED_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [[ "$actual" != "$EXPECTED_COMMIT" ]]; then
+            echo "::error::Checked out $actual instead of planned Nightly commit $EXPECTED_COMMIT" >&2
+            exit 1
+          fi
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - name: Cache Cargo and GPUI target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            .artifacts/gpui/macos/target
+            .artifacts/gpui/macos/native-deps
+          key: gpui-cargo-v2-macos26-arm64-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json') }}
+          restore-keys: |
+            gpui-cargo-v2-macos26-arm64-
+
+      - name: Clear restored CMake cache before configure
+        run: find .artifacts/gpui/macos/target -name CMakeCache.txt -delete 2>/dev/null || true
+
+      - name: Install macOS build tools
+        run: command -v ninja >/dev/null || brew install ninja
+
+      - name: Install JS dependencies and build app dependencies
+        run: |
+          node scripts/npm-retry.mjs ci
+          npm run build:app-deps
+
+      - name: Install GPUI dependencies and verify V8
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm run gpui:install
+          node packages/app/gpui/node_modules/@react-native-gpui/v8/scripts/fetch-binaries.mjs --verify
+
+      - name: Build macOS GPUI app bundle
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "15.0"
+          NODE_OPTIONS: --max-old-space-size=6144
+          CARGO_BUILD_JOBS: "4"
+          PASEO_RENDERER: gpui
+          RN_GPUI_NATIVE_DEPS_CACHE: ${{ github.workspace }}/.artifacts/gpui/macos/native-deps
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo_root="$PWD"
+          cd packages/app/gpui
+          CARGO_TARGET_DIR="$repo_root/.artifacts/gpui/macos/target" \
+            node node_modules/react-native/cli.js package-desktop \
+              --target app --out "$repo_root/.artifacts/gpui/macos/dist"
+
+      - name: Check Apple signing secrets
+        id: signing_secrets
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          if [[ -n "$APPLE_CERTIFICATE" && -n "$APPLE_CERTIFICATE_PASSWORD" && -n "$APPLE_ID" && -n "$APPLE_PASSWORD" && -n "$APPLE_TEAM_ID" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::error::Apple signing secrets are required for GPUI Nightly macOS builds." >&2
+            exit 1
+          fi
+
+      - name: Sign, verify, notarize, and package macOS DMG
+        id: sign_notarize
+        if: steps.signing_secrets.outputs.enabled == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          repo_root="$PWD"
+          app_path="$repo_root/.artifacts/gpui/macos/dist/Paseo GPUI.app"
+          test -d "$app_path"
+
+          node scripts/gpui.mjs apply-macos-icon "$app_path"
+
+          keychain_path="$RUNNER_TEMP/gpui-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          cert_path="$RUNNER_TEMP/apple-cert.p12"
+
+          node -e '
+            const fs = require("node:fs");
+            const raw = (process.env.APPLE_CERTIFICATE || "").trim().replace(/^data:[^,]*,/, "");
+            fs.writeFileSync(process.argv[1], Buffer.from(raw, "base64"));
+          ' "$cert_path"
+
+          security create-keychain -p "$keychain_password" "$keychain_path"
+          security set-keychain-settings -lut 21600 "$keychain_path"
+          security unlock-keychain -p "$keychain_password" "$keychain_path"
+          security import "$cert_path" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain_path"
+          rm -f "$cert_path"
+          security list-keychains -d user -s "$keychain_path" login.keychain-db
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain_path"
+
+          sign_identity="$(security find-identity -v -p codesigning "$keychain_path" | sed -n 's/.*"\(Developer ID Application:[^"]*\)".*/\1/p' | head -n 1)"
+          if [[ -z "$sign_identity" ]]; then
+            echo "::error::No Developer ID Application certificate found in imported keychain."
+            exit 1
+          fi
+
+          while IFS= read -r -d '' bin; do
+            codesign --force --sign "$sign_identity" --timestamp --options runtime "$bin"
+          done < <(find "$app_path/Contents" -type f \( -name '*.dylib' -o -name '*.so' -o -name '*.node' \) -print0)
+
+          codesign --force --sign "$sign_identity" --timestamp --options runtime \
+            --entitlements packages/app/gpui/desktop/entitlements.mac.plist \
+            "$app_path"
+
+          node --test packages/app/gpui/verify-macos-package.test.mjs
+          node packages/app/gpui/verify-macos-package.mjs "$app_path" --require-asset-catalog
+          codesign -d --entitlements :- "$app_path" 2>&1 | grep -q "com.apple.security.cs.allow-jit"
+
+          export PASEO_REAL_XCRUN="$(command -v xcrun)"
+          xcrun_bin="$(mktemp -d)"
+          trap 'rm -rf "$xcrun_bin"' EXIT
+          cp scripts/macos-xcrun-retry.sh "$xcrun_bin/xcrun"
+          chmod +x "$xcrun_bin/xcrun"
+          export PATH="$xcrun_bin:$PATH"
+
+          app_notarize_zip="$RUNNER_TEMP/paseo-gpui-app-notarize.zip"
+          ditto -c -k --keepParent "$app_path" "$app_notarize_zip"
+          xcrun notarytool submit "$app_notarize_zip" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          rm -f "$app_notarize_zip"
+          xcrun stapler staple "$app_path"
+          spctl --assess --type execute -v "$app_path"
+
+          out_dir="$RUNNER_TEMP/gpui-experimental-macos-arm64"
+          rm -rf "$out_dir"
+          node scripts/gpui.mjs package-macos-dmg "$app_path" "$out_dir"
+
+          dmg_path="$out_dir/Paseo-GPUI-experimental-macos-arm64.dmg"
+          codesign --force --sign "$sign_identity" --timestamp "$dmg_path"
+          xcrun notarytool submit "$dmg_path" \
+            --apple-id "$APPLE_ID" \
+            --password "$APPLE_PASSWORD" \
+            --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple "$dmg_path"
+          xcrun stapler validate "$dmg_path"
+          codesign --verify --strict "$dmg_path"
+
+      - name: Clean up temporary Apple signing keychain
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/apple-cert.p12" "$RUNNER_TEMP/paseo-gpui-app-notarize.zip"
+          if [[ -f "$RUNNER_TEMP/gpui-signing.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/gpui-signing.keychain-db" || true
+          fi
+
+      - name: Generate macOS checksums
+        run: node scripts/release-checksums.mjs "${{ runner.temp }}/gpui-experimental-macos-arm64" "SHA256SUMS-gpui-experimental-macos-arm64.txt"
+
+      - name: Upload macOS GPUI artifact
+        id: upload_macos
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gpui-macos-arm64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gpui-experimental-macos-arm64
+          retention-days: 7
+
+  gpui-linux:
+    name: GPUI Native Experimental (ubuntu-24.04, x64)
+    needs: plan
+    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(format(' {0} ', needs.plan.outputs.platforms), ' gpui-linux ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      ONNXRUNTIME_NODE_INSTALL: skip
+      NPM_CONFIG_AUDIT: "false"
+      NPM_CONFIG_FUND: "false"
+      RN_GPUI_JS_ENGINE: v8
+    outputs:
+      artifact_id: ${{ steps.upload_linux.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+
+      - name: Verify checked-out Nightly commit
+        env:
+          EXPECTED_COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          if [[ "$actual" != "$EXPECTED_COMMIT" ]]; then
+            echo "::error::Checked out $actual instead of planned Nightly commit $EXPECTED_COMMIT" >&2
+            exit 1
+          fi
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Setup Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+
+      - name: Cache Cargo and GPUI target
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            .artifacts/gpui/linux/target
+            .artifacts/gpui/linux/native-deps
+          key: gpui-cargo-v2-linux-x64-${{ hashFiles('packages/app/gpui/desktop/Cargo.lock', 'packages/app/gpui/package-lock.json') }}
+          restore-keys: |
+            gpui-cargo-v2-linux-x64-
+
+      - name: Clear restored CMake cache before configure
+        run: find .artifacts/gpui/linux/target -name CMakeCache.txt -delete 2>/dev/null || true
+
+      - name: Install Linux GPUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            clang \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libssl-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
+            libvulkan-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-shm0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+
+      - name: Install JS dependencies and build app dependencies
+        run: |
+          node scripts/npm-retry.mjs ci
+          npm run build:app-deps
+
+      - name: Install GPUI dependencies and verify V8
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          npm run gpui:install
+          node packages/app/gpui/node_modules/@react-native-gpui/v8/scripts/fetch-binaries.mjs --verify
+
+      - name: Verify icon packaging helpers
+        run: node --test packages/app/gpui/verify-macos-package.test.mjs
+
+      - name: Build, package, and smoke-check Linux x64 GPUI archive
+        env:
+          CARGO_BUILD_JOBS: "4"
+          CARGO_TARGET_DIR: ${{ github.workspace }}/.artifacts/gpui/linux/target
+          PASEO_RENDERER: gpui
+          RN_GPUI_NATIVE_DEPS_CACHE: ${{ github.workspace }}/.artifacts/gpui/linux/native-deps
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/gpui.mjs package-linux --out "${{ runner.temp }}/gpui-experimental-linux-x64"
+
+      - name: Generate Linux checksums
+        run: node scripts/release-checksums.mjs "${{ runner.temp }}/gpui-experimental-linux-x64" "SHA256SUMS-gpui-experimental-linux-x64.txt"
+
+      - name: Upload Linux GPUI artifact
+        id: upload_linux
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gpui-linux-x64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/gpui-experimental-linux-x64
+          retention-days: 7
+
+  npm:
+    needs: plan
+    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(format(' {0} ', needs.plan.outputs.platforms), ' npm ')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: scripts
+
+      # npm trusted publishing is bound to npm-release.yml, so that workflow publishes.
+      - name: Publish npm packages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          scripts/run-workflow-and-wait.sh npm-release.yml "NPM Nightly $VERSION" \
+            -f nightly_version="$VERSION" -f nightly_commit="$COMMIT"
+
+  android:
+    needs: plan
+    if: needs.plan.outputs.action == 'build' && needs.plan.outputs.publish == 'true' && contains(format(' {0} ', needs.plan.outputs.platforms), ' android ')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: write
+      contents: read
+    outputs:
+      run_id: ${{ steps.build.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: scripts
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Build Android Nightly APK
+        id: build
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          set -euo pipefail
+          previous="$(node scripts/nightly-release.mjs find-android-run --repository "$GH_REPO" --version "$VERSION")"
+          if [[ -n "$previous" ]]; then
+            echo "Reusing the Android APK from run $previous."
+            echo "run_id=$previous" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          run_id="$(scripts/run-workflow-and-wait.sh android-apk-release.yml "Android Nightly $VERSION" \
+            -f tag="$TAG" -f checkout_ref="$COMMIT" -f nightly_version="$VERSION")" || true
+          test -n "$run_id"
+          echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+
+  ios:
+    needs: plan
+    if: needs.plan.outputs.publish == 'true' && ((needs.plan.outputs.action == 'build' && contains(format(' {0} ', needs.plan.outputs.platforms), ' ios ')) || (needs.plan.outputs.action == 'skip' && needs.plan.outputs.has_pending_ios == 'true'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      result_json: ${{ steps.build.outputs.result_json }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.plan.outputs.commit || github.sha }}
+          fetch-depth: 0
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@boudra"
+
+      - name: Install JS dependencies
+        run: node scripts/npm-retry.mjs ci --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Expo and EAS
+        uses: expo/expo-github-action@c7b66a9c327a43a8fa7c0158e7f30d6040d2481e # v8
+        with:
+          eas-version: latest
+          token: ${{ secrets.EXPO_TOKEN }}
+
+      - name: Download Nightly state artifact
+        if: needs.plan.outputs.action == 'build'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.plan.outputs.state_artifact_name }}
+          path: nightly
+
+      - name: Run iOS Nightly TestFlight workflow
+        id: build
+        env:
+          ACTION: ${{ needs.plan.outputs.action }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.plan.outputs.commit || github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$ACTION" == "skip" ]]; then
+            inputs_json='{"check_only":true,"replace_pending_review":false}'
+          else
+            changelog="$(node scripts/nightly-release.mjs testflight-changelog --state nightly/nightly.json --version "$VERSION")"
+            inputs_json="$(node -e 'process.stdout.write(JSON.stringify({ nightly_version: process.argv[1], nightly_commit: process.argv[2], changelog: process.argv[3], replace_pending_review: false, check_only: false }))' "$VERSION" "$COMMIT" "$changelog")"
+          fi
+
+          eas_output="$RUNNER_TEMP/eas-ios-workflow.json"
+          eas_status=0
+          (
+            cd packages/app
+            printf '%s' "$inputs_json" | npx eas workflow:run .eas/workflows/nightly-ios.yml --ref "$COMMIT" --non-interactive --wait --json > "$eas_output"
+          ) || eas_status=$?
+
+          result_json="$(node scripts/nightly-release.mjs parse-ios-result --file "$eas_output")"
+          echo "result_json=$result_json" >> "$GITHUB_OUTPUT"
+          exit "$eas_status"
+
+  publish:
+    needs: [plan, desktop, gpui-macos, gpui-linux, npm, android, ios]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && (needs.plan.outputs.action == 'build' || (needs.plan.outputs.action == 'skip' && needs.plan.outputs.has_pending_ios == 'true')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TARGET_VERSION: ${{ needs.plan.outputs.target_version }}
+      COMMIT: ${{ needs.plan.outputs.commit }}
+      DESKTOP_RUN: ${{ needs.desktop.outputs.run_id }}
+      ANDROID_RUN: ${{ needs.android.outputs.run_id }}
+      IOS_RESULT_JSON: ${{ needs.ios.outputs.result_json }}
+      GPUI_MACOS_SIGNED: ${{ needs.gpui-macos.result == 'success' && needs.gpui-macos.outputs.signed_notarized == 'true' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: package-lock.json
+          registry-url: "https://npm.pkg.github.com"
+          scope: "@boudra"
+
+      - name: Install JS dependencies
+        run: node scripts/npm-retry.mjs ci --ignore-scripts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download macOS GPUI artifact
+        id: download_gpui_macos
+        if: needs.gpui-macos.result == 'success' && needs.gpui-macos.outputs.signed_notarized == 'true' && needs.gpui-macos.outputs.artifact_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.gpui-macos.outputs.artifact_id }}
+          path: ${{ runner.temp }}/gpui-inputs/macos
+          merge-multiple: true
+
+      - name: Download Linux GPUI artifact
+        id: download_gpui_linux
+        if: needs.gpui-linux.result == 'success' && needs.gpui-linux.outputs.artifact_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.gpui-linux.outputs.artifact_id }}
+          path: ${{ runner.temp }}/gpui-inputs/linux
+          merge-multiple: true
+
+      - name: Publish Nightly release
+        env:
+          NPM_RESULT: ${{ needs.npm.result }}
+          PLATFORMS: ${{ needs.plan.outputs.platforms }}
+          GPUI_MACOS_DIR: ${{ steps.download_gpui_macos.outcome == 'success' && format('{0}/gpui-inputs/macos', runner.temp) || '' }}
+          GPUI_LINUX_DIR: ${{ steps.download_gpui_linux.outcome == 'success' && format('{0}/gpui-inputs/linux', runner.temp) || '' }}
+        run: |
+          node scripts/nightly-publish.mjs \
+            --repo "$GH_REPO" \
+            --version "$VERSION" \
+            --target-version "$TARGET_VERSION" \
+            --commit "$COMMIT" \
+            --platforms "$PLATFORMS" \
+            --desktop-run "$DESKTOP_RUN" \
+            --android-run "$ANDROID_RUN" \
+            --gpui-macos-dir "$GPUI_MACOS_DIR" \
+            --gpui-macos-signed "$GPUI_MACOS_SIGNED" \
+            --gpui-linux-dir "$GPUI_LINUX_DIR" \
+            --ios-result-json "$IOS_RESULT_JSON" \
+            --npm-result "$NPM_RESULT"

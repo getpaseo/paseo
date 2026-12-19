@@ -1,15 +1,20 @@
 import { describe, expect, it } from "vitest";
+import type { PlacedRow } from "@/search";
 import type { CommandCenterContribution, CommandCenterSublist } from "./contributions";
 import type {
   CommandCenterArchivedAgentResult,
   CommandCenterFileResult,
+  CommandCenterResult,
+  CommandCenterShowAllResult,
   CommandCenterWorkspaceResult,
 } from "./results";
-import { COMMAND_CENTER_LIST_METRICS } from "./list-metrics";
+import { getCommandCenterListMetrics } from "./list-metrics";
 import { projectCommandCenterRows } from "./results";
 import { buildCommandCenterSections } from "./sections";
 import type { CommandCenterTab } from "./tabs";
 import { createWorkspaceRanker } from "./workspace-search";
+
+const metrics = getCommandCenterListMetrics(14, false);
 
 function workspace(
   id: string,
@@ -78,6 +83,44 @@ const workspaces = [
   workspace("search", { daysAgo: 4, title: "Search ranking" }),
 ];
 const archived = [workspace("billing", { title: "Billing cleanup", archived: true })];
+
+/** A row as the search placed it. */
+function placed(result: CommandCenterResult): PlacedRow<CommandCenterResult> {
+  return {
+    key: result.id,
+    value: result,
+    source: result.kind === "archived-agent" ? "archived-agents" : "archived-workspaces",
+    placed: "now",
+  };
+}
+
+const TITLES = {
+  recentWorkspaces: "Recent workspaces",
+  workspaces: "Workspaces",
+  archived: "Archived",
+  archivedAgents: "Archived agents",
+  archivedWorkspaces: "Archived workspaces",
+  moreArchivedAgents: "More archived agents",
+  moreArchivedWorkspaces: "More archived workspaces",
+  recentlyArchived: "Recently archived",
+  files: "Files",
+};
+
+function showAllRow(id: string, title: string): CommandCenterShowAllResult {
+  return { kind: "show-all", id, title, icon: () => null, testId: id, run: () => undefined };
+}
+
+const SHOW_ALL = {
+  archived: showAllRow("show-all-archived", "Show all archived"),
+  archivedAgents: showAllRow("show-all-archived-agents", "Show all archived agents"),
+};
+
+/** Archived workspaces as the hosts' heads hold them, latest archive first. */
+function archivedHead(count: number): CommandCenterWorkspaceResult[] {
+  return Array.from({ length: count }, (_, index) =>
+    workspace(`archived-${count - index}`, { daysAgo: index, archived: true }),
+  );
+}
 const contributions = [
   action("New agent", "workspace"),
   action("Settings", "actions"),
@@ -88,18 +131,17 @@ function listed(
   tab: CommandCenterTab,
   query: string,
   options: {
-    archivedMatchedByHost?: boolean;
     showBackground?: boolean;
     sublist?: CommandCenterSublist | null;
     extraContributions?: readonly CommandCenterContribution[];
     extraWorkspaces?: readonly CommandCenterWorkspaceResult[];
-    warmArchivedWorkspaces?: readonly CommandCenterWorkspaceResult[];
-    archivedWorkspaces?: readonly CommandCenterWorkspaceResult[];
-    archivedAgents?: readonly CommandCenterArchivedAgentResult[];
-    archivedAgentsMatchedByHost?: boolean;
-    archivedListsPending?: boolean;
-    archivedFootnote?: string;
-    farSearchSources?: Parameters<typeof buildCommandCenterSections>[0]["farSearchSources"];
+    /** What the archive search placed. By default, Billing cleanup once something is typed. */
+    archived?: readonly CommandCenterResult[];
+    /** The archived workspaces Command Center took when the user opened it. */
+    archivedPreview?: readonly CommandCenterWorkspaceResult[];
+    archivedAgentsExpanded?: boolean;
+    /** Workspace IDs this device visited on `server`, most recent first. */
+    visitedIds?: readonly string[];
   } = {},
 ) {
   const sections = buildCommandCenterSections({
@@ -107,31 +149,21 @@ function listed(
     sublist: options.sublist ?? null,
     query,
     rankWorkspaces: createWorkspaceRanker(),
+    visitOrder: (options.visitedIds ?? []).map((id) => ({ serverId: "server", workspaceId: id })),
     workspaces: options.extraWorkspaces ? [...workspaces, ...options.extraWorkspaces] : workspaces,
-    warmArchivedWorkspaces: options.warmArchivedWorkspaces ?? [],
-    archivedWorkspaces: options.archivedWorkspaces ?? (query ? archived : []),
-    archivedAgents: options.archivedAgents,
-    archivedAgentsMatchedByHost: options.archivedAgentsMatchedByHost,
-    archivedListsPending: options.archivedListsPending ?? false,
-    archivedFootnote: options.archivedFootnote,
-    archivedMatchedByHost: options.archivedMatchedByHost ?? true,
+    archived: (options.archived ?? (query ? archived : [])).map(placed),
+    archivedPreview: options.archivedPreview ?? [],
+    archivedAgentsExpanded: options.archivedAgentsExpanded ?? false,
+    showAll: SHOW_ALL,
     showBackground: options.showBackground ?? false,
     currentWorkspaceId: "workspace:server:current",
     contributions: options.extraContributions
       ? [...contributions, ...options.extraContributions]
       : contributions,
     files: [file],
-    farSearchSources: options.farSearchSources,
-    titles: {
-      recentWorkspaces: "Recent workspaces",
-      workspaces: "Workspaces",
-      archived: "Archived",
-      archivedAgents: "Archived agents",
-      archivedWorkspaces: "Archived workspaces",
-      files: "Files",
-    },
+    titles: TITLES,
   });
-  return projectCommandCenterRows(sections, COMMAND_CENTER_LIST_METRICS.desktop).rows.map((row) =>
+  return projectCommandCenterRows(sections, metrics).rows.map((row) =>
     row.kind === "section" ? `# ${row.title ?? ""}` : row.key,
   );
 }
@@ -182,6 +214,21 @@ describe("command center tabs", () => {
     ]);
   });
 
+  it("Workspaces lists visited workspaces first in visit order, then the rest by status recency", () => {
+    expect(
+      listed("workspaces", "", {
+        visitedIds: ["search", "payments"],
+      }),
+    ).toEqual([
+      "# Workspaces",
+      "workspace:server:search",
+      "workspace:server:payments",
+      "workspace:server:current",
+      "workspace:server:onboarding",
+      "workspace:server:docs",
+    ]);
+  });
+
   it("Workspaces finds a workspace through its agent and appends archived matches in Archived section", () => {
     expect(listed("workspaces", "receipts")).toEqual([
       "# Workspaces",
@@ -191,188 +238,19 @@ describe("command center tabs", () => {
     ]);
   });
 
-  it("keeps archived rows the host did not match for this query only if they match it", () => {
-    // The previous query's archived results stand in while the next search loads.
-    expect(listed("workspaces", "receipts", { archivedMatchedByHost: false })).toEqual([
-      "# Workspaces",
-      "workspace:server:onboarding",
-    ]);
-    expect(listed("workspaces", "billing", { archivedMatchedByHost: false })).toEqual([
-      "# Archived",
-      "workspace:server:billing",
-    ]);
-  });
-
-  it("serves warm-200 archived matches immediately and deduplicates appended #201+ tail hits", () => {
-    const warmHit = workspace("warm-billing", {
-      daysAgo: 5,
-      title: "Billing warm",
-      archived: true,
-    });
-    const warmTypo = workspace("warm-typo", {
-      daysAgo: 10,
-      title: "Billing archive",
-      archived: true,
-    });
-    const deepTailHit = workspace("deep-billing", {
-      daysAgo: 200,
-      title: "Billing deep tail",
-      archived: true,
-    });
-
-    // Near band alone (before server replies): warm slice hits appear synchronously with typo parity.
-    expect(
-      listed("workspaces", "billign", {
-        warmArchivedWorkspaces: [warmHit, warmTypo],
-        archivedWorkspaces: [],
-      }),
-    ).toEqual(["# Archived", "workspace:server:warm-billing", "workspace:server:warm-typo"]);
-
-    // When server returns overlapping warm rows + new #201+ tail hits, warm order stays locked
-    // (0px shift) and only newly discovered tail hits append at the end of Archived.
-    expect(
-      listed("workspaces", "billign", {
-        warmArchivedWorkspaces: [warmHit, warmTypo],
-        archivedWorkspaces: [warmTypo, warmHit, deepTailHit],
-      }),
-    ).toEqual([
-      "# Archived",
-      "workspace:server:warm-billing",
-      "workspace:server:warm-typo",
-      "workspace:server:deep-billing",
-    ]);
-  });
-
-  it("upgrades a warm-matched workspace with richer agent matches from the server reply while keeping its slot", () => {
-    const warmVersion = workspace("mixed", {
-      daysAgo: 5,
-      title: "Unrelated task",
-      archived: true,
-      agents: [{ id: "latest-chat", title: "Rebillinggate checks" }],
-    });
-    const warmOther = workspace("warm-other", {
-      daysAgo: 10,
-      title: "Billing other",
-      archived: true,
-    });
-    const serverVersion = workspace("mixed", {
-      daysAgo: 5,
-      title: "Unrelated task",
-      archived: true,
-      agents: [
-        { id: "latest-chat", title: "Rebillinggate checks" },
-        { id: "older-chat", title: "Billing cleanup" },
-      ],
-    });
-    const deepTail = workspace("deep-tail", {
-      daysAgo: 20,
-      title: "Billing deep",
-      archived: true,
-    });
-
-    const rankWorkspaces = createWorkspaceRanker();
-    const sections = buildCommandCenterSections({
-      tab: "workspaces",
-      query: "billing",
-      sublist: null,
-      contributions: [],
-      workspaces: [],
-      warmArchivedWorkspaces: [warmVersion, warmOther],
-      archivedWorkspaces: [serverVersion, deepTail],
-      files: [],
-      rankWorkspaces,
-      titles: {
-        recentWorkspaces: "Recent workspaces",
-        workspaces: "Workspaces",
-        archived: "Archived",
-        archivedAgents: "Archived agents",
-        archivedWorkspaces: "Archived workspaces",
-        files: "Files",
-      },
-      archivedMatchedByHost: true,
-      currentWorkspaceId: null,
-      showBackground: false,
-    });
-
-    const archivedResults = sections
-      .find((section) => section.id === "archived")
-      ?.results.filter(
-        (result): result is CommandCenterWorkspaceResult => result.kind === "workspace",
-      );
-    expect(archivedResults?.map((result) => result.id)).toEqual([
-      "workspace:server:warm-other",
-      "workspace:server:mixed",
-      "workspace:server:deep-tail",
-    ]);
-    expect(archivedResults?.[1]?.matchedAgent).toEqual({
-      id: "older-chat",
-      title: "Billing cleanup",
-      provider: "mock",
-    });
-  });
-
-  it("keeps far-band SearchSources strictly below local Workspaces and Archived in deterministic order", () => {
+  it("lists archived rows below every local section, as placed, without ranking them", () => {
+    const later = workspace("deep", { title: "Unrelated deep tail", archived: true });
     expect(
       listed("all", "billing", {
         extraWorkspaces: [workspace("billing-active", { title: "Billing active" })],
-        warmArchivedWorkspaces: [archived[0]],
-        archivedWorkspaces: [],
-        farSearchSources: [
-          {
-            id: "plugins",
-            band: "far",
-            order: 20,
-            pending: false,
-            error: null,
-            sections: [
-              {
-                id: "plugins",
-                band: 0, // Even if a source tries to claim band 0, it stays below local sections.
-                rank: 0,
-                title: "Plugins",
-                results: [
-                  {
-                    kind: "contribution",
-                    id: "plugin:billing",
-                    contribution: action("plugin:billing", "plugins"),
-                  },
-                ],
-              },
-            ],
-          },
-          {
-            id: "transcripts",
-            band: "far",
-            order: 10,
-            pending: false,
-            error: null,
-            sections: [
-              {
-                id: "transcripts",
-                band: 0,
-                rank: 0,
-                title: "Transcripts",
-                results: [
-                  {
-                    kind: "contribution",
-                    id: "transcript:billing",
-                    contribution: action("transcript:billing", "transcripts"),
-                  },
-                ],
-              },
-            ],
-          },
-        ],
+        archived: [archived[0], later],
       }),
     ).toEqual([
       "# Workspaces",
       "workspace:server:billing-active",
       "# Archived",
       "workspace:server:billing",
-      "# Transcripts",
-      "transcript:billing",
-      "# Plugins",
-      "plugin:billing",
+      "workspace:server:deep",
     ]);
   });
 
@@ -446,7 +324,7 @@ describe("command center tabs", () => {
     // Searching "spec" in All matches workspace 'lean-spec', never models or files.
     expect(
       listed("all", "spec", {
-        archivedMatchedByHost: false,
+        archived: [],
         extraContributions: [switchModel],
         extraWorkspaces: [leanSpec],
       }),
@@ -471,6 +349,124 @@ describe("command center tabs", () => {
   });
 });
 
+describe("command center archived previews", () => {
+  it("All shows three recent, two archived and Show all archived, then actions", () => {
+    expect(listed("all", "", { archivedPreview: archivedHead(9) })).toEqual([
+      "# Recent workspaces",
+      "workspace:server:payments",
+      "workspace:server:onboarding",
+      "workspace:server:docs",
+      "# Recently archived",
+      "workspace:server:archived-9",
+      "workspace:server:archived-8",
+      "show-all-archived",
+      "# workspace",
+      "New agent",
+      "# actions",
+      "Settings",
+    ]);
+  });
+
+  it("Workspaces ends with three archived workspaces and Show all archived", () => {
+    expect(listed("workspaces", "", { archivedPreview: archivedHead(9) })).toEqual([
+      "# Workspaces",
+      "workspace:server:current",
+      "workspace:server:payments",
+      "workspace:server:onboarding",
+      "workspace:server:docs",
+      "workspace:server:search",
+      "# Archived workspaces",
+      "workspace:server:archived-9",
+      "workspace:server:archived-8",
+      "workspace:server:archived-7",
+      "show-all-archived",
+    ]);
+  });
+
+  it("an unarchived workspace leaves the preview and the next older one takes the last slot", () => {
+    const held = archivedHead(9).filter((row) => row.workspaceId !== "archived-9");
+    const rows = listed("all", "", { archivedPreview: held });
+    expect(rows.slice(4, 8)).toEqual([
+      "# Recently archived",
+      "workspace:server:archived-8",
+      "workspace:server:archived-7",
+      "show-all-archived",
+    ]);
+    expect(rows.indexOf("New agent")).toBe(9);
+  });
+
+  it("with fewer archived than the preview holds, the block is shorter but keeps Show all archived", () => {
+    expect(listed("workspaces", "", { archivedPreview: archivedHead(1) }).slice(-3)).toEqual([
+      "# Archived workspaces",
+      "workspace:server:archived-1",
+      "show-all-archived",
+    ]);
+  });
+
+  it("with nothing archived, All and Workspaces look as they did", () => {
+    expect(listed("all", "", { archivedPreview: [] })).not.toContain("# Recently archived");
+    expect(listed("all", "", { archivedPreview: [] })).not.toContain("show-all-archived");
+    expect(listed("workspaces", "", { archivedPreview: [] })).toEqual([
+      "# Workspaces",
+      "workspace:server:current",
+      "workspace:server:payments",
+      "workspace:server:onboarding",
+      "workspace:server:docs",
+      "workspace:server:search",
+    ]);
+  });
+
+  it("All's Recent follows this device's visit order, then status recency, and leaves out the open workspace", () => {
+    const rows = listed("all", "", {
+      visitedIds: ["current", "search", "docs"],
+    });
+    expect(rows.slice(0, 5)).toEqual([
+      "# Recent workspaces",
+      "workspace:server:search",
+      "workspace:server:docs",
+      "workspace:server:payments",
+      "# workspace",
+    ]);
+  });
+
+  it("a query lists what the search placed and no preview", () => {
+    const rows = listed("all", "billing", { archivedPreview: archivedHead(9) });
+    expect(rows).not.toContain("# Recently archived");
+    expect(rows).not.toContain("show-all-archived");
+    expect(rows).toContain("workspace:server:billing");
+  });
+
+  it("measures the All preview as the mockup does: 46px archived rows and a 32px Show all row", () => {
+    const projected = projectCommandCenterRows(
+      buildCommandCenterSections({
+        tab: "all",
+        sublist: null,
+        query: "",
+        rankWorkspaces: createWorkspaceRanker(),
+        visitOrder: [],
+        workspaces,
+        archived: [],
+        archivedPreview: archivedHead(9),
+        archivedAgentsExpanded: false,
+        showAll: SHOW_ALL,
+        showBackground: false,
+        currentWorkspaceId: "workspace:server:current",
+        contributions,
+        files: [],
+        titles: TITLES,
+      }),
+      metrics,
+    );
+    const height = (key: string) => projected.rows.find((row) => row.key === key)?.height;
+    const top = (key: string) => projected.offsets[projected.rows.findIndex((r) => r.key === key)];
+    expect(height("workspace:server:archived-9")).toBe(46);
+    expect(height("show-all-archived")).toBe(32);
+    // Recent (label + 3 rows) 170, Recently archived label 49, 2 x 46, Show all 32.
+    expect(top("section:archived-preview")).toBe(170);
+    expect(top("section:workspace")).toBe(170 + 49 + 2 * 46 + 32);
+  });
+});
+
 describe("command center archived tab", () => {
   // Latest archive first, as the hosts send them.
   const archivedWorkspaces = [
@@ -483,42 +479,7 @@ describe("command center archived tab", () => {
     workspace("export", { daysAgo: 2, title: "Receipts export", archived: true }),
   ];
 
-  it("lists only archived workspaces without a query, latest first", () => {
-    expect(listed("archived", "", { archivedWorkspaces })).toEqual([
-      "workspace:server:receipts",
-      "workspace:server:export",
-    ]);
-  });
-
-  it("keeps archive order under a host-matched query, even when a later row matches better", () => {
-    expect(
-      listed("archived", "receipts", { archivedWorkspaces, archivedMatchedByHost: true }),
-    ).toEqual(["workspace:server:receipts", "workspace:server:export"]);
-  });
-
-  it("filters retained warm rows synchronously while a new query is in flight", () => {
-    expect(
-      listed("archived", "export", {
-        archivedWorkspaces,
-        archivedMatchedByHost: false,
-      }),
-    ).toEqual(["workspace:server:export"]);
-  });
-
-  it("ends with a note when the list was cut", () => {
-    const rows = listed("archived", "", {
-      archivedWorkspaces,
-      archivedFootnote: "Showing the latest 200",
-    });
-
-    expect(rows.at(-1)).toBe("# Showing the latest 200");
-  });
-
-  function archivedAgentResult(
-    id: string,
-    title: string,
-    daysAgo = 1,
-  ): CommandCenterArchivedAgentResult {
+  function archivedAgent(id: string, title: string): CommandCenterArchivedAgentResult {
     return {
       kind: "archived-agent",
       id: `archived-agent:server:${id}`,
@@ -527,101 +488,141 @@ describe("command center archived tab", () => {
       agentId: id,
       provider: "mock",
       title,
-      activityAt: new Date(Date.UTC(2026, 9, 30) - daysAgo * 86_400_000),
+      activityAt: new Date(Date.UTC(2026, 9, 30)),
       run: () => undefined,
     };
   }
 
-  it("assigns two-line row height to archived agents matching archived workspaces", () => {
-    const projected = projectCommandCenterRows(
-      buildCommandCenterSections({
-        tab: "archived",
-        sublist: null,
-        query: "",
-        rankWorkspaces: createWorkspaceRanker(),
-        workspaces: [],
-        warmArchivedWorkspaces: [],
-        archivedWorkspaces,
-        archivedMatchedByHost: true,
-        showBackground: false,
-        currentWorkspaceId: "workspace:server:current",
-        contributions: [],
-        files: [],
-        archivedAgents: [archivedAgentResult("a1", "Audit invoices")],
-        titles: {
-          recentWorkspaces: "Recent workspaces",
-          workspaces: "Workspaces",
-          archived: "Archived",
-          archivedAgents: "Archived agents",
-          archivedWorkspaces: "Archived workspaces",
-          files: "Files",
-        },
-      }),
-      COMMAND_CENTER_LIST_METRICS.desktop,
-    );
-    const agentRow = projected.rows.find((row) => row.key === "archived-agent:server:a1");
-    const workspaceRow = projected.rows.find((row) => row.key === "workspace:server:export");
-    expect(agentRow?.height).toBe(COMMAND_CENTER_LIST_METRICS.desktop.twoLineRow);
-    expect(workspaceRow?.height).toBe(COMMAND_CENTER_LIST_METRICS.desktop.twoLineRow);
+  it("lists archived workspaces untitled, in the order they were placed", () => {
+    expect(listed("archived", "", { archived: archivedWorkspaces })).toEqual([
+      "workspace:server:receipts",
+      "workspace:server:export",
+    ]);
+    expect(listed("archived", "receipts", { archived: archivedWorkspaces.toReversed() })).toEqual([
+      "workspace:server:export",
+      "workspace:server:receipts",
+    ]);
   });
 
-  it("renders Archived agents before Archived workspaces when inside a workspace with archived agents", () => {
-    const agentResult = archivedAgentResult("a1", "Audit invoices");
+  it("titles archived workspaces only below archived agents", () => {
+    const agent = archivedAgent("a1", "Audit invoices");
 
-    expect(listed("archived", "", { archivedWorkspaces, archivedAgents: [agentResult] })).toEqual([
+    expect(listed("archived", "", { archived: [agent, ...archivedWorkspaces] })).toEqual([
       "# Archived agents",
       "archived-agent:server:a1",
       "# Archived workspaces",
       "workspace:server:receipts",
       "workspace:server:export",
     ]);
-
-    expect(
-      listed("archived", "", { archivedWorkspaces: [], archivedAgents: [agentResult] }),
-    ).toEqual(["# Archived agents", "archived-agent:server:a1"]);
+    expect(listed("archived", "", { archived: [agent] })).toEqual([
+      "# Archived agents",
+      "archived-agent:server:a1",
+    ]);
   });
 
-  it("lists nothing without a query until both archived lists have answered, so neither lands above the other", () => {
-    const agentResult = archivedAgentResult("a1", "Audit invoices");
-
+  it("titles a later run of one kind below another's as more of that kind", () => {
+    const [receipts, exported] = archivedWorkspaces;
     expect(
       listed("archived", "", {
-        archivedWorkspaces,
-        archivedAgents: [],
-        archivedListsPending: true,
+        archived: [receipts, archivedAgent("a1", "Audit invoices"), exported],
       }),
-    ).toEqual([]);
+    ).toEqual([
+      "workspace:server:receipts",
+      "# Archived agents",
+      "archived-agent:server:a1",
+      "# More archived workspaces",
+      "workspace:server:export",
+    ]);
     expect(
       listed("archived", "", {
-        archivedWorkspaces: [],
-        archivedAgents: [agentResult],
-        archivedListsPending: true,
+        archived: [
+          archivedAgent("a1", "Audit invoices"),
+          receipts,
+          archivedAgent("a2", "Older audit"),
+        ],
       }),
-    ).toEqual([]);
+    ).toEqual([
+      "# Archived agents",
+      "archived-agent:server:a1",
+      "# Archived workspaces",
+      "workspace:server:receipts",
+      "# More archived agents",
+      "archived-agent:server:a2",
+    ]);
   });
 
-  it("keeps filtering the rows it has while a list answers a query", () => {
-    expect(
-      listed("archived", "export", {
-        archivedWorkspaces,
-        archivedMatchedByHost: false,
-        archivedListsPending: true,
-      }),
-    ).toEqual(["workspace:server:export"]);
+  function archivedAgents(count: number): CommandCenterArchivedAgentResult[] {
+    return Array.from({ length: count }, (_, index) =>
+      archivedAgent(`a${index + 1}`, `Agent ${index + 1}`),
+    );
+  }
+
+  it("shows five archived agents and Show all archived agents until the user asks for all", () => {
+    const placedRows = [...archivedAgents(25), ...archivedWorkspaces];
+    expect(listed("archived", "", { archived: placedRows })).toEqual([
+      "# Archived agents",
+      "archived-agent:server:a1",
+      "archived-agent:server:a2",
+      "archived-agent:server:a3",
+      "archived-agent:server:a4",
+      "archived-agent:server:a5",
+      "show-all-archived-agents",
+      "# Archived workspaces",
+      "workspace:server:receipts",
+      "workspace:server:export",
+    ]);
+
+    const expanded = listed("archived", "", { archived: placedRows, archivedAgentsExpanded: true });
+    expect(expanded.filter((row) => row.startsWith("archived-agent:"))).toHaveLength(25);
+    expect(expanded).not.toContain("show-all-archived-agents");
+    expect(expanded.at(-3)).toBe("# Archived workspaces");
   });
 
-  it("filters retained archived agents synchronously while a query is in flight", () => {
-    const archivedAgents = [
-      archivedAgentResult("a1", "Billing audit"),
-      archivedAgentResult("a2", "Docs cleanup", 2),
-    ];
-
+  it("lists five or fewer archived agents without Show all archived agents", () => {
     expect(
-      listed("archived", "billing", {
-        archivedWorkspaces: [],
-        archivedAgents,
-        archivedAgentsMatchedByHost: false,
+      listed("archived", "", { archived: [...archivedAgents(5), ...archivedWorkspaces] }),
+    ).not.toContain("show-all-archived-agents");
+  });
+
+  it("a query lists every archived agent it found", () => {
+    const rows = listed("archived", "agent", { archived: archivedAgents(25) });
+    expect(rows.filter((row) => row.startsWith("archived-agent:"))).toHaveLength(25);
+    expect(rows).not.toContain("show-all-archived-agents");
+  });
+
+  it("older archived agents paged in after expanding land below every placed row", () => {
+    const [receipts, exported] = archivedWorkspaces;
+    const rows = listed("archived", "", {
+      archived: [...archivedAgents(6), receipts, exported, archivedAgent("old", "Old agent")],
+      archivedAgentsExpanded: true,
+    });
+    expect(rows.slice(-2)).toEqual(["# More archived agents", "archived-agent:server:old"]);
+  });
+
+  it("gives archived agents and archived workspaces the two-line row height", () => {
+    const projected = projectCommandCenterRows(
+      buildCommandCenterSections({
+        tab: "archived",
+        sublist: null,
+        query: "",
+        rankWorkspaces: createWorkspaceRanker(),
+        visitOrder: [],
+        workspaces: [],
+        archived: [archivedAgent("a1", "Audit invoices"), ...archivedWorkspaces].map(placed),
+        archivedPreview: [],
+        archivedAgentsExpanded: false,
+        showAll: SHOW_ALL,
+        showBackground: false,
+        currentWorkspaceId: "workspace:server:current",
+        contributions: [],
+        files: [],
+        titles: TITLES,
       }),
-    ).toEqual(["# Archived agents", "archived-agent:server:a1"]);
+      metrics,
+    );
+    const agentRow = projected.rows.find((row) => row.key === "archived-agent:server:a1");
+    const workspaceRow = projected.rows.find((row) => row.key === "workspace:server:export");
+    expect(agentRow?.height).toBe(metrics.twoLineRow);
+    expect(workspaceRow?.height).toBe(metrics.twoLineRow);
   });
 });

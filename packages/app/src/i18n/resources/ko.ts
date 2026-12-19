@@ -1,7 +1,75 @@
 import { en, type TranslationResources } from "./en";
+import { mcpServer } from "./mcp-server";
 import { pluginSettings } from "./plugin-settings";
 
 export const ko: TranslationResources = {
+  schedules: {
+    title: "예약 작업",
+    active: "활성",
+    ended: "종료됨",
+    empty: "활성화된 예약이 없습니다",
+    emptyHint: "원하는 주기로 에이전트를 실행할 수 있습니다.",
+    noEnded: "종료된 예약이 없습니다",
+    loadFailed: "예약을 불러오지 못했습니다",
+    connecting: "연결 중",
+    docs: "문서 보기",
+    new: "새 예약",
+    edit: "예약 수정",
+    editHeartbeat: "하트비트 수정",
+    create: "예약 만들기",
+    save: "변경 사항 저장",
+    name: "이름",
+    nameLabel: "예약 이름",
+    optional: "선택 사항",
+    prompt: "프롬프트",
+    promptHint: "에이전트가 매번 수행할 작업을 입력하세요",
+    maxRuns: "최대 실행 횟수",
+    unlimited: "제한 없음",
+    archive: "실행 후 워크스페이스와 대화 보관",
+    cadence: "실행 주기",
+    selectCadence: "실행 주기 선택",
+    cron: "cron 표현식",
+    custom: "직접 입력",
+    minute: "매분",
+    hour: "매시간",
+    hourAt: "매시간 {{minute}}분",
+    dailyAtNine: "매일 오전 9시",
+    weekdaysAtNine: "평일 오전 9시",
+    mondaysAtNine: "매주 월요일 오전 9시",
+    at: "{{day}} {{time}} ({{timezone}})",
+    daily: "매일",
+    weekdays: "평일",
+    weekends: "주말",
+    sunday: "매주 일요일",
+    monday: "매주 월요일",
+    tuesday: "매주 화요일",
+    wednesday: "매주 수요일",
+    thursday: "매주 목요일",
+    friday: "매주 금요일",
+    saturday: "매주 토요일",
+    selectHost: "호스트 선택",
+    selectProject: "프로젝트 선택",
+    hostFirst: "먼저 호스트를 선택하세요.",
+    searchProjects: "프로젝트 검색...",
+    thinking: "사고 수준",
+    selectThinking: "사고 수준 선택",
+    mode: "모드",
+    selectMode: "모드 선택",
+    defaultMode: "기본 모드",
+    noModes: "이 모델에서 사용할 수 있는 모드가 없습니다.",
+    selectIsolation: "격리 방식 선택",
+    target: "실행 대상",
+    agentUnavailable: "에이전트를 사용할 수 없습니다",
+    untitledAgent: "이름 없는 에이전트",
+    noHosts: "호스트를 찾을 수 없습니다",
+    noProjects: "프로젝트를 찾을 수 없습니다",
+    noThinking: "사용 가능한 사고 수준이 없습니다",
+    noModeOptions: "사용할 수 있는 모드가 없습니다",
+    noIsolation: "사용할 수 있는 격리 방식이 없습니다",
+    noCadences: "사용할 수 있는 실행 주기가 없습니다",
+    retry: "다시 시도",
+    hostLoadFailed: "예약을 불러오지 못했습니다",
+  },
   pluginCombobox: {
     searching: "검색 중…",
     empty: "결과 없음",
@@ -107,10 +175,13 @@ export const ko: TranslationResources = {
       workspaces: "워크스페이스",
       recentWorkspaces: "최근 워크스페이스",
       archivedWorkspaces: "보관된 워크스페이스",
+      moreArchivedAgents: "보관된 에이전트 더 보기",
+      moreArchivedWorkspaces: "보관된 워크스페이스 더 보기",
+      recentlyArchived: "최근 보관됨",
+      showAllArchived: "보관된 항목 모두 보기",
+      showAllArchivedAgents: "보관된 에이전트 모두 보기",
       archivedPlaceholder: "보관함 검색...",
       noArchivedWorkspaces: "보관된 워크스페이스가 없습니다",
-      archivedCut: "최근 {{count}}개 표시 중. 입력하여 전체 검색.",
-      archivedMatchesCut: "최근 일치 {{count}}개 표시 중. 더 입력해 좁히세요.",
       tabs: {
         all: "전체",
         workspaces: "워크스페이스",
@@ -229,10 +300,14 @@ export const ko: TranslationResources = {
       removeBrowserElement: "브라우저 요소 첨부 제거",
       openReview: "리뷰 첨부 열기",
       removeReview: "리뷰 첨부 제거",
+      kindImage_one: "이미지 {{count}}개",
+      kindImage_other: "이미지 {{count}}개",
+      untitledImage: "이미지",
     },
     errors: {
       removePluginCommandAttachments: "/{{command}} 명령을 실행하려면 첨부 파일을 제거하세요.",
       failedToSend: "메시지를 보내지 못했습니다",
+      sendConnectionLost: "연결이 끊겼습니다. Paseo에서 메시지가 전송되었는지 확인하지 못했습니다.",
       failedToCreateAgent: "에이전트를 생성하지 못했습니다",
       noHostSelected: "선택된 호스트가 없습니다",
       initialPromptRequired: "초기 프롬프트가 필요합니다",
@@ -418,6 +493,10 @@ export const ko: TranslationResources = {
       insertAndSend: "전사 삽입 후 보내기",
       failed: "받아쓰기 실패: {{error}}",
       failedRetry: "받아쓰기에 실패했습니다. 다시 시도하려면 누르세요.",
+      empty: {
+        noAudio: "녹음된 오디오가 없습니다. 다른 앱이 마이크를 사용 중인가요?",
+        noTranscript: "전사 결과가 없습니다. 다시 시도하려면 누르세요.",
+      },
     },
     question: {
       responseFailed: "응답을 보내지 못했습니다. 다시 시도해 주세요.",
@@ -802,6 +881,7 @@ export const ko: TranslationResources = {
         preparingTerminal: "터미널 탭 준비 중",
         preparingTerminalTooltip: "터미널 준비 중...",
         newBrowser: "새 브라우저",
+        reopenClosedTab: "닫은 탭 다시 열기",
         maximizePane: "창 최대화",
         restorePane: "창 복원",
         closePane: "창 닫기",
@@ -834,6 +914,9 @@ export const ko: TranslationResources = {
           "에이전트를 다시 로드했지만 제공자 기록이 이 채팅과 일치하지 않아 동기화하지 않았습니다",
         failedToReloadAgent: "에이전트를 다시 로드하지 못했습니다",
         failedToCloseAgent: "에이전트를 닫지 못했습니다",
+        agentArchived: "에이전트를 보관했습니다",
+        agentsArchivedCount: "에이전트 {{count}}개를 보관했습니다",
+        undoArchive: "실행 취소",
       },
       confirmations: {
         close: "닫기",
@@ -919,14 +1002,10 @@ export const ko: TranslationResources = {
         openUrl: "터널 URL 열기",
         copyUrl: "터널 URL 복사",
         stop: "터널 중지",
-        loadingProviders: "터널 공급자 확인 중...",
-        noProviders: "사용 가능한 터널 공급자가 없습니다.",
         providersLoadFailed: "터널 공급자를 불러오지 못했습니다.",
-        retry: "다시 시도",
         openFailed: "{{scriptName}}의 터널을 열지 못했습니다",
         stopFailed: "{{scriptName}}의 터널을 중지하지 못했습니다",
         errorFallback: "터널에 실패했습니다.",
-        unavailable: "사용할 수 없음",
       },
       states: {
         exitCode: "종료 {{code}}",
@@ -1086,6 +1165,13 @@ export const ko: TranslationResources = {
             "실행 중인 에이전트 {{count}}개가 중단됩니다(실행 취소로 중단된 턴을 재개할 수 없습니다)",
           runningAgents:
             "실행 중인 에이전트 {{count}}개가 중단됩니다(실행 취소로 중단된 턴을 재개할 수 없습니다)",
+          uncommittedFileDeleted: "커밋되지 않은 파일 {{count}}개가 영구적으로 삭제됩니다",
+          uncommittedFilesDeleted: "커밋되지 않은 파일 {{count}}개가 영구적으로 삭제됩니다",
+          reasonWithDiffStat: "{{reason}} ({{diffStat}})",
+          folderItemDeleted: "폴더의 항목 {{count}}개가 영구적으로 삭제됩니다",
+          folderItemsDeleted: "폴더의 항목 {{count}}개가 영구적으로 삭제됩니다",
+          checkFailed: "이 워크스페이스를 확인하지 못했습니다: {{message}}",
+          pluginWarning: "{{plugin}}: {{warning}}",
         },
       },
       diff: {
@@ -1407,8 +1493,15 @@ export const ko: TranslationResources = {
     pinned: {
       title: "고정됨",
     },
+    noProject: {
+      title: "프로젝트 없음",
+      createWorkspace: "프로젝트 없이 새 워크스페이스 생성",
+    },
     plugins: {
       title: "플러그인",
+    },
+    workspaces: {
+      title: "워크스페이스",
     },
     host: {
       noHost: "호스트 없음",
@@ -1440,7 +1533,7 @@ export const ko: TranslationResources = {
     },
     sections: {
       search: "검색",
-      schedules: "일정",
+      schedules: "예약",
     },
     worktreeSetup: {
       title: "워크트리 스크립트 설정",
@@ -1469,6 +1562,11 @@ export const ko: TranslationResources = {
           '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}와 {{agents}}를 보관하고 터미널을 닫습니다. 디스크의 파일은 변경되지 않습니다.',
         removeMessageWithRunningAgents:
           '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}를 보관하고 {{runningAgents}}를 중단합니다({{agents}} 보관 및 터미널 종료). 디스크의 파일은 변경되지 않습니다.',
+        removeMessageDisposingWorktrees:
+          '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}를 보관하고 터미널을 닫으며 Paseo 워크트리를 삭제합니다. 프로젝트 폴더는 변경되지 않습니다.',
+        removeMessageDisposingWorktreesWithAgents:
+          '"{{projectName}}"을(를) 제거할까요?\n\n{{workspaces}}와 {{agents}}를 보관하고 터미널을 닫으며 Paseo 워크트리를 삭제합니다. 프로젝트 폴더는 변경되지 않습니다.',
+        removeMessageWithWarnings: '"{{projectName}}"을(를) 제거할까요?\n\n{{warnings}}',
         workspaceCount_one: "워크스페이스 {{count}}개",
         workspaceCount_other: "워크스페이스 {{count}}개",
         agentCount_one: "에이전트 {{count}}개",
@@ -1552,6 +1650,8 @@ export const ko: TranslationResources = {
         archivedCount: "워크스페이스 {{count}}개를 보관했습니다",
         undoArchive: "실행 취소",
         undoArchiveFailed: "보관을 취소하지 못했습니다",
+        archivedDirectoryLeftBehind:
+          "워크스페이스를 보관했습니다. 폴더가 아직 디스크에 있습니다: {{path}}",
       },
     },
   },
@@ -1569,6 +1669,7 @@ export const ko: TranslationResources = {
       branch: "브랜치",
       baseNotApplicable: "해당 없음",
       host: "호스트",
+      noProject: "프로젝트 없음",
     },
     titlePlaceholder: "제목(선택 사항)",
     errors: {
@@ -1580,6 +1681,7 @@ export const ko: TranslationResources = {
         "{{branch}} 브랜치는 프로젝트 디렉터리에 체크아웃되어 있습니다. 거기서 작업하려면 프로젝트 디렉터리를 선택하거나, 새 브랜치를 만드세요.",
       branchInWorktree:
         "{{branch}} 브랜치는 {{path}}에 체크아웃되어 있습니다. 기존 워크트리에서 그 워크트리를 선택하거나, 새 브랜치를 만드세요.",
+      noProjectUnsupported: "프로젝트 없이 워크스페이스를 시작하려면 호스트를 업데이트하세요.",
     },
     tooltips: {
       project: "프로젝트 선택",
@@ -2213,6 +2315,27 @@ export const ko: TranslationResources = {
       title: "페어링이 필요합니다",
       description: "연결하려면 이 기기를 호스트와 다시 페어링하세요.",
     },
+    inviteRequired: {
+      title: "초대 필요",
+      description: "{{hostName}}은(는) 초대받은 계정만 허용합니다. 소유자에게 초대를 요청하세요.",
+    },
+    accessRevoked: {
+      title: "액세스 취소됨",
+      description: "소유자가 이 호스트에 대한 액세스를 제거했습니다. 새 초대를 요청하세요.",
+    },
+    deviceNotRecognized: {
+      title: "인식되지 않는 기기",
+      description:
+        "{{hostName}}이(가) 이 기기를 인식하지 못합니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    inviteExpired: {
+      title: "초대 만료됨",
+      description: "이 초대는 더 이상 유효하지 않습니다. 소유자에게 새 초대를 요청하세요.",
+    },
+    invalidInvite: {
+      title: "잘못된 초대 링크",
+      description: "이 초대 링크는 사용할 수 없습니다. 소유자에게 새 초대를 요청하세요.",
+    },
     refusedByHost: {
       title: "{{hostName}}에서 연결을 거부했습니다",
       description: "이 호스트의 설정을 확인한 후 다시 시도하세요.",
@@ -2222,11 +2345,13 @@ export const ko: TranslationResources = {
       passwordRequired: "비밀번호 필요",
       updateRequired: "업데이트 필요",
       pairingRequired: "페어링 필요",
+      inviteRequired: "초대 필요",
+      accessRevoked: "액세스 취소됨",
       refused: "거부됨",
     },
     actions: {
       enterPassword: "비밀번호 입력",
-      pairLink: "페어링 링크 붙여넣기",
+      pairLink: "초대 링크 붙여넣기",
       scanQr: "QR 코드 스캔",
       checkForUpdates: "업데이트 확인",
     },
@@ -2313,6 +2438,7 @@ export const ko: TranslationResources = {
         hostRequired: "호스트를 입력하세요",
         invalidPort: "포트는 1에서 65535 사이여야 합니다",
         invalidConnection: "잘못된 연결",
+        emptyInvite: "초대 링크에 초대가 들어 있지 않습니다",
         failedTitle: "연결 실패",
         failedToConnect: "{{endpoint}}에 연결하지 못했습니다.",
         noAdditionalDetails: "{{detail}} (추가 세부 정보 없음)",
@@ -2428,6 +2554,7 @@ export const ko: TranslationResources = {
       both: "대화와 파일 되감기",
     },
     errors: {
+      missingImages: "일부 이미지를 복원할 수 없습니다.",
       failed: "에이전트를 되감지 못했습니다",
     },
   },
@@ -2565,7 +2692,6 @@ export const ko: TranslationResources = {
   },
   turnSummary: {
     details: "턴 세부 정보 보기",
-    working: "작업 중",
     sentBy: "{{name}}이(가) 보냄",
     showMore: "더 보기",
     showLess: "접기",
@@ -2724,6 +2850,7 @@ export const ko: TranslationResources = {
   settings: {
     title: "설정",
     loading: "설정 불러오는 중...",
+    loadFailed: "설정을 불러올 수 없습니다",
     groups: {
       app: "이 기기",
       host: "호스트",
@@ -3148,9 +3275,17 @@ export const ko: TranslationResources = {
       versionDiffers: "이 기기와 버전이 다릅니다",
       releaseChannel: {
         label: "릴리스 채널",
-        description: "Beta로 전환하면 업데이트를 더 빨리 받고 개선에 참여할 수 있습니다",
+        description: "Nightly는 main이 변경된 날에 빌드됩니다",
+        nightlyDescription: "main이 변경된 날에 빌드됩니다. 문제가 생길 수 있습니다.",
+        leavingNightly: "안정 버전이 따라잡을 때까지 이 Nightly가 설치된 상태로 유지됩니다",
         stable: "안정",
-        beta: "베타",
+        nightly: "Nightly",
+        reportIssue: "문제 신고",
+        viewChanges: "변경 사항 보기",
+        confirmTitle: "Nightly로 전환할까요?",
+        confirmMessage:
+          "Nightly는 main이 변경된 날에 새로 빌드됩니다. 문제가 생길 수 있습니다. 일상 업무에 Paseo를 사용한다면 안정 버전을 선택하세요.",
+        confirmLabel: "Nightly 사용",
       },
       autoUpdate: {
         label: "자동 업데이트",
@@ -3306,6 +3441,7 @@ export const ko: TranslationResources = {
         archiveWorkspace: "워크스페이스 보관",
         newTab: "새 탭",
         closeCurrentTab: "현재 탭 닫기",
+        reopenClosedTab: "닫은 탭 다시 열기",
         jumpToWorkspace: "워크스페이스로 이동",
         switchRecentWorkspace: "최근 워크스페이스 전환",
         switchRecentWorkspaceReverse: "최근 워크스페이스 전환(역순)",
@@ -3328,6 +3464,7 @@ export const ko: TranslationResources = {
         newTerminal: "새 터미널",
         searchFiles: "파일 검색",
         toggleCommandCenter: "명령 센터 토글",
+        showArchived: "보관된 항목 보기",
         showKeyboardShortcuts: "키보드 단축키 표시",
         toggleLeftSidebar: "왼쪽 사이드바 토글",
         toggleRightSidebar: "사이드 패널 토글",
@@ -3436,9 +3573,13 @@ export const ko: TranslationResources = {
         relay: "릴레이",
         local: "로컬",
         remoteSsh: "원격 SSH",
+        routedVia: "{{origin}} 경유",
       },
       connectionKinds: {
         local: "로컬",
+        localSocket: "로컬 소켓",
+        localPipe: "로컬 파이프",
+        localhost: "로컬호스트",
         relay: "릴레이",
         tailscale: "Tailscale",
         ssh: "SSH",
@@ -3510,8 +3651,8 @@ export const ko: TranslationResources = {
             hint: "워크스페이스, 에이전트, 터미널, 스크립트 관리",
           },
           schedules: {
-            title: "일정",
-            hint: "일정 및 하트비트 생성과 관리",
+            title: "예약",
+            hint: "예약 및 하트비트 생성과 관리",
           },
           changeRequests: {
             title: "PR 감시",
@@ -3561,8 +3702,10 @@ export const ko: TranslationResources = {
         },
       },
       workspaces: {
+        archiveAfterMerge: en.settings.host.workspaces.archiveAfterMerge,
         unavailable: "워크스페이스를 관리하려면 이 호스트에 연결하세요",
       },
+      terminalAgents: en.settings.host.terminalAgents,
       terminalProfiles: {
         unavailable: "터미널 프로필을 관리하려면 이 호스트에 연결하세요",
         sectionTitle: "터미널 프로필",
@@ -3951,4 +4094,11 @@ export const ko: TranslationResources = {
       cancel: "취소",
     },
   },
+  tunnels: {
+    unavailable: "사용할 수 없음",
+    loadingProviders: "터널 공급자 확인 중...",
+    noProviders: "사용 가능한 터널 공급자가 없습니다.",
+    retry: "다시 시도",
+  },
+  mcpServer: mcpServer.ko,
 };

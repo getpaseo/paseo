@@ -1,3 +1,5 @@
+import type { TimelineDelivery } from "./timeline-delivery.js";
+export type { TimelineDelivery } from "./timeline-delivery.js";
 import {
   AGENT_MODE_PERMISSION_TIERS,
   type AgentMetric,
@@ -16,6 +18,7 @@ import {
   type UploadedAudio,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
+import type { UserMessageAuthor } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
 import type {
   ProviderCatalogRefreshMode,
@@ -41,6 +44,12 @@ export type {
 };
 
 export type AgentProvider = string;
+
+export interface ProviderInstanceIdentity {
+  id: string;
+  label: string;
+  extends: string | null;
+}
 
 export interface AgentMetadata {
   [key: string]: unknown;
@@ -150,10 +159,12 @@ export function filterSelectableAgentModels(
 }
 
 export interface ProviderSnapshotEntry {
+  authentication?: { sourceId: string; credentialType?: string };
   provider: AgentProvider;
   status: ProviderStatus;
   enabled: boolean;
   source?: "builtin" | "custom";
+  extends?: string;
   error?: string;
   models?: AgentModelDefinition[];
   modes?: AgentMode[];
@@ -213,7 +224,6 @@ export interface AgentCapabilityFlags {
   supportsRewindConversation?: boolean;
   supportsRewindFiles?: boolean;
   supportsRewindBoth?: boolean;
-  supportsActiveTurnSteering?: boolean;
 }
 
 export interface AgentPersistenceHandle {
@@ -453,6 +463,8 @@ export type AgentTimelineItem =
       messageId?: string;
       clientMessageId?: string;
       audio?: UploadedAudio[];
+      /** The account that sent it, stamped by the daemon and never taken from a client. */
+      author?: UserMessageAuthor;
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
@@ -892,7 +904,11 @@ export interface AgentSession {
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;
   /** Whether the session's current model hears audio blocks. Without it, audio is refused. */
   acceptsAudioInput?(): boolean;
-  subscribe(callback: (event: AgentStreamEvent) => void): () => void;
+  subscribe(
+    callback: (event: AgentStreamEvent, delivery?: TimelineDelivery) => void,
+    /** Only the timeline owner can decide and acknowledge delivery. */
+    options?: { timelineOwner: true },
+  ): () => void;
   streamHistory(): AsyncGenerator<AgentStreamEvent>;
   getRuntimeInfo(): Promise<AgentRuntimeInfo>;
   getAvailableModes(): Promise<AgentMode[]>;
@@ -1045,6 +1061,9 @@ export type AgentClientAvailability =
   | { status: "error"; message: string };
 
 export interface AgentClient {
+  /** Internal identity of a native session store shared across provider profiles. */
+  nativeSessionStoreKey?(): string;
+
   resolveUsageLaunch?(): Promise<
     import("@getpaseo/plugin/server/provider").ProviderLaunch | undefined
   >;

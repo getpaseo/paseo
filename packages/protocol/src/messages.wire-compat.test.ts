@@ -8,6 +8,7 @@ import {
   AgentStreamEventPayloadSchema,
   AgentTimelineItemPayloadSchema,
   ServerInfoStatusPayloadSchema,
+  SessionInboundMessageSchema,
   SessionOutboundMessageSchema,
   WSHelloMessageSchema,
   WorkspaceSetupSnapshotSchema,
@@ -521,7 +522,7 @@ describe("wire schema compatibility", () => {
     expect(parsed.capabilities.supportsActiveTurnSteering).toBeUndefined();
   });
 
-  test("agent snapshots preserve explicit supportsActiveTurnSteering values", () => {
+  test("agent snapshots still accept legacy supportsActiveTurnSteering via catchall", () => {
     const base = {
       id: "agent-1",
       provider: "claude",
@@ -1031,6 +1032,92 @@ describe("daemon tools config wire compatibility", () => {
     ).toMatchObject({
       mcp: { injectIntoAgents: false },
       browserTools: { enabled: true },
+    });
+  });
+
+  test("set_daemon_config_request rejects invalid provider IDs while allowing partial extends patches and unknown forward-compat provider fields", () => {
+    const parsePatch = (providers: Record<string, unknown>) =>
+      SessionInboundMessageSchema.safeParse({
+        type: "set_daemon_config_request",
+        requestId: "req-1",
+        config: { providers },
+      });
+
+    expect(parsePatch({ Invalid_Provider: { enabled: false } }).success).toBe(false);
+    // The saved entry may already carry the label, so completeness is checked on the merged entry.
+    expect(parsePatch({ "my-claude": { extends: "claude" } }).success).toBe(true);
+    expect(parsePatch({ claude: { enabled: false, bogusField: true } }).success).toBe(true);
+  });
+});
+
+describe("provider snapshot extends wire compatibility", () => {
+  test("new apps read extends when sent and accept older daemons omitting extends", () => {
+    const legacyEntry = {
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      label: "Claude (Work)",
+    };
+    const newerEntry = {
+      ...legacyEntry,
+      extends: "claude",
+    };
+
+    const legacyParsed = SessionOutboundMessageSchema.parse({
+      type: "get_providers_snapshot_response",
+      payload: {
+        requestId: "req-legacy",
+        generatedAt: "2026-12-15T00:00:00.000Z",
+        entries: [legacyEntry],
+      },
+    });
+    expect(legacyParsed).toMatchObject({
+      type: "get_providers_snapshot_response",
+      payload: { entries: [{ provider: "claude-work" }] },
+    });
+    expect(legacyParsed).not.toMatchObject({
+      payload: { entries: [{ extends: expect.anything() }] },
+    });
+
+    const newerParsed = SessionOutboundMessageSchema.parse({
+      type: "providers_snapshot_update",
+      payload: {
+        cwd: "/repo",
+        generatedAt: "2026-12-15T00:00:00.000Z",
+        entries: [newerEntry],
+      },
+    });
+    expect(newerParsed).toMatchObject({
+      type: "providers_snapshot_update",
+      payload: { entries: [{ extends: "claude" }] },
+    });
+  });
+
+  test("older clients without extends ignore extends on incoming provider snapshots", () => {
+    const LegacyProviderSnapshotEntrySchema = z.object({
+      provider: z.string(),
+      status: z.enum(["ready", "loading", "unavailable", "error"]),
+      enabled: z.boolean().optional().default(true),
+      source: z.enum(["builtin", "custom"]).optional(),
+      label: z.string().optional(),
+      iconSvg: z.string().optional(),
+    });
+    const parsed = LegacyProviderSnapshotEntrySchema.parse({
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      extends: "claude",
+      label: "Claude (Work)",
+    });
+
+    expect(parsed).toEqual({
+      provider: "claude-work",
+      status: "ready",
+      enabled: true,
+      source: "custom",
+      label: "Claude (Work)",
     });
   });
 });

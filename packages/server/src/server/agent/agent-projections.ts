@@ -14,7 +14,6 @@ import type {
   AgentPermissionRequest,
   AgentPersistenceHandle,
   AgentProvider,
-  AgentSession,
   AgentSessionConfig,
   AgentRuntimeInfo,
   AgentUsage,
@@ -30,6 +29,13 @@ import {
   toAgentPersistenceHandle,
 } from "../persistence-hooks.js";
 export type { ManagedAgent };
+
+export function resolveAgentTitle(
+  stored: Pick<StoredAgentRecord, "title"> | null | undefined,
+  live: Pick<ManagedAgent, "config"> | null | undefined,
+): string | undefined {
+  return stored?.title ?? live?.config.title ?? undefined;
+}
 
 interface ProjectionOptions {
   title?: string | null;
@@ -106,6 +112,7 @@ export function toStoredAgentRecord(
     persistence,
     ...projectSessionMetrics(agent.sessionMetrics),
     lastError: agent.lastError ?? undefined,
+    ...(agent.lastSettledTurnId ? { lastSettledTurnId: agent.lastSettledTurnId } : {}),
     requiresAttention: agent.attention.requiresAttention,
     attentionReason: agent.attention.requiresAttention ? agent.attention.attentionReason : null,
     attentionTimestamp: agent.attention.requiresAttention
@@ -115,14 +122,6 @@ export function toStoredAgentRecord(
     ...(agent.background ? { background: true } : {}),
     owner: agent.owner,
   } satisfies StoredAgentRecord;
-}
-
-/**
- * The agent's session can take a prompt into a running turn. A session declares it by offering
- * steerActiveTurn. A provider can still refuse one steer; the prompt then replaces the turn.
- */
-export function sessionCanSteer(session: AgentSession | null | undefined): boolean {
-  return Boolean(session?.steerActiveTurn);
 }
 
 /** Account discovery depends on the harness session and its model, so the key follows both. */
@@ -286,13 +285,14 @@ function buildStoredOptionControls(
 /** Internal and archived records report no live activity. */
 function visibleStoredActivity(
   record: StoredAgentRecord,
-  activity: Pick<AgentSnapshotPayload, "backgroundWork" | "waitingOn">,
-): Pick<AgentSnapshotPayload, "backgroundWork" | "waitingOn"> {
+  activity: Pick<AgentSnapshotPayload, "backgroundWork" | "waitingOn" | "localWaitingOn">,
+): Pick<AgentSnapshotPayload, "backgroundWork" | "waitingOn" | "localWaitingOn"> {
   if (record.internal || record.archivedAt) return {};
-  const { backgroundWork, waitingOn } = activity;
+  const { backgroundWork, waitingOn, localWaitingOn } = activity;
   return {
     ...(backgroundWork ? { backgroundWork } : {}),
     ...(waitingOn === undefined ? {} : { waitingOn }),
+    ...(localWaitingOn === undefined ? {} : { localWaitingOn }),
   };
 }
 
@@ -302,6 +302,7 @@ export function buildStoredAgentPayload(
   effectiveOptionsFor: EffectiveOptionsResolver,
   backgroundWork?: AgentSnapshotPayload["backgroundWork"],
   waitingOn?: number,
+  localWaitingOn?: number,
 ): AgentSnapshotPayload {
   const defaultCapabilities = {
     supportsStreaming: false,
@@ -313,7 +314,6 @@ export function buildStoredAgentPayload(
     supportsRewindConversation: false,
     supportsRewindFiles: false,
     supportsRewindBoth: false,
-    supportsActiveTurnSteering: false,
   } as const;
 
   const createdAt = new Date(record.createdAt);
@@ -343,7 +343,7 @@ export function buildStoredAgentPayload(
     updatedAt: updatedAt.toISOString(),
     lastUserMessageAt: lastUserMessageAt ? lastUserMessageAt.toISOString() : null,
     status: record.lastStatus,
-    ...visibleStoredActivity(record, { backgroundWork, waitingOn }),
+    ...visibleStoredActivity(record, { backgroundWork, waitingOn, localWaitingOn }),
     capabilities: defaultCapabilities,
     currentModeId: record.lastModeId ?? null,
     availableModes: [],
@@ -559,6 +559,7 @@ function projectPersistenceHandleForWire(
   delete projected.metadata.pluginAppendSystemPrompt;
   delete projected.metadata.daemonAppendSystemPrompt;
   delete projected.metadata.paseoInstructionReceipt;
+  delete projected.metadata.claudePromptSnapshot;
   if (Object.keys(projected.metadata).length === 0) {
     delete projected.metadata;
   }
@@ -566,10 +567,7 @@ function projectPersistenceHandleForWire(
 }
 
 function projectCapabilities(agent: ManagedAgent): AgentCapabilityFlags {
-  return {
-    ...(agent.session?.capabilities ?? agent.capabilities),
-    supportsActiveTurnSteering: sessionCanSteer(agent.session),
-  };
+  return { ...(agent.session?.capabilities ?? agent.capabilities) };
 }
 
 function cloneAvailableModes(modes: AgentMode[]): AgentMode[] {

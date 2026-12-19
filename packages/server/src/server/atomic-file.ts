@@ -78,10 +78,22 @@ export async function writeFileAtomic(
   }
 }
 
+export type WindowsRenameRuntime = Pick<AtomicFileRuntime, "platform" | "rename" | "now" | "sleep">;
+
+export async function renameWithWindowsRetry(
+  source: string,
+  destination: string,
+  operations: Partial<WindowsRenameRuntime> = runtime,
+): Promise<void> {
+  const resolved: WindowsRenameRuntime =
+    operations === runtime ? runtime : { ...runtime, ...operations };
+  await replaceFile(source, destination, resolved);
+}
+
 async function replaceFile(
   source: string,
   destination: string,
-  operations: AtomicFileRuntime,
+  operations: WindowsRenameRuntime,
 ): Promise<void> {
   // Windows readers/scanners can briefly deny replacement. Yield with backoff,
   // but keep interactive persistence failures bounded to a one-second retry budget.
