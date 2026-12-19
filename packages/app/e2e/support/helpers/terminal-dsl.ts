@@ -1,5 +1,5 @@
-import { expect, type Page } from "@playwright/test";
 import type { TerminalDefaultColors } from "@getpaseo/protocol/messages";
+import { expect, type Page } from "@playwright/test";
 import type { TerminalActivity, TerminalActivityState } from "@getpaseo/protocol/terminal-activity";
 import { createTempGitRepo } from "./workspace";
 import { navigateToTerminal, setupDeterministicPrompt } from "./terminal-perf";
@@ -32,7 +32,6 @@ export class TerminalE2EHarness {
   readonly tempRepo: TempRepo;
   readonly projectId: string;
   readonly workspaceId: string;
-
   private readonly otherWorkspaces: TerminalE2EHarness[] = [];
 
   private constructor(input: {
@@ -134,7 +133,9 @@ export class TerminalE2EHarness {
   }
 
   async createOtherWorkspace(): Promise<TerminalE2EHarness> {
-    const workspace = await TerminalE2EHarness.create({ tempPrefix: "terminal-workspace-focus-" });
+    const workspace = await TerminalE2EHarness.create({
+      tempPrefix: "terminal-workspace-focus-",
+    });
     this.otherWorkspaces.push(workspace);
     return workspace;
   }
@@ -167,13 +168,15 @@ export class TerminalE2EHarness {
   async moveFocusWithinCommandCenter(page: Page): Promise<void> {
     const panel = page.getByTestId("command-center-panel");
     await expect(panel.getByTestId("command-center-input")).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(panel.getByRole("button").first()).toBeFocused();
+    const workspaces = panel.getByRole("button", { name: "Workspaces", exact: true });
+    await workspaces.focus();
+    await expect(workspaces).toBeFocused();
   }
 
   async closeOverlayAndFocusButtonBeforeRetry(page: Page): Promise<void> {
-    await page.clock.install();
-    await page.clock.pauseAt(new Date());
+    // Give the browser clock a fixed origin before pausing it in the future.
+    await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
+    await page.clock.pauseAt(new Date("2026-01-01T00:01:00Z"));
     await page.keyboard.press("Escape");
     await expect(page.getByTestId("command-center-panel")).toBeHidden();
     await page.getByTestId("sidebar-search").focus();

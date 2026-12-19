@@ -92,8 +92,8 @@ import {
   type TerminalResizeRequest,
 } from "./terminal-resize-debouncer";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { isWeb } from "@/constants/platform";
 import { hasActiveOverlay, subscribeOverlays, useKeyboardFocusSurface } from "@/keyboard";
+import { isWeb } from "@/constants/platform";
 import {
   applyTerminalRendererReadyChange,
   resolveTerminalStreamTarget,
@@ -480,8 +480,9 @@ export function TerminalPane({
   );
 
   useEffect(() => {
-    if (isMobile || !isPaneFocused || !isWorkspaceFocused || !terminalId) {
+    if (isMobile || !isPaneFocused || !isTerminalPresented || !terminalId) {
       lastAutoFocusKeyRef.current = null;
+      if (!isTerminalPresented || !isPaneFocused) setFocusRequestToken(0);
       return;
     }
     if (rendererReadyStreamKey !== terminalStreamKey) {
@@ -534,7 +535,7 @@ export function TerminalPane({
   }, [
     isMobile,
     isPaneFocused,
-    isWorkspaceFocused,
+    isTerminalPresented,
     rendererReadyStreamKey,
     requestTerminalFocus,
     scopeKey,

@@ -1,4 +1,6 @@
-import { openCommandCenter, closeCommandCenter } from "../support/helpers/command-center";
+import { buildHostAgentDetailRoute } from "@/utils/host-routes";
+import { createIdleAgent } from "../support/helpers/archive-tab";
+import { getServerId } from "../support/helpers/server-id";
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import {
@@ -7,6 +9,7 @@ import {
   waitForTerminalContent,
 } from "../support/helpers/terminal-perf";
 import { TerminalE2EHarness } from "../support/helpers/terminal-dsl";
+import { openCommandCenter, closeCommandCenter } from "../support/helpers/command-center";
 
 interface AttachOverlayProbeWindow extends Window {
   __terminalAttachOverlaySeen?: boolean;
@@ -126,6 +129,29 @@ test.describe("retained terminal tab streams", () => {
       await expectTerminalCursor(page, input);
     });
   }
+
+  test("workspace shortcuts return typing to chat after visiting a terminal", async ({ page }) => {
+    const other = await harness.createOtherWorkspace();
+    const terminal = await other.createTerminal({ name: "chat-return" });
+    const agent = await createIdleAgent(harness.client, {
+      cwd: harness.tempRepo.path,
+      workspaceId: harness.workspaceId,
+      title: "Shortcut chat",
+    });
+    await other.openTerminal(page, { terminalId: terminal.id });
+    await page.goto(buildHostAgentDetailRoute(getServerId(), agent.id, agent.workspaceId));
+    const composer = page.getByRole("textbox", { name: "Message agent..." });
+    await expect(composer).toBeVisible();
+    let draft = "";
+    for (const word of ["first", "second", "third"]) {
+      await other.switchToWorkspaceByShortcut(page);
+      await expect(page.getByTestId("terminal-surface").filter({ visible: true })).toHaveCount(1);
+      await harness.switchToWorkspaceByShortcut(page);
+      await page.keyboard.type(word);
+      draft += word;
+      await expect(composer).toHaveValue(draft);
+    }
+  });
 
   test("workspace number shortcuts refocus a retained terminal", async ({ page }) => {
     const first = await harness.createTerminal({ name: "focus-first" });
