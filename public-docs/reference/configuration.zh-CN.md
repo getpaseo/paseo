@@ -237,30 +237,31 @@ nav: 配置
 
 ### 语音与听写 {#speech-and-voice}
 
-| 变量                                        | 覆盖项或行为                                                                  |
-| ------------------------------------------- | ----------------------------------------------------------------------------- |
-| `PASEO_DICTATION_ENABLED`                   | 覆盖 `features.dictation.enabled`。                                           |
-| `PASEO_DICTATION_STT_PROVIDER`              | 覆盖 `features.dictation.stt.provider`（`local` 或 `openai`）。               |
-| `PASEO_DICTATION_LOCAL_STT_MODEL`           | 覆盖本地听写 STT 模型 ID。                                                    |
-| `PASEO_DICTATION_LANGUAGE`                  | 覆盖听写 STT 语言（同时作为语音模式 STT 语言的后备项）。                      |
-| `PASEO_VOICE_MODE_ENABLED`                  | 覆盖 `features.voiceMode.enabled`。                                           |
-| `PASEO_VOICE_LLM_PROVIDER`                  | 覆盖 `features.voiceMode.llm.provider`。                                      |
-| `PASEO_VOICE_STT_PROVIDER`                  | 覆盖 `features.voiceMode.stt.provider`（`local` 或 `openai`）。               |
-| `PASEO_VOICE_TTS_PROVIDER`                  | 覆盖 `features.voiceMode.tts.provider`（`local` 或 `openai`）。               |
-| `PASEO_VOICE_TURN_DETECTION_PROVIDER`       | 覆盖 `features.voiceMode.turnDetection.provider`（`local` 或 `openai`）。     |
-| `PASEO_VOICE_LOCAL_STT_MODEL`               | 覆盖本地语音模式 STT 模型 ID。                                                |
-| `PASEO_VOICE_LOCAL_TTS_MODEL`               | 覆盖本地语音模式 TTS 模型 ID。                                                |
-| `PASEO_VOICE_LOCAL_TTS_SPEAKER_ID`          | 覆盖本地 TTS 的 `features.voiceMode.tts.speakerId`。                          |
-| `PASEO_VOICE_LOCAL_TTS_SPEED`               | 覆盖本地 TTS 的 `features.voiceMode.tts.speed`。                              |
-| `PASEO_VOICE_LANGUAGE`                      | 覆盖语音模式 STT 语言。                                                       |
-| `PASEO_LOCAL_MODELS_DIR`                    | 覆盖 `providers.local.modelsDir`。                                            |
-| `STT_MODEL`                                 | 覆盖 OpenAI STT 模型 ID。                                                     |
-| `STT_CONFIDENCE_THRESHOLD`                  | 覆盖 OpenAI STT 置信度阈值。                                                  |
-| `TTS_MODEL`                                 | 覆盖 OpenAI TTS 模型 ID（默认 `"tts-1"`）。                                   |
-| `TTS_VOICE`                                 | 覆盖 OpenAI TTS 声音（默认 `"alloy"`）。                                      |
-| `OPENAI_API_KEY`、`OPENAI_BASE_URL`         | 当站点配置与端点专用变量均未设置时，作为 OpenAI API 密钥和基础 URL 的后备值。 |
-| `OPENAI_STT_API_KEY`、`OPENAI_STT_BASE_URL` | 未在 `config.json` 中保存时，作为 OpenAI STT API 密钥和基础 URL 的后备值。    |
-| `OPENAI_TTS_API_KEY`、`OPENAI_TTS_BASE_URL` | 未在 `config.json` 中保存时，作为 OpenAI TTS API 密钥和基础 URL 的后备值。    |
+| 变量                                        | 覆盖项或行为                                                                      |
+| ------------------------------------------- | --------------------------------------------------------------------------------- |
+| `PASEO_DICTATION_ENABLED`                   | 覆盖 `features.dictation.enabled`。                                               |
+| `PASEO_DICTATION_STT_PROVIDER`              | 覆盖 `features.dictation.stt.provider`（`local` 或 `openai`）。                   |
+| `PASEO_DICTATION_LOCAL_STT_MODEL`           | 覆盖本地听写 STT 模型 ID。                                                        |
+| `PASEO_DICTATION_LANGUAGE`                  | 覆盖听写 STT 语言（同时作为语音模式 STT 语言的后备项）。                          |
+| `PASEO_VOICE_MODE_ENABLED`                  | 覆盖 `features.voiceMode.enabled`。                                               |
+| `PASEO_VOICE_LLM_PROVIDER`                  | 覆盖 `features.voiceMode.llm.provider`。                                          |
+| `PASEO_VOICE_STT_PROVIDER`                  | 覆盖 `features.voiceMode.stt.provider`（`local` 或 `openai`）。                   |
+| `PASEO_VOICE_TTS_PROVIDER`                  | 覆盖 `features.voiceMode.tts.provider`（`local` 或 `openai`）。                   |
+| `PASEO_VOICE_TURN_DETECTION_PROVIDER`       | 覆盖 `features.voiceMode.turnDetection.provider`（`local` 或 `openai`）。         |
+| `PASEO_VOICE_LOCAL_STT_MODEL`               | 覆盖本地语音模式 STT 模型 ID。                                                    |
+| `PASEO_VOICE_LOCAL_TTS_MODEL`               | 覆盖本地语音模式 TTS 模型 ID。                                                    |
+| `PASEO_VOICE_LOCAL_TTS_SPEAKER_ID`          | 覆盖本地 TTS 的 `features.voiceMode.tts.speakerId`。                              |
+| `PASEO_VOICE_LOCAL_TTS_SPEED`               | 覆盖本地 TTS 的 `features.voiceMode.tts.speed`。                                  |
+| `PASEO_VOICE_LANGUAGE`                      | 覆盖语音模式 STT 语言。                                                           |
+| `PASEO_LOCAL_MODELS_DIR`                    | 覆盖 `providers.local.modelsDir`。                                                |
+| `PASEO_LOCAL_STT_THREADS`                   | 覆盖本地语音转文字使用的 CPU 线程数（默认：CPU 核心数的一半，介于 2 和 4 之间）。 |
+| `STT_MODEL`                                 | 覆盖 OpenAI STT 模型 ID。                                                         |
+| `STT_CONFIDENCE_THRESHOLD`                  | 覆盖 OpenAI STT 置信度阈值。                                                      |
+| `TTS_MODEL`                                 | 覆盖 OpenAI TTS 模型 ID（默认 `"tts-1"`）。                                       |
+| `TTS_VOICE`                                 | 覆盖 OpenAI TTS 声音（默认 `"alloy"`）。                                          |
+| `OPENAI_API_KEY`、`OPENAI_BASE_URL`         | 当站点配置与端点专用变量均未设置时，作为 OpenAI API 密钥和基础 URL 的后备值。     |
+| `OPENAI_STT_API_KEY`、`OPENAI_STT_BASE_URL` | 未在 `config.json` 中保存时，作为 OpenAI STT API 密钥和基础 URL 的后备值。        |
+| `OPENAI_TTS_API_KEY`、`OPENAI_TTS_BASE_URL` | 未在 `config.json` 中保存时，作为 OpenAI TTS API 密钥和基础 URL 的后备值。        |
 
 ### Hub CLI {#hub-cli}
 

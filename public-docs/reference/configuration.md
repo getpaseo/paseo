@@ -256,6 +256,7 @@ Active under foreground `paseo daemon run`, Docker, and direct supervisor launch
 | `PASEO_VOICE_LOCAL_TTS_SPEED`               | Overrides `features.voiceMode.tts.speed` for local TTS.                                                |
 | `PASEO_VOICE_LANGUAGE`                      | Overrides voice-mode STT language.                                                                     |
 | `PASEO_LOCAL_MODELS_DIR`                    | Overrides `providers.local.modelsDir`.                                                                 |
+| `PASEO_LOCAL_STT_THREADS`                   | Overrides the CPU threads for local speech-to-text (default: half the cores, between 2 and 4).         |
 | `STT_MODEL`                                 | Overrides OpenAI STT model ID.                                                                         |
 | `STT_CONFIDENCE_THRESHOLD`                  | Overrides OpenAI STT confidence threshold.                                                             |
 | `TTS_MODEL`                                 | Overrides OpenAI TTS model ID (default `"tts-1"`).                                                     |
