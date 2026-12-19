@@ -1,7 +1,14 @@
 import { expect, test } from "vitest";
-import { createMicrophoneOwners } from "@/audio/microphone-owners";
+import { Buffer } from "buffer";
+import type { AudioCaptureModule } from "@/audio/audio-capture-module";
+import type {
+  AudioEngine,
+  AudioEngineCallbacks,
+  AudioEngineOptions,
+} from "@/audio/audio-engine-types";
+import { createGpuiAudioEngine } from "@/audio/gpui-audio-engine";
+import { createMicrophoneOwners, type MicrophoneOwners } from "@/audio/microphone-owners";
 import { createNativeAudioEngine, type NativeAudioEngineDeps } from "@/audio/native-audio-engine";
-import type { AudioEngineCallbacks } from "@/audio/audio-engine-types";
 import { createRecordAudio, type RecordAudioDeps } from "./record-audio";
 
 type Listener = (event: { data: unknown }) => void;
@@ -132,54 +139,6 @@ test("delivers PCM until the signal aborts, then frees the microphone and native
     [5, 6],
   ]);
   expect(h.fake.isRecording()).toBe(false);
-  expect(h.fake.hasEngine()).toBe(false);
-});
-
-// The native module has one recorder: if the plugin stopped after dictation started, its
-// toggleRecording(false) would silently end the user's dictation.
-test("dictation takes the microphone from a plugin recording without being cut off", async () => {
-  const h = setup();
-  const recording = h.recordAudio(h.onPcm, new AbortController().signal);
-  await untilRecording(h.fake);
-
-  const dictated: number[][] = [];
-  const dictation = h.appEngine({ onCaptureData: (pcm) => dictated.push([...pcm]) });
-  await dictation.startCapture();
-
-  await expect(recording).rejects.toMatchObject({
-    name: "RecordAudioError",
-    reason: "interrupted",
-  });
-  expect(h.fake.log.slice(-2)).toEqual(["toggleRecording(false)", "startDictation"]);
-  expect(h.fake.isRecording()).toBe(true);
-
-  h.fake.speak([9, 9]);
-  expect(dictated).toEqual([[9, 9]]);
-  expect(h.chunks).toEqual([]);
-  expect(h.fake.hasEngine()).toBe(true);
-
-  await dictation.stopCapture();
-  await dictation.destroy();
-});
-
-test("a plugin cannot record while dictation records, and can once dictation stops", async () => {
-  const h = setup();
-  const dictation = h.appEngine();
-  await dictation.startCapture();
-
-  await expect(h.recordAudio(h.onPcm, new AbortController().signal)).rejects.toMatchObject({
-    reason: "busy",
-  });
-  expect(h.fake.isRecording()).toBe(true);
-  expect(h.fake.hasEngine()).toBe(true);
-
-  await dictation.stopCapture();
-  const controller = new AbortController();
-  const recording = h.recordAudio(h.onPcm, controller.signal);
-  await untilRecording(h.fake);
-  controller.abort();
-  await recording;
-  await dictation.destroy();
   expect(h.fake.hasEngine()).toBe(false);
 });
 
@@ -359,3 +318,163 @@ test("rejects calls without a callback or signal", async () => {
     "AbortSignal",
   );
 });
+
+// In-memory `@react-native-gpui/audio-capture`: one device per app, shared by every engine over it.
+function fakeAudioCapture() {
+  let capturing = false;
+  const log: string[] = [];
+  const dataListeners = new Set<(event: { data: string }) => void>();
+  const module: AudioCaptureModule = {
+    async getPermission() {
+      return "granted";
+    },
+    async requestPermission() {
+      return "granted";
+    },
+    async start() {
+      log.push("open");
+      capturing = true;
+    },
+    async stop() {
+      log.push("close");
+      capturing = false;
+    },
+    onMicrophoneData(listener) {
+      dataListeners.add(listener);
+      return { remove: () => void dataListeners.delete(listener) };
+    },
+    onInputVolumeLevelData: () => ({ remove() {} }),
+    onCaptureError: () => ({ remove() {} }),
+  };
+  return {
+    module,
+    log,
+    isRecording: () => capturing,
+    speak(bytes: number[]) {
+      if (!capturing) return;
+      const data = Buffer.from(Uint8Array.from(bytes)).toString("base64");
+      for (const listener of dataListeners) listener({ data });
+    },
+  };
+}
+
+interface Microphone {
+  /** "open" and "close" of the one shared recorder, in order. */
+  log(): string[];
+  isRecording(): boolean;
+  speak(bytes: number[]): void;
+  createEngine(
+    callbacks: AudioEngineCallbacks,
+    options: AudioEngineOptions,
+    owners: MicrophoneOwners,
+  ): AudioEngine;
+}
+
+function nativeMicrophone(): Microphone {
+  const fake = fakeTwoWayAudio();
+  return {
+    log: () =>
+      fake.log.flatMap((entry) => {
+        if (entry === "toggleRecording(false)") return ["close"];
+        if (entry === "startDictation" || entry === "toggleRecording(true)") return ["open"];
+        return [];
+      }),
+    isRecording: fake.isRecording,
+    speak: (bytes) => fake.speak(bytes),
+    createEngine: (callbacks, options, owners) =>
+      createNativeAudioEngine(
+        { native: fake.native, playEncodedAudio: async () => 0, microphoneOwners: owners },
+        callbacks,
+        options,
+      ),
+  };
+}
+
+function gpuiMicrophone(): Microphone {
+  const fake = fakeAudioCapture();
+  return {
+    log: () => fake.log,
+    isRecording: fake.isRecording,
+    speak: fake.speak,
+    createEngine: (callbacks, options, owners) =>
+      createGpuiAudioEngine(() => fake.module, callbacks, options, owners),
+  };
+}
+
+function setupOn(microphone: Microphone) {
+  const owners = createMicrophoneOwners();
+  const recordAudio = createRecordAudio(new AbortController().signal, {
+    createEngine: (callbacks, options) => microphone.createEngine(callbacks, options, owners),
+    owners,
+  });
+  const chunks: number[][] = [];
+  const onPcm = (pcm: Uint8Array) => chunks.push([...pcm]);
+  function appEngine(callbacks: Partial<AudioEngineCallbacks> = {}) {
+    return microphone.createEngine(
+      { onCaptureData() {}, onVolumeLevel() {}, ...callbacks },
+      { captureMode: "dictation" },
+      owners,
+    );
+  }
+  return { microphone, recordAudio, chunks, onPcm, appEngine };
+}
+
+// Each engine shares one recorder between app dictation and plugin recordings: if the plugin
+// stopped after dictation started, its stop would silently end the user's dictation.
+test.each([
+  ["native", nativeMicrophone],
+  ["gpui", gpuiMicrophone],
+])(
+  "%s: dictation takes the microphone from a plugin recording without being cut off",
+  async (_, make) => {
+    const h = setupOn(make());
+    const recording = h.recordAudio(h.onPcm, new AbortController().signal);
+    await expect.poll(() => h.microphone.isRecording()).toBe(true);
+
+    const dictated: number[][] = [];
+    const dictation = h.appEngine({ onCaptureData: (pcm) => dictated.push([...pcm]) });
+    await dictation.startCapture();
+
+    await expect(recording).rejects.toMatchObject({
+      name: "RecordAudioError",
+      reason: "interrupted",
+    });
+    expect(h.microphone.log()).toEqual(["open", "close", "open"]);
+    expect(h.microphone.isRecording()).toBe(true);
+
+    h.microphone.speak([9, 9]);
+    expect(dictated).toEqual([[9, 9]]);
+    expect(h.chunks).toEqual([]);
+
+    await dictation.stopCapture();
+    await dictation.destroy();
+  },
+);
+
+test.each([
+  ["native", nativeMicrophone],
+  ["gpui", gpuiMicrophone],
+])(
+  "%s: a plugin cannot record while dictation records, and can once dictation stops",
+  async (_, make) => {
+    const h = setupOn(make());
+    const dictation = h.appEngine();
+    await dictation.startCapture();
+
+    await expect(h.recordAudio(h.onPcm, new AbortController().signal)).rejects.toMatchObject({
+      reason: "busy",
+    });
+    expect(h.microphone.isRecording()).toBe(true);
+
+    await dictation.stopCapture();
+    const controller = new AbortController();
+    const recording = h.recordAudio(h.onPcm, controller.signal);
+    await expect.poll(() => h.microphone.isRecording()).toBe(true);
+    h.microphone.speak([4, 2]);
+    controller.abort();
+    await recording;
+    expect(h.chunks).toEqual([[4, 2]]);
+    expect(h.microphone.isRecording()).toBe(false);
+    await dictation.destroy();
+  },
+);
