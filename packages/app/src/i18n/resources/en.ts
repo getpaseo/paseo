@@ -2,6 +2,73 @@ import { mcpServer } from "./mcp-server";
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
+  schedules: {
+    title: "Schedules",
+    active: "Active",
+    ended: "Ended",
+    empty: "No active schedules",
+    emptyHint: "Schedules run agents on a cadence.",
+    noEnded: "No ended schedules",
+    loadFailed: "Unable to load schedules",
+    connecting: "Still connecting",
+    docs: "See docs",
+    new: "New schedule",
+    edit: "Edit schedule",
+    editHeartbeat: "Edit heartbeat",
+    create: "Create schedule",
+    save: "Save changes",
+    name: "Name",
+    nameLabel: "Schedule name",
+    optional: "Optional",
+    prompt: "Prompt",
+    promptHint: "What should the agent do each run?",
+    maxRuns: "Max runs",
+    unlimited: "Unlimited",
+    archive: "Archive on finish",
+    cadence: "Cadence",
+    selectCadence: "Select cadence",
+    cron: "Cron expression",
+    custom: "Custom cron",
+    minute: "Every minute",
+    hour: "Every hour",
+    hourAt: "Every hour at :{{minute}}",
+    dailyAtNine: "Daily 9:00",
+    weekdaysAtNine: "Weekdays 9:00",
+    mondaysAtNine: "Mondays 9:00",
+    at: "{{day}} at {{time}} {{timezone}}",
+    daily: "Daily",
+    weekdays: "Weekdays",
+    weekends: "Weekends",
+    sunday: "Sundays",
+    monday: "Mondays",
+    tuesday: "Tuesdays",
+    wednesday: "Wednesdays",
+    thursday: "Thursdays",
+    friday: "Fridays",
+    saturday: "Saturdays",
+    selectHost: "Select host",
+    selectProject: "Select project",
+    hostFirst: "Choose a host first.",
+    searchProjects: "Search projects...",
+    thinking: "Thinking",
+    selectThinking: "Select thinking",
+    mode: "Mode",
+    selectMode: "Select mode",
+    defaultMode: "Default mode",
+    noModes: "No modes are available for this model.",
+    selectIsolation: "Select isolation",
+    target: "Target",
+    agentUnavailable: "Agent unavailable",
+    untitledAgent: "Untitled agent",
+    noHosts: "No hosts found",
+    noProjects: "No projects found",
+    noThinking: "No thinking options found",
+    noModeOptions: "No modes found",
+    noIsolation: "No isolation options found",
+    noCadences: "No cadences found",
+    retry: "Try again",
+    hostLoadFailed: "Could not load schedules",
+  },
   pluginCombobox: {
     searching: "Searching…",
     empty: "No results",
@@ -421,6 +488,10 @@ export const en = {
       insertAndSend: "Insert transcription and send",
       failed: "Dictation failed: {{error}}",
       failedRetry: "Dictation failed. Tap retry.",
+      empty: {
+        noAudio: "No audio was recorded. Is another app using the microphone?",
+        noTranscript: "No transcription was returned. Tap retry to try again.",
+      },
     },
     question: {
       responseFailed: "Could not send your response. Try again.",
@@ -2102,6 +2173,57 @@ export const en = {
       passwordSetHint: "Required for remote connections",
       passwordEnvSummary: "Set by environment",
       passwordEnvHint: "Controlled by PASEO_PASSWORD on this host",
+      yourAccountTitle: "Your account",
+      sharedTitle: "Shared access",
+      protectionLabel: "Protection",
+      protectionHint: "Only invited accounts can connect",
+      relayOnlyLabel: "Invite only over relay",
+      relayOnlyHint: "Direct and Tailscale stay open",
+      protectionHintPassword: "Invited accounts and anyone with the password can connect",
+      relayOnlyHintPassword: "Relay needs an invite or the password",
+      roleOwner: "Owner",
+      roleCollaborator: "Collaborator",
+      deviceCountNone: "No devices",
+      deviceCount_one: "{{count}} device",
+      deviceCount_other: "{{count}} devices",
+      online: "Online",
+      revoke: "Revoke",
+      revokeAccess: "Revoke access",
+      addDevice: "Add device",
+      inviteExpiresMinutes: "Invite expires in {{count}}m",
+      inviteExpiresHours: "Invite expires in {{count}}h",
+      inviteExpiresDays: "Invite expires in {{count}}d",
+      inviteeUnnamed: "Invited account",
+      loading: "Loading access...",
+      loadError: "Could not load access",
+      turnOffProtectionTitle: "Turn off protection?",
+      turnOffProtectionMessage:
+        "Anyone with a link or network access can connect without an invite.",
+      turnOffProtectionConfirm: "Turn off",
+      turnOffProtectionMessagePassword: "Anyone with the password can connect without an invite.",
+      turnOffProtectionRelayNote: "Invite only over relay stays on.",
+      otherConnectionsTitle: "Other connections",
+      revokeDeviceTitle: "Revoke {{name}}?",
+      revokeDeviceMessage: "This device disconnects and loses its access.",
+      revokeAccountTitle: "Revoke access for {{name}}?",
+      revokeAccountMessage: "All of their devices disconnect and lose their access.",
+      revokeInviteTitle: "Revoke invite for {{name}}?",
+      revokeInviteMessage: "The invite link stops working.",
+      revokePasswordNote: "Anyone with the host password can still connect.",
+      protectionError: "Unable to change protection",
+      revokeError: "Unable to revoke",
+    },
+    protection: {
+      title: "Turn on protection",
+      intro: "Only invited accounts can connect. Others can reconnect with an invite.",
+      staysConnected: "Stays connected",
+      disconnects: "Disconnects",
+      confirm: "Turn on protection",
+      confirming: "Turning on...",
+      introPassword:
+        "Invited accounts and anyone with the password can connect. Others can reconnect with an invite or the password.",
+      clientsLoading: "Checking who is connected...",
+      clientsUnavailable: "Could not check who is connected. Some connections may disconnect.",
     },
     password: {
       setTitle: "Set password",
@@ -2242,6 +2364,26 @@ export const en = {
       title: "Pairing required",
       description: "Pair this device with the host again to connect.",
     },
+    inviteRequired: {
+      title: "Invite required",
+      description: "{{hostName}} only accepts invited accounts. Ask an owner for an invite.",
+    },
+    accessRevoked: {
+      title: "Access revoked",
+      description: "An owner removed your access to this host. Ask them for a new invite.",
+    },
+    deviceNotRecognized: {
+      title: "Device not recognized",
+      description: "{{hostName}} does not recognize this device. Ask an owner for a new invite.",
+    },
+    inviteExpired: {
+      title: "Invite expired",
+      description: "This invite is no longer valid. Ask an owner for a new invite.",
+    },
+    invalidInvite: {
+      title: "Invalid invite link",
+      description: "This invite link cannot be used. Ask an owner for a new invite.",
+    },
     refusedByHost: {
       title: "Connection refused by {{hostName}}",
       description: "Check this host's settings and try again.",
@@ -2251,11 +2393,13 @@ export const en = {
       passwordRequired: "Password required",
       updateRequired: "Update required",
       pairingRequired: "Pairing required",
+      inviteRequired: "Invite required",
+      accessRevoked: "Access revoked",
       refused: "Refused",
     },
     actions: {
       enterPassword: "Enter password",
-      pairLink: "Paste pairing link",
+      pairLink: "Paste invite link",
       scanQr: "Scan QR code",
       checkForUpdates: "Check for updates",
     },
@@ -2342,6 +2486,7 @@ export const en = {
         hostRequired: "Host is required",
         invalidPort: "Port must be between 1 and 65535",
         invalidConnection: "Invalid connection",
+        emptyInvite: "The invite link has no invite in it",
         failedTitle: "Connection failed",
         failedToConnect: "We failed to connect to {{endpoint}}.",
         noAdditionalDetails: "{{detail}} (no additional details provided)",
@@ -2457,6 +2602,7 @@ export const en = {
       both: "Rewind conversation and files",
     },
     errors: {
+      missingImages: "Some images could not be restored.",
       failed: "Failed to rewind agent",
     },
   },
@@ -2752,6 +2898,7 @@ export const en = {
   settings: {
     title: "Settings",
     loading: "Loading settings...",
+    loadFailed: "Unable to load settings",
     groups: {
       app: "This device",
       host: "Host",
@@ -3681,7 +3828,20 @@ export const en = {
         },
       },
       workspaces: {
+        archiveAfterMerge: {
+          label: "Archive merged PR workspaces",
+          description:
+            "Automatically archive clean Paseo workspaces after their pull request is merged",
+        },
         unavailable: "Connect to this host to manage workspaces",
+      },
+      terminalAgents: {
+        title: "Terminal agents",
+        hooks: {
+          label: "Enable terminal agent hooks",
+          description:
+            "Get notifications and status from terminal agents. This installs hooks in your agent config files.",
+        },
       },
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
@@ -4091,6 +4251,9 @@ type ComposerQueuePluralKey = `attachmentCount_${PluralCategory}`;
 type ComposerAttachmentsPluralKey = `kindImage_${PluralCategory}`;
 type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
+type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
+type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
+type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
@@ -4114,4 +4277,22 @@ export type TranslationResources = TranslationResourcesBase & {
           Partial<Record<ProjectConfirmationPluralKey, string>>;
       };
     };
+  devices: TranslationResourcesBase["devices"] & {
+    access: TranslationResourcesBase["devices"]["access"] &
+      Partial<Record<DeviceCountPluralKey, string>>;
+  };
+  workspaceLabels: TranslationResourcesBase["workspaceLabels"] & {
+    manage: TranslationResourcesBase["workspaceLabels"]["manage"] &
+      Partial<Record<LabelDeletePluralKey, string>>;
+  };
+  onboarding: TranslationResourcesBase["onboarding"] & {
+    setup: TranslationResourcesBase["onboarding"]["setup"] & {
+      steps: TranslationResourcesBase["onboarding"]["setup"]["steps"] & {
+        projects: TranslationResourcesBase["onboarding"]["setup"]["steps"]["projects"] & {
+          suggestions: TranslationResourcesBase["onboarding"]["setup"]["steps"]["projects"]["suggestions"] &
+            Partial<Record<ProjectSuggestionsPluralKey, string>>;
+        };
+      };
+    };
+  };
 };

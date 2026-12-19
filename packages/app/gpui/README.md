@@ -5,6 +5,17 @@ a community starting point: the real workspace UI runs, but terminal/diff
 renderers and several native services still need porting. The normal desktop
 build remains Electron. The native app connects to a separately running daemon.
 
+## Nightly experimental downloads
+
+Experimental GPUI tester builds (`Paseo-GPUI-NATIVE-EXPERIMENTAL-*`) are published inside each
+[Paseo Nightly prerelease](https://github.com/getpaseo/paseo/releases); see the
+[Nightly release notes](../../../docs/release.md#nightly) for build details and asset names.
+
+Both macOS (15+, Apple silicon) and Linux (x64, graphical desktop with Vulkan) builds require a
+separately running Paseo daemon. Use Direct connection or paste a pairing link (QR scanning is
+unavailable), and download updates manually. Electron remains the default desktop download and
+auto-update channel.
+
 ## Run it
 
 Start from the repository's [development setup](../../../docs/development.md).
@@ -325,6 +336,12 @@ Run `native.test.ts` from the root with the driver URL/token above and
 `PASEO_GPUI_TEST_SCENE=appearance`. It checks the rendered border pixels,
 Pressable hover callbacks and render props, and hover across nested controls.
 No daemon is needed for this scene.
+
+For the workspace pane page and the sidebar resize cursor, bundle `pane-surface-regression.fixture.js`
+the same way and set `PASEO_GPUI_TEST_SCENE=pane-surface` for `pane-surface.native.test.ts`. The driver does
+not report a node's cursor, so also launch the binary with `RUST_LOG=react_native_gpui::style=debug`, redirect
+its output to a file, and pass that path as `PASEO_GPUI_TEST_APP_LOG`. The renderer prints each cursor it
+resolves there, and the scene gives a cursor to the resize handle alone. No daemon is needed.
 
 On macOS, test WebSocket cleanup against a compiled native executable:
 

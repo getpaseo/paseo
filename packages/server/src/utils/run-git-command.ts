@@ -12,6 +12,7 @@ import {
   submitGitCommandTrace,
 } from "./git-command-trace.js";
 import {
+  DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES,
   readRepositoryRootGitDir,
   readSafeBareRepositorySupport,
   resolveGitDiscovery,
@@ -692,10 +693,7 @@ async function resolveGitLaunch(
   });
   return {
     configArgs: [
-      "-c",
-      "core.quotepath=false",
-      "-c",
-      "core.fsmonitor=false",
+      ...DEFAULT_GIT_LAUNCH_CONFIG_ENTRIES.flatMap(([key, value]) => ["-c", `${key}=${value}`]),
       ...discovery.configArgs,
     ],
     envOverlay: discovery.envOverlay,
@@ -704,6 +702,18 @@ async function resolveGitLaunch(
 
 export const runGitCommand: RunGitCommand = (args, options) =>
   executeGitCommand(args, options, decodeUtf8, {});
+
+export function runGitWithLiteralPaths(
+  args: string[],
+  paths: readonly string[],
+  options: GitCommandOptions,
+): Promise<GitCommandResult> {
+  // Inherited literal mode would treat the prefix as part of the filename.
+  return runGitCommand([...args, "--", ...paths.map((path) => `:(literal)${path}`)], {
+    ...options,
+    envOverlay: { ...options.envOverlay, GIT_LITERAL_PATHSPECS: undefined },
+  });
+}
 
 function formatGitCommand(args: string[]): string {
   return ["git", ...args].join(" ");

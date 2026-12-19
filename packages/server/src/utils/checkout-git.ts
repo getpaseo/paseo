@@ -50,6 +50,20 @@ import {
   ForgeCliMissingError,
   ForgeCommandError,
 } from "../services/forge-cli-command.js";
+import {
+  createGitMetadataReader,
+  hasGitConfigFileEnvOverride,
+  hasLegacyGitRemotesDir,
+  parseObjectId,
+  readGitConfigSnapshot,
+  readRebaseHeadBranch,
+  readValidatedRefOid,
+  type GitConfigSnapshot,
+  type GitMetadataReader,
+  type RepoRefsSnapshot,
+  type ResolvedHeadState,
+  type ValidatedGitDirs,
+} from "../git-metadata/index.js";
 import type { CheckoutReadSession } from "./checkout-read-session.js";
 import {
   areEquivalentPaths,
@@ -61,23 +75,14 @@ import {
   withManagedGitDiscoveryCeiling,
   resolveManagedWorkspaceScopeAsync,
 } from "./managed-workspace.js";
-import {
-  parseGitRevParsePath,
-  parseGitTopologyRevParse,
-  resolveGitRevParsePath,
-} from "./git-rev-parse-path.js";
-import {
-  type GitConfigSnapshot,
-  hasLegacyGitRemotesDir,
-  readGitConfigSnapshot,
-} from "./git-config-snapshot.js";
+import { parseGitRevParsePath, resolveGitRevParsePath } from "./git-rev-parse-path.js";
 import {
   type GitStatusPorcelainV2,
   type GitWorktreeDirtyState,
   readGitStatusPorcelainV2,
   readGitWorktreeDirtyState,
 } from "./git-status-v2.js";
-import { runGitCommand, type RunGitCommand } from "./run-git-command.js";
+import { runGitCommand, runGitWithLiteralPaths, type RunGitCommand } from "./run-git-command.js";
 import { readGitFileContents, readGitFileContentAtRef } from "./git-file-contents.js";
 import {
   isPaseoOwnedWorktreeCwd,
@@ -135,7 +140,14 @@ const pullRequestStatusInFlight = new Map<string, Promise<PullRequestStatusResul
 const lastSuccessfulPullRequestStatus = new Map<string, PullRequestStatusResult>();
 let shortstatCacheTtlMs = DEFAULT_SHORTSTAT_CACHE_TTL_MS;
 let shortstatCache = createShortstatCache(shortstatCacheTtlMs);
-const shortstatInFlight = new Map<string, Promise<CheckoutShortstat | null>>();
+const shortstatInFlight = new Map<string, Promise<CachedShortstatEntry>>();
+
+export interface KnownMergeBase {
+  readonly mergeBaseOid: string;
+  readonly headOid: string | null;
+  readonly comparisonRef: string;
+  readonly comparisonBaseOid: string | null;
+}
 
 interface CheckoutReadCacheOptions {
   force?: boolean;
@@ -144,7 +156,13 @@ interface CheckoutReadCacheOptions {
    * When known from a fresh `git status --porcelain=v2` read for the same refresh,
    * `false` lets `getCheckoutShortstat` skip `git ls-files --others`.
    */
-  hasUntracked?: boolean | Promise<boolean>;
+  hasUntracked?: boolean | Promise<boolean | undefined>;
+  /**
+   * When known from a fresh `git status --porcelain=v2` read for the same refresh,
+   * `false` combined with `mergeBase === headOid` lets `getCheckoutShortstat` skip
+   * `git diff --shortstat` and `git ls-files --others` (`null` shortstat).
+   */
+  isDirty?: boolean | Promise<boolean | undefined>;
   /** Origin remote URL already resolved for this checkout, forwarded to forge reads. */
   remoteUrl?: string | null;
 }
@@ -193,8 +211,13 @@ function createPullRequestStatusCache(ttlMs: number) {
   });
 }
 
+interface CachedShortstatEntry {
+  shortstat: CheckoutShortstat | null;
+  mergeBase: KnownMergeBase | null;
+}
+
 function createShortstatCache(ttlMs: number) {
-  return new TTLCache<string, CheckoutShortstat | null>({
+  return new TTLCache<string, CachedShortstatEntry>({
     ttl: ttlMs,
     max: SHORTSTAT_CACHE_MAX,
     checkAgeOnGet: true,
@@ -684,20 +707,21 @@ async function tryResolveMergeBase(cwd: string, baseRef: string): Promise<string
 type FileStat = { additions: number; deletions: number; isBinary: boolean } | null;
 
 // Parsed patches need a stable wire format regardless of terminal presentation settings.
-export const GIT_PATCH_FORMAT_ARGS = [
-  "--no-ext-diff",
-  "--no-color",
-  "--src-prefix=a/",
-  "--dst-prefix=b/",
-] as const;
+export function buildGitPatchArgs(command: "diff" | "show", extra: string[]): string[] {
+  return [
+    "-c",
+    "diff.suppressBlankEmpty=false",
+    command,
+    "--no-ext-diff",
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    ...extra,
+  ];
+}
 
 function buildGitDiffArgs(args: { ignoreWhitespace?: boolean; extra: string[] }): string[] {
-  return [
-    "diff",
-    ...GIT_PATCH_FORMAT_ARGS,
-    ...(args.ignoreWhitespace ? ["-w"] : []),
-    ...args.extra,
-  ];
+  return buildGitPatchArgs("diff", [...(args.ignoreWhitespace ? ["-w"] : []), ...args.extra]);
 }
 
 const TRACKED_DIFF_NUMSTAT_MAX_BYTES = 2 * 1024 * 1024; // 2MB
@@ -774,16 +798,15 @@ async function getTrackedDiffTextForPath(input: {
   ignoreWhitespace: boolean;
 }): Promise<{ path: string; text: string; truncated: boolean }> {
   const paths = input.oldPath ? [input.oldPath, input.path] : [input.path];
-  const result = await runGitCommand(
+  const result = await runGitWithLiteralPaths(
     buildGitDiffArgs({
       ignoreWhitespace: input.ignoreWhitespace,
       extra: [
         ...(input.oldPath ? ["--diff-filter=RC"] : []),
         ...getCheckoutDiffRefArgs(input.refsForDiff),
-        "--",
-        ...paths.map((path) => `:(literal)${path}`),
       ],
     }),
+    paths,
     {
       cwd: input.cwd,
       envOverlay: { ...READ_ONLY_GIT_ENV, ...input.refsForDiff.indexEnv },
@@ -820,15 +843,12 @@ async function getTrackedDiffTexts(input: {
   if (input.paths.length === 0) return [];
   if (input.paths.length === 1)
     return [await getTrackedDiffTextForPath({ ...input, path: input.paths[0] })];
-  const result = await runGitCommand(
+  const result = await runGitWithLiteralPaths(
     buildGitDiffArgs({
       ignoreWhitespace: input.ignoreWhitespace,
-      extra: [
-        ...getCheckoutDiffRefArgs(input.refsForDiff),
-        "--",
-        ...input.paths.map((path) => `:(literal)${path}`),
-      ],
+      extra: getCheckoutDiffRefArgs(input.refsForDiff),
     }),
+    input.paths,
     {
       cwd: input.cwd,
       envOverlay: { ...READ_ONLY_GIT_ENV, ...input.refsForDiff.indexEnv },
@@ -1015,6 +1035,14 @@ export interface CheckoutContext {
   preservedWorktreeDirty?: boolean;
   /** Consolidated `git config --list -z` snapshot shared across lookups of one refresh. */
   gitConfigSnapshot?: GitConfigSnapshot | null;
+  /** Shared instance-scoped Git metadata reader (validated topology cache + direct FS HEAD reads). */
+  metadataReader?: GitMetadataReader;
+  /** Self-verifying merge-base resolved for `(headOid, comparisonRef, comparisonBaseOid)`. */
+  knownMergeBase?: KnownMergeBase | null;
+  /** Notifies callers of the merge-base resolved during shortstat or ref-derived calculation. */
+  onMergeBaseResolved?: (resolved: KnownMergeBase | null) => void;
+  /** Notifies callers of the refreshed comparison-base OID when a ref-derived refresh re-reads it. */
+  onComparisonBaseOidResolved?: (comparisonBaseOid: string | null) => void;
   // `git config --get` results shared by the lookups of one snapshot, keyed by config key.
   // Several lookups read the same keys; this keeps each to one process.
   gitConfigReads?: Map<string, Promise<string | null>>;
@@ -1029,6 +1057,8 @@ export type CheckoutSnapshotFacts =
       worktreeRoot: string;
       currentBranch: string | null;
       headSha?: string | null;
+      /** Commit OID of `refs/heads/<currentBranch>` from `for-each-ref` (distinct from detached rebase `HEAD`). */
+      currentBranchHeadOid?: string | null;
       remoteUrl: string | null;
       absoluteGitDir: string | null;
       gitCommonDir: string | null;
@@ -1150,94 +1180,50 @@ async function addHeadShaToPullRequestLookupTarget(
   return headSha ? { ...target, headSha } : target;
 }
 
+function getMetadataReader(context?: CheckoutContext): GitMetadataReader {
+  if (context?.metadataReader) {
+    return context.metadataReader;
+  }
+  // Ephemeral uncached reader keeps cold topology discovery and HEAD CLI fallback on one code path.
+  return createGitMetadataReader({
+    paseoHome: context?.paseoHome,
+    logger: context?.logger,
+    maxTopologyEntries: 0,
+  });
+}
+
+function branchNameFromResolvedHead(head: ResolvedHeadState | null): string | null {
+  if (!head) {
+    return null;
+  }
+  if (head.kind === "branch") {
+    return head.branch;
+  }
+  if (head.kind === "detached") {
+    return head.rebaseBranch;
+  }
+  return null;
+}
+
 async function getRebaseHeadBranch(
   cwd: string,
   context?: CheckoutContext,
   knownAbsoluteGitDir?: string | null,
 ): Promise<string | null> {
-  const paths = ["rebase-merge/head-name", "rebase-apply/head-name"];
-  const results = await Promise.all(
-    paths.map(async (path): Promise<string | null> => {
-      try {
-        const targetPath = knownAbsoluteGitDir
-          ? resolve(knownAbsoluteGitDir, path)
-          : resolve(
-              cwd,
-              (
-                await getRunGitCommand(context)(["rev-parse", "--git-path", path], {
-                  cwd,
-                  envOverlay: READ_ONLY_GIT_ENV,
-                })
-              ).stdout.trim(),
-            );
-        const headName = (await readFile(targetPath, "utf8")).trim();
-        if (headName.startsWith("refs/heads/")) {
-          return headName.slice("refs/heads/".length) || null;
-        }
-        return headName || null;
-      } catch {
-        return null;
-      }
-    }),
-  );
-  return results.find((result): result is string => result !== null) ?? null;
-}
-
-interface CheckoutTopology {
-  worktreeRoot: string;
-  absoluteGitDir: string | null;
-  gitCommonDir: string | null;
+  if (knownAbsoluteGitDir) {
+    return readRebaseHeadBranch(knownAbsoluteGitDir);
+  }
+  const dirs = await readCheckoutTopology(cwd, context);
+  return dirs ? readRebaseHeadBranch(dirs.gitDir) : null;
 }
 
 async function readCheckoutTopology(
   cwd: string,
   context?: CheckoutContext,
-): Promise<CheckoutTopology | null> {
-  try {
-    const { stdout } = await getRunGitCommand(context)(
-      ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"],
-      {
-        cwd,
-        envOverlay: READ_ONLY_GIT_ENV,
-        logger: context?.logger,
-      },
-    );
-    const parsed = parseGitTopologyRevParse(cwd, stdout);
-    if (parsed) {
-      return parsed;
-    }
-    const rawLines = stdout.replace(/\r?\n$/, "").split(/\r?\n/);
-    // An embedded newline in one of the three paths (e.g. a linked worktree whose base
-    // repo path contains `base\ncheckout`) produces >3 lines with no echoed `--` flag.
-    // Reject truncated output or echoed `--` flags immediately without extra spawns.
-    if (rawLines.length <= 3 || rawLines.some((line) => line.startsWith("--"))) {
-      return null;
-    }
-    const worktreeRoot = await getWorktreeRoot(cwd, context);
-    if (!worktreeRoot) {
-      return null;
-    }
-    const [absoluteGitDir, gitCommonDir] = await Promise.all([
-      resolveAbsoluteGitDir(cwd, context),
-      getRunGitCommand(context)(["rev-parse", "--git-common-dir"], {
-        cwd,
-        envOverlay: READ_ONLY_GIT_ENV,
-        logger: context?.logger,
-      }).then(
-        (res) => resolveGitRevParsePath(cwd, res.stdout),
-        () => null,
-      ),
-    ]);
-    return { worktreeRoot, absoluteGitDir, gitCommonDir };
-  } catch (error) {
-    if (!isNotGitRepositoryError(error)) {
-      context?.logger?.warn(
-        { err: error, cwd },
-        "Git worktree discovery failed; treating directory as non-Git",
-      );
-    }
-    return null;
-  }
+): Promise<ValidatedGitDirs | null> {
+  return getMetadataReader(context).readTopology(cwd, {
+    runGit: getRunGitCommand(context),
+  });
 }
 
 async function getWorktreeRoot(cwd: string, context?: CheckoutContext): Promise<string | null> {
@@ -1420,9 +1406,13 @@ export function parseWorktreeList(output: string): GitWorktreeEntry[] {
   return entries;
 }
 
+function localBranchRef(branchName: string): string {
+  return branchName.startsWith("refs/heads/") ? branchName : `refs/heads/${branchName}`;
+}
+
 async function getWorktreePathForBranch(cwd: string, branchName: string): Promise<string | null> {
   try {
-    const ref = branchName.startsWith("refs/heads/") ? branchName : `refs/heads/${branchName}`;
+    const ref = localBranchRef(branchName);
     const { stdout } = await runGitCommand(
       ["for-each-ref", "--format=%(refname)%00%(worktreepath)%00", ref],
       { cwd, envOverlay: READ_ONLY_GIT_ENV },
@@ -1574,10 +1564,12 @@ async function resolveBaseRefForCwd(
   if (storedBaseRef) {
     return { storedBaseRef, resolvedBaseRef: storedBaseRef, defaultBaseRef: null };
   }
+  const runGit = getRunGitCommand(context);
+  const { refsSnapshot, remotes } = await readCheckoutRefs({ cwd, runGit, context });
   const { defaultBaseRef, baseRef } = await resolveCheckoutBase(
     cwd,
-    { storedBaseRef: null, currentBranch: null },
-    getRunGitCommand(context),
+    { storedBaseRef: null, currentBranch: null, refsSnapshot, remotes },
+    runGit,
   );
   return { storedBaseRef: null, resolvedBaseRef: baseRef, defaultBaseRef };
 }
@@ -2023,6 +2015,55 @@ async function resolveMostAheadBaseRef(cwd: string, baseRef: string): Promise<st
   return normalizedBaseRef;
 }
 
+function normalizeObjectId(value: string | null | undefined): string | null {
+  return value ? parseObjectId(value) : null;
+}
+
+function isSameObjectId(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  const normalizedLeft = normalizeObjectId(left);
+  const normalizedRight = normalizeObjectId(right);
+  return normalizedLeft !== null && normalizedLeft === normalizedRight;
+}
+
+function getValidatedGitDirsFromFacts(
+  facts: CheckoutSnapshotFacts | null | undefined,
+): ValidatedGitDirs | null {
+  if (!facts?.isGit || !facts.absoluteGitDir || !facts.gitCommonDir) {
+    return null;
+  }
+  return {
+    worktreeRoot: facts.worktreeRoot,
+    gitDir: facts.absoluteGitDir,
+    commonDir: facts.gitCommonDir,
+  };
+}
+
+async function readFreshRefOidFromFacts(
+  facts: Extract<CheckoutSnapshotFacts, { isGit: true }> | null | undefined,
+  ref: string | null | undefined,
+): Promise<string | null> {
+  const dirs = getValidatedGitDirsFromFacts(facts);
+  if (!dirs || !ref?.startsWith("refs/")) {
+    return null;
+  }
+  const result = await readValidatedRefOid(dirs, ref);
+  return result.kind === "oid" ? normalizeObjectId(result.oid) : null;
+}
+
+function getBranchHeadOidFromFacts(
+  facts: Extract<CheckoutSnapshotFacts, { isGit: true }> | null | undefined,
+): string | null {
+  if (!facts?.isGit) {
+    return null;
+  }
+  return normalizeObjectId(
+    facts.currentBranchHeadOid !== undefined ? facts.currentBranchHeadOid : facts.headSha,
+  );
+}
+
 async function getAheadBehind(
   cwd: string,
   baseRef: string,
@@ -2043,6 +2084,14 @@ async function getAheadBehind(
       : await resolveBestComparisonBaseRef(cwd, baseRef, context);
   if (!comparisonBaseRef) {
     return null;
+  }
+  if (
+    context?.facts?.isGit &&
+    context.facts.resolvedBaseRef === baseRef &&
+    context.facts.comparisonBaseRef === comparisonBaseRef &&
+    isSameObjectId(getBranchHeadOidFromFacts(context.facts), context.facts.comparisonBaseOid)
+  ) {
+    return { ahead: 0, behind: 0 };
   }
   return getAheadBehindForComparisonRef(cwd, comparisonBaseRef, currentBranch, context);
 }
@@ -2244,35 +2293,27 @@ interface HeadStateWithoutStatus {
 async function readHeadStateWithoutStatus(
   cwd: string,
   runGit: RunGitCommand,
-  absoluteGitDir: string | null,
+  topology: ValidatedGitDirs,
   context: CheckoutContext,
 ): Promise<HeadStateWithoutStatus> {
-  const symref = await runGit(["symbolic-ref", "--quiet", "HEAD"], {
-    cwd,
-    envOverlay: READ_ONLY_GIT_ENV,
-    acceptExitCodes: [0, 1, 128],
-    logger: context.logger,
-  });
-  if (symref.exitCode === 0) {
-    const rawRef = symref.stdout.trim();
-    const branchName = rawRef.startsWith("refs/heads/") ? rawRef.slice("refs/heads/".length) : null;
-    return { branchName, isDetached: false, headOid: null };
+  const resolved = await getMetadataReader(context).readHead(cwd, topology, { runGit });
+  if (resolved === null) {
+    return { branchName: null, isDetached: true, headOid: null };
   }
-  // Detached HEAD (exit 1) or unreadable HEAD (exit 128).
-  const [headOidResult, rebaseBranch] = await Promise.all([
-    runGit(["rev-parse", "--verify", "HEAD"], {
-      cwd,
-      envOverlay: READ_ONLY_GIT_ENV,
-      acceptExitCodes: [0, 1, 128],
-      logger: context.logger,
-    }),
-    getRebaseHeadBranch(cwd, context, absoluteGitDir),
-  ]);
-  const headOid = headOidResult.exitCode === 0 ? headOidResult.stdout.trim() || null : null;
+  if (resolved.kind === "branch") {
+    return {
+      branchName: resolved.branch,
+      isDetached: false,
+      headOid: resolved.headOid,
+    };
+  }
+  if (resolved.kind === "unborn") {
+    return { branchName: null, isDetached: false, headOid: null };
+  }
   return {
-    branchName: rebaseBranch,
+    branchName: resolved.rebaseBranch,
     isDetached: true,
-    headOid,
+    headOid: resolved.headOid,
   };
 }
 
@@ -2347,6 +2388,40 @@ interface CheckoutInspectionContext {
   absoluteGitDir: string | null;
   gitCommonDir: string | null;
   paseoWorktree: PaseoWorktreeForCwd;
+  topology?: ValidatedGitDirs;
+  configSnapshot?: GitConfigSnapshot | null;
+}
+
+async function readBranchFromValidatedTopology(
+  cwd: string,
+  topology: ValidatedGitDirs,
+  context: CheckoutContext | undefined,
+): Promise<string | null> {
+  try {
+    const head = await getMetadataReader(context).readHead(cwd, topology, {
+      runGit: getRunGitCommand(context),
+    });
+    return branchNameFromResolvedHead(head);
+  } catch {
+    return null;
+  }
+}
+
+function loadInspectionConfigSnapshot(input: {
+  readonly cwd: string;
+  readonly topology: ValidatedGitDirs;
+  readonly runGit: RunGitCommand;
+  readonly context: CheckoutContext | undefined;
+}): Promise<GitConfigSnapshot | null | undefined> {
+  if (input.context?.gitConfigSnapshot !== undefined) {
+    return Promise.resolve(input.context.gitConfigSnapshot);
+  }
+  if (input.context?.metadataReader) {
+    return input.context.metadataReader.readConfig(input.cwd, input.topology, {
+      runGit: input.runGit,
+    });
+  }
+  return Promise.resolve(undefined);
 }
 
 async function inspectCheckoutContext(
@@ -2366,23 +2441,30 @@ async function inspectCheckoutContext(
     return null;
   }
 
-  const [currentBranch, remoteUrl, paseoWorktree] = await Promise.all([
-    getCurrentBranch(cwd, context, topology.absoluteGitDir),
-    getOriginRemoteUrl(cwd, context),
+  const runGit = getRunGitCommand(context);
+  const [currentBranch, resolvedConfigSnapshot, paseoWorktree] = await Promise.all([
+    readBranchFromValidatedTopology(cwd, topology, context),
+    loadInspectionConfigSnapshot({ cwd, topology, runGit, context }),
     getPaseoWorktreeForCwd(cwd, {
       context,
       knownWorktreeRoot: topology.worktreeRoot,
-      knownGitCommonDir: topology.gitCommonDir,
+      knownGitCommonDir: topology.commonDir,
     }),
   ]);
+
+  const remoteUrl = resolvedConfigSnapshot
+    ? resolvedConfigSnapshot.get("remote.origin.url")
+    : await getOriginRemoteUrl(cwd, context);
 
   return {
     worktreeRoot: topology.worktreeRoot,
     currentBranch,
     remoteUrl,
-    absoluteGitDir: options.includeAbsoluteGitDir ? topology.absoluteGitDir : null,
-    gitCommonDir: topology.gitCommonDir,
+    absoluteGitDir: options.includeAbsoluteGitDir ? topology.gitDir : null,
+    gitCommonDir: topology.commonDir,
     paseoWorktree,
+    topology,
+    ...(resolvedConfigSnapshot !== undefined ? { configSnapshot: resolvedConfigSnapshot } : {}),
   };
 }
 
@@ -2605,7 +2687,6 @@ interface CollectedBranchHead {
   currentBranch: string | null;
   headSha: string | null;
   worktreeStatus: GitWorktreeDirtyState | null;
-  isUnbornFromSymbolicRef: boolean;
 }
 
 async function resolveCollectedBranchHead(input: {
@@ -2617,9 +2698,13 @@ async function resolveCollectedBranchHead(input: {
 }): Promise<CollectedBranchHead> {
   const { cwd, absoluteGitDir, statusV2, headOnlyState, configContext } = input;
   if (statusV2) {
-    const worktreeStatus = { isDirty: statusV2.isDirty, hasUntracked: statusV2.hasUntracked };
+    const worktreeStatus: GitWorktreeDirtyState = {
+      isDirty: statusV2.isDirty,
+      hasUntracked: statusV2.hasUntracked,
+      headOid: statusV2.headOid,
+    };
     if (statusV2.isUnborn) {
-      return { currentBranch: null, headSha: null, worktreeStatus, isUnbornFromSymbolicRef: false };
+      return { currentBranch: null, headSha: null, worktreeStatus };
     }
     if (statusV2.isDetached) {
       const rebaseBranch = await getRebaseHeadBranch(cwd, configContext, absoluteGitDir);
@@ -2627,14 +2712,12 @@ async function resolveCollectedBranchHead(input: {
         currentBranch: rebaseBranch,
         headSha: statusV2.headOid,
         worktreeStatus,
-        isUnbornFromSymbolicRef: false,
       };
     }
     return {
       currentBranch: statusV2.branchHead,
       headSha: statusV2.headOid,
       worktreeStatus,
-      isUnbornFromSymbolicRef: false,
     };
   }
   if (headOnlyState) {
@@ -2642,7 +2725,6 @@ async function resolveCollectedBranchHead(input: {
       currentBranch: headOnlyState.branchName,
       headSha: headOnlyState.headOid,
       worktreeStatus: null,
-      isUnbornFromSymbolicRef: !headOnlyState.isDetached && headOnlyState.branchName !== null,
     };
   }
   const fallbackBranch = await getCurrentBranch(cwd, configContext, absoluteGitDir);
@@ -2652,7 +2734,6 @@ async function resolveCollectedBranchHead(input: {
       : null,
     headSha: null,
     worktreeStatus: null,
-    isUnbornFromSymbolicRef: false,
   };
 }
 
@@ -2701,6 +2782,48 @@ async function readBranchTrackingConfig(input: {
   return { branchRemoteName, branchMergeRef, branchRemoteUrl };
 }
 
+async function readCheckoutRefs(input: {
+  readonly cwd: string;
+  readonly runGit: RunGitCommand;
+  readonly context?: CheckoutContext;
+  readonly topology?: ValidatedGitDirs;
+  readonly configSnapshot?: GitConfigSnapshot | null;
+  readonly gitCommonDir?: string | null;
+  readonly hasLegacyRemotes?: boolean;
+}): Promise<{
+  readonly refsSnapshot: RepoRefsSnapshot | undefined;
+  readonly remotes: readonly string[] | undefined;
+}> {
+  const { cwd, runGit, context } = input;
+  const configSnapshot =
+    input.configSnapshot !== undefined ? input.configSnapshot : context?.gitConfigSnapshot;
+  let refsSnapshot: RepoRefsSnapshot | null = null;
+  if (context?.metadataReader) {
+    const topology = input.topology ?? (await readCheckoutTopology(cwd, context));
+    if (topology) {
+      refsSnapshot = await context.metadataReader.readRefsSnapshot(cwd, topology, {
+        runGit,
+        config: configSnapshot,
+      });
+    }
+  }
+  if (refsSnapshot !== null) {
+    return { refsSnapshot, remotes: undefined };
+  }
+  if (!configSnapshot || hasGitConfigFileEnvOverride(process.env)) {
+    return { refsSnapshot: undefined, remotes: undefined };
+  }
+  const commonDir = input.gitCommonDir ?? input.topology?.commonDir;
+  let hasLegacyRemotes = input.hasLegacyRemotes;
+  if (hasLegacyRemotes === undefined) {
+    hasLegacyRemotes = commonDir ? await hasLegacyGitRemotesDir(commonDir) : true;
+  }
+  return {
+    refsSnapshot: undefined,
+    remotes: hasLegacyRemotes ? undefined : configSnapshot.getRemotes(),
+  };
+}
+
 async function collectCheckoutSnapshotFacts(
   cwd: string,
   context: CheckoutContext,
@@ -2720,28 +2843,28 @@ async function collectCheckoutSnapshotFacts(
 
   const includeWorktreeStatus = context.preservedWorktreeDirty === undefined;
   const baseMetadataStampPromise = readGitMetadataStatStamp({
-    absoluteGitDir: topology.absoluteGitDir,
-    gitCommonDir: topology.gitCommonDir,
+    absoluteGitDir: topology.gitDir,
+    gitCommonDir: topology.commonDir,
   });
   const [configSnapshot, statusV2, headOnlyState, paseoWorktree, mainRepoRoot, hasLegacyRemotes] =
     await Promise.all([
-      readGitConfigSnapshot(cwd, runGit, context.logger),
+      context.metadataReader
+        ? context.metadataReader.readConfig(cwd, topology, { runGit })
+        : readGitConfigSnapshot(cwd, runGit, context.logger),
       includeWorktreeStatus ? readGitStatusPorcelainV2(cwd, runGit, context.logger) : null,
-      !includeWorktreeStatus
-        ? readHeadStateWithoutStatus(cwd, runGit, topology.absoluteGitDir, context)
-        : null,
+      !includeWorktreeStatus ? readHeadStateWithoutStatus(cwd, runGit, topology, context) : null,
       getPaseoWorktreeForCwd(cwd, {
         context,
         knownWorktreeRoot: topology.worktreeRoot,
-        knownGitCommonDir: topology.gitCommonDir ?? undefined,
+        knownGitCommonDir: topology.commonDir,
       }),
       getMainRepoRootFromCommonDir({
         cwd,
-        commonDir: topology.gitCommonDir,
+        commonDir: topology.commonDir,
         worktreeRoot: topology.worktreeRoot,
         context,
       }).catch(() => null),
-      hasLegacyGitRemotesDir(topology.gitCommonDir),
+      hasLegacyGitRemotesDir(topology.commonDir),
     ]);
 
   const configContext: CheckoutContext = {
@@ -2751,12 +2874,13 @@ async function collectCheckoutSnapshotFacts(
 
   const collectedHead = await resolveCollectedBranchHead({
     cwd,
-    absoluteGitDir: topology.absoluteGitDir,
+    absoluteGitDir: topology.gitDir,
     statusV2,
     headOnlyState,
     configContext,
   });
-  let { currentBranch, headSha } = collectedHead;
+  const { currentBranch } = collectedHead;
+  let { headSha } = collectedHead;
 
   const remoteUrl = configSnapshot
     ? configSnapshot.get("remote.origin.url")
@@ -2767,20 +2891,26 @@ async function collectCheckoutSnapshotFacts(
     : null;
   const storedBaseRef = storedBaseRefFromMetadata(paseoWorktreeMetadata);
 
-  const knownRemotes =
-    configSnapshot && !hasLegacyRemotes ? configSnapshot.getRemotes() : undefined;
+  const checkoutRefs = await readCheckoutRefs({
+    cwd,
+    runGit,
+    context,
+    topology,
+    configSnapshot,
+    hasLegacyRemotes,
+  });
   const baseResolution = await resolveCheckoutBase(
     cwd,
-    { storedBaseRef, currentBranch, remotes: knownRemotes },
+    {
+      storedBaseRef,
+      currentBranch,
+      refsSnapshot: checkoutRefs.refsSnapshot,
+      remotes: checkoutRefs.remotes,
+    },
     runGit,
   );
 
-  // For structure-only refreshes (`includeWorktreeStatus === false`), a symbolic-ref on an unborn
-  // repo names the unborn branch whose `refs/heads/<branch>` does not exist in `for-each-ref`.
-  if (collectedHead.isUnbornFromSymbolicRef && baseResolution.currentBranchHeadOid === null) {
-    currentBranch = null;
-    headSha = null;
-  } else if (headSha === null && baseResolution.currentBranchHeadOid !== null) {
+  if (headSha === null && baseResolution.currentBranchHeadOid !== null) {
     headSha = baseResolution.currentBranchHeadOid;
   }
 
@@ -2809,8 +2939,8 @@ async function collectCheckoutSnapshotFacts(
     worktreeRoot: topology.worktreeRoot,
     currentBranch,
     remoteUrl,
-    absoluteGitDir: topology.absoluteGitDir,
-    gitCommonDir: topology.gitCommonDir,
+    absoluteGitDir: topology.gitDir,
+    gitCommonDir: topology.commonDir,
     paseoWorktree,
   };
 
@@ -2849,7 +2979,7 @@ async function collectCheckoutSnapshotFacts(
 
   const metadataStatStamp = await appendWatchedRefStatStamp(
     baseMetadataStampPromise,
-    topology.gitCommonDir,
+    topology.commonDir,
     [comparisonBaseRef, defaultBaseRef],
   );
 
@@ -2858,9 +2988,10 @@ async function collectCheckoutSnapshotFacts(
     worktreeRoot: topology.worktreeRoot,
     currentBranch,
     headSha,
+    currentBranchHeadOid: baseResolution.currentBranchHeadOid,
     remoteUrl,
-    absoluteGitDir: topology.absoluteGitDir,
-    gitCommonDir: topology.gitCommonDir,
+    absoluteGitDir: topology.gitDir,
+    gitCommonDir: topology.commonDir,
     paseoWorktree,
     storedBaseRef,
     resolvedBaseRef,
@@ -3026,6 +3157,7 @@ export type CheckoutIdentity =
   | { isGit: false }
   | {
       isGit: true;
+      gitCommonDir: string | null;
       repoRoot: string;
       mainRepoRoot: string | null;
       currentBranch: string | null;
@@ -3074,12 +3206,31 @@ export async function getCheckoutIdentity(
     context,
   }).catch(() => null);
   // `getCheckoutStatus` reports a worktree as Paseo-owned only when it also resolves a base.
-  const isPaseoOwnedWorktree =
-    paseoWorktree.isPaseoOwnedWorktree &&
-    Boolean(
-      storedBaseRefFromMetadata(await readPaseoWorktreeMetadata(worktreeRoot)) ??
-      (await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context))),
-    );
+  let hasResolvedBase = false;
+  if (paseoWorktree.isPaseoOwnedWorktree) {
+    const storedBaseRef = storedBaseRefFromMetadata(await readPaseoWorktreeMetadata(worktreeRoot));
+    if (storedBaseRef !== null) {
+      hasResolvedBase = true;
+    } else {
+      const runGit = getRunGitCommand(context);
+      const { refsSnapshot, remotes } = await readCheckoutRefs({
+        cwd,
+        runGit,
+        context,
+        topology: inspected.topology,
+        configSnapshot: inspected.configSnapshot,
+        gitCommonDir: inspected.gitCommonDir,
+      });
+      hasResolvedBase = Boolean(
+        await resolveRepositoryDefaultBranch(cwd, runGit, {
+          refsSnapshot,
+          remotes,
+          currentBranch,
+        }),
+      );
+    }
+  }
+  const isPaseoOwnedWorktree = paseoWorktree.isPaseoOwnedWorktree && hasResolvedBase;
   const isLinkedCheckout = mainRepoRoot !== null && !areEquivalentPaths(mainRepoRoot, worktreeRoot);
   let reportedMainRepoRoot: string | null = null;
   if (isPaseoOwnedWorktree) {
@@ -3090,6 +3241,7 @@ export async function getCheckoutIdentity(
   return {
     isGit: true,
     repoRoot: worktreeRoot,
+    gitCommonDir: inspected.gitCommonDir,
     mainRepoRoot: reportedMainRepoRoot,
     currentBranch,
     remoteUrl,
@@ -3317,6 +3469,7 @@ async function getCheckoutCommitRecords({
     "--diff-merges=first-parent",
     // Signature diagnostics would prefix the NUL-delimited commit header.
     "--no-show-signature",
+    "--no-relative",
     "-z",
     `--format=${COMMIT_LOG_FORMAT}`,
     "--raw",
@@ -3385,9 +3538,14 @@ export async function listCheckoutCommits({
   );
   if (!comparisonBaseRef && normalizedBaseRef && normalizedBaseRef !== currentBranch) {
     // Saved worktree metadata can outlive a renamed or deleted base branch.
+    const runGit = getRunGitCommand(context);
+    const { refsSnapshot, remotes } = await readCheckoutRefs({ cwd, runGit, context });
     comparisonBaseRef = await tryResolveCheckoutCommitsBaseRef(
       cwd,
-      await resolveRepositoryDefaultBranch(cwd, getRunGitCommand(context)),
+      await resolveRepositoryDefaultBranch(cwd, runGit, {
+        refsSnapshot,
+        remotes,
+      }),
       currentBranch,
     );
   }
@@ -3514,17 +3672,9 @@ export async function getCommitFileDiff({
   const renames = await getCommitRenames(worktreeRoot, sha);
   const oldPath = renames.get(path);
   const paths = oldPath === undefined ? [path] : [oldPath, path];
-  const { stdout } = await runGitCommand(
-    [
-      "show",
-      sha,
-      "--format=",
-      "--diff-merges=first-parent",
-      "-M",
-      ...GIT_PATCH_FORMAT_ARGS,
-      "--",
-      ...paths.map((filePath) => `:(literal)${filePath}`),
-    ],
+  const { stdout } = await runGitWithLiteralPaths(
+    buildGitPatchArgs("show", [sha, "--format=", "--diff-merges=first-parent", "-M"]),
+    paths,
     {
       cwd: worktreeRoot,
       envOverlay: READ_ONLY_GIT_ENV,
@@ -3592,7 +3742,7 @@ async function countUntrackedAdditions(
   cwd: string,
   context?: CheckoutContext,
   throwOnGitError = false,
-): Promise<number> {
+): Promise<{ additions: number; complete: boolean }> {
   try {
     const { stdout } = await getRunGitCommand(context)(
       ["ls-files", "-z", "--others", "--exclude-standard"],
@@ -3619,12 +3769,12 @@ async function countUntrackedAdditions(
         // Skip unreadable files.
       }
     }
-    return additions;
+    return { additions, complete: true };
   } catch (error) {
     if (throwOnGitError) {
       throw error;
     }
-    return 0;
+    return { additions: 0, complete: false };
   }
 }
 
@@ -3635,11 +3785,71 @@ function handleShortstatGitError(error: unknown, throwOnGitError = false): null 
   return null;
 }
 
-async function getCheckoutShortstatUncached(
+async function resolveShortstatComparisonOid(
+  facts: CheckoutSnapshotFacts | null | undefined,
+  comparisonRef: string,
+): Promise<string | null> {
+  if (!facts?.isGit) {
+    return null;
+  }
+  if (facts.comparisonBaseRef === comparisonRef) {
+    return normalizeObjectId(facts.comparisonBaseOid);
+  }
+  return readFreshRefOidFromFacts(facts, comparisonRef);
+}
+
+async function resolveCheckoutMergeBase(input: {
+  cwd: string;
+  comparisonRef: string;
+  facts?: CheckoutSnapshotFacts | null;
+  context?: CheckoutContext;
+  throwOnGitError?: boolean;
+}): Promise<KnownMergeBase | null> {
+  const { cwd, comparisonRef, facts, context, throwOnGitError } = input;
+  const headOid = facts?.isGit ? normalizeObjectId(facts.headSha) : null;
+  const comparisonBaseOid = await resolveShortstatComparisonOid(facts, comparisonRef);
+
+  if (headOid && comparisonBaseOid) {
+    if (headOid === comparisonBaseOid) {
+      return { mergeBaseOid: headOid, headOid, comparisonRef, comparisonBaseOid };
+    }
+    const dirs = context?.metadataReader ? getValidatedGitDirsFromFacts(facts) : null;
+    if (dirs && context?.metadataReader) {
+      try {
+        const mergeBaseOid = await context.metadataReader.readMergeBase({
+          cwd,
+          dirs,
+          headOid,
+          baseOid: comparisonBaseOid,
+          runGit: getRunGitCommand(context),
+        });
+        return mergeBaseOid ? { mergeBaseOid, headOid, comparisonRef, comparisonBaseOid } : null;
+      } catch (error) {
+        return handleShortstatGitError(error, throwOnGitError);
+      }
+    }
+  }
+
+  try {
+    const result = await getRunGitCommand(context)(["merge-base", "HEAD", comparisonRef], {
+      cwd,
+      envOverlay: READ_ONLY_GIT_ENV,
+      acceptExitCodes: [0, 1],
+    });
+    if (result.exitCode !== 0) {
+      return null;
+    }
+    const mergeBaseOid = normalizeObjectId(result.stdout.trim());
+    return mergeBaseOid ? { mergeBaseOid, headOid, comparisonRef, comparisonBaseOid } : null;
+  } catch (error) {
+    return handleShortstatGitError(error, throwOnGitError);
+  }
+}
+
+async function resolveShortstatComparisonRefForCwd(
   cwd: string,
   context?: CheckoutContext,
-  options?: { throwOnGitError?: boolean; hasUntracked?: boolean | Promise<boolean> },
-): Promise<CheckoutShortstat | null> {
+): Promise<string | null> {
   if (context?.facts?.isGit === false) {
     return null;
   }
@@ -3656,59 +3866,106 @@ async function getCheckoutShortstatUncached(
     ? facts.resolvedBaseRef
     : await getResolvedBaseRefForCwd(cwd, context);
   const currentBranch = facts?.isGit ? facts.currentBranch : await getCurrentBranch(cwd, context);
-  const comparisonRef = await resolveShortstatComparisonRef({
+  return resolveShortstatComparisonRef({
     cwd,
     currentBranch,
     localBaseRef,
     facts,
     context,
   });
-  if (!comparisonRef) {
-    return null;
-  }
+}
 
+async function computeCheckoutShortstatAgainstMergeBase(input: {
+  cwd: string;
+  mergeBase: string;
+  context?: CheckoutContext;
+  hasUntracked?: boolean | Promise<boolean | undefined>;
+  throwOnGitError?: boolean;
+}): Promise<{ shortstat: CheckoutShortstat | null; complete: boolean }> {
+  const { cwd, mergeBase, context, hasUntracked, throwOnGitError } = input;
   try {
-    const { stdout: mergeBaseOut } = await getRunGitCommand(context)(
-      ["merge-base", "HEAD", comparisonRef],
-      {
-        cwd,
-        envOverlay: READ_ONLY_GIT_ENV,
-      },
-    );
-    const mergeBase = mergeBaseOut.trim();
-    if (!mergeBase) {
-      return null;
-    }
-
-    const untrackedAdditionsPromise = (async (): Promise<number> => {
-      const hasUntracked =
-        options?.hasUntracked !== undefined ? await options.hasUntracked : undefined;
-      if (hasUntracked === false) {
-        return 0;
+    const untrackedPromise = (async (): Promise<{ additions: number; complete: boolean }> => {
+      const resolvedHasUntracked = hasUntracked !== undefined ? await hasUntracked : undefined;
+      if (resolvedHasUntracked === false) {
+        return { additions: 0, complete: true };
       }
-      return countUntrackedAdditions(cwd, context, options?.throwOnGitError);
+      return countUntrackedAdditions(cwd, context, throwOnGitError);
     })();
 
-    const [{ stdout }, untrackedAdditions] = await Promise.all([
+    const [{ stdout }, untracked] = await Promise.all([
       getRunGitCommand(context)(["diff", "--shortstat", mergeBase], {
         cwd,
         envOverlay: READ_ONLY_GIT_ENV,
       }),
-      untrackedAdditionsPromise,
+      untrackedPromise,
     ]);
 
     const tracked = parseCheckoutShortstat(stdout);
-
+    let shortstat: CheckoutShortstat | null = null;
     if (tracked) {
-      return { additions: tracked.additions + untrackedAdditions, deletions: tracked.deletions };
+      shortstat = {
+        additions: tracked.additions + untracked.additions,
+        deletions: tracked.deletions,
+      };
+    } else if (untracked.additions > 0) {
+      shortstat = { additions: untracked.additions, deletions: 0 };
     }
-    if (untrackedAdditions > 0) {
-      return { additions: untrackedAdditions, deletions: 0 };
-    }
-    return null;
+    return { shortstat, complete: untracked.complete };
   } catch (error) {
-    return handleShortstatGitError(error, options?.throwOnGitError);
+    return { shortstat: handleShortstatGitError(error, throwOnGitError), complete: false };
   }
+}
+
+async function isCleanAtMergeBase(
+  facts: CheckoutSnapshotFacts | null | undefined,
+  mergeBase: string,
+  isDirty: boolean | Promise<boolean | undefined> | undefined,
+): Promise<boolean> {
+  if (isDirty === undefined || !facts?.isGit) {
+    return false;
+  }
+  if (!isSameObjectId(facts.headSha, mergeBase)) {
+    return false;
+  }
+  return (await isDirty) === false;
+}
+
+async function getCheckoutShortstatUncached(
+  cwd: string,
+  context?: CheckoutContext,
+  options?: {
+    throwOnGitError?: boolean;
+    hasUntracked?: boolean | Promise<boolean | undefined>;
+    isDirty?: boolean | Promise<boolean | undefined>;
+  },
+): Promise<CachedShortstatEntry> {
+  const comparisonRef = await resolveShortstatComparisonRefForCwd(cwd, context);
+  if (!comparisonRef) {
+    return { shortstat: null, mergeBase: null };
+  }
+
+  const mergeBase = await resolveCheckoutMergeBase({
+    cwd,
+    comparisonRef,
+    facts: context?.facts,
+    context,
+    throwOnGitError: options?.throwOnGitError,
+  });
+  if (
+    !mergeBase ||
+    (await isCleanAtMergeBase(context?.facts, mergeBase.mergeBaseOid, options?.isDirty))
+  ) {
+    return { shortstat: null, mergeBase };
+  }
+
+  const { shortstat, complete } = await computeCheckoutShortstatAgainstMergeBase({
+    cwd,
+    mergeBase: mergeBase.mergeBaseOid,
+    context,
+    hasUntracked: options?.hasUntracked,
+    throwOnGitError: options?.throwOnGitError,
+  });
+  return { shortstat, mergeBase: complete ? mergeBase : null };
 }
 
 async function resolveShortstatComparisonRef(input: {
@@ -3755,31 +4012,40 @@ function getOrLoadCheckoutShortstat(
   options?: CheckoutReadCacheOptions,
 ): Promise<CheckoutShortstat | null> {
   const cacheKey = getShortstatCacheKey(cwd);
+  const onMergeBaseResolved = context?.onMergeBaseResolved;
   if (!options?.force) {
     const cached = shortstatCache.get(cacheKey);
     if (cached !== undefined) {
-      return Promise.resolve(cached);
+      onMergeBaseResolved?.(cached.mergeBase);
+      return Promise.resolve(cached.shortstat);
     }
 
     const existing = shortstatInFlight.get(cacheKey);
     if (existing) {
-      return existing;
+      return existing.then((entry) => {
+        onMergeBaseResolved?.(entry.mergeBase);
+        return entry.shortstat;
+      });
     }
   }
 
   const load = getCheckoutShortstatUncached(cwd, context, {
     hasUntracked: options?.hasUntracked,
+    isDirty: options?.isDirty,
   })
-    .then((shortstat) => {
-      shortstatCache.set(cacheKey, shortstat);
-      return shortstat;
+    .then((entry) => {
+      shortstatCache.set(cacheKey, entry);
+      return entry;
     })
     .finally(() => {
       shortstatInFlight.delete(cacheKey);
     });
 
   shortstatInFlight.set(cacheKey, load);
-  return load;
+  return load.then((entry) => {
+    onMergeBaseResolved?.(entry.mergeBase);
+    return entry.shortstat;
+  });
 }
 
 export async function getCheckoutShortstat(
@@ -3851,6 +4117,112 @@ function getCheckoutRefMovement(
   };
 }
 
+async function refreshDerivedDiffStat(input: {
+  cwd: string;
+  currentBranch: string | null;
+  freshFacts: Extract<CheckoutSnapshotFacts, { isGit: true }>;
+  freshContext: CheckoutContext;
+  currentDiffStat: CheckoutShortstat | null;
+  previousKnownMergeBase?: KnownMergeBase | null;
+}): Promise<{ diffStat: CheckoutShortstat | null; mergeBase: KnownMergeBase | null }> {
+  const { cwd, currentBranch, freshFacts, freshContext, currentDiffStat, previousKnownMergeBase } =
+    input;
+  const shortstatComparisonRef = await resolveShortstatComparisonRef({
+    cwd,
+    currentBranch,
+    localBaseRef: freshFacts.resolvedBaseRef,
+    facts: freshFacts,
+    context: freshContext,
+  });
+  if (!shortstatComparisonRef) {
+    return { diffStat: null, mergeBase: null };
+  }
+  const nextMergeBase = await resolveCheckoutMergeBase({
+    cwd,
+    comparisonRef: shortstatComparisonRef,
+    facts: freshFacts,
+    context: freshContext,
+    throwOnGitError: true,
+  });
+  if (!nextMergeBase) {
+    return { diffStat: null, mergeBase: null };
+  }
+  const sameComparisonRef =
+    previousKnownMergeBase !== null &&
+    previousKnownMergeBase !== undefined &&
+    previousKnownMergeBase.comparisonRef === shortstatComparisonRef;
+  const sameHeadOid =
+    sameComparisonRef && isSameObjectId(previousKnownMergeBase.headOid, nextMergeBase.headOid);
+  const sameMergeBaseOid =
+    sameHeadOid && isSameObjectId(nextMergeBase.mergeBaseOid, previousKnownMergeBase.mergeBaseOid);
+  if (sameMergeBaseOid) {
+    // Merge-base did not change (e.g. origin/main fast-forward), and neither HEAD nor
+    // the working tree moved — preserve existing diffStat without running diff/ls-files.
+    return { diffStat: currentDiffStat, mergeBase: nextMergeBase };
+  }
+  const { shortstat, complete } = await computeCheckoutShortstatAgainstMergeBase({
+    cwd,
+    mergeBase: nextMergeBase.mergeBaseOid,
+    context: freshContext,
+    throwOnGitError: true,
+  });
+  return { diffStat: shortstat, mergeBase: complete ? nextMergeBase : null };
+}
+
+async function resolveDerivedUpstreamStatus(input: {
+  cwd: string;
+  currentBranch: string;
+  upstreamRef: string;
+  comparisonRef: string | null;
+  baseMoved: boolean;
+  aheadBehind: AheadBehind | null;
+  freshFacts: Extract<CheckoutSnapshotFacts, { isGit: true }>;
+  context?: CheckoutContext;
+}): Promise<UpstreamStatus> {
+  const {
+    cwd,
+    currentBranch,
+    upstreamRef,
+    comparisonRef,
+    baseMoved,
+    aheadBehind,
+    freshFacts,
+    context,
+  } = input;
+  const normalizedUpstream = normalizeRemoteTrackingRef(upstreamRef);
+  const normalizedComparison = comparisonRef ? normalizeRemoteTrackingRef(comparisonRef) : null;
+  // The base count is null on the base branch itself, so it can only stand in for the
+  // upstream count when the refresh produced one.
+  let upstreamAheadBehind: AheadBehind | null;
+  if (baseMoved && aheadBehind && normalizedComparison === normalizedUpstream) {
+    upstreamAheadBehind = aheadBehind;
+  } else {
+    const freshUpstreamOid = await readFreshRefOidFromFacts(freshFacts, upstreamRef);
+    upstreamAheadBehind = isSameObjectId(getBranchHeadOidFromFacts(freshFacts), freshUpstreamOid)
+      ? { ahead: 0, behind: 0 }
+      : await getAheadBehindForComparisonRef(cwd, upstreamRef, currentBranch, context);
+  }
+  if (!upstreamAheadBehind) {
+    return { state: "unknown" };
+  }
+  return {
+    state: "tracked",
+    ref: configuredUpstreamRef(freshFacts.upstreamStatus) ?? `refs/remotes/${normalizedUpstream}`,
+    aheadBehind: upstreamAheadBehind,
+  };
+}
+
+async function refreshFactsComparisonBaseOid(
+  facts: Extract<CheckoutSnapshotFacts, { isGit: true }>,
+  baseMoved: boolean,
+): Promise<Extract<CheckoutSnapshotFacts, { isGit: true }>> {
+  if (!baseMoved) {
+    return facts;
+  }
+  const comparisonBaseOid = await readFreshRefOidFromFacts(facts, facts.comparisonBaseRef);
+  return { ...facts, comparisonBaseOid };
+}
+
 export async function getCheckoutRefDerivedState(
   cwd: string,
   facts: Extract<CheckoutSnapshotFacts, { isGit: true }>,
@@ -3867,40 +4239,49 @@ export async function getCheckoutRefDerivedState(
     upstreamRef,
   } = getCheckoutRefMovement(facts, movedRemoteRefs);
 
-  let aheadBehind = current.aheadBehind;
+  const freshFacts = await refreshFactsComparisonBaseOid(facts, baseMoved);
+  const freshContext: CheckoutContext = { ...context, facts: freshFacts };
+
+  const aheadBehind =
+    baseMoved && currentBranch && freshFacts.resolvedBaseRef
+      ? await getAheadBehind(cwd, freshFacts.resolvedBaseRef, currentBranch, freshContext)
+      : current.aheadBehind;
+
   let diffStat = current.diffStat;
-  if (baseMoved && currentBranch && facts.resolvedBaseRef) {
-    aheadBehind = await getAheadBehind(cwd, facts.resolvedBaseRef, currentBranch, {
-      ...context,
-      facts,
-    });
-  }
-  if (baseMoved || (upstreamMoved && currentBranch === normalizedResolvedBase)) {
-    diffStat = await getCheckoutShortstatUncached(
+  let resolvedMergeBase: KnownMergeBase | null = context?.knownMergeBase ?? null;
+  const shouldRefreshDiff =
+    baseMoved || (upstreamMoved && currentBranch === normalizedResolvedBase);
+  if (shouldRefreshDiff) {
+    const refreshedDiff = await refreshDerivedDiffStat({
       cwd,
-      { ...context, facts },
-      { throwOnGitError: true },
-    );
+      currentBranch,
+      freshFacts,
+      freshContext,
+      currentDiffStat: current.diffStat,
+      previousKnownMergeBase: context?.knownMergeBase,
+    });
+    diffStat = refreshedDiff.diffStat;
+    resolvedMergeBase = refreshedDiff.mergeBase;
   }
 
-  let upstreamStatus = facts.upstreamStatus;
-  if (upstreamMoved && currentBranch && upstreamRef) {
-    const normalizedUpstream = normalizeRemoteTrackingRef(upstreamRef);
-    const normalizedComparison = comparisonRef ? normalizeRemoteTrackingRef(comparisonRef) : null;
-    // The base count is null on the base branch itself, so it can only stand in for the
-    // upstream count when the refresh produced one.
-    const upstreamAheadBehind =
-      baseMoved && aheadBehind && normalizedComparison === normalizedUpstream
-        ? aheadBehind
-        : await getAheadBehindForComparisonRef(cwd, upstreamRef, currentBranch, context);
-    upstreamStatus = upstreamAheadBehind
-      ? {
-          state: "tracked",
-          ref: configuredUpstreamRef(facts.upstreamStatus) ?? `refs/remotes/${normalizedUpstream}`,
-          aheadBehind: upstreamAheadBehind,
-        }
-      : { state: "unknown" };
+  const upstreamStatus =
+    upstreamMoved && currentBranch && upstreamRef
+      ? await resolveDerivedUpstreamStatus({
+          cwd,
+          currentBranch,
+          upstreamRef,
+          comparisonRef,
+          baseMoved,
+          aheadBehind,
+          freshFacts,
+          context,
+        })
+      : freshFacts.upstreamStatus;
+
+  if (baseMoved) {
+    context?.onComparisonBaseOidResolved?.(freshFacts.comparisonBaseOid ?? null);
   }
+  context?.onMergeBaseResolved?.(resolvedMergeBase);
 
   return { aheadBehind, diffStat, upstreamStatus };
 }
@@ -3915,18 +4296,36 @@ export async function getCheckoutWorktreeState(
   context: CheckoutContext,
 ): Promise<CheckoutWorktreeState> {
   const statusPromise = readGitWorktreeDirtyState(cwd, getRunGitCommand(context), context.logger);
+  // Handle rejections on the derived branch passed into getCheckoutShortstat so a failing
+  // status command cannot trigger an unhandled rejection while Promise.all awaits both.
+  const settledStatusPromise = statusPromise.then(
+    (value) => value,
+    () => null,
+  );
+  const expectedHeadSha = context.facts?.isGit ? context.facts.headSha : null;
   const [status, diffStat] = await Promise.all([
     statusPromise,
     getCheckoutShortstat(cwd, context, {
       force: true,
-      hasUntracked: statusPromise.then((value) => value.hasUntracked),
+      hasUntracked: settledStatusPromise.then((value) => (value ? value.hasUntracked : undefined)),
+      isDirty: settledStatusPromise.then((value) => {
+        if (!value) {
+          return undefined;
+        }
+        // If HEAD moved since facts were captured (or status lacked a valid OID), fail closed
+        // so the clean-at-base shortcut never skips diffing against stale facts.
+        if (!isSameObjectId(value.headOid, expectedHeadSha)) {
+          return undefined;
+        }
+        return value.isDirty;
+      }),
     }),
   ]);
   return { isDirty: status.isDirty, diffStat };
 }
 
 export function getCachedCheckoutShortstat(cwd: string): CheckoutShortstat | null | undefined {
-  return shortstatCache.get(getShortstatCacheKey(cwd));
+  return shortstatCache.get(getShortstatCacheKey(cwd))?.shortstat;
 }
 
 export function warmCheckoutShortstatInBackground(
@@ -4334,15 +4733,9 @@ export async function prepareAllChangesIndex(cwd: string, baseRef: string) {
   if (paths.length === 0) return null;
   let entries = "";
   for (let start = 0; start < paths.length; start += TRACKED_DIFF_BATCH_SIZE) {
-    const result = await runGitCommand(
-      [
-        "ls-tree",
-        "-r",
-        "-z",
-        baseRef,
-        "--",
-        ...paths.slice(start, start + TRACKED_DIFF_BATCH_SIZE).map((path) => `:(literal)${path}`),
-      ],
+    const result = await runGitWithLiteralPaths(
+      ["ls-tree", "-r", "-z", baseRef],
+      paths.slice(start, start + TRACKED_DIFF_BATCH_SIZE),
       { cwd, envOverlay: READ_ONLY_GIT_ENV },
     );
     entries += result.stdout;
@@ -4590,7 +4983,15 @@ export async function discardChanges(
   // (clean). Classify from porcelain so each path gets the command that
   // actually applies to it.
   const status = await runGit(
-    ["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--", ...pathspecs],
+    [
+      "--literal-pathspecs",
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=normal",
+      "--",
+      ...pathspecs,
+    ],
     {
       cwd: worktreeRoot,
       timeout: DISCARD_CHANGES_TIMEOUT_MS,
@@ -4720,6 +5121,7 @@ export async function mergeToBase(
   const operationCwd = baseWorktree ?? currentWorktreeRoot;
   const isSameCheckout = resolve(operationCwd) === resolve(currentWorktreeRoot);
   const originalBranch = await getCurrentBranch(operationCwd);
+  const sourceRef = `refs/heads/${currentBranch}`;
   const mode = options.mode ?? "merge";
   try {
     await runGitCommand(["checkout", normalizedBaseRef], {
@@ -4727,7 +5129,7 @@ export async function mergeToBase(
       timeout: 120_000,
     });
     if (mode === "squash") {
-      await runGitCommand(["merge", "--squash", currentBranch], {
+      await runGitCommand(["merge", "--squash", sourceRef], {
         cwd: operationCwd,
         timeout: 120_000,
       });
@@ -4738,7 +5140,7 @@ export async function mergeToBase(
         timeout: 120_000,
       });
     } else {
-      await runGitCommand(["merge", currentBranch], { cwd: operationCwd, timeout: 120_000 });
+      await runGitCommand(["merge", sourceRef], { cwd: operationCwd, timeout: 120_000 });
     }
   } catch (error) {
     await detectAndThrowMergeToBaseConflict({
@@ -4936,7 +5338,7 @@ export async function pushCurrentBranch(
       });
       break;
     case "publish":
-      await runGitCommand(["push", "-u", target.remoteName, currentBranch], {
+      await runGitCommand(["push", "-u", target.remoteName, `refs/heads/${storedBranchName}`], {
         cwd,
         timeout: 120_000,
       });
@@ -5303,7 +5705,8 @@ export async function createPullRequest(
   // the forge resolver has already matched the origin remote to a forge. If the
   // adapter still fails after the push, retrying is safe — the non-force push
   // of the head branch is idempotent.
-  await runGitCommand(["push", "-u", "origin", head], { cwd, timeout: 120_000 });
+  const headRef = localBranchRef(head);
+  await runGitCommand(["push", "-u", "origin", headRef], { cwd, timeout: 120_000 });
 
   const result = await forgeService.createPullRequest({
     cwd,

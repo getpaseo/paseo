@@ -1,4 +1,11 @@
+import { createTempDir, removeTempDir } from "../test-utils/temp-dir.js";
+import path from "node:path";
+import pino from "pino";
 import { describe, expect, test } from "vitest";
+import { AccessService, accessSchema } from "./access/index.js";
+import { DaemonPasswordStore } from "./auth/daemon-password-store.js";
+import { OWNER_PERMISSIONS } from "./authorization/index.js";
+import { openDaemonDatabase } from "./database/index.js";
 import {
   createRequireBearerMiddleware,
   extractHttpBearerToken,
@@ -248,5 +255,87 @@ describe("hello admission", () => {
         passwordHash: CORRECT_PASSWORD_HASH,
       }),
     ).toMatchObject({ rejection: "incorrect_password" });
+  });
+});
+
+describe("unified HTTP & MCP admission with AccessService", () => {
+  test("fails closed on protected passwordless HTTP & MCP routes while permitting password or local IPC", async () => {
+    const dir = await createTempDir("paseo-auth-access-", { cleanup: "manual" });
+    const database = openDaemonDatabase({
+      path: path.join(dir, "paseo.db"),
+      modules: [accessSchema],
+      logger: pino({ level: "silent" }),
+    });
+    const passwordStore = new DaemonPasswordStore();
+    const accessService = new AccessService({
+      database,
+      paseoHome: dir,
+      serverId: "srv-auth-test",
+      daemonPublicKeyB64: Buffer.alloc(32, 1).toString("base64"),
+      passwordStore,
+    });
+    try {
+      accessService.setPolicy(
+        { accountId: "owner", permissions: OWNER_PERMISSIONS, transport: "local_ipc" as const },
+        { mode: "protected" },
+      );
+
+      const middleware = createRequireBearerMiddleware({ accessService });
+      const callHttp = async (authorization?: string) => {
+        let status = 200;
+        let calledNext = false;
+        await new Promise<void>((resolve) => {
+          const req = {
+            method: "GET",
+            path: "/api/status",
+            socket: {},
+            header: (name: string) =>
+              name.toLowerCase() === "authorization" ? authorization : undefined,
+          } as Parameters<typeof middleware>[0];
+          const res = {
+            status(code: number) {
+              status = code;
+              return this;
+            },
+            json() {
+              resolve();
+              return this;
+            },
+          } as unknown as Parameters<typeof middleware>[1];
+          middleware(req, res, () => {
+            calledNext = true;
+            resolve();
+          });
+        });
+        return { status, calledNext };
+      };
+
+      expect(await callHttp()).toEqual({ status: 401, calledNext: false });
+      expect(await callHttp("Bearer invalid")).toEqual({ status: 401, calledNext: false });
+
+      expect(
+        await resolveAgentMcpCaller({
+          authorizationHeader: "Bearer invalid",
+          queryCallerAgentId: undefined,
+          resolveAgentToken: () => null,
+          passwordHash: undefined,
+          accessService,
+        }),
+      ).toEqual({ kind: "unauthorized" });
+
+      expect(
+        await resolveAgentMcpCaller({
+          authorizationHeader: undefined,
+          localIpc: true,
+          queryCallerAgentId: undefined,
+          resolveAgentToken: () => null,
+          passwordHash: undefined,
+          accessService,
+        }),
+      ).toEqual({ kind: "owner", callerAgentId: undefined });
+    } finally {
+      database.close();
+      await removeTempDir(dir);
+    }
   });
 });

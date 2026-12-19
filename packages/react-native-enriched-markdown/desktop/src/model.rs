@@ -424,6 +424,13 @@ pub struct ImageStyle {
 
 #[derive(Clone, Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct InlineImageStyle {
+    #[serde(default)]
+    pub size: f32,
+}
+
+#[derive(Clone, Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct LinkVariantStyle {
     #[serde(default)]
     pub pattern: String,
@@ -484,6 +491,8 @@ pub struct MarkdownStyle {
     pub highlight: HighlightStyle,
     #[serde(default)]
     pub image: ImageStyle,
+    #[serde(default)]
+    pub inline_image: InlineImageStyle,
 }
 
 pub fn normalize_font_family(family: &str) -> String {
