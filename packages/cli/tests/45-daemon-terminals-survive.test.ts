@@ -17,7 +17,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readDaemonInstance } from "@getpaseo/server/daemon-control";
 import { runLocalPaseo } from "./helpers/local-cli.ts";
-import { getAvailablePort } from "./helpers/network.ts";
 
 if (process.platform === "win32") {
   console.log("Skipping terminal survival CLI test on Windows (POSIX shell terminals).");
@@ -26,10 +25,11 @@ if (process.platform === "win32") {
 
 console.log("=== Daemon terminals survive restart ===\n");
 
-const paseoHome = await mkdtemp(join(tmpdir(), "paseo-terminals-survive-"));
+const paseoHome = await mkdtemp(join(tmpdir(), "paseo-terms-"));
 const workDir = join(paseoHome, "work");
 await mkdir(workDir, { recursive: true });
-const port = await getAvailablePort();
+// --host reconnects to the same address after restart. Keep it private to this test.
+const endpoint = `unix://${join(paseoHome, "daemon.sock")}`;
 const env = {
   PASEO_HOME: paseoHome,
   PASEO_LOCAL_SPEECH_AUTO_DOWNLOAD: "0",
@@ -149,7 +149,7 @@ const trackedPids: number[] = [];
 
 try {
   for (const [field, value] of [
-    ["daemon.listen", `127.0.0.1:${port}`],
+    ["daemon.listen", endpoint],
     ["daemon.relay.enabled", "false"],
     ["features.dictation.enabled", "false"],
     ["features.voiceMode.enabled", "false"],
@@ -157,6 +157,7 @@ try {
     await paseo(["daemon", "config", "set", field, value]);
   }
   await paseo(["daemon", "start"]);
+  assert(existsSync(join(paseoHome, "daemon.sock")), "daemon listens inside this test home");
 
   console.log("Test 1: daemon restart keeps the terminal");
   const kept = await openTerminal("kept");
@@ -212,7 +213,6 @@ try {
   assert.equal(workerRecordCount(), 0, "no worker record is left");
   console.log("✓ closed\n");
 
-  const endpoint = `127.0.0.1:${port}`;
   console.log("Test 7: restart --host --kill-terminals closes the terminal");
   await paseo(["daemon", "start"]);
   const killedByEndpointRestart = await openTerminal("endpoint-restart-kill");
