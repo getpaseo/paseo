@@ -11,7 +11,7 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import ts from "typescript";
+import { build } from "esbuild";
 import { z } from "zod";
 import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
@@ -26,7 +26,7 @@ import {
   type ProviderInstanceStorage,
 } from "./index.js";
 import { ResolvedInstanceSchema } from "./worker.js";
-import { visibleFields } from "./internal/fields.js";
+import { createInstanceDirectories } from "./internal/directories.js";
 
 const isPosix = process.platform !== "win32";
 let home: string;
@@ -45,27 +45,58 @@ function mode(target: string): number {
   return statSync(target).mode & 0o777;
 }
 
+// What the daemon home holds, read from disk so tests see the files and not the storage API.
+const secretsFile = () => path.join(home, "provider-secrets.json");
+const instanceDir = (id: string) => path.join(home, "providers", id);
+
+function savedFile(): { instances: Record<string, Record<string, string>>; owners: object } {
+  return existsSync(secretsFile())
+    ? JSON.parse(readFileSync(secretsFile(), "utf8"))
+    : { instances: {}, owners: {} };
+}
+
+function storedSecrets(id: string): Record<string, string> {
+  return savedFile().instances[id] ?? {};
+}
+
+function recordedOwner(id: string): string | undefined {
+  return (savedFile().owners as Record<string, string>)[id];
+}
+
+/**
+ * Gives work that does not wait for what it should wait for the chance to show itself: yields to
+ * the event loop until `happened` is true. Code that waits correctly never makes it true, so this
+ * gives up after a fixed number of turns, which is not a duration.
+ */
+async function yieldUntil(happened: () => boolean): Promise<void> {
+  for (let turn = 0; turn < 500 && !happened(); turn += 1) {
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
+
 describe("instance directories", () => {
   test("allocates a private directory under the daemon home", async () => {
-    const dir = await storage.directories.ensure("claude-work");
+    const state = storage.forInstance("claude-work", "claude");
 
-    expect(dir).toBe(path.join(home, "providers", "claude-work"));
+    const dir = await state.ensureDirectory();
+
+    expect(dir).toBe(instanceDir("claude-work"));
     expect(dir.endsWith(path.sep)).toBe(false);
     expect(existsSync(dir)).toBe(true);
     if (isPosix) expect(mode(dir)).toBe(0o700);
-    expect(await storage.directories.ensure("claude-work")).toBe(dir);
+    expect(await state.ensureDirectory()).toBe(dir);
   });
 
   test("keeps the daemon home's own spelling, so two spellings never share a directory", async () => {
     const decomposedHome = path.join(home, "cafe\u0301");
     const composedHome = path.join(home, "caf\u00e9");
 
-    const decomposed = await createProviderInstanceStorage({
-      paseoHome: decomposedHome,
-    }).directories.ensure("work");
-    const composed = createProviderInstanceStorage({ paseoHome: composedHome }).directories.pathFor(
-      "work",
-    );
+    const decomposed = await createProviderInstanceStorage({ paseoHome: decomposedHome })
+      .forInstance("work", "claude")
+      .ensureDirectory();
+    const composed = createProviderInstanceStorage({ paseoHome: composedHome })
+      .forInstance("work", "claude")
+      .directoryPath();
 
     expect(decomposed).toBe(path.join(decomposedHome, "providers", "work"));
     expect(composed).toBe(path.join(composedHome, "providers", "work"));
@@ -73,75 +104,79 @@ describe("instance directories", () => {
   });
 
   test.each(["../escape", "a/b", "a\\b", "..", ".hidden", "Upper", "", "-lead", "x/../../y"])(
-    "rejects the instance id %j",
-    async (id) => {
-      await expect(storage.directories.ensure(id)).rejects.toThrow(/provider id/i);
-      await expect(storage.directories.remove(id)).rejects.toThrow(/provider id/i);
+    "rejects the instance id %j before touching anything",
+    (id) => {
+      expect(() => storage.forInstance(id, "claude")).toThrow(/provider id/i);
+      expect(existsSync(secretsFile())).toBe(false);
     },
   );
 
-  test("removes the directory and everything in it", async () => {
-    const dir = await storage.directories.ensure("work");
+  test("retiring removes the directory and everything in it, and again is not an error", async () => {
+    const state = storage.forInstance("work", "claude");
+    const dir = await state.ensureDirectory();
     writeFileSync(path.join(dir, "login.json"), "{}");
 
-    await storage.directories.remove("work");
+    await state.retire(async () => {});
 
     expect(existsSync(dir)).toBe(false);
-    await expect(storage.directories.remove("work")).resolves.toBeUndefined();
+    await expect(
+      storage.forInstance("work", "claude").retire(async () => {}),
+    ).resolves.toBeUndefined();
   });
 });
 
 describe("instance secrets", () => {
-  const secretsFile = () => path.join(home, "provider-secrets.json");
-
   test("stores secrets in a private versioned file apart from config.json", async () => {
-    await storage.secrets.set("zai", { apiKey: "sk-1" });
+    await storage.forInstance("zai", "claude").setSecrets({ apiKey: "sk-1" });
 
     expect(JSON.parse(readFileSync(secretsFile(), "utf8"))).toEqual({
       version: 1,
       instances: { zai: { apiKey: "sk-1" } },
-      owners: {},
+      owners: { zai: "claude" },
     });
     if (isPosix) expect(mode(secretsFile())).toBe(0o600);
     expect(existsSync(path.join(home, "config.json"))).toBe(false);
-    expect(await storage.secrets.get("zai")).toEqual({ apiKey: "sk-1" });
-    expect(await storage.secrets.get("other")).toEqual({});
+    expect(await storage.forInstance("zai", "claude").readSecrets()).toEqual({ apiKey: "sk-1" });
+    expect(await storage.forInstance("other", "claude").readSecrets()).toEqual({});
   });
 
   test("a string sets a key, null clears it, and omitted keys stay", async () => {
-    await storage.secrets.set("zai", { apiKey: "sk-1", token: "t-1", region: "r-1" });
-    await storage.secrets.set("zai", { apiKey: "sk-2", token: null });
+    const state = storage.forInstance("zai", "claude");
+    await state.setSecrets({ apiKey: "sk-1", token: "t-1", region: "r-1" });
+    await state.setSecrets({ apiKey: "sk-2", token: null });
 
-    expect(await storage.secrets.get("zai")).toEqual({ apiKey: "sk-2", region: "r-1" });
-    await storage.secrets.set("zai", { apiKey: null, region: null });
-    expect(JSON.parse(readFileSync(secretsFile(), "utf8")).instances).toEqual({});
+    expect(await state.readSecrets()).toEqual({ apiKey: "sk-2", region: "r-1" });
+    await state.setSecrets({ apiKey: null, region: null });
+    expect(savedFile().instances).toEqual({});
   });
 
   test("reports which keys are set without returning values", async () => {
-    await storage.secrets.set("zai", { apiKey: "sk-1" });
+    const state = storage.forInstance("zai", "claude");
+    await state.setSecrets({ apiKey: "sk-1" });
 
-    expect(await storage.secrets.secretStatus("zai", ["apiKey", "token"])).toEqual({
+    expect(await state.secretStatus(["apiKey", "token"])).toEqual({
       apiKey: true,
       token: false,
     });
   });
 
-  test("deleting an instance drops only its entry", async () => {
-    await storage.secrets.set("a", { k: "1" });
-    await storage.secrets.set("b", { k: "2" });
+  test("retiring an instance drops only its entry", async () => {
+    const a = storage.forInstance("a", "claude");
+    await a.setSecrets({ k: "1" });
+    await storage.forInstance("b", "claude").setSecrets({ k: "2" });
 
-    await storage.secrets.deleteInstance("a");
+    await a.retire(async () => {});
 
-    expect(await storage.secrets.get("a")).toEqual({});
-    expect(await storage.secrets.get("b")).toEqual({ k: "2" });
+    expect(storedSecrets("a")).toEqual({});
+    expect(storedSecrets("b")).toEqual({ k: "2" });
   });
 
   test("refuses to overwrite a file it cannot read", async () => {
     writeFileSync(secretsFile(), "{ not json");
 
-    await expect(storage.secrets.set("zai", { apiKey: "sk-1" })).rejects.toThrow(
-      /provider-secrets/,
-    );
+    await expect(
+      storage.forInstance("zai", "claude").setSecrets({ apiKey: "sk-1" }),
+    ).rejects.toThrow(/provider-secrets/);
     expect(readFileSync(secretsFile(), "utf8")).toBe("{ not json");
   });
 });
@@ -428,7 +463,7 @@ describe("instance port", () => {
         return {};
       },
     });
-    await storage.secrets.set("claude-work", { apiKey: "sk-1", stale: "old" });
+    await storage.forInstance("claude-work", "claude").setSecrets({ apiKey: "sk-1", stale: "old" });
 
     await makePort({
       hooks,
@@ -467,7 +502,7 @@ describe("instance port", () => {
   });
 
   test("describes settings with values and secret presence, never a secret", async () => {
-    await storage.secrets.set("claude-work", { apiKey: "sk-1" });
+    await storage.forInstance("claude-work", "claude").setSecrets({ apiKey: "sk-1" });
     const port = makePort({
       override: { instanceSettings: { authMode: "api_key", baseUrl: "https://x", apiKey: "leak" } },
     });
@@ -483,13 +518,13 @@ describe("instance port", () => {
 
   test("cleanup runs the hook, then removes the directory, then the secrets", async () => {
     const order: string[] = [];
-    const dir = await storage.directories.ensure("claude-work");
+    const dir = await storage.forInstance("claude-work", "claude").ensureDirectory();
     const port = makePort({
       hooks: makeHooks({
         resolveInstance: () => ({ args: ["resolved"] }),
         async cleanupInstance(ctx, resolved) {
           order.push(
-            `hook dir=${existsSync(dir)} secrets=${Object.keys(await storage.secrets.get("claude-work")).length} dir-arg=${ctx.instanceDir === dir} args=${resolved.args?.join()}`,
+            `hook dir=${existsSync(dir)} secrets=${Object.keys(storedSecrets("claude-work")).length} dir-arg=${ctx.instanceDir === dir} args=${resolved.args?.join()}`,
           );
         },
       }),
@@ -501,11 +536,11 @@ describe("instance port", () => {
 
     expect(order).toEqual(["hook dir=true secrets=1 dir-arg=true args=resolved"]);
     expect(existsSync(dir)).toBe(false);
-    expect(await storage.secrets.get("claude-work")).toEqual({});
+    expect(storedSecrets("claude-work")).toEqual({});
   });
 
   test("cleanup still removes files, then reports, when the hook fails", async () => {
-    const dir = await storage.directories.ensure("claude-work");
+    const dir = await storage.forInstance("claude-work", "claude").ensureDirectory();
     const port = makePort({
       hooks: makeHooks({
         async cleanupInstance() {
@@ -519,7 +554,7 @@ describe("instance port", () => {
     await expect(port.cleanup()).rejects.toThrow("keychain locked");
 
     expect(existsSync(dir)).toBe(false);
-    expect(await storage.secrets.get("claude-work")).toEqual({});
+    expect(storedSecrets("claude-work")).toEqual({});
   });
 
   test("cleanup works for an instance that was missing its secret", async () => {
@@ -531,29 +566,31 @@ describe("instance port", () => {
 
 describe("instance secrets storage", () => {
   test("an ID or key named like an Object property is not a stored secret", async () => {
-    await storage.secrets.set("constructor", { apiKey: "k" });
+    await storage.forInstance("constructor", "claude").setSecrets({ apiKey: "k" });
 
-    expect(await storage.secrets.secretStatus("constructor", ["apiKey", "toString"])).toEqual({
-      apiKey: true,
-      toString: false,
+    expect(
+      await storage.forInstance("constructor", "claude").secretStatus(["apiKey", "toString"]),
+    ).toEqual({ apiKey: true, toString: false });
+    expect(await storage.forInstance("work", "claude").readSecrets()).toEqual({});
+    expect(await storage.forInstance("work", "claude").secretStatus(["constructor"])).toEqual({
+      constructor: false,
     });
-    expect(await storage.secrets.get("toString")).toEqual({});
-    expect(await storage.secrets.secretStatus("toString", ["apiKey"])).toEqual({ apiKey: false });
   });
 
   test("an empty value is not a secret", async () => {
-    await storage.secrets.set("work", { apiKey: "" });
+    const state = storage.forInstance("work", "claude");
+    await state.setSecrets({ apiKey: "" });
 
-    expect(await storage.secrets.secretStatus("work", ["apiKey"])).toEqual({ apiKey: false });
+    expect(await state.secretStatus(["apiKey"])).toEqual({ apiKey: false });
   });
 
   test("an unreadable file is reported without echoing its content", async () => {
-    writeFileSync(
-      path.join(home, "provider-secrets.json"),
-      '{"version":1,"instances":{"a":{"apiKey":"sk-leaky"}} not json',
-    );
+    writeFileSync(secretsFile(), '{"version":1,"instances":{"a":{"apiKey":"sk-leaky"}} not json');
 
-    const error = await storage.secrets.get("a").catch((caught: Error) => caught);
+    const error = await storage
+      .forInstance("a", "claude")
+      .readSecrets()
+      .catch((caught: Error) => caught);
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toMatch(/not valid/);
@@ -569,7 +606,7 @@ function stuckDirectoryStorage(): ProviderInstanceStorage {
   return createProviderInstanceStorage({
     paseoHome: home,
     directories: {
-      ...storage.directories,
+      ...createInstanceDirectories(home),
       remove: async () => {
         throw new Error("EBUSY: resource busy");
       },
@@ -589,8 +626,7 @@ describe("removing an instance", () => {
     };
     const options = { id: "work", baseProvider: "claude", override: {}, storage };
     const removed = createInProcessInstancePort({ ...options, hooks });
-    await storage.claim("work", "claude");
-    await storage.secrets.set("work", { apiKey: "old" });
+    await storage.forInstance("work", "claude").setSecrets({ apiKey: "old" });
 
     const removing = removed.cleanup();
     await cleanupStarted.promise;
@@ -600,7 +636,7 @@ describe("removing an instance", () => {
     await removing;
 
     expect(await saved).toEqual({ apiKey: true });
-    expect(await storage.secrets.get("work")).toEqual({ apiKey: "new" });
+    expect(storedSecrets("work")).toEqual({ apiKey: "new" });
     await expect(removed.resolveRuntime()).rejects.toThrow(/was removed/);
   });
 
@@ -612,11 +648,11 @@ describe("removing an instance", () => {
       storage: stuckDirectoryStorage(),
     };
     const removed = createInProcessInstancePort({ ...options, hooks: makeSecretHooks() });
-    await storage.secrets.set("work", { apiKey: "old" });
+    await storage.forInstance("work", "claude").setSecrets({ apiKey: "old" });
 
     await expect(removed.cleanup()).rejects.toThrow(/EBUSY/);
 
-    expect(await storage.secrets.get("work")).toEqual({});
+    expect(storedSecrets("work")).toEqual({});
     const replacement = createInProcessInstancePort({ ...options, hooks: makeSecretHooks() });
     await expect(replacement.setSecrets({ apiKey: "new" })).rejects.toThrow(
       ProviderInstanceConfigurationError,
@@ -632,7 +668,7 @@ describe("removing an instance", () => {
       hooks: makeSecretHooks(),
     });
     await before.setSecrets({ apiKey: "claude-key" });
-    const directory = await storage.directories.ensure("work");
+    const directory = await storage.forInstance("work", "claude").ensureDirectory();
     writeFileSync(path.join(directory, "login"), "claude-login");
 
     // The daemon restarted with `extends` changed, so nothing in memory remembers the old owner.
@@ -645,7 +681,7 @@ describe("removing an instance", () => {
     });
 
     expect(await after.describeSettings()).toMatchObject({ secretStatus: { apiKey: false } });
-    expect(await restarted.secrets.get("work")).toEqual({});
+    expect(storedSecrets("work")).toEqual({});
     expect(existsSync(path.join(directory, "login"))).toBe(false);
     await expect(after.setSecrets({ apiKey: "codex-key" })).resolves.toEqual({ apiKey: true });
     const same = createInProcessInstancePort({
@@ -680,7 +716,7 @@ describe("cleaning up an instance after its owner changed", () => {
     });
     await claude.setSecrets({ apiKey: "claude-key" });
     await claude.resolveRuntime();
-    const directory = storage.directories.pathFor("work");
+    const directory = instanceDir("work");
     writeFileSync(path.join(directory, "login"), "claude-login");
     return directory;
   }
@@ -702,8 +738,8 @@ describe("cleaning up an instance after its owner changed", () => {
 
     expect(seen).toEqual([]);
     expect(existsSync(directory)).toBe(false);
-    expect(await restarted.secrets.get("work")).toEqual({});
-    expect(await restarted.secrets.owner("work")).toBeUndefined();
+    expect(storedSecrets("work")).toEqual({});
+    expect(recordedOwner("work")).toBeUndefined();
   });
 
   test("the owner's cleanup after a restart still receives its own keys and directory", async () => {
@@ -766,7 +802,7 @@ describe("an instance port over a custom hook adapter", () => {
       'resolve {"token":"t"} {"anything":["goes",1]}',
       'cleanup {"token":"t"}',
     ]);
-    expect(await storage.secrets.owner("remote")).toBeUndefined();
+    expect(recordedOwner("remote")).toBeUndefined();
   });
 
   test("a launch the adapter refuses starts nothing and creates no directory", async () => {
@@ -797,7 +833,7 @@ describe("an instance port over a custom hook adapter", () => {
 });
 
 describe("worker contract", () => {
-  const workerDir = path.dirname(fileURLToPath(import.meta.url));
+  const providerInstances = path.dirname(fileURLToPath(import.meta.url));
 
   test("a resolved instance keeps working when a newer worker adds a field", () => {
     const parsed = ResolvedInstanceSchema.parse({ env: { A: "1" }, futureField: true });
@@ -805,100 +841,79 @@ describe("worker contract", () => {
     expect(parsed.env).toEqual({ A: "1" });
   });
 
-  const forbiddenImport =
-    /^(node:)?fs(\/promises)?$|private-files|\/(directories|secrets|symlinks)\.js$/;
-
-  /** Every module specifier the entry's emitted imports reach; allowed local files are followed. */
-  function reachableImports(entry: string): string[] {
-    const seen = new Set<string>();
-    const queue = [entry];
-    const reached: string[] = [];
-    while (queue.length > 0) {
-      const file = queue.pop() as string;
-      if (seen.has(file)) continue;
-      seen.add(file);
-      const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest);
-      for (const statement of source.statements) {
-        const specifier = runtimeModuleSpecifier(statement);
-        if (specifier === undefined) continue;
-        reached.push(specifier);
-        if (specifier.startsWith(".") && !forbiddenImport.test(specifier)) {
-          queue.push(path.join(path.dirname(file), specifier.replace(/\.js$/, ".ts")));
-        }
-      }
-    }
-    return reached;
+  /** What bundling `entry` for Node would load: its local source files and the modules it imports. */
+  async function loadedBy(entry: string): Promise<{ files: string[]; imports: string[] }> {
+    const result = await build({
+      entryPoints: [entry],
+      bundle: true,
+      write: false,
+      metafile: true,
+      platform: "node",
+      format: "esm",
+      packages: "external",
+      logLevel: "silent",
+    });
+    return {
+      files: Object.keys(result.metafile.inputs),
+      imports: Object.values(result.metafile.inputs).flatMap((input) =>
+        input.imports.filter((imported) => imported.external).map((imported) => imported.path),
+      ),
+    };
   }
 
-  /** The module an import or re-export loads when the code runs; type-only ones load nothing. */
-  function runtimeModuleSpecifier(statement: ts.Statement): string | undefined {
-    if (ts.isImportDeclaration(statement) && ts.isStringLiteral(statement.moduleSpecifier)) {
-      const clause = statement.importClause;
-      const bindings = clause?.namedBindings;
-      const onlyTypes =
-        clause !== undefined &&
-        (clause.isTypeOnly ||
-          (clause.name === undefined &&
-            bindings !== undefined &&
-            ts.isNamedImports(bindings) &&
-            bindings.elements.length > 0 &&
-            bindings.elements.every((element) => element.isTypeOnly)));
-      return onlyTypes ? undefined : statement.moduleSpecifier.text;
-    }
-    if (
-      ts.isExportDeclaration(statement) &&
-      !statement.isTypeOnly &&
-      statement.moduleSpecifier &&
-      ts.isStringLiteral(statement.moduleSpecifier)
-    ) {
-      return statement.moduleSpecifier.text;
-    }
-    return undefined;
-  }
+  const touchesStorage = ({ files, imports }: { files: string[]; imports: string[] }) => [
+    ...files.filter((file) =>
+      /\/(directories|secrets|storage|symlinks)\.ts$|private-files/.test(file),
+    ),
+    ...imports.filter((imported) => /^(node:)?fs(\/promises)?$/.test(imported)),
+  ];
 
-  test("the worker entry reaches no filesystem or storage code", () => {
-    const reached = reachableImports(path.join(workerDir, "worker.ts"));
-
-    expect(reached.filter((fileName) => forbiddenImport.test(fileName))).toEqual([]);
+  test("the worker entry loads no filesystem or storage code", async () => {
+    expect(touchesStorage(await loadedBy(path.join(providerInstances, "worker.ts")))).toEqual([]);
   });
 
-  test("the check sees a side-effect import and a re-export of storage code, and ignores type-only imports", () => {
+  test("the check sees a re-export, a side-effect import and a dynamic import, and ignores type-only imports", async () => {
+    const secrets = path.join(providerInstances, "internal", "secrets.ts");
+    const directories = path.join(providerInstances, "internal", "directories.ts");
     writeFileSync(path.join(home, "helper.ts"), 'import "node:fs";\n');
     writeFileSync(
       path.join(home, "entry.ts"),
       [
-        'export { createInstanceSecrets } from "./internal/secrets.js";',
+        `export { createInstanceSecrets } from ${JSON.stringify(secrets)};`,
         'export * from "./helper.js";',
-        'import type { InstanceSecrets } from "./internal/secrets.js";',
+        'export const later = () => import("node:fs/promises");',
+        `import type { InstanceDirectories } from ${JSON.stringify(directories)};`,
         'import { type Stats } from "node:fs";',
         "",
       ].join("\n"),
     );
 
-    const reached = reachableImports(path.join(home, "entry.ts"));
+    const loaded = await loadedBy(path.join(home, "entry.ts"));
 
-    expect(reached.filter((fileName) => forbiddenImport.test(fileName))).toEqual([
-      "./internal/secrets.js",
-      "node:fs",
-    ]);
+    expect(loaded.files.some((file) => file.endsWith("internal/directories.ts"))).toBe(false);
+    expect(touchesStorage(loaded)).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/internal\/secrets\.ts$/),
+        "node:fs",
+        "node:fs/promises",
+      ]),
+    );
   });
 });
 
 describe("removing an instance while it is in use", () => {
   test("a launch already preparing finishes before its directory is deleted, even with no cleanup hook", async () => {
     const order: string[] = [];
-    const removeCalled = Promise.withResolvers<void>();
-    const observed: ProviderInstanceStorage = {
-      ...storage,
+    const observed = createProviderInstanceStorage({
+      paseoHome: home,
       directories: {
-        ...storage.directories,
+        ...createInstanceDirectories(home),
         remove: async (id) => {
           order.push("remove");
-          removeCalled.resolve();
-          await storage.directories.remove(id);
+          await createInstanceDirectories(home).remove(id);
         },
       },
-    };
+    });
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const port = createInProcessInstancePort({
@@ -918,14 +933,13 @@ describe("removing an instance while it is in use", () => {
     await entered.promise;
 
     const cleaning = port.cleanup();
-    // A cleanup that does not wait calls `remove` within microtasks; give it the chance to.
-    await Promise.race([removeCalled.promise, new Promise((resolve) => setTimeout(resolve, 50))]);
+    await yieldUntil(() => order.includes("remove"));
     release.resolve();
     await launching;
     await cleaning;
 
     expect(order).toEqual(["prepared", "remove"]);
-    expect(existsSync(storage.directories.pathFor("work"))).toBe(false);
+    expect(existsSync(instanceDir("work"))).toBe(false);
   });
 
   test("an instance deleted before a launch reaches its directory never gets one, and keeps no owner", async () => {
@@ -952,10 +966,10 @@ describe("removing an instance while it is in use", () => {
     expect(await launching).toBeInstanceOf(ProviderInstanceConfigurationError);
     await cleaning;
 
-    expect(existsSync(storage.directories.pathFor("work"))).toBe(false);
-    expect(await storage.secrets.owner("work")).toBeUndefined();
+    expect(existsSync(instanceDir("work"))).toBe(false);
+    expect(recordedOwner("work")).toBeUndefined();
     await expect(port.resolveRuntime()).rejects.toThrow(/was removed/);
-    expect(existsSync(storage.directories.pathFor("work"))).toBe(false);
+    expect(existsSync(instanceDir("work"))).toBe(false);
   });
 
   test("a launch that never started cannot recreate the directory or claim the ID after removal", async () => {
@@ -970,8 +984,8 @@ describe("removing an instance while it is in use", () => {
     await expect(port.resolveRuntime()).rejects.toThrow(/was removed/);
     await expect(port.describeSettings()).resolves.toBeUndefined();
 
-    expect(existsSync(storage.directories.pathFor("work"))).toBe(false);
-    expect(await storage.secrets.owner("work")).toBeUndefined();
+    expect(existsSync(instanceDir("work"))).toBe(false);
+    expect(recordedOwner("work")).toBeUndefined();
   });
 
   test("a directory that could not be deleted is removed by the next claim of the ID, even by the same provider after a restart", async () => {
@@ -984,7 +998,7 @@ describe("removing an instance while it is in use", () => {
     const removed = createInProcessInstancePort({ ...options, storage: stuckDirectoryStorage() });
     await removed.setSecrets({ apiKey: "old" });
     await removed.resolveRuntime();
-    const directory = storage.directories.pathFor("work");
+    const directory = instanceDir("work");
     writeFileSync(path.join(directory, "login"), "stale-login");
     await expect(removed.cleanup()).rejects.toThrow(/EBUSY/);
 
@@ -992,7 +1006,7 @@ describe("removing an instance while it is in use", () => {
     await createInProcessInstancePort({ ...options, storage: restarted }).resolveRuntime();
 
     expect(existsSync(path.join(directory, "login"))).toBe(false);
-    expect(await restarted.secrets.get("work")).toEqual({});
+    expect(storedSecrets("work")).toEqual({});
   });
 
   test("a settings read still claiming the ID cannot erase a replacement's key", async () => {
@@ -1012,14 +1026,14 @@ describe("removing an instance while it is in use", () => {
     const restarted = createProviderInstanceStorage({
       paseoHome: home,
       directories: {
-        ...storage.directories,
+        ...createInstanceDirectories(home),
         remove: async (id) => {
           if (pauseNext) {
             pauseNext = false;
             removing.resolve();
             await resume.promise;
           }
-          await storage.directories.remove(id);
+          await createInstanceDirectories(home).remove(id);
         },
       },
     });
@@ -1042,18 +1056,15 @@ describe("removing an instance while it is in use", () => {
       storage: restarted,
     });
     const saving = replacement.setSecrets({ apiKey: "new-key" });
-    // Without serialization the removal and the save finish here, while the claim is still paused.
-    await Promise.race([
-      Promise.all([cleaning, saving]),
-      new Promise((resolve) => setTimeout(resolve, 50)),
-    ]);
+    // Without serialization the removal and the save finish now, while the claim is still paused.
+    await yieldUntil(() => storedSecrets("work").apiKey === "new-key");
     resume.resolve();
     await reading;
     await cleaning;
     await saving;
 
-    expect(await restarted.secrets.get("work")).toEqual({ apiKey: "new-key" });
-    expect(await restarted.secrets.owner("work")).toBe("codex");
+    expect(storedSecrets("work")).toEqual({ apiKey: "new-key" });
+    expect(recordedOwner("work")).toBe("codex");
   });
 
   test("cleanup after a required key was cleared never runs the resolve hook", async () => {
@@ -1092,32 +1103,50 @@ describe("removing an instance while it is in use", () => {
 });
 
 describe("secret lookups ignore inherited properties", () => {
-  const fields = [{ type: "secret" as const, key: "constructor", label: "Key", required: true }];
-
-  test("a required secret named like an Object property is missing until it is stored", async () => {
-    const hooks: ProviderInstanceHooks = {
-      instanceSettings: { schema: z.object({}), fields },
-    };
-    const port = createInProcessInstancePort({
+  // A secret named like an Object property that only applies in one mode: the hidden case must not
+  // block launch, and the visible case must not count the prototype's `constructor` as a stored key.
+  const hooks: ProviderInstanceHooks = {
+    instanceSettings: {
+      schema: z.object({ authMode: z.enum(["login", "api_key"]).default("login") }),
+      fields: [
+        {
+          type: "select",
+          key: "authMode",
+          label: "Sign-in",
+          options: [
+            { value: "login", label: "Login" },
+            { value: "api_key", label: "API key" },
+          ],
+        },
+        {
+          type: "secret",
+          key: "constructor",
+          label: "Key",
+          required: true,
+          visibleWhen: { key: "authMode", equals: "api_key" },
+        },
+      ],
+    },
+  };
+  const portFor = (authMode: "login" | "api_key") =>
+    createInProcessInstancePort({
       id: "work",
       baseProvider: "claude",
       hooks,
-      override: {},
+      override: { instanceSettings: { authMode } },
       storage,
     });
+
+  test("the secret does not block launch while it is hidden", async () => {
+    await expect(portFor("login").resolveRuntime()).resolves.toBeDefined();
+  });
+
+  test("the secret is missing until it is stored once it is visible", async () => {
+    const port = portFor("api_key");
 
     await expect(port.resolveRuntime()).rejects.toThrow(ProviderInstanceConfigurationError);
     await port.setSecrets({ constructor: "sk" });
     await expect(port.resolveRuntime()).resolves.toBeDefined();
-  });
-
-  test("a visibleWhen key named like an Object property is not satisfied by the prototype", () => {
-    const hidden = visibleFields(
-      [{ type: "text", key: "x", label: "X", visibleWhen: { key: "constructor", equals: "a" } }],
-      {},
-    );
-
-    expect(hidden).toEqual([]);
   });
 });
 

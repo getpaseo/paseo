@@ -1,0 +1,186 @@
+import { ProviderInstanceConfigurationError } from "./hook-adapter.js";
+import { createInstanceDirectories, type InstanceDirectories } from "./directories.js";
+import { createInstanceSecrets } from "./secrets.js";
+
+/** What the removal of an instance may read while it runs. */
+export interface OwnedInstanceAccess {
+  /**
+   * The instance's stored secrets, or undefined when the state on disk does not belong to this
+   * instance's provider: another provider used the ID last, or nothing was ever saved under it.
+   */
+  readSecrets(): Promise<Record<string, string> | undefined>;
+}
+
+/**
+ * The saved state of one instance as one provider sees it. Every operation first waits for any
+ * removal of the ID, refuses after a failed one, and takes the ID over from another provider, so
+ * a caller cannot read or write state that belongs to someone else.
+ */
+export interface InstanceState {
+  /** Whether `retire` was called on this state. A retired state accepts no further use. */
+  isRetired(): boolean;
+  /** The instance's directory path, without creating it. */
+  directoryPath(): string;
+  /** Create the directory (mode 0700) if needed and return its path. */
+  ensureDirectory(): Promise<string>;
+  /** Everything stored for the instance. */
+  readSecrets(): Promise<Record<string, string>>;
+  /** A string stores a secret, null clears it, and keys left out stay as they are. */
+  setSecrets(updates: Readonly<Record<string, string | null>>): Promise<void>;
+  /** Whether each of `keys` has a stored value. Never returns a value. */
+  secretStatus(keys: readonly string[]): Promise<Record<string, boolean>>;
+  /**
+   * End the instance: run `work` while its state still exists, then delete the directory and the
+   * secrets. A new instance with the same ID waits for it and is refused if the deletion failed,
+   * because what remains may still belong to the removed instance. An error from `work` is
+   * reported after the deletion and does not block the ID. A directory that cannot be deleted
+   * leaves the ID marked, so whichever provider claims it next removes the directory first,
+   * including after a daemon restart.
+   */
+  retire(work: (owned: OwnedInstanceAccess) => Promise<void>): Promise<void>;
+}
+
+/** The daemon-home files instances own: `providers/<id>/` and `provider-secrets.json`. */
+export interface ProviderInstanceStorage {
+  /** The state of instance `id` when it runs as `baseProvider`. Throws on an invalid ID. */
+  forInstance(id: string, baseProvider: string): InstanceState;
+}
+
+export function createProviderInstanceStorage(options: {
+  paseoHome: string;
+  /** How instance directories are created and removed. Defaults to `providers/<id>/` under the home. */
+  directories?: InstanceDirectories;
+}): ProviderInstanceStorage {
+  const queues = new Map<string, Promise<void>>();
+  const failed = new Map<string, unknown>();
+  const directories = options.directories ?? createInstanceDirectories(options.paseoHome);
+  const secrets = createInstanceSecrets(options.paseoHome);
+
+  // Everything that deletes an ID's state runs here, one at a time per ID, so a claim and a
+  // retirement of the same ID never interleave.
+  function enqueue<T>(id: string, work: () => Promise<T>): Promise<T> {
+    const previous = queues.get(id) ?? Promise.resolve();
+    const run = previous.then(work);
+    const settled: Promise<void> = run
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        if (queues.get(id) === settled) queues.delete(id);
+      });
+    queues.set(id, settled);
+    return run;
+  }
+
+  /** Delete both even when the first fails, so one stuck file never keeps the keys. */
+  async function removeState(id: string): Promise<void> {
+    const failures: unknown[] = [];
+    let directoryRemoved = true;
+    try {
+      await directories.remove(id);
+    } catch (error) {
+      directoryRemoved = false;
+      failures.push(error);
+    }
+    try {
+      await (directoryRemoved ? secrets.deleteInstance(id) : secrets.abandon(id));
+    } catch (error) {
+      failures.push(error);
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) {
+      throw new AggregateError(failures, `Removing provider instance "${id}" failed.`);
+    }
+  }
+
+  return {
+    forInstance(id, baseProvider) {
+      // An invalid ID never reaches the secrets file or the filesystem.
+      const directoryPath = directories.pathFor(id);
+      let retired = false;
+      let claimed: Promise<void> | undefined;
+
+      function assertNotRetired(): void {
+        if (retired) {
+          throw new ProviderInstanceConfigurationError(`Provider "${id}" was removed.`);
+        }
+      }
+
+      async function claim(): Promise<void> {
+        const owner = await secrets.owner(id);
+        if (owner === baseProvider) return;
+        if (owner !== undefined) {
+          await directories.remove(id);
+          await secrets.deleteInstance(id);
+        }
+        await secrets.setOwner(id, baseProvider);
+      }
+
+      async function open(): Promise<void> {
+        assertNotRetired();
+        await (queues.get(id) ?? Promise.resolve());
+        if (failed.has(id)) {
+          throw new ProviderInstanceConfigurationError(
+            `Provider "${id}" cannot start: removing the previous instance with this ID failed, so its files or keys may remain.`,
+            { cause: failed.get(id) },
+          );
+        }
+        assertNotRetired();
+        claimed ??= enqueue(id, async () => {
+          assertNotRetired();
+          await claim();
+        }).catch((error: unknown) => {
+          claimed = undefined;
+          throw error;
+        });
+        await claimed;
+        assertNotRetired();
+      }
+
+      return {
+        isRetired: () => retired,
+        directoryPath: () => directoryPath,
+        async ensureDirectory() {
+          await open();
+          return directories.ensure(id);
+        },
+        async readSecrets() {
+          await open();
+          return secrets.get(id);
+        },
+        async setSecrets(updates) {
+          await open();
+          await secrets.set(id, updates);
+        },
+        async secretStatus(keys) {
+          await open();
+          return secrets.secretStatus(id, keys);
+        },
+        retire(work) {
+          retired = true;
+          return enqueue(id, async () => {
+            let workFailure: { error: unknown } | undefined;
+            try {
+              await work({
+                async readSecrets() {
+                  return (await secrets.owner(id)) === baseProvider ? secrets.get(id) : undefined;
+                },
+              });
+            } catch (error) {
+              workFailure = { error };
+            }
+            try {
+              await removeState(id);
+              failed.delete(id);
+            } catch (error) {
+              failed.set(id, error);
+              throw error;
+            }
+            if (workFailure) throw workFailure.error;
+          });
+        },
+      };
+    },
+  };
+}
