@@ -142,10 +142,17 @@ it("renders blocked and unroutable paseo:// links as inert spans without an anch
 
 const NOOP_TOAST = { show: () => () => {}, copied: () => {}, error: () => {} };
 const TEST_FORGE_WEB = { host: "github.com", referenceRepository: "paseo-app/paseo" };
+const TEST_ME_PARENT_WEB = { host: "github.com", referenceRepository: "me/parent" };
 
 function renderMarkdownWithProviders(
   text: string,
-  options: { workspaceRoot?: string; forgeShorthand?: boolean; streaming?: boolean } = {},
+  options: {
+    workspaceRoot?: string;
+    forgeShorthand?: boolean;
+    streaming?: boolean;
+    remoteUrl?: string;
+    referenceRepository?: string;
+  } = {},
 ) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   let content: ReactNode = <MarkdownRenderer text={text} streaming={options.streaming} />;
@@ -157,11 +164,13 @@ function renderMarkdownWithProviders(
     );
   }
   if (options.forgeShorthand) {
+    const forgeWeb =
+      options.referenceRepository === "me/parent" ? TEST_ME_PARENT_WEB : TEST_FORGE_WEB;
     content = (
       <ForgeShorthandProvider
         forge="github"
-        remoteUrl="https://github.com/paseo-app/paseo.git"
-        forgeWeb={TEST_FORGE_WEB}
+        remoteUrl={options.remoteUrl ?? "https://github.com/paseo-app/paseo.git"}
+        forgeWeb={forgeWeb}
       >
         {content}
       </ForgeShorthandProvider>
@@ -455,6 +464,63 @@ describe("web Markdown block spacing", () => {
       trailingMargins.push(`${element.tagName} ${getComputedStyle(element).marginBottom}`);
     }
     expect(trailingMargins.filter((margin) => !margin.endsWith(" 0px"))).toEqual([]);
+  });
+});
+
+describe("forge shorthand same-message URL", () => {
+  beforeEach(async () => {
+    await preloadMarkdownParser();
+  });
+  const P = "https://github.com/other-org/tool/pull/55";
+  const M = "https://github.com/me/parent/issues/55";
+  function hrefFor(text: string, label: string, streaming = false) {
+    renderMarkdownWithProviders(text, {
+      forgeShorthand: true,
+      remoteUrl: "https://github.com/me/parent.git",
+      referenceRepository: "me/parent",
+      streaming,
+    });
+    const a = [...container.querySelectorAll("a")].find((x) => x.textContent === label);
+    const href = a?.getAttribute("href") ?? null;
+    act(() => root.unmount());
+    root = createRoot(container);
+    return href;
+  }
+  it("points #55 at the only same-number URL, else keeps current repo", () => {
+    expect(hrefFor(`PR #55 is up. ${P}`, "#55")).toBe(P);
+    expect(hrefFor("issue #2505", "#2505")).toBe("https://github.com/me/parent/issues/2505");
+    expect(hrefFor(`${P} https://github.com/third/lib/issues/55 #55`, "#55")).toBe(M);
+    expect(hrefFor("PR #55\n```\nhttps://github.com/other-org/tool/pull/55\n```", "#55")).toBe(M);
+    expect(hrefFor(`acme/tools#55 ${P}`, "acme/tools#55")).toBe(
+      "https://github.com/acme/tools/issues/55",
+    );
+    expect(hrefFor(`PR #55 in \`${P}\``, "#55")).toBe(M);
+  });
+
+  it("keeps #55 on the workspace when the URL is not a forge reference", () => {
+    expect(hrefFor("#55 https://github.com/other-org/tool/blob/main/issues/55.md", "#55")).toBe(M);
+  });
+
+  it("ignores a same-number URL inside a multiline single-backtick span", () => {
+    expect(hrefFor("#55\n`\nhttps://github.com/other-org/tool/pull/55\n`", "#55")).toBe(M);
+  });
+
+  it("binds #55 from the whole streaming message, not from one part", () => {
+    const ambiguous = `PR #55 is up. ${P}\n\nhttps://github.com/third/lib/issues/55\n`;
+    renderMarkdownWithProviders(ambiguous, {
+      forgeShorthand: true,
+      remoteUrl: "https://github.com/me/parent.git",
+      referenceRepository: "me/parent",
+      streaming: true,
+    });
+    expect(container.querySelectorAll(".enrm-text").length).toBeGreaterThan(1);
+    const href = [...container.querySelectorAll("a")]
+      .find((anchor) => anchor.textContent === "#55")
+      ?.getAttribute("href");
+    expect(href).toBe(M);
+    act(() => root.unmount());
+    root = createRoot(container);
+    expect(hrefFor(`PR #55 is up.\n\n${P}\n`, "#55", true)).toBe(P);
   });
 });
 
