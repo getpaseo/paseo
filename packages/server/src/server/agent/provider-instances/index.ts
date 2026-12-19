@@ -101,20 +101,6 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
   const secretKeySet = new Set(secretKeys);
   let pending: Promise<ResolvedRuntime> | undefined;
   const state = storage.forInstance(id, baseProvider);
-  // Everything that touches the instance's state while it is live. Cleanup waits for all of it, so
-  // a launch that was already running never writes into an ID that has been released.
-  const active = new Set<Promise<unknown>>();
-
-  function track<T>(work: Promise<T>): Promise<T> {
-    const settled: Promise<unknown> = work
-      .catch(() => {})
-      .finally(() => {
-        active.delete(settled);
-      });
-    active.add(settled);
-    return work;
-  }
-
   function assertNotRemoved(): void {
     if (state.isRetired()) {
       throw new ProviderInstanceConfigurationError(`Provider "${id}" was removed.`);
@@ -182,7 +168,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
         if (pending === attempt) pending = undefined;
         throw error;
       });
-      pending = track(attempt);
+      pending = state.track(attempt);
     }
     return pending;
   }
@@ -252,7 +238,7 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       if (unknown.length > 0) {
         throw new Error(`Provider "${id}" has no secret fields named: ${unknown.join(", ")}.`);
       }
-      return track(
+      return state.track(
         (async () => {
           await state.setSecrets(updates);
           pending = undefined;
@@ -268,8 +254,6 @@ export function createInstancePort(options: CreateInstancePortOptions): Provider
       // files removed, and the failure is reported once they are.
       await state.retire(async (owned) => {
         try {
-          // A launch already under way finishes first; nothing it wrote survives the deletion.
-          await Promise.all(active);
           await runCleanupHook(inFlight, owned);
         } finally {
           pending = undefined;

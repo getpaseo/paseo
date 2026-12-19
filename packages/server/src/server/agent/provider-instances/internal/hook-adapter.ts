@@ -1,7 +1,4 @@
-import type {
-  ProviderInstanceContext,
-  ResolvedProviderInstance,
-} from "@getpaseo/plugin/server/provider";
+import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 
@@ -36,13 +33,9 @@ export interface InstanceHookAdapter {
   contextFor(input: InstanceHookInput): InstanceHookView | Promise<InstanceHookView>;
   /** Throws `ProviderInstanceConfigurationError` when the view lacks something launching requires. */
   assertLaunchable(view: InstanceHookView): void | Promise<void>;
-  resolve?(
-    ctx: ProviderInstanceContext,
-  ): Promise<ResolvedProviderInstance> | ResolvedProviderInstance;
-  prepare?(ctx: ProviderInstanceContext): Promise<void>;
-  cleanup?(ctx: ProviderInstanceContext, resolved: ResolvedProviderInstance): Promise<void>;
-  signInCommand?(
-    ctx: ProviderInstanceContext,
-    resolved: ResolvedProviderInstance,
-  ): Promise<readonly string[] | undefined> | readonly string[] | undefined;
+  // The provider's own hook signatures, so a change in the SDK reaches every adapter.
+  readonly resolve?: ProviderInstanceHooks["resolveInstance"];
+  readonly prepare?: ProviderInstanceHooks["prepareInstance"];
+  readonly cleanup?: ProviderInstanceHooks["cleanupInstance"];
+  readonly signInCommand?: ProviderInstanceHooks["signInCommand"];
 }

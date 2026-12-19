@@ -40,6 +40,23 @@ function instanceSecrets(file: SecretsFile, id: string): Record<string, string> 
   return Object.hasOwn(file.instances, id) ? file.instances[id] : {};
 }
 
+/** The file without the instance's secrets and owner, with the ID pending deletion or not. */
+function withoutInstance(
+  file: SecretsFile,
+  id: string,
+  options: { deletionPending: boolean },
+): SecretsFile {
+  const { [id]: _secrets, ...instances } = file.instances;
+  const { [id]: _owner, ...owners } = file.owners;
+  const others = (file.pendingDeletion ?? []).filter((pendingId) => pendingId !== id);
+  return {
+    ...file,
+    instances,
+    owners,
+    pendingDeletion: options.deletionPending ? [...others, id] : others,
+  };
+}
+
 export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
   const filePath = path.join(paseoHome, "provider-secrets.json");
   // Updates read the whole file and write it back, so they run one at a time.
@@ -98,35 +115,16 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
     deleteInstance: (id) =>
       serialized(async () => {
         const file = await read();
-        const pending = file.pendingDeletion ?? [];
-        if (
-          !Object.hasOwn(file.instances, id) &&
-          !Object.hasOwn(file.owners, id) &&
-          !pending.includes(id)
-        ) {
-          return;
-        }
-        const { [id]: _secrets, ...instances } = file.instances;
-        const { [id]: _owner, ...owners } = file.owners;
-        await write({
-          version: 1,
-          instances,
-          owners,
-          pendingDeletion: pending.filter((pendingId) => pendingId !== id),
-        });
+        const known =
+          Object.hasOwn(file.instances, id) ||
+          Object.hasOwn(file.owners, id) ||
+          file.pendingDeletion?.includes(id);
+        if (!known) return;
+        await write(withoutInstance(file, id, { deletionPending: false }));
       }),
     abandon: (id) =>
       serialized(async () => {
-        const file = await read();
-        const { [id]: _secrets, ...instances } = file.instances;
-        const { [id]: _owner, ...owners } = file.owners;
-        const pending = file.pendingDeletion ?? [];
-        await write({
-          version: 1,
-          instances,
-          owners,
-          pendingDeletion: pending.includes(id) ? pending : [...pending, id],
-        });
+        await write(withoutInstance(await read(), id, { deletionPending: true }));
       }),
     hasPendingDeletion: (id) =>
       serialized(async () => ((await read()).pendingDeletion ?? []).includes(id)),

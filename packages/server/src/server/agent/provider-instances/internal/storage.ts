@@ -18,6 +18,12 @@ export interface OwnedInstanceAccess {
  * a caller cannot read or write state that belongs to someone else.
  */
 export interface InstanceState {
+  /**
+   * Register work that uses this state, such as a launch running provider hooks. Retiring the
+   * ID, and a newer state for it taking the ID over, wait for the work to settle first, so a
+   * hook that already holds the directory never writes into state that was handed to someone else.
+   */
+  track<T>(work: Promise<T>): Promise<T>;
   /** Whether this state was retired or replaced by a newer one for the same ID. Neither accepts further use. */
   isRetired(): boolean;
   /** The instance's directory path, without creating it. */
@@ -54,7 +60,19 @@ export function createProviderInstanceStorage(options: {
 }): ProviderInstanceStorage {
   const queues = new Map<string, Promise<void>>();
   // The one state per ID that may be used. Asking for another supersedes the earlier one.
-  const current = new Map<string, object>();
+  const current = new Map<string, number>();
+  let generations = 0;
+  // Work each state registered with `track`, so removal and takeover wait for it to settle.
+  const running = new Map<string, Set<{ generation: number; settled: Promise<void> }>>();
+
+  /** Wait for the work of every state of `id` up to `generation`; newer states wait on us. */
+  async function settleWork(id: string, generation: number): Promise<void> {
+    const waits = [...(running.get(id) ?? [])]
+      .filter((entry) => entry.generation <= generation)
+      .map((entry) => entry.settled);
+    await Promise.all(waits);
+  }
+
   const failed = new Map<string, unknown>();
   const directories = options.directories ?? createInstanceDirectories(options.paseoHome);
   const secrets = createInstanceSecrets(options.paseoHome);
@@ -101,12 +119,13 @@ export function createProviderInstanceStorage(options: {
     forInstance(id, baseProvider) {
       // An invalid ID never reaches the secrets file or the filesystem.
       const directoryPath = directories.pathFor(id);
-      const token = {};
-      current.set(id, token);
+      generations += 1;
+      const generation = generations;
+      current.set(id, generation);
       let retired = false;
       let claimed: Promise<void> | undefined;
 
-      const isSuperseded = () => current.get(id) !== token;
+      const isSuperseded = () => current.get(id) !== generation;
 
       function assertNotRetired(): void {
         if (retired || isSuperseded()) {
@@ -137,6 +156,8 @@ export function createProviderInstanceStorage(options: {
         assertNotRetired();
         claimed ??= enqueue(id, async () => {
           assertNotRetired();
+          // A hook of the state this one replaced may still be using the directory.
+          await settleWork(id, generation - 1);
           await claim();
         }).catch((error: unknown) => {
           claimed = undefined;
@@ -147,6 +168,19 @@ export function createProviderInstanceStorage(options: {
       }
 
       return {
+        track(work) {
+          const entry = {
+            generation,
+            settled: work
+              .then(
+                () => undefined,
+                () => undefined,
+              )
+              .finally(() => running.get(id)?.delete(entry)),
+          };
+          running.set(id, (running.get(id) ?? new Set()).add(entry));
+          return work;
+        },
         isRetired: () => retired || isSuperseded(),
         directoryPath: () => directoryPath,
         async ensureDirectory() {
@@ -165,7 +199,7 @@ export function createProviderInstanceStorage(options: {
           await open();
           return secrets.secretStatus(id, keys);
         },
-        retire(work) {
+        retire(beforeRemoval) {
           // A state that was replaced must not delete what its replacement saved.
           if (isSuperseded()) {
             return Promise.reject(
@@ -176,7 +210,8 @@ export function createProviderInstanceStorage(options: {
           return enqueue(id, async () => {
             let workFailure: { error: unknown } | undefined;
             try {
-              await work({
+              await settleWork(id, generation);
+              await beforeRemoval({
                 async readSecrets() {
                   return (await secrets.owner(id)) === baseProvider ? secrets.get(id) : undefined;
                 },

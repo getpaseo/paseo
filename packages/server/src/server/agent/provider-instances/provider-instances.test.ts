@@ -291,6 +291,7 @@ describe("instance port", () => {
 
   function makeHooks(
     overrides: Partial<ProviderInstanceHooks<Settings>> = {},
+    secretKey = "apiKey",
   ): ProviderInstanceHooks<Settings> {
     return {
       instanceSettings: {
@@ -308,7 +309,7 @@ describe("instance port", () => {
           { type: "text", key: "baseUrl", label: "Base URL" },
           {
             type: "secret",
-            key: "apiKey",
+            key: secretKey,
             label: "API key",
             required: true,
             visibleWhen: { key: "authMode", equals: "api_key" },
@@ -536,6 +537,27 @@ describe("instance port", () => {
     expect(described?.secretStatus).toEqual({ apiKey: true });
     expect(JSON.stringify(described)).not.toContain("sk-1");
     expect(JSON.stringify(described)).not.toContain("leak");
+  });
+
+  // A secret named like an Object property that only applies in one mode: hidden must not block
+  // launch, and visible must not count the prototype's `constructor` as a stored key.
+  test("a hidden secret named like an Object property does not block launch", async () => {
+    const hooks = makeHooks({}, "constructor");
+
+    await expect(
+      makePort({ hooks, override: { instanceSettings: { authMode: "login" } } }).resolveRuntime(),
+    ).resolves.toBeDefined();
+  });
+
+  test("a visible secret named like an Object property is missing until it is stored", async () => {
+    const port = makePort({
+      hooks: makeHooks({}, "constructor"),
+      override: { instanceSettings: { authMode: "api_key" } },
+    });
+
+    await expect(port.resolveRuntime()).rejects.toThrow(ProviderInstanceConfigurationError);
+    await port.setSecrets({ constructor: "sk" });
+    await expect(port.resolveRuntime()).resolves.toBeDefined();
   });
 
   test("cleanup runs the hook, then removes the directory, then the secrets", async () => {
@@ -964,6 +986,51 @@ describe("removing an instance while it is in use", () => {
     expect(existsSync(instanceDir("work"))).toBe(false);
   });
 
+  test("a replacement for the ID waits for a launch still preparing, so the old hook cannot overwrite its login", async () => {
+    const events: string[] = [];
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const login = () => path.join(instanceDir("work"), "login");
+    const claude = createInProcessInstancePort({
+      id: "work",
+      baseProvider: "claude",
+      hooks: {
+        prepareInstance: async (ctx) => {
+          entered.resolve();
+          await release.promise;
+          writeFileSync(path.join(ctx.instanceDir as string, "login"), "claude");
+          events.push("claude wrote");
+        },
+      },
+      override: { instanceDir: true },
+      storage,
+    });
+    const launchingClaude = claude.resolveRuntime();
+    await entered.promise;
+    const codex = createInProcessInstancePort({
+      id: "work",
+      baseProvider: "codex",
+      hooks: {
+        prepareInstance: async (ctx) => {
+          writeFileSync(path.join(ctx.instanceDir as string, "login"), "codex");
+          events.push("codex wrote");
+        },
+      },
+      override: { instanceDir: true },
+      storage,
+    });
+
+    const launchingCodex = codex.resolveRuntime();
+    // Codex that does not wait for Claude writes its login now, while Claude is still paused.
+    await yieldUntil(() => events.includes("codex wrote"));
+    release.resolve();
+    await launchingClaude;
+    await launchingCodex;
+
+    expect(events).toEqual(["claude wrote", "codex wrote"]);
+    expect(readFileSync(login(), "utf8")).toBe("codex");
+  });
+
   test("an instance deleted before a launch reaches its directory never gets one, and keeps no owner", async () => {
     const paused = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -1129,54 +1196,6 @@ describe("removing an instance while it is in use", () => {
 
     expect(resolved).toBe(1);
     expect(cleanedWith).toEqual([{}]);
-  });
-});
-
-describe("secret lookups ignore inherited properties", () => {
-  // A secret named like an Object property that only applies in one mode: the hidden case must not
-  // block launch, and the visible case must not count the prototype's `constructor` as a stored key.
-  const hooks: ProviderInstanceHooks = {
-    instanceSettings: {
-      schema: z.object({ authMode: z.enum(["login", "api_key"]).default("login") }),
-      fields: [
-        {
-          type: "select",
-          key: "authMode",
-          label: "Sign-in",
-          options: [
-            { value: "login", label: "Login" },
-            { value: "api_key", label: "API key" },
-          ],
-        },
-        {
-          type: "secret",
-          key: "constructor",
-          label: "Key",
-          required: true,
-          visibleWhen: { key: "authMode", equals: "api_key" },
-        },
-      ],
-    },
-  };
-  const portFor = (authMode: "login" | "api_key") =>
-    createInProcessInstancePort({
-      id: "work",
-      baseProvider: "claude",
-      hooks,
-      override: { instanceSettings: { authMode } },
-      storage,
-    });
-
-  test("the secret does not block launch while it is hidden", async () => {
-    await expect(portFor("login").resolveRuntime()).resolves.toBeDefined();
-  });
-
-  test("the secret is missing until it is stored once it is visible", async () => {
-    const port = portFor("api_key");
-
-    await expect(port.resolveRuntime()).rejects.toThrow(ProviderInstanceConfigurationError);
-    await port.setSecrets({ constructor: "sk" });
-    await expect(port.resolveRuntime()).resolves.toBeDefined();
   });
 });
 
