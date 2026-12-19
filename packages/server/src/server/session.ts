@@ -5,6 +5,8 @@ import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
 import type { AgentMessageBehavior, AgentMessageDelivery } from "./agent/agent-messages/index.js";
 import {
   AgentDirectory,
+  candidateSnapshot,
+  type AgentDirectoryCandidate,
   agentQueryMatchClass,
   createFetchAgentsPager,
   matchesAgentSnapshotFilters,
@@ -1615,13 +1617,9 @@ export class Session {
       resolveProjectPlacement: (workspaceId) =>
         this.buildProjectPlacementForWorkspaceId(workspaceId),
       projectLive: (agent) => this.buildAgentPayload(agent),
-      projectStored: (record) => this.buildStoredAgentPayload(record),
+      projectStored: (record, providers) => this.buildStoredAgentPayload(record, providers),
       isProviderVisible: (provider) => this.isProviderVisibleToClient(provider),
-      isStoredProviderAvailable: (record) =>
-        isStoredAgentProviderAvailable(
-          record,
-          new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
-        ),
+      registeredProviders: () => this.providerSnapshotManager.listRegisteredProviderIds(),
     });
     this.agentUpdates = createAgentUpdatesService({
       includesWorkspace: (agent, backgroundVisibility) =>
@@ -3000,7 +2998,9 @@ export class Session {
 
   private buildStoredAgentPayload(
     record: StoredAgentRecord,
-    registeredProviderIds = new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
+    registeredProviderIds: ReadonlySet<string> = new Set(
+      this.providerSnapshotManager.listRegisteredProviderIds(),
+    ),
   ): AgentSnapshotPayload {
     return buildStoredAgentPayload(
       record,
@@ -7207,7 +7207,7 @@ export class Session {
   }
 
   private async collectFetchAgentsEntries(params: {
-    candidates: AgentSnapshotPayload[];
+    candidates: AgentDirectoryCandidate[];
     limit: number;
     getPlacement: (workspaceId: string | undefined) => Promise<{
       project: ProjectPlacementPayload | null;
@@ -7230,9 +7230,11 @@ export class Session {
     ) {
       const batch = candidates.slice(start, start + batchSize);
       const batchEntries = await Promise.all(
-        batch.map(async (agent) => {
-          const resolved = await getPlacement(agent.workspaceId);
+        batch.map(async (candidate) => {
+          const row = "stored" in candidate ? candidate.stored : candidate;
+          const resolved = await getPlacement(row.workspaceId);
           if (!resolved || (!includeProjectless && !resolved.project)) return null;
+          const agent = candidateSnapshot(candidate);
           const workspace = search ? await this.workspaceForAgentSearch(agent, resolved) : null;
           return { entry: { agent, project: resolved.project }, workspace };
         }),
@@ -7527,10 +7529,10 @@ export class Session {
     backgroundVisibility: BackgroundVisibility;
     activePlacementsByWorkspaceId: Map<string, ProjectPlacementPayload | null> | null;
     sort: SortSpec<FetchAgentsRequestSort["key"]>[];
-  }): Promise<AgentSnapshotPayload[]> {
+  }): Promise<AgentDirectoryCandidate[]> {
     const { request, filter, backgroundVisibility, activePlacementsByWorkspaceId, sort } = input;
     const workspaceIdFilter = filter?.workspaceId?.trim();
-    let agents = await this.listAgentPayloads({
+    let agents = await this.agentDirectory.listCandidates({
       workspaceIds: workspaceIdFilter ? [workspaceIdFilter] : undefined,
       labels: filter?.labels,
       includeArchived: filter?.includeArchived,
@@ -7538,17 +7540,21 @@ export class Session {
       includeUnavailablePersisted: request.type === "fetch_agent_history_request",
     });
     if (workspaceIdFilter) {
-      agents = agents.filter((agent) => agent.workspaceId === workspaceIdFilter);
-    }
-    if (activePlacementsByWorkspaceId) {
       agents = agents.filter(
-        (agent) =>
-          !agent.archivedAt &&
-          agent.workspaceId != null &&
-          activePlacementsByWorkspaceId.has(agent.workspaceId),
+        (agent) => ("stored" in agent ? agent.stored : agent).workspaceId === workspaceIdFilter,
       );
     }
-    return [...agents].sort((left, right) => this.agentsPager.compare(left, right, sort));
+    if (activePlacementsByWorkspaceId) {
+      agents = agents.filter((candidate) => {
+        const agent = "stored" in candidate ? candidate.stored : candidate;
+        return (
+          !agent.archivedAt &&
+          agent.workspaceId != null &&
+          activePlacementsByWorkspaceId.has(agent.workspaceId)
+        );
+      });
+    }
+    return this.agentsPager.sorted(agents, sort);
   }
 
   private async listSortedFetchAgentsEntries(input: {
@@ -7584,7 +7590,7 @@ export class Session {
     let totalCount: number | undefined;
     if (request.type === "fetch_agents_request") {
       candidates = await this.filterSortedAgentCandidates({
-        candidates,
+        candidates: candidates.map(candidateSnapshot),
         filter,
         activePlacementsByWorkspaceId,
         includeProjectless,
@@ -7593,7 +7599,7 @@ export class Session {
       totalCount = candidates.length;
     } else if (!includeProjectless && !activePlacementsByWorkspaceId) {
       candidates = await this.filterSortedAgentCandidates({
-        candidates,
+        candidates: candidates.map(candidateSnapshot),
         filter,
         activePlacementsByWorkspaceId,
         includeProjectless,
@@ -7631,7 +7637,7 @@ export class Session {
     };
   }
 
-  private readonly agentsPager = createFetchAgentsPager();
+  private readonly agentsPager = createFetchAgentsPager<AgentDirectoryCandidate>();
 
   private decodeAgentCursor(token: string, sort: SortSpec<FetchAgentsRequestSort["key"]>[]) {
     try {
