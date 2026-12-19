@@ -373,7 +373,7 @@ describe("resolveHostRefusal", () => {
       options: {
         canScanQr?: boolean;
         supportedCredentials?: readonly string[];
-        passwordEntry?: boolean;
+        passwordRequested?: boolean;
       } = {},
     ) =>
       resolveHostRefusal({
@@ -412,28 +412,29 @@ describe("resolveHostRefusal", () => {
       ]);
     });
 
-    it("does not offer invite actions to an app that only supports passwords", () => {
-      const supportedCredentials = ["password"];
-      expect(
-        resolve(["device_auth", "invite", "password"], { supportedCredentials, canScanQr: true }),
-      ).toMatchObject({
-        title: "Password required",
-        primaryAction: { kind: "enter_password" },
-        secondaryActions: [],
-      });
-      const revoked = resolveHostRefusal({
-        rejection: { reason: "account_revoked", accepts: ["invite", "password"] },
-        hostName: "devbox",
-        t,
-        supportedCredentials,
-        canScanQr: true,
-      });
-      expect(revoked.primaryAction).toEqual({ kind: "enter_password" });
-      expect(revoked.secondaryActions).toEqual([]);
-    });
+    it.each([
+      ["auth_required", ["device_auth", "invite", "password"]],
+      ["account_revoked", ["invite", "password"]],
+    ])(
+      "does not offer invite actions to an app that only supports passwords after %s",
+      (reason, accepts) => {
+        expect(
+          resolveHostRefusal({
+            rejection: { reason, accepts },
+            hostName: "devbox",
+            t,
+            supportedCredentials: ["password"],
+            canScanQr: true,
+          }),
+        ).toMatchObject({
+          primaryAction: { kind: "enter_password" },
+          secondaryActions: [],
+        });
+      },
+    );
 
-    it("shows password-entry copy instead of the invite copy once the password form is open", () => {
-      expect(resolve(["device_auth", "invite", "password"], { passwordEntry: true })).toEqual({
+    it("shows password-entry copy instead of the invite copy once the password form is requested", () => {
+      expect(resolve(["device_auth", "invite", "password"], { passwordRequested: true })).toEqual({
         title: "Password required",
         description: "Enter this host's password to connect.",
         hostMessage: null,
@@ -441,6 +442,29 @@ describe("resolveHostRefusal", () => {
         primaryAction: { kind: "enter_password" },
         secondaryActions: [],
       });
+    });
+
+    it("keeps invite recovery when the requested password form cannot be satisfied", () => {
+      expect(resolve(["device_auth", "invite"], { passwordRequested: true })).toMatchObject({
+        title: "Invite required",
+        primaryAction: { kind: "pair_link" },
+      });
+      expect(
+        resolveHostRefusal({
+          rejection: { reason: "account_revoked", accepts: ["invite"] },
+          hostName: "devbox",
+          t,
+          passwordRequested: true,
+        }),
+      ).toMatchObject({ primaryAction: { kind: "pair_link" } });
+      expect(
+        resolveHostRefusal({
+          rejection: { reason: "account_revoked", accepts: ["invite", "password"] },
+          hostName: "devbox",
+          t,
+          passwordRequested: true,
+        }),
+      ).toMatchObject({ primaryAction: { kind: "enter_password" } });
     });
   });
 

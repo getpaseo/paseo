@@ -32,7 +32,6 @@ import {
   resolveHostRefusalSheetTarget,
   setHostRefusalFailed,
   setHostRefusalSubmitting,
-  showsPasswordForm,
   useHostRefusalSheetStore,
 } from "@/hosts/host-refusal-sheet-state";
 import {
@@ -193,14 +192,7 @@ function HostRefusalSheet({
   // alert) both switch an invite refusal to the password form. The choice belongs to one refusal
   // episode, so a later refusal starts on its own first step.
   const [passwordChosenEpisode, setPasswordChosenEpisode] = useState<number | null>(null);
-  const passwordChosen = passwordChosenEpisode === episode;
-  const showPasswordForm =
-    effectiveRejection !== null &&
-    showsPasswordForm({
-      rejection: effectiveRejection,
-      chosen: passwordChosen,
-      preferred: preferPassword,
-    });
+  const passwordRequested = passwordChosenEpisode === episode || preferPassword;
 
   const presentation = useMemo(
     () =>
@@ -211,11 +203,13 @@ function HostRefusalSheet({
             t,
             canUpdateApp: getIsElectron(),
             canScanQr: !isWeb,
-            passwordEntry: showPasswordForm,
+            passwordRequested,
           })
         : null,
-    [effectiveRejection, hostName, showPasswordForm, t],
+    [effectiveRejection, hostName, passwordRequested, t],
   );
+  // The resolver decides which step this refusal is on, so the form and its copy cannot disagree.
+  const showPasswordForm = presentation?.primaryAction.kind === "enter_password";
 
   const header = useMemo<SheetHeader>(
     () => ({

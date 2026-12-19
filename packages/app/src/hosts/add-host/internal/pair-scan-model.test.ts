@@ -4,7 +4,10 @@ import type { ConnectionLinkImport, LinkPairing } from "@/runtime/host-runtime";
 import { openPairScan, type PairScanModel } from "./pair-scan-model";
 
 const LINK = "https://app.paseo.sh/#offer=abc";
-const PAIRING: LinkPairing = { submit: async () => ({ status: "cancelled" }) };
+const PAIRING: LinkPairing = {
+  submit: async () => ({ status: "cancelled" }),
+  submitDirectInvite: async () => ({ status: "cancelled" }),
+};
 
 /** The host runtime's side of a scan: each import resolves with the next queued outcome. */
 function createScanner(outcomes: Array<ConnectionLinkImport | Error>) {

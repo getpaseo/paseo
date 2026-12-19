@@ -571,7 +571,7 @@ describe("typing in Host", () => {
       uri: "tcp://192.168.1.20:6767?ssl=true",
       endpoint: "192.168.1.20:6767",
       useTls: true,
-      inviteLink: invitedTcp,
+      invite: "inv_direct_abc",
     });
 
     const typed = typeHost(openDirectConnection(), invitedTcp);
@@ -580,7 +580,7 @@ describe("typing in Host", () => {
       uri: "tcp://192.168.1.20:6767?ssl=true",
       endpoint: "192.168.1.20:6767",
       useTls: true,
-      inviteLink: invitedTcp,
+      invite: "inv_direct_abc",
     });
   });
 });
@@ -610,13 +610,13 @@ describe("invited tcp:// links with an encoded query key", () => {
     expect(pasted).toEqual({ mode: "uri", uri: link, prompt: null });
     expect(resolveConnection(pasted ?? openDirectConnection(), LABELS)).toMatchObject({
       kind: "direct",
-      inviteLink: link,
+      invite: "paseo_inv_test",
     });
   });
 
   it("does not read an invite out of the fragment", () => {
     const link = "tcp://100.87.114.102:6767#notes?invite=abc";
-    expect(resolveConnection(uri(link), LABELS)).not.toHaveProperty("inviteLink");
+    expect(resolveConnection(uri(link), LABELS)).not.toHaveProperty("invite");
   });
 });
 
@@ -637,6 +637,16 @@ describe("password prompt", () => {
     expect(plaintext).toMatchObject({ prompt: null });
     expect(resolveConnection(plaintext, LABELS)).not.toHaveProperty("password");
     expect(editUri(prompted, "tcp://h:7000?ssl=true&invite=inv_other")).toMatchObject({
+      prompt: { password: "pw" },
+    });
+  });
+
+  it("drops the password when a relay link keeps its server but changes its key, as Paste does", () => {
+    const prompted = editPromptPassword(promptForPassword(uri(RELAY_LINK)), "pw");
+    expect(editUri(prompted, RELAY_LINK.replace("daemon-key", "other-key"))).toMatchObject({
+      prompt: null,
+    });
+    expect(editUri(prompted, `${RELAY_LINK}&password=typed`)).toMatchObject({
       prompt: { password: "pw" },
     });
   });
@@ -690,7 +700,7 @@ describe("resolving the connection", () => {
       uri: "tcp://127.0.0.1:7000",
       endpoint: "127.0.0.1:7000",
       useTls: false,
-      inviteLink: "tcp://127.0.0.1:7000?invite=inv_abc",
+      invite: "inv_abc",
     });
     expect(resolveConnection(uri("tcp://[::1]:7000"), LABELS)).toMatchObject({
       endpoint: "[::1]:7000",

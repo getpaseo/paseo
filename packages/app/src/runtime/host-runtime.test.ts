@@ -8034,6 +8034,24 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     ]);
   });
 
+  it("shares the refused-invite memory with an invite the Direct form already read", async () => {
+    const { store, probes } = createInvitedProbeStore(refusesWithoutPassword);
+    const pairing = store.beginLinkPairing();
+    const target = { endpoint: "100.87.114.102:33367", useTls: false, invite: "paseo_inv_form" };
+
+    await expect(pairing.submitDirectInvite(target)).rejects.toMatchObject({
+      reason: "password_required",
+    });
+    await expect(pairing.submitDirectInvite(target, "host-password")).resolves.toMatchObject({
+      status: "connected",
+    });
+
+    expect(probes).toEqual([
+      { invite: "paseo_inv_form", password: undefined },
+      { invite: undefined, password: "host-password" },
+    ]);
+  });
+
   it("redeems a replacement invite typed after the host refused the first one", async () => {
     const { store, probes } = createInvitedProbeStore(refusesWithoutPassword);
     const pairing = store.beginLinkPairing();
@@ -8075,10 +8093,8 @@ describe("HostRuntimeStore initial connection hint bootstrap", () => {
     const pairing = store.beginLinkPairing();
     const link = "relay://relay.paseo.sh:443/srv_invited?key=pubkey_b64&ssl=true&invite=inv_relay";
 
-    const first = pairing.submit(link);
-    await expect.poll(() => store.getPendingHostConfirmation()).not.toBeNull();
-    store.answerHostConfirmation(store.getPendingHostConfirmation()!.id, true);
-    await expect(first).rejects.toMatchObject({ reason: "password_required" });
+    answerHostConfirmations(store, true);
+    await expect(pairing.submit(link)).rejects.toMatchObject({ reason: "password_required" });
     await expect(pairing.submit(link, "host-password")).resolves.toMatchObject({
       status: "connected",
     });

@@ -7,7 +7,6 @@ import {
   registerActiveRefusalHost,
   resetHostRefusalSheetState,
   resolveHostRefusalSheetTarget,
-  showsPasswordForm,
   setHostRefusalFailed,
   setHostRefusalSubmitting,
   useHostRefusalSheetStore,
@@ -328,55 +327,5 @@ describe("host-refusal-sheet-state", () => {
 
     openHostRefusalSheet("srv_invite", { episode: 1 });
     expect(resolveFromStore()).toMatchObject({ serverId: "srv_invite", preferPassword: false });
-  });
-
-  it("keeps invite recovery when a refusal that does not accept a password is opened on the password form", () => {
-    const resolvePreferPassword = (rejection: DaemonHelloRejection) => {
-      const { manualOpen } = useHostRefusalSheetStore.getState();
-      return resolveHostRefusalSheetTarget({
-        activeServerId: null,
-        activeSnapshot: EMPTY_SNAPSHOT,
-        manualOpen,
-        manualSnapshot: { rejection, episode: 1 },
-        submittingServerId: null,
-        submittingSnapshot: EMPTY_SNAPSHOT,
-        failedAction: null,
-        failedSnapshot: EMPTY_SNAPSHOT,
-        dismissedEpisodes: {},
-        hasPendingConfirmation: false,
-      })?.preferPassword;
-    };
-
-    openHostRefusalSheet("srv_revoked", { episode: 1, preferPassword: true });
-
-    expect(resolvePreferPassword({ reason: "account_revoked", accepts: ["invite"] })).toBe(false);
-    expect(
-      resolvePreferPassword({ reason: "account_revoked", accepts: ["invite", "password"] }),
-    ).toBe(true);
-  });
-});
-
-describe("showsPasswordForm", () => {
-  const INVITE_ONLY: DaemonHelloRejection = { reason: "access_revoked", accepts: ["invite"] };
-
-  it("keeps the form a user chose while the refusal still takes a password", () => {
-    expect(showsPasswordForm({ rejection: INVITE_REJECTION, chosen: true, preferred: false })).toBe(
-      true,
-    );
-  });
-
-  it("drops a chosen form once a retry is refused without a password option", () => {
-    expect(showsPasswordForm({ rejection: INVITE_ONLY, chosen: true, preferred: false })).toBe(
-      false,
-    );
-    expect(showsPasswordForm({ rejection: INVITE_ONLY, chosen: false, preferred: true })).toBe(
-      false,
-    );
-  });
-
-  it("opens on the form for a refusal that leads with a password", () => {
-    expect(
-      showsPasswordForm({ rejection: PASSWORD_REJECTION, chosen: false, preferred: false }),
-    ).toBe(true);
   });
 });

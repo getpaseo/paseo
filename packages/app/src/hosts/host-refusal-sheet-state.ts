@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import type { DaemonHelloRejection } from "@getpaseo/client/internal/daemon-client";
 import { create } from "zustand";
-import { canRecoverWithPassword, isPasswordRefusal } from "@/hosts/host-refusal";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 
 export interface ActiveRefusalHostScope {
@@ -92,11 +91,7 @@ export function resolveHostRefusalSheetTarget(
       rejection: input.submittingSnapshot.rejection,
       episode: input.submittingSnapshot.episode,
       isManual: input.manualOpen?.serverId === input.submittingServerId,
-      preferPassword: wantsPassword(
-        input.manualOpen,
-        input.submittingServerId,
-        input.submittingSnapshot.rejection,
-      ),
+      preferPassword: wantsPassword(input.manualOpen, input.submittingServerId),
       actionErrorMessage: null,
     };
   }
@@ -111,11 +106,7 @@ export function resolveHostRefusalSheetTarget(
       rejection: input.failedSnapshot.rejection ?? input.failedAction.rejection,
       episode: input.failedSnapshot.episode,
       isManual: true,
-      preferPassword: wantsPassword(
-        input.manualOpen,
-        input.failedAction.serverId,
-        input.failedSnapshot.rejection ?? input.failedAction.rejection,
-      ),
+      preferPassword: wantsPassword(input.manualOpen, input.failedAction.serverId),
       actionErrorMessage: input.failedAction.message,
     };
   }
@@ -130,11 +121,7 @@ export function resolveHostRefusalSheetTarget(
       rejection: input.manualSnapshot.rejection,
       episode: input.manualSnapshot.episode,
       isManual: true,
-      preferPassword: wantsPassword(
-        input.manualOpen,
-        input.manualOpen.serverId,
-        input.manualSnapshot.rejection,
-      ),
+      preferPassword: wantsPassword(input.manualOpen, input.manualOpen.serverId),
       actionErrorMessage: null,
     };
   }
@@ -157,29 +144,9 @@ export function resolveHostRefusalSheetTarget(
   return null;
 }
 
-// A refusal that does not accept a password keeps its own recovery. Hiding an invite behind a
-// password form it cannot satisfy would leave the user with no way forward.
-function wantsPassword(
-  manualOpen: ManualRefusalSheetOpen | null,
-  serverId: string,
-  rejection: DaemonHelloRejection | null,
-): boolean {
-  if (manualOpen?.serverId !== serverId || !manualOpen.preferPassword) return false;
-  return rejection === null || canRecoverWithPassword(rejection);
-}
-
-/**
- * An invite refusal that also takes a password starts on the invite. The form opens when the user
- * chose it, or `preferred` asked for it, and only while the refusal now on screen still takes a
- * password: a retry the host refuses without one must not leave the user on a form that cannot work.
- */
-export function showsPasswordForm(input: {
-  rejection: DaemonHelloRejection;
-  chosen: boolean;
-  preferred: boolean;
-}): boolean {
-  if (isPasswordRefusal(input.rejection)) return true;
-  return (input.chosen || input.preferred) && canRecoverWithPassword(input.rejection);
+// Only the user's request. `resolveHostRefusal` decides whether the refusal can honor it.
+function wantsPassword(manualOpen: ManualRefusalSheetOpen | null, serverId: string): boolean {
+  return manualOpen?.serverId === serverId && manualOpen.preferPassword;
 }
 
 export function registerActiveRefusalHost(serverId: string): () => void {

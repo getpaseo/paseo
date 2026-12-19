@@ -1,19 +1,20 @@
 import {
   buildDirectConnectionUri,
   defaultPortForDirectScheme,
-  directEndpoint,
   isPairingLink,
   parseDirectConnectionAddress,
   parseDirectConnectionPaste,
-  readDirectInviteLink,
   resolveDirectHostDraft,
   resolveDirectSchemeTls,
   type DirectConnectionHostLabels,
 } from "@/components/direct-connection-host";
 import { parseConnectionOfferFromUrl } from "@getpaseo/protocol/connection-offer";
+import { connectionLinkTarget } from "@/components/pair-link-credentials";
 import {
+  directEndpoint,
   parseConnectionUri,
   parseRelayConnectionUri,
+  readDirectInviteLink,
   serializeConnectionUri,
 } from "@/utils/daemon-endpoints";
 
@@ -37,7 +38,7 @@ export interface DirectConnectionUri {
   mode: "uri";
   uri: string;
   /** The password a host asked for after Connect. Null until a host rejects the connection. */
-  prompt: { host: string; useTls: boolean; password: string } | null;
+  prompt: { host: string; target: string | null; password: string } | null;
 }
 
 export type ResolvedDirectConnection =
@@ -47,8 +48,8 @@ export type ResolvedDirectConnection =
       endpoint: string;
       useTls: boolean;
       password?: string;
-      /** The link as typed, to redeem its invite. Absent when the connection carries none. */
-      inviteLink?: string;
+      /** Redeemed on connect. Absent when the connection carries none. */
+      invite?: string;
     }
   | { kind: "relay"; link: string; password?: string };
 
@@ -172,21 +173,14 @@ export function editPort(
   return { ...commitDirectFormHost(input), port: text };
 }
 
-function uriUsesTls(uri: string): boolean {
-  return parseDirectConnectionAddress(uri).sslParam === true;
-}
-
 /**
  * Editing the URI to point at another host, or to change its TLS setting, drops the password typed
- * for the previous one: a password typed for a TLS host must not go over plaintext to the same address.
+ * for the previous one. Paste uses the same rule, so both editors keep or clear a password together.
  */
 export function editUri(input: DirectConnectionInput, text: string): DirectConnectionInput {
   if (input.mode !== "uri") return input;
-  const target = uriHostLabel(text);
-  const retargeted =
-    input.prompt &&
-    target &&
-    (target !== input.prompt.host || uriUsesTls(text) !== input.prompt.useTls);
+  const target = connectionLinkTarget(text);
+  const retargeted = input.prompt && target && target !== input.prompt.target;
   const prompt = retargeted ? null : input.prompt;
   return { mode: "uri", uri: text, prompt };
 }
@@ -197,7 +191,7 @@ export function promptForPassword(input: DirectConnectionInput): DirectConnectio
     ...input,
     prompt: {
       host: uriHostLabel(input.uri) ?? "host",
-      useTls: uriUsesTls(input.uri),
+      target: connectionLinkTarget(input.uri),
       password: "",
     },
   };
@@ -234,8 +228,8 @@ function resolveTcpUri(
   passwordOverride?: string,
 ): ResolvedDirectConnection {
   // An empty invite parses as none, which would connect to an open host without enrolling this device.
-  const invite = readDirectInviteLink(uri);
-  if (invite.status === "invalid" && invite.reason === "empty") {
+  const link = readDirectInviteLink(uri);
+  if (link.status === "invalid" && link.reason === "empty") {
     throw new Error(labels.emptyInvite);
   }
   const parsed = parseConnectionUri(uri);
@@ -246,7 +240,7 @@ function resolveTcpUri(
     endpoint: directEndpoint(parsed),
     useTls: parsed.useTls,
     ...(password ? { password } : {}),
-    ...(invite.status === "valid" ? { inviteLink: uri } : {}),
+    ...(link.status === "valid" ? { invite: link.invite } : {}),
   };
 }
 
@@ -345,5 +339,5 @@ export function uriHostLabel(uri: string): string | null {
   }
   const address = parseDirectConnectionAddress(trimmed);
   if (!address.host || !address.port) return null;
-  return address.isIpv6 ? `[${address.host}]:${address.port}` : `${address.host}:${address.port}`;
+  return directEndpoint({ ...address, port: address.port });
 }

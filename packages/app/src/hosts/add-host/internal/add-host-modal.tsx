@@ -18,7 +18,7 @@ import Form from "lucide-react-native/icons/form";
 import Link from "lucide-react-native/icons/link";
 import Link2 from "lucide-react-native/icons/link-2";
 import type { HostProfile } from "@/types/host-connection";
-import { useHosts, useHostMutations } from "@/runtime/host-runtime";
+import { useHosts, useHostMutations, type LinkPairingResult } from "@/runtime/host-runtime";
 import { buildConnectionFailureCopy } from "@/components/connection-failure-copy";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
@@ -233,13 +233,20 @@ function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostMod
 
   const connect = useCallback(
     async (connection: ResolvedDirectConnection) => {
-      // A link that redeems an invite goes through the pairing flow, which remembers a refused invite.
-      const redeem = async (link: string) => {
-        const result = await linkPairing.submit(link, connection.password);
-        return result.status === "cancelled" ? null : result;
-      };
-      if (connection.kind === "relay") return redeem(connection.link);
-      if (connection.inviteLink) return redeem(connection.inviteLink);
+      // A connection that redeems an invite goes through the pairing flow, which remembers a refused invite.
+      const outcome = (result: LinkPairingResult) =>
+        result.status === "cancelled" ? null : result;
+      if (connection.kind === "relay") {
+        return outcome(await linkPairing.submit(connection.link, connection.password));
+      }
+      if (connection.invite) {
+        return outcome(
+          await linkPairing.submitDirectInvite(
+            { endpoint: connection.endpoint, useTls: connection.useTls, invite: connection.invite },
+            connection.password,
+          ),
+        );
+      }
       return probeAndUpsertDirectConnection({
         endpoint: connection.endpoint,
         useTls: connection.useTls,

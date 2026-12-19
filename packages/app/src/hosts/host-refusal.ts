@@ -28,8 +28,11 @@ export interface ResolveHostRefusalOptions {
   readonly supportedCredentials?: readonly string[];
   readonly canUpdateApp?: boolean;
   readonly canScanQr?: boolean;
-  /** The password form is open, so show its copy instead of the refusal's own first step. */
-  readonly passwordEntry?: boolean;
+  /**
+   * The user asked for the password form. It takes the refusal's first step only while the refusal
+   * still accepts a password, so a form the host cannot satisfy never hides the invite recovery.
+   */
+  readonly passwordRequested?: boolean;
 }
 
 // What the refusal asks the user to do first.
@@ -276,7 +279,7 @@ export function resolveHostRefusal(options: ResolveHostRefusalOptions): HostRefu
   const ownLead = resolveLead(rejection, supportedCredentials);
   // The password form is open on a refusal that leads elsewhere, so it reads as password entry.
   const showsPasswordEntry =
-    options.passwordEntry === true &&
+    options.passwordRequested === true &&
     ownLead !== "password" &&
     canRecoverWithPassword(rejection, supportedCredentials);
   const lead = showsPasswordEntry ? "password" : ownLead;
