@@ -63,14 +63,10 @@ function roleLabel(role: AccountRole, t: TFunction): string {
 }
 
 function accountSummary(account: AccountView, t: TFunction): string {
-  let count: string;
-  if (account.devices.length === 0) {
-    count = t("devices.access.deviceCountNone");
-  } else if (account.devices.length === 1) {
-    count = t("devices.access.deviceCountOne");
-  } else {
-    count = t("devices.access.deviceCountOther", { count: account.devices.length });
-  }
+  const count =
+    account.devices.length === 0
+      ? t("devices.access.deviceCountNone")
+      : t("devices.access.deviceCount", { count: account.devices.length });
   return account.onlineCount > 0 ? `${count} · ${t("devices.access.online")}` : count;
 }
 

@@ -1,9 +1,10 @@
-import { useMemo, useRef } from "react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import type { AccountView, DeviceView, InvitationView } from "./model";
+import { createChangeLock, turnOnProtection, type TurnOnOutcome } from "./change-lock";
 import { messageOf, type DaemonAccess } from "./use-daemon-access";
 
 /** What turning protection off leaves in place, which the confirmation names. */
@@ -13,8 +14,8 @@ export interface TurnOffProtectionEffect {
 }
 
 export interface AccessActions {
-  /** Rejects with the host's message so the sheet that asked can show it. */
-  turnOnProtection(): Promise<void>;
+  /** The sheet that asked renders the outcome; a refusal is never a toast. */
+  turnOnProtection(): Promise<TurnOnOutcome>;
   turnOffProtection(effect: TurnOffProtectionEffect): Promise<void>;
   setRelayRequiresAuth(value: boolean): Promise<void>;
   revokeDevice(device: DeviceView): Promise<void>;
@@ -46,21 +47,13 @@ export function useAccessActions(
   const toast = useToast();
   const { setPolicy, revokeCredential, revokeAccount, revokeInvitation } = access;
   // A second tap while a confirmation or a request is open would stack a dialog or repeat the call.
-  const busy = useRef(false);
+  const lock = useMemo(createChangeLock, []);
 
   return useMemo<AccessActions>(() => {
-    async function exclusive(work: () => Promise<void>, whenBusy?: () => Error): Promise<void> {
-      if (busy.current) {
-        if (whenBusy) throw whenBusy();
-        return;
-      }
-      busy.current = true;
-      try {
-        await work();
-      } finally {
-        busy.current = false;
-      }
-    }
+    // Toast-driven actions ignore a second tap; turning protection on reports it to its sheet.
+    const exclusive = async (work: () => Promise<void>) => {
+      await lock(work);
+    };
     async function attempt(failure: string, work: () => Promise<unknown>): Promise<void> {
       try {
         await work();
@@ -92,18 +85,7 @@ export function useAccessActions(
       passwordConfigured ? `${message} ${t("devices.access.revokePasswordNote")}` : message;
 
     return {
-      // The sheet that asked stays open and shows why nothing changed when another change is running.
-      turnOnProtection: () =>
-        exclusive(
-          async () => {
-            try {
-              await setPolicy({ mode: "protected" });
-            } catch (error) {
-              throw new Error(messageOf(error), { cause: error });
-            }
-          },
-          () => new Error(t("devices.access.protectionError")),
-        ),
+      turnOnProtection: () => turnOnProtection(lock, () => setPolicy({ mode: "protected" })),
       turnOffProtection: (effect) =>
         exclusive(async () => {
           const proceed = await confirmed(
@@ -142,5 +124,14 @@ export function useAccessActions(
           () => revokeInvitation(invitation.id),
         ),
     };
-  }, [passwordConfigured, revokeAccount, revokeCredential, revokeInvitation, setPolicy, t, toast]);
+  }, [
+    lock,
+    passwordConfigured,
+    revokeAccount,
+    revokeCredential,
+    revokeInvitation,
+    setPolicy,
+    t,
+    toast,
+  ]);
 }

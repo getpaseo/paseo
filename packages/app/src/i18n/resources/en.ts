@@ -2184,8 +2184,8 @@ export const en = {
       roleOwner: "Owner",
       roleCollaborator: "Collaborator",
       deviceCountNone: "No devices",
-      deviceCountOne: "1 device",
-      deviceCountOther: "{{count}} devices",
+      deviceCount_one: "{{count}} device",
+      deviceCount_other: "{{count}} devices",
       online: "Online",
       revoke: "Revoke",
       revokeAccess: "Revoke access",
@@ -4251,6 +4251,7 @@ type ComposerQueuePluralKey = `attachmentCount_${PluralCategory}`;
 type ComposerAttachmentsPluralKey = `kindImage_${PluralCategory}`;
 type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
+type DeviceCountPluralKey = `deviceCount_${PluralCategory}`;
 type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
 type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 
@@ -4276,6 +4277,10 @@ export type TranslationResources = TranslationResourcesBase & {
           Partial<Record<ProjectConfirmationPluralKey, string>>;
       };
     };
+  devices: TranslationResourcesBase["devices"] & {
+    access: TranslationResourcesBase["devices"]["access"] &
+      Partial<Record<DeviceCountPluralKey, string>>;
+  };
   workspaceLabels: TranslationResourcesBase["workspaceLabels"] & {
     manage: TranslationResourcesBase["workspaceLabels"]["manage"] &
       Partial<Record<LabelDeletePluralKey, string>>;

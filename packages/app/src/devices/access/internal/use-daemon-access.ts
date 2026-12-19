@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { DaemonRpcError, type AccessAccountsSnapshot } from "@getpaseo/client";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import {
+  DaemonRpcError,
+  type AccessAccountsSnapshot,
+  type AccessPolicySetResponse,
+  type AccessStatusGetResponse,
+} from "@getpaseo/client";
 import type { AccessMode } from "@getpaseo/protocol/access";
 import { useFetchQuery } from "@/data/query";
 import { getAppDeviceKeyStore } from "@/devices/device-key-store";
@@ -10,8 +14,8 @@ import { useHostRuntimeClient, useHostRuntimeSnapshot } from "@/runtime/host-run
 import { useSessionStore } from "@/stores/session-store";
 import type { DeviceKeyState } from "./model";
 
-type AccessStatusResult = Awaited<ReturnType<DaemonClient["getAccessStatus"]>>;
-type AccessPolicySetResult = Awaited<ReturnType<DaemonClient["setAccessPolicy"]>>;
+type AccessStatusResult = AccessStatusGetResponse["payload"];
+type AccessPolicySetResult = AccessPolicySetResponse["payload"];
 
 export interface DaemonAccessData {
   policy: AccessStatusResult["policy"];

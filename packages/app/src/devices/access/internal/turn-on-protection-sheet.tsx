@@ -12,7 +12,7 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { formatSessionTitle, formatTransportLabel } from "@/devices/device-display";
 import { StatusDot } from "@/devices/status-dot";
-import { messageOf } from "./use-daemon-access";
+import type { TurnOnOutcome } from "./change-lock";
 import type { DaemonSessionSummary } from "@getpaseo/protocol/daemon-clients";
 import type { ProtectionImpact } from "./model";
 
@@ -26,8 +26,8 @@ export interface TurnOnProtectionSheetProps {
   impact: ProtectionImpact;
   /** A configured password still admits connections once protection is on. */
   passwordConfigured: boolean;
-  /** Rejects when the host refuses; the sheet shows the message and stays open. */
-  onConfirm: () => Promise<void>;
+  /** Anything but `done` keeps the sheet open and shows why. */
+  onConfirm: () => Promise<TurnOnOutcome>;
   onClose: () => void;
 }
 
@@ -55,15 +55,14 @@ function TurnOnProtectionSheetOpen({
   const handleConfirm = useCallback(async () => {
     setBusy(true);
     setError(null);
-    try {
-      await onConfirm();
-    } catch (cause) {
-      setError(messageOf(cause));
-      setBusy(false);
+    const outcome = await onConfirm();
+    if (outcome.status === "done") {
+      onClose();
       return;
     }
-    onClose();
-  }, [onClose, onConfirm]);
+    setError(outcome.status === "busy" ? t("devices.access.protectionError") : outcome.message);
+    setBusy(false);
+  }, [onClose, onConfirm, t]);
 
   const header = useMemo<SheetHeader>(
     () => ({
