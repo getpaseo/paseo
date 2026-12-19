@@ -1,4 +1,4 @@
-import { dialog, ipcMain, BrowserWindow } from "electron";
+import { dialog, ipcMain, BrowserWindow, type WebContents } from "electron";
 import type {
   ExternalProtocolPromptRequest,
   ExternalProtocolPromptResult,
@@ -60,6 +60,31 @@ export async function showExternalProtocolPrompt({
     allowed: result.response === 1,
     alwaysAllow: result.response === 1 && result.checkboxChecked,
   };
+}
+
+/**
+ * Asks the user to approve localhost access for a browser origin in its owning window.
+ * Electron's permission checks need the user's decision synchronously.
+ */
+export function showBrowserLoopbackPrompt(contents: WebContents, origin: string): boolean {
+  const parent = BrowserWindow.fromWebContents(contents.hostWebContents ?? contents);
+
+  if (!parent || parent.isDestroyed()) {
+    return false;
+  }
+
+  const response = dialog.showMessageBoxSync(parent, {
+    type: "question",
+    title: "Local App Access",
+    message: `${origin} wants to access other apps and services on this device`,
+    detail: "Your choice applies to this browser profile until you clear its data or quit Paseo.",
+    buttons: ["Block for This Session", "Allow for This Session"],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+  });
+
+  return response === 1;
 }
 
 export function registerDialogHandlers(): void {

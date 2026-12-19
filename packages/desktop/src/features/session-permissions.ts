@@ -25,6 +25,7 @@ const APP_ALLOWED_PERMISSIONS = new Set<string>([
 ]);
 
 const configuredSessionPolicies = new WeakMap<object, SessionPermissionPolicyKind>();
+const browserSessionPermissionResetters = new WeakMap<object, () => void>();
 
 /**
  * Extracts `scheme://host[:port]` from a URL or origin string, including custom
@@ -46,6 +47,24 @@ export function extractOrigin(raw: string | undefined): string | null {
   } catch {
     return null;
   }
+}
+
+function resolveLoopbackRequestOrigin(
+  webContents: WebContents | null,
+  requestingUrl: string | undefined,
+  isMainFrame: boolean,
+): string | null {
+  if (!webContents || webContents.isDestroyed() || !isMainFrame) {
+    return null;
+  }
+
+  const origin = extractOrigin(requestingUrl);
+  const isCurrentHttpsOrigin =
+    origin !== null &&
+    origin.startsWith("https://") &&
+    origin === extractOrigin(webContents.getURL());
+
+  return isCurrentHttpsOrigin ? origin : null;
 }
 
 function installSharedDeviceDenyHandlers(targetSession: PermissionSessionLike): void {
@@ -95,22 +114,96 @@ export function resolveAppTrustedOrigin(input: {
 }
 
 /**
- * Installs a deny-by-default permission policy on an embedded browser webview
- * session, allowing only non-sensitive UX permissions (`fullscreen`,
- * `clipboard-sanitized-write`). Safe to call repeatedly on the same session.
+ * Clears browser permission decisions and invalidates pending approvals for a session.
+ */
+export function clearBrowserSessionPermissions(targetSession: object): void {
+  browserSessionPermissionResetters.get(targetSession)?.();
+}
+
+/**
+ * Installs browser permissions with optional HTTPS-origin loopback prompts.
+ * Loopback decisions last until the profile is cleared or Paseo quits.
+ * Safe to call repeatedly on the same session.
  */
 export function installBrowserWebviewSessionPermissions(
   targetSession: PermissionSessionLike,
+  options?: {
+    requestLoopbackAccess: (webContents: WebContents, origin: string) => boolean;
+  },
 ): void {
   if (configuredSessionPolicies.get(targetSession) === "browser-webview") {
     return;
   }
-  configuredSessionPolicies.set(targetSession, "browser-webview");
 
-  targetSession.setPermissionCheckHandler((_webContents, permission) => {
+  configuredSessionPolicies.set(targetSession, "browser-webview");
+  let loopbackDecisions = new Map<string, boolean>();
+  const requestLoopbackAccess = options?.requestLoopbackAccess;
+  browserSessionPermissionResetters.set(targetSession, () => {
+    loopbackDecisions = new Map();
+  });
+
+  function authorizeLoopbackAccess(
+    webContents: WebContents | null,
+    requestingUrl: string | undefined,
+    isMainFrame: boolean,
+  ): boolean {
+    if (!webContents || !requestLoopbackAccess) {
+      return false;
+    }
+
+    const origin = resolveLoopbackRequestOrigin(webContents, requestingUrl, isMainFrame);
+
+    if (origin === null) {
+      return false;
+    }
+
+    const decisions = loopbackDecisions;
+    const decision = decisions.get(origin);
+
+    if (decision !== undefined) {
+      return decision;
+    }
+
+    // deny reentrant checks while the native dialog is open
+    decisions.set(origin, false);
+
+    try {
+      const allowed = requestLoopbackAccess(webContents, origin);
+
+      if (
+        decisions !== loopbackDecisions ||
+        resolveLoopbackRequestOrigin(webContents, requestingUrl, true) !== origin
+      ) {
+        decisions.delete(origin);
+        return false;
+      }
+
+      decisions.set(origin, allowed);
+      return allowed;
+    } catch {
+      decisions.delete(origin);
+      return false;
+    }
+  }
+
+  // electron cannot report "prompt"; sites may stop after a denied query without requesting access
+  targetSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    if (permission === "loopback-network") {
+      return authorizeLoopbackAccess(
+        webContents,
+        requestingOrigin || details.requestingUrl,
+        details.isMainFrame,
+      );
+    }
+
     return BROWSER_WEBVIEW_ALLOWED_PERMISSIONS.has(permission);
   });
-  targetSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+  targetSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (permission === "loopback-network") {
+      callback(authorizeLoopbackAccess(webContents, details.requestingUrl, details.isMainFrame));
+      return;
+    }
+
     callback(BROWSER_WEBVIEW_ALLOWED_PERMISSIONS.has(permission));
   });
   installSharedDeviceDenyHandlers(targetSession);

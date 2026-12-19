@@ -1,5 +1,6 @@
 import { readdir, rm } from "node:fs/promises";
 import path from "node:path";
+import { clearBrowserSessionPermissions } from "./session-permissions.js";
 import {
   DEFAULT_BROWSER_PROFILE_SLUG,
   getBrowserPartition,
@@ -259,6 +260,10 @@ export function listPaseoBrowserProfileGuests<W extends BrowserProfileWebContent
 }
 
 export async function clearPaseoBrowserProfile(input: ClearBrowserProfileInput): Promise<void> {
+  for (const profileSession of input.profileSessions) {
+    clearBrowserSessionPermissions(profileSession);
+  }
+
   await Promise.all(
     input.profileSessions.flatMap((profileSession) => [
       profileSession.clearStorageData({ storages: [...PASEO_BROWSER_STORAGE_TYPES] }),
