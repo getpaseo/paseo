@@ -12,7 +12,6 @@ import {
 } from "@/assistant-file-links";
 import { openWorkspaceExplorerDirectory } from "@/file-explorer/workspace-tree";
 import { useWorkspaceFileActions } from "@/workspace/file-actions";
-import { useWindowLayout, resolveWorkspaceActionPlacement } from "@/window-layout";
 import { ExplorerSidebarDock } from "@/screens/workspace/explorer-sidebar";
 import { ForgeShorthandProvider } from "@/git/forge-shorthand";
 import { ExplorerFrame } from "./explorer-sidebar/frame";
@@ -36,8 +35,6 @@ import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import invariant from "tiny-invariant";
-import { SidebarMenuToggle } from "@/components/headers/sidebar-menu-toggle";
-import { ScreenHeader } from "@/components/headers/screen-header";
 import { resolveWorkspaceLayoutMode } from "@/shell-layout/layout-mode";
 import {
   useCenterChromeLayout,
@@ -47,20 +44,11 @@ import {
 import { supportsStreamTopOverlay } from "@/agent-stream/top-overlay";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import {
-  CompactWorkspaceHeader,
-  MobileWorkspaceTabSwitcher,
-} from "@/screens/workspace/compact-workspace-header";
-import { WorkspaceHeaderProjectRow } from "@/screens/workspace/workspace-header-project-row";
-import { ScreenTitle } from "@/components/headers/screen-title";
-import {
   FloatingPanelPortalHost,
   FloatingPanelPortalHostNameProvider,
 } from "@/components/ui/floating-panel-portal";
 import { SplitContainer } from "@/components/split-container";
 import { RetainedPanel } from "@/components/retained-panel";
-import { WorkspaceActions as WorkspaceGitActions } from "@/git/workspace-actions";
-import { WorkspaceOpenInEditorButton } from "@/workspace/open-in-editor/button";
-import { WorkspaceScriptsButton, useWorkspaceScriptActions } from "@/screens/workspace/scripts";
 import { useToast } from "@/contexts/toast-context";
 import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
 import { usePanelStore } from "@/stores/panel-store";
@@ -86,6 +74,11 @@ import { useWorkspaceGate, WorkspaceGate } from "@/screens/workspace/gate";
 import { WorkspaceSync } from "@/screens/workspace/sync";
 import { WorkspaceDialogs } from "@/screens/workspace/workspace-dialogs";
 import {
+  deriveWorkspaceHeaderFields,
+  WorkspaceCompactHeader,
+  WorkspaceHeader,
+} from "@/screens/workspace/header";
+import {
   getWorkspaceDirectory,
   getWorkspaceScripts,
   isWorkspaceDirectoryMissing,
@@ -103,7 +96,6 @@ import {
 } from "@/runtime/host-runtime";
 import { shouldShowWorkspaceSetup } from "@/stores/workspace-setup-store";
 import { useWorkspace } from "@/stores/session-store-hooks";
-import type { CheckoutStatusPayload } from "@/git/use-status-query";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import {
   WorkspaceDesktopTabsRow,
@@ -120,12 +112,7 @@ import {
 } from "@/mobile-panels/switch-cover";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import { useWorkspaceExplorerControls } from "@/screens/workspace/workspace-explorer-toggle";
-import {
-  resolveWorkspaceHeaderRenderState,
-  type WorkspaceHeaderCheckoutState,
-} from "@/screens/workspace/workspace-header-source";
 import { WorkspaceLoading } from "@/screens/workspace/workspace-route-state-views";
-import { HostRefusalHeaderButton } from "@/hosts/host-refusal-sheet";
 import { deriveWorkspacePaneState } from "@/screens/workspace/workspace-pane-state";
 import {
   buildWorkspacePaneContentModel,
@@ -142,16 +129,11 @@ import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/con
 import type { WorkspaceRef } from "@/workspace/ref";
 import type { WorkspaceScreenModel } from "@/workspace/screen-model";
 import { NewTabLauncherProvider, type NewTabLauncher } from "@/workspace-tabs/launcher";
-import { useCanReopenClosedWorkspaceTab, useClosingWorkspaceTabIds } from "@/workspace-tabs/close";
+import { useClosingWorkspaceTabIds } from "@/workspace-tabs/close";
 import { useModifiedPanelTabIds } from "@/panels/panel-instance-attributes";
 import { useRegisterAppShellToastChrome } from "@/components/toast-host";
 import { BAR_HEIGHT, supportsDesktopPaneSplits, useIsCompactFormFactor } from "@/constants/layout";
 import { useWorkspaceTerminals } from "@/screens/workspace/terminals/use-workspace-terminals";
-import {
-  WorkspaceHeaderMenuDesktop,
-  WorkspaceHeaderMenuMobile,
-} from "@/screens/workspace/workspace-header-menu";
-import { PluginHeaderButtons } from "@/plugins";
 import {
   type OpenFileDisposition,
   type WorkspaceFileLocation,
@@ -163,31 +145,6 @@ import { useWorkspacePullRequestDiscovery } from "@/panels/pull-request/discover
 
 const NO_SHEETS: readonly SheetTab[] = [];
 const WORKSPACE_FLOATING_PANEL_PORTAL_HOST_PREFIX = "workspace-floating-panels";
-
-interface WorkspaceFileLocationFields {
-  path: string | null;
-  lineStart?: number;
-  lineEnd?: number;
-}
-
-function getWorkspaceFileLocationFields(
-  tab: WorkspaceTabDescriptor | null,
-): WorkspaceFileLocationFields {
-  const target = tab?.target;
-  if (target?.kind !== "file") {
-    return { path: null };
-  }
-  return { path: target.path, lineStart: target.lineStart, lineEnd: target.lineEnd };
-}
-
-function buildWorkspaceFileLocation(
-  fields: WorkspaceFileLocationFields,
-): WorkspaceFileLocation | null {
-  if (fields.path === null) {
-    return null;
-  }
-  return { path: fields.path, lineStart: fields.lineStart, lineEnd: fields.lineEnd };
-}
 
 export interface WorkspaceScreenProps {
   workspace: WorkspaceRef;
@@ -367,90 +324,6 @@ export const WorkspaceScreen = memo(function WorkspaceScreen({
   );
 });
 
-interface WorkspaceHeaderTitleBarProps {
-  isLoading: boolean;
-  title: string;
-  subtitle: string | null;
-  isSubtitleDistinct: boolean;
-  currentBranchName: string | null;
-  workspace: WorkspaceRef;
-  showWorkspaceSetup: boolean;
-  importAgentDisabled: boolean;
-  copyPathDisabled: boolean;
-  onOpenImportSheet: () => void;
-  onCopyWorkspacePath: () => void;
-  onCopyBranchName: () => void;
-  onOpenSetupTab: () => void;
-}
-
-function WorkspaceHeaderTitleBar({
-  isLoading,
-  title,
-  subtitle,
-  isSubtitleDistinct,
-  currentBranchName,
-  workspace,
-  showWorkspaceSetup,
-  importAgentDisabled,
-  copyPathDisabled,
-  onOpenImportSheet,
-  onCopyWorkspacePath,
-  onCopyBranchName,
-  onOpenSetupTab,
-}: WorkspaceHeaderTitleBarProps) {
-  const isCompact = useIsCompactFormFactor();
-  const actionsInBar = resolveWorkspaceActionPlacement(useWindowLayout()) === "vertical-bar";
-  const titleTextGroupStyle = [
-    styles.headerTitleTextGroup,
-    isCompact ? styles.headerTitleTextGroupCompact : styles.headerTitleTextGroupWide,
-  ];
-  return (
-    <View
-      style={[
-        styles.headerTitleContainer,
-        isCompact ? styles.headerTitleContainerCompact : styles.headerTitleContainerWide,
-      ]}
-    >
-      {isLoading ? (
-        <View style={titleTextGroupStyle}>
-          <View style={styles.headerTitleSkeleton} />
-        </View>
-      ) : (
-        <View style={titleTextGroupStyle}>
-          <ScreenTitle testID="workspace-header-title">{title}</ScreenTitle>
-          <WorkspaceHeaderProjectRow
-            subtitle={subtitle}
-            isSubtitleDistinct={isSubtitleDistinct}
-            serverId={workspace.serverId}
-          />
-        </View>
-      )}
-      {actionsInBar ? null : (
-        <View
-          style={[
-            styles.compactHeaderMenuCluster,
-            isCompact
-              ? styles.compactHeaderMenuClusterCompact
-              : styles.compactHeaderMenuClusterWide,
-          ]}
-        >
-          <WorkspaceHeaderMenuDesktop
-            workspace={workspace}
-            currentBranchName={currentBranchName}
-            showWorkspaceSetup={showWorkspaceSetup}
-            importAgentDisabled={importAgentDisabled}
-            copyPathDisabled={copyPathDisabled}
-            onOpenImportSheet={onOpenImportSheet}
-            onCopyWorkspacePath={onCopyWorkspacePath}
-            onCopyBranchName={onCopyBranchName}
-            onOpenSetupTab={onOpenSetupTab}
-          />
-        </View>
-      )}
-    </View>
-  );
-}
-
 interface RenderWorkspaceContentInput {
   isMissingWorkspaceDirectory: boolean;
   activeTabDescriptor: WorkspaceTabDescriptor | null;
@@ -545,60 +418,6 @@ function renderWorkspaceContent(input: RenderWorkspaceContentInput): React.React
   });
 }
 
-interface WorkspaceHeaderFields {
-  isWorkspaceHeaderLoading: boolean;
-  workspaceHeaderTitle: string;
-  workspaceHeaderSubtitle: string | null;
-  isWorkspaceHeaderSubtitleDistinct: boolean;
-  isGitCheckout: boolean;
-  currentBranchName: string | null;
-}
-
-function buildWorkspaceHeaderCheckoutState(input: {
-  isCheckoutStatusLoading: boolean;
-  isError: boolean;
-  data: CheckoutStatusPayload | undefined;
-}): WorkspaceHeaderCheckoutState {
-  if (input.isCheckoutStatusLoading) {
-    return { kind: "pending" };
-  }
-  if (input.isError || !input.data) {
-    return { kind: "error" };
-  }
-  return {
-    kind: "ready",
-    checkout: {
-      isGit: input.data.isGit,
-      currentBranch: input.data.currentBranch,
-    },
-  };
-}
-
-function deriveWorkspaceHeaderFields(input: {
-  workspace: WorkspaceDescriptor | null;
-  checkoutState: WorkspaceHeaderCheckoutState;
-}): WorkspaceHeaderFields {
-  const renderState = resolveWorkspaceHeaderRenderState(input);
-  if (renderState.kind !== "ready") {
-    return {
-      isWorkspaceHeaderLoading: true,
-      workspaceHeaderTitle: "",
-      workspaceHeaderSubtitle: null,
-      isWorkspaceHeaderSubtitleDistinct: false,
-      isGitCheckout: false,
-      currentBranchName: null,
-    };
-  }
-  return {
-    isWorkspaceHeaderLoading: false,
-    workspaceHeaderTitle: renderState.title,
-    workspaceHeaderSubtitle: renderState.subtitle,
-    isWorkspaceHeaderSubtitleDistinct: renderState.isSubtitleDistinct,
-    isGitCheckout: renderState.isGitCheckout,
-    currentBranchName: renderState.currentBranchName,
-  };
-}
-
 function WorkspacePanelSurface({
   launcher,
   children,
@@ -674,13 +493,6 @@ function resolveCompactHeaderLayout(input: {
   return { header: input.header, floating: floatsHeaderOverContent(input.activeTab) };
 }
 
-function shouldShowWorkspaceScreenHeader(input: {
-  isFocusModeEnabled: boolean;
-  isMobile: boolean;
-}): boolean {
-  return !input.isFocusModeEnabled || input.isMobile;
-}
-
 function useLastMainPane(input: {
   workspaceKey: string;
   layout: WorkspaceLayout | null;
@@ -745,7 +557,6 @@ function WorkspaceScreenContent({
   } = workspace;
   const { t } = useTranslation();
   const centerChrome = useCenterChromeLayout();
-  const workspaceActionsInBar = centerChrome.actionsPlacement === "vertical-bar";
   const toast = useToast();
   const isMobile = useIsCompactFormFactor();
   const canRenderDesktopPaneSplits = supportsDesktopPaneSplits();
@@ -765,13 +576,11 @@ function WorkspaceScreenContent({
   const workspaceDirectory = getWorkspaceDirectory(workspaceDescriptor);
   const isMissingWorkspaceDirectory = isWorkspaceDirectoryMissing(workspaceDescriptor);
   const { openImportSheet, openRenameTab } = model.dialogs;
-  const canOpenImportSheet = [client, isConnected, workspaceDirectory].every(Boolean);
 
   const panelRevisions = useWorkspaceLayoutStore(
     (state) => state.panelRevisionByWorkspace[workspaceKey],
   );
   const scriptOperations = useSyncExternalStore(model.scripts.subscribe, model.scripts.getSnapshot);
-  const viewScriptTerminal = model.scripts.viewTerminal;
   const terminals = useWorkspaceTerminals({
     client,
     isConnected,
@@ -788,12 +597,6 @@ function WorkspaceScreenContent({
     model.terminals.getSnapshot,
   );
   const isTerminalCreateActive = terminalCreate.tag !== "idle";
-  const scriptActions = useWorkspaceScriptActions({
-    operations: model.scripts,
-    operationsState: scriptOperations,
-    client,
-    serverId: normalizedServerId,
-  });
 
   const { checkoutQuery, isCheckoutStatusLoading } = useWorkspaceCheckoutStatus({
     client,
@@ -804,22 +607,19 @@ function WorkspaceScreenContent({
     workspaceDirectory,
   });
   const agentsHydratedForTabs = useAgentsHydratedForTabs(workspace);
-  const workspaceHeaderCheckoutState = buildWorkspaceHeaderCheckoutState({
-    isCheckoutStatusLoading,
-    isError: checkoutQuery.isError,
-    data: checkoutQuery.data,
-  });
-  const {
-    isWorkspaceHeaderLoading,
-    workspaceHeaderTitle,
-    workspaceHeaderSubtitle,
-    isWorkspaceHeaderSubtitleDistinct,
-    isGitCheckout,
-    currentBranchName,
-  } = deriveWorkspaceHeaderFields({
-    workspace: workspaceDescriptor,
-    checkoutState: workspaceHeaderCheckoutState,
-  });
+  const headerFields = useMemo(
+    () =>
+      deriveWorkspaceHeaderFields({
+        workspace: workspaceDescriptor,
+        checkoutStatus: {
+          isLoading: isCheckoutStatusLoading,
+          isError: checkoutQuery.isError,
+          data: checkoutQuery.data,
+        },
+      }),
+    [workspaceDescriptor, isCheckoutStatusLoading, checkoutQuery.isError, checkoutQuery.data],
+  );
+  const { isGitCheckout, currentBranchName } = headerFields;
   const isExplorerSidebarShowing = useIsExplorerSidebarOpen({
     isCompact: isMobile,
     workspaceKey,
@@ -885,7 +685,6 @@ function WorkspaceScreenContent({
   const [effectiveHoveredCloseTabKey, setHoveredCloseTabKey] = useHoveredCloseTabKey(uiTabs);
 
   const activeTabKey = useMemo(() => activeTabId ?? "", [activeTabId]);
-  const canReopenClosedTab = useCanReopenClosedWorkspaceTab(workspaceKey);
 
   const fileActions = useWorkspaceFileActions({
     workspace,
@@ -941,19 +740,6 @@ function WorkspaceScreenContent({
   }, [commands, normalizedWorkspaceId]);
 
   const activeTabDescriptor = useMemo(() => activeTab?.descriptor ?? null, [activeTab]);
-  const activeFileFields = getWorkspaceFileLocationFields(activeTabDescriptor);
-  const activeFilePath = activeFileFields.path;
-  const activeFileLineStart = activeFileFields.lineStart;
-  const activeFileLineEnd = activeFileFields.lineEnd;
-  const activeFileLocation = useMemo<WorkspaceFileLocation | null>(
-    () =>
-      buildWorkspaceFileLocation({
-        path: activeFilePath,
-        lineStart: activeFileLineStart,
-        lineEnd: activeFileLineEnd,
-      }),
-    [activeFileLineEnd, activeFileLineStart, activeFilePath],
-  );
   const shouldRenderDesktopPaneFallback = layoutMode === "single-pane";
   const buildPaneContentModel = useCallback(
     (input: {
@@ -1155,64 +941,6 @@ function WorkspaceScreenContent({
     expanded: isExplorerSidebarShowing,
     onToggle: handleToggleExplorerSidebar,
   });
-  const headerRight = useMemo(
-    () => (
-      <View
-        style={[styles.headerRight, isMobile ? styles.headerRightCompact : styles.headerRightWide]}
-      >
-        {workspaceActionsInBar ? null : <HostRefusalHeaderButton serverId={normalizedServerId} />}
-        <PluginHeaderButtons serverId={normalizedServerId} workspaceId={normalizedWorkspaceId} />
-        {workspaceDescriptor && workspaceDescriptor.scripts.length > 0 ? (
-          <WorkspaceScriptsButton
-            actions={scriptActions}
-            scripts={workspaceDescriptor.scripts}
-            liveTerminalIds={liveTerminalIds}
-            onViewTerminal={viewScriptTerminal}
-            onOpenUrlInBrowserTab={commands.create.browserUrl}
-            hideLabels
-          />
-        ) : null}
-        {workspaceDirectory ? (
-          <WorkspaceOpenInEditorButton
-            serverId={normalizedServerId}
-            cwd={workspaceDirectory}
-            projectId={workspaceDescriptor?.projectId ?? null}
-            activeFile={activeFileLocation}
-            hideLabels
-          />
-        ) : null}
-        {workspaceDirectory ? (
-          <>
-            <WorkspaceGitActions
-              serverId={normalizedServerId}
-              workspaceId={normalizedWorkspaceId}
-              cwd={workspaceDirectory}
-            />
-            {workspaceActionsInBar ? null : explorerControls.headerAction}
-          </>
-        ) : null}
-      </View>
-    ),
-    [
-      commands,
-      workspaceDescriptor,
-      normalizedServerId,
-      normalizedWorkspaceId,
-      workspaceDirectory,
-      activeFileLocation,
-      liveTerminalIds,
-      scriptActions,
-      viewScriptTerminal,
-      explorerControls.headerAction,
-      workspaceActionsInBar,
-      isMobile,
-    ],
-  );
-
-  const showScreenHeader = useMemo(
-    () => shouldShowWorkspaceScreenHeader({ isFocusModeEnabled, isMobile }),
-    [isFocusModeEnabled, isMobile],
-  );
   const showCreateBrowserTab = commands.create.isBrowserSupported();
   const newTabLauncher = useMemo<NewTabLauncher>(
     () => ({
@@ -1226,173 +954,72 @@ function WorkspaceScreenContent({
   );
   const focusedPaneIdOrUndefined = useMemo(() => focusedPaneId ?? undefined, [focusedPaneId]);
   const workspaceFloatingPanelPortalHostName = `${WORKSPACE_FLOATING_PANEL_PORTAL_HOST_PREFIX}:${workspaceKey}`;
-  const renderWorkspaceScreenHeader = useCallback(
-    () =>
-      showScreenHeader ? (
-        <ScreenHeader
-          left={
-            <>
-              <SidebarMenuToggle />
-              <WorkspaceHeaderTitleBar
-                isLoading={isWorkspaceHeaderLoading}
-                title={workspaceHeaderTitle}
-                subtitle={workspaceHeaderSubtitle}
-                isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
-                currentBranchName={currentBranchName}
-                workspace={workspace}
-                showWorkspaceSetup={showWorkspaceSetup}
-                importAgentDisabled={!canOpenImportSheet}
-                copyPathDisabled={!workspaceDirectory}
-                onOpenImportSheet={openImportSheet}
-                onCopyWorkspacePath={commands.copy.workspacePath}
-                onCopyBranchName={commands.copy.branchName}
-                onOpenSetupTab={handleOpenSetupTab}
-              />
-            </>
-          }
-          right={headerRight}
-        />
-      ) : null,
+  const renderMainHeader = useCallback(
+    () => (
+      <WorkspaceHeader
+        fields={headerFields}
+        activeTab={activeTabDescriptor}
+        liveTerminalIds={liveTerminalIds}
+        explorerAction={explorerControls.headerAction}
+        showWorkspaceSetup={showWorkspaceSetup}
+        onOpenSetupTab={handleOpenSetupTab}
+      />
+    ),
     [
-      commands,
-      canOpenImportSheet,
-      currentBranchName,
-      handleOpenSetupTab,
-      headerRight,
-      isWorkspaceHeaderLoading,
-      workspace,
-      openImportSheet,
-      showScreenHeader,
-      showWorkspaceSetup,
-      workspaceDirectory,
-      workspaceHeaderSubtitle,
-      workspaceHeaderTitle,
-      isWorkspaceHeaderSubtitleDistinct,
-    ],
-  );
-  const compactHeaderScripts = useMemo(
-    () => ({
-      actions: scriptActions,
-      scripts: workspaceScripts,
+      headerFields,
+      activeTabDescriptor,
       liveTerminalIds,
-      onViewTerminal: viewScriptTerminal,
-      onOpenUrlInBrowserTab: commands.create.browserUrl,
-    }),
-    [commands, workspaceScripts, liveTerminalIds, scriptActions, viewScriptTerminal],
-  );
-  const renderWorkspaceTabSwitcher = useCallback(
-    ({
-      tabs: headerTabs,
-      activeTabKey: headerActiveTabKey,
-      actions,
-    }: WorkspaceCompactHeaderTabs) => {
-      return (
-        <MobileWorkspaceTabSwitcher
-          paneId={actions.pane?.id}
-          tabs={headerTabs}
-          activeTabKey={headerActiveTabKey}
-          workspace={workspace}
-          onSelectSwitcherTab={commands.tabs.reveal}
-          createTerminalDisabled={isTerminalCreateActive}
-          onCreateDraftTab={commands.create.draft}
-          onCreateTerminal={commands.create.terminal}
-          onCopyResumeCommand={commands.copy.resumeCommand}
-          onCopyAgentId={commands.copy.agentId}
-          onCopyTerminalId={commands.copy.terminalId}
-          onReloadAgent={handleReloadAgent}
-          onRenameTab={openRenameTab}
-          onCloseTab={commands.tabs.close}
-          onCloseTabsAbove={actions.closeAbove}
-          onCloseTabsBelow={actions.closeBelow}
-          onCloseOtherTabs={actions.closeOthers}
-        />
-      );
-    },
-    [workspace, commands, isTerminalCreateActive, handleReloadAgent, openRenameTab],
-  );
-  // Without a pane's tabs (above a split) the header carries workspace controls only: split panes
-  // keep their tab rails.
-  const renderCompactWorkspaceHeader = useCallback(
-    (paneTabs: WorkspaceCompactHeaderTabs | null, actionsOnly = false) => {
-      const tabSwitcher = paneTabs ? renderWorkspaceTabSwitcher(paneTabs) : null;
-      return (
-        <CompactWorkspaceHeader
-          headerVariant={actionsOnly ? "full" : "compact"}
-          isRouteFocused={isRouteFocused}
-          isCompact={isMobile}
-          tabSwitcher={tabSwitcher}
-          inDesktopTitlebar={explorerControls.inDesktopTitlebar}
-          explorerAction={explorerControls.compactAction}
-          isLoading={isWorkspaceHeaderLoading}
-          title={workspaceHeaderTitle}
-          subtitle={workspaceHeaderSubtitle}
-          isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
-          serverId={normalizedServerId}
-        >
-          <WorkspaceHeaderMenuMobile
-            pane={paneTabs?.actions.pane}
-            onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
-            workspace={workspace}
-            scripts={compactHeaderScripts}
-            currentBranchName={currentBranchName}
-            showWorkspaceSetup={showWorkspaceSetup}
-            showCreateBrowserTab={showCreateBrowserTab}
-            createTerminalDisabled={isTerminalCreateActive}
-            canReopenClosedTab={canReopenClosedTab}
-            onReopenClosedTab={commands.tabs.reopenClosed}
-            importAgentDisabled={!canOpenImportSheet}
-            copyPathDisabled={!workspaceDirectory}
-            onCreateTerminal={commands.create.terminal}
-            onCreateBrowser={commands.create.browser}
-            onOpenImportSheet={openImportSheet}
-            onCopyWorkspacePath={commands.copy.workspacePath}
-            onCopyBranchName={commands.copy.branchName}
-            onOpenSetupTab={handleOpenSetupTab}
-          />
-        </CompactWorkspaceHeader>
-      );
-    },
-    [
-      renderWorkspaceTabSwitcher,
-      explorerControls.inDesktopTitlebar,
-      explorerControls.compactAction,
-      isFocusModeEnabled,
-      toggleFocusMode,
-      canOpenImportSheet,
-      canReopenClosedTab,
-      compactHeaderScripts,
-      isTerminalCreateActive,
-      currentBranchName,
-      handleOpenSetupTab,
-      commands,
-      isMobile,
-      isRouteFocused,
-      isWorkspaceHeaderLoading,
-      isWorkspaceHeaderSubtitleDistinct,
-      normalizedServerId,
-      workspace,
-      openImportSheet,
-      showCreateBrowserTab,
+      explorerControls.headerAction,
       showWorkspaceSetup,
-      workspaceDirectory,
-      workspaceHeaderSubtitle,
-      workspaceHeaderTitle,
+      handleOpenSetupTab,
     ],
   );
-  const workspaceCompactHeaderTabs = {
-    tabs,
-    activeTabKey,
-    actions: {
-      closeAbove: commands.tabs.closeToLeft,
-      closeBelow: commands.tabs.closeToRight,
-      closeOthers: commands.tabs.closeOthers,
-    },
-  };
-  const compactWorkspaceHeader = renderCompactWorkspaceHeader(workspaceCompactHeaderTabs);
-  const centerColumnCompactHeader = compactWorkspaceHeader;
-  const fullWorkspaceActions = renderCompactWorkspaceHeader(workspaceCompactHeaderTabs, true);
+  const renderCompactHeader = useCallback(
+    (
+      paneTabs: WorkspaceCompactHeaderTabs | null,
+      headerVariant: "compact" | "full" = "compact",
+    ) => (
+      <WorkspaceCompactHeader
+        headerVariant={headerVariant}
+        isFocused={isRouteFocused}
+        fields={headerFields}
+        paneTabs={paneTabs}
+        liveTerminalIds={liveTerminalIds}
+        createTerminalDisabled={isTerminalCreateActive}
+        explorerAction={explorerControls.compactAction}
+        inDesktopTitlebar={explorerControls.inDesktopTitlebar}
+        showWorkspaceSetup={showWorkspaceSetup}
+        onOpenSetupTab={handleOpenSetupTab}
+        onReloadAgent={handleReloadAgent}
+      />
+    ),
+    [
+      isRouteFocused,
+      headerFields,
+      liveTerminalIds,
+      isTerminalCreateActive,
+      explorerControls.compactAction,
+      explorerControls.inDesktopTitlebar,
+      showWorkspaceSetup,
+      handleOpenSetupTab,
+      handleReloadAgent,
+    ],
+  );
+  const focusedPaneHeaderTabs = useMemo<WorkspaceCompactHeaderTabs>(
+    () => ({
+      tabs,
+      activeTabKey,
+      actions: {
+        closeAbove: commands.tabs.closeToLeft,
+        closeBelow: commands.tabs.closeToRight,
+        closeOthers: commands.tabs.closeOthers,
+      },
+    }),
+    [tabs, activeTabKey, commands],
+  );
+  const compactHeader = renderCompactHeader(focusedPaneHeaderTabs);
   const compactHeaderLayout = resolveCompactHeaderLayout({
-    header: compactWorkspaceHeader,
+    header: compactHeader,
     activeTab: activeTabDescriptor,
     composerFullscreen: useComposerTabFullscreen(workspaceKey, activeTabId),
   });
@@ -1404,8 +1031,8 @@ function WorkspaceScreenContent({
     return (
       <SplitContainer
         layout={workspaceLayout}
-        renderMainHeader={renderWorkspaceScreenHeader}
-        renderCompactHeader={renderCompactWorkspaceHeader}
+        renderMainHeader={renderMainHeader}
+        renderCompactHeader={renderCompactHeader}
         focusModeEnabled={desktopFocusModeEnabled}
         compact={isMobile}
         hideCompactHeader={hideCompactSplitHeader}
@@ -1429,8 +1056,8 @@ function WorkspaceScreenContent({
     canRenderDesktopPaneSplits,
     workspaceLayout,
     isMissingWorkspaceDirectory,
-    renderWorkspaceScreenHeader,
-    renderCompactWorkspaceHeader,
+    renderMainHeader,
+    renderCompactHeader,
     desktopFocusModeEnabled,
     isMobile,
     hideCompactSplitHeader,
@@ -1471,15 +1098,13 @@ function WorkspaceScreenContent({
     desktopFocusModeEnabled,
     compactHeaderFloating: compactHeaderLayout.floating,
   });
-  const workspaceScreenHeader =
-    centerColumnChromeState.headerMode === "adaptive" ? renderWorkspaceScreenHeader() : null;
   const centerColumnHeader = useMemo(() => {
     if (centerColumnChromeState.headerMode === "none") return null;
     if (centerColumnChromeState.headerMode === "compact") return compactHeaderLayout.header;
     return (
-      <AdaptiveWorkspaceChrome compactHeader={centerColumnCompactHeader}>
-        {fullWorkspaceActions}
-        {workspaceScreenHeader}
+      <AdaptiveWorkspaceChrome compactHeader={compactHeader}>
+        {renderCompactHeader(focusedPaneHeaderTabs, "full")}
+        {renderMainHeader()}
 
         {shouldRenderDesktopPaneFallback ? (
           <NewTabLauncherProvider value={newTabLauncher}>
@@ -1513,9 +1138,10 @@ function WorkspaceScreenContent({
   }, [
     centerColumnChromeState.headerMode,
     compactHeaderLayout.header,
-    centerColumnCompactHeader,
-    fullWorkspaceActions,
-    workspaceScreenHeader,
+    compactHeader,
+    renderCompactHeader,
+    focusedPaneHeaderTabs,
+    renderMainHeader,
     shouldRenderDesktopPaneFallback,
     newTabLauncher,
     focusedPaneIdOrUndefined,
@@ -1765,66 +1391,6 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     alignItems: "stretch",
   },
-  headerTitleContainer: {
-    flex: 1,
-    flexShrink: 1,
-    minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    overflow: "hidden",
-  },
-  headerTitleContainerCompact: {
-    gap: theme.spacing[1],
-  },
-  headerTitleContainerWide: {
-    gap: theme.spacing[2],
-  },
-  headerTitleTextGroup: {
-    minWidth: 0,
-    overflow: "hidden",
-    flexShrink: 1,
-    justifyContent: "flex-start",
-  },
-  headerTitleTextGroupCompact: {
-    flexGrow: 1,
-    flexDirection: "column",
-    alignItems: "stretch",
-    gap: 0,
-  },
-  headerTitleTextGroupWide: {
-    flexGrow: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  headerTitleSkeleton: {
-    width: 220,
-    maxWidth: "100%",
-    height: 22,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface3,
-    opacity: 0.25,
-  },
-  headerRight: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  headerRightCompact: {
-    gap: theme.spacing[1],
-  },
-  headerRightWide: {
-    gap: theme.spacing[2],
-  },
-  compactHeaderMenuCluster: {
-    flexDirection: "row",
-    alignItems: "center",
-  },
-  compactHeaderMenuClusterCompact: {
-    gap: 0,
-  },
-  compactHeaderMenuClusterWide: {
-    gap: theme.spacing[2],
-  },
   newTabActions: {
     flexDirection: "row",
     alignItems: "center",
@@ -1853,10 +1419,6 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   newTabTooltipShortcut: {},
-  headerMenuProfileIconWrapper: {
-    width: 16,
-    height: 16,
-  },
   tabsContainer: {
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
