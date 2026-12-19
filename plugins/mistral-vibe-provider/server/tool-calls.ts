@@ -15,11 +15,6 @@ const shellOutputSchema = z.object({
   output: z.string().optional(),
 });
 
-// Track source content array references already merged into `previous` so non-content
-// updates (where ACP's snapshot keeps the previous source.content reference) do not re-append
-// the final streamed chunk.
-const seenSourceContents = new WeakSet<object>();
-
 function extractTextContent(content: AcpToolCallSnapshot["content"]): string | undefined {
   if (!Array.isArray(content)) return undefined;
   let combined = "";
@@ -62,13 +57,11 @@ export function mapToolCall(
   const previousText = extractTextContent(context.previous?.content);
   const transcript = shellOutputTranscript(toolCall.output);
   if (transcript !== undefined && transcript.length > 0) {
-    if (Array.isArray(toolCall.content)) seenSourceContents.add(toolCall.content);
     return { ...toolCall, content: wrapTextContent(transcript) };
   }
 
   let nextText = previousText;
-  if (Array.isArray(toolCall.content) && !seenSourceContents.has(toolCall.content)) {
-    seenSourceContents.add(toolCall.content);
+  if (context.contentUpdated) {
     const chunkText = extractTextContent(toolCall.content);
     if (chunkText !== undefined) {
       nextText = previousText === undefined ? chunkText : `${previousText}${chunkText}`;

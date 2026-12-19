@@ -288,11 +288,15 @@ describe("createMistralVibeProvider", () => {
           event.type === "session.ready",
       );
 
-      const commandsEvent = await waitForEvent(
-        events,
-        (event): event is Extract<ProviderEvent, { type: "session.commands" }> =>
-          event.type === "session.commands",
-      );
+      const commandsIndex = events.findIndex((event) => event.type === "session.commands");
+      const readyIndex = events.findIndex((event) => event.type === "session.ready");
+      expect(commandsIndex).toBeGreaterThanOrEqual(0);
+      expect(readyIndex).toBeGreaterThan(commandsIndex);
+
+      const commandsEvent = events[commandsIndex];
+      if (!commandsEvent || commandsEvent.type !== "session.commands") {
+        throw new Error("Expected session.commands event");
+      }
       expect(commandsEvent.commands).toEqual([
         { name: "compact", description: "Compact conversation", kind: "command" },
         { name: "help", description: "Show help", kind: "command" },
@@ -396,7 +400,12 @@ describe("createMistralVibeProvider", () => {
                 kind: "execute",
                 status: "completed",
                 content: null,
-                rawOutput: { stdout: "line1\\nline2\\n", stderr: "", output: "line1\\nline2\\n", truncated: false },
+                rawOutput: {
+                  stdout: "final transcript\\n",
+                  stderr: "",
+                  output: "final transcript\\n",
+                  truncated: false,
+                },
               },
             },
           });
@@ -464,7 +473,7 @@ describe("createMistralVibeProvider", () => {
         { status: "running", output: "line1\n" },
         { status: "running", output: "line1\nline2\n" },
         { status: "running", output: "line1\nline2\n" },
-        { status: "completed", output: "line1\nline2\n" },
+        { status: "completed", output: "final transcript\n" },
       ]);
     } finally {
       await connection.close();

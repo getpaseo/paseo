@@ -2465,7 +2465,7 @@ lines.on("line", (line) => {
           currentValue: "devstral-2",
           options: [
             { value: "devstral-2", name: "Devstral 2", description: "mistral/devstral-2", _meta: { thinking_levels: ["low", "high"] } },
-            { value: "devstral-small", name: "Devstral Small", _meta: { thinking_levels: ["off", "high"] } },
+            { group: "Small", options: [{ value: "devstral-small", name: "Devstral Small", _meta: { thinking_levels: ["off", "high"] } }] },
           ],
         },
       ],
@@ -11694,5 +11694,154 @@ describe("runAcpProvider MCP tool identity", () => {
 
     expect(row).toMatchObject({ item: { name: "vendor.ping", mcp: presented } });
     expect(permission).toMatchObject({ request: { name: "vendor.ping", mcp: presented } });
+  });
+});
+
+describe("runAcpProvider modeMetadata and toolCall contentUpdated", () => {
+  it("decorates modes in discovery and session config and changes cache keys per modeMetadata table", async () => {
+    const launch = { command: "/usr/bin/agent", args: ["acp"], env: { A: "1" } };
+    const bare = runAcpProvider({ id: "mode-meta", label: "Mode Meta", command: ["agent", "acp"] });
+    const tableA = {
+      ask: { permissionTier: "safe" as const, icon: "Shield" as const },
+    };
+    const tableB = {
+      ask: { permissionTier: "moderate" as const, icon: "ShieldPlus" as const },
+    };
+    const baseKey = await bare.getCatalogCacheKey!({ scope: "global", launch });
+    const keyA = await runAcpProvider({
+      id: "mode-meta",
+      label: "Mode Meta",
+      command: ["agent", "acp"],
+      acpOptions: { modeMetadata: tableA },
+    }).getCatalogCacheKey!({ scope: "global", launch });
+    const keyB = await runAcpProvider({
+      id: "mode-meta",
+      label: "Mode Meta",
+      command: ["agent", "acp"],
+      acpOptions: { modeMetadata: tableB },
+    }).getCatalogCacheKey!({ scope: "global", launch });
+
+    expect(keyA).toBeDefined();
+    expect(keyB).toBeDefined();
+    expect(keyA).not.toBe(baseKey);
+    expect(keyB).not.toBe(baseKey);
+    expect(keyA).not.toBe(keyB);
+
+    const harness = connectorHarness({
+      configOptions: [
+        {
+          id: "mode",
+          name: "Mode",
+          category: "mode",
+          type: "select",
+          currentValue: "ask",
+          options: [{ value: "ask", name: "Ask" }],
+        },
+      ],
+    });
+    const registration = runAcpProvider({
+      id: "mode-meta",
+      label: "Mode Meta",
+      connector: harness.connector,
+      acpOptions: { modeMetadata: tableA },
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["session.configure"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send({ type: "catalog", requestId: "cat-1" });
+      const catalogEvent = await waitForEvent(
+        events,
+        (event): event is Extract<ProviderEvent, { type: "catalog" }> => event.type === "catalog",
+      );
+      expect(catalogEvent.catalog.modes).toContainEqual(
+        expect.objectContaining({ id: "ask", permissionTier: "safe", icon: "Shield" }),
+      );
+
+      await connection.send(openInput());
+      const configEvent = await waitForEvent(
+        events,
+        (event): event is Extract<ProviderEvent, { type: "session.config" }> =>
+          event.type === "session.config",
+      );
+      expect(configEvent.config.modes).toContainEqual(
+        expect.objectContaining({ id: "ask", permissionTier: "safe", icon: "Shield" }),
+      );
+    } finally {
+      await connection.close();
+    }
+  });
+
+  it("sets context.contentUpdated only when the incoming ACP tool update supplies content", async () => {
+    const contentFlags: Array<boolean | undefined> = [];
+    const harness = connectorHarness();
+    const registration = runAcpProvider({
+      id: "tool-content-flag",
+      label: "Tool Content Flag",
+      connector: harness.connector,
+      transformers: [
+        {
+          toolCall(snapshot, context) {
+            contentFlags.push(context.contentUpdated);
+            return snapshot;
+          },
+        },
+      ],
+    });
+    const connection = await registration.connect({
+      versions: [1],
+      capabilities: ["prompt.message"],
+    });
+    const events: ProviderEvent[] = [];
+    connection.onEvent((event) => events.push(event));
+    try {
+      await connection.send(openInput());
+      await waitForEvent(events, (event) => event.type === "session.ready");
+      const agent = harness.instances[1]!;
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "bash-1",
+          title: "bash",
+          kind: "execute",
+          status: "in_progress",
+          content: [{ type: "content", content: { type: "text", text: "first\n" } }],
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bash-1",
+          kind: "execute",
+          status: "in_progress",
+          title: "Still running",
+        },
+      });
+      agent.notify("session/update", {
+        sessionId: "connector-session",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "bash-1",
+          kind: "execute",
+          status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "done\n" } }],
+        },
+      });
+      await waitForEvent(
+        events,
+        (event) =>
+          event.type === "timeline.item" &&
+          event.item.type === "tool_call" &&
+          event.item.status === "completed",
+      );
+      expect(contentFlags).toEqual([true, false, true]);
+    } finally {
+      await connection.close();
+    }
   });
 });

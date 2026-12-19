@@ -8,6 +8,7 @@ import {
   parseConfigText,
 } from "./daemon-config-layout.js";
 
+import { BUNDLED_FORMER_ACP_PROVIDERS } from "./agent/former-acp-providers.js";
 import {
   AgentProviderRuntimeSettingsMapSchema,
   migrateProviderSettings,
@@ -214,19 +215,6 @@ function isLegacyProviderEntry(value: unknown): boolean {
 
   return typeof (command as Record<string, unknown>).mode === "string";
 }
-
-// Catalog providers that moved from `extends: "acp"` to a bundled plugin with the same ID.
-const BUNDLED_FORMER_ACP_PROVIDERS: ReadonlyArray<{
-  id: string;
-  defaultCommand: readonly string[];
-}> = [
-  // COMPAT(gooseProvider): added in v0.17.0, remove after 2027-05-20 once legacy configs have migrated.
-  { id: "goose", defaultCommand: ["goose", "acp"] },
-  // COMPAT(hermesProvider): added in v0.17.4, remove after 2027-05-23 once legacy configs have migrated.
-  { id: "hermes", defaultCommand: ["hermes", "acp"] },
-  // COMPAT(mistralVibeProvider): added in v0.22.0, remove after 2027-12-19 once legacy configs have migrated.
-  { id: "mistral-vibe", defaultCommand: ["vibe-acp"] },
-];
 
 function normalizeAgentProviders(value: unknown): unknown {
   if (!isConfigRecord(value)) return value;

@@ -1,7 +1,9 @@
-import { createHash } from "node:crypto";
-import { runAcpProvider, type AcpTransformer } from "@getpaseo/plugin/server/acp";
+import {
+  runAcpProvider,
+  type AcpModeMetadata,
+  type AcpTransformer,
+} from "@getpaseo/plugin/server/acp";
 import type {
-  ProviderMode,
   ProviderModel,
   ProviderRegistration,
   ProviderThinkingOption,
@@ -26,30 +28,17 @@ const builtInCommands = new Set([
   "usage",
 ]);
 
-type NativeModeMetadata = Pick<
-  ProviderMode,
-  "permissionTier" | "colorTier" | "icon" | "isUnattended"
->;
-
-const nativeModeMetadata = new Map<string, NativeModeMetadata>([
-  ["ask", { permissionTier: "safe", colorTier: "safe", icon: "Shield" }],
-  ["accept-edits", { permissionTier: "moderate", colorTier: "moderate", icon: "ShieldPlus" }],
-  ["smart-approve", { permissionTier: "moderate", colorTier: "moderate", icon: "ShieldCheck" }],
-  [
-    "auto-approve",
-    {
-      permissionTier: "dangerous",
-      colorTier: "dangerous",
-      isUnattended: true,
-      icon: "ShieldOff",
-    },
-  ],
-]);
-
-const modeMetadataFingerprint = createHash("sha256")
-  .update(JSON.stringify([...nativeModeMetadata.entries()]))
-  .digest("hex")
-  .slice(0, 12);
+const modeMetadata: Readonly<Record<string, AcpModeMetadata>> = {
+  ask: { permissionTier: "safe", colorTier: "safe", icon: "Shield" },
+  "accept-edits": { permissionTier: "moderate", colorTier: "moderate", icon: "ShieldPlus" },
+  "smart-approve": { permissionTier: "moderate", colorTier: "moderate", icon: "ShieldCheck" },
+  "auto-approve": {
+    permissionTier: "dangerous",
+    colorTier: "dangerous",
+    isUnattended: true,
+    icon: "ShieldOff",
+  },
+};
 
 const vibeModelMetadataSchema = z.object({
   thinking_levels: z.array(z.string().min(1)).optional(),
@@ -57,13 +46,6 @@ const vibeModelMetadataSchema = z.object({
 
 function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
-}
-
-function decorateModes(modes: readonly ProviderMode[]): ProviderMode[] {
-  return modes.map((mode) => {
-    const metadata = nativeModeMetadata.get(mode.id);
-    return metadata ? { ...mode, ...metadata } : mode;
-  });
 }
 
 function decorateModelThinking(
@@ -100,7 +82,6 @@ const mistralVibe: AcpTransformer = {
   discover(catalog) {
     return {
       ...catalog,
-      modes: decorateModes(catalog.modes),
       models: catalog.models.map((model) =>
         decorateModelThinking(model, catalog.defaultThinkingOption),
       ),
@@ -109,7 +90,6 @@ const mistralVibe: AcpTransformer = {
   config(state) {
     return {
       ...state,
-      modes: decorateModes(state.modes),
       models: state.models.map((model) => decorateModelThinking(model, state.thinkingOption)),
     };
   },
@@ -120,7 +100,7 @@ const mistralVibe: AcpTransformer = {
 };
 
 export function createMistralVibeProvider(): ProviderRegistration {
-  const provider = runAcpProvider({
+  return runAcpProvider({
     id: "mistral-vibe",
     label: "Mistral Vibe",
     description: "Mistral's open-source coding assistant",
@@ -128,15 +108,8 @@ export function createMistralVibeProvider(): ProviderRegistration {
     command: ["vibe-acp"],
     acpOptions: {
       waitForInitialCommands: true,
+      modeMetadata,
     },
     transformers: [mistralVibe],
   });
-  return {
-    ...provider,
-    // Invalidate on-demand disk catalogs automatically when mode metadata changes.
-    async getCatalogCacheKey(options) {
-      const key = await provider.getCatalogCacheKey?.(options);
-      return key && `mode-metadata:${modeMetadataFingerprint}:${key}`;
-    },
-  };
 }

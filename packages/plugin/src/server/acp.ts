@@ -104,7 +104,14 @@ export interface AcpOptions {
     nativeMode: string;
     default?: boolean;
   };
+  /**
+   * Per-mode metadata (permission tier, icon, unattended flag, color tier) applied to
+   * discovered catalogs and session config updates, folded into the default catalog cache key.
+   */
+  modeMetadata?: Readonly<Record<string, AcpModeMetadata>>;
 }
+
+export type AcpModeMetadata = Partial<Omit<ProviderMode, "id">>;
 
 export interface AcpContext {
   sessionId: string;
@@ -150,6 +157,8 @@ export interface AcpToolCallContext extends AcpContext {
   mcpServerNames?: readonly string[];
   /** The call as Paseo last presented it, after every transformer. Absent on its first update. */
   previous?: AcpToolCallSnapshot;
+  /** True when the incoming ACP update supplied a `content` array rather than reusing prior content. */
+  contentUpdated?: boolean;
 }
 
 export interface AcpToolCallTimelineResult {
@@ -269,12 +278,32 @@ export interface AcpTransformer {
   ): { state: "failed"; error: ProviderError } | null | undefined;
 }
 
-function buildDefaultAcpCatalogCacheKey(options: ProviderCatalogOptions): string {
-  if (!options.launch) return "acp:connector";
+function modeMetadataCacheInput(acpOptions?: AcpOptions): unknown {
+  const modeEntries = acpOptions?.modeMetadata
+    ? Object.entries(acpOptions.modeMetadata).sort(([a], [b]) => a.localeCompare(b))
+    : undefined;
+  const autoAccept = acpOptions?.autoAcceptMode?.mode;
+  if (!modeEntries && !autoAccept) return undefined;
+  return { modeMetadata: modeEntries, autoAccept };
+}
+
+function buildDefaultAcpCatalogCacheKey(
+  options: ProviderCatalogOptions,
+  acpOptions?: AcpOptions,
+): string {
+  const modeInput = modeMetadataCacheInput(acpOptions);
+  if (!options.launch) {
+    return modeInput
+      ? createHash("sha256")
+          .update(JSON.stringify(["acp:connector/1", modeInput]))
+          .digest("hex")
+      : "acp:connector";
+  }
   const env = Object.entries(options.launch.env).sort(([a], [b]) => a.localeCompare(b));
-  return createHash("sha256")
-    .update(JSON.stringify(["acp:global/1", options.launch.command, options.launch.args, env]))
-    .digest("hex");
+  const payload = modeInput
+    ? ["acp:global/1", options.launch.command, options.launch.args, env, modeInput]
+    : ["acp:global/1", options.launch.command, options.launch.args, env];
+  return createHash("sha256").update(JSON.stringify(payload)).digest("hex");
 }
 
 export function runAcpProvider(options: RunAcpProviderOptions): ProviderRegistration {
@@ -306,7 +335,7 @@ export function runAcpProvider(options: RunAcpProviderOptions): ProviderRegistra
                 throw new Error(`Not a directory: ${catalogOptions.cwd}`);
               }
             }
-            return buildDefaultAcpCatalogCacheKey(catalogOptions);
+            return buildDefaultAcpCatalogCacheKey(catalogOptions, options.acpOptions);
           },
         }),
     // Each command-based session spawns its own process, so it can run behind that session's wrap.
