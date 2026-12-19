@@ -1023,11 +1023,21 @@ describe("ProjectConfigStore observation and projection", () => {
   it("resumes reporting edits when a missing workspace returns", async () => {
     const root = join(makeRoot(), "workspace");
     const observer = new FileObserver();
-    const store = makeStore(observer);
+    let watchError: unknown;
+    const store = new ProjectConfigStore({
+      fileObserver: observer,
+      logger: {
+        warn({ err }) {
+          watchError = err;
+        },
+      },
+    });
+    stores.push(store);
     let changes = 0;
     const release = store.observe({ repoRoot: root, onChange: () => changes++ });
     try {
       expect(await store.readForProjection(root)).toEqual({ ok: true, config: null });
+      await vi.waitFor(() => expect(watchError).toMatchObject({ code: "ENOENT" }));
       mkdirSync(root);
       const path = join(root, "paseo.json");
       writeFileSync(path, JSON.stringify({ scripts: { dev: { command: "first" } } }));
