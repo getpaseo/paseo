@@ -5598,6 +5598,7 @@ export class Session {
 
     try {
       await sendPromptToAgent({
+        userSubmitted: true,
         agentMessages: this.agentMessages,
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
@@ -11280,6 +11281,7 @@ export class Session {
             uploadedImages,
             messageId: msg.messageId,
             sessionMode: providerSwitch.modeId ?? undefined,
+            userSubmitted: true,
             providerSwitch,
             fingerprint: fingerprintRequest(request),
           },
@@ -11406,6 +11408,7 @@ export class Session {
           fingerprint: fingerprintRequest(request),
           text: msg.text,
           attachments,
+          userSubmitted: true,
           providerSwitch,
           activeTurnBehavior: "queue",
           clearPendingPermissions: false,
@@ -11471,6 +11474,7 @@ export class Session {
       const enqueue = async () => {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
         const receipt = await this.agentMessages.enqueue({
+          userSubmitted: !msg.sourceAgentId,
           recipientId: agentId,
           messageId: msg.messageId,
           fingerprint,
@@ -11501,6 +11505,7 @@ export class Session {
       const send = async (beforeDispatch: () => Promise<void>): Promise<"queued" | void> => {
         if (!msg.sourceAgentId) await this.prepareAgentMessage(agentId, msg.text);
         const result = await sendPromptToAgent({
+          userSubmitted: true,
           agentMessages: this.agentMessages,
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,

@@ -151,7 +151,7 @@ import {
 } from "./rewind/rewind.js";
 import {
   getNotificationOnlySourceAgentIds,
-  parseAgentMessage,
+  parseAgentMessages,
   projectAgentMessages,
   type AgentPromptSource,
 } from "./agent-messages/index.js";
@@ -5207,16 +5207,20 @@ export class AgentManager {
   async tryRunOutOfBand(
     agentId: string,
     prompt: AgentPromptInput,
-    options?: AgentPromptSubmissionOptions,
+    options?: AgentPromptSubmissionOptions & { userSubmitted?: boolean },
     onAccepted?: () => boolean | void | Promise<boolean | void>,
   ): Promise<boolean> {
     const agent = await this.findOutOfBandRecipient(agentId);
     if (!agent) return false;
     // Providers parse slash commands from the raw text, so a command another agent sent
     // must reach them without its sender envelope.
-    const agentMessage = typeof prompt === "string" ? parseAgentMessage(prompt) : null;
+    const messages = typeof prompt === "string" ? parseAgentMessages(prompt) : null;
+    if (messages && messages.length > 1) return false;
+    const agentMessage = messages?.[0];
+    const sender = options?.userSubmitted ? "user" : undefined;
     const handler = agent.session.tryHandleOutOfBand?.(
       agentMessage?.source ? agentMessage.text : prompt,
+      agentMessage?.source ? "automation" : sender,
     );
     if (!handler) {
       return false;

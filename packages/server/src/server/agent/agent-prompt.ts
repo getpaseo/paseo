@@ -43,6 +43,7 @@ export class AgentModeUnavailableError extends Error {}
 export class AgentTurnStartRejectedError extends Error {}
 
 export interface StartAgentRunOptions {
+  userSubmitted?: boolean;
   idleOnly?: boolean;
   /** Skip plugin-reload lifecycle checks when caller already holds the agent lifecycle lock. */
   skipPluginReload?: boolean;
@@ -223,7 +224,10 @@ export async function startAgentRun(
     await agentManager.tryRunOutOfBand(
       agentId,
       prompt,
-      toSubmissionOptions(options?.runOptions, options?.uploadedImages),
+      {
+        ...toSubmissionOptions(options?.runOptions, options?.uploadedImages),
+        userSubmitted: options?.userSubmitted,
+      },
       admitCommand,
     )
   ) {
@@ -341,6 +345,7 @@ export async function unarchiveAgentState(
 }
 
 export interface SendPromptToAgentParams {
+  userSubmitted?: boolean;
   idleOnly?: boolean;
   admit?: StartAgentRunOptions["admit"];
   /** Awaited after the agent is loaded and its mode is set, before the prompt is handed to a run. */
@@ -390,6 +395,7 @@ export interface SendDirectPromptParams extends SendPromptToAgentParams {
 export type SendDirectPromptResult = DirectSendResult<PromptDispatchResult>;
 
 export interface StartCreatedAgentInitialPromptParams {
+  userSubmitted?: boolean;
   agentStorage: AgentStorage;
   agentManager: AgentManager;
   agentId: string;
@@ -513,6 +519,7 @@ export async function sendPromptToAgent(
       unarchive: params.unarchive,
       onDispatch: params.onDispatch,
       resumesTurn,
+      userSubmitted: params.userSubmitted,
     },
     (joined) =>
       sendPreparedPromptToAgent({
@@ -578,6 +585,7 @@ export async function sendPreparedPromptToAgent(
     throw new Error("Queued agent message was withdrawn");
   }
   return await startAgentRun(params.agentManager, params.agentId, params.prompt, params.logger, {
+    userSubmitted: params.userSubmitted,
     replaceRunning: params.replaceRunning ?? !params.idleOnly,
     idleOnly: params.idleOnly,
     admit: params.admit,
@@ -613,6 +621,7 @@ export async function startCreatedAgentInitialPrompt(
     delivery.prompt,
     params.logger,
     {
+      userSubmitted: params.userSubmitted,
       runOptions: { ...params.runOptions, clientMessageId: delivery.messageId },
       uploadedImages: params.uploadedImages,
     },

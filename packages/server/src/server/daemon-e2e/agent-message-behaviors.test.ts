@@ -1,3 +1,4 @@
+import { createGoalTestProvider } from "../agent/providers/codex/test-utils/goal-test-provider.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import path from "node:path";
 import { createPaseoApi } from "@getpaseo/client";
@@ -497,3 +498,86 @@ test("agent steer falls back to queue on a non-steering provider without interru
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("only marks goal commands from a person as user edits", async () => {
+  const { client, waitForGoalMutations } = createGoalTestProvider(createTestLogger());
+  const daemon = await createTestPaseoDaemon({
+    agentClients: {
+      ...createTestAgentClients(),
+      codex: {
+        provider: "codex",
+        capabilities: client.capabilities,
+        isAvailable: async () => true,
+        fetchCatalog: async () => ({ models: [], modes: [] }),
+        createSession: (config) => client.createSession(config),
+        resumeSession: (...args) => client.resumeSession(...args),
+      },
+    },
+  });
+  const api = new DaemonClient({ url: `ws://127.0.0.1:${daemon.port}/ws` });
+  try {
+    await api.connect();
+    await api.fetchAgents({ subscribe: {} });
+    const agent = await api.createAgent({
+      provider: "codex",
+      cwd: daemon.workDir,
+      title: "Goal recipient",
+    });
+    const sender = await api.createAgent({
+      provider: "claude",
+      cwd: daemon.workDir,
+      title: "Sender",
+    });
+    const goal = "/goal ship feature";
+    await api.sendAgentMessage(agent.id, goal, { sourceAgentId: sender.id });
+    await waitForGoalMutations(1);
+    for (const command of [goal, "/goal pause", "/goal resume", "/goal clear"]) {
+      await api.sendAgentMessage(agent.id, command);
+    }
+    await waitForGoalMutations(5);
+    await api.switchAgentProvider(agent.id, {
+      provider: "codex",
+      text: "/goal switched",
+      messageId: "queued-switch",
+      activeTurnBehavior: "queue",
+    });
+    const mutations = await waitForGoalMutations(6);
+    expect(mutations).toEqual([
+      {
+        method: "thread/goal/set",
+        params: { threadId: "thread-1", objective: "ship feature", status: "active" },
+      },
+      {
+        method: "thread/goal/set",
+        params: {
+          threadId: "thread-1",
+          origin: "user",
+          objective: "ship feature",
+          status: "active",
+        },
+      },
+      {
+        method: "thread/goal/set",
+        params: { threadId: "thread-1", origin: "user", status: "paused" },
+      },
+      {
+        method: "thread/goal/set",
+        params: { threadId: "thread-1", origin: "user", status: "active" },
+      },
+      {
+        method: "thread/goal/clear",
+        params: { threadId: "thread-1", origin: "user" },
+      },
+      {
+        method: "thread/goal/set",
+        params: { threadId: "thread-1", objective: "switched", status: "active", origin: "user" },
+      },
+    ]);
+  } finally {
+    try {
+      await api.close();
+    } finally {
+      await daemon.close();
+    }
+  }
+}, 30000);

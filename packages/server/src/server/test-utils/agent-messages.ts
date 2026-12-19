@@ -25,6 +25,7 @@ export function createTestAgentMessages(params: {
         request.recipientId,
         request.prompt,
         {
+          userSubmitted: request.userSubmitted,
           clientMessageId: request.messageIds[0],
           ...(request.uploadedImages.length > 0 ? { uploadedImages: request.uploadedImages } : {}),
         },
@@ -51,6 +52,7 @@ export function createTestAgentMessages(params: {
       const result = await sendPreparedPromptToAgent({
         ...params,
         agentId: request.recipientId,
+        userSubmitted: request.userSubmitted,
         prompt: request.prompt,
         ...(request.uploadedImages.length > 0 ? { uploadedImages: request.uploadedImages } : {}),
         sessionMode: request.sessionMode,

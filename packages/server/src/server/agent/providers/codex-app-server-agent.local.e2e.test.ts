@@ -1,3 +1,4 @@
+import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 import { describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
@@ -11,7 +12,7 @@ import { AgentStorage } from "../agent-storage.js";
 
 import { CodexAppServerAgentClient } from "./codex-app-server-agent.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
-import type { AgentStreamEvent } from "../agent-sdk-types.js";
+import type { AgentStreamEvent, AgentSession } from "../agent-sdk-types.js";
 
 function isCodexInstalled(): boolean {
   try {
@@ -22,13 +23,13 @@ function isCodexInstalled(): boolean {
   }
 }
 
-function supportsInstructionSnapshots(): boolean {
+function installedCodexAtLeast(minor: number): boolean {
   try {
     const match = execFileSync("codex", ["--version"], { encoding: "utf8" }).match(
       /(\d+)\.(\d+)\.(\d+)/,
     );
     if (!match) return false;
-    return Number(match[1]) > 0 || Number(match[2]) >= 121;
+    return Number(match[1]) > 0 || Number(match[2]) >= minor;
   } catch {
     return false;
   }
@@ -183,6 +184,17 @@ async function startMockResponsesServer(sequence: string[]): Promise<{
   };
 }
 
+function readUserGoalContext(request: string): string {
+  const body = JSON.parse(request);
+  return body.input
+    .filter((item: { role: string }) => item.role === "user")
+    .flatMap((item: { content: Array<{ text?: string }> }) =>
+      item.content.map((part) => part.text ?? ""),
+    )
+    .filter((text: string) => text.includes('<codex_internal_context source="user_goal">'))
+    .join("\n");
+}
+
 function writeMockCodexConfig(
   codexHome: string,
   serverUrl: string,
@@ -233,7 +245,7 @@ function waitForEvent<TEvent extends AgentStreamEvent>(params: {
 }
 
 describe("Codex app-server provider (local e2e)", () => {
-  test.runIf(supportsInstructionSnapshots())(
+  test.runIf(installedCodexAtLeast(121))(
     "delivers changed and removed instructions to the model across process restarts",
     async () => {
       const artifactDir = path.resolve(process.cwd(), "../../.artifacts");
@@ -715,3 +727,50 @@ describe("Codex app-server provider (local e2e)", () => {
     30_000,
   );
 });
+
+// Codex 0.161 added user attribution to goal mutations.
+test.runIf(installedCodexAtLeast(161))(
+  "records all four /goal commands as user edits in the next model request",
+  async () => {
+    const server = await startMockResponsesServer([]);
+    const root = createTempDirSync("codex-user-goals-");
+    let session: AgentSession | null = null;
+    try {
+      writeMockCodexConfig(root, server.url);
+      const client = new CodexAppServerAgentClient(createTestLogger(), {
+        env: { CODEX_HOME: root },
+      });
+      session = await client.createSession({
+        provider: "codex",
+        cwd: root,
+        model: "gpt-6.1-sol",
+        thinkingOptionId: "low",
+      });
+      for (const command of [
+        "/goal AUDIT_GOAL: summarize local evidence",
+        "/goal pause",
+        "/goal resume",
+        "/goal clear",
+      ]) {
+        const handler = session.tryHandleOutOfBand?.(command, "user");
+
+        expect(handler).not.toBeNull();
+        await handler?.run({ emit: () => {} });
+      }
+      expect((await session.run("PROBE_AFTER_GOAL_CLEAR")).finalText).toBe("done");
+      const goalContext = readUserGoalContext(server.requestBodies.at(-1)!);
+      expect(goalContext).toContain('User set the goal: "AUDIT_GOAL: summarize local evidence"');
+      expect(goalContext).toContain('User set goal status: "paused".');
+      expect(goalContext).toContain('User set goal status: "active".');
+      expect(goalContext).toContain("User cleared the goal.");
+    } finally {
+      try {
+        await session?.close();
+      } finally {
+        await server.close();
+        removeTempDirSync(root);
+      }
+    }
+  },
+  60000,
+);

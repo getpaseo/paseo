@@ -56,6 +56,7 @@ function makeInput(overrides: Partial<EnqueueStoreInput> = {}): EnqueueStoreInpu
     source: overrides.source === undefined ? null : overrides.source,
     ...(overrides.sessionMode !== undefined ? { sessionMode: overrides.sessionMode } : {}),
     ...(overrides.providerSwitch ? { providerSwitch: overrides.providerSwitch } : {}),
+    userSubmitted: overrides.userSubmitted,
     unarchive: overrides.unarchive ?? true,
     clearPendingPermissions: overrides.clearPendingPermissions ?? false,
     urgency: overrides.urgency === undefined ? null : overrides.urgency,
@@ -745,6 +746,7 @@ describe("createSqliteAgentMessageQueueStore persistence & schema", () => {
     await store1.enqueue(
       makeInput({
         id: "m2",
+        userSubmitted: true,
         text: "second",
         held: true,
         providerSwitch: {
@@ -777,6 +779,7 @@ describe("createSqliteAgentMessageQueueStore persistence & schema", () => {
       }),
       expect.objectContaining({
         id: "m2",
+        userSubmitted: true,
         seq: 2,
         held: true,
         state: "queued",
@@ -817,7 +820,7 @@ describe("createSqliteAgentMessageQueueStore persistence & schema", () => {
         "agent_message_queues",
       ),
     );
-    expect(version).toEqual({ version: 1, min_reader_version: 1 });
+    expect(version).toEqual({ version: 2, min_reader_version: 1 });
 
     const store = createSqliteAgentMessageQueueStore(database);
     expect(await store.listByRecipient("agent-1")).toEqual([]);
