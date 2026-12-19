@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { TerminalStateSchema } from "../messages.js";
+import { MAX_TERMINAL_DIMENSION } from "./terminal-wire.js";
 export {
+  MAX_TERMINAL_DIMENSION,
   TerminalStreamOpcode,
   asUint8Array,
   decodeTerminalStreamFrame,
@@ -11,14 +13,14 @@ export {
 } from "./terminal-wire.js";
 
 export const TerminalReplayMetadataSchema = z.object({
-  rows: z.number().int().positive(),
-  cols: z.number().int().positive(),
+  rows: z.number().int().positive().max(MAX_TERMINAL_DIMENSION),
+  cols: z.number().int().positive().max(MAX_TERMINAL_DIMENSION),
   retainedHistoryLines: z.number().int().nonnegative(),
 });
 
 export const TerminalStreamResizeSchema = z.object({
-  rows: z.number().int().positive(),
-  cols: z.number().int().positive(),
+  rows: z.number().int().positive().max(MAX_TERMINAL_DIMENSION),
+  cols: z.number().int().positive().max(MAX_TERMINAL_DIMENSION),
   intent: z.enum(["claim", "update"]).optional(),
 });
 

@@ -125,3 +125,61 @@ test("streams chunks without joining and ignores released slots during replay", 
   });
   expect(events.slice(2).map((event) => event.subscriptionId)).toEqual(["new", "new", "new"]);
 });
+
+test("an extreme ReplayBegin delivers no begin event, a sane ReplayBegin still does", () => {
+  const router = new TerminalStreamRouter();
+  const events: TerminalStreamEvent[] = [];
+  router.attach("subscription-1", "term-1", 4, (event) => events.push(event));
+
+  for (const metadata of [
+    { rows: 1_000_000_000, cols: 80, retainedHistoryLines: 0 },
+    { rows: 24, cols: 1_000_000_000, retainedHistoryLines: 0 },
+    { rows: Number.MAX_SAFE_INTEGER, cols: 80, retainedHistoryLines: 0 },
+    { rows: 24, cols: Number.MAX_SAFE_INTEGER, retainedHistoryLines: 0 },
+    { rows: 10_001, cols: 80, retainedHistoryLines: 0 },
+    { rows: 24, cols: 10_001, retainedHistoryLines: 0 },
+  ]) {
+    router.handleFrame({
+      opcode: TerminalStreamOpcode.ReplayBegin,
+      slot: 4,
+      payload: new TextEncoder().encode(JSON.stringify(metadata)),
+    });
+  }
+  expect(events).toEqual([]);
+
+  const sane = { rows: 24, cols: 80, retainedHistoryLines: 1000 };
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayBegin,
+    slot: 4,
+    payload: new TextEncoder().encode(JSON.stringify(sane)),
+  });
+  expect(events).toEqual([
+    {
+      terminalId: "term-1",
+      subscriptionId: "subscription-1",
+      type: "replay",
+      replay: { type: "begin", ...sane },
+    },
+  ]);
+});
+
+test("a ReplayBegin at exactly the dimension cap still delivers begin", () => {
+  const router = new TerminalStreamRouter();
+  const events: TerminalStreamEvent[] = [];
+  router.attach("subscription-1", "term-1", 4, (event) => events.push(event));
+
+  const atCap = { rows: 10_000, cols: 10_000, retainedHistoryLines: 0 };
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayBegin,
+    slot: 4,
+    payload: new TextEncoder().encode(JSON.stringify(atCap)),
+  });
+  expect(events).toEqual([
+    {
+      terminalId: "term-1",
+      subscriptionId: "subscription-1",
+      type: "replay",
+      replay: { type: "begin", ...atCap },
+    },
+  ]);
+});

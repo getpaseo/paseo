@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  MAX_TERMINAL_DIMENSION,
+  TerminalReplayMetadataSchema,
   TerminalStreamOpcode,
+  TerminalStreamResizeSchema,
   decodeTerminalResizePayload,
   decodeTerminalSnapshotPayload,
   decodeTerminalStreamFrame,
   encodeTerminalResizePayload,
   encodeTerminalSnapshotPayload,
   encodeTerminalStreamFrame,
+  parseTerminalReplayMetadata,
 } from "./index.js";
 
 describe("terminal binary frames", () => {
@@ -112,5 +116,79 @@ describe("terminal binary frames", () => {
       ),
     );
     expect(snapshot?.grid[0]?.[0]).toEqual({ char: "A" });
+  });
+
+  it("accepts replay metadata at exactly the terminal dimension cap", () => {
+    expect(
+      parseTerminalReplayMetadata({
+        rows: MAX_TERMINAL_DIMENSION,
+        cols: MAX_TERMINAL_DIMENSION,
+        retainedHistoryLines: 0,
+      }),
+    ).toEqual({
+      rows: MAX_TERMINAL_DIMENSION,
+      cols: MAX_TERMINAL_DIMENSION,
+      retainedHistoryLines: 0,
+    });
+    expect(
+      TerminalReplayMetadataSchema.safeParse({
+        rows: MAX_TERMINAL_DIMENSION,
+        cols: MAX_TERMINAL_DIMENSION,
+        retainedHistoryLines: 0,
+      }).success,
+    ).toBe(true);
+    expect(
+      TerminalStreamResizeSchema.safeParse({
+        rows: MAX_TERMINAL_DIMENSION,
+        cols: MAX_TERMINAL_DIMENSION,
+      }).success,
+    ).toBe(true);
+    expect(
+      decodeTerminalResizePayload(
+        encodeTerminalResizePayload({ rows: MAX_TERMINAL_DIMENSION, cols: MAX_TERMINAL_DIMENSION }),
+      ),
+    ).toEqual({ rows: MAX_TERMINAL_DIMENSION, cols: MAX_TERMINAL_DIMENSION });
+  });
+
+  it.each([
+    { rows: MAX_TERMINAL_DIMENSION + 1, cols: 80, retainedHistoryLines: 0 },
+    { rows: 24, cols: MAX_TERMINAL_DIMENSION + 1, retainedHistoryLines: 0 },
+    { rows: 1_000_000_000, cols: 1_000_000_000, retainedHistoryLines: 0 },
+    { rows: Number.MAX_SAFE_INTEGER, cols: 80, retainedHistoryLines: 0 },
+    { rows: 24, cols: Number.MAX_SAFE_INTEGER, retainedHistoryLines: 0 },
+  ])("rejects replay metadata beyond the dimension cap: %j", (metadata) => {
+    expect(parseTerminalReplayMetadata(metadata)).toBeNull();
+    expect(TerminalReplayMetadataSchema.safeParse(metadata).success).toBe(false);
+  });
+
+  it.each([
+    { rows: MAX_TERMINAL_DIMENSION + 1, cols: 80 },
+    { rows: 24, cols: MAX_TERMINAL_DIMENSION + 1 },
+    { rows: 1_000_000_000, cols: 80 },
+    { rows: 24, cols: Number.MAX_SAFE_INTEGER },
+  ])("rejects resize dimensions beyond the cap: %j", (resize) => {
+    expect(TerminalStreamResizeSchema.safeParse(resize).success).toBe(false);
+    expect(
+      decodeTerminalResizePayload(new TextEncoder().encode(JSON.stringify(resize))),
+    ).toBeNull();
+  });
+
+  it("still rejects zero, negative and fractional dimensions", () => {
+    expect(parseTerminalReplayMetadata({ rows: 0, cols: 80, retainedHistoryLines: 0 })).toBeNull();
+    expect(parseTerminalReplayMetadata({ rows: 24, cols: -1, retainedHistoryLines: 0 })).toBeNull();
+    expect(
+      parseTerminalReplayMetadata({ rows: 24.5, cols: 80, retainedHistoryLines: 0 }),
+    ).toBeNull();
+    expect(TerminalStreamResizeSchema.safeParse({ rows: 0, cols: 80 }).success).toBe(false);
+  });
+
+  it("leaves retainedHistoryLines semantics unchanged at sane dimensions", () => {
+    expect(
+      parseTerminalReplayMetadata({
+        rows: 24,
+        cols: 80,
+        retainedHistoryLines: Number.MAX_SAFE_INTEGER,
+      }),
+    ).toEqual({ rows: 24, cols: 80, retainedHistoryLines: Number.MAX_SAFE_INTEGER });
   });
 });
