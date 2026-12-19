@@ -260,7 +260,40 @@ const FULL_AGENT_UUID_PATTERN = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
 
 const AGENT_ID_INPUT_SCHEMA = z
   .string()
-  .describe("Full agent UUID or a unique ID prefix (for example, from list_agents or paseo ls).");
+  .describe(
+    "Full agent UUID, a unique ID prefix (for example, from list_agents or paseo ls), or the exact title of an agent that is not archived.",
+  );
+
+/**
+ * The agent whose exact title is `title`, among agents that are not archived.
+ * A title can change, so a name only ever resolves to one agent at a time;
+ * two agents with the same title are an error rather than a guess.
+ */
+function agentIdByTitle(
+  title: string,
+  liveAgents: readonly { id: string; internal?: boolean; config: { title?: string | null } }[],
+  storedRecords: readonly {
+    id: string;
+    internal?: boolean;
+    archivedAt?: string | null;
+    title?: string | null;
+  }[],
+): string | undefined {
+  const matches = new Set<string>();
+  for (const agent of liveAgents) {
+    if (!agent.internal && agent.config.title?.trim() === title) matches.add(agent.id);
+  }
+  for (const record of storedRecords) {
+    if (!record.internal && !record.archivedAt && record.title?.trim() === title)
+      matches.add(record.id);
+  }
+  if (matches.size > 1) {
+    throw new PaseoToolInputError(
+      `More than one agent is named "${title}" (${formatAmbiguousAgentMatches([...matches])}). Pass the agent ID instead.`,
+    );
+  }
+  return [...matches][0];
+}
 
 function formatAmbiguousAgentMatches(ids: readonly string[]): string {
   const preview = ids.slice(0, 5).join(", ");
@@ -849,6 +882,11 @@ function createToolCatalog(
       throw new PaseoToolInputError(
         `Agent ID prefix "${trimmed}" is ambiguous (${formatAmbiguousAgentMatches(prefixMatches)}). Pass a longer prefix or the full agent UUID.`,
       );
+    }
+
+    const titled = agentIdByTitle(trimmed, liveAgents, storedRecords);
+    if (titled) {
+      return titled;
     }
 
     return trimmed;

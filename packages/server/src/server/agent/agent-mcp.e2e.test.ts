@@ -1417,6 +1417,66 @@ describe("agent MCP protocol negotiation", () => {
       await rm(agentCwd, TEMP_DIR_RM_OPTIONS);
     }
   }, 30_000);
+
+  test("agent tools resolve an exact agent title, and refuse one that names two agents", async () => {
+    const daemon = await startOfflineMcpDaemon();
+    const agentCwd = await mkdtemp(path.join(os.tmpdir(), "paseo-mcp-title-"));
+    const create = async (title: string) => {
+      const created = await daemon.client.callTool({
+        name: "create_agent",
+        args: {
+          cwd: agentCwd,
+          title,
+          provider: "claude/claude-test-model",
+          settings: { modeId: "bypassPermissions" },
+          initialPrompt: "hello",
+        },
+      });
+      expect(created.isError).not.toBe(true);
+      return String(getStructuredContent(created)?.agentId ?? "");
+    };
+    try {
+      const reviewer = await create("Title Lookup Reviewer");
+      const status = await daemon.client.callTool({
+        name: "get_agent_status",
+        args: { agentId: "Title Lookup Reviewer" },
+      });
+      expect(status.isError).not.toBe(true);
+      expect(getStructuredContent(status)?.snapshot).toMatchObject({ id: reviewer });
+
+      const prompted = await daemon.client.callTool({
+        name: "send_agent_prompt",
+        args: { agentId: "Title Lookup Reviewer", prompt: "follow-up by title" },
+      });
+      expect(prompted.isError).not.toBe(true);
+
+      await create("Title Lookup Twin");
+      await create("Title Lookup Twin");
+      const ambiguous = await daemon.client.callTool({
+        name: "get_agent_status",
+        args: { agentId: "Title Lookup Twin" },
+      });
+      expect(ambiguous.isError).toBe(true);
+      expect(JSON.stringify(ambiguous.content)).toMatch(
+        /More than one agent is named .{0,4}Title Lookup Twin/,
+      );
+
+      // An archived agent no longer answers to its title.
+      const archived = await daemon.client.callTool({
+        name: "archive_agent",
+        args: { agentId: reviewer },
+      });
+      expect(archived.isError).not.toBe(true);
+      const gone = await daemon.client.callTool({
+        name: "get_agent_status",
+        args: { agentId: "Title Lookup Reviewer" },
+      });
+      expect(gone.isError).toBe(true);
+    } finally {
+      await daemon.stop();
+      await rm(agentCwd, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 describe("voice-only speak MCP delivery", () => {
