@@ -67,14 +67,3 @@ export function useIsCompactFormFactor(): boolean {
 export function supportsDesktopPaneSplits(): boolean {
   return isWeb;
 }
-
-/**
- * The wide layout that shows one pane's tabs and content directly. It stands in for the split
- * container where panes cannot split, so it paints the pane page the split container would.
- */
-export function shouldRenderDesktopPaneFallback(input: {
-  isCompact: boolean;
-  supportsPaneSplits: boolean;
-}): boolean {
-  return !input.isCompact && !input.supportsPaneSplits;
-}
