@@ -127,6 +127,15 @@ function mountList(heldRowId: string) {
       await wait(150);
     }
   };
+  const scrollToObserved = async (offset: number) => {
+    for (let step = 20; step <= offset; step += 20) {
+      scrollElement().scrollTop = step;
+      await expect
+        .poll(() => Math.abs((listRef.current?.getState().scroll ?? -1) - step))
+        .toBeLessThanOrEqual(1);
+    }
+    await expect.poll(() => listRef.current?.getState().scrollVelocity ?? 1).toBe(0);
+  };
   const heldRowTop = () => {
     const state = listRef.current?.getState();
     const position = state?.positionByKey(heldRowId);
@@ -148,6 +157,7 @@ function mountList(heldRowId: string) {
   return {
     render,
     scrollTo,
+    scrollToObserved,
     heldRowTop,
     rowSize,
     rowBottom,
@@ -567,8 +577,7 @@ it("keeps detached scroll anchored when projectWindowToEnd is false and data gro
   const list = mountList("row-5");
   list.render(initialRows);
   await expect.poll(() => list.getState()?.contentLength).toBe(20 * rowSize);
-  await list.scrollTo(200);
-  await expect.poll(() => Math.abs((list.getState()?.scroll ?? 0) - 200)).toBeLessThanOrEqual(1);
+  await list.scrollToObserved(200);
   const topBefore = list.heldRowTop();
 
   const grownRows: Row[] = Array.from({ length: 70 }, (_, index) => ({

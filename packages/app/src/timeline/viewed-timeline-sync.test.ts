@@ -1,13 +1,16 @@
 import { expect, test, vi } from "vitest";
 import { DaemonClient, type DaemonTransport } from "@getpaseo/client/internal/daemon-client";
 import type { SessionInboundMessage, SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import type { ProjectedTimelineForwardFetchPlan } from "./timeline-sync-plan";
+import {
+  planTimelineTailFetch,
+  type ProjectedTimelineForwardFetchPlan,
+} from "./timeline-sync-plan";
 import {
   consumeForcedTimelineTailReplacement,
   createViewedTimelineSync,
   FRESHNESS_CHECK_QUIET_MS,
-  type TimelineResponseOutcome,
   type TimelineResponsePayload,
+  type TimelineSettledOutcome,
   type ViewedTimelineStatus,
   type ViewedTimelineSyncPorts,
 } from "./viewed-timeline-sync";
@@ -43,7 +46,7 @@ interface TimelineCurrentReport {
 interface TimelineFetch {
   agentId: string;
   request: ProjectedTimelineForwardFetchPlan;
-  respond(input: { hasNewer: boolean; seq?: number; outcome?: TimelineResponseOutcome }): void;
+  respond(input: { hasNewer: boolean; seq?: number; outcome?: TimelineSettledOutcome }): void;
   fail(message: string): void;
 }
 
@@ -238,24 +241,20 @@ class TimelineWorld {
       };
     },
     readCursor: (agentId) => this.cursors.get(agentId),
-    fetchPage: async (agentId, request, options) => {
+    fetchPage: async (agentId, request) => {
       const result = deferred<{
         hasNewer: boolean;
         endCursor: { epoch: string; seq: number } | null;
-        outcome?: TimelineResponseOutcome;
+        outcome: TimelineSettledOutcome;
       }>();
       this.fetches.push({
         agentId,
         request,
-        respond: ({ hasNewer, seq = 1, outcome }) =>
+        respond: ({ hasNewer, seq = 1, outcome = "applied" }) =>
           result.resolve({
             hasNewer,
             endCursor: { epoch: `epoch-${agentId}`, seq },
-            outcome:
-              outcome ??
-              (options?.discardOnOverflow && request.direction === "after" && hasNewer
-                ? "overflow"
-                : "applied"),
+            outcome,
           }),
         fail: (message) => result.reject(new Error(message)),
       });
@@ -265,12 +264,7 @@ class TimelineWorld {
     fetchLatestTail: async (agentId) => {
       this.forcedTimelineTailReplacements.add(agentId);
       try {
-        return await this.fetchTimeline(agentId, {
-          direction: "tail",
-          limit: 40,
-          projection: "projected",
-          wholeTurns: true,
-        });
+        await this.fetchTimeline(agentId, planTimelineTailFetch());
       } finally {
         this.forcedTimelineTailReplacements.delete(agentId);
       }
@@ -450,7 +444,7 @@ test("falls back to the latest tail when a restored cursor has more than one cat
 
   const probe = await world.nextFetch("agent-a");
   expect(probe.request.direction).toBe("after");
-  probe.respond({ hasNewer: true, seq: 82 });
+  probe.respond({ hasNewer: true, seq: 82, outcome: "overflow" });
 
   const fallback = await world.nextFetch("agent-a");
   expect(fallback.request).toEqual({
@@ -555,7 +549,7 @@ test("a chat without coverage that recovers a gap loads the latest tail when his
     projection: "projected",
     wholeTurns: true,
   });
-  recovery.respond({ hasNewer: true, seq: 40 });
+  recovery.respond({ hasNewer: true, seq: 40, outcome: "overflow" });
 
   const fallback = await world.nextFetch("agent-a");
   expect(fallback.request).toEqual({
@@ -580,7 +574,7 @@ test("a recovery's follow-up page starts after rows another fetch applied meanwh
   world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 0 });
   const firstPage = await world.nextFetch("agent-a");
   world.cursors.set("agent-a", { epoch: "epoch-agent-a", endSeq: 40 });
-  firstPage.respond({ hasNewer: true, seq: 40 });
+  firstPage.respond({ hasNewer: true, seq: 40, outcome: "overflow" });
   const latestTail = await world.nextFetch("agent-a");
   expect(latestTail.request.direction).toBe("tail");
 
@@ -653,7 +647,7 @@ test("reports a chat current once the latest-tail fallback replaces an overflowi
   (await world.nextMembership()).succeed();
 
   const probe = await world.nextFetch("agent-a");
-  probe.respond({ hasNewer: true, seq: 82 });
+  probe.respond({ hasNewer: true, seq: 82, outcome: "overflow" });
 
   const fallback = await world.nextFetch("agent-a");
   expect(world.reportedCurrent).toEqual([]);
@@ -1100,7 +1094,7 @@ test("refocusing during a membership update retries a reconnect without replayin
   const retry = await world.nextFetch("agent-a");
   expect(retry.request).toEqual(failed.request);
   membership.succeed();
-  retry.respond({ hasNewer: true, seq: 82 });
+  retry.respond({ hasNewer: true, seq: 82, outcome: "overflow" });
   const tail = await world.nextFetch("agent-a");
   expect(tail.request.direction).toBe("tail");
   tail.respond({ hasNewer: false });
@@ -1281,7 +1275,7 @@ test("foreground recovery skips to the latest tail after one missed page", async
   world.sync.setActive(true);
   const probe = await world.nextFetch("agent-a");
   expect(probe.request.direction).toBe("after");
-  probe.respond({ hasNewer: true, seq: 82 });
+  probe.respond({ hasNewer: true, seq: 82, outcome: "overflow" });
   const latest = await world.nextFetch("agent-a");
   expect(latest.request.direction).toBe("tail");
   expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("pending");
@@ -1883,36 +1877,71 @@ test("without the daemon capability nothing changes: no cursors, no checking, fe
   world.sync.dispose();
 });
 
-test("sync loop replaces with latest tail only on overflow outcome and stops on discarded", async () => {
+test("overflow outcome supersedes with latest tail instead of paging forward", async () => {
   const world = new TimelineWorld();
   world.cursors.set("agent-a", { epoch: "epoch-agent-a", endSeq: 16 });
   world.show("pane", ["agent-a"]);
   world.sync.setConnected(true);
   (await world.nextMembership()).succeed();
 
-  // 1. Overflow outcome supersedes with a fresh tail fetch.
   const resumeFetch = await world.nextFetch("agent-a");
   expect(resumeFetch.request.direction).toBe("after");
   resumeFetch.respond({ hasNewer: true, seq: 56, outcome: "overflow" });
 
   const tailFetch = await world.nextFetch("agent-a");
-  expect(tailFetch.request.direction).toBe("tail");
+  expect(tailFetch.request).toEqual(planTimelineTailFetch());
   tailFetch.respond({ hasNewer: false, seq: 100 });
   await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+  world.sync.dispose();
+});
 
-  // 2. Discarded outcome (e.g. archive release) does not request a tail replacement.
+test("discarded outcome stops without replacing the tail and clears the running catch-up", async () => {
+  const world = new TimelineWorld();
+  world.cursors.set("agent-a", { epoch: "epoch-agent-a", endSeq: 100 });
+  world.show("pane", ["agent-a"]);
+  world.sync.setConnected(true);
+  (await world.nextMembership()).succeed();
+  (await world.nextFetch("agent-a")).respond({ hasNewer: false, seq: 100 });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+
   world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 100 });
   const discardedFetch = await world.nextFetch("agent-a");
   discardedFetch.respond({ hasNewer: true, seq: 140, outcome: "discarded" });
-  await Promise.resolve();
+  // Wait for fetchUntilCurrent's async continuation after the deferred resolves.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   world.expectNoPendingFetch();
 
-  // 3. Applied outcome with hasNewer continues paging forward without requesting a tail.
+  // Because the discarded catch-up cleared its running entry, a subsequent recovery starts cleanly
+  // from cursor 100 instead of continuing from the discarded page's cursor 140.
+  world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 100 });
+  const retryFetch = await world.nextFetch("agent-a");
+  expect(retryFetch.request).toMatchObject({
+    direction: "after",
+    cursor: { epoch: "epoch-agent-a", seq: 100 },
+  });
+  retryFetch.respond({ hasNewer: false, seq: 160, outcome: "applied" });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+  world.sync.dispose();
+});
+
+test("applied outcome with hasNewer continues paging forward without fetching a tail", async () => {
+  const world = new TimelineWorld();
+  world.cursors.set("agent-a", { epoch: "epoch-agent-a", endSeq: 100 });
+  world.show("pane", ["agent-a"]);
+  world.sync.setConnected(true);
+  (await world.nextMembership()).succeed();
+  (await world.nextFetch("agent-a")).respond({ hasNewer: false, seq: 100 });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+
   world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 100 });
   const gapPage1 = await world.nextFetch("agent-a");
   gapPage1.respond({ hasNewer: true, seq: 140, outcome: "applied" });
+
   const gapPage2 = await world.nextFetch("agent-a");
-  expect(gapPage2.request.direction).toBe("after");
+  expect(gapPage2.request).toMatchObject({
+    direction: "after",
+    cursor: { epoch: "epoch-agent-a", seq: 140 },
+  });
   gapPage2.respond({ hasNewer: false, seq: 160, outcome: "applied" });
   await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
   world.sync.dispose();

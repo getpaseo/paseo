@@ -126,7 +126,7 @@ import {
   createViewedTimelineOwner,
   type TimelineReplica,
   type TimelineResponseApplyOptions,
-  type TimelineResponseOutcome,
+  type TimelineSettledOutcome,
   type ViewedTimelineOwner,
   type ViewedTimelineOwnerPorts,
 } from "@/timeline/viewed-timeline-sync";
@@ -3619,7 +3619,7 @@ export class HostRuntimeStore {
     options?: TimelineResponseApplyOptions,
   ): Promise<{
     page: Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>;
-    outcome: TimelineResponseOutcome;
+    outcome: TimelineSettledOutcome;
   }> {
     const directory = this.directorySyncByServer.get(serverId);
     if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);

@@ -29,7 +29,10 @@ import { useCreateFlowStore, type PendingCreateAttempt } from "@/stores/create-f
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import type { StreamItem } from "@/types/stream";
 import type { AgentStreamReducerEvent } from "./session-stream-reducers";
-import type { ProjectedTimelineForwardFetchPlan } from "./timeline-sync-plan";
+import {
+  planTimelineTailFetch,
+  type ProjectedTimelineForwardFetchPlan,
+} from "./timeline-sync-plan";
 import { reduceTurnLiveness, type TurnLivenessTransition } from "./turn-liveness";
 import {
   createTimelineReplica,
@@ -38,6 +41,7 @@ import {
   type TimelineResponseApplyOptions,
   type TimelineResponseOutcome,
   type TimelineResponsePayload,
+  type TimelineSettledOutcome,
   type ViewedTimelineOwner,
   type ViewedTimelineOwnerPorts,
 } from "./viewed-timeline-sync";
@@ -108,6 +112,7 @@ function createOwner(
   fetchPage: ViewedTimelineOwnerPorts["fetchPage"] = async () => ({
     hasNewer: false,
     endCursor: null,
+    outcome: "applied",
   }),
   observe: ViewedTimelineOwnerPorts["observe"] = () => ({
     ready: Promise.resolve(),
@@ -137,7 +142,7 @@ function createOwner(
           : undefined;
       },
       fetchPage,
-      fetchLatestTail: async () => ({ hasNewer: false, endCursor: null }),
+      fetchLatestTail: async () => undefined,
       reportError: () => undefined,
     },
   });
@@ -280,7 +285,9 @@ describe("viewed timeline persistence", () => {
         readCursor: () => undefined,
         fetchPage: async (_agentId, request) => {
           fetches.push(request);
-          if (request.direction !== "after") return { hasNewer: false, endCursor: null };
+          if (request.direction !== "after") {
+            return { hasNewer: false, endCursor: null, outcome: "applied" };
+          }
           // A cursor from the pre-rewind epoch makes the daemon reset to its current tail.
           owner.applyTimelineResponse({
             requestId: "rewind-reset",
@@ -310,9 +317,9 @@ describe("viewed timeline persistence", () => {
             hasNewer: false,
             error: null,
           });
-          return { hasNewer: false, endCursor: { epoch: "epoch-2", seq: 2 } };
+          return { hasNewer: false, endCursor: { epoch: "epoch-2", seq: 2 }, outcome: "applied" };
         },
-        fetchLatestTail: async () => ({ hasNewer: false, endCursor: null }),
+        fetchLatestTail: async () => undefined,
         reportError: () => undefined,
       },
     });
@@ -1561,7 +1568,7 @@ describe("the turn footer changes together with its messages", () => {
       () => {
         fetches += 1;
         return new Promise((resolve) => {
-          finishFetch = () => resolve({ hasNewer: false, endCursor: null });
+          finishFetch = () => resolve({ hasNewer: false, endCursor: null, outcome: "applied" });
         });
       },
       () => ({
@@ -1691,7 +1698,7 @@ describe("the turn footer changes together with its messages", () => {
     let failNext = false;
     const owner = createChat("Half", async () => {
       if (failNext) throw new Error("catch-up failed");
-      return { hasNewer: false, endCursor: null };
+      return { hasNewer: false, endCursor: null, outcome: "applied" };
     });
     agentIsRunning();
     await connectAndCatchUp(owner);
@@ -1970,9 +1977,9 @@ describe("create handoff lifetime", () => {
         fetchPage: async () => {
           tailFetchStarted = true;
           await tailFetched;
-          return { hasNewer: false, endCursor: null };
+          return { hasNewer: false, endCursor: null, outcome: "applied" };
         },
-        fetchLatestTail: async () => ({ hasNewer: false, endCursor: null }),
+        fetchLatestTail: async () => undefined,
         reportError: () => undefined,
       },
     });
@@ -2034,13 +2041,16 @@ function openChat(
     new Promise<{
       hasNewer: boolean;
       endCursor: { epoch: string; seq: number } | null;
-      outcome: TimelineResponseOutcome;
+      outcome: TimelineSettledOutcome;
     }>((resolve) => {
       fetches.push({
         request,
         deliver: (page) => {
           owner.flushStreamAgent(AGENT_ID);
           const outcome = owner.applyTimelineResponse(page, applyOptions);
+          if (outcome === "stale") {
+            throw new Error("Unexpected stale outcome in openChat test fixture");
+          }
           resolve({
             hasNewer: page.hasNewer,
             endCursor: page.endCursor,
@@ -2074,8 +2084,9 @@ function openChat(
           : undefined;
       },
       fetchPage: (_agentId, request, applyOptions) => fetch(request, applyOptions),
-      fetchLatestTail: () =>
-        fetch({ direction: "tail", limit: 40, projection: "projected", wholeTurns: true }),
+      fetchLatestTail: async () => {
+        await fetch(planTimelineTailFetch());
+      },
       reportError: (error) => errors.push(error),
     },
   });
@@ -2774,9 +2785,9 @@ describe("archived timeline lifetime", () => {
             );
           }
           owner.applyTimelineResponse(historyPage(agentId));
-          return { hasNewer: false, endCursor: null };
+          return { hasNewer: false, endCursor: null, outcome: "applied" };
         },
-        fetchLatestTail: async () => ({ hasNewer: false, endCursor: null }),
+        fetchLatestTail: async () => undefined,
         reportError: () => undefined,
       },
     });

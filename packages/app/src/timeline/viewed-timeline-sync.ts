@@ -204,10 +204,12 @@ export function createTimelineReplica(input: {
   return new TimelineReplicaOwner(input.serverId, input.storage, input.prepareAgent);
 }
 
+export type TimelineSettledOutcome = Exclude<TimelineResponseOutcome, "stale">;
+
 export interface TimelinePageResult {
   hasNewer: boolean;
   endCursor: { epoch: string; seq: number } | null;
-  outcome?: TimelineResponseOutcome;
+  outcome: TimelineSettledOutcome;
 }
 
 export interface TimelineResponseApplyOptions {
@@ -464,7 +466,7 @@ export interface ViewedTimelineSyncPorts {
     request: ProjectedTimelineForwardFetchPlan,
     options?: TimelineResponseApplyOptions,
   ): Promise<TimelinePageResult>;
-  fetchLatestTail(agentId: string): Promise<TimelinePageResult>;
+  fetchLatestTail(agentId: string): Promise<void>;
   /**
    * The sync no longer owes this chat a catch-up: it reached current, or it left the
    * demanded set. Disconnect and backgrounding keep the obligation and do not report here.
@@ -608,7 +610,7 @@ export function createViewedTimelineOwner(input: {
     fetchLatestTail: async (agentId) => {
       forcedTailReplacements.add(agentId);
       try {
-        return await input.ports.fetchLatestTail(agentId);
+        await input.ports.fetchLatestTail(agentId);
       } finally {
         forcedTailReplacements.delete(agentId);
       }
@@ -1009,7 +1011,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
         return;
       }
       if (page.outcome === "discarded") {
-        catchUps.delete(agentId);
+        catchUps.set(agentId, { generation, status: "complete" });
         return;
       }
       if (page.hasNewer && page.endCursor) {
