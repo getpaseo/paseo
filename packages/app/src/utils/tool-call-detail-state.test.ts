@@ -5,6 +5,15 @@ import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import { hasMeaningfulToolCallDetail, isPendingToolCallDetail } from "./tool-call-detail-state";
 
 describe("tool-call detail state", () => {
+  it("recognizes a reported shell exit code on its own", () => {
+    for (const exitCode of [0, 3, null, undefined]) {
+      assert.strictEqual(
+        hasMeaningfulToolCallDetail({ type: "shell", command: "", exitCode }),
+        exitCode != null,
+      );
+    }
+  });
+
   it("treats empty unknown payloads as not meaningful", () => {
     const detail: ToolCallDetail = {
       type: "unknown",
