@@ -4,6 +4,7 @@ import {
   composerLocator,
   expectComposerVisible,
   fillComposerDraft,
+  expectComposerText,
 } from "../support/helpers/composer";
 import {
   expectComposerToolbarOnTextRails,
@@ -75,7 +76,7 @@ test.describe("Composer trailing action", () => {
 
           await recordTrailingActionFrames(page);
           await composer.press("x");
-          await expect(composer).toHaveValue("x");
+          await expectComposerText(page, "x");
           await page.waitForTimeout(TRAILING_ACTION_SETTLE_MS);
           expectTrailingActionSwap(await readTrailingActionFrames(page), {
             from: VOICE_MODE,
@@ -84,7 +85,7 @@ test.describe("Composer trailing action", () => {
 
           await recordTrailingActionFrames(page);
           await composer.press("Backspace");
-          await expect(composer).toHaveValue("");
+          await expectComposerText(page, "");
           await page.waitForTimeout(TRAILING_ACTION_SETTLE_MS);
           expectTrailingActionSwap(await readTrailingActionFrames(page), {
             from: SEND,

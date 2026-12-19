@@ -13,9 +13,15 @@ import React, {
   type Dispatch,
   type SetStateAction,
 } from "react";
-import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
+import {
+  Pressable,
+  Text,
+  View,
+  type LayoutChangeEvent,
+  type PointerEvent as RNPointerEvent,
+} from "react-native";
 import { useFilePanelOpenWithMenu } from "@/file-panels";
-import { useFileTabMenu } from "@/screens/workspace/use-file-tab-menu";
+import { FileTabMenu } from "@/screens/workspace/use-file-tab-menu";
 import CopyX from "lucide-react-native/icons/copy-x";
 import ArrowLeftToLine from "lucide-react-native/icons/arrow-left-to-line";
 import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
@@ -754,6 +760,15 @@ function TabHandleContent({
   );
 }
 
+interface TabPointer {
+  x: number;
+  y: number;
+}
+const TabRowHover = createContext<{
+  pointer: React.RefObject<TabPointer | null>;
+  tabCount: number;
+} | null>(null);
+
 function TabChip({
   workspace,
   tab,
@@ -798,17 +813,21 @@ function TabChip({
 }) {
   const { closeButtonTestId, contextMenuTestId, menuEntries } = resolvedTab;
   const { t } = useTranslation();
-  const openWith = useFilePanelOpenWithMenu({ workspace, tabId: tab.tabId }, contextMenuTestId);
-  const fileMenu = useFileTabMenu({
-    workspace,
-    tab,
-    testIDBase: contextMenuTestId,
-  });
   const middleClickRef = useMiddleClickClose(
     useCallback(() => void onCloseTab(tab.tabId), [onCloseTab, tab.tabId]),
   );
   const revealsWithoutHover = useRevealsWithoutHover();
   const [hovered, setHovered] = useState(false);
+  const rowHover = useContext(TabRowHover);
+  // An async close can move a different chip under a still pointer without a
+  // pointerenter. Check the actual hit target so a covering menu wins too.
+  useLayoutEffect(() => {
+    const point = rowHover?.pointer.current;
+    const node = middleClickRef.current as unknown as HTMLElement | null;
+    if (!point || !node) return;
+    setHovered(node.contains(node.ownerDocument.elementFromPoint(point.x, point.y)));
+  }, [middleClickRef, rowHover]);
+
   // An active tab in a pane that does not have focus stays legible but quiet: it keeps the fill of
   // a hovered chip and the muted label, so only one chip in the window reads as the live one.
   const isActiveFocused = isActive && isFocused;
@@ -1004,25 +1023,66 @@ function TabChip({
           </View>
         ) : null}
 
-        <ContextMenuContent
-          align="start"
-          minWidth={DROPDOWN_WIDTH}
-          pages={openWith.pages}
-          testID={contextMenuTestId}
-        >
-          {tabMenuEntries.map((entry) => {
-            if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
-            if (entry.kind === "file-actions") {
-              return <Fragment key={entry.key}>{fileMenu}</Fragment>;
-            }
-            if (entry.kind === "file-panel-open-with") {
-              return <Fragment key={entry.key}>{openWith.trigger}</Fragment>;
-            }
-            return <TabContextMenuItem key={entry.key} entry={entry} />;
-          })}
-        </ContextMenuContent>
+        {tabMenuEntries.some((entry) => entry.kind === "file-panel-open-with") ? (
+          <DesktopFileTabMenu
+            workspace={workspace}
+            tab={tab}
+            testId={contextMenuTestId}
+            entries={tabMenuEntries}
+          />
+        ) : (
+          renderDesktopTabMenu({
+            workspace,
+            tab,
+            testId: contextMenuTestId,
+            entries: tabMenuEntries,
+          })
+        )}
       </ContextMenu>
     </View>
+  );
+}
+
+interface DesktopTabMenuProps {
+  workspace: WorkspaceRef;
+  tab: WorkspaceTabDescriptor;
+  testId: string;
+  entries: readonly WorkspaceTabMenuEntry[];
+}
+
+function DesktopFileTabMenu(props: DesktopTabMenuProps) {
+  const { workspace, tab, testId } = props;
+  const openWith = useFilePanelOpenWithMenu({ workspace, tabId: tab.tabId }, testId);
+  return renderDesktopTabMenu({ ...props, openWith });
+}
+
+function renderDesktopTabMenu({
+  workspace,
+  tab,
+  testId,
+  entries,
+  openWith,
+}: DesktopTabMenuProps & { openWith?: ReturnType<typeof useFilePanelOpenWithMenu> }) {
+  return (
+    <ContextMenuContent
+      align="start"
+      minWidth={DROPDOWN_WIDTH}
+      pages={openWith?.pages}
+      testID={testId}
+    >
+      {entries.map((entry) => {
+        if (entry.kind === "separator") return <ContextMenuSeparator key={entry.key} />;
+        if (entry.kind === "file-actions") {
+          return (
+            <FileTabMenu key={entry.key} workspace={workspace} tab={tab} testIDBase={testId} />
+          );
+        }
+        if (entry.kind === "file-panel-open-with") {
+          return <Fragment key={entry.key}>{openWith?.trigger}</Fragment>;
+        }
+        return <TabContextMenuItem key={entry.key} entry={entry} />;
+      })}
+    </ContextMenuContent>
   );
 }
 
@@ -1477,10 +1537,36 @@ function ResolvedWorkspaceDesktopTabsRow({
     [layout.requiresHorizontalScrollFallback],
   );
 
+  const pointer = useRef<TabPointer | null>(null);
+  // Moving the pointer only updates the ref. Notify chips when the visible
+  // tab count changes, after the measurement snapshot has caught up.
+  const rowHover = useMemo(
+    () => ({ pointer, tabCount: displayedTabs.length }),
+    [displayedTabs.length],
+  );
+  const recordPointer = useCallback(({ nativeEvent }: RNPointerEvent) => {
+    if (!isWeb) return;
+    pointer.current =
+      nativeEvent.pointerType === "touch"
+        ? null
+        : { x: nativeEvent.clientX, y: nativeEvent.clientY };
+  }, []);
+  const clearPointer = useCallback(() => {
+    pointer.current = null;
+  }, []);
+  useEffect(() => {
+    if (!isWeb) return;
+    window.addEventListener("blur", clearPointer);
+    return () => window.removeEventListener("blur", clearPointer);
+  }, [clearPointer]);
+
   const row = (
     <View
       style={[styles.tabsContainer, onSidebar && styles.tabsContainerSidebar]}
       testID="workspace-tabs-row"
+      onPointerMove={recordPointer}
+      onPointerDown={recordPointer}
+      onPointerLeave={clearPointer}
     >
       <View
         style={styles.tabLabelMeasurements}
@@ -1561,7 +1647,11 @@ function ResolvedWorkspaceDesktopTabsRow({
     </View>
   );
 
-  return <RenderProfile id="WorkspaceDesktopTabsRow">{row}</RenderProfile>;
+  return (
+    <RenderProfile id="WorkspaceDesktopTabsRow">
+      <TabRowHover.Provider value={rowHover}>{row}</TabRowHover.Provider>
+    </RenderProfile>
+  );
 }
 function ResolvedDesktopTabChip({
   workspace,

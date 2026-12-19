@@ -5,6 +5,7 @@ import type {
   AgentOptionControlSchema,
   AgentOptionSelectControlSchema,
   AgentOptionToggleControlSchema,
+  UserMessageAuthorSchema,
 } from "./messages.js";
 import type { z } from "zod";
 
@@ -133,10 +134,12 @@ export function normalizeAgentModelCatalog(models: AgentModelDefinition[]): Agen
 }
 
 export interface ProviderSnapshotEntry {
+  authentication?: { sourceId: string; credentialType?: string };
   provider: AgentProvider;
   status: ProviderStatus;
   enabled: boolean;
   source?: "builtin" | "custom";
+  extends?: string;
   error?: string;
   models?: AgentModelDefinition[];
   modes?: AgentMode[];
@@ -452,6 +455,8 @@ export interface UploadedImage {
   path: string;
 }
 
+export type UserMessageAuthor = z.infer<typeof UserMessageAuthorSchema>;
+
 export type AgentTimelineItem =
   | {
       type: "user_message";
@@ -459,6 +464,7 @@ export type AgentTimelineItem =
       messageId?: string;
       clientMessageId?: string;
       images?: UploadedImage[];
+      author?: UserMessageAuthor;
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }

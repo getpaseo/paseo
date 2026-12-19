@@ -773,6 +773,198 @@ export default function contribute(server: PluginServerContext) {
 
 完整插件见 [tunnel-provider 示例](https://github.com/getpaseo/paseo/tree/main/plugin-examples/tunnel-provider)。
 
+## 认证来源 {#authentication-sources}
+
+对于已关联的 Provider，请打开 **设置 → 你的主机 → Providers** 并选择该 Provider。其账号部分会与 Provider 可用性分开显示认证来源状态。如果存在多个登录方法，请先选择一个方法，然后按照认证来源的说明、浏览器链接、验证码或输入提示操作。链接会在你的设备上打开。返回同一 Provider 可继续跟踪进度；离开该页面不会取消登录。**Cancel sign-in** 会报告主机的结果，包括保存阶段已过晚而无法取消的情况。断开连接会清除认证来源已保存的登录状态；可选的吊销操作还会请求远程吊销。
+
+应用只会保留尝试 ID 和已提交的提示 ID 用于恢复状态，永远不会保留输入答案或验证挑战内容。重连后会继续观察同一次尝试。在主机重启或结果过期后，请先检查账号状态再重试。未获确认的输入答案不会自动重发。保存超时的操作可能仍在后台运行：被拒绝的重试会保留恢复 ID，并提示你必须等待后显式重试。认证来源的登录成功并不代表二进制文件、平台或配置已经就绪。只要 Provider 能通过生效的配置正常运行，就无需强制已关联的认证来源处于已登录状态。
+
+使用 [CLI 认证命令](/docs/cli#plugin-authentication)，无需应用界面即可调试你的认证来源。
+
+当多个后端需要共享同一登录状态时，请在服务端插件中注册认证来源。面板后端、用量来源或 Agent Provider 可通过 `server.authentication.acquire()` 获取凭据。请从 `@getpaseo/plugin/server/authentication` 或 `@getpaseo/plugin/server` 导入契约类型。远程客户端在使用生命周期操作前必须先检查 `server_info.features.pluginAuthentication`。
+
+认证来源自行负责存储、厂商请求、校验、续期锁和远程吊销。你可以选择内存、文件、厂商 SDK 存储或其他适合插件的存储方式。Paseo 负责管理登录尝试、界面展示、所有权、取消和传输。来源 ID 在整个主机范围内唯一，独立于 Provider 和用量来源 ID。每个来源代表一个当前登录状态。
+
+你可以从仓库中的两个可运行示例开始：`plugin-examples/authentication-source` 创建仅内存的示例凭据；`plugin-examples/authentication-consumer` 在另一个服务端 worker 中获取它们，并通过 `authentication.summary` 返回问候语。它的 Provider 注册演示了如何关联，并说明自身不运行 Agent。示例 URL 和验证码没有任何厂商登录行为。切勿向合成示例输入任何真实凭据。
+
+从 `index.server.ts` 注册认证来源，并将其实现保留在 `server/` 目录下：
+
+```ts
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { createSource } from "./server/source";
+
+export default function contribute(server: PluginServerContext) {
+  const registration = server.registerAuthenticationSource(createSource());
+  // 当你自己的存储监听器检测到登录变化时，调用 registration.changed()。
+  return () => {};
+}
+```
+
+完整的认证来源契约如下：
+
+```ts
+interface CredentialType<T extends JsonValue> {
+  id: string;
+  schema: ZodType<T>;
+}
+
+type AuthProblem =
+  | { status: "sign_in_required"; reason: "missing" | "expired" | "rejected" }
+  | { status: "error"; message: string }
+  | { status: "unavailable"; message: string };
+
+type AuthStatus =
+  | {
+      status: "connected";
+      accountLabel?: string;
+      expiresAt?: string;
+      via?: "login" | "env_override";
+      envKey?: string;
+    }
+  | AuthProblem;
+
+type CredentialResult<T> = { status: "available"; value: T; expiresAt?: string } | AuthProblem;
+
+type AuthAction =
+  | { type: "open_url"; url: string; label: string }
+  | { type: "show_code"; code: string; instruction: string }
+  | { type: "copy_command"; command: string; label: string };
+
+interface AuthStep {
+  message: string;
+  actions: readonly AuthAction[];
+  expiresAt?: string;
+}
+
+interface AuthContext {
+  signal: AbortSignal;
+}
+interface AuthFlowContext extends AuthContext {
+  readonly isLocalClient: boolean;
+  publish(step: AuthStep): void;
+  requestInput(
+    step: AuthStep & {
+      input: { label: string; secret: boolean };
+    },
+  ): Promise<string>;
+  commit(save: () => Promise<void>): Promise<void>;
+}
+
+interface AuthenticationSource<T extends JsonValue = never> {
+  id: string;
+  label: string;
+  icon?: string;
+  credential?: CredentialType<T>;
+  credentialBindingKey?: string;
+  methods: readonly { id: string; label: string }[];
+  status(context: AuthContext): Promise<AuthStatus>;
+  authenticate(methodId: string, flow: AuthFlowContext): Promise<void>;
+  acquire?(context: AuthContext & { forceRefresh: boolean }): Promise<CredentialResult<T>>;
+  disconnect(context: AuthContext): Promise<void>;
+  revoke?(context: AuthContext): Promise<void>;
+}
+```
+
+`JsonValue` 表示 JSON 兼容数据；`ZodType` 来自 `zod`。各方法必须拥有唯一的 ID 且至少声明一个方法。对于由自身 CLI 或运行时在磁盘管理凭据的仅登录来源，可同时省略 `credential` 和 `acquire`；当消费方需要通过 `server.authentication.acquire()` 获取结构化凭据时，请同时提供这两者。当多个来源共享同一底层凭据存储时，请设置可选的 `credentialBindingKey`，以便串行化登录、断开连接和吊销操作，并在变更时联动失效兄弟来源及关联 Provider。当环境变量覆盖了本地登录状态时，请在已连接状态中设置 `via: "env_override"` 与 `envKey`，界面与 CLI 会清楚提示生效的环境变量覆盖并隐藏本地登录或断开操作。如果提供了 `icon`，它必须是相对于插件的 SVG 路径，且遵守前文 Provider 图标的限制。元数据、状态和问题消息属于公开展示数据，请使用安全文本，切勿在这些字段中放入原始厂商响应、token、登录 URL 或验证码。若需给出明确的登录指引，请从 `@getpaseo/plugin/server/authentication`（`/server` 同样导出）抛出 `AuthenticationError`：
+
+```ts
+import { AuthenticationError } from "@getpaseo/plugin/server/authentication";
+// 在 authenticate() 中检查厂商响应后：
+throw new AuthenticationError("Team policy forbids API keys. Contact your administrator.");
+```
+
+其非空消息（最多 1024 个字符）会成为发起此次尝试的 `error`，即使旧的登录状态仍保持已连接也是如此。请编写不含凭据的展示文本；切勿用该类型包装原始厂商异常。未分类的抛出错误会产生由主机生成的失败消息。
+
+### 凭据格式与获取 {#credential-formats-and-acquisition}
+
+凭据类型 ID 用于命名有文档约定的格式及其目标后端/权限范围，例如 `example.user-api-key.v1`。只向消费方提供必要的材料：API 密钥、签名值、访问 token、账号 ID、后端 URL 或请求头映射。将刷新 token、厂商登录会话、OAuth 校验器和存储位置保留在认证来源内部。双方 worker 都会使用各自本地的 schema 校验凭据。类型 ID 或 schema 不匹配属于编程错误。schema 和保存回调永远不会跨 worker 序列化。
+
+仅当发起方直连 daemon 主机的回环网络接口且未传入 `--no-open`（`isLocalClient: false`）时，`flow.isLocalClient` 才为 `true`；通过中继、移动端、路由转发或非回环地址建立的连接始终为 `false`。请注意 SSH 端口转发或本机反向代理同样会从回环地址抵达 daemon，因此请将 `isLocalClient` 视为交互提示，而非用户浏览器一定位于 daemon 本机的绝对保证。请根据客户端位置与流程按需发布 `open_url`、`show_code` 和 `copy_command` 操作。对仅登录来源调用 `server.authentication.acquire()` 会返回 `{ status: "unavailable", message: ... }`。
+
+每个服务端插件都拥有相同的获取接口，包括不包含 Provider 的插件：
+
+```ts
+import { z } from "zod";
+
+const credential = {
+  id: "synthetic.example-key.v1",
+  schema: z.object({ key: z.string(), displayName: z.string() }),
+};
+const result = await server.authentication.acquire({
+  sourceId: "synthetic-auth",
+  credential,
+  forceRefresh: false, // 可选，默认为 false
+  signal: lifetime.signal, // 可选的调用方取消信号
+});
+if (result.status === "available") {
+  // 使用 result.value.key 发起后端请求；只向应用返回派生后的视图数据。
+}
+const removeListener = server.authentication.onChanged("synthetic-auth", () => {
+  // 失效你自己的缓存视图数据。通知中不包含凭据。
+});
+```
+
+`acquire()` 必须返回可用的凭据。需要时请续期，否则返回 `sign_in_required`。`expiresAt` 是可用凭据的 ISO UTC 时间戳，而不是刷新 token 的时间戳。缺少时间戳表示有效期未知。`status()` 不得把已知过期或被拒绝的凭据报告为已连接。主机在到达公布的过期时间时会移除已连接状态并重新检查状态；主机按需获取凭据，不会无限期在后台刷新空闲账号。
+
+收到真实的厂商认证拒绝后，调用 `acquire({ ...request, forceRefresh: true })` 并最多重试该操作一次。认证来源必须重新验证或替换被拒绝的值，如果无法续期则返回需要重新登录。切勿在网络错误或 HTTP 5xx 后强制刷新。网络失败时请返回安全的 `error` 并保留已保存的登录状态。认证来源自行负责单飞（single-flight）续期与存储加锁，包括与其他进程的协调。
+
+缺失或未加载的来源返回 `unavailable`。获取操作会响应调用方取消信号和来源生命周期。完成登录、断开连接和吊销后会自动重新检查状态。在这些操作之外检测到存储变更时，请调用注册句柄的 `changed()`。通知会使关联 Provider 的状态与目录失效，并告知服务端消费方；通知不会传递 token。
+
+### 展示步骤与保存 {#present-steps-and-save}
+
+`publish()` 会替换当前步骤。可发布用于浏览器跳转的 HTTP(S) URL、带有说明文字（指明是输入还是核对）的 `show_code` 操作，或同时发布两者。认证来源代码自行负责轮询、回调解析、state/PKCE 校验以及 token 交换。每个步骤最多包含八个操作；消息、标签、URL、验证码和说明的长度均受协议限制。步骤不能包含 HTML 或可执行操作。
+
+使用 `requestInput()` 请求文本或隐藏输入。主机分配一个提示 ID，并只为该提示接受一次回答。连续提示会获得不同的 ID。替换步骤会拒绝上一个未完成的输入等待器；过期或重复的回答永远无法满足另一个提示。如果自动完成与手动输入产生竞态，请处理后备 promise 的拒绝错误。提示输入的值永远不会出现在观察快照或常规主机日志中。步骤的可选过期时间独立于凭据过期时间，也不能延长尝试的总截止时间。
+
+先在暂存区准备并校验待保存的凭据，切勿提前覆盖旧登录。然后调用 `flow.commit(async () => { /* 原子写入暂存凭据 */ })`。该回调会在主机准许后于认证来源 worker 内部执行。在准许前取消会直接拒绝 commit，而不会执行回调。在最终保存阶段取消会返回 `too_late`；请完成原子保存。保存失败会导致尝试失败，并触发主机重新检查来源状态。
+
+公开的保存确认超时并不代表保存已经停止。只要来源调用仍在执行中，新的登录、断开连接和吊销都会保持阻塞，且取消会返回 `too_late`。即使发生延迟完成，该次尝试仍保持失败状态；来源状态会反映实际已保存的登录。请等待操作结束，或重新加载认证来源插件以退役其 worker 后再重试。只要正在退役的 worker 仍有未完成的变更操作，就不能重新注册该来源 ID。派生子进程 worker 走正常的关闭/终止路径；内置进程内 worker 必须在关闭完成前让回调 settle。abort 信号永远无法证明写入已经停止。
+
+保存期间发生进程崩溃会导致结果处于中断/未知状态，直到再次读取状态为止。跨崩溃不存在恰好一次的保证。在厂商签发凭据过程中取消仍可能留下未使用的远程凭据；本地取消不承诺远程吊销。请在轮询和其他来源逻辑中响应 flow 的 `signal`。
+
+### 公开生命周期与所有权 {#public-lifecycle-and-ownership}
+
+`PaseoApi.authentication` 提供以下受 `server_info.features.pluginAuthentication` 门控的安全生命周期方法：
+
+| 方法                                     | 返回结果与权限                                                         |
+| ---------------------------------------- | ---------------------------------------------------------------------- |
+| `listSources()`                          | `{ sources }`，需要 `daemon.read`；仅包含元数据与状态                  |
+| `observeSources({ signal? })`            | 受管来源订阅，同上权限                                                 |
+| `start(sourceId, methodId)`              | `{ attempt }`，需要 `daemon.manage`                                    |
+| `observeAttempt(attemptId, { signal? })` | 受管尝试订阅，需要 `daemon.manage` 且匹配发起该尝试的 principal/client |
+| `input(attemptId, promptId, value)`      | `{ attempt }`，同尝试权限                                              |
+| `cancel(attemptId)`                      | `{ attempt, outcome }`，同尝试权限                                     |
+| `disconnect(sourceId)`                   | 需要 `daemon.manage`；清除本地登录                                     |
+| `revoke(sourceId)`                       | 需要 `daemon.manage`；仅当认证来源实现了 `revoke` 时提供               |
+
+受管订阅提供 `ready`、`subscribe({ snapshot, update, error? })` 和 `release()`。它们会在重连后恢复最新的快照。来源更新使用 `authentication.sources.update`；尝试更新使用 `authentication.attempt.update`。对应的传输操作使用 `authentication.<operation>.request/response`，观察分别使用 `list_sources` 和 `observe_attempt`。这里没有任何公开的凭据获取 RPC、客户端获取方法或 MCP 凭据导出工具。
+
+尝试快照包含 `id`、`sourceId`、`methodId`、`state` 和 `deadline`，以及当前的 `step`、可选的 `prompt` 或安全的 `error`。状态包括 `starting`、`waiting`、`finishing`、`succeeded`、`failed`、`cancelled` 和 `expired`。每个来源同一时间只能有一个活跃尝试。同一拥有者再次启动会返回同一尝试；其他拥有者会收到忙碌错误。观察验证挑战并提交回答需要原始的 principal 和 client ID，因此仅凭尝试 ID 无法获得访问权限。使用相同身份重连会保留该尝试；释放视图订阅不会取消它。
+
+在进入最终保存前，尝试最长可持续十分钟；已准许的保存拥有三十秒确认窗口。无响应的保存会变为失败状态并提示检查来源状态，因为主机无法确定存储是否已提交。终态结果保留五分钟；已准许但超时的写入会保留尝试直至 settle，随后再保留五分钟。主机最多保留 100 条尝试记录。worker 卸载会中断进行中的尝试；daemon 重启会丢弃它们，之后认证来源会通过状态检查重新发现已保存的登录。
+
+取消的结果为 `cancelled`、`too_late` 和 `terminal`。对终态尝试重复取消会返回其保留的结果。断开连接/吊销无法中断其他拥有者的活跃尝试或已准许的保存。吊销会先于本地断开执行远程请求；吊销失败时保留本地状态。请从你的认证来源暴露安全的失败消息，并保持本地断开连接可独立使用。
+
+### Provider 关联与信任模型 {#provider-linkage-and-trust}
+
+在 Provider 注册中添加可选元数据：
+
+```ts
+server.registerProvider({
+  ...provider,
+  authentication: {
+    sourceId: "synthetic-auth",
+    credentialType: "synthetic.example-key.v1", // 对于仅登录来源可省略。
+  },
+});
+```
+
+关联元数据仅用于在 Provider 配置中标识认证来源，并在其变更时使状态与目录失效。它本身不授予任何额外权限：每个服务端插件原本就已经拥有获取接口。Provider 必须在状态检查、目录查询和需要凭据的会话请求中通过同一接口获取凭据。Paseo 不会把凭据值注入到 Provider 的环境变量中。二进制文件、平台与配置可用性以及外部凭据覆盖仍由 Provider 自行管理。请单独标识生效的外部覆盖，避免认证来源状态误报它。
+
+凭据获取返回的是快照。断开连接或吊销无法抹除已经交给消费方的副本，主机也不会停止正在运行的 Agent 或请求。每个消费方自行管理其请求或会话的生命周期，并在需要时重新获取。
+
+插件是受信任的、非沙盒化的代码。获取凭据通过私有 worker IPC 进行，插件身份由主机分配。主机审计日志仅记录插件 ID、来源 ID、时间和结果，绝不记录凭据、提示回答、验证链接或验证码。受信任的插件理论上可以主动通过自身的文件、日志或 RPC 暴露凭据；类型 ID 与私有传输并不构成沙盒。请将凭据获取保留在后端代码中，并只向客户端界面返回派生数据。
+
 ## 入口与清理 {#entry-point-and-cleanup}
 
 每个存在的入口都默认导出一个贡献函数，并返回清理函数。客户端入口接收 `PluginClientContext`；服务端入口接收 `PluginServerContext`。客户端注册方法返回幂等的移除函数，但标题栏按钮和 Composer 标签除外，它们返回 `{ update, remove }` 句柄。入口的清理函数会在 Paseo 移除剩余的注册之前运行。
@@ -981,7 +1173,9 @@ export default function contribute(client: PluginClientContext) {
 
 ### 侧边栏项 {#sidebar-items}
 
-`addSidebarHeaderItem` 在侧边栏顶部的列表中添加一行。`addSidebarFooterItem` 在底部添加一行，位于 **添加 project** 和底部图标行之间。图标行是固定的；插件不能向其中添加内容。两者都接受 `{ id, title, Component }`。`title` 是该项在 **设置 → 侧边栏** 中的标签（用户在那里重新排序和隐藏各项），也是 `SidebarRow` 的默认标签和无障碍标签。设置页面为这些项显示一个通用的插件图标；来自已弃用的 `addSidebarItem` 的行保留其注册时的图标。
+`addSidebarHeaderItem` 在侧边栏顶部的列表中添加一行。`addSidebarFooterItem` 在底部添加一行，位于 **添加 project** 和底部图标行之间。`addSidebarFooterIcon` 向该图标行添加一个紧凑的图标操作。三者都接受 `{ id, title, Component }` 并返回一个清理函数。`title` 是该项在 **设置 → 侧边栏** 中的标签（用户在那里重新排序和隐藏各项）。
+
+使用来自 `@getpaseo/plugin/client/ui` 的 `SidebarFooterIcon` 渲染底部图标。每个 `addSidebarFooterIcon` 注册项应只渲染单个 `SidebarFooterIcon`（或 `null`），以对应底栏中的单个图标位；返回 `null` 仍会保留该槽位（以及溢出菜单中的对应占位），不再需要时请调用注册返回的清理函数释放槽位。传入任意一种[图标](#icons)形式的 `icon`、回调 `onPress`，以及可选的 `label`（覆盖提示框、无障碍标签和菜单标签；默认使用本地化后的 `title`）、`active` 和 `badge: { text, tone?, accessibilityLabel? }`（`tone` 为 `"default" | "accent" | "warning" | "danger"`，默认 `"accent"`；`accessibilityLabel` 默认使用 `text`）。在手机上该操作出现在侧边栏的“更多”菜单中；在宽布局中图标行空间不足时，核心图标会优先保留，插件图标按从右到左的顺序移入溢出菜单。如果插件面向旧版客户端，可在注册前检查 `!client.addSidebarFooterIcon` 并保留顶部或底部行作为回退。
 
 当插件安装在多台主机上时，侧边栏项按应用当前显示的界面所属的主机渲染。不在任何主机的界面上时，它使用最近一次在该插件的某个界面中选择的主机，或最近一次从它的某个项打开的主机，否则使用第一台主机。
 
@@ -1000,16 +1194,17 @@ export default function contribute(client: PluginClientContext) {
 
 用 `@getpaseo/plugin/client/ui` 中的侧边栏组件渲染该项：
 
-| 组件               | 属性与行为                                                                                                                                                                                                                                             |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `SidebarRow`       | 必填 `onPress`；可选 `icon`（任意一种[图标](#icons)形式）、`label`、`active`、`trailing`、`id`。占满整行宽度。`trailing` 渲染在行的可按区域旁边，因此其中的按钮可以单独按下；按下其中其他位置则相当于按下该行。`id` 用于在测试 ID 中区分同一项的多行。 |
-| `SidebarSeparator` | 没有属性。侧边栏的分隔线，放在各组行之间。                                                                                                                                                                                                             |
+| 组件                | 属性与行为                                                                                                                                                                                                                                             |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `SidebarRow`        | 必填 `onPress`；可选 `icon`（任意一种[图标](#icons)形式）、`label`、`active`、`trailing`、`id`。占满整行宽度。`trailing` 渲染在行的可按区域旁边，因此其中的按钮可以单独按下；按下其中其他位置则相当于按下该行。`id` 用于在测试 ID 中区分同一项的多行。 |
+| `SidebarFooterIcon` | 必填 `icon`（任意一种[图标](#icons)形式）和 `onPress`；可选 `label`、`active`、`badge: { text, tone?, accessibilityLabel? }`。在底部图标行中渲染图标按钮，在溢出或手机“更多”面板中渲染为菜单项。                                                       |
+| `SidebarSeparator`  | 没有属性。侧边栏的分隔线，放在各组行之间。                                                                                                                                                                                                             |
 
 弹出框锚定在被按下的那一行，无论按下的是行本身还是它的 `trailing` 内容，因此每行的“More”按钮会在它自己的行旁边打开弹出框。
 
 ```tsx
 import type { PluginSidebarItemProps, PluginPopoverProps } from "@getpaseo/plugin/client";
-import { SidebarRow } from "@getpaseo/plugin/client/ui";
+import { SidebarFooterIcon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text } from "react-native";
 
 function SyncDetails({ theme, close, openScreen }: PluginPopoverProps) {
@@ -1024,7 +1219,24 @@ function SyncItem({ openPopover }: PluginSidebarItemProps) {
   return <SidebarRow icon="RefreshCw" onPress={() => openPopover(SyncDetails)} />;
 }
 
+function InboxScreen({ theme }: { theme: PluginSidebarItemProps["theme"] }) {
+  return <Text style={{ color: theme.colors.foreground }}>Inbox</Text>;
+}
+
+function InboxIcon({ currentScreen, openScreen }: PluginSidebarItemProps) {
+  return (
+    <SidebarFooterIcon
+      icon="Inbox"
+      active={currentScreen?.screenId === "inbox"}
+      badge={{ text: "3", tone: "warning" }}
+      onPress={() => openScreen({ screenId: "inbox" })}
+    />
+  );
+}
+
+client.addScreen({ id: "inbox", title: "Inbox", Component: InboxScreen });
 client.addSidebarFooterItem({ id: "sync", title: "Sync", Component: SyncItem });
+client.addSidebarFooterIcon({ id: "inbox", title: "Inbox", Component: InboxIcon });
 ```
 
 抛出错误的项不会渲染任何内容；侧边栏的其余部分继续正常工作。
@@ -1080,7 +1292,7 @@ export default function contribute(client: PluginClientContext) {
 
 #### 在运行时添加和移除项 {#add-and-remove-items-at-runtime}
 
-`addSidebarHeaderItem` 和 `addSidebarFooterItem` 在入口返回之后仍然可用。它们各自返回一个移除函数；项会在不重新加载的情况下出现和消失：
+`addSidebarHeaderItem`、`addSidebarFooterItem` 和 `addSidebarFooterIcon` 在入口返回之后仍然可用。它们各自返回一个移除函数；项会在不重新加载的情况下出现和消失：
 
 ```tsx
 let removeAlerts: (() => void) | null = null;

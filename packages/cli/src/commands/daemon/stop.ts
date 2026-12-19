@@ -19,6 +19,7 @@ export function daemonStopCommand(): Command {
       "Leave terminals running; the next daemon started for this home takes them back",
     )
     .option("--kill-timeout <seconds>", "Forced exit deadline (default: 3)")
+    .allowExcessArguments(false)
     .action(withOutput(runStopCommand));
 }
 

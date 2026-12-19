@@ -103,6 +103,88 @@ paseo --host devbox:6767 provider diagnostic opencode
 
 The diagnostic includes the configured command, daemon `PATH` and shell, matching binaries, resolved path, version, model count, and provider status. Use the global `--host` option for a remote daemon. This is the same diagnostic shown under **Settings → your host → Providers → provider → Diagnostic report**.
 
+## Plugin authentication
+
+Authentication sources store vendor logins on the selected host. They are independent of agent
+providers and daemon pairing. List their status and method IDs, then sign in:
+
+```bash
+paseo auth ls
+paseo auth login <source-id> --method <method-id>
+paseo --host devbox:6767 auth login <source-id> --method <method-id> --no-open
+```
+
+A single method is selected automatically. On a terminal, multiple methods open a chooser.
+`login` waits, prints the source's instructions, links, codes, and copyable commands, and asks for
+text or masked secret input. Browser links open on the CLI machine when connected locally over
+loopback. Use `--no-open` to keep links closed, mark the flow as headless (`isLocalClient: false`),
+and open the printed link or command yourself, including from a remote or headless client. Opening
+a link does not confirm sign-in; the source must finish and save its login. `ls` also surfaces
+environment variable overrides (`via: "env_override"`, `envKey`) when reported by the source.
+
+For scripts, start without waiting and keep the returned receipt:
+
+```bash
+paseo auth start <source-id> --method <method-id> --json
+paseo auth observe <attempt-id> --json
+paseo auth input <attempt-id> --prompt <prompt-id> --file /secure/path/input.txt --json
+paseo auth observe <attempt-id> --wait --json
+```
+
+`observe` returns the current attempt and its next commands. `--wait` waits for completion, or
+returns a receipt with exit code 2 when a noninteractive caller must supply input. JSON, YAML and
+quiet output never open terminal prompts. Quiet output returns only the source or attempt ID;
+use JSON to read prompt IDs, links, codes and instructions. `start` returns immediately; the vendor
+flow continues on the host. For browser-only sign-in, use one-shot `observe` to obtain the URL
+and code, complete approval in your browser, then use `observe --wait` to confirm the result.
+`observe --wait` on a human terminal resumes interactive input.
+
+Input comes from a UTF-8 file or a pipe with `--stdin`, never a token argument. To pipe a value,
+use a secret manager or another program's output:
+
+```bash
+secret-manager read <entry> | paseo auth input <attempt-id> --prompt <prompt-id> --stdin --json
+```
+
+One trailing line ending is removed. Input is limited to 16384 characters. Prompt IDs bind the
+submission to one question; a stale prompt is rejected. After a lost input reply, observe before
+retrying: the host might already have accepted it. Stored credentials are never returned by these
+commands. Login links and challenge codes are intentionally printed to the initiating CLI.
+
+Keep the same target and CLI home for all commands in a journey. `PASEO_HOME/cli-client-id` stores
+the CLI identity; a different identity cannot observe or respond to the attempt. Use the normal
+[target selection rules](#select-one-daemon). Attempts survive CLI reconnection, but not a host
+restart; retained terminal results eventually expire. A start reply lost before its attempt ID
+arrives has an unknown outcome: check source status before starting another login.
+
+```bash
+paseo auth cancel <attempt-id>
+paseo auth disconnect <source-id>
+paseo auth revoke <source-id>
+```
+
+Ctrl-C during a waiting login requests cancellation and returns exit code 130. Cancelling the
+method chooser also exits 130 and starts no attempt. If cancellation confirmation is lost,
+Ctrl-C still exits 130 with `outcome: "unknown"` and recovery commands. The receipt includes
+`attemptId`; its optional `attempt` is the last known snapshot, not proof of cancellation.
+Observe the same attempt before starting another login. `cancel` reports
+`cancelled`, `terminal` or `too_late`. Once the host admits a save, cancellation is too late. Even
+a failed attempt with an unknown save result can return `too_late`; wait for the source writer
+to settle or reload its plugin before another login or disconnect. Never infer cancellation from
+an attempt's failed state.
+
+`disconnect` clears the local source login. Existing sessions can retain credentials already
+issued to them. `revoke` is available only when the source supports remote revocation; it clears
+the local login after confirmed remote success. A failed revoke retains the local login.
+
+Exit codes: 0 for a successful operation or an active one-shot receipt, 1 for a failed/expired/
+cancelled attempt or command error, 2 for required noninteractive input or too-late cancellation,
+and 130 for Ctrl-C during observation. Progress goes to stderr; JSON/YAML receipts go to stdout.
+
+To try the memory-only example, install `plugin-examples/authentication-source`, then run
+`paseo auth login synthetic-auth --no-open`. Enter a display name and a made-up synthetic secret.
+The example uses no vendor account and loses its login when its plugin restarts.
+
 ## Running agents
 
 Use `paseo run` to start a new agent with a task:
@@ -516,6 +598,26 @@ paseo --host "$OFFER_URL" run "fix the failing tests"
 ```
 
 You can also set it once via `PASEO_HOST` instead of passing `--host` on every command. An explicit flag overrides the environment variable.
+
+## Access control
+
+By default a daemon admits anyone who can reach it. `paseo access` turns that into a list of accounts, each with its own paired devices.
+
+```bash
+paseo access status                                   # Open or protected, and which account you are
+paseo access protect                                  # Admit only paired devices and invitations
+paseo access invite --account Alex --role collaborator --expires 1h
+paseo access invite --add-device owner                # One more device for an existing account
+paseo access ls                                       # Accounts, devices, pending invitations
+paseo access revoke <acc_...|cred_...|inv_...>        # Disconnects the account or device at once
+paseo access protect --off                            # Admit anyone again (--relay-only: relay only)
+```
+
+Protection controls who must be paired. A daemon password is separate: it still admits its holder until you remove it with `paseo daemon set-password --remove`.
+
+`invite` prints a single-use token and, where the daemon has an address a teammate can reach, links that carry it. The teammate connects once with `paseo --host '<link>' ls`. The CLI keeps an Ed25519 key in `$PASEO_HOME/client-keypair.json`, so later commands need only `--host '<address>'`.
+
+Access commands run against the local home over the owner socket, against `--host`, and, when the daemon is stopped, directly on `paseo.db`. That last path is the way back in after a lockout.
 
 ## Multi-agent workflows
 

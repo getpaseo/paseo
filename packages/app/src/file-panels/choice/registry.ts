@@ -40,3 +40,6 @@ export function subscribeFilePanelChoices(listener: () => void): () => void {
 function notify(): void {
   for (const listener of listeners) listener();
 }
+
+export const filePanelChoiceListenerCount =
+  process.env.NODE_ENV === "test" ? () => listeners.size : undefined;

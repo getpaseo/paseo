@@ -2,6 +2,73 @@ import { mcpServer } from "./mcp-server";
 import { pluginGallery } from "./plugin-gallery";
 
 export const en = {
+  schedules: {
+    title: "Schedules",
+    active: "Active",
+    ended: "Ended",
+    empty: "No active schedules",
+    emptyHint: "Schedules run agents on a cadence.",
+    noEnded: "No ended schedules",
+    loadFailed: "Unable to load schedules",
+    connecting: "Still connecting",
+    docs: "See docs",
+    new: "New schedule",
+    edit: "Edit schedule",
+    editHeartbeat: "Edit heartbeat",
+    create: "Create schedule",
+    save: "Save changes",
+    name: "Name",
+    nameLabel: "Schedule name",
+    optional: "Optional",
+    prompt: "Prompt",
+    promptHint: "What should the agent do each run?",
+    maxRuns: "Max runs",
+    unlimited: "Unlimited",
+    archive: "Archive on finish",
+    cadence: "Cadence",
+    selectCadence: "Select cadence",
+    cron: "Cron expression",
+    custom: "Custom cron",
+    minute: "Every minute",
+    hour: "Every hour",
+    hourAt: "Every hour at :{{minute}}",
+    dailyAtNine: "Daily 9:00",
+    weekdaysAtNine: "Weekdays 9:00",
+    mondaysAtNine: "Mondays 9:00",
+    at: "{{day}} at {{time}} {{timezone}}",
+    daily: "Daily",
+    weekdays: "Weekdays",
+    weekends: "Weekends",
+    sunday: "Sundays",
+    monday: "Mondays",
+    tuesday: "Tuesdays",
+    wednesday: "Wednesdays",
+    thursday: "Thursdays",
+    friday: "Fridays",
+    saturday: "Saturdays",
+    selectHost: "Select host",
+    selectProject: "Select project",
+    hostFirst: "Choose a host first.",
+    searchProjects: "Search projects...",
+    thinking: "Thinking",
+    selectThinking: "Select thinking",
+    mode: "Mode",
+    selectMode: "Select mode",
+    defaultMode: "Default mode",
+    noModes: "No modes are available for this model.",
+    selectIsolation: "Select isolation",
+    target: "Target",
+    agentUnavailable: "Agent unavailable",
+    untitledAgent: "Untitled agent",
+    noHosts: "No hosts found",
+    noProjects: "No projects found",
+    noThinking: "No thinking options found",
+    noModeOptions: "No modes found",
+    noIsolation: "No isolation options found",
+    noCadences: "No cadences found",
+    retry: "Try again",
+    hostLoadFailed: "Could not load schedules",
+  },
   pluginCombobox: {
     searching: "Searching…",
     empty: "No results",
@@ -237,6 +304,7 @@ export const en = {
     errors: {
       removePluginCommandAttachments: "Remove attachments to run /{{command}}.",
       failedToSend: "Failed to send message",
+      sendConnectionLost: "Connection lost. Paseo could not confirm that your message was sent.",
       failedToCreateAgent: "Failed to create agent",
       noHostSelected: "No host selected",
       initialPromptRequired: "Initial prompt is required",
@@ -427,6 +495,10 @@ export const en = {
       insertAndSend: "Insert transcription and send",
       failed: "Dictation failed: {{error}}",
       failedRetry: "Dictation failed. Tap retry.",
+      empty: {
+        noAudio: "No audio was recorded. Is another app using the microphone?",
+        noTranscript: "No transcription was returned. Tap retry to try again.",
+      },
     },
     question: {
       responseFailed: "Could not send your response. Try again.",
@@ -1435,6 +1507,9 @@ export const en = {
     },
     plugins: {
       title: "Plugins",
+    },
+    workspaces: {
+      title: "Workspaces",
     },
     host: {
       noHost: "No host",
@@ -2462,6 +2537,7 @@ export const en = {
       both: "Rewind conversation and files",
     },
     errors: {
+      missingImages: "Some images could not be restored.",
       failed: "Failed to rewind agent",
     },
   },
@@ -2757,6 +2833,7 @@ export const en = {
   settings: {
     title: "Settings",
     loading: "Loading settings...",
+    loadFailed: "Unable to load settings",
     groups: {
       app: "This device",
       host: "Host",
@@ -3686,7 +3763,20 @@ export const en = {
         },
       },
       workspaces: {
+        archiveAfterMerge: {
+          label: "Archive merged PR workspaces",
+          description:
+            "Automatically archive clean Paseo workspaces after their pull request is merged",
+        },
         unavailable: "Connect to this host to manage workspaces",
+      },
+      terminalAgents: {
+        title: "Terminal agents",
+        hooks: {
+          label: "Enable terminal agent hooks",
+          description:
+            "Get notifications and status from terminal agents. This installs hooks in your agent config files.",
+        },
       },
       terminalProfiles: {
         unavailable: "Connect to this host to manage terminal profiles",
@@ -4096,6 +4186,8 @@ type ComposerQueuePluralKey = `attachmentCount_${PluralCategory}`;
 type ComposerAttachmentsPluralKey = `kindImage_${PluralCategory}`;
 type ProjectConfirmationPluralKey =
   `${"workspaceCount" | "agentCount" | "runningAgentCount"}_${PluralCategory}`;
+type LabelDeletePluralKey = `deleteMessage_${PluralCategory}`;
+type ProjectSuggestionsPluralKey = `addSelected_${PluralCategory}`;
 
 // i18next plural categories differ by locale, so locale catalogs may add the
 // explicit v4 suffixes they need while retaining the canonical fallback keys.
@@ -4119,4 +4211,18 @@ export type TranslationResources = TranslationResourcesBase & {
           Partial<Record<ProjectConfirmationPluralKey, string>>;
       };
     };
+  workspaceLabels: TranslationResourcesBase["workspaceLabels"] & {
+    manage: TranslationResourcesBase["workspaceLabels"]["manage"] &
+      Partial<Record<LabelDeletePluralKey, string>>;
+  };
+  onboarding: TranslationResourcesBase["onboarding"] & {
+    setup: TranslationResourcesBase["onboarding"]["setup"] & {
+      steps: TranslationResourcesBase["onboarding"]["setup"]["steps"] & {
+        projects: TranslationResourcesBase["onboarding"]["setup"]["steps"]["projects"] & {
+          suggestions: TranslationResourcesBase["onboarding"]["setup"]["steps"]["projects"]["suggestions"] &
+            Partial<Record<ProjectSuggestionsPluralKey, string>>;
+        };
+      };
+    };
+  };
 };

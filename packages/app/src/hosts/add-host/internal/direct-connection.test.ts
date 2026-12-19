@@ -540,6 +540,45 @@ describe("typing in Host", () => {
       prompt: null,
     });
   });
+
+  it("keeps a pasted or typed invited tcp:// link in URI mode and preserves invite", () => {
+    const invitedTcp = "tcp://192.168.1.20:6767?ssl=true&invite=inv_direct_abc";
+    expect(pasteDirectConnection(openDirectConnection(), invitedTcp)).toEqual({
+      mode: "uri",
+      uri: invitedTcp,
+      prompt: null,
+    });
+    expect(editHost(openDirectConnection(), invitedTcp)).toEqual({
+      mode: "uri",
+      uri: invitedTcp,
+      prompt: null,
+    });
+    expect(editPort(openDirectConnection(), invitedTcp)).toEqual({
+      mode: "uri",
+      uri: invitedTcp,
+      prompt: null,
+    });
+
+    const pasted = editHost(openDirectConnection(), invitedTcp);
+    expect(canSwitchToForm(pasted)).toBe(false);
+    expect(switchMode(pasted, "form")).toBe(pasted);
+    expect(resolveConnection(pasted, LABELS)).toEqual({
+      kind: "direct",
+      uri: "tcp://192.168.1.20:6767?ssl=true",
+      endpoint: "192.168.1.20:6767",
+      useTls: true,
+      invite: "inv_direct_abc",
+    });
+
+    const typed = typeHost(openDirectConnection(), invitedTcp);
+    expect(resolveConnection(typed, LABELS)).toEqual({
+      kind: "direct",
+      uri: "tcp://192.168.1.20:6767?ssl=true",
+      endpoint: "192.168.1.20:6767",
+      useTls: true,
+      invite: "inv_direct_abc",
+    });
+  });
 });
 
 describe("password prompt", () => {
@@ -595,6 +634,13 @@ describe("resolving the connection", () => {
       endpoint: "127.0.0.1:7000",
       useTls: false,
       password: "pw",
+    });
+    expect(resolveConnection(uri("tcp://127.0.0.1:7000?invite=inv_abc"), LABELS)).toEqual({
+      kind: "direct",
+      uri: "tcp://127.0.0.1:7000",
+      endpoint: "127.0.0.1:7000",
+      useTls: false,
+      invite: "inv_abc",
     });
     expect(resolveConnection(uri("tcp://[::1]:7000"), LABELS)).toMatchObject({
       endpoint: "[::1]:7000",

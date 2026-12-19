@@ -204,22 +204,32 @@ export function createWorkspaceProvisioningService(deps: {
     const previousProject =
       projectsBeforeImport.find((project) => project.projectId === workspace.projectId) ?? null;
 
+    let value: T;
     try {
-      const value = await operation(workspace);
-      const finalCreatedWorkspace = await seedCreatedImportWorkspaceTitle(
-        createdWorkspace,
-        value,
-        options?.resolveTitle,
-      );
-      return {
-        value,
-        createdWorkspace: finalCreatedWorkspace,
-      };
+      value = await operation(workspace);
     } catch (error) {
       if (createdWorkspace) {
         await rollbackFailedImportWorkspace(createdWorkspace, previousProject);
       }
       throw error;
+    }
+
+    // The imported agent already references this workspace. A missing title is recoverable.
+    try {
+      return {
+        value,
+        createdWorkspace: await seedCreatedImportWorkspaceTitle(
+          createdWorkspace,
+          value,
+          options?.resolveTitle,
+        ),
+      };
+    } catch (error) {
+      logger.warn(
+        { err: error, workspaceId: workspace.workspaceId },
+        "Failed to set workspace title after provider import",
+      );
+      return { value, createdWorkspace };
     }
   }
 

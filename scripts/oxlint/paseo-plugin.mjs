@@ -1,6 +1,8 @@
 // Repo-specific oxlint rules. Each rule is its own name, so its burn-down list in .oxlintrc.json
 // is one override that cannot interact with the `no-restricted-imports` burn-downs.
 
+import path from "node:path";
+
 const PRESS_PRIMITIVE_SOURCES = new Set(["react-native", "react-native-gesture-handler"]);
 const PRESS_PRIMITIVE_NAMES = new Set([
   "Pressable",
@@ -76,9 +78,102 @@ const noRawPressable = {
 };
 
 const SYNC_IO_MODULES = new Set(["fs", "node:fs", "child_process", "node:child_process"]);
+const FS_MODULES = new Set(["fs", "node:fs", "fs/promises", "node:fs/promises"]);
+const ALWAYS_BANNED_TEMP_FS = new Set(["mkdtemp", "mkdtempSync", "rmdir", "rmdirSync"]);
+const RECURSIVE_BANNED_TEMP_FS = new Set(["rm", "rmSync"]);
+const PID_LIVENESS_FNS = new Set(["isAlive", "isProcessAlive"]);
+const FALSE_EQUALITY_MATCHERS = new Set(["toBe", "toEqual", "toStrictEqual"]);
+
+export const NO_RAW_TEMP_FS_MESSAGE =
+  "Raw temp filesystem call ({{name}}) is banned in server tests because Windows cleanup requires " +
+  "realpath normalization and EBUSY/ENOTEMPTY retries. Use createTempDir, createTempDirSync, " +
+  "removeTempDir, or removeTempDirSync from packages/server/src/test-utils/temp-dir.ts.";
+
+export const NO_RAW_PID_LIVENESS_ASSERT_MESSAGE =
+  "Raw PID liveness exit assertions and polls fail under immediate Windows PID reuse. Use " +
+  "waitForProcessExit from packages/server/src/test-utils/process-probe.ts instead.";
+
+export const REQUIRE_POLL_TIMEOUT_MESSAGE =
+  "Vitest's default expect.poll timeout is 1,000ms, which is too short for loaded Windows CI. " +
+  "Pass an explicit second argument specifying { timeout } (for example, { timeout: 10_000 }).";
+
+const API_ALLOWLIST_SCHEMA = [
+  {
+    type: "object",
+    properties: {
+      allow: {
+        type: "object",
+        additionalProperties: { type: "array", items: { type: "string" } },
+      },
+    },
+    additionalProperties: false,
+  },
+];
+
+const FILE_ALLOWLIST_SCHEMA = [
+  {
+    type: "object",
+    properties: {
+      allow: {
+        type: "array",
+        items: { type: "string" },
+      },
+    },
+    additionalProperties: false,
+  },
+];
 
 function propertyName(node) {
   return node.type === "Identifier" ? node.name : node.value;
+}
+
+function staticMemberName(memberNode) {
+  if (memberNode.computed && memberNode.property.type !== "Literal") return null;
+  return propertyName(memberNode.property);
+}
+
+function getServerRelativePath(context) {
+  const filename = context.filename.replaceAll("\\", "/");
+  return filename.split("/packages/server/src/")[1];
+}
+
+function createApiAllowlistTracker(context, label) {
+  const relativeFile = getServerRelativePath(context);
+  const allowed = new Set(context.options[0]?.allow?.[relativeFile] ?? []);
+  const unused = new Set(allowed);
+  return {
+    consume(name) {
+      if (!allowed.has(name)) return false;
+      unused.delete(name);
+      return true;
+    },
+    reportUnused(node) {
+      for (const name of unused) {
+        context.report({ node, message: `Remove the unused ${label} exception for ${name}.` });
+      }
+    },
+  };
+}
+
+function createFileAllowlistTracker(context, label) {
+  const relativeFile = getServerRelativePath(context);
+  const isAllowed = new Set(context.options[0]?.allow ?? []).has(relativeFile);
+  let used = false;
+  return {
+    consume() {
+      if (!isAllowed) return false;
+      used = true;
+      return true;
+    },
+    reportUnused(node) {
+      if (isAllowed && !used) {
+        context.report({
+          node,
+          message: `Remove the unused ${label} exception for ${relativeFile}.`,
+        });
+      }
+    },
+  };
 }
 
 function findDefinition(node, sourceCode) {
@@ -87,69 +182,112 @@ function findDefinition(node, sourceCode) {
   return scope?.set.get(node.name)?.defs[0];
 }
 
-function isIoNamespaceImport(definition) {
+function isModuleNamespaceImport({ definition, modules, allowPromisesMember = false }) {
   if (definition?.node.type === "TSImportEqualsDeclaration") {
-    return SYNC_IO_MODULES.has(definition.node.moduleReference.expression?.value);
+    return modules.has(definition.node.moduleReference.expression?.value);
   }
   if (definition?.type !== "ImportBinding") return false;
+  if (!modules.has(definition.parent.source.value)) return false;
+  if (definition.node.type !== "ImportSpecifier") return true;
+  const imported = propertyName(definition.node.imported);
+  return imported === "default" || (allowPromisesMember && imported === "promises");
+}
+
+function isVariableNamespaceAlias({
+  node,
+  definition,
+  sourceCode,
+  modules,
+  seen,
+  allowPromisesMember,
+}) {
+  if (definition?.type !== "Variable" || definition.parent.kind !== "const") return false;
+  if (definition.node.id.type === "Identifier") {
+    return isModuleNamespace({
+      node: definition.node.init,
+      sourceCode,
+      modules,
+      seen,
+      allowPromisesMember,
+    });
+  }
   return (
-    (definition.node.type !== "ImportSpecifier" ||
-      propertyName(definition.node.imported) === "default") &&
-    SYNC_IO_MODULES.has(definition.parent.source.value)
+    allowPromisesMember &&
+    definition.node.id.type === "ObjectPattern" &&
+    patternPropertyKeyForBinding(definition.node.id, node.name) === "promises" &&
+    isModuleNamespace({
+      node: definition.node.init,
+      sourceCode,
+      modules,
+      seen,
+      allowPromisesMember: false,
+    })
   );
 }
 
 // Follow only immutable namespace aliases. Resolve bindings rather than spelling so a parameter
 // named `fs` is not mistaken for the imported namespace.
-function isIoNamespace(node, sourceCode, seen = new Set()) {
+function isModuleNamespace({
+  node,
+  sourceCode,
+  modules,
+  seen = new Set(),
+  allowPromisesMember = false,
+}) {
   if (!node || seen.has(node)) return false;
   seen.add(node);
-  if (node.type === "AwaitExpression") return isIoNamespace(node.argument, sourceCode, seen);
-  if (node.type === "ImportExpression") return SYNC_IO_MODULES.has(node.source.value);
+  if (node.type === "AwaitExpression") {
+    return isModuleNamespace({
+      node: node.argument,
+      sourceCode,
+      modules,
+      seen,
+      allowPromisesMember,
+    });
+  }
+  if (node.type === "ImportExpression") return modules.has(node.source.value);
   if (node.type === "CallExpression") {
     return (
       node.callee.type === "Identifier" &&
       node.callee.name === "require" &&
-      SYNC_IO_MODULES.has(node.arguments[0]?.value)
+      modules.has(node.arguments[0]?.value)
     );
+  }
+  if (
+    allowPromisesMember &&
+    node.type === "MemberExpression" &&
+    staticMemberName(node) === "promises"
+  ) {
+    return isModuleNamespace({
+      node: node.object,
+      sourceCode,
+      modules,
+      seen,
+      allowPromisesMember: false,
+    });
   }
   if (node.type !== "Identifier") return false;
   const definition = findDefinition(node, sourceCode);
-  if (isIoNamespaceImport(definition)) return true;
   return (
-    definition?.type === "Variable" &&
-    definition.parent.kind === "const" &&
-    definition.node.id.type === "Identifier" &&
-    isIoNamespace(definition.node.init, sourceCode, seen)
+    isModuleNamespaceImport({ definition, modules, allowPromisesMember }) ||
+    isVariableNamespaceAlias({
+      node,
+      definition,
+      sourceCode,
+      modules,
+      seen,
+      allowPromisesMember,
+    })
   );
 }
 
 const noSyncIo = {
-  meta: {
-    schema: [
-      {
-        type: "object",
-        properties: {
-          allow: {
-            type: "object",
-            additionalProperties: { type: "array", items: { type: "string" } },
-          },
-        },
-        additionalProperties: false,
-      },
-    ],
-  },
+  meta: { schema: API_ALLOWLIST_SCHEMA },
   create(context) {
-    const filename = context.filename.replaceAll("\\", "/");
-    const relativeFile = filename.split("/packages/server/src/")[1];
-    const allowed = new Set(context.options[0]?.allow?.[relativeFile] ?? []);
-    const unused = new Set(allowed);
+    const allowlist = createApiAllowlistTracker(context, "sync IO");
     function check(node, name) {
       if (typeof name !== "string" || !name.endsWith("Sync")) return;
-      if (allowed.has(name)) {
-        unused.delete(name);
-        return;
-      }
+      if (allowlist.consume(name)) return;
       context.report({
         node,
         message: `Synchronous Node IO (${name}) blocks the daemon event loop. Use an asynchronous capability at the owning module boundary.`,
@@ -157,9 +295,7 @@ const noSyncIo = {
     }
     return {
       "Program:exit"(node) {
-        for (const name of unused) {
-          context.report({ node, message: `Remove the unused sync IO exception for ${name}.` });
-        }
+        allowlist.reportUnused(node);
       },
       ImportDeclaration(node) {
         if (node.importKind === "type" || !SYNC_IO_MODULES.has(node.source.value)) return;
@@ -179,17 +315,421 @@ const noSyncIo = {
         if (node.computed && node.property.type !== "Literal") return;
         const name = propertyName(node.property);
         if (typeof name !== "string" || !name.endsWith("Sync")) return;
-        if (isIoNamespace(node.object, context.sourceCode)) {
+        if (
+          isModuleNamespace({
+            node: node.object,
+            sourceCode: context.sourceCode,
+            modules: SYNC_IO_MODULES,
+          })
+        ) {
           check(node.property, name);
         }
       },
       VariableDeclarator(node) {
-        if (node.id.type !== "ObjectPattern" || !isIoNamespace(node.init, context.sourceCode)) {
+        if (
+          node.id.type !== "ObjectPattern" ||
+          !isModuleNamespace({
+            node: node.init,
+            sourceCode: context.sourceCode,
+            modules: SYNC_IO_MODULES,
+          })
+        ) {
           return;
         }
         for (const property of node.id.properties) {
           if (property.type === "Property") check(property, propertyName(property.key));
         }
+      },
+    };
+  },
+};
+
+function patternPropertyKeyForBinding(pattern, localName) {
+  for (const property of pattern.properties) {
+    if (property.type !== "Property") continue;
+    const target =
+      property.value.type === "AssignmentPattern" ? property.value.left : property.value;
+    if (target.type === "Identifier" && target.name === localName) {
+      return propertyName(property.key);
+    }
+  }
+  return null;
+}
+
+function resolveIdentifierFsCallName(callee, sourceCode, seen) {
+  const definition = findDefinition(callee, sourceCode);
+  if (
+    definition?.type === "ImportBinding" &&
+    definition.node.type === "ImportSpecifier" &&
+    definition.node.importKind !== "type" &&
+    FS_MODULES.has(definition.parent.source.value)
+  ) {
+    return propertyName(definition.node.imported);
+  }
+  if (definition?.type !== "Variable" || definition.parent.kind !== "const") return null;
+  if (definition.node.id.type === "Identifier") {
+    return resolveFsCallName(definition.node.init, sourceCode, seen);
+  }
+  if (
+    definition.node.id.type === "ObjectPattern" &&
+    isModuleNamespace({
+      node: definition.node.init,
+      sourceCode,
+      modules: FS_MODULES,
+      allowPromisesMember: true,
+    })
+  ) {
+    return patternPropertyKeyForBinding(definition.node.id, callee.name);
+  }
+  return null;
+}
+
+function resolveFsCallName(callee, sourceCode, seen = new Set()) {
+  if (!callee || seen.has(callee)) return null;
+  seen.add(callee);
+  if (callee.type === "ChainExpression") {
+    return resolveFsCallName(callee.expression, sourceCode, seen);
+  }
+  if (callee.type === "MemberExpression") {
+    const memberName = staticMemberName(callee);
+    if (!memberName) return null;
+    return isModuleNamespace({
+      node: callee.object,
+      sourceCode,
+      modules: FS_MODULES,
+      allowPromisesMember: true,
+    })
+      ? memberName
+      : null;
+  }
+  return callee.type === "Identifier"
+    ? resolveIdentifierFsCallName(callee, sourceCode, seen)
+    : null;
+}
+
+function hasRecursiveTrueOption(arg, sourceCode, seen = new Set()) {
+  const expr = unwrapExpression(arg);
+  if (!expr || seen.has(expr)) return false;
+  seen.add(expr);
+  if (expr.type === "Identifier") {
+    const definition = findDefinition(expr, sourceCode);
+    if (
+      definition?.type === "Variable" &&
+      definition.parent.kind === "const" &&
+      definition.node.id.type === "Identifier"
+    ) {
+      return hasRecursiveTrueOption(definition.node.init, sourceCode, seen);
+    }
+    return false;
+  }
+  if (expr.type !== "ObjectExpression") return false;
+  let recursive = false;
+  for (const property of expr.properties) {
+    if (property.type === "SpreadElement") {
+      if (hasRecursiveTrueOption(property.argument, sourceCode, seen)) recursive = true;
+    } else if (
+      property.type === "Property" &&
+      !property.computed &&
+      propertyName(property.key) === "recursive"
+    ) {
+      const value = unwrapExpression(property.value);
+      recursive = value?.type === "Literal" && value.value === true;
+    }
+  }
+  return recursive;
+}
+
+const noRawTempFs = {
+  meta: { schema: API_ALLOWLIST_SCHEMA },
+  create(context) {
+    const allowlist = createApiAllowlistTracker(context, "raw temp fs");
+    return {
+      "Program:exit"(node) {
+        allowlist.reportUnused(node);
+      },
+      CallExpression(node) {
+        const name = resolveFsCallName(node.callee, context.sourceCode);
+        if (typeof name !== "string") return;
+        const isBanned =
+          ALWAYS_BANNED_TEMP_FS.has(name) ||
+          (RECURSIVE_BANNED_TEMP_FS.has(name) &&
+            hasRecursiveTrueOption(node.arguments[1], context.sourceCode));
+        if (!isBanned) return;
+        if (allowlist.consume(name)) return;
+        context.report({
+          node,
+          message: NO_RAW_TEMP_FS_MESSAGE.replace("{{name}}", name),
+        });
+      },
+    };
+  },
+};
+
+function unwrapExpression(node) {
+  let current = node;
+  while (
+    current &&
+    (current.type === "AwaitExpression" ||
+      current.type === "ChainExpression" ||
+      current.type === "TSAsExpression" ||
+      current.type === "TSTypeAssertion" ||
+      current.type === "TSNonNullExpression" ||
+      current.type === "TSSatisfiesExpression" ||
+      current.type === "ParenthesizedExpression")
+  ) {
+    current = current.type === "AwaitExpression" ? current.argument : current.expression;
+  }
+  return current;
+}
+
+function isPidLivenessCall(node) {
+  const expr = unwrapExpression(node);
+  return (
+    expr?.type === "CallExpression" &&
+    expr.callee.type === "Identifier" &&
+    PID_LIVENESS_FNS.has(expr.callee.name)
+  );
+}
+
+function extractPidLivenessTarget(node) {
+  const expr = unwrapExpression(node);
+  if (!expr) return null;
+  if (expr.type === "UnaryExpression" && expr.operator === "!") {
+    return isPidLivenessCall(expr.argument) ? { negated: true } : null;
+  }
+  return isPidLivenessCall(expr) ? { negated: false } : null;
+}
+
+function isExpectCall(node) {
+  return (
+    node?.type === "CallExpression" &&
+    node.callee.type === "Identifier" &&
+    node.callee.name === "expect"
+  );
+}
+
+function isExpectPollCall(node) {
+  return (
+    node?.type === "CallExpression" &&
+    node.callee.type === "MemberExpression" &&
+    (!node.callee.computed || node.callee.property.type === "Literal") &&
+    node.callee.object.type === "Identifier" &&
+    node.callee.object.name === "expect" &&
+    propertyName(node.callee.property) === "poll"
+  );
+}
+
+function unwrapExpectModifiers(expectCall) {
+  let current = expectCall;
+  let hasNot = false;
+  while (current.parent?.type === "MemberExpression" && current.parent.object === current) {
+    const property = staticMemberName(current.parent);
+    if (property === "not") {
+      hasNot = !hasNot;
+      current = current.parent;
+    } else if (property === "resolves" || property === "rejects") {
+      current = current.parent;
+    } else {
+      break;
+    }
+  }
+  return { chainEnd: current, hasNot };
+}
+
+function getExpectMatcher(expectCall) {
+  const { chainEnd, hasNot } = unwrapExpectModifiers(expectCall);
+  const member = chainEnd.parent;
+  if (member?.type !== "MemberExpression" || member.object !== chainEnd) return null;
+  const matcherCall = member.parent;
+  if (matcherCall?.type !== "CallExpression" || matcherCall.callee !== member) return null;
+  const matcher = staticMemberName(member);
+  return matcher ? { matcher, matcherCall, hasNot } : null;
+}
+
+function isPidExitAssertionMatcher(expectCall, targetNegated) {
+  const info = getExpectMatcher(expectCall);
+  if (!info) return false;
+  const { matcher, matcherCall, hasNot } = info;
+  const expectTruthy = targetNegated ? !hasNot : hasNot;
+  if (matcher === (expectTruthy ? "toBeTruthy" : "toBeFalsy")) return true;
+  return (
+    FALSE_EQUALITY_MATCHERS.has(matcher) &&
+    matcherCall.arguments[0]?.type === "Literal" &&
+    matcherCall.arguments[0].value === expectTruthy
+  );
+}
+
+function findReturnedPidLivenessTarget(node) {
+  if (!node || typeof node !== "object") return null;
+  if (
+    node.type === "ArrowFunctionExpression" ||
+    node.type === "FunctionExpression" ||
+    node.type === "FunctionDeclaration"
+  ) {
+    return null;
+  }
+  if (node.type === "ReturnStatement") {
+    return node.argument ? extractPidLivenessTarget(node.argument) : null;
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (key === "parent" || !value) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        const hit = findReturnedPidLivenessTarget(item);
+        if (hit) return hit;
+      }
+    } else if (typeof value === "object") {
+      const hit = findReturnedPidLivenessTarget(value);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function extractPollPidLivenessTarget(fnNode) {
+  if (
+    !fnNode ||
+    (fnNode.type !== "ArrowFunctionExpression" && fnNode.type !== "FunctionExpression")
+  ) {
+    return null;
+  }
+  if (fnNode.body.type !== "BlockStatement") {
+    return extractPidLivenessTarget(fnNode.body);
+  }
+  for (const statement of fnNode.body.body) {
+    const hit = findReturnedPidLivenessTarget(statement);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function isProcessKillZero(node) {
+  return (
+    node.callee.type === "MemberExpression" &&
+    (!node.callee.computed || node.callee.property.type === "Literal") &&
+    node.callee.object.type === "Identifier" &&
+    node.callee.object.name === "process" &&
+    propertyName(node.callee.property) === "kill" &&
+    node.arguments.length >= 2 &&
+    node.arguments[1].type === "Literal" &&
+    node.arguments[1].value === 0
+  );
+}
+
+function getEnclosingExpectCall(node, sourceCode) {
+  const ancestors = sourceCode.getAncestors(node);
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const ancestor = ancestors[i];
+    if (!isExpectCall(ancestor) && !isExpectPollCall(ancestor)) continue;
+    const child = i === ancestors.length - 1 ? node : ancestors[i + 1];
+    if (child === ancestor.arguments[0]) return ancestor;
+  }
+  return null;
+}
+
+function isProcessKillZeroExitAssertion(expectCall) {
+  const info = getExpectMatcher(expectCall);
+  if (!info) return false;
+  if (info.matcher === "toThrow" || info.matcher === "toThrowError") {
+    return !info.hasNot;
+  }
+  return isExpectPollCall(expectCall) && isPidExitAssertionMatcher(expectCall, false);
+}
+
+const noRawPidLivenessAssert = {
+  meta: { schema: FILE_ALLOWLIST_SCHEMA },
+  create(context) {
+    const allowlist = createFileAllowlistTracker(context, "raw PID liveness");
+    function report(node) {
+      if (allowlist.consume()) return;
+      context.report({ node, message: NO_RAW_PID_LIVENESS_ASSERT_MESSAGE });
+    }
+    return {
+      "Program:exit"(node) {
+        allowlist.reportUnused(node);
+      },
+      CallExpression(node) {
+        if (isExpectCall(node)) {
+          const target = extractPidLivenessTarget(node.arguments[0]);
+          if (target && isPidExitAssertionMatcher(node, target.negated)) {
+            report(node);
+          }
+          return;
+        }
+        if (isExpectPollCall(node)) {
+          const target = extractPollPidLivenessTarget(node.arguments[0]);
+          if (target && isPidExitAssertionMatcher(node, target.negated)) {
+            report(node);
+          }
+          return;
+        }
+        if (isProcessKillZero(node)) {
+          const expectCall = getEnclosingExpectCall(node, context.sourceCode);
+          if (expectCall && isProcessKillZeroExitAssertion(expectCall)) {
+            report(node);
+          }
+        }
+      },
+    };
+  },
+};
+
+function objectExpressionHasTimeout(node, sourceCode, seen) {
+  return node.properties.some((property) => {
+    if (property.type === "SpreadElement") {
+      return expressionHasTimeout(property.argument, sourceCode, seen);
+    }
+    return (
+      property.type === "Property" && !property.computed && propertyName(property.key) === "timeout"
+    );
+  });
+}
+
+function expressionHasTimeout(node, sourceCode, seen = new Set()) {
+  const options = unwrapExpression(node);
+  if (!options) return false;
+  if (options.type === "Identifier") {
+    if (options.name === "undefined") return false;
+    if (seen.has(options)) return true;
+    seen.add(options);
+    const definition = findDefinition(options, sourceCode);
+    if (
+      definition?.type === "Variable" &&
+      definition.parent.kind === "const" &&
+      definition.node.id.type === "Identifier" &&
+      definition.node.init
+    ) {
+      return expressionHasTimeout(definition.node.init, sourceCode, seen);
+    }
+    // Non-local / imported / function-parameter bindings keep pass-through compatibility.
+    return true;
+  }
+  if (options.type === "UnaryExpression" && options.operator === "void") return false;
+  if (options.type === "Literal" && options.value === null) return false;
+  if (options.type === "ObjectExpression") {
+    return objectExpressionHasTimeout(options, sourceCode, seen);
+  }
+  return true;
+}
+
+function hasExplicitPollTimeout(args, sourceCode) {
+  if (args.length < 2) return false;
+  return expressionHasTimeout(args[1], sourceCode);
+}
+
+const requirePollTimeout = {
+  meta: { schema: FILE_ALLOWLIST_SCHEMA },
+  create(context) {
+    const allowlist = createFileAllowlistTracker(context, "expect.poll timeout");
+    return {
+      "Program:exit"(node) {
+        allowlist.reportUnused(node);
+      },
+      CallExpression(node) {
+        if (!isExpectPollCall(node) || hasExplicitPollTimeout(node.arguments, context.sourceCode))
+          return;
+        if (allowlist.consume()) return;
+        context.report({ node, message: REQUIRE_POLL_TIMEOUT_MESSAGE });
       },
     };
   },
@@ -304,12 +844,122 @@ const noRawSettingsRow = {
   },
 };
 
+// The rich text module hides its editor engine. Engine packages load only inside
+// `rich-text/engine/`, and code outside `rich-text/` imports the module's single entry point.
+const APP_SOURCE_MARKER = "/packages/app/src/";
+const RICH_TEXT_DIR = "rich-text";
+const RICH_TEXT_ENGINE_DIR = "rich-text/engine";
+const ENGINE_PACKAGE_RE = /^(?:@tiptap\/|prosemirror-)/;
+
+export const RICH_TEXT_ENGINE_PACKAGE_MESSAGE =
+  "Editor engine packages load only inside packages/app/src/rich-text/engine/. Use the editor " +
+  'through "@/rich-text".';
+export const RICH_TEXT_ENGINE_IMPORT_MESSAGE =
+  'rich-text/engine/ is internal to the rich text module. Import from "@/rich-text".';
+export const RICH_TEXT_ENTRY_MESSAGE =
+  'Import the rich text module from its entry point, "@/rich-text", not its internal files.';
+
+function isWithin(appPath, dir) {
+  return appPath === dir || appPath.startsWith(`${dir}/`);
+}
+
+/** The file's path relative to packages/app/src, or null outside it. */
+function appSourcePath(filename) {
+  const normalized = filename.replaceAll("\\", "/");
+  const index = normalized.lastIndexOf(APP_SOURCE_MARKER);
+  return index === -1 ? null : normalized.slice(index + APP_SOURCE_MARKER.length);
+}
+
+/** The module a specifier names, relative to packages/app/src, or null for other modules. */
+function resolveAppModule(specifier, importerAppPath) {
+  if (specifier.startsWith("@/")) {
+    return path.posix.normalize(specifier.slice(2));
+  }
+  if (
+    importerAppPath !== null &&
+    (specifier === "." ||
+      specifier.startsWith("./") ||
+      specifier === ".." ||
+      specifier.startsWith("../"))
+  ) {
+    return path.posix.join(path.posix.dirname(importerAppPath), specifier);
+  }
+  return null;
+}
+
+function staticSpecifier(node) {
+  if (!node) return null;
+  if (node.type === "Literal" && typeof node.value === "string") return node.value;
+  if (node.type === "TemplateLiteral" && node.expressions.length === 0) {
+    return node.quasis[0].value.cooked;
+  }
+  return null;
+}
+
+const richTextBoundary = {
+  create(context) {
+    const importerAppPath = appSourcePath(context.filename);
+    const isInsideRichText = importerAppPath !== null && isWithin(importerAppPath, RICH_TEXT_DIR);
+    const isInsideEngine =
+      importerAppPath !== null && isWithin(importerAppPath, RICH_TEXT_ENGINE_DIR);
+
+    function check(sourceNode) {
+      const specifier = staticSpecifier(sourceNode);
+      if (specifier === null) return;
+      if (ENGINE_PACKAGE_RE.test(specifier)) {
+        if (!isInsideEngine) {
+          context.report({ node: sourceNode, message: RICH_TEXT_ENGINE_PACKAGE_MESSAGE });
+        }
+        return;
+      }
+      if (isInsideRichText) return;
+      const target = resolveAppModule(specifier, importerAppPath);
+      if (target === null) return;
+      if (isWithin(target, RICH_TEXT_ENGINE_DIR)) {
+        context.report({ node: sourceNode, message: RICH_TEXT_ENGINE_IMPORT_MESSAGE });
+      } else if (target.startsWith(`${RICH_TEXT_DIR}/`)) {
+        context.report({ node: sourceNode, message: RICH_TEXT_ENTRY_MESSAGE });
+      }
+    }
+
+    return {
+      ImportDeclaration(node) {
+        check(node.source);
+      },
+      ExportNamedDeclaration(node) {
+        check(node.source);
+      },
+      ExportAllDeclaration(node) {
+        check(node.source);
+      },
+      ImportExpression(node) {
+        check(node.source);
+      },
+      TSImportType(node) {
+        check(node.source);
+      },
+      TSExternalModuleReference(node) {
+        check(node.expression);
+      },
+      CallExpression(node) {
+        if (node.callee.type === "Identifier" && node.callee.name === "require") {
+          check(node.arguments[0]);
+        }
+      },
+    };
+  },
+};
+
 export default {
   meta: { name: "paseo" },
   rules: {
+    "no-raw-pid-liveness-assert": noRawPidLivenessAssert,
     "no-raw-pressable": noRawPressable,
     "no-raw-settings-row": noRawSettingsRow,
+    "no-raw-temp-fs": noRawTempFs,
     "no-raw-text-input": noRawTextInput,
     "no-sync-io": noSyncIo,
+    "require-poll-timeout": requirePollTimeout,
+    "rich-text-boundary": richTextBoundary,
   },
 };

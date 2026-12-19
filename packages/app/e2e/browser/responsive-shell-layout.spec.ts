@@ -1,7 +1,7 @@
 import { test } from "../support/fixtures";
 import {
   composerLocator,
-  expectComposerDraft,
+  expectComposerText,
   expectComposerVisible,
 } from "../support/helpers/composer";
 import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
@@ -44,7 +44,7 @@ test.describe("Single-frame responsive shell layout", () => {
 
       const draftText = "Phase 3 single-frame persistent draft";
       await composerLocator(page).fill(draftText);
-      await expectComposerDraft(page, draftText);
+      await expectComposerText(page, draftText);
       const persistentNodes = await capturePersistentShellNodes(page);
 
       await resizeViewportAndExpectSingleFrameGeometry(page, {
@@ -81,7 +81,7 @@ test.describe("Single-frame responsive shell layout", () => {
       });
 
       await persistentNodes.expectUnchanged(page);
-      await expectComposerDraft(page, draftText);
+      await expectComposerText(page, draftText);
     } finally {
       await workspace.cleanup();
     }

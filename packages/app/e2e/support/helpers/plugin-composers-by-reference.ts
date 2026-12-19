@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { gotoAppShell } from "./app";
-import { attachComposerTestImage, openImageLightbox } from "./composer";
+import {
+  attachComposerTestImage,
+  exposeComposerToPage,
+  expectComposerText,
+  openImageLightbox,
+} from "./composer";
 import {
   contextWindowDetails,
   pressContextWindowMeter,
@@ -114,7 +119,7 @@ export async function withComposerToolsExample(
             .getByRole("button", { name: "Insert checklist into the focused agent", exact: true })
             .click()),
       expectComposerText: (text) =>
-        test.step("the composer holds the text", () => expect(prompt(page)).toHaveValue(text)),
+        test.step("the composer holds the text", () => expectComposerText(page, text)),
       markForReviewFromCommandCenter: () =>
         test.step("run the Command Center item", () =>
           runCommand(page, "Composer controls: mark for review")),
@@ -155,7 +160,7 @@ export async function withComposerToolsExample(
         test.step("the sheet is closed and the cursor is in the composer", async () => {
           await expectNoSheetOpen(page);
           const input = prompt(page).filter({ visible: true });
-          await expect(input).toHaveValue(text);
+          await expectComposerText(input, text);
           await expect(input).toBeFocused();
         }),
     });
@@ -237,7 +242,7 @@ export async function withPluginWritingToAnotherWorkspace(
           await expect(targetTab().first()).toBeVisible({ timeout: 30_000 });
         }),
       expectComposerText: (text) =>
-        test.step("its composer holds the text", () => expect(prompt(page)).toHaveValue(text)),
+        test.step("its composer holds the text", () => expectComposerText(page, text)),
     });
   } finally {
     await client.removePlugin("composer-ref");
@@ -422,7 +427,7 @@ export default function contribute(client) {
           expect(prompt(page)).toBeFocused({ timeout: 30_000 })),
       typeAtCursor: (text) => test.step(`type "${text}"`, () => page.keyboard.type(text)),
       expectComposerText: (text) =>
-        test.step("the composer holds the text", () => expect(prompt(page)).toHaveValue(text)),
+        test.step("the composer holds the text", () => expectComposerText(page, text)),
     });
   } finally {
     await client.removePlugin("composer-focus");
@@ -530,16 +535,18 @@ export default function contribute(client) {
         }),
       expectOverlappingFocusesKeepTheLatestSelection: () =>
         test.step("two overlapping focus() calls leave the later selection", async () => {
+          await exposeComposerToPage(page);
+          // Read in the same task the promises settle in, so a selection applied a frame later
+          // fails the check.
           const selection = await page.evaluate(async () => {
             const composer = (globalThis as HeldComposerGlobal).heldComposer!;
             await Promise.all([
               composer.focus({ selection: { start: 0, end: 1 } }),
               composer.focus({ selection: { start: 2, end: 4 } }),
             ]);
-            const input = document.activeElement as HTMLTextAreaElement;
-            return [input.selectionStart, input.selectionEnd];
+            return window.__readComposerSelection?.(document.activeElement) ?? null;
           });
-          expect(selection).toEqual([2, 4]);
+          expect(selection).toEqual({ start: 2, end: 4 });
         }),
       expectHeldComposerReadyToType: () =>
         test.step("nothing covers the composer and the cursor is in it", async () => {

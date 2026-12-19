@@ -6081,4 +6081,69 @@ describe("tab departure focus policy", () => {
       findPaneById(store.getState().layoutByWorkspace[workspaceKey]!.root, "main")?.focusedTabId,
     ).toBe(tabA);
   });
+
+  it("closeTabs closes multiple tabs and unpins agents in one Zustand commit and one persist write", async () => {
+    const writes: string[] = [];
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: async (key: string) => values.get(key) ?? null,
+      setItem: async (key: string, value: string) => {
+        writes.push(key);
+        values.set(key, value);
+      },
+      removeItem: async (key: string) => {
+        values.delete(key);
+      },
+    };
+    const store = createWorkspaceLayoutStore(workspaceLayoutIds, storage);
+    await store.persist.rehydrate();
+    const workspaceKey = "server:atomic-bulk-close";
+
+    const stayTab = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "file", path: "/repo/stay.ts" },
+      intent: "reveal",
+    })!;
+    const a1 = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "a1" },
+      intent: "reveal",
+      pin: true,
+    })!;
+    const a2 = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "a2" },
+      intent: "reveal",
+      pin: true,
+    })!;
+    const fileTab = store.getState().openTab({
+      workspaceKey,
+      target: { kind: "file", path: "/repo/close.ts" },
+      intent: "reveal",
+    })!;
+
+    let notifications = 0;
+    const unsubscribe = store.subscribe(() => {
+      notifications += 1;
+    });
+    writes.length = 0;
+
+    store
+      .getState()
+      .closeTabs(workspaceKey, [
+        { tabId: a1, unpinAgent: true, hideAgent: false },
+        { tabId: a2, unpinAgent: true, hideAgent: false },
+        { tabId: fileTab },
+      ]);
+
+    unsubscribe();
+
+    expect(notifications).toBe(1);
+    expect(writes).toHaveLength(1);
+    expect(
+      contentTabs(store.getState().getWorkspaceTabs(workspaceKey)).map((t) => t.tabId),
+    ).toEqual([stayTab]);
+    expect(store.getState().pinnedAgentIdsByWorkspace[workspaceKey]).toBeUndefined();
+    expect(store.getState().hiddenAgentIdsByWorkspace[workspaceKey]).toBeUndefined();
+  });
 });

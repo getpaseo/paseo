@@ -986,6 +986,35 @@ async function createAgentMcpServer(
 }
 
 describe("bundled Paseo skill", () => {
+  it("keeps agent launch examples independent of provider models and modes", async () => {
+    const skill = await readFile(
+      new URL("../../../../../skills/paseo/SKILL.md", import.meta.url),
+      "utf8",
+    );
+    const lines = skill.split("\n");
+    const createAgent = lines.find((line) => line.startsWith("**`create_agent`**"));
+    expect(createAgent).toContain("<provider>/<model>");
+    expect(createAgent).not.toMatch(/[\w.-]+\/[\w.-]+/);
+    const commands = lines.filter((line) => line.startsWith("paseo run "));
+    const launches = commands.map((command) => {
+      expect(command).not.toMatch(/--(?:mode|model)(?:=|\s)/);
+      const providers = [...command.matchAll(/--provider(?:=|\s+)(\S+)/g)];
+      expect(providers).toHaveLength(1);
+      const provider = providers[0]?.[1];
+      expect(provider).toBeOneOf(["<provider>", "<provider>/<model>"]);
+      return { provider, command };
+    });
+    const existing = expect.stringContaining("--workspace <workspace-id>");
+    const worktree = expect.stringContaining("--new-workspace worktree");
+    expect(launches).toEqual(
+      expect.arrayContaining([
+        { provider: "<provider>/<model>", command: existing },
+        { provider: "<provider>/<model>", command: worktree },
+        { provider: "<provider>", command: existing },
+      ]),
+    );
+  });
+
   it("documents only advertised create_workspace input names", async () => {
     const server = await createAgentMcpServer({
       agentManager: new BoundaryAgentManagerFake() as AgentManager,

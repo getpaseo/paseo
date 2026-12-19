@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "../support/fixtures";
 import {
   composerLocator,
-  expectComposerDraft,
+  expectComposerText,
   expectComposerVisible,
   fillComposerDraft,
   typeIntoFocusedComposer,
@@ -22,7 +22,7 @@ async function sendAndWaitForMessage(page: Page, text: string, expectedCount: nu
   await fillComposerDraft(page, text);
   await sendDraftWhenReady(page);
   await expect(userMessages(page)).toHaveCount(expectedCount, { timeout: 30_000 });
-  await expectComposerDraft(page, "");
+  await expectComposerText(page, "");
 }
 
 async function pressInComposer(page: Page, key: string) {
@@ -45,26 +45,26 @@ test.describe("Composer recall", () => {
         await sendAndWaitForMessage(page, "add tests", 2);
 
         await pressInComposer(page, "ArrowUp");
-        await expectComposerDraft(page, "add tests");
+        await expectComposerText(page, "add tests");
         await pressInComposer(page, "ArrowUp");
-        await expectComposerDraft(page, "fix the auth bug");
+        await expectComposerText(page, "fix the auth bug");
         await pressInComposer(page, "ArrowDown");
-        await expectComposerDraft(page, "add tests");
+        await expectComposerText(page, "add tests");
         await pressInComposer(page, "ArrowDown");
-        await expectComposerDraft(page, "");
+        await expectComposerText(page, "");
 
         await pressInComposer(page, "ArrowUp");
         await typeIntoFocusedComposer(page, " for login");
-        await expectComposerDraft(page, "add tests for login");
+        await expectComposerText(page, "add tests for login");
         await pressInComposer(page, "ArrowUp");
-        await expectComposerDraft(page, "add tests for login");
+        await expectComposerText(page, "add tests for login");
 
         await sendDraftWhenReady(page);
         await expect(userMessages(page)).toHaveCount(3, { timeout: 30_000 });
         await expect(userMessages(page).last()).toContainText("add tests for login");
       });
       await test.step("recall a slash message without opening its picker, then edit it", async () => {
-        await expectComposerDraft(page, "");
+        await expectComposerText(page, "");
         const reply = await session.client.waitForFinish(session.agentId, 15_000);
         expect(reply.status).toBe("idle");
         await expectVisibleAgentSurfacesIdle(page);
@@ -72,7 +72,7 @@ test.describe("Composer recall", () => {
 
         const popover = page.getByTestId("composer-autocomplete-popover").filter({ visible: true });
         await pressInComposer(page, "ArrowUp");
-        await expectComposerDraft(page, "/tdd");
+        await expectComposerText(page, "/tdd");
         await expect(popover).toHaveCount(0);
 
         await typeIntoFocusedComposer(page, "x");

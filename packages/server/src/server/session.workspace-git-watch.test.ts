@@ -28,6 +28,7 @@ import {
 } from "./workspace-registry.js";
 import { createNoopWorkspaceGitService } from "./test-utils/workspace-git-service-stub.js";
 import { ACTIVE_WORKSPACE_POLICY_DEFAULTS } from "./session/workspace-git-observer/active-workspace-policy.js";
+import type { AgentSnapshotPayload } from "./messages.js";
 
 interface SessionInternals {
   buildWorkspaceDescriptorMap: () => Promise<Map<string, unknown>>;
@@ -43,13 +44,32 @@ type WorkspaceUpdatePayload = Extract<
   { type: "workspace_update" }
 >["payload"];
 
+interface EmittedSessionMessage {
+  type: string;
+  payload: unknown;
+}
+
 function getWorkspaceUpdates(
-  emitted: Array<{ type: string; payload: unknown }>,
+  emitted: EmittedSessionMessage[],
 ): Array<{ type: "workspace_update"; payload: WorkspaceUpdatePayload }> {
   return emitted.filter((message) => message.type === "workspace_update") as Array<{
     type: "workspace_update";
     payload: WorkspaceUpdatePayload;
   }>;
+}
+
+function findLatestWorkspaceUpsert(
+  emitted: EmittedSessionMessage[],
+  workspaceId: string,
+): Extract<WorkspaceUpdatePayload, { kind: "upsert" }>["workspace"] | undefined {
+  const updates = getWorkspaceUpdates(emitted);
+  for (let index = updates.length - 1; index >= 0; index -= 1) {
+    const update = updates[index];
+    if (update?.payload.kind === "upsert" && update.payload.workspace.id === workspaceId) {
+      return update.payload.workspace;
+    }
+  }
+  return undefined;
 }
 
 const REPO_CWD = path.resolve("/tmp/repo");
@@ -108,6 +128,12 @@ function createWorkspaceRuntimeSnapshot(
   };
 }
 
+interface WorkspaceSubscription {
+  params: { cwd: string };
+  listener: WorkspaceGitListener;
+  unsubscribe: ReturnType<typeof vi.fn>;
+}
+
 function createSessionForWorkspaceGitWatchTests(options?: {
   onBranchChanged?: (
     workspaceId: string,
@@ -122,7 +148,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
       id: string;
       cwd: string;
       workspaceId?: string;
-      lifecycle: string;
+      lifecycle: AgentSnapshotPayload["status"];
       pendingPermissions?: Map<string, unknown>;
       attention?: { requiresAttention: boolean; reason: string | null };
       updatedAt?: Date;
@@ -142,11 +168,12 @@ function createSessionForWorkspaceGitWatchTests(options?: {
   >;
 }): {
   session: Session;
-  emitted: Array<{ type: string; payload: unknown }>;
+  emitted: EmittedSessionMessage[];
   projects: Map<string, ReturnType<typeof createPersistedProjectRecord>>;
   workspaces: Map<string, ReturnType<typeof createPersistedWorkspaceRecord>>;
   workspaceGitService: WorkspaceGitService & {
     registerWorkspace: ReturnType<typeof vi.fn>;
+    observeForge: ReturnType<typeof vi.fn>;
 
     getSnapshot: ReturnType<typeof vi.fn>;
     refresh: ReturnType<typeof vi.fn>;
@@ -154,20 +181,14 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     scheduleRefreshForCwd: ReturnType<typeof vi.fn>;
     dispose: ReturnType<typeof vi.fn>;
   };
-  subscriptions: Array<{
-    params: { cwd: string };
-    listener: WorkspaceGitListener;
-    unsubscribe: ReturnType<typeof vi.fn>;
-  }>;
+  subscriptions: WorkspaceSubscription[];
+  forgeSubscriptions: WorkspaceSubscription[];
 } {
-  const emitted: Array<{ type: string; payload: unknown }> = [];
+  const emitted: EmittedSessionMessage[] = [];
   const projects = new Map<string, ReturnType<typeof createPersistedProjectRecord>>();
   const workspaces = new Map<string, ReturnType<typeof createPersistedWorkspaceRecord>>();
-  const subscriptions: Array<{
-    params: { cwd: string };
-    listener: WorkspaceGitListener;
-    unsubscribe: ReturnType<typeof vi.fn>;
-  }> = [];
+  const subscriptions: WorkspaceSubscription[] = [];
+  const forgeSubscriptions: WorkspaceSubscription[] = [];
   const logger = {
     child: () => logger,
     trace: vi.fn(),
@@ -176,6 +197,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     warn: vi.fn(),
     error: vi.fn(),
   };
+  const workspaceRuntimeStore = createWorkspaceRuntimeStore();
   const workspaceGitService = {
     ...createNoopWorkspaceGitService(),
     registerWorkspace: vi.fn((params: { cwd: string }, listener: WorkspaceGitListener) => {
@@ -189,9 +211,28 @@ function createSessionForWorkspaceGitWatchTests(options?: {
         unsubscribe,
       };
     }),
+    observeForge: vi.fn((params: { cwd: string }, listener: WorkspaceGitListener) => {
+      const unsubscribe = vi.fn();
+      forgeSubscriptions.push({
+        params,
+        listener,
+        unsubscribe,
+      });
+      return {
+        unsubscribe,
+      };
+    }),
 
-    getGitSnapshot: vi.fn(async (cwd: string) => createWorkspaceRuntimeSnapshot(cwd)),
-    getSnapshot: vi.fn(async (cwd: string) => createWorkspaceRuntimeSnapshot(cwd)),
+    getGitSnapshot: vi.fn(async (cwd: string) => {
+      const snapshot = createWorkspaceRuntimeSnapshot(cwd);
+      workspaceRuntimeStore.set(snapshot);
+      return snapshot;
+    }),
+    getSnapshot: vi.fn(async (cwd: string) => {
+      const snapshot = createWorkspaceRuntimeSnapshot(cwd);
+      workspaceRuntimeStore.set(snapshot);
+      return snapshot;
+    }),
     refresh: vi.fn(async () => {}),
     requestWorkingTreeWatch: vi.fn(async (cwd: string) => ({
       repoRoot: cwd,
@@ -202,7 +243,7 @@ function createSessionForWorkspaceGitWatchTests(options?: {
   };
 
   const session = new Session({
-    workspaceRuntimeStore: createWorkspaceRuntimeStore(),
+    workspaceRuntimeStore,
     messageReceipts: createMessageReceiptsStub(),
     agentMessages: createAgentMessageDeliveryStub(),
     creationService: createTestCreationService(),
@@ -299,15 +340,57 @@ function createSessionForWorkspaceGitWatchTests(options?: {
     getDaemonTcpPort: () => 6767,
   });
 
-  asInternals<SessionInternals>(session).listAgentPayloads = async () => [];
+  asInternals<SessionInternals>(session).listAgentPayloads = async (): Promise<
+    AgentSnapshotPayload[]
+  > =>
+    Array.from(options?.liveAgents?.values() ?? []).map((agent) => {
+      const timestamp = (agent.updatedAt ?? new Date()).toISOString();
+      const attentionReason =
+        agent.attention?.reason === "finished" ||
+        agent.attention?.reason === "error" ||
+        agent.attention?.reason === "permission"
+          ? agent.attention.reason
+          : null;
+      return {
+        id: agent.id,
+        provider: "claude",
+        cwd: agent.cwd,
+        workspaceId: agent.workspaceId,
+        model: null,
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        lastUserMessageAt: agent.lastUserMessageAt?.toISOString() ?? null,
+        status: agent.lifecycle,
+        capabilities: {
+          supportsStreaming: true,
+          supportsSessionPersistence: true,
+          supportsDynamicModes: false,
+          supportsMcpServers: false,
+          supportsReasoningStream: false,
+          supportsToolInvocations: true,
+        },
+        currentModeId: null,
+        availableModes: [],
+        pendingPermissions: [],
+        persistence: null,
+        title: null,
+        labels: {},
+        requiresAttention: agent.attention?.requiresAttention === true,
+        attentionReason,
+        archivedAt: null,
+        background: agent.background === true,
+      };
+    });
 
   return {
     session,
     emitted,
     projects,
     workspaces,
+    workspaceRuntimeStore,
     workspaceGitService,
     subscriptions,
+    forgeSubscriptions,
   };
 }
 
@@ -346,10 +429,24 @@ function seedGitWorkspace(input: {
   );
 }
 
+function createRunningLiveAgent(workspaceId: string, cwd: string, id = `agent-${workspaceId}`) {
+  return [
+    id,
+    {
+      id,
+      cwd,
+      workspaceId,
+      lifecycle: "running",
+    },
+  ] as const;
+}
+
 describe("workspace git watch targets", () => {
   test("emits one workspace_update when the workspace git service emits a changed snapshot", async () => {
     const { session, emitted, projects, workspaces, workspaceGitService, subscriptions } =
-      createSessionForWorkspaceGitWatchTests();
+      createSessionForWorkspaceGitWatchTests({
+        liveAgents: new Map([createRunningLiveAgent("ws-10", REPO_CWD)]),
+      });
     const sessionAny = asInternals<SessionInternals>(session);
     seedGitWorkspace({
       projects,
@@ -417,7 +514,9 @@ describe("workspace git watch targets", () => {
 
   test("emits checkout_status_update to a client subscribed to the workspace git target", async () => {
     const { session, emitted, projects, workspaces, workspaceGitService, subscriptions } =
-      createSessionForWorkspaceGitWatchTests();
+      createSessionForWorkspaceGitWatchTests({
+        liveAgents: new Map([createRunningLiveAgent("ws-10", REPO_CWD)]),
+      });
     seedGitWorkspace({
       projects,
       workspaces,
@@ -578,8 +677,11 @@ describe("workspace git watch targets", () => {
   });
 
   test("archiving a workspace releases its git watch subscription for the directory", async () => {
-    const { session, projects, workspaces, subscriptions } =
-      createSessionForWorkspaceGitWatchTests();
+    const { session, projects, workspaces, subscriptions } = createSessionForWorkspaceGitWatchTests(
+      {
+        liveAgents: new Map([createRunningLiveAgent("ws-10", REPO_CWD)]),
+      },
+    );
     const sessionAny = asInternals<
       SessionInternals & { archiveWorkspaceRecord: (workspaceId: string) => Promise<void> }
     >(session);
@@ -609,7 +711,9 @@ describe("workspace git watch targets", () => {
 
   test("embeds PR status in checkout_status_update for GitHub-inclusive snapshot pushes", async () => {
     const { session, emitted, projects, workspaces, subscriptions } =
-      createSessionForWorkspaceGitWatchTests();
+      createSessionForWorkspaceGitWatchTests({
+        liveAgents: new Map([createRunningLiveAgent("ws-10", REPO_CWD)]),
+      });
     seedGitWorkspace({
       projects,
       workspaces,
@@ -814,9 +918,12 @@ describe("workspace git watch targets", () => {
 });
 
 describe("active workspace observation rule", () => {
-  test("connect with 100 idle workspaces and 1 active workspace observes only the 1 active workspace", async () => {
+  test("connect with 100 idle workspaces and 1 running workspace live-watches only the 1 running workspace while hydrating idle ones via one-shot refresh", async () => {
+    const activeCwd = path.resolve("/tmp/scale-repo/active-one");
     const { session, projects, workspaces, workspaceGitService } =
-      createSessionForWorkspaceGitWatchTests();
+      createSessionForWorkspaceGitWatchTests({
+        liveAgents: new Map([createRunningLiveAgent("ws-active", activeCwd)]),
+      });
     const nowMs = Date.now();
     const dayMs = 24 * 60 * 60_000;
     const oldIso = new Date(nowMs - 14 * dayMs).toISOString();
@@ -850,7 +957,6 @@ describe("active workspace observation rule", () => {
       );
     }
 
-    const activeCwd = path.resolve("/tmp/scale-repo/active-one");
     workspaces.set(
       "ws-active",
       createPersistedWorkspaceRecord({
@@ -876,12 +982,227 @@ describe("active workspace observation rule", () => {
         { cwd: activeCwd },
         expect.any(Function),
       );
+      await vi.waitFor(() =>
+        expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(
+          expect.stringContaining("idle-"),
+          {
+            includeForge: true,
+            priority: "background",
+            reason: "ambient-hydration",
+          },
+        ),
+      );
     } finally {
       await session.cleanup();
     }
   });
 
-  test("reopening an idle workspace via checkout_status_request promotes it to Tier 1, catches up external edits, and expires after the lease", async () => {
+  test("hydrates idle foreground workspace PR and CI checks via one-shot refresh and emits workspace_update without installing a live watcher", async () => {
+    const idleCwd = path.resolve("/tmp/oneshot-pr-repo");
+    const { session, emitted, projects, workspaces, workspaceRuntimeStore, workspaceGitService } =
+      createSessionForWorkspaceGitWatchTests();
+
+    const oldIso = new Date(Date.now() - 10 * 24 * 60 * 60_000).toISOString();
+    seedGitWorkspace({
+      projects,
+      workspaces,
+      projectId: "proj-oneshot",
+      workspaceId: "ws-oneshot",
+      cwd: idleCwd,
+      name: "feature-pr",
+      updatedAt: oldIso,
+    });
+
+    const prSnapshot = createWorkspaceRuntimeSnapshot(idleCwd, {
+      git: {
+        currentBranch: "feature-pr",
+        diffStat: { additions: 12, deletions: 4 },
+      },
+      forge: {
+        forge: "github",
+        featuresEnabled: true,
+        authState: "authenticated",
+        pullRequest: {
+          number: 777,
+          url: "https://github.com/acme/repo/pull/777",
+          title: "Hydrate sidebar PRs",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "feature-pr",
+          isMerged: false,
+          checksStatus: "success",
+          checks: [{ name: "ci", status: "success" }],
+        },
+        error: null,
+      },
+    });
+    workspaceGitService.getSnapshot.mockImplementationOnce(async () => {
+      workspaceRuntimeStore.set(prSnapshot);
+      return prSnapshot;
+    });
+
+    try {
+      await session.handleMessage({
+        type: "fetch_workspaces_request",
+        requestId: "req-oneshot",
+        subscribe: {},
+      });
+
+      await vi.waitFor(() => {
+        const upserted = findLatestWorkspaceUpsert(emitted, "ws-oneshot");
+        expect(upserted?.githubRuntime?.pullRequest?.number).toBe(777);
+        expect(upserted?.githubRuntime?.pullRequest?.checksStatus).toBe("success");
+      });
+
+      expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(idleCwd, {
+        includeForge: true,
+        priority: "background",
+        reason: "ambient-hydration",
+      });
+      // Settled open PR uses Mode 2 Forge-only PR polling with zero persistent file watchers.
+      expect(workspaceGitService.registerWorkspace).not.toHaveBeenCalled();
+      await vi.waitFor(() =>
+        expect(workspaceGitService.observeForge).toHaveBeenCalledWith(
+          { cwd: idleCwd },
+          expect.any(Function),
+        ),
+      );
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("attaches Forge-only PR polling (zero live file watchers) for open PRs, keeps polling across check settlement, and releases once merged", async () => {
+    const pendingCwd = path.resolve("/tmp/pending-ci-session-repo");
+    const {
+      session,
+      emitted,
+      projects,
+      workspaces,
+      workspaceRuntimeStore,
+      workspaceGitService,
+      forgeSubscriptions,
+    } = createSessionForWorkspaceGitWatchTests();
+
+    const oldIso = new Date(Date.now() - 10 * 24 * 60 * 60_000).toISOString();
+    seedGitWorkspace({
+      projects,
+      workspaces,
+      projectId: "proj-pending",
+      workspaceId: "ws-pending",
+      cwd: pendingCwd,
+      name: "ci-branch",
+      updatedAt: oldIso,
+    });
+
+    const pendingSnapshot = createWorkspaceRuntimeSnapshot(pendingCwd, {
+      git: { currentBranch: "ci-branch" },
+      forge: {
+        forge: "github",
+        featuresEnabled: true,
+        authState: "authenticated",
+        pullRequest: {
+          number: 888,
+          url: "https://github.com/acme/repo/pull/888",
+          title: "Running CI",
+          state: "open",
+          baseRefName: "main",
+          headRefName: "ci-branch",
+          isMerged: false,
+          checksStatus: "pending",
+          checks: [{ name: "ci", status: "pending" }],
+        },
+        error: null,
+      },
+    });
+    workspaceGitService.getSnapshot.mockImplementationOnce(async () => {
+      workspaceRuntimeStore.set(pendingSnapshot);
+      return pendingSnapshot;
+    });
+
+    try {
+      await session.handleMessage({
+        type: "fetch_workspaces_request",
+        requestId: "req-pending-ci",
+        subscribe: {},
+      });
+
+      // One-shot refresh discovers an open PR -> attaches Mode 2 Forge-only polling (0 file watchers).
+      await vi.waitFor(() =>
+        expect(workspaceGitService.observeForge).toHaveBeenCalledWith(
+          { cwd: pendingCwd },
+          expect.any(Function),
+        ),
+      );
+      expect(workspaceGitService.registerWorkspace).not.toHaveBeenCalled();
+      expect(forgeSubscriptions).toHaveLength(1);
+
+      // Checks finish while PR remains open -> sidebar updates AND Forge-only polling stays active.
+      const settledSnapshot = createWorkspaceRuntimeSnapshot(pendingCwd, {
+        git: { currentBranch: "ci-branch" },
+        forge: {
+          forge: "github",
+          featuresEnabled: true,
+          authState: "authenticated",
+          pullRequest: {
+            number: 888,
+            url: "https://github.com/acme/repo/pull/888",
+            title: "Running CI",
+            state: "open",
+            baseRefName: "main",
+            headRefName: "ci-branch",
+            isMerged: false,
+            checksStatus: "success",
+            checks: [{ name: "ci", status: "success" }],
+          },
+          error: null,
+        },
+      });
+      workspaceRuntimeStore.set(settledSnapshot);
+      forgeSubscriptions[0]?.listener(settledSnapshot);
+
+      await vi.waitFor(() => {
+        const upserted = findLatestWorkspaceUpsert(emitted, "ws-pending");
+        expect(upserted?.githubRuntime?.pullRequest?.checksStatus).toBe("success");
+      });
+      expect(forgeSubscriptions[0]?.unsubscribe).not.toHaveBeenCalled();
+
+      // PR merges -> sidebar updates AND Forge-only PR polling tears down cleanly.
+      const mergedSnapshot = createWorkspaceRuntimeSnapshot(pendingCwd, {
+        git: { currentBranch: "ci-branch" },
+        forge: {
+          forge: "github",
+          featuresEnabled: true,
+          authState: "authenticated",
+          pullRequest: {
+            number: 888,
+            url: "https://github.com/acme/repo/pull/888",
+            title: "Running CI",
+            state: "merged",
+            baseRefName: "main",
+            headRefName: "ci-branch",
+            isMerged: true,
+            checksStatus: "success",
+            checks: [{ name: "ci", status: "success" }],
+          },
+          error: null,
+        },
+      });
+      workspaceRuntimeStore.set(mergedSnapshot);
+      forgeSubscriptions[0]?.listener(mergedSnapshot);
+
+      await vi.waitFor(() => expect(forgeSubscriptions[0]?.unsubscribe).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => {
+        const upserted = findLatestWorkspaceUpsert(emitted, "ws-pending");
+        expect(upserted?.githubRuntime?.pullRequest?.isMerged).toBe(true);
+      });
+      expect(workspaceGitService.registerWorkspace).not.toHaveBeenCalled();
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("reopening an idle workspace via checkout_status_request promotes it to live watch, catches up external edits, and expires after the lease", async () => {
     vi.useFakeTimers();
     const startMs = Date.parse("2026-12-07T12:00:00.000Z");
     vi.setSystemTime(startMs);
@@ -938,7 +1259,7 @@ describe("active workspace observation rule", () => {
         requestId: "req-reopen-status",
       });
 
-      // Immediately promoted to Tier 1 and forced fresh catch-up read.
+      // Immediately promoted to live watch and forced fresh catch-up read.
       expect(workspaceGitService.registerWorkspace).toHaveBeenCalledTimes(1);
       expect(workspaceGitService.registerWorkspace).toHaveBeenCalledWith(
         { cwd: idleCwd },
@@ -1052,7 +1373,7 @@ describe("active workspace observation rule", () => {
         ),
       );
 
-      // Switching focus away drops Tier 1 demand and releases the idle observer cleanly.
+      // Switching focus away drops direct demand and releases the idle observer cleanly.
       await session.handleMessage(
         {
           type: "client_heartbeat",

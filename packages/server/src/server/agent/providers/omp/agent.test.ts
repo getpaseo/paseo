@@ -535,12 +535,15 @@ describe("OMP agent client and session", () => {
     });
   });
 
-  test("preserves max as the selected thinking option", async () => {
-    const omp = new OmpHarness();
-    await omp.start({ thinkingOptionId: "max" });
+  test.each(["max", "persistent"])(
+    "preserves %s as the selected thinking option",
+    async (level) => {
+      const omp = new OmpHarness();
+      await omp.start({ thinkingOptionId: level });
 
-    expect(omp.launchConfiguration().argv).toEqual(expect.arrayContaining(["--thinking", "max"]));
-  });
+      expect(omp.launchConfiguration().argv).toEqual(expect.arrayContaining(["--thinking", level]));
+    },
+  );
 
   test("launches with auto thinking when auto is selected", async () => {
     const omp = new OmpHarness();
