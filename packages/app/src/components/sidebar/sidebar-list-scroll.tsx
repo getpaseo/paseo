@@ -11,6 +11,7 @@ import {
 import { ScrollView, View, type CellRendererProps, type ViewStyle } from "react-native";
 import { NestableScrollContainer } from "react-native-draggable-flatlist";
 import { StyleSheet } from "react-native-unistyles";
+import { AppearanceStyleBoundary } from "@/components/appearance-style-boundary";
 import { EdgeFade } from "@/components/ui/edge-fade";
 import { SidebarToastClearance } from "@/components/sidebar/sidebar-toast-region";
 import { isNative } from "@/constants/platform";
@@ -128,15 +129,23 @@ export function SidebarListScroll({
     scrollRef.current?.scrollTo({ y: offset + distance, animated: true });
   }, []);
 
+  // Re-lay out the rows when the appearance changes. Unistyles updates native text styles in
+  // place without a React render; on Android HyperOS Fabric keeps the old measured width for
+  // single-line intrinsic Text when the system font changes with light/dark mode. The scroll
+  // host stays outside the boundary so its offset survives. The build also disables Fabric's
+  // text measure cache (with-android-react-native-feature-flags) so this remeasure uses the
+  // new theme's font instead of the cached width.
   const content = (
-    <View ref={contentRef} style={FILL} collapsable={false}>
-      {leading}
-      <View style={styles.rows}>
-        <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
+    <AppearanceStyleBoundary>
+      <View ref={contentRef} style={FILL} collapsable={false}>
+        {leading}
+        <View style={styles.rows}>
+          <RevealContext.Provider value={reveal}>{children}</RevealContext.Provider>
+        </View>
+        <SidebarToastClearance />
+        {bottomInsets.list > 0 ? <View style={endClearanceStyle} /> : null}
       </View>
-      <SidebarToastClearance />
-      {bottomInsets.list > 0 ? <View style={endClearanceStyle} /> : null}
-    </View>
+    </AppearanceStyleBoundary>
   );
 
   return (

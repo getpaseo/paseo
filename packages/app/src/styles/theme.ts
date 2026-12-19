@@ -710,6 +710,22 @@ export function themeContentMaxWidth(
     : (width ?? "100%");
 }
 
+/**
+ * The medium weight of the UI font for text that sets an explicit `fontFamily`.
+ *
+ * React Native's Android `ReactFontManager` collapses numeric weights below 700 to
+ * NORMAL once a family is named, so `fontFamily: theme.fontFamily.ui` plus
+ * `fontWeight: theme.fontWeight.medium` renders 400. The platform medium system face
+ * keeps its weight while still giving Fabric an explicit family to measure and draw
+ * (which avoids HyperOS's default-Typeface mismatch). A user-selected custom family
+ * has no medium alias and is used as-is.
+ */
+export function uiMediumFontFamily(uiFontFamily: string): string {
+  return Platform.OS === "android" && uiFontFamily === "normal"
+    ? "sans-serif-medium"
+    : uiFontFamily;
+}
+
 // `fontSize`, `fontFamily`, `lineHeight`, and `contentMaxWidth` are deliberately widened to plain
 // `number`/`string` (not narrowed by `as const`) so the appearance updater can patch
 // them at runtime via `UnistylesRuntime.updateTheme`. The remaining tokens keep their

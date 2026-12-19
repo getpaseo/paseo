@@ -78,6 +78,7 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
   },
   text: {
+    fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
     lineHeight: 16,
     flexShrink: 1,

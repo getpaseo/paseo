@@ -277,6 +277,7 @@ const styles = StyleSheet.create((theme) => {
       height: densityIconBox("md"),
     },
     projectIconFallbackText: {
+      fontFamily: theme.fontFamily.ui,
       fontSize: 9,
     },
     // The shell the alert and dot statuses share. It straddles the icon's bottom-right corner

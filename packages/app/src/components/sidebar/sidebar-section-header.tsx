@@ -171,6 +171,7 @@ const styles = StyleSheet.create((theme) => {
     userSelect: "none",
   } as const;
   const title = {
+    fontFamily: theme.fontFamily.ui,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.normal,
     lineHeight: SIDEBAR_TEXT_LINE,
