@@ -4,24 +4,12 @@ import type {
   ProviderInstanceHooks,
   ResolvedProviderInstance,
 } from "@getpaseo/plugin/server/provider";
-import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-
-/** The instance hooks that run in a plugin's worker process, by the name they travel under. */
-export const WORKER_INSTANCE_OPERATIONS = [
-  "resolve",
-  "prepare",
-  "cleanup",
-  "sign_in_command",
-] as const;
-export type WorkerInstanceOperation = (typeof WORKER_INSTANCE_OPERATIONS)[number];
-
-/** What a worker tells the daemon about its instance hooks when it registers a provider. */
-export interface WorkerInstanceMetadata {
-  /** The settings form. Functions and the settings schema stay in the worker. */
-  fields?: ProviderConfigField[];
-  operations: WorkerInstanceOperation[];
-}
+import {
+  ResolvedInstanceSchema,
+  type WorkerInstanceMetadata,
+  type WorkerInstanceOperation,
+} from "../worker.js";
 
 export type WorkerInstanceCall = (input: {
   operation: WorkerInstanceOperation;
@@ -29,15 +17,14 @@ export type WorkerInstanceCall = (input: {
   resolved?: ResolvedProviderInstance;
 }) => Promise<unknown>;
 
-const ResolvedInstanceSchema = z
-  .object({
-    env: z.record(z.string(), z.string()).optional(),
-    unsetEnv: z.array(z.string()).optional(),
-    args: z.array(z.string()).optional(),
-    credentialBindingKey: z.string().optional(),
-  })
-  .strict();
 const SignInCommandSchema = z.array(z.string()).optional();
+
+const workerHooks = new WeakSet<ProviderInstanceHooks>();
+
+/** Whether these hooks call into a plugin worker, which validates settings with its own schema. */
+export function isWorkerInstanceHooks(hooks: ProviderInstanceHooks | undefined): boolean {
+  return hooks !== undefined && workerHooks.has(hooks);
+}
 
 /**
  * The hooks of a provider whose code runs in a plugin worker, each call crossing the process
@@ -49,7 +36,7 @@ export function createWorkerInstanceHooks(options: {
 }): ProviderInstanceHooks {
   const { metadata, call } = options;
   const has = (operation: WorkerInstanceOperation) => metadata.operations.includes(operation);
-  return {
+  const hooks: ProviderInstanceHooks = {
     ...(metadata.fields
       ? {
           instanceSettings: {
@@ -89,4 +76,6 @@ export function createWorkerInstanceHooks(options: {
         }
       : {}),
   };
+  workerHooks.add(hooks);
+  return hooks;
 }

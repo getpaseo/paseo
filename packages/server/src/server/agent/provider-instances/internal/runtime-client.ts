@@ -28,26 +28,42 @@ function appendArgs(
   return { mode: "append", args: [...existing, ...args] };
 }
 
-/** Members that start a process or read the environment, so they wait for the resolved runtime. */
-const RUNTIME_MEMBERS = new Set<PropertyKey>([
-  "createSession",
-  "resumeSession",
-  "fetchCatalog",
-  "isAvailable",
-  "checkAvailability",
-  "resolveUsageLaunch",
-  "getDiagnostic",
-  "getCatalogCacheKey",
-  "getCatalogBinaryFingerprint",
-  "resolveDefaultModeId",
-  "listCommands",
-  "listControls",
-  "listImportableSessions",
-  "importSession",
-  "archiveNativeSession",
-  "unarchiveNativeSession",
-  "requireLaunchWrap",
-]);
+/**
+ * Where each client member runs. "runtime" members start a process or read the environment, so
+ * they wait for the resolved runtime; "static" members answer without launching anything. The
+ * record covers every member, so a new `AgentClient` member fails to compile until classified.
+ */
+const MEMBER_PHASE: Record<keyof AgentClient, "runtime" | "static"> = {
+  createSession: "runtime",
+  resumeSession: "runtime",
+  fetchCatalog: "runtime",
+  isAvailable: "runtime",
+  checkAvailability: "runtime",
+  resolveUsageLaunch: "runtime",
+  getDiagnostic: "runtime",
+  getCatalogCacheKey: "runtime",
+  getCatalogBinaryFingerprint: "runtime",
+  resolveDefaultModeId: "runtime",
+  listCommands: "runtime",
+  listControls: "runtime",
+  listImportableSessions: "runtime",
+  importSession: "runtime",
+  archiveNativeSession: "runtime",
+  unarchiveNativeSession: "runtime",
+  requireLaunchWrap: "runtime",
+  shutdown: "static",
+  provider: "static",
+  capabilities: "static",
+  catalogRefresh: "static",
+  supportsLaunchWrap: "static",
+  installation: "static",
+  nativeSessionStoreKey: "static",
+  resolveConfiguredModel: "static",
+  resolveCreateConfig: "static",
+  isCreateConfigUnattended: "static",
+  effectiveOptions: "static",
+  resolveCapabilities: "static",
+};
 
 export interface InstanceRuntimeClientOptions {
   port: ProviderInstancePort;
@@ -66,6 +82,10 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
 
   async function resolvedClient(): Promise<AgentClient> {
     const runtime = await port.resolveRuntime();
+    // A new runtime means the settings or secrets changed; clients built on the old one are stale.
+    for (const superseded of launching.keys()) {
+      if (superseded !== runtime) launching.delete(superseded);
+    }
     let client = launching.get(runtime);
     if (!client) {
       client = createClient(runtime);
@@ -110,10 +130,13 @@ export function createInstanceRuntimeClient(options: InstanceRuntimeClientOption
 
   return new Proxy(staticClient, {
     get(target, member) {
-      if (typeof member === "string" && member in members) return members[member];
+      if (typeof member === "string" && Object.hasOwn(members, member)) return members[member];
       const value = Reflect.get(target, member) as unknown;
       if (typeof value !== "function") return value;
-      return RUNTIME_MEMBERS.has(member) ? resolved(member) : value.bind(target);
+      return Object.hasOwn(MEMBER_PHASE, member) &&
+        MEMBER_PHASE[member as keyof AgentClient] === "runtime"
+        ? resolved(member)
+        : value.bind(target);
     },
   });
 }

@@ -2150,13 +2150,12 @@ describe("authentication SDK boundary (Phase 1B)", () => {
 });
 
 describe("provider instance SDK boundary", () => {
-  it("lets an author declare settings, resolve an instance, and bind sign-in", () => {
+  it("lets an author declare settings and resolve an instance", () => {
     expect(
       typeErrors(`
       import { z } from "zod";
       import type { PluginServerContext } from "@getpaseo/plugin/server";
       import type {
-        ProviderAuthBinding,
         ProviderConfigField,
         ProviderInstanceContext,
         ProviderInstanceHooks,
@@ -2194,26 +2193,7 @@ describe("provider instance SDK boundary", () => {
           void resolved.env;
         },
         signInCommand: (ctx) => (ctx.instanceDir ? ["tool", "login"] : undefined),
-        createAuthentication(): ProviderAuthBinding {
-          return {
-            kind: "instance",
-            credentialBindingKey: "tool:/tmp",
-            source: {
-              methods: [{ id: "cli", label: "CLI" }],
-              async status() {
-                return { status: "sign_in_required", reason: "missing" };
-              },
-              async authenticate() {},
-              async disconnect() {},
-            },
-          };
-        },
       };
-
-      const external: ProviderAuthBinding = { kind: "external", sourceId: "shared" };
-      // @ts-expect-error an instance-owned source never vends credentials
-      const vending: ProviderAuthBinding = { kind: "instance", source: { credential: { id: "x", schema: z.string() }, methods: [], async status() { return { status: "sign_in_required", reason: "missing" }; }, async authenticate() {}, async disconnect() {} } };
-      void external; void vending;
 
       export default function contribute(server: PluginServerContext) {
         server.registerProvider({

@@ -8,8 +8,6 @@ import { z, type ZodType } from "zod";
 import type { ProviderConfigField } from "@getpaseo/protocol/provider-config";
 import { safeParseSkippingUnknownVariants } from "@getpaseo/protocol/validation/unknown-variants";
 
-import type { AuthenticationSource } from "./authentication.js";
-
 export type { McpToolIdentity, ProviderConfigField };
 
 export const PROVIDER_PROTOCOL_VERSION = 1 as const;
@@ -150,28 +148,7 @@ export interface ProviderInstanceHooks<
     ctx: ProviderInstanceContext<S>,
     resolved: ResolvedProviderInstance,
   ): Promise<readonly string[] | undefined> | readonly string[] | undefined;
-  /** How users sign this instance in. Absent when the instance needs no sign-in. */
-  createAuthentication?(
-    ctx: ProviderInstanceContext<S>,
-    resolved: ResolvedProviderInstance,
-  ): ProviderAuthBinding | undefined;
 }
-
-export type ProviderAuthBinding =
-  /** Sign-in is a shared source that another plugin or the host already registered. */
-  | { kind: "external"; sourceId: string; credentialType?: string }
-  /**
-   * Sign-in belongs to this instance. Paseo gives the source its ID and label. Instance sources do
-   * not vend credentials; `credentialBindingKey` is the one place that names the shared login.
-   */
-  | {
-      kind: "instance";
-      source: Omit<
-        AuthenticationSource,
-        "id" | "label" | "credential" | "acquire" | "credentialBindingKey"
-      >;
-      credentialBindingKey?: string;
-    };
 
 export interface ProviderInstallation {
   /** http(s) page that explains how to install the provider. Paseo opens it; it never installs. */

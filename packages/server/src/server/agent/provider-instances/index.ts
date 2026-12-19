@@ -3,22 +3,20 @@ import type {
   ProviderInstanceHooks,
   ResolvedProviderInstance,
 } from "@getpaseo/plugin/server/provider";
-import type {
-  ProviderConfigField,
-  ProviderInstanceSettingsSnapshot,
-} from "@getpaseo/protocol/provider-config";
+import type { ProviderInstanceSettingsSnapshot } from "@getpaseo/protocol/provider-config";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { createInstanceDirectories, type InstanceDirectories } from "./internal/directories.js";
+import { missingRequiredSecrets, visibleSecrets } from "./internal/fields.js";
 import { createInstanceSecrets, type InstanceSecrets } from "./internal/secrets.js";
+import { isWorkerInstanceHooks } from "./internal/worker-hooks.js";
 
 export { applyInstanceRuntime, createInstanceRuntimeClient } from "./internal/runtime-client.js";
+export { createWorkerInstanceHooks, type WorkerInstanceCall } from "./internal/worker-hooks.js";
 export {
-  createWorkerInstanceHooks,
   WORKER_INSTANCE_OPERATIONS,
-  type WorkerInstanceCall,
   type WorkerInstanceMetadata,
   type WorkerInstanceOperation,
-} from "./internal/worker-hooks.js";
+} from "./worker.js";
 export { linkStaticEntries, SymlinkUnavailableError } from "./internal/symlinks.js";
 export type { StaticEntryResult, StaticEntryStatus } from "./internal/symlinks.js";
 
@@ -33,15 +31,38 @@ export class ProviderInstanceConfigurationError extends Error {
 export interface ProviderInstanceStorage {
   directories: InstanceDirectories;
   secrets: InstanceSecrets;
+  /**
+   * Run the end of instance `id`: deleting what it owns. A new instance that reuses the ID waits
+   * for it, so it never reads or loses state that belongs to the instance being removed.
+   */
+  retire(id: string, work: () => Promise<void>): Promise<void>;
+  /** Resolves once no instance with this ID is being retired. */
+  whenRetired(id: string): Promise<void>;
 }
 
 /** The daemon-home files instances own: `providers/<id>/` and `provider-secrets.json`. */
 export function createProviderInstanceStorage(options: {
   paseoHome: string;
 }): ProviderInstanceStorage {
+  const retiring = new Map<string, Promise<void>>();
   return {
     directories: createInstanceDirectories(options.paseoHome),
     secrets: createInstanceSecrets(options.paseoHome),
+    retire(id, work) {
+      const previous = retiring.get(id) ?? Promise.resolve();
+      const run = (async () => {
+        await previous;
+        await work();
+      })();
+      const settled: Promise<void> = run
+        .catch(() => undefined)
+        .finally(() => {
+          if (retiring.get(id) === settled) retiring.delete(id);
+        });
+      retiring.set(id, settled);
+      return run;
+    },
+    whenRetired: (id) => retiring.get(id) ?? Promise.resolve(),
   };
 }
 
@@ -104,7 +125,11 @@ export function createInProcessInstancePort(
   const fields = hooks?.instanceSettings?.fields ?? [];
   const secretKeys = fields.filter((field) => field.type === "secret").map((field) => field.key);
   const secretKeySet = new Set(secretKeys);
+  // A plugin worker owns its settings schema, so it validates settings and picks the visible
+  // secrets; the daemon passes everything saved and leaves those decisions to the worker.
+  const validatedByWorker = isWorkerInstanceHooks(hooks);
   let pending: Promise<ResolvedRuntime> | undefined;
+  let removed = false;
 
   // Secrets reach hooks only through `ctx.secrets`, so a secret saved in the settings is ignored.
   function savedSettings(): Record<string, JsonValue> {
@@ -115,7 +140,7 @@ export function createInProcessInstancePort(
 
   function parseSettings(): Record<string, JsonValue> {
     const schema = hooks?.instanceSettings?.schema;
-    if (!schema) return savedSettings();
+    if (!schema || validatedByWorker) return savedSettings();
     const parsed = schema.safeParse(savedSettings());
     if (!parsed.success) {
       throw new ProviderInstanceConfigurationError(
@@ -126,35 +151,16 @@ export function createInProcessInstancePort(
     return parsed.data;
   }
 
-  function visibleFields(settings: Record<string, JsonValue>): ProviderConfigField[] {
-    const values: Record<string, JsonValue | undefined> = {
-      ...Object.fromEntries(
-        fields.flatMap((field) =>
-          "default" in field && field.default !== undefined ? [[field.key, field.default]] : [],
-        ),
-      ),
-      ...settings,
-    };
-    return fields.filter((field) => {
-      if (!field.visibleWhen) return true;
-      const expected = field.visibleWhen.equals;
-      const actual = values[field.visibleWhen.key];
-      return Array.isArray(expected)
-        ? expected.some((candidate) => candidate === actual)
-        : expected === actual;
-    });
-  }
-
   async function buildContext(
     settings: Record<string, JsonValue>,
     instanceDir: string | undefined,
   ): Promise<ProviderInstanceContext> {
     const stored = await storage.secrets.get(id);
-    const secrets = Object.fromEntries(
-      visibleFields(settings)
-        .filter((field) => field.type === "secret" && stored[field.key] !== undefined)
-        .map((field) => [field.key, stored[field.key]]),
-    );
+    const secrets = validatedByWorker
+      ? Object.fromEntries(
+          secretKeys.filter((key) => stored[key] !== undefined).map((key) => [key, stored[key]]),
+        )
+      : visibleSecrets(fields, settings, stored);
     return {
       id,
       baseProvider,
@@ -169,17 +175,24 @@ export function createInProcessInstancePort(
     settings: Record<string, JsonValue>,
     ctx: ProviderInstanceContext,
   ): void {
-    const missing = visibleFields(settings).filter(
-      (field) => field.type === "secret" && field.required && !ctx.secrets[field.key],
-    );
+    if (validatedByWorker) return;
+    const missing = missingRequiredSecrets(fields, settings, ctx.secrets);
     if (missing.length > 0) {
       throw new ProviderInstanceConfigurationError(
-        `Provider "${id}" is missing required secrets: ${missing.map((f) => f.key).join(", ")}.`,
+        `Provider "${id}" is missing required secrets: ${missing.join(", ")}.`,
       );
     }
   }
 
+  async function waitUntilUsable(): Promise<void> {
+    if (removed) {
+      throw new ProviderInstanceConfigurationError(`Provider "${id}" was removed.`);
+    }
+    await storage.whenRetired(id);
+  }
+
   async function resolve(): Promise<ResolvedRuntime> {
+    await waitUntilUsable();
     const settings = parseSettings();
     const instanceDir = override.instanceDir ? await storage.directories.ensure(id) : undefined;
     const ctx = await buildContext(settings, instanceDir);
@@ -228,6 +241,7 @@ export function createInProcessInstancePort(
 
     async describeSettings() {
       if (!hooks?.instanceSettings) return undefined;
+      await waitUntilUsable();
       const values = savedSettings();
       return {
         fields: [...fields],
@@ -243,23 +257,29 @@ export function createInProcessInstancePort(
       if (unknown.length > 0) {
         throw new Error(`Provider "${id}" has no secret fields named: ${unknown.join(", ")}.`);
       }
+      await waitUntilUsable();
       await storage.secrets.set(id, updates);
       pending = undefined;
       return storage.secrets.secretStatus(id, secretKeys);
     },
 
-    async cleanup() {
-      try {
-        const ctx = await buildContext(savedSettings(), instanceDirectory());
-        const resolved = pending
-          ? (await pending).resolved
-          : ((await hooks?.resolveInstance?.(ctx)) ?? {});
-        await hooks?.cleanupInstance?.(ctx, resolved);
-      } finally {
-        pending = undefined;
-        await storage.directories.remove(id);
-        await storage.secrets.deleteInstance(id);
-      }
+    cleanup() {
+      removed = true;
+      // Read before the retirement starts: a launch that begins later must not hold it up.
+      const inFlight = pending;
+      return storage.retire(id, async () => {
+        try {
+          const ctx = await buildContext(savedSettings(), instanceDirectory());
+          const resolved = inFlight
+            ? (await inFlight).resolved
+            : ((await hooks?.resolveInstance?.(ctx)) ?? {});
+          await hooks?.cleanupInstance?.(ctx, resolved);
+        } finally {
+          pending = undefined;
+          await storage.directories.remove(id);
+          await storage.secrets.deleteInstance(id);
+        }
+      });
     },
   };
 }

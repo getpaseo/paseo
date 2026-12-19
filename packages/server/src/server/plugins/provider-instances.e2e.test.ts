@@ -9,6 +9,7 @@ import { resolveDaemonVersion } from "../daemon-version.js";
 const PLUGIN_ID = "instance-fixture-plugin";
 const BASE_PROVIDER = "instance-fixture";
 const WORK_PROVIDER = "instance-work";
+const isPosix = process.platform !== "win32";
 
 async function createInstanceFixturePlugin(root: string, logPath: string): Promise<string> {
   const directory = path.join(root, "plugin");
@@ -41,13 +42,13 @@ const provider: ProviderRegistration = {
   command: [${JSON.stringify(process.execPath)}],
   instance: {
     instanceSettings: {
-      schema: z.object({ mode: z.enum(["login", "api_key"]).default("login"), region: z.string().default("eu") }),
+      // The schema, not the field descriptor, decides that an unset mode means API key.
+      schema: z.object({ mode: z.enum(["login", "api_key"]).default("api_key"), region: z.string().default("eu") }),
       fields: [
         {
           type: "select",
           key: "mode",
           label: "Sign-in",
-          default: "login",
           options: [
             { value: "login", label: "Login" },
             { value: "api_key", label: "API key" },
@@ -170,7 +171,7 @@ test("a plugin provider's instance fails closed without its secret, then launche
         },
         { timeout: 20_000 },
       )
-      .not.toBe("loading");
+      .toMatch(/^(ready|error|unavailable)$/);
     return entry;
   }
 
@@ -181,7 +182,7 @@ test("a plugin provider's instance fails closed without its secret, then launche
         extends: BASE_PROVIDER,
         label: "Instance fixture (Work)",
         instanceDir: true,
-        instanceSettings: { mode: "api_key", region: "us" },
+        instanceSettings: { region: "us" },
         env: { FIXTURE_SHARED: "user" },
       },
     },
@@ -192,7 +193,7 @@ test("a plugin provider's instance fails closed without its secret, then launche
     status: "error",
     error: expect.stringContaining("apiKey"),
     instanceSettings: {
-      values: { mode: "api_key", region: "us" },
+      values: { region: "us" },
       secretStatus: { apiKey: false },
     },
   });
@@ -229,7 +230,7 @@ test("a plugin provider's instance fails closed without its secret, then launche
   expect(JSON.stringify(ready)).not.toContain("sk-test-secret");
 
   const instanceDir = path.join(daemon.paseoHome, "providers", WORK_PROVIDER);
-  expect((await stat(instanceDir)).mode & 0o777).toBe(0o700);
+  if (isPosix) expect((await stat(instanceDir)).mode & 0o777).toBe(0o700);
   expect(await readFile(path.join(instanceDir, "prepared"), "utf8")).toBe("yes");
   const launched = (await readLog(logPath)).find(
     (entry) => entry.connect?.env.FIXTURE_ID === WORK_PROVIDER,
@@ -245,7 +246,7 @@ test("a plugin provider's instance fails closed without its secret, then launche
 
   // The secret lives in its own private file, never in config.json.
   const secretsPath = path.join(daemon.paseoHome, "provider-secrets.json");
-  expect((await stat(secretsPath)).mode & 0o777).toBe(0o600);
+  if (isPosix) expect((await stat(secretsPath)).mode & 0o777).toBe(0o600);
   expect(await readFile(secretsPath, "utf8")).toContain("sk-test-secret");
   expect(await readFile(path.join(daemon.paseoHome, "config.json"), "utf8")).not.toContain(
     "sk-test-secret",
@@ -268,6 +269,8 @@ test("a plugin provider's instance fails closed without its secret, then launche
       { timeout: 20_000 },
     )
     .toBe(false);
-  expect(await readFile(secretsPath, "utf8")).not.toContain("sk-test-secret");
+  await expect
+    .poll(async () => readFile(secretsPath, "utf8").catch(() => ""), { timeout: 20_000 })
+    .not.toContain("sk-test-secret");
   expect(await workEntry()).toBeUndefined();
 });

@@ -43,10 +43,12 @@ import type {
   ProviderInstanceHooks,
 } from "@getpaseo/plugin/server/provider";
 import { ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
-import type {
-  WorkerInstanceMetadata,
-  WorkerInstanceOperation,
-} from "../agent/provider-instances/index.js";
+import {
+  missingRequiredSecrets,
+  visibleSecrets,
+  type WorkerInstanceMetadata,
+  type WorkerInstanceOperation,
+} from "../agent/provider-instances/worker.js";
 import {
   ProviderCatalogRefreshModeSchema,
   parseProviderEvent,
@@ -81,8 +83,15 @@ function isHttpUrl(value: string): boolean {
 }
 
 /** The fields cross to the daemon as data, so each must be a plain, known field descriptor. */
-function validateProviderInstance(id: string, instance: ProviderRegistration["instance"]): void {
+function validateProviderInstance(
+  id: string,
+  provider: Pick<ProviderRegistration, "instance" | "command">,
+): void {
+  const instance = provider.instance;
   if (instance === undefined) return;
+  // `connect()` receives the instance's env, unset keys and args only through the launch command.
+  if (provider.command === undefined)
+    throw new Error(`Plugin provider ${id} declares instance hooks and so requires a command`);
   const settings = instance.instanceSettings;
   if (settings !== undefined) {
     if (typeof settings.schema?.safeParse !== "function")
@@ -286,7 +295,7 @@ export function createPluginWorker(options: {
     )
       throw new Error(`Plugin provider ${id} docsUrl must be an http(s) URL`);
     validateProviderInstallation(id, provider.installation);
-    validateProviderInstance(id, provider.instance);
+    validateProviderInstance(id, provider);
     if (
       provider.command !== undefined &&
       (provider.command.length === 0 ||
@@ -450,7 +459,8 @@ export function createPluginWorker(options: {
   ): WorkerInstanceMetadata | undefined {
     if (!instanceHooks) return undefined;
     const operations: WorkerInstanceOperation[] = [];
-    if (instanceHooks.resolveInstance) operations.push("resolve");
+    // Settings are validated in the worker, so a provider with a schema always resolves there.
+    if (instanceHooks.resolveInstance || instanceHooks.instanceSettings) operations.push("resolve");
     if (instanceHooks.prepareInstance) operations.push("prepare");
     if (instanceHooks.cleanupInstance) operations.push("cleanup");
     if (instanceHooks.signInCommand) operations.push("sign_in_command");
@@ -945,11 +955,25 @@ export function createPluginWorker(options: {
   ): Promise<unknown> {
     const instanceHooks = providers.get(message.providerId)?.instance;
     if (!instanceHooks) throw new Error(`Provider has no instance hooks: ${message.providerId}`);
-    // The daemon holds no schema, so the settings are validated where the schema lives.
+    // The daemon holds no schema, so settings, visible secrets and required secrets are decided
+    // where the schema lives.
+    const fields = instanceHooks.instanceSettings?.fields ?? [];
     const settings = instanceHooks.instanceSettings
       ? instanceHooks.instanceSettings.schema.parse(message.context.settings)
       : message.context.settings;
-    const context = { ...message.context, settings } as ProviderInstanceContext;
+    const context = {
+      ...message.context,
+      settings,
+      secrets: visibleSecrets(fields, settings, message.context.secrets),
+    } as ProviderInstanceContext;
+    if (message.operation === "resolve") {
+      const missing = missingRequiredSecrets(fields, settings, context.secrets);
+      if (missing.length > 0) {
+        throw new Error(
+          `Provider "${message.context.id}" is missing required secrets: ${missing.join(", ")}.`,
+        );
+      }
+    }
     const resolved = message.resolved ?? {};
     switch (message.operation) {
       case "resolve":

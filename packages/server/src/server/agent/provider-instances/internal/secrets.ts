@@ -19,6 +19,11 @@ export interface InstanceSecrets {
   secretStatus(id: string, keys: readonly string[]): Promise<Record<string, boolean>>;
 }
 
+/** The saved secrets of one instance; own keys only, so an ID like `constructor` finds nothing. */
+function instanceSecrets(file: SecretsFile, id: string): Record<string, string> {
+  return Object.hasOwn(file.instances, id) ? file.instances[id] : {};
+}
+
 export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
   const filePath = path.join(paseoHome, "provider-secrets.json");
   // Updates read the whole file and write it back, so they run one at a time.
@@ -39,12 +44,11 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
       throw error;
     }
     // A file we cannot read is never replaced: writing over it would destroy the user's secrets.
+    // The parser's own message can echo a fragment of the file, so it is left out of the error.
     try {
       return SecretsFileSchema.parse(JSON.parse(raw));
-    } catch (error) {
-      throw new Error(`Cannot read ${filePath} (provider-secrets): ${(error as Error).message}`, {
-        cause: error,
-      });
+    } catch {
+      throw new Error(`Cannot read ${filePath} (provider-secrets): the file is not valid.`);
     }
   }
 
@@ -53,11 +57,11 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
   }
 
   return {
-    get: (id) => serialized(async () => ({ ...(await read()).instances[id] })),
+    get: (id) => serialized(async () => ({ ...instanceSecrets(await read(), id) })),
     set: (id, updates) =>
       serialized(async () => {
         const file = await read();
-        const next = { ...file.instances[id] };
+        const next = { ...instanceSecrets(file, id) };
         for (const [key, value] of Object.entries(updates)) {
           if (value === null) {
             delete next[key];
@@ -74,14 +78,16 @@ export function createInstanceSecrets(paseoHome: string): InstanceSecrets {
     deleteInstance: (id) =>
       serialized(async () => {
         const file = await read();
-        if (!(id in file.instances)) return;
+        if (!Object.hasOwn(file.instances, id)) return;
         const { [id]: _removed, ...others } = file.instances;
         await write({ version: 1, instances: others });
       }),
     secretStatus: (id, keys) =>
       serialized(async () => {
-        const stored = (await read()).instances[id] ?? {};
-        return Object.fromEntries(keys.map((key) => [key, key in stored]));
+        const stored = instanceSecrets(await read(), id);
+        return Object.fromEntries(
+          keys.map((key) => [key, Object.hasOwn(stored, key) && stored[key].length > 0]),
+        );
       }),
   };
 }

@@ -14,6 +14,7 @@ import { z } from "zod";
 import { createTempDirSync, removeTempDirSync } from "../../../test-utils/temp-dir.js";
 import type { ProviderInstanceHooks } from "@getpaseo/plugin/server/provider";
 import {
+  applyInstanceRuntime,
   createInProcessInstancePort,
   createProviderInstanceStorage,
   linkStaticEntries,
@@ -147,7 +148,8 @@ describe("static entry links", () => {
     writeFileSync(path.join(source, "settings.json"), "mutable");
   });
 
-  test("links only the entries it is given, and again without error", async () => {
+  // Linking a file needs a symlink privilege that Windows hosts grant only to some users.
+  test.skipIf(!isPosix)("links only the entries it is given, and again without error", async () => {
     const entries = ["CLAUDE.md", "skills", "missing"];
 
     expect(await linkStaticEntries({ sourceDir: source, targetDir: target, entries })).toEqual([
@@ -199,7 +201,7 @@ describe("static entry links", () => {
     ).rejects.toThrow(SymlinkUnavailableError);
   });
 
-  test("a dangling link at the destination counts as taken", async () => {
+  test.skipIf(!isPosix)("a dangling link at the destination counts as taken", async () => {
     symlinkSync(path.join(home, "nowhere"), path.join(target, "CLAUDE.md"));
 
     const [result] = await linkStaticEntries({
@@ -326,11 +328,14 @@ describe("instance port", () => {
   test("resolves once per generation, however many callers ask", async () => {
     let resolved = 0;
     let prepared = 0;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
     const port = makePort({
       hooks: makeHooks({
         async resolveInstance() {
           resolved += 1;
-          await new Promise((resolve) => setTimeout(resolve, 10));
+          entered.resolve();
+          await release.promise;
           return {};
         },
         async prepareInstance() {
@@ -339,7 +344,10 @@ describe("instance port", () => {
       }),
     });
 
-    const [first, second] = await Promise.all([port.resolveRuntime(), port.resolveRuntime()]);
+    const both = Promise.all([port.resolveRuntime(), port.resolveRuntime()]);
+    await entered.promise;
+    release.resolve();
+    const [first, second] = await both;
     await port.resolveRuntime();
 
     expect(second).toBe(first);
@@ -424,14 +432,14 @@ describe("instance port", () => {
       id: "claude-work",
       baseProvider: "claude",
       settings: { authMode: "login" },
-      secrets: {},
     });
+    expect(seen[0].secrets).toEqual({});
     expect(seen[0]).not.toHaveProperty("instanceDir");
     expect(seen[1]).toMatchObject({
       instanceDir: path.join(home, "providers", "claude-work"),
       settings: { authMode: "api_key" },
-      secrets: { apiKey: "sk-1" },
     });
+    expect(seen[1].secrets).toEqual({ apiKey: "sk-1" });
     expect(seen[1].settings).not.toHaveProperty("apiKey");
   });
 
@@ -509,3 +517,97 @@ describe("instance port", () => {
     await expect(port.cleanup()).resolves.toBeUndefined();
   });
 });
+
+describe("instance secrets storage", () => {
+  test("an ID or key named like an Object property is not a stored secret", async () => {
+    await storage.secrets.set("constructor", { apiKey: "k" });
+
+    expect(await storage.secrets.secretStatus("constructor", ["apiKey", "toString"])).toEqual({
+      apiKey: true,
+      toString: false,
+    });
+    expect(await storage.secrets.get("toString")).toEqual({});
+    expect(await storage.secrets.secretStatus("toString", ["apiKey"])).toEqual({ apiKey: false });
+  });
+
+  test("an empty value is not a secret", async () => {
+    await storage.secrets.set("work", { apiKey: "" });
+
+    expect(await storage.secrets.secretStatus("work", ["apiKey"])).toEqual({ apiKey: false });
+  });
+
+  test("an unreadable file is reported without echoing its content", async () => {
+    writeFileSync(
+      path.join(home, "provider-secrets.json"),
+      '{"version":1,"instances":{"a":{"apiKey":"sk-leaky"}} not json',
+    );
+
+    const error = await storage.secrets.get("a").catch((caught: Error) => caught);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toMatch(/not valid/);
+    expect(JSON.stringify(error)).not.toContain("sk-leaky");
+    expect((error as Error).cause).toBeUndefined();
+  });
+});
+
+describe("removing an instance", () => {
+  test("a new instance that reuses the ID waits for the old cleanup and keeps its own secrets", async () => {
+    const cleanupStarted = Promise.withResolvers<void>();
+    const finishCleanup = Promise.withResolvers<void>();
+    const hooks: ProviderInstanceHooks = {
+      cleanupInstance: async () => {
+        cleanupStarted.resolve();
+        await finishCleanup.promise;
+      },
+    };
+    const options = { id: "work", baseProvider: "claude", override: {}, storage };
+    const removed = createInProcessInstancePort({ ...options, hooks });
+    await storage.secrets.set("work", { apiKey: "old" });
+
+    const removing = removed.cleanup();
+    await cleanupStarted.promise;
+    const replacement = createInProcessInstancePort({ ...options, hooks: makeSecretHooks() });
+    const saved = replacement.setSecrets({ apiKey: "new" });
+    finishCleanup.resolve();
+    await removing;
+
+    expect(await saved).toEqual({ apiKey: true });
+    expect(await storage.secrets.get("work")).toEqual({ apiKey: "new" });
+    await expect(removed.resolveRuntime()).rejects.toThrow(/was removed/);
+  });
+});
+
+describe("applying an instance runtime", () => {
+  const runtime = { env: { A: "instance" }, unsetEnv: ["GONE"], args: ["--home", "/i"] };
+
+  test("appends args to an append command and to a replacement command", () => {
+    expect(
+      applyInstanceRuntime({ command: { mode: "append", args: ["--user"] } }, runtime).command,
+    ).toEqual({ mode: "append", args: ["--user", "--home", "/i"] });
+    expect(
+      applyInstanceRuntime({ command: { mode: "replace", argv: ["tool", "run"] } }, runtime)
+        .command,
+    ).toEqual({ mode: "replace", argv: ["tool", "run", "--home", "/i"] });
+    expect(applyInstanceRuntime(undefined, runtime).command).toEqual({
+      mode: "append",
+      args: ["--home", "/i"],
+    });
+  });
+
+  test("the user's env wins and unset keys accumulate", () => {
+    const applied = applyInstanceRuntime({ env: { A: "user" }, unsetEnv: ["USER_GONE"] }, runtime);
+
+    expect(applied.env).toEqual({ A: "user" });
+    expect(applied.unsetEnv).toEqual(["USER_GONE", "GONE"]);
+  });
+});
+
+function makeSecretHooks(): ProviderInstanceHooks {
+  return {
+    instanceSettings: {
+      schema: z.object({}),
+      fields: [{ type: "secret", key: "apiKey", label: "API key" }],
+    },
+  };
+}

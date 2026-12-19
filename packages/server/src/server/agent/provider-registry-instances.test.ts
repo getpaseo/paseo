@@ -143,28 +143,27 @@ describe("provider registry instances", () => {
     await expect(client.createSession({ provider: "fake-work", cwd: "/tmp" })).rejects.toThrow(
       /apiKey/,
     );
-    await expect(
-      client.resumeSession({ provider: "fake-work", sessionId: "s" } as never),
-    ).rejects.toThrow(/apiKey/);
+    await expect(client.resumeSession({ provider: "fake-work", sessionId: "s" })).rejects.toThrow(
+      /apiKey/,
+    );
     await expect(client.resolveUsageLaunch?.()).rejects.toThrow(/apiKey/);
 
     expect(calls).toEqual([]);
   });
 
-  test("setting the missing secret lets the next launch through", async () => {
-    const client = buildWorkInstance();
-    await expect(client.fetchCatalog({ scope: "global" })).rejects.toThrow(/apiKey/);
-
+  test("setting the missing secret lets the same client launch next", async () => {
     const registry = buildProviderRegistry(createTestLogger(), {
       pluginProviders: { fake: fakeProvider({ withHooks: true }) },
       instanceStorage: storage,
       providerOverrides: { "fake-work": { extends: "fake", label: "Work", instanceDir: true } },
     });
-    await registry["fake-work"]!.instancePort!.setSecrets({ apiKey: "sk-late" });
+    const definition = registry["fake-work"]!;
+    const client = definition.createClient(createTestLogger());
+    await expect(client.fetchCatalog({ scope: "global" })).rejects.toThrow(/apiKey/);
 
-    await expect(
-      registry["fake-work"]!.createClient(createTestLogger()).fetchCatalog({ scope: "global" }),
-    ).resolves.toBeDefined();
+    await definition.instancePort!.setSecrets({ apiKey: "sk-late" });
+
+    await expect(client.fetchCatalog({ scope: "global" })).resolves.toBeDefined();
     expect(launches.at(-1)?.env?.API_KEY).toBe("sk-late");
   });
 

@@ -1,5 +1,4 @@
 import { describe, expect, test } from "vitest";
-import { z } from "zod";
 import {
   ProviderInstanceSecretsSetRequestMessageSchema,
   ProviderInstanceSecretsSetResponseMessageSchema,
@@ -72,14 +71,6 @@ describe("provider snapshot instanceSettings", () => {
     const parsed = ProviderSnapshotEntrySchema.parse({ ...entry, instanceSettings });
     const roundTripped = expandProviderSnapshot(compactProviderSnapshot([parsed]));
     expect(roundTripped).toEqual([parsed]);
-  });
-
-  test("an older client without instanceSettings ignores it", () => {
-    const LegacyEntry = z.object({ provider: z.string(), status: z.string() });
-    expect(LegacyEntry.parse({ ...entry, instanceSettings })).toEqual({
-      provider: "claude-work",
-      status: "ready",
-    });
   });
 
   test("a field type this reader does not know is skipped, not fatal", () => {

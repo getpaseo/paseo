@@ -12,10 +12,11 @@ import type {
   ResolvedProviderInstance,
 } from "@getpaseo/plugin/server/provider";
 import {
+  ResolvedInstanceSchema,
   WORKER_INSTANCE_OPERATIONS,
   type WorkerInstanceMetadata,
   type WorkerInstanceOperation,
-} from "../agent/provider-instances/index.js";
+} from "../agent/provider-instances/worker.js";
 import { JsonWireValueSchema, ProviderConfigFieldSchema } from "@getpaseo/protocol/provider-config";
 import type {
   ProviderCatalogOptions,
@@ -495,15 +496,7 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
             env: z.record(z.string(), z.string()),
           })
           .strict(),
-        resolved: z
-          .object({
-            env: z.record(z.string(), z.string()).optional(),
-            unsetEnv: z.array(z.string()).optional(),
-            args: z.array(z.string()).optional(),
-            credentialBindingKey: z.string().optional(),
-          })
-          .strict()
-          .optional(),
+        resolved: ResolvedInstanceSchema.optional(),
       })
       .strict(),
     z
