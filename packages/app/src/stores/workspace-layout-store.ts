@@ -2692,27 +2692,32 @@ export function useWorkspaceLayoutStoreHydrated(): boolean {
 }
 
 interface PendingWorkspaceOpenReadiness {
-  workspaceKey: string | null;
+  workspaceKey: string;
   hasHydratedWorkspaces: boolean;
   workspaceExists: boolean;
   onOpened: (workspaceKey: string, tabId: string | null) => void;
 }
 
-export function usePendingWorkspaceOpen({
+/** The tab queued to open once this workspace is ready, if any. */
+export function usePendingWorkspaceOpenTarget(workspaceKey: string): WorkspaceTabTarget | null {
+  return useWorkspaceLayoutStore(
+    (state) => state.pendingOpenByWorkspace[workspaceKey]?.target ?? null,
+  );
+}
+
+/** Opens the queued tab once the workspace and its persisted layout are ready. */
+export function useConsumePendingWorkspaceOpen({
   workspaceKey,
   hasHydratedWorkspaces,
   workspaceExists,
   onOpened,
-}: PendingWorkspaceOpenReadiness): WorkspaceTabTarget | null {
+}: PendingWorkspaceOpenReadiness): void {
   const workspaceReady = hasHydratedWorkspaces && workspaceExists;
-  const pending = useWorkspaceLayoutStore((state) =>
-    workspaceKey ? state.pendingOpenByWorkspace[workspaceKey] : undefined,
-  );
+  const pending = useWorkspaceLayoutStore((state) => state.pendingOpenByWorkspace[workspaceKey]);
   const layoutHydrated = useWorkspaceLayoutStoreHydrated();
   useLayoutEffect(() => {
-    if (workspaceKey && workspaceReady && layoutHydrated && pending) {
+    if (workspaceReady && layoutHydrated && pending) {
       onOpened(workspaceKey, useWorkspaceLayoutStore.getState().consumePendingOpen(workspaceKey));
     }
   }, [workspaceKey, workspaceReady, layoutHydrated, pending, onOpened]);
-  return pending ? pending.target : null;
 }

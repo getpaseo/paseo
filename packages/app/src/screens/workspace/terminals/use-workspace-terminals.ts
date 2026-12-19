@@ -24,7 +24,23 @@ interface UseWorkspaceTerminalsInput {
   pendingScriptTerminalIds: ReadonlySet<string>;
 }
 
-export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
+/** What a workspace knows about its terminals. */
+export interface WorkspaceTerminals {
+  canCreateNow: boolean;
+  /** The host has answered, with the list or with a failure. */
+  hasSettled: boolean;
+  /** The list arrived. */
+  isListed: boolean;
+  /** When the list last arrived, in milliseconds since the epoch. Zero until it does. */
+  listedAt: number;
+  liveTerminalIds: string[];
+  /** Listed terminals, and those a script start created that are not listed yet. */
+  knownTerminalIds: string[];
+  /** Listed terminals that no script runs in. */
+  standaloneTerminalIds: string[];
+}
+
+export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput): WorkspaceTerminals {
   const {
     client,
     isConnected,
@@ -88,11 +104,10 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
   return {
     canCreateNow,
     hasSettled: query.isSuccess || query.isError,
+    isListed: query.isSuccess,
+    listedAt: query.dataUpdatedAt,
     knownTerminalIds,
     liveTerminalIds,
-    query,
-    queryKey,
     standaloneTerminalIds,
-    terminals,
   };
 }
