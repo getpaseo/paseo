@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentModelDefinition, ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import type { AgentProviderDefinition } from "@getpaseo/protocol/provider-manifest";
+import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import { i18n } from "@/i18n/i18next";
 import {
   buildProviderQualifiedDescription,
@@ -13,6 +14,8 @@ import {
   resolveEffectiveComposerModeId,
   resolveSelectedModelLabel,
   resolveSubmissionReadiness,
+  scoreModelRow,
+  type ProviderSelectionModelRow,
 } from "./provider-selection";
 
 describe("combined model selector data", () => {
@@ -563,5 +566,184 @@ describe("resolveEffectiveComposerModeId", () => {
     expect(
       resolveEffectiveComposerModeId({ ...selection, modeId: "build", modeOptions: [] }, true),
     ).toBe("build");
+  });
+});
+
+describe("filterAndRankModelRows and scoreModelRow", () => {
+  function row(
+    overrides: Partial<ProviderSelectionModelRow> &
+      Pick<ProviderSelectionModelRow, "modelId" | "modelLabel">,
+  ): ProviderSelectionModelRow {
+    const provider = overrides.provider ?? "anthropic";
+    return {
+      favoriteKey: `${provider}:${overrides.modelId}`,
+      provider,
+      providerLabel: overrides.providerLabel ?? "Claude Code",
+      description: overrides.description,
+      ...overrides,
+    };
+  }
+
+  function baselineFilterAndRank(
+    rows: ProviderSelectionModelRow[],
+    normalizedQuery: string,
+  ): ProviderSelectionModelRow[] {
+    if (!normalizedQuery) return rows;
+    const scored = rows
+      .map((entry) => ({
+        row: entry,
+        score: scoreTextFields(normalizedQuery, [
+          entry.modelLabel,
+          entry.modelId,
+          entry.providerLabel,
+          entry.description ?? "",
+        ]),
+      }))
+      .filter(
+        (
+          entry,
+        ): entry is { row: ProviderSelectionModelRow; score: NonNullable<typeof entry.score> } =>
+          Boolean(entry.score),
+      );
+    scored.sort((a, b) => {
+      const cmp = compareMatchScores(a.score, b.score);
+      if (cmp !== 0) return cmp;
+      return a.row.modelLabel.localeCompare(b.row.modelLabel);
+    });
+    return scored.map((entry) => entry.row);
+  }
+
+  it("handles empty rows, empty queries, and whitespace-only queries identically to baseline", () => {
+    const rows = [
+      row({ modelId: "z-model", modelLabel: "Zeta" }),
+      row({ modelId: "a-model", modelLabel: "Alpha" }),
+      row({ modelId: "m-model", modelLabel: "Mid" }),
+    ];
+
+    expect(filterAndRankModelRows([], "alpha")).toEqual([]);
+    expect(filterAndRankModelRows(rows, "")).toBe(rows);
+    expect(filterAndRankModelRows(rows, "   ")).toEqual(baselineFilterAndRank(rows, "   "));
+    expect(filterAndRankModelRows(rows, "\t \n").map((r) => r.modelLabel)).toEqual([
+      "Alpha",
+      "Mid",
+      "Zeta",
+    ]);
+    expect(scoreModelRow(rows[0], "   ")).toEqual({ tier: 0, offset: 0, spread: 0 });
+  });
+
+  it("orders exact, whole-word, prefix, word-start, substring, and subsequence tiers", () => {
+    const rows = [
+      row({ modelId: "subseq", modelLabel: "o-p-u-s", providerLabel: "Other" }),
+      row({ modelId: "substr", modelLabel: "xopusx", providerLabel: "Other" }),
+      row({ modelId: "word-start", modelLabel: "fast opuspro", providerLabel: "Other" }),
+      row({ modelId: "prefix", modelLabel: "opuspro", providerLabel: "Other" }),
+      row({ modelId: "whole-word", modelLabel: "claude opus 5", providerLabel: "Other" }),
+      row({ modelId: "exact", modelLabel: "Opus", providerLabel: "Other" }),
+    ];
+
+    expect(filterAndRankModelRows(rows, "opus").map((r) => r.modelId)).toEqual([
+      "exact",
+      "whole-word",
+      "prefix",
+      "word-start",
+      "substr",
+      "subseq",
+    ]);
+  });
+
+  it("breaks equal-score ties by modelLabel localeCompare and preserves order on identical labels", () => {
+    const rows = [
+      row({
+        provider: "z-prov",
+        providerLabel: "ZProv",
+        modelId: "m-1",
+        modelLabel: "Beta Pro",
+        description: "shared-tag",
+      }),
+      row({
+        provider: "a-prov",
+        providerLabel: "AProv",
+        modelId: "m-2",
+        modelLabel: "Alpha Pro",
+        description: "shared-tag",
+      }),
+      row({
+        provider: "b-prov",
+        providerLabel: "BProv",
+        modelId: "m-3",
+        modelLabel: "Alpha Pro",
+        description: "shared-tag",
+      }),
+    ];
+
+    expect(filterAndRankModelRows(rows, "shared-tag").map((r) => r.favoriteKey)).toEqual([
+      "a-prov:m-2",
+      "b-prov:m-3",
+      "z-prov:m-1",
+    ]);
+  });
+
+  it("handles multi-token queries across fields and incremental/repeated queries on the same rows", () => {
+    const rows = [
+      row({
+        provider: "anthropic",
+        providerLabel: "Claude Code",
+        modelId: "claude-3.5-sonnet",
+        modelLabel: "Claude 3.5 Sonnet",
+        description: "Balanced reasoning model",
+      }),
+      row({
+        provider: "anthropic",
+        providerLabel: "Claude Code",
+        modelId: "claude-3.5-haiku",
+        modelLabel: "Claude 3.5 Haiku",
+        description: "claude-3.5-haiku",
+      }),
+      row({
+        provider: "openai",
+        providerLabel: "Codex",
+        modelId: "gpt-5.4",
+        modelLabel: "GPT-5.4",
+        description: undefined,
+      }),
+      row({
+        provider: "copilot",
+        providerLabel: "Copilot",
+        modelId: "claude-opus-5",
+        modelLabel: "Opus 5",
+        description: "Deep reasoning assistant",
+      }),
+    ];
+
+    const queries = [
+      "c",
+      "cl",
+      "cla",
+      "claude",
+      "claude 3.5",
+      "claude 3.5 sonnet",
+      "claude 3.5 sonnet",
+      "copilot reasoning",
+      "gpt54",
+      "c35s",
+      "claude 3.5 haiku",
+      "nonexistent",
+      "   ",
+      "",
+    ];
+
+    for (const query of queries) {
+      expect(filterAndRankModelRows(rows, query)).toEqual(baselineFilterAndRank(rows, query));
+      for (const entry of rows) {
+        expect(scoreModelRow(entry, query)).toEqual(
+          scoreTextFields(query, [
+            entry.modelLabel,
+            entry.modelId,
+            entry.providerLabel,
+            entry.description ?? "",
+          ]),
+        );
+      }
+    }
   });
 });

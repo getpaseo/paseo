@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { compareMatchScores, scoreTextFields } from "@getpaseo/protocol/search/text-match";
 import type {
   ProviderSelectionModelRow,
   ProviderSelectorProvider,
@@ -250,7 +251,92 @@ describe("model browser profile search", () => {
   });
 
   it("lists every profile while the focused query is empty", () => {
-    expect(filterAndRankProfileRows(profiles, "")).toEqual(profiles);
+    const result = filterAndRankProfileRows(profiles, "");
+    expect(result).toEqual(profiles);
+    expect(result).not.toBe(profiles);
+  });
+
+  it("handles empty rows and whitespace-only queries identically to baseline", () => {
+    const unsorted = [
+      { id: "z", name: "Zeta", summary: "Codex · GPT-5.4" },
+      { id: "a", name: "Alpha", summary: "Claude Code · Opus 5" },
+      { id: "m", name: "Mid", summary: "Gemini · Pro" },
+    ];
+    expect(filterAndRankProfileRows([], "alpha")).toEqual([]);
+    expect(filterAndRankProfileRows(unsorted, "   ").map((p) => p.id)).toEqual(["a", "m", "z"]);
+    expect(filterAndRankProfileRows(unsorted, "\t\n ").map((p) => p.id)).toEqual(["a", "m", "z"]);
+  });
+
+  it("orders exact, whole-word, prefix, word-start, substring, and subsequence tiers and breaks ties by name", () => {
+    const tiered = [
+      { id: "subseq", name: "r-e-v-w", summary: "Other" },
+      { id: "substr", name: "xrevwx", summary: "Other" },
+      { id: "word-start", name: "fast revwpro", summary: "Other" },
+      { id: "prefix", name: "revwpro", summary: "Other" },
+      { id: "whole-word", name: "code revw bot", summary: "Other" },
+      { id: "exact", name: "Revw", summary: "Other" },
+    ];
+    expect(filterAndRankProfileRows(tiered, "revw").map((p) => p.id)).toEqual([
+      "exact",
+      "whole-word",
+      "prefix",
+      "word-start",
+      "substr",
+      "subseq",
+    ]);
+
+    const tied = [
+      { id: "b", name: "Beta", summary: "Claude Code · SharedTag" },
+      { id: "a1", name: "Alpha", summary: "Claude Code · SharedTag" },
+      { id: "a2", name: "Alpha", summary: "Claude Code · SharedTag" },
+    ];
+    expect(filterAndRankProfileRows(tied, "sharedtag").map((p) => p.id)).toEqual(["a1", "a2", "b"]);
+  });
+
+  it("matches baseline scoreTextFields ordering across multi-token, incremental, and repeated queries", () => {
+    const baseline = <T extends { name: string; summary: string }>(
+      rows: readonly T[],
+      query: string,
+    ): T[] => {
+      if (!query) return [...rows];
+      return rows
+        .map((row) => ({ row, score: scoreTextFields(query, [row.name, row.summary]) }))
+        .filter((entry): entry is { row: T; score: NonNullable<typeof entry.score> } =>
+          Boolean(entry.score),
+        )
+        .sort(
+          (a, b) => compareMatchScores(a.score, b.score) || a.row.name.localeCompare(b.row.name),
+        )
+        .map((entry) => entry.row);
+    };
+
+    const corpus = [
+      { id: "p1", name: "Reviewer", summary: "Claude Code · Opus 5 · Plan" },
+      { id: "p2", name: "Quick fix", summary: "Codex · GPT-5.4 · Auto" },
+      { id: "p3", name: "Code Reviewer", summary: "Codex · GPT-5.4 · Plan" },
+      { id: "p4", name: "Architect", summary: "Claude Code · Sonnet 4.6 · Plan" },
+      { id: "p5", name: "Fast-Review-Bot", summary: "Gemini · Pro · Edit" },
+    ];
+
+    const queries = [
+      "r",
+      "re",
+      "rev",
+      "review",
+      "reviewer",
+      "reviewer plan",
+      "reviewer plan",
+      "claude plan",
+      "codex gpt54",
+      "frb",
+      "nonexistent",
+      "   ",
+      "",
+    ];
+
+    for (const query of queries) {
+      expect(filterAndRankProfileRows(corpus, query)).toEqual(baseline(corpus, query));
+    }
   });
 });
 

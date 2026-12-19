@@ -1,12 +1,15 @@
+import { compareMatchScores, type MatchScore } from "@getpaseo/protocol/search/text-match";
 import { describe, expect, it } from "vitest";
-import type {
-  ProviderSelectionModelRow,
-  ProviderSelectorProvider,
+import {
+  scoreModelRow,
+  type ProviderSelectionModelRow,
+  type ProviderSelectorProvider,
 } from "@/provider-selection/provider-selection";
 import {
   MODEL_PICKER_PROFILES_RAIL_KEY,
   createModelPickerState,
   projectModelPicker,
+  rankSearchMatches,
   reduceModelPicker,
   resolveModelPickerHeight,
   resolveModelPickerKey,
@@ -16,6 +19,7 @@ import {
   type ModelPickerListItem,
   type ModelPickerProjection,
   type ModelPickerState,
+  type SearchCandidate,
 } from "./model-browser-panes-view";
 
 interface Profile {
@@ -628,5 +632,222 @@ describe("model picker keyboard", () => {
     const { state } = open(pickerInput);
     expect(press(pickerInput, state, "Enter", { focusedControlOwnsEnter: true })).toBeNull();
     expect(press(pickerInput, state, "ArrowDown", { metaKey: true })).toBeNull();
+  });
+});
+
+function baselineRankSearchMatches(
+  candidates: readonly SearchCandidate[],
+  normalizedQuery: string,
+): SearchCandidate[] {
+  const matches: (SearchCandidate & { score: MatchScore })[] = [];
+  for (const candidate of candidates) {
+    const score = scoreModelRow(candidate.row, normalizedQuery);
+    if (score) matches.push({ ...candidate, score });
+  }
+  matches.sort(
+    (a, b) =>
+      compareMatchScores(a.score, b.score) ||
+      Number(a.tag !== null) - Number(b.tag !== null) ||
+      a.row.modelLabel.localeCompare(b.row.modelLabel),
+  );
+  return matches.map(({ row: candidateRow, tag }) => ({ row: candidateRow, tag }));
+}
+
+describe("rankSearchMatches", () => {
+  it("returns empty array for empty candidates", () => {
+    expect(rankSearchMatches([], "opus")).toEqual([]);
+    expect(rankSearchMatches([], "")).toEqual([]);
+    expect(rankSearchMatches([], "   ")).toEqual([]);
+  });
+
+  it("sorts all candidates by shown-first then locale label for empty and whitespace queries", () => {
+    const candidates: SearchCandidate[] = [
+      { row: row("p", "P", "z-folded", { label: "Zeta", legacy: true }), tag: "older" },
+      { row: row("p", "P", "b-shown", { label: "Beta" }), tag: null },
+      { row: row("p", "P", "a-folded", { label: "Alpha", legacy: true }), tag: "all" },
+      { row: row("p", "P", "a-shown", { label: "Alpha" }), tag: null },
+    ];
+    for (const query of ["", "   ", "\t\n "]) {
+      const actual = rankSearchMatches(candidates, query);
+      const expected = baselineRankSearchMatches(candidates, query);
+      expect(actual).toEqual(expected);
+      expect(actual.map((entry) => entry.row.modelId)).toEqual([
+        "a-shown",
+        "b-shown",
+        "a-folded",
+        "z-folded",
+      ]);
+    }
+  });
+
+  it("matches multi-token queries across label, id, providerLabel, and distinct description", () => {
+    const candidates: SearchCandidate[] = [
+      {
+        row: {
+          favoriteKey: "anthropic:claude-sonnet-4.6",
+          provider: "anthropic",
+          providerLabel: "Anthropic",
+          modelId: "claude-sonnet-4.6",
+          modelLabel: "Claude Sonnet 4.6",
+          description: "Balanced reasoning and coding",
+        },
+        tag: null,
+      },
+      {
+        row: {
+          favoriteKey: "openai:gpt-5.4",
+          provider: "openai",
+          providerLabel: "OpenAI",
+          modelId: "gpt-5.4",
+          modelLabel: "GPT 5.4",
+          description: "gpt-5.4",
+        },
+        tag: "older",
+      },
+      {
+        row: {
+          favoriteKey: "google:gemini-2.5-pro",
+          provider: "google",
+          providerLabel: "Google",
+          modelId: "gemini-2.5-pro",
+          modelLabel: "Gemini 2.5 Pro",
+          description: "Long context multimodal reasoning",
+        },
+        tag: "all",
+      },
+    ];
+
+    expect(rankSearchMatches(candidates, "anthropic coding 4.6").map((c) => c.row.modelId)).toEqual(
+      ["claude-sonnet-4.6"],
+    );
+    expect(rankSearchMatches(candidates, "google multimodal").map((c) => c.row.modelId)).toEqual([
+      "gemini-2.5-pro",
+    ]);
+    expect(rankSearchMatches(candidates, "openai coding")).toEqual([]);
+  });
+
+  it("breaks ties by score, then shown-before-folded, then localeCompare on modelLabel", () => {
+    const candidates: SearchCandidate[] = [
+      { row: row("p", "P", "id-1", { label: "Model B" }), tag: "older" },
+      { row: row("p", "P", "id-2", { label: "Model A" }), tag: "all" },
+      { row: row("p", "P", "id-3", { label: "Model C" }), tag: null },
+      { row: row("p", "P", "id-4", { label: "Model A" }), tag: null },
+      { row: row("p", "P", "id-5", { label: "model a" }), tag: null },
+      { row: row("p", "P", "id-6", { label: "Model" }), tag: "older" },
+    ];
+
+    const actual = rankSearchMatches(candidates, "model");
+    const expected = baselineRankSearchMatches(candidates, "model");
+    expect(actual).toEqual(expected);
+    // Exact match ("Model") beats prefix matches even when folded.
+    expect(actual[0].row.modelId).toBe("id-6");
+    // Shown prefix matches come before folded prefix matches.
+    const shownSlice = actual.slice(1, 4);
+    const foldedSlice = actual.slice(4);
+    expect(shownSlice.every((c) => c.tag === null)).toBe(true);
+    expect(foldedSlice.every((c) => c.tag !== null)).toBe(true);
+  });
+
+  it("matches baseline across incremental typing, backspacing, and diverse queries", () => {
+    const providersList = [
+      { id: "anthropic", label: "Anthropic" },
+      { id: "openai", label: "OpenAI" },
+      { id: "google", label: "Google" },
+      { id: "openrouter", label: "OpenRouter" },
+    ];
+    const descriptions = [
+      "Balanced reasoning and coding",
+      "Fast low-latency assistant",
+      "Long context multimodal tool use",
+      undefined,
+    ];
+    const tags = [null, "older", "all"] as const;
+    const candidates: SearchCandidate[] = [];
+    for (let i = 0; i < 200; i += 1) {
+      const provider = providersList[i % providersList.length];
+      const family = ["Claude", "GPT", "Gemini", "DeepSeek", "Mistral"][i % 5];
+      const variant = ["Opus", "Sonnet", "Haiku", "Mini", "Pro", "Flash", "Coder"][(i * 3) % 7];
+      const major = (i % 5) + 1;
+      const minor = (i * 7) % 10;
+      const modelId = `${provider.id}/${family.toLowerCase()}-${major}.${minor}-${variant.toLowerCase()}-${i}`;
+      const modelLabel =
+        i % 4 === 0
+          ? modelId
+          : `${family} ${major}.${minor} ${variant}${i % 9 === 0 ? " Preview" : ""}`;
+      const tag = tags[i % 3];
+      const description = i % 5 === 0 ? modelId : descriptions[i % descriptions.length];
+      candidates.push({
+        row: {
+          favoriteKey: `${provider.id}:${modelId}`,
+          provider: provider.id,
+          providerLabel: provider.label,
+          modelId,
+          modelLabel,
+          description,
+          ...(tag === "older" ? { legacy: true } : {}),
+        },
+        tag,
+      });
+    }
+
+    const queries = [
+      "",
+      "   ",
+      "c",
+      "cl",
+      "cla",
+      "clau",
+      "claud",
+      "claude",
+      "claude 4",
+      "claude 4 sonnet",
+      "claude 4",
+      "cl",
+      "gpt 5 mini",
+      "gemini pro multimodal",
+      "anthropic opus preview",
+      "openrouter/deepseek",
+      "clsn", // subsequence
+      "nonexistent-xyz-999",
+      "  OPUS   4.3  ",
+      "fast assistant",
+      "claude 4 sonnet", // cache hit repeat
+    ];
+
+    for (const query of queries) {
+      const actual = rankSearchMatches(candidates, query);
+      const expected = baselineRankSearchMatches(candidates, query);
+      expect(actual).toEqual(expected);
+    }
+  });
+
+  it("refreshes cached search candidates when provider rows change", () => {
+    const providerA: ProviderSelectorProvider = {
+      id: "claude",
+      label: "Claude",
+      modelSelection: {
+        kind: "models",
+        rows: [row("claude", "Claude", "opus-5.5", { label: "Opus 5.5" })],
+      },
+    };
+    const providers = [providerA];
+    const baseInput = input({ providers, profiles: null });
+    const searchState = reduceModelPicker(createModelPickerState(baseInput), {
+      kind: "query",
+      query: "sonnet",
+    });
+    expect(projectModelPicker(baseInput, searchState).pane.kind).toBe("noMatches");
+
+    // Mutate provider modelSelection to a new rows array and verify cache invalidates.
+    providerA.modelSelection = {
+      kind: "models",
+      rows: [
+        row("claude", "Claude", "opus-5.5", { label: "Opus 5.5" }),
+        row("claude", "Claude", "sonnet-5.5", { label: "Sonnet 5.5" }),
+      ],
+    };
+    const updated = projectModelPicker(baseInput, searchState);
+    expect(updated.pane.kind).toBe("search");
+    expect(keys(updated.pane.items)).toEqual(["model:claude:sonnet-5.5"]);
   });
 });
