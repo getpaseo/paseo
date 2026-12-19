@@ -1,9 +1,5 @@
-import React, { useCallback, useLayoutEffect, useState, type RefObject } from "react";
-import {
-  OverlayScrollbar,
-  updateOverlayScrollbarMetrics,
-  type OverlayScrollbarMetrics,
-} from "./overlay-scrollbar";
+import React, { useCallback, useLayoutEffect, type RefObject } from "react";
+import { OverlayScrollbar, useOverlayScrollbarMetrics } from "./overlay-scrollbar";
 
 export function DomOverlayScrollbar({
   scrollContainerRef,
@@ -12,21 +8,16 @@ export function DomOverlayScrollbar({
   scrollContainerRef: RefObject<HTMLElement | null>;
   onUserScrollUp: () => void;
 }) {
-  const [metrics, setMetrics] = useState<OverlayScrollbarMetrics>({
-    offset: 0,
-    viewportSize: 0,
-    contentSize: 0,
-  });
+  const [metrics, reportMetrics] = useOverlayScrollbarMetrics();
   const syncMetrics = useCallback(() => {
     const scrollContainer = scrollContainerRef.current;
     if (!scrollContainer) return;
-    const measured = {
+    reportMetrics({
       offset: Math.max(0, scrollContainer.scrollTop),
       viewportSize: Math.max(0, scrollContainer.clientHeight),
       contentSize: Math.max(0, scrollContainer.scrollHeight),
-    };
-    setMetrics((previous) => updateOverlayScrollbarMetrics(previous, measured));
-  }, [scrollContainerRef]);
+    });
+  }, [scrollContainerRef, reportMetrics]);
 
   useLayoutEffect(() => {
     const scrollContainer = scrollContainerRef.current;
