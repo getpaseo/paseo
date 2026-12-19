@@ -237,12 +237,19 @@ describe("leanProtocolCodec", () => {
     ).toBe(true);
 
     // The one session outbound type whose schema has no payload field at all.
-    expect(
-      leanProtocolCodec.validateOutbound({
-        type: "session",
-        message: { type: "browser.automation.execute.request", requestId: "req_1" },
-      }).success,
-    ).toBe(true);
+    const request = {
+      type: "session",
+      message: {
+        type: "browser.automation.execute.request",
+        requestId: "req_1",
+        command: {
+          command: "snapshot",
+          args: { browserId: "11111111-1111-4111-8111-111111111111" },
+        },
+      },
+    };
+    expect(strictProtocolCodec.validateOutbound(request).success).toBe(true);
+    expect(leanProtocolCodec.validateOutbound(request).success).toBe(true);
   });
 
   it("applies protocol schema defaults matching strictProtocolCodec on outbound responses", () => {
