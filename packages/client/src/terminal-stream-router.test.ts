@@ -174,3 +174,99 @@ test("an oversized ReplayBegin suppresses its whole replay, then a sane one reco
   );
   expect(events[0]).toMatchObject({ replay: { type: "begin", ...sane } });
 });
+
+test("suppression survives releasing one of two listeners sharing a slot", () => {
+  const router = new TerminalStreamRouter();
+  const a: TerminalStreamEvent[] = [];
+  const b: TerminalStreamEvent[] = [];
+  const releaseA = router.attach("subscription-a", "term-1", 1, (event) => a.push(event));
+  router.attach("subscription-b", "term-1", 1, (event) => b.push(event));
+
+  const extreme = { rows: 1_000_000_000, cols: 80, retainedHistoryLines: 0 };
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayBegin,
+    slot: 1,
+    payload: new TextEncoder().encode(JSON.stringify(extreme)),
+  });
+  expect(a).toEqual([]);
+  expect(b).toEqual([]);
+
+  releaseA();
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayData,
+    slot: 1,
+    payload: new TextEncoder().encode("restored screen"),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayEnd,
+    slot: 1,
+    payload: new Uint8Array(),
+  });
+  expect(b).toEqual([]);
+
+  const sane = { rows: 24, cols: 80, retainedHistoryLines: 1000 };
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayBegin,
+    slot: 1,
+    payload: new TextEncoder().encode(JSON.stringify(sane)),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayData,
+    slot: 1,
+    payload: new TextEncoder().encode("restored screen"),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayEnd,
+    slot: 1,
+    payload: new Uint8Array(),
+  });
+  expect(b.map((event) => (event.type === "replay" ? event.replay.type : event.type))).toEqual([
+    "begin",
+    "data",
+    "end",
+  ]);
+});
+
+test("a ReplayBegin with malformed JSON suppresses its whole replay, then a sane one recovers", () => {
+  const router = new TerminalStreamRouter();
+  const events: TerminalStreamEvent[] = [];
+  router.attach("subscription-1", "term-1", 1, (event) => events.push(event));
+
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayBegin,
+    slot: 1,
+    payload: new TextEncoder().encode('{"rows":24,"cols":'),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayData,
+    slot: 1,
+    payload: new TextEncoder().encode("restored screen"),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayEnd,
+    slot: 1,
+    payload: new Uint8Array(),
+  });
+  expect(events).toEqual([]);
+
+  const sane = { rows: 24, cols: 80, retainedHistoryLines: 1000 };
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayBegin,
+    slot: 1,
+    payload: new TextEncoder().encode(JSON.stringify(sane)),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayData,
+    slot: 1,
+    payload: new TextEncoder().encode("restored screen"),
+  });
+  router.handleFrame({
+    opcode: TerminalStreamOpcode.ReplayEnd,
+    slot: 1,
+    payload: new Uint8Array(),
+  });
+  expect(events.map((event) => (event.type === "replay" ? event.replay.type : event.type))).toEqual(
+    ["begin", "data", "end"],
+  );
+  expect(events[0]).toMatchObject({ replay: { type: "begin", ...sane } });
+});
