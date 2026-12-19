@@ -54,6 +54,9 @@ export function createDraftPersistStorage<T>(
   let pending: { name: string; value: Parameters<typeof storage.setItem>[1] } | null = null;
   let timer: unknown = null;
   let lastWriteAt = -Infinity;
+  // Bump synchronously on each removal: a captured write that has not started
+  // yet is superseded by the removal and dropped, as pending used to be.
+  let removalEpoch = 0;
 
   const cancelTimer = () => {
     if (timer !== null) {
@@ -124,12 +127,19 @@ export function createDraftPersistStorage<T>(
   };
   const flush = (): Promise<void> => {
     cancelTimer();
+    // Capture and clear the pending snapshot synchronously, like removeItem;
+    // the queued operation below writes only this snapshot. Reading the shared
+    // pending value when it runs would let a flush queued before a removal
+    // write (and lose) a save made after that removal. With no snapshot the
+    // queued operation is a no-op barrier behind the operations ahead of it,
+    // and a snapshot captured before a later removal is dropped instead.
+    const write = pending;
+    pending = null;
+    const writeEpoch = removalEpoch;
     return enqueueOperation(() => {
-      const write = pending;
-      if (!write) {
+      if (!write || writeEpoch !== removalEpoch) {
         return undefined;
       }
-      pending = null;
       lastWriteAt = scheduler.now();
       try {
         const result = storage.setItem(write.name, write.value);
@@ -164,6 +174,7 @@ export function createDraftPersistStorage<T>(
       // itself runs in the serial queue after any write already in flight, and
       // setItem calls issued afterwards queue behind it.
       pending = null;
+      removalEpoch += 1;
       lastWriteAt = scheduler.now();
       return enqueueOperation(() => {
         const result = storage.removeItem(name);

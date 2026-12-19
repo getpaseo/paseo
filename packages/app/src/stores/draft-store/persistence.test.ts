@@ -245,6 +245,74 @@ describe("draft persistence", () => {
     expect(savedText).toBe("C");
   });
 
+  it("does not let a flush queued before removal consume a save made after the removal", async () => {
+    let nowMs = 0;
+    let savedText: string | null = null;
+    let scheduled: { callback: () => void; dueAt: number } | null = null;
+    const calls: string[] = [];
+    const removes: string[] = [];
+    const writes: Array<{ text: string; complete: () => void }> = [];
+    const storage: PersistStorage<DraftState> = {
+      getItem: () => null,
+      setItem: (_name, value) => {
+        const text = value.state.text;
+        calls.push(text);
+        return new Promise<void>((resolve) => {
+          writes.push({
+            text,
+            complete: () => {
+              savedText = text;
+              resolve();
+            },
+          });
+        });
+      },
+      removeItem: (name) => {
+        removes.push(name);
+        savedText = null;
+      },
+    };
+    const scheduler: PersistenceScheduler = {
+      now: () => nowMs,
+      schedule: (callback, delayMs) => (scheduled = { callback, dueAt: nowMs + delayMs }),
+      cancel: () => {
+        scheduled = null;
+      },
+    };
+    const settleMicrotasks = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    const drafts = createDraftPersistStorage(storage, scheduler);
+
+    // A's write starts immediately and stays in flight.
+    drafts.setItem("drafts", { state: { text: "A" } });
+    expect(calls).toEqual(["A"]);
+
+    // Flush queues behind A's in-flight write; removal queues behind that flush;
+    // C is saved after the removal and flushed explicitly. The earlier flush
+    // captured nothing, so it must leave C alone instead of writing it before
+    // the queued removal deletes it.
+    const firstFlush = drafts.flush();
+    const removed = drafts.removeItem("drafts");
+    drafts.setItem("drafts", { state: { text: "C" } });
+    const secondFlush = drafts.flush();
+    expect(calls).toEqual(["A"]);
+    expect(removes).toEqual([]);
+    expect(scheduled).toBeNull();
+
+    writes[0]?.complete();
+    await settleMicrotasks();
+    expect(removes).toEqual(["drafts"]);
+    expect(calls).toEqual(["A", "C"]);
+    expect(savedText).toBeNull();
+
+    writes[1]?.complete();
+    await Promise.all([firstFlush, removed, secondFlush]);
+    expect(savedText).toBe("C");
+  });
+
   it("flushes the latest pending change before the interval ends", async () => {
     const drafts = createDraftPersistence();
 
