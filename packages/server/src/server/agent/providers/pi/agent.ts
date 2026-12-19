@@ -1,3 +1,4 @@
+import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
 import {
   MessageContentStream,
@@ -128,6 +129,7 @@ import {
 import type { PaseoToolCatalog } from "../../tools/types.js";
 import { createSessionMetricsReporter } from "../metrics.js";
 import {
+  extractTextFromToolResult,
   mapToolDetail,
   parseToolArgs,
   parseToolResult,
@@ -2822,7 +2824,14 @@ export class PiRpcAgentSession implements AgentSession {
       detail,
     };
     const item =
-      status === "failed" ? { ...baseItem, status, error } : { ...baseItem, status, error: null };
+      status === "failed"
+        ? {
+            ...baseItem,
+            status,
+            error,
+            detail: failedToolDetail(detail, extractTextFromToolResult(result)),
+          }
+        : { ...baseItem, status, error: null };
     this.emit({
       type: "timeline",
       provider: this.provider,

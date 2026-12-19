@@ -1,3 +1,5 @@
+import type { ToolCallDetail } from "../agent-sdk-types.js";
+
 export type NormalizedToolCallStatus = "running" | "completed" | "failed" | "canceled";
 
 const FAILED_STATUS_VOCAB = new Set([
@@ -268,4 +270,11 @@ export function coerceToolCallId(params: {
   }
 
   return `${params.providerPrefix}-${hashText(`${params.toolName}:${serialized}`)}`;
+}
+
+export function failedToolDetail(detail: ToolCallDetail, errorText: unknown): ToolCallDetail {
+  if (detail.type === "search" && detail.content && detail.content === errorText) {
+    return { ...detail, content: undefined };
+  }
+  return detail;
 }

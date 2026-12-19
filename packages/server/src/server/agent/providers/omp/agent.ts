@@ -1,3 +1,4 @@
+import { failedToolDetail } from "../tool-call-mapper-utils.js";
 import { TimelineDeliveryHistory } from "../../timeline-delivery.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { mapCustomMessageToToolCall } from "../custom-message.js";
@@ -2661,7 +2662,9 @@ export class OmpAgentSession implements AgentSession {
       detail,
     };
     const item =
-      status === "failed" ? { ...baseItem, status, error } : { ...baseItem, status, error: null };
+      status === "failed"
+        ? { ...baseItem, status, error, detail: failedToolDetail(detail, error) }
+        : { ...baseItem, status, error: null };
     this.emit({
       type: "timeline",
       provider: this.provider,

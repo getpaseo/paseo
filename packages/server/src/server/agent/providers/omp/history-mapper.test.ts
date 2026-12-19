@@ -1647,3 +1647,54 @@ test("indexes out-of-order branches, duplicate IDs and cycles before selecting h
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("keeps a failed grep diagnostic only in the error on replay", async () => {
+  const events = await collectHistory([
+    {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "missing", name: "grep", arguments: { pattern: "needle" } },
+      ],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "missing",
+      toolName: "grep",
+      content: [{ type: "text", text: "Missing path" }],
+      isError: true,
+    },
+  ]);
+  expect(events.at(-1)).toMatchObject({
+    item: {
+      status: "failed",
+      error: "Missing path",
+      detail: { type: "search", query: "needle", content: undefined },
+    },
+  });
+});
+
+test("retains grep matches distinct from an OMP failure", async () => {
+  const events = await collectHistory([
+    {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "partial", name: "grep", arguments: { pattern: "needle" } },
+      ],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "partial",
+      toolName: "grep",
+      content: [{ type: "text", text: "file.ts:1:needle" }],
+      details: { error: "Missing path" },
+      isError: true,
+    },
+  ]);
+  expect(events.at(-1)).toMatchObject({
+    item: {
+      status: "failed",
+      error: "Missing path",
+      detail: { type: "search", content: "file.ts:1:needle" },
+    },
+  });
+});

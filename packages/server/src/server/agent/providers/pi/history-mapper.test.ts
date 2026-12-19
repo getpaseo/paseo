@@ -754,3 +754,28 @@ test("restores native Paseo tool identity from persisted toolResult details duri
     status: "completed",
   });
 });
+
+test("keeps a failed grep diagnostic only in the error on replay", async () => {
+  const events = await collectHistory([
+    {
+      role: "assistant",
+      content: [
+        { type: "toolCall", id: "missing", name: "grep", arguments: { pattern: "needle" } },
+      ],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "missing",
+      toolName: "grep",
+      content: [{ type: "text", text: "Missing path" }],
+      isError: true,
+    },
+  ]);
+  expect(events.at(-1)).toMatchObject({
+    item: {
+      status: "failed",
+      error: "Missing path",
+      detail: { type: "search", query: "needle", content: undefined },
+    },
+  });
+});
