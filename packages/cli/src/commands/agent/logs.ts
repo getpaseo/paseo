@@ -22,6 +22,7 @@ import {
   curateAgentActivity,
   curateProjectedActivityEntries,
   projectAgentActivityItems,
+  repeatsErrorNotification,
 } from "@getpaseo/server/agent-activity";
 
 export function addLogsOptions(cmd: Command): Command {
@@ -249,6 +250,7 @@ export function createFollowTranscriptWriter(
       toolRows.set(item.callId, formatAgentActivityTranscript([item]));
     }
   }
+  let previous = historyItems.at(-1);
   let pending: PendingStreamingText | null = null;
 
   const emit = (chain: PendingStreamingText, text: string): void => {
@@ -316,7 +318,9 @@ export function createFollowTranscriptWriter(
 
   return {
     push(item, turnId) {
-      if (!matchesFilter(item, filter)) {
+      const duplicate = repeatsErrorNotification({ previous, item });
+      previous = matchesFilter(item, filter) ? item : undefined;
+      if (!previous || duplicate) {
         closePending();
         return;
       }
@@ -338,6 +342,7 @@ export function createFollowTranscriptWriter(
     },
     end() {
       toolRows.clear();
+      previous = undefined;
       closePending();
     },
   };

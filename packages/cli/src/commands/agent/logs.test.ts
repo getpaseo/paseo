@@ -160,6 +160,20 @@ function collect(items: readonly AgentTimelineItem[], turnId?: string): string {
 }
 
 describe("createFollowTranscriptWriter", () => {
+  it("prints a rejected hook once and preserves a distinct system error", () => {
+    const items: AgentTimelineItem[] = [
+      { type: "user_message", text: "Disallowed prompt" },
+      { type: "notification", level: "error", message: "Retry." },
+      { type: "assistant_message", text: "[System Error] Retry." },
+      { type: "notification", level: "error", message: "Invalid." },
+      { type: "assistant_message", text: "[System Error] Offline." },
+    ];
+    const transcript =
+      "[User] Disallowed prompt\n[Error] Retry.\n[Error] Invalid.\n[System Error] Offline.";
+    expect.soft(formatAgentActivityTranscript(items)).toBe(transcript);
+    expect(collect(items)).toBe(transcript + "\n");
+  });
+
   it.each([
     ["error", "Error"],
     ["warning", "Warning"],

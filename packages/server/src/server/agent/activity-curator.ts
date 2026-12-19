@@ -154,21 +154,40 @@ function appendToolCallEntries(
     appendBody(entries, call.detail.text);
 }
 
+export function repeatsErrorNotification({
+  previous,
+  item,
+}: {
+  previous: AgentTimelineItem | undefined;
+  item: AgentTimelineItem;
+}): boolean {
+  return (
+    previous?.type === "notification" &&
+    previous.level === "error" &&
+    item.type === "assistant_message" &&
+    item.messageId === undefined &&
+    item.text === `[System Error] ${previous.message.trim()}`
+  );
+}
+
 export function curateProjectedActivityEntries(
   items: readonly AgentTimelineItem[],
   options?: ActivityCuratorOptions,
 ): ActivityEntry[] {
-  if (items.length === 0) {
-    return [];
-  }
-
   const maxItems = options?.maxItems ?? DEFAULT_MAX_ITEMS;
   const recentItems = maxItems > 0 && items.length > maxItems ? items.slice(-maxItems) : items;
 
   const entries: ActivityEntry[] = [];
 
+  let previous: AgentTimelineItem | undefined;
   for (const item of recentItems) {
+    const prior = previous;
+    previous = item;
     if (!shouldIncludeItem(item, options)) {
+      previous = undefined;
+      continue;
+    }
+    if (repeatsErrorNotification({ previous: prior, item })) {
       continue;
     }
 
