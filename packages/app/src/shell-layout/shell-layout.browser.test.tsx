@@ -34,8 +34,8 @@ import { AdaptiveWorkspaceChrome } from "@/screens/workspace/adaptive-workspace-
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { WorkspaceCenterColumn } from "@/screens/workspace/workspace-center-column";
 import { WindowLayoutSurface } from "@/window-layout/surface";
-import { WorkspaceDesktopTabsRow } from "@/screens/workspace/workspace-desktop-tabs-row";
-import { WorkspaceScreenModelProvider } from "@/workspace/context";
+import { WorkspaceTabs, type WorkspaceTabsProps } from "@/screens/workspace/tabs";
+import { WorkspaceProvider, WorkspaceScreenModelProvider } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
 import { type MobilePanelView, usePanelStore } from "@/stores/panel-store";
@@ -73,31 +73,11 @@ const TEST_LAUNCHER: NewTabLauncher = {
   terminalDisabled: true,
   launch: NOOP,
 };
-const TEST_TABS = [
-  {
-    tab: {
-      key: "tab-1",
-      tabId: "tab-1",
-      kind: "new_tab" as const,
-      target: { kind: "new_tab" as const },
-    },
-    isActive: true,
-    isCloseHovered: false,
-    isClosingTab: false,
-  },
+const TEST_TABS: WorkspaceTabsProps["tabs"] = [
+  { key: "tab-1", tabId: "tab-1", kind: "new_tab", target: { kind: "new_tab" } },
 ];
-const SIBLING_TEST_TABS = [
-  {
-    tab: {
-      key: "tab-2",
-      tabId: "tab-2",
-      kind: "new_tab" as const,
-      target: { kind: "new_tab" as const },
-    },
-    isActive: true,
-    isCloseHovered: false,
-    isClosingTab: false,
-  },
+const SIBLING_TEST_TABS: WorkspaceTabsProps["tabs"] = [
+  { key: "tab-2", tabId: "tab-2", kind: "new_tab", target: { kind: "new_tab" } },
 ];
 
 async function setBrowserViewport(width: number, height: number) {
@@ -235,32 +215,15 @@ function TabRailProviders({
 function SingleTabRail({
   paneId,
   tabs,
-}: {
-  paneId: string;
-  tabs: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"];
-}) {
+  activeTabId = tabs[0]?.tabId ?? null,
+}: Pick<WorkspaceTabsProps, "tabs"> & { paneId: string; activeTabId?: string | null }) {
   return (
-    <WorkspaceDesktopTabsRow
+    <WorkspaceTabs
       paneId={paneId}
       isFocused
-      ownsKeyboardShortcuts={false}
       tabs={tabs}
-      workspace={workspaceRef("srv", "ws")}
-      setHoveredCloseTabKey={NOOP}
-      onNavigateTab={NOOP}
-      onCloseTab={NOOP}
-      onCopyResumeCommand={NOOP}
-      onCopyAgentId={NOOP}
-      onCopyTerminalId={NOOP}
-      onReloadAgent={NOOP}
-      onRenameTab={NOOP}
-      onCloseTabsToLeft={NOOP}
-      onCloseTabsToRight={NOOP}
-      onCloseOtherTabs={NOOP}
-      onCreateNewTab={NOOP}
-      onReorderTabs={NOOP}
+      activeTabId={activeTabId}
       focusModeEnabled={false}
-      onExitFocusMode={NOOP}
     />
   );
 }
@@ -270,23 +233,25 @@ function TabRailShell({
   tabs = TEST_TABS,
 }: {
   showTabs: boolean;
-  tabs?: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"];
+  tabs?: WorkspaceTabsProps["tabs"];
 }) {
   const [model] = React.useState(() => createTestWorkspaceScreenModel(workspaceRef("srv", "ws")));
   return (
     <ViewportProvider>
       <ShellLayoutProvider intent={TAB_RAIL_INTENT} reconcileOverlayStore={false}>
         <NewTabLauncherProvider value={TEST_LAUNCHER}>
-          <WorkspaceScreenModelProvider model={model}>
-            {showTabs ? (
-              <>
-                <SingleTabRail paneId="pane-1" tabs={tabs} />
-                <SingleTabRail paneId="pane-2" tabs={SIBLING_TEST_TABS} />
-              </>
-            ) : (
-              <View testID="compact-placeholder" />
-            )}
-          </WorkspaceScreenModelProvider>
+          <WorkspaceProvider workspace={workspaceRef("srv", "ws")}>
+            <WorkspaceScreenModelProvider model={model}>
+              {showTabs ? (
+                <>
+                  <SingleTabRail paneId="pane-1" tabs={tabs} />
+                  <SingleTabRail paneId="pane-2" tabs={SIBLING_TEST_TABS} />
+                </>
+              ) : (
+                <View testID="compact-placeholder" />
+              )}
+            </WorkspaceScreenModelProvider>
+          </WorkspaceProvider>
         </NewTabLauncherProvider>
       </ShellLayoutProvider>
     </ViewportProvider>
@@ -923,25 +888,13 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     const path = "notes.md";
     let file: ReturnType<typeof registerMarkdownTabWithTwoChoices> | undefined;
     const renderTabs = async (agentIds: string[]) => {
-      const tabs: React.ComponentProps<typeof WorkspaceDesktopTabsRow>["tabs"] = [
-        {
-          ...TEST_TABS[0]!,
-          tab: {
-            key: "notes",
-            tabId: "notes",
-            kind: "file",
-            target: { kind: "file", path },
-          },
-        },
+      const tabs: WorkspaceTabsProps["tabs"] = [
+        { key: "notes", tabId: "notes", kind: "file", target: { kind: "file", path } },
         ...agentIds.map((agentId) => ({
-          ...TEST_TABS[0]!,
-          isActive: false,
-          tab: {
-            key: agentId,
-            tabId: agentId,
-            kind: "agent" as const,
-            target: { kind: "agent" as const, agentId },
-          },
+          key: agentId,
+          tabId: agentId,
+          kind: "agent" as const,
+          target: { kind: "agent" as const, agentId },
         })),
       ];
       await act(async () =>
@@ -992,7 +945,7 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     }
   });
 
-  it("renders WorkspaceDesktopTabsRow chips on Frame 1 from ShellLayout tabRailWidth across compact<->full toggles", async () => {
+  it("renders WorkspaceTabs chips on Frame 1 from ShellLayout tabRailWidth across compact<->full toggles", async () => {
     ensurePanelsRegistered();
     await setBrowserViewport(1280, 800);
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -1042,10 +995,10 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
     const queryClient = new QueryClient();
     const model = createTestWorkspaceScreenModel(workspaceRef("srv", "ws"));
     const tabs = ["first", "second", "active"].map((key) => ({
-      tab: { key, tabId: key, kind: "new_tab" as const, target: { kind: "new_tab" as const } },
-      isCloseHovered: false,
-      isClosingTab: false,
-      isActive: key === "active",
+      key,
+      tabId: key,
+      kind: "new_tab" as const,
+      target: { kind: "new_tab" as const },
     }));
     const renderTabs = (start: number) =>
       act(async () => {
@@ -1054,9 +1007,15 @@ describe("Phase 2 ShellLayout Frame-1 rendering", () => {
             <ViewportProvider>
               <ShellLayoutProvider intent={TAB_RAIL_INTENT} reconcileOverlayStore={false}>
                 <NewTabLauncherProvider value={TEST_LAUNCHER}>
-                  <WorkspaceScreenModelProvider model={model}>
-                    <SingleTabRail paneId="pane-1" tabs={tabs.slice(start)} />
-                  </WorkspaceScreenModelProvider>
+                  <WorkspaceProvider workspace={workspaceRef("srv", "ws")}>
+                    <WorkspaceScreenModelProvider model={model}>
+                      <SingleTabRail
+                        paneId="pane-1"
+                        tabs={tabs.slice(start)}
+                        activeTabId="active"
+                      />
+                    </WorkspaceScreenModelProvider>
+                  </WorkspaceProvider>
                 </NewTabLauncherProvider>
               </ShellLayoutProvider>
             </ViewportProvider>
