@@ -169,8 +169,8 @@ paseo workspace create --isolation worktree --mode branch-off --new-branch fix-x
 paseo workspace create --isolation worktree --mode checkout-branch --branch existing-work
 paseo workspace create --isolation worktree --mode checkout-pr --pr-number 42
 # Use a provider/model from a configured profile or `paseo provider models <provider>`.
-paseo run --provider <provider>/<model> --mode full-access --workspace <workspace-id> "<prompt>"
-paseo run --provider <provider>/<model> --mode full-access --new-workspace worktree --worktree-mode branch-off --new-branch fix-x --base origin/main "<prompt>"
+paseo run --provider <provider>/<model> --workspace <workspace-id> "<prompt>"
+paseo run --provider <provider>/<model> --new-workspace worktree --worktree-mode branch-off --new-branch fix-x --base origin/main "<prompt>"
 paseo send <agent-id> "<follow-up>"
 paseo send <agent-id> --behavior steer "<follow-up that cannot wait>"
 paseo ls

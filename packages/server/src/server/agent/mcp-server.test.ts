@@ -986,6 +986,23 @@ async function createAgentMcpServer(
 }
 
 describe("bundled Paseo skill", () => {
+  it("keeps agent launch examples independent of provider models and modes", async () => {
+    const skill = await readFile(
+      new URL("../../../../../skills/paseo/SKILL.md", import.meta.url),
+      "utf8",
+    );
+    const lines = skill.split("\n");
+    expect(lines.find((line) => line.startsWith("**`create_agent`**"))).toContain(
+      "<provider>/<model>",
+    );
+    const commands = lines.filter((line) => line.startsWith("paseo run --provider "));
+    expect(commands.length).toBeGreaterThan(0);
+    for (const command of commands) {
+      expect(command).toContain("--provider <provider>/<model>");
+      expect(command).not.toContain("--mode ");
+    }
+  });
+
   it("documents only advertised create_workspace input names", async () => {
     const server = await createAgentMcpServer({
       agentManager: new BoundaryAgentManagerFake() as AgentManager,
