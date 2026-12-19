@@ -11,13 +11,19 @@ export interface TaskGraph {
 
 type TaskGraphStore = Pick<TaskStore, "list" | "get" | "getDescendants">;
 
+const createdCollator = new Intl.Collator();
+
+export function compareCreated(a: string, b: string): number {
+  return a === b ? 0 : createdCollator.compare(a, b);
+}
+
 export function sortByPriorityThenCreated(a: Task, b: Task): number {
   if (a.priority !== undefined && b.priority === undefined) return -1;
   if (a.priority === undefined && b.priority !== undefined) return 1;
   if (a.priority !== undefined && b.priority !== undefined) {
     if (a.priority !== b.priority) return a.priority - b.priority;
   }
-  return a.created.localeCompare(b.created);
+  return compareCreated(a.created, b.created);
 }
 
 export function buildTaskMap(tasks: Task[]): Map<string, Task> {
