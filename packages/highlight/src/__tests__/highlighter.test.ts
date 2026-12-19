@@ -752,23 +752,67 @@ describe("Terraform", () => {
   });
 });
 
+/** Runs a stepped highlight to the end, keeping its progress lines and counting its steps. */
+function drive(steps: Generator<HighlightToken[][] | undefined, HighlightToken[][], void>) {
+  const progress: HighlightToken[][][] = [];
+  let count = 0;
+  let step = steps.next();
+  while (!step.done) {
+    count++;
+    if (step.value) progress.push(step.value);
+    step = steps.next();
+  }
+  return { count, progress, result: step.value };
+}
+
+// A Lezer grammar and a streaming mode take different paths through `highlightCodeInSteps`, so
+// both are held to the same stepping and preview contract.
+const STEPPED_FILES = [
+  { file: "large.ts", line: (index: number) => `const item${index} = ${index};` },
+  { file: "large.rb", line: (index: number) => `item${index} = ${index}` },
+];
+
+describe.each(STEPPED_FILES)("highlightCodeInSteps for $file", ({ file, line }) => {
+  it("splits a large file into bounded steps with the same result", () => {
+    const code = Array.from({ length: 2000 }, (_, index) => line(index)).join("\n");
+    const { count, progress, result } = drive(highlightCodeInSteps(code, file));
+
+    expect(count).toBeGreaterThan(5);
+    expect(progress).toEqual([]);
+    expect(result).toEqual(highlightCode(code, file));
+  });
+
+  it("highlights the first lines first, then the whole file", () => {
+    const code = Array.from({ length: 1000 }, (_, index) => line(index)).join("\n");
+    const full = highlightCode(code, file);
+    const { progress, result } = drive(highlightCodeInSteps(code, file, { firstLines: 100 }));
+
+    expect(progress).toHaveLength(1);
+    expect(progress[0]).toHaveLength(1000);
+    expect(progress[0].slice(0, 100)).toEqual(full.slice(0, 100));
+    expect(progress[0][100]).toEqual([{ text: line(100), style: null }]);
+    expect(result).toEqual(full);
+  });
+
+  it("highlights the whole file at once when the first lines are most of it", () => {
+    const code = [0, 1, 2].map(line).join("\n");
+    const { progress } = drive(highlightCodeInSteps(code, file, { firstLines: 2 }));
+
+    expect(progress).toEqual([]);
+  });
+});
+
 describe("highlightCodeInSteps", () => {
-  it("splits a large file into many bounded steps with the same result", () => {
+  it("keeps a multi-line token across steps", () => {
     const code = Array.from(
       { length: 2000 },
       (_, index) => `/* block ${index}\n comment */ export const item${index} = "${index}";`,
     ).join("\n");
-    const steps = highlightCodeInSteps(code, "large.ts");
-    let count = 0;
-    let step = steps.next();
-    while (!step.done) {
-      count++;
-      step = steps.next();
-    }
+    const { count, result } = drive(highlightCodeInSteps(code, "large.ts"));
 
     expect(count).toBeGreaterThan(20);
-    expect(step.value).toEqual(highlightCode(code, "large.ts"));
-    expect(step.value[1]).toEqual([
+    expect(result).toEqual(highlightCode(code, "large.ts"));
+    expect(result[1]).toEqual([
       { text: " comment */", style: "comment" },
       { text: " ", style: null },
       { text: "export", style: "keyword" },
@@ -783,37 +827,7 @@ describe("highlightCodeInSteps", () => {
       { text: ";", style: "punctuation" },
     ]);
   });
-
-  it("highlights the first lines first, then the whole file", () => {
-    const code = Array.from({ length: 1000 }, (_, index) => `const item${index} = ${index};`).join(
-      "\n",
-    );
-    const full = highlightCode(code, "large.ts");
-    const steps = highlightCodeInSteps(code, "large.ts", { firstLines: 100 });
-    const progress: HighlightToken[][][] = [];
-    let step = steps.next();
-    while (!step.done) {
-      if (step.value) progress.push(step.value);
-      step = steps.next();
-    }
-
-    expect(progress).toHaveLength(1);
-    expect(progress[0].slice(0, 100)).toEqual(full.slice(0, 100));
-    expect(progress[0][100]).toEqual([{ text: "const item100 = 100;", style: null }]);
-    expect(progress[0]).toHaveLength(1000);
-    expect(step.value).toEqual(full);
-  });
-
-  it("highlights the whole file at once when the first lines are most of it", () => {
-    const code = "const a = 1;\nconst b = 2;\nconst c = 3;";
-    const steps = [...iterate(highlightCodeInSteps(code, "small.ts", { firstLines: 2 }))];
-    expect(steps.filter(Boolean)).toEqual([]);
-  });
 });
-
-function* iterate<T>(steps: Generator<T, unknown, void>): Generator<T> {
-  for (let step = steps.next(); !step.done; step = steps.next()) yield step.value;
-}
 
 describe("highlightLine", () => {
   it("highlights a single line", () => {
