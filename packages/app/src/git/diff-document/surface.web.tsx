@@ -54,6 +54,8 @@ import type {
   DiffCharacterPosition,
   DiffHit,
   DiffFileSection,
+  DiffLineRow,
+  DiffRow,
   DiffScrollState,
   DiffSelection,
   DiffSurfaceProps,
@@ -106,6 +108,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const previousModelRef = useRef<ReturnType<typeof buildDiffDocumentModel> | null>(null);
   const consumedFocusRef = useRef<string | null>(null);
   const scrollTopRef = useRef(readInitialVerticalOffset(props.scrollStateRef));
+  const placedReviewEditorRef = useRef<string | null>(null);
   const pendingScrollRestoreRef = useRef<number | null>(
     readPendingVerticalRestore(props.scrollStateRef),
   );
@@ -133,6 +136,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const forcePaintRef = useRef(true);
   const canvasWindowRef = useRef({ top: 0, height: 0 });
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
+  const [flippedReviewEditorKey, setFlippedReviewEditorKey] = useState<string | null>(null);
   const [fileWindowTop, setFileWindowTop] = useState(0);
   const [interactionFiles, setInteractionFiles] = useState<
     ReturnType<typeof buildDiffDocumentModel>["files"]
@@ -188,6 +192,10 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const measurement =
     readyTypographyResource === typographyResource ? typographyResource.measureText : null;
   const reviewActions = props.mode.kind === "working" ? props.mode.reviewActions : undefined;
+  const reviewEditor = reviewActions?.editor ?? null;
+  const reviewEditorKey = reviewEditor
+    ? `${reviewEditor.target.key}:${reviewEditor.commentId ?? "new"}`
+    : null;
   const model = useMemo(() => {
     if (!loadedTypography || !measurement) {
       return emptyDiffDocumentModel({
@@ -476,6 +484,56 @@ export function DiffSurface(props: DiffSurfaceProps) {
     }
     previousModelRef.current = model;
   }, [contentInsetBottom, externalScrollStateRef, model, viewport.height, viewport.width]);
+  useLayoutEffect(() => {
+    if (!reviewEditor || !reviewEditorKey) {
+      placedReviewEditorRef.current = null;
+      if (flippedReviewEditorKey !== null) setFlippedReviewEditorKey(null);
+      return;
+    }
+    if (placedReviewEditorRef.current === reviewEditorKey) return;
+    const target = reviewEditor.target;
+    const row = model.rows.find(
+      (candidate: DiffRow): candidate is DiffLineRow =>
+        candidate.kind === "line" &&
+        candidate.cells.some(
+          (cell) =>
+            cell?.reviewTarget &&
+            cell.reviewTarget.filePath === target.filePath &&
+            cell.reviewTarget.side === target.side &&
+            cell.reviewTarget.lineNumber === target.lineNumber,
+        ),
+    );
+    const scroller = scrollRef.current;
+    if (!row || !scroller) return;
+    placedReviewEditorRef.current = reviewEditorKey;
+    const viewportTop = scrollTopRef.current;
+    const threadTop = row.top + row.height - row.reviewHeight;
+    const overflowsBelow = threadTop + row.reviewHeight > viewportTop + viewport.height;
+    const fitsAbove = row.top - row.reviewHeight >= viewportTop;
+    const flip = overflowsBelow && fitsAbove;
+    setFlippedReviewEditorKey(flip ? reviewEditorKey : null);
+    if (!overflowsBelow || flip) return;
+    // The thread does not fit above the clicked line: keep it below and scroll just enough
+    // to reveal the whole thread while the clicked line stays inside the viewport.
+    const deficit = threadTop + row.reviewHeight - (viewportTop + viewport.height);
+    const maxDelta = Math.max(0, row.top - viewportTop - 8);
+    // A wrapped line can be taller than the viewport: holding its top edge in view would leave
+    // the thread and its editor offscreen, so reveal the whole thread when it fits instead.
+    const revealThread =
+      maxDelta < deficit && row.height > viewport.height && row.reviewHeight <= viewport.height;
+    const delta = revealThread ? deficit : Math.min(deficit, maxDelta);
+    if (delta <= 0) return;
+    scroller.scrollTop = viewportTop + delta;
+    scrollTopRef.current = scroller.scrollTop;
+    if (externalScrollStateRef) externalScrollStateRef.current.verticalOffset = scroller.scrollTop;
+  }, [
+    externalScrollStateRef,
+    flippedReviewEditorKey,
+    model,
+    reviewEditor,
+    reviewEditorKey,
+    viewport.height,
+  ]);
   useLayoutEffect(() => {
     horizontalOffsetsRef.current = retainHorizontalOffsetMapForPaths(
       horizontalOffsetsRef.current,
@@ -787,7 +845,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
           alreadyDragging: drag.moved,
         });
       }
-      const hit = pointHit(event);
+      const hit = isReviewThreadTarget(event.target) ? null : pointHit(event);
       if (hit?.kind === "cell") {
         updateHoveredAffordance(hit, event.clientX);
       } else {
@@ -1020,12 +1078,17 @@ export function DiffSurface(props: DiffSurfaceProps) {
                     reviewActions.editor.target.side === cell.reviewTarget.side &&
                     reviewActions.editor.target.lineNumber === cell.reviewTarget.lineNumber;
                   if (comments.length === 0 && !hasEditor) return null;
+                  const threadTop = row.top + row.height - row.reviewHeight;
+                  const top =
+                    hasEditor && flippedReviewEditorKey === reviewEditorKey
+                      ? row.top - row.reviewHeight
+                      : threadTop;
                   return (
                     <WebReviewThread
                       key={cell.reviewTarget.key}
                       target={cell.reviewTarget}
                       actions={reviewActions}
-                      top={row.top + row.height - row.reviewHeight}
+                      top={top}
                       left={index * columnWidth}
                       width={columnWidth}
                       height={row.reviewHeight}
@@ -1181,6 +1244,10 @@ function WebFileHeaderSection({
       <div data-testid={`diff-file-${file.fileIndex}-body`} style={BODY_MARKER_STYLE} />
     </div>
   );
+}
+
+function isReviewThreadTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest('[data-diff-review="true"]') !== null;
 }
 
 function preventDocumentMouseSelection(event: React.MouseEvent): void {
