@@ -128,28 +128,6 @@ async function waitForCondition(
   throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
 }
 
-// The history the worker reports once its output has stopped: two reads in a row agree. A PTY
-// (ConPTY in particular) can deliver a trailing row after the program's last write returns.
-async function settledRetainedHistory(
-  manager: DaemonTerminalManager,
-  id: string,
-  restore: { mode: "full-snapshot"; scrollbackLines: number },
-): Promise<number> {
-  const read = async () =>
-    (await manager.replayTerminal(id, restore, () => {})).retainedHistoryLines;
-  let previous = await read();
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    const current = await read();
-    if (current === previous) {
-      return current;
-    }
-    previous = current;
-  }
-  throw new Error("The worker's retained history never settled");
-}
-
 async function readReplay(manager: DaemonTerminalManager, id: string) {
   const chunks: Uint8Array[] = [];
   const metadata = await manager.replayTerminal(id, undefined, (event) => {
@@ -2458,8 +2436,30 @@ function terminalViewers(
       }
     },
   );
+  // Each replay the controller asks for, with the history count its own snapshot reported.
+  const replays: Array<{ retainedHistoryLines: number; data: Buffer }> = [];
+  const recordingManager: DaemonTerminalManager = Object.create(terminalManager, {
+    replayTerminal: {
+      value: async (
+        ...[id, options, sink]: Parameters<DaemonTerminalManager["replayTerminal"]>
+      ) => {
+        const chunks: Uint8Array[] = [];
+        const metadata = await terminalManager.replayTerminal(id, options, (event) => {
+          if (event.type === "data") chunks.push(event.data);
+          sink(event);
+        });
+        if (metadata) {
+          replays.push({
+            retainedHistoryLines: metadata.retainedHistoryLines,
+            data: Buffer.concat(chunks),
+          });
+        }
+        return metadata;
+      },
+    },
+  });
   const controller = new TerminalSessionController({
-    terminalManager,
+    terminalManager: recordingManager,
     emit: (message) => {
       delivery.reply(message);
     },
@@ -2479,6 +2479,12 @@ function terminalViewers(
     },
     started: () => started,
     finish,
+    /** The history count the worker reported for the snapshot that produced these exact bytes. */
+    retainedHistoryOf(payload: Uint8Array): number {
+      const replay = replays.find((candidate) => candidate.data.equals(payload));
+      if (!replay) throw new Error("No replay produced this payload");
+      return replay.retainedHistoryLines;
+    },
     async attach(
       source: object,
       requestId: string,
@@ -3029,8 +3035,6 @@ it.each([false, true])(
       }
     }
     try {
-      // Attach once the worker is quiet, so the replay and the reported count see the same rows.
-      const retainedBeforeAttach = await settledRetainedHistory(manager, session.id, restore);
       await viewers.attach(desktop, "healthy", restore);
       await viewers.attach(phone, "pressured", restore);
       await waitForCondition(
@@ -3038,7 +3042,7 @@ it.each([false, true])(
         15000,
       );
       const initial = payloads(phone)[0]!;
-      expect((await parse(initial)).history).toBe(retainedBeforeAttach);
+      expect((await parse(initial)).history).toBe(viewers.retainedHistoryOf(initial));
       pressure = true;
       session.send({ type: "input", data: "BURST" });
       await waitForCondition(() => payloads(phone).length >= 2, 15000);
@@ -3102,8 +3106,8 @@ it.each([false, true])(
       await viewers.attach(fresh, "reattach", restore);
       await waitForCondition(() => payloads(fresh).length === 1, 15000);
       const reattached = await parse(payloads(fresh)[0]!);
-      // The worker is quiet after the echo, so a full reattach shows all the history it reports.
-      expect(reattached.history).toBe(await settledRetainedHistory(manager, session.id, restore));
+      // Each replay shows all the history its own snapshot reported.
+      expect(reattached.history).toBe(viewers.retainedHistoryOf(payloads(fresh)[0]!));
       expect(reattached.text).toContain("row-16049");
       expect(reattached.text).toContain("ECHO:AFTER-CATCH-UP");
       expect(viewers.ended(desktop)).toHaveLength(0);
