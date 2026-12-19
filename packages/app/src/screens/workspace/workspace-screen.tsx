@@ -175,7 +175,7 @@ import {
   WorkspacePaneContent,
   type WorkspacePaneContentModel,
 } from "@/screens/workspace/workspace-pane-content";
-import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
+import { useMountedTabs } from "@/screens/workspace/use-mounted-tabs";
 import { ensurePanelsRegistered } from "@/panels/register-panels";
 import { SheetPaneHostProvider, type SheetPaneHost } from "@/screens/workspace/sheet-pane";
 import { SheetTabs } from "@/screens/workspace/sheet-tabs";
@@ -607,7 +607,7 @@ interface RenderWorkspaceContentInput {
   hasHydratedWorkspaceLayoutStore: boolean;
   hasHydratedAgents: boolean;
   hasLoadedTerminals: boolean;
-  mountedFocusedPaneTabIds: string[];
+  mountedFocusedPaneTabIds: readonly string[];
   focusedPaneTabDescriptorMap: Map<string, WorkspaceTabDescriptor>;
   isRouteFocused: boolean;
   focusedPaneId: string | null;
@@ -1782,16 +1782,12 @@ function WorkspaceScreenContent({
     tabIds: focusedPaneTabIds,
   });
   const focusedPaneTabDescriptorMap = useStableTabDescriptorMap(tabs);
-  const { mountedTabIds: mountedFocusedPaneTabIdsSet } = useMountedTabSet({
+  const mountedFocusedPaneTabIds = useMountedTabs(model.mountedTabs, {
     activeTabId,
-    allTabIds: focusedPaneTabIds,
+    tabIds: focusedPaneTabIds,
     retainedTabIds: modifiedFocusedPaneTabIds,
     cap: 3,
   });
-  const mountedFocusedPaneTabIds = useMemo(
-    () => focusedPaneTabIds.filter((tabId) => mountedFocusedPaneTabIdsSet.has(tabId)),
-    [focusedPaneTabIds, mountedFocusedPaneTabIdsSet],
-  );
   const buildMobilePaneContentModel = useCallback(
     function buildMobilePaneContentModel(input: {
       paneId: string | null;
