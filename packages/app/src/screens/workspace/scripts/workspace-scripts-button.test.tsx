@@ -531,6 +531,8 @@ describe("WorkspaceScriptsButton", () => {
     expect(tunnelTrigger.querySelector('[data-icon="ChevronRight"]')).not.toBeNull();
     fireEvent.click(tunnelTrigger);
     expect(openedSubPagesMock).toHaveBeenCalledWith("workspace-scripts-tunnel/dev");
+    // Opening the picker on a supported host asks for the providers.
+    expect(current.spies.loadTunnelProviders).toHaveBeenCalled();
 
     let cloudflareOption: HTMLButtonElement | null = null;
     await waitFor(() => {
