@@ -26,6 +26,11 @@
       "types": "./dist/themes.d.ts",
       "source": "./src/themes.ts",
       "default": "./dist/themes.js"
+    },
+    "./grammars": {
+      "types": "./dist/grammars.d.ts",
+      "source": "./src/grammars.ts",
+      "default": "./dist/grammars.js"
     }
   },
   "publishConfig": {
@@ -40,7 +45,6 @@
     "typecheck": "tsgo --noEmit"
   },
   "dependencies": {
-    "@codemirror/language": "6.12.4",
     "@codemirror/legacy-modes": "6.5.3",
     "@lezer/common": "1.5.1",
     "@lezer/cpp": "1.1.5",
