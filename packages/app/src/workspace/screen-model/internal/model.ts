@@ -2,6 +2,7 @@ import type { WorkspaceRef } from "@/workspace/ref";
 import { createWorkspaceCommands, type WorkspaceCommands } from "./commands";
 import { createWorkspaceDialogs, type WorkspaceDialogs } from "./dialogs";
 import type { WorkspaceHostPort, WorkspaceScreenLive } from "./host";
+import { createMountedTabs, type MountedTabs } from "./mounted-tabs";
 import { createScriptOperations, type ScriptOperations } from "./script-operations";
 import type { TerminalCreateView } from "./terminal-create-queue";
 
@@ -14,6 +15,8 @@ export interface WorkspaceScreenModel {
   readonly dialogs: WorkspaceDialogs;
   /** Script, tunnel and restart operations. Their state lives and dies with this workspace. */
   readonly scripts: ScriptOperations;
+  /** Which panels each pane host keeps mounted. Tab ids repeat across workspaces; these do not. */
+  readonly mountedTabs: MountedTabs;
   /**
    * Publishes what the mounted screen's hooks know. Commands read it when they run. Returns the
    * unbind function, which only unbinds the same `live` object.
@@ -31,6 +34,7 @@ export function createWorkspaceScreenModel(
   const { commands, terminals, dispose } = createWorkspaceCommands(workspace, host, live);
   const dialogs = createWorkspaceDialogs(workspace, host, () => screenLive?.directory ?? null);
   const scripts = createScriptOperations(workspace, host, commands.tabs);
+  const mountedTabs = createMountedTabs();
   return {
     workspace,
     commands,
@@ -59,6 +63,7 @@ export function createWorkspaceScreenModel(
       closeTunnel: scripts.closeTunnel,
       viewTerminal: scripts.viewTerminal,
     },
+    mountedTabs: { open: mountedTabs.open },
     bindScreen(next) {
       screenLive = next;
       return () => {
@@ -71,6 +76,7 @@ export function createWorkspaceScreenModel(
       screenLive = null;
       dialogs.dispose();
       scripts.dispose();
+      mountedTabs.dispose();
       dispose();
     },
   };

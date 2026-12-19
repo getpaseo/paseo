@@ -6,9 +6,10 @@ import {
   type WorkspacePaneContentModel,
 } from "@/screens/workspace/workspace-pane-content";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
-import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
+import { useMountedTabs } from "@/screens/workspace/use-mounted-tabs";
 import { workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
 import { RenderProfile } from "@/utils/render-profiler";
+import { useWorkspaceScreenModel } from "@/workspace/context";
 import type { WorkspaceRef } from "@/workspace/ref";
 
 interface WorkspacePanelHostProps {
@@ -105,18 +106,15 @@ export function WorkspacePanelHost({
     tabIds,
   });
   const stableTabs = useStableTabs(tabs);
-  const { mountedTabIds } = useMountedTabSet({
+  const { mountedTabs } = useWorkspaceScreenModel();
+  const mountedTabIds = useMountedTabs(mountedTabs, {
     activeTabId,
-    allTabIds: tabIds,
+    tabIds,
     retainedTabIds,
     cap: 3,
   });
-  const mountedIds = useMemo(
-    () => tabIds.filter((tabId) => mountedTabIds.has(tabId)),
-    [mountedTabIds, tabIds],
-  );
 
-  return mountedIds.map((tabId) => {
+  return mountedTabIds.map((tabId) => {
     const tab = stableTabs.get(tabId);
     if (!tab) return null;
     const visible = tabId === activeTabId;

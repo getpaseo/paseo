@@ -30,7 +30,7 @@ import {
 } from "@/components/ui/hover-card";
 import { RetainedChatContent as NativeChat } from "./retained-chat-content.native";
 import { RetainedChatContent as WebChat } from "./retained-chat-content.web";
-import { useMountedTabSet } from "@/screens/workspace/use-mounted-tab-set";
+import { useMountedTabs } from "@/screens/workspace/use-mounted-tabs";
 
 import {
   ComposerEditingScope,
@@ -62,6 +62,7 @@ import {
 } from "@/workspace/context";
 import { workspaceRef } from "@/workspace/ref";
 import { createTestWorkspaceScreenModel } from "@/workspace/screen-model/testing";
+import type { MountedTabs } from "@/workspace/screen-model";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAssistantFileLinkActions, type InlinePathTarget } from "@/assistant-file-links";
 
@@ -141,29 +142,46 @@ for (const [runtime, Chat] of [
 }
 
 it("retains modified panels beyond the LRU cap and evicts them normally after save", () => {
-  let mounted: string[] = [];
-  const allTabIds = ["a", "b", "c", "d", "e"];
-  function Host({ active, modified }: { active: string; modified: Set<string> }) {
-    const { mountedTabIds } = useMountedTabSet({
-      activeTabId: active,
-      allTabIds,
-      retainedTabIds: modified,
-      cap: 3,
-    });
-    mounted = [...mountedTabIds];
+  let mounted: readonly string[] = [];
+  let renders = 0;
+  const tabIds = ["a", "b", "c", "d", "e"];
+  const first = createTestWorkspaceScreenModel(WORKSPACE_REF);
+  const second = createTestWorkspaceScreenModel(workspaceRef("host", "other"));
+  function Host({
+    mountedTabs,
+    activeTabId,
+    retainedTabIds,
+  }: {
+    mountedTabs: MountedTabs;
+    activeTabId: string;
+    retainedTabIds: ReadonlySet<string>;
+  }) {
+    renders++;
+    mounted = useMountedTabs(mountedTabs, { activeTabId, tabIds, retainedTabIds, cap: 3 });
     return null;
   }
-  const render = (active: string, modified = new Set<string>()) =>
-    act(() => root.render(<Host active={active} modified={modified} />));
+  const render = (active: string, modified = new Set<string>(), model = first) =>
+    act(() =>
+      root.render(
+        <Host mountedTabs={model.mountedTabs} activeTabId={active} retainedTabIds={modified} />,
+      ),
+    );
   render("a");
   render("b");
   render("c");
   render("d");
-  expect(mounted).toEqual(["d", "c", "b"]);
+  expect(mounted).toEqual(["b", "c", "d"]);
+  // The newly active tab is selected in the render that activates it, with no second pass.
+  expect(renders).toBe(4);
   render("e", new Set(["a", "b", "c", "d"]));
-  expect(mounted).toEqual(["e", "a", "b", "c", "d"]);
+  expect(mounted).toEqual(["a", "b", "c", "d", "e"]);
   render("e");
-  expect(mounted).toEqual(["e", "a", "b"]);
+  expect(mounted).toEqual(["a", "b", "e"]);
+  // A host pointed at another workspace's model carries no history over, despite equal tab ids.
+  render("c", new Set(), second);
+  expect(mounted).toEqual(["c"]);
+  first.dispose();
+  second.dispose();
 });
 
 describe("workspace sheet environment", () => {
