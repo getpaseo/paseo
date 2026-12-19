@@ -54,10 +54,54 @@ describe("pasted prompt links", () => {
     );
   });
 
-  it("retains headerless tables as HTML without inventing a heading", () => {
-    const html =
-      '<table><tbody><tr><td><a href="https://example.com/issue">Issue</a></td><td>closed</td></tr><tr><td>Other</td><td>open</td></tr></tbody></table>';
-    expect(convertLinkedPasteToMarkdown(html, "Issue\tclosed\nOther\topen")).toBe(html);
+  it("pastes a headerless table as readable text with links and row breaks", () => {
+    expect(
+      convertLinkedPasteToMarkdown(
+        '<table><tbody><tr><td><a href="https://example.com/issue">Issue</a></td><td>closed</td></tr><tr><td>Other</td><td>open</td></tr></tbody></table>',
+        "Issue\tclosed\nOther\topen",
+      ),
+    ).toBe("[Issue](https://example.com/issue) closed\nOther open");
+  });
+
+  it("pastes a headerless email table as text instead of the markup", () => {
+    expect(
+      convertLinkedPasteToMarkdown(
+        '<table style="width:544px"><tbody><tr><td>Workflow failed</td></tr><tr><td><a href="https://example.com/run">View run</a></td></tr></tbody></table>',
+        "Workflow failed\nView run",
+      ),
+    ).toBe("Workflow failed\n[View run](https://example.com/run)");
+  });
+
+  it("keeps a headerless table caption's text and link", () => {
+    expect(
+      convertLinkedPasteToMarkdown(
+        '<table><caption><a href="https://example.com/caption">Report title</a></caption><tbody><tr><td>Body</td></tr></tbody></table>',
+        "Report title\nBody",
+      ),
+    ).toBe("[Report title](https://example.com/caption)\nBody");
+  });
+
+  it("converts a nested headerless table once per level", () => {
+    const depth = 12;
+    let html = '<a href="https://example.com/deep">deep</a>';
+    for (let level = 0; level < depth; level += 1) {
+      html = `<table><tbody><tr><td>${html}</td></tr></tbody></table>`;
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLTableElement.prototype, "rows")!;
+    let tableReads = 0;
+    Object.defineProperty(HTMLTableElement.prototype, "rows", {
+      configurable: true,
+      get(this: HTMLTableElement) {
+        tableReads += 1;
+        return descriptor.get!.call(this);
+      },
+    });
+    try {
+      expect(convertLinkedPasteToMarkdown(html, "deep")).toBe("[deep](https://example.com/deep)");
+    } finally {
+      Object.defineProperty(HTMLTableElement.prototype, "rows", descriptor);
+    }
+    expect(tableReads).toBeLessThanOrEqual(depth * 8);
   });
 
   it.each([
