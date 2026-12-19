@@ -217,6 +217,7 @@ function sortExplorerEntries(entries: ExplorerEntry[], sortOption: SortOption): 
 export async function revealExplorerDirectory(input: {
   directoryPath: string;
   requestDirectoryListing: (path: string) => Promise<DirectoryListingResult>;
+  getCachedDirectory?: (path: string) => ExplorerDirectory | undefined;
   expandPaths: (paths: string[]) => void;
   showHiddenFiles: () => void;
 }): Promise<boolean> {
@@ -228,7 +229,16 @@ export async function revealExplorerDirectory(input: {
       paths.push(segments.slice(0, length).join("/"));
     }
   }
-  for (const path of paths) {
+  for (const [index, path] of paths.entries()) {
+    const childPath = paths[index + 1];
+    if (
+      childPath &&
+      input
+        .getCachedDirectory?.(path)
+        ?.entries.some((entry) => entry.kind === "directory" && entry.path === childPath)
+    ) {
+      continue;
+    }
     const directory = await input.requestDirectoryListing(path);
     if (!directory || directory === DIRECTORY_LISTING_INVALIDATED) return false;
   }
@@ -243,11 +253,13 @@ export async function revealExplorerDirectory(input: {
 export async function revealExplorerEntry({
   entryPath,
   requestDirectoryListing,
+  getCachedDirectory,
   expandPaths,
   showHiddenFiles,
 }: {
   entryPath: string;
   requestDirectoryListing: (path: string) => Promise<DirectoryListingResult>;
+  getCachedDirectory?: (path: string) => ExplorerDirectory | undefined;
   expandPaths: (paths: string[]) => void;
   showHiddenFiles: () => void;
 }): Promise<boolean> {
@@ -257,6 +269,7 @@ export async function revealExplorerEntry({
   await revealExplorerDirectory({
     directoryPath: parentPath,
     expandPaths,
+    getCachedDirectory,
     showHiddenFiles,
     requestDirectoryListing: async (path) => {
       const directory = await requestDirectoryListing(path);
