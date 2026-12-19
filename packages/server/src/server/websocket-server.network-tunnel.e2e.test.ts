@@ -688,8 +688,13 @@ describe("WebSocketServer network tunnel E2E", () => {
       });
       await relay.waitForServerControl();
       const keyPair = await loadOrCreateDaemonKeyPair(daemon.paseoHome);
+      // Turning relay authentication on from a remote connection needs a proven device key, so the
+      // owner's device sets the policy and an unauthenticated direct client issues the ticket.
+      const owner = await connectDirectDaemonClient(daemon.port, "relay-auth-owner", {
+        deviceKeyStore: createMemoryDeviceKeyStore(),
+      });
+      await owner.setAccessPolicy({ relayRequiresAuth: true });
       const direct = await connectDirectDaemonClient(daemon.port, "relay-auth-direct-issuer");
-      await direct.setAccessPolicy({ relayRequiresAuth: true });
       const { ticket } = await direct.createNetworkTunnelTicket();
 
       await expect(

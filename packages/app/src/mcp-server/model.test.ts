@@ -50,14 +50,17 @@ class FakeClient implements McpServerClient {
       mcpServer: true,
       mcpServerOAuth: true,
     },
+    private readonly permissions?: DaemonPermission[],
   ) {}
+  accessObservations = 0;
   getLastServerInfoMessage() {
-    return { features: this.features };
+    return { features: this.features, permissions: this.permissions };
   }
   observeMcpServerStatus() {
     return this.status;
   }
   observeMcpServerAccess() {
+    this.accessObservations += 1;
     return this.access;
   }
   async configureMcpServer(patch: McpServerConfigPatch) {
@@ -122,6 +125,29 @@ describe("MCP Server model", () => {
 
     host.connect(new FakeClient({}));
     expect(model.getSnapshot()).toEqual({ host: "unsupported" });
+    stop();
+  });
+
+  it("never asks for access when this device cannot manage it", () => {
+    const client = new FakeClient({ mcpServer: true, mcpServerOAuth: true }, ["daemon.read"]);
+    const model = createMcpServerModel(fakeHost(client));
+    const stop = model.subscribe(() => {});
+    client.status.snapshot({ status: fakeStatus() });
+    expect(client.accessObservations).toBe(0);
+    expect(model.getSnapshot()).toMatchObject({
+      host: "online",
+      status: { kind: "ready" },
+      access: { kind: "forbidden" },
+    });
+    stop();
+  });
+
+  it("asks for access when this device may manage it", () => {
+    const client = new FakeClient({ mcpServer: true, mcpServerOAuth: true }, ["access.manage"]);
+    const model = createMcpServerModel(fakeHost(client));
+    const stop = model.subscribe(() => {});
+    expect(client.accessObservations).toBe(1);
+    expect(model.getSnapshot()).toMatchObject({ access: { kind: "loading" } });
     stop();
   });
 

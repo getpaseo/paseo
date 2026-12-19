@@ -26,7 +26,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { formatTimeAgo } from "@/utils/time";
 import { ApprovalCodeSheet, TokenSheet } from "./grant-sheets";
-import type { McpServerAccess, McpServerLoad, McpServerModel } from "./model";
+import type { McpServerAccessLoad, McpServerModel } from "./model";
 import {
   credentialAccess,
   defaultAccessSelection,
@@ -63,7 +63,7 @@ export function AccessSection({
   model: McpServerModel;
   status: McpServerStatus;
   signInSupported: boolean;
-  access: McpServerLoad<McpServerAccess>;
+  access: McpServerAccessLoad;
 }) {
   const { t } = useTranslation();
   const [creating, setCreating] = useState<Grant | null>(null);
@@ -225,10 +225,12 @@ function AccessGrants({
 }: {
   model: McpServerModel;
   status: McpServerStatus;
-  access: McpServerLoad<McpServerAccess>;
+  access: McpServerAccessLoad;
   onCreateToken(): void;
 }) {
   const { t } = useTranslation();
+  // Who can reach the server is for those who manage access; everyone else has nothing to see.
+  if (access.kind === "forbidden") return null;
   if (access.kind === "error") {
     return (
       <InlineAlert

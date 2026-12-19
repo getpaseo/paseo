@@ -35,6 +35,8 @@ interface McpServerAccessWire {
 export interface McpServerClient {
   getLastServerInfoMessage(): {
     features?: { mcpServer?: boolean; mcpServerOAuth?: boolean } | null;
+    /** What this device may do on the host. Absent from hosts that grant everything. */
+    permissions?: readonly string[] | null;
   } | null;
   observeMcpServerStatus(): McpServerObservation<{ status: McpServerStatus }>;
   observeMcpServerAccess(): McpServerObservation<McpServerAccessWire>;
@@ -72,6 +74,9 @@ export type McpServerLoad<T> =
   | { kind: "ready"; value: T }
   | { kind: "error"; message: string };
 
+/** Access, which only a device that can manage access is allowed to read. */
+export type McpServerAccessLoad = McpServerLoad<McpServerAccess> | { kind: "forbidden" };
+
 export type McpServerState =
   | { host: "offline" }
   | { host: "unsupported" }
@@ -81,7 +86,7 @@ export type McpServerState =
       signIn: boolean;
       status: McpServerLoad<McpServerStatus>;
       /** Fails on its own when this device may not manage access; status still shows. */
-      access: McpServerLoad<McpServerAccess>;
+      access: McpServerAccessLoad;
       /** The sign-in this device asks the owner about now, or null. */
       prompt: McpServerApproval | null;
     };
@@ -91,6 +96,15 @@ export class McpServerUnavailableError extends Error {
     super("The host is not connected.");
     this.name = "McpServerUnavailableError";
   }
+}
+
+/**
+ * Whether this device may read who can reach the server. A host that lists no permissions grants
+ * everything. A device without `access.manage` would only be refused, so it never asks.
+ */
+function mayReadAccess(client: McpServerClient): boolean {
+  const permissions = client.getLastServerInfoMessage()?.permissions;
+  return !permissions || permissions.includes("access.manage");
 }
 
 function errorMessage(error: unknown): string {
@@ -126,7 +140,7 @@ export function createMcpServerModel(host: McpServerHost) {
     for (const listener of listeners) listener();
   };
 
-  const promptFor = (access: McpServerLoad<McpServerAccess>): McpServerApproval | null => {
+  const promptFor = (access: McpServerAccessLoad): McpServerApproval | null => {
     if (access.kind !== "ready") return null;
     const waiting = new Set(access.value.approvals.map((approval) => approval.id));
     for (const id of dismissed) if (!waiting.has(id)) dismissed.delete(id);
@@ -137,7 +151,7 @@ export function createMcpServerModel(host: McpServerHost) {
 
   const update = (change: {
     status?: McpServerLoad<McpServerStatus>;
-    access?: McpServerLoad<McpServerAccess>;
+    access?: McpServerAccessLoad;
   }) => {
     if (state.host !== "online") return;
     const access = change.access ?? state.access;
@@ -153,7 +167,7 @@ export function createMcpServerModel(host: McpServerHost) {
   const observe = (observed: McpServerClient): (() => void) => {
     const current = () => client === observed;
     const status = observed.observeMcpServerStatus();
-    const access = observed.observeMcpServerAccess();
+    const access = mayReadAccess(observed) ? observed.observeMcpServerAccess() : null;
     status.subscribe({
       snapshot: (snapshot) => {
         if (current()) update({ status: { kind: "ready", value: snapshot.status } });
@@ -167,7 +181,7 @@ export function createMcpServerModel(host: McpServerHost) {
         if (current()) update({ status: { kind: "error", message: errorMessage(error) } });
       },
     });
-    access.subscribe({
+    access?.subscribe({
       snapshot: (snapshot) => {
         if (current()) update({ access: { kind: "ready", value: toAccess(snapshot) } });
       },
@@ -181,7 +195,7 @@ export function createMcpServerModel(host: McpServerHost) {
       },
     });
     return () => {
-      for (const observation of [status, access]) {
+      for (const observation of access ? [status, access] : [status]) {
         void observation
           .release()
           .catch((error: unknown) =>
@@ -214,7 +228,7 @@ export function createMcpServerModel(host: McpServerHost) {
       // COMPAT(mcpServerOAuth): added in v0.21.4, remove gate after 2027-06-14.
       signIn: features.mcpServerOAuth === true,
       status: { kind: "loading" },
-      access: { kind: "loading" },
+      access: mayReadAccess(next) ? { kind: "loading" } : { kind: "forbidden" },
       prompt: null,
     });
     try {

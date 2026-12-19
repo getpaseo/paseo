@@ -632,7 +632,7 @@ export class AccessService {
     enrolledCredential: AccessCredentialSummary | null;
   } {
     this.requireManagePermission(caller);
-    if (input.mode === "protected") {
+    if (this.turnsOnAuthentication(input)) {
       this.requireWayBackIn(caller);
     }
     if (this.relaxesPolicy(input)) {
@@ -671,7 +671,7 @@ export class AccessService {
     invitations?: AccessInvitationSummary[];
   } {
     const includeSensitive = caller.permissions.includes("access.manage");
-    return this.store.listAccounts({ includeSensitive });
+    return this.store.listAccounts({ includeSensitive, selfAccountId: caller.accountId });
   }
 
   updateAccount(
@@ -700,7 +700,7 @@ export class AccessService {
     });
     const account = caller.permissions.includes("access.manage")
       ? result.account
-      : toPublicAccountEntry(result.account);
+      : toPublicAccountEntry(result.account, caller.accountId);
     this.emit({
       kind: "account_updated",
       accountId: targetAccountId,
@@ -793,10 +793,15 @@ export class AccessService {
     caller: AccessCallerContext,
     credentialId: string,
   ): { credentialId: string; revoked: boolean } {
-    this.requireManagePermission(caller);
     const credentialAccountId = this.store.getCredentialAccountId(credentialId);
-    if (credentialAccountId !== null) {
-      this.requireOwnerToTouchOwner(caller, credentialAccountId);
+    if (caller.permissions.includes("access.manage")) {
+      if (credentialAccountId !== null) {
+        this.requireOwnerToTouchOwner(caller, credentialAccountId);
+      }
+    } else if (!caller.accountId || credentialAccountId !== caller.accountId) {
+      // A device may revoke only its own account's credentials. A foreign or unknown id gets the
+      // same answer, so a caller cannot probe which credential ids exist.
+      throw new AccessError("permission_denied", "You can only revoke your own devices");
     }
     const revoked = this.store.revokeCredential(credentialId);
     if (revoked) {
@@ -877,6 +882,10 @@ export class AccessService {
     invitationId: string,
   ): { invitationId: string; revoked: boolean } {
     this.requireManagePermission(caller);
+    const pending = this.store.listInvitations().find((entry) => entry.id === invitationId);
+    if (pending?.targetKind === "existing_account" && pending.targetAccountId) {
+      this.requireOwnerToTouchOwner(caller, pending.targetAccountId);
+    }
     const revoked = this.store.revokeInvitation(invitationId);
     if (revoked) {
       this.emit({ kind: "accounts_changed" });
@@ -927,18 +936,26 @@ export class AccessService {
     );
   }
 
-  // A remote caller that turns protection on is evicted on its next reconnect unless it can
+  // Protected mode, or relay-only authentication, newly makes some clients authenticate.
+  private turnsOnAuthentication(input: {
+    mode?: AccessMode;
+    relayRequiresAuth?: boolean;
+  }): boolean {
+    return (
+      (input.mode === "protected" && this.policy.mode !== "protected") ||
+      (input.relayRequiresAuth === true && !this.policy.relayRequiresAuth)
+    );
+  }
+
+  // A remote caller that turns authentication on is evicted on its next reconnect unless it can
   // authenticate again: by the device key enrolled alongside the change, or by a daemon password.
   private requireWayBackIn(caller: AccessCallerContext): void {
-    if (this.policy.mode === "protected") {
-      return;
-    }
     if (caller.isLocalIpc || caller.provenDevice || this.passwordStore?.getPasswordHash()) {
       return;
     }
     throw new AccessError(
       "permission_denied",
-      "Enabling protected mode from a remote connection requires a proven device key or a daemon password",
+      "Turning on authentication from a remote connection requires a proven device key or a daemon password",
     );
   }
 

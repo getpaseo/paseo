@@ -132,16 +132,24 @@ function toAccountSummary(row: AccountRow): AccessAccountSummary {
   };
 }
 
-/** The directory entry a caller without access.manage sees: no permissions, devices or dates. */
+/**
+ * The directory entry a caller without access.manage sees: no permissions or dates, and devices
+ * only on the caller's own account.
+ */
 export function toPublicAccountEntry(
-  account: Pick<AccessAccountEntry, "id" | "kind" | "label" | "avatarRevision">,
+  account: Pick<AccessAccountEntry, "id" | "kind" | "label" | "avatarRevision" | "credentials">,
+  selfAccountId: string | undefined,
 ): AccessAccountEntry {
-  return {
+  const entry: AccessAccountEntry = {
     id: account.id,
     kind: account.kind,
     label: account.label,
     avatarRevision: account.avatarRevision,
   };
+  if (account.id === selfAccountId && account.credentials !== undefined) {
+    entry.credentials = account.credentials;
+  }
+  return entry;
 }
 
 function toCredentialSummary(row: CredentialRow): AccessCredentialSummary {
@@ -298,7 +306,7 @@ export class AccessStore {
       );
 
       let enrolledCredential: AccessCredentialSummary | null = null;
-      if (nextMode === "protected" && input.enrollCallerDevice) {
+      if ((nextMode === "protected" || nextRelayRequiresAuth) && input.enrollCallerDevice) {
         const account = sql.get<AccountRow>(
           "SELECT id, kind, label, avatar_revision, permissions_json, created_at, revoked_at FROM accounts WHERE id = ? AND revoked_at IS NULL",
           input.enrollCallerDevice.accountId,
@@ -329,7 +337,7 @@ export class AccessStore {
     });
   }
 
-  listAccounts(options: { includeSensitive: boolean }): {
+  listAccounts(options: { includeSensitive: boolean; selfAccountId: string | undefined }): {
     accounts: AccessAccountEntry[];
     invitations?: AccessInvitationSummary[];
   } {
@@ -340,19 +348,6 @@ export class AccessStore {
           "FROM accounts WHERE revoked_at IS NULL ORDER BY CASE WHEN id = 'owner' THEN 0 ELSE 1 END, created_at ASC",
       );
 
-      if (!options.includeSensitive) {
-        return {
-          accounts: accountRows.map((row) =>
-            toPublicAccountEntry({
-              id: row.id,
-              kind: row.kind,
-              label: row.label,
-              avatarRevision: row.avatar_revision,
-            }),
-          ),
-        };
-      }
-
       const credentialRows = sql.all<CredentialRow>(
         "SELECT id, account_id, alg, public_key_b64, label, client_type, created_at, last_used_at, revoked_at " +
           "FROM device_credentials WHERE revoked_at IS NULL ORDER BY created_at ASC",
@@ -362,6 +357,23 @@ export class AccessStore {
         const list = credentialsByAccount.get(row.account_id) ?? [];
         list.push(toCredentialSummary(row));
         credentialsByAccount.set(row.account_id, list);
+      }
+
+      if (!options.includeSensitive) {
+        return {
+          accounts: accountRows.map((row) =>
+            toPublicAccountEntry(
+              {
+                id: row.id,
+                kind: row.kind,
+                label: row.label,
+                avatarRevision: row.avatar_revision,
+                credentials: credentialsByAccount.get(row.id) ?? [],
+              },
+              options.selfAccountId,
+            ),
+          ),
+        };
       }
 
       const accounts: AccessAccountEntry[] = accountRows.map((row) => ({
