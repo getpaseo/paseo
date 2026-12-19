@@ -67,19 +67,24 @@ class FakeNotificationsModule implements GpuiNotificationsApi {
   }
 }
 
-/** Wraps a source so a test can wait for the router to finish handling a tap. */
-function withAcknowledgements(source: NotificationOpenSource) {
+/** Runs the real router over a source and records every place it navigates to. */
+function routeTaps(source: NotificationOpenSource) {
+  const opened: unknown[] = [];
   const acknowledged: string[] = [];
-  return {
-    acknowledged,
+  createNotificationOpenRouter({
     source: {
       ...source,
       acknowledge(tap: NotificationTap) {
         acknowledged.push(tap.id);
         source.acknowledge(tap);
       },
-    } satisfies NotificationOpenSource,
-  };
+    },
+    openAgent: (target) => opened.push(target),
+    openRoute: (route) => opened.push(route),
+    openTerminal: (target) => opened.push(target),
+    whenReadyToNavigate: async () => {},
+  }).start();
+  return { opened, acknowledged };
 }
 
 const agentData = {
@@ -238,6 +243,15 @@ describe("opening from an OS notification", () => {
     expect(await source.takeLaunchTap()).toBeNull();
   });
 
+  it("has no launch tap when the initial event is not a tap on the notification", async () => {
+    const module = new FakeNotificationsModule("granted");
+    const gpui = createGpuiNotifications(module);
+    await gpui.sendNotification({ title: "Agent finished", data: agentData });
+    module.initialEvent = module.tapShown(0, "action");
+
+    expect(await gpui.createOpenSource().takeLaunchTap()).toBeNull();
+  });
+
   it("has no launch tap when the app was started some other way", async () => {
     const module = new FakeNotificationsModule("granted");
 
@@ -266,14 +280,7 @@ describe("agent attention end to end", () => {
   it("shows the agent notification and opens that agent when it is tapped", async () => {
     const module = new FakeNotificationsModule("granted");
     const gpui = createGpuiNotifications(module);
-    const opened: Array<{ serverId: string; agentId: string }> = [];
-    createNotificationOpenRouter({
-      source: gpui.createOpenSource(),
-      openAgent: (target) => opened.push(target),
-      openRoute: () => {},
-      openTerminal: () => {},
-      whenReadyToNavigate: async () => {},
-    }).start();
+    const { opened } = routeTaps(gpui.createOpenSource());
 
     expect(deliverPermissionRequest(gpui)).toBe(true);
     await vi.waitFor(() => expect(module.shown).toHaveLength(1));
@@ -291,15 +298,8 @@ describe("agent attention end to end", () => {
     const gpui = createGpuiNotifications(module);
     await gpui.sendNotification({ title: "Agent finished", data: agentData });
     module.initialEvent = module.tapShown(0);
-    const opened: Array<{ serverId: string; agentId: string }> = [];
 
-    createNotificationOpenRouter({
-      source: gpui.createOpenSource(),
-      openAgent: (target) => opened.push(target),
-      openRoute: () => {},
-      openTerminal: () => {},
-      whenReadyToNavigate: async () => {},
-    }).start();
+    const { opened } = routeTaps(gpui.createOpenSource());
 
     await vi.waitFor(() => expect(opened).toEqual([{ serverId: "host", agentId: "agent" }]));
   });
@@ -308,15 +308,7 @@ describe("agent attention end to end", () => {
     const module = new FakeNotificationsModule("granted");
     const gpui = createGpuiNotifications(module);
     await gpui.sendNotification({ title: "Test notification" });
-    const opened: unknown[] = [];
-    const { source, acknowledged } = withAcknowledgements(gpui.createOpenSource());
-    createNotificationOpenRouter({
-      source,
-      openAgent: (target) => opened.push(target),
-      openRoute: (route) => opened.push(route),
-      openTerminal: (target) => opened.push(target),
-      whenReadyToNavigate: async () => {},
-    }).start();
+    const { opened, acknowledged } = routeTaps(gpui.createOpenSource());
 
     module.emit(module.tapShown(0));
 

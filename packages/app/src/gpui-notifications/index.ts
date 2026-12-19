@@ -57,7 +57,9 @@ function decodeOpenTarget(
   }
 }
 
-function toTap(event: GpuiNotificationEvent): NotificationTap {
+/** A tap on the notification itself; every other event, and no event, is not one. */
+function toTap(event: GpuiNotificationEvent | null): NotificationTap | null {
+  if (event?.type !== "press") return null;
   return { id: event.notification.id, data: decodeOpenTarget(event.notification.data) };
 }
 
@@ -72,7 +74,7 @@ export function createGpuiNotifications(api: GpuiNotificationsApi) {
     return permission === "granted";
   }
 
-  // Sends and the startup request can race on the first launch; they share one prompt.
+  // Sends that arrive while the prompt is open share its answer instead of asking again.
   function ensurePermission(): Promise<boolean> {
     permissionRequest ??= resolvePermission().finally(() => {
       permissionRequest = null;
@@ -101,13 +103,13 @@ export function createGpuiNotifications(api: GpuiNotificationsApi) {
     return {
       subscribe(onTap) {
         const subscription = api.onEvent((event) => {
-          if (event.type === "press") onTap(toTap(event));
+          const tap = toTap(event);
+          if (tap) onTap(tap);
         });
         return () => subscription.remove();
       },
       async takeLaunchTap() {
-        const event = await api.getInitialEvent();
-        return event?.type === "press" ? toTap(event) : null;
+        return toTap(await api.getInitialEvent());
       },
       // `getInitialEvent` hands the launch tap over once; nothing is left to clear.
       acknowledge() {},
