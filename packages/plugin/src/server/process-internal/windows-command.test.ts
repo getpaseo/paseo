@@ -89,4 +89,21 @@ describe("findWindowsCommand", () => {
     expect(findWindowsCommand("agent.cmd", env)).toBeUndefined();
     expect(findWindowsCommand(path.join(tools, "agent"), env)).toBeUndefined();
   });
+
+  test("preserves PATH order when a quoted directory contains semicolons", async () => {
+    const first = await mkdtemp(path.join(os.tmpdir(), "first tools;one;two-"));
+    const second = await mkdtemp(path.join(os.tmpdir(), "second tools-"));
+    roots.push(first, second);
+    const a = path.join(first, "agent.CMD");
+    const b = path.join(second, "agent.EXE");
+    await writeFile(a, "");
+    await writeFile(b, "");
+    const lookup = (PATH: string) => findWindowsCommand("agent", { PATH, PATHEXT: ".EXE;.CMD" });
+    expect(lookup('"' + first + '";' + second)).toBe(a);
+    expect(lookup('"' + first + '"')).toBe(a);
+    expect(lookup(';"' + second + '";"' + first + '"')).toBe(b);
+    expect(lookup(first + ";" + second)).toBe(b);
+    expect(lookup('"missing;' + second + ';missing"')).toBeUndefined();
+    expect(lookup('"missing;' + second)).toBeUndefined();
+  });
 });
