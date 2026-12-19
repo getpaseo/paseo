@@ -810,7 +810,6 @@
               "server/push/index.test.ts": ["mkdtempSync", "rmSync"],
               "server/push/token-store.test.ts": ["mkdtempSync", "rmSync"],
               "server/relay-transport.latency.e2e.test.ts": ["mkdtemp", "rm"],
-              "server/schedule-run-lifecycle.e2e.test.ts": ["mkdtempSync", "rmSync"],
               "server/schedule/service.test.ts": ["mkdtemp", "rm"],
               "server/schedule/store.test.ts": ["mkdtemp", "rm"],
               "server/script-health-monitor.test.ts": ["mkdtempSync", "rmSync"],

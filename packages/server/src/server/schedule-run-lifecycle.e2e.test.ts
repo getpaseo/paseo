@@ -1,8 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, realpathSync, writeFileSync } from "node:fs";
 import { sep } from "node:path";
 import path from "node:path";
-import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "vitest";
 
 import { getFullAccessConfig } from "./daemon-e2e/agent-configs.js";
@@ -13,6 +12,7 @@ import {
 } from "./test-utils/index.js";
 import type { SessionOutboundMessage } from "./messages.js";
 import { getPaseoWorktreesRoot } from "../utils/worktree.js";
+import { createTempDirSync, removeTempDir } from "../test-utils/temp-dir.js";
 import { runPaseoCli } from "./test-utils/cli.js";
 
 type AgentUpdateMessage = Extract<SessionOutboundMessage, { type: "agent_update" }>;
@@ -31,14 +31,15 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await ctx.cleanup();
-  for (const tempRoot of tempRoots.splice(0)) {
-    rmSync(tempRoot, { recursive: true, force: true });
+  try {
+    await ctx.cleanup();
+  } finally {
+    await Promise.all(tempRoots.splice(0).map((tempRoot) => removeTempDir(tempRoot)));
   }
 });
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(path.join(tmpdir(), prefix));
+  const dir = createTempDirSync(prefix, { cleanup: "manual" });
   tempRoots.push(dir);
   return dir;
 }
