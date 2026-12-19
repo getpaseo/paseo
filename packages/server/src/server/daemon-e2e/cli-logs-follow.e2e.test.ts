@@ -111,15 +111,20 @@ test("logs shows error notifications in text and preserves every level in JSON",
     });
     expect(await readLogs("--tail", "1")).toBe("No activity to display.\n");
 
+    await daemon.daemon.agentManager.appendTimelineItem(agent.id, {
+      type: "assistant_message",
+      text: "Ready for another prompt.",
+    });
     const wait = agentCommand("wait", { daemon, agentId: agent.id });
     const preview = await promisify(execFile)(
       process.execPath,
       [...wait.cliArgs, "--json", "--timeout", "2"],
       { env },
     );
-    expect(JSON.parse(preview.stdout).message).toContain(
-      "Last 5 activity items:\nNo activity to display.",
-    );
+    expect(JSON.parse(preview.stdout)).toMatchObject({
+      status: "idle",
+      message: "Agent is idle.\nLast 5 activity items:\nReady for another prompt.",
+    });
 
     await expectFollowTranscript({
       command,
