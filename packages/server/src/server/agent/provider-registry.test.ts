@@ -2031,6 +2031,23 @@ test("a derived codex profile's explicit fast_mode beats the base's service_tier
   });
 });
 
+test("a derived codex profile and its base both using fast_mode resolve to one service_tier", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      codex: { options: { fast_mode: true } },
+      "codex-work": {
+        extends: "codex",
+        label: "Codex Work",
+        options: { fast_mode: false },
+      },
+    },
+  });
+
+  expect(registry["codex-work"].configuration?.providerOptions).toEqual({
+    service_tier: "default",
+  });
+});
+
 test("docs/custom-providers.md ACP examples resolve to the expected launches and options", () => {
   const providerOverrides = {
     "my-agent": {

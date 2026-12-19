@@ -1071,7 +1071,7 @@ function addDerivedProviders(
       extendsOf: (id) => resolvedProviders.get(id)?.derivedFromProviderId,
     });
     const providerOptions = mergeProviderOptions(
-      baseResolved.providerOptions,
+      convertLayerOptions(adapter, baseResolved.providerOptions),
       convertLayerOptions(adapter, configuredProviderOptions(override)),
     );
     const instanceIdentity: ProviderInstanceIdentity = {
