@@ -708,7 +708,9 @@ When an `additionalModels` entry has the same `id` as a discovered model, it upd
 
 #### Thinking options on static ACP models
 
-Using `models` also drops the thinking options that came from the runtime-discovered model entry. If the ACP agent advertises a `thought_level` config option (for example `reasoning_effort`), add its option `id`s to each static model entry as `thinkingOptions`; otherwise Paseo has no effort levels to show for that model.
+When you set `models`, Paseo replaces the discovered models and their thinking options. To show the effort picker, add `thinkingOptions` to each static model that supports it.
+
+Look for the ACP setting in the `thought_level` category. The setting ID might be `reasoning_effort`. For each choice, copy its `value` into `thinkingOptions[].id`. For example, if the High choice has the value `high`, use `high` as its ID.
 
 ```json
 {
@@ -736,7 +738,7 @@ Using `models` also drops the thinking options that came from the runtime-discov
 }
 ```
 
-Option `id`s are provider-specific: Paseo passes the selected id back to the ACP agent as the value of its `thought_level` config option. To keep a discovered model's thinking options, use `additionalModels` instead of replacing the full list with `models`.
+When you select High, Paseo sends `high` to the ACP agent as the value of that setting. To keep a discovered model's thinking options, use `additionalModels` instead of replacing the full list with `models`.
 
 ---
 
