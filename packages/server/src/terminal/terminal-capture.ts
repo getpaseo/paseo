@@ -58,3 +58,37 @@ export function captureTerminalLines(
   }
   return { lines, totalLines };
 }
+
+export function extractLastOutputLines(buffer: IBuffer, limit: number): string[] {
+  const mergedLines: string[] = [];
+
+  for (let row = 0; row < buffer.length; row++) {
+    const line = buffer.getLine(row);
+    if (!line) {
+      continue;
+    }
+
+    const text = line.translateToString(true);
+    if (line.isWrapped && mergedLines.length > 0) {
+      mergedLines[mergedLines.length - 1] += text;
+      continue;
+    }
+    mergedLines.push(text);
+  }
+
+  while (mergedLines.length > 0 && mergedLines[0]?.trim().length === 0) {
+    mergedLines.shift();
+  }
+  while (mergedLines.length > 0 && mergedLines[mergedLines.length - 1]?.trim().length === 0) {
+    mergedLines.pop();
+  }
+
+  return mergedLines.slice(-limit);
+}
+
+export function hasBufferOutput(buffer: IBuffer): boolean {
+  for (let row = 0; row < buffer.length; row++) {
+    if (buffer.getLine(row)?.translateToString(true).trim()) return true;
+  }
+  return false;
+}
