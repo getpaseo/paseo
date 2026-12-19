@@ -23,6 +23,8 @@ Alias: `paseo agent run <prompt>`. Creates an agent with an initial task and wai
 | `--mode <mode>`                     | Provider-specific operational mode (for example `plan`, `default`, `bypass`).                                               |
 | `--title <title>`                   | Assign a display title to the agent.                                                                                        |
 | `--no-wait`                         | Return immediately without waiting for completion.                                                                          |
+| `--background`                      | Hide the agent, and a workspace this run creates, from tabs and default lists. Default: the caller's setting.               |
+| `--no-background`                   | Keep the agent visible even when its caller is a background agent.                                                          |
 | `--workspace <id>`                  | Run in an existing workspace. Cannot be combined with `--new-workspace`.                                                    |
 | `--new-workspace <local\|worktree>` | Explicitly create a separate `local` or `worktree` workspace for the run.                                                   |
 | `--worktree-mode <mode>`            | Worktree mode: `branch-off`, `checkout-branch`, or `checkout-pr`. Requires `--new-workspace worktree`.                      |
@@ -38,6 +40,8 @@ Alias: `paseo agent run <prompt>`. Creates an agent with an initial task and wai
 | `--label <key=value>`               | Add a label to the agent (repeatable).                                                                                      |
 | `--wait-timeout <duration>`         | Maximum wait time (for example `30s`, `5m`, `1h`). Default: no limit.                                                       |
 | `--output-schema <schema>`          | Return only JSON matching a schema file path or inline JSON schema object. Cannot be combined with `--no-wait`.             |
+
+Older CLIs treated `run --background` as an alias of `--no-wait`. Scripts that relied on it should pass `--no-wait`; combine both flags to launch a hidden agent and return immediately. The deprecated `-d` still means `--no-wait`.
 
 **Workspace placement order**: `--new-workspace` (cannot be combined with `--workspace`), then `--workspace <id>`, then the calling agent's workspace when `PASEO_AGENT_ID` is set (making the new agent its subagent), then `PASEO_WORKSPACE_ID`, and finally a new local workspace for `--cwd`.
 
