@@ -78,11 +78,13 @@ export class CodexAppServerExitError extends Error {
   readonly stderr: string;
 
   constructor(details: CodexAppServerExitDetails) {
-    const message =
-      details.exitCode === 0 && !details.exitSignal
-        ? "Codex app-server exited"
-        : `Codex app-server exited with code ${details.exitCode ?? "null"} and signal ${details.exitSignal ?? "null"}`;
-    super(`${message}\n${details.stderr}`.trim());
+    super(
+      [
+        "Codex stopped unexpectedly.",
+        "Check any interrupted commands, then send a message to continue.",
+        "Technical details are in the host's daemon log.",
+      ].join("\n\n"),
+    );
     this.name = "CodexAppServerExitError";
     this.exitCode = details.exitCode;
     this.exitSignal = details.exitSignal;
@@ -282,7 +284,10 @@ export class CodexAppServerClient {
       if (!isInitializing()) this.terminateAfterStreamFailure(error);
     });
 
+    let crashContext: CodexAppServerTraceContext | undefined;
     const reportExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (this.disposed) return;
+      crashContext = this.getTraceContext();
       this.handleUnexpectedTermination(
         new CodexAppServerExitError({
           exitCode: code,
@@ -297,7 +302,17 @@ export class CodexAppServerClient {
       // stdio before close, but exit can precede the final stderr data.
       if (!isInitializing()) reportExit(code, signal);
     });
-    child.on("close", reportExit);
+    child.on("close", (code, signal) => {
+      reportExit(code, signal);
+      if (!crashContext) return;
+      // Stderr drains after exit; keep the context captured before the turn failed.
+      const context = crashContext;
+      crashContext = undefined;
+      this.logger.error(
+        { ...context, pid: child.pid, code, signal, stderr: this.stderrBuffer },
+        "Codex app-server terminated unexpectedly",
+      );
+    });
   }
 
   setUnexpectedTerminationHandler(handler: UnexpectedTerminationHandler): void {
