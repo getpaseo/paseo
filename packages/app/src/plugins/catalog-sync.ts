@@ -7,6 +7,22 @@ import { syncPluginCatalog } from "./catalog-sync-model";
 import type { PluginExecutionApprovals } from "./execution-approval/store";
 import type { PluginRegistry } from "./registry";
 import { createHostServerChannel, type ServerChannel } from "./server-channel";
+import {
+  beginPluginCatalogLoad,
+  beginPluginTimelineExpectationHydration,
+  markPluginCatalogReady,
+  rememberPluginTimelineExpectation,
+  resetPluginCatalog,
+} from "./timeline-paint";
+
+function hostHasTimelineTransformers(
+  registry: Pick<PluginRegistry, "getSnapshot">,
+  serverId: string,
+): boolean {
+  return registry
+    .getSnapshot()
+    .some((plugin) => plugin.serverId === serverId && plugin.timelineTransformers.length > 0);
+}
 
 export interface PluginCatalogSyncDeps {
   hosts: {
@@ -115,6 +131,7 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
     const serverInfo = deps.features.get(serverId);
     lastServerInfoByHost.set(serverId, serverInfo);
 
+    beginPluginTimelineExpectationHydration();
     const supported = serverInfo ? hostSupportsFeature(serverInfo, "plugins") : null;
     if (supported === false) {
       if (!entry.unsupported) {
@@ -124,9 +141,12 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
         deps.approvals?.clearHostPending(serverId);
         deps.registry.removeHost(serverId);
         deps.registry.setCatalogStatus(serverId, "ready");
+        rememberPluginTimelineExpectation(serverId, false);
+        markPluginCatalogReady(serverId);
       }
       return;
     }
+    const featureBecameEnabled = entry.unsupported && supported === true;
     entry.unsupported = false;
 
     if (!client) {
@@ -154,6 +174,17 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
       return;
     }
 
+    if (featureBecameEnabled) {
+      resetPluginCatalog(serverId);
+    }
+
+    if (nextInput.supported === true && nextInput.connected) {
+      beginPluginCatalogLoad(serverId, {
+        hasTransformers: hostHasTimelineTransformers(deps.registry, serverId),
+        forceWait: featureBecameEnabled,
+      });
+    }
+
     stopHostObservation(entry);
 
     const stop = syncPluginCatalog({
@@ -168,6 +199,16 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
       registry: deps.registry,
       approvals: deps.approvals,
       onCatalogChanged: () => deps.onCatalogChanged(serverId),
+      onCatalogInstalled: () => {
+        rememberPluginTimelineExpectation(
+          serverId,
+          hostHasTimelineTransformers(deps.registry, serverId),
+        );
+        markPluginCatalogReady(serverId);
+      },
+      onCatalogFailed: () => {
+        markPluginCatalogReady(serverId);
+      },
     });
     entry.sync = { input: nextInput, stop };
   }
@@ -185,6 +226,7 @@ export function startPluginCatalogSync(deps: PluginCatalogSyncDeps): () => void 
       stopOfflineApprovals(entry);
       deps.approvals?.clearHostPending(serverId);
       deps.registry.removeHost(serverId);
+      resetPluginCatalog(serverId);
     }
 
     for (const serverId of lastServerInfoByHost.keys()) {
